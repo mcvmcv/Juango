@@ -2739,7 +2739,7 @@ end
     @test [x.id for x in filter(DoTarget; second_pointer = nothing)] == [target.id] && isempty(collect(exclude(objects(DoTarget); second_pointer = nothing)))
     # test_o2o_primary_key_delete
     t = create(DoTarget; name = "name"); create(DoPointer; other = t)
-    @test delete!(filter(DoPointer; other__name = "name")) == 1
+    @test delete!(filter(DoPointer; other__name = "name")).total == 1
     # test_save_nullable_o2o_after_parent
     place = DoPlace(name = "Rose tattoo"); bar = DoUndergroundBar(place = place); save!(place); save!(bar)
     @test get(DoUndergroundBar; id = bar.id).place_id == place.id
@@ -3327,10 +3327,10 @@ end
     r = create(DdR); add!(m.m2m, r); delete!(m)
     @test count(objects(through(DdM, :m2m))) == 0 && exists(filter(DdR; pk = r.pk))
     s = create(DdP); for _ in 1:3; create(DdR; p = s); end
-    @test delete!(filter(DdR; p = s)) == 3
+    @test delete!(filter(DdR; p = s)).total == 3
     a = dd_create_a("update"); rr = a.setnull; delete!(rr)
     @test rr.pk === nothing                                    # (Django sets the deleted object's pk to None)
-    @test delete!(filter(DdM; pk = -1)) == 0
+    @test delete!(filter(DdM; pk = -1)).total == 0
   end
 end
 

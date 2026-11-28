@@ -556,6 +556,25 @@ end
 
 "The object or queryset whose `delete!` is running: pre_delete and post_delete's `origin`."
 const DELETE_ORIGIN = Base.ScopedValues.ScopedValue{Any}(nothing)
+"The rows a running `delete!` has deleted, by model label (cascades and multi-table parents included)."
+const DELETE_COUNTS = Base.ScopedValues.ScopedValue{Union{Nothing,Dict{String,Int}}}(nothing)
+"Count `n` deleted rows of `T` for the running `delete!`; returns `n`."
+Base.@nospecializeinfer function count_deleted!(@nospecialize(T::Type), n::Integer)
+    c = DELETE_COUNTS[]
+    (c === nothing || n == 0) && return n
+    k = model_label(concrete_model(T))
+    c[k] = get(c, k, 0) + n
+    n
+end
+"""
+Run a deletion, counting its rows: `(total = n, counts = Dict("app.Model" => n, ...))`, as Django's delete() returns
+`(n, {label: n})`: the total includes the rows removed by cascades (and a multi-table child's parent rows).
+"""
+function with_delete_counts(f)
+    c = Dict{String,Int}()
+    Base.ScopedValues.with(f, DELETE_COUNTS => c)
+    (total = sum(values(c); init = 0), counts = c)
+end
 
 "Delete rows by key, with `on_delete` handling: the entry point of `delete!`."
 Base.@nospecializeinfer delete_rows!(@nospecialize(T), ids) = ((isempty(ids) || !any_restrict()) || check_restricted(T, ids); delete_ids!(T, ids))
@@ -612,6 +631,7 @@ Base.@nospecializeinfer function delete_ids!(@nospecialize(T::Type), ids::Vector
         n += execute_changes("DELETE FROM $(qname(modelmeta(T).table)) WHERE $(qname(natural_pk(T) ? column(pk_fields(T)[1]) : "id")) IN (" *
                              join(fill("?", length(chunk)), ",") * ")", collect(chunk))
     end
+    count_deleted!(T, n)
     foreach(o -> send(post_delete, T; instance = o, origin = DELETE_ORIGIN[], database = current_alias()), doomed)
     n > 0 && has_receivers(post_write, T) && send(post_write, T; action = :delete, via = :delete, ids = collect(Any, ids), fields = nothing, instances = nothing)
     P = table_parent(T)
@@ -634,6 +654,7 @@ Base.@nospecializeinfer function delete_composite!(@nospecialize(T::Type), keys:
     for k in keys
         n += execute_changes("DELETE FROM $(qname(modelmeta(T).table)) WHERE $cond", pk_parts(k))
     end
+    count_deleted!(T, n)
     foreach(o -> send(post_delete, T; instance = o, origin = DELETE_ORIGIN[], database = current_alias()), doomed)
     n > 0 && has_receivers(post_write, T) && send(post_write, T; action = :delete, via = :delete, ids = collect(Any, keys), fields = nothing, instances = nothing)
     n
@@ -653,7 +674,13 @@ Base.@nospecializeinfer function fast_deletable(@nospecialize(T::Type))
     !any(s -> has_receivers(s, C), (pre_delete, post_delete, pre_write, post_write))
 end
 
-"Delete all matching rows (with `on_delete` handling for related objects). Returns the count."
+"""
+    delete!(qs) -> (total, counts)
+
+Delete all matching rows (with `on_delete` handling for related objects). Returns, as Django's `delete()`, the number
+of rows deleted, cascades included, and the count per model: `(total = 3, counts = Dict("shop.Order" => 1,
+"shop.Line" => 2))`, so `n, counts = delete!(qs)`, or `delete!(qs).total`.
+"""
 # (a sliced queryset is refused, as Django: "Cannot use 'limit' or 'offset' with delete()")
 Base.@nospecializeinfer function Base.delete!(@nospecialize(qs::QuerySet))
     assert_unsliced(qs, "delete")
@@ -661,13 +688,17 @@ Base.@nospecializeinfer function Base.delete!(@nospecialize(qs::QuerySet))
     qs.distinct_fields === nothing || isempty(qs.distinct_fields) || throw(ArgumentError("delete() can't follow distinct(fields...)"))
     in_db(qs, true) do
         T = model_of(qs)
-        qs.isnone && return 0
-        if fast_deletable(T)                   # one statement: DELETE ... WHERE id IN (the query's ids)
-            meta = modelmeta(concrete_model(T))
-            sub, sps = select_sql(qs; columns = pk_select(meta.table, T), ordered = false)
-            return execute_changes("DELETE FROM $(qname(meta.table)) WHERE $(qname("id")) IN ($(in_subquery(backend(), sub)))", sps)
+        with_delete_counts() do
+            qs.isnone && return nothing
+            if fast_deletable(T)                   # one statement: DELETE ... WHERE id IN (the query's ids)
+                meta = modelmeta(concrete_model(T))
+                sub, sps = select_sql(qs; columns = pk_select(meta.table, T), ordered = false)
+                count_deleted!(T, execute_changes("DELETE FROM $(qname(meta.table)) WHERE $(qname("id")) IN ($(in_subquery(backend(), sub)))", sps))
+                return nothing
+            end
+            Base.ScopedValues.with(() -> atomic(() -> delete_rows!(T, row_keys(qs)); savepoint = false), DELETE_ORIGIN => qs)
+            nothing
         end
-        Base.ScopedValues.with(() -> atomic(() -> delete_rows!(T, row_keys(qs)); savepoint = false), DELETE_ORIGIN => qs)
     end
 end
 

@@ -984,13 +984,11 @@ end
         ps[2] === ps[2].dkrpoolstyle.pool && ps[3] === ps[3].dkrpoolstyle.pool
     end
     # test_reverse_fk_select_related_multiple, test_multilevel_reverse_fk_select_related: select_related through a
-    # FilteredRelation is #273
-    @test_broken try
+    # FilteredRelation (#273)
+    @test nq(1) do
         ps = collect(order_by(select_related(annotate(objects(DkrPoolStyle); pool_1 = FilteredRelation("pool"), pool_2 = FilteredRelation("another_pool")),
                                              :pool_1, :pool_2), "-pk"))
         ps[1] === ps[1].pool_1.dkrpoolstyle && ps[1] === ps[1].pool_2.another_style
-    catch
-        false
     end
     @test try
         p = filter(select_related(annotate(filter(DkrTournament; id = t2.id); style = FilteredRelation("dkrpool__another_style")), :style); style__isnull = false)

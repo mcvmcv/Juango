@@ -1013,17 +1013,26 @@ end
 end
 
 @testset "background tasks" begin
+  override_settings(TASKS = Dict("default" => Dict("backend" => :immediate, "queues" => ["default", "mail"]))) do
     @test add_numbers(1, 2) == 3                                          # calling it just runs it
     r = enqueue(add_numbers, 2, 3; times = 2)                             # the immediate backend
     @test r.status === :successful && r.return_value == 10 && r.started_at !== nothing
     r = redirect_stderr(() -> enqueue(failing_task, "x"), devnull)
     @test r.status === :failed && occursin("task failed: x", r.error) && r.queue_name == "mail" && r.priority == 5
-    @test_throws InvalidTask enqueue(add_numbers, 1, 2; run_after = now() + Hour(1))   # (the immediate backend can't delay)
+    @test_throws InvalidTask enqueue(add_numbers, 1, 2; run_after = Juango.timezone_now() + Hour(1))   # (the immediate backend can't delay)
+    @test_throws ArgumentError r.return_value                             # (a failed task has none)
+    @test_throws ArgumentError enqueue(add_numbers, now(), 1)             # (arguments must be JSON)
+  end
+    # (no QUEUES: only "default")
+    override_settings(TASKS = Dict("default" => Dict("backend" => :immediate))) do
+        @test_throws InvalidTask enqueue(failing_task, "x")
+    end
 
     override_settings(TASKS = Dict("default" => Dict("backend" => :dummy))) do
         empty!(dummy_results())
         r = enqueue(add_numbers, 1, 1)
-        @test r.status === :ready && dummy_results() == [r] && r.return_value === nothing
+        @test r.status === :ready && dummy_results() == [r]
+        @test_throws ArgumentError r.return_value                         # (not finished yet)
     end
     override_settings(TASKS = Dict("default" => Dict("backend" => :dummy, "queues" => ["default"]))) do
         @test_throws InvalidTask enqueue(failing_task, "y")                # not one of the backend's queues
@@ -1032,11 +1041,11 @@ end
     old_apps = settings.INSTALLED_APPS
     try
         configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.tasks"]),
-                   TASKS = Dict("default" => Dict("backend" => :database)))
+                   TASKS = Dict("default" => Dict("backend" => :database, "queues" => ["default", "mail", "other"])))
         redirect_stdout(() -> migrate(verbose = false), devnull)
         r1 = enqueue(add_numbers, 1, 2)
         r2 = enqueue(failing_task, "z")                                   # priority 5: runs first
-        r3 = enqueue(add_numbers, 5, 5; run_after = now() + Hour(1))      # not yet
+        r3 = enqueue(add_numbers, 5, 5; run_after = Juango.timezone_now() + Hour(1))      # not yet
         @test r1.status === :ready && get_result(r1.id).status === :ready
         @test redirect_stderr(() -> db_worker(; stop_when_empty = true), devnull) == 2
         @test Juango.refresh!(r1).status === :successful && r1.return_value == 3 && r1.finished_at !== nothing

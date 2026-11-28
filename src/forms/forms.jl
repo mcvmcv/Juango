@@ -505,6 +505,11 @@ function raw_value(f::Form, fld::Field)
         return v === nothing || v == "" ? (v === nothing ? nothing : String[]) : String[strip(x) for x in split(string(v), ',') if !isempty(strip(x))]
     end
     fld.kind in MULTI_KINDS && return raw_list(f.data, html_name(f, fld))
+    if fld.kind in RANGE_KINDS && widget_kind(fld.widget) !== :text      # two inputs, name_0 and name_1 (Django's RangeWidget)
+        n = html_name(f, fld)
+        lo, hi = get(f.data, n * "_0", nothing), get(f.data, n * "_1", nothing)
+        (lo === nothing && hi === nothing) || return Any[lo, hi]
+    end
     v = get(f.data, html_name(f, fld), nothing)
     # a checkbox as Django's CheckboxInput reads it: "false" and "" are unchecked, any other value sent is checked ("0" too, #16820)
     fld.kind === :bool && widget_kind(fld.widget) === nothing && v isa AbstractString && return !isempty(v) && lowercase(v) != "false"
@@ -1313,9 +1318,38 @@ function select_date_html(bf::BoundField)
     join((parts[p] for p in select_date_order()), "")
 end
 select_date_order() = startswith(lowercase(get_language()), "en") ? ("month", "day", "year") : ("day", "month", "year")
-"The id a field's label points at: a SelectDateWidget's first select, as Django's `id_for_label`."
+"The id a field's label points at: a SelectDateWidget's first select, a range's lower bound, as Django's `id_for_label`."
 label_id(bf::BoundField) = bf.field.widget isa SelectDateWidget ? html_id(bf.form, bf.field) * "_" * first(select_date_order()) :
-                                                                 html_id(bf.form, bf.field)
+    bf.field.kind in RANGE_KINDS && widget_kind(bf.field.widget) !== :text && !isempty(html_id(bf.form, bf.field)) ? html_id(bf.form, bf.field) * "_0" :
+    html_id(bf.form, bf.field)
+
+"""
+A range field's two inputs, `name_0` and `name_1`, one per bound, each as its bound's field shows it (Django's
+RangeWidget): number inputs for integers and decimals, date and datetime inputs. Neither is required (a range may
+be open at either end). `widget = :text` keeps one "lower, upper" text input instead.
+"""
+function range_inputs_html(bf::BoundField)
+    f, fld = bf.form, bf.field
+    name, id = html_name(f, fld), html_id(f, fld)
+    parts = if f.data !== nothing && !form_option(fld, :disabled)
+        r = raw_value(f, fld)
+        r isa AbstractVector ? r : r isa AbstractString ? strip.(split(r, ',')) : Any[nothing, nothing]
+    else
+        v = initial_for(f, fld)
+        v isa ValueRange ? Any[v.lower, v.upper] : v isa Union{Tuple,AbstractVector} ? collect(Any, v) :
+            v isa AbstractString ? strip.(split(v, ',')) : Any[nothing, nothing]
+    end
+    length(parts) == 2 || (parts = Any[nothing, nothing])
+    ef = Field(range_elem_kind(fld.kind))
+    t = input_type(ef)
+    bound_text(x) = x === nothing ? "" : x isa TimeZones.ZonedDateTime ? Dates.format(make_naive(x), "yyyy-mm-ddTHH:MM:SS") :
+                    x isa DateTime ? Dates.format(x, "yyyy-mm-ddTHH:MM:SS") : string(x)
+    dis = form_option(fld, :disabled) ? " disabled" : ""
+    inv = haskey(f.errors, fld.name) ? " aria-invalid=\"true\"" : ""
+    join(("<input type=\"$t\" name=\"$(escape_html(name * "_$(i - 1)"))\"" * (isempty(id) ? "" : id_attr(id * "_$(i - 1)")) *
+          (fld.kind === :decimalrange ? " step=\"any\"" : "") * dis * inv * widget_attrs(fld.widget) *
+          (isempty(bound_text(p)) ? "" : " value=\"" * escape_html(bound_text(p)) * "\"") * ">" for (i, p) in enumerate(parts)), " ")
+end
 
 """
     raw_id_input(bf; class = nothing)
@@ -1380,6 +1414,7 @@ function input_html(bf::BoundField)
     fld.widget isa SelectDateWidget && return select_date_html(bf)
     fld.widget isa Widget && fld.widget.template_name !== nothing && return widget_template_html(bf)
     widget_kind(fld.widget) in (:radio, :checkboxes) && return choice_list_html(bf)
+    fld.kind in RANGE_KINDS && widget_kind(fld.widget) !== :text && return range_inputs_html(bf)
     name, id = escape_html(html_name(f, fld)), escape_html(html_id(f, fld))
     val = display_value(bf)
     req = !fld.blank && f.use_required_attribute ? " required" : ""      # (a required checkbox too: it must be checked, #247)

@@ -161,12 +161,13 @@ end
 """
     slugify(s; allow_unicode = false)
 
-A slug, as Django's: `"Hello, World!"` → `"hello-world"`. Lowercased, accents dropped (with `allow_unicode`, kept: NFKC),
-anything but letters, digits, `_`, `-` and whitespace taken out, runs of whitespace and dashes made one dash, and dashes
-and underscores stripped from the ends. (Other non-ASCII letters are kept, where Django's default drops them: #310.)
+A slug, as Django's: `"Hello, World!"` → `"hello-world"`. ASCII only by default, as Django's `SlugField` validates:
+accents dropped and other non-ASCII letters taken out (`"spam & ıçüş"` → `"spam-cus"`, `"你好"` → `""`); with
+`allow_unicode` they're kept (NFKC). Then lowercased, anything but letters, digits, `_`, `-` and whitespace taken out,
+runs of whitespace and dashes made one dash, and dashes and underscores stripped from the ends.
 """
 function slugify(s; allow_unicode::Bool = false)
-    s = allow_unicode ? Base.Unicode.normalize(string(s), :NFKC) : Base.Unicode.normalize(string(s), compat = true, stripmark = true)
+    s = allow_unicode ? Base.Unicode.normalize(string(s), :NFKC) : filter(isascii, Base.Unicode.normalize(string(s), :NFKD))
     s = replace(lowercase(s), r"[^\w\s-]" => "")
     s = replace(s, r"[-\s]+" => "-")
     String(strip(s, ['-', '_']))

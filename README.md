@@ -105,7 +105,7 @@ aggregate(objects(Post), :count, :id)
 get_or_create(Author; name="Bob", defaults=Dict(:email => "b@x.io"))
 atomic() do                      # transaction; nested calls use savepoints
     save!(post); delete!(ann)    # on_delete decides what happens to related rows (see below)
-end
+end                              # delete! returns (total, counts): n, counts = delete!(qs), as Django's delete()
 ```
 
 Lookups: `exact iexact contains icontains startswith istartswith endswith iendswith gt gte lt lte in isnull range year month day ne`, across relations (`author__name__iexact`) in both directions.
@@ -496,14 +496,14 @@ end
 near = Point(174.78, -41.29)                      # (longitude, latitude)
 filter(City; location__within = region.area)      # also intersects, contains, covers, disjoint, touches, ...
 filter(City; location__distance_lte = (near, D(km = 50)))          # D(m=...), D(mi=...)
-filter(City; location__dwithin = (near, D(km = 350)))
-order_by(annotate(objects(City); d = Distance(:location, near)), "d")   # metres
-annotate(objects(Region); a = Area(:area))                          # square metres; also GeoLength, AsGeoJSON
+filter(City; location__dwithin = (near, D(km = 350)))              # a bare number here is degrees, as Django's
+order_by(annotate(objects(City); d = Distance(:location, near)), "d")   # a D: c.d.km, c.d.m
+annotate(objects(Region); a = Area(:area))                          # an A: r.a.sq_km; also GeoLength, AsGeoJSON
 geojson(objects(City); geometry = :location, properties = [:name])  # a FeatureCollection Dict
 ```
 
 - **Geometry values.** `Point`, `LineString`, `Polygon`, `MultiPoint`, `MultiLineString` and `MultiPolygon` are plain Julia values. They read and write WKT/EWKT (`wkt`, `ewkt`, `parse_wkt`), GeoJSON (`geojson`, `from_geojson`) and WKB (`parse_wkb`). PostGIS does the spatial work.
-- **Units.** Distances and areas for SRID 4326 and geography columns are geodetic (metres). Other SRIDs use their own units, and geometries in another SRID are transformed automatically.
+- **Units.** Distances and areas for SRID 4326 and geography columns are geodetic (metres). Other SRIDs use their own units, and geometries in another SRID are transformed automatically. `Distance`, `GeoLength` and `Perimeter` give a `D`, and `Area` an `A`, as Django's measures: they compare with each other (`d < D(km = 5)`), not with bare numbers (`d.m < 5000`), and appear in JSON as metres (square metres). `dwithin` on a geodetic geometry field takes a number in degrees, as Django's, or a `D` in metres.
 - **Indexes and setup.** Geometry columns get a GiST index, and the `postgis` extension is created the first time a table needs it.
 - **Forms and admin.** Forms accept WKT or GeoJSON. The admin shows a Leaflet map, and clicking it sets a point. The map loads Leaflet 1.9.4 from unpkg and tiles from OpenStreetMap.
 - **Other databases.** GIS fields need PostgreSQL with PostGIS. On other databases they raise an error.
@@ -677,7 +677,7 @@ order_by(annotate(qs; rank = SearchRank(SearchVector(:title, :body), SearchQuery
 
 - **Both databases:** these fields and lookups work on Postgres and SQLite. SQLite stores them as JSON text and answers the lookups with its JSON functions. Two limits there: JSON `contains` takes a `Dict` of plain values, and JSON `contained_by` needs Postgres.
 - **Full-text search:** `SearchVector`, `SearchQuery` (`search_type = :plain | :phrase | :websearch | :raw`) and `SearchRank` need Postgres. On SQLite the `__search` lookup falls back to matching every word.
-- **Ranges:** values are `ValueRange(lower, upper; bounds = "[)")`. Integer and date ranges are stored in canonical `[)` form, as Postgres does.
+- **Ranges:** values are `ValueRange(lower, upper; bounds = "[)")`. Integer and date ranges are stored in canonical `[)` form, as Postgres does. In forms a range is two inputs, `name_0` and `name_1` (Django's RangeWidget); `widget = :text` keeps one "lower, upper" box.
 - **UUID primary keys:** `Meta(pk = :uuid)` makes `id` a UUID created by Juango. Foreign keys to such a model use UUID columns, and the admin accepts UUIDs in URLs.
 - **Indexes:** `Meta(indexes = [...])` adds named indexes, and migrations track them with `AddIndex`/`RemoveIndex`. GIN indexes apply on Postgres only.
 - **Postgres extension:** `CICharField` creates the `citext` extension the first time a table needs it (and `HStoreField` the `hstore` one).
@@ -1948,7 +1948,7 @@ r = enqueue(send_welcome, user.id; greeting = "Hello")          # a TaskResult: 
 
 `TASKS` picks the backend: `:immediate` (the default) runs the task at once. `:dummy` only records it (`dummy_results()`, for tests). `:database` (add `"juango.tasks"` to `INSTALLED_APPS`) stores it for `manage.jl db_worker` to run, with `run_after`, priorities and queues; arguments must be JSON-friendly, and `get_result(id)` / `refresh!(result)` read the outcome. Several workers can run at once on PostgreSQL and MySQL. Calling the function directly still just runs it.
 
-This follows Django 6's `django.tasks`. `using_task(send_welcome; priority = 10, queue_name = "mail", run_after = t, backend = "other")` is Django's `Task.using`. It returns a copy of the task, checked against its backend (`InvalidTask` for a priority outside -100..100 or one the backend can't honour, a queue not in the backend's `QUEUES`, or a `run_after` it can't delay to). `r.status == TaskResultStatus.SUCCESSFUL`, `r.is_finished`, `r.attempts` and `r.errors` (`TaskError`s; `exception_class(r.errors[1])` is the exception's type) describe the outcome, and `get_result(task, id)` finds a result again. `@background takes_context = true function f(context, ...)` gets a `TaskContext` first (`context.task_result`, `context.attempt`). The signals `task_enqueued`, `task_started` and `task_finished` fire with `task_result`, and `juango.tasks` logs each step. `TASKS` entries take Django's keys too (`"BACKEND"`, `"QUEUES"`, `"OPTIONS"`), and a backend of your own is a `TaskBackend` subtype (see its docstring).
+This follows Django 6's `django.tasks`. `using_task(send_welcome; priority = 10, queue_name = "mail", run_after = t, backend = "other")` is Django's `Task.using`. It returns a copy of the task, checked against its backend (`InvalidTask` for a priority outside -100..100 or one the backend can't honour, a queue not in the backend's `QUEUES`, or a `run_after` it can't delay to). `r.status == TaskResultStatus.SUCCESSFUL`, `r.is_finished`, `r.attempts` and `r.errors` (`TaskError`s; `exception_class(r.errors[1])` is the exception's type) describe the outcome, and `get_result(task, id)` finds a result again. `@background takes_context = true function f(context, ...)` gets a `TaskContext` first (`context.task_result`, `context.attempt`). The signals `task_enqueued`, `task_started` and `task_finished` fire with `task_result`, and `juango.tasks` logs each step. `TASKS` entries take Django's keys too (`"BACKEND"`, `"QUEUES"`, `"OPTIONS"`), and a backend of your own is a `TaskBackend` subtype (see its docstring). As Django's, on every backend: arguments and return values must be JSON (a tuple arrives as a vector, a Symbol as a string; a `DateTime` is refused), `r.return_value` throws until the task has succeeded (check `r.status` first), `run_after` must be aware when `USE_TZ` is on, and a backend without `QUEUES` takes only `"default"` (`"QUEUES" => []` takes any).
 
 ### Sitemaps
 

@@ -473,11 +473,13 @@ Base.@nospecializeinfer function Base.delete!(@nospecialize(obj::Model); db = no
     # (as Django's ValueError; a composite key needs all its parts)
     id === nothing && throw(ArgumentError("$(nameof(T)) object can't be deleted because its $(multi_pk(T) ? "pk" : "id") attribute is set to None."))
     # nothing to cascade to: one DELETE, no transaction (Django's fast delete)
-    with_db(() -> fast_deletable(T) ? delete_ids!(T, [id]) :
-                  Base.ScopedValues.with(() -> atomic(() -> delete_rows!(T, [id]); savepoint = false), DELETE_ORIGIN => obj),
-            write_db(obj, db))
+    r = with_delete_counts() do
+        with_db(() -> fast_deletable(T) ? delete_ids!(T, [id]) :
+                      Base.ScopedValues.with(() -> atomic(() -> delete_rows!(T, [id]); savepoint = false), DELETE_ORIGIN => obj),
+                write_db(obj, db))
+    end
     (getfield(obj, :_data)::Dict{Symbol,Any})[:id] = nothing
-    obj
+    r                                         # (as Django's: the rows deleted, cascades included, and per model)
 end
 
 """

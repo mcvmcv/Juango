@@ -1005,7 +1005,7 @@ end
         # delete
         delete!(get(CpLine; pk = (1, "plum")))
         @test !exists(filter(CpLine; pk = (1, "plum")))
-        @test delete!(filter(CpLine; order = 3)) == 2 && count(objects(CpLine)) == 3
+        @test delete!(filter(CpLine; order = 3)).total == 2 && count(objects(CpLine)) == 3
         # deleting the author cascades to its lines
         delete!(au)
         @test !exists(filter(CpLine; pk = (1, "apple")))

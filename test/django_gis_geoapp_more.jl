@@ -143,7 +143,7 @@ end
         @test q.srid == 4326 && isapprox(q, Juango.transform_geometry(p2, 4326); atol = 1e-5)
         # test_geography_value: a polygon's area on the spheroid
         poly = Polygon([(1, 1), (1, 2), (2, 2), (2, 1), (1, 1)])
-        @test isapprox(first(annotate(cities; a = Area(poly))).a / 1e6, 12305.1; atol = 0.5)
+        @test isapprox(first(annotate(cities; a = Area(poly))).a.sq_km, 12305.1; atol = 0.5)
         # test_update_from_other_field
         p1, p2 = Point(1, 1), Point(2, 2)
         obj = create(DgfManyPointModel; name = "m", point1 = p1, point2 = p2, point3 = Juango.transform_geometry(p2, 3857))
@@ -156,7 +156,7 @@ end
         create(DgxMultiFields; name = "x", point = Point(1, 1), city = houston, poly = poly)
         qs = annotate(annotate(order_by(values(objects(DgfCity), :name), :name); distance = Min(Distance("multifields__point", houston.point))),
                       count = Count("multifields"))
-        @test first(qs) !== nothing
+        @test first(qs) !== nothing && all(r -> r[:distance] === nothing || r[:distance] isa D, qs)   # (Min of a D: a D)
         # test_update_with_expression
         city = create(DgfCity; name = "t", point = Point(1, 1))
         update!(filter(cities; id = city.id); point = Translate(:point, 1, 1))

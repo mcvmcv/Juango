@@ -1154,6 +1154,10 @@ Base.@nospecializeinfer function fetch_here(@nospecialize(qs::QuerySet))
                     if r !== nothing && !occursin("__", rel)
                         rr = find_reverse(typeof(parent), rel)
                         rr === nothing || rr[3].kind !== :fk || ((getfield(r, :_cache)::Dict{Symbol,Any})[rr[3].name] = parent)
+                        # through a forward one-to-one: the object points back too (style.pool_1.style: no query, #273)
+                        ff = findfield(modelmeta(typeof(parent)), Symbol(rel))
+                        ff !== nothing && ff.kind === :fk && ff.one_to_one && ff.name === Symbol(rel) &&
+                            ((getfield(r, :_cache)::Dict{Symbol,Any})[reverse_name(ff)] = PrefetchedList(Any[parent]))
                     end
                 elseif pf === nothing && find_generic(foreign_objects(typeof(parent)), path[end]) !== nothing
                     r === nothing || ((getfield(parent, :_cache)::Dict{Symbol,Any})[path[end]] = r)      # a ForeignObject's target

@@ -177,11 +177,13 @@ function deserialize_one(d::AbstractDict; ignorenonexistent::Union{Nothing,Bool}
         throw(DeserializationError("Invalid model identifier: '$label'"))
     end
     fs = get(d, "fields", Dict{String,Any}())
-    if ignorenonexistent === false                            # a field the model doesn't have is an error, as Django's
+    if ignorenonexistent !== true                             # a field the model doesn't have is an error, as Django's
         known = Set(vcat([string(f.name) for f in all_fields(T)], [string(attname(f)) for f in all_fields(T)],
-                         [string(f.name) for f in modelmeta(concrete_model(T)).m2m]))
+                         [string(f.name) for f in modelmeta(concrete_model(T)).m2m],
+                         natural_pk(T) ? String[] : ["id"]))                   # (the implicit id is a field too, as Django's)
         for k in keys(fs)
-            string(k) in known || throw(DeserializationError("$(nameof(T)) has no field named '$k'"))
+            string(k) in known || throw(DeserializationError("$(nameof(T)) has no field named '$k' (a fixture written before " *
+                                                             "the field was renamed or removed? ignorenonexistent = true skips it)"))
         end
     end
     data = Dict{Symbol,Any}()
@@ -455,9 +457,8 @@ end
 
 Load fixture files (paths, or names found in `fixture_dirs()`: `\"initial_data\"` finds
 `initial_data.json`, `.jsonl`, `.yaml`, `.yml` or `.xml`, or one of those gzipped (`.json.gz`); one name in two
-formats in one directory is an error) in one transaction; returns the number of objects. `ignorenonexistent = true` skips fields and models the
-fixture names that don't exist (Django's `--ignorenonexistent`), `false` refuses them; by default an unknown field is
-skipped and an unknown model refused. Objects with a primary key replace the row with
+formats in one directory is an error) in one transaction; returns the number of objects. An unknown field or model is refused (a
+`DeserializationError`, as Django's); `ignorenonexistent = true` skips them instead (Django's `--ignorenonexistent`). Objects with a primary key replace the row with
 that key. `exclude` skips apps or `"app.Model"`s (Django's `--exclude`). On PostgreSQL the id sequences of
 the models loaded move past the loaded ids, so new objects don't collide with them.
 `database` loads into that database (else the current one), with `name.<database>.json` files too, and only

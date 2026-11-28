@@ -184,11 +184,11 @@ end
     # test_import_loop: references that never settle fail collectstatic
     _, _, err, e = dsf_collect(Dict("foo.css" => "@import url(\"bar.css\")\n", "bar.css" => "@import url(\"foo.css\")\n"))
     @test e isa CommandError && occursin("Max post-process passes exceeded", e.msg) && err == "Post-processing 'bar.css, foo.css' failed!\n\n"
-    # test_post_processing_failure: a reference to a missing file (#293: an error only with STATICFILES_STRICT_REFERENCES)
-    _, P2, err, e = dsf_collect(Dict("faulty.css" => "@import url(\"missing.css\");\n"); STATICFILES_STRICT_REFERENCES = true)
-    @test e isa CommandError && occursin("The file 'missing.css' could not be found", e.msg) && err == "Post-processing 'faulty.css' failed!\n\n"
+    # test_post_processing_failure: a reference to a missing file is an error, as Django's
     _, P2, err, e = dsf_collect(Dict("faulty.css" => "@import url(\"missing.css\");\n"))
-    @test_broken e isa CommandError                                    # (Django's default; Juango keeps the reference and warns, #293)
+    @test e isa CommandError && occursin("The file 'missing.css' could not be found", e.msg) && err == "Post-processing 'faulty.css' failed!\n\n"
+    # (with STATICFILES_STRICT_REFERENCES = false: the reference is kept, with a warning)
+    _, P2, err, e = dsf_collect(Dict("faulty.css" => "@import url(\"missing.css\");\n"); STATICFILES_STRICT_REFERENCES = false)
     @test e === nothing && haskey(P2, "faulty.css")
     # not translated: the hashes' literal values (Juango's are SHA-256), manifest_strict and manifest_hash, JS module
     # import aggregation (off by default in Django too), custom storages' read/save_manifest, file permissions,

@@ -136,9 +136,10 @@ dut_words(t, n, tr = nothing; html = false) = Juango.truncate_words(t, n; trunca
                                  ("你好", "你好", true), ("İstanbul", "istanbul", true))
         @test Juango.slugify(value; allow_unicode = uni) == output
     end
-    # (Django's default drops the other non-ASCII letters: #310)
-    @test_broken Juango.slugify("spam & ıçüş") == "spam-cus"
-    @test_broken Juango.slugify("你好") == ""
+    # (the default is ASCII only: the other non-ASCII letters are dropped, as Django's)
+    @test Juango.slugify("spam & ıçüş") == "spam-cus"
+    @test Juango.slugify("你好") == ""
+    @test Juango.slugify("İstanbul") == "istanbul" && Juango.slugify("Héllo, Wörld") == "hello-world"
     # test_unescape_string_literal / _invalid_value
     for (value, output) in (("\"abc\"", "abc"), ("'abc'", "abc"), ("\"a \"bc\"\"", "a \"bc\""), ("''ab' c'", "'ab' c"))
         @test Juango.unescape_string_literal(value) == output

@@ -93,7 +93,8 @@ function rewrite_static(content::String, name::String, lookup; strict::Bool = fa
                      replace(normpath(joinpath(isempty(dir) ? "." : dir, URIs.unescapeuri(path_only))), '\\' => '/')
             h = lookup(target)
             if h === nothing
-                strict && throw(MissingStaticReference(name, "The file '$target' could not be found ('$name' contains this reference '$matched')."))
+                strict && throw(MissingStaticReference(name, "The file '$target' could not be found ('$name' contains this reference '$matched'). " *
+                                                       "Fix the reference, or set STATICFILES_STRICT_REFERENCES = false to keep it as it is."))
                 @warn "collectstatic: '$name' refers to '$target', which isn't a static file; left as it is."
                 keep(); continue
             end
@@ -115,12 +116,13 @@ rewrite_css(content::String, name::String, hashed::Dict{String,String}) = rewrit
 Add hashed copies of the collected files in `root` and write the manifest (called by `collectstatic`), as
 Django's ManifestStaticFilesStorage: other files are hashed as they are; CSS and JS have their references
 rewritten first, in passes until the names settle (`STATICFILES_MAX_POST_PROCESS_PASSES`, 5: more is an
-error, a reference loop). `STATICFILES_STRICT_REFERENCES = true` makes a reference to a missing file an
-error, as Django's; by default it's left as it is, with a warning.
+error, a reference loop). A reference to a missing file (a `url()`, `@import` or `sourceMappingURL`) is an error,
+as Django's; with `STATICFILES_STRICT_REFERENCES = false` it's left as it is, with a warning (vendored files with a
+stale source map).
 """
 function post_process_manifest!(root::AbstractString, names::Vector{String})
     hashed = Dict{String,String}()
-    strict = get(settings, :STATICFILES_STRICT_REFERENCES, false) === true
+    strict = get(settings, :STATICFILES_STRICT_REFERENCES, true) !== false
     adj = sort([n for n in names if adjustable(n)])
     nameset = Set(names)
     for n in names

@@ -76,17 +76,18 @@ dfr_fx(sub = "fixtures") = joinpath(DFR_DIR, sub)
         a = create(DfrAnimal; name = "Platypus", latin_name = "Ornithorhynchus anatinus", count = 2, weight = 2.2)
         @test a.id > 1
     end
-    # test_loaddata_not_found_fields_not_ignore (with ignorenonexistent = false; Juango's default skips an unknown field: #284)
+    # test_loaddata_not_found_fields_not_ignore: refused by default, as Django's (and with ignorenonexistent = false)
     for fx in ("sequence_extra", "sequence_extra_jsonl", "sequence_extra_yaml")
         port_block() do
+            @test_throws Juango.DeserializationError loaddata(fx)
             @test_throws Juango.DeserializationError loaddata(fx; ignorenonexistent = false)
         end
     end
-    # (an unknown model is refused by default too; an unknown field alone isn't: #284)
+    # (an unknown field alone is refused too, saying which)
     port_block() do
-        @test_throws Juango.DeserializationError loaddata("sequence_extra")
         js = """[{"pk": 1, "model": "fixtures_regress.dfranimal", "fields": {"name": "x", "extra_name": "y", "latin_name": "z", "count": 1, "weight": 1.0}}]"""
-        @test_broken (try Juango.deserialize(:json, js); false catch e; e isa Juango.DeserializationError end)
+        @test (try Juango.deserialize(:json, js); false catch e; e isa Juango.DeserializationError && occursin("extra_name", sprint(showerror, e)) end)
+        @test length(collect(Juango.deserialize(:json, js; ignorenonexistent = true))) == 1
     end
     # test_loaddata_not_found_fields_ignore / ..._xml / ..._jsonl / ..._yaml
     for (fx, name) in (("sequence_extra", "Lion"), ("sequence_extra_xml", "Wolf"), ("sequence_extra_jsonl", "Eagle"), ("sequence_extra_yaml", "Cat"))

@@ -313,17 +313,17 @@ end
     has(M, o) = exists(filter(M; pk = o.pk))
     port_block() do                                                   # test_delete_tenant_by_pk: cascades through both keys
         s = setup()
-        @test_broken delete!(filter(T; pk = s.t1.pk)) == 3          # (Juango counts the model's own rows: #285)
+        @test delete!(filter(T; pk = s.t1.pk)) == (total = 3, counts = Dict("composite_pk.CpkTenant" => 1, "composite_pk.CpkUser" => 1, "composite_pk.CpkComment" => 1))
         @test !has(T, s.t1) && has(T, s.t2) && !has(U, s.u1) && has(U, s.u2) && !has(C, s.c1) && has(C, s.c2) && has(C, s.c3)
     end
     port_block() do                                                   # test_delete_user_by_pk: and the ForeignObject's comments
         s = setup()
-        @test_broken delete!(filter(U; pk = s.u1.pk)) == 2          # (#285)
+        @test delete!(filter(U; pk = s.u1.pk)).total == 2
         @test !has(U, s.u1) && has(U, s.u2) && !has(C, s.c1) && has(C, s.c2) && has(C, s.c3)
     end
     port_block() do                                                   # test_delete_comments_by_user
         s = setup()
-        @test delete!(filter(C; user = s.u2)) == 2
+        @test delete!(filter(C; user = s.u2)).total == 2
         @test has(C, s.c1) && !has(C, s.c2) && !has(C, s.c3)
     end
     # test_delete_without_pk

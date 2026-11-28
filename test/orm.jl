@@ -92,7 +92,7 @@
     n_before = count(Article)
     delete!(bob)                                                        # CASCADE
     @test count(Article) == n_before - 1
-    @test delete!(filter(Tag; label = "t")) == 1
+    @test delete!(filter(Tag; label = "t")).total == 1 && delete!(filter(Tag; label = "nope")) == (total = 0, counts = Dict{String,Int}())
 
     # transactions
     try
@@ -164,7 +164,7 @@ end
         @test fetch(acount(filter(Author; name = "Async Tx"))) == 1
         @test length(collect(aiterator(filter(Author; name = "Async Tx")))) == 1
     end
-    @test fetch(adelete!(filter(Author; name__startswith = "Async "))) >= 2
+    @test fetch(adelete!(filter(Author; name__startswith = "Async "))).total >= 2
     add = sync_to_async((x, y) -> x + y)
     @test fetch(add(2, 3)) == 5
     @test Juango.to_response(run_async(() -> "from a task")).body == Vector{UInt8}("from a task")
@@ -954,13 +954,17 @@ end
 
             ranked = collect(order_by(annotate(objects(City); d = Distance(:location, near)), "d"))
             @test [c.name for c in ranked] == ["Wellington", "Christchurch", "Auckland"]
-            @test 400_000 < ranked[3].d < 500_000                       # metres, Wellington-Auckland ~495 km
-            @test 3e10 < first(annotate(objects(Region); a = Area(:area))).a < 6e10
+            @test ranked[3].d isa D && 400_000 < ranked[3].d.m < 500_000  # Wellington-Auckland ~495 km (a D, #306)
+            @test D(km = 400) < ranked[3].d < D(km = 500) && ranked[3].d.unit == "m"
+            @test_throws ArgumentError ranked[3].d < 500_000              # (a bare number: which unit? said loudly)
+            @test_throws ArgumentError ranked[3].d == 5
+            @test JSON.parse(JSON.json(Dict("d" => D(km = 2))))["d"] == 2000.0   # (in JSON: metres)
+            @test 3e10 < first(annotate(objects(Region); a = Area(:area))).a.sq_m < 6e10
             @test JSON.parse(first(annotate(filter(City; name = "Auckland"); g = AsGeoJSON(:location))).g)["type"] == "Point"
 
             create(Route; name = "SH1", path = LineString([(174.7762, -41.2865), (174.7633, -36.8485)]))
             r = get(Route; name = "SH1")
-            @test r.path isa LineString && 490_000 < first(annotate(objects(Route); l = GeoLength(:path))).l < 500_000
+            @test r.path isa LineString && 490_000 < first(annotate(objects(Route); l = GeoLength(:path))).l.m < 500_000
             @test [x.name for x in filter(Route; path__distance_lte = (Point(174.77, -40.0), D(km = 20)))] == ["SH1"]
 
             fc = geojson(order_by(objects(City), "name"); geometry = :location)

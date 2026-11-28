@@ -82,6 +82,12 @@ end
 "An expression that converts its own values (`convert_result(e, v)`; GIS functions give geometries, numbers, text)."
 abstract type ConvertedExpression <: Expression end
 function convert_result end
+"A converted expression's value for model `T` (a GIS measurement's unit depends on its field)."
+convert_result(e, v, @nospecialize(T)) = convert_result(e, v)
+"A GIS measurement through a generic function (Length of a geometry field), or nothing (gis.jl)."
+geometry_measure_result(@nospecialize(T), e, v) = nothing
+"Whether an expression gives a GIS measure (gis.jl)."
+is_measure(e) = false
 "The SQL of `Length(:path)` of a geometry field (gis.jl)."
 function geometry_length_sql end
 "An update's expression for a geometry field, in the field's SRID (gis.jl: ST_Transform when its SRID differs)."
@@ -1656,7 +1662,11 @@ Base.@nospecializeinfer function typed_output(@nospecialize(T), @nospecialize(e)
 end
 Base.@nospecializeinfer function expr_value(@nospecialize(T), e, v, of::Union{Nothing,Field})
     v === nothing && return nothing
-    e isa ConvertedExpression && return convert_result(e, v)
+    e isa ConvertedExpression && return convert_result(e, v, T)
+    e isa Func && e.name === :length && (r = geometry_measure_result(T, e, v)) !== nothing && return r
+    # Sum, Min, Max, Avg of a GIS measurement: a measure too (Django's output field carries over)
+    e isa Aggregate && e.func in ("SUM", "MIN", "MAX", "AVG") && e.arg isa ConvertedExpression && is_measure(e.arg) &&
+        return convert_result(e.arg, v, T)
     e isa Value && (r = value_result(e.value, v)) !== nothing && return r
     e isa Union{RawSQL,ExpressionWrapper} && e.output isa Field && e.output.kind === :bool && return v isa Bool ? v : v != 0
     e isa ExpressionWrapper && e.output === nothing && return expr_value(T, e.expr, v, typed_output(T, e.expr))

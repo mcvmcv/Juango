@@ -204,11 +204,11 @@ const DGF_FIXTURES = joinpath(@__DIR__, "gis_fixtures")
             create(DgfCountryWebMercator; name = c.name, mpoly = c.t)
         end
         for c in defer(annotate(objects(DgfCountryWebMercator); area_sum = Sum(Area(:mpoly))), :mpoly)
-            @test isapprox(c.area_sum, dgf_sql("ST_Area($G)", c.mpoly); rtol = 1e-9)
+            @test c.area_sum isa A && isapprox(c.area_sum.sq_m, dgf_sql("ST_Area($G)", c.mpoly); rtol = 1e-9)   # (Sum of an A: an A)
         end
         qs = annotate(objects(DgfCountryWebMercator); area = Area(:mpoly))
         @test only(collect(filter(qs; area__lt = A(sq_km = 500000)))).name == "New Zealand"
-        @test only(collect(filter(qs; area__lt = 500000e6))).name == "New Zealand"       # (and square metres: Area is a number)
+        @test only(collect(filter(qs; area__lt = 500000e6))).name == "New Zealand"       # (and a number of square metres)
         # test_closest_point
         for c in annotate(countries; cp = ClosestPoint(:mpoly, Centroid(:mpoly)))
             @test c.cp isa Point && dgf_sql("ST_Equals(ST_Intersection($G, $G), $G)", c.mpoly, c.cp, c.cp)

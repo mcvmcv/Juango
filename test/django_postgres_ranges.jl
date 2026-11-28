@@ -211,6 +211,16 @@ end
     @test v(ValueRange(nothing, 10)) == "Ensure that the lower bound of the range is not less than 5."
 end
 
+@form DprIntsForm begin
+    ints = IntegerRangeField()
+end
+@form DprDtForm begin
+    dt = DateTimeRangeField()
+end
+@form DprIntsTextForm begin
+    ints = IntegerRangeField(widget = :text)
+end
+
 @testset "django postgres_tests test_ranges: TestFormField" begin
     msgs(f, v) = try clean(f, v); String[] catch e; e isa ValidationError || rethrow(); reduce(vcat, collect(values(e.errors)); init = String[]) end
     @test clean(IntegerRangeField(), ["1", "2"]) == ValueRange(1, 2)                                    # test_valid_integer
@@ -218,8 +228,23 @@ end
     @test clean(DateTimeRangeField(), ["01/01/2014 00:00:00", "02/02/2014 12:12:12"]) ==                # test_valid_timestamps
           ValueRange(DateTime(2014, 1, 1), DateTime(2014, 2, 2, 12, 12, 12))
     @test clean(DateRangeField(), ["01/01/2014", "02/02/2014"]) == ValueRange(Date(2014, 1, 1), Date(2014, 2, 2))   # test_valid_dates
-    # test_using_split_datetime_widget, test_datetime_form_as_table, test_rendering, TestWidget: Juango's range form
-    # fields are one text input ("lower, upper"), not Django's two (#298)
+    # test_rendering, TestWidget: two inputs, name_0 and name_1 (Django's RangeWidget), as the bounds' fields show them
+    rf = DprIntsForm()
+    h = string(as_p(rf))
+    @test occursin("<input type=\"number\" name=\"ints_0\" id=\"id_ints_0\">", h) && occursin("<input type=\"number\" name=\"ints_1\" id=\"id_ints_1\">", h)
+    @test !occursin("required", h) && occursin("for=\"id_ints_0\"", h)                      # (open at either end; the label: the lower bound)
+    df = DprDtForm(; initial = Dict(:dt => ValueRange(DateTime(2006, 1, 10, 7, 30), DateTime(2006, 2, 12, 9, 50))))
+    @test occursin("name=\"dt_0\" id=\"id_dt_0\" value=\"2006-01-10T07:30:00\"", string(as_p(df))) && occursin("value=\"2006-02-12T09:50:00\"", string(as_p(df)))
+    # (submitted as name_0 / name_1; open at one end; refused out of order)
+    bf = DprIntsForm(Dict("ints_0" => "1", "ints_1" => "5"))
+    @test is_valid(bf) && bf.cleaned_data[:ints] == ValueRange(1, 5)
+    bf = DprIntsForm(Dict("ints_0" => "", "ints_1" => "5"))
+    @test is_valid(bf) && bf.cleaned_data[:ints] == ValueRange(nothing, 5)
+    bf = DprIntsForm(Dict("ints_0" => "9", "ints_1" => "5"))
+    @test !is_valid(bf) && occursin("value=\"9\"", string(as_p(bf)))                                 # (redisplayed as sent)
+    # (widget = :text: one "lower, upper" input, as Juango's before)
+    tf = DprIntsTextForm(Dict("ints" => "1, 5"))
+    @test is_valid(tf) && tf.cleaned_data[:ints] == ValueRange(1, 5) && occursin("name=\"ints\"", string(as_p(tf)))
     @test clean(IntegerRangeField(; required = false), ["", ""]) === nothing                            # test_none
     for (F, lohi, open_, opened, bad, badmsg, two) in [
             (IntegerRangeField, ["10", "2"], ["", "0"], ValueRange(nothing, 0), "a", "Enter a whole number.", "Enter two whole numbers."),

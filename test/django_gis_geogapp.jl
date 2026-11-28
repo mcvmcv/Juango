@@ -3,7 +3,7 @@
 # julia --project=test test/django_gis_geogapp.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Not translated: test05_geography_layermapping (LayerMapping reads shapefiles through GDAL: Juango has none),
-# test_geodetic_area_raises_if_not_supported (PostGIS supports it). Juango's results are numbers (#306).
+# test_geodetic_area_raises_if_not_supported (PostGIS supports it).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 module DggModels
@@ -65,11 +65,11 @@ end
         @test all(isapprox.(ext, (-96.8016128540039, 29.7633724212646, -95.3631439208984, 32.782058715820); atol = 1e-4))
         # test_distance_function: a geography first is on the spheroid; a geometry first (4326), on a sphere
         qs = order_by(annotate(objects(DggZipcode); distance = Distance(:poly, htown.point), distance2 = Distance(htown.point, :poly)), "id")
-        @test all(isapprox.([z.distance for z in qs], [0, 4891.20, 8071.64, 9123.95]; atol = 0.01))
-        @test all(isapprox.([z.distance2 for z in qs], [0, 4899.68, 8081.30, 9115.15]; atol = 0.01))
+        @test all(isapprox.([z.distance.m for z in qs], [0, 4891.20, 8071.64, 9123.95]; atol = 0.01))
+        @test all(isapprox.([z.distance2.m for z in qs], [0, 4899.68, 8081.30, 9115.15]; atol = 0.01))
         @test get(qs; distance__lte = 0).code == "77002"
         # test_geography_area: square metres
-        a = get(annotate(objects(DggZipcode); area = Area(:poly)); code = "77002").area
+        a = get(annotate(objects(DggZipcode); area = Area(:poly)); code = "77002").area.sq_m
         @test a - a % 1000 == 5439000
     end
   end

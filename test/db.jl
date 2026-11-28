@@ -172,7 +172,7 @@ end
             error("boom")
         end
         @test !exists(filter(Author; name = "Rolled back"))
-        @test delete!(a) isa Author && count(objects(Article)) == 0
+        @test delete!(a).total >= 1 && count(objects(Article)) == 0
     finally
         configure!(DATABASE = old)
     end

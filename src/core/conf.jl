@@ -17,8 +17,9 @@ function default_settings()
         :DEBUG => true,
         :SECRET_KEY => "juango-insecure-change-me-in-production",
         :SECRET_KEY_FALLBACKS => String[],
-        # accept signed cookies made with the old, ambiguous salt (name * salt) (as Django's SIGNED_COOKIE_LEGACY_SALT_FALLBACK; its default is #282)
-        :SIGNED_COOKIE_LEGACY_SALT_FALLBACK => true,
+        # accept signed cookies made with the old, ambiguous salt (name * salt), as Django's SIGNED_COOKIE_LEGACY_SALT_FALLBACK:
+        # off by default, as Django's (that salt let a value be replayed under another cookie's name); true while migrating
+        :SIGNED_COOKIE_LEGACY_SALT_FALLBACK => false,
         # how an unnamed Meta index is named: :juango (table_columns_idx) or :django (startproject's; #281)
         :INDEX_NAMES => :juango,
         :PREPEND_WWW => false,                     # CommonMiddleware: redirect example.com to www.example.com
@@ -33,7 +34,7 @@ function default_settings()
         :TEMPLATE_DIRS => String[],
         :STATIC_URL => "/static/",
         :FORCE_SCRIPT_NAME => nothing,
-        :STATICFILES_STRICT_REFERENCES => false,             # collectstatic: a CSS/JS reference to a missing file is an error (Django's behaviour, #293)
+        :STATICFILES_STRICT_REFERENCES => true,              # collectstatic: a CSS/JS reference to a missing file is an error, as Django's (false: kept, with a warning)
         :STATICFILES_MAX_POST_PROCESS_PASSES => 5,                       # the sub-path the site is served under ("/app"), as Django's
         :STATIC_DIRS => String[],
         :EMAIL_BACKEND => :smtp,

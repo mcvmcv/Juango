@@ -11,9 +11,14 @@
 # TASKS picks the backend:  Dict("default" => Dict("backend" => :immediate))   (the default)
 #   :immediate   runs the task at once, in the caller's task (for development and small sites)
 #   :database    stores it in the juango_task table (add "juango.tasks" to INSTALLED_APPS) for
-#                `manage.jl db_worker` (or `db_worker()`) to run; arguments must be JSON-friendly
+#                `manage.jl db_worker` (or `db_worker()`) to run
 #   :dummy       stores results without running anything (for tests: `dummy_results()`)
 # Calling `send_welcome(...)` directly still just runs the function.
+#
+# As Django 6's, on every backend: arguments and return values must be JSON (strings, numbers, booleans, nothing,
+# vectors and tuples, dicts; a task gets them as JSON gives them back: a tuple as a vector, a Symbol as a string);
+# `r.return_value` throws unless the task succeeded; a `run_after` must be aware when USE_TZ is on; and a backend
+# takes only the queues in its QUEUES, `["default"]` when it has none (`[]`: any queue).
 
 # Django 6's django.tasks: a task (`TaskDef`, from `@background`) is enqueued on one of the TASKS
 # backends, each an object (`task_backends("default")`) that validates the task (`validate_task`), runs or
@@ -133,12 +138,18 @@ macro background(args...)
     end
 end
 
+"A naive `run_after` while USE_TZ is on: which time zone? Refused, as Django's."
+function check_run_after(ra)
+    ra isa DateTime && settings.USE_TZ && throw(InvalidTask("run_after must be an aware datetime."))
+    ra
+end
 """
     using_task(t; priority, queue_name, run_after, backend) -> TaskDef
 
 A copy of the task with other defaults (Django's `Task.using`), checked against its backend.
 """
 function using_task(t::TaskDef; priority = nothing, queue_name = nothing, run_after = nothing, backend = nothing)
+    check_run_after(run_after)
     p = priority === nothing ? t.priority : check_priority(priority)
     n = TaskDef(t.f, t.name, something(queue_name === nothing ? nothing : string(queue_name), t.queue_name), p,
                 something(backend === nothing ? nothing : string(backend), t.backend), t.takes_context,
@@ -200,11 +211,35 @@ Base.copy(r::TaskResult) = TaskResult((f === :args || f === :kwargs || f === :er
                                       for f in fieldnames(TaskResult))...)
 function Base.getproperty(r::TaskResult, s::Symbol)
     s === :is_finished && return getfield(r, :status) in (:failed, :successful)
+    # (only a successful task has one, as Django's: a task that returned nothing isn't one that failed)
+    if s === :return_value
+        st = getfield(r, :status)
+        st === :successful && return getfield(r, :return_value)
+        throw(ArgumentError(st === :failed ? "Task failed" : "Task has not finished yet"))
+    end
     s === :attempts && return length(getfield(r, :worker_ids))
     getfield(r, s)
 end
+"""
+    normalize_json(x)
+
+`x` as JSON gives it back (Django's `normalize_json`): strings, numbers, booleans and `nothing` as they are, a Symbol as
+a string, vectors and tuples as `Vector{Any}`, dicts and NamedTuples as `Dict{String,Any}`; anything else is refused
+("Unsupported type"), so a task's arguments and result survive any backend.
+"""
+normalize_json(x::Union{AbstractString,Bool,Nothing}) = x isa AbstractString ? String(x) : x
+normalize_json(x::Union{Integer,AbstractFloat}) = x
+normalize_json(x::Symbol) = String(x)
+normalize_json(x::Union{AbstractVector,Tuple}) = Any[normalize_json(v) for v in x]
+normalize_json(x::AbstractDict) = Dict{String,Any}(json_key(k) => normalize_json(v) for (k, v) in x)
+normalize_json(x::NamedTuple) = Dict{String,Any}(String(k) => normalize_json(v) for (k, v) in pairs(x))
+normalize_json(x) = throw(ArgumentError("Unsupported type: $(typeof(x)) (a task's arguments and return value must be JSON: " *
+                                        "strings, numbers, booleans, nothing, vectors and dicts)"))
+json_key(k::Union{AbstractString,Symbol}) = String(k)
+json_key(k::Union{Integer,AbstractFloat,Bool}) = string(k)
+json_key(k) = throw(ArgumentError("Unsupported type: $(typeof(k)) as a JSON object key"))
 new_result(t::TaskDef, args, kwargs, b) =
-    TaskResult(random_string(32), t, collect(Any, args), Dict{String,Any}(string(k) => v for (k, v) in kwargs), t.queue_name,
+    TaskResult(random_string(32), t, normalize_json(collect(Any, args)), normalize_json(Dict{String,Any}(string(k) => v for (k, v) in kwargs)), t.queue_name,
                t.priority, backend_alias(b), :ready, nothing, t.run_after, nothing, nothing, nothing, nothing, "", TaskError[], String[])
 
 "What a task with `takes_context = true` gets first: its result (`context.task_result`) and `context.attempt`."
@@ -266,8 +301,8 @@ supports_defer(::Union{DummyBackend,DatabaseTaskBackend}) = true
 supports_get_result(::DatabaseTaskBackend) = true
 
 task_param(params, k) = get(params, uppercase(k), get(params, lowercase(k), nothing))
-# (no QUEUES: any queue, as Juango has always taken; Django's default is ["default"])
-backend_queues(params) = (q = task_param(params, "queues"); q === nothing ? String[] : String[string(x) for x in q])
+# (no QUEUES: only "default", as Django's; an empty QUEUES: any queue)
+backend_queues(params) = (q = task_param(params, "queues"); q === nothing ? String[DEFAULT_TASK_QUEUE_NAME] : String[string(x) for x in q])
 backend_options(params) = (o = task_param(params, "options"); o === nothing ? Dict{String,Any}() : Dict{String,Any}(string(k) => v for (k, v) in o))
 
 const BACKEND_NAMES = Dict{String,Any}("immediate" => ImmediateBackend, "dummy" => DummyBackend, "database" => DatabaseTaskBackend,
@@ -314,7 +349,7 @@ function validate_task(b::TaskBackend, t::TaskDef)
     supports_priority(b) || t.priority == DEFAULT_TASK_PRIORITY || throw(InvalidTask("Backend does not support setting priority of tasks."))
     check_priority(t.priority)
     supports_defer(b) || t.run_after === nothing || throw(InvalidTask("Backend does not support run_after."))
-    # (a naive run_after with USE_TZ is taken as local time, where Django refuses it: #301)
+    check_run_after(t.run_after)
     isempty(b.queues) || t.queue_name in b.queues || throw(InvalidTask("Queue '$(t.queue_name)' is not valid for backend."))
     nothing
 end
@@ -335,8 +370,9 @@ function run_task!(r::TaskResult, worker = "")
     send(task_started, Nothing; task_result = r)
     try
         kw = (Symbol(k) => v for (k, v) in r.kwargs)
-        r.return_value = t.takes_context ? Base.invokelatest(t.f, TaskContext(r), r.args...; kw...) :
-                                           Base.invokelatest(t.f, r.args...; kw...)
+        # (a result that isn't JSON fails the task, as Django's: a worker couldn't store it)
+        r.return_value = normalize_json(t.takes_context ? Base.invokelatest(t.f, TaskContext(r), r.args...; kw...) :
+                                                          Base.invokelatest(t.f, r.args...; kw...))
         r.status = :successful
         r.finished_at = timezone_now()
         log!("juango.tasks", :info, "Task id=$(r.id) path=$(t.module_path) state=SUCCESSFUL")
@@ -401,6 +437,7 @@ Hand a task to its backend. `run_after` (a DateTime) delays it (database backend
 `priority` (higher first) and `queue_name` override the task's own (as `using_task`).
 """
 function enqueue(t::TaskDef, args...; run_after = nothing, priority = nothing, queue_name = nothing, kw...)
+    check_run_after(run_after)
     (run_after === nothing && priority === nothing && queue_name === nothing) ||
         (t = TaskDef(t.f, t.name, something(queue_name === nothing ? nothing : string(queue_name), t.queue_name),
                      priority === nothing ? t.priority : check_priority(priority), t.backend, t.takes_context,
@@ -510,7 +547,7 @@ function db_worker(; queues = nothing, max_tasks = nothing, sleep_seconds = 1.0,
         r = run_task!(record_result(rec), worker)
         rec.status = string(r.status)
         rec.finished_at = timezone_now()
-        rec.return_value = r.status === :successful ? (try JSON.json(r.return_value) catch; JSON.json(string(r.return_value)) end) : ""
+        rec.return_value = r.status === :successful ? JSON.json(r.return_value) : ""      # (JSON already: run_task! checked it)
         rec.error = r.error
         save!(rec)
         n += 1

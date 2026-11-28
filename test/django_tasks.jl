@@ -7,8 +7,8 @@
 # apart), pickling (Julia has no pickle; a task is found by name), SystemExit (Julia's exit() ends the process),
 # test_complex_exception (Python's exception-in-exception repr), the custom Task classes with extra fields
 # (task_class; Julia structs can't be subclassed), test_name (a task's name is its registry key, Module.function).
-# Django's stricter defaults are question #301: test_enqueue_with_invalid_argument, test_complex_return_value,
-# test_naive_datetime and return_value raising before a task succeeds are @test_broken.
+# Django 6's stricter defaults are Juango's too (#301): JSON arguments and results, return_value raising until a task
+# succeeds, aware run_after with USE_TZ, and QUEUES = ["default"] when a backend has none.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 @background function dtk_noop(args...; kwargs...)
@@ -19,6 +19,9 @@ end
 end
 @background function dtk_meaning_of_life()
     42
+end
+@background function dtk_complex_return_value()
+    x -> x                                                    # (not JSON: Django's returns a lambda)
 end
 @background function dtk_failing_value_error()
     throw(ArgumentError("This Task failed due to ValueError"))
@@ -77,7 +80,9 @@ DtkCustomBackendNoEnqueue(alias, params::AbstractDict) = DtkCustomBackendNoEnque
         @test r.status == TaskResultStatus.READY
         @test r.task == dtk_noop && r.args == [] && isempty(r.kwargs)
         @test default_task_backend().results == [r]
-        @test_broken dtk_throws(() -> enqueue(dtk_noop, now()), Exception, "Unsupported type")   # test_enqueue_with_invalid_argument (#301)
+        @test dtk_throws(() -> enqueue(dtk_noop, now()), ArgumentError, "Unsupported type")      # test_enqueue_with_invalid_argument
+        r = enqueue(dtk_noop, (1, :a); k = Dict(:x => [1, 2]))                            # (args as JSON gives them back)
+        @test r.args == [[1, "a"]] && r.kwargs == Dict("k" => Dict("x" => [1, 2]))
 
         @test dtk_noop.priority == 0                                                       # test_using_priority
         @test using_task(dtk_noop; priority = 1).priority == 1 && dtk_noop.priority == 0
@@ -94,7 +99,8 @@ DtkCustomBackendNoEnqueue(alias, params::AbstractDict) = DtkCustomBackendNoEnque
         @test rt.run_after == t && pt.priority == 10 && pt.run_after == t && rt.priority == 0
         r = enqueue(dtk_noop)                                                              # test_refresh_result
         @test Juango.refresh!(copy(r)) == r
-        @test_broken dtk_throws(() -> using_task(dtk_noop; run_after = now()), InvalidTask, "run_after must be an aware datetime.")  # test_naive_datetime (#301)
+        @test dtk_throws(() -> using_task(dtk_noop; run_after = now()), InvalidTask, "run_after must be an aware datetime.")  # test_naive_datetime
+        @test dtk_throws(() -> enqueue(dtk_noop; run_after = now()), InvalidTask, "run_after must be an aware datetime.")
         msg = "priority must be a whole number between $TASK_MIN_PRIORITY and $TASK_MAX_PRIORITY."  # test_invalid_priority
         for p in (-101, 101, 3.1)
             @test dtk_throws(() -> using_task(dtk_noop; priority = p), InvalidTask, msg)
@@ -102,6 +108,10 @@ DtkCustomBackendNoEnqueue(alias, params::AbstractDict) = DtkCustomBackendNoEnque
         @test all(p -> using_task(dtk_noop; priority = p).priority == p, (100, -100, 0))
         @test dtk_throws(() -> using_task(dtk_noop; queue_name = "queue-2"), InvalidTask, "Queue 'queue-2' is not valid for backend.")  # test_unknown_queue_name
         @test using_task(dtk_noop; queue_name = "queue-2", backend = "immediate").queue_name == "queue-2"   # (QUEUES = []: any)
+        override_settings(TASKS = Dict("default" => Dict("BACKEND" => :dummy))) do                # (no QUEUES: only "default")
+            @test task_backends("default").queues == ["default"]
+            @test dtk_throws(() -> using_task(dtk_noop; queue_name = "queue-2"), InvalidTask, "Queue 'queue-2' is not valid for backend.")
+        end
         @test call_task(dtk_meaning_of_life) == 42                                         # test_call_task
 
         r = enqueue(default_task_backend(), dtk_noop, Any[], Dict{String,Any}())          # test_get_result
@@ -145,7 +155,7 @@ end
         errs = [l for l in logs if l.level >= Juango.log_level(:error)]
         @test length(errs) == 1 && errs[1].exception !== nothing && occursin("This Task failed due to ValueError", sprint(showerror, errs[1].exception[1]))
         @test r.status == TaskResultStatus.FAILED && r.is_finished
-        @test_broken dtk_throws(() -> r.return_value, Exception, "Task failed")            # (#301)
+        @test dtk_throws(() -> r.return_value, ArgumentError, "Task failed")
         @test r.started_at !== nothing && r.last_attempted_at !== nothing && r.finished_at !== nothing && r.finished_at >= r.started_at
         @test exception_class(r.errors[1]) === ArgumentError
         @test occursin("ArgumentError: This Task failed due to ValueError", r.errors[1].traceback)
@@ -153,7 +163,11 @@ end
 
         logs, _ = dtk_logs(() -> @test_throws InterruptException enqueue(default_task_backend(), dtk_failing_interrupt, Any[], Dict{String,Any}()))  # test_throws_keyboard_interrupt
         @test !any(l -> l.level >= Juango.log_level(:error), logs)
-        @test_broken false                                                                 # test_complex_return_value (#301)
+        logs, r = dtk_logs(() -> enqueue(dtk_complex_return_value))                       # test_complex_return_value
+        @test any(l -> l.level >= Juango.log_level(:error), logs) && r.status == TaskResultStatus.FAILED
+        @test r.started_at !== nothing && r.last_attempted_at !== nothing && r.finished_at !== nothing && r.finished_at >= r.started_at
+        @test getfield(r, :return_value) === nothing && exception_class(r.errors[1]) === ArgumentError
+        @test occursin("Unsupported type", r.errors[1].traceback)
         r = enqueue(default_task_backend(), dtk_meaning_of_life, Any[], Dict{String,Any}())  # test_result
         @test r.status == TaskResultStatus.SUCCESSFUL && r.return_value == 42
         @test dtk_throws(() -> get_result(default_task_backend(), "123"), ArgumentError,   # test_cannot_get_result
@@ -196,7 +210,7 @@ end
         r = enqueue(dtk_noop, 1; two = 3)                                                  # test_enqueue_task
         @test r.status == TaskResultStatus.READY && !r.is_finished
         @test r.started_at === nothing && r.last_attempted_at === nothing && r.finished_at === nothing
-        @test_broken dtk_throws(() -> r.return_value, Exception, "Task has not finished yet")   # (#301)
+        @test dtk_throws(() -> r.return_value, ArgumentError, "Task has not finished yet")
         @test r.task == dtk_noop && r.args == [1] && r.kwargs == Dict("two" => 3) && r.attempts == 0 && r in b.results
         r = enqueue(b, dtk_noop, Any[], Dict{String,Any}())                               # test_get_result
         @test get_result(b, r.id) == r

@@ -433,8 +433,32 @@ Base.:*(::A, ::A) = throw(ArgumentError("A must be multiplied with a number"))
 Base.iszero(x::Measure) = iszero(standard(x))
 Base.:+(::T, ::Any) where {T<:Measure} = throw(ArgumentError("$(nameof(T)) must be added with $(nameof(T))"))
 Base.:-(::T, ::Any) where {T<:Measure} = throw(ArgumentError("$(nameof(T)) must be subtracted from $(nameof(T))"))
+Base.:+(::Real, ::T) where {T<:Measure} = throw(ArgumentError("$(nameof(T)) must be added with $(nameof(T))"))
+Base.:-(::Real, ::T) where {T<:Measure} = throw(ArgumentError("$(nameof(T)) must be subtracted from $(nameof(T))"))
+# A measure isn't a number (#306): compared with one, which unit would the number be in? Say so, loudly.
+measure_number_error(::Type{T}, n) where {T<:Measure} =
+    throw(ArgumentError("a $(nameof(T)) compares only with a $(nameof(T)): write $(nameof(T))($(standard_unit(T)) = $n), " *
+                        "or compare a number in a unit, x.$(standard_unit(T))"))
+Base.isless(::T, n::Real) where {T<:Measure} = measure_number_error(T, n)
+Base.isless(n::Real, ::T) where {T<:Measure} = measure_number_error(T, n)
+Base.:(==)(::T, n::Number) where {T<:Measure} = measure_number_error(T, n)
+Base.:(==)(n::Number, ::T) where {T<:Measure} = measure_number_error(T, n)
+Base.isapprox(a::T, b::T; kw...) where {T<:Measure} = isapprox(standard(a), standard(b); kw...)
+# in JSON (JsonResponse, values() of an annotation): a number in its standard unit, metres or square metres
+JSON.lower(x::Measure) = standard(x)
 
 meters(d::D) = d.m
+"""
+The name of the distance unit `factor` metres long (an SRID's unit: `"m"`, `"survey_ft"`, `"ft"`), as D knows it;
+`"m"` when it isn't one.
+"""
+function distance_unit_name(factor::Real)
+    isapprox(factor, 1.0; rtol = 1e-9) && return "m"
+    names = sort!([k for (k, v) in DISTANCE_UNITS if isapprox(v, factor; rtol = 1e-9)]; by = k -> (length(k), k))
+    isempty(names) ? "m" : names[1]
+end
+"A measurement's SQL in metres (`power` 2: square metres), from an SRID's units `factor` metres long."
+measure_scale_sql(sql, factor, power = 1) = factor == 1 ? sql : "($sql * $(geo_literal(Float64(factor)^power)))"
 # a measure as a query parameter: its standard unit (`filter(qs; area__lt = A(sq_km = 5))` against square metres)
 adapt_param(::DatabaseBackend, x::Measure) = standard(x)
 meters(x::Real) = Float64(x)
@@ -571,7 +595,8 @@ function spatial_lookup(c::SQLCompiler, f::Field, col, lookup, value)
     end
     lookup == "geom_type" && return "GeometryType($(as_geom(f, col))) = ?", Any[uppercase(string(value))]
     # (geometry, distance[, "spheroid"]): the distance a D, a number in the field's units (metres when it's geodetic),
-    # or an expression (F(:radius) * 2); the geometry anything geom_rhs takes
+    # or an expression (F(:radius) * 2); the geometry anything geom_rhs takes. dwithin on a geodetic geometry field
+    # (not geography) takes a number or an expression in its units, degrees, as Django's; a D there is metres (#307)
     if lookup in ("distance_lt", "distance_lte", "distance_gt", "distance_gte", "dwithin")
         (value isa Tuple && length(value) in (2, 3, 4)) || throw(ArgumentError("2, 3, or 4-element tuple required for '$lookup' lookup."))
         length(value) == 4 && value[4] != "spheroid" &&
@@ -592,7 +617,8 @@ function spatial_lookup(c::SQLCompiler, f::Field, col, lookup, value)
         end
         ps = vcat(ps, dps)
         if lookup == "dwithin"
-            return (geodetic ? "ST_DWithin(CAST($col AS geography), CAST($g AS geography), $dsql)" : "ST_DWithin($col, $g, $dsql)"), ps
+            metres = geog || (geodetic && d isa D)
+            return (metres ? "ST_DWithin(CAST($col AS geography), CAST($g AS geography), $dsql)" : "ST_DWithin($col, $g, $dsql)"), ps
         end
         op = Dict("distance_lt" => "<", "distance_lte" => "<=", "distance_gt" => ">", "distance_gte" => ">=")[lookup]
         lhs = geog ? "ST_Distance($col, CAST($g AS geography))" :
@@ -624,7 +650,7 @@ end
 
 A PostGIS function `func` of the geometric arguments `geoms` (field names, geometries, GIS functions) and then
 `params` (numbers, put in the SQL as literals; or expressions). `output`: `:geometry`, `:float`, `:int`, `:text`,
-`:bool`, `:bytes`. `srid`: the result's SRID when it isn't the first argument's (Transform's, FromWKT's).
+`:bool`, `:bytes`, `:distance` (a `D`), `:area` (an `A`). `srid`: the result's SRID when it isn't the first argument's (Transform's, FromWKT's).
 """
 struct GeoFunc <: ConvertedExpression
     name::String
@@ -703,9 +729,11 @@ function compile_expr(c::SQLCompiler, e::GeoFunc)
             geog && return "ST_Distance(CAST($(sqls[1]) AS geography), CAST($(sqls[2]) AS geography)$(sph === false ? ", false" : ""))", ps
             geodetic && return (sph === true ? "ST_DistanceSpheroid($(sqls[1]), $(sqls[2]), $WGS84_SPHEROID)" :
                                 "ST_DistanceSphere($(sqls[1]), $(sqls[2]))"), ps
-            return "ST_Distance($(sqls[1]), $(sqls[2]))", ps
+            return measure_scale_sql("ST_Distance($(sqls[1]), $(sqls[2]))", srid_factor(srid)), ps
         end
-        return (geodetic ? "$(e.func)(CAST($(sqls[1]) AS geography))" : "$(e.func)($(sqls[1]))"), ps
+        # (a projected SRID's units as metres: the result is a D or an A, #306)
+        return (geodetic ? "$(e.func)(CAST($(sqls[1]) AS geography))" :
+                measure_scale_sql("$(e.func)($(sqls[1]))", srid_factor(srid), e.func == "ST_Area" ? 2 : 1)), ps
     end
     if e.func == "ST_AsGML"                                   # (the version comes first)
         return "ST_AsGML($(sqls[2]), $(sqls[1]), $(sqls[3]))", ps
@@ -734,7 +762,10 @@ function geometry_expr_sql(c::SQLCompiler, f::Field, v, sql)
     s === nothing || s == geo_spec(f)[2] ? sql : "ST_Transform($sql, $(geo_spec(f)[2]))"
 end
 value_result(x::Geometry, v) = v isa Geometry ? v : decode_geometry(string(v); srid = x.srid)
-geometry_length_sql(f::Field, sql) = is_geodetic(f) ? "ST_Length(CAST($sql AS geography))" : "ST_Length($sql)"
+geometry_length_sql(f::Field, sql) = is_geodetic(f) ? "ST_Length(CAST($sql AS geography))" :
+    measure_scale_sql("ST_Length($sql)", srid_factor(geo_spec(f)[2]))
+"The metres in one of an SRID's units (1 when it's unknown)."
+srid_factor(srid) = srid === nothing ? 1.0 : srid_info(srid)[2]
 
 "Literal SQL among a GIS function's arguments."
 struct SQLFragment
@@ -743,6 +774,8 @@ end
 
 function convert_result(e::GeoFunc, v)
     o = e.output
+    o === :distance && return D(v isa Real ? Float64(v) : parse(Float64, string(v)), "m")
+    o === :area && return A(v isa Real ? Float64(v) : parse(Float64, string(v)), "sq_m")
     o === :geometry && return v isa Geometry ? v : v isa AbstractString ?
         (occursin(r"^[0-9A-Fa-f]+$", v) ? parse_wkb(v; srid = 0) : parse_wkt(v; srid = 0)) : parse_wkb(Vector{UInt8}(v); srid = 0)
     o === :float && return v isa Real ? Float64(v) : parse(Float64, string(v))
@@ -751,6 +784,37 @@ function convert_result(e::GeoFunc, v)
     o === :bytes && return v isa AbstractString ? (startswith(v, "\\x") ? hex2bytes(v[3:end]) : Vector{UInt8}(codeunits(v))) : Vector{UInt8}(v)
     v isa AbstractString ? String(v) : v
 end
+
+# a measurement for model T: a D or an A in metres, shown in the unit of the first geometry's SRID (#306)
+function convert_result(e::GeoFunc, v, T)
+    e.output in (:distance, :area) || return convert_result(e, v)
+    x = Float64(v isa Real ? v : parse(Float64, string(v)))
+    u = measure_unit(T, e)
+    e.output === :distance ? D(x, u) : A(x, "sq_" * u)
+end
+const MEASURE_UNITS = Dict{Any,String}()
+"The unit a measurement of model T shows in: metres for a geodetic geometry, else its SRID's unit (remembered)."
+function measure_unit(@nospecialize(T), e::GeoFunc)
+    k = (T, e)
+    u = lock(() -> get(MEASURE_UNITS, k, nothing), SRID_LOCK)
+    u === nothing || return u
+    u = try
+        c = SQLCompiler(T)
+        geodetic, _ = geo_arg_kind(c, e, e.geoms[1])
+        geodetic ? "m" : distance_unit_name(srid_factor(geo_arg_srid(c, e, 1, e.geoms[1])))
+    catch
+        "m"
+    end
+    lock(() -> (MEASURE_UNITS[k] = u), SRID_LOCK)
+end
+# Length(:path) of a geometry field (expressions.jl's Length): a D too
+function geometry_measure_result(@nospecialize(T), e::Func, v)
+    e.name === :length && !isempty(e.args) || return nothing
+    of = output_field(T, e.args[1])
+    of !== nothing && of.kind === :geometry || return nothing
+    D(Float64(v isa Real ? v : parse(Float64, string(v))), is_geodetic(of) ? "m" : distance_unit_name(srid_factor(geo_spec(of)[2])))
+end
+is_measure(e::GeoFunc) = e.output in (:distance, :area)
 
 geo_precision(name, p) = p isa Integer && !(p isa Bool) ? p : throw(ArgumentError("$name: precision must be an integer, got $(repr(p))"))
 
@@ -816,19 +880,21 @@ NumPoints(g) = GeoFunc("NumPoints", "ST_NPoints", [g]; output = :int)
 """
     Distance(a, b; spheroid = nothing)
 
-The distance between two geometries (fields, geometries, GIS functions). In metres when the first is geodetic
-(SRID 4326 and other longitude/latitude systems: on a sphere, or on the WGS 84 spheroid with `spheroid = true`; a
-geography field: on the spheroid, on a sphere with `spheroid = false`), else in the first's SRID's units.
-A number, not Django's `D` (#306).
+The distance between two geometries (fields, geometries, GIS functions), as a `D` (Django's): `c.distance.km`,
+`c.distance.m`. On a geodetic first geometry (SRID 4326 and other longitude/latitude systems: on a sphere, or on the
+WGS 84 spheroid with `spheroid = true`; a geography field: on the spheroid, on a sphere with `spheroid = false`) it's
+in metres; else it's shown in the first's SRID's unit (`D(survey_ft = ...)` for a US-survey-feet SRID). A `D`
+compares with a `D`, not a bare number (`d < D(km = 5)`, or `d.m < 5000`); filter an annotation with either a `D` or
+a number of metres.
 """
 Distance(a, b; spheroid::Union{Nothing,Bool} = nothing) =
-    GeoFunc("Distance", spheroid === nothing ? "ST_Distance" : spheroid ? "ST_Distance+spheroid" : "ST_Distance-spheroid", [a, b]; output = :float)
-"`Area(geom)`: in square metres when it's geodetic (SRID 4326, geography), else in its SRID's units (a number, #306)."
-Area(g) = GeoFunc("Area", "ST_Area", [g]; output = :float)
-"`GeoLength(geom)`, or `Length(:path)`: in metres when it's geodetic, else in its SRID's units (a number, #306)."
-GeoLength(g) = GeoFunc("Length", "ST_Length", [g]; output = :float)
-"`Perimeter(geom)`: in metres when it's geodetic (SRID 4326, geography), else in the SRID's units."
-Perimeter(g) = GeoFunc("Perimeter", "ST_Perimeter", [g]; output = :float)
+    GeoFunc("Distance", spheroid === nothing ? "ST_Distance" : spheroid ? "ST_Distance+spheroid" : "ST_Distance-spheroid", [a, b]; output = :distance)
+"`Area(geom)`: an `A` (`z.area.sq_km`), in square metres when it's geodetic (SRID 4326, geography), else shown in its SRID's unit."
+Area(g) = GeoFunc("Area", "ST_Area", [g]; output = :area)
+"`GeoLength(geom)`, or `Length(:path)`: a `D`, in metres when it's geodetic, else shown in its SRID's unit."
+GeoLength(g) = GeoFunc("Length", "ST_Length", [g]; output = :distance)
+"`Perimeter(geom)`: a `D`, in metres when it's geodetic (SRID 4326, geography), else shown in its SRID's unit."
+Perimeter(g) = GeoFunc("Perimeter", "ST_Perimeter", [g]; output = :distance)
 "`PointOnSurface(geom)`: a point certain to lie on it."
 PointOnSurface(g) = GeoFunc("PointOnSurface", "ST_PointOnSurface", [g])
 # Reverse(:line) on a geometry field is ST_Reverse (expressions.jl; the same Reverse as the text function's, as Django's
