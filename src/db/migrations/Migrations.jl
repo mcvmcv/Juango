@@ -26,7 +26,7 @@ using ..Juango: Column, Table, Index, ConstraintSpec, Q, F, Value, CombinedExpre
     OpClass, Asc, Desc, Lower, Upper, Cast, Collate, SearchVector, ValueRange
 
 export Migration, CreateModel, DeleteModel, RenameModel, AddField, RemoveField, AlterField, RenameField,
-       AlterUniqueTogether, AlterPrimaryKey, AddIndex, RemoveIndex, AddIndexConcurrently, RemoveIndexConcurrently, AddConstraint, RemoveConstraint, RunSQL, RunJulia, SeparateDatabaseAndState, Column, Index,
+       AlterUniqueTogether, AlterPrimaryKey, AddIndex, RemoveIndex, RenameIndex, AddIndexConcurrently, RemoveIndexConcurrently, AddConstraint, RemoveConstraint, RunSQL, RunJulia, SeparateDatabaseAndState, Column, Index,
        AlterModelTableComment, CreateExtension, HStoreExtension, TrigramExtension, UnaccentExtension, BtreeGistExtension, BtreeGinExtension, CITextExtension, BloomExtension, CryptoExtension,
        CreateCollation, RemoveCollation, AddConstraintNotValid, ValidateConstraint, formatted_description,
        ConstraintSpec, Q, F, Value, CombinedExpression, Func, get_model, objects, save!, create, update!,

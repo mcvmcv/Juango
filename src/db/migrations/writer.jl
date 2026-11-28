@@ -49,6 +49,7 @@ op_code(op::RemoveConstraint) = "RemoveConstraint($(jl(op.table)), $(jl(op.name)
 op_code(op::AddConstraintNotValid) = "AddConstraintNotValid($(jl(op.table)), $(Juango.constraint_code(op.constraint)))"
 op_code(op::ValidateConstraint) = "ValidateConstraint($(jl(op.table)), $(jl(op.name)))"
 op_code(op::RemoveIndex) = "RemoveIndex($(jl(op.table)), $(jl(op.name)))"
+op_code(op::RenameIndex) = "RenameIndex($(jl(op.table)), $(jl(op.old_name)), $(jl(op.new_name)))"
 op_code(op::AddIndexConcurrently) = "AddIndexConcurrently($(jl(op.table)), $(index_code(op.index)))"
 op_code(op::RemoveIndexConcurrently) = "RemoveIndexConcurrently($(jl(op.table)), $(jl(op.name)))"
 op_code(op::AlterUniqueTogether) = "AlterUniqueTogether($(jl(op.table)), $(jl(op.unique_together)))"
@@ -123,6 +124,7 @@ name_fragment(op::AlterPrimaryKey) = "alter_" * op.table * "_pk"
 name_fragment(op::AlterModelTableComment) = "alter_" * op.table * "_table_comment"
 name_fragment(op::Union{AddIndex,AddIndexConcurrently}) = op.table * "_" * something(op.index.name, join(op.index.columns, "_"))
 name_fragment(op::Union{RemoveIndex,RemoveIndexConcurrently}) = "remove_" * op.table * "_" * op.name
+name_fragment(op::RenameIndex) = "rename_" * op.old_name * "_" * op.new_name
 name_fragment(op::AddConstraint) = op.table * "_" * op.constraint.name
 name_fragment(op::RemoveConstraint) = "remove_" * op.table * "_" * op.name
 name_fragment(op::CreateExtension) = "create_extension_" * op.name
@@ -397,6 +399,20 @@ function reduce_field_ops(ops::Vector{Operation})
             if i !== nothing && untouched_after(i, op.old)
                 prev = out[i]
                 prev.old == op.new ? deleteat!(out, i) : (out[i] = RenameModel(prev.old, op.new; model = something(op.model, prev.model, Some(nothing))))
+                continue
+            end
+        elseif op isa RenameIndex
+            # an index added or renamed just before takes the new name; renamed back, nothing (Django's reduce)
+            i = findlast(x -> (x isa Union{AddIndex,AddIndexConcurrently} && x.table == op.table && x.index.name == op.old_name) ||
+                              (x isa RenameIndex && x.table == op.table && x.new_name == op.old_name), out)
+            if i !== nothing && !any(x -> x isa Union{RemoveIndex,RemoveIndexConcurrently,AddIndex,AddIndexConcurrently,RenameIndex} &&
+                                          x.table == op.table, out[i+1:end])
+                prev = out[i]
+                if prev isa RenameIndex
+                    prev.old_name == op.new_name ? deleteat!(out, i) : (out[i] = RenameIndex(op.table, prev.old_name, op.new_name))
+                else
+                    out[i] = typeof(prev)(prev.table, renamed_index(prev.index, op.new_name))
+                end
                 continue
             end
         elseif op isa Union{RemoveIndex,RemoveIndexConcurrently,RemoveConstraint}

@@ -8,7 +8,7 @@
 #
 # The routers' allow_migrate with an operation's hints (test_no_allow_migrate, test_allow_migrate_based_on_hints)
 # runs on every database: the operation's actions are kept off (or not). Not translated: the query counts of
-# CreateExtension (psycopg's type handlers), and test_reduce_add_rename (RenameIndex, #257).
+# CreateExtension (psycopg's type handlers).
 #
 # Also not translated, the rest of postgres_tests: test_apps (psycopg type handlers, the migration serializer registry),
 # test_app_installed_check (Django's check that django.contrib.postgres is in INSTALLED_APPS; Juango's PostgreSQL
@@ -84,6 +84,9 @@ port_block() do
         @test dpo_optimizes_to([DPO.AddIndexConcurrently("Pony", index), DPO.RemoveIndex("Pony", "pony_pink_idx")], []; before = pony)
         @test dpo_optimizes_to([DPO.AddIndexConcurrently("Pony", index), DPO.RemoveIndexConcurrently("Pony", "pony_pink_idx")], []; before = pony)
         @test dpo_optimizes_to([DPO.AddIndex("Pony", index), DPO.RemoveIndexConcurrently("Pony", "pony_pink_idx")], []; before = pony)
+        # test_reduce_add_rename
+        @test dpo_optimizes_to([DPO.AddIndexConcurrently("Pony", index), DPO.RenameIndex("Pony", "pony_pink_idx", "pony_pink_new")],
+                               [DPO.AddIndexConcurrently("Pony", DPO.renamed_index(index, "pony_pink_new"))]; before = pony)
 
         DPO_PG && dpo_ponies("test_add_concurrently") do st, t
             # test_requires_atomic_false

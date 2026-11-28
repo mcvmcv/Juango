@@ -124,11 +124,23 @@ function diff_states(from::SchemaState, to::SchemaState, app; questioner = ask, 
         o.comment == n.comment || push!(ops, AlterModelTableComment(name, n.comment))
         oix = Dict(i.name => i for i in o.indexes)
         nix = Dict(i.name => i for i in n.indexes)
-        for (k, i) in sort(collect(oix); by = first)
-            get(nix, k, nothing) == i || push!(ops, RemoveIndex(name, k))
+        # an index that keeps its definition under a new name is renamed in place (Django's RenameIndex)
+        ix_gone = [k for k in sort(collect(keys(oix))) if get(nix, k, nothing) != oix[k]]
+        ix_new = [k for k in sort(collect(keys(nix))) if get(oix, k, nothing) != nix[k]]
+        ix_renames = Tuple{String,String}[]
+        for k in ix_gone
+            haskey(nix, k) && continue
+            j = findfirst(k2 -> !haskey(oix, k2) && !any(r -> r[2] == k2, ix_renames) && renamed_index(oix[k], k2) == nix[k2], ix_new)
+            j === nothing || push!(ix_renames, (k, ix_new[j]))
         end
-        for (k, i) in sort(collect(nix); by = first)
-            get(oix, k, nothing) == i || push!(ops, AddIndex(name, i))
+        for k in ix_gone
+            any(r -> r[1] == k, ix_renames) || push!(ops, RemoveIndex(name, k))
+        end
+        for (k, k2) in ix_renames
+            push!(ops, RenameIndex(name, k, k2))
+        end
+        for k in ix_new
+            any(r -> r[2] == k, ix_renames) || push!(ops, AddIndex(name, nix[k]))
         end
         ocs = Dict(c.name => c for c in o.constraints)
         ncs = Dict(c.name => c for c in n.constraints)

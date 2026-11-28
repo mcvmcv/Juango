@@ -178,8 +178,24 @@ does_not_optimize(ops; kw...) = optimizes_to(ops, ops; kw...)
     # test_create_model_remove_constraint
     @test optimizes_to([DM.CreateModel("pony"; columns = [dmcol("weight")], constraints = [wgt, wu]), DM.RemoveConstraint("pony", "pony_weight_gt_0")],
                        [DM.CreateModel("pony"; columns = [dmcol("weight")], constraints = [wu])])
-    # test_rename_index, test_add_rename_index, test_create_model_rename_index_no_old_fields: RenameIndex (#257)
-    @test_broken isdefined(DM, :RenameIndex)
+    # test_rename_index (Juango's RenameIndex names the old index; Django's old_fields are for unnamed index_together)
+    rpony = dm_state("pony" => [dmcol("weight"), dmcol("pink")])
+    for n in ("old_name", "other")
+        DM.state_forwards!(DM.AddIndex("pony", Juango.Index("weight", "pink"; name = n)), rpony, "testapp")
+    end
+    @test optimizes_to([DM.RenameIndex("pony", "old_name", "mid_name"), DM.RenameIndex("pony", "mid_name", "new_name")],
+                       [DM.RenameIndex("pony", "old_name", "new_name")]; before = rpony)
+    @test optimizes_to([DM.RenameIndex("pony", "old_name", "mid_name"), DM.RenameIndex("pony", "mid_name", "old_name")], []; before = rpony)
+    @test does_not_optimize([DM.RenameIndex("pony", "old_name", "mid_name"), DM.RenameIndex("pony", "other", "new_name")]; before = rpony)
+    # test_add_rename_index
+    for ix in (Juango.Index("weight", "pink"; name = "mid_name"), Juango.Index("weight"; name = "mid_name", condition = Q(weight__gt = 0)))
+        @test optimizes_to([DM.AddIndex("pony", ix), DM.RenameIndex("pony", "mid_name", "new_name")],
+                           [DM.AddIndex("pony", DM.renamed_index(ix, "new_name"))]; before = dm_state("pony" => [dmcol("weight"), dmcol("pink")]))
+    end
+    # test_create_model_rename_index_no_old_fields (a new table's index: its CreateModel takes the new name)
+    @test optimizes_to([DM.CreateModel("pony"; columns = [dmcol("weight")], indexes = [Juango.Index("weight"; name = "idx_pony_weight")]),
+                        DM.RenameIndex("pony", "idx_pony_weight", "idx_pony_weight_new")],
+                       [DM.CreateModel("pony"; columns = [dmcol("weight")], indexes = [Juango.Index("weight"; name = "idx_pony_weight_new")])])
     # test_optimize_elidable_operation: elidable RunSQL/RunJulia (#258)
     el = DM.RunSQL("UPDATE foo SET name = 'x'", ""; elidable = true)
     @test optimizes_to([el, DM.CreateModel("foo"; model = "Foo", columns = [dmstr("name")]), el, DM.CreateModel("bar"; columns = [dmcol("size")]), el,
@@ -502,6 +518,22 @@ end
         dm_run!(st, op; backwards = true)
         @test !dm_named("tadin_pony", "test_adin_pony_pink_idx")
     end
+    # test_rename_index
+    with_ponies("trnin"; indexes = [Juango.Index("pink"; name = "pony_pink_idx")]) do st
+        op = DM.RenameIndex("trnin_pony", "pony_pink_idx", "new_pony_test_idx")
+        @test DM.describe(op) == "Rename index pony_pink_idx on trnin_pony to new_pony_test_idx"
+        @test DM.formatted_description(op) == "~ Rename index pony_pink_idx on trnin_pony to new_pony_test_idx"
+        @test DM.name_fragment(op) == "rename_pony_pink_idx_new_pony_test_idx"
+        @test dm_named("trnin_pony", "pony_pink_idx") && !dm_named("trnin_pony", "new_pony_test_idx")
+        st2 = dm_run!(st, op)
+        @test !dm_named("trnin_pony", "pony_pink_idx") && dm_named("trnin_pony", "new_pony_test_idx") && dm_index("trnin_pony", ["pink"])
+        @test only(st2["trnin_pony"].indexes).name == "new_pony_test_idx"
+        @test length(DM.forwards(op, Juango.backend(), st, st2, String[])) == (Juango.backend() isa Juango.SQLiteBackend ? 2 : 1)
+        dm_run!(st, op; backwards = true)
+        @test dm_named("trnin_pony", "pony_pink_idx") && !dm_named("trnin_pony", "new_pony_test_idx")
+        @test_throws DM.MigrationError DM.state_forwards!(DM.RenameIndex("trnin_pony", "nonexistent", "x"), Juango.copy_state(st), "testapp")
+        @test DM.op_code(op) == "RenameIndex(\"trnin_pony\", \"pony_pink_idx\", \"new_pony_test_idx\")"
+    end
     # test_add_func_index, test_remove_func_index
     with_ponies("tafi"; columns = [Juango.Column("name", :string; max_length = 20), dmcol("pink"; default = 3)]) do st
         op = DM.AddIndex("tafi_pony", Juango.Index(Lower(F(:name)); name = "test_adfuncin_pony_lower_name"))
@@ -629,7 +661,7 @@ end
     # test_alter_model_options*, test_alter_model_managers*, test_alter_order_with_respect_to (no
     # bases, proxies, managers, options or order_with_respect_to in migrations); the m2m rename tests
     # (join tables are ordinary tables, renamed with RenameModel); test_add_field_preserve_default;
-    # test_rename_index* (#257); test_alter_constraint (violation messages aren't in migrations);
+    # test_alter_constraint (violation messages aren't in migrations);
     # test_references_* (no references_model API); the *_ignore_swapped tests (in migrations.jl);
     # the generated-field and db_default tests (in migrations.jl)
 end
@@ -749,9 +781,12 @@ end
     @test dmchanges(dmst(author(aname), book(bauthor, btitle)), dmst(author(aname), book(bauthor, btitle; indexes = [bix]))) == dmcode([DM.AddIndex("book", bix)])
     @test dmchanges(dmst(author(aname), book(bauthor, btitle; indexes = [bix])), dmst(author(aname), book(bauthor, btitle))) ==
           dmcode([DM.RemoveIndex("book", "book_title_author_idx")])
-    # test_rename_indexes (#257: Juango drops and recreates it)
-    @test_broken dmchanges(dmst(book(bauthor, btitle; indexes = [bix])), dmst(book(bauthor, btitle; indexes = [Juango.Index("author_id", "title"; name = "renamed_idx")]))) ==
-                 ["RenameIndex(\"book\", \"renamed_idx\", \"book_title_author_idx\")"]
+    # test_rename_indexes (the same index under a new name: renamed in place)
+    @test dmchanges(dmst(book(bauthor, btitle; indexes = [bix])), dmst(book(bauthor, btitle; indexes = [Juango.Index("author_id", "title"; name = "renamed_idx")]))) ==
+          ["RenameIndex(\"book\", \"book_title_author_idx\", \"renamed_idx\")"]
+    # (a changed definition under a new name is still removed and added)
+    @test dmchanges(dmst(book(bauthor, btitle; indexes = [bix])), dmst(book(bauthor, btitle; indexes = [Juango.Index("title"; name = "renamed_idx")]))) ==
+          dmcode([DM.RemoveIndex("book", "book_title_author_idx"), DM.AddIndex("book", Juango.Index("title"; name = "renamed_idx"))])
     # test_order_fields_indexes (the field before its index; removed, the index before the field)
     @test dmchanges(dmst(author(aname), book(bauthor)), dmst(author(aname), book(bauthor, btitle; indexes = [bix]))) ==
           dmcode([DM.AddField("book", btitle), DM.AddIndex("book", bix)])

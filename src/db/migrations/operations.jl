@@ -89,6 +89,22 @@ struct RemoveIndex <: Operation
 end
 
 """
+    RenameIndex(table, old_name, new_name)
+
+Rename an index in place (Django's RenameIndex), so a big table's index isn't rebuilt: `ALTER INDEX ... RENAME`
+on PostgreSQL, `RENAME INDEX` on MySQL; SQLite can't rename one, so there it's dropped and created again.
+`makemigrations` writes it for an index that keeps its definition under a new name.
+"""
+struct RenameIndex <: Operation
+    table::String
+    old_name::String
+    new_name::String
+    RenameIndex(table, old_name, new_name) = new(string(table), string(old_name), string(new_name))
+end
+"The index under another name."
+renamed_index(ix::Index, name) = Index((f === :name ? String(name) : getfield(ix, f) for f in fieldnames(Index))...)
+
+"""
     AddIndexConcurrently(table, index)    RemoveIndexConcurrently(table, name)
 
 AddIndex / RemoveIndex with PostgreSQL's `CONCURRENTLY`: the table stays writable while the
@@ -443,6 +459,13 @@ function state_forwards!(op::AlterPrimaryKey, st, app)
 end
 state_forwards!(op::AddIndex, st, app) = (push!(table!(st, op.table).indexes, op.index); st)
 state_forwards!(op::RemoveIndex, st, app) = (filter!(i -> i.name != op.name, table!(st, op.table).indexes); st)
+function state_forwards!(op::RenameIndex, st, app)
+    ixs = table!(st, op.table).indexes
+    i = findfirst(x -> x.name == op.old_name, ixs)
+    i === nothing && throw(MigrationError("RenameIndex: no index named '$(op.old_name)' on $(op.table)"))
+    ixs[i] = renamed_index(ixs[i], op.new_name)
+    st
+end
 state_forwards!(op::AddIndexConcurrently, st, app) = state_forwards!(AddIndex(op.table, op.index), st, app)
 state_forwards!(op::RemoveIndexConcurrently, st, app) = state_forwards!(RemoveIndex(op.table, op.name), st, app)
 function state_forwards!(op::AddConstraint, st, app)
@@ -531,7 +554,16 @@ backwards(op::RemoveConstraint, b, from, to, deferred) =
     Juango.add_constraint_sql(b, to[op.table], from[op.table], only(filter(c -> c.name == op.name, from[op.table].constraints)))
 backwards(op::RemoveIndex, b, from, to, deferred) =
     Juango.index_spec_sql(b, op.table, only(filter(i -> i.name == op.name, from[op.table].indexes)))
-
+forwards(op::RenameIndex, b, from, to, deferred) = rename_index_sql(b, op.table, from, op.old_name, op.new_name)
+backwards(op::RenameIndex, b, from, to, deferred) = rename_index_sql(b, op.table, to, op.new_name, op.old_name)
+function rename_index_sql(b, table, st, old, new)
+    old == new && return Any[]
+    ix = only(filter(i -> i.name == old, st[table].indexes))
+    Juango.index_supported(b, ix) || return Any[]
+    b isa Juango.PostgresBackend && return Any["ALTER INDEX $(quote_name(b, old)) RENAME TO $(quote_name(b, new))"]
+    b isa Juango.MySQLBackend && return Any["ALTER TABLE $(quote_name(b, table)) RENAME INDEX $(quote_name(b, old)) TO $(quote_name(b, new))"]
+    vcat(Any[], Juango.drop_index_spec_sql(b, table, ix), Juango.index_spec_sql(b, table, renamed_index(ix, new)))   # (SQLite)
+end
 # (to the same name: nothing to do, as Django's AlterModelTable)
 forwards(op::RenameModel, b, from, to, deferred) = op.old == op.new ? Any[] : rename_table_sql(b, from[op.old], to[op.new])
 backwards(op::RenameModel, b, from, to, deferred) = op.old == op.new ? Any[] : rename_table_sql(b, to[op.new], from[op.old])
@@ -601,6 +633,7 @@ describe(op::AlterPrimaryKey) = "Alter the primary key of $(op.table) to $(op.pk
 describe(op::AlterModelTableComment) = "Alter the comment of table $(op.table)"
 describe(op::AddIndex) = "Create index $(op.index.name) on $(op.table)"
 describe(op::RemoveIndex) = "Remove index $(op.name) from $(op.table)"
+describe(op::RenameIndex) = "Rename index $(op.old_name) on $(op.table) to $(op.new_name)"
 describe(op::AddIndexConcurrently) = "Concurrently create index $(op.index.name) on $(op.table)"
 describe(op::RemoveIndexConcurrently) = "Concurrently remove index $(op.name) from $(op.table)"
 
@@ -634,7 +667,7 @@ formatted_description(op) = op_category(op) * " " * describe(op)
 op_category(op) = "?"
 op_category(::Union{CreateModel,AddField,AddIndex,AddIndexConcurrently,AddConstraint,AddConstraintNotValid,CreateExtension,CreateCollation}) = "+"
 op_category(::Union{DeleteModel,RemoveField,RemoveIndex,RemoveIndexConcurrently,RemoveConstraint,RemoveCollation}) = "-"
-op_category(::Union{RenameModel,AlterField,RenameField,AlterUniqueTogether,AlterPrimaryKey,AlterModelTableComment,ValidateConstraint}) = "~"
+op_category(::Union{RenameModel,RenameIndex,AlterField,RenameField,AlterUniqueTogether,AlterPrimaryKey,AlterModelTableComment,ValidateConstraint}) = "~"
 op_category(::RunSQL) = "s"
 op_category(::RunJulia) = "p"
 describe(op::AddConstraint) = "Create constraint $(op.constraint.name) on $(op.table)"
