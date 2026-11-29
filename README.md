@@ -1614,7 +1614,7 @@ end
 {% endfor %}
 ```
 
-`{{ tree }}` renders all of it, and `empty_form(tree.plates)` gives a row with `__prefix__` for adding rows in the page, and `nested_row(spec.plates, "plates", n)` renders row `n` for an htmx view that adds one (the page then raises `plates-TOTAL_FORMS`). A row's form is made with `F(data; prefix, initial)`, so it can be worked out from the row's initial values. Over models, `nested_model_form(Order; fields = [...], nested = [:items => (fields = [:product, :qty], extra = 1, can_delete = true)])` edits an object and its children (an inline formset per relation, one level), and `save!(tree)` saves everything in one transaction.
+`{{ tree }}` renders all of it, and `empty_form(tree.plates)` gives a row with `__prefix__` for adding rows in the page, and `nested_row(spec.plates, "plates", n)` renders row `n` for an htmx view that adds one (the page then raises `plates-TOTAL_FORMS`). A row's form is made with `F(data; prefix, initial)`, so it can be worked out from the row's initial values. Over models, `nested_model_form(Order; fields = [...], nested = [:items => (fields = [:product, :qty], extra = 1, can_delete = true)])` edits an object and its children (an inline formset per relation; a child's options take a `nested` of their own for its children, to any depth), and `save!(tree)` saves everything in one transaction. In the admin, a `StackedInline` takes `inlines = [TabularInline(Slot)]`: each row shows its own children's inline, validated and saved with the rest (as django-nested-admin).
 
 ### File uploads
 

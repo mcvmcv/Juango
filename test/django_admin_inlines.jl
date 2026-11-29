@@ -45,8 +45,24 @@ Base.show(io::IO, q::DaiQuestion) = print(io, q.text)
     book = ForeignKey(DaiBook, on_delete = :CASCADE)
     Meta(table = "dai_credit")
 end
+@model struct DaiShelf                  # (nested inlines, beyond Django: a shelf, its racks, each rack's slots)
+    name = CharField(max_length = 40)
+    Meta(table = "dai_shelf")
+end
+@model struct DaiRack
+    label = CharField(max_length = 40)
+    shelf = ForeignKey(DaiShelf, on_delete = :CASCADE)
+    Meta(table = "dai_rack")
+end
+Base.show(io::IO, r::DaiRack) = print(io, r.label)
+@model struct DaiSlot
+    code = CharField(max_length = 10)
+    rack = ForeignKey(DaiRack, on_delete = :CASCADE)
+    Meta(table = "dai_slot")
+end
+Base.show(io::IO, s::DaiSlot) = print(io, s.code)
 redirect_stdout(devnull) do
-    ms = [DaiBook, DaiAuthor, through(DaiAuthor, :books), DaiHolder2, DaiInner2, DaiPoll, DaiQuestion, DaiCredit]
+    ms = [DaiBook, DaiAuthor, through(DaiAuthor, :books), DaiHolder2, DaiInner2, DaiPoll, DaiQuestion, DaiCredit, DaiShelf, DaiRack, DaiSlot]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
     Juango.update_permissions!(ms)
 end
@@ -258,5 +274,65 @@ end
         end
         # not translated: inline media, the JavaScript (Playwright) tests,
         # the CSS classes and ids of Django's own templates, two inlines of the same model on one page
+    end
+end
+
+@testset "admin nested inlines (#188, beyond Django: django-nested-admin)" begin
+    port_block() do
+        c = Client(); force_login!(c, root_user())
+        @test_throws ArgumentError Admin.TabularInline(DaiRack; inlines = [Admin.TabularInline(DaiSlot)])   # (a table row can't hold them)
+        Admin.register!(DaiShelf; inlines = [Admin.StackedInline(DaiRack; extra = 1, inlines = [Admin.TabularInline(DaiSlot; extra = 1)])])
+        try
+            t = text(get(c, "/admin/project/daishelf/add/"))
+            @test dai_counts(t) == Dict("dairack_set" => 1, "dairack_set-0-daislot_set" => 1)
+            @test occursin("name=\"dairack_set-0-daislot_set-0-code\"", t)
+            # adding: a shelf, a rack and its slot in one POST
+            r = post(c, "/admin/project/daishelf/add/", Dict("name" => "S1",
+                     "dairack_set-TOTAL_FORMS" => "1", "dairack_set-INITIAL_FORMS" => "0", "dairack_set-0-label" => "R1",
+                     "dairack_set-0-daislot_set-TOTAL_FORMS" => "2", "dairack_set-0-daislot_set-INITIAL_FORMS" => "0",
+                     "dairack_set-0-daislot_set-0-code" => "A1", "dairack_set-0-daislot_set-1-code" => ""))
+            @test r.status == 302
+            shelf = get(DaiShelf; name = "S1"); rack = get(DaiRack; shelf = shelf)
+            @test rack.label == "R1" && [x.code for x in filter(DaiSlot; rack = rack)] == ["A1"]
+            # the change page: the rack with its slot, an extra rack with its own extra slot
+            url = "/admin/project/daishelf/$(shelf.id)/change/"
+            t = text(get(c, url))
+            @test dai_counts(t) == Dict("dairack_set" => 2, "dairack_set-0-daislot_set" => 2, "dairack_set-1-daislot_set" => 1)
+            @test occursin("value=\"A1\"", t)
+            a1 = get(DaiSlot; code = "A1")
+            base = Dict("name" => "S1", "dairack_set-TOTAL_FORMS" => "2", "dairack_set-INITIAL_FORMS" => "1",
+                        "dairack_set-0-id" => string(rack.id), "dairack_set-0-label" => "R1",
+                        "dairack_set-0-daislot_set-TOTAL_FORMS" => "2", "dairack_set-0-daislot_set-INITIAL_FORMS" => "1",
+                        "dairack_set-0-daislot_set-0-id" => string(a1.id), "dairack_set-0-daislot_set-0-code" => "A1",
+                        "dairack_set-0-daislot_set-1-code" => "",
+                        "dairack_set-1-label" => "", "dairack_set-1-daislot_set-TOTAL_FORMS" => "1",
+                        "dairack_set-1-daislot_set-INITIAL_FORMS" => "0", "dairack_set-1-daislot_set-0-code" => "")
+            # an error two levels down: shown on the page, nothing saved
+            r = post(c, url, merge(base, Dict("dairack_set-0-daislot_set-1-code" => "much too long a code")))
+            @test r.status == 200 && occursin("Ensure this value has at most 10 characters", text(r))
+            @test count(filter(DaiSlot; rack = rack)) == 1
+            # an extra rack left blank but with a slot filled in: its label is required
+            r = post(c, url, merge(base, Dict("dairack_set-1-daislot_set-0-code" => "B1")))
+            @test r.status == 200 && occursin("This field is required.", text(r)) && !exists(filter(DaiSlot; code = "B1"))
+            # a slot renamed, one added, a second rack with a slot: saved, and in the history
+            r = post(c, url, merge(base, Dict("dairack_set-0-daislot_set-0-code" => "A1x", "dairack_set-0-daislot_set-1-code" => "A2",
+                                              "dairack_set-1-label" => "R2", "dairack_set-1-daislot_set-0-code" => "B1")))
+            @test r.status == 302
+            @test sort([x.code for x in filter(DaiSlot; rack = rack)]) == ["A1x", "A2"]
+            @test [x.code for x in filter(DaiSlot; rack = get(DaiRack; label = "R2"))] == ["B1"]
+            msg = first(filter(LogEntry; object_id = string(shelf.id), action_flag = Juango.CHANGE)).change_message
+            @test occursin("Added dai rack “R2”.", msg) && occursin("Added dai slot “A2”.", msg) && occursin("Changed dai slot “A1x”.", msg)
+            # a slot deleted two levels down
+            a2 = get(DaiSlot; code = "A2")
+            r = post(c, url, Dict("name" => "S1", "dairack_set-TOTAL_FORMS" => "1", "dairack_set-INITIAL_FORMS" => "1",
+                                  "dairack_set-0-id" => string(rack.id), "dairack_set-0-label" => "R1",
+                                  "dairack_set-0-daislot_set-TOTAL_FORMS" => "2", "dairack_set-0-daislot_set-INITIAL_FORMS" => "2",
+                                  "dairack_set-0-daislot_set-0-id" => string(a1.id), "dairack_set-0-daislot_set-0-code" => "A1x",
+                                  "dairack_set-0-daislot_set-1-id" => string(a2.id), "dairack_set-0-daislot_set-1-code" => "A2",
+                                  "dairack_set-0-daislot_set-1-DELETE" => "on"))
+            @test r.status == 302 && [x.code for x in filter(DaiSlot; rack = rack)] == ["A1x"]
+        finally
+            Admin.unregister!(DaiShelf)
+        end
     end
 end

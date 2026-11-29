@@ -60,7 +60,9 @@ Django's InlineModelAdmin options too:
   stacked inline's groups;
 - `form = (; data, instance, prefix, initial) -> form`: each row's form (as `modelformset_factory`'s), and
   `get_formset = (req, obj; options...) -> formset factory` (e.g. `inlineformset_factory(Parent, Model; options..., widgets)`);
-- `raw_id_fields`, `autocomplete_fields`: foreign keys as an id box or a search box, as the change form's.
+- `raw_id_fields`, `autocomplete_fields`: foreign keys as an id box or a search box, as the change form's;
+- `inlines = [TabularInline(Well)]` (a `StackedInline` only): inlines of each row's own children, shown inside the row,
+  validated and saved with the rest, to any depth (as django-nested-admin; prefixes such as `plate_set-0-well_set-0-row`).
 """
 struct InlineAdmin
     model::Any
@@ -78,7 +80,7 @@ admin_ordering_terms(xs) = Any[x isa Union{AbstractString,Symbol} ? string(x) : 
 const INLINE_OPTIONS = (:exclude, :readonly_fields, :get_exclude, :get_readonly_fields, :min_num, :get_extra, :get_min_num, :get_max_num,
                         :verbose_name, :verbose_name_plural, :show_change_link, :classes, :view_on_site,
                         :has_view_permission, :has_add_permission, :has_change_permission, :has_delete_permission, :generic,
-                        :fieldsets, :get_fieldsets, :form, :get_formset, :raw_id_fields, :autocomplete_fields)
+                        :fieldsets, :get_fieldsets, :form, :get_formset, :raw_id_fields, :autocomplete_fields, :inlines)
 Base.@nospecializeinfer function TabularInline(@nospecialize(T); fields = nothing, extra = 1, can_delete = true, fk = nothing, max_num = 1000,
                                                ordering = (), style = :tabular, kw...)
     for k in keys(kw)
@@ -91,6 +93,10 @@ Base.@nospecializeinfer function TabularInline(@nospecialize(T); fields = nothin
         haskey(o, k) && (o[k] = Symbol.(collect(o[k])))
     end
     haskey(o, :fieldsets) && (o[:fieldsets] = inline_fieldset_pairs(o[:fieldsets]))
+    if haskey(o, :inlines)
+        Symbol(style) === :stacked || throw(ArgumentError("TabularInline: nested inlines need a StackedInline (a table row can't hold them)"))
+        o[:inlines] = collect(InlineAdmin, o[:inlines])
+    end
     InlineAdmin(T, fields === nothing ? nothing : Symbol.(fields), extra, can_delete, fk === nothing ? nothing : Symbol(fk), max_num, Symbol(style),
                 admin_ordering_terms(ordering), o)
 end
@@ -1689,46 +1695,133 @@ Base.@nospecializeinfer function inline_formsets(ma::ModelAdmin, req, @nospecial
     prefixes = Dict{String,Int}()
     h = option(ma, :get_inlines)
     for ia in (h === nothing ? ma.inlines : collect(InlineAdmin, h(req, obj)))
-        M = ia.model
-        (inline_can(req, ia, :view, obj; parent = ma.model) || inline_can(req, ia, :add, obj; parent = ma.model)) || continue
-        # (a parent the user may only view shows its inlines read-only too)
-        can_change = parent_editable && inline_can(req, ia, :change, obj; parent = ma.model)
-        can_add = parent_editable && inline_can(req, ia, :add, obj; parent = ma.model)
-        ro = inline_readonly(ia, req, obj)
-        ex = inline_exclude(ia, req, obj)
-        editable(f) = !(f in ro) && !(f in ex)
-        fsets = inline_fieldsets(ia, req, obj)
-        base = inline_base_fields(ia, fsets)
-        fields = base === nothing ? nothing : filter(editable, base)
-        gen = inline_option(ia, :generic)
-        # (the inline's form, raw_id_fields and autocomplete_fields; get_formset = (req, obj; options...) -> formset, as Django's)
-        callback = inline_formfield_callback(ia, req)
-        factory(; kw...) = (h = inline_option(ia, :get_formset); h !== nothing ? h(req, obj; kw...) :
-                            gen === nothing ? inlineformset_factory(ma.model, M; fk = ia.fk, kw...) :
-                            Juango.generic_inlineformset_factory(M; ct_field = gen[1], fk_field = gen[2], kw...))
-        FS = factory(; fields = fields, exclude = fields === nothing ? vcat(ex, ro) : Symbol[], form = inline_option(ia, :form),
-                       formfield_callback = callback,
-                                   extra = can_add ? inline_num(ia, :extra, ia.extra, req, obj) : 0,
-                                   min_num = can_add ? inline_num(ia, :min_num, inline_option(ia, :min_num, 0), req, obj) : 0,
-                                   can_delete = can_change && ia.can_delete && inline_can(req, ia, :delete, obj; parent = ma.model),
-                                   # (without add permission no new objects, as Django's: max_num 0, and posted ones ignored)
-                                   max_num = can_add ? inline_num(ia, :max_num, ia.max_num, req, obj) : 0, edit_only = !can_add)
-        qs = inline_queryset(ia, req)
-        # (two inlines with the same prefix, the same relation: the second is prefix-2, as Django's _create_formsets)
-        p0 = FS(nothing; instance = nothing).prefix
-        prefixes[p0] = get(prefixes, p0, 0) + 1
-        pfx = prefixes[p0] == 1 ? p0 : "$p0-$(prefixes[p0])"
-        if can_change
-            fs = isempty(ia.ordering) ? FS(data; instance = obj, prefix = pfx, save_as_new) : FS(data; instance = obj, queryset = qs, prefix = pfx, save_as_new)
-            push!(out, (ia, fs, (readonly = ro, existing = Any[], shown = Symbol[], can_change = true, can_add = can_add, fieldsets = fsets)))
-        else
-            # (no change permission: the objects are shown as values, outside the formset, so a POST can't change
-            # them; the formset has just the new ones the user may add, as Django's)
-            fs = FS(data; instance = obj, queryset = Juango.none(qs), prefix = pfx)
-            existing = obj === nothing ? Any[] : gen !== nothing ? collect(filter(qs, Q(gen[1] => Juango.get_for_model(typeof(obj))), Q(gen[2] => obj.pk))) :
-                       collect(filter(qs, Q(attname(fs.fk) => Juango.target_value(fs.fk, obj))))
-            push!(out, (ia, fs, (readonly = ro, existing = existing, shown = inline_shown_fields(ia, fs, ex; fields = base), can_change = false,
-                                can_add = can_add, fieldsets = fsets)))
+        e = build_inline(ma.model, ia, req, obj, data, prefixes; parent_editable, save_as_new)
+        e === nothing || push!(out, e)
+    end
+    out
+end
+
+"""
+One inline of a parent object (`obj` of model `P`, `nothing` when adding): `(ia, formset, info)`, or `nothing` when
+the user may neither view nor add its objects. `outer` is the row's prefix of a nested inline.
+"""
+Base.@nospecializeinfer function build_inline(@nospecialize(P), ia::InlineAdmin, req, @nospecialize(obj), data, prefixes::Dict{String,Int};
+                                              parent_editable::Bool = true, save_as_new::Bool = false, outer::AbstractString = "")
+    M = ia.model
+    (inline_can(req, ia, :view, obj; parent = P) || inline_can(req, ia, :add, obj; parent = P)) || return nothing
+    # (a parent the user may only view shows its inlines read-only too)
+    can_change = parent_editable && inline_can(req, ia, :change, obj; parent = P)
+    can_add = parent_editable && inline_can(req, ia, :add, obj; parent = P)
+    ro = inline_readonly(ia, req, obj)
+    ex = inline_exclude(ia, req, obj)
+    editable(f) = !(f in ro) && !(f in ex)
+    fsets = inline_fieldsets(ia, req, obj)
+    base = inline_base_fields(ia, fsets)
+    fields = base === nothing ? nothing : filter(editable, base)
+    gen = inline_option(ia, :generic)
+    # (the inline's form, raw_id_fields and autocomplete_fields; get_formset = (req, obj; options...) -> formset, as Django's)
+    callback = inline_formfield_callback(ia, req)
+    factory(; kw...) = (h = inline_option(ia, :get_formset); h !== nothing ? h(req, obj; kw...) :
+                        gen === nothing ? inlineformset_factory(P, M; fk = ia.fk, kw...) :
+                        Juango.generic_inlineformset_factory(M; ct_field = gen[1], fk_field = gen[2], kw...))
+    FS = factory(; fields = fields, exclude = fields === nothing ? vcat(ex, ro) : Symbol[], form = inline_option(ia, :form),
+                   formfield_callback = callback,
+                               extra = can_add ? inline_num(ia, :extra, ia.extra, req, obj) : 0,
+                               min_num = can_add ? inline_num(ia, :min_num, inline_option(ia, :min_num, 0), req, obj) : 0,
+                               can_delete = can_change && ia.can_delete && inline_can(req, ia, :delete, obj; parent = P),
+                               # (without add permission no new objects, as Django's: max_num 0, and posted ones ignored)
+                               max_num = can_add ? inline_num(ia, :max_num, ia.max_num, req, obj) : 0, edit_only = !can_add)
+    qs = inline_queryset(ia, req)
+    # (two inlines with the same prefix, the same relation: the second is prefix-2, as Django's _create_formsets)
+    p0 = FS(nothing; instance = nothing).prefix
+    prefixes[p0] = get(prefixes, p0, 0) + 1
+    pfx = prefixes[p0] == 1 ? p0 : "$p0-$(prefixes[p0])"
+    isempty(outer) || (pfx = outer * "-" * pfx)                     # (a nested inline: under its row's prefix)
+    if can_change
+        fs = isempty(ia.ordering) ? FS(data; instance = obj, prefix = pfx, save_as_new) : FS(data; instance = obj, queryset = qs, prefix = pfx, save_as_new)
+        return (ia, fs, (readonly = ro, existing = Any[], shown = Symbol[], can_change = true, can_add = can_add, fieldsets = fsets,
+                         nested = nested_inlines(ia, req, fs, data; can_change, can_add, save_as_new)))
+    else
+        # (no change permission: the objects are shown as values, outside the formset, so a POST can't change
+        # them; the formset has just the new ones the user may add, as Django's)
+        fs = FS(data; instance = obj, queryset = Juango.none(qs), prefix = pfx)
+        existing = obj === nothing ? Any[] : gen !== nothing ? collect(filter(qs, Q(gen[1] => Juango.get_for_model(typeof(obj))), Q(gen[2] => obj.pk))) :
+                   collect(filter(qs, Q(attname(fs.fk) => Juango.target_value(fs.fk, obj))))
+        return (ia, fs, (readonly = ro, existing = existing, shown = inline_shown_fields(ia, fs, ex; fields = base), can_change = false,
+                         can_add = can_add, fieldsets = fsets, nested = nested_inlines(ia, req, fs, data; can_change, can_add, save_as_new)))
+    end
+end
+
+"A nested inline's entries per row of the formset (its `inlines` option): each row's children, under the row's prefix."
+function nested_inlines(ia::InlineAdmin, req, fs, data; can_change::Bool, can_add::Bool, save_as_new::Bool)
+    subs = inline_option(ia, :inlines, InlineAdmin[])
+    isempty(subs) && return nothing
+    map(Juango.build_forms!(fs)) do f
+        prefixes = Dict{String,Int}()
+        # (a row the user may edit: a saved one with change permission, a new one with add permission)
+        editable = f.instance === nothing || f.instance.pk === nothing ? can_add : can_change
+        Any[e for e in (build_inline(ia.model, sub, req, f.instance, data, prefixes; parent_editable = editable, save_as_new, outer = f.prefix)
+                        for sub in subs) if e !== nothing]
+    end
+end
+nested_entries(info) = (n = get(info, :nested, nothing); n === nothing ? Vector{Any}[] : n)
+
+"""
+Validate an inline and its nested inlines (every error found). An extra row left blank but with something filled in
+below it counts, so its own fields are checked.
+"""
+function inline_valid(entry)
+    ia, fs, info = entry
+    ok = is_valid(fs)
+    nested = get(info, :nested, nothing)
+    nested === nothing && return ok
+    for (i, f) in enumerate(Juango.build_forms!(fs))
+        kids = nested[i]
+        (isempty(kids) || Juango.marked_delete(fs, f)) && continue
+        if Juango.blank_extra(fs, f, i - 1)
+            any(k -> Juango.has_changed(k[2]), kids) || continue
+            f.validated = false
+            f.empty_permitted = false
+            ok = is_valid(f) & ok
+        end
+        for k in kids
+            ok = inline_valid(k) & ok
+        end
+    end
+    ok
+end
+
+"Save an inline's nested inlines, once its own rows are saved: each with its row as the parent."
+function save_nested_inlines!(entry)
+    ia, fs, info = entry
+    nested = get(info, :nested, nothing)
+    nested === nothing && return
+    for (i, f) in enumerate(Juango.build_forms!(fs))
+        kids = nested[i]
+        (isempty(kids) || Juango.marked_delete(fs, f)) && continue        # (a deleted row's children go with it, by on_delete)
+        o = f.instance
+        if o === nothing || o.pk === nothing                              # a blank extra row with children filled in
+            any(k -> Juango.has_changed(k[2]), kids) || continue
+            o = save!(f; commit = false)
+            fs.fk === nothing || setproperty!(o, fs.fk.name, fs.parent)
+            fs.set_parent === nothing || fs.set_parent(o, fs.parent)
+            save!(o)
+            push!(fs.new_objects, o)
+        end
+        for k in kids
+            k[2].parent = o
+            save!(k[2])
+            save_nested_inlines!(k)
+        end
+    end
+end
+"Every inline entry, nested ones included (for change messages and multipart forms)."
+function all_inline_entries(inlines)
+    out = Any[]
+    for e in inlines
+        push!(out, e)
+        for kids in nested_entries(e[3])
+            append!(out, all_inline_entries(kids))
         end
     end
     out
@@ -1780,6 +1873,7 @@ function inline_context(req, ia::InlineAdmin, fs, info = (readonly = Symbol[], e
     :DELETE in names && push!(headers, "Delete?")
     # (a stacked inline's fieldsets: each form's rows grouped under the fieldsets' names, read-only fields among them)
     fsets = get(info, :fieldsets, Pair{String,Vector{Symbol}}[])
+    nested = nested_entries(info)
     groups(f) = isempty(fsets) ? nothing :
         [Dict{String,Any}("name" => name, "rows" => [n in ro ? Dict{String,Any}("readonly" => Dict("label" => rofield(n), "value" => rovalue(f.instance, n))) :
                                                      Dict{String,Any}("field" => f[n]) for n in ns if n in ro || n in names])
@@ -1789,6 +1883,8 @@ function inline_context(req, ia::InlineAdmin, fs, info = (readonly = Symbol[], e
                      "management_form" => management_form(fs), "non_form_errors" => fs.non_form_errors,
                      "headers" => headers,
                      "forms" => [Dict{String,Any}("form" => f, "hidden" => SafeString(hidden_id_html(f)),
+                                                  # (a nested inline's groups inside the row)
+                                                  "inlines" => i > length(nested) ? Any[] : [inline_context(req, k...) for k in nested[i]],
                                                   "title" => f.instance === nothing ? "" : string(f.instance),
                                                   "change_link" => link(f.instance),
                                                   # (a saved row's "View on site", the inline's view_on_site, as Django's)
@@ -1797,7 +1893,7 @@ function inline_context(req, ia::InlineAdmin, fs, info = (readonly = Symbol[], e
                                                   "fields" => [f[n] for n in names if n !== :DELETE],
                                                   "fieldsets" => groups(f),
                                                   "readonly" => [Dict("label" => rofield(n), "value" => rovalue(f.instance, n)) for n in ro],
-                                                  "delete" => :DELETE in names ? f[:DELETE] : nothing) for f in forms],
+                                                  "delete" => :DELETE in names ? f[:DELETE] : nothing) for (i, f) in enumerate(forms)],
                      "can_add" => info.can_add,
                      "existing_headers" => [rofield(n) for n in info.shown],
                      "existing" => [Dict{String,Any}("title" => string(o), "change_link" => link(o),
@@ -2112,7 +2208,7 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
     # ("Save as new": the inlines' rows are copied to the new object, and validated, as Django's save_as_new form sets)
     inlines = custom_add ? Any[] : inline_formsets(ma, req, obj, data; parent_editable = editable, save_as_new)
     # (the form and every inline are validated, so all their errors show at once, as Django's all_valid)
-    if req.method == "POST" && (fv = is_valid(form); ivs = [is_valid(x[2]) for x in inlines]; fv && all(ivs))
+    if req.method == "POST" && (fv = is_valid(form); ivs = [inline_valid(x) for x in inlines]; fv && all(ivs))
         o = Juango.atomic() do
             o = save!(form; commit = false)
             for pf in pfs
@@ -2133,9 +2229,10 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
             else
                 sr(req, form, [x[2] for x in inlines], !adding)
             end
+            foreach(save_nested_inlines!, inlines)
             o
         end
-        log_action!(req.user, o, adding ? ADDITION : CHANGE, adding ? "Added." : change_message(form, inlines))
+        log_action!(req.user, o, adding ? ADDITION : CHANGE, adding ? "Added." : change_message(form, all_inline_entries(inlines)))
         resp_hook = option(ma, adding ? :response_add : :response_change)
         resp_hook === nothing || return Juango.to_response(resp_hook(req, o))
         # opened from a related-object link: close, handing the object back (Django's response_add / response_change)
@@ -2183,7 +2280,7 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
                                 fieldsets = admin_fieldsets(ma, req, obj)),
         "inlines" => [inline_context(req, ia, fs, info) for (ia, fs, info) in inlines],
         # (an inline's file field makes the whole form multipart, as Django's has_file_field)
-        "has_file_field" => Juango.is_multipart(form) || any(x -> Juango.is_multipart(x[2]), inlines),
+        "has_file_field" => Juango.is_multipart(form) || any(x -> Juango.is_multipart(x[2]), all_inline_entries(inlines)),
         "prepopulated" => Juango.JSON.json(prepop), "save_as" => ma.save_as && !adding && can(req, ma, :add),
         "password_fields" => [Dict("name" => string(pf), "label" => uppercasefirst(string(pf))) for pf in pfs],
         "view_on_site" => adding ? nothing : view_on_site_url(ma, obj), "save_on_top" => option(ma, :save_on_top, false),

@@ -635,6 +635,41 @@ nt_block(d; prefix = "", initial = Dict()) = Form([:label => CharField(max_lengt
     @test is_valid(mt2) && has_changed(mt2)
     save!(mt2)
     @test sort([a.title for a in filter(Article; author = au)]) == ["NF one!", "NF two"]
+    # two levels of models: an author, their articles, and each article's tags
+    deep = [:articles => (fields = [:title, :views], extra = 1, can_delete = true,
+                          nested = [:tag_set => (fields = [:label], extra = 1, can_delete = true)])]
+    d3 = Dict("name" => "NF Deep", "email" => "", "articles-TOTAL_FORMS" => "1", "articles-INITIAL_FORMS" => "0",
+              "articles-0-title" => "Deep one", "articles-0-views" => "1",
+              "articles-0-tag_set-TOTAL_FORMS" => "2", "articles-0-tag_set-INITIAL_FORMS" => "0",
+              "articles-0-tag_set-0-label" => "red", "articles-0-tag_set-1-label" => "")
+    m3 = nested_model_form(Author; data = d3, fields = [:name, :email], nested = deep)
+    @test is_valid(m3)
+    a3 = save!(m3)
+    art3 = get(Article; author = a3)
+    @test [t.label for t in filter(Tag; article = art3)] == ["red"]
+    shown = as_div(nested_model_form(Author; instance = a3, fields = [:name, :email], nested = deep)).s
+    @test occursin("name=\"articles-0-tag_set-0-label\"", shown) && occursin("value=\"red\"", shown) &&
+          occursin("articles-1-tag_set-0-label", shown)                         # (the extra article's own extra tag)
+    tg = get(Tag; label = "red")
+    e3 = Dict("name" => "NF Deep", "email" => "", "articles-TOTAL_FORMS" => "2", "articles-INITIAL_FORMS" => "1",
+              "articles-0-id" => string(art3.id), "articles-0-title" => "Deep one", "articles-0-views" => "1",
+              "articles-0-tag_set-TOTAL_FORMS" => "2", "articles-0-tag_set-INITIAL_FORMS" => "1",
+              "articles-0-tag_set-0-id" => string(tg.id), "articles-0-tag_set-0-label" => "crimson", "articles-0-tag_set-1-label" => "blue",
+              "articles-1-title" => "", "articles-1-views" => "0",                    # an extra article left blank, but with a tag
+              "articles-1-tag_set-TOTAL_FORMS" => "1", "articles-1-tag_set-INITIAL_FORMS" => "0", "articles-1-tag_set-0-label" => "orphan")
+    m4 = nested_model_form(Author; data = e3, instance = a3, fields = [:name, :email], nested = deep)
+    @test !is_valid(m4) && haskey(m4[:articles][2].form.errors, :title)          # so its required title is checked
+    e3["articles-1-title"] = "Deep two"
+    m5 = nested_model_form(Author; data = e3, instance = a3, fields = [:name, :email], nested = deep)
+    @test is_valid(m5) && has_changed(m5)
+    save!(m5)
+    @test sort([t.label for t in filter(Tag; article = art3)]) == ["blue", "crimson"]
+    @test [t.label for t in filter(Tag; article = get(Article; title = "Deep two"))] == ["orphan"]
+    e3["articles-0-tag_set-0-DELETE"] = "on"; e3["articles-0-tag_set-1-label"] = ""   # a tag deleted two levels down
+    e3["articles-TOTAL_FORMS"] = "1"
+    save!(nested_model_form(Author; data = e3, instance = a3, fields = [:name, :email], nested = deep))
+    @test [t.label for t in filter(Tag; article = art3)] == ["blue"]              # (blue wasn't on that form: kept)
+    @test_throws ArgumentError nested_model_form(Author; nested = [:articles => (nested = [:nosuch],)])
     @test_throws ArgumentError nested_model_form(Author; nested = [:nosuch])
     @test_throws ErrorException save!(nested_form(nt_sheet; data = Dict("title" => "x"), initial = Dict()))       # not over a model
 end

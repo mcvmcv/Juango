@@ -270,39 +270,67 @@ end
 
 A model form with an inline formset per reverse relation in `nested`: `[:items]`, or
 `[:items => (fields = [:product, :qty], extra = 1, can_delete = true, form = ...)]` with the options
-`inlineformset_factory` takes. `save!(tree)` saves the object and its children in one
-transaction. Other keywords go to `ModelForm`.
+`inlineformset_factory` takes. A child's options can have a `nested` of their own, for its children
+(`[:plates => (fields = [:name], nested = [:wells => (fields = [:row, :col])])]`), to any depth.
+`save!(tree)` saves the object and everything below it in one transaction. Other keywords go to
+`ModelForm`.
 """
 function nested_model_form(T::Type; data = nothing, instance = nothing, prefix::AbstractString = "", nested = Symbol[], kw...)
     form = ModelForm(T; data = data, instance = instance, prefix = prefix, kw...)
+    NestedForm(form, model_children(T, nested, data, instance, prefix), Dict{String,Any}())
+end
+
+"The inline formsets of an object's reverse relations in `nested`, each row with its own children."
+function model_children(T::Type, nested, data, instance, prefix)
     kids = Pair{Symbol,Any}[]
     for item in nested
         name, opts = item isa Pair ? (Symbol(item.first), item.second) : (Symbol(item), (;))
-        rel = findfirst(r -> r[1] === name, reverse_relations(T))
+        rels = reverse_relations(T)
+        rel = findfirst(r -> r[1] === name, rels)
         rel === nothing && throw(ArgumentError("nested_model_form: $(nameof(T)) has no reverse relation '$name'"))
-        _, M, fk = reverse_relations(T)[rel]
-        factory = inlineformset_factory(T, M; fk = fk.name, pairs(opts)...)
+        _, M, fk = rels[rel]
+        below = get(opts, :nested, Symbol[])
+        factory = inlineformset_factory(T, M; fk = fk.name, pairs(Base.structdiff(opts, NamedTuple{(:nested,)}))...)
         fs = factory(data; instance = instance, prefix = child_prefix(prefix, name))
-        push!(kids, name => NestedFormSet(fs, nothing, NestedForm[NestedForm(f, Pair{Symbol,Any}[], Dict{String,Any}()) for f in build_forms!(fs)]))
+        rows = NestedForm[NestedForm(f, model_children(M, below, data, f.instance, f.prefix), Dict{String,Any}()) for f in build_forms!(fs)]
+        push!(kids, name => NestedFormSet(fs, nothing, rows))
     end
-    NestedForm(form, kids, Dict{String,Any}())
+    kids
 end
 
 """
     save!(tree::NestedForm) -> the saved object
 
 For `nested_model_form`: save the object, then each child formset with its foreign key set to it
-(new, changed and deleted rows), in one transaction.
+(new, changed and deleted rows), and their children below them, in one transaction. An extra row
+left blank but with children filled in is saved, so they have a parent.
 """
 function save!(n::NestedForm)
     n.form.model === nothing && error("save! needs a nested_model_form (a plain nested form gives cleaned_data(tree))")
     is_valid(n) || error("cannot save a nested form with errors")
     atomic() do
         obj = save!(n.form)
-        for (_, s) in n.children
-            s.formset.parent = obj
-            save!(s.formset)
-        end
+        save_children!(n, obj)
         obj
+    end
+end
+
+function save_children!(n::NestedForm, obj)
+    for (_, s) in n.children
+        fs = s.formset
+        fs.parent = obj
+        save!(fs)
+        for (i, row) in enumerate(s.rows)
+            marked_delete(fs, row.form) && continue          # (its children go with it, by on_delete)
+            isempty(row.children) && continue
+            child = row.form.instance
+            if child === nothing || child.id === nothing     # a blank extra row with something filled in below it
+                any(c -> has_changed(c.second), row.children) || continue
+                child = save!(row.form; commit = false)
+                setproperty!(child, fs.fk.name, obj)
+                save!(child)
+            end
+            save_children!(row, child)
+        end
     end
 end
