@@ -609,6 +609,7 @@ end
 ```
 
 - Constraints are created and dropped by migrations, enforced by the database, and checked by `full_clean` and model forms, which report a violation as a form-wide error. MySQL/MariaDB can't build conditional or expression unique indexes, so there only the validation applies. `unique_together` is validated the same way now.
+- A `UniqueConstraint` can be over any expression of the model's own fields: `Lower(:code)`, `F(:created__date)`, `Desc(Lower(:name))`, `Case(When(Q(cancelled = false); then = F(:room)))`. Validation compares it with the same expression of the object's values. `nulls_distinct = false` makes NULLs clash with each other (`NULLS NOT DISTINCT` on PostgreSQL 15+, validation elsewhere). On PostgreSQL there are also `deferrable`, `include` and `opclasses`. Constraints over a `GeneratedField` are validated from its expression, computed by the database for the object's values.
 - A `db_default` field holds `DB_DEFAULT` until the object is saved. The value the database chose is then read back. A `db_default` can be a value, `Now()` (the database's clock at insert time) or an expression without fields: `Pi()`, `ExtractYear(Now())`, `Coalesce(4.5, Pi())`, a `Case`.
 - A `GeneratedField` is computed by the database and read back after every `save!`. It can use `F`, literals, `+ - * /`, `Lower`, `Upper`, `Length`, `Coalesce` and `Concat`. `db_persist = false` makes a virtual column; PostgreSQL only has stored ones.
 

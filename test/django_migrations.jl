@@ -329,6 +329,13 @@ end
                               Juango.execute("SET CONSTRAINTS \"deferrable_pink_constraint\" IMMEDIATE")))
     end
     dm_run!(Juango.SchemaState(), op; backwards = true)
+    # a unique constraint with nulls_distinct = false (#232): NULLS NOT DISTINCT on PostgreSQL 15+
+    nd = Juango.ConstraintSpec(:unique, "nd_pink_constraint"; columns = ["pink"], nulls_distinct = false)
+    op = DM.CreateModel("tcmn_pony"; columns = [dmcol("pink"; null = true), dmcol("weight", :float)], constraints = [nd])
+    dm_run!(Juango.SchemaState(), op)
+    dm_insert("tcmn_pony", :pink => nothing, :weight => 4.0)
+    @test dm_fails(() -> dm_insert("tcmn_pony", :pink => nothing, :weight => 5.0)) == (Juango.backend() isa Juango.PostgresBackend)
+    dm_run!(Juango.SchemaState(), op; backwards = true)
     # test_create_model_with_covering_unique_constraint (INCLUDE on PostgreSQL)
     cu = Juango.ConstraintSpec(:unique, "covering_pink_constraint"; columns = ["pink"], include = ["weight"])
     op = DM.CreateModel("tcmc2_pony"; columns = [dmcol("pink"), dmcol("weight", :float)], constraints = [cu])
@@ -1308,6 +1315,6 @@ end
     end
     # not translated: the m2m tests (join tables are tables, covered above); proxy, o2o-to-autofield,
     # db_on_delete and ForeignObject tests; the array, JSON, collation and generated-field tests (in
-    # migrations.jl and db.jl); nulls_distinct (#232); changing a
+    # migrations.jl and db.jl); changing a
     # primary key's type (#259); tests of the schema editor's Python API (context manager, deferred SQL)
 end

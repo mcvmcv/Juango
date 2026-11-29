@@ -712,7 +712,7 @@ end
 
         # bad definitions
         @test_throws ArgumentError UniqueConstraint(name = "none")
-        @test_throws ArgumentError UniqueConstraint(Juango.Length(:code); name = "len")
+        @test_throws ArgumentError UniqueConstraint(42; name = "len")         # (any expression, #232; not a number)
     finally
         foreach(Juango.unregister_model!, filter(T -> Juango.modelmeta(T).app == "migcons", Juango.all_models()))
         configure!(MIGRATION_MODULES = Dict{String,String}())

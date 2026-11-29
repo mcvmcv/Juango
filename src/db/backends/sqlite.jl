@@ -133,7 +133,8 @@ supports_index_method(::SQLiteBackend, m::Symbol) = m === :btree
 table_exists(::SQLiteBackend, table) =
     !isempty(execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table]))
 table_columns(b::SQLiteBackend, table) =
-    [String(r[:name]) for r in execute("PRAGMA table_info($(quote_name(b, table)))")]
+    # (table_xinfo: generated columns too, which table_info leaves out; hidden = 1 is a virtual table's hidden column)
+    [String(r[:name]) for r in execute("PRAGMA table_xinfo($(quote_name(b, table)))") if r[:hidden] != 1]
 
 # SQLAlchemy-style URLs: sqlite:///relative.db, sqlite:////absolute/path.db, sqlite:///:memory:
 function sqlite_from_url(url)

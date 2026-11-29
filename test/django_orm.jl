@@ -7851,8 +7851,28 @@ end
 @model struct DconChildModel <: DconAbstractModel
     Meta(table = "dcon_childmodel")
 end
+@model struct DconLowerDescProduct        # (#232) an ordered expression, and a CASE, enforced by the database
+    name = CharField(max_length = 255)
+    Meta(table = "dcon_lowerdescproduct", constraints = [UniqueConstraint(Desc(Lower(:name)); name = "dcon_name_lower_desc_uq")])
+end
+@model struct DconCaseProduct
+    name = CharField(max_length = 255)
+    color = CharField(max_length = 32, null = true)
+    Meta(table = "dcon_caseproduct",
+         constraints = [UniqueConstraint(Case(When(Q(color__isnull = true); then = F(:name))); name = "dcon_name_without_color_case_uq")])
+end
+@model struct DconGeneratedProduct        # (#232) Django's GeneratedFieldStoredProduct
+    name = CharField(max_length = 255, null = true)
+    price = IntegerField(null = true)
+    discounted_price = IntegerField(null = true)
+    rebate = GeneratedField(expression = Coalesce(:price, 0) - Coalesce(:discounted_price, Coalesce(:price, 0)),
+                            output_field = IntegerField(), db_persist = true)
+    lower_name = GeneratedField(expression = Lower(F(:name)), output_field = CharField(max_length = 255, null = true), db_persist = true)
+    Meta(table = "dcon_generatedproduct")
+end
 redirect_stdout(devnull) do
-    ms = [DconProduct, DconUniqueConstraintProduct, DconUniqueConstraintConditionProduct, DconChildModel]
+    ms = [DconProduct, DconUniqueConstraintProduct, DconUniqueConstraintConditionProduct, DconChildModel, DconLowerDescProduct, DconCaseProduct,
+          DconGeneratedProduct]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 
@@ -7938,6 +7958,83 @@ end
     @test errs[:__all__] == ["Constraint “name_without_color_uniq” is violated."]
     @test isempty(validate_constraints(DconUniqueConstraintConditionProduct(name = "p2")))
     @test isempty(validate_constraints(DconUniqueConstraintConditionProduct(name = "p1", color = "green")))
+    # nulls_distinct (#232): test_validate_nulls_distinct_fields / _expressions, eq, repr-ish, invalid argument
+    delete!(objects(DconProduct))
+    create(DconProduct; price = 42)
+    c = UniqueConstraint(fields = [:price], nulls_distinct = false, name = "uniq_prices_nulls_distinct")
+    @test Juango.validate(c, DconProduct, DconProduct(price = nothing)) === nothing
+    create(DconProduct; price = nothing)
+    e = tr(() -> Juango.validate(c, DconProduct, DconProduct(price = nothing)))
+    @test e isa Juango.ValidationError && endswith(e.errors[:__all__][1], " with this Price already exists.")
+    @test Juango.validate(UniqueConstraint(fields = [:price], name = "u"), DconProduct, DconProduct(price = nothing)) === nothing
+    c = UniqueConstraint(F(:price); nulls_distinct = false, name = "uniq_prices_nulls_distinct")
+    e = tr(() -> Juango.validate(c, DconProduct, DconProduct(price = nothing)))
+    @test e isa Juango.ValidationError && e.errors[:__all__] == ["Constraint “uniq_prices_nulls_distinct” is violated."]
+    @test UniqueConstraint(Lower(:title); nulls_distinct = false, name = "b") != UniqueConstraint(Lower(:title); nulls_distinct = true, name = "b") &&
+          UniqueConstraint(Lower(:title); nulls_distinct = true, name = "b") != UniqueConstraint(Lower(:title); name = "b") &&
+          UniqueConstraint(Lower(:title); nulls_distinct = false, name = "b") == UniqueConstraint(Lower(:title); nulls_distinct = false, name = "b")
+    e = tr(() -> UniqueConstraint(fields = [:field], name = "uniq_opclasses", nulls_distinct = "NULLS DISTINCT"))
+    @test e isa ArgumentError && e.msg == "UniqueConstraint.nulls_distinct must be a bool."
+    spec = Juango.constraint_spec(DconProduct, UniqueConstraint(fields = [:price], nulls_distinct = false, name = "u"))
+    @test occursin("nulls_distinct = false", Juango.constraint_code(spec)) && Core.eval(Juango, Meta.parse(Juango.constraint_code(spec))) == spec
+    # expressions (#232): test_validate_expression, _ordered_expression, _case_when, _expression_condition, _expression_str
+    U = DconUniqueConstraintProduct
+    delete!(objects(U))
+    p1 = create(U; name = "p1", color = "red"); p2 = create(U; name = "p2")
+    for c in (UniqueConstraint(Lower(:name); name = "name_lower_uniq"), UniqueConstraint(Desc(Lower(:name)); name = "name_lower_uniq_desc"))
+        e = tr(() -> Juango.validate(c, U, U(name = "P1")))
+        @test e isa Juango.ValidationError && e.errors[:__all__] == ["Constraint “$(c.name)” is violated."]
+        @test Juango.validate(c, U, U(name = "another-name")) === nothing && Juango.validate(c, U, p1) === nothing
+        @test Juango.validate(c, U, U(name = "P1"); exclude = [:name]) === nothing
+    end
+    c = UniqueConstraint(Case(When(Q(color__isnull = true); then = F(:name))); name = "name_without_color_uniq")
+    @test tr(() -> Juango.validate(c, U, U(name = "p2"))) isa Juango.ValidationError
+    @test Juango.validate(c, U, U(name = "p2", color = "green")) === nothing && Juango.validate(c, U, U(name = "p1")) === nothing
+    c = UniqueConstraint(Desc(Lower(:name)); name = "name_lower_without_color_uniq", condition = Q(color__isnull = true))
+    @test tr(() -> Juango.validate(c, U, U(name = "P2"))) isa Juango.ValidationError
+    @test Juango.validate(c, U, U(name = "p1", color = "red")) === nothing && Juango.validate(c, U, p2) === nothing
+    @test Juango.validate(c, U, U(name = "P2"); exclude = [:name]) === nothing && Juango.validate(c, U, U(name = "P2"); exclude = [:color]) === nothing
+    c = UniqueConstraint("name"; name = "name_uniq")
+    e = tr(() -> Juango.validate(c, U, U(name = "p1")))
+    @test e isa Juango.ValidationError && e.errors[:__all__] == ["Constraint “name_uniq” is violated."]
+    @test Juango.validate(c, U, U(name = "p1"); exclude = [:name]) === nothing
+    @test UniqueConstraint(Desc(Lower(:name)); name = "a") == UniqueConstraint(Desc(Lower(:name)); name = "a") &&
+          UniqueConstraint(Desc(Lower(:name)); name = "a") != UniqueConstraint(Lower(:name); name = "a")
+    spec = Juango.constraint_spec(U, UniqueConstraint(Desc(Lower(:name)); name = "u"))
+    @test Core.eval(Juango, Meta.parse(Juango.constraint_code(spec))) == spec
+    # the database enforces them (MySQL builds no expression indexes, as Django's)
+    create(DconLowerDescProduct; name = "Ann")
+    @test (tr(() -> create(DconLowerDescProduct; name = "ANN")) isa Juango.IntegrityError) != IS_MYSQL
+    @test validate_constraints(DconLowerDescProduct(name = "ann"))[:__all__] == ["Constraint “dcon_name_lower_desc_uq” is violated."]
+    create(DconCaseProduct; name = "x"); create(DconCaseProduct; name = "x", color = "red"); create(DconCaseProduct; name = "x", color = "red")
+    @test (tr(() -> create(DconCaseProduct; name = "x")) isa Juango.IntegrityError) != IS_MYSQL
+    # generated fields (#232): validated from their expression of the object's values
+    G = DconGeneratedProduct
+    c = CheckConstraint(condition = Q(rebate__range = (0, 100)), name = "bounded_rebate")      # test_validate_generated_field_stored
+    @test Juango.validate(c, G, G(price = 50, discounted_price = 20)) === nothing
+    e = tr(() -> Juango.validate(c, G, G(price = 1200, discounted_price = 500)))
+    @test e isa Juango.ValidationError && e.errors[:__all__] == ["Constraint “bounded_rebate” is violated."]
+    @test Juango.validate(c, G, G(price = 1200, discounted_price = 500); exclude = [:price]) === nothing &&
+          Juango.validate(c, G, G(price = 1200, discounted_price = 500); exclude = [:rebate]) === nothing
+    c = UniqueConstraint(Sqrt(:rebate); name = "unique_rebate_sqrt")                          # test_validate_expression_generated_field_stored
+    create(G; price = 100, discounted_price = 84)
+    @test Juango.validate(c, G, G(price = 100, discounted_price = 75)) === nothing
+    e = tr(() -> Juango.validate(c, G, G(price = 20, discounted_price = 4)))
+    @test e isa Juango.ValidationError && e.errors[:__all__] == ["Constraint “unique_rebate_sqrt” is violated."]
+    @test Juango.validate(c, G, G(price = 20, discounted_price = 4); exclude = [:rebate]) === nothing &&
+          Juango.validate(c, G, G(price = 20, discounted_price = 4); exclude = [:price]) === nothing
+    delete!(objects(G))
+    c = UniqueConstraint(fields = [:lower_name], name = "lower_name_unique")                   # test_validate_fields_generated_field_stored
+    create(G; name = "Box")
+    @test Juango.validate(c, G, G(name = "Case")) === nothing
+    e = tr(() -> Juango.validate(c, G, G(name = "BOX")))
+    @test e isa Juango.ValidationError && occursin("already exists", e.errors[:__all__][1])
+    @test Juango.validate(c, G, G(name = "BOX"); exclude = [:lower_name]) === nothing && Juango.validate(c, G, G(name = "BOX"); exclude = [:name]) === nothing
+    delete!(objects(G))
+    c = UniqueConstraint(fields = [:lower_name], name = "lower_name_unique_nulls_distinct", nulls_distinct = false)   # ..._nulls_distinct
+    create(G; name = nothing)
+    @test Juango.validate(c, G, G(name = "Box")) === nothing
+    @test tr(() -> Juango.validate(c, G, G(name = nothing))) isa Juango.ValidationError
   end
 end
 

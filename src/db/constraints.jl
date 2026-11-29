@@ -87,9 +87,12 @@ optstring(x) = x === nothing ? nothing : string(x)
 
 No two rows may have the same values in `fields`. With `condition`, only rows that satisfy
 it count (a partial unique index; not on MySQL/MariaDB, where the database can't enforce it
-but validation still does). Expressions `Lower(:f)`, `Upper(:f)` and `F(:f)` make a
-functional unique index (not on MySQL/MariaDB), each one also in `OpClass(expr, "text_pattern_ops")`. Rows with a
-NULL in the fields never clash.
+but validation still does). Expressions make a functional unique index (not on MySQL/MariaDB): `Lower(:name)`,
+`F(:updated__date)`, `Desc(Lower(:name))`, `Case(When(Q(color__isnull = true); then = F(:name)))`, any expression over
+the model's own fields, each one also in `OpClass(expr, "text_pattern_ops")`. Validation compares the expression with
+the same expression of the object's values. Rows with a
+NULL in the fields never clash, unless `nulls_distinct = false`: then NULLs count as equal (`NULLS NOT DISTINCT`,
+PostgreSQL 15+; elsewhere only validation enforces it).
 
 PostgreSQL only: `opclasses = [...]` gives each field an operator class; `include = [...]` adds non-key columns
 (a covering index); `deferrable = Deferrable.DEFERRED` (or `IMMEDIATE`) makes it a real `UNIQUE` constraint that
@@ -105,11 +108,15 @@ struct UniqueConstraint <: Constraint
     opclasses::Vector{String}
     include::Vector{String}
     deferrable::Union{Nothing,DeferrableMode}
+    nulls_distinct::Union{Nothing,Bool}
 end
 UniqueConstraint(fields, expressions, name, condition, msg, code) =
-    UniqueConstraint(fields, expressions, name, condition, msg, code, String[], String[], nothing)
+    UniqueConstraint(fields, expressions, name, condition, msg, code, String[], String[], nothing, nothing)
+UniqueConstraint(fields, expressions, name, condition, msg, code, opclasses, include, deferrable) =
+    UniqueConstraint(fields, expressions, name, condition, msg, code, opclasses, include, deferrable, nothing)
 function UniqueConstraint(expressions...; fields = Symbol[], name, condition = nothing, violation_error_message = nothing,
-                          violation_error_code = nothing, opclasses = String[], include = nothing, deferrable = nothing)
+                          violation_error_code = nothing, opclasses = String[], include = nothing, deferrable = nothing,
+                          nulls_distinct = nothing)
     islist(x) = x isa AbstractVector || x isa Tuple
     isempty(fields) && isempty(expressions) &&
         throw(ArgumentError("At least one field or expression is required to define a unique constraint."))
@@ -128,19 +135,34 @@ function UniqueConstraint(expressions...; fields = Symbol[], name, condition = n
         throw(ArgumentError("UniqueConstraint.deferrable must be a Deferrable instance."))
     include === nothing || islist(include) || throw(ArgumentError("UniqueConstraint.include must be a list or tuple."))
     islist(opclasses) || throw(ArgumentError("UniqueConstraint.opclasses must be a list or tuple."))
+    nulls_distinct === nothing || nulls_distinct isa Bool || throw(ArgumentError("UniqueConstraint.nulls_distinct must be a bool."))
     isempty(opclasses) || length(opclasses) == length(fields) ||
         throw(ArgumentError("UniqueConstraint.fields and UniqueConstraint.opclasses must have the same number of elements."))
     for e in expressions
-        x = e isa OpClass ? e.expr : e
-        (x isa Union{F,Symbol,AbstractString} || x isa Func && x.name in (:lower, :upper) && length(x.args) == 1 && x.args[1] isa F) ||
-            throw(ArgumentError("UniqueConstraint '$name': expressions can be F(:field), Lower(:field) or Upper(:field)"))
+        e isa Union{Expression,OrderBy,Symbol,AbstractString} ||
+            throw(ArgumentError("UniqueConstraint '$name': an expression (F(:field), Lower(:name), Desc(...), Case(...), ...), not $(typeof(e))"))
     end
-    UniqueConstraint(Symbol[Symbol(f) for f in fields], collect(Any, expressions), string(name), condition,
+    UniqueConstraint(Symbol[Symbol(f) for f in fields], Any[e isa AbstractString || e isa Symbol ? F(string(e)) : e for e in expressions],
+                     string(name), condition,
                      optstring(violation_error_message), optstring(violation_error_code), String[string(o) for o in opclasses],
-                     String[string(x) for x in something(include, String[])], deferrable)
+                     String[string(x) for x in something(include, String[])], deferrable, nulls_distinct)
 end
 "A unique constraint's expression without its operator class."
 unique_expr(e) = e isa OpClass ? e.expr : e
+"Whether a unique constraint's expression is a general one (compiled for the DDL, validated with a query), not a field, `F` or `Lower`/`Upper(F)`."
+general_unique_expr(e) = general_index_expr(unique_expr(e)) || unique_expr(e) isa F && occursin("__", unique_expr(e).name)
+"The expression inside a constraint item's ordering, operator class and collation."
+function bare_expr(e)
+    while true
+        if e isa OrderBy || e isa OpClass
+            e = e.expr
+        elseif e isa Func && e.name === :collate
+            e = e.args[1]
+        else
+            return e
+        end
+    end
+end
 
 """
     ExclusionConstraint(; name, expressions, index_type = "GIST", condition = nothing, deferrable = nothing,
@@ -219,6 +241,11 @@ model_constraints(T) = collect(Constraint, get(modelmeta(T).extra, :constraints,
 # Constraints are equal when all their parts are (as Django's __eq__)
 Base.:(==)(a::C, b::C) where {C<:Constraint} = all(n -> getfield(a, n) == getfield(b, n), fieldnames(C))
 Base.hash(c::Constraint, h::UInt) = foldl((h, n) -> hash(getfield(c, n), h), fieldnames(typeof(c)); init = hash(typeof(c), h))
+# (expressions compare by their code: a Func's arguments are a Vector)
+unique_key(c::UniqueConstraint) = Any[n === :expressions ? [index_item_code(e) for e in c.expressions] : getfield(c, n)
+                                      for n in fieldnames(UniqueConstraint)]
+Base.:(==)(a::UniqueConstraint, b::UniqueConstraint) = unique_key(a) == unique_key(b)
+Base.hash(c::UniqueConstraint, h::UInt) = hash(unique_key(c), h)
 
 "A constraint with `%(app_label)s` and `%(class)s` in its name filled in for model `T` (at registration)."
 function constraint_for_model(c::Constraint, app, cls)
@@ -260,14 +287,17 @@ struct ConstraintSpec
     opclasses::Vector{String}                 # unique: one per column or expression; exclusion: one per expression ("" = none)
     include::Vector{String}                   # columns of a covering index (INCLUDE)
     deferrable::String                        # "", "deferred" or "immediate"
+    nulls_distinct::Union{Nothing,Bool}       # unique: false = NULLS NOT DISTINCT
 end
 ConstraintSpec(kind, name, columns, expressions, condition, index_type) =
-    ConstraintSpec(kind, name, columns, expressions, condition, index_type, String[], String[], "")
+    ConstraintSpec(kind, name, columns, expressions, condition, index_type, String[], String[], "", nothing)
+ConstraintSpec(kind, name, columns, expressions, condition, index_type, opclasses, include, deferrable) =
+    ConstraintSpec(kind, name, columns, expressions, condition, index_type, opclasses, include, deferrable, nothing)
 ConstraintSpec(kind, name; columns = String[], expressions = Tuple{String,String}[], condition = nothing, index_type = "",
-               opclasses = String[], include = String[], deferrable = "") =
+               opclasses = String[], include = String[], deferrable = "", nulls_distinct = nothing) =
     ConstraintSpec(Symbol(kind), string(name), collect(String, columns),
-                   Tuple{Any,String}[(a isa Expression ? a : string(a), string(b)) for (a, b) in expressions], condition,
-                   string(index_type), collect(String, opclasses), collect(String, include), string(deferrable))
+                   Tuple{Any,String}[(a isa Union{Expression,OrderBy} ? a : string(a), string(b)) for (a, b) in expressions], condition,
+                   string(index_type), collect(String, opclasses), collect(String, include), string(deferrable), nulls_distinct)
 Base.:(==)(a::ConstraintSpec, b::ConstraintSpec) = constraint_code(a) == constraint_code(b)
 Base.hash(c::ConstraintSpec, h::UInt) = hash(constraint_code(c), h)
 
@@ -328,17 +358,23 @@ function constraint_spec(T, c::CheckConstraint)
 end
 function constraint_spec(T, c::UniqueConstraint)
     exprs = Tuple{String,String}[]
+    exprs = Tuple{Any,String}[]
     for e0 in c.expressions
         e = unique_expr(e0)
-        e isa Func ? push!(exprs, (uppercase(string(e.name)), constraint_column(T, e.args[1].name))) :
-                     push!(exprs, ("", constraint_column(T, e isa F ? e.name : e)))
+        if general_unique_expr(e0)                           # (over field names, its operator class and order kept with it)
+            push!(exprs, (e0, ""))
+        else
+            e isa Func ? push!(exprs, (uppercase(string(e.name)), constraint_column(T, e.args[1].name))) :
+                         push!(exprs, ("", constraint_column(T, e isa F ? e.name : e)))
+        end
     end
     opcs = !isempty(c.opclasses) ? c.opclasses :
-           any(e -> e isa OpClass, c.expressions) ? [e isa OpClass ? e.name : "" for e in c.expressions] : String[]
+           any(e -> e isa OpClass && !general_unique_expr(e), c.expressions) ?
+               [e isa OpClass && !general_unique_expr(e) ? e.name : "" for e in c.expressions] : String[]
     ConstraintSpec(:unique, c.name; columns = [constraint_column(T, f) for f in c.fields], expressions = exprs,
                    condition = c.condition === nothing ? nothing : condition_to_columns(T, c.condition),
                    opclasses = opcs, include = [constraint_column(T, f) for f in c.include],
-                   deferrable = c.deferrable === nothing ? "" : string(c.deferrable.name))
+                   deferrable = c.deferrable === nothing ? "" : string(c.deferrable.name), nulls_distinct = c.nulls_distinct)
 end
 
 "An exclusion expression in a table snapshot: a plain field is its column; anything else stays an expression over field names."
@@ -375,12 +411,13 @@ function constraint_code(c::ConstraintSpec)
     s = "ConstraintSpec($(repr(c.kind)), $(repr(c.name))"
     isempty(c.columns) || (s *= "; columns = $(repr(c.columns))")
     isempty(c.expressions) || (s *= (occursin(";", s) ? ", " : "; ") * "expressions = [" *
-                                     join(["($(a isa Expression ? expr_code(a) : repr(a)), $(repr(b)))" for (a, b) in c.expressions], ", ") * "]")
+                                     join(["($(a isa AbstractString ? repr(a) : index_item_code(a)), $(repr(b)))" for (a, b) in c.expressions], ", ") * "]")
     c.condition === nothing || (s *= (occursin(";", s) ? ", " : "; ") * "condition = " * q_code(c.condition))
     isempty(c.index_type) || (s *= (occursin(";", s) ? ", " : "; ") * "index_type = " * repr(c.index_type))
     isempty(c.opclasses) || (s *= (occursin(";", s) ? ", " : "; ") * "opclasses = " * repr(c.opclasses))
     isempty(c.include) || (s *= (occursin(";", s) ? ", " : "; ") * "include = " * repr(c.include))
     isempty(c.deferrable) || (s *= (occursin(";", s) ? ", " : "; ") * "deferrable = " * repr(c.deferrable))
+    c.nulls_distinct === nothing || (s *= (occursin(";", s) ? ", " : "; ") * "nulls_distinct = " * repr(c.nulls_distinct))
     s * ")"
 end
 
@@ -440,24 +477,29 @@ check_clause(b::DatabaseBackend, c::ConstraintSpec, table = nothing) =
 "Whether a unique constraint is a real `UNIQUE ... DEFERRABLE` constraint here (PostgreSQL), not a unique index."
 deferrable_unique(b::DatabaseBackend, c::ConstraintSpec) = b isa PostgresBackend && !isempty(c.deferrable)
 
+"` NULLS [NOT] DISTINCT` (PostgreSQL 15+; other databases leave it to validation)."
+nulls_distinct_sql(b::DatabaseBackend, c::ConstraintSpec) =
+    c.nulls_distinct === nothing || !(b isa PostgresBackend) ? "" : c.nulls_distinct ? " NULLS DISTINCT" : " NULLS NOT DISTINCT"
+
 "The unique index of a UniqueConstraint (nothing where the database can't build it)."
 function unique_constraint_sql(b::DatabaseBackend, table, c::ConstraintSpec; if_not_exists = false)
     c.condition === nothing || supports_partial_indexes(b) || return String[]
     isempty(c.expressions) || supports_expression_indexes(b) || return String[]
     if deferrable_unique(b, c)
-        sql = "ALTER TABLE $(quote_name(b, table)) ADD CONSTRAINT $(quote_name(b, c.name)) UNIQUE (" *
+        sql = "ALTER TABLE $(quote_name(b, table)) ADD CONSTRAINT $(quote_name(b, c.name)) UNIQUE" * nulls_distinct_sql(b, c) * " (" *
               join([quote_name(b, x) for x in c.columns], ", ") * ")" * deferrable_sql(c)
         if_not_exists || return [sql]
         return ["DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = " * lit(b, c.name) *
                 ") THEN " * sql * "; END IF; END \$\$"]
     end
     keys_ = isempty(c.expressions) ? [quote_name(b, x) for x in c.columns] :
-            [f == "" ? quote_name(b, x) : "($f($(quote_name(b, x))))" for (f, x) in c.expressions]
+            [f isa AbstractString ? (f == "" ? quote_name(b, x) : "($f($(quote_name(b, x))))") : index_item_sql(b, table, f)
+             for (f, x) in c.expressions]
     pg = b isa PostgresBackend
     pg && !isempty(c.opclasses) && (keys_ = [isempty(o) ? k : k * " " * o for (k, o) in zip(keys_, c.opclasses)])
     ["CREATE UNIQUE INDEX $(if_not_exists ? "IF NOT EXISTS " : "")$(quote_name(b, c.name)) ON $(quote_name(b, table)) (" *
      join(keys_, ", ") * ")" * (pg && !isempty(c.include) ? " INCLUDE (" * join([quote_name(b, x) for x in c.include], ", ") * ")" : "") *
-     (c.condition === nothing ? "" : " WHERE " * ddl_condition_sql(b, table, c.condition))]
+     nulls_distinct_sql(b, c) * (c.condition === nothing ? "" : " WHERE " * ddl_condition_sql(b, table, c.condition))]
 end
 
 "The registered model on `table` (for compiling the expressions of its constraints), or `nothing`."
@@ -735,15 +777,44 @@ function constraint_fields(c::UniqueConstraint)
     s = Set{String}(string.(c.fields))
     for e0 in c.expressions
         e = unique_expr(e0)
-        push!(s, e isa Func ? e.args[1].name : e isa F ? e.name : string(e))
+        general_unique_expr(e0) ? expr_fields(bare_expr(e0), s) : push!(s, e isa Func ? e.args[1].name : e isa F ? e.name : string(e))
     end
     c.condition === nothing || condition_fields(c.condition, s)
     s
 end
 
+"A GeneratedField's expression (nothing for any other field)."
+function generated_expr(T, name)
+    f = findfield(modelmeta(T), Symbol(name))
+    f === nothing || f.generated === nothing ? nothing : f.generated[1]
+end
+"Field names with the fields each generated one is computed from added (validating needs those, not its unsaved value)."
+function source_fields(T, names)
+    out = Set{String}()
+    for n in names
+        push!(out, string(n))
+        g = generated_expr(T, n)
+        g === nothing || union!(out, source_fields(T, expr_fields(g, Set{String}())))
+    end
+    out
+end
+"The value of expression `g` (a generated field's) for the values `get_` gives, computed by the database."
+function eval_generated(T, g, get_)
+    gv = with_values(T, g, get_)
+    gv === nothing && return nothing
+    c = SQLCompiler(T)
+    sql, ps = compile_expr(c, gv)
+    rows = execute("SELECT " * sql * " AS " * quote_name(backend(), "v"), ps)
+    isempty(rows) ? nothing : first(values(rows[1]))
+end
+"The stored (not generated) fields behind `names`."
+plain_sources(T, names) = [n for n in source_fields(T, names) if generated_expr(T, n) === nothing]
+
 "An expression over `T`'s fields with each field replaced by the object's value (a database default by its expression)."
 function with_values(T, e::F, get_)
     parts = split(e.name, "__")
+    g = generated_expr(T, parts[1])                       # a generated field: its expression, of the object's values
+    g === nothing || length(parts) > 1 || return with_values(T, g, get_)
     v = get_(parts[1])
     if v isa DatabaseDefault
         f = findfield(modelmeta(T), Symbol(parts[1]))
@@ -756,9 +827,24 @@ function with_values(T, e::F, get_)
     v = transformed_value(v, parts[2:end])
     Value(v isa ValueRange ? encode_range(backend(), v) : v)       # (a range as its text: PostgreSQL types it from the operator)
 end
-with_values(T, e::Func, get_) = Func(e.name, Any[a isa Expression ? with_values(T, a, get_) : a for a in e.args])
-with_values(T, e::CombinedExpression, get_) = CombinedExpression(e.op, with_values(T, e.lhs, get_), with_values(T, e.rhs, get_))
-with_values(T, e::ExpressionWrapper, get_) = ExpressionWrapper(with_values(T, e.expr, get_), e.output)
+function with_values(T, e::Func, get_)
+    args = Any[a isa Expression ? with_values(T, a, get_) : a for a in e.args]
+    any(isnothing, args) ? nothing : Func(e.name, args)
+end
+function with_values(T, e::CombinedExpression, get_)
+    l, r = with_values(T, e.lhs, get_), with_values(T, e.rhs, get_)
+    l === nothing || r === nothing ? nothing : CombinedExpression(e.op, l, r)
+end
+with_values(T, e::ExpressionWrapper, get_) = (x = with_values(T, e.expr, get_); x === nothing ? nothing : ExpressionWrapper(x, e.output))
+# a CASE: the branch the object's values pick (nothing when a condition can't be evaluated here)
+function with_values(T, e::Case, get_)
+    for w in e.whens
+        v = condition_value(T, w.cond, get_)
+        v === true && return with_values(T, w.then, get_)
+        v === false || return nothing
+    end
+    with_values(T, e.default, get_)
+end
 with_values(T, e, get_) = e
 
 """
@@ -786,11 +872,14 @@ end
 "`(message, code)` when `values` violate constraint `c` of `T`, else `nothing`."
 Base.@nospecializeinfer function constraint_error(@nospecialize(T::Type{<:Model}), c::Constraint, values, id)
     has(name) = values isa AbstractDict ? haskey(values, Symbol(name)) : true
-    get_(name) = (v = values isa AbstractDict ? values[Symbol(name)] : values(name); v isa Model ? v.id : v)
+    get0(name) = (v = values isa AbstractDict ? values[Symbol(name)] : values(name); v isa Model ? v.id : v)
+    # a generated field's value: its expression of the object's values, computed by the database (Django's validation)
+    gen = Dict{String,Any}()
+    get_(name) = (g = generated_expr(T, name); g === nothing ? get0(name) : get!(() -> eval_generated(T, g, get0), gen, string(name)))
     vname = uppercasefirst(string(modelmeta(T).verbose_name))
     violated() = something(c.violation_error_message, interpolate(gettext("Constraint “%(name)s” is violated."), Dict("name" => c.name)))
     code = hasfield(typeof(c), :violation_error_code) ? c.violation_error_code : nothing
-    all(has, constraint_fields(c)) || return nothing
+    all(has, source_fields(T, constraint_fields(c))) || return nothing    # (a generated field: the fields it's computed from too)
     if c isa CheckConstraint
         condition_value(T, c.condition, get_) === false || return nothing
         return (violated(), code)
@@ -802,7 +891,9 @@ Base.@nospecializeinfer function constraint_error(@nospecialize(T::Type{<:Model}
         conds = Any[]
         for (e, op) in c.expressions
             x = unique_expr(e)
-            push!(conds, CombinedExpression(op, x, with_values(T, x, get_)))
+            xv = with_values(T, x, get_)
+            xv === nothing && return nothing
+            push!(conds, CombinedExpression(op, x, xv))
         end
         qs = filter(base_objects(T), Q(:AND, conds, false))
         c.condition === nothing || (qs = filter(qs, c.condition))
@@ -811,17 +902,30 @@ Base.@nospecializeinfer function constraint_error(@nospecialize(T::Type{<:Model}
     end
     c.condition === nothing || condition_value(T, c.condition, get_) === true || return nothing
     lookups = Pair{Symbol,Any}[]
+    nulls_equal = c.nulls_distinct === false          # (NULLS NOT DISTINCT: a NULL clashes with a NULL)
+    conds = Any[]
     for f in c.fields
-        v = get_(f); v === nothing && return nothing
-        push!(lookups, f => v)
+        v = get_(f)
+        v === nothing && !nulls_equal && return nothing
+        push!(lookups, v === nothing ? Symbol(f, "__isnull") => true : f => v)
     end
     for e0 in c.expressions
+        if general_unique_expr(e0) || any(n -> generated_expr(T, n) !== nothing, expr_fields(bare_expr(e0), Set{String}()))
+            # the expression = the same expression of the object's values
+            x = bare_expr(e0)
+            any(f -> get_(f) === nothing, plain_sources(T, expr_fields(x, Set{String}()))) && return nothing
+            xv = with_values(T, x, get_)
+            xv === nothing && return nothing               # (a condition it can't evaluate here: left to the database)
+            push!(conds, CombinedExpression("=", x, xv))
+            continue
+        end
         e = unique_expr(e0)
         name = e isa Func ? e.args[1].name : e isa F ? e.name : string(e)
-        v = get_(name); v === nothing && return nothing
-        push!(lookups, Symbol(name, e isa Func ? "__iexact" : "") => v)
+        v = get_(name)
+        v === nothing && !nulls_equal && return nothing
+        push!(lookups, v === nothing ? Symbol(name, "__isnull") => true : Symbol(name, e isa Func ? "__iexact" : "") => v)
     end
-    qs = filter(base_objects(T), Q(:AND, Any[lookups...], false))
+    qs = filter(base_objects(T), Q(:AND, Any[lookups..., conds...], false))
     c.condition === nothing || (qs = filter(qs, c.condition))
     id === nothing || (qs = filter(qs, !Q(id = id)))
     exists(qs) || return nothing
