@@ -367,8 +367,11 @@ function field_message(f, code::AbstractString, default::AbstractString, params 
     end
     em = f.error_messages
     m = em !== nothing && haskey(em, code) ? em[code] : default
-    params === nothing ? String(m) : interpolate(m, params)
+    text = params === nothing ? String(m) : interpolate(m, params)
+    CodedMessage(String(code), text, text, nothing)     # (it reads as the text and keeps its code: a form's errors record it, #234)
 end
+"An error message's code (a `coded` message's, else \"\")."
+message_code(m) = m isa CodedMessage ? m.code : ""
 
 """
 The messages from a field's validators for value `x` (with the field's `error_messages` applied
@@ -376,12 +379,12 @@ by code): `Validator`s, functions returning a message or `false`, and functions 
 `ValidationError`.
 """
 function validator_errors(f, x)
-    errs = String[]
+    errs = AbstractString[]
     for val in f.validators
         if val isa Validator
             r = validation_error(val, x)
             r === nothing || push!(errs, f.error_messages !== nothing && haskey(f.error_messages, r[1]) ?
-                                         field_message(f, r[1], r[2], validator_params(val, x)) : r[2])
+                                         field_message(f, r[1], r[2], validator_params(val, x)) : CodedMessage(string(r[1]), r[2], r[2], nothing))
             continue
         end
         r = try

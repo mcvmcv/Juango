@@ -55,9 +55,9 @@ export QuerySet, objects, base_objects, Q, exclude, order_by, exists, values_lis
        none, in_bulk, totally_ordered, dates, datetimes, raw, complex_filter, explain, iterator, select_for_update, intersection,
        difference, create, get_or_create, update_or_create, update!, save!, refresh!, full_clean,
        clean_fields, validate_unique, validate_constraints, get_next_by, get_previous_by, bulk_create,
-       bulk_update, add!, remove!, set!, clear!, through, atomic, advisory_lock, swap_user_model, with_nplusone_allowed, deploy_task!, deploy_waiting, run_deploy_tasks, on_commit, using_db, set_rollback!, get_rollback,
+       bulk_update, add!, remove!, set!, clear!, through, atomic, advisory_lock, swap_user_model, with_nplusone_allowed, fetch_mode, FETCH_ONE, FETCH_PEERS, FETCH_RAISE, FieldFetchBlocked, deploy_task!, deploy_waiting, run_deploy_tasks, on_commit, using_db, set_rollback!, get_rollback,
        get_order, set_order!, get_next_in_order, get_previous_in_order,
-       get_autocommit, savepoint, savepoint_commit, savepoint_rollback, mark_for_rollback_on_error, execute_wrapper,
+       get_autocommit, set_autocommit, commit, rollback, savepoint, savepoint_commit, savepoint_rollback, mark_for_rollback_on_error, execute_wrapper,
        DoesNotExist, MultipleObjectsReturned, ProtectedError, RestrictedError, protected_message, SET, IntegrityError, DatabaseError, ValidationError, TransactionManagementError, NotSupportedError
 export run_async, sync_to_async, aget, acreate, acount, aexists, afirst, alast, acollect, aget_or_create,
        aupdate_or_create, abulk_create, abulk_update, aaggregate, ain_bulk, aupdate!, adelete!, asave!,
@@ -79,7 +79,7 @@ export Form, @form, ModelForm, is_valid, add_widget_attrs!, add_error!, as_p, cl
        Widget, MultiWidget, MultiValueField, SplitDateTimeField, Media, ModelChoiceField,
        ModelMultipleChoiceField, ChoiceField, TypedChoiceField, TypedMultipleChoiceField, MultipleChoiceField, MultipleFileField, RegexField,
        ComboField, as_field_group, as_div, as_ul, as_table, NullBooleanField, SelectDateWidget, SplitHiddenDateTimeWidget,
-       order_fields!, non_field_errors, has_error, hidden_fields, visible_fields, errors_json_data, errors_as_json, legend_tag, label_tag, css_classes, is_multipart, aria_describedby, ErrorList, flatatt, pretty_name,
+       order_fields!, non_field_errors, has_error, error_codes, hidden_fields, visible_fields, errors_json_data, errors_as_json, legend_tag, label_tag, css_classes, is_multipart, aria_describedby, ErrorList, flatatt, pretty_name,
        modelform_factory, fields_for_model, construct_instance, model_to_dict, ErrorDict, non_form_errors, total_error_count, all_valid, set_field!, delete_field!
 # views
 export recording, recorded, undo_recorded!, undo_problem, UndoProblem, not_recording, undoing, undoing_recorded, has_changes,

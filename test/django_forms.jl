@@ -983,12 +983,17 @@ end
                      clean = f -> (p1 = get(f.cleaned_data, :password1, ""); p2 = get(f.cleaned_data, :password2, "");
                                    p1 != "" && p2 != "" && p1 != p2 && throw(Juango.ValidationError("Please make sure your passwords match."; code = "password_mismatch"))))
     f = reg(Dict{String,Any}())
-    @test has_error(f, :password1)
+    @test has_error(f, :password1) && has_error(f, :password1, "required") && !has_error(f, :password1, "anything")
     f = reg(Dict("password1" => "Hi", "password2" => "Hi"))
-    @test has_error(f, :password1) && !has_error(f, :password2)
+    @test has_error(f, :password1) && has_error(f, :password1, "min_length") && !has_error(f, :password1, "anything") && !has_error(f, :password2)
+    @test !has_error(f, :password2, "required")
     f = reg(Dict("password1" => "Bonjour", "password2" => "Hello"))
-    @test !has_error(f, :password1) && has_error(f)
-    # (has_error(field, code): Juango's errors don't keep their codes, #234)
+    @test !has_error(f, :password1) && has_error(f) && has_error(f, nothing, "password_mismatch") && !has_error(f, nothing, "anything")
+    # (#234) the codes, in order, and in the JSON
+    @test error_codes(f) == ["password_mismatch"] && errors_json_data(f)["__all__"] == [Dict("message" => "Please make sure your passwords match.", "code" => "password_mismatch")]
+    g = Form([:n => IntegerField(), :e => EmailField()]; data = Dict("n" => "x", "e" => "nope"), clean = f -> add_error!(f, :n, "plain"))
+    @test error_codes(g, :n) == ["invalid", ""]
+    @test error_codes(g, :e) == ["invalid"] && has_error(g, :e, "invalid")
 
     # a hidden field's error, and the form's, with only hidden fields
     f = Form([:hidden_input => CharField(max_length = nothing, widget = :hidden)]; data = Dict{String,Any}(), clean = f -> add_error!(f, nothing, "Form error"))

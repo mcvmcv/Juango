@@ -31,11 +31,12 @@ struct QuerySet{T<:Model}
     # Django's known_related_objects: FK name => (key => object) for objects already in hand (a related manager's
     # instance: tournament.pool_set's pools get it as their `tournament`, without a query)
     known::Union{Nothing,Dict{Symbol,Dict{Any,Any}}}
+    fetch_mode::Union{Nothing,Symbol}              # fetch_mode(qs, FETCH_PEERS / FETCH_RAISE): how its objects load what they lack
 end
 QuerySet{T}(where, order, limit, offset, isnone) where {T} =
     QuerySet{T}(where, order, limit, offset, isnone, Vector{Symbol}[], Prefetch[], nothing, nothing,
                 Pair{Symbol,Any}[], nothing, false, Symbol[], nothing, nothing, nothing, nothing, Dict{Symbol,Int}(), :dict, nothing, Symbol[], nothing,
-                nothing)
+                nothing, nothing)
 
 "Two querysets' known related objects together (for | and &, as Django's _merge_known_related_objects)."
 function merge_known(@nospecialize(a::QuerySet), @nospecialize(b::QuerySet))
@@ -163,6 +164,16 @@ Base.@nospecializeinfer function chain(@nospecialize(qs::QuerySet); kw...)
     QuerySet{model_of(qs)}(vals...)::QuerySet
 end
 const QS_FIELDS = fieldnames(QuerySet)
+
+function fetch_mode(@nospecialize(qs::QuerySet), mode::Symbol)
+    mode in (FETCH_ONE, FETCH_PEERS, FETCH_RAISE) || throw(ArgumentError("fetch_mode: FETCH_ONE, FETCH_PEERS or FETCH_RAISE, not :$mode"))
+    chain(qs; fetch_mode = mode)
+end
+"A related manager's queryset: its objects get `m`'s fetch mode."
+Base.@nospecializeinfer function with_fetch_mode(@nospecialize(qs::QuerySet), @nospecialize(m::Model))
+    mode = get((getfield(m, :_cache)::Dict{Symbol,Any}), :__fetch_mode, nothing)
+    mode === nothing ? qs : chain(qs; fetch_mode = mode)
+end
 
 """
     select_related(qs, :author, :author__profile)
@@ -1179,8 +1190,20 @@ Base.@nospecializeinfer function fetch_here(@nospecialize(qs::QuerySet))
     end
     run_prefetches!(objs, qs.prefetch)
     isempty(qs.related) || isempty(qs.prefetch) || share_with_children!(objs)
-    remember_siblings!(objs)
+    remember_siblings!(objs, qs.fetch_mode)
+    mode = something(qs.fetch_mode, default_fetch_mode())
+    if mode !== FETCH_ONE && !isempty(objs)
+        isempty(qs.related) || spread_fetch_mode!(objs, mode, qs.related)
+        isempty(qs.prefetch) || spread_fetch_mode!(objs, mode, [prefetch_cache_path(p) for p in qs.prefetch])
+    end
     objs
+end
+
+"Where a prefetch leaves its objects: the path's names, the last one its to_attr if it has one."
+function prefetch_cache_path(p::Prefetch)
+    segs = Symbol.(split(p.path, "__"))
+    p.to_attr === nothing || (segs[end] = Symbol(p.to_attr))
+    segs
 end
 
 Base.@nospecializeinfer function run_prefetches!(@nospecialize(objs::Vector), prefetches)
@@ -1931,12 +1954,20 @@ mutable struct RawQuerySet{T<:Model} <: AbstractVector{T}
     translations::Dict{String,String}
     db::Any
     cache::Union{Nothing,Vector{T}}
+    fetch_mode::Union{Nothing,Symbol}
 end
-Base.@nospecializeinfer raw(@nospecialize(T::Type{<:Model}), sql::AbstractString, params = Any[]; translations = nothing, db = nothing) =
+Base.@nospecializeinfer raw(@nospecialize(T::Type{<:Model}), sql::AbstractString, params = Any[]; translations = nothing, db = nothing,
+                            fetch_mode::Union{Nothing,Symbol} = nothing) =
     RawQuerySet{T}(String(sql), params === nothing ? Any[] : collect(Any, params),
-                   Dict{String,String}(string(k) => string(v) for (k, v) in something(translations, Dict())), db, nothing)
+                   Dict{String,String}(string(k) => string(v) for (k, v) in something(translations, Dict())), db, nothing, fetch_mode)
+"`raw(fetch_mode(objects(Book), FETCH_PEERS), sql)`: the queryset's model, database and fetch mode (Django's `Book.objects.fetch_mode(...).raw(sql)`)."
+raw(@nospecialize(qs::QuerySet), sql::AbstractString, params = Any[]; kw...) =
+    raw(model_of(qs), sql, params; db = qs.db, fetch_mode = qs.fetch_mode, kw...)
+fetch_mode(r::RawQuerySet{T}, mode::Symbol) where {T} = raw(T, r.sql, r.params; translations = r.translations, db = r.db, fetch_mode = mode)
 function run_raw(r::RawQuerySet{T}) where {T}
-    with_db(() -> raw_here(T, r.sql, r.params; translations = r.translations), something(r.db, routed_db(T, false), Some(nothing)))::Vector{T}
+    objs = with_db(() -> raw_here(T, r.sql, r.params; translations = r.translations), something(r.db, routed_db(T, false), Some(nothing)))::Vector{T}
+    remember_siblings!(objs, r.fetch_mode)
+    objs
 end
 raw_objects(r::RawQuerySet) = (r.cache === nothing && (r.cache = run_raw(r)); r.cache)
 Base.size(r::RawQuerySet) = (length(raw_objects(r)),)

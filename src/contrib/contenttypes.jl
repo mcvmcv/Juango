@@ -223,12 +223,47 @@ Base.@nospecializeinfer function get_generic_here(@nospecialize(m::Model), f::Fi
     (ctid === nothing || oid === nothing) && return nothing
     c isa GenericGone && c.key == (ctid, string(oid)) && return nothing     # prefetched: the row it points at is gone
     (c isa Model && string(c.id) == string(oid) && generic_ct(typeof(c), f).id == ctid) && return c
+    check_fetch!(m, f.name)
+    sib = peers_of(m)
+    if sib !== nothing && length(sib) > 1                  # FETCH_PEERS: every peer's, one query per content type
+        generic_peers!(sib, typeof(m), f)
+        c = get(cache, f.name, NOTFOUND)
+        c isa GenericGone && c.key == (ctid, string(oid)) && return nothing
+        c isa Model && string(c.id) == string(oid) && return c
+    end
     M = model_class(get_for_id(ctid))
     M === nothing && return nothing
     obj = first(filter(base_objects(M); id = generic_key(M, oid)))
+    inherit_fetch_mode!(obj, m)
     # (a row that's gone is remembered too: asking again doesn't query, as Django)
     cache[f.name] = obj === nothing ? GenericGone((ctid, string(oid))) : obj
     obj
+end
+
+Base.@nospecializeinfer function generic_peers!(@nospecialize(sib::Vector), @nospecialize(T::Type), f::Field)
+    ctf, fkf = f.related
+    groups = Dict{Any,Vector{Any}}()
+    for o in sib
+        typeof(o) === T || continue
+        haskey((getfield(o, :_cache)::Dict{Symbol,Any}), f.name) && continue
+        d = getfield(o, :_data)::Dict{Symbol,Any}
+        ctid, oid = get(d, Symbol(ctf, :_id), nothing), get(d, fkf, nothing)
+        (ctid === nothing || oid === nothing) && continue
+        push!(get!(Vector{Any}, groups, ctid), o)
+    end
+    for (ctid, os) in groups
+        M = model_class(get_for_id(ctid))
+        M === nothing && continue
+        ks = unique(Any[generic_key(M, (getfield(o, :_data)::Dict{Symbol,Any})[fkf]) for o in os])
+        rows = fetch(filter(base_objects(M); id__in = ks))
+        remember_siblings!(rows, FETCH_PEERS)
+        by = Dict{String,Any}(string(r.id) => r for r in rows)
+        for o in os
+            oid = string((getfield(o, :_data)::Dict{Symbol,Any})[fkf])
+            r = get(by, oid, nothing)
+            (getfield(o, :_cache)::Dict{Symbol,Any})[f.name] = r === nothing ? GenericGone((ctid, oid)) : r
+        end
+    end
 end
 
 Base.@nospecializeinfer function set_generic!(@nospecialize(m::Model), f::Field, v)

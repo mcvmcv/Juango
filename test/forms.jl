@@ -448,7 +448,7 @@ end
     g = Form([:a => CharField(), :b => IntegerField()]; data = Dict("a" => "", "b" => "x"), field_order = [:b])
     @test [x.name for x in g.fields] == [:b, :a]
     is_valid(g); add_error!(g, nothing, "whole form")                 # (validating clears errors: add it after)
-    @test errors_json_data(g)["b"] == [Dict("message" => "Enter a whole number.", "code" => "")]
+    @test errors_json_data(g)["b"] == [Dict("message" => "Enter a whole number.", "code" => "invalid")]
     @test JSON.parse(errors_as_json(g))["a"][1]["message"] == "This field is required." && Juango.non_field_errors(g) == ["whole form"]
     @test !occursin(" required", as_p(Form([:a => CharField()]; use_required_attribute = false)).s)
     @test occursin(" required", as_p(Form([:a => CharField()])).s)

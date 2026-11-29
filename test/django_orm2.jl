@@ -494,7 +494,68 @@ end
     @test raw(DrqBook, "SELECT * FROM drq_book ORDER BY id")[1] isa DrqBook               # (still a vector of objects)
     # not translated: test_rawqueryset_repr (a RawQuerySet without a model), test_pyformat_params and
     # test_escaped_percent (Python's placeholders), test_pk_with_mixed_case_db_column (#229: a declared id),
-    # the fetch mode tests (#230)
+    # the fetch mode tests: below
+  end
+end
+
+@testset "django fetch modes: raw_query, many_to_one, defer, many_to_many, basic" begin
+  port_block() do
+    nq(f) = last(Juango.count_queries(f))
+    tr(f) = try f() catch err; err end
+    a1 = create(DrqAuthor; first_name = "Joe", last_name = "Smith", dob = Date(1950, 9, 20))
+    a2 = create(DrqAuthor; first_name = "Jill", last_name = "Doe", dob = Date(1920, 4, 2))
+    b1 = create(DrqBook; title = "One", author = a1, opening_line = "")
+    b2 = create(DrqBook; title = "Two", author = a2, opening_line = "")
+    rv = create(DrqReviewer); add!(rv.reviewed, b1, b2)
+    @test fetch_mode(first(objects(DrqBook))) === FETCH_ONE
+    # raw_query: test_fk_fetch_mode_peers / _raise, test_missing_fields_fetch_mode_peers / _raise
+    books = collect(raw(fetch_mode(objects(DrqBook), FETCH_PEERS), "SELECT * FROM drq_book ORDER BY id"))
+    @test nq(() -> (books[1].author; books[2].author)) == 1
+    books = collect(raw(fetch_mode(objects(DrqBook), FETCH_RAISE), "SELECT * FROM drq_book ORDER BY id"))
+    e = tr(() -> books[1].author)
+    @test e isa FieldFetchBlocked && e.msg == "Fetching of DrqBook.author blocked."
+    authors = collect(raw(DrqAuthor, "SELECT id, first_name, dob FROM drq_author ORDER BY id"; fetch_mode = FETCH_PEERS))
+    @test nq(() -> (authors[1].last_name; authors[2].last_name)) == 1 && authors[2].last_name == "Doe"
+    authors = collect(fetch_mode(raw(DrqAuthor, "SELECT id, first_name, dob FROM drq_author ORDER BY id"), FETCH_RAISE))
+    e = tr(() -> authors[1].last_name)
+    @test e isa FieldFetchBlocked && e.msg == "Fetching of DrqAuthor.last_name blocked."
+    # many_to_one: peers forward (one query for both), raise forward, the mode copied to what's fetched
+    books = collect(order_by(fetch_mode(objects(DrqBook), FETCH_PEERS), "id"))
+    @test fetch_mode(books[1]) === FETCH_PEERS
+    @test nq(() -> (books[1].author; books[2].author)) == 1 && books[2].author == a2
+    @test fetch_mode(books[1].author) === FETCH_PEERS
+    @test nq(() -> (books[1].author.drqbook_set |> collect; nothing)) == 1
+    @test fetch_mode(first(books[1].author.drqbook_set)) === FETCH_PEERS     # test_fetch_mode_copied_reverse_fetching_many
+    b = get(fetch_mode(objects(DrqBook), FETCH_PEERS); id = b1.id)            # test_fetch_mode_copied_forward_fetching_one
+    @test fetch_mode(b.author) === FETCH_PEERS
+    books = collect(order_by(fetch_mode(objects(DrqBook), FETCH_RAISE), "id"))
+    e = tr(() -> books[1].author)
+    @test e isa FieldFetchBlocked && e.msg == "Fetching of DrqBook.author blocked."
+    @test books[1].author_id == a1.id                                         # (the key itself is loaded)
+    # loaded with the queryset: nothing to block (prefetch_related's test_fetch_mode_raise), and the mode copied
+    books = collect(order_by(select_related(fetch_mode(objects(DrqBook), FETCH_RAISE), :author), "id"))
+    @test books[1].author == a1 && fetch_mode(books[1].author) === FETCH_RAISE
+    authors = collect(order_by(prefetch_related(fetch_mode(objects(DrqAuthor), FETCH_PEERS), :drqbook_set), "id"))
+    @test fetch_mode(first(authors[1].drqbook_set)) === FETCH_PEERS
+    # many_to_many: the mode is copied to the related objects both ways
+    r = get(fetch_mode(objects(DrqReviewer), FETCH_PEERS); id = rv.id)
+    @test fetch_mode(first(r.reviewed)) === FETCH_PEERS
+    @test fetch_mode(first(get(fetch_mode(objects(DrqBook), FETCH_RAISE); id = b1.id).drqreviewer_set)) === FETCH_RAISE
+    # defer: only/defer with peers (one query, a local change kept) and raise
+    as = collect(order_by(only(fetch_mode(objects(DrqAuthor), FETCH_PEERS), :first_name), "id"))
+    as[2].dob = Date(2000, 1, 1)
+    @test nq(() -> (as[1].last_name; as[2].last_name)) == 1 && as[2].last_name == "Doe" && as[2].dob == Date(2000, 1, 1)
+    as = collect(order_by(defer(fetch_mode(objects(DrqAuthor), FETCH_PEERS), :last_name), "id"))
+    delete!(filter(objects(DrqBook); author = a2)); delete!(filter(objects(DrqAuthor); id = a2.id))   # test_fetch_peers_deleted_peer_does_not_cause_keyerror
+    @test as[1].last_name == "Smith"
+    as = collect(order_by(defer(fetch_mode(objects(DrqAuthor), FETCH_RAISE), :last_name), "id"))
+    e = tr(() -> as[1].last_name)
+    @test e isa FieldFetchBlocked && e.msg == "Fetching of DrqAuthor.last_name blocked."
+    @test as[1].first_name == "Joe"
+    # basic: create through a queryset keeps its mode (test_create_method_propagates_fetch_mode)
+    a = create(fetch_mode(objects(DrqAuthor), FETCH_PEERS); first_name = "Bob", last_name = "Smith", dob = Date(1986, 1, 25))
+    @test fetch_mode(a) === FETCH_PEERS
+    @test tr(() -> fetch_mode(objects(DrqAuthor), :sometimes)) isa ArgumentError
   end
 end
 
@@ -913,7 +974,20 @@ struct DthForcedError <: Exception end
     end
     e = try on_commit(nothing) catch e; e end                        # test_raises_exception_non_callable
     @test e isa ArgumentError && e.msg == "on_commit()'s callback must be a callable."
-    # not translated: test_raises_exception_non_autocommit_mode (manual transactions: #231), test_hooks_cleared_on_reconnect
+    ran = Int[]
+    set_autocommit(false)                                            # test_raises_exception_non_autocommit_mode
+    try
+        e = try on_commit(() -> nothing) catch e; e end
+        @test e isa Juango.TransactionManagementError && e.msg == "on_commit() cannot be used in manual transaction management"
+        # inside an atomic block they wait for autocommit to come back on, or are dropped by rollback()
+        atomic(() -> on_commit(() -> push!(ran, 1))); rollback()
+        atomic(() -> on_commit(() -> push!(ran, 2))); commit()
+        @test isempty(ran)
+    finally
+        set_autocommit(true)
+    end
+    @test ran == [2]
+    # not translated: test_hooks_cleared_on_reconnect
 end
 
 # --- tests/known_related_objects ----------------------------------------------------------------------

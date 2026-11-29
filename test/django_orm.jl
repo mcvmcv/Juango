@@ -5133,6 +5133,38 @@ redirect_stdout(devnull) do
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 
+@testset "django fetch modes: one_to_one, generic_relations" begin
+  port_block() do
+    nq(f) = last(Juango.count_queries(f))
+    tr(f) = try f() catch err; err end
+    p1 = create(DoPlace; name = "Demon Dogs"); p2 = create(DoPlace; name = "Ace Hardware"); p3 = create(DoPlace; name = "Nowhere")
+    create(DoRestaurant; place = p1); create(DoRestaurant; place = p2)
+    # one_to_one: peers forward and reverse (a place without a restaurant too), raise both ways, the mode copied
+    rs = collect(order_by(fetch_mode(objects(DoRestaurant), FETCH_PEERS), "pk"))
+    @test nq(() -> (rs[1].place; rs[2].place)) == 1 && rs[2].place.name == "Ace Hardware" && fetch_mode(rs[1].place) === FETCH_PEERS
+    ps = collect(order_by(fetch_mode(objects(DoPlace), FETCH_PEERS), "id"))
+    @test nq(() -> (ps[1].restaurant; ps[2].restaurant; ps[3].restaurant)) == 1
+    @test ps[3].restaurant === nothing && ps[2].restaurant.pk == p2.id && fetch_mode(ps[1].restaurant) === FETCH_PEERS
+    rs = collect(fetch_mode(objects(DoRestaurant), FETCH_RAISE))
+    e = tr(() -> rs[1].place)
+    @test e isa FieldFetchBlocked && e.msg == "Fetching of DoRestaurant.place blocked."
+    ps = collect(fetch_mode(objects(DoPlace), FETCH_RAISE))
+    e = tr(() -> ps[1].restaurant)
+    @test e isa FieldFetchBlocked && e.msg == "Fetching of DoPlace.restaurant blocked."
+    @test fetch_mode(get(fetch_mode(objects(DoPlace), FETCH_PEERS); id = p1.id).restaurant) === FETCH_PEERS
+    # generic_relations: test_fetch_mode_fetch_peers (one query per content type), test_fetch_mode_raise, copied
+    lion = create(DkAnimal; common_name = "Lion"); bacon = create(DkVegetable; name = "Bacon")
+    create(lion.tags; tag = "hairy"); create(lion.tags; tag = "yellow"); create(bacon.tags; tag = "fatty")
+    ts = collect(order_by(fetch_mode(objects(DkTaggedItem), FETCH_PEERS), "id"))
+    @test nq(() -> foreach(t -> t.content_object, ts)) == 2
+    @test [t.content_object for t in ts] == [lion, lion, bacon] && fetch_mode(ts[1].content_object) === FETCH_PEERS
+    ts = collect(fetch_mode(objects(DkTaggedItem), FETCH_RAISE))
+    e = tr(() -> ts[1].content_object)
+    @test e isa FieldFetchBlocked && e.msg == "Fetching of DkTaggedItem.content_object blocked."
+    @test fetch_mode(first(get(fetch_mode(objects(DkAnimal), FETCH_PEERS); id = lion.id).tags)) === FETCH_PEERS
+  end
+end
+
 @testset "django generic_relations: GenericRelationsTests (part 2), ProxyRelatedModelTest" begin
   port_block() do
     tr(f) = try f() catch err; err end
@@ -7645,8 +7677,54 @@ end
         @test get(DtxReporter; pk = r1.pk).last_name == "Calculus"
     end
     reset()
-    # (AtomicErrorsTests' set_autocommit, commit and rollback, and the tests without autocommit: #231)
     atomic(() -> @test get_autocommit() == false); @test get_autocommit()
+    # AtomicErrorsTests: no manual transaction management inside an atomic block
+    for g in (() -> set_autocommit(false), () -> set_autocommit(true), commit, rollback)
+        atomic() do
+            e = tr(g)
+            @test e isa Juango.TransactionManagementError && e.msg == "This is forbidden when an 'atomic' block is active."
+        end
+    end
+    @test get_autocommit()
+    # NonAutocommitTests
+    manual(f) = (set_autocommit(false); try f() finally rollback(); set_autocommit(true) end)
+    manual() do
+        @test get_autocommit() == false && Juango.in_atomic()
+        R(first_name = "Tintin")                                     # test_orm_query_without_autocommit
+        @test names() == [("Tintin", "")]
+    end
+    @test isempty(names()) && get_autocommit()
+    manual() do                                                      # test_orm_query_after_error_and_rollback
+        r1 = R(first_name = "Archibald", last_name = "Haddock")
+        r2 = DtxReporter(first_name = "Cuthbert", last_name = "Calculus", email = "", id = r1.id)
+        @test tr(() -> save!(r2; force_insert = true)) isa Juango.IntegrityError
+        rollback()
+        @test last(objects(DtxReporter)) === nothing
+    end
+    # commit keeps the work; rollback undoes what's been done since
+    manual() do
+        R(first_name = "Tintin"); commit()
+        R(first_name = "Haddock"); rollback()
+        @test names() == [("Tintin", "")]
+    end
+    @test names() == [("Tintin", "")]; reset()
+    # set_autocommit(true) commits what's pending
+    set_autocommit(false); R(first_name = "Tintin"); set_autocommit(true)
+    @test names() == [("Tintin", "")]; reset()
+    # AtomicWithoutAutocommitTests: atomic blocks become savepoints and leave the transaction open
+    manual() do
+        atomic(() -> R(first_name = "Tintin"))
+        @test tr(() -> atomic(() -> (R(first_name = "Haddock"); oops()))) isa ErrorException
+        @test names() == [("Tintin", "")] && get_autocommit() == false
+        atomic() do
+            R(first_name = "Calculus"); set_rollback!(true)
+        end
+        @test names() == [("Tintin", "")]
+        @test tr(() -> set_rollback!(true)) isa Juango.TransactionManagementError
+        atomic(() -> R(first_name = "Nestor"); durable = true)
+        @test length(names()) == 2
+    end
+    @test isempty(names())
     # DurableTests
     atomic(() -> R(first_name = "Tintin"); durable = true); @test names() == [("Tintin", "")]; reset()
     atomic(durable = true) do

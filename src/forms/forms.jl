@@ -40,6 +40,7 @@ mutable struct Form
     error_css_class::Union{Nothing,String}      # a class on the rows (and labels) of fields with errors, as Django's
     required_css_class::Union{Nothing,String}   # a class on the rows and labels of required fields
     nonfield_error_messages::Dict{String,String}  # a ModelForm's Meta.error_messages[NON_FIELD_ERRORS]: code => message
+    error_codes::Dict{Tuple{Symbol,String},String}  # (field, message) => the error's code ("required", "invalid", ...), #234
 end
 
 """
@@ -66,7 +67,8 @@ function Form(fields::Vector; data = nothing, initial = Dict{Symbol,Any}(), pref
                 empty_permitted, error_css_class === nothing ? nothing : string(error_css_class),
                 required_css_class === nothing ? nothing : string(required_css_class),
                 nonfield_error_messages === nothing ? Dict{String,String}() :
-                    Dict{String,String}(string(k) => string(v) for (k, v) in nonfield_error_messages))
+                    Dict{String,String}(string(k) => string(v) for (k, v) in nonfield_error_messages),
+                Dict{Tuple{Symbol,String},String}())
     field_order === nothing || order_fields!(form, field_order)
     form
 end
@@ -200,7 +202,7 @@ function run_clean_field!(f::Form, fld::Field, v)
     catch e
         e isa ValidationError || rethrow()
         delete!(f.cleaned_data, fld.name)
-        foreach(m -> add_error!(f, fld.name, m), reduce(vcat, collect(values(e.errors)); init = String[]))
+        foreach(m -> add_error!(f, fld.name, m), reduce(vcat, collect(values(coded_messages(e))); init = AbstractString[]))
     end
 end
 "Hook run by `save!(form)` on the instance before it is saved (dispatch on `Val{:FormName}`)."
@@ -843,6 +845,7 @@ function is_valid(f::Form)
     f.data === nothing && return false
     f.validated && return isempty(f.errors)
     empty!(f.errors)
+    empty!(f.error_codes)
     empty!(f.cleaned_data)
     # an empty form that may be: valid, with nothing cleaned (Django's empty_permitted)
     f.empty_permitted && !has_changed(f) && (f.validated = true; return true)
@@ -968,7 +971,7 @@ function form_clean_hook(f::Form, fn = f.clean)
     catch e
         e isa ValidationError || rethrow()
         names = Set(fld.name for fld in f.fields)
-        for (k, msgs) in e.errors, m in msgs
+        for (k, msgs) in coded_messages(e), m in msgs
             add_error!(f, k in names ? k : nothing, m)
         end
     end
@@ -985,11 +988,11 @@ function add_error!(f::Form, field, msg)
     if msg isa ValidationError
         if any(k -> k !== :__all__, keys(msg.errors))
             field === nothing || throw(ArgumentError("The argument `field` must be `None` when the `error` argument is a dictionary."))
-            for (k, ms) in msg.errors, m in ms
+            for (k, ms) in coded_messages(msg), m in ms
                 add_error!(f, k === :__all__ ? nothing : k, m)
             end
         else
-            foreach(m -> add_error!(f, field, m), get(msg.errors, :__all__, String[]))
+            foreach(m -> add_error!(f, field, m), get(coded_messages(msg), :__all__, AbstractString[]))
         end
         return nothing
     end
@@ -997,8 +1000,27 @@ function add_error!(f::Form, field, msg)
         throw(ArgumentError("'$(f.name)' has no field named '$field'."))
     k = field === nothing ? :__all__ : Symbol(field)
     push!(get!(f.errors, k, String[]), string(msg))
+    c = message_code(msg)
+    isempty(c) || (f.error_codes[(k, string(msg))] = c)
     delete!(f.cleaned_data, k)
     nothing
+end
+"A ValidationError's messages by field, each coded with its own code (a detail's, else the error's) as Django's."
+function coded_messages(e::ValidationError)
+    Dict{Symbol,Vector{AbstractString}}(k => AbstractString[(c = something(d.code, e.code, ""); m = error_text(d); isempty(c) ? m : CodedMessage(c, m, m, nothing))
+                                                           for d in ds] for (k, ds) in e.details)
+end
+"""
+    error_codes(form, field = nothing) -> Vector{String}
+
+The codes of a field's errors (`nothing`: the form's own), in order: `"required"`, `"invalid"`,
+`"max_length"`, a form clean's `ValidationError(msg; code = "password_mismatch")`, ... (`""` for an
+error added without one), as Django's `form.errors.as_data()` gives them (#234).
+"""
+function error_codes(f::Form, field = nothing)
+    k = field === nothing ? :__all__ : Symbol(field)
+    ensure_validated(f)
+    String[get(f.error_codes, (k, m), "") for m in get(f.errors, k, String[])]
 end
 
 cleaned_data(f::Form) = f.cleaned_data
@@ -1009,12 +1031,13 @@ hidden_fields(f::Form) = [bf for bf in f if is_hidden_field(bf.field)]
 visible_fields(f::Form) = [bf for bf in f if !is_hidden_field(bf.field)]
 
 """
-    has_error(form, field = nothing)
+    has_error(form, field = nothing, code = nothing)
 
 Whether the field (`nothing`: the form itself) has errors, validating a bound form first
-(Django's `Form.has_error`; Juango's errors don't keep their codes yet, #234).
+(Django's `Form.has_error`). With `code`, whether one of them has that code: `has_error(form, :email, "invalid")`.
 """
-has_error(f::Form, field = nothing) = !isempty(get(ensure_validated(f).errors, field === nothing ? :__all__ : Symbol(field), String[]))
+has_error(f::Form, field = nothing, code = nothing) = code === nothing ?
+    !isempty(get(ensure_validated(f).errors, field === nothing ? :__all__ : Symbol(field), String[])) : string(code) in error_codes(f, field)
 
 "The value a field starts with: the form's initial data, else the field's default."
 function initial_for(f::Form, fld::Field)
@@ -1789,10 +1812,10 @@ end
     errors_json_data(form) -> Dict{String,Vector{Dict}}    errors_as_json(form) -> String
 
 The form's errors for an API or htmx response, as Django's `form.errors.get_json_data()` and
-`as_json()`: `{"field": [{"message": "...", "code": ""}], "__all__": [...]}`.
+`as_json()`: `{"field": [{"message": "...", "code": "required"}], "__all__": [...]}`.
 """
 errors_json_data(form::Form) = (is_valid(form);
-    Dict{String,Vector{Dict{String,String}}}(string(k) => [Dict("message" => m, "code" => "") for m in v] for (k, v) in form.errors))
+    Dict{String,Vector{Dict{String,String}}}(string(k) => [Dict("message" => m, "code" => get(form.error_codes, (k, m), "")) for m in v] for (k, v) in form.errors))
 errors_as_json(form::Form) = JSON.json(errors_json_data(form))
 
 """

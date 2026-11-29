@@ -128,6 +128,7 @@ More of Django's `transaction` module:
 - **`advisory_lock("plates", year) do ... end`** runs a block in a transaction while holding a named lock, so two requests can't both read the last label number and make the same next one (PostgreSQL `pg_advisory_xact_lock`, MySQL `GET_LOCK`, a lock in the process on SQLite). `timeout = 5` gives up with an error instead of waiting.
 - **`set_rollback!(true)`** rolls the innermost block back when it ends, without an exception. `get_rollback()` reads the flag.
 - **`savepoint()`** returns an id for `savepoint_commit` and `savepoint_rollback`; a rollback also drops the `on_commit` callbacks registered since.
+- **`set_autocommit(false)`**, then **`commit()`** and **`rollback()`**, manage a transaction by hand until `set_autocommit(true)`, which commits what's pending. `atomic` blocks inside become savepoints, and their `on_commit` callbacks run when autocommit comes back on. All three are refused inside an atomic block.
 - **`execute_wrapper(wrapper) do ... end`** calls `wrapper(execute, sql, params, context)` around each statement the block runs: for blocking queries, timing them, adding comments or retrying.
 
 The signals `connection_created` (run per-connection `SET`s; the receiver's `execute` uses the new connection), `got_request_exception`, `setting_changed`, `pre_init`/`post_init` and `class_prepared` are sent as in Django.
@@ -170,6 +171,8 @@ prefetch_related(objects(Author), Prefetch(:posts; queryset=filter(Post; publish
 `select_related` follows forward foreign keys (`:author__profile` works too). `prefetch_related` handles reverse relations and forward foreign keys. A prefetched relation answers iteration, `count`, `first` and `exists` from memory. Filtering it further queries the database again.
 
 **N+1 queries are reported.** With DEBUG on, a relation loaded lazily on many objects in one request (five by default, `NPLUSONE_THRESHOLD`; one object's relation used several ways counts once) logs a warning naming it, the line of your code that read it and the fix: `N+1 queries: Article.author was loaded for 23 objects one at a time in one request (from post_list at views.jl:12). Add select_related(:author) to the queryset.` A `select_related`/`prefetch_related` whose objects were never read is reported too. `NPLUSONE = :raise` makes it an error, so a test suite catches regressions; `with_nplusone_allowed() do ... end` covers the deliberate cases, and `NPLUSONE = false` turns it off. `AUTO_PREFETCH = true` goes further: the first time a foreign key is read on one object of a fetched queryset, it's loaded for all of them in one query (django-auto-prefetch's idea; off by default).
+
+**Fetch modes** choose that per queryset (Django 6's `fetch_mode`). `fetch_mode(qs, FETCH_PEERS)` loads a missing foreign key, one-to-one (either way), generic foreign key or deferred field for every object of the queryset at once. `fetch_mode(qs, FETCH_RAISE)` throws `FieldFetchBlocked("Fetching of Book.author blocked.")` instead of querying, so a view can prove it loaded everything it reads. `FETCH_ONE` is the default. Objects reached from those objects (through relations, `select_related`, `prefetch_related` and related managers) get the same mode, and `fetch_mode(obj)` reads it. `raw(qs, sql)` and `create(qs; ...)` keep it too.
 
 More QuerySet tools:
 
@@ -1526,7 +1529,8 @@ Widgets and fields:
 - `NullBooleanField()` gives yes, no or unknown (`true`, `false`, `nothing`).
 
 Forms also have:
-- `errors_json_data(form)` and `errors_as_json(form)`, for API and htmx responses;
+- `errors_json_data(form)` and `errors_as_json(form)`, for API and htmx responses, each message with its code;
+- `has_error(form, :email, "invalid")` and `error_codes(form, :email)`: errors keep Django's codes (`"required"`, `"invalid"`, `"max_length"`, a validator's, or a clean's `ValidationError(msg; code = "password_mismatch")`), so a view can tell one error from another whatever the language;
 - `Form(...; field_order = [...])` and `order_fields!`;
 - `use_required_attribute = false`. Formset forms never have the `required` attribute, as in Django.
 

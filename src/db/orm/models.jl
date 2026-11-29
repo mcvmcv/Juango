@@ -634,6 +634,51 @@ Base.@nospecializeinfer function field_data(@nospecialize(m::Model), a::Symbol)
     data[a]
 end
 
+"""
+Reading deferred field `a` of `m`: `FETCH_RAISE` refuses; with `FETCH_PEERS` the peers that lack it
+load their deferred fields too, in one query (keeping values set since).
+"""
+Base.@nospecializeinfer function deferred_fetch!(@nospecialize(m::Model), a::Symbol)
+    check_fetch!(m, a)
+    sib = peers_of(m)
+    (sib === nothing || length(sib) < 2) && return
+    T = typeof(m)
+    is_composite(T) && return
+    need = Any[o for o in sib if typeof(o) === T && !haskey((getfield(o, :_data)::Dict{Symbol,Any}), a) &&
+                                 (getfield(o, :_data)::Dict{Symbol,Any})[:id] !== nothing]
+    length(need) < 2 && return
+    ids = unique(Any[(getfield(o, :_data)::Dict{Symbol,Any})[:id] for o in need])
+    fresh = Dict{Any,Any}()
+    for r in with_db(() -> fetch(filter(base_objects(T); id__in = ids)), instance_db(m))
+        fresh[(getfield(r, :_data)::Dict{Symbol,Any})[:id]] = r
+    end
+    for o in need
+        r = get(fresh, (getfield(o, :_data)::Dict{Symbol,Any})[:id], nothing)
+        r === nothing && continue                          # (a peer deleted since: left to load on its own)
+        d = getfield(o, :_data)::Dict{Symbol,Any}
+        for (k, v) in getfield(r, :_data)::Dict{Symbol,Any}
+            haskey(d, k) || (d[k] = v)
+        end
+    end
+    nothing
+end
+
+"FETCH_PEERS on a reverse one-to-one (`place.restaurant`): every peer's row in one query, a missing one remembered too."
+Base.@nospecializeinfer function reverse_one_peers!(@nospecialize(sib::Vector), @nospecialize(T::Type), s::Symbol,
+                                                    @nospecialize(M::Type), rf::Field, db)
+    need = Any[o for o in sib if typeof(o) === T && !haskey((getfield(o, :_cache)::Dict{Symbol,Any}), s) && target_value(rf, o) !== nothing]
+    isempty(need) && return
+    vals = unique(Any[target_value(rf, o) for o in need])
+    rows = with_db(() -> fetch(filter(objects(M), Q(Symbol(attname(rf), "__in") => vals))), db)
+    remember_siblings!(rows, FETCH_PEERS)
+    by = Dict{Any,Any}(field_data(r, attname(rf)) => r for r in rows)
+    for o in need
+        r = get(by, target_value(rf, o), nothing)
+        (getfield(o, :_cache)::Dict{Symbol,Any})[s] = PrefetchedList(r === nothing ? Any[] : Any[r])
+        r === nothing || ((getfield(r, :_cache)::Dict{Symbol,Any})[rf.name] = o)
+    end
+end
+
 "Fetch an object's unloaded fields from the database (keeping the values already loaded)."
 Base.@nospecializeinfer function load_deferred!(@nospecialize(m::Model))
     T = typeof(m)
@@ -660,7 +705,10 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     s === :pk && return multi_pk(typeof(m)) ? live_pk(m) : data[:id]
     s in (:_data, :_cache) && return getfield(m, s)
     T = typeof(m)
-    any(f -> attname(f) === s, all_fields(T)) && return field_data(m, s)
+    if any(f -> attname(f) === s, all_fields(T))
+        haskey(data, s) || deferred_fetch!(m, s)          # (a deferred field: the fetch mode decides)
+        return field_data(m, s)
+    end
     f = findfield(modelmeta(T), s)
     if f !== nothing && f.kind === :fk
         id = field_data(m, attname(f))
@@ -668,14 +716,16 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
         cache = (getfield(m, :_cache)::Dict{Symbol,Any})
         c = get(cache, s, nothing)
         (c !== nothing && target_value(f, c) == id) && (note_eager_use(T, s); return c)
+        check_fetch!(m, s)
         sib = get(cache, :__siblings, nothing)
-        if sib !== nothing                               # AUTO_PREFETCH: load it for the whole queryset at once
+        if sib !== nothing                               # FETCH_PEERS (AUTO_PREFETCH): load it for the whole queryset at once
             auto_prefetch!(sib, f, s, instance_db(m))
             c = get(cache, s, nothing)
             c === nothing || return c
         end
         note_lazy_load(T, s, :fk, m)
         obj = with_db(() -> get(base_objects(related_model(f)); (target_name(f) => id,)...), instance_db(m))
+        inherit_fetch_mode!(obj, m)
         cache[s] = obj
         f.one_to_one && ((getfield(obj, :_cache)::Dict{Symbol,Any})[reverse_name(f)] = PrefetchedList(Any[m]))   # (r.place.restaurant: no query)
         return obj
@@ -688,17 +738,17 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     g === nothing || return get_fobj(m, g)
     r = find_reverse_fobj(T, s)
     if r !== nothing
-        qs = fobj_queryset(m, r[2], r[3])
+        qs = with_fetch_mode(fobj_queryset(m, r[2], r[3]), m)
         return pre isa PrefetchedList ? chain(qs; cache = pre.items) : qs
     end
     g = find_generic(generic_relations(T), s)
     if g !== nothing
-        qs = generic_queryset(m, g)
+        qs = with_fetch_mode(generic_queryset(m, g), m)
         return pre isa PrefetchedList ? chain(qs; cache = pre.items, owner = qs.owner) : qs
     end
     mm = find_m2m(T, string(s))
     if mm !== nothing
-        qs = m2m_queryset(m, mm[2], mm[3], s)
+        qs = with_fetch_mode(m2m_queryset(m, mm[2], mm[3], s), m)
         pre isa PrefetchedList && (note_eager_use(T, s); return chain(qs; cache = pre.items, owner = qs.owner))
         note_lazy_load(T, s, :reverse, m)
         return qs
@@ -712,9 +762,17 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
                target_value(rf, m) === nothing ? none(M) : filter(objects(M), Q(attname(rf) => target_value(rf, m)))
         qs = chain(base; db = instance_db(m),
                    owner = rf.one_to_one ? nothing : ReverseFKOwner(rf, M, m, rn),
-                   known = target_value(rf, m) === nothing ? nothing : Dict{Symbol,Dict{Any,Any}}(rf.name => Dict{Any,Any}(target_value(rf, m) => m)))
+                   known = target_value(rf, m) === nothing ? nothing : Dict{Symbol,Dict{Any,Any}}(rf.name => Dict{Any,Any}(target_value(rf, m) => m)),
+                   fetch_mode = get(getfield(m, :_cache)::Dict{Symbol,Any}, :__fetch_mode, nothing))
         if rf.one_to_one
             pre isa PrefetchedList && (note_eager_use(T, s); return isempty(pre.items) ? nothing : pre.items[1])
+            check_fetch!(m, s)
+            sib = peers_of(m)
+            if sib !== nothing && length(sib) > 1 && target_value(rf, m) !== nothing     # FETCH_PEERS: every peer's at once
+                reverse_one_peers!(sib, T, s, M, rf, instance_db(m))
+                pre = get(getfield(m, :_cache)::Dict{Symbol,Any}, s, NOTFOUND)
+                pre isa PrefetchedList && return isempty(pre.items) ? nothing : pre.items[1]
+            end
             note_lazy_load(T, s, :fk, m)
             r = first(qs)
             # remembered either way (a missing one too: no second query), and the other side points back
@@ -732,6 +790,7 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
         pre isa PrefetchedList && return isempty(pre.items) ? nothing : pre.items[1]
         pre === NOTFOUND || return pre
         c = first(filter(base_objects(C); id = data[:id]))
+        inherit_fetch_mode!(c, m)
         # the parent's loaded relations go with it (grand_parent.parent.place: no query), as Django
         if c !== nothing
             ccache = getfield(c, :_cache)::Dict{Symbol,Any}
@@ -744,7 +803,9 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     end
     if table_parent(T) !== nothing && s === parent_accessor(T)
         pre === NOTFOUND || return pre
-        return get(base_objects(table_parent(T)); id = data[:id])
+        p = get(base_objects(table_parent(T)); id = data[:id])
+        inherit_fetch_mode!(p, m)
+        return p
     end
     pre === NOTFOUND || return pre isa PrefetchedList ? (note_eager_use(T, s); pre.items) : pre    # Prefetch(...; to_attr)
     x = extra_value(m, s)

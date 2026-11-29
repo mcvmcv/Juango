@@ -128,18 +128,95 @@ end
 
 # --- AUTO_PREFETCH (django-auto-prefetch's idea) ---------------------------------------------------
 
+# --- fetch modes (Django 6's QuerySet.fetch_mode) --------------------------------------------------
+
+"How an object loads a related object or deferred field it doesn't have: one query for it (the default)."
+const FETCH_ONE = :one
+"One query for every object that came from the same queryset (its peers): the N+1 fix, applied as needed."
+const FETCH_PEERS = :peers
+"Raise `FieldFetchBlocked` instead of querying."
+const FETCH_RAISE = :raise
+
+"Raised by an object fetched with `fetch_mode(qs, FETCH_RAISE)` that reads something it hasn't loaded."
+struct FieldFetchBlocked <: Exception
+    msg::String
+end
+Base.showerror(io::IO, e::FieldFetchBlocked) = print(io, "FieldFetchBlocked: ", e.msg)
+
 """
-With `AUTO_PREFETCH = true`, the objects of a fetched queryset know each other, and the first
-time a foreign key is read on one of them it's loaded for all of them in one query, so a loop
-over the queryset costs two queries instead of N + 1. Off by default.
+    fetch_mode(qs, FETCH_PEERS)    fetch_mode(qs, FETCH_RAISE)    fetch_mode(qs, FETCH_ONE)    fetch_mode(obj)
+
+How the objects of `qs` load a related object (foreign key, one-to-one either way, generic foreign
+key, ForeignObject) or a deferred field they haven't loaded (Django 6's `QuerySet.fetch_mode`):
+- `FETCH_ONE` (the default): one query for that object.
+- `FETCH_PEERS`: one query for all the objects that came from the same queryset, so a loop costs
+  two queries instead of N + 1. (`AUTO_PREFETCH = true` makes it the default.)
+- `FETCH_RAISE`: throw `FieldFetchBlocked("Fetching of Book.author blocked.")` instead of querying.
+
+Objects reached from them (through relations, `select_related` and `prefetch_related`, related
+managers) get the same mode. `fetch_mode(obj)` is an object's mode (Django's `obj._state.fetch_mode`).
 """
-Base.@nospecializeinfer function remember_siblings!(@nospecialize(objs::Vector))
-    get(SETTINGS, :AUTO_PREFETCH, false) === true && length(objs) > 1 || return
+Base.@nospecializeinfer fetch_mode(@nospecialize(m::Model)) =
+    get((getfield(m, :_cache)::Dict{Symbol,Any}), :__fetch_mode, default_fetch_mode())::Symbol
+default_fetch_mode() = get(SETTINGS, :AUTO_PREFETCH, false) === true ? FETCH_PEERS : FETCH_ONE
+
+"""
+The objects of one fetch remember their fetch mode, and with `FETCH_PEERS` (or `AUTO_PREFETCH = true`)
+each other: the first time a foreign key is read on one of them it's loaded for all of them in one query.
+"""
+Base.@nospecializeinfer function remember_siblings!(@nospecialize(objs::AbstractVector), mode::Union{Nothing,Symbol} = nothing)
+    mode = something(mode, default_fetch_mode())
+    mode === FETCH_ONE && get(SETTINGS, :AUTO_PREFETCH, false) !== true && return
+    peers = mode === FETCH_PEERS ? (objs isa Vector{Any} ? objs : collect(Any, objs)) : nothing
     for o in objs
-        (getfield(o, :_cache)::Dict{Symbol,Any})[:__siblings] = objs
+        o isa Model || continue
+        c = getfield(o, :_cache)::Dict{Symbol,Any}
+        c[:__fetch_mode] = mode
+        peers === nothing ? delete!(c, :__siblings) : (c[:__siblings] = peers)
     end
 end
-Base.@nospecializeinfer function auto_prefetch!(@nospecialize(objs::Vector), f, s::Symbol, db)
+"Objects loaded for `m` (through a relation) get its fetch mode, and are each other's peers."
+Base.@nospecializeinfer function inherit_fetch_mode!(@nospecialize(objs::AbstractVector), @nospecialize(m::Model))
+    mode = get((getfield(m, :_cache)::Dict{Symbol,Any}), :__fetch_mode, nothing)
+    mode === nothing || remember_siblings!(objs, mode)
+    nothing
+end
+inherit_fetch_mode!(::Nothing, @nospecialize(m::Model)) = nothing
+inherit_fetch_mode!(@nospecialize(o::Model), @nospecialize(m::Model)) = inherit_fetch_mode!(Any[o], m)
+"`FETCH_RAISE`: refuse to load `name` for `m`."
+Base.@nospecializeinfer function check_fetch!(@nospecialize(m::Model), name)
+    get((getfield(m, :_cache)::Dict{Symbol,Any}), :__fetch_mode, nothing) === FETCH_RAISE &&
+        throw(FieldFetchBlocked("Fetching of $(nameof(typeof(m))).$(name) blocked."))
+    nothing
+end
+"The objects that came from the same queryset as `m` (with `FETCH_PEERS`), or nothing."
+peers_of(@nospecialize(m::Model)) = get((getfield(m, :_cache)::Dict{Symbol,Any}), :__siblings, nothing)
+
+"""
+After a fetch, the objects `select_related` and `prefetch_related` loaded get the queryset's fetch
+mode too, each level's objects as one group of peers (species.genus.family.order: one query).
+"""
+Base.@nospecializeinfer function spread_fetch_mode!(@nospecialize(objs::Vector), mode::Symbol, paths)
+    for path in paths
+        level = Any[o for o in objs]
+        for s in path
+            next = Any[]
+            seen = Base.IdSet{Any}()
+            for o in level
+                o isa Model || continue
+                v = get((getfield(o, :_cache)::Dict{Symbol,Any}), s, nothing)
+                items = v isa Model ? (v,) : v isa PrefetchedList ? v.items : v isa AbstractVector ? v : ()
+                for r in items
+                    r isa Model && !(r in seen) && (push!(seen, r); push!(next, r))
+                end
+            end
+            isempty(next) && break
+            remember_siblings!(next, mode)
+            level = next
+        end
+    end
+end
+Base.@nospecializeinfer function auto_prefetch!(@nospecialize(objs::Vector), f, s::Symbol, db, mode::Symbol = FETCH_PEERS)
     a = attname(f)
     need = [o for o in objs if !haskey((getfield(o, :_cache)::Dict{Symbol,Any}), s) && field_data(o, a) !== nothing]
     ids = unique(Any[field_data(o, a) for o in need])
@@ -148,6 +225,7 @@ Base.@nospecializeinfer function auto_prefetch!(@nospecialize(objs::Vector), f, 
     for r in with_db(() -> fetch(filter(base_objects(related_model(f)); (Symbol(target_name(f), "__in") => ids,)...)), db)
         byid[target_value(f, r)] = r
     end
+    remember_siblings!(collect(Any, values(byid)), mode)
     for o in need
         r = get(byid, field_data(o, a), nothing)
         r === nothing || ((getfield(o, :_cache)::Dict{Symbol,Any})[s] = r)

@@ -367,6 +367,10 @@ function create(qs::QuerySet; through_defaults = Dict{Symbol,Any}(), kw...)
             obj = create(model_of(qs); kw...)
             add!(rel_here(qs), obj; through_defaults = through_defaults)
             return obj   # (add! dropped the prefetched rows)
+        elseif qs.owner === nothing && qs.fetch_mode !== nothing     # create(fetch_mode(objects(A), FETCH_PEERS); ...)
+            obj = create(model_of(qs); kw...)
+            remember_siblings!(Any[obj], qs.fetch_mode)
+            return obj
         end
         throw(ArgumentError("create(qs; ...) needs a relation such as reporter.article or post.tags; use create(Model; ...)"))
     end

@@ -78,8 +78,10 @@ Base.@nospecializeinfer function get_fobj(@nospecialize(m::Model), f::Field)
     cache = (getfield(m, :_cache)::Dict{Symbol,Any})
     c = get(cache, f.name, nothing)
     c !== nothing && all((getfield(c, :_data)::Dict{Symbol,Any})[p[3]] == v for (p, v) in zip(parts, vals)) && return c
+    check_fetch!(m, f.name)
     M = related_model(f)
     obj = with_db(() -> first(filter(base_objects(M), (Q(p[3] => v) for (p, v) in zip(parts, vals))...)), instance_db(m))
+    inherit_fetch_mode!(obj, m)
     obj === nothing || (cache[f.name] = obj)
     obj
 end

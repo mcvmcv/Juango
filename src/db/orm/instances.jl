@@ -700,7 +700,7 @@ Run per-field validation on a cleaned (typed) value; returns a vector of message
 Validators are functions `v -> true/nothing` (ok) or an error message `String` / `false`.
 """
 function validate_field(f::Field, v)
-    errs = String[]
+    errs = AbstractString[]                 # (coded messages: a form keeps their codes, #234)
     isempty_val = v === nothing || (v isa AbstractString && isempty(v)) ||
                   (f.kind in (:hstore, :array) && v isa Union{AbstractDict,AbstractVector} && isempty(v))    # (Django's empty values: {} and [])
     if isempty_val

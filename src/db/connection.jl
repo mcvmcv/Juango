@@ -446,9 +446,10 @@ mutable struct DatabaseState
     depth::Int                                 # transaction depth of non-pooled backends
     pool::Union{Nothing,ConnectionPool}
     hooks::Vector{CommitHook}                  # on_commit callbacks of non-pooled backends
+    manual::Bool                               # set_autocommit(false): a transaction open outside atomic blocks
 end
 DatabaseState(alias, setting, backend, conn, depth, pool) =
-    DatabaseState(alias, setting, backend, conn, depth, pool, CommitHook[])
+    DatabaseState(alias, setting, backend, conn, depth, pool, CommitHook[], false)
 const DB_STATES = Dict{String,DatabaseState}()
 # A copy of DB_STATES that's replaced, never changed, whenever DB_STATES changes: every query looks
 # its database up here without taking DB_LOCK (or building the settings again).
@@ -582,8 +583,9 @@ mutable struct TaskDB
     conn::Union{Nothing,PooledConnection}
     depth::Int
     hooks::Vector{CommitHook}
+    manual::Bool                               # set_autocommit(false): a transaction open outside atomic blocks
 end
-TaskDB(conn, depth) = TaskDB(conn, depth, CommitHook[])
+TaskDB(conn, depth) = TaskDB(conn, depth, CommitHook[], false)
 function task_db(alias::AbstractString = current_alias())
     d = get!(() -> Dict{String,TaskDB}(), task_local_storage(), :juango_db)::Dict{String,TaskDB}
     get!(() -> TaskDB(nothing, 0), d, alias)
@@ -865,8 +867,10 @@ as `nothing`.
 """
 execute(sql::AbstractString, params = Any[]) = run_driver(driver_rows, sql, params)::Vector{Dict{Symbol,Any}}
 
-"Whether the current task is inside `atomic()`."
+"Whether the current task is inside a transaction: `atomic()`, or after `set_autocommit(false)`."
 in_atomic() = commit_holder().depth > 0
+"How many atomic blocks the current task is inside (a manual transaction doesn't count)."
+atomic_depth(h = commit_holder()) = h.depth - h.manual
 
 "Run a statement and return the number of rows changed."
 execute_changes(sql::AbstractString, params = Any[]) = run_driver(driver_rowcount, sql, params)::Int
@@ -949,17 +953,17 @@ transaction.
 """
 function atomic(f; db = nothing, durable::Bool = false, savepoint::Bool = true)
     db === nothing || return with_db(() -> atomic(f; durable = durable, savepoint = savepoint), db)
-    !savepoint && !durable && commit_holder().depth > 0 && return mark_for_rollback_on_error(f)
+    !savepoint && !durable && atomic_depth() > 0 && return mark_for_rollback_on_error(f)
     st0 = db_state()
     b = st0.backend
     supports_pooling(b) || return lock(DB_LOCK) do         # (the depth is shared: check it holding the lock)
-        durable && check_durable(st0.depth)
+        durable && check_durable(st0.depth - st0.manual)
         r = transaction(f, b, st0)
         st0.depth == 0 && run_commit_hooks!(st0)
         r
     end
     st = task_db()
-    durable && check_durable(st.depth)
+    durable && check_durable(st.depth - st.manual)
     outer = st.depth == 0
     outer && (st.conn = checkout(b))
     r = try
@@ -1055,8 +1059,8 @@ function mark_for_rollback_on_error(f; db = nothing)
     try
         f()
     catch
-        d = commit_holder().depth
-        if d > 0
+        h = commit_holder(); d = h.depth
+        if atomic_depth(h) > 0                             # (not a manual transaction: rollback() is up to its owner)
             set_rollback!(true)
             bl = broken_levels()
             haskey(bl, current_alias()) || (bl[current_alias()] = d)
@@ -1074,8 +1078,8 @@ Mark the innermost atomic block to roll back when it ends, without raising (Djan
 """
 function set_rollback!(flag::Bool = true; db = nothing)
     db === nothing || return with_db(() -> set_rollback!(flag), db)
-    d = commit_holder().depth
-    d == 0 && throw(TransactionManagementError("The rollback flag doesn't work outside of an atomic block."))
+    h = commit_holder(); d = h.depth
+    atomic_depth(h) == 0 && throw(TransactionManagementError("The rollback flag doesn't work outside of an atomic block."))
     s = get!(() -> Set{Int}(), rollback_marks(), current_alias())
     flag ? push!(s, d) : delete!(s, d)
     flag || take_broken!(d)
@@ -1083,14 +1087,87 @@ function set_rollback!(flag::Bool = true; db = nothing)
 end
 function get_rollback(; db = nothing)
     db === nothing || return with_db(() -> get_rollback(), db)
-    d = commit_holder().depth
-    d == 0 && throw(TransactionManagementError("The rollback flag doesn't work outside of an atomic block."))
+    h = commit_holder(); d = h.depth
+    atomic_depth(h) == 0 && throw(TransactionManagementError("The rollback flag doesn't work outside of an atomic block."))
     marks = get(task_local_storage(), :juango_rollback_marks, nothing)
     marks !== nothing && d in get(marks, current_alias(), Set{Int}())
 end
 
-"Whether statements commit on their own (outside atomic blocks, which is always the case in Juango)."
+"Whether statements commit on their own: outside atomic blocks, unless `set_autocommit(false)`."
 get_autocommit(; db = nothing) = db === nothing ? commit_holder().depth == 0 : with_db(() -> get_autocommit(), db)
+
+"""
+    set_autocommit(false; db = nothing)    commit(; db = nothing)    rollback(; db = nothing)    set_autocommit(true)
+
+Manage a transaction by hand (Django's `transaction.set_autocommit`, `commit` and `rollback`):
+`set_autocommit(false)` opens a transaction that stays open, on one connection for the current task,
+until `set_autocommit(true)`. `commit()` and `rollback()` end the work so far and start again.
+`atomic()` blocks inside use savepoints and leave the transaction open; their `on_commit` callbacks
+run when autocommit is turned back on, unless `rollback()` drops them. All three are refused inside an atomic block
+(`TransactionManagementError`), as is `on_commit` outside one while autocommit is off. Turning
+autocommit back on commits what's pending. (On SQLite the one connection is shared by every task.)
+"""
+function set_autocommit(flag::Bool; db = nothing)
+    db === nothing || return with_db(() -> set_autocommit(flag), db)
+    h = commit_holder()
+    validate_no_atomic_block(h)
+    flag == !h.manual && return nothing
+    b = backend()
+    if !flag
+        supports_pooling(b) && (h.conn = checkout(b))
+        h.depth = 1; h.manual = true
+        try
+            execute(begin_sql(b)); after_begin!(b)
+        catch
+            end_manual!(h, b); rethrow()
+        end
+    else
+        try
+            execute(commit_sql(b))
+        finally
+            end_manual!(h, b)
+        end
+        run_commit_hooks!(h)
+    end
+    nothing
+end
+function end_manual!(h, b)
+    h.depth = 0; h.manual = false
+    clear_transaction_flags!()
+    if h isa TaskDB
+        pc = h.conn; h.conn = nothing
+        pc === nothing || checkin(b, pc)
+    end
+end
+validate_no_atomic_block(h) = atomic_depth(h) > 0 &&
+    throw(TransactionManagementError("This is forbidden when an 'atomic' block is active."))
+function clear_transaction_flags!()
+    for k in (:juango_rollback_marks, :juango_broken_levels)
+        d = get(task_local_storage(), k, nothing)
+        d === nothing || delete!(d, current_alias())
+    end
+end
+function commit(; db = nothing)
+    db === nothing || return with_db(() -> commit(), db)
+    h = commit_holder()
+    validate_no_atomic_block(h)
+    h.manual || return nothing                             # (autocommit: nothing pending)
+    b = backend()
+    execute(commit_sql(b)); clear_transaction_flags!()
+    execute(begin_sql(b)); after_begin!(b)
+    nothing
+end
+function rollback(; db = nothing)
+    db === nothing || return with_db(() -> rollback(), db)
+    h = commit_holder()
+    validate_no_atomic_block(h)
+    h.manual || return nothing
+    b = backend()
+    execute(rollback_sql(b)); clear_transaction_flags!()
+    empty!(h.hooks)
+    execute(begin_sql(b)); after_begin!(b)
+    nothing
+end
 
 """
     sid = savepoint()    savepoint_commit(sid)    savepoint_rollback(sid)
@@ -1163,6 +1240,8 @@ function on_commit(f; robust::Bool = false, db = nothing)
     applicable(f) || throw(ArgumentError("on_commit()'s callback must be a callable."))   # (a function of no arguments)
     db === nothing || return with_db(() -> on_commit(f; robust = robust), db)
     h = commit_holder()
+    h.manual && h.depth == 1 &&
+        throw(TransactionManagementError("on_commit() cannot be used in manual transaction management"))
     if h.depth == 0
         robust ? run_hook(CommitHook(0, f, true)) : f()
     else
