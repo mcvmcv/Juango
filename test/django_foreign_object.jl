@@ -152,7 +152,7 @@ dfo_names(qs) = [x.name for x in collect(qs)]
     f = create(DfoFriendship; from_friend_country = d.usa, from_friend_id = d.bob.id, to_friend_country_id = d.usa.id, to_friend_id = nothing)
     @test assert_num_queries(() -> get(prefetch_related(objects(DfoFriendship), :to_friend)) == f, 1)
   end
-  # test_m2m_through_* and test_prefetch_related_m2m_*: a many-to-many through ForeignObjects is #283
+  # test_m2m_through_* and test_prefetch_related_m2m_*: a many-to-many through ForeignObjects (#283)
   dfo_try(f) = try f() catch; false end
   port_block() do
     d = setup()
@@ -160,12 +160,13 @@ dfo_names(qs) = [x.name for x in collect(qs)]
     create(M; membership_country = d.usa, person = d.jim, group = d.cia)
     create(M; membership_country = d.usa, person = d.bob, group = d.republican)
     create(M; membership_country = d.usa, person = d.jane, group = d.cia)          # Jane's country isn't the CIA's
-    @test_broken dfo_try(() -> dfo_names(d.cia.members) == ["Bob", "Jim"])
-    @test_broken dfo_try(() -> dfo_names(d.bob.groups) == ["CIA", "Republican"] && isempty(collect(d.jane.groups)))
+    @test dfo_try(() -> dfo_names(d.cia.members) == ["Bob", "Jim"])
+    @test dfo_try(() -> dfo_names(d.bob.groups) == ["CIA", "Republican"] && isempty(collect(d.jane.groups)))
     create(DfoFriendship; from_friend_country = d.jane.person_country, from_friend = d.jane, to_friend_country = d.george.person_country,
            to_friend = d.george)
-    @test_broken dfo_try(() -> dfo_names(d.jane.friends) == ["George"])
-    @test_broken dfo_try(() -> (count_queries(() -> [collect(g.members) for g in collect(prefetch_related(objects(DfoGroup), :members))])[2] == 2))
+    @test dfo_try(() -> dfo_names(d.jane.friends) == ["George"])
+    @test_throws ArgumentError add!(d.cia.members, d.george)
+    @test dfo_try(() -> (count_queries(() -> [collect(g.members) for g in collect(prefetch_related(objects(DfoGroup), :members))])[2] == 2))
   end
   port_block() do
     d = setup()

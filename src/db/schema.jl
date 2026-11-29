@@ -361,7 +361,8 @@ function column_state(f::Field)
     ref = f.kind !== :fk || !f.db_constraint ? nothing : f.related === :__user_model__ ? "__user_model__" : modelmeta(related_model(f)).table
     f.kind === :fk && is_composite(related_model(f)) && !natural_pk(related_model(f)) &&
         throw(ArgumentError("$(nameof(f.model)).$(f.name): foreign keys to $(nameof(related_model(f))) has a composite primary key; point at it with ForeignObject(...; from_fields = ...)"))
-    of = f.kind === :array ? f.related : f.kind === :geometry ? geo_of(f) : f.kind === :fk ? fk_of(related_model(f)) : nothing
+    of = f.kind === :array ? f.related : f.kind === :geometry ? geo_of(f) : f.kind === :fk ? fk_of(related_model(f)) :
+         is_auto_field(f) ? :identity : nothing
     if f.kind === :fk && fk_to_field(f) !== nothing          # the column holds the target field's values (#220)
         tf = getfield_meta(related_model(f), fk_to_field(f))
         (tf.unique || natural_pk(related_model(f))) ||
@@ -603,8 +604,14 @@ function create_table_sql(b::DatabaseBackend, t::Table; if_not_exists = false)
     stmts = unique(String[s for c in t.columns for s in column_prereqs(b, c.kind)])
     checks = [check_clause(b, c, t.name) for c in t.constraints if c.kind === :check]
     defs = [column_sql(b, c) for c in t.columns]
-    t.pk === :composite ? push!(defs, "PRIMARY KEY (" * join([quote_name(b, x) for x in t.pk_columns], ", ") * ")") :
-                          pushfirst!(defs, pk_column_sql(b, t))
+    ic = identity_pk_column(t)
+    if ic !== nothing                    # AutoField(primary_key = true) under its own name (#277)
+        defs[findfirst(c -> c === ic, t.columns)] = autoincrement_pk(b, ic.kind; name = ic.name)
+    elseif t.pk === :composite
+        push!(defs, "PRIMARY KEY (" * join([quote_name(b, x) for x in t.pk_columns], ", ") * ")")
+    else
+        pushfirst!(defs, pk_column_sql(b, t))
+    end
     push!(stmts, "CREATE TABLE $ine$(quote_name(b, t.name)) (" * join(vcat(defs, checks), ", ") * ")" *
                  (t.comment !== nothing && b isa MySQLBackend ? " COMMENT = " * lit(b, t.comment) : ""))
     if b isa PostgresBackend
@@ -631,6 +638,10 @@ function create_table_sql(b::DatabaseBackend, t::Table; if_not_exists = false)
     stmts, fks
 end
 
+"A table's key column when it's an auto-incrementing field of its own (`AutoField(primary_key = true)`), else nothing."
+identity_pk_column(t) = t.pk === :composite && length(t.pk_columns) == 1 ?
+    (k = findfirst(c -> c.name == t.pk_columns[1] && c.of === :identity, t.columns); k === nothing ? nothing : t.columns[k]) : nothing
+
 "The `id` column: an identity, a UUID, or (multi-table child) a copy of the parent's id."
 function pk_column_sql(b::DatabaseBackend, t::Table)
     t.parent === nothing && is_auto_pk(t.pk) && return autoincrement_pk(b, auto_pk_int(t.pk))
@@ -655,6 +666,32 @@ function alter_pk_sql(b::DatabaseBackend, st, table)
     end
     stmts
 end
+
+"""
+Statements for `AlterPrimaryKey`: the size of an automatic id (`alter_pk_sql`), or a change of key
+between the automatic id and a composite key (`CompositePrimaryKey`, or a key field of the model's
+own), either way, or from one composite key to another (#259). The state `from` is the table before.
+"""
+function pk_change_sql(b::DatabaseBackend, from, to, table)
+    is_auto_pk(from[table].pk) && is_auto_pk(to[table].pk) && return alter_pk_sql(b, to, table)
+    old, new = from[table], to[table]
+    # a key others point at: Django moves their foreign keys too; Juango refuses, loudly
+    refs = sort([x.name for x in values(to) if x.name != table && (x.parent == table ||
+                 any(c -> c.kind === :fk && c.references !== nothing && ref_table(c.references) == table, x.columns))])
+    isempty(refs) || throw(ArgumentError("can't change the primary key of '$table': $(join(refs, ", ")) point$(length(refs) == 1 ? "s" : "") at it; " *
+                                         "remove those foreign keys first and add them again after"))
+    can_alter_table(b) || return remake_table_sql(b, old, new)
+    q(s) = quote_name(b, s)
+    stmts = [old.pk === :composite ? drop_pk_sql(b, table) : "ALTER TABLE $(q(table)) DROP COLUMN $(q("id"))"]
+    push!(stmts, new.pk === :composite ? "ALTER TABLE $(q(table)) ADD PRIMARY KEY (" * join(q.(new.pk_columns), ", ") * ")" :
+                                         "ALTER TABLE $(q(table)) ADD COLUMN " * autoincrement_pk(b, auto_pk_int(new.pk)))
+    stmts
+end
+"Drop a table's primary key constraint (PostgreSQL's has a name of its own, looked up as it runs)."
+drop_pk_sql(b::DatabaseBackend, table) = "ALTER TABLE $(quote_name(b, table)) DROP PRIMARY KEY"
+drop_pk_sql(b::PostgresBackend, table) =
+    "DO \$\$ BEGIN EXECUTE (SELECT 'ALTER TABLE ' || quote_ident(" * lit(b, table) * ") || ' DROP CONSTRAINT ' || quote_ident(conname) " *
+    "FROM pg_constraint WHERE conrelid = quote_ident(" * lit(b, table) * ")::regclass AND contype = 'p'); END \$\$"
 
 "CREATE INDEX for a `Meta(indexes=...)` entry (nothing where the method isn't supported)."
 function index_spec_sql(b::DatabaseBackend, table, ix::Index; if_not_exists = false)
@@ -813,7 +850,8 @@ function remake_table_sql(b::DatabaseBackend, old::Table, new::Table)
     tmp = Table("new__" * new.name, new.app, new.model, new.columns; parent = new.parent, pk = new.pk,
                 constraints = filter(c -> c.kind === :check, new.constraints), pk_columns = new.pk_columns, comment = new.comment)
     q(s) = quote_name(b, s)
-    cols, exprs = new.pk === :composite ? (String[], String[]) : ([q("id")], [q("id")])
+    # (the id is copied when both tables have it; a new automatic id numbers the rows afresh)
+    cols, exprs = new.pk === :composite || old.pk === :composite ? (String[], String[]) : ([q("id")], [q("id")])
     for c in new.columns
         c.generated === nothing || continue          # computed again by the new table
         push!(cols, q(c.name))

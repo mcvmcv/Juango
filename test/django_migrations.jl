@@ -458,6 +458,25 @@ end
         dm_run!(st, op; backwards = true)
         @test dm_fk("tafpk_rider", "pony_id", "tafpk_pony")
     end
+    # test_alter_id_pk_to_composite (#259): the rows kept, the key enforced, and back
+    with_ponies("tapc") do st
+        dm_insert("tapc_pony", :pink => 1, :weight => 1.0); dm_insert("tapc_pony", :pink => 2, :weight => 1.0)
+        op = DM.AlterPrimaryKey("tapc_pony", :composite; pk_columns = ["pink", "weight"])
+        @test DM.describe(op) == "Alter the primary key of tapc_pony to (pink, weight)"
+        st2 = dm_run!(st, op)
+        @test st2["tapc_pony"].pk === :composite && st2["tapc_pony"].pk_columns == ["pink", "weight"]
+        @test !haskey(dm_cols("tapc_pony"), "id") && dm_count("tapc_pony") == 2
+        @test dm_fails(() -> dm_insert("tapc_pony", :pink => 1, :weight => 1.0))
+        dm_insert("tapc_pony", :pink => 1, :weight => 2.0)
+        dm_run!(st, op; backwards = true)
+        @test haskey(dm_cols("tapc_pony"), "id") && dm_count("tapc_pony") == 3
+        dm_insert("tapc_pony", :pink => 1, :weight => 1.0)
+        @test dm_count("tapc_pony") == 4
+    end
+    # a key others point at: refused (Django moves their foreign keys too)
+    with_ponies("tapcr"; rider = true) do st
+        @test_throws ArgumentError dm_run!(st, DM.AlterPrimaryKey("tapcr_pony", :composite; pk_columns = ["pink"]))
+    end
     # test_rename_field
     with_ponies("trnf"; indexes = [Juango.Index("pink", "weight"; name = "trnf_pony_pink_weight")]) do st
         dm_insert("trnf_pony", :pink => 1, :weight => 1.0)
@@ -843,8 +862,16 @@ end
     # test_mti_inheritance_model_removal
     @test dmchanges(dmst(author(aname), DM.CreateModel("aardvark"; columns = [aname], parent = "author")), dmst(author(aname))) ==
           dmcode([DM.DeleteModel("aardvark")])
-    # test_add_composite_pk, test_remove_composite_pk (#259: changing a table's primary key isn't supported)
-    @test_broken (try dmchanges(dmst(author(aname)), dmst(author(aname; pk = :composite, pk_columns = ["name"]))); true catch; false end)
+    # test_add_composite_pk, test_remove_composite_pk (#259)
+    aid = Juango.Column("code", :int)
+    @test dmchanges(dmst(author(aname)), dmst(author(aname, aid; pk = :composite, pk_columns = ["name", "code"]))) ==
+          dmcode([DM.AddField("author", aid), DM.AlterPrimaryKey("author", :composite; pk_columns = ["name", "code"])])
+    @test dmchanges(dmst(author(aname, aid; pk = :composite, pk_columns = ["name", "code"])), dmst(author(aname))) ==
+          dmcode([DM.AlterPrimaryKey("author", :auto), DM.RemoveField("author", "code")])
+    @test dmchanges(dmst(author(aname, aid; pk = :composite, pk_columns = ["name", "code"])), dmst(author(aname, aid; pk = :composite, pk_columns = ["code"]))) ==
+          dmcode([DM.AlterPrimaryKey("author", :composite; pk_columns = ["code"])])
+    @test DM.op_code(DM.AlterPrimaryKey("author", :composite; pk_columns = ["code"])) == "AlterPrimaryKey(\"author\", :composite; pk_columns = [\"code\"])"
+    @test_throws DM.MigrationError dmchanges(dmst(author(aname)), dmst(author(aname; pk = :uuid)))
     # test_parse_number
     for (name, n) in [("no_number", nothing), ("0001_initial", 1), ("0002_model3", 2), ("0002_auto_20380101_1112", 2), ("0002_squashed_0003", 3),
                       ("0002_model2_squashed_0003_other4", 3), ("0002_squashed_0003_squashed_0004", 4),

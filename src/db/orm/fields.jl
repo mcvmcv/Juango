@@ -443,16 +443,30 @@ is_positive_kind(k) = k in (:posint, :posbigint, :possmallint)
 
 """
     AutoField(), BigAutoField(), SmallAutoField()
+    AutoField(primary_key = true; db_column, verbose_name, ...)
 
-The automatic integer primary key's size, for `Meta(pk = AutoField())` or the
+Without arguments: the automatic integer primary key's size, for `Meta(pk = AutoField())` or the
 `DEFAULT_AUTO_FIELD` setting (`:BigAutoField`, the default, `:AutoField` or `:SmallAutoField`).
+
+With `primary_key = true`: a model field that is its auto-incrementing primary key, under its own name or
+column, as Django's `Author_ID = models.AutoField(primary_key=True, db_column="Author ID")` (#277). Its value is
+`nothing` until the object is saved, then the number the database gave it; `obj.pk` is the same value.
 """
 struct AutoPK
     kind::Symbol      # :auto (64-bit), :intauto (32-bit), :smallauto (16-bit)
 end
-AutoField() = AutoPK(:intauto)
-BigAutoField() = AutoPK(:auto)
-SmallAutoField() = AutoPK(:smallauto)
+function auto_field(int_kind::Symbol, pk_kind::Symbol, kw)
+    isempty(kw) && return AutoPK(pk_kind)
+    get(kw, :primary_key, false) === true || throw(ArgumentError("AutoFields must set primary_key = true."))
+    f = Field(int_kind; editable = false, blank = true, default = nothing, kw...)
+    f.related = :identity
+    f
+end
+AutoField(; kw...) = auto_field(:int, :intauto, kw)
+BigAutoField(; kw...) = auto_field(:bigint, :auto, kw)
+SmallAutoField(; kw...) = auto_field(:smallint, :smallauto, kw)
+"Whether a field is an auto-incrementing primary key field (`AutoField(primary_key = true)`)."
+is_auto_field(f) = f.primary_key && f.related === :identity && f.kind in (:int, :bigint, :smallint)
 const AUTO_PK_KINDS = (:auto, :intauto, :smallauto)
 is_auto_pk(k) = k in AUTO_PK_KINDS
 "The pk kind for `AutoField()`, `:AutoField`, `\"BigAutoField\"` (also dotted, as Django writes it)."

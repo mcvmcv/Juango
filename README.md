@@ -301,6 +301,7 @@ end
 - **Positive fields.** They get `CHECK (col >= 0)` on Postgres and SQLite, and `UNSIGNED` columns on MySQL/MariaDB.
 - **Primary keys and foreign keys.** Foreign keys use the size of the key they point at.
 - **Changing the key size.** Changing `DEFAULT_AUTO_FIELD`, an app's `default_auto_field` or `Meta(pk = ...)` makes `makemigrations` write an `AlterPrimaryKey`. It changes the key and the foreign keys pointing at it; on MySQL it drops and re-adds those foreign keys.
+- **Changing to or from a composite key.** Switching a model between the automatic id and a `CompositePrimaryKey` (or a key field of its own), or between composite keys, writes an `AlterPrimaryKey(table, :composite; pk_columns = [...])` after the new columns are added. On SQLite the table is rebuilt; elsewhere the old key is dropped and the new one added. The rows are kept, and a new automatic id numbers them afresh. If other tables have foreign keys pointing at the key, the migration refuses to run, where Django moves those keys too: remove them first and add them back afterwards. Changing to or from a UUID key isn't supported.
 - **Juango's own apps** always use 64-bit keys.
 
 #### Decimals
@@ -602,7 +603,7 @@ end
 ```
 
 - Constraints are created and dropped by migrations, enforced by the database, and checked by `full_clean` and model forms, which report a violation as a form-wide error. MySQL/MariaDB can't build conditional or expression unique indexes, so there only the validation applies. `unique_together` is validated the same way now.
-- A `db_default` field holds `DB_DEFAULT` until the object is saved. The value the database chose is then read back. A `db_default` can be a value or `Now()`.
+- A `db_default` field holds `DB_DEFAULT` until the object is saved. The value the database chose is then read back. A `db_default` can be a value, `Now()` (the database's clock at insert time) or an expression without fields: `Pi()`, `ExtractYear(Now())`, `Coalesce(4.5, Pi())`, a `Case`.
 - A `GeneratedField` is computed by the database and read back after every `save!`. It can use `F`, literals, `+ - * /`, `Lower`, `Upper`, `Length`, `Coalesce` and `Concat`. `db_persist = false` makes a virtual column; PostgreSQL only has stored ones.
 
 A field can be the primary key instead of `id`, as Django's `primary_key=True`:
@@ -618,6 +619,8 @@ end
 ```
 
 `get(Country; pk = "NZ")`, foreign keys, many-to-many fields, `select_related`, cascades and forms work with it. Saving an object after changing its key writes a new row, as in Django.
+
+An auto-incrementing key under another name or column is an `AutoField` with `primary_key = true`, as in Django: `Author_ID = AutoField(primary_key = true, db_column = "Author ID")`, or `id = AutoField(primary_key = true, db_column = "membership_id")` to keep the name `id`. `BigAutoField` and `SmallAutoField` work the same way. Its value is `nothing` until the object is saved, then the number the database gave it, and `obj.pk` is that value. `bulk_create` fills it in too, and a key given by hand moves the sequence past it. `inspectdb` writes such a column (not named `id`) as an `AutoField`.
 
 A table can have a composite primary key instead of `id`:
 
@@ -645,7 +648,7 @@ line.shipments                         # the reverse queryset
 filter(Shipment; line__qty__gt = 2); filter(OrderLine; shipments__id = 3)
 ```
 
-`to_fields` defaults to the target's primary key, so a `ForeignObject` can point at any model. Deleting the target applies `on_delete` (`:CASCADE` by default, `:SET_NULL`, `:PROTECT`, `:RESTRICT`, `:DO_NOTHING`). There is no database constraint, and the relation isn't a form field: forms edit the fields it is made of.
+`to_fields` defaults to the target's primary key, so a `ForeignObject` can point at any model. Deleting the target applies `on_delete` (`:CASCADE` by default, `:SET_NULL`, `:PROTECT`, `:RESTRICT`, `:DO_NOTHING`). There is no database constraint, and the relation isn't a form field: forms edit the fields it is made of. A many-to-many field's `through` model can link both sides with `ForeignObject`s; such a relation can be read and prefetched, but not changed with `add!` and the rest, as in Django.
 
 The admin supports composite-key models. Their URLs carry the key as `7,apple` (each part escaped as Django's admin does, so a comma inside a value becomes `_2C`; `pk_string(obj)` and `parse_pk(Model, s)` convert). The key fields can be filled in when adding and are read-only afterwards.
 

@@ -27,18 +27,18 @@ ping(::PostgresBackend, conn) = pg_ping(conn)
 
 driver_rows(::PostgresBackend, conn, sql, params) = pg_exec(conn, sql, params)[1]
 driver_rowcount(::PostgresBackend, conn, sql, params) = pg_exec(conn, sql, params)[2]
-driver_insert_id(::PostgresBackend, conn, sql, params) = Int(only(pg_exec(conn, sql, params)[1])[:id])
+driver_insert_id(::PostgresBackend, conn, sql, params) = Int(only(values(only(pg_exec(conn, sql, params)[1]))))   # (the RETURNING column: id, or an AutoField's own)
 
 placeholder(::PostgresBackend, i::Int) = "\$$i"
 
-insert_sql(b::PostgresBackend, table, cols::Vector{String}) =
-    invoke(insert_sql, Tuple{DatabaseBackend,Any,Vector{String}}, b, table, cols) * " RETURNING " * quote_name(b, "id")
+insert_sql(b::PostgresBackend, table, cols::Vector{String}; returning = "id") =
+    invoke(insert_sql, Tuple{DatabaseBackend,Any,Vector{String}}, b, table, cols) * " RETURNING " * quote_name(b, returning)
 
 # After inserting an explicit id, move the identity sequence past it so later inserts don't collide.
-function sync_sequence(b::PostgresBackend, table)
-    t = quote_name(b, table)
+function sync_sequence(b::PostgresBackend, table, col = "id")
+    t, c = quote_name(b, table), quote_name(b, col)
     # (a sequence can't go below 1: explicit ids of 0 or less, as Django's tests use, leave it where it starts)
-    execute("SELECT setval(pg_get_serial_sequence(?, 'id'), GREATEST(COALESCE(MAX(\"id\"), 1), 1), COALESCE(MAX(\"id\") >= 1, false)) FROM $t", [t])
+    execute("SELECT setval(pg_get_serial_sequence(?, ?), GREATEST(COALESCE(MAX($c), 1), 1), COALESCE(MAX($c) >= 1, false)) FROM $t", [t, col])
     nothing
 end
 

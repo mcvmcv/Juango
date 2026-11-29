@@ -41,7 +41,7 @@ op_code(op::CreateModel) = "CreateModel($(jl(op.table)); model = $(jl(op.model))
     (op.comment === nothing ? "" : ", comment = $(jl(op.comment))") *
     (isempty(op.indexes) ? "" : ", indexes = [" * join(index_code.(op.indexes), ", ") * "]") *
     (isempty(op.constraints) ? "" : ", constraints = [\n" * join(["            " * Juango.constraint_code(c) * ",\n" for c in op.constraints]) * "        ]") * ")"
-op_code(op::AlterPrimaryKey) = "AlterPrimaryKey($(jl(op.table)), :$(op.pk))"
+op_code(op::AlterPrimaryKey) = "AlterPrimaryKey($(jl(op.table)), :$(op.pk)" * (isempty(op.pk_columns) ? "" : "; pk_columns = $(jl(op.pk_columns))") * ")"
 op_code(op::AlterModelTableComment) = "AlterModelTableComment($(jl(op.table)), $(jl(op.comment)))"
 op_code(op::AddIndex) = "AddIndex($(jl(op.table)), $(index_code(op.index)))"
 op_code(op::AddConstraint) = "AddConstraint($(jl(op.table)), $(Juango.constraint_code(op.constraint)))"

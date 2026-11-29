@@ -77,7 +77,7 @@ array_column_type(::MySQLBackend, of, max_length) = "JSON"
 encode_duration(::MySQLBackend, us::Integer) = us
 duration_param_sql(::MySQLBackend) = "?"
 decimal_column_type(::MySQLBackend, max_digits, decimal_places) = "DECIMAL($max_digits, $decimal_places)"
-autoincrement_pk(b::MySQLBackend, int = :bigint) = quote_name(b, "id") * " " * column_type(b, int, nothing) * " NOT NULL AUTO_INCREMENT PRIMARY KEY"
+autoincrement_pk(b::MySQLBackend, int = :bigint; name = "id") = quote_name(b, name) * " " * column_type(b, int, nothing) * " NOT NULL AUTO_INCREMENT PRIMARY KEY"
 positive_check(::MySQLBackend) = false
 # PCRE (MariaDB) and ICU (MySQL) take the (?i) / (?-i) flags, whatever the column's collation
 regex_sql(::MySQLBackend, col, pattern, icase::Bool) = ("$col REGEXP ?", Any[(icase ? "(?i)" : "(?-i)") * pattern])
@@ -90,7 +90,7 @@ random_function(::MySQLBackend) = "RAND()"
 supports_index_method(::MySQLBackend, m::Symbol) = m === :btree
 supports_full_text(::MySQLBackend) = false
 
-insert_sql(b::MySQLBackend, table, cols::Vector{String}) =
+insert_sql(b::MySQLBackend, table, cols::Vector{String}; returning = "id") =
     isempty(cols) ? "INSERT INTO $table () VALUES ()" : invoke(insert_sql, Tuple{DatabaseBackend,Any,Vector{String}}, b, table, cols)
 
 function limit_offset_sql(::MySQLBackend, limit, offset)

@@ -243,7 +243,7 @@ Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields:
         f = deepcopy(f)
         f.name = name
         f.model = T
-        name in (:id, :pk) && error("$T: '$name' is reserved for the automatic primary key")
+        name in (:id, :pk) && !(name === :id && is_auto_field(f)) && error("$T: '$name' is reserved for the automatic primary key")
         # (a form's DecimalField may leave these out; a column needs both, as Django's check fields.E130/E132)
         f.kind === :decimal && (f.max_digits === nothing || f.decimal_places === nothing) &&
             throw(ArgumentError("$T.$name: a model's DecimalField needs max_digits and decimal_places"))
@@ -394,7 +394,8 @@ function through_fks(f::Field)
     if f.through_fields !== nothing           # through_fields = (:event, :invitee): which keys, as Django's
         return getfield_meta(Th, f.through_fields[1]), getfield_meta(Th, f.through_fields[2])
     end
-    fks = [g for g in modelmeta(Th).fields if g.kind === :fk]
+    # (ForeignObjects too: a join model linked by several columns on each side, #283)
+    fks = [g for g in vcat(modelmeta(Th).fields, foreign_objects(Th)) if g.kind in (:fk, :fobj)]
     # two keys to the same side (an inviter and an invitee) are ambiguous: Django refuses them without through_fields
     if owner !== target && (count(g -> related_model(g) === target, fks) > 1 || count(g -> related_model(g) === owner, fks) > 1)
         error("$(nameof(owner)).$(f.name): $(nameof(Th)) has more than one foreign key to $(nameof(count(g -> related_model(g) === target, fks) > 1 ? target : owner)); " *
@@ -403,8 +404,9 @@ function through_fks(f::Field)
     owner === target && f.through !== nothing && count(g -> related_model(g) === owner, fks) > 2 &&
         error("$(nameof(owner)).$(f.name): $(nameof(Th)) has more than two foreign keys to $(nameof(owner)); say which with through_fields = (:source, :target)")
     if owner === target
-        length(fks) >= 2 || error("$(nameof(Th)) needs two foreign keys to $(nameof(owner))")
-        return fks[1], fks[2]
+        own = [g for g in fks if related_model(g) === owner]      # (not keys to other models: a country beside the person)
+        length(own) >= 2 || error("$(nameof(Th)) needs two foreign keys to $(nameof(owner))")
+        return own[1], own[2]
     end
     src = findfirst(g -> related_model(g) === owner, fks)
     dst = findfirst(g -> related_model(g) === target, fks)

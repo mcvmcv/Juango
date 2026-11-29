@@ -113,15 +113,21 @@ function instance_for(fs::FormSet, i)
     end
     i < length(fs.instances) ? fs.instances[i+1] : nothing
 end
-findfirst_instance(fs, id) = (j = findfirst(o -> o.id == id, fs.instances); j === nothing ? nothing : fs.instances[j])
-"The field naming a model formset row's object: `id`, or a model's own primary key field (which is on the form)."
+findfirst_instance(fs, id) = (j = findfirst(o -> o.pk == id, fs.instances); j === nothing ? nothing : fs.instances[j])
+"The field naming a model formset row's object: `id`, or a model's own primary key field."
 row_pk_name(fs::FormSet) = natural_pk(fs.model) ? pk_fields(fs.model)[1].name : :id
+"""
+Whether a model formset row gets a hidden input for its object's key: for the automatic `id` and an
+`AutoField(primary_key = true)` (#277), which aren't on the form; a natural key the user types is on it already.
+"""
+hidden_row_pk(fs::FormSet) = fs.model !== nothing && (!natural_pk(fs.model) || is_auto_field(pk_fields(fs.model)[1]))
 
 function add_formset_fields!(fs::FormSet, f::Form, i)
-    if fs.model !== nothing && row_pk_name(fs) === :id     # (a model's own primary key field is on the form already)
+    if hidden_row_pk(fs)                                   # (a natural key field the user types is on the form already)
+        k = row_pk_name(fs)
         idf = IntegerField(blank = true, widget = :hidden, required = false)
-        idf.name = :id
-        f.instance === nothing || (f.initial[:id] = f.instance.id)
+        idf.name = k
+        f.instance === nothing || (f.initial[k] = f.instance.pk)
         pushfirst!(f.fields, idf)
     end
     # an inline formset's row has the parent's key in a hidden input, as Django's InlineForeignKeyField:
@@ -502,17 +508,18 @@ key): no id is "required", an id that isn't one of the model's objects isn't a v
 object outside the formset's queryset is valid, and left alone by `save!`.)
 """
 function check_row_id!(fs::FormSet, f::Form, i)
-    (fs.model === nothing || row_pk_name(fs) !== :id) && return
-    raw = get(fs.data, "$(fs.prefix)-$i-id", nothing)
+    hidden_row_pk(fs) || return
+    k = row_pk_name(fs)
+    raw = get(fs.data, "$(fs.prefix)-$i-$k", nothing)
     raw isa AbstractVector && (raw = isempty(raw) ? nothing : first(raw))
     s = raw === nothing ? "" : strip(string(raw))
-    delete!(f.errors, :id)                 # (the key's own message, not the hidden number field's)
+    delete!(f.errors, k)                   # (the key's own message, not the hidden number field's)
     if isempty(s)
-        add_error!(f, :id, gettext("This field is required."))
+        add_error!(f, k, gettext("This field is required."))
     else
         id = parse_pk(fs.model, s)
-        (id === nothing || !exists(filter(base_objects(fs.model); id = id))) &&
-            add_error!(f, :id, gettext("Select a valid choice. That choice is not one of the available choices."))
+        (id === nothing || !exists(filter(base_objects(fs.model); pk = id))) &&
+            add_error!(f, k, gettext("Select a valid choice. That choice is not one of the available choices."))
     end
 end
 

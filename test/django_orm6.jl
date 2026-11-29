@@ -1,6 +1,5 @@
 # Django's aggregation_regress tests (tests/aggregation_regress), translated (#227).
-# Tests built on QuerySet.extra() are left out (Juango has no extra(): #280), and so is Entries' AutoField
-# under another name and column (#277): Juango's Entries has a plain id.
+# Tests built on QuerySet.extra() are left out (Juango has no extra(): #280).
 
 using Dates
 
@@ -46,11 +45,13 @@ Base.show(io::IO, b::DarBook) = print(io, b.name)
     Meta(table = "dar_store")
 end
 @model struct DarEntries
+    EntryID = AutoField(primary_key = true, db_column = "Entry ID")
     Entry = CharField(unique = true, max_length = 50)
     Exclude = BooleanField(default = false)
     Meta(table = "dar_entries")
 end
 @model struct DarClues
+    ID = AutoField(primary_key = true)
     EntryID = ForeignKey(DarEntries; on_delete = :CASCADE, verbose_name = "Entry", db_column = "Entry ID", related_name = :clues)
     Clue = CharField(max_length = 150)
     Meta(table = "dar_clues")
@@ -324,13 +325,13 @@ dar_attrs(o; kw...) = all(getproperty(o, k) == v for (k, v) in kw)
     # test_db_col_table
     @test isempty(collect(annotate(values(objects(DarClues), "EntryID__Entry"); Appearances = Count("EntryID"),
                                    Distinct_Clues = Count("Clue"; distinct = true))))
-    @test isempty(collect(annotate(objects(DarEntries); clue_count = Count("clues__id"))))
+    @test isempty(collect(annotate(objects(DarEntries); clue_count = Count("clues__ID"))))
     # test_boolean_conversion
     e = create(DarEntries; Entry = "foo")
     c = create(DarClues; EntryID = e, Clue = "bar")
-    qs = annotate(select_related(objects(DarClues), "EntryID"), Count(:id))
-    @test [x.pk for x in collect(qs)] == [c.pk]
-    @test collect(qs)[1].EntryID.pk == e.pk
+    qs = annotate(select_related(objects(DarClues), "EntryID"), Count(:ID))
+    @test [x.pk for x in collect(qs)] == [c.pk] && c.ID == c.pk && e.EntryID == e.pk
+    @test collect(qs)[1].EntryID == e
     @test collect(qs)[1].EntryID.Exclude === false
   end
 end

@@ -93,8 +93,11 @@ function diff_states(from::SchemaState, to::SchemaState, app; questioner = ask, 
     # columns of tables that exist in both
     for name in sort(collect(intersect(keys(old), keys(new))))
         o, n = old[name], new[name]
-        (o.parent != n.parent || (o.pk != n.pk && !(Juango.is_auto_pk(o.pk) && Juango.is_auto_pk(n.pk))) || o.pk_columns != n.pk_columns) &&
-            throw(MigrationError("changing the parent model or primary key type of table '$name' isn't supported; create a new model and move the data"))
+        o.parent != n.parent && throw(MigrationError("changing the parent model of table '$name' isn't supported; create a new model and move the data"))
+        # the automatic id to a composite key, back, or another composite key (#259)
+        pk_change = (o.pk != n.pk || o.pk_columns != n.pk_columns) && !(Juango.is_auto_pk(o.pk) && Juango.is_auto_pk(n.pk))
+        pk_change && !all(p -> Juango.is_auto_pk(p) || p === :composite, (o.pk, n.pk)) &&
+            throw(MigrationError("changing the primary key of table '$name' from $(o.pk) to $(n.pk) isn't supported; create a new model and move the data"))
         ocols = Dict(c.name => c for c in o.columns)
         ncols = Dict(c.name => c for c in n.columns)
         gone = sort(setdiff(collect(keys(ocols)), keys(ncols)))
@@ -117,6 +120,7 @@ function diff_states(from::SchemaState, to::SchemaState, app; questioner = ask, 
             c2 = defer_missing(name, c)
             ocols[c.name] != c2 && push!(ops, AlterField(name, c2))
         end
+        pk_change && push!(ops, AlterPrimaryKey(name, n.pk; pk_columns = n.pk_columns))     # (the key's new columns exist by now)
         # unique sets after renames; changed before columns are removed
         renamed = Dict(op.old => op.new for op in ops if op isa RenameField && op.table == name)
         ou = Juango.normalize_unique([[get(renamed, x, x) for x in u] for u in o.unique_together])

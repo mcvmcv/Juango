@@ -12,9 +12,10 @@
     last_name = CharField(max_length = 20)
     Meta(table = "dbk_person")
 end
-# Django's long names: the table's, the join table's and the sequence's names pass PostgreSQL's 63 characters (Django's model has
-# a long key name too: an automatic key not named id is #277)
+# Django's long names: the table's, the join table's, the key's and the sequence's names pass PostgreSQL's 63 characters
 @model struct DbkVeryLongModelNameZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ
+    primary_key_is_quite_long_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz = AutoField(primary_key = true)      # (#277)
+    charfield_is_quite_long_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz = CharField(max_length = 100, default = "")
     m2m_also_quite_long_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz = ManyToManyField(DbkPerson; blank = true)
 end
 @model struct DbkPost

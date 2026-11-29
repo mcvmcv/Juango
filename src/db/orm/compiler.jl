@@ -254,7 +254,7 @@ a key's `_id` attribute, many-to-many fields, reverse relations by their query n
 (`related_name = "+"`, auto-created through tables) are left out.
 """
 function lookup_choices(T)
-    names = Set{String}(["id"])
+    names = Set{String}(natural_pk(T) ? String[] : ["id"])          # (a key field of its own: no id, as Django's)
     foreach(f -> push!(names, string(f.name)), all_fields(T))
     # (and a key's column attribute, author_id, as Django's)
     foreach(f -> attname(f) === f.name || push!(names, string(attname(f))), all_fields(T))
@@ -503,7 +503,7 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
         lookup == "isnull" && of.kind in (:json, :hstore) && return truthy(value) ? (col, colps) : ("NOT " * col, colps)
         f = of.kind === :array && (af = array_transform(backend(), of, "", rest)) !== nothing && af[2] isa Field && af[2].kind === :array ? af[2] :
             of.kind === :hstore && length(rest) == 1 && rest[1] in ("keys", "values") ? hstore_array_field() : nothing
-    elseif fname == "id" && is_composite(T)
+    elseif fname == "id" && is_composite(T) && findfield(modelmeta(T), :id) === nothing     # (a key field named id is a field, #277)
         isempty(rest) || throw(LookupError("'pk' is not a relation; unsupported lookup '$(join(rest, "__"))'"))
         fs = pk_fields(T)
         # a natural key (#221): pk is its field, with any lookup
@@ -549,7 +549,7 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
                            Q(:AND, Any[fs[i].name => vals[i], q], false)], false)
         end
         return compile_q(c, alias, T, q, negated)
-    elseif fname == "id"
+    elseif fname == "id" && findfield(meta, :id) === nothing     # (a key field named id is looked up as a field, #277)
         isempty(rest) || throw(LookupError("'id' is not a relation; unsupported lookup '$(join(rest, "__"))'"))
         col = qcol(alias, "id")
         kind = pk_kind(T) === :uuid ? :uuid : :int

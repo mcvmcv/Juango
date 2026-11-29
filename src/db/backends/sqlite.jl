@@ -81,7 +81,7 @@ regex_sql(::SQLiteBackend, col, pattern, icase::Bool) = ("$col REGEXP ?", Any[(i
 regex_expr_sql(::SQLiteBackend, col, e, icase::Bool) = icase ? "$col REGEXP ('(?i)' || $e)" : "$col REGEXP $e"
 duration_param_sql(::SQLiteBackend) = "?"
 
-autoincrement_pk(b::SQLiteBackend, int = :bigint) = quote_name(b, "id") * " INTEGER PRIMARY KEY AUTOINCREMENT"
+autoincrement_pk(b::SQLiteBackend, int = :bigint; name = "id") = quote_name(b, name) * " INTEGER PRIMARY KEY AUTOINCREMENT"
 
 sql_literal(::SQLiteBackend, p::Bool) = p ? "1" : "0"
 inline_foreign_keys(::SQLiteBackend) = true   # SQLite can't add constraints to an existing table

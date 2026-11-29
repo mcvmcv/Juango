@@ -220,6 +220,12 @@ end
     name = CharField(max_length = 100)
     Meta(table = "dav_doohickey")
 end
+@model struct DavGrommet
+    code = AutoField(primary_key = true)                  # (#277)
+    owner = ForeignKey(DavCollector, on_delete = :CASCADE, related_name = :grommet_set)
+    name = CharField(max_length = 100)
+    Meta(table = "dav_grommet")
+end
 @model struct DavWhatsit
     index = IntegerField(primary_key = true)
     owner = ForeignKey(DavCollector, on_delete = :CASCADE, related_name = :whatsit_set)
@@ -382,7 +388,7 @@ redirect_stdout(devnull) do
           DavRecommendation, DavPluggable, DavFoodDelivery, DavCategory, DavUnordered, DavSection, DavArticle, DavSortPerson, DavLanguage,
           DavColor, DavThing, DavPost, DavFabric, DavTopping, DavPizza, through(DavPizza, :toppings),
           DavGqs, DavTelegram, DavShortMessage, DavPersona, DavAccount, DavFooAccount, DavBarAccount,
-          DavCollector, DavWidget, DavDooHickey, DavWhatsit, DavDoodad, DavFancyDoodad,
+          DavCollector, DavWidget, DavDooHickey, DavGrommet, DavWhatsit, DavDoodad, DavFancyDoodad,
           DavGallery, DavPicture, DavRoPost, DavRoLink, DavChoice, DavRoRelated, DavPlot, DavPlotDetails, DavStringPK,
           DavVillain, DavSuperVillain, DavPlotV, DavPlotDetailsV, DavHideout, DavSuperHideout, DavQuestion, DavAnswer, DavAlbumR, DavSong,
           DavParentDep, DavDepChild, DavPostedQ, DavPostedA,
@@ -946,14 +952,14 @@ end
 
 @testset "django admin_views: AdminInlineTests" begin
     port_block() do
-        Admin.register!(DavCollector; inlines = [Admin.TabularInline(M; extra = 3) for M in (DavWidget, DavDooHickey, DavWhatsit, DavFancyDoodad)])
+        Admin.register!(DavCollector; inlines = [Admin.TabularInline(M; extra = 3) for M in (DavWidget, DavDooHickey, DavGrommet, DavWhatsit, DavFancyDoodad)])
         try
             c = dav_super("dav_super11")
             col = create(DavCollector; name = "John Fowles")
             url = "$DAV/davcollector/$(col.id)/change/"
             function base_data()
                 d = Dict{String,String}("name" => "Test Name")
-                for (pfx, keyname, extra) in (("widget_set", "id", ["name"]), ("doohickey_set", "code", ["name"]),
+                for (pfx, keyname, extra) in (("widget_set", "id", ["name"]), ("doohickey_set", "code", ["name"]), ("grommet_set", "code", ["name"]),
                                              ("whatsit_set", "index", ["name"]), ("fancydoodad_set", "id", ["name", "expensive"]))
                     d["$pfx-TOTAL_FORMS"] = "3"; d["$pfx-INITIAL_FORMS"] = "0"; d["$pfx-MAX_NUM_FORMS"] = "0"
                     for i in 0:2
@@ -963,10 +969,11 @@ end
                 end
                 d
             end
-            # test_simple_inline, test_char_pk_inline, test_integer_pk_inline, test_inherited_inline:
+            # test_simple_inline, test_char_pk_inline, test_explicit_autofield_inline (#277), test_integer_pk_inline, test_inherited_inline:
             # added, re-saved unchanged, then changed, through the parent's change form
             for (pfx, M, keyname, newkey) in (("widget_set", DavWidget, "id", nothing),
-                                             ("doohickey_set", DavDooHickey, "code", "DH1"), ("whatsit_set", DavWhatsit, "index", "42"),
+                                             ("doohickey_set", DavDooHickey, "code", "DH1"), ("grommet_set", DavGrommet, "code", nothing),
+                                             ("whatsit_set", DavWhatsit, "index", "42"),
                                              ("fancydoodad_set", DavFancyDoodad, "id", nothing))
                 d = base_data()
                 newkey === nothing || (d["$pfx-0-$keyname"] = newkey)
@@ -989,7 +996,7 @@ end
             Admin.unregister!(DavCollector)
         end
     end
-    # not translated: test_explicit_autofield_inline (an automatic key named otherwise than id, #277), test_ordered_inline (Category's order field and its admin ordering, tested with list_editable above)
+    # not translated: test_ordered_inline (Category's order field and its admin ordering, tested with list_editable above)
 end
 
 @testset "django admin_views: AdminInlineFileUploadTest" begin

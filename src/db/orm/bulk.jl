@@ -97,22 +97,30 @@ function bulk_create_here(objs::AbstractVector{T}; batch_size = nothing, ignore_
     tbl = qname(meta.table)
     foreach(o -> fill_julia_defaults!(concrete_model(T), (getfield(o, :_data)::Dict{Symbol,Any})), objs)
     isdef(o, f) = get((getfield(o, :_data)::Dict{Symbol,Any}), attname(f), nothing) === DB_DEFAULT
+    # an AutoField(primary_key = true) (#277): the objects without a key are numbered by the database
+    af = auto_pk_field(concrete_model(T))
+    haskey_(o) = af === nothing ? (getfield(o, :_data)::Dict{Symbol,Any})[:id] !== nothing :
+                 get((getfield(o, :_data)::Dict{Symbol,Any}), attname(af), nothing) !== nothing
     for with_id in (true, false)
-        group = [o for o in objs if ((getfield(o, :_data)::Dict{Symbol,Any})[:id] !== nothing) == with_id]
+        group = [o for o in objs if haskey_(o) == with_id]
         isempty(group) && continue
         n = batch_size === nothing ? max(1, 999 ÷ (length(fields) + 1)) : Int(batch_size)
-        returning = !with_id && conflict == "" && verb == "INSERT INTO" && supports_insert_returning(b) && !is_composite(T)
+        returning = !with_id && conflict == "" && verb == "INSERT INTO" && supports_insert_returning(b) && (!is_composite(T) || af !== nothing)
+        if af !== nothing && !with_id && !returning          # (no RETURNING here: one INSERT each, for its key)
+            foreach(o -> save_table!(concrete_model(T), (getfield(o, :_data)::Dict{Symbol,Any}), true), group)
+            continue
+        end
         for batch in Iterators.partition(group, n)
             # db_default columns left out when no row of the batch sets them; DEFAULT where some do
-            bf = [f for f in fields if !all(o -> isdef(o, f), batch)]
+            bf = [f for f in fields if !all(o -> isdef(o, f), batch) && !(f === af && !with_id)]
             # (SQLite has no DEFAULT in a VALUES row: the db_default itself there, as Django's)
             nodefault = occursin("SQLite", vendor(b))
-            cols = vcat(with_id ? [qname("id")] : String[], [qname(column(f)) for f in bf])
+            cols = vcat(with_id && af === nothing ? [qname("id")] : String[], [qname(column(f)) for f in bf])
             ps, rows_sql = Any[], String[]
             for o in batch
                 data = (getfield(o, :_data)::Dict{Symbol,Any})
                 marks = String[]
-                with_id && (push!(ps, data[:id]); push!(marks, "?"))
+                with_id && af === nothing && (push!(ps, data[:id]); push!(marks, "?"))
                 for f in bf
                     if isdef(o, f) && nodefault
                         dv = f.db_default
@@ -137,7 +145,13 @@ function bulk_create_here(objs::AbstractVector{T}; batch_size = nothing, ignore_
             sql = isempty(cols) ? "$verb $tbl DEFAULT VALUES" :
                   "$verb $tbl (" * join(cols, ", ") * ") VALUES " * join(rows_sql, ", ") * conflict
             isempty(cols) && length(batch) > 1 && (foreach(o -> save_table!(concrete_model(T), (getfield(o, :_data)::Dict{Symbol,Any}), true), batch); continue)
-            if returning
+            if returning && af !== nothing
+                rows = execute(sql * " RETURNING " * qname(column(af)), ps)
+                for (o, r) in zip(batch, rows)
+                    d = (getfield(o, :_data)::Dict{Symbol,Any})
+                    d[attname(af)] = d[:id] = Int(first(values(r)))
+                end
+            elseif returning
                 rows = execute(sql * " RETURNING " * qname("id"), ps)
                 for (o, r) in zip(batch, rows)
                     (getfield(o, :_data)::Dict{Symbol,Any})[:id] = pk_value(T, r[:id])
@@ -146,7 +160,7 @@ function bulk_create_here(objs::AbstractVector{T}; batch_size = nothing, ignore_
                 execute_changes(sql, ps)
             end
         end
-        with_id && sync_sequence(b, meta.table)
+        with_id && sync_sequence(b, meta.table, af === nothing ? "id" : column(af))
     end
     is_composite(T) && foreach(o -> ((getfield(o, :_data)::Dict{Symbol,Any})[:id] = composite_pk(T, (getfield(o, :_data)::Dict{Symbol,Any}))), objs)
     all_objs

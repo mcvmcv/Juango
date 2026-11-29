@@ -90,7 +90,8 @@ end
     price = IntegerField(default = 100)
     Meta(table = "dtr_membership")
 end
-@model struct DtrUserMembership                      # (Django's id is AutoField(db_column = "usermembership_id"): #277)
+@model struct DtrUserMembership
+    id = AutoField(db_column = "usermembership_id", primary_key = true)       # (#277)
     user = ForeignKey(User; on_delete = :CASCADE)
     group = ForeignKey(DtrGroup; on_delete = :CASCADE)
     price = IntegerField(default = 100)
@@ -135,7 +136,8 @@ end
     Meta(proxy = true)
 end
 # --- tests/custom_columns/models.py -----------------------------------------------------------------------
-@model struct DccAuthor                              # (Django's key is Author_ID = AutoField(db_column = "Author ID"): #277)
+@model struct DccAuthor
+    Author_ID = AutoField(primary_key = true, db_column = "Author ID")         # (#277)
     first_name = CharField(max_length = 30, db_column = "firstname")
     last_name = CharField(max_length = 30, db_column = "last")
     Meta(table = "my_author_table", ordering = ["last_name", "first_name"])
@@ -481,7 +483,7 @@ end
     @test collect(filter(A; first_name__exact = "John")) == [a1]                      # test_filter_first_name, test_author_filtering
     # test_field_error, test_filter_on_nonexistent_field: the column's name isn't a keyword (Django: Author_ID, article, ...)
     e = try collect(filter(A; firstname__exact = "John")); nothing catch e; e end
-    @test e isa Juango.LookupError && occursin("'firstname'", e.msg) && occursin("Choices are: dccarticle, first_name, id, last_name, primary_set", e.msg)
+    @test e isa Juango.LookupError && occursin("'firstname'", e.msg) && occursin("Choices are: Author_ID, dccarticle, first_name, last_name, primary_set", e.msg)
     # test_attribute_error, test_author_get_attributes
     a = get(A; last_name__exact = "Smith")
     @test a.first_name == "John" && a.last_name == "Smith"
@@ -499,6 +501,30 @@ end
     @test length(Juango.execute("SELECT * FROM " * Juango.qname("my_m2m_table"))) == 2
     @test length(Juango.execute("SELECT " * Juango.qname("firstname") * ", " * Juango.qname("last") * " FROM " * Juango.qname("my_author_table"))) == 2
     @test only(Juango.execute("SELECT " * Juango.qname("Author ID") * " AS a FROM " * Juango.qname("dcc_article")))[:a] == a1.pk
+    # #277: Author_ID is the auto-incrementing key, in the column "Author ID"
+    @test a1.Author_ID isa Integer && a1.pk == a1.Author_ID && a2.Author_ID > a1.Author_ID
+    @test get(A; Author_ID = a2.Author_ID) == a2 && get(A; pk = a1.pk) == a1
+    @test sort([r[:a] for r in Juango.execute("SELECT " * Juango.qname("Author ID") * " AS a FROM " * Juango.qname("my_author_table"))]) == [a1.pk, a2.pk]
+    @test sort(collect(values_list(article.authors, :Author_ID; flat = true))) == [a1.pk, a2.pk]
+    a3 = A(first_name = "Ann", last_name = "Unsaved")
+    @test a3.Author_ID === nothing && a3.pk === nothing
+    save!(a3)
+    @test a3.Author_ID == a2.Author_ID + 1
+    a3.first_name = "Anne"; save!(a3)                                                 # (an UPDATE: still three)
+    @test count(objects(A)) == 3 && get(A; pk = a3.pk).first_name == "Anne"
+    bs = bulk_create([A(first_name = "B1", last_name = "Bulk"), A(first_name = "B2", last_name = "Bulk")])
+    @test all(b -> b.Author_ID isa Integer, bs) && bs[2].Author_ID == bs[1].Author_ID + 1
+    @test sort(collect(values_list(filter(A; last_name = "Bulk"), :pk; flat = true))) == [b.pk for b in bs]
+    h = create(A; Author_ID = 1000, first_name = "Hand", last_name = "Given")         # a key given by hand moves the sequence past it
+    @test h.pk == 1000 && create(A; first_name = "Next", last_name = "One").pk == 1001
+    delete!(h)
+    @test !exists(filter(A; pk = 1000))
+    m = create(DtrUserMembership; user = create_user("um277"), group = create(DtrGroup; name = "g277"))
+    @test m.id isa Integer && m.pk == m.id && get(DtrUserMembership; id = m.id) == m
+    @test only(Juango.execute("SELECT " * Juango.qname("usermembership_id") * " AS a FROM " * Juango.qname("dtr_usermembership")))[:a] == m.id
+    @test_throws ArgumentError AutoField(db_column = "x")                          # (AutoFields must set primary_key = true)
+    # inspectdb writes the key back as an AutoField (Django's test_custom_columns-style tables)
+    @test occursin(r"author_id = (Big|Small)?AutoField\(db_column = \"Author ID\", primary_key = true\)", Juango.inspectdb(["my_author_table"]))
   end
 end
 

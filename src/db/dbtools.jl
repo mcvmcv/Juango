@@ -54,10 +54,13 @@ function sequence_reset_sql(apps = nothing; models = nothing)
     out = String[]
     for T in something(models, all_models())
         m = modelmeta(T)
-        (m.proxy || !model_in_use(T) || is_composite(T) || pk_kind(T) === :uuid || natural_pk(T)) && continue
+        af = auto_pk_field(T)                        # (an AutoField(primary_key = true) of its own: its column, #277)
+        (m.proxy || !model_in_use(T) || (is_composite(T) && af === nothing) || pk_kind(T) === :uuid) && continue
         apps === nothing || m.app in apps || continue
         t = quote_name(b, m.table)
-        push!(out, "SELECT setval(pg_get_serial_sequence($(sql_string_literal(b, t)), 'id'), GREATEST(COALESCE(MAX(\"id\"), 1), 1), COALESCE(MAX(\"id\") >= 1, false)) FROM $t")
+        col = af === nothing ? "id" : column(af)
+        c = quote_name(b, col)
+        push!(out, "SELECT setval(pg_get_serial_sequence($(sql_string_literal(b, t)), $(sql_string_literal(b, col))), GREATEST(COALESCE(MAX($c), 1), 1), COALESCE(MAX($c) >= 1, false)) FROM $t")
     end
     out
 end
@@ -223,6 +226,25 @@ function introspect_primary_key_column(table)
         c.primary_key && !isempty(c.columns) && return c.columns[1]
     end
     nothing
+end
+
+"""
+Whether a table's column is numbered by the database: a PostgreSQL identity or serial, MySQL's AUTO_INCREMENT, or
+SQLite's INTEGER PRIMARY KEY (inspectdb writes an `AutoField` for it, as Django's).
+"""
+function introspect_autoincrement(table, col)
+    b = backend()
+    if b isa PostgresBackend
+        r = execute("SELECT pg_get_serial_sequence(?, ?) AS s", [quote_name(b, table), col])
+        return !isempty(r) && only(r)[:s] !== nothing && only(r)[:s] !== missing
+    elseif b isa MySQLBackend
+        r = execute("SELECT EXTRA AS e FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?", [table, col])
+        return !isempty(r) && occursin("auto_increment", lowercase(string(only(r)[:e])))
+    else
+        info = execute("PRAGMA table_info($(quote_name(b, table)))")
+        pks = [r for r in info if r[:pk] > 0]
+        return length(pks) == 1 && pks[1][:name] == col && uppercase(string(pks[1][:type])) == "INTEGER"
+    end
 end
 
 "A table's primary key columns, in the key's order (Django's `get_primary_key_columns`); empty without one."
@@ -577,6 +599,9 @@ function inspectdb(tables = nothing; app_label = "project", table_name_filter = 
                         isempty(opts) ? "" : ", " * join(opts, ", "), ")", isempty(notes) ? "" : "  # " * join(notes, " "))
             else
                 def, note = field_for(c; table = t)
+                # an auto-incrementing key under another name: AutoField(primary_key = true) (#277)
+                c.pk && length(pkcols) == 1 && introspect_autoincrement(t, c.name) &&
+                    (def = replace(def, r"^(Big|Small)?IntegerField\(" => s"\1AutoField("))
                 c.pk && length(pkcols) == 1 && push!(opts, "primary_key = true")
                 c.name in unique_cols && push!(opts, "unique = true")
                 c.null && push!(opts, "blank = true", "null = true")

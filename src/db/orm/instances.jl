@@ -424,6 +424,16 @@ Base.@nospecializeinfer function save_table!(@nospecialize(M::Type), data, root:
         (join(["$(qname(column(f))) = $ph" for (f, ph) in zip(ufs, w[1])], ", "), w[2])
     end
     ins() = write_values(M, fields, data, true)
+    af = is_composite(M) ? auto_pk_field(M) : nothing
+    if af !== nothing && get(data, attname(af), nothing) === nothing
+        # AutoField(primary_key = true) not given (#277): the database numbers the row
+        ifs = [f for f in fields if f !== af]
+        phs, vals = write_values(M, ifs, data, true)
+        newid = execute_insert(fill_placeholders(insert_sql(backend(), tbl, [qname(column(f)) for f in ifs]; returning = column(af)), phs), vals)
+        data[attname(af)] = newid
+        data[:id] = newid
+        return true
+    end
     if is_composite(M)
         # Like a changed primary key elsewhere: saving under a new key writes a new row.
         key = composite_pk(M, data)
@@ -438,6 +448,7 @@ Base.@nospecializeinfer function save_table!(@nospecialize(M::Type), data, root:
         phs, vals = ins()
         execute_changes(fill_placeholders(insert_sql(backend(), tbl, cols), phs) |> s -> replace(s, r" RETURNING .*$" => ""), vals)
         data[:id] = composite_pk(M, data)
+        af === nothing || sync_sequence(backend(), meta.table, column(af))      # (a key given by hand: the sequence moves past it)
         return true
     end
     if fresh

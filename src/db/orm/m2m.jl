@@ -20,13 +20,19 @@ Base.@nospecializeinfer function m2m_queryset(@nospecialize(m::Model), f::Field,
     id = (getfield(m, :_data)::Dict{Symbol,Any})[:id]
     step1, step2 = m2m_path(f, !forward)      # from the other model back to this instance
     # (a to_field through key holds another field than the id: compared through the related id then)
-    qs = filter(something(base, objects(Other)), Q((fk_to_field(mine) === nothing ? Symbol(step1, "__", step2) : Symbol(step1, "__", step2, "__id")) => id))
+    # (a ForeignObject key: through its join, every column matching, to the instance's id)
+    qs = filter(something(base, objects(Other)), Q((m2m_direct(mine) ? Symbol(step1, "__", step2) : Symbol(step1, "__", step2, "__id")) => id))
     chain(qs; owner = M2MOwner(through_model(f), mine, other, id, forward, f.symmetrical, m, name, qs.where[end]), db = instance_db(m))
 end
+
+"Whether a through key holds the instance's id itself (a plain foreign key, not a to_field one or a ForeignObject)."
+m2m_direct(k::Field) = k.kind === :fk && fk_to_field(k) === nothing
 
 function m2m_owner(qs::QuerySet)
     qs.owner isa M2MOwner || throw(ArgumentError("add!/remove!/set!/clear! need a many-to-many relation such as post.tags"))
     qs.owner.id === nothing && throw(m2m_unsaved_error(qs.owner))
+    (qs.owner.mine.kind === :fobj || qs.owner.other.kind === :fobj) &&
+        throw(ArgumentError("add!/remove!/set!/clear! can't change a many-to-many relation whose through model links by ForeignObjects; create or delete $(nameof(qs.owner.through)) rows"))
     qs.owner
 end
 "Django's error for a many-to-many relation of an object without its key (or its to_field's value)."
@@ -433,7 +439,7 @@ function prefetch_m2m!(objs::Vector, name, f::Field, forward::Bool, qs, to_attr)
     ids = [o.id for o in objs]
     # one query, as Django: the related rows joined to the through table, each with the owner it's linked to
     step1, step2 = m2m_path(f, !forward)
-    path = fk_to_field(mine) === nothing ? Symbol(step1, "__", step2) : Symbol(step1, "__", step2, "__id")
+    path = m2m_direct(mine) ? Symbol(step1, "__", step2) : Symbol(step1, "__", step2, "__id")
     targets = prefetch_strip!(fetch(prefetch_rows(something(qs, objects(Other)), path, Q(Symbol(path, "__in") => ids); __prefetch_owner = F(string(path)))))
     groups = Dict{Any,Vector{Other}}()
     for t in targets

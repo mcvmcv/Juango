@@ -38,7 +38,8 @@ Change the size of a table's automatic integer key (`:auto` 64-bit, `:intauto` 3
 struct AlterPrimaryKey <: Operation
     table::String
     pk::Symbol
-    AlterPrimaryKey(table, pk) = new(string(table), Symbol(pk))
+    pk_columns::Vector{String}      # a composite key's columns (empty for an automatic id)
+    AlterPrimaryKey(table, pk; pk_columns = String[]) = new(string(table), Symbol(pk), String[string(c) for c in pk_columns])
 end
 
 """
@@ -447,6 +448,7 @@ state_forwards!(op::CreateModel, st, app) = (st[op.table] = to_table(op, app); s
 state_forwards!(op::AlterModelTableComment, st, app) = (table!(st, op.table).comment = op.comment; st)
 function state_forwards!(op::AlterPrimaryKey, st, app)
     table!(st, op.table).pk = op.pk
+    table!(st, op.table).pk_columns = copy(op.pk_columns)
     of = op.pk === :intauto ? :int : op.pk === :smallauto ? :smallint : nothing
     for t in values(st)
         t.parent == op.table && (t.pk = op.pk)            # multi-table children share the key
@@ -538,8 +540,8 @@ backwards(op::CreateModel, b, from, to, deferred) = drop_table_sql(b, to[op.tabl
 forwards(op::DeleteModel, b, from, to, deferred) = drop_table_sql(b, from[op.table])
 backwards(op::DeleteModel, b, from, to, deferred) = forwards(CreateModel(op.table), b, to, from, deferred)
 
-forwards(op::AlterPrimaryKey, b, from, to, deferred) = Juango.alter_pk_sql(b, to, op.table)
-backwards(op::AlterPrimaryKey, b, from, to, deferred) = Juango.alter_pk_sql(b, from, op.table)
+forwards(op::AlterPrimaryKey, b, from, to, deferred) = Juango.pk_change_sql(b, from, to, op.table)
+backwards(op::AlterPrimaryKey, b, from, to, deferred) = Juango.pk_change_sql(b, to, from, op.table)
 forwards(op::AlterModelTableComment, b, from, to, deferred) = Juango.table_comment_sql(b, op.table, op.comment)
 backwards(op::AlterModelTableComment, b, from, to, deferred) = Juango.table_comment_sql(b, op.table, from[op.table].comment)
 forwards(op::AddIndex, b, from, to, deferred) = Juango.index_spec_sql(b, op.table, op.index)
@@ -629,7 +631,7 @@ describe(op::RemoveField) = "Remove field $(op.name) from $(op.table)"
 describe(op::AlterField) = "Alter field $(op.column.name) on $(op.table)"
 describe(op::RenameField) = "Rename field $(op.old) on $(op.table) to $(op.new)"
 describe(op::AlterUniqueTogether) = "Alter unique_together for $(op.table)"
-describe(op::AlterPrimaryKey) = "Alter the primary key of $(op.table) to $(op.pk)"
+describe(op::AlterPrimaryKey) = "Alter the primary key of $(op.table) to " * (op.pk === :composite ? "($(join(op.pk_columns, ", ")))" : "$(op.pk)")
 describe(op::AlterModelTableComment) = "Alter the comment of table $(op.table)"
 describe(op::AddIndex) = "Create index $(op.index.name) on $(op.table)"
 describe(op::RemoveIndex) = "Remove index $(op.name) from $(op.table)"

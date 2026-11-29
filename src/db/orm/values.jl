@@ -113,6 +113,8 @@ Whether `T`'s primary key is one of its fields (`primary_key = true`, or a one-f
 a natural key, as Django's `CharField(primary_key=True)`. `obj.pk` is then that field's value (#221).
 """
 Base.@nospecializeinfer natural_pk(@nospecialize(T::Type)) = is_composite(T) && length(modelmeta(concrete_model(T)).extra[:pk].fields) == 1
+"The model's `AutoField(primary_key = true)` (an auto-incrementing key field of its own name or column), else nothing."
+Base.@nospecializeinfer auto_pk_field(@nospecialize(T::Type)) = natural_pk(T) && is_auto_field(pk_fields(T)[1]) ? pk_fields(T)[1] : nothing
 "A primary key of more than one field (`obj.pk` is a tuple)."
 Base.@nospecializeinfer multi_pk(@nospecialize(T::Type)) = is_composite(T) && !natural_pk(T)
 """
