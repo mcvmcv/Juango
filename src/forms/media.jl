@@ -43,6 +43,17 @@ tattr(m::Media, ::Val{:js}) = render_media(Media(Pair{String,String}[], m.js))
 widget_media(::Any) = Media()
 
 """
+A widget that renders itself (Django's `Widget`): `render(w, name, value; attrs)` gives its HTML.
+The built-in ones are `TextInput`, `Select` and the others Django has; a custom widget subtypes this and
+holds a built-in widget in its field `base`.
+"""
+abstract type AbstractWidget end
+"`<input>` widgets (Django's `Input` and its subclasses)."
+abstract type InputWidget <: AbstractWidget end
+"Widgets with choices (Django's `ChoiceWidget`): `Select`, `SelectMultiple`, `RadioSelect`, `CheckboxSelectMultiple`, `NullBooleanSelect`."
+abstract type ChoiceWidget <: AbstractWidget end
+
+"""
     Widget(kind; attrs = Dict(), media = Media(), template_name = nothing, context = nothing, option_attrs = nothing)
 
 A widget value for a field's `widget`: a kind (`:textarea`, `:password`, `:radio`, `:checkboxes` ...)
@@ -71,7 +82,7 @@ Widget(kind = nothing; attrs = Dict{String,String}(), media = Media(), template_
 option_attrs_html(w, value, label) = w isa Widget && w.option_attrs !== nothing ?
     join([" $(escape_html(string(k)))=\"$(escape_html(string(v)))\"" for (k, v) in sort!(collect(w.option_attrs(value, label)); by = first)]) : ""
 widget_media(w::Widget) = w.media
-widget_kind(w) = w isa Widget ? w.kind : w isa MultiWidget ? :multi : w isa SelectDateWidget ? :selectdate : w
+widget_kind(w) = w isa Widget ? w.kind : w isa MultiWidget ? :multi : w isa SelectDateWidget ? :selectdate : w isa AbstractWidget ? abstract_widget_kind(w) : w
 """
 Attributes a template adds to the widgets it renders (`{% render_field %}`, `add_class`, `attr`, ...),
 as `name => value` pairs; a name starting with `+` appends to the value (`+class`).
@@ -109,32 +120,103 @@ end
 
 # --- multi-value fields -----------------------------------------------------------------------------------
 
-"Renders a multi-value field's parts side by side (optionally with its own media); `hidden = true` as hidden inputs."
-struct MultiWidget
+"""
+    MultiWidget(widgets; attrs = nothing, decompress = nothing, media = Media())
+    MultiWidget(; media = Media(), hidden = false)
+
+A widget made of several (Django's `MultiWidget`): each renders as `name_0`, `name_1`, ... (or
+`name` plus the suffix of `"_x" => widget` pairs), and `decompress(value)` splits a value that isn't
+already a list into the parts' values. Without widgets, a multi-value field's parts render side by
+side (optionally with its own media); `hidden = true` as hidden inputs.
+"""
+mutable struct MultiWidget <: AbstractWidget
     media::Media
     hidden::Bool
+    widgets::Vector{Any}
+    widgets_names::Vector{String}
+    attrs::Dict{String,Any}
+    decompress::Any                       # nothing, or value -> vector of the parts' values
+    template_name::String
+    is_required::Bool
+    is_localized::Bool
 end
-MultiWidget(; media = Media(), hidden::Bool = false) = MultiWidget(media, hidden)
-"`SplitDateTimeField(widget = SplitHiddenDateTimeWidget())`: its date and time as hidden inputs (Django's widget)."
-SplitHiddenDateTimeWidget(; media = Media()) = MultiWidget(media, true)
+MultiWidget(; media = Media(), hidden::Bool = false) =
+    MultiWidget(media, hidden, Any[], String[], Dict{String,Any}(), nothing, "django/forms/widgets/multiwidget.html", false, false)
+function MultiWidget(widgets; attrs = nothing, decompress = nothing, media = Media(), hidden::Bool = false,
+                     template_name = "django/forms/widgets/multiwidget.html")
+    names, ws = if widgets isa AbstractDict || (widgets isa AbstractVector && !isempty(widgets) && all(x -> x isa Pair, widgets))
+        String[isempty(string(k)) ? "" : "_" * string(k) for (k, _) in named_widgets(widgets)], Any[v for (_, v) in named_widgets(widgets)]
+    else
+        String["_$(i - 1)" for i in eachindex(collect(widgets))], Any[w for w in widgets]
+    end
+    ws = Any[w isa Type ? w() : w for w in ws]
+    MultiWidget(media, hidden, ws, names, attrs === nothing ? Dict{String,Any}() : Dict{String,Any}(string(k) => v for (k, v) in pairs(attrs)),
+                decompress, String(template_name), false, false)
+end
+named_widgets(d::AbstractDict) = collect(d)
+named_widgets(v::AbstractVector) = v
+
+"""
+    SplitDateTimeWidget(; attrs, date_format, time_format, date_attrs, time_attrs)
+
+A date input and a time input (Django's): a `MultiWidget` of `DateInput` and `TimeInput` that splits a
+datetime (in the current time zone) into its date and time.
+"""
+function SplitDateTimeWidget(attrs_ = nothing; attrs = attrs_, date_format = nothing, time_format = nothing, date_attrs = nothing,
+                             time_attrs = nothing, media = Media(), hidden::Bool = false, template_name = "django/forms/widgets/splitdatetime.html")
+    a = attrs
+    w = MultiWidget(Any[DateInput(date_attrs === nothing ? a : date_attrs; format = date_format),
+                        TimeInput(time_attrs === nothing ? a : time_attrs; format = time_format)];
+                    decompress = split_datetime_parts, media, hidden, template_name)
+    w
+end
+split_datetime_parts(v) = v === nothing || v == "" ? Any[nothing, nothing] :
+    (dt = v isa TimeZones.ZonedDateTime ? make_naive(v) : DateTime(v); Any[Date(dt), Dates.Time(dt)])
+"""
+`SplitDateTimeField(widget = SplitHiddenDateTimeWidget())`: its date and time as hidden inputs (Django's widget).
+"""
+function SplitHiddenDateTimeWidget(attrs_ = nothing; attrs = attrs_, media = Media(), kw...)
+    w = SplitDateTimeWidget(; attrs, media, hidden = true, template_name = "django/forms/widgets/splithiddendatetime.html", kw...)
+    for s in w.widgets
+        s.input_type = "hidden"
+    end
+    w
+end
 
 """
     SelectDateWidget(; years = this year and the next 9, months = nothing, empty_label = "---")
 
 A `DateField`'s widget of three selects, day, month and year, as Django's (submitted as
-`name_day`, `name_month` and `name_year`). `months` replaces the month names (12 labels).
+`name_day`, `name_month` and `name_year`). `months` replaces the month names (12 labels, or
+`month => label` pairs). `empty_label` may be three labels: year, month, day.
 """
-struct SelectDateWidget
+mutable struct SelectDateWidget <: AbstractWidget
     years::Vector{Int}
     months::Union{Nothing,Vector{String}}
     empty_label::String
     attrs::Dict{String,String}
+    month_choices::Vector{Pair{Any,Any}}
+    empty_labels::Vector{String}         # year, month, day
+    is_required::Bool
+    is_localized::Bool
+    template_name::String
 end
-SelectDateWidget(; years = Dates.year(Dates.today()):Dates.year(Dates.today()) + 9, months = nothing, empty_label = "---",
-                 attrs = Dict{String,String}()) =
-    SelectDateWidget(collect(Int, years), months === nothing ? nothing : String.(collect(months)), string(empty_label),
-                     Dict{String,String}(string(k) => string(v) for (k, v) in attrs))
-widget_media(w::MultiWidget) = w.media
+function SelectDateWidget(attrs = nothing; years = nothing, months = nothing, empty_label = nothing, kw...)
+    attrs = something(get(kw, :attrs, nothing), attrs, Some(nothing))
+    ys = years === nothing || isempty(years) ? (Dates.year(Dates.today()):Dates.year(Dates.today()) + 9) : years
+    mc = months === nothing || isempty(months) ? Pair{Any,Any}[i => gettext(Dates.monthname(i)) for i in 1:12] :
+         months isa AbstractDict ? Pair{Any,Any}[k => months[k] for k in sort!(collect(keys(months)))] :
+         eltype(months) <: Pair ? Pair{Any,Any}[p for p in months] : Pair{Any,Any}[i => string(l) for (i, l) in enumerate(months)]
+    labels = if empty_label isa Union{AbstractVector,Tuple}
+        length(empty_label) == 3 || throw(ArgumentError("empty_label list/tuple must have 3 elements."))
+        String[string(x) for x in empty_label]
+    else
+        fill(empty_label === nothing ? "---" : string(empty_label), 3)
+    end
+    SelectDateWidget(collect(Int, ys), months === nothing || isempty(months) ? nothing : String[string(p.second) for p in mc], labels[1],
+                     attrs === nothing ? Dict{String,String}() : Dict{String,String}(string(k) => string(v) for (k, v) in pairs(attrs)),
+                     mc, labels, false, false, "django/forms/widgets/select_date.html")
+end
 
 struct MultiSpec
     fields::Vector{Field}

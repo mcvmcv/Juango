@@ -388,6 +388,7 @@ them when they're unticked.
 function value_omitted(f::Form, fld::Field)
     f.data === nothing && return true
     name = html_name(f, fld)
+    renders_itself(fld.widget) && return value_omitted_from_data(fld.widget, f.data, f.files, name)
     fld.kind in FILE_KINDS && return f.files === nothing || !haskey(f.files, name)
     wk = widget_kind(fld.widget)
     fld.kind === :bool && wk === nothing && return false
@@ -493,6 +494,7 @@ end
 pretty_name(name) = name === nothing ? "" : uppercasefirst(replace(string(name), '_' => ' '))
 
 function raw_value(f::Form, fld::Field)
+    renders_itself(fld.widget) && return value_from_datadict(fld.widget, f.data, f.files, html_name(f, fld))
     f.data === nothing && return nothing
     form_option(fld, :disabled) && return initial_for(f, fld)      # (a disabled field keeps its initial value, as Django)
     fld.kind === :multi && return multi_raw(f, fld)
@@ -1325,25 +1327,26 @@ function select_date_html(bf::BoundField)
     elseif val isa AbstractString && (dv = tryparse(Date, val)) !== nothing
         y, m, d = string(Dates.year(dv)), string(Dates.month(dv)), string(Dates.day(dv))
     end
-    months = something(w.months, [Dates.monthname(i) for i in 1:12])
-    sel(part, opts, cur) = begin
+    sel(part, opts, cur, label) = begin
         io = IOBuffer()
         print(io, "<select name=\"", escape_html(name * "_" * part), "\" id=\"", escape_html(id * "_" * part), "\"",
               fld.blank || !f.use_required_attribute ? "" : " required", widget_attrs(Widget(; attrs = w.attrs)), ">")
-        print(io, "<option value=\"\"", isempty(cur) ? " selected" : "", ">", escape_html(w.empty_label), "</option>")
+        print(io, "<option value=\"\"", isempty(cur) ? " selected" : "", ">", escape_html(label), "</option>")
         for (v, lbl) in opts
             print(io, "<option value=\"", v, "\"", string(v) == cur ? " selected" : "", ">", escape_html(string(lbl)), "</option>")
         end
         print(io, "</select>")
         String(take!(io))
     end
-    parts = Dict("day" => sel("day", [(i, i) for i in 1:31], d), "month" => sel("month", [(i, months[i]) for i in 1:12], m),
-                 "year" => sel("year", [(yy, yy) for yy in w.years], y))
+    parts = Dict("day" => sel("day", [(i, i) for i in 1:31], d, w.empty_labels[3]),
+                 "month" => sel("month", [(k, l) for (k, l) in w.month_choices], m, w.empty_labels[2]),
+                 "year" => sel("year", [(yy, yy) for yy in w.years], y, w.empty_labels[1]))
     join((parts[p] for p in select_date_order()), "")
 end
 select_date_order() = startswith(lowercase(get_language()), "en") ? ("month", "day", "year") : ("day", "month", "year")
 "The id a field's label points at: a SelectDateWidget's first select, a range's lower bound, as Django's `id_for_label`."
-label_id(bf::BoundField) = bf.field.widget isa SelectDateWidget ? html_id(bf.form, bf.field) * "_" * first(select_date_order()) :
+label_id(bf::BoundField) = renders_itself(bf.field.widget) ? id_for_label(bf.field.widget, html_id(bf.form, bf.field)) :
+    bf.field.widget isa SelectDateWidget ? html_id(bf.form, bf.field) * "_" * first(select_date_order()) :
     bf.field.kind in RANGE_KINDS && widget_kind(bf.field.widget) !== :text && !isempty(html_id(bf.form, bf.field)) ? html_id(bf.form, bf.field) * "_0" :
     html_id(bf.form, bf.field)
 
@@ -1433,6 +1436,7 @@ function initial_hidden_html(bf::BoundField)
 end
 function input_html(bf::BoundField)
     f, fld = bf.form, bf.field
+    renders_itself(fld.widget) && return self_widget_html(bf)
     fld.kind === :multi && return multi_widget_html(bf)
     widget_kind(fld.widget) === :hidden && fld.kind in MULTI_KINDS && return multiple_hidden_html(bf)
     fld.widget isa SelectDateWidget && return select_date_html(bf)
@@ -1578,6 +1582,7 @@ Django's name for the widget a field renders with (`BoundField.widget_type`): "t
 "selectmultiple", "radioselect", "checkboxselectmultiple", "clearablefile", "multi" ...
 """
 function widget_type(fld::Field)
+    renders_itself(fld.widget) && return widget_type_name(fld.widget)
     wk = widget_kind(fld.widget)
     fld.widget isa MultiWidget && fld.widget.hidden && return "splithiddendatetime"
     wk === :multi && return "multi"
@@ -1896,11 +1901,11 @@ end
 label_html(fld::Field) = form_option(fld, :safe_label) ? label(fld) : escape_html(label(fld))
 
 "Whether a field's inputs are a group, shown in a `<fieldset>` (radios, checkboxes, a multi-value field)."
-uses_fieldset(fld::Field) = widget_type(fld) in ("radioselect", "checkboxselectmultiple", "multi")
+uses_fieldset(fld::Field) = renders_itself(fld.widget) ? use_fieldset(fld.widget) : widget_type(fld) in ("radioselect", "checkboxselectmultiple", "multi")
 
 "Validate a bound form not validated yet (rendering it and reading its errors do, as Django's `form.errors`)."
 ensure_validated(f::Form) = (f.data !== nothing && !f.validated && is_valid(f); f)
-is_hidden_field(fld::Field) = widget_kind(fld.widget) === :hidden || (fld.widget isa MultiWidget && fld.widget.hidden)
+is_hidden_field(fld::Field) = renders_itself(fld.widget) ? is_hidden(fld.widget) : widget_kind(fld.widget) === :hidden || (fld.widget isa MultiWidget && fld.widget.hidden)
 help_html(bf::BoundField, tag) = isempty(bf.field.help_text) ? "" :
     "<$tag class=\"helptext\"" * (isempty(html_id(bf.form, bf.field)) ? "" : id_attr(html_id(bf.form, bf.field) * "_helptext")) * ">" *
     (bf.field.help_text isa SafeString ? bf.field.help_text.s : escape_html(bf.field.help_text)) * "</$tag>"
