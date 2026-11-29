@@ -545,8 +545,9 @@ end
 """
     test_plan(args; root = ".") -> (files, flags, seed)
 
-What `manage.jl test args...` runs, in order: the files given, else `test/runtests.jl`, else `tests/test*.jl`
-(sorted), under `root`; those whose path contains a `-k` pattern; reversed with `--reverse`; shuffled with
+What `manage.jl test args...` runs, in order: the files given (an installed app's label gives that app's
+tests), else `test/runtests.jl`, else `tests/test*.jl` (sorted) under `root` and then each of the project's
+installed apps' `tests.jl` and `tests/test*.jl` (Django's discovery, #239); those whose path contains a `-k` pattern; reversed with `--reverse`; shuffled with
 `--shuffle[=SEED]` (`seed` is the one used, else `nothing`). `flags` has the other `--name[=value]` options.
 """
 function test_plan(args; root::AbstractString = ".")
@@ -563,17 +564,18 @@ function test_plan(args; root::AbstractString = ".")
         elseif startswith(a, "--")
             k, v = occursin('=', a) ? split(a[3:end], '='; limit = 2) : (a[3:end], "true")
             flags[String(k)] = String(v)
+        elseif !endswith(a, ".jl") && (app = findfirst(x -> x.label == a, project_apps(root))) !== nothing
+            append!(files, app_test_files(project_apps(root)[app]))       # manage.jl test accounts
         else
             push!(files, a)
         end
         i += 1
     end
     if isempty(files)
-        tests = joinpath(root, "tests")
         files = if isfile(joinpath(root, "test", "runtests.jl"))
-            [joinpath(root, "test", "runtests.jl")]
+            [joinpath(root, "test", "runtests.jl")]          # (a package-style entry point: it includes what it runs)
         else
-            sort([joinpath(tests, f) for f in (isdir(tests) ? readdir(tests) : String[]) if startswith(f, "test") && endswith(f, ".jl")])
+            unique(vcat(test_files_in(joinpath(root, "tests")), String[f for a in project_apps(root) for f in app_test_files(a)]))
         end
     end
     isempty(patterns) || filter!(f -> any(p -> occursin(p, f), patterns), files)
@@ -588,6 +590,16 @@ function test_plan(args; root::AbstractString = ".")
         shuffle!(MersenneTwister(seed), files)
     end
     files, flags, seed
+end
+
+test_files_in(dir) = isdir(dir) ? sort([joinpath(dir, f) for f in readdir(dir) if startswith(f, "test") && endswith(f, ".jl")]) : String[]
+"An app's tests: its `tests.jl`, then `tests/test*.jl`."
+app_test_files(a) = a.path === nothing ? String[] :
+    vcat(isfile(joinpath(a.path, "tests.jl")) ? [joinpath(a.path, "tests.jl")] : String[], test_files_in(joinpath(a.path, "tests")))
+"The installed apps whose directory is inside the project (not Juango's own)."
+function project_apps(root)
+    r = ispath(root) ? realpath(root) : abspath(root)
+    [a for a in installed_apps() if a.path !== nothing && ispath(a.path) && startswith(realpath(a.path), r * "/")]
 end
 
 """
@@ -607,7 +619,7 @@ end
 
 # test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--parallel[=N]] [--reverse] [--shuffle[=SEED]] [-k PATTERN ...] [file ...]
 """
-Run the project's tests (test/runtests.jl, or tests/test_*.jl, or the files given) against a
+Run the project's tests (test/runtests.jl, or tests/test_*.jl and the installed apps' tests.jl, or the files or app labels given) against a
 throwaway test database. Each file runs even when an earlier one fails, unless `--failfast`; the
 command fails when any did. `-k PATTERN` (repeatable) keeps the files whose path contains a
 pattern; `--reverse` and `--shuffle[=SEED]` change the order, to catch tests that depend on
@@ -615,7 +627,7 @@ others (the seed is printed, so a failing order can be repeated).
 """
 function cmd_test(args)
     files, flags, seed = test_plan(args)
-    isempty(files) && return println("No tests found (test/runtests.jl or tests/test_*.jl$(any(==("-k"), args) ? " matching -k" : "")).")
+    isempty(files) && return println("No tests found (test/runtests.jl, tests/test_*.jl or an app's tests.jl$(any(==("-k"), args) ? " matching -k" : "")).")
     seed === nothing || println("Shuffling the test files with seed $seed (--shuffle=$seed repeats this order)")
     # --coverage: run the tests again in a process that records coverage, then summarise it
     haskey(flags, "coverage") && return test_with_coverage(args)
@@ -828,14 +840,16 @@ function cmd_help(args)
     end
     println(io, "\nType 'manage.jl help <subcommand>' for help on a specific subcommand.\n\nAvailable subcommands:\n")
     println(io, "[juango]")
+    # (the name column as wide as the longest name, #238)
+    w = maximum(length, vcat(collect(keys(COMMANDS)), [k for a in installed_apps() for k in keys(a.commands)])) + 2
     for k in sort(collect(keys(COMMANDS)))
-        println(io, "    ", rpad(k, 24), COMMANDS[k][1])
+        println(io, "    ", rpad(k, w), COMMANDS[k][1])
     end
     for a in installed_apps()
         isempty(a.commands) && continue
         println(io, "\n[", a.label, "]")
         for k in sort(collect(keys(a.commands)))
-            println(io, "    ", rpad(k, 24), a.commands[k][1])
+            println(io, "    ", rpad(k, w), a.commands[k][1])
         end
     end
     nothing
@@ -1042,16 +1056,41 @@ end
 
 # --- startproject ---------------------------------------------------------------------------------
 
-"""
-    startproject(name; dir=pwd(), juango_path=pkgdir(Juango))
+"Whether a path is in a depot's package store (`~/.julia/packages`: installed with `Pkg.add`, not a checkout)."
+in_package_store(path) = any(d -> startswith(abspath(path), joinpath(abspath(d), "packages") * "/"), DEPOT_PATH)
 
-Create a new project skeleton in `dir/name` with `manage.jl`, settings, URLs,
-models, views and templates, and an environment that depends on Juango.
 """
-function startproject(name::AbstractString; dir = pwd(), juango_path = pkgdir(@__MODULE__), develop = true)
+The `Pkg` call that adds Juango to a new project as it's installed in the active environment: by the
+URL and revision its Manifest records, else from the registry.
+"""
+function juango_add_script()
+    proj = Base.active_project()
+    man = proj === nothing ? nothing : (m = filter(isfile, joinpath.(dirname(proj), ["JuliaManifest.toml", "Manifest.toml"])); isempty(m) ? nothing : m[1])
+    entry = man === nothing ? nothing : (t = TOML.parsefile(man); e = get(get(t, "deps", t), "Juango", nothing); e isa Vector ? e[1] : nothing)
+    url = entry === nothing ? nothing : get(entry, "repo-url", nothing)
+    url === nothing && return "using Pkg; Pkg.add(\"Juango\")"
+    rev = get(entry, "repo-rev", nothing)
+    "using Pkg; Pkg.add(url = $(repr(url))" * (rev === nothing ? "" : ", rev = $(repr(rev))") * ")"
+end
+
+"""
+    startproject(name; dir=pwd(), target=nothing, juango_path=pkgdir(Juango), develop=nothing)
+
+Create a new project skeleton in `dir/name` (or in `target`, an existing directory such as `"."`, as
+Django's `startproject name directory`) with `manage.jl`, settings, URLs, models, views and templates,
+and an environment that depends on Juango. An existing directory is filled in (a fresh git clone, say),
+but a file already there is never replaced (#237).
+
+Juango is added to the new environment the way it's installed: `Pkg.develop` of a checkout of
+Juango, or, for a copy in the package store (installed with `Pkg.add`), `Pkg.add` of the same URL
+and revision (or from the registry). `develop = true` always develops `juango_path`; `develop =
+false` leaves the environment to you.
+"""
+function startproject(name::AbstractString; dir = pwd(), target = nothing, juango_path = pkgdir(@__MODULE__), develop = nothing)
     occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", name) || error("'$name' is not a valid project name (use letters, digits, underscores).")
-    root = joinpath(dir, name)
-    ispath(root) && error("'$root' already exists")
+    root = target === nothing ? joinpath(dir, name) : abspath(string(target))
+    target === nothing || isdir(root) || error("Destination directory '$root' does not exist, please create it first.")
+    ispath(root) && !isdir(root) && error("'$root' already exists and isn't a directory")
     mkpath(joinpath(root, "templates"))
     mkpath(joinpath(root, "static"))
     secret = random_string(50)
@@ -1175,20 +1214,27 @@ function startproject(name::AbstractString; dir = pwd(), juango_path = pkgdir(@_
         .msg { padding: .5rem 1rem; background: #eef; border-radius: 4px; }
         .msg.success { background: #e6f6e6; } .msg.error { background: #fde8e8; }
         """,
-        ".gitignore" => "db.sqlite3*\nManifest.toml\n.env\nbuild/\n",
+        # (Manifest.toml is committed: an application's Manifest pins what it was deployed with, #237)
+        ".gitignore" => "db.sqlite3*\n.env\nbuild/\n",
     )
+    # (as Django's: an existing directory is filled in, but nothing in it is replaced)
+    clash = sort([rel for rel in vcat(collect(keys(files)), ["Project.toml"]) if ispath(joinpath(root, rel))])
+    isempty(clash) || error("'$root' already has $(join(clash, ", ")). Overlaying a project into an existing directory won't replace conflicting files.")
+    mkpath(joinpath(root, "templates"))
+    mkpath(joinpath(root, "static"))
     for (rel, content) in files
         p = joinpath(root, rel)
         mkpath(dirname(p))
         write(p, content)
     end
     write(joinpath(root, "Project.toml"), "[deps]\nDates = \"ade2ca70-3891-5945-98fb-dc099432e06a\"\nJuango = \"05cba04f-b8df-4159-83db-d292e8d0197f\"\n")
-    if develop
+    if develop !== false
+        script = develop === true || !in_package_store(juango_path) ? "using Pkg; Pkg.develop(path=raw\"$juango_path\")" : juango_add_script()
         try
-            cmd = `$(Base.julia_cmd()) --project=$root -e "using Pkg; Pkg.develop(path=raw\"$juango_path\")"`
+            cmd = `$(Base.julia_cmd()) --project=$root -e $script`
             run(pipeline(cmd; stdout = devnull, stderr = devnull))
         catch e
-            @warn "Could not add Juango to the new project's environment automatically. Run: julia --project=$root -e 'using Pkg; Pkg.develop(path=\"$juango_path\")'" exception = e
+            @warn "Could not add Juango to the new project's environment automatically. Run: julia --project=$root -e '$script'" exception = e
         end
     end
     println("""Created project '$name' in $root
@@ -1286,7 +1332,8 @@ function startapp(name::AbstractString, target = nothing; dir = pwd())
         "static/$name/.gitkeep" => "",
         "migrations/.gitkeep" => "",
         "tests.jl" => """
-        using Test
+        # run by `manage.jl test` (or `manage.jl test $name`)
+        using Test, Juango.Testing
         @testset "$name" begin
             @test get(Client(), reverse_url("$name:index")).status == 200
         end

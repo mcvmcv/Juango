@@ -243,7 +243,7 @@ Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields:
         f = deepcopy(f)
         f.name = name
         f.model = T
-        name in (:id, :pk) && !(name === :id && is_auto_field(f)) && error("$T: '$name' is reserved for the automatic primary key")
+        name in (:id, :pk) && !(name === :id && f.primary_key) && error("$T: '$name' is reserved for the automatic primary key (an id field of its own must be the primary key)")
         # (a form's DecimalField may leave these out; a column needs both, as Django's check fields.E130/E132)
         f.kind === :decimal && (f.max_digits === nothing || f.decimal_places === nothing) &&
             throw(ArgumentError("$T.$name: a model's DecimalField needs max_digits and decimal_places"))
@@ -542,7 +542,7 @@ Base.@nospecializeinfer function construct(@nospecialize(T::Type{<:Model}); kwar
     # (a composite key's parts are set after the fields, so pk = (...) wins over them given either way, as Django's)
     cpk = multi_pk(T) && haskey(kw, :pk) ? pop!(kw, :pk) : NOTFOUND
     haskey(kw, :pk) && (kw[natural_pk(T) ? pk_fields(T)[1].name : :id] = pop!(kw, :pk))     # (a natural key's field)
-    haskey(kw, :id) && (data[:id] = pop!(kw, :id))
+    haskey(kw, :id) && findfield(meta, :id) === nothing && (data[:id] = pop!(kw, :id))     # (a field named id takes its own, #229)
     for f in all_fields(T)
         if haskey(kw, f.name)
             setproperty!(obj, f.name, pop!(kw, f.name))

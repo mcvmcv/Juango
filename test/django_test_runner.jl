@@ -35,6 +35,21 @@ dtr_names(args...) = basename.(Juango.test_plan(collect(String, args); root = DT
     @test dtr_names("-k", "model") == ["test_models.jl"]
     @test dtr_names("-k", "model", "-k", "views") == ["test_models.jl", "test_views.jl"]
     @test isempty(dtr_names("-k", "nothing_matches"))
+    # an installed app's tests.jl and tests/test*.jl (Django's discovery, #239), after the project's; by label too
+    mkpath(joinpath(DTR_ROOT, "dtrapp", "tests")); write(joinpath(DTR_ROOT, "dtrapp", "tests.jl"), "")
+    write(joinpath(DTR_ROOT, "dtrapp", "tests", "test_more.jl"), ""); write(joinpath(DTR_ROOT, "dtrapp", "tests", "util.jl"), "")
+    dtrapp = Juango.App("dtrapp"; path = joinpath(DTR_ROOT, "dtrapp"))
+    override_settings(INSTALLED_APPS = vcat(Any[a for a in settings.INSTALLED_APPS], ["dtrapp"])) do
+        @test dtr_names() == ["test_a.jl", "test_b.jl", "test_models.jl", "test_views.jl", "tests.jl", "test_more.jl"]
+        @test dtr_names("dtrapp") == ["tests.jl", "test_more.jl"]
+        @test dtr_names("-k", "more") == ["test_more.jl"]
+    end
+    rm(joinpath(DTR_ROOT, "dtrapp"); recursive = true)
+    # the template startapp writes runs as it is: Client comes from Juango.Testing
+    let d = mktempdir()
+        Juango.startapp("dtrnew"; dir = d)
+        @test occursin("using Test, Juango.Testing", read(joinpath(d, "dtrnew", "tests.jl"), String))
+    end
     # files given on the command line, in that order
     @test Juango.test_plan(["tests/test_b.jl", "tests/test_a.jl"]; root = DTR_ROOT)[1] == ["tests/test_b.jl", "tests/test_a.jl"]
     # test_reverse

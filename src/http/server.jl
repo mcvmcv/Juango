@@ -270,6 +270,8 @@ function runserver(host::AbstractString = "127.0.0.1", port::Integer = 8000; blo
     if !quiet
         msgs = try run_checks() catch; CheckMessage[] end          # the system checks, as Django's runserver
         isempty(msgs) || report_checks(msgs)
+        um = try Migrations.unapplied_migrations_message() catch; nothing end     # (as Django's: unapplied migrations, #236)
+        um === nothing || println(um)
         println(Dates.format(now(), "U dd, yyyy - HH:MM:SS"))
         println("Juango version $VERSION_STRING (Julia $(VERSION)), DEBUG = $(settings.DEBUG)")
         println(runserver_banner(scheme, host, port))

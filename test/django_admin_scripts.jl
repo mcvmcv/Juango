@@ -31,6 +31,8 @@ end
     out = das_run("help")                                                                  # test_help
     @test occursin("Type 'manage.jl help <subcommand>' for help on a specific subcommand.", out)
     @test occursin("[juango]", out) && occursin("startapp", out)
+    # (the names' column fits the longest, #238)
+    @test occursin(r"remove_stale_contenttypes +\S", out) && occursin(r"convert_naive_datetimes +\S", out)
     out = das_run("help", "--commands")                                                    # test_help_commands
     @test !occursin("usage:", out) && !occursin("[juango]", out) && occursin("startapp", out) && !occursin("\n\n", out)
     @test das_run("help") == das_run("--help") == das_run("-h")                            # test_help_alternative, test_help_short_altert

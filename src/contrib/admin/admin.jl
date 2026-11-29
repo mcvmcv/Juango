@@ -605,7 +605,9 @@ function admin_login(req::Request)
     if req.method == "GET" && Juango.is_authenticated(req.user) && req.user.is_active && site_access(current_site(), req)
         return Juango.HttpResponseRedirect(Juango.safe_next(req, reverse_url("admin:index")))
     end
-    LoginView(template = site_template(current_site(), :login, "admin/login.html"), redirect_url = reverse_url("admin:index"), require_staff = true)(req)
+    # (the site's title and header, as Django's AdminSite.login passes each_context, #235)
+    LoginView(template = site_template(current_site(), :login, "admin/login.html"), redirect_url = reverse_url("admin:index"), require_staff = true,
+              extra_context = r -> base_context(r, gettext("Log in")))(req)
 end
 "Whether the request's user may use this admin site."
 site_access(st, req) = st.has_permission === nothing ? req.user.is_staff : st.has_permission(req)

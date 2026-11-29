@@ -438,7 +438,7 @@ Base.@nospecializeinfer function save_table!(@nospecialize(M::Type), data, root:
         # Like a changed primary key elsewhere: saving under a new key writes a new row.
         key = composite_pk(M, data)
         key === nothing && throw(ArgumentError("$(nameof(M)): every part of the composite primary key needs a value"))
-        if data[:id] !== nothing          # loaded or saved before: UPDATE, else (no such row) INSERT
+        if data[:id] !== nothing && !fresh    # loaded or saved before: UPDATE, else (no such row) INSERT; create() INSERTs
             cond = join([qname(column(f)) * " = ?" for f in pk_fields(M)], " AND ")
             sets, vals = upd()
             n = isempty(sets) ? length(execute("SELECT 1 FROM $tbl WHERE $cond", pk_parts(key))) :   # (nothing but the key)

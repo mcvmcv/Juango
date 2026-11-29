@@ -33,6 +33,8 @@ with the same values (`to_fields`, by default its primary key: the parts of a
 `CompositePrimaryKey`, else `:id`).
 """
 ForeignObject(to; from_fields, to_fields = nothing, on_delete = :CASCADE, related_name = nothing) =
+    (string(on_delete) in ("DB_CASCADE", "DB_SET_NULL", "DB_SET_DEFAULT", "db_cascade", "db_set_null", "db_set_default")) ?
+    throw(ArgumentError("a ForeignObject has no database constraint, so on_delete = :$on_delete can't be carried out by the database")) :
     Field(:fobj; related = to, through = (Symbol[Symbol(x) for x in from_fields], to_fields === nothing ? nothing : Symbol[Symbol(x) for x in to_fields]),
           on_delete = on_delete, related_name = related_name === nothing ? nothing : Symbol(related_name), editable = false, blank = true)
 

@@ -621,7 +621,7 @@ Base.@nospecializeinfer function delete_ids!(@nospecialize(T::Type), ids::Vector
         delete_ids!(C, collect(values_list(filter(base_objects(C); id__in = ids), :id; flat = true)))
     end
     for (_, M, f) in deletion_referrers(T)
-        f.on_delete === :DO_NOTHING && continue
+        leaves_to_db(f) && continue          # (DO_NOTHING, or the database's own ON DELETE, #228)
         rel = filter(base_objects(M), referrers_q(f, ids))
         if f.on_delete === :CASCADE || f.on_delete === :RESTRICT    # (restricted rows were checked: they go too)
             delete_ids!(M, row_keys(rel))
@@ -684,7 +684,7 @@ Base.@nospecializeinfer function fast_deletable(@nospecialize(T::Type))
     is_composite(C) && return false
     table_parent(C) === nothing && isempty(child_models(C)) && isempty(generic_relations(C)) || return false
     isempty(reverse_foreign_objects(C)) || return false
-    all(r -> r[3].on_delete === :DO_NOTHING, deletion_referrers(C)) || return false
+    all(r -> leaves_to_db(r[3]), deletion_referrers(C)) || return false
     !any(s -> has_receivers(s, C), (pre_delete, post_delete, pre_write, post_write))
 end
 

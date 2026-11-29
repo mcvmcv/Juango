@@ -621,10 +621,11 @@ end
     LoginView(; template="registration/login.html", redirect_url=settings.LOGIN_REDIRECT_URL)
 
 A login page view. The template gets `form` and `next` (and `redirect_field_name`, the
-parameter's name: `next` unless `redirect_field_name` says otherwise).
+parameter's name: `next` unless `redirect_field_name` says otherwise). `extra_context`, a Dict or a
+function of the request returning one, adds to it (Django's `extra_context`).
 """
 function LoginView(; template = "registration/login.html", redirect_url = nothing, require_staff = false, redirect_field_name = "next",
-                   next_page = nothing, redirect_authenticated_user = false, success_url_allowed_hosts = String[])
+                   next_page = nothing, redirect_authenticated_user = false, success_url_allowed_hosts = String[], extra_context = nothing)
     target(req) = safe_next(req, something(next_page === nothing ? nothing : resolve_login_url(next_page), redirect_url, settings.LOGIN_REDIRECT_URL),
                             redirect_field_name; extra_hosts = success_url_allowed_hosts)
     login_not_required(name_view!(function (req::Request; kw...)
@@ -646,8 +647,9 @@ function LoginView(; template = "registration/login.html", redirect_url = nothin
                 return HttpResponseRedirect(target(req))
             end
         end
-        render(req, template, Dict("form" => form, "next" => safe_next(req, "", redirect_field_name),
-                                   "redirect_field_name" => redirect_field_name))
+        ctx = Dict{String,Any}(extra_context === nothing ? () : extra_context isa AbstractDict ? extra_context : extra_context(req))
+        merge!(ctx, Dict{String,Any}("form" => form, "next" => safe_next(req, "", redirect_field_name), "redirect_field_name" => redirect_field_name))
+        render(req, template, ctx)
     end, "LoginView"))
 end
 

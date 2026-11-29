@@ -9,6 +9,10 @@
     c = Client()
     r = get(c, "/admin/")
     @test r.status == 302 && startswith(getheader(r, "Location"), "/admin/login/")
+    # the login page has the site's title and header (#235), as Django's AdminSite.login
+    r = get(c, "/admin/login/")
+    @test occursin("<title>Log in | $(settings.SITE_NAME) site admin</title>", text(r)) &&
+          occursin("$(settings.SITE_NAME) administration</a>", text(r))
     create_user("staffless"; password = "pw12345")
     r = post(c, "/admin/login/", Dict("username" => "staffless", "password" => "pw12345"))
     @test r.status == 200 && occursin("staff account", text(r))

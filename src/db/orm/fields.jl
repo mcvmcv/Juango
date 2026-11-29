@@ -114,10 +114,19 @@ SET(v) = OnDeleteSet(v)
 norm_on_delete(x::OnDeleteSet) = x
 function norm_on_delete(x)
     s = Symbol(uppercase(string(x)))
-    s in (:CASCADE, :SET_NULL, :PROTECT, :RESTRICT, :SET_DEFAULT, :DO_NOTHING) ||
-        throw(ArgumentError("on_delete must be :CASCADE, :SET_NULL, :PROTECT, :RESTRICT, :SET_DEFAULT, :DO_NOTHING or SET(...), not $(repr(x))"))
+    s in (:CASCADE, :SET_NULL, :PROTECT, :RESTRICT, :SET_DEFAULT, :DO_NOTHING, :DB_CASCADE, :DB_SET_NULL, :DB_SET_DEFAULT) ||
+        throw(ArgumentError("on_delete must be :CASCADE, :SET_NULL, :PROTECT, :RESTRICT, :SET_DEFAULT, :DO_NOTHING, :DB_CASCADE, :DB_SET_NULL, :DB_SET_DEFAULT or SET(...), not $(repr(x))"))
     s
 end
+"""
+A foreign key's database-side on_delete (Django 6's `DB_CASCADE`, `DB_SET_NULL`, `DB_SET_DEFAULT`): the
+constraint's ON DELETE action (`:CASCADE`, `:SET_NULL`, `:SET_DEFAULT`), else nothing. Juango's delete
+leaves those rows to the database, which also acts on rows deleted outside the ORM (#228).
+"""
+db_on_delete(f) = f.on_delete === :DB_CASCADE ? :CASCADE : f.on_delete === :DB_SET_NULL ? :SET_NULL :
+                  f.on_delete === :DB_SET_DEFAULT ? :SET_DEFAULT : nothing
+"Whether deleting leaves this key to the database: DO_NOTHING, or a database-side on_delete."
+leaves_to_db(f) = f.on_delete === :DO_NOTHING || db_on_delete(f) !== nothing
 
 # --- choices ---------------------------------------------------------------------------------------
 #
@@ -577,7 +586,8 @@ DurationField(; kw...) = Field(:duration; kw...)
     ForeignKey(Model; on_delete=:CASCADE, related_name=nothing, kw...)
 
 `Model` may be a type, `:self`, or a `Symbol` naming a model defined later.
-`on_delete` is one of `:CASCADE`, `:SET_NULL`, `:PROTECT`, `:DO_NOTHING`.
+`on_delete` is one of `:CASCADE`, `:SET_NULL`, `:SET_DEFAULT`, `SET(...)`, `:PROTECT`, `:RESTRICT`, `:DO_NOTHING`, or
+one the database carries out (Django 6's): `:DB_CASCADE`, `:DB_SET_NULL`, `:DB_SET_DEFAULT` (which needs `db_default`).
 `to_field = :barcode` stores the related row's `barcode` (a unique field) instead of its id, as
 Django's `to_field`: `filter(Well; plate = "P-0001")` then compares barcodes.
 `db_constraint = false` (as Django's) creates no FOREIGN KEY constraint: the column may hold keys of
@@ -588,6 +598,12 @@ function ForeignKey(to; on_delete = :CASCADE, kw...)
     f.on_delete === :SET_DEFAULT && f.default isa NoDefault &&
         throw(ArgumentError("on_delete = :SET_DEFAULT needs a default for the foreign key"))
     f.on_delete === :SET_NULL && !f.null && throw(ArgumentError("on_delete = :SET_NULL needs null = true"))
+    # (Django's checks fields.E320-E322: the database's on_delete needs its constraint, a NULL, or a db_default)
+    db_on_delete(f) === nothing || f.db_constraint ||
+        throw(ArgumentError("on_delete = :$(f.on_delete) needs the database constraint (db_constraint = true)"))
+    f.on_delete === :DB_SET_NULL && !f.null && throw(ArgumentError("on_delete = :DB_SET_NULL needs null = true"))
+    f.on_delete === :DB_SET_DEFAULT && f.db_default === nothing &&
+        throw(ArgumentError("on_delete = :DB_SET_DEFAULT needs a db_default for the foreign key"))
     f
 end
 

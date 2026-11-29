@@ -204,11 +204,13 @@ lets tables reference each other in any order.
 inline_foreign_keys(::DatabaseBackend) = false
 
 "ALTER TABLE statement adding a foreign key constraint. Arguments are unquoted names."
-function foreign_key_sql(b::DatabaseBackend, table, col, reftable, refcol = "id")
+function foreign_key_sql(b::DatabaseBackend, table, col, reftable, refcol = "id"; on_delete = nothing)
     name = constraint_name(table, col, "fk", reftable, refcol)
     "ALTER TABLE $(quote_name(b, table)) ADD CONSTRAINT $(quote_name(b, name)) FOREIGN KEY ($(quote_name(b, col))) " *
-    "REFERENCES $(quote_name(b, reftable)) ($(quote_name(b, refcol))) DEFERRABLE INITIALLY DEFERRED"
+    "REFERENCES $(quote_name(b, reftable)) ($(quote_name(b, refcol)))" * on_delete_clause(b, on_delete) * " DEFERRABLE INITIALLY DEFERRED"
 end
+"A foreign key's ` ON DELETE ...` clause for a database-side on_delete (`:CASCADE`, `:SET_NULL`, `:SET_DEFAULT`), else nothing (#228)."
+on_delete_clause(b::DatabaseBackend, d) = d === nothing ? "" : " ON DELETE " * replace(string(d), "_" => " ")
 
 "A constraint or index name of at most 63 bytes (Postgres's limit), stable across runs."
 function constraint_name(parts...)

@@ -105,9 +105,12 @@ in_subquery(::MySQLBackend, sql) = occursin(r"\bLIMIT\b", sql) ? "SELECT * FROM 
 # a Decimal parameter would arrive as text, which MySQL's arithmetic turns into a double
 value_sql(::MySQLBackend, v::Decimal) = ("CAST(? AS DECIMAL(65, 30))", Any[v])
 
-foreign_key_sql(b::MySQLBackend, table, col, reftable, refcol = "id") =
+foreign_key_sql(b::MySQLBackend, table, col, reftable, refcol = "id"; on_delete = nothing) =
     "ALTER TABLE $(quote_name(b, table)) ADD CONSTRAINT $(quote_name(b, constraint_name(table, col, "fk", reftable, refcol))) " *
-    "FOREIGN KEY ($(quote_name(b, col))) REFERENCES $(quote_name(b, reftable)) ($(quote_name(b, refcol)))"
+    "FOREIGN KEY ($(quote_name(b, col))) REFERENCES $(quote_name(b, reftable)) ($(quote_name(b, refcol)))" * on_delete_clause(b, on_delete)
+# (InnoDB parses ON DELETE SET DEFAULT but refuses the table: Django's supports_on_delete_db_default is false here)
+on_delete_clause(b::MySQLBackend, d) = d === :SET_DEFAULT ?
+    throw(ArgumentError("MySQL and MariaDB don't support on_delete = :DB_SET_DEFAULT")) : invoke(on_delete_clause, Tuple{DatabaseBackend,Any}, b, d)
 
 int_div_sql(::MySQLBackend, a, b) = "($a DIV $b)"
 like_sensitive_sql(::MySQLBackend, col, pat) = "$col LIKE BINARY $pat ESCAPE '\\'"

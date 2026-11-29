@@ -193,8 +193,12 @@ end
         @test occursin("CREATE TABLE $(Juango.qname("mig_post"))", sqlmigrate("migtest", "0001"))
         @test occursin("DROP TABLE", sqlmigrate("migtest", "0001"; backwards = true))
 
+        # runserver's warning (#236): the new migration isn't applied yet
+        um = M.unapplied_migrations_message()
+        @test um !== nothing && occursin("unapplied migration(s)", um) && occursin("migtest", um) && occursin("manage.jl migrate", um)
         _, out = capture(() -> migrate())
         @test occursin("Applying migtest.0001_initial... OK", out)
+        @test M.unapplied_migrations_message() === nothing
         @test cols("mig_post") == Set(["id", "title", "body", "obsolete", "author_id"])
         rows = M.showmigrations(io = devnull)
         @test ("migtest", "0001_initial", true) in rows && ("auth", "0001_initial", true) in rows

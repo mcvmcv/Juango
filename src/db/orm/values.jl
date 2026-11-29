@@ -209,7 +209,7 @@ Base.@nospecializeinfer function from_row(@nospecialize(T::Type{<:Model}), row::
     # it (select_related's prefixed ones, annotations) stay, unused by the object.
     inplace = all(p -> p[2] === p[3], plan)
     data = inplace ? row : sizehint!(Dict{Symbol,Any}(), length(plan) + 1)
-    data[:id] = composite ? nothing : pk_value(T, get(row, :id, nothing))
+    composite || (data[:id] = pk_value(T, get(row, :id, nothing)))    # (a composite key's, after: a field may be named id, #229)
     for (f, key, att) in plan
         v = get(row, key, NOTFOUND)
         v === NOTFOUND && continue               # deferred (only/defer, raw): loaded on first access

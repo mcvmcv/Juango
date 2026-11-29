@@ -103,7 +103,7 @@ function alter_column_sql(b::MySQLBackend, old::Table, new::Table, name, deferre
     t = quote_name(b, new.name)
     reindex = (c0.unique, c0.index) != (c1.unique, c1.index) || full_column_type(b, c0) != full_column_type(b, c1)
     # (the key goes while its column's indexes are rebuilt: MySQL won't drop the index a key uses)
-    refk = c0.references != c1.references || reindex
+    refk = c0.references != c1.references || c0.db_on_delete != c1.db_on_delete || reindex
     stmts = ["ALTER TABLE $t DROP FOREIGN KEY $(quote_name(b, fk))" for fk in foreign_key_names(b, new.name, name) if refk]
     reindex && append!(stmts, drop_index_sql(b, old.name, c0))
     if c0.null && !c1.null && (bf = backfill_value(c1)) !== nothing

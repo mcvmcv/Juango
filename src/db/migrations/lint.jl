@@ -105,6 +105,18 @@ end
 "Lint migration `k` of graph `g` (with the schema before it)."
 lint_migration(g::Graph, k; backend = Juango.backend()) = lint_migration(g.nodes[k], state_before(g, k); backend = backend)
 
+"""
+What runserver says about migrations not applied yet (Django's check_migrations), or nothing when all are
+(#236). It doesn't create the migrations table.
+"""
+function unapplied_migrations_message()
+    done = Juango.table_exists(Juango.backend(), "juango_migrations") ? applied_migrations() : Set{Tuple{String,String}}()
+    todo = [k for (k, _) in migration_plan(build_graph(), done)]
+    isempty(todo) && return nothing
+    "\nYou have $(length(todo)) unapplied migration(s). Your project may not work properly until you apply the migrations for app(s): " *
+        join(sort(unique(first.(todo))), ", ") * ".\nRun 'julia --project manage.jl migrate' to apply them."
+end
+
 "Lint the migrations not applied to the current database yet."
 function lint_unapplied(; backend = Juango.backend())
     g = build_graph()

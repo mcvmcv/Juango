@@ -100,10 +100,11 @@ struct Column
     collation::Union{Nothing,String} # db_collation
     ref_column::Union{Nothing,String} # a foreign key with a to_field: the referenced column (else "id", #220)
     db_type::Union{Nothing,String,Dict{String,String}} # a custom field's own SQL type (by vendor, in a Dict)
+    db_on_delete::Union{Nothing,Symbol} # the foreign key's ON DELETE: :CASCADE, :SET_NULL or :SET_DEFAULT (on_delete = :DB_CASCADE..., #228)
 end
 Column(name, kind::Symbol; null = false, default = nothing, unique = false, index = false,
        max_length = nothing, references = nothing, of = nothing, generated = nothing, comment = nothing,
-       max_digits = nothing, decimal_places = nothing, collation = nothing, ref_column = nothing, db_type = nothing) =
+       max_digits = nothing, decimal_places = nothing, collation = nothing, ref_column = nothing, db_type = nothing, db_on_delete = nothing) =
     Column(string(name), kind, null, default, unique, index && !unique, max_length,
            references === nothing ? nothing : string(references), of === nothing ? nothing : Symbol(of),
            generated === nothing || generated isa GeneratedSpec ? generated : GeneratedSpec(generated...),
@@ -111,7 +112,8 @@ Column(name, kind::Symbol; null = false, default = nothing, unique = false, inde
            decimal_places === nothing ? nothing : Int(decimal_places), collation === nothing ? nothing : check_collation(collation),
            ref_column === nothing || ref_column == "id" ? nothing : string(ref_column),
            db_type === nothing || db_type isa Dict{String,String} ? db_type : db_type isa AbstractString ? String(db_type) :
-                                                 Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in db_type))
+                                                 Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in db_type),
+           db_on_delete === nothing ? nothing : Symbol(db_on_delete))
 
 "A collation name (`\"C\"`, `\"en-x-icu\"`, `\"utf8mb4_bin\"`, `\"NOCASE\"`), checked: it goes into SQL as it is."
 check_collation(c) = (s = string(c); occursin(r"^[A-Za-z0-9_.@-]+$", s) || throw(ArgumentError("invalid collation name '$s'")); s)
@@ -125,7 +127,7 @@ function with_column(c::Column; name = c.name, kw...)
     attrs = merge((null = c.null, default = c.default, unique = c.unique, index = c.index,
                    max_length = c.max_length, references = c.references, of = c.of, generated = c.generated,
                    comment = c.comment, max_digits = c.max_digits, decimal_places = c.decimal_places,
-                   collation = c.collation, ref_column = c.ref_column, db_type = c.db_type), NamedTuple(kw))
+                   collation = c.collation, ref_column = c.ref_column, db_type = c.db_type, db_on_delete = c.db_on_delete), NamedTuple(kw))
     Column(name, c.kind; attrs...)
 end
 
@@ -351,6 +353,11 @@ end
 
 "The snapshot `Column` for a model field."
 function column_state(f::Field)
+    c = column_state_base(f)
+    d = db_on_delete(f)
+    d === nothing || c.references === nothing ? c : with_column(c; db_on_delete = d)
+end
+function column_state_base(f::Field)
     d = f.default isa NoDefault || f.default isa Function || f.default isa Type ? nothing : f.default
     d isa Choice && (d = d.value)
     f.name === :_order && !f.editable && d === nothing && (d = 0)      # (order_with_respect_to's column keeps its DEFAULT 0)
@@ -548,7 +555,8 @@ function column_sql(b::DatabaseBackend, c::Column; adding = false, inline_fk = i
     (d === nothing && adding && !c.null) && (d = backfill_value(c))
     d === nothing || (s *= " DEFAULT " * lit(b, d))
     is_positive_kind(c.kind) && positive_check(b) && (s *= " CHECK (" * quote_name(b, c.name) * " >= 0)")
-    (c.references !== nothing && inline_fk) && (s *= " REFERENCES $(quote_name(b, ref_table(c.references))) ($(quote_name(b, something(c.ref_column, "id")))) DEFERRABLE INITIALLY DEFERRED")
+    (c.references !== nothing && inline_fk) &&
+        (s *= " REFERENCES $(quote_name(b, ref_table(c.references))) ($(quote_name(b, something(c.ref_column, "id"))))" * on_delete_clause(b, c.db_on_delete) * " DEFERRABLE INITIALLY DEFERRED")
     (c.comment !== nothing && b isa MySQLBackend) && (s *= " COMMENT " * lit(b, c.comment))
     s
 end
@@ -591,7 +599,7 @@ drop_index_sql(b::DatabaseBackend, table, c::Column) =
     [drop_index_stmt(b, table, constraint_name(table, c.name, s)) for s in ("uniq", "idx")]
 
 fk_sql(b::DatabaseBackend, table, c::Column) =
-    (c.references === nothing || inline_foreign_keys(b)) ? String[] : [foreign_key_sql(b, table, c.name, ref_table(c.references), something(c.ref_column, "id"))]
+    (c.references === nothing || inline_foreign_keys(b)) ? String[] : [foreign_key_sql(b, table, c.name, ref_table(c.references), something(c.ref_column, "id"); on_delete = c.db_on_delete)]
 
 """
     create_table_sql(b, t; if_not_exists=false) -> (statements, foreign_keys)
@@ -811,7 +819,7 @@ function alter_column_sql(b::DatabaseBackend, old::Table, new::Table, name, defe
         return vcat(["ALTER TABLE $t DROP COLUMN $col"], add_column_sql(b, new, c1, deferred))
     end
     stmts = String[]
-    if c0.references != c1.references
+    if c0.references != c1.references || c0.db_on_delete != c1.db_on_delete
         for fk in foreign_key_names(b, new.name, name)
             push!(stmts, "ALTER TABLE $t DROP CONSTRAINT $(quote_name(b, fk))")
         end
@@ -835,7 +843,7 @@ function alter_column_sql(b::DatabaseBackend, old::Table, new::Table, name, defe
         push!(stmts, "ALTER TABLE $t ALTER COLUMN $col DROP NOT NULL")
     end
     (c0.unique, c0.index) != (c1.unique, c1.index) && append!(stmts, index_sql(b, new.name, c1; if_not_exists = false))
-    (c0.references != c1.references) && append!(deferred, fk_sql(b, new.name, c1))
+    (c0.references != c1.references || c0.db_on_delete != c1.db_on_delete) && append!(deferred, fk_sql(b, new.name, c1))
     c0.comment == c1.comment || append!(stmts, column_comment_sql(b, new.name, name, c1.comment))
     stmts
 end

@@ -3232,8 +3232,20 @@ end
     m2m = ManyToManyField(DdR; related_name = :m_set)
     Meta(table = "dd_m")
 end
+# Django 6's database-side on_delete (#228)
+@model struct DdDbA
+    name = CharField(max_length = 30)
+    db_cascade = ForeignKey(DdR; on_delete = :DB_CASCADE, null = true, related_name = :db_cascade_set)
+    db_setnull = ForeignKey(DdR; on_delete = :DB_SET_NULL, null = true, related_name = :db_setnull_set)
+    Meta(table = "dd_dba")
+end
+@model struct DdDbDefault                  # (not on MySQL, which can't SET DEFAULT)
+    db_setdefault = ForeignKey(DdR; on_delete = :DB_SET_DEFAULT, db_default = 99999, related_name = :db_setdefault_set)
+    Meta(table = "dd_dbdefault")
+end
 redirect_stdout(devnull) do
-    ms = [DdP, DdR, DdRChild, DdA, DdB, DdB3, DdDeleteTop, DdB1, DdB2, DdDeleteBottom, DdBase, DdRelToBase, DdM, through(DdM, :m2m)]
+    ms = [DdP, DdR, DdRChild, DdA, DdB, DdB3, DdDeleteTop, DdB1, DdB2, DdDeleteBottom, DdBase, DdRelToBase, DdM, through(DdM, :m2m), DdDbA]
+    Juango.backend() isa Juango.MySQLBackend || push!(ms, DdDbDefault)
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 function dd_create_a(name)
@@ -3331,6 +3343,34 @@ end
     a = dd_create_a("update"); rr = a.setnull; delete!(rr)
     @test rr.pk === nothing                                    # (Django sets the deleted object's pk to None)
     @test delete!(filter(DdM; pk = -1)).total == 0
+  end
+  # test_db_cascade, test_db_setnull, test_db_setdefault (#228): the database's ON DELETE, also for rows deleted
+  # outside the ORM; Juango's delete doesn't touch those rows (nor sends their signals)
+  port_block() do
+    r1, r2 = create(DdR), create(DdR)
+    a = create(DdDbA; name = "db", db_cascade = r1, db_setnull = r2)
+    delete!(r1)
+    @test !exists(filter(DdDbA; pk = a.pk))
+    a = create(DdDbA; name = "raw", db_setnull = r2)
+    Juango.execute("DELETE FROM $(Juango.qname("dd_r")) WHERE $(Juango.qname("id")) = ?", Any[r2.pk])
+    @test get(DdDbA; pk = a.pk).db_setnull_id === nothing
+    sqls = join(vcat(Juango.create_table_sql(Juango.backend(), Juango.table_state(DdDbA))...), "\n")
+    @test occursin("ON DELETE CASCADE", sqls) && occursin("ON DELETE SET NULL", sqls)
+    if !(Juango.backend() isa Juango.MySQLBackend)
+        create(DdR; id = 99999); r3 = create(DdR)
+        d = create(DdDbDefault; db_setdefault = r3)
+        delete!(r3)
+        @test get(DdDbDefault; pk = d.pk).db_setdefault_id == 99999
+    else
+        @test_throws ArgumentError Juango.on_delete_clause(Juango.backend(), :SET_DEFAULT)
+    end
+    @test Juango.Migrations.column_code(Juango.column_state(Juango.getfield_meta(DdDbA, :db_cascade))) ==
+          "Column(\"db_cascade_id\", :fk; null = true, index = true, references = \"dd_r\", db_on_delete = :CASCADE)"
+    # (Django's checks: a NULL for DB_SET_NULL, a db_default for DB_SET_DEFAULT, and the constraint itself)
+    @test_throws ArgumentError ForeignKey(DdR; on_delete = :DB_SET_NULL)
+    @test_throws ArgumentError ForeignKey(DdR; on_delete = :DB_SET_DEFAULT)
+    @test_throws ArgumentError ForeignKey(DdR; on_delete = :DB_CASCADE, db_constraint = false)
+    @test_throws ArgumentError ForeignObject(DdR; from_fields = [:x], on_delete = :DB_CASCADE)
   end
 end
 
@@ -3458,7 +3498,7 @@ end
     Meta(table = "dg_defaultperson")
 end
 @model struct DgManualPK
-    num = IntegerField(primary_key = true)                 # (Django's is named id: #229)
+    id = IntegerField(primary_key = true)                  # (Django's: a key field named id, #229)
     data = CharField(max_length = 100)
     Meta(table = "dg_manualpk")
 end
@@ -3517,9 +3557,13 @@ end
     t, _ = get_or_create(DgThing; pk = 1, defaults = Dict(:capitalized_name_property => "annie"))
     @test t.name == "Annie"
     # manual primary keys: a clash is an IntegrityError and changes nothing; the connection stays usable
-    create(DgManualPK; num = 1, data = "Original")
-    @test tr(() -> get_or_create(DgManualPK; num = 1, data = "Different")) isa Juango.IntegrityError
-    @test get(DgManualPK; num = 1).data == "Original"
+    m = create(DgManualPK; id = 1, data = "Original")
+    @test tr(() -> get_or_create(DgManualPK; id = 1, data = "Different")) isa Juango.IntegrityError
+    @test get(DgManualPK; id = 1).data == "Original" && get(DgManualPK; pk = 1) == m && m.pk == m.id == 1
+    @test collect(filter(DgManualPK; id__in = [1, 2])) == [m] && get_or_create(DgManualPK; id = 7, defaults = Dict(:data => "Seven"))[2]
+    @test [x.id for x in order_by(objects(DgManualPK), "-id")] == [7, 1] && collect(values_list(order_by(objects(DgManualPK), "id"), :id; flat = true)) == [1, 7]
+    m.data = "Changed"; save!(m); @test get(DgManualPK; id = 1).data == "Changed" && count(objects(DgManualPK)) == 2
+    m.data = "Original"; save!(m)
     create(DgTag; text = "foo")
     @test tr(() -> get_or_create(DgTag; pk = 123456789, defaults = Dict(:text => "foo"))) isa Juango.IntegrityError
     create(DgTag; text = "bar")
@@ -3565,9 +3609,9 @@ end
                             create_defaults = Dict(:birthday => Date(1940, 7, 7)), defaults = Dict(:birthday => Date(1950, 2, 2)))
     @test !c && p.birthday == Date(1950, 2, 2)
     @test tr(() -> update_or_create(DgPerson; first_name = "Tom", last_name = "Smith")) isa Exception
-    create(DgManualPK; num = 1, data = "Original")
-    @test tr(() -> update_or_create(DgManualPK; num = 1, data = "Different")) isa Juango.IntegrityError
-    @test get(DgManualPK; num = 1).data == "Original"
+    create(DgManualPK; id = 1, data = "Original")
+    @test tr(() -> update_or_create(DgManualPK; id = 1, data = "Different")) isa Juango.IntegrityError
+    @test get(DgManualPK; id = 1).data == "Original"
     t, _ = update_or_create(DgThing; pk = 1, defaults = Dict(:capitalized_name_property => "annie")); @test t.name == "Annie"
     obj, c = update_or_create(DgPerson; first_name = "George", last_name = "Harrison", defaults__exact = "testing",
                               defaults = Dict(:birthday => Date(1943, 2, 25), :defaults => "testing"))
