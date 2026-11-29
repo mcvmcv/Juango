@@ -577,6 +577,10 @@ function test_plan(args; root::AbstractString = ".")
         end
     end
     isempty(patterns) || filter!(f -> any(p -> occursin(p, f), patterns), files)
+    # --tag / --exclude-tag (comma-separated): a file's tags are a `# tags: slow, integration` line near its top (#304)
+    tagset(v) = Set(strip.(split(v, ','; keepempty = false)))
+    haskey(flags, "tag") && filter!(f -> !isempty(intersect(test_file_tags(f; root), tagset(flags["tag"]))), files)
+    haskey(flags, "exclude-tag") && filter!(f -> isempty(intersect(test_file_tags(f; root), tagset(flags["exclude-tag"]))), files)
     haskey(flags, "reverse") && reverse!(files)
     seed = nothing
     if haskey(flags, "shuffle")
@@ -586,7 +590,22 @@ function test_plan(args; root::AbstractString = ".")
     files, flags, seed
 end
 
-# test [--keepdb] [--failfast] [--debug-mode] [--reverse] [--shuffle[=SEED]] [-k PATTERN ...] [file ...]
+"""
+A test file's tags, for `manage.jl test --tag` (Django's `@tag`, per file): a comment line near the top,
+`# tags: slow, integration`.
+"""
+function test_file_tags(f; root = ".")
+    p = isfile(f) ? f : joinpath(root, f)
+    isfile(p) || return Set{String}()
+    for (i, l) in enumerate(eachline(p))
+        i > 30 && break
+        m = match(r"^\s*#\s*tags:\s*(.*)$"i, l)
+        m === nothing || return Set(String.(strip.(split(m[1], ','; keepempty = false))))
+    end
+    Set{String}()
+end
+
+# test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--reverse] [--shuffle[=SEED]] [-k PATTERN ...] [file ...]
 """
 Run the project's tests (test/runtests.jl, or tests/test_*.jl, or the files given) against a
 throwaway test database. Each file runs even when an earlier one fails, unless `--failfast`; the
@@ -602,7 +621,7 @@ function cmd_test(args)
     haskey(flags, "coverage") && return test_with_coverage(args)
     haskey(flags, "update-snapshots") && (ENV["JUANGO_UPDATE_SNAPSHOTS"] = "1")
     # a throwaway database, migrated, so the tests never touch the development one (--keepdb reuses it)
-    db = setup_test_database(; keepdb = haskey(flags, "keepdb"), verbose = true)
+    t_setup = @elapsed db = setup_test_database(; keepdb = haskey(flags, "keepdb"), verbose = true)
     # and a throwaway MEDIA_ROOT, so uploads made by tests don't pile up in the project or /tmp
     media_before = get(SETTINGS, :MEDIA_ROOT, nothing)
     media = mktempdir(; cleanup = false)
@@ -612,27 +631,62 @@ function cmd_test(args)
     debug_before, email_before = settings.DEBUG, settings.EMAIL_BACKEND
     configure!(DEBUG = haskey(flags, "debug-mode") ? debug_before : false, EMAIL_BACKEND = :locmem)
     failed = String[]
+    durations = Pair{String,Float64}[]
+    buffer, debug_sql = haskey(flags, "buffer"), haskey(flags, "debug-sql")
+    t_teardown = 0.0
     try
         for f in files
             println("Running ", f)
+            # --buffer: the file's output kept, and shown only if it fails; --debug-sql: its SQL, shown if it fails (#304)
+            out = buffer ? tempname() : nothing
+            queries = String[]
+            ok = true
+            err = nothing
+            t0 = time()
+            run_file() = Base.include(Main, abspath(f))
+            logged() = debug_sql ? execute_wrapper(run_file, (exec, sql, params, ctx) -> (push!(queries, isempty(params) ? String(sql) :
+                                                                                         string(sql, "; args=", repr(params))); exec(sql, params))) : run_file()
             try
-                Base.include(Main, abspath(f))
+                out === nothing ? logged() : open(io -> redirect_stdio(logged; stdout = io, stderr = io), out, "w")
             catch e
+                ok = false
+                err = (e, catch_backtrace())
+            end
+            push!(durations, f => time() - t0)
+            if !ok
                 push!(failed, f)
+                out === nothing || (print(read(out, String)); flush(stdout))
+                e = err[1]
                 # a failing @testset has printed its report already; anything else gets its stack trace
-                e isa LoadError && nameof(typeof(e.error)) === :TestSetException || showerror(stderr, e, catch_backtrace())
-                if haskey(flags, "failfast")
-                    println(stderr, "Stopping after the first failing file (--failfast).")
-                    break
+                e isa LoadError && nameof(typeof(e.error)) === :TestSetException || showerror(stderr, e, err[2])
+                if debug_sql
+                    println(stderr, "\nSQL run by $f ($(length(queries)) statements):")
+                    foreach(q -> println(stderr, "  ", q), queries)
                 end
+            end
+            out === nothing || rm(out; force = true)
+            if !ok && haskey(flags, "failfast")
+                println(stderr, "Stopping after the first failing file (--failfast).")
+                break
             end
         end
     finally
-        teardown_test_database(db; verbose = true)
+        t_teardown = @elapsed teardown_test_database(db; verbose = true)
         media_before === nothing ? delete!(SETTINGS, :MEDIA_ROOT) : configure!(MEDIA_ROOT = media_before)
         configure!(DEBUG = debug_before, EMAIL_BACKEND = email_before)
         rm(media; recursive = true, force = true)
     end
+    # --durations=N: the slowest files (0: all); --timing: the database's setup and teardown, as Django's
+    if haskey(flags, "durations")
+        n = flags["durations"] == "true" ? 10 : parse(Int, flags["durations"])
+        sorted = sort(durations; by = last, rev = true)
+        println("\nSlowest test durations")
+        for (f, t) in (n == 0 ? sorted : first(sorted, n))
+            println(lpad(string(round(t; digits = 3)), 10), "s  ", f)
+        end
+    end
+    haskey(flags, "timing") && println("\nTotal database setup took $(round(t_setup; digits = 3))s\n" *
+                                       "Total database teardown took $(round(t_teardown; digits = 3))s")
     isempty(failed) || error("tests failed in: " * join(failed, ", "))
     nothing
 end
@@ -837,7 +891,7 @@ for (n, h, f) in (
     ("dbshell", "Open the database's command-line client: dbshell [-- parameters for the client]",
      args -> dbshell(String[a for a in (!isempty(args) && first(args) == "--" ? args[2:end] : args)])),
     ("inspectdb", "Write models for existing tables: inspectdb [table ...]", args -> print(inspectdb(isempty(first(parse_flags(args))) ? nothing : first(parse_flags(args))))),
-    ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--debug-mode] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
+    ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
     ("dumpdata", "Write the database's objects as a fixture: dumpdata [app[.Model] ...] [--format json|jsonl|yaml|xml] [--indent N] [--output FILE] [--database DB]", cmd_dumpdata),
     ("loaddata", "Load fixtures: loaddata <name or file> ... [--database DB]", cmd_loaddata),
     ("squashmigrations", "Combine migrations into one: squashmigrations <app> [start] <stop> [--name NAME]", cmd_squashmigrations),

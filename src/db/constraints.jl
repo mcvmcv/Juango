@@ -368,7 +368,7 @@ value_code(v::ValueRange) = isempty(v) ? "Juango.ValueRange(nothing, nothing; bo
 value_code(v) = throw(ArgumentError("constraint values must be numbers, strings, booleans, dates, F(...) or lists of them, not $(typeof(v))"))
 
 q_code(q::Q) = "Q($(repr(q.connector)), Any[" *
-               join([c isa Q ? q_code(c) : "$(repr(c.first)) => $(value_code(c.second))" for c in q.children], ", ") *
+               join([c isa Q ? q_code(c) : c isa Expression ? expr_code(c) : "$(repr(c.first)) => $(value_code(c.second))" for c in q.children], ", ") *
                "], $(q.negated))"
 
 function constraint_code(c::ConstraintSpec)

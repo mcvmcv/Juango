@@ -4,24 +4,25 @@
 # julia --project=test test/django_flatpages.jl   (see setup.jl; runs after views.jl, which checks that
 # the flatpages table only appears once the app is installed)
 #
-# Juango's flat pages have no `sites` (Django's FlatPage.sites: #270). Each test keeps its Django name in a comment.
+# As Django's, each page belongs to sites (#270): dfp_page adds it to SITE_ID's. Each test keeps its Django name in a comment.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 @testset "django flatpages" begin
     old_apps, old_mw, old_urls, old_slash = settings.INSTALLED_APPS, settings.MIDDLEWARE, settings.ROOT_URLCONF, settings.APPEND_SLASH
     mkpath(joinpath(TPL, "flatpages"))
     write(joinpath(TPL, "flatpages", "default.html"), "<title>{{ flatpage.title }}</title>{{ flatpage.content }}")
-    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.flatpages"]),
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.sites", "juango.flatpages"]),
                ROOT_URLCONF = vcat(old_urls, [path("flatpage_root/", flatpage_urls()),
                                               path("dfp_sitemap/", include_urls(sitemap_urls(Dict("flatpages" => flatpage_sitemap()))))]))
     migrate(verbose = false)
     user = create_user("dfpuser"; password = "dfp-password-1")
+    dfp_page(; kw...) = (p = create(FlatPage; kw...); add!(p.sites, get(Site; id = settings.SITE_ID)); p)
     try
-        create(FlatPage; url = "/flatpage/", title = "A Flatpage", content = "<p>Isn't it flat!</p>")
-        create(FlatPage; url = "/location/flatpage/", title = "A Nested Flatpage", content = "<p>Isn't it flat and deep!</p>")
-        create(FlatPage; url = "/sekrit/", title = "Sekrit Flatpage", content = "<p>Isn't it sekrit!</p>", registration_required = true)
-        create(FlatPage; url = "/location/sekrit/", title = "Sekrit Nested Flatpage", content = "<p>Isn't it sekrit and deep!</p>", registration_required = true)
-        create(FlatPage; url = "/some.very_special~chars-here/", title = "A very special page", content = "<p>Isn't it special!</p>")
+        dfp_page(; url = "/flatpage/", title = "A Flatpage", content = "<p>Isn't it flat!</p>")
+        dfp_page(; url = "/location/flatpage/", title = "A Nested Flatpage", content = "<p>Isn't it flat and deep!</p>")
+        dfp_page(; url = "/sekrit/", title = "Sekrit Flatpage", content = "<p>Isn't it sekrit!</p>", registration_required = true)
+        dfp_page(; url = "/location/sekrit/", title = "Sekrit Nested Flatpage", content = "<p>Isn't it sekrit and deep!</p>", registration_required = true)
+        dfp_page(; url = "/some.very_special~chars-here/", title = "A very special page", content = "<p>Isn't it special!</p>")
 
         @testset "FlatpageViewTests" begin
             configure!(MIDDLEWARE = old_mw, APPEND_SLASH = false)
@@ -67,7 +68,7 @@
             r = get(Client(), "/flatpage")                                                # test_redirect_fallback_flatpage
             @test r.status == 301 && getheader(r, "Location") == "/flatpage/"
             @test get(Client(), "/no_such_flatpage").status == 404                        # test_redirect_fallback_non_existent_flatpage
-            create(FlatPage; url = "/", title = "Root", content = "Root")                 # test_redirect_fallback_flatpage_root
+            dfp_page(; url = "/", title = "Root", content = "Root")                 # test_redirect_fallback_flatpage_root
             @test text(get(Client(), "/")) != "" && get(Client(), "/").status == 200
         end
 
@@ -114,17 +115,19 @@
         end
 
         @testset "FlatPagesSitemapTests" begin
-            create(FlatPage; url = "/foo/", title = "foo")                                # test_flatpage_sitemap
-            create(FlatPage; url = "/private-foo/", title = "private foo", registration_required = true)
+            dfp_page(; url = "/foo/", title = "foo")                                # test_flatpage_sitemap
+            dfp_page(; url = "/private-foo/", title = "private foo", registration_required = true)
             x = text(get(Client(), "/dfp_sitemap/sitemap.xml"))
-            @test occursin("<url><loc>http://testserver/flatpage_root/foo/</loc></url>", x)
+            @test occursin("<url><loc>http://example.com/flatpage_root/foo/</loc></url>", x)
             @test !occursin("private-foo", x)
         end
     finally
         configure!(INSTALLED_APPS = old_apps, MIDDLEWARE = old_mw, ROOT_URLCONF = old_urls, APPEND_SLASH = old_slash)
         Admin.is_registered(FlatPage) && Admin.unregister!(FlatPage)
+        Juango.execute("DELETE FROM " * Juango.qname("juango_flatpage_sites"))
         Juango.execute("DELETE FROM " * Juango.qname("juango_flatpage"))
     end
-    # not translated: FlatPage.sites and the per-site lookups (#270), the CSRF tests (the view is a plain
+    # (the per-site lookups and the admin form's per-site URL check are in views.jl's flatpages test.)
+    # not translated: the CSRF tests (the view is a plain
     # view in Juango too); the script prefix is in django_script_prefix.jl
 end

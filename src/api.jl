@@ -103,7 +103,7 @@ export User, AbstractUser, AnonymousUser, USER_MODEL, get_user_model, authentica
 export message!, get_messages, peek_messages, MessageMiddleware, MessageFailure, url_has_allowed_host_and_scheme, get_host, safe_next
 export HtmxDetails, is_htmx, hx_redirect, hx_refresh, hx_location, hx_stop_polling, hx_push_url, hx_replace_url,
        hx_retarget, hx_reswap, hx_reselect, hx_trigger, form_status, HtmxMiddleware, HTMX_STOP_POLLING
-export LiveView, live, mount, handle_event, handle_info, live_context, live_redirect, subscribe, unsubscribe, publish,
+export LiveView, live, mount, handle_event, handle_info, live_context, live_redirect, subscribe, unsubscribe, publish, subscribe_channel,
        LiveForm, live_change!, live_submit!
 export DebugToolbarMiddleware, show_debug_toolbar
 export FilterSet, Filter, CharFilter, NumberFilter, BooleanFilter, ChoiceFilter, MultipleChoiceFilter, ModelChoiceFilter,

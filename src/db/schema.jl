@@ -13,6 +13,25 @@ end
 Base.show(io::IO, d::SQLDefault) = print(io, "Juango.SQLDefault(", repr(d.sql), ")")
 sql_literal(::DatabaseBackend, d::SQLDefault) = d.sql
 
+"""
+A column default that's an expression (`db_default = Pi()`, `ExtractYear(Now())`, `Coalesce(4.5, Pi())`, a `Case`):
+kept as code in migrations and compiled to each database's SQL when the DDL is written, in parentheses as SQLite and
+MySQL need (#272).
+"""
+struct DefaultExpr
+    expression::Any
+end
+Base.:(==)(a::DefaultExpr, b::DefaultExpr) = expr_code(a.expression) == expr_code(b.expression)
+Base.hash(d::DefaultExpr, h::UInt) = hash(expr_code(d.expression), hash(:DefaultExpr, h))
+Base.show(io::IO, d::DefaultExpr) = print(io, "Juango.DefaultExpr(", expr_code(d.expression), ")")
+sql_literal(b::DatabaseBackend, d::DefaultExpr) = "(" * default_expr_sql(b, d.expression) * ")"
+"An expression with no fields as SQL for a column DEFAULT: compiled as any expression, its values written in."
+function default_expr_sql(b::DatabaseBackend, e)
+    c = SQLCompiler(ContentType)                 # (any model: the expression refers to none of its fields)
+    sql, ps = Base.ScopedValues.with(() -> compile_expr(c, e), IN_COLUMN_DEFAULT => true)
+    inline_params(b, sql, ps)
+end
+
 "How a generated column is computed: an expression over column names, stored or virtual."
 struct GeneratedSpec
     expression::Any
@@ -26,6 +45,12 @@ expr_code(e::F) = "F($(repr(e.name)))"
 expr_code(e::Value) = "Value($(e.value isa Union{Integer,AbstractFloat,Bool,AbstractString,Nothing} ? repr(e.value) : throw(ArgumentError("generated expressions take numbers, strings and booleans as literals"))))"
 expr_code(e::CombinedExpression) = "CombinedExpression($(repr(e.op)), $(expr_code(e.lhs)), $(expr_code(e.rhs)))"
 expr_code(e::Func) = "Func($(repr(e.name)), Any[" * join([a isa Expression ? expr_code(a) : repr(a) for a in e.args], ", ") * "])"
+# (db_default expressions, #272: conditions and CASE too)
+expr_code(e::LookupExpr) = "Juango.LookupExpr($(repr(e.lookup)), $(expr_code(e.lhs)), $(e.rhs isa Expression ? expr_code(e.rhs) : value_code(e.rhs)))"
+expr_code(e::Condition) = "Juango.Condition($(q_code(e.q)))"
+expr_code(e::Case) = "Juango.Case(Juango.When[" *
+    join(["Juango.When($(q_code(w.cond)), $(expr_code(w.then)))" for w in e.whens], ", ") * "], $(expr_code(e.default)), " *
+    (e.output isa Field ? repr(e.output.kind) : repr(e.output)) * ")"
 expr_code(e) = throw(ArgumentError("generated expressions can use F, literals, + - * /, Lower, Upper, Length, Coalesce and Concat, not $(typeof(e))"))
 
 "An expression over field names rewritten over the columns of `T`."
@@ -364,12 +389,25 @@ function column_state(f::Field)
            collation = f.db_collation, db_type = field_hook(f, :db_type))
 end
 
-"The column default for a field's `db_default`: a value, or SQL for `Now()`."
-db_default_value(v::Func) = v.name === :now ? SQLDefault("CURRENT_TIMESTAMP") :
-    throw(ArgumentError("db_default takes a value or Now(), not $(v.name)()"))
+"""
+The column default for a field's `db_default`: a value, SQL for `Now()`, or another expression (`Pi()`, `ExtractYear(Now())`,
+`Coalesce(4.5, Pi())`, `Case(...)`) as a `DefaultExpr`. Expressions that refer to fields aren't allowed, as Django's
+`allowed_default` (#272).
+"""
+db_default_value(v::Func) = v.name === :now && isempty(v.args) ? SQLDefault("CURRENT_TIMESTAMP") : expression_default(v)
 db_default_value(v::Value) = v.value
-db_default_value(v::Expression) = throw(ArgumentError("db_default takes a value or Now()"))
+db_default_value(v::Expression) = expression_default(v)
 db_default_value(v) = v
+function expression_default(e)
+    code = try
+        expr_code(e)
+    catch err
+        err isa ArgumentError || rethrow()
+        throw(ArgumentError("db_default can't be $(typeof(e)) (an expression it can store: functions, literals, + - * /, Case/When): $(err.msg)"))
+    end
+    occursin(r"(^|[^A-Za-z0-9_.])F\(", code) && throw(ArgumentError("db_default can't refer to fields (F), as Django's: $code"))
+    DefaultExpr(e)
+end
 
 # MD5 (RFC 1321), for Django's index names (SHA.jl has none)
 const MD5_S = UInt32[7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,

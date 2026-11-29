@@ -111,6 +111,54 @@ end
 
 const LIVE_TOPICS = Dict{String,Set{Channel{Any}}}()
 const LIVE_TOPICS_LOCK = ReentrantLock()
+# channels from subscribe_channel (they get the message itself; a live view's inbox gets (:info, msg)) => their topics
+const PLAIN_SUBSCRIBERS = IdDict{Channel{Any},Set{String}}()
+
+"""
+    subscribe_channel(topics...; size = 1024) -> Channel
+
+A `Channel` that receives every message `publish`ed to one of `topics`, from any task: a server-sent-events
+stream, a `websocket` handler, a background task (#255). With `LIVE_PUBSUB = :postgres` it gets other processes'
+messages too, as live views do. `unsubscribe(ch)` stops and closes it; a full channel (`size` unread messages)
+misses messages until it's read.
+
+    function unread(req)
+        ch = subscribe_channel("notifications:\$(req.user.id)")
+        EventStreamResponse() do io
+            try
+                for msg in ch
+                    write(io, sse_event(string(msg); event = "unread"))
+                end
+            finally
+                unsubscribe(ch)
+            end
+        end
+    end
+"""
+function subscribe_channel(topics::AbstractString...; size::Integer = 1024)
+    isempty(topics) && throw(ArgumentError("subscribe_channel: give at least one topic"))
+    ch = Channel{Any}(size)
+    lock(LIVE_TOPICS_LOCK) do
+        PLAIN_SUBSCRIBERS[ch] = Set{String}(String.(topics))
+        foreach(t -> push!(get!(Set{Channel{Any}}, LIVE_TOPICS, String(t)), ch), topics)
+    end
+    ensure_live_listener()
+    ch
+end
+
+"`unsubscribe(ch)`: stop delivering to a channel from `subscribe_channel`, and close it."
+function unsubscribe(ch::Channel)
+    lock(LIVE_TOPICS_LOCK) do
+        for t in pop!(PLAIN_SUBSCRIBERS, ch, Set{String}())
+            subs = get(LIVE_TOPICS, t, nothing)
+            subs === nothing && continue
+            delete!(subs, ch)
+            isempty(subs) && delete!(LIVE_TOPICS, t)
+        end
+    end
+    close(ch)
+    nothing
+end
 
 """
     subscribe(topic)
@@ -145,9 +193,9 @@ function unsubscribe!(s::LiveSession, topic::String)
 end
 
 """
-    publish(topic, msg) -> number of views it was sent to (in this process)
+    publish(topic, msg) -> number of views and channels it was sent to (in this process)
 
-Send `msg` to the `handle_info` of every open live view subscribed to `topic`. A view whose
+Send `msg` to the `handle_info` of every open live view subscribed to `topic`, and to every `subscribe_channel`. A view whose
 queue is full (1024 unhandled messages) misses it.
 
 With `LIVE_PUBSUB = :postgres`, the message goes to the views of every process using the same
@@ -209,12 +257,16 @@ push!(SETTINGS_CHANGED_HOOKS, () -> (cur = LIVE_LISTENER[]; cur !== nothing && (
                                      get(database_settings(), "default", nothing) != cur[2]) && stop_live_listener()))
 
 function publish_local(topic::AbstractString, msg)
-    inboxes = lock(() -> collect(get(LIVE_TOPICS, String(topic), Set{Channel{Any}}())), LIVE_TOPICS_LOCK)
+    inboxes = lock(() -> [(ch, haskey(PLAIN_SUBSCRIBERS, ch)) for ch in get(LIVE_TOPICS, String(topic), Set{Channel{Any}}())], LIVE_TOPICS_LOCK)
     n = 0
-    for ch in inboxes
-        if isopen(ch) && Base.n_avail(ch) < 1024
-            put!(ch, (:info, msg))
-            n += 1
+    for (ch, plain) in inboxes
+        if isopen(ch) && Base.n_avail(ch) < (plain ? ch.sz_max : 1024)
+            try
+                put!(ch, plain ? msg : (:info, msg))
+                n += 1
+            catch e
+                e isa InvalidStateException || rethrow()        # (closed meanwhile)
+            end
         end
     end
     n

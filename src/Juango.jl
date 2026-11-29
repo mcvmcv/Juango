@@ -135,8 +135,8 @@ include("testing/testing.jl")
 
 # contrib apps and tools
 include("contrib/admin/admin.jl")
-include("contrib/flatpages.jl")
 include("contrib/sites.jl")
+include("contrib/flatpages.jl")      # (after sites: FlatPage.sites, #270)
 include("contrib/admin/docs.jl")
 include("contrib/tasks.jl")
 include("core/async.jl")

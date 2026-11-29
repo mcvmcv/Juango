@@ -601,16 +601,23 @@ end
     write(joinpath(TPL, "flatpages", "special.html"), "SPECIAL {{ flatpage.title }}")
     fproot = create_superuser("fproot"; password = "fproot-password-1")
     try
-        configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.flatpages"]),
+        configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.flatpages"]))
+        @test any(i -> occursin("sites", string(i)), Juango.app_issues())        # (flat pages need juango.sites, as Django's, #270)
+        configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.sites", "juango.flatpages"]),
                    MIDDLEWARE = vcat(old_mw, [FlatpageFallbackMiddleware]),
                    ROOT_URLCONF = vcat(old_urls, [path("pages/", flatpage_urls())]))
         @test Admin.is_registered(FlatPage) && isempty(Juango.app_issues())
         @test !Juango.table_exists(Juango.backend(), "juango_flatpage")       # not migrated while uninstalled
         migrate(verbose = false)
         @test Juango.table_exists(Juango.backend(), "juango_flatpage")
-        create(FlatPage; url = "/about/", title = "About <us>", content = "<p>Hello</p>")
-        create(FlatPage; url = "/members/", title = "Members", content = "secret", registration_required = true)
-        create(FlatPage; url = "/special/", title = "Special", content = "x", template_name = "flatpages/special.html")
+        site1 = get(Site; id = settings.SITE_ID)
+        fpage(; kw...) = (p = create(FlatPage; kw...); add!(p.sites, site1); p)
+        fpage(; url = "/about/", title = "About <us>", content = "<p>Hello</p>")
+        fpage(; url = "/members/", title = "Members", content = "secret", registration_required = true)
+        fpage(; url = "/special/", title = "Special", content = "x", template_name = "flatpages/special.html")
+        # another site's page isn't served or listed here (#270)
+        other = create(Site; domain = "other.example", name = "other")
+        add!(create(FlatPage; url = "/elsewhere/", title = "Elsewhere", content = "x").sites, other)
         c = Client()
         r = get(c, "/about/")                                         # the fallback middleware
         @test r.status == 200 && occursin("<title>About <us></title>", text(r)) && occursin("<p>Hello</p>", text(r))
@@ -618,6 +625,7 @@ end
         @test r.status == 301 && getheader(r, "Location") == "/about/?x=1"
         @test get(c, "/pages/about/").status == 200                   # under a prefix
         @test get(c, "/pages/nope/").status == 404 && get(c, "/nothing-here/").status == 404
+        @test get(c, "/elsewhere/").status == 404 && get(c, "/pages/elsewhere/").status == 404
         @test text(get(c, "/special/")) == "SPECIAL Special"
         r = get(c, "/members/")
         @test r.status == 302 && startswith(getheader(r, "Location"), settings.LOGIN_URL)
@@ -635,12 +643,19 @@ end
 
         # edited in the admin
         @test get(c, "/admin/flatpages/flatpage/").status == 200
-        r = post(c, "/admin/flatpages/flatpage/add/", Dict("url" => "/new/", "title" => "New", "content" => "Fresh", "template_name" => ""))
+        r = post(c, "/admin/flatpages/flatpage/add/", Dict("url" => "/new/", "title" => "New", "content" => "Fresh", "template_name" => "", "sites" => string(site1.id)))
         @test r.status == 302 && occursin("Fresh", text(get(Client(), "/new/")))
+        # the same URL twice on one site is refused, as Django's FlatpageForm; on another site it's fine
+        r = post(c, "/admin/flatpages/flatpage/add/", Dict("url" => "/new/", "title" => "Again", "content" => "x", "template_name" => "", "sites" => string(site1.id)))
+        @test r.status == 200 && occursin("Flatpage with url /new/ already exists for site example.com", text(r))
+        r = post(c, "/admin/flatpages/flatpage/add/", Dict("url" => "/new/", "title" => "Again", "content" => "x", "template_name" => "", "sites" => string(other.id)))
+        @test r.status == 302
     finally
         configure!(INSTALLED_APPS = old_apps, MIDDLEWARE = old_mw, ROOT_URLCONF = old_urls)
         Admin.unregister!(FlatPage)
+        Juango.execute("DELETE FROM " * Juango.qname("juango_flatpage_sites"))
         Juango.execute("DELETE FROM " * Juango.qname("juango_flatpage"))
+        delete!(filter(Site; domain = "other.example"))
     end
 end
 
@@ -1294,6 +1309,15 @@ Juango.handle_info(v::LiveCounter, msg) = push!(v.log, string(msg))
         close(lt)
         @test publish("room:t", "gone") == 0
         @test_throws ArgumentError subscribe("x")              # only inside a live view
+        # outside live views: a channel (an SSE stream's, a websocket handler's), several topics, the message itself (#255)
+        ch = subscribe_channel("room:t", "room:u")
+        @test publish("room:t", "one") == 1 && publish("room:u", (k = 2,)) == 1 && publish("room:v", "no") == 0
+        @test take!(ch) == "one" && take!(ch) == (k = 2,) && !isready(ch)
+        unsubscribe(ch)
+        @test !isopen(ch) && publish("room:t", "after") == 0 && !haskey(Juango.LIVE_TOPICS, "room:u")
+        small = subscribe_channel("room:s"; size = 1)
+        @test publish("room:s", 1) == 1 && publish("room:s", 2) == 0             # (full: missed, not blocking)
+        unsubscribe(small)
 
         # over a real socket
         H = Juango.HTTP
@@ -1683,6 +1707,17 @@ end
                     sleep(0.05)
                 end
                 @test occursin("<li>via postgres</li>", live_flush!(lt))
+                ch = subscribe_channel("room:pgch")                                 # (a plain channel gets them too, #255)
+                try
+                    publish("room:pgch", "to a channel")
+                    t0 = time()
+                    while !isready(ch) && time() - t0 < 10
+                        sleep(0.05)
+                    end
+                    @test isready(ch) && take!(ch) == "to a channel"
+                finally
+                    unsubscribe(ch)
+                end
             finally
                 close(lt)
             end
@@ -2227,6 +2262,21 @@ end
                 m = only(Main.RUN150)
                 @test m != before && !isdir(m) && settings.MEDIA_ROOT == before
             end
+            # #304: --buffer (a passing file's output hidden, a failing one's shown), --debug-sql, --durations, --timing, --tag
+            write(joinpath(dir, "tests", "test_e.jl"), "# tags: noisy\nprintln(\"E304 talks\")")
+            write(joinpath(dir, "tests", "test_f.jl"), "# tags: noisy, sql\nprintln(\"F304 talks\"); Juango.execute(\"SELECT 304\"); error(\"f304 fails\")")
+            log = tempname()
+            open(log, "w") do io
+                redirect_stdio(stdout = io, stderr = io) do
+                    @test_throws ErrorException Juango.cmd_test(["--tag=noisy", "--buffer", "--debug-sql", "--durations=0", "--timing"])
+                end
+            end
+            out = read(log, String)
+            @test !occursin("E304 talks", out) && occursin("F304 talks", out)
+            @test occursin("SQL run by", out) && occursin("SELECT 304", out)
+            @test occursin("Slowest test durations", out) && occursin("test_e.jl", out) && occursin("Total database setup took", out)
+            @test !occursin("Running tests/test_a.jl", out) && !occursin("Running tests" * Base.Filesystem.path_separator * "test_a.jl", out)
+            cd(() -> @test(basename.(Juango.test_plan(["--exclude-tag=sql", "-k", "test_e", "-k", "test_f"])[1]) == ["test_e.jl"]), dir)
         end
     end
     # #181: snapshot tests

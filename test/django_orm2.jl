@@ -177,6 +177,14 @@ end
     language_code = ForeignKey(DfdDBDefaultsPK; db_default = "fr", on_delete = :CASCADE)
     Meta(table = "dfd_dbdefaultsfk")
 end
+@model struct DfdDBDefaultsFunction                     # (db_default expressions, #272)
+    number = FloatField(db_default = Pi())
+    year = IntegerField(db_default = ExtractYear(Now()))
+    added = FloatField(db_default = Pi() + 4.5)
+    multiple_subfunctions = FloatField(db_default = Coalesce(4.5, Pi()))
+    case_when = IntegerField(db_default = Case(When(GreaterThan(2, 1); then = 3); default = 4))
+    Meta(table = "dfd_dbdefaultsfunction")
+end
 @model struct DfdDBDefaultsOneToOnePK
     language_code = OneToOneField(DfdDBDefaultsPK; primary_key = true, default = "tr", db_default = "kr", on_delete = :CASCADE)
     Meta(table = "dfd_dbdefaultsonetoonepk")
@@ -253,7 +261,7 @@ redirect_stdout(devnull) do
           DdsArticle, DdsComment, DdsCategory, through(DdsCategory, :articles),
           DrqAuthor, DrqBook, DrqBookFkAsPk, DrqCoffee, DrqReviewer, through(DrqReviewer, :reviewed), DrqFriendlyAuthor,
           DcsCaseTestModel, DcsO2OCaseTestModel, DcsFKCaseTestModel, DcsClient,
-          DthThing, DkrTournament, DkrOrganiser, DkrPool, DkrPoolStyle, DfdArticle, DfdDBArticle, DfdDBDefaults, DfdDBDefaultsPK,
+          DthThing, DkrTournament, DkrOrganiser, DkrPool, DkrPoolStyle, DfdArticle, DfdDBArticle, DfdDBDefaults, DfdDBDefaultsFunction, DfdDBDefaultsPK,
           DfdDBDefaultsFK, DfdDBDefaultsOneToOnePK, DmsPart, DmsCar, through(DmsCar, :default_parts), through(DmsCar, :optional_parts),
           DmsSportsCar, DmsPerson, through(DmsPerson, :fans), through(DmsPerson, :friends), DfvCashModel,
           DowQuestion, DowAnswer, DowPost, DowEntity, DowDimension, DowComponent, DclAuthor]
@@ -1050,9 +1058,24 @@ end
     @test obj.headline == "Other title"
     @test haskey(full_clean(DfdDBArticle(headline = "")), :headline)        # (Juango returns the errors)
   end
-  # test_db_default_function, test_case_when_db_default_*, test_bulk_create_mixed_db_defaults_function and AllowedDefaultTests:
-  # a db_default expression other than Now() (Pi(), ExtractYear(Now()), Coalesce, Case) (#272)
-  @test_broken (try Juango.db_default_value(Pi()) isa Juango.SQLDefault catch; false end)
+  # db_default expressions (#272)
+  port_block() do
+    m = create(DfdDBDefaultsFunction)                                                     # test_db_default_function
+    @test m.number ≈ pi && m.year == year(now(UTC)) && m.added ≈ pi + 4.5 && m.multiple_subfunctions == 4.5
+    @test m.case_when == 3                                                                # test_case_when_db_default_returning
+    refresh!(m); @test m.case_when == 3                                                   # test_case_when_db_default_no_returning
+    delete!(objects(DfdDBDefaultsFunction))
+    bulk_create([DfdDBDefaultsFunction(), DfdDBDefaultsFunction(year = 2000)])   # test_bulk_create_mixed_db_defaults_function
+    @test sort(collect(values_list(objects(DfdDBDefaultsFunction), :year; flat = true))) == sort([2000, year(now(UTC))])
+  end
+  # AllowedDefaultTests: values, functions, combined expressions, Case(When(...)); not fields
+  for e in (Value(10), Value(10) + Value(7), Pi(), Coalesce(4.5, Pi()), Case(When(GreaterThan(2, 1); then = 3); default = 4))
+    @test Juango.db_default_value(e) isa Union{Integer, Juango.DefaultExpr}
+  end
+  @test_throws ArgumentError Juango.db_default_value(F(:a) + 1)
+  # (kept as code in a migration file: the code gives back an equal default)
+  d = Juango.db_default_value(Case(When(GreaterThan(2, 1); then = 3); default = 4))
+  @test eval(Meta.parse(repr(d))) == d && occursin("CASE WHEN", Juango.sql_literal(Juango.backend(), d))
   # not translated: test_both_default (a backend's insert_test_table_with_defaults SQL), the UUID4() primary key tests
 end
 

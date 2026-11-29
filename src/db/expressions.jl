@@ -130,6 +130,8 @@ Cast(x, kind::Symbol) = Func(:cast, Any[ref(x), kind === :integer ? :int : kind]
 Cast(x, f::Field) = Cast(x, f.kind)            # Django's Cast(x, IntegerField())
 "The current local date and time (Julia's `now()`, the same clock `auto_now` uses)."
 Now() = Func(:now, Any[])
+"Set while compiling a column `DEFAULT` expression: `Now()` is then the database's `CURRENT_TIMESTAMP`, not a value."
+const IN_COLUMN_DEFAULT = Base.ScopedValues.ScopedValue(false)
 
 "An aggregate: `Count`, `Sum`, `Avg`, `Min`, `Max`."
 struct Aggregate <: Expression
@@ -1025,6 +1027,7 @@ function compile_expr(c::SQLCompiler, e::Func)
     end
     n === :concat && return "(" * join(["COALESCE(CAST($s AS $(cast_type(b, :text))), '')" for s in sqls], " || ") * ")", ps
     n === :cast && return "CAST($(sqls[1]) AS $(cast_type(b, e.args[2] === :string ? :text : e.args[2])))", ps
+    n === :now && IN_COLUMN_DEFAULT[] && return "CURRENT_TIMESTAMP", Any[]   # a column default: the database's clock, at insert time
     n === :now && return "?", Any[timezone_now()]     # Julia's clock and local time, like the DateTimes Juango stores
     if n === :extract
         tk = temporal_kind(c, e.args[1])

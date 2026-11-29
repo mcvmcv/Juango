@@ -332,7 +332,8 @@ Hooks (Django's ModelAdmin methods):
   `delete_queryset = (req, qs) -> ...` delete (the latter for "Delete selected").
 * `response_add` / `response_change = (req, obj) -> response`, `response_delete = (req, name) -> response`:
   where to go after saving or deleting.
-* `get_form = (req, obj, data, files) -> form` builds the change form.
+* `get_form = (req, obj, data, files) -> form` builds the change form. `form_clean = form -> ...` is the change
+  form's own `clean` (a form-wide check, as a Django ModelAdmin's `form` with a `clean` method), on the form it builds.
 * `formfield_for_foreignkey`, `formfield_for_manytomany`, `formfield_for_choice_field =
   (req, field) -> field or nothing`: replace a field of the form, to narrow a select's queryset
   per request (`ModelChoiceField(filter(...))`). `formfield_overrides = Dict(:text => Dict(:widget => ...))`
@@ -369,7 +370,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                    show_full_result_count = true, urls = Any[], get_list_display = nothing, get_list_filter = nothing,
                    get_search_fields = nothing, get_ordering = nothing, get_readonly_fields = nothing, get_fields = nothing,
                    save_model = nothing, save_related = nothing, delete_model = nothing, delete_queryset = nothing,
-                   response_add = nothing, response_change = nothing, response_delete = nothing, get_form = nothing,
+                   response_add = nothing, response_change = nothing, response_delete = nothing, get_form = nothing, form_clean = nothing,
                    formfield_for_foreignkey = nothing, formfield_for_manytomany = nothing, formfield_for_choice_field = nothing,
                    formfield_overrides = Dict{Symbol,Any}(), radio_fields = Symbol[], list_display_links = nothing,
                    sortable_by = nothing, empty_value_display = "-", search_help_text = nothing, save_on_top = false,
@@ -402,7 +403,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                 Dict{Symbol,Any}(:save_model => save_model, :save_related => save_related, :delete_model => delete_model,
                                                  :delete_queryset => delete_queryset, :response_add => response_add,
                                                  :response_change => response_change, :response_delete => response_delete,
-                                                 :get_form => get_form, :formfield_for_foreignkey => formfield_for_foreignkey,
+                                                 :get_form => get_form, :form_clean => form_clean, :formfield_for_foreignkey => formfield_for_foreignkey,
                                                  :formfield_for_manytomany => formfield_for_manytomany,
                                                  :formfield_for_choice_field => formfield_for_choice_field,
                                                  :formfield_overrides => formfield_overrides, :radio_fields => Symbol.(collect(radio_fields)),
@@ -2103,7 +2104,7 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
     form = configure_widgets!(ma, custom_add ? ma.add_form(data, req.FILES) :
                                   gf !== nothing ? gf(req, obj, data, req.FILES) :
                                   Juango.ModelForm(T; data = data, files = req.FILES, instance = obj,
-                                                   fields = filter(!in(locked), admin_fields(ma, req, obj)),
+                                                   fields = filter(!in(locked), admin_fields(ma, req, obj)), clean = option(ma, :form_clean),
                                                    initial = adding ? changeform_initial(ma, req) : Dict{Symbol,Any}()), req)
     pfs = custom_add || (!adding && option(ma, :password_change_page, false)) ? Symbol[] : ma.password_fields
     # ("Save as new": the inlines' rows are copied to the new object, and validated, as Django's save_as_new form sets)
