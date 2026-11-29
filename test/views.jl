@@ -2277,6 +2277,38 @@ end
             @test occursin("Slowest test durations", out) && occursin("test_e.jl", out) && occursin("Total database setup took", out)
             @test !occursin("Running tests/test_a.jl", out) && !occursin("Running tests" * Base.Filesystem.path_separator * "test_a.jl", out)
             cd(() -> @test(basename.(Juango.test_plan(["--exclude-tag=sql", "-k", "test_e", "-k", "test_f"])[1]) == ["test_e.jl"]), dir)
+            # #304: --parallel=N deals the files among N workers (the worker command replaced by a shell that reports what it got)
+            old_cmd = Juango.TEST_WORKER_CMD[]
+            Juango.TEST_WORKER_CMD[] = (files, flags) -> `sh -c "echo worker \$JUANGO_TEST_WORKER: \$*; case \"\$*\" in *test_b*) exit 1;; esac" sh $files $flags`
+            try
+                log2 = tempname()
+                open(log2, "w") do io
+                    redirect_stdio(stdout = io, stderr = io) do
+                        cd(() -> Juango.cmd_test(["--parallel=2", "--buffer", "--shuffle=3", "-k", "test_a", "-k", "test_c", "-k", "test_e"]), dir)
+                    end
+                end
+                out = read(log2, String)
+                ws = sort([m.match for m in eachmatch(r"worker \d: [^\n]*", out)])
+                @test length(ws) == 2 && all(w -> occursin("--buffer", w) && !occursin("shuffle", w) && !occursin("parallel", w), ws)
+                @test sort(vcat([split(replace(w, r"^worker \d: " => ""))[1:end-1] for w in ws]...) .|> basename) == ["test_a.jl", "test_c.jl", "test_e.jl"]
+                @test occursin("in 2 processes", out) && count("passed", out) == 2
+                e = try
+                    redirect_stdio(stdout = devnull, stderr = devnull) do
+                        cd(() -> Juango.cmd_test(["--parallel", "-k", "test_a", "-k", "test_b"]), dir)
+                    end
+                    nothing
+                catch err
+                    err
+                end
+                @test e isa ErrorException && occursin("test_b.jl", e.msg) && !occursin("test_a.jl", e.msg)
+            finally
+                Juango.TEST_WORKER_CMD[] = old_cmd
+            end
+            withenv("JUANGO_TEST_WORKER" => "2") do
+                @test Juango.worker_database("postgresql://u@h:5432/test_shop?sslmode=disable") == "postgresql://u@h:5432/test_shop_2?sslmode=disable"
+                @test Juango.worker_database(":memory:") == ":memory:"
+            end
+            @test Juango.worker_database("mysql://u@h/test_x") == "mysql://u@h/test_x"
         end
     end
     # #181: snapshot tests

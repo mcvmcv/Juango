@@ -605,7 +605,7 @@ function test_file_tags(f; root = ".")
     Set{String}()
 end
 
-# test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--reverse] [--shuffle[=SEED]] [-k PATTERN ...] [file ...]
+# test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--parallel[=N]] [--reverse] [--shuffle[=SEED]] [-k PATTERN ...] [file ...]
 """
 Run the project's tests (test/runtests.jl, or tests/test_*.jl, or the files given) against a
 throwaway test database. Each file runs even when an earlier one fails, unless `--failfast`; the
@@ -619,6 +619,14 @@ function cmd_test(args)
     seed === nothing || println("Shuffling the test files with seed $seed (--shuffle=$seed repeats this order)")
     # --coverage: run the tests again in a process that records coverage, then summarise it
     haskey(flags, "coverage") && return test_with_coverage(args)
+    # --parallel[=N]: the files split among N processes, each with its own test database (#304)
+    if haskey(flags, "parallel") && !haskey(ENV, "JUANGO_TEST_WORKER")
+        n = flags["parallel"] in ("true", "auto") ? Sys.CPU_THREADS : tryparse(Int, flags["parallel"])
+        n === nothing && error("usage: test --parallel[=N|auto]")
+        n = min(n, length(files))
+        n > 1 ? (return test_in_parallel(args, files, n)) :
+            length(files) == 1 && println("--parallel: one test file, run in this process (--parallel splits the files among processes)")
+    end
     haskey(flags, "update-snapshots") && (ENV["JUANGO_UPDATE_SNAPSHOTS"] = "1")
     # a throwaway database, migrated, so the tests never touch the development one (--keepdb reuses it)
     t_setup = @elapsed db = setup_test_database(; keepdb = haskey(flags, "keepdb"), verbose = true)
@@ -688,6 +696,39 @@ function cmd_test(args)
     haskey(flags, "timing") && println("\nTotal database setup took $(round(t_setup; digits = 3))s\n" *
                                        "Total database teardown took $(round(t_teardown; digits = 3))s")
     isempty(failed) || error("tests failed in: " * join(failed, ", "))
+    nothing
+end
+
+"""
+The command a `test --parallel` worker runs: `manage.jl test` with its share of the files and the flags given
+(a function of the files and flags, replaceable for tests).
+"""
+const TEST_WORKER_CMD = Ref{Any}((files, flags) -> `$(Base.julia_cmd()) --project=$(Base.active_project()) $(isempty(PROGRAM_FILE) ? "manage.jl" : PROGRAM_FILE) test $files $flags`)
+"Flags a `--parallel` worker doesn't get again: the file selection and order (done already) and --parallel itself."
+const WORKER_DROPPED_FLAGS = ("parallel", "shuffle", "reverse", "tag", "exclude-tag")
+
+"""
+`test --parallel=N`: the test files dealt among N worker processes (Django's --parallel; `auto` or no number: one per
+CPU thread), run at the same time, each with its own test database (`test_<name>_<k>`, as Django's clones). A worker's
+output is printed when it finishes, so the files' reports don't interleave. Fails if any worker does.
+"""
+function test_in_parallel(args, files, n::Int)
+    groups = filter(!isempty, [files[k:n:end] for k in 1:n])
+    flags = String[a for a in args if startswith(a, "--") && !(split(a[3:end], '='; limit = 2)[1] in WORKER_DROPPED_FLAGS)]
+    println("Running $(length(files)) test files in $(length(groups)) processes")
+    results = Vector{Any}(undef, length(groups))
+    @sync for (k, g) in enumerate(groups)
+        @async begin
+            io = IOBuffer()
+            cmd = addenv(TEST_WORKER_CMD[](g, flags), "JUANGO_TEST_WORKER" => string(k))
+            ok = success(pipeline(cmd; stdout = io, stderr = io))
+            results[k] = (ok, String(take!(io)))
+            println("\n=== worker $k ($(join(g, ", "))): ", ok ? "passed" : "FAILED")
+            print(results[k][2]); flush(stdout)
+        end
+    end
+    failed = [join(groups[k], ", ") for k in eachindex(groups) if !results[k][1]]
+    isempty(failed) || error("tests failed in: " * join(failed, "; "))
     nothing
 end
 
@@ -891,7 +932,7 @@ for (n, h, f) in (
     ("dbshell", "Open the database's command-line client: dbshell [-- parameters for the client]",
      args -> dbshell(String[a for a in (!isempty(args) && first(args) == "--" ? args[2:end] : args)])),
     ("inspectdb", "Write models for existing tables: inspectdb [table ...]", args -> print(inspectdb(isempty(first(parse_flags(args))) ? nothing : first(parse_flags(args))))),
-    ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
+    ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--parallel[=N]] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
     ("dumpdata", "Write the database's objects as a fixture: dumpdata [app[.Model] ...] [--format json|jsonl|yaml|xml] [--indent N] [--output FILE] [--database DB]", cmd_dumpdata),
     ("loaddata", "Load fixtures: loaddata <name or file> ... [--database DB]", cmd_loaddata),
     ("squashmigrations", "Combine migrations into one: squashmigrations <app> [start] <stop> [--name NAME]", cmd_squashmigrations),

@@ -160,6 +160,18 @@ end
                 "headline": "WoW subscribers now outnumber readers", "pub_date": "2006-06-16T16:00:00"}}]"""))
             @test loaddata("fixture5.json.gz") == 1 && get(DseArticle; id = 5).headline == "WoW subscribers now outnumber readers"
             @test loaddata("fixture5.json") == 1 && loaddata("fixture5") == 1
+            # test_compressed_loading / test_compressed_specified_loading (zip, #305): a zip of one file, by fixture5.json.zip
+            # or fixture5.zip; and the name fixture5 is then ambiguous (test_ambiguous_compressed_fixture)
+            fx5 = """[{"model": "$art", "pk": 5, "fields": {"author": 1, "headline": "Zipped", "pub_date": "2006-06-16T16:00:00"}}]"""
+            write(joinpath(dir, "fixture5.json.zip"), Juango.zip_bytes([("fixture5.json", Vector{UInt8}(fx5))]; deflate = true))
+            @test loaddata("fixture5.json.zip") == 1 && get(DseArticle; id = 5).headline == "Zipped"
+            @test loaddata("fixture5.zip") == 1
+            e = try loaddata("fixture5") catch e; e end
+            @test e isa ArgumentError && occursin("Multiple fixtures named 'fixture5'", e.msg)
+            write(joinpath(dir, "fixture7.json.zip"), Juango.zip_bytes([("a.json", Vector{UInt8}("[]")), ("b.json", Vector{UInt8}("[]"))]))
+            e = try loaddata("fixture7") catch e; e end
+            @test e isa ArgumentError && occursin("Zip-compressed fixtures must contain one file.", e.msg)
+            rm(joinpath(dir, "fixture5.json.zip")); rm(joinpath(dir, "fixture7.json.zip"))
             write(joinpath(dir, "fixture6.yaml.gz"), gz("""
                 - model: $art
                   pk: 6

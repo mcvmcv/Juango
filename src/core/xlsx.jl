@@ -11,23 +11,25 @@
 
 # (crc32 is http/httpcache.jl's, used for gzip too)
 
-"A zip archive of `(name, bytes)` entries, stored (not compressed)."
-function zip_bytes(entries)
+"A zip archive of `(name, bytes)` entries, stored (not compressed), or deflated with `deflate = true`."
+function zip_bytes(entries; deflate::Bool = false)
     io = IOBuffer()
     central = IOBuffer()
     le(x) = write(io, htol(x))
+    method = UInt16(deflate ? 8 : 0)
     for (name, data) in entries
         name_b = Vector{UInt8}(codeunits(name))
         offset = position(io)
         crc = crc32(data)
+        body = deflate ? transcode(CodecZlib.DeflateCompressor, Vector{UInt8}(data)) : data
         # local file header
-        le(0x04034b50); le(UInt16(20)); le(UInt16(0x0800)); le(UInt16(0)); le(UInt16(0)); le(UInt16(0x21))
-        le(crc); le(UInt32(length(data))); le(UInt32(length(data))); le(UInt16(length(name_b))); le(UInt16(0))
-        write(io, name_b); write(io, data)
+        le(0x04034b50); le(UInt16(20)); le(UInt16(0x0800)); le(method); le(UInt16(0)); le(UInt16(0x21))
+        le(crc); le(UInt32(length(body))); le(UInt32(length(data))); le(UInt16(length(name_b))); le(UInt16(0))
+        write(io, name_b); write(io, body)
         # its central directory record
         c(x) = write(central, htol(x))
-        c(0x02014b50); c(UInt16(20)); c(UInt16(20)); c(UInt16(0x0800)); c(UInt16(0)); c(UInt16(0)); c(UInt16(0x21))
-        c(crc); c(UInt32(length(data))); c(UInt32(length(data))); c(UInt16(length(name_b))); c(UInt16(0)); c(UInt16(0))
+        c(0x02014b50); c(UInt16(20)); c(UInt16(20)); c(UInt16(0x0800)); c(method); c(UInt16(0)); c(UInt16(0x21))
+        c(crc); c(UInt32(length(body))); c(UInt32(length(data))); c(UInt16(length(name_b))); c(UInt16(0)); c(UInt16(0))
         c(UInt16(0)); c(UInt16(0)); c(UInt32(0)); c(UInt32(offset)); write(central, name_b)
     end
     cd_offset = position(io)

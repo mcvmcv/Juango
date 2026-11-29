@@ -3,11 +3,12 @@
 # julia --project=test test/django_gis_geoapp_more.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Juango's Value has no output field: Django's `Value(p, GeometryField(srid=4326))` is the geometry itself, and
-# `Transform(p, 4326)` where Django's Value transforms it to the field's SRID. Not translated: test_kmz
-# (render_to_kmz: #309), test_no_transform_attempted_for_invalid_srid_expression (a Juango
+# `Transform(p, 4326)` where Django's Value transforms it to the field's SRID. Not translated:
+# test_no_transform_attempted_for_invalid_srid_expression (a Juango
 # geometry field always has an SRID), test_namespaced_db_table (schema-qualified tables) and the 3D opclass
-# tests (Juango's geometries are 2D), test_sitemaps (KML and KMZ sitemaps: #309). The feeds are Juango Feeds with
-# item_geometry and geometry (Django's gis Feed's methods), on items of named tuples (no database).
+# tests (Juango's geometries are 2D). The feeds are Juango Feeds with
+# item_geometry and geometry (Django's gis Feed's methods), on items of named tuples (no database). test_sitemaps
+# (KMLSitemap, KMZSitemap and the kml/kmz views, #309) is GeoSitemapTest below.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 isdefined(Main, :DgfModels) || include("django_gis_functions.jl")
 
@@ -77,6 +78,30 @@ const DgxPennsylvaniaCity, DgxMultiFields, DgxTruth = DgxModels.PennsylvaniaCity
     @test_throws "Geometry type \"MULTIPOINT\" not supported." feed(Feed(rss1; item_geometry = c -> MultiPoint([Point(0, 0)])))
 end
 
+@testset "django gis_tests geoapp: test_kmz, GEOS kml (#309)" begin
+    # test_kmz: render_to_kmz with non-ASCII data, one entry doc.kml, deflated
+    name = "Åland Islands"
+    places = [Dict("name" => name, "description" => name, "kml" => "<Point><coordinates>5.0,23.0</coordinates></Point>")]
+    r = render_to_kmz("gis/kml/placemarks.kml", Dict("places" => places))
+    @test Juango.getheader(r, "Content-Type") == "application/vnd.google-earth.kmz"
+    z = Juango.unzip_entries(r.body)
+    @test collect(keys(z)) == ["doc.kml"] && occursin("<name>Åland Islands</name>", String(z["doc.kml"]))
+    @test r.body[9] == 0x08                                          # (compression method 8: deflate)
+    k = render_to_kml("gis/kml/placemarks.kml", Dict("places" => places))
+    @test Juango.getheader(k, "Content-Type") == "application/vnd.google-earth.kml+xml"
+    @test occursin("<kml xmlns=\"http://earth.google.com/kml/2.1\">", text(k)) && count("<Placemark>", text(k)) == 1
+    # GEOS's .kml
+    @test kml(Point(5, 23)) == "<Point><coordinates>5.0,23.0,0</coordinates></Point>"
+    @test kml(LineString([(0, 0), (1, 1)])) == "<LineString><coordinates>0.0,0.0,0 1.0,1.0,0</coordinates></LineString>"
+    @test kml(Polygon([[(0, 0), (0, 5), (5, 5), (5, 0)], [(1, 1), (1, 2), (2, 2), (2, 1)]])) ==
+        "<Polygon><outerBoundaryIs><LinearRing><coordinates>0.0,0.0,0 0.0,5.0,0 5.0,5.0,0 5.0,0.0,0 0.0,0.0,0</coordinates></LinearRing></outerBoundaryIs>" *
+        "<innerBoundaryIs><LinearRing><coordinates>1.0,1.0,0 1.0,2.0,0 2.0,2.0,0 2.0,1.0,0 1.0,1.0,0</coordinates></LinearRing></innerBoundaryIs></Polygon>"
+    @test kml(MultiPoint([(1, 2), (3, 4)])) == "<MultiGeometry><Point><coordinates>1.0,2.0,0</coordinates></Point><Point><coordinates>3.0,4.0,0</coordinates></Point></MultiGeometry>"
+    # KMLSitemap's sources: a 3-tuple or a model
+    @test_throws ArgumentError KMLSitemap([("a", "b")])
+    @test_throws ArgumentError KMLSitemap([42])
+end
+
 @testset "django gis_tests test_fields: GeometryFieldTests" begin
     # test_deconstruct_empty / test_deconstruct_values: a geometry field's migration column keeps its type and SRID
     # (Juango's migrations record columns: Django's dim, extent and tolerance aren't Juango's, #308)
@@ -125,6 +150,41 @@ end
         # test_boolean_conversion
         t1, t2 = create(DgxTruth; val = true), create(DgxTruth; val = false)
         @test get(objects(DgxTruth); id = t1.id).val === true && get(objects(DgxTruth); id = t2.id).val === false
+    end
+  end
+end
+
+@testset "django gis_tests geoapp: GeoSitemapTest (#309)" begin
+  override_settings(FIXTURE_DIRS = [DGF_FIXTURES]) do
+    port_block() do
+        loaddata("geoapp_initial")
+        old = settings.ROOT_URLCONF
+        maps = Dict("kml" => KMLSitemap([DgfCity, DgfCountry]), "kmz" => KMZSitemap([DgfCity, DgfCountry]))
+        configure!(ROOT_URLCONF = vcat(old, [kml_urls()..., path("sitemaps/<str:section>.xml", Juango.sitemap_view(maps))]))
+        try
+            c = Client()
+            tags(x, tag) = [m[1] for m in eachmatch(Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>", "s"), x)]
+            for kml_type in ("kml", "kmz")                                  # test_geositemap_kml
+                x = text(get(c, "/sitemaps/$kml_type.xml"))
+                @test occursin("xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"", x)
+                urls = tags(x, "url")
+                @test length(urls) == 2 && all(u -> occursin(r"^<loc>[^<]*</loc>$", u), urls)
+                for u in urls
+                    kml_url = split(only(tags(u, "loc")), "http://testserver")[2]
+                    r = get(c, kml_url)
+                    @test r.status == 200
+                    doc = kml_type == "kml" ? text(r) : (z = Juango.unzip_entries(r.body); @test collect(keys(z)) == ["doc.kml"]; String(z["doc.kml"]))
+                    model = occursin("city", kml_url) ? DgfCity : DgfCountry
+                    @test count(objects(model)) == count("<Placemark>", doc) && occursin("<coordinates>", doc)
+                end
+            end
+            @test occursin("<name>Pueblo</name>", text(get(c, "/kml/geoapp/city/point.kml")))
+            @test get(c, "/kml/geoapp/nothing/point.kml").status == 404
+            @test get(c, "/kml/geoapp/city/name.kml").status == 404      # (not a geometry field)
+            @test get(c, "/kml/geoapp/city/nofield.kml").status == 404
+        finally
+            configure!(ROOT_URLCONF = old)
+        end
     end
   end
 end

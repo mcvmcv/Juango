@@ -133,12 +133,30 @@ Base.@nospecializeinfer function geojson_serialize(@nospecialize(objs); fields =
     d = JSON.Object{String,Any}("type" => "FeatureCollection", "features" => features)
     indent === nothing ? JSON.json(d) : JSON.json(d; pretty = indent)
 end
-"The serialization format of a fixture file, from its extension."
-fixture_format(path::AbstractString) = endswith(path, ".gz") ? fixture_format(path[1:end-3]) : endswith(path, ".jsonl") ? :jsonl : endswith(path, ".yaml") || endswith(path, ".yml") ? :yaml :
-                                       endswith(path, ".xml") ? :xml : :json
+"The compressions a fixture file can have (Django's also reads .bz2, .lzma and .xz: #305)."
+const FIXTURE_COMPRESSIONS = (".gz", ".zip")
+"A fixture name without its compression suffix, and the suffix (`nothing` without one)."
+function strip_compression(name::AbstractString)
+    for z in FIXTURE_COMPRESSIONS
+        endswith(name, z) && return String(name[1:end-length(z)]), z
+    end
+    String(name), nothing
+end
 
-"A fixture file's text (a `.gz` one decompressed, as Django's compressed fixtures)."
-fixture_text(path::AbstractString) = endswith(path, ".gz") ? String(transcode(CodecZlib.GzipDecompressor, read(path))) : read(path, String)
+"The serialization format of a fixture file, from its extension."
+fixture_format(path::AbstractString) = (p = strip_compression(path)[1]; endswith(p, ".jsonl") ? :jsonl : endswith(p, ".yaml") || endswith(p, ".yml") ? :yaml :
+                                        endswith(p, ".xml") ? :xml : :json)
+
+"A fixture file's text (a `.gz` one decompressed, a `.zip` one's single file, as Django's compressed fixtures)."
+function fixture_text(path::AbstractString)
+    endswith(path, ".gz") && return String(transcode(CodecZlib.GzipDecompressor, read(path)))
+    if endswith(path, ".zip")
+        entries = [v for (k, v) in unzip_entries(read(path)) if !endswith(k, "/")]
+        length(entries) == 1 || throw(ArgumentError("Zip-compressed fixtures must contain one file."))
+        return String(entries[1])
+    end
+    read(path, String)
+end
 
 "An object read by `deserialize`: `save!` it to write it with its many-to-many values."
 struct DeserializedObject
@@ -432,10 +450,11 @@ function find_fixture(name::AbstractString, db::AbstractString = current_alias()
     exts = (".json", ".jsonl", ".yaml", ".yml", ".xml")
     found = String[]
     # name.json, or name.<database>.json for the database loaded into only (Django's database-specific fixtures);
-    # name.json.gz too (compressed)
-    bare = endswith(name, ".gz") ? name[1:end-3] : name
-    cands = any(e -> endswith(bare, e), exts) ? (bare == name ? [name, name * ".gz"] : [name]) :
-        [c * z for c in vcat([name * e for e in exts], [name * "." * db * e for e in exts]) for z in ("", ".gz")]
+    # name.json.gz and name.json.zip too (compressed), or name.zip for any format in it
+    bare, z = strip_compression(name)
+    zs = z === nothing ? ("", FIXTURE_COMPRESSIONS...) : (z,)
+    cands = any(e -> endswith(bare, e), exts) ? [bare * z for z in zs] :
+        [c * z for c in vcat([bare * e for e in exts], [bare * "." * db * e for e in exts]) for z in zs]
     for dir in fixture_dirs()
         here = [joinpath(dir, c) for c in cands if isfile(joinpath(dir, c))]
         # one name in two formats in one directory: ambiguous (Django's CommandError)
@@ -456,7 +475,7 @@ end
     loaddata(fixtures...) -> Int
 
 Load fixture files (paths, or names found in `fixture_dirs()`: `\"initial_data\"` finds
-`initial_data.json`, `.jsonl`, `.yaml`, `.yml` or `.xml`, or one of those gzipped (`.json.gz`); one name in two
+`initial_data.json`, `.jsonl`, `.yaml`, `.yml` or `.xml`, or one of those gzipped or zipped (`.json.gz`, `.json.zip`); one name in two
 formats in one directory is an error) in one transaction; returns the number of objects. An unknown field or model is refused (a
 `DeserializationError`, as Django's); `ignorenonexistent = true` skips them instead (Django's `--ignorenonexistent`). Objects with a primary key replace the row with
 that key. `exclude` skips apps or `"app.Model"`s (Django's `--exclude`). On PostgreSQL the id sequences of

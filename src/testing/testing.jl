@@ -785,6 +785,16 @@ struct TestDatabases
 end
 
 """
+A `test --parallel` worker's own copy of a test database URL: the name with `_<k>` added (JUANGO_TEST_WORKER = k),
+as Django's `test_db_1`, `test_db_2`. Unchanged outside a worker, and for SQLite.
+"""
+function worker_database(url)
+    k = get(ENV, "JUANGO_TEST_WORKER", "")
+    (isempty(k) || !(url isa AbstractString) || !occursin("://", url) || startswith(lowercase(url), "sqlite")) && return url
+    replace(url, r"(://[^/?]*/)([^?]*)" => SubstitutionString("\\1\\2_" * k))
+end
+
+"""
     setup_test_database(; keepdb = false, verbose = false) -> handle
 
 Point the database settings at throwaway test databases (`TEST_DATABASE`, or derived: SQLite in
@@ -794,10 +804,10 @@ Undo with `teardown_test_database(handle)`.
 """
 function setup_test_database(; keepdb::Bool = false, verbose::Bool = false)
     saved = Dict{Symbol,Any}(:DATABASE => settings.DATABASE, :DATABASES => get(settings, :DATABASES, nothing))
-    default = something(get(settings, :TEST_DATABASE, nothing), test_database_setting(settings.DATABASE))
+    default = worker_database(something(get(settings, :TEST_DATABASE, nothing), test_database_setting(settings.DATABASE)))
     others = get(settings, :DATABASES, nothing)
     tests = others === nothing ? nothing :
-            Dict{String,Any}(string(k) => (string(k) == "default" ? default : test_database_setting(v)) for (k, v) in pairs(others))
+            Dict{String,Any}(string(k) => (string(k) == "default" ? default : worker_database(test_database_setting(v))) for (k, v) in pairs(others))
     if tests === nothing && default == ":memory:" && settings.DATABASE == ":memory:"     # already a throwaway database
         migrate(verbose = verbose)
         return TestDatabases(saved, String[], true)

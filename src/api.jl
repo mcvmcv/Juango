@@ -240,14 +240,16 @@ using ..Juango: GeometryField, PointField, LineStringField, PolygonField, MultiP
     coords, num_points, extent, wkb, ewkb, hexwkb, hexewkb, parse_geometry, GeoFunc, AsGML, AsKML, AsSVG, AsWKB, AsWKT, Azimuth, BoundingCircle, Centroid, ClosestPoint,
     Difference, Envelope, ForcePolygonCW, FromWKB, FromWKT, GeoHash, GeometryDistance, GeometryType, Intersection, IsEmpty,
     IsValid, LineLocatePoint, MakeValid, MemSize, NumDimensions, NumGeometries, NumPoints, Perimeter, PointOnSurface,
-    Rotate, Scale, SnapToGrid, SymDifference, Transform, Translate, GeoUnion, Extent, Collect, MakeLine
+    Rotate, Scale, SnapToGrid, SymDifference, Transform, Translate, GeoUnion, Extent, Collect, MakeLine,
+    kml, compress_kml, render_to_kml, render_to_kmz, kml_view, kmz_view, kml_urls, KMLSitemap, KMZSitemap
 export GeometryField, PointField, LineStringField, PolygonField, MultiPointField,
     MultiLineStringField, MultiPolygonField, GeometryCollectionField, Point, LineString, Polygon, MultiPoint, MultiLineString,
     MultiPolygon, GeometryCollection, D, A, unit_attname, Distance, Area, GeoLength, AsGeoJSON, geojson, from_geojson, wkt, ewkt, parse_wkt, parse_wkb,
     coords, num_points, extent, wkb, ewkb, hexwkb, hexewkb, parse_geometry, GeoFunc, AsGML, AsKML, AsSVG, AsWKB, AsWKT, Azimuth, BoundingCircle, Centroid, ClosestPoint,
     Difference, Envelope, ForcePolygonCW, FromWKB, FromWKT, GeoHash, GeometryDistance, GeometryType, Intersection, IsEmpty,
     IsValid, LineLocatePoint, MakeValid, MemSize, NumDimensions, NumGeometries, NumPoints, Perimeter, PointOnSurface,
-    Rotate, Scale, SnapToGrid, SymDifference, Transform, Translate, GeoUnion, Extent, Collect, MakeLine
+    Rotate, Scale, SnapToGrid, SymDifference, Transform, Translate, GeoUnion, Extent, Collect, MakeLine,
+    kml, compress_kml, render_to_kml, render_to_kmz, kml_view, kmz_view, kml_urls, KMLSitemap, KMZSitemap
 end
 
 module Postgres
