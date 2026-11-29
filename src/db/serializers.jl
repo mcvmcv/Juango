@@ -133,8 +133,23 @@ Base.@nospecializeinfer function geojson_serialize(@nospecialize(objs); fields =
     d = JSON.Object{String,Any}("type" => "FeatureCollection", "features" => features)
     indent === nothing ? JSON.json(d) : JSON.json(d; pretty = indent)
 end
-"The compressions a fixture file can have (Django's also reads .bz2, .lzma and .xz: #305)."
-const FIXTURE_COMPRESSIONS = (".gz", ".zip")
+"The compressions a fixture file can have, as Django's: .gz and .zip read by Juango, .bz2, .lzma and .xz through the bzip2 and xz programs."
+const FIXTURE_COMPRESSIONS = (".gz", ".zip", ".bz2", ".lzma", ".xz")
+const COMPRESSION_TOOLS = Dict(".bz2" => ("bzip2", String[]), ".xz" => ("xz", String[]), ".lzma" => ("xz", ["--format=lzma"]))
+function compression_cmd(z, args)
+    prog, extra = COMPRESSION_TOOLS[z]
+    exe = Sys.which(prog)
+    exe === nothing && throw(ArgumentError("$z fixtures need the $prog program on the PATH (Juango runs it to read and write them)"))
+    `$exe $extra $args`
+end
+"`bytes` compressed for a file name's suffix (.gz, .zip, .bz2, .lzma, .xz), as Django's dumpdata --output; other names as they are."
+function compress_for(path::AbstractString, bytes::Vector{UInt8})
+    z = strip_compression(path)[2]
+    z === nothing && return bytes
+    z == ".gz" && return transcode(CodecZlib.GzipCompressor, bytes)
+    z == ".zip" && return zip_bytes([(basename(strip_compression(path)[1]), bytes)]; deflate = true)
+    read(pipeline(compression_cmd(z, ["-c"]); stdin = IOBuffer(bytes)))
+end
 "A fixture name without its compression suffix, and the suffix (`nothing` without one)."
 function strip_compression(name::AbstractString)
     for z in FIXTURE_COMPRESSIONS
@@ -147,9 +162,12 @@ end
 fixture_format(path::AbstractString) = (p = strip_compression(path)[1]; endswith(p, ".jsonl") ? :jsonl : endswith(p, ".yaml") || endswith(p, ".yml") ? :yaml :
                                         endswith(p, ".xml") ? :xml : :json)
 
-"A fixture file's text (a `.gz` one decompressed, a `.zip` one's single file, as Django's compressed fixtures)."
+"A fixture file's text (a `.gz`, `.bz2`, `.lzma` or `.xz` one decompressed, a `.zip` one's single file, as Django's compressed fixtures)."
 function fixture_text(path::AbstractString)
     endswith(path, ".gz") && return String(transcode(CodecZlib.GzipDecompressor, read(path)))
+    for z in (".bz2", ".lzma", ".xz")
+        endswith(path, z) && return String(read(compression_cmd(z, ["-dc", path])))
+    end
     if endswith(path, ".zip")
         entries = [v for (k, v) in unzip_entries(read(path)) if !endswith(k, "/")]
         length(entries) == 1 || throw(ArgumentError("Zip-compressed fixtures must contain one file."))
@@ -413,7 +431,8 @@ end
              natural_primary = false, output = nothing) -> String
 
 Serialize every object of the given apps or `\"app.Model\"`s (all apps when none are given),
-referenced models first. With `output`, also writes the file. `primary_keys` (one model only)
+referenced models first. With `output`, also writes the file (compressed when its name ends
+with .gz, .zip, .bz2, .lzma or .xz). `primary_keys` (one model only)
 dumps just those objects (Django's `--pks`).
 """
 function dumpdata(labels::AbstractString...; database = nothing, kw...)
@@ -438,7 +457,8 @@ function dumpdata_here(labels::AbstractString...; format = :json, indent = nothi
         append!(objs, collect(qs))
     end
     s = serialize(format, objs; natural_foreign = natural_foreign, natural_primary = natural_primary, indent = indent)
-    output === nothing || write(output, s)
+    # (a file name ending .gz, .zip, .bz2, .lzma or .xz is written compressed, as Django's)
+    output === nothing || write(output, output isa AbstractString ? compress_for(output, Vector{UInt8}(s)) : s)
     s
 end
 

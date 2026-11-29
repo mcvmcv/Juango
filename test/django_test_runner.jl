@@ -4,7 +4,7 @@
 # julia --project=test test/django_test_runner.jl   (see setup.jl)
 #
 # Not translated: test_debug_sql.py, test_parallel.py and DiscoverRunner's --parallel, --tag, --durations, --buffer,
-# --pdb (#304); the unittest suite machinery (reorder_tests by test class, partition_suite_by_case, MySuite,
+# --pdb (#304: Juango has them, tested in views.jl); the unittest suite machinery (reorder_tests by test class, partition_suite_by_case, MySuite,
 # the Shuffler's per-test hashing: Juango shuffles files with a seeded generator); DependencyOrderingTests and
 # mirrors (Juango's DATABASES have no TEST DEPENDENCIES or MIRROR); custom test runner classes (TEST_RUNNER).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")

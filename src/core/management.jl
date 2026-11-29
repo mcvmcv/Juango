@@ -617,13 +617,14 @@ function test_file_tags(f; root = ".")
     Set{String}()
 end
 
-# test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--parallel[=N]] [--reverse] [--shuffle[=SEED]] [-k PATTERN ...] [file ...]
+# test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--pdb] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--parallel[=N]] [--reverse] [--shuffle[=SEED]] [-k PATTERN ...] [file ...]
 """
 Run the project's tests (test/runtests.jl, or tests/test_*.jl and the installed apps' tests.jl, or the files or app labels given) against a
 throwaway test database. Each file runs even when an earlier one fails, unless `--failfast`; the
 command fails when any did. `-k PATTERN` (repeatable) keeps the files whose path contains a
 pattern; `--reverse` and `--shuffle[=SEED]` change the order, to catch tests that depend on
-others (the seed is printed, so a failing order can be repeated).
+others (the seed is printed, so a failing order can be repeated). `--pdb` opens a Julia REPL at each
+failing file, with `err`, `bt` and `file` set and the test database still there (Django's `--pdb`).
 """
 function cmd_test(args)
     files, flags, seed = test_plan(args)
@@ -631,6 +632,8 @@ function cmd_test(args)
     seed === nothing || println("Shuffling the test files with seed $seed (--shuffle=$seed repeats this order)")
     # --coverage: run the tests again in a process that records coverage, then summarise it
     haskey(flags, "coverage") && return test_with_coverage(args)
+    # (Django's: "You cannot use --pdb with parallel tests")
+    haskey(flags, "pdb") && haskey(flags, "parallel") && flags["parallel"] != "1" && error("You cannot use --pdb with parallel tests; pass --parallel=1 to use it.")
     # --parallel[=N]: the files split among N processes, each with its own test database (#304)
     if haskey(flags, "parallel") && !haskey(ENV, "JUANGO_TEST_WORKER")
         n = flags["parallel"] in ("true", "auto") ? Sys.CPU_THREADS : tryparse(Int, flags["parallel"])
@@ -683,6 +686,8 @@ function cmd_test(args)
                     println(stderr, "\nSQL run by $f ($(length(queries)) statements):")
                     foreach(q -> println(stderr, "  ", q), queries)
                 end
+                # --pdb: a REPL at the failure, the test database still there (#304)
+                haskey(flags, "pdb") && TEST_DEBUGGER[](f, err[1], err[2])
             end
             out === nothing || rm(out; force = true)
             if !ok && haskey(flags, "failfast")
@@ -710,6 +715,30 @@ function cmd_test(args)
     isempty(failed) || error("tests failed in: " * join(failed, ", "))
     nothing
 end
+
+"""
+    debug_failure(file, err, bt)
+
+`manage.jl test --pdb`'s stop at a failing test file (Django's `--pdb`): the error, then a Julia REPL in `Main`
+with `err` (the exception), `bt` (its backtrace) and `file` set, the test database still there to query.
+Leaving the REPL (Ctrl-D) goes on with the next file. Without a terminal it only says so.
+`TEST_DEBUGGER[]` holds it (replaceable: a debugger package's own entry point, or a function for tests).
+"""
+function debug_failure(file, err, bt)
+    println(stderr, "\n--pdb: $file failed. A Julia REPL follows, with `err`, `bt` and `file` set and the test database still there; ",
+            "Ctrl-D goes on with the next file.")
+    if !(stdin isa Base.TTY)
+        println(stderr, "--pdb: no terminal to open a REPL on; going on.")
+        return nothing
+    end
+    Core.eval(Main, :(err = $(QuoteNode(err)); bt = $(QuoteNode(bt)); file = $file))
+    REPL = Base.require(Base.PkgId(Base.UUID("3fa0cd96-eef1-5676-8a61-b3b8758bbffb"), "REPL"))
+    term = Base.invokelatest(REPL.Terminals.TTYTerminal, get(ENV, "TERM", "dumb"), stdin, stdout, stderr)
+    repl = Base.invokelatest(REPL.LineEditREPL, term, true)
+    Base.invokelatest(REPL.run_repl, repl; backend_on_current_task = true)
+    nothing
+end
+const TEST_DEBUGGER = Ref{Any}(debug_failure)
 
 """
 The command a `test --parallel` worker runs: `manage.jl test` with its share of the files and the flags given
@@ -946,7 +975,7 @@ for (n, h, f) in (
     ("dbshell", "Open the database's command-line client: dbshell [-- parameters for the client]",
      args -> dbshell(String[a for a in (!isempty(args) && first(args) == "--" ? args[2:end] : args)])),
     ("inspectdb", "Write models for existing tables: inspectdb [table ...]", args -> print(inspectdb(isempty(first(parse_flags(args))) ? nothing : first(parse_flags(args))))),
-    ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--parallel[=N]] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
+    ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--pdb] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--parallel[=N]] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
     ("dumpdata", "Write the database's objects as a fixture: dumpdata [app[.Model] ...] [--format json|jsonl|yaml|xml] [--indent N] [--output FILE] [--database DB]", cmd_dumpdata),
     ("loaddata", "Load fixtures: loaddata <name or file> ... [--database DB]", cmd_loaddata),
     ("squashmigrations", "Combine migrations into one: squashmigrations <app> [start] <stop> [--name NAME]", cmd_squashmigrations),

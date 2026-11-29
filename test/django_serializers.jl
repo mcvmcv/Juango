@@ -3,7 +3,7 @@
 # julia --project=test test/django_serializers.jl   (see setup.jl)
 #
 # Juango ignores fields a fixture names that its model lacks (Django: FieldDoesNotExist unless
-# --ignorenonexistent), and has no compressed fixtures. Each test keeps its Django name in a comment.
+# --ignorenonexistent). Fixtures may be gzip, zip, bz2, lzma or xz compressed. Each test keeps its Django name in a comment.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 @model struct DseCategory
@@ -172,6 +172,20 @@ end
             e = try loaddata("fixture7") catch e; e end
             @test e isa ArgumentError && occursin("Zip-compressed fixtures must contain one file.", e.msg)
             rm(joinpath(dir, "fixture5.json.zip")); rm(joinpath(dir, "fixture7.json.zip"))
+            # test_compressed_loading_bz2 / _lzma / _xz (#305: through the bzip2 and xz programs), and
+            # test_dumpdata_with_file_gzip_output / _bz2_ / _lzma_ / _xz_ / _zip_output: dumpdata writes them compressed
+            for z in (".gz", ".zip", ".bz2", ".lzma", ".xz")
+                z in (".gz", ".zip") || Sys.which(z == ".bz2" ? "bzip2" : "xz") !== nothing || continue
+                out = joinpath(dir, "dumped.json" * z)
+                s_ = dumpdata(art; output = out)
+                @test read(out) != Vector{UInt8}(s_) && Juango.fixture_text(out) == s_
+                rm(out)
+                f8 = joinpath(dir, "fixture8.json" * z)
+                write(f8, Juango.compress_for(f8, Vector{UInt8}("""[{"model": "$art", "pk": 8, "fields": {"author": 1, "headline": "Compressed $z", "pub_date": "2006-06-16T16:00:00"}}]""")))
+                @test loaddata("fixture8.json" * z) == 1 && get(DseArticle; id = 8).headline == "Compressed $z"
+                @test loaddata("fixture8") == 1            # (found by its bare name too)
+                rm(f8)
+            end
             write(joinpath(dir, "fixture6.yaml.gz"), gz("""
                 - model: $art
                   pk: 6
@@ -194,9 +208,10 @@ end
             @test e isa ArgumentError && occursin("Multiple fixtures named 'fixture3'", e.msg)
             e = try loaddata("this_fixture_doesnt_exist") catch e; e end                  # test_loaddata_not_existent_fixture_file
             @test e isa ArgumentError && occursin("No fixture named 'this_fixture_doesnt_exist' found.", e.msg)
+            narticles = count(objects(DseArticle))
             e = try loaddata("bad") catch e; e end                                        # test_loaddata_error_message
             @test e isa Juango.DeserializationError && occursin("($art:pk=9) field_value was 'not a date'", e.msg)
-            @test !exists(filter(objects(DseArticle); id = 9))
+            @test count(objects(DseArticle)) == narticles                                 # (nothing from the bad fixture stayed)
         end
         port_block() do
             @test loaddata("fixture1"; exclude = [art]) == 2                              # test_loading_with_exclude_model

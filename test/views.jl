@@ -2277,6 +2277,28 @@ end
             @test occursin("Slowest test durations", out) && occursin("test_e.jl", out) && occursin("Total database setup took", out)
             @test !occursin("Running tests/test_a.jl", out) && !occursin("Running tests" * Base.Filesystem.path_separator * "test_a.jl", out)
             cd(() -> @test(basename.(Juango.test_plan(["--exclude-tag=sql", "-k", "test_e", "-k", "test_f"])[1]) == ["test_e.jl"]), dir)
+            # #304: --pdb stops at each failing file (the debugger replaced by a function that records what it got), the
+            # test database still there; without a terminal the default one only says so; not with --parallel
+            seen = Any[]
+            old_dbg = Juango.TEST_DEBUGGER[]
+            Juango.TEST_DEBUGGER[] = (f, e, bt) -> push!(seen, (basename(f), e, Juango.execute("SELECT 304")))
+            try
+                redirect_stdio(stdout = devnull, stderr = devnull) do
+                    @test_throws ErrorException cd(() -> Juango.cmd_test(["--pdb", "-k", "test_a", "-k", "test_b"]), dir)
+                end
+            finally
+                Juango.TEST_DEBUGGER[] = old_dbg
+            end
+            @test length(seen) == 1 && seen[1][1] == "test_b.jl" && occursin("b150 fails", sprint(showerror, seen[1][2]))
+            log3 = tempname()
+            open(log3, "w") do io
+                redirect_stdio(stdin = devnull, stdout = io, stderr = io) do
+                    @test_throws ErrorException cd(() -> Juango.cmd_test(["--pdb", "-k", "test_b"]), dir)
+                end
+            end
+            @test occursin("--pdb: no terminal", read(log3, String))
+            e = try cd(() -> Juango.cmd_test(["--pdb", "--parallel=2"]), dir); nothing catch err; err end
+            @test e isa ErrorException && occursin("cannot use --pdb with parallel tests", e.msg)
             # #304: --parallel=N deals the files among N workers (the worker command replaced by a shell that reports what it got)
             old_cmd = Juango.TEST_WORKER_CMD[]
             Juango.TEST_WORKER_CMD[] = (files, flags) -> `sh -c "echo worker \$JUANGO_TEST_WORKER: \$*; case \"\$*\" in *test_b*) exit 1;; esac" sh $files $flags`
