@@ -431,7 +431,7 @@ end
 
 # Shared fixtures, created on first use so each test file also runs on its own.
 "The superuser `root` (password `rootpw`)."
-root_user() = (u = first(filter(User; username = "root")); u === nothing ? create_superuser("root", "rootpw") : u)
+root_user() = (u = first(filter(User; username = "root")); u === nothing ? create_superuser("root"; password = "rootpw") : u)
 "The author `Ann`."
 ann_author() = (a = first(filter(Author; name = "Ann")); a === nothing ? create(Author; name = "Ann", email = "ann@example.com") : a)
 

@@ -60,7 +60,7 @@ end
         Admin.register!(DarPerson; response_post_save_add = (req, o) -> HttpResponseRedirect(reverse_url("admin:history"; app = "project", model = "darperson", id = o.id)),
                         response_post_save_change = (req, o) -> HttpResponseRedirect(reverse_url("admin:delete"; app = "project", model = "darperson", id = o.id)))
         try
-            u = create_superuser("dar_super", "secret"); c = Client(); force_login!(c, get(User; id = u.id))
+            u = create_superuser("dar_super"; password = "secret"); c = Client(); force_login!(c, get(User; id = u.id))
             r = post(c, "/admin/project/darperson/add/", Dict("name" => "John Doe"))
             p = first(objects(DarPerson))
             @test r.status == 302 && getheader(r, "Location") == "/admin/project/darperson/$(p.id)/history/"

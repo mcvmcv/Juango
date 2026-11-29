@@ -2743,12 +2743,12 @@ end
     Juango.delete_file(MF_STORAGE, instance.file.name)
     f = text_form(Dict("description" => "Assistance"); files = Dict{String,Any}("file" => UploadedFile("test2.txt", "hello world")), instance)
     @test is_valid(f) && save!(f).file.name == "tests/test2.txt"
-    # test_filefield_required_false (Juango's empty file field is nothing, Django's "")
+    # test_filefield_required_false
     optional_file = not_required(:file)
     f = text_form(Dict("description" => "Assistance"); formfield_callback = optional_file)
     @test is_valid(f)
     instance = save!(f)
-    @test instance.file === nothing
+    @test instance.file isa Juango.FieldFile && instance.file.name == ""
     f = text_form(Dict("description" => "Assistance"); files = Dict{String,Any}("file" => UploadedFile("test3.txt", "hello world")), instance)
     @test is_valid(f) && (instance = save!(f)).file.name == "tests/test3.txt"
     f = text_form(Dict("description" => "New Description"); instance, formfield_callback = optional_file)

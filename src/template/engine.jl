@@ -380,6 +380,11 @@ Base.@nospecializeinfer function getattr_other(@nospecialize(obj), part::Abstrac
     if !(obj isa AbstractDict) && hasproperty(obj, sym)
         return getproperty(obj, sym)
     end
+    # a model's Prefetch(...; to_attr) list or instance_cache value, which propertynames doesn't list (#263)
+    if obj isa Model && !startswith(part, "__") &&
+       (haskey(getfield(obj, :_cache)::Dict{Symbol,Any}, sym) || extra_value(obj, sym) !== NOTFOUND)
+        return getproperty(obj, sym)
+    end
     UNDEF
 end
 

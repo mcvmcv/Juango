@@ -32,7 +32,7 @@ der_save!(rm) = (save!(rm); rm.base_id === nothing && (rm.base_id = rm.id; save!
 
 @testset "django extra_regress: ExtraRegressTests" begin
     port_block() do
-        u = create_user("fred", "secret"; email = "fred@example.com")
+        u = create_user("fred"; password = "secret", email = "fred@example.com")
         users = objects(User)
         # test_regression_7314_7372
         rm = der_save!(DerRevisionableModel(title = "First Revision", when = DateTime(2008, 9, 28, 10, 30)))

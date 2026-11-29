@@ -382,8 +382,8 @@ end
   port_block() do
     bob = create(DtrPerson; name = "Bob"); jim = create(DtrPerson; name = "Jim")
     rock = create(DtrGroup; name = "Rock"); roll = create(DtrGroup; name = "Roll")
-    frank = create_user("dtr_frank", "password"; email = "frank@example.com")
-    jane = create_user("dtr_jane", "password"; email = "jane@example.com")
+    frank = create_user("dtr_frank"; password = "password", email = "frank@example.com")
+    jane = create_user("dtr_jane"; password = "password", email = "jane@example.com")
     try
         create(DtrMembership; person = bob, group = rock)
         create(DtrMembership; person = bob, group = roll, price = 50)

@@ -246,6 +246,8 @@ end
 
     authors = collect(order_by(prefetch_related(rel, Prefetch(:articles; queryset = filter(Article; published = true), to_attr = :pub)), "name"))
     @test [length(x.pub) for x in authors] == [1, 1, 0] && authors[1].pub[1].title == "rel-a1"
+    # (and in a template, as Django's: propertynames doesn't list to_attr names, #263)
+    @test render(Template("{% for a in authors %}{{ a.pub|length }}{% endfor %}"), Dict{String,Any}("authors" => authors)) == "110"
 
     authors, n = count_queries(() -> collect(order_by(prefetch_related(rel, :articles__tag_set), "name")))
     @test n == 3
@@ -2036,7 +2038,7 @@ end
         @test Set(Juango.attname(f) for f in Juango.modelmeta(Th).fields) == Set([:ecproject_id, :user_id])
         st = Juango.models_state(ec)
         @test any(c -> c.name == "user_id" && c.references == "__user_model__", st["ec_project_pinned_by"].columns)
-        u = create_user("pinner", "pin-Pass-123")
+        u = create_user("pinner"; password = "pin-Pass-123")
         p = create(EcProject; title = "p1")
         add!(p.pinned_by, u)
         @test count(p.pinned_by) == 1 && first(u.pinned_projects).title == "p1"
@@ -2125,6 +2127,8 @@ end
     @test_logs (:warn, r"Slicing \(from row 2\) an unordered Author") collect(uq[2:3])
     @test_logs collect(uq[1:2])
     @test_logs collect(order_by(uq, "name")[5:6])
+    # (a Meta.ordering a GROUP BY drops: the warning says so instead of suggesting Meta.ordering, #246)
+    @test_logs (:warn, r"Article's Meta.ordering isn't applied to a query with aggregates \(GROUP BY\)") Paginator(annotate(objects(Article); ntags = Count(:tag_set)), 2)
     # #169: post_write sees every write, bulk ones included
     wlog = Any[]
     wrec(sender; action, via, ids, fields, instances, kw...) = push!(wlog, (sender, action, via, ids === nothing ? nothing : sort(collect(ids)), fields))

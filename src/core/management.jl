@@ -270,7 +270,7 @@ function cmd_createsuperuser(args)
         println(err, "\nOperation cancelled.")
         throw(CommandError("Operation cancelled."))
     end
-    create_superuser(username, password; data...)
+    create_superuser(username; password = password, data...)
     verbosity >= 1 && println(out, "Superuser created successfully.")
     nothing
 end
@@ -586,7 +586,7 @@ function test_plan(args; root::AbstractString = ".")
     files, flags, seed
 end
 
-# test [--keepdb] [--failfast] [--reverse] [--shuffle[=SEED]] [-k PATTERN ...] [file ...]
+# test [--keepdb] [--failfast] [--debug-mode] [--reverse] [--shuffle[=SEED]] [-k PATTERN ...] [file ...]
 """
 Run the project's tests (test/runtests.jl, or tests/test_*.jl, or the files given) against a
 throwaway test database. Each file runs even when an earlier one fails, unless `--failfast`; the
@@ -607,6 +607,10 @@ function cmd_test(args)
     media_before = get(SETTINGS, :MEDIA_ROOT, nothing)
     media = mktempdir(; cleanup = false)
     configure!(MEDIA_ROOT = media)
+    # as Django's runner: DEBUG off whatever the settings say (--debug-mode keeps it, #249), and mail kept in
+    # `outbox` whatever the backend (#254); both restored afterwards
+    debug_before, email_before = settings.DEBUG, settings.EMAIL_BACKEND
+    configure!(DEBUG = haskey(flags, "debug-mode") ? debug_before : false, EMAIL_BACKEND = :locmem)
     failed = String[]
     try
         for f in files
@@ -626,6 +630,7 @@ function cmd_test(args)
     finally
         teardown_test_database(db; verbose = true)
         media_before === nothing ? delete!(SETTINGS, :MEDIA_ROOT) : configure!(MEDIA_ROOT = media_before)
+        configure!(DEBUG = debug_before, EMAIL_BACKEND = email_before)
         rm(media; recursive = true, force = true)
     end
     isempty(failed) || error("tests failed in: " * join(failed, ", "))
@@ -832,7 +837,7 @@ for (n, h, f) in (
     ("dbshell", "Open the database's command-line client: dbshell [-- parameters for the client]",
      args -> dbshell(String[a for a in (!isempty(args) && first(args) == "--" ? args[2:end] : args)])),
     ("inspectdb", "Write models for existing tables: inspectdb [table ...]", args -> print(inspectdb(isempty(first(parse_flags(args))) ? nothing : first(parse_flags(args))))),
-    ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
+    ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--debug-mode] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
     ("dumpdata", "Write the database's objects as a fixture: dumpdata [app[.Model] ...] [--format json|jsonl|yaml|xml] [--indent N] [--output FILE] [--database DB]", cmd_dumpdata),
     ("loaddata", "Load fixtures: loaddata <name or file> ... [--database DB]", cmd_loaddata),
     ("squashmigrations", "Combine migrations into one: squashmigrations <app> [start] <stop> [--name NAME]", cmd_squashmigrations),
@@ -994,9 +999,11 @@ function startproject(name::AbstractString; dir = pwd(), juango_path = pkgdir(@_
         using Juango.Environ
         read_env(joinpath(BASE_DIR, ".env"))
 
+        # (the key below is for development only: with DEBUG=false, SECRET_KEY must be set, #267)
+        debug = env("DEBUG", Bool; default = true)
         configure!(
-            DEBUG = env("DEBUG", Bool; default = true),
-            SECRET_KEY = env("SECRET_KEY"; default = "$secret"),
+            DEBUG = debug,
+            SECRET_KEY = debug ? env("SECRET_KEY"; default = "juango-insecure-$secret") : env("SECRET_KEY"),
             ALLOWED_HOSTS = env("ALLOWED_HOSTS", Vector{String}; default = ["localhost", "127.0.0.1"]),
             # DATABASE_URL=postgresql://user:password@localhost:5432/$name (or mysql://, sqlite:////path)
             DATABASE = env_db(; default = "sqlite:///" * joinpath(BASE_DIR, "db.sqlite3")),

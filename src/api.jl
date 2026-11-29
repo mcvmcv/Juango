@@ -26,6 +26,9 @@ export Request, HttpResponse, JsonResponse, HttpResponseRedirect, HttpResponsePe
        set_cookie!, delete_cookie!, getheader, setheader!, json_body,
        set_expiry!, get_expiry_age, get_expiry_date, get_expire_at_browser_close, set_test_cookie!, test_cookie_worked, delete_test_cookie!
 export EventStreamResponse, sse_event, websocket, ws_send, ws_receive, ws_close, ws_isopen
+# the default middleware, for writing MIDDLEWARE out in full (#264); post/put/patch/delete: the typed API's routes and the test client's (#265)
+export SecurityMiddleware, SessionMiddleware, CommonMiddleware, CsrfViewMiddleware, AuthenticationMiddleware
+export post, put, patch, delete
 # urls
 export path, re_path, include_urls, reverse_url, reverse_lazy, resolve, get_script_prefix, set_script_prefix, override_script_prefix
 # templates
@@ -97,7 +100,7 @@ export User, AbstractUser, AnonymousUser, USER_MODEL, get_user_model, authentica
        LoginRequiredMiddleware, RemoteUserMiddleware, PersistentRemoteUserMiddleware, RemoteUserBackend,
        AllowAllUsersRemoteUserBackend, AbstractRemoteUserBackend, with_perm, email_user,
        PasswordChangeView, PasswordChangeDoneView, PasswordResetView, PasswordResetConfirmView
-export message!, get_messages, peek_messages, MessageMiddleware, MessageFailure, url_has_allowed_host_and_scheme
+export message!, get_messages, peek_messages, MessageMiddleware, MessageFailure, url_has_allowed_host_and_scheme, get_host, safe_next
 export HtmxDetails, is_htmx, hx_redirect, hx_refresh, hx_location, hx_stop_polling, hx_push_url, hx_replace_url,
        hx_retarget, hx_reswap, hx_reselect, hx_trigger, form_status, HtmxMiddleware, HTMX_STOP_POLLING
 export LiveView, live, mount, handle_event, handle_info, live_context, live_redirect, subscribe, unsubscribe, publish,
@@ -172,7 +175,7 @@ public set_language, number_format, localize, language_name, makemessages, compi
 # caching, HTTP caching, security
 public cache, incr, decr, incr_version, decr_version, create_cache_table, CacheSerializationError, patch_cache_control!, get_max_age, patch_response_headers!,
        add_never_cache_headers!, patch_vary_headers!, has_vary_header,
-       BrokenLinkEmailsMiddleware, is_secure, get_host, get_port, csp_override, csp_report_only_override, deploy_issues
+       BrokenLinkEmailsMiddleware, is_secure, get_port, csp_override, csp_report_only_override, deploy_issues
 # admin log, contrib apps, tasks
 public LogEntry, log_action!, ADDITION, CHANGE, DELETION, admindocs_urls, XViewMiddleware, sitemap_view,
        sitemap_index_view, flatpage, flatpage_urls, FlatpageFallbackMiddleware, flatpage_sitemap, add_domain, RequestSite,
@@ -206,7 +209,7 @@ using ..Juango: Client, RequestFactory, request, post, put, patch, delete, head,
     live_test, live_event!, live_info!, live_flush!, setup_test_database, teardown_test_database, consume_stream!,
     assert_html_equal, assert_html_not_equal, assert_in_html, assert_not_in_html, assert_json_equal, assert_json_not_equal,
     assert_queryset_equal, assert_formset_error, assert_field_output, assert_matches_snapshot, RedirectCycleError, redirect_chain,
-    serialized_rollback, serialize_database, deserialize_database!
+    serialized_rollback, serialize_database, deserialize_database!, json
 export Client, RequestFactory, request, post, put, patch, delete, head, options, trace, force_login!, text, outbox, rollback_after,
     capture_on_commit_callbacks, with_live_server, live_server_url, override_settings, modify_settings, assert_contains,
     assert_not_contains, assert_redirects, assert_template_used, assert_template_not_used,
@@ -214,7 +217,7 @@ export Client, RequestFactory, request, post, put, patch, delete, head, options,
     live_test, live_event!, live_info!, live_flush!, setup_test_database, teardown_test_database, consume_stream!,
     assert_html_equal, assert_html_not_equal, assert_in_html, assert_not_in_html, assert_json_equal, assert_json_not_equal,
     assert_queryset_equal, assert_formset_error, assert_field_output, assert_matches_snapshot, RedirectCycleError, redirect_chain,
-    serialized_rollback, serialize_database, deserialize_database!
+    serialized_rollback, serialize_database, deserialize_database!, json
 end
 
 module Functions

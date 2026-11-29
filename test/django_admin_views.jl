@@ -391,7 +391,7 @@ redirect_stdout(devnull) do
     Juango.update_permissions!(ms)
 end
 const DAV = "/admin/project"
-dav_super(name) = (u = create_superuser(name, "secret"); c = Client(); force_login!(c, get(User; id = u.id)); c)
+dav_super(name) = (u = create_superuser(name; password = "secret"); c = Client(); force_login!(c, get(User; id = u.id)); c)
 "The page a redirect leads to (Django's follow=True)."
 dav_follow(c, r) = r.status in (301, 302) ? get(c, getheader(r, "Location")) : r
 "Log records from juango.* while `f()` runs (Django's assertLogs)."
@@ -444,7 +444,7 @@ end
         Admin.register!(DavAlbum)
         try
             c = dav_super("dav_super2")
-            changeuser = create_user("dav_changeuser", "secret"); changeuser.is_staff = true; save!(changeuser)
+            changeuser = create_user("dav_changeuser"; password = "secret"); changeuser.is_staff = true; save!(changeuser)
             n = count(objects(User))
             # test_save_button: adding a user goes on to its change page
             r = post(c, "/admin/auth/user/add/", Dict("username" => "dav_newuser", "password1" => "newpassword", "password2" => "newpassword"))
@@ -487,7 +487,7 @@ end
             g = get(Juango.Group; name = "dav_newgroup")
             r = post(c, "/admin/auth/group/$(g.id)/change/", Dict("name" => "dav_group2"))
             @test occursin("The group “<a href=\"/admin/auth/group/$(g.id)/change/\">dav_group2</a>” was changed successfully.", text(dav_follow(c, r)))
-            adder = create_user("dav_adder", "secret"); adder.is_staff = true; save!(adder)
+            adder = create_user("dav_adder"; password = "secret"); adder.is_staff = true; save!(adder)
             add!(adder.user_permissions, get(Permission; codename = "add_group"))
             ca = Client(); force_login!(ca, get(User; id = adder.id))
             r = post(ca, "/admin/auth/group/add/", Dict("name" => "dav_g3", "_continue" => "1"))
@@ -616,7 +616,7 @@ dav_found(t) = (m = match(r"(\d+) results? \(", t); m === nothing ? -1 : parse(I
         Admin.register_builtin!()
         try
             c = dav_super("dav_super5")
-            joe = create_user("dav_joepublic", "secret")
+            joe = create_user("dav_joepublic"; password = "secret")
             for (n, a) in (("John Mauchly", true), ("Grace Hopper", false), ("Guido van Rossum", true), ("John Doe", true),
                            ("John O\"Hara", true), ("John O'Hara", true))
                 create(DavPerson; name = n, gender = 1, alive = a)
@@ -1092,10 +1092,10 @@ end
     port_block() do
         Admin.register!(DavArticle); Admin.register!(DavSection)
         try
-            mk(name, codes...; staff = true) = (u = create_user(name, "secret"); u.is_staff = staff; save!(u);
+            mk(name, codes...; staff = true) = (u = create_user(name; password = "secret"); u.is_staff = staff; save!(u);
                                                 foreach(cd -> add!(u.user_permissions, get(Permission; codename = cd)), codes); u)
             cl(u) = (c = Client(); force_login!(c, get(User; id = u.id)); c)
-            su = create_superuser("dav_super15", "secret")
+            su = create_superuser("dav_super15"; password = "secret")
             c = cl(su)
             # test_login_redirect_unsafe_next_url_when_logged_in: an unsafe next goes to the index instead
             r = get(c, "/admin/login/?next=" * Juango.urlquote("https://example.com/bad"))
@@ -1250,7 +1250,7 @@ end
     port_block() do
         Admin.register_builtin!()
         c = dav_super("dav_super18")
-        joe = create_user("dav_joepublic3", "secret")
+        joe = create_user("dav_joepublic3"; password = "secret")
         filters = "is_superuser__exact=0&is_staff__exact=0"
         pf = "_changelist_filters=" * Juango.urlquote(filters)
         change = "/admin/auth/user/$(joe.id)/change/?$pf"
@@ -1259,7 +1259,7 @@ end
         @test occursin("href=\"/admin/auth/user/$(joe.id)/history/?$pf\"", t)
         @test occursin("href=\"/admin/auth/user/$(joe.id)/delete/?$pf\"", t)
         # test_change_view_close_link: a view-only user's Close goes back to the filtered list
-        viewer = create_user("dav_viewuser", "secret"); viewer.is_staff = true; save!(viewer)
+        viewer = create_user("dav_viewuser"; password = "secret"); viewer.is_staff = true; save!(viewer)
         add!(viewer.user_permissions, get(Permission; codename = "view_user"))
         cv = Client(); force_login!(cv, get(User; id = viewer.id))
         t = text(get(cv, change))

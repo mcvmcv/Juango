@@ -93,7 +93,7 @@ function daw_field(t, name)
     t[first(s):stop]
 end
 function daw_staff(name, codes...; superuser = false)
-    u = superuser ? create_superuser(name, "pw12345") : create_user(name, "pw12345")
+    u = superuser ? create_superuser(name; password = "pw12345") : create_user(name; password = "pw12345")
     u.is_staff = true; save!(u)
     for code in codes
         add!(u.user_permissions, get(Permission; codename = code))

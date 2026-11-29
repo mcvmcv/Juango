@@ -112,6 +112,13 @@ DtkCustomBackendNoEnqueue(alias, params::AbstractDict) = DtkCustomBackendNoEnque
             @test task_backends("default").queues == ["default"]
             @test dtk_throws(() -> using_task(dtk_noop; queue_name = "queue-2"), InvalidTask, "Queue 'queue-2' is not valid for backend.")
         end
+        override_settings(TASKS = :dummy) do                                                  # (shorthand for the default alias, #269)
+            @test task_backends("default") isa Juango.DummyBackend && task_backends("default") === task_backends("default")
+            @test enqueue(dtk_noop).status == TaskResultStatus.READY
+        end
+        override_settings(TASKS = 42) do
+            @test_throws Juango.ImproperlyConfigured task_backends("default")
+        end
         @test call_task(dtk_meaning_of_life) == 42                                         # test_call_task
 
         r = enqueue(default_task_backend(), dtk_noop, Any[], Dict{String,Any}())          # test_get_result

@@ -629,7 +629,7 @@ end
         # per-permission access
         perm(code) = get(Permission; codename = code)
         function staff(name, codes...)
-            u = create_user(name, "pw12345"); u.is_staff = true; save!(u)
+            u = create_user(name; password = "pw12345"); u.is_staff = true; save!(u)
             for code in codes
                 add!(u.user_permissions, perm(code))
             end

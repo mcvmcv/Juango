@@ -560,7 +560,7 @@ mutable struct LiveForm
     form::Any
     touched::Set{String}          # html names of the fields the user has changed
 end
-LiveForm(make) = LiveForm(make, make(nothing), Set{String}())
+LiveForm(make) = LiveForm(make, applicable(make, nothing, nothing) ? make(nothing, nothing) : make(nothing), Set{String}())   # (make(data, files) too, #256)
 
 function live_form_data(params)
     data = Dict{String,Vector{String}}()

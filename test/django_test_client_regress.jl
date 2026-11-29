@@ -83,6 +83,10 @@ dcr_session_read(req) = HttpResponse(string(get(req.session, "tobacconist", "NO 
                   "Response redirected to '/dcr/get_view/?var=value', expected '/dcr/get_view/'"
             @test dcr_msg(() -> assert_redirects(get(c, "/dcr/to_nowhere/"), "/dcr/non_existent_view/"; client = c)) ==   # test_incorrect_target
                   "Couldn't retrieve redirection page '/dcr/non_existent_view/': response code was 404 (expected 200)"
+            # (fetched with the response's own client, as Django's; fetch_redirect_response = false skips it, #243)
+            @test dcr_msg(() -> assert_redirects(get(c, "/dcr/to_nowhere/"), "/dcr/non_existent_view/")) ==
+                  "Couldn't retrieve redirection page '/dcr/non_existent_view/': response code was 404 (expected 200)"
+            @test assert_redirects(get(c, "/dcr/to_nowhere/"), "/dcr/non_existent_view/"; fetch_redirect_response = false)
             @test assert_redirects(get(c, "/dcr/absolute/"), "/dcr/get_view/")            # (http://testserver/x/ is /x/)
             @test assert_redirects(get(c, "/dcr/redirect/"), "http://testserver/dcr/get_view/")
             @test dcr_msg(() -> assert_redirects(get(c, "/dcr/text/"), "/dcr/get_view/")) ==   # test_redirect_on_non_redirect_page

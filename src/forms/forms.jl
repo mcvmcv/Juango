@@ -1062,6 +1062,7 @@ function clean_file_field(f::Form, fld::Field)
         return nothing, [field_message(fld, "invalid", gettext("No file was submitted. Check the encoding type on the form."))]
     end
     current = initial_for(f, fld)
+    current isa FieldFile && isempty(current) && (current = nothing)      # (a new object's empty FieldFile: no file)
     v = up !== nothing ? up : file_cleared(f, fld) ? nothing : current
     errs = String[]
     if up !== nothing && file_cleared(f, fld)

@@ -86,6 +86,9 @@ function route!(handler, api::API, method::AbstractString, path::AbstractString;
 end
 Base.get(handler::Function, api::API, path::AbstractString; kw...) = route!(handler, api, "GET", path; kw...)
 post(handler::Function, api::API, path::AbstractString; kw...) = route!(handler, api, "POST", path; kw...)
+put(handler::Function, api::API, path::AbstractString; kw...) = route!(handler, api, "PUT", path; kw...)
+patch(handler::Function, api::API, path::AbstractString; kw...) = route!(handler, api, "PATCH", path; kw...)
+delete(handler::Function, api::API, path::AbstractString; kw...) = route!(handler, api, "DELETE", path; kw...)
 
 """
     add_router!(api, prefix, router::API; tags = [])

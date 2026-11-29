@@ -99,7 +99,7 @@ dtc_host(req) = HttpResponse(Juango.get_host(req))
         s["tobacconist"] = "spam"
         Juango.save_session!(s)
         @test text(get(c2, "/check_session_view/")) == "spam"
-        u = create_user("dtc_testclient", "password")
+        u = create_user("dtc_testclient"; password = "password")
         c = Client()
         @test Juango.login!(c; username = "dtc_testclient", password = "password")           # test_view_with_login
         @test text(get(c, "/login_protected_view/")) == "hello dtc_testclient"

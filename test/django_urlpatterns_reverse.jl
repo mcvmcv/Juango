@@ -440,7 +440,7 @@ const DUR_LAZY_URLS = Any[path("redirected_to/", dur_empty; name = "named-lazy-u
         c = Client()
         r = get(c, "/redirect/")                                                                    # test_redirect_with_lazy_reverse
         @test r.status == 302 && getheader(r, "Location") == "/redirected_to/"
-        alfred = create_user("dur_alfred", "testpw")                                                 # test_user_permission_with_lazy_reverse
+        alfred = create_user("dur_alfred"; password = "testpw")                                                 # test_user_permission_with_lazy_reverse
         r = get(c, "/login_required_view/")
         @test r.status == 302 && getheader(r, "Location") == "/login/?next=/login_required_view/"
         force_login!(c, alfred)

@@ -15,7 +15,7 @@
                ROOT_URLCONF = vcat(old_urls, [path("flatpage_root/", flatpage_urls()),
                                               path("dfp_sitemap/", include_urls(sitemap_urls(Dict("flatpages" => flatpage_sitemap()))))]))
     migrate(verbose = false)
-    user = create_user("dfpuser", "dfp-password-1")
+    user = create_user("dfpuser"; password = "dfp-password-1")
     try
         create(FlatPage; url = "/flatpage/", title = "A Flatpage", content = "<p>Isn't it flat!</p>")
         create(FlatPage; url = "/location/flatpage/", title = "A Nested Flatpage", content = "<p>Isn't it flat and deep!</p>")

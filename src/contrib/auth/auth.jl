@@ -179,12 +179,22 @@ A username in Unicode's NFKC form, as Django's `normalize_username`: names that 
 normalize_username(s::AbstractString) = Base.Unicode.normalize(String(s), :NFKC)
 normalize_username(s) = s
 
-"Create and save a regular user of the `AUTH_USER_MODEL` (`username` fills its `username_field`)."
-function create_user(username::AbstractString, password = nothing; kw...)
+"""
+    create_user(username, email = nothing, password = nothing; extra_fields...)
+
+Create and save a regular user of the `AUTH_USER_MODEL` (`username` fills its `username_field`). The
+arguments are in Django's order: `create_user("bob", "bob@example.com", "s3cret")`, or by keyword,
+`create_user("bob"; password = "s3cret")` (#241). No password: an unusable one.
+"""
+function create_user(username::AbstractString, email = nothing, password = nothing; kw...)
     if haskey(kw, :password)          # create_user(name; password = "..."), as Django code calls it
         password === nothing || throw(ArgumentError("create_user: the password is given twice"))
         password = kw[:password]
         kw = Dict{Symbol,Any}(k => v for (k, v) in kw if k !== :password)
+    end
+    if email !== nothing
+        haskey(kw, :email) && throw(ArgumentError("create_user: the email is given twice"))
+        kw = merge(Dict{Symbol,Any}(kw), Dict{Symbol,Any}(:email => email))
     end
     isempty(username) && throw(ArgumentError("The given username must be set"))
     haskey(kw, :email) && (kw = merge(Dict{Symbol,Any}(kw), Dict{Symbol,Any}(:email => normalize_email(kw[:email]))))
@@ -197,12 +207,16 @@ function create_user(username::AbstractString, password = nothing; kw...)
     isempty(errs) || throw(ArgumentError("invalid user: $(errs)"))
     save!(u)
 end
-"Create and save a user with `is_staff` and `is_superuser` set."
-function create_superuser(username::AbstractString, password = nothing; kw...)
+"""
+    create_superuser(username, email = nothing, password = nothing; extra_fields...)
+
+Create and save a user with `is_staff` and `is_superuser` set (Django's order, as `create_user`).
+"""
+function create_superuser(username::AbstractString, email = nothing, password = nothing; kw...)
     kw = merge(Dict{Symbol,Any}(:is_staff => true, :is_superuser => true), Dict{Symbol,Any}(kw))
     kw[:is_staff] === true || throw(ArgumentError("Superuser must have is_staff=True."))
     kw[:is_superuser] === true || throw(ArgumentError("Superuser must have is_superuser=True."))
-    create_user(username, password; kw...)
+    create_user(username, email, password; kw...)
 end
 
 # --- authentication backends -----------------------------------------------------------------
@@ -590,7 +604,13 @@ end
 "The user an AuthenticationForm authenticated (after `is_valid`), or nothing."
 get_user(f::Form) = get(f.cleaned_data, :_user, nothing)
 
-"The `next` parameter (or `field`) if it's safe to redirect to (this site), else `fallback`."
+"""
+    safe_next(req, fallback, field = "next"; extra_hosts = String[])
+
+The `next` parameter (GET or POST; or `field`) if it's safe to redirect to, else `fallback`: this site's host
+(or `extra_hosts`), and HTTPS when the request was, as Django's LoginView checks it. For "go back where you came
+from" views: `redirect(safe_next(req, "/"))` (#245).
+"""
 function safe_next(req, fallback, field = "next"; extra_hosts = String[])
     field === nothing && return fallback
     n = get(req.GET, field, get(req.POST, field, ""))

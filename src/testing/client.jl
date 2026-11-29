@@ -22,8 +22,9 @@ mutable struct Client
     raise_request_exception::Bool
 end
 function Client(; enforce_csrf = false, host = "testserver", headers = Dict{String,String}(), raise_request_exception::Bool = false)
-    # tests shouldn't send real mail: like Django's test runner, collect it in `Juango.outbox`
-    settings.EMAIL_BACKEND === :smtp && configure!(EMAIL_BACKEND = :locmem)
+    # tests shouldn't send real mail, or print it: like Django's test runner, collect it in `Juango.outbox`
+    # (a project's `debug ? :console : :smtp` too, #254; manage.jl test sets :locmem for any backend)
+    settings.EMAIL_BACKEND in (:smtp, :console) && configure!(EMAIL_BACKEND = :locmem)
     Client(Dict{String,String}(), enforce_csrf, host, Dict{String,String}(string(k) => string(v) for (k, v) in headers), raise_request_exception)
 end
 # c.session: the session of the client's cookie, or a new saved one whose cookie the client now has (Django's)
@@ -128,6 +129,7 @@ function request(c::Client, method::AbstractString, target::AbstractString; data
     # (server-sent events) stay streams until text(r) or consume_stream!(r)
     is_streaming(resp) && getheader(resp, "Content-Length") !== nothing && consume_stream!(resp)
     store_cookies!(c, resp)
+    lock(() -> (RESPONSE_CLIENTS[resp] = c), RESPONSE_CLIENTS_LOCK)
     if follow
         chain = Tuple{String,Int}[]
         path = first(split(target, '?'))
@@ -246,4 +248,8 @@ function logout!(c::Client)
 end
 
 "Redirect chain recorded by `follow=true`: vector of `(url, status)`."
+# the client each response came from (Django's response.client), for assert_redirects' fetch
+const RESPONSE_CLIENTS = WeakKeyDict{HttpResponse,Client}()
+const RESPONSE_CLIENTS_LOCK = ReentrantLock()
+response_client(r::HttpResponse) = lock(() -> get(RESPONSE_CLIENTS, r, nothing), RESPONSE_CLIENTS_LOCK)
 redirect_chain(r::HttpResponse) = r.context isa AbstractDict ? get(r.context, "__redirect_chain__", Tuple{String,Int}[]) : Tuple{String,Int}[]

@@ -8,7 +8,7 @@
     # Reference: base64(hashlib.pbkdf2_hmac("sha256", b"password", b"seasalt", 1000)), as Django computes it
     @test make_password("password"; salt = "seasalt", iterations = 1000) ==
           "pbkdf2_sha256\$1000\$seasalt\$" * "YIWkt6M1JFXrHg5s0jZjBSc7C2Cz6QvchSJ0h8Y+i7c="
-    u = create_user("alice", "wonderland"; email = "a@x.io")
+    u = create_user("alice"; password = "wonderland", email = "a@x.io")
     @test authenticate("alice", "wonderland") == u
     @test authenticate("alice", "wrong") === nothing
     @test authenticate("nobody", "x") === nothing
@@ -17,7 +17,7 @@
     @test authenticate("alice", "wonderland") === nothing
     u.is_active = true
     save!(u)
-    @test_throws ArgumentError create_user("bad name!", "x")
+    @test_throws ArgumentError create_user("bad name!"; password = "x")
 end
 
 @testset "client: views, sessions, messages" begin
@@ -190,7 +190,7 @@ end
         @test text(r) == "<h1>b</h1>+x" && get(c, "/gv/zzz/").status == 404
         r = get(c, "/gv-new/")
         @test r.status == 302 && startswith(getheader(r, "Location"), settings.LOGIN_URL)
-        root = create_superuser("gvroot", "gvroot-password-1")
+        root = create_superuser("gvroot"; password = "gvroot-password-1")
         force_login!(c, root)
         @test text(get(c, "/gv-new/")) == "FORM"
         r = post(c, "/gv-new/", Dict("name" => "Party", "day" => "2024-05-05"); follow = true)
@@ -200,7 +200,7 @@ end
         party = get(GvEvent; name = "Party")
         r = post(c, "/gv-edit/$(party.id)/", Dict("name" => "Fete", "day" => "2024-05-05"))
         @test r.status == 302 && getheader(r, "Location") == "/edited/Fete/"
-        pleb = create_user("gvpleb", "pleb-password-1")
+        pleb = create_user("gvpleb"; password = "pleb-password-1")
         pc = Client()
         force_login!(pc, pleb)
         @test get(pc, "/gv-edit/$(party.id)/").status == 403             # test_func fails for a logged-in user: 403 (UserPassesTestMixin)
@@ -267,7 +267,7 @@ end
 
 @testset "lazy session and user" begin
     anon, logged = Client(), Client()
-    force_login!(logged, create_user("lazyuser", "lazy-pass-123"))
+    force_login!(logged, create_user("lazyuser"; password = "lazy-pass-123"))
     get(anon, "/articles/"); get(logged, "/articles/")                         # warm up
     _, n_anon = count_queries(() -> get(anon, "/articles/"))
     _, n_logged = count_queries(() -> get(logged, "/articles/"))
@@ -599,7 +599,7 @@ end
     old_apps, old_mw, old_urls = settings.INSTALLED_APPS, settings.MIDDLEWARE, settings.ROOT_URLCONF
     mkpath(joinpath(TPL, "flatpages"))
     write(joinpath(TPL, "flatpages", "special.html"), "SPECIAL {{ flatpage.title }}")
-    fproot = create_superuser("fproot", "fproot-password-1")
+    fproot = create_superuser("fproot"; password = "fproot-password-1")
     try
         configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.flatpages"]),
                    MIDDLEWARE = vcat(old_mw, [FlatpageFallbackMiddleware]),
@@ -938,7 +938,8 @@ end
     de = with_language(() -> js(Request("GET", "/jsi18n/")), "de")
     @test occursin("\"Save\":\"Sichern\"", text(de)) && occursin("const v = ((n != 1));", text(de))
     j = with_language(() -> JSONCatalog(; prefixes = ["Sa"])(Request("GET", "/jsi18n.json")), "de")
-    d = JSON.parse(text(j))
+    d = json(j)                                                   # (Django's response.json(), #266)
+    @test_throws ArgumentError json(de)                           # (not JSON)
     @test d["catalog"]["Save"] == "Sichern" && all(startswith(k, "Sa") for k in keys(d["catalog"])) && d["plural"] == "(n != 1)"
 end
 
@@ -1010,7 +1011,7 @@ Juango.backend_has_perm(::OwnArticlesBackend, u, perm, obj) =
         r = get(c, "/admin/")
         @test r.status == 302 && startswith(getheader(r, "Location"), "/admin/login/")          # the admin's own login
         @test get(c, "/no/such/page/").status == 404
-        create_user("lr_user", "pw-lr-12345")
+        create_user("lr_user"; password = "pw-lr-12345")
         force_login!(c, get(User; username = "lr_user"))
         @test text(get(c, "/whoami/")) == "user:lr_user"
         @test Juango.is_login_not_required(Juango.login_not_required(req -> HttpResponse("open")))
@@ -1043,7 +1044,7 @@ Juango.backend_has_perm(::OwnArticlesBackend, u, perm, obj) =
     # object-level permissions from a backend, and in generic views
     configure!(AUTHENTICATION_BACKENDS = Any[ModelBackend(), OwnArticlesBackend()])
     try
-        writer = create_user("objwriter", "pw-ow-12345")
+        writer = create_user("objwriter"; password = "pw-ow-12345")
         mine = create(Article; title = "Mine", author = create(Author; name = "objwriter"))
         theirs = create(Article; title = "Theirs", author = create(Author; name = "someone else"))
         @test has_perm(writer, "project.change_article"; obj = mine) && !has_perm(writer, "project.change_article"; obj = theirs)
@@ -1371,7 +1372,7 @@ end
     @test all(u -> url_has_allowed_host_and_scheme(u, ["testserver"]), ok)
     @test !any(u -> url_has_allowed_host_and_scheme(u, ["testserver"]), bad)
     @test !url_has_allowed_host_and_scheme("http://testserver/x", ["testserver"]; require_https = true)
-    create_user("redirect-tester", "pw-redirect-1"; email = "rt@x.io")
+    create_user("redirect-tester"; password = "pw-redirect-1", email = "rt@x.io")
     c = Client()
     r = post(c, "/accounts/login/?next=/\\evil.example", Dict("username" => "redirect-tester", "password" => "pw-redirect-1"))
     @test r.status == 302 && !occursin("evil", getheader(r, "Location"))
@@ -1435,7 +1436,13 @@ end
     # #119: create_user's password keyword; get_username / get_full_name / get_short_name
     u = create_user("kwpass"; password = "Kw-pass-123", first_name = "Kay", last_name = "Doe")
     @test check_password(u, "Kw-pass-123")
-    @test_throws ArgumentError create_user("twice", "a-Pass-123"; password = "b-Pass-123")
+    @test_throws ArgumentError create_user("twice", nothing, "a-Pass-123"; password = "b-Pass-123")
+    # Django's positional order, (username, email, password) (#241); a password where the email goes is refused
+    dj = create_user("djorder", "dj@example.com", "Dj-pass-123")
+    @test dj.email == "dj@example.com" && check_password(dj, "Dj-pass-123")
+    @test create_superuser("djsuper", "djs@example.com", "Dj-pass-456").is_superuser
+    @test_throws ArgumentError create_user("oops", "only-a-password")
+    @test_throws ArgumentError create_user("twice2", "a@example.com"; email = "b@example.com")
     s = create_superuser("kwsuper"; password = "Kw-pass-456")
     @test s.is_superuser && check_password(s, "Kw-pass-456")
     @test get_username(u) == "kwpass" && get_full_name(u) == "Kay Doe" && get_short_name(u) == "Kay"
@@ -1653,6 +1660,8 @@ end
     end
 
     # LiveForm: errors only for the fields touched, all of them on submit
+    # make(data, files), as the docstring offers: the first form is built with both too (#256)
+    @test LiveForm((d, files) -> Form([:doc => FileField(blank = true)]; data = d, files = files)).form isa Form
     lt = live_test(LiveContact, "live_contact.html")
     live_event!(lt, "validate", Dict("name" => "toolongname", "email" => "", "_target" => "name"))
     @test occursin("at most 5 characters", lt.html) && !occursin("This field is required", lt.html)
@@ -1821,7 +1830,7 @@ end
     end
     # snapshots belong to one user and session
     req1 = Request("GET", "/keep/"); req2 = Request("GET", "/keep/")
-    req1.user = create_user("snap-a", "snap-Pass-1"); req2.user = create_user("snap-b", "snap-Pass-2")
+    req1.user = create_user("snap-a"; password = "snap-Pass-1"); req2.user = create_user("snap-b"; password = "snap-Pass-2")
     s1 = Juango.LiveSession(LiveKeep(count = 5), req1, "live_keep.html")
     tok = Juango.live_snapshot_token(s1)
     s2 = Juango.LiveSession(LiveKeep(), req2, "live_keep.html")
@@ -2290,7 +2299,7 @@ const FINDER151_FILE = Ref("")
         configure!(ROOT_URLCONF = old_urls)
     end
     rollback_after() do
-        u = create_user("inactive151", "pw-151-xyz"); u.is_active = false; save!(u)
+        u = create_user("inactive151"; password = "pw-151-xyz"); u.is_active = false; save!(u)
         @test authenticate("inactive151", "pw-151-xyz") === nothing
         override_settings(AUTHENTICATION_BACKENDS = Any[AllowAllUsersModelBackend()]) do
             v = authenticate("inactive151", "pw-151-xyz")
@@ -2504,6 +2513,15 @@ end
     unused(req) = (collect(select_related(nps(), :author)); HttpResponse("ok"))
     reverse_(req) = (foreach(a -> count(a.articles), filter(Author; name__startswith = "NP R")); HttpResponse("ok"))
     allowed(req) = with_nplusone_allowed(() -> lazy(req))
+    # a select_related key that's NULL on every row, read: used, not unused (#262)
+    foreach(i -> create(Tag; label = "npt$i"), 1:3)
+    nullfk(req) = (foreach(t -> t.article, select_related(filter(Tag; label__startswith = "npt"), :article)); HttpResponse("ok"))
+    # a Prefetch(...; to_attr) list read in a template, with its own select_related (#263)
+    function toattr(req)
+        as = prefetch_related(filter(Author; name = "NP A"), Prefetch(:articles; to_attr = :np_list, queryset = select_related(nps(), :author)))
+        HttpResponse(render(Template("{% for a in authors %}{% for x in a.np_list %}{{ x.author.name }};{% endfor %}{% endfor %}"),
+                            Dict{String,Any}("authors" => collect(as))))
+    end
     # one object's relation used several ways (#195): not an N+1, however many times
     function oneobj(req)
         a = get(Author; name = "NP A")
@@ -2513,7 +2531,8 @@ end
         HttpResponse("ok")
     end
     override_settings(DEBUG = true, ROOT_URLCONF = [path("lazy/", lazy), path("eager/", eager), path("unused/", unused),
-                                                    path("rev/", reverse_), path("allowed/", allowed), path("one/", oneobj)]) do
+                                                    path("rev/", reverse_), path("allowed/", allowed), path("one/", oneobj),
+                                                    path("nullfk/", nullfk), path("toattr/", toattr)]) do
         c = Client()
         @test_logs (:warn, r"N\+1 queries: Article\.author was loaded for 6 objects one at a time in one request \(from .*\)\. Add select_related\(:author\)") min_level = W get(c, "/lazy/")
         @test_logs min_level = W get(c, "/eager/")
@@ -2521,6 +2540,9 @@ end
         @test_logs (:warn, r"Author\.articles was loaded for 5 objects.*prefetch_related\(:articles\)") min_level = W get(c, "/rev/")
         @test_logs min_level = W get(c, "/allowed/")
         @test_logs min_level = W get(c, "/one/")
+        @test_logs min_level = W get(c, "/nullfk/")
+        r = @test_logs min_level = W get(c, "/toattr/")
+        @test text(r) == repeat("NP A;", 6)
         override_settings(NPLUSONE = :raise) do                                     # for test suites
             @test_throws Juango.NPlusOneError get(c, "/lazy/")
             @test get(c, "/one/").status == 200

@@ -1622,6 +1622,7 @@ doc.file.url, doc.file.size, doc.file.path, read(doc.file), doc.cover.width
 create(Document; title = "x", file = req.FILES["file"])           # an UploadedFile is stored by save!
 ```
 
+- **No file.** A file field without a file holds an empty `FieldFile` (name `""`), as Django's does, on a new object as on a loaded one, so `isempty(doc.cover)` (or `{% if doc.cover %}`) works everywhere. During a ModelForm's validation the field holds the `UploadedFile` itself, which `isempty` also accepts. Assigning `nothing` clears it.
 - **Uploads.** `req.FILES` holds the uploads (`getlist` for `multiple` inputs). Each is an `UploadedFile` with a name, content type, size and bytes.
 - **Storage.** Files go through a storage, `FileSystemStorage` by default. The `STORAGES` setting names storages, as in Django:
   ```julia
@@ -1654,7 +1655,7 @@ create(Document; title = "x", file = req.FILES["file"])           # an UploadedF
   - Pages get a masked form of the token, different on every render, so response compression can't leak it (BREACH). The cookie's plain value is accepted too, for JavaScript that reads it.
   - As in Django, a browser's `Origin` must match the request's scheme and host, or be in `CSRF_TRUSTED_ORIGINS`, where `https://*.example.com` trusts every subdomain. Over HTTPS without an `Origin`, the `Referer` must be this host, a trusted origin's, or one under `CSRF_COOKIE_DOMAIN`.
   - Over HTTPS without an `Origin`, the `Referer` must be an https URL of this site.
-- `url_has_allowed_host_and_scheme(url, hosts)` says whether a redirect target (a `next` parameter, say) stays on the site. The login and logout views and `set_language` use it, and it refuses what browsers would read as another site (`//evil`, `/\evil`, `https:evil`).
+- `url_has_allowed_host_and_scheme(url, hosts)` says whether a redirect target (a `next` parameter, say) stays on the site. The login and logout views and `set_language` use it, and it refuses what browsers would read as another site (`//evil`, `/\evil`, `https:evil`). `safe_next(req, fallback)` does the whole check for a "go back" view, the way LoginView does: `redirect(safe_next(req, "/"))` follows the `next` parameter only when it stays on this host (`get_host(req)`), and on HTTPS when the request was.
 - Forms: `AuthenticationForm`, `UserCreationForm` (username, two passwords checked against `AUTH_PASSWORD_VALIDATORS`; `save!` hashes the password), `UserChangeForm` (every field but the password; `Juango.password_summary(user)` describes the stored hash safely), `PasswordChangeForm`, `SetPasswordForm`. The admin's "add user" page uses `UserCreationForm`, then opens the user's change page.
 - One-time messages: `message!(req, :success, "Saved")`, rendered with `{% for m in messages %}<p class="{{ m.tags }}">{{ m }}</p>{% endfor %}`.
   - Levels are numbers as in Django (debug 10, info 20, success 25, warning 30, error 40). Custom levels are other numbers, named by `MESSAGE_TAGS`, which can also rename the built-in ones (`Dict(40 => "danger")`). `MESSAGE_LEVEL` drops lower ones. Templates get `DEFAULT_MESSAGE_LEVELS` (`{% if m.level == DEFAULT_MESSAGE_LEVELS.ERROR %}`).
@@ -1685,7 +1686,7 @@ configure!(AUTH_USER_MODEL = "accounts.Member")     # or Member
 end
 ```
 
-`get_user_model()` returns it, and `create_user`, `authenticate`, sessions, permissions, password reset, the admin and `createsuperuser` all use it. Migrations record `ForeignKey(USER_MODEL)` references as swappable, so an app's migrations work whichever user model a project picks. Only the chosen user model has a table: Juango's `User` drops out of content types, permissions and reverse relations when it's swapped. The auth app's migration then skips `auth_user` and its join tables, as Django does.
+`get_user_model()` returns it, and `create_user`, `authenticate`, sessions, permissions, password reset, the admin and `createsuperuser` all use it. The admin registers the user admin for whichever model `AUTH_USER_MODEL` names, even when settings.jl runs after urls.jl; `Admin.register_user_model!(Member; list_display = [...])` changes its options. Migrations record `ForeignKey(USER_MODEL)` references as swappable, so an app's migrations work whichever user model a project picks. Only the chosen user model has a table: Juango's `User` drops out of content types, permissions and reverse relations when it's swapped. The auth app's migration then skips `auth_user` and its join tables, as Django does.
 
 **Switching later**, with users in the database, is supported (Django leaves you to hand-write it):
 
@@ -1946,7 +1947,7 @@ end
 r = enqueue(send_welcome, user.id; greeting = "Hello")          # a TaskResult: r.status, r.return_value, r.error
 ```
 
-`TASKS` picks the backend: `:immediate` (the default) runs the task at once. `:dummy` only records it (`dummy_results()`, for tests). `:database` (add `"juango.tasks"` to `INSTALLED_APPS`) stores it for `manage.jl db_worker` to run, with `run_after`, priorities and queues; arguments must be JSON-friendly, and `get_result(id)` / `refresh!(result)` read the outcome. Several workers can run at once on PostgreSQL and MySQL. Calling the function directly still just runs it.
+`TASKS` picks the backend: `:immediate` (the default) runs the task at once (`configure!(TASKS = :database)` is short for Django's `TASKS = Dict("default" => Dict("backend" => :database))`, which also takes several aliases). `:dummy` only records it (`dummy_results()`, for tests). `:database` (add `"juango.tasks"` to `INSTALLED_APPS`) stores it for `manage.jl db_worker` to run, with `run_after`, priorities and queues; arguments must be JSON-friendly, and `get_result(id)` / `refresh!(result)` read the outcome. Several workers can run at once on PostgreSQL and MySQL. Calling the function directly still just runs it.
 
 This follows Django 6's `django.tasks`. `using_task(send_welcome; priority = 10, queue_name = "mail", run_after = t, backend = "other")` is Django's `Task.using`. It returns a copy of the task, checked against its backend (`InvalidTask` for a priority outside -100..100 or one the backend can't honour, a queue not in the backend's `QUEUES`, or a `run_after` it can't delay to). `r.status == TaskResultStatus.SUCCESSFUL`, `r.is_finished`, `r.attempts` and `r.errors` (`TaskError`s; `exception_class(r.errors[1])` is the exception's type) describe the outcome, and `get_result(task, id)` finds a result again. `@background takes_context = true function f(context, ...)` gets a `TaskContext` first (`context.task_result`, `context.attempt`). The signals `task_enqueued`, `task_started` and `task_finished` fire with `task_result`, and `juango.tasks` logs each step. `TASKS` entries take Django's keys too (`"BACKEND"`, `"QUEUES"`, `"OPTIONS"`), and a backend of your own is a `TaskBackend` subtype (see its docstring). As Django's, on every backend: arguments and return values must be JSON (a tuple arrives as a vector, a Symbol as a string; a `DateTime` is refused), `r.return_value` throws until the task has succeeded (check `r.status` first), `run_after` must be aware when `USE_TZ` is on, and a backend without `QUEUES` takes only `"default"` (`"QUEUES" => []` takes any).
 
@@ -2150,6 +2151,7 @@ across a many-to-many or reverse relation lists each row once.
   - Clicking a column header sorts by it (`?o=2.-1`). Columns of model fields sort, and `Admin.display(f; description, boolean, ordering, empty_value)` columns sort when given an `ordering`.
   - `list_display_links`, `sortable_by`, `empty_value_display` and `search_help_text`.
   - `save_on_top = true` repeats the save buttons above the form.
+- **Your own password.** The user tools link to `admin:password_change` (`/admin/password_change/`), where staff change their own password in the admin's look, then `admin:password_change_done`. A site's `password_change_template` and `password_change_done_template` replace the pages. The user admin's page for setting someone else's password is `admin:user_password_change`.
 
 **More than one admin site:**
 
@@ -2185,7 +2187,7 @@ The client keeps cookies, skips CSRF unless you pass `Client(enforce_csrf=true)`
 - **Sessions and logins.** `c.session` is the client's session; change it and call `save_session!`. `login!(c; username, password)` and `force_login!(c, user)` log a user in. `logout!(c)` logs them out of the session (emptying it, as `user_logged_out` reports) and forgets the cookies.
 - **Errors.** `Client(raise_request_exception = true)` throws an error from a view in the test, instead of returning the 500 page (Django's default).
 
-**A throwaway test database.** `julia --project manage.jl test [--keepdb] [--failfast] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]` runs each test file, carrying on after a failing one unless `--failfast` (`-k` picks files by name; `--shuffle` prints its seed so an order that fails can be repeated). It runs the tests against a database of their own, so they never touch the development one: SQLite in memory, or `test_<name>` on the same PostgreSQL or MySQL server (created, migrated, and dropped afterwards; `--keepdb` reuses it). `TEST_DATABASE` names another. A suite run with `julia test/runtests.jl` or `Pkg.test()` does the same with:
+**A throwaway test database.** `julia --project manage.jl test [--keepdb] [--failfast] [--debug-mode] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]` runs each test file with `DEBUG = false` whatever the settings say, as Django's runner does (`--debug-mode` keeps it; settings computed from DEBUG in settings.jl, such as a debug-only middleware list, stay as they were), and with mail collected in `outbox` whatever `EMAIL_BACKEND` is. It carries on after a failing file unless `--failfast` (`-k` picks files by name; `--shuffle` prints its seed so an order that fails can be repeated). It runs the tests against a database of their own, so they never touch the development one: SQLite in memory, or `test_<name>` on the same PostgreSQL or MySQL server (created, migrated, and dropped afterwards; `--keepdb` reuses it). `TEST_DATABASE` names another. A suite run with `julia test/runtests.jl` or `Pkg.test()` does the same with:
 
 ```julia
 db = Juango.Testing.setup_test_database()          # (keepdb = true to reuse it)
@@ -2382,13 +2384,13 @@ The project's code is still loaded when the app starts (as with `-J`), so a chan
 
 The app answers its first request **3.2 s** after it starts, like the image. By default it's compiled for several x86-64 CPU types so it runs on other machines, which costs more memory to build than this 16 GB desktop could spare. `--cpu-target native` compiles it for the build machine's CPU only: the example blog's app then took 26 minutes and peaked at 11.2 GB, and is 920 MB on disk. Build the portable default on a bigger machine or a CI runner, or use `native` when the app will run on the same kind of CPU it was built on.
 
-**Running in production.** Set `DEBUG = false`, a long random `SECRET_KEY` and `ALLOWED_HOSTS`, run `manage.jl check --deploy`, and put the server behind a reverse proxy that terminates TLS and serves static and media files:
+**Running in production.** Set `DEBUG = false`, a long random `SECRET_KEY` and `ALLOWED_HOSTS`, run `manage.jl check --deploy`, and put the server behind a reverse proxy that terminates TLS and serves static and media files. A `startproject` project reads them from the environment (or a `.env` file) as `DEBUG`, `SECRET_KEY` and `ALLOWED_HOSTS`; its committed key starts with `juango-insecure-` and is used only while DEBUG is on, so production fails to start without a `SECRET_KEY` of its own:
 
 ```ini
 # /etc/systemd/system/blog.service
 [Service]
 WorkingDirectory=/srv/blog
-Environment=JUANGO_DEBUG=false JUANGO_SECRET_KEY=... JULIA_NUM_THREADS=auto,1
+Environment=DEBUG=false SECRET_KEY=... ALLOWED_HOSTS=blog.example.com JULIA_NUM_THREADS=auto,1
 ExecStart=/usr/local/bin/julia --project -J build/juango.so manage.jl runserver 127.0.0.1:8000
 Restart=always
 User=www-data
@@ -2467,7 +2469,7 @@ variables or a `.env` file kept out of version control, as with django-environ. 
 using Juango.Environ
 read_env(joinpath(BASE_DIR, ".env"))                    # KEY=value lines; variables already set win
 
-configure!(
+configure!(;
     DEBUG = env("DEBUG", Bool; default = false),        # true/on/yes/1, false/off/no/0
     SECRET_KEY = env("SECRET_KEY"),                      # no default: a clear error if it's missing
     ALLOWED_HOSTS = env("ALLOWED_HOSTS", Vector{String}; default = ["localhost"]),   # "a.com,b.com"

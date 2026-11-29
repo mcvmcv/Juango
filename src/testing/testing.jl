@@ -316,14 +316,16 @@ end
 local_url(u, host = "testserver") = (m = match(Regex("^https?://\\Q$(host)\\E(?=/|\$|\\?)"), u); m === nothing ? String(u) : (rest = u[ncodeunits(m.match)+1:end]; isempty(rest) ? "/" : rest))
 
 """
-    assert_redirects(resp, url; status = 302, target_status = 200, client = nothing, msg_prefix = "")
+    assert_redirects(resp, url; status = 302, target_status = 200, fetch_redirect_response = true, client = nothing, msg_prefix = "")
 
-The response redirects to `url` with `status` (`http://testserver/x/` and `/x/` are the same URL). With a
-`client`, the target is fetched too and must answer `target_status`. For a response from
-`get(c, url; follow = true)`, the redirect chain is checked: its first step's status and its last URL.
+The response redirects to `url` with `status` (`http://testserver/x/` and `/x/` are the same URL). The target is
+then fetched, with the client that made the response (or `client`), and must answer `target_status`, as Django's
+does; `fetch_redirect_response = false` skips that (#243). For a response from `get(c, url; follow = true)`, the
+redirect chain is checked: its first step's status and its last URL. Django's `status_code` and
+`target_status_code` are accepted too.
 """
 function assert_redirects(r::HttpResponse, url::AbstractString; status = 302, target_status = 200, client = nothing, msg_prefix = "",
-                          status_code = nothing, target_status_code = nothing)
+                          status_code = nothing, target_status_code = nothing, fetch_redirect_response::Bool = true)
     status = something(status_code, status)                       # (Django's names too)
     target_status = something(target_status_code, target_status)
     p = prefix(msg_prefix)
@@ -337,7 +339,8 @@ function assert_redirects(r::HttpResponse, url::AbstractString; status = 302, ta
         loc = getheader(r, "Location")
     end
     local_url(something(loc, "")) == local_url(url) || fail(p * "Response redirected to '$loc', expected '$url'")
-    if client !== nothing && isempty(chain)
+    client === nothing && (client = response_client(r))
+    if fetch_redirect_response && client !== nothing && isempty(chain)
         t = get(client, local_url(url))
         t.status == target_status || fail(p * "Couldn't retrieve redirection page '$url': response code was $(t.status) (expected $target_status)")
     end
@@ -629,6 +632,18 @@ function assert_json_not_equal(raw, expected)
     true
 end
 json_value(r::HttpResponse) = json_value(response_text(r))
+"""
+    json(resp)
+
+The response's body parsed as JSON (Django's `response.json()`): dicts with string keys, vectors, numbers, strings,
+`nothing` for null. Throws if the response isn't `application/json`, as Django's does (#266).
+"""
+function json(r::HttpResponse)
+    ct = something(getheader(r, "Content-Type"), "")
+    occursin(r"^application/(.+\+)?json"i, ct) ||
+        throw(ArgumentError("Content-Type header is \"$ct\", not \"application/json\""))
+    json_value(r)
+end
 json_value(s::AbstractString) = plainjson(JSON.parse(s))
 json_value(x) = plainjson(JSON.parse(JSON.json(x)))
 

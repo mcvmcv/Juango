@@ -307,6 +307,8 @@ Base.show(io::IO, f::FieldFile) = print(io, f.name)
 display_string(f::FieldFile) = f.name
 truthy(f::FieldFile) = !isempty(f.name)
 Base.isempty(f::FieldFile) = isempty(f.name)
+# (an upload being saved is a file too: `isempty(obj.image)` works in a model's clean during a ModelForm's validation, #250)
+Base.isempty(f::UploadedFile) = isempty(f.name)
 Base.:(==)(a::FieldFile, b::FieldFile) = a.name == b.name
 Base.read(f::FieldFile) = read(f.storage, f.name)
 function Base.getproperty(f::FieldFile, s::Symbol)
@@ -395,10 +397,15 @@ function store_uploaded_files!(obj::Model, data)
     end
 end
 
-file_to_db(f::Field, v::FieldFile) = v.name
+file_to_db(f::Field, v::FieldFile) = f.null && isempty(v.name) ? nothing : v.name
 file_to_db(f::Field, v::AbstractString) = String(v)
 file_to_db(f::Field, v::UploadedFile) = throw(ArgumentError("save! the object to store the uploaded file for $(f.name)"))
-file_from_db(f::Field, v) = (s = string(v); isempty(s) ? nothing : FieldFile(s, field_storage(f)))
+file_from_db(f::Field, v) = FieldFile(string(v), field_storage(f))
+"""
+A file field's value with no file: an empty `FieldFile` (name `""`), as Django's descriptor gives, so `isempty(obj.image)`
+works on a new object, a loaded one and one being validated alike (#250).
+"""
+empty_file(f::Field) = FieldFile("", field_storage(f))
 
 # --- validators -------------------------------------------------------------------------------------------
 

@@ -53,7 +53,7 @@ const DGI_MEDIA = "project-dgimedia-content_type-object_id"
 
 @testset "django generic_inline_admin" begin
     port_block() do
-        u = create_superuser("dgi_super", "secret"); c = Client(); force_login!(c, get(User; id = u.id))
+        u = create_superuser("dgi_super"; password = "secret"); c = Client(); force_login!(c, get(User; id = u.id))
         reg(; kw...) = Admin.register!(DgiEpisode; inlines = [Admin.GenericTabularInline(DgiMedia; kw...)])
         try
             reg(; extra = 3)

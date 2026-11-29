@@ -171,7 +171,7 @@ end
 
 @testset "django auth: test_tokens" begin
     port_block() do
-        u = create_user("tokentestuser", "testpw"; email = "test2@example.com")
+        u = create_user("tokentestuser"; password = "testpw", email = "test2@example.com")
         # test_make_token, test_10265 (the same token for the user reloaded)
         tk1 = make_reset_token(u)
         @test check_reset_token(u, tk1)
@@ -223,9 +223,9 @@ end
     configure!(AUTH_PASSWORD_VALIDATORS = Any[])                 # (Django's test settings have none)
     port_block() do
         tc = first(filter(User; username = "testclient"))
-        tc === nothing && (tc = create_user("testclient", "password"; email = "testclient@example.com"))
+        tc === nothing && (tc = create_user("testclient"; password = "password", email = "testclient@example.com"))
         inactive = first(filter(User; username = "inactive"))
-        inactive === nothing && (inactive = create_user("inactive", "password"; is_active = false))
+        inactive === nothing && (inactive = create_user("inactive"; password = "password", is_active = false))
         # UserCreationFormTest.test_form_fields
         @test [f.name for f in UserCreationForm().fields] == [:username, :password1, :password2]
         # test_user_already_exists
@@ -253,7 +253,7 @@ end
         # test_normalize_username, test_duplicate_normalized_unicode (NFKC: the ohm sign is the Greek omega)
         f = UserCreationForm(Dict("username" => "testΩ", "password1" => "pwd2", "password2" => "pwd2"))
         @test is_valid(f) && save!(f).username == "testΩ"
-        create_user("iamtheΩ", "pwd")
+        create_user("iamtheΩ"; password = "pwd")
         f = UserCreationForm(Dict("username" => "iamtheΩ", "password1" => "pwd2", "password2" => "pwd2"))
         @test !is_valid(f) && f.errors[:username] == ["A user with that username already exists."]
         # test_validates_password
@@ -328,7 +328,7 @@ dja_protected(req; kw...) = HttpResponse("protected")
     port_block() do
         perm(code) = get(Permission; codename = code)
         joe = first(filter(User; username = "joe"))
-        joe === nothing && (joe = create_user("joe", "qwerty"))
+        joe === nothing && (joe = create_user("joe"; password = "qwerty"))
         add!(joe.user_permissions, perm("add_user"), perm("change_user"))
         joe = get(User; id = joe.id)
         old_urls, old_mw = Juango.settings.ROOT_URLCONF, Juango.settings.MIDDLEWARE
@@ -406,7 +406,7 @@ end
     port_block() do
         old_urls = Juango.settings.ROOT_URLCONF
         tc = first(filter(User; username = "testclient"))
-        tc === nothing && (tc = create_user("testclient", "password"; email = "testclient@example.com"))
+        tc === nothing && (tc = create_user("testclient"; password = "password", email = "testclient@example.com"))
         set_password!(tc, "password"); save!(tc)
         urls = Any[path("accounts/", Juango.auth_urls()),
                    path("login/redirect_authenticated_user/", Juango.LoginView(; redirect_authenticated_user = true)),
@@ -433,7 +433,7 @@ end
                 @test r.status == 302 && getheader(r, "Location") == good
             end
             # test_session_key_flushed_on_login (another user's session is emptied, not reused)
-            other = first(filter(User; username = "staff")); other === nothing && (other = create_user("staff", "password"))
+            other = first(filter(User; username = "staff")); other === nothing && (other = create_user("staff"; password = "password"))
             c = Client()
             login(c)
             k1 = c.cookies["sessionid"]

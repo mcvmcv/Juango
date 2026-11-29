@@ -9,7 +9,7 @@
     c = Client()
     r = get(c, "/admin/")
     @test r.status == 302 && startswith(getheader(r, "Location"), "/admin/login/")
-    create_user("staffless", "pw12345")
+    create_user("staffless"; password = "pw12345")
     r = post(c, "/admin/login/", Dict("username" => "staffless", "password" => "pw12345"))
     @test r.status == 200 && occursin("staff account", text(r))
     root_user()
@@ -172,7 +172,7 @@ end
     perm(code) = get(Permission; codename = code)
     fresh(u) = get(User; id = u.id)            # permissions are cached per user object
 
-    u = create_user("permy", "pw12345")
+    u = create_user("permy"; password = "pw12345")
     u.is_staff = true; save!(u)
     @test !has_perm(u, "project.change_article") && isempty(get_all_permissions(u))
     add!(u.user_permissions, perm("view_article"))
@@ -189,7 +189,7 @@ end
     @test [g.name for g in u.groups] == ["editors"] && [x.username for x in editors.user_set] == ["permy"]
     root = root_user()
     @test has_perm(root, "project.delete_article") && has_perm(root, "anything.at_all") && has_module_perms(root, "auth")
-    off = create_user("offline", "pw12345"); off.is_superuser = true; off.is_active = false; save!(off)
+    off = create_user("offline"; password = "pw12345"); off.is_superuser = true; off.is_active = false; save!(off)
     @test !has_perm(off, "project.view_article")
     @test !has_perm(Juango.AnonymousUser(), "project.view_article")
 
@@ -197,7 +197,7 @@ end
     view = permission_required("project.add_article", "project.change_article")(req -> HttpResponse("ok"))
     req(user) = (r = Request("GET", "/x"); r.user = user; r)
     @test view(req(u)).status == 200
-    @test_throws PermissionDenied view(req(create_user("nobody", "pw12345")))
+    @test_throws PermissionDenied view(req(create_user("nobody"; password = "pw12345")))
     @test view(req(Juango.AnonymousUser())).status == 302
     @test permission_required(r -> "x", "project.delete_article"; raise_exception = false)(req(u)).status == 302
 
@@ -221,7 +221,7 @@ end
     @test post(c, "/admin/project/article/", Dict("action" => "delete_selected", "_selected_action" => string(a.id))).status == 403
     @test exists(filter(Article; id = a.id))
 
-    viewer = create_user("viewer", "pw12345"); viewer.is_staff = true; save!(viewer)
+    viewer = create_user("viewer"; password = "pw12345"); viewer.is_staff = true; save!(viewer)
     add!(viewer.user_permissions, perm("view_article"))
     c2 = Client()
     force_login!(c2, viewer)
@@ -232,7 +232,7 @@ end
     @test get(c2, "/admin/project/article/add/").status == 403
     @test !occursin("Add article", text(get(c2, "/admin/project/article/")))
 
-    bare = create_user("bare", "pw12345"); bare.is_staff = true; save!(bare)
+    bare = create_user("bare"; password = "pw12345"); bare.is_staff = true; save!(bare)
     c3 = Client()
     force_login!(c3, bare)
     @test occursin("You don’t have permission", text(get(c3, "/admin/")))
@@ -287,7 +287,7 @@ end
         @test text(get(c, "/staff/project/article/$(hot.id)/publish/")) == "publishing $(hot.id) at /staff/project/article/"
         @test text(get(c, "/staff/stats/")) == "stats for root"
         @test reverse_url("staff:article_publish"; id = 3) == "/staff/project/article/3/publish/" && reverse_url("admin:index") == "/admin/"
-        other = create_user("staffer2", "pw12345pw"; is_staff = true)
+        other = create_user("staffer2"; password = "pw12345pw", is_staff = true)
         c2 = Client(); force_login!(c2, other)
         r = get(c2, "/staff/")
         @test r.status == 302 && startswith(getheader(r, "Location"), "/staff/login/")
@@ -394,7 +394,7 @@ end
         Admin.unregister!(Essay)
     end
     # the user admin: a summary and its own password page
-    u = first(filter(User; username = "pw143")); u === nothing && (u = create_user("pw143", "Old-pass-143"))
+    u = first(filter(User; username = "pw143")); u === nothing && (u = create_user("pw143"; password = "Old-pass-143"))
     r = get(c, "/admin/auth/user/$(u.id)/change/")
     @test occursin("Change the password", text(r)) && !occursin("type=\"password\" name=\"password\"", text(r))
     r = get(c, "/admin/auth/user/$(u.id)/password/")
@@ -404,6 +404,20 @@ end
     r = post(c, "/admin/auth/user/$(u.id)/password/", Dict("password1" => "New-pass-143x", "password2" => "New-pass-143x"))
     @test r.status == 302 && authenticate("pw143", "New-pass-143x") !== nothing
     @test get(c, "/admin/project/article/1/password/").status == 404                      # only where password_change_page is on
+    @test reverse_url("admin:user_password_change"; app = "auth", model = "user", id = u.id) == "/admin/auth/user/$(u.id)/password/"
+    # the site's own "Change password" pages, for the logged-in staff user, linked from the user tools (#295)
+    me = create_user("pwself"; password = "Self-pass-295", is_staff = true)
+    cs = Client(); force_login!(cs, me)
+    r = get(cs, "/admin/password_change/")
+    @test r.status == 200 && occursin("name=\"old_password\"", text(r)) && occursin("no-store", something(getheader(r, "Cache-Control"), ""))
+    @test occursin("href=\"/admin/password_change/\"", text(r)) && reverse_url("admin:password_change") == "/admin/password_change/"
+    r = post(cs, "/admin/password_change/", Dict("old_password" => "wrong", "new_password1" => "New-self-295x", "new_password2" => "New-self-295x"))
+    @test r.status == 200 && occursin("Your old password was entered incorrectly", text(r))
+    r = post(cs, "/admin/password_change/", Dict("old_password" => "Self-pass-295", "new_password1" => "New-self-295x", "new_password2" => "New-self-295x"))
+    @test r.status == 302 && getheader(r, "Location") == "/admin/password_change/done/"
+    r = get(cs, "/admin/password_change/done/")                                           # (still logged in)
+    @test r.status == 200 && occursin("Your password was changed.", text(r)) && authenticate("pwself", "New-self-295x") !== nothing
+    @test get(Client(), "/admin/password_change/").status == 302                         # (logged out: the login page)
 end
 
 # a model named like the project's Article, in another app (#159)

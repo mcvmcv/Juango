@@ -61,7 +61,7 @@ function dai_counts(t, what = "TOTAL_FORMS")
     out
 end
 function dai_staff(name, codes...)
-    u = create_user(name, "pw12345"); u.is_staff = true; save!(u)
+    u = create_user(name; password = "pw12345"); u.is_staff = true; save!(u)
     for code in codes
         add!(u.user_permissions, get(Permission; codename = code))
     end

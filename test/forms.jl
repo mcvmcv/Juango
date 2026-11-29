@@ -158,7 +158,11 @@ end
         @test r.file.name == a.file.name && r.file.url == "/media/" * a.file.name && r.photo.height == 2
         @test tr("{{ a.file.url }} {{ a.photo.width }}", Dict("a" => r)) == "/media/$(a.file.name) 3"
         nophoto = create(Attachment; title = "bare", file = UploadedFile("x.txt", "x"))
-        @test get(Attachment; id = nophoto.id).photo === nothing
+        @test get(Attachment; id = nophoto.id).photo isa FieldFile && isempty(get(Attachment; id = nophoto.id).photo)
+        # an empty FieldFile on a new object too, and an upload is a file, so a model's clean can call isempty on all three (#250)
+        @test Attachment(; title = "new").photo isa FieldFile && isempty(Attachment(; title = "new").photo) && !Juango.truthy(Attachment(; title = "new").photo)
+        @test !isempty(UploadedFile("p.png", png)) && isempty(Attachment(; title = "n", photo = nothing).photo)
+        @test Juango.clean_fields(Attachment(; title = "new"))[:file] == ["This field cannot be blank."]      # (Django's message for it)
 
         # forms
         # #175: several files in one field
@@ -187,7 +191,7 @@ end
         keep = ModelForm(Attachment; data = Dict("title" => "renamed"), instance = get(Attachment; id = a.id))
         @test is_valid(keep) && save!(keep).file.name == a.file.name                      # no upload: file kept
         clear = ModelForm(Attachment; data = Dict("title" => "renamed", "photo-clear" => "on"), instance = get(Attachment; id = a.id))
-        @test is_valid(clear) && save!(clear).photo === nothing
+        @test is_valid(clear) && isempty(save!(clear).photo)
         html = string(as_p(ModelForm(Attachment; instance = get(Attachment; id = nophoto.id))))
         @test occursin("type=\"file\" name=\"file\"", html) && occursin("Currently: <a href=\"/media/", html) && occursin("accept=\"image/*\"", html)
 

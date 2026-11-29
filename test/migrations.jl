@@ -549,6 +549,8 @@ end
     @test occursin("@eval using Revise", read(joinpath(root, "manage.jl"), String))                    # (#142)
     st = read(joinpath(root, "settings.jl"), String)
     @test occursin("using Juango.Environ", st) && occursin("env_db(", st) && occursin(".env", read(joinpath(root, ".gitignore"), String))
+    # the committed key is a development one, used only with DEBUG on (#267)
+    @test occursin(r"debug \? env\(\"SECRET_KEY\"; default = \"juango-insecure-.{50}\"\) : env\(\"SECRET_KEY\"\)", st)
     @test occursin("Juango.project_include(joinpath(BASE_DIR, \"views.jl\"))", read(joinpath(root, "project.jl"), String))
 end
 
@@ -1259,7 +1261,7 @@ end
         Juango.with_db("swaptest") do
             migrate(sync = true, verbose = false)
             redirect_stdout(() -> Juango.sync_models!([SwapMember, through(SwapMember, :groups), through(SwapMember, :user_permissions)]), devnull)   # step 1
-            u = create_user("swapper", "pw-swap-12345"; email = "s@x.io")
+            u = create_user("swapper"; password = "pw-swap-12345", email = "s@x.io")
             g = create(Group; name = "swappers")
             add!(get(User; id = u.id).groups, g)
             create(Juango.LogEntry; user = get(User; id = u.id), action_flag = 1, object_repr = "x", change_message = "")
@@ -1289,7 +1291,7 @@ end
     g = Juango.Migrations.build_graph()
     apps = Juango.HistoricalApps(Juango.Migrations.replay(g, keys(g.nodes)))
     U, G, P = get_model(apps, "auth", "User"), get_model(apps, "auth", "Group"), get_model(apps, "auth", "Permission")
-    u = create_user("histuser", "hist-pw-123")
+    u = create_user("histuser"; password = "hist-pw-123")
     create(Group; name = "hist-group")
     hu, hg = get(U; username = "histuser"), get(G; name = "hist-group")
     add!(hu.groups, hg); add!(hu.groups, hg.id)                  # many-to-many, added once

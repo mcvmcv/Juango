@@ -1507,7 +1507,12 @@ Base.@nospecializeinfer function warn_unordered(@nospecialize(qs::QuerySet), wha
     key = (model_of(qs), what)
     key in WARNED_UNORDERED && return
     push!(WARNED_UNORDERED, key)
-    @warn "$what an unordered $(nameof(model_of(qs))) queryset: the database may return its rows in any order, so pages can overlap or miss rows. Add order_by(...) or Meta(ordering = ...)."
+    T = model_of(qs)
+    # (a model with Meta.ordering whose query groups: say why its ordering doesn't count, as Django's GROUP BY drops it, #246)
+    advice = !isempty(modelmeta(T).ordering) && any(p -> contains_aggregate(p.second), qs.annotations) ?
+        "$(nameof(T))'s Meta.ordering isn't applied to a query with aggregates (GROUP BY), as in Django; add order_by(...) after annotate." :
+        "Add order_by(...) or Meta(ordering = ...)."
+    @warn "$what an unordered $(nameof(T)) queryset: the database may return its rows in any order, so pages can overlap or miss rows. $advice"
 end
 
 # `end` in qs[3:end]: from row 3 on, without a limit (Django's qs[2:]); the count isn't known without a query

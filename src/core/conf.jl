@@ -337,6 +337,12 @@ readable through `settings.NAME`. When DEBUG is on, a name a letter or two away 
 (`settings.W001`; declare your own with `declare_settings!` or `EXTRA_SETTINGS`).
 """
 configure!(; kwargs...) = apply_settings!(kwargs, true)
+# (pairs splatted without a `;`, configure!(DEBUG = ..., dict...), are settings too; a NamedTuple splatted so,
+# env_email()..., gives only its values: say where the `;` goes, #268)
+configure!(ps::Pair...; kwargs...) = apply_settings!(pairs((; (Symbol(first(p)) => last(p) for p in ps)..., kwargs...)), true)
+configure!(args...; kwargs...) =
+    throw(ArgumentError("configure! takes settings as keywords, but was given $(length(args)) positional value(s) ($(join(repr.(args), ", "))). " *
+                        "A splatted NamedTuple such as env_email(...)... needs a `;` before the settings: configure!(; DEBUG = ..., env_email(...)...)"))
 
 "Set settings (`enter = false` when override_settings restores them, for `setting_changed`)."
 function apply_settings!(kwargs, enter::Bool)

@@ -5,6 +5,10 @@
     import Sockets
     c = Client()
     @test settings.EMAIL_BACKEND === :locmem                       # the test Client keeps mail in memory
+    override_settings(EMAIL_BACKEND = :console) do                 # (a project's development :console too, #254)
+        Client()
+        @test settings.EMAIL_BACKEND === :locmem
+    end
     empty!(outbox)
     @test send_mail("Hi", "Body", "a@x.io", ["b@x.io", "c@x.io"]) == 1
     @test only(outbox).subject == "Hi" && only(outbox).to == ["b@x.io", "c@x.io"] && only(outbox).from_email == "a@x.io"
@@ -195,7 +199,7 @@
     @test_throws BadSignature unsign_value("hello:nope")
 
     # password reset
-    u = create_user("resetme", "oldpassword1"; email = "reset@x.io")
+    u = create_user("resetme"; password = "oldpassword1", email = "reset@x.io")
     empty!(outbox)
     r = post(c, "/accounts/password_reset/", Dict("email" => "RESET@x.io"))
     @test r.status == 302 && getheader(r, "Location") == "/accounts/password_reset/done/"
@@ -497,7 +501,7 @@ end
         connect!(request_started, rs); connect!(request_finished, rf)
         connect!(user_logged_in, li; sender = User); connect!(user_logged_out, lo; sender = User)
         connect!(user_login_failed, lf; sender = :authenticate)
-        create_user("sigu", "pw123456")
+        create_user("sigu"; password = "pw123456")
         c = Client()
         post(c, "/accounts/login/", Dict("username" => "sigu", "password" => "wrong"))
         post(c, "/accounts/login/", Dict("username" => "sigu", "password" => "pw123456"))
@@ -764,7 +768,7 @@ end
 Juango.username_field(::Type{Member}) = :email
 
 @testset "authentication backends and custom user models" begin
-    tu = create_user("tokenuser", "token-pw-123")
+    tu = create_user("tokenuser"; password = "token-pw-123")
     mine = create(Article; title = "tokens", author = create(Author; name = "tokenuser"))
     other = create(Article; title = "not mine", author = ann_author())
     try
@@ -796,8 +800,10 @@ Juango.username_field(::Type{Member}) = :email
     try
         configure!(AUTH_USER_MODEL = "project.Member")
         @test get_user_model() === Member && Juango.is_swapped(User) && !Juango.model_in_use(User)
+        # the admin follows: the project's model registered, auth.User not, set after the URLs were built (#242)
+        @test Admin.is_registered(Member) && !Admin.is_registered(User)
         redirect_stdout(() -> migrate(verbose = false), devnull)
-        m = create_user("m@example.com", "member-pw-1"; nickname = "Em")
+        m = create_user("m@example.com"; password = "member-pw-1", nickname = "Em")
         @test m isa Member && m.email == "m@example.com" && m.username == "m@example.com"
         @test authenticate("m@example.com", "member-pw-1").id == m.id && authenticate(; email = "m@example.com", password = "x") === nothing
         g = create(Group; name = "members-group")
@@ -813,7 +819,8 @@ Juango.username_field(::Type{Member}) = :email
         @test_throws Juango.ImproperlyConfigured (configure!(AUTH_USER_MODEL = Article); get_user_model())
     finally
         configure!(AUTH_USER_MODEL = User)
-        Admin.unregister!(Member)
+        @test Admin.is_registered(User) && !Admin.is_registered(Member)
+        Admin.is_registered(Member) && Admin.unregister!(Member)
         Admin.register_user_model!()
     end
     @test get_user_model() === User && Admin.is_registered(User) && Juango.model_in_use(User)
@@ -841,7 +848,7 @@ end
 
     # a password stored by an older hasher is upgraded at the next login
     configure!(PASSWORD_HASHERS = Any[PBKDF2Hasher(iterations = 1000)])
-    u = create_user("hasheruser", "first-pass-123")
+    u = create_user("hasheruser"; password = "first-pass-123")
     @test startswith(u.password, "pbkdf2_sha256\$1000\$")
     configure!(PASSWORD_HASHERS = small)
     @test authenticate("hasheruser", "first-pass-123") !== nothing
@@ -895,7 +902,7 @@ end
     @test refresh!(su).username == "signup2" && authenticate("signup2", "tangerine-kayak-77") == su
 
     # changing the password keeps this session and ends the others
-    pu = create_user("changer", "old-password-1")
+    pu = create_user("changer"; password = "old-password-1")
     c, other = Client(), Client()
     force_login!(c, pu); force_login!(other, pu)
     @test get(c, "/accounts/password_change/").status == 200
@@ -1254,6 +1261,18 @@ end
         @test E.env_email("NOPE"; default = "filemail:///tmp/mails").EMAIL_FILE_PATH == "/tmp/mails"
         @test E.env_email("NOPE"; default = "smtps://h").EMAIL_PORT == 465
         @test_throws Juango.ImproperlyConfigured E.env_email("NOPE"; default = "pigeon://loft")
+        # without the `;`, a splatted NamedTuple is positional: a message saying where it goes; pairs work (#268)
+        err = try; configure!(DEBUG = settings.DEBUG, E.env_email("NOPE"; default = "consolemail://")...); nothing; catch e; e; end
+        @test err isa ArgumentError && occursin("configure!(; DEBUG = ...", err.msg)
+        old = settings.DEFAULT_FROM_EMAIL
+        try
+            configure!(:DEFAULT_FROM_EMAIL => "pairs@example.com"; DEBUG = settings.DEBUG)
+            @test settings.DEFAULT_FROM_EMAIL == "pairs@example.com"
+        finally
+            configure!(DEFAULT_FROM_EMAIL = old)
+        end
+        # the default middleware and the API's verbs come with `using Juango` (#264, #265)
+        @test SessionMiddleware === Juango.SessionMiddleware && AuthenticationMiddleware === Juango.AuthenticationMiddleware && post === Juango.post
     finally
         for (k, v) in saved
             v === nothing ? delete!(ENV, k) : (ENV[k] = v)

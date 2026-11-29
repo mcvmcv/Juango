@@ -319,6 +319,7 @@ function make_backend(alias, params)
 end
 
 const BACKEND_CACHE = Dict{String,Tuple{Any,TaskBackend}}()     # alias => (the TASKS entry it was made from, backend)
+const TASKS_SHORTHAND = Dict{Any,Any}()                          # TASKS = :name => the Dict it stands for
 """
     task_backends(alias = "default") -> TaskBackend
 
@@ -327,6 +328,11 @@ The backend TASKS names `alias` (made once per TASKS setting, as Django's `task_
 function task_backends(alias = DEFAULT_TASK_BACKEND_ALIAS)
     alias = string(alias)
     tasks = get(settings, :TASKS, Dict("default" => Dict("backend" => :immediate)))
+    # TASKS = :database: shorthand for Dict("default" => Dict("backend" => :database)) (one Dict per name, so the backend is kept, #269)
+    tasks isa Union{Symbol,AbstractString,Type} && (tasks = get!(() -> Dict("default" => Dict("backend" => tasks)), TASKS_SHORTHAND, tasks))
+    tasks isa AbstractDict ||
+        throw(ImproperlyConfigured("TASKS must be a backend (:immediate, :dummy, :database or a TaskBackend type) or a Dict of aliases, " *
+                                   "Dict(\"default\" => Dict(\"backend\" => :database)), not $(repr(tasks))"))
     haskey(tasks, alias) || throw(InvalidTaskBackend("The connection '$alias' doesn't exist."))
     params = tasks[alias]
     c = get(BACKEND_CACHE, alias, nothing)

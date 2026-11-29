@@ -64,8 +64,8 @@ function precompile_workload()
                    PASSWORD_ITERATIONS = 1, ALLOWED_HOSTS = ["testserver"], SECRET_KEY = "precompile")
         Admin.register_builtin!()                 # done by __init__ at load time
         migrate(verbose = false)
-        root = create_superuser("root", "precompile-pw")
-        create_user("ann", "precompile-pw"; email = "ann@example.com")
+        root = create_superuser("root"; password = "precompile-pw")
+        create_user("ann"; password = "precompile-pw", email = "ann@example.com")
 
         # ORM
         auto_pk_kind(:BigAutoField)

@@ -47,7 +47,7 @@ struct DadXViewCallable end
                                             path("xview/callable_object/", DadXViewCallable()), path("admin/", Admin.urls())]),
                        MIDDLEWARE = vcat(settings.MIDDLEWARE, [XViewMiddleware]))
             Juango.update_contenttypes!(); Juango.update_permissions!()
-            su = create_superuser("dad_super", "secret"); c = Client(); force_login!(c, get(User; id = su.id))
+            su = create_superuser("dad_super"; password = "secret"); c = Client(); force_login!(c, get(User; id = su.id))
             @testset "AdminDocViewTests" begin
                 r = get(c, "/admindocs/")                                                    # test_index
                 @test r.status == 200 && occursin("Documentation", text(r))
@@ -88,7 +88,7 @@ struct DadXViewCallable end
                 r = get(c, "/admindocs/models/project.doesnotexist/")                       # test_model_not_found
                 @test r.status == 404
                 # test_model_permission_denied, TestModelIndexView.test_model_index_with_model_permission
-                staff = create_user("dad_staff", "secret"; is_staff = true); sc = Client(); force_login!(sc, get(User; id = staff.id))
+                staff = create_user("dad_staff"; password = "secret", is_staff = true); sc = Client(); force_login!(sc, get(User; id = staff.id))
                 @test get(sc, "/admindocs/models/project.dadperson/").status == 403 && get(sc, "/admindocs/models/project.dadcompany/").status == 403
                 @test !occursin("project.dadperson/", text(get(sc, "/admindocs/models/")))
                 add!(staff.user_permissions, get(Juango.Permission; codename = "view_dadcompany"), get(Juango.Permission; codename = "change_dadperson"))

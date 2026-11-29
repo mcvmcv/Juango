@@ -183,7 +183,7 @@ dma_req(path = "/"; user = nothing) = (r = Request("GET", path); user === nothin
         end
 
         # test_log_actions
-        bill = create_user("dma_bill", "pw")
+        bill = create_user("dma_bill"; password = "pw")
         e = Juango.log_action!(bill, band, Juango.ADDITION, "[{\"added\": {}}]")
         f = first(order_by(filter(Juango.LogEntry; action_flag = Juango.ADDITION), "-id"))
         @test f.id == e.id && f.user_id == bill.id && f.object_id == string(band.id) && f.object_repr == "The Doors"
@@ -198,7 +198,7 @@ end
     port_block() do
         perm(code) = get(Permission; codename = code)
         function user_with(name, code)
-            u = create_user(name, "pw"); u.is_staff = true; save!(u)
+            u = create_user(name; password = "pw"); u.is_staff = true; save!(u)
             add!(u.user_permissions, perm(code))
             get(User; id = u.id)          # (a fresh object: permissions are cached per object)
         end

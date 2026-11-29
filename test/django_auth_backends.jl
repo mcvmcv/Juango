@@ -69,7 +69,7 @@ dab_req(u = nothing) = (r = get(RequestFactory(), "/"); r.session = Juango.Sessi
     mkperm(code) = create(Permission; name = code, content_type = ct, codename = code)
     try
         p1, p2, p3, pg = mkperm("dabp1"), mkperm("dabp2"), mkperm("dabp3"), mkperm("dabp_group")
-        u = create_user("dab_test", "test"; email = "test@example.com")
+        u = create_user("dab_test"; password = "test", email = "test@example.com")
         # BaseModelBackendTest.test_has_perm
         @test !has_perm(u, "auth.dabp1")
         u.is_staff = true; save!(u)
@@ -118,7 +118,7 @@ dab_req(u = nothing) = (r = get(RequestFactory(), "/"); r.session = Juango.Sessi
         u.is_active = true; save!(u)
         @test authenticate("dab_test", "test").id == u.id
         # test_get_all_superuser_permissions
-        su = create_superuser("dab_super", "test"; email = "s@example.com")
+        su = create_superuser("dab_super"; password = "test", email = "s@example.com")
         @test length(get_all_permissions(su)) == count(objects(Permission))
         # test_authentication_without_credentials
         @test authenticate(nothing; password = "test") === nothing && authenticate(nothing; username = "dab_test") === nothing
@@ -127,7 +127,7 @@ dab_req(u = nothing) = (r = get(RequestFactory(), "/"); r.session = Juango.Sessi
 
         # AllowAllUsersModelBackendTest: an inactive user logs in, still with no permissions
         override_settings(AUTHENTICATION_BACKENDS = Any[AllowAllUsersModelBackend()]) do
-            ina = create_user("dab_inactive", "test"; is_active = false)
+            ina = create_user("dab_inactive"; password = "test", is_active = false)
             add!(ina.user_permissions, p1)
             @test authenticate("dab_inactive", "test").id == ina.id                 # test_authenticate
             @test Juango.backend_get_user(AllowAllUsersModelBackend(), ina.id).id == ina.id   # test_get_user
@@ -135,7 +135,7 @@ dab_req(u = nothing) = (r = get(RequestFactory(), "/"); r.session = Juango.Sessi
         end
 
         # RowlevelBackendTest
-        u2 = create_user("dab_test2", "test"); u3 = create_user("dab_test3", "test")
+        u2 = create_user("dab_test2"; password = "test"); u3 = create_user("dab_test3"; password = "test")
         override_settings(AUTHENTICATION_BACKENDS = Any[ModelBackend(), DabRowlevelBackend()]) do
             o = DabTestObj()
             @test !has_perm(u, "perm"; obj = o) && has_perm(u2, "perm"; obj = o) && !has_perm(u2, "perm")   # test_has_perm
@@ -228,7 +228,7 @@ end
     dab_cleanup()
     try
         # NaturalKeysTestCase
-        staff = create_user("dab_staff", "pw")
+        staff = create_user("dab_staff"; password = "pw")
         @test natural_key(staff) == ("dab_staff",) && get_by_natural_key(User, "dab_staff").id == staff.id
         g = create(Group; name = "dab_group")
         @test natural_key(g) == ("dab_group",) && get_by_natural_key(Group, "dab_group").id == g.id
@@ -236,14 +236,14 @@ end
         @test natural_key(p) == ("add_user", "auth", "user") && get_by_natural_key(Permission, "add_user", "auth", "user").id == p.id
 
         # UserManagerTestCase
-        u = create_user("dab_user", "test"; email = "normal@DOMAIN.COM")
+        u = create_user("dab_user"; password = "test", email = "normal@DOMAIN.COM")
         @test u.email == "normal@domain.com" && u.username == "dab_user" && Juango.has_usable_password(u)   # test_create_user
         # (create_user validates the user, as Django's doesn't: the address with a space is checked on its own)
         @test Juango.normalize_email("email\\ with_whitespace@D.COM") == "email\\ with_whitespace@d.com"   # rfc3696
         @test create_user("dab_u3"; email = "normal@DOMAIN.COM", is_staff = true).is_staff        # test_create_user_is_staff
         @test_throws ArgumentError create_user("")                                                # test_empty_username
-        @test_throws ArgumentError create_superuser("dab_s1", "pw"; is_superuser = false)          # ..._on_false_is_superuser
-        @test_throws ArgumentError create_superuser("dab_s2", "pw"; is_staff = false)              # ..._on_false_is_staff
+        @test_throws ArgumentError create_superuser("dab_s1"; password = "pw", is_superuser = false)          # ..._on_false_is_superuser
+        @test_throws ArgumentError create_superuser("dab_s2"; password = "pw", is_staff = false)              # ..._on_false_is_staff
         @test Juango.normalize_email(nothing) == "" && Juango.normalize_email("") == "" &&
               Juango.normalize_email("foo@BAR.COM") == "foo@bar.com"                              # test_normalize_email
         @test Juango.normalize_email("email\\@with_at@D.COM") == "email\\@with_at@d.com"
@@ -281,13 +281,13 @@ end
 
         # UserWithPermTestCase
         perm = create(Permission; name = "dabp", content_type = get_for_model(Group), codename = "dabp")
-        with_p = create_user("dab_withperm", "pw"); add!(with_p.user_permissions, perm)
+        with_p = create_user("dab_withperm"; password = "pw"); add!(with_p.user_permissions, perm)
         grp = create(Group; name = "dab_permgroup"); add!(grp.permissions, perm)
-        in_grp = create_user("dab_ingroup", "pw"); add!(in_grp.groups, grp)
-        ina = create_user("dab_inactive", "pw"; is_active = false); add!(ina.user_permissions, perm)
-        su = create_superuser("dab_super", "pw")
-        ina_su = create_superuser("dab_inactsuper", "pw"; is_active = false)
-        charlie = create_user("dab_charlie", "pw"); charlie2 = create_user("dab_charlie2", "pw")
+        in_grp = create_user("dab_ingroup"; password = "pw"); add!(in_grp.groups, grp)
+        ina = create_user("dab_inactive"; password = "pw", is_active = false); add!(ina.user_permissions, perm)
+        su = create_superuser("dab_super"; password = "pw")
+        ina_su = create_superuser("dab_inactsuper"; password = "pw", is_active = false)
+        charlie = create_user("dab_charlie"; password = "pw"); charlie2 = create_user("dab_charlie2"; password = "pw")
         names(qs) = Set(u.username for u in qs if startswith(u.username, "dab"))
         @test names(with_perm("auth.dabp")) == Set(["dab_withperm", "dab_ingroup", "dab_super"])  # test_basic
         @test names(with_perm(perm)) == Set(["dab_withperm", "dab_ingroup", "dab_super"])
@@ -314,14 +314,14 @@ end
         end
 
         # test_basic: BasicTestCase
-        b = create_user("dab_testuser", "testpw"; email = "test@example.com")
+        b = create_user("dab_testuser"; password = "testpw", email = "test@example.com")
         @test check_password(b, "testpw") && !check_password(b, "bad") && b.email == "test@example.com"   # test_user
         Juango.set_unusable_password!(b)
         @test !check_password(b, "testpw") && !Juango.has_usable_password(b)
-        @test create_user("dab_noemail", "pw").email == ""                                        # test_user_no_email
+        @test create_user("dab_noemail"; password = "pw").email == ""                                        # test_user_no_email
         @test create_user("dab_jörg").username == "dab_jörg"                                      # test_unicode_username
         @test create_user("dab_Григорий").username == "dab_Григорий"
-        s = create_superuser("dab_super2", "pw"; email = "s@example.com")
+        s = create_superuser("dab_super2"; password = "pw", email = "s@example.com")
         @test s.is_superuser && s.is_staff && s.is_active                                          # test_superuser
         override_settings(AUTH_USER_MODEL = "thismodel.doesntexist") do
             @test_throws Juango.ImproperlyConfigured get_user_model()                                     # test_swappable_user_bad_setting
@@ -349,7 +349,7 @@ end
     lf(sender; credentials, kw...) = push!(events, (:failed, credentials))
     connect!(user_logged_in, li); connect!(user_logged_out, lo); connect!(user_login_failed, lf)
     try
-        u = create_user("dab_sig", "password")
+        u = create_user("dab_sig"; password = "password")
         @test authenticate("dab_sig", "bad") === nothing                                          # test_login_failed
         @test (:failed, Dict("username" => "dab_sig", "password" => "********************")) in events
         authenticate(nothing; username = "dab_sig", password = "bad", api_key = "k", signature = "s", other = 1)
@@ -409,7 +409,7 @@ end
             @test text(get(c, "/remote_user/"; headers = H("dab_knownuser2"))) == "user:dab_knownuser2"   # test_user_switch_forces_new_login
             @test text(get(c, "/remote_user/")) == "anon"                                         # test_header_disappears
             # a user logged in by another backend stays logged in without the header
-            create_user("dab_modeluser", "pw")
+            create_user("dab_modeluser"; password = "pw")
             c = Client(); force_login!(c, get(User; username = "dab_modeluser"); backend = ModelBackend())
             @test text(get(c, "/remote_user/")) == "user:dab_modeluser"
             ina = create_user("dab_inactive"; is_active = false)
@@ -455,7 +455,7 @@ end
     dab_cleanup()
     out() = IOBuffer()
     try
-        joe = create_user("dab_joe", "qwerty"; email = "joe@example.com")
+        joe = create_user("dab_joe"; password = "qwerty", email = "joe@example.com")
         # ChangepasswordManagementCommandTestCase
         o = out()
         r = call_command("changepassword", "dab_joe"; getpass = ["not qwerty", "not qwerty"], stdout = o)
@@ -476,7 +476,7 @@ end
             call_command("changepassword", "dab_joe"; getpass = ["1234567890", "1234567890", "abcdef1234", "abcdef1234"])   # (then a good one)
             @test check_password(dab_reload(joe), "abcdef1234")
         end
-        create_user("dab_Júlia", "pw")
+        create_user("dab_Júlia"; password = "pw")
         o = out()
         call_command("changepassword", "dab_Júlia"; getpass = ["n3w p4ss", "n3w p4ss"], stdout = o)           # ..._works_with_nonascii_output
         @test occursin("for user 'dab_Júlia'", String(take!(o)))

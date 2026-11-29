@@ -948,12 +948,12 @@ Base.@nospecializeinfer function clean_fields(@nospecialize(obj::Model); exclude
         !f.editable && (v === nothing || isempty(v)) && continue      # (a non-editable BinaryField: only its length)
         v === DB_DEFAULT && continue                  # the database supplies it
         # a blank field left empty isn't validated, as Django's clean_fields (clean() may fill it)
-        f.blank && (v === nothing || ((v isa AbstractString || v isa AbstractVector || v isa AbstractDict || v isa Tuple) && isempty(v))) && continue
+        f.blank && (v === nothing || ((v isa AbstractString || v isa AbstractVector || v isa AbstractDict || v isa Tuple || v isa FieldFile) && isempty(v))) && continue
         # (the model's own messages, as Django's Field.validate: a form says "This field is required.")
         if v === nothing && !f.null
             errors[f.name] = [field_message(f, "null", gettext("This field cannot be null."))]
             continue
-        elseif v isa AbstractString && isempty(v) && !f.blank
+        elseif (v isa AbstractString || v isa FieldFile) && isempty(v) && !f.blank
             errors[f.name] = [field_message(f, "blank", gettext("This field cannot be blank."))]
             continue
         end

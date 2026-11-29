@@ -252,8 +252,8 @@ default one is `Admin.site`; make others for, say, a staff area with fewer model
 
 `urls` adds site-wide views (`path("stats/", stats_view; name = "stats")`), behind the same
 login and permission checks, reversed as `"staff:stats"` (or `"admin:stats"` from its pages).
-`index_template`, `app_index_template`, `login_template`, `logout_template`: the site's own templates for
-those pages (Django's AdminSite attributes).
+`index_template`, `app_index_template`, `login_template`, `logout_template`, `password_change_template`,
+`password_change_done_template`: the site's own templates for those pages (Django's AdminSite attributes).
 """
 mutable struct AdminSite
     name::String
@@ -268,10 +268,13 @@ mutable struct AdminSite
 end
 AdminSite(name::AbstractString = "admin"; site_header = nothing, site_title = nothing, index_title = nothing,
           has_permission = nothing, urls = Any[], registry = Dict{String,ModelAdmin}(), order = String[],
-          index_template = nothing, app_index_template = nothing, login_template = nothing, logout_template = nothing) =
+          index_template = nothing, app_index_template = nothing, login_template = nothing, logout_template = nothing,
+          password_change_template = nothing, password_change_done_template = nothing) =
     AdminSite(String(name), registry, order, site_header, site_title, index_title, has_permission, collect(Any, urls),
               Dict{Symbol,Any}(k => v for (k, v) in (:index => index_template, :app_index => app_index_template,
-                                                    :login => login_template, :logout => logout_template) if v !== nothing))
+                                                    :login => login_template, :logout => logout_template,
+                                                    :password_change => password_change_template,
+                                                    :password_change_done => password_change_done_template) if v !== nothing))
 Base.show(io::IO, st::AdminSite) = print(io, "AdminSite(name='", st.name, "')")
 "The site's template for a page, else the admin's (a name or a list of names)."
 site_template(st::AdminSite, which::Symbol, default) = get(st.templates, which, default)
@@ -456,7 +459,7 @@ end
 model_admin(T::Type) = get_admin(modelmeta(T).app, model_name(T))
 
 function register_builtin!()
-    register_user_model!()
+    sync_user_admin!()
     is_registered(Juango.Group) || register!(Juango.Group; list_display = [:name], search_fields = [:name])
 end
 
@@ -464,16 +467,51 @@ end
     Admin.register_user_model!(T = get_user_model(); options...)
 
 Register a user model with the options Juango's `User` has (password hashing, search,
-filters). Done for the AUTH_USER_MODEL when the admin's URLs are built; call it yourself to
-change the options.
+filters). The admin does this for the AUTH_USER_MODEL by itself, and again when `configure!` changes
+AUTH_USER_MODEL (so `auth.User` doesn't stay registered when a project's settings, loaded after its URLs,
+name its own model, #242). Call it yourself to change the options.
 """
-function register_user_model!(T = Juango.get_user_model(); kw...)
+function register_user_model!(T = nothing; kw...)
+    # (given a model, it's the project's own choice; without one, the AUTH_USER_MODEL's, followed as settings change)
+    A = AUTO_USER_ADMIN[]
+    T === nothing ? (T = Juango.get_user_model(); AUTO_USER_ADMIN[] = T) : (OWN_USER_ADMIN[] = T)
     is_registered(T) && isempty(kw) && return
+    A !== nothing && A !== T && is_registered(A) && unregister!(A)
     T !== User && is_registered(User) && unregister!(User)
+    register_user_admin!(T; kw...)
+end
+register_user_admin!(T; kw...) =
     register!(T; list_display = [:username, :email, :first_name, :last_name, :is_staff],
               search_fields = [:username, :first_name, :last_name, :email],
               list_filter = [:is_staff, :is_superuser, :is_active], password_fields = [:password], password_change_page = true,
               add_form = (data, files) -> Juango.UserCreationForm(data), kw...)
+
+const AUTO_USER_ADMIN = Ref{Any}(nothing)      # the user model the admin registered by itself
+const OWN_USER_ADMIN = Ref{Any}(nothing)       # the one a project registered with register_user_model!(T)
+"""
+The default site's user admin for the current AUTH_USER_MODEL (or the model the project registered itself):
+registered if it isn't, and the one registered automatically before it (`auth.User`, before the settings
+named another model) unregistered (#242).
+"""
+function sync_user_admin!()
+    own = OWN_USER_ADMIN[]
+    T = own !== nothing && is_registered(own) ? own : Juango.get_user_model()
+    A = AUTO_USER_ADMIN[]
+    A !== nothing && A !== T && is_registered(A) && unregister!(A)
+    # (already registered, by an earlier sync or the precompile workload: it's still the automatic one, unless the project's)
+    is_registered(T) && (T === own || (AUTO_USER_ADMIN[] = T); return)
+    register_user_admin!(T)
+    AUTO_USER_ADMIN[] = T
+    nothing
+end
+# (configure!(AUTH_USER_MODEL = ...) after the admin's URLs were built: the admin follows it)
+function user_admin_setting_hook()
+    AUTO_USER_ADMIN[] === nothing && return
+    try
+        sync_user_admin!()
+    catch e
+        e isa Union{ArgumentError,KeyError,Juango.ImproperlyConfigured} || rethrow()     # (an app not loaded yet)
+    end
 end
 
 get_admin(app, model) = (ma = get(current_site().registry, string(app, ".", model), nothing);
@@ -518,7 +556,9 @@ function base_context(req, title)
     Dict{String,Any}(
         "title" => title, "site_header" => something(st.site_header, settings.SITE_NAME * " administration"),
         "site_title" => something(st.site_title, settings.SITE_NAME * " site admin"),
-        "models" => [opts(st.registry[s]) for s in visible_models(req)], "is_popup" => is_popup(req))
+        "models" => [opts(st.registry[s]) for s in visible_models(req)], "is_popup" => is_popup(req),
+        # (the user tools' "Change password" link, for a user who has a password, as Django's)
+        "has_usable_password" => req.user isa Juango.AbstractUser && Juango.has_usable_password(req.user))
 end
 
 # --- views -------------------------------------------------------------------------------------
@@ -568,6 +608,30 @@ function admin_login(req::Request)
 end
 "Whether the request's user may use this admin site."
 site_access(st, req) = st.has_permission === nothing ? req.user.is_staff : st.has_permission(req)
+
+"""
+The site's "Change password" page for the logged-in staff user (Django's `AdminSite.password_change`): the old
+password and the new one twice, in the admin's look; then `password_change_done` (#295).
+"""
+function admin_password_change(req::Request)
+    u = req.user
+    form = Juango.PasswordChangeForm(req.method == "POST" ? req.POST : nothing)
+    if req.method == "POST" && is_valid(form)
+        Juango.check_password(u, form.cleaned_data[:old_password]) ||
+            add_error!(form, :old_password, gettext("Your old password was entered incorrectly. Please enter it again."))
+        if isempty(form.errors) && Juango.check_new_password!(form, u)
+            Juango.set_password!(u, form.cleaned_data[:new_password1])
+            save!(u)
+            Juango.update_session_auth_hash!(req, u)
+            return Juango.HttpResponseRedirect(reverse_url("admin:password_change_done"))
+        end
+    end
+    ctx = merge!(base_context(req, gettext("Password change")), Dict{String,Any}("form" => form))
+    Juango.add_never_cache_headers!(render(req, site_template(current_site(), :password_change, "admin/password_change_form.html"), ctx))
+end
+admin_password_change_done(req::Request) =
+    Juango.add_never_cache_headers!(render(req, site_template(current_site(), :password_change_done, "admin/password_change_done.html"),
+                                           base_context(req, gettext("Password change successful"))))
 
 function admin_logout(req::Request)
     req.method == "POST" || return Juango.HttpResponseNotAllowed(["POST"])
@@ -2121,7 +2185,7 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
         "password_fields" => [Dict("name" => string(pf), "label" => uppercasefirst(string(pf))) for pf in pfs],
         "view_on_site" => adding ? nothing : view_on_site_url(ma, obj), "save_on_top" => option(ma, :save_on_top, false),
         "password_change" => adding || !option(ma, :password_change_page, false) ? nothing :
-            Dict("summary" => Juango.password_summary(obj), "url" => reverse_url("admin:password_change"; app = ma.app, model = ma.slug, id = admin_pk(obj))),
+            Dict("summary" => Juango.password_summary(obj), "url" => reverse_url("admin:user_password_change"; app = ma.app, model = ma.slug, id = admin_pk(obj))),
         # (the history, delete and close links keep the change list's filters, as Django's add_preserved_filters)
         "history_url" => adding ? nothing : reverse_url("admin:history"; app = ma.app, model = ma.slug, id = admin_pk(obj)) * keep_filters(req),
         "delete_url" => adding ? nothing : reverse_url("admin:delete"; app = ma.app, model = ma.slug, id = admin_pk(obj)) * keep_filters(req),
@@ -2523,7 +2587,7 @@ go through the site's login and permission checks.
 function urls(st::AdminSite = site)
     any(x -> x === st, CHECKED_SITES) || push!(CHECKED_SITES, st)
     Juango.require_app("admin", "Admin.urls()")
-    st === site && register_user_model!()
+    st === site && sync_user_admin!()
     s(v) = site_view(st, v)
     wrap(p) = Juango.wrap_view(p, s)
     custom = Any[path(ma.app * "/" * ma.slug * "/", include_urls([wrap(p) for p in ma.extra_urls])) for ma in values(st.registry) if !isempty(ma.extra_urls)]
@@ -2532,6 +2596,8 @@ function urls(st::AdminSite = site)
         path("", s(index); name = "index"),
         path("login/", site_view(st, admin_login; public = true); name = "login"),
         path("logout/", site_view(st, admin_logout; public = true); name = "logout"),
+        path("password_change/", s(admin_password_change); name = "password_change"),
+        path("password_change/done/", s(admin_password_change_done); name = "password_change_done"),
         path("r/<path:content_type_id>/<path:object_id>/", s(view_on_site_view); name = "view_on_site")],     # (any ids, as Django's)
         Any[wrap(p) for p in st.extra_urls], custom, Any[
         path("<slug:app>/", s(app_index); name = "app_list"),
@@ -2543,7 +2609,8 @@ function urls(st::AdminSite = site)
         path("<slug:app>/<slug:model>/<str:id>/change/", s(change_view); name = "change"),
         path("<slug:app>/<slug:model>/<str:id>/delete/", s(delete_view); name = "delete"),
         path("<slug:app>/<slug:model>/<str:id>/history/", s(history_view); name = "history"),
-        path("<slug:app>/<slug:model>/<str:id>/password/", s(password_change_view); name = "password_change"),
+        # (a user's password, set by another; admin:password_change is the site's own page for yours, as Django's)
+        path("<slug:app>/<slug:model>/<str:id>/password/", s(password_change_view); name = "user_password_change"),
         path("<slug:app>/<slug:model>/<str:id>/", s(object_redirect)),
     ]); namespace = st.name, app_name = "admin")
 end
@@ -2778,5 +2845,7 @@ end
 admin_check_issues() = reduce(vcat, (check_admin(ma) for st in unique(vcat([site], CHECKED_SITES)) for ma in values(st.registry));
                               init = Juango.CheckMessage[])
 Juango.register_check!(() -> Juango.is_installed("admin") ? admin_check_issues() : Juango.CheckMessage[]; tags = [:admin])
+
+push!(Juango.SETTINGS_CHANGED_HOOKS, user_admin_setting_hook)
 
 end # module Admin

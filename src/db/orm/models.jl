@@ -524,6 +524,7 @@ function default_value(f::Field)
         # (a file field's default names a stored file: FileField(default = "default.txt"))
         return f.kind in FILE_KINDS && v isa AbstractString ? file_from_db(f, v) : v
     end
+    f.kind in FILE_KINDS && return empty_file(f)          # (an empty FieldFile, not nothing, as Django's, #250)
     f.null && return nothing
     (f.kind in STRING_KINDS || f.kind === :filepath) && return ""
     f.kind === :bool && return false
@@ -661,7 +662,7 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     f = findfield(modelmeta(T), s)
     if f !== nothing && f.kind === :fk
         id = field_data(m, attname(f))
-        id === nothing && return nothing
+        id === nothing && (note_eager_use(T, s); return nothing)     # (a select_related on a NULL key was still read, #262)
         cache = (getfield(m, :_cache)::Dict{Symbol,Any})
         c = get(cache, s, nothing)
         (c !== nothing && target_value(f, c) == id) && (note_eager_use(T, s); return c)
@@ -743,7 +744,7 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
         pre === NOTFOUND || return pre
         return get(base_objects(table_parent(T)); id = data[:id])
     end
-    pre === NOTFOUND || return pre isa PrefetchedList ? pre.items : pre    # Prefetch(...; to_attr)
+    pre === NOTFOUND || return pre isa PrefetchedList ? (note_eager_use(T, s); pre.items) : pre    # Prefetch(...; to_attr)
     x = extra_value(m, s)
     x === NOTFOUND || return x                                             # instance_cache(obj)
     df = display_field(T, s)
@@ -800,6 +801,11 @@ Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::S
         else
             data[attname(f)] = v
         end
+        return v
+    end
+    # obj.image = nothing (or "") clears it: an empty FieldFile, as Django's descriptor; a name is a stored file (#250)
+    if f !== nothing && f.kind in FILE_KINDS && s === f.name && (v === nothing || v isa AbstractString)
+        data[attname(f)] = v === nothing ? empty_file(f) : file_from_db(f, v)
         return v
     end
     if f === nothing && s !== :id && (v isa Model || v === nothing)
