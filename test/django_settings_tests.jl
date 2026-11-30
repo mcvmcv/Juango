@@ -77,7 +77,8 @@ end
     @test !before && !is_overridden(:DST_ISO)
     @test !is_overridden(:ALLOWED_HOSTS) || haskey(Juango.SETTINGS, :ALLOWED_HOSTS)                    # test_override (before)
     @test is_overridden(:DATABASE)                                                                     # test_configure (set by the test setup)
-    @test !is_overridden(:SECURE_HSTS_PRELOAD)                                                         # (a default nobody set)
+    declare_settings!(:DST_DEFAULT_ONLY => 1)                                                          # (a default nobody set:
+    @test !is_overridden(:DST_DEFAULT_ONLY) && settings.DST_DEFAULT_ONLY == 1                          #  its own, as other files set Juango's)
     was = is_overridden(:ROOT_URLCONF)
     override_settings(ROOT_URLCONF = settings.ROOT_URLCONF) do                                         # (already set: still afterwards)
         @test is_overridden(:ROOT_URLCONF)

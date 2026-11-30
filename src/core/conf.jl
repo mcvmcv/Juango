@@ -229,12 +229,20 @@ function declare_settings!(names...)
     nothing
 end
 
+"""
+`string(x)` for a value of unknown type, with no call on an Any left in the caller's compiled code: a method some
+package adds (FixedPointNumbers' `reduce_first`, reached from InlineStrings' string functions) would otherwise
+invalidate it and everything that calls it, so it's compiled again on a project's first request (#319).
+"""
+anystring(@nospecialize x)::String = x isa String ? x : x isa Int ? string(x::Int) : x isa Symbol ? String(x::Symbol) :
+    x isa SubString{String} ? String(x) : Base.invokelatest(string, x)::String
+
 "Whether `k` is a setting Juango, an app or the project knows (`EXTRA_SETTINGS` entries ending in * are prefixes)."
 function is_known_setting(k::Symbol, defaults = default_settings())
     (haskey(defaults, k) || k in OPTIONAL_SETTINGS || haskey(DECLARED_SETTINGS, k)) && return true
-    s = string(k)
-    for e in get(SETTINGS, :EXTRA_SETTINGS, ())
-        e = string(e)
+    s = String(k)
+    for x in get(SETTINGS, :EXTRA_SETTINGS, ())
+        e = anystring(x)
         (endswith(e, '*') ? startswith(s, chop(e)) : s == e) && return true
     end
     false
@@ -376,13 +384,14 @@ struct SettingsProxy end
 "Read-only view of the current settings: `settings.DEBUG`, `settings.DATABASE`, ..."
 const settings = SettingsProxy()
 
+"A relative URL setting (\"static/\"), which goes under the script prefix."
+relative_url(v::String) = !isempty(v) && !startswith(v, "/") && !occursin("://", v)
 function Base.getproperty(::SettingsProxy, k::Symbol)
     v = get(SETTINGS, k, NO_SETTING)
     # (as Django's: an empty SECRET_KEY is refused where it's read)
     k === :SECRET_KEY && v isa AbstractString && isempty(v) && throw(ImproperlyConfigured("The SECRET_KEY setting must not be empty."))
     # a relative STATIC_URL or MEDIA_URL ("static/") is under the script prefix (Django's _add_script_prefix)
-    (k === :STATIC_URL || k === :MEDIA_URL) && v isa AbstractString && !isempty(v) && !startswith(v, "/") && !occursin("://", v) &&
-        return get_script_prefix() * v
+    (k === :STATIC_URL || k === :MEDIA_URL) && v isa String && relative_url(v) && return get_script_prefix() * v
     v === NO_SETTING || return v
     isempty(SETTINGS) && (merge!(SETTINGS, default_settings()); return getproperty(settings, k))
     d = get(DECLARED_SETTINGS, k, NO_SETTING)

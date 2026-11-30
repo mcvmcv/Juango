@@ -748,7 +748,7 @@ const REVERSE_FALLBACKS = Function[]
 url_repr(s::AbstractString) = "'" * replace(s, "\\" => "\\\\", "'" => "\\'") * "'"
 url_repr(x::Bool) = x ? "True" : "False"
 url_repr(::Nothing) = "None"
-url_repr(x) = string(x)
+url_repr(x) = anystring(x)
 url_tuple(xs) = "(" * join(map(url_repr, xs), ", ") * (length(xs) == 1 ? ",)" : ")")
 
 """
@@ -760,9 +760,18 @@ patterns. `query` (a Dict, pairs or a QueryDict) is added as the query string an
     reverse_url("article"; id=3)        # "/articles/3/"
     reverse_url("blog:post", 3)         # positional arguments also work
 """
-function reverse_url(name, args...; urlconf = current_urlconf(), query = nothing, fragment = nothing, current_app = nothing, kwargs...)
+reverse_url(name, args...; urlconf = current_urlconf(), query = nothing, fragment = nothing, current_app = nothing, kwargs...) =
+    reverse_url_(name, Any[a for a in args], Pair{Symbol,Any}[k => v for (k, v) in kwargs], urlconf, query, fragment, current_app)
+kwhas(kw::Vector{Pair{Symbol,Any}}, k) = any(p -> p.first === k, kw)
+kwget(kw::Vector{Pair{Symbol,Any}}, k) = (i = findfirst(p -> p.first === k, kw); i === nothing ? throw(KeyError(k)) : kw[i].second)
+kwpairs(kw) = Pair{Symbol,Any}[Symbol(k) => v for (k, v) in pairs(kw)]
+# (the work is in one method compiled once, with the arguments boxed: a 100-line body specialized on each call's
+# argument types and keyword names cost seconds of a project's first request, #319)
+Base.@nospecializeinfer function reverse_url_(@nospecialize(name), args::Vector{Any}, kw::Vector{Pair{Symbol,Any}},
+                                              @nospecialize(urlconf), @nospecialize(query), @nospecialize(fragment),
+                                              @nospecialize(current_app))
     name === nothing && throw(NoReverseMatch("Reverse for 'None' not found. 'None' is not a valid view function or pattern name."))
-    !isempty(args) && !isempty(kwargs) && throw(ArgumentError("Don't mix *args and **kwargs in call to reverse()!"))
+    !isempty(args) && !isempty(kw) && throw(ArgumentError("Don't mix *args and **kwargs in call to reverse()!"))
     fragment === nothing || fragment isa AbstractString || throw(ArgumentError("fragment must be a string, not $(typeof(fragment))"))
     idx, apps = lock(REVERSE_LOCK) do
         # (one index per language: translated routes reverse to the active language's)
@@ -786,38 +795,37 @@ function reverse_url(name, args...; urlconf = current_urlconf(), query = nothing
         end
     end
     entries = get(idx, name, nothing)
-    shown_name = name isa AbstractString ? name : string(name)
+    shown_name = name isa AbstractString ? name : anystring(name)
     if entries === nothing
         if name isa AbstractString
             for fb in REVERSE_FALLBACKS
-                r = fb(name, args, kwargs)
-                r === nothing || return reverse_url(r[1], r[2]...; urlconf = urlconf, query = query, fragment = fragment, current_app = current_app, r[3]...)
+                r = fb(name, args, Dict{Symbol,Any}(kw))
+                r === nothing || return reverse_url_(r[1], Any[a for a in r[2]], kwpairs(r[3]), urlconf, query, fragment, current_app)
             end
         end
         name isa AbstractString && nserr !== nothing && throw(NoReverseMatch(nserr))
         throw(NoReverseMatch("Reverse for '$shown_name' not found. '$shown_name' is not a valid view function or pattern name."))
     end
-    kw = kwargs                                   # (Base.Pairs: haskey, getindex and length, no Dict to build)
     for e in Iterators.reverse(entries)
         if !isempty(args)
             length(args) == length(e.params) || continue
         else
             # the kwargs are the parameters, give or take the pattern's defaults, and agree with the defaults (Django's rule)
-            all(k -> k in e.params || haskey(e.defaults, k), keys(kw)) || continue
-            all(p -> haskey(kw, p) || haskey(e.defaults, p), e.params) || continue
-            any(d -> haskey(kw, d.first) && kw[d.first] != d.second, e.defaults) && continue
+            all(p -> p.first in e.params || haskey(e.defaults, p.first), kw) || continue
+            all(p -> kwhas(kw, p) || haskey(e.defaults, p), e.params) || continue
+            any(d -> kwhas(kw, d.first) && kwget(kw, d.first) != d.second, e.defaults) && continue
         end
         text = Dict{Symbol,String}()
         ok = true
         for (i, p) in enumerate(e.params)
             conv = get(e.convs, p, nothing)
-            v = !isempty(args) ? args[i] : haskey(kw, p) ? kw[p] : e.defaults[p]
+            v = !isempty(args) ? args[i] : kwhas(kw, p) ? kwget(kw, p) : e.defaults[p]
             s = if conv === nothing
-                v isa Bool ? url_repr(v) : string(v)
+                v isa Bool ? url_repr(v) : anystring(v)
             else
                 c = CONVERTERS[conv]
                 t = try
-                    string(c.to_url(v))
+                    anystring(c.to_url(v))
                 catch err
                     no_match_error(err) || rethrow()
                     nothing                        # (the converter refuses the value: try the next pattern)
@@ -831,7 +839,7 @@ function reverse_url(name, args...; urlconf = current_urlconf(), query = nothing
         io = IOBuffer(sizehint = 64)
         write(io, '/')
         for x in e.pieces
-            print(io, x isa Symbol ? get(text, x, "") : x)
+            write(io, x isa Symbol ? get(text, x, "") : x::String)
         end
         url = String(take!(io))
         if occursin("\0lang", url)
@@ -863,7 +871,7 @@ const SCRIPT_PREFIX = Ref{Union{Nothing,String}}(nothing)
 What reversed URLs start with: "/" for a site at the root, "/app/" under FORCE_SCRIPT_NAME = "/app" (or
 what `set_script_prefix` set), as Django's.
 """
-get_script_prefix() = (p = SCRIPT_PREFIX[]; p !== nothing ? p : (s = script_name_setting(); s * "/"))
+get_script_prefix()::String = (p = SCRIPT_PREFIX[]; p !== nothing ? p : script_name_setting() * "/")
 "Set the script prefix (a trailing slash is added); `nothing` goes back to FORCE_SCRIPT_NAME's."
 set_script_prefix(p) = (SCRIPT_PREFIX[] = p === nothing ? nothing : (endswith(string(p), "/") ? string(p) : string(p) * "/"); nothing)
 "Run `f()` with the script prefix `prefix`, then put the previous one back (Django's override_script_prefix)."

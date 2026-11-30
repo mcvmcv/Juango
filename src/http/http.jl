@@ -314,8 +314,15 @@ end
 Base.propertynames(r::Request, private::Bool = false) = (fieldnames(Request)..., :FILES, :htmx, :site, :urlconf, :script_name, :path_info)
 
 "The sub-path the site is served under: FORCE_SCRIPT_NAME without its trailing slash (\"\" for none), as Django's get_script_name."
-script_name_setting() = (s = get(settings, :FORCE_SCRIPT_NAME, nothing); s === nothing ? "" : String(rstrip(string(s), '/')))
-request_script_name(r::Request) = get(getfield(r, :meta), :script_name, script_name_setting())
+# (concretely typed, no call on an Any: getproperty(::SettingsProxy) and Request's reach these, and a call on an Any
+# would have them invalidated, and all their callers recompiled, by any project's `Base.string` or `isempty` method, #319)
+function script_name_setting()::String
+    s = get(settings, :FORCE_SCRIPT_NAME, nothing)
+    s === nothing && return ""
+    str = s isa String ? s : s isa SubString{String} ? String(s) : Base.invokelatest(string, s)::String
+    String(rstrip(str, '/'))
+end
+request_script_name(r::Request)::String = (s = get(getfield(r, :meta), :script_name, nothing); s isa String ? s : script_name_setting())
 """
     req.path_info
 
