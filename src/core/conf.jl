@@ -210,7 +210,7 @@ end
 "Settings Juango reads that have no default (it looks them up with `get(settings, ...)`)."
 const OPTIONAL_SETTINGS = Set([:AUTHENTICATION_BACKENDS, :AUTH_PASSWORD_VALIDATORS, :AUTH_USER_MODEL, :DATABASES,
     :FILE_UPLOAD_HANDLERS, :FIXTURE_DIRS, :FORM_RENDERER, :LOGGING, :PASSWORD_HASHERS, :STATICFILES_FINDERS,
-    :STATICFILES_STORAGE, :STORAGES, :TASKS, :EXTRA_SETTINGS])
+    :STATICFILES_STORAGE, :STORAGES, :TASKS, :EXTRA_SETTINGS, :PDF_ENGINE, :PDF_TIMEOUT])
 "Settings declared by apps and libraries (`declare_settings!`, `App(...; settings = ...)`): name => default."
 const DECLARED_SETTINGS = Dict{Symbol,Any}()
 

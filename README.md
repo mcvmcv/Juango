@@ -1391,6 +1391,25 @@ r = docx_to_html(data; style_map = Dict("Code Block" => "pre"),
 
 You get paragraphs, headings (Heading 1-6, Title and Subtitle, by style name), bulleted and numbered lists nested by level, bold, italic, underline, strikethrough, superscript and subscript, line breaks, links (unsafe schemes dropped), tables with merged cells, and pictures with their alt text (inline as data URIs by default, or `images = nothing`). Tracked deletions are left out, and so are fonts, colours and sizes. A paragraph style it doesn't know becomes `<p>`, with a note in `messages`. Text is escaped. Store the HTML as it is, or pass it through `sanitize_html` with your own allow-list.
 
+#### Printable pages as PDF: html_to_pdf and PDFResponse
+
+Julia has no HTML/CSS-to-PDF renderer, so, as django-weasyprint and django-wkhtmltopdf do, Juango runs one
+that's installed: WeasyPrint, headless Chromium (or Chrome) or wkhtmltopdf. `PDF_ENGINE` (default `:auto`, the
+first one found) picks it: an engine's name, a path, `engine => path`, or a function `html -> bytes`.
+
+```julia
+label(req; id) = PDFResponse(req, "plates/label.html", Dict("plate" => get(Plate; id = id));
+                             filename = "plate-$id.pdf", page_size = "62mm 29mm", margin = "2mm")
+report(req) = PDFResponse(req, "report.html", ctx; as_attachment = true, page_size = "A4", landscape = true)
+bytes = html_to_pdf("<h1>Setup sheet</h1>"; base_url = "file:///srv/site/static/")
+```
+
+`page_size`, `landscape` and `margin` become an `@page` rule (a stylesheet can set its own). A page rendered
+from a template has no address, so give relative links a `base_url` (`build_absolute_uri(req, "/")`), or
+inline the CSS and images. The renderer fetches what the page links to: pass user HTML through
+`sanitize_html` first. It's killed after `PDF_TIMEOUT` seconds (60), and a failure raises `PDFError` with its
+message.
+
 #### humanize
 
 `{% load humanize %}` adds `intcomma` (`1,234,567`, with the active language's separator), `intword` (`1.2 million`), `apnumber` (`four`), `ordinal` (`22nd`), `naturalday` (`today`, `yesterday`, `tomorrow`, else the date) and `naturaltime` (`3 minutes ago`, `an hour from now`).
