@@ -90,7 +90,9 @@ export recording, recorded, undo_recorded!, undo_problem, UndoProblem, not_recor
        read_table, parse_csv, read_xlsx, excel_date, has_errors, ImportResult, API, route!, add_router!, api_urls, ModelSchema, openapi_schema,
        paginate_api, api_key_auth, bearer_auth, session_auth, ModelSerializer, ModelViewSet, ReadOnlyModelViewSet, add_viewset!, action!,
        BasePermission, AllowAny, IsAuthenticated, IsAdminUser, IsAuthenticatedOrReadOnly, DjangoModelPermissions,
-       DjangoModelPermissionsOrAnonReadOnly, has_permission, has_object_permission, PageNumberPagination, LimitOffsetPagination, get_object_or_404, get_list_or_404, TemplateView, RedirectView, ListView,
+       DjangoModelPermissionsOrAnonReadOnly, has_permission, has_object_permission, PageNumberPagination, LimitOffsetPagination,
+       CursorPagination, APIException, BaseThrottle, AnonRateThrottle, UserRateThrottle, ScopedRateThrottle, throttle_wait, AuthToken,
+       get_or_create_token, token_auth, obtain_auth_token, get_object_or_404, get_list_or_404, TemplateView, RedirectView, ListView,
        DetailView, CreateView, UpdateView, DeleteView, FormView, ArchiveIndexView, YearArchiveView,
        MonthArchiveView, DayArchiveView, DateDetailView, WeekArchiveView, TodayArchiveView, ViewCall, default_hook, Paginator, page, get_page, validate_number, get_elided_page_range, InvalidPage, PageNotAnInteger, EmptyPage,
        require_http_methods, require_GET, require_POST, require_safe, csrf_exempt, non_atomic_requests, get_csrf_token,
@@ -207,7 +209,7 @@ export env, read_env, env_db, env_cache, env_email
 end
 
 module Testing
-using ..Juango: Client, RequestFactory, request, post, put, patch, delete, head, options, trace, force_login!, text, outbox, rollback_after,
+using ..Juango: Client, RequestFactory, request, post, put, patch, delete, head, options, trace, force_login!, force_authenticate!, text, outbox, rollback_after,
     capture_on_commit_callbacks, with_live_server, live_server_url, override_settings, modify_settings, assert_contains,
     assert_not_contains, assert_redirects, assert_template_used, assert_template_not_used,
     assert_num_queries, assert_form_error, count_queries, dummy_results, assert_htmx,
@@ -215,7 +217,7 @@ using ..Juango: Client, RequestFactory, request, post, put, patch, delete, head,
     assert_html_equal, assert_html_not_equal, assert_in_html, assert_not_in_html, assert_json_equal, assert_json_not_equal,
     assert_queryset_equal, assert_formset_error, assert_field_output, assert_matches_snapshot, RedirectCycleError, redirect_chain,
     serialized_rollback, serialize_database, deserialize_database!, json
-export Client, RequestFactory, request, post, put, patch, delete, head, options, trace, force_login!, text, outbox, rollback_after,
+export Client, RequestFactory, request, post, put, patch, delete, head, options, trace, force_login!, force_authenticate!, text, outbox, rollback_after,
     capture_on_commit_callbacks, with_live_server, live_server_url, override_settings, modify_settings, assert_contains,
     assert_not_contains, assert_redirects, assert_template_used, assert_template_not_used,
     assert_num_queries, assert_form_error, count_queries, dummy_results, assert_htmx,

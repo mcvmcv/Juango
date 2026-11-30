@@ -298,7 +298,10 @@ api_error_response(errs::Vector{APIError}) =
 
 function run_route(api::API, rt::APIRoute, req::Request, pathvals)
     auth = rt.auth === :inherit ? api.auth : rt.auth
-    if auth !== nothing && auth !== false
+    forced = get(req.meta, :force_auth, nothing)
+    if forced !== nothing
+        req.meta[:api_auth] = forced          # (the test client's force_authenticate!)
+    elseif auth !== nothing && auth !== false
         who = auth(req)
         (who === nothing || who === false) && return JsonResponse(Dict("detail" => "Not authenticated"); status = 401)
         req.meta[:api_auth] = who

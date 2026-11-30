@@ -20,12 +20,13 @@ mutable struct Client
     host::String
     default_headers::Dict{String,String}
     raise_request_exception::Bool
+    forced_auth::Any
 end
 function Client(; enforce_csrf = false, host = "testserver", headers = Dict{String,String}(), raise_request_exception::Bool = false)
     # tests shouldn't send real mail, or print it: like Django's test runner, collect it in `Juango.outbox`
     # (a project's `debug ? :console : :smtp` too, #254; manage.jl test sets :locmem for any backend)
     settings.EMAIL_BACKEND in (:smtp, :console) && configure!(EMAIL_BACKEND = :locmem)
-    Client(Dict{String,String}(), enforce_csrf, host, Dict{String,String}(string(k) => string(v) for (k, v) in headers), raise_request_exception)
+    Client(Dict{String,String}(), enforce_csrf, host, Dict{String,String}(string(k) => string(v) for (k, v) in headers), raise_request_exception, nothing)
 end
 # c.session: the session of the client's cookie, or a new saved one whose cookie the client now has (Django's)
 function Base.getproperty(c::Client, s::Symbol)
@@ -124,6 +125,7 @@ function request(c::Client, method::AbstractString, target::AbstractString; data
     secure && (req.meta[:secure] = true)          # (Django's secure=True: an HTTPS request)
     c.raise_request_exception && (req.meta[:raise_request_exception] = true)
     c.enforce_csrf || (req.meta[:dont_enforce_csrf] = true)
+    c.forced_auth === nothing || (req.meta[:force_auth] = c.forced_auth)
     resp = handle_request(req)
     # a stream of known length (FileResponse) is read now, so resp.body has it; endless ones
     # (server-sent events) stay streams until text(r) or consume_stream!(r)
@@ -224,6 +226,14 @@ function force_login!(c::Client, u::AbstractUser; backend = nothing)
     c.cookies[settings.SESSION_COOKIE_NAME] = s.key
     u
 end
+
+"""
+    force_authenticate!(c, user)      # the typed API's routes see `user`, whatever their `auth`
+    force_authenticate!(c, nothing)   # back to authenticating
+
+DRF's APIClient.force_authenticate: skip the API's authentication (token, key) in tests.
+"""
+force_authenticate!(c::Client, @nospecialize(user)) = (c.forced_auth = user; user)
 
 "Authenticate with username/password and log the client in. Returns `true` on success."
 function login!(c::Client; username, password)

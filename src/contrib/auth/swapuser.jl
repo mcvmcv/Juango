@@ -48,7 +48,7 @@ function swap_user_model(new; dry_run::Bool = false, log = println)
     moves = Tuple{Table,Table,String}[]
     keep = Set(vcat([otab, ntab], [modelmeta(through_model(f)).table for f in modelmeta(Old).m2m]))   # (the old links stay as they were)
     for (tname, t) in models_state()
-        tname in keep && continue
+        (tname in keep || !table_exists(b, tname)) && continue          # (an app that isn't installed has no table)
         changed = false
         old_t, new_t = copy(t), copy(t)
         for (i, c) in enumerate(t.columns)

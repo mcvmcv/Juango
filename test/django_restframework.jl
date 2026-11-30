@@ -222,3 +222,154 @@ end
         end
     end
 end
+
+"A throttle of one's own: only requests with a header get through."
+struct DrfNeedsHeader <: BaseThrottle end
+Juango.throttle_wait(::DrfNeedsHeader, req, view) = Juango.header(req, "x-pass", nothing) === nothing ? 7 : nothing
+
+@testset "REST framework: filters, throttles, cursor pagination, exceptions, parsers" begin
+    port_block() do
+        pa = create(DrfPlate; name = "Alpha", slug = "fa"); pb = create(DrfPlate; name = "Beta", slug = "fb")
+        for (n, p, v, note) in (("s1", pa, "3", "red apple"), ("s2", pa, "1", "green pear"), ("s3", pb, "2", "red cherry"), ("s4", pb, "5", "yellow"))
+            create(DrfSample; name = n, plate = p, volume = Decimal(v), note = note)
+        end
+        S = ModelSerializer(DrfSample; fields = [:id, :name, :volume, :plate, :note])
+        vs = ModelViewSet(DrfSample; serializer = S, search_fields = [:note, "plate__name", "=name"],
+                          ordering_fields = [:name, :volume], ordering = "-name", filterset_fields = [:plate])
+        action!(vs, "boom") do req
+            throw(APIException(409, "Busy."; headers = ["X-Why" => "busy"]))
+        end
+        action!(vs, "check"; methods = ["POST"]) do req
+            ser = S(; data = Juango.drf_body(req, S), request = req)
+            is_valid(ser; raise_exception = true)
+            Dict("ok" => true)
+        end
+        action!(vs, "gated"; throttles = [DrfNeedsHeader()]) do req
+            Dict("ok" => true)
+        end
+        thr = ModelViewSet(DrfSample; serializer = S, actions = [:list],
+                           throttles = [AnonRateThrottle("2/min"), UserRateThrottle("3/min")])
+        cur = ModelViewSet(DrfSample; serializer = S, actions = [:list], pagination = CursorPagination(page_size = 2, ordering = "-volume"))
+        curid = ModelViewSet(DrfSample; serializer = S, actions = [:list], pagination = CursorPagination(page_size = 3, ordering = "id"))
+        api = API(title = "Filters")
+        add_viewset!(api, "samples", vs); add_viewset!(api, "thr", thr); add_viewset!(api, "cur", cur); add_viewset!(api, "curid", curid)
+        override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
+            c = Client()
+            names(u) = [d["name"] for d in drf_json(get(c, u))]
+            # SearchFilter: every term matches some field; "=" exact
+            @test sort(names("/api/samples?search=red")) == ["s1", "s3"]
+            @test names("/api/samples?search=red+alpha") == ["s1"]
+            @test sort(names("/api/samples?search=beta")) == ["s3", "s4"]
+            @test names("/api/samples?search=s2") == ["s2"] && isempty(names("/api/samples?search=s"))
+            # OrderingFilter: the default, a chosen field, several, and fields not allowed ignored
+            @test names("/api/samples") == ["s4", "s3", "s2", "s1"]
+            @test names("/api/samples?ordering=volume") == ["s2", "s3", "s1", "s4"]
+            @test names("/api/samples?ordering=-volume,name") == ["s4", "s1", "s3", "s2"]
+            @test names("/api/samples?ordering=note") == ["s4", "s3", "s2", "s1"]
+            # DjangoFilterBackend: exact matches, and a bad value is 400
+            @test names("/api/samples?plate=$(pa.id)&ordering=name") == ["s1", "s2"]
+            r = get(c, "/api/samples?plate=999999")
+            @test r.status == 400 && haskey(drf_json(r), "plate")
+            # the filters narrow the object routes too
+            s1 = get(DrfSample; name = "s1")
+            @test get(c, "/api/samples/$(s1.id)?plate=$(pb.id)").status == 404
+            @test get(c, "/api/samples/$(s1.id)?plate=$(pa.id)").status == 200
+            # exceptions: APIException with its headers, a ValidationError as 400, a parse error, an unsupported type
+            r = get(c, "/api/samples/boom")
+            @test r.status == 409 && drf_json(r) == Dict("detail" => "Busy.") && getheader(r, "X-Why") == "busy"
+            r = jpost(c, "/api/samples/check", Dict("name" => "x"))
+            @test r.status == 400 && drf_json(r)["plate"] == ["This field is required."]
+            r = post(c, "/api/samples", "{nope"; content_type = "application/json")
+            @test r.status == 400 && drf_json(r)["detail"] == "JSON parse error."
+            r = post(c, "/api/samples", "name=x"; content_type = "text/plain")
+            @test r.status == 415 && drf_json(r)["detail"] == "Unsupported media type \"text/plain\" in request."
+            # a form body (FormParser) creates as JSON does
+            r = post(c, "/api/samples", Dict("name" => "s5", "plate" => string(pb.id), "volume" => "4.5"))
+            @test r.status == 201 && drf_json(r)["volume"] == "4.50" && drf_json(r)["plate"] == pb.id
+            delete!(get(DrfSample; name = "s5"))
+            # throttles: anonymous by address, users by id; Retry-After; one of one's own
+            h = Dict("X-Forwarded-For" => "10.9.$(rand(1:250)).$(rand(1:250))")
+            @test get(c, "/api/thr"; headers = h).status == 200 && get(c, "/api/thr"; headers = h).status == 200
+            r = get(c, "/api/thr"; headers = h)
+            @test r.status == 429 && parse(Int, getheader(r, "Retry-After")) in 59:60 &&
+                  occursin(r"^Request was throttled. Expected available in \d+ seconds.$", drf_json(r)["detail"])
+            u = create_user("drf_thr_$(rand(1000:9999))"; password = "pw12345")
+            cu = Client(); force_login!(cu, get(User; id = u.id))
+            @test [get(cu, "/api/thr"; headers = h).status for _ in 1:4] == [200, 200, 200, 429]
+            r = get(c, "/api/samples/gated")
+            @test r.status == 429 && getheader(r, "Retry-After") == "7" && drf_json(r)["detail"] == "Request was throttled. Expected available in 7 seconds."
+            @test get(c, "/api/samples/gated"; headers = Dict("X-Pass" => "1")).status == 200
+            # CursorPagination: no count, next and previous cursors, and pages that stay put
+            p1 = drf_json(get(c, "/api/cur"))
+            @test !haskey(p1, "count") && [d["name"] for d in p1["results"]] == ["s4", "s1"] && p1["previous"] === nothing
+            nxt = p1["next"]
+            @test startswith(nxt, "http://testserver/api/cur?cursor=")
+            create(DrfSample; name = "s9", plate = pa, volume = dec"9")                    # (added before the page we're on)
+            p2 = drf_json(get(c, replace(nxt, "http://testserver" => "")))
+            @test [d["name"] for d in p2["results"]] == ["s3", "s2"] && p2["next"] === nothing && p2["previous"] !== nothing
+            back = drf_json(get(c, replace(p2["previous"], "http://testserver" => "")))
+            @test [d["name"] for d in back["results"]] == ["s4", "s1"] && back["previous"] !== nothing && back["next"] !== nothing
+            @test get(c, "/api/cur?cursor=bogus").status == 404 && drf_json(get(c, "/api/cur?cursor=bogus"))["detail"] == "Invalid cursor"
+            q1 = drf_json(get(c, "/api/curid"))
+            @test [d["name"] for d in q1["results"]] == ["s1", "s2", "s3"]
+            q2 = drf_json(get(c, replace(q1["next"], "http://testserver" => "")))
+            @test [d["name"] for d in q2["results"]] == ["s4", "s9"] && q2["next"] === nothing
+        end
+        # force_authenticate!: the API's own authentication is skipped
+        api2 = API(title = "Keys"; auth = api_key_auth(k -> nothing))
+        add_viewset!(api2, "samples", ModelViewSet(DrfSample; serializer = S, permissions = [IsAdminUser()], actions = [:list]))
+        override_settings(ROOT_URLCONF = [path("api/", api_urls(api2))]) do
+            c = Client()
+            @test get(c, "/api/samples").status == 401
+            force_authenticate!(c, root_user())
+            @test get(c, "/api/samples").status == 200
+            force_authenticate!(c, nothing)
+            @test get(c, "/api/samples").status == 401
+        end
+    end
+end
+
+@testset "REST framework: token authentication (authtoken)" begin
+    old_apps = settings.INSTALLED_APPS
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.authtoken"]))
+    try
+        migrate(verbose = false)
+        u = create_user("drf_tok"; password = "tok-pass-1")
+        S = ModelSerializer(DrfPlate; fields = [:id, :name])
+        api = API(title = "Tokens"; auth = token_auth)
+        add_viewset!(api, "plates", ReadOnlyModelViewSet(DrfPlate; serializer = S, permissions = [IsAuthenticated()]))
+        override_settings(ROOT_URLCONF = [path("api/", api_urls(api)), path("api-token-auth/", obtain_auth_token)]) do
+            c = Client(; enforce_csrf = true)
+            r = jpost(c, "/api-token-auth/", Dict("username" => "drf_tok", "password" => "wrong"))
+            @test r.status == 400 && drf_json(r)["non_field_errors"] == ["Unable to log in with provided credentials."]
+            r = jpost(c, "/api-token-auth/", Dict("username" => "drf_tok"))
+            @test r.status == 400 && drf_json(r)["password"] == ["This field is required."]
+            r = post(c, "/api-token-auth/", Dict("username" => "drf_tok", "password" => "tok-pass-1"))     # (a form, CSRF-exempt)
+            @test r.status == 200
+            key = drf_json(r)["token"]
+            @test occursin(r"^[0-9a-f]{40}$", key) && get_or_create_token(get(User; id = u.id)).key == key
+            @test drf_json(jpost(c, "/api-token-auth/", Dict("username" => "drf_tok", "password" => "tok-pass-1")))["token"] == key
+            @test get(c, "/api/plates").status == 401
+            @test get(c, "/api/plates"; headers = Dict("Authorization" => "Token $key")).status == 200
+            @test get(c, "/api/plates"; headers = Dict("Authorization" => "Token nope")).status == 401
+            @test get(c, "/api/plates"; headers = Dict("Authorization" => "Bearer $key")).status == 401
+            api_b = API(title = "Bearer"; auth = token_auth("Bearer"))
+            add_viewset!(api_b, "plates", ReadOnlyModelViewSet(DrfPlate; serializer = S))
+            override_settings(ROOT_URLCONF = [path("b/", api_urls(api_b))]) do
+                @test get(c, "/b/plates"; headers = Dict("Authorization" => "Bearer $key")).status == 200
+            end
+            uu = get(User; id = u.id); uu.is_active = false; save!(uu)
+            @test get(c, "/api/plates"; headers = Dict("Authorization" => "Token $key")).status == 401
+            # manage.jl drf_create_token, and --reset
+            io = IOBuffer(); call_command("drf_create_token", "drf_tok"; stdout = io)
+            @test occursin("Generated token $key for user drf_tok", String(take!(io)))
+            call_command("drf_create_token", "drf_tok", "--reset"; stdout = io)
+            out = String(take!(io))
+            @test occursin("Generated token", out) && !occursin(key, out) && count(objects(AuthToken)) == 1
+            @test_throws CommandError call_command("drf_create_token", "nobody_here")
+        end
+    finally
+        delete!(objects(AuthToken))
+        configure!(INSTALLED_APPS = old_apps)
+    end
+end
