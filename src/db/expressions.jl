@@ -1071,7 +1071,18 @@ function expr_condition(c::SQLCompiler, q::Q)
     end
 end
 
+# Inside an aggregate everything is aggregated: compiled for a HAVING condition (filter(qs; n__gt = 0)), its
+# filter's and argument's columns aren't the condition's to group by (#316)
 function compile_expr(c::SQLCompiler, e::Aggregate)
+    having = c.having
+    c.having = false
+    try
+        compile_aggregate_expr(c, e)
+    finally
+        c.having = having
+    end
+end
+function compile_aggregate_expr(c::SQLCompiler, e::Aggregate)
     if is_stat_aggregate(e)
         sql, ps = compile_stat_aggregate(c, e)
         if e.default !== nothing

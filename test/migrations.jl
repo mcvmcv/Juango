@@ -1372,6 +1372,13 @@ end
         @test occursin("AlterField(\"$xt\", Column(\"$xfk\"", f3) && occursin("references = \"$yt\"", f3) &&
               occursin("(\"$y\", \"0001", f3) && dirname(paths[3]) == dirname(paths[1])
         @test isempty(quiet(() -> Juango.Migrations.makemigrations_apps(["migcyca", "migcycb"]; questioner = _ -> false)))
+        # one "No changes detected" for the run, naming the apps only when they were named (#315)
+        cap(f) = mktemp() do path, io
+            redirect_stdout(f, io); flush(io); read(path, String)
+        end
+        @test cap(() -> Juango.Migrations.makemigrations_apps(["migcyca", "migcycb"]; questioner = _ -> false)) == "No changes detected\n"
+        @test cap(() -> Juango.Migrations.makemigrations_apps(["migcyca", "migcycb"]; named = true, questioner = _ -> false)) ==
+              "No changes detected in apps 'migcyca', 'migcycb'\n"
         quiet(() -> migrate())                                                  # PostgreSQL and MySQL create the constraints
         p = create(CyPart; name = "gear")
         m = create(CyMachine; name = "lathe", default_part = p)

@@ -441,6 +441,9 @@ end
     @test [a.name for a in order_by(annotate(exau; total = Coalesce(Sum(:articles__views), Value(0))), "-total")] == ["Ex A", "Ex B", "Ex C"]
     rows = collect(order_by(annotate(exau; pub = Count(:articles; filter = Q(articles__published = true))), "name"))
     @test [r.pub for r in rows] == [1, 1, 0]
+    # a HAVING on an aggregate with a filter: the filter's columns aren't grouped by, the groups stay whole (#316)
+    q = order_by(filter(annotate(exau; nv = Count(:articles; filter = Q(articles__views__gte = 1))); nv__gt = 0), "-nv", "name")
+    @test !occursin("views", match(r"GROUP BY (.*?) HAVING", sel(q))[1]) && [(a.name, a.nv) for a in q] == [("Ex A", 2), ("Ex B", 1)]
     rows = collect(order_by(annotate(exau; n = Count(:articles), mx = Max(:articles__views)), "name"))
     @test [(r.n, r.mx) for r in rows] == [(2, 30), (1, 5), (0, nothing)]
     @test [a.name for a in annotate(exau; n = Count(:articles)) |> filter(n = 0)] == ["Ex C"]

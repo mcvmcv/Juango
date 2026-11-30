@@ -209,10 +209,17 @@ const DEFERRED_APPS = Ref(Set{String}())
 `makemigrations` for several apps: in dependency order, then once more for apps that had to
 leave out foreign keys to another of the apps (a cycle), now that those apps have migrations.
 """
-function makemigrations_apps(apps; dry_run = false, check = false, kw...)
+function makemigrations_apps(apps; dry_run = false, check = false, named::Bool = false, verbose::Bool = true, kw...)
     DEFERRED_APPS[] = Set{String}()
     order = app_order(apps)
-    paths = reduce(vcat, [makemigrations(; app = a, dry_run = dry_run, check = check, kw...) for a in order]; init = String[])
+    # (one "No changes detected" for the whole run, as Django's, and only when no app had any: #315)
+    paths = reduce(vcat, [makemigrations(; app = a, dry_run = dry_run, check = check, verbose = verbose, report_unchanged = false, kw...)
+                          for a in order]; init = String[])
+    if isempty(paths) && verbose && !get(kw, :merge, false) && !get(kw, :update, false)
+        shown = [string(a) for a in apps if string(a) != "project"]
+        println(!named || isempty(shown) ? "No changes detected" :
+                length(shown) == 1 ? "No changes detected in app '$(only(shown))'" : "No changes detected in apps '$(join(shown, "', '"))'")
+    end
     again = [a for a in order if a in DEFERRED_APPS[]]
     (dry_run || check || isempty(again)) && return paths
     DEFERRED_APPS[] = Set{String}()
@@ -229,7 +236,7 @@ would-be paths without writing). `merge=true` writes a merge migration for confl
 branches. `empty=true` writes a migration with no operations, for `RunSQL`/`RunJulia`.
 """
 function makemigrations(; app = "project", name = nothing, empty = false, merge = false, dry_run = false,
-                        check = false, update = false, questioner = ask, verbose = true)
+                        check = false, update = false, questioner = ask, verbose = true, report_unchanged::Bool = true)
     log(msg) = verbose && println(msg)
     app = string(app)
     g = build_graph(unique(vcat(migrated_apps(), [app])))
@@ -250,7 +257,7 @@ function makemigrations(; app = "project", name = nothing, empty = false, merge 
     end
     DEFERRED_APPS[] = isempty(deferred) ? DEFERRED_APPS[] : push!(DEFERRED_APPS[], app)
     if isempty(ops) && !empty
-        log("No changes detected" * (app == "project" ? "" : " in app '$app'"))
+        report_unchanged && log("No changes detected" * (app == "project" ? "" : " in app '$app'"))
         return String[]
     end
     initial = isempty(leaves)

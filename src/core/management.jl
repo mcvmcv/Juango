@@ -514,7 +514,8 @@ function cmd_makemigrations(args)
     q = haskey(flags, "noinput") || haskey(flags, "no-input") ? (_ -> false) : Migrations.ask
     kw = (name = get(flags, "name", nothing), empty = haskey(flags, "empty"), merge = haskey(flags, "merge"),
           dry_run = haskey(flags, "dry-run"), check = haskey(flags, "check"), update = haskey(flags, "update"), questioner = q)
-    paths = length(apps) > 1 ? Migrations.makemigrations_apps(apps; kw...) : makemigrations(; app = only(apps), kw...)
+    paths = length(apps) > 1 ? Migrations.makemigrations_apps(apps; named = !isempty(pos) || haskey(flags, "app"), kw...) :
+            makemigrations(; app = only(apps), kw...)
     haskey(flags, "check") && !isempty(paths) && exit(1)
     paths
 end
