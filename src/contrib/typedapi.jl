@@ -44,13 +44,17 @@ struct APIRoute
 end
 
 """
-    API(; title = "API", version = "1", description = "", auth = nothing, csrf = false, docs = true)
+    API(; title = "API", version = "1", description = "", auth = nothing, csrf = false, docs = true,
+          versioning = nothing, renderers = [JSONRenderer()])
 
 A typed JSON API: add routes with `get(api, path) do req, ... end`, `post`, or `route!(api,
 method, path)`, nest others with `add_router!`, and mount it with `path("api/", api_urls(api))`.
 `auth(req)` (for every route unless a route says otherwise) returns the authenticated user, or
 `nothing`/`false` for a 401: see `api_key_auth`, `bearer_auth` and `session_auth`. Routes are
 CSRF-exempt unless `csrf = true` (needed when `session_auth` lets a browser's cookies in).
+`versioning` (`URLPathVersioning`, `AcceptHeaderVersioning`, `QueryParameterVersioning`) sets
+`api_version(req)`; `renderers` picks how answers are sent (`BrowsableAPIRenderer()` for browsers).
+Every URL answers OPTIONS with DRF's metadata.
 """
 mutable struct API
     title::String
@@ -60,9 +64,12 @@ mutable struct API
     auth::Any
     csrf::Bool
     docs::Bool
+    versioning::Any
+    renderers::Vector{Any}
 end
-API(; title = "API", version = "1", description = "", auth = nothing, csrf::Bool = false, docs::Bool = true) =
-    API(string(title), string(version), string(description), APIRoute[], auth, csrf, docs)
+API(; title = "API", version = "1", description = "", auth = nothing, csrf::Bool = false, docs::Bool = true, versioning = nothing,
+    renderers = Any[JSONRenderer()]) =
+    API(string(title), string(version), string(description), APIRoute[], auth, csrf, docs, versioning, collect(Any, renderers))
 Base.show(io::IO, a::API) = print(io, "<API ", a.title, " (", length(a.routes), " routes)>")
 
 """
@@ -363,18 +370,19 @@ function api_urls(api::API)
     for p in order
         routes = bypath[p]
         juango_route = replace(lstrip(p, '/'), r"\{(\w+)\}" => s"<str:\1>")
-        view = function (req; kw...)
-            rt = findfirst(r -> r.method == req.method || (req.method == "HEAD" && r.method == "GET"), routes)
-            rt === nothing && return JsonResponse(Dict("detail" => "Method not allowed"); status = 405)
-            run_route(api, routes[rt], req, Dict{Symbol,Any}(k => v for (k, v) in kw))
-        end
+        view = (req; kw...) -> api_dispatch(api, routes, req, Dict{Symbol,Any}(k => v for (k, v) in kw), p)
         api.csrf || csrf_exempt(view)
         push!(pats, path(juango_route, view))
     end
     # (viewsets mounted: the API root lists them, as DRF's DefaultRouter)
     roots = get(API_ROOTS, api, String[])
-    isempty(roots) || any(p -> p == "/", order) ||
-        push!(pats, path("", req -> JsonResponse(Dict{String,Any}(r => build_absolute_uri(req, req.path * r) for r in roots))))
+    if !isempty(roots) && !any(p -> p == "/", order)
+        root = [APIRoute("GET", "", req -> JsonResponse(Dict{String,Any}(r => build_absolute_uri(req, req.path * r) for r in roots)),
+                         APIParam[], 200, nothing, false, "Api Root", String[])]
+        rootview = (req; kw...) -> api_dispatch(api, root, req, Dict{Symbol,Any}(k => v for (k, v) in kw), "")
+        api.csrf || csrf_exempt(rootview)
+        push!(pats, path("", rootview))
+    end
     if api.docs
         push!(pats, path("openapi.json", req -> JsonResponse(openapi_schema(api; base = req.path[1:end-length("openapi.json")]))))
         push!(pats, path("docs", req -> HttpResponse(swagger_page(api, req.path[1:end-length("docs")] * "openapi.json"))))

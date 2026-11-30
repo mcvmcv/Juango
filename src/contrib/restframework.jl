@@ -1018,6 +1018,9 @@ function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [str
     :partial_update in vs.actions && route("PATCH", pre * "/{pk}", detail(:partial_update, vs.permissions), pkparam, 200, schema, "Change a $name")
     :destroy in vs.actions && route("DELETE", pre * "/{pk}", detail(:destroy, vs.permissions), pkparam, 204, nothing, "Delete a $name")
     push!(api_roots!(api), strip(string(prefix), '/'))
+    meta = get!(API_META, api, Dict{String,Any}())
+    meta[pre] = (vs, :list)
+    meta[pre * "/{pk}"] = (vs, :detail)
     api
 end
 
@@ -1104,3 +1107,275 @@ const AUTHTOKEN_APP = App("authtoken"; name = "juango.authtoken", verbose_name =
         println(cmd_stdout(), "Generated token ", get_or_create_token(u).key, " for user ", opts.username)
     end
 end)
+
+# --- versioning ----------------------------------------------------------------------------------------------
+
+"""
+    API(...; versioning = URLPathVersioning(allowed = ["v1", "v2"], default = "v1"))   # path("api/<str:version>/", api_urls(api))
+    API(...; versioning = AcceptHeaderVersioning(allowed = ["1.0", "2.0"]))            # Accept: application/json; version=2.0
+    API(...; versioning = QueryParameterVersioning(allowed = ["1", "2"]))              # ?version=2
+
+DRF's versioning schemes: `api_version(req)` is the request's version (`default` when it names none).
+A version not `allowed` answers 404 (406 for the Accept header). `param` renames the URL argument
+or query parameter.
+"""
+Base.@kwdef struct URLPathVersioning
+    allowed::Union{Nothing,Vector{String}} = nothing
+    default::Union{Nothing,String} = nothing
+    param::String = "version"
+end
+Base.@kwdef struct AcceptHeaderVersioning
+    allowed::Union{Nothing,Vector{String}} = nothing
+    default::Union{Nothing,String} = nothing
+end
+Base.@kwdef struct QueryParameterVersioning
+    allowed::Union{Nothing,Vector{String}} = nothing
+    default::Union{Nothing,String} = nothing
+    param::String = "version"
+end
+"The request's API version (its API's `versioning`), or `nothing`."
+api_version(req) = get(req.meta, :api_version, nothing)
+
+version_allowed(v, x) = v.allowed === nothing || x == v.default || x in v.allowed
+"The Accept header's media types, most wanted first: (type, params) with q > 0."
+function accept_types(req)
+    out = Tuple{String,Dict{String,String},Float64}[]
+    for part in split(something(header(req, "accept", nothing), ""), ',')
+        bits = strip.(split(part, ';'))
+        isempty(bits[1]) && continue
+        params = Dict{String,String}()
+        for b in bits[2:end]
+            occursin('=', b) || continue
+            k, v = split(b, '='; limit = 2)
+            params[lowercase(strip(k))] = strip(strip(v), '"')
+        end
+        q = something(tryparse(Float64, get(params, "q", "1")), 1.0)
+        q > 0 && push!(out, (lowercase(bits[1]), params, q))
+    end
+    sort!(out; by = t -> -t[3])                                      # (stable: equal q keep their order)
+    [(t[1], t[2]) for t in out]
+end
+determine_version(::Nothing, req, pathvals) = nothing
+function determine_version(v::URLPathVersioning, req, pathvals)
+    x = get(pathvals, Symbol(v.param), nothing)
+    x = x === nothing ? v.default : string(x)
+    version_allowed(v, x) || throw(APIException(404, "Invalid version in URL path."))
+    x
+end
+function determine_version(v::QueryParameterVersioning, req, pathvals)
+    raw = get(req.GET, v.param, nothing)
+    x = raw === nothing ? v.default : string(raw)
+    version_allowed(v, x) || throw(APIException(404, "Invalid version in query parameter."))
+    x
+end
+function determine_version(v::AcceptHeaderVersioning, req, pathvals)
+    x = v.default
+    for (_, params) in accept_types(req)
+        haskey(params, "version") && (x = params["version"]; break)
+    end
+    version_allowed(v, x) || throw(APIException(406, "Invalid version in \"Accept\" header."))
+    x
+end
+
+# --- renderers and content negotiation -----------------------------------------------------------------------
+
+"""
+    API(...; renderers = [JSONRenderer(), BrowsableAPIRenderer()])
+    APIRenderer(media_type, format, (data, req) -> String)       # one of your own: CSV, XML ...
+
+How an API's JSON answers are sent (DRF's renderers): the first renderer the Accept header wants, or the
+one `?format=` names (404 for a format the API hasn't got; 406 when nothing in Accept can be given).
+`BrowsableAPIRenderer()` gives browsers an HTML page per URL with the answer and forms for the other
+methods (DRF's browsable API). With JSON alone (the default) every answer is JSON.
+"""
+struct APIRenderer
+    media_type::String
+    format::String
+    render::Any        # (data, req) -> String; nothing for JSON as it is; :browsable
+end
+JSONRenderer() = APIRenderer("application/json", "json", nothing)
+BrowsableAPIRenderer() = APIRenderer("text/html", "api", :browsable)
+
+media_match(pat, mt) = pat == "*/*" || pat == mt || (endswith(pat, "/*") && startswith(mt, pat[1:end-1]))
+function negotiate_renderer(api, req)
+    rs = api.renderers
+    fmt = get(req.GET, "format", nothing)
+    if fmt !== nothing
+        i = findfirst(r -> r.format == fmt, rs)
+        i === nothing && throw(APIException(404, "Not found."))
+        return rs[i]
+    end
+    length(rs) == 1 && return rs[1]
+    acc = accept_types(req)
+    isempty(acc) && return rs[1]
+    for (pat, _) in acc, r in rs
+        media_match(pat, r.media_type) && return r
+    end
+    throw(APIException(406, "Could not satisfy the request Accept header."))
+end
+
+"The methods a URL answers, as its Allow header lists them."
+function allowed_methods(routes)
+    ms = unique!(String[r.method for r in routes])
+    "GET" in ms && !("HEAD" in ms) && push!(ms, "HEAD")
+    "OPTIONS" in ms || push!(ms, "OPTIONS")
+    ms
+end
+
+function render_response(api, r::APIRenderer, req, resp, routes, path)
+    length(api.renderers) > 1 && patch_vary!(resp, "Accept")
+    r.render === nothing && return resp
+    ct = something(getheader(resp, "Content-Type"), "")
+    startswith(ct, "application/json") || return resp            # (a view's own HttpResponse stays as it is)
+    data = isempty(resp.body) ? nothing : JSON.parse(String(copy(resp.body)))
+    out = r.render === :browsable ? browsable_page(api, req, resp, data, routes, path) : string(r.render(data, req))
+    resp.body = Vector{UInt8}(codeunits(out))
+    setheader!(resp, "Content-Type", r.media_type == "text/html" || startswith(r.media_type, "text/") ? r.media_type * "; charset=utf-8" : r.media_type)
+    setheader!(resp, "Content-Length", string(length(resp.body)))
+    resp
+end
+
+# a browser's form standing in for PUT, PATCH, DELETE and a JSON body (DRF's _method, _content, _content_type)
+function browser_override!(api, req)
+    req.method == "POST" && any(r -> r.render === :browsable, api.renderers) || return
+    m = get(req.POST, "_method", nothing)
+    c = get(req.POST, "_content", nothing)
+    m === nothing && c === nothing && return
+    ct = get(req.POST, "_content_type", "application/json")
+    m === nothing || (req.method = uppercase(m))
+    req.body = c === nothing ? UInt8[] : Vector{UInt8}(codeunits(replace(c, "\r\n" => "\n")))
+    req.headers["content-type"] = ct
+    req.POST = QueryDict()
+    nothing
+end
+
+function route_title(api, routes, path)
+    meta = get(get(API_META, api, Dict{String,Any}()), path, nothing)
+    meta === nothing || return titlecase(string(modelmeta(meta[1].model).verbose_name)) * (meta[2] === :list ? " List" : " Instance")
+    path == "" && return "Api Root"
+    s = first(routes).summary
+    isempty(s) ? api.title : s
+end
+
+const STATUS_TEXT = Dict(200 => "OK", 201 => "Created", 204 => "No Content", 400 => "Bad Request", 401 => "Unauthorized",
+                         403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable",
+                         409 => "Conflict", 415 => "Unsupported Media Type", 422 => "Unprocessable Entity", 429 => "Too Many Requests")
+
+"DRF's browsable API page: the answer, its headers, and forms for the URL's other methods."
+function browsable_page(api, req, resp, data, routes, path)
+    esc(s) = escape_html(string(s))
+    title = route_title(api, routes, path)
+    allow = allowed_methods(routes)
+    body = data === nothing ? "" : esc(JSON.json(data; pretty = true))
+    body = replace(body, r"&quot;(https?://[^&\s]+)&quot;" => s -> (u = s[7:end-6]; "&quot;<a href=\"$u\">$u</a>&quot;"))
+    io = IOBuffer()
+    print(io, "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>", esc(title), " – ", esc(api.title), "</title>",
+          "<meta name=\"robots\" content=\"NONE,NOARCHIVE\"><style>body{font-family:system-ui,sans-serif;margin:0;background:#f7f7f7;color:#222}",
+          "header{background:#2c3e50;color:#fff;padding:.7em 1.2em}header a{color:#fff;text-decoration:none}main{max-width:70em;margin:1em auto;padding:0 1em}",
+          ".response-info{background:#fff;border:1px solid #ddd;border-radius:4px;padding:1em;overflow:auto}pre{margin:0;white-space:pre-wrap;word-break:break-word}",
+          ".meta{color:#555}form{background:#fff;border:1px solid #ddd;border-radius:4px;padding:1em;margin-top:1em}textarea{width:100%;min-height:8em;font-family:monospace}",
+          "button{margin-top:.5em;padding:.4em 1em}.req{font-family:monospace;margin:.6em 0}</style></head><body>",
+          "<header><a href=\"", esc(api_base(req, path)), "\">", esc(api.title), "</a></header><main><h1>", esc(title), "</h1>")
+    print(io, "<div class=\"req\"><b>", esc(req.method), "</b> ", esc(req.path), isempty(req.query_string) ? "" : "?" * esc(req.query_string), "</div>")
+    print(io, "<div class=\"response-info\"><pre><span class=\"meta\"><b>HTTP ", resp.status, " ", get(STATUS_TEXT, resp.status, ""), "</b>\n",
+          "<b>Allow:</b> ", esc(join(allow, ", ")), "\n<b>Content-Type:</b> application/json\n<b>Vary:</b> Accept\n")
+    for (k, v) in resp.headers
+        lowercase(k) in ("content-type", "content-length", "vary", "allow") || print(io, "<b>", esc(k), ":</b> ", esc(v), "\n")
+    end
+    print(io, "</span>\n", body, "</pre></div>")
+    csrf = api.csrf ? "<input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"$(esc(get_csrf_token(req)))\">" : ""
+    action = esc(req.path)
+    for m in ("POST", "PUT", "PATCH")
+        m in allow || continue
+        initial = m != "POST" && resp.status == 200 && data isa AbstractDict ? esc(JSON.json(data; pretty = true)) : "{}"
+        print(io, "<form method=\"post\" action=\"", action, "\">", csrf, "<input type=\"hidden\" name=\"_method\" value=\"", m, "\">",
+              "<input type=\"hidden\" name=\"_content_type\" value=\"application/json\"><label><b>", m, "</b> (media type application/json)",
+              "<textarea name=\"_content\">", initial, "</textarea></label><button type=\"submit\">", m, "</button></form>")
+    end
+    "DELETE" in allow && print(io, "<form method=\"post\" action=\"", action, "\">", csrf,
+                               "<input type=\"hidden\" name=\"_method\" value=\"DELETE\"><button type=\"submit\">DELETE</button></form>")
+    print(io, "</main></body></html>")
+    String(take!(io))
+end
+"The API's root URL from a request to one of its paths."
+api_base(req, path) = (p = replace(path, r"\{\w+\}" => "x"); n = count(==('/'), strip(p, '/')) + (isempty(strip(p, '/')) ? 0 : 1);
+                       parts = split(rstrip(req.path, '/'), '/'); join(parts[1:max(1, length(parts) - n)], '/') * "/")
+
+# --- OPTIONS (DRF's SimpleMetadata) --------------------------------------------------------------------------
+
+"The viewset behind each of an API's paths, for OPTIONS and the browsable API's titles."
+const API_META = IdDict{Any,Dict{String,Any}}()
+
+const DRF_FIELD_TYPES = Dict(:bool => "boolean", :date => "date", :datetime => "datetime", :time => "time", :decimal => "decimal",
+                             :float => "float", :uuid => "uuid", :email => "email", :url => "url", :slug => "slug",
+                             :duration => "duration", :json => "json", :file => "file upload", :image => "image upload")
+function field_metadata(s::ModelSerializer, n::Symbol)
+    f = findfield(modelmeta(s.model), n)
+    ro = !writable(s, n) || (f !== nothing && !f.editable) || n in (:id, :pk)
+    d = Dict{String,Any}("read_only" => ro)
+    if f === nothing
+        d["type"] = n in (:id, :pk) ? "integer" : "field"
+        d["required"] = false
+        d["label"] = n in (:id, :pk) ? "ID" : uppercasefirst(replace(string(n), '_' => ' '))
+        return d
+    end
+    d["type"] = f.choices !== nothing ? "choice" : f.kind in (:fk, :o2o, :m2m) ? "field" : f.kind in INT_KINDS ? "integer" :
+                f.kind in STRING_KINDS ? get(DRF_FIELD_TYPES, f.kind, "string") : get(DRF_FIELD_TYPES, f.kind, "field")
+    d["required"] = !ro && ser_required(f)
+    d["label"] = uppercasefirst(string(f.verbose_name))
+    isempty(string(f.help_text)) || (d["help_text"] = string(f.help_text))
+    f.max_length === nothing || f.kind in (:fk, :o2o) || (d["max_length"] = f.max_length)
+    if f.choices isa AbstractVector
+        d["choices"] = Any[Dict("value" => c.first, "display_name" => string(c.second)) for c in f.choices if c isa Pair && !(c.second isa AbstractVector)]
+    end
+    d
+end
+serializer_metadata(s::ModelSerializer) =
+    Dict{String,Any}(string(n) => field_metadata(s, n) for n in vcat(s.fields, Symbol[c.first for c in s.computed]) )
+
+function options_response(api, routes, req, path)
+    allow = allowed_methods(routes)
+    d = Dict{String,Any}("name" => route_title(api, routes, path), "description" => "",
+                         "renders" => String[r.media_type for r in api.renderers],
+                         "parses" => ["application/json", "application/x-www-form-urlencoded", "multipart/form-data"])
+    meta = get(get(API_META, api, Dict{String,Any}()), path, nothing)
+    if meta !== nothing
+        vs, kind = meta
+        m = kind === :list ? "POST" : "PUT"
+        if m in allow
+            # (only what the user may do, as DRF's: the permissions for that method)
+            saved = req.method
+            req.method = m
+            ok = try
+                all(p -> has_permission(p, req, ViewContext(vs, kind === :list ? :create : :update)), vs.permissions)
+            finally
+                req.method = saved
+            end
+            ok && (d["actions"] = Dict{String,Any}(m => serializer_metadata(serializer_for(vs, req, kind === :list ? :create : :update))))
+        end
+    end
+    r = drf_json(d)
+    setheader!(r, "Allow", join(allow, ", "))
+    r
+end
+
+"Serve one of an API's URLs: browser forms, the renderer, the version, then the route (or OPTIONS)."
+function api_dispatch(api, routes, req, pathvals, path)
+    renderer = JSONRenderer()
+    resp = guarded() do
+        browser_override!(api, req)
+        renderer = negotiate_renderer(api, req)
+        req.meta[:api_version] = determine_version(api.versioning, req, pathvals)
+        if req.method == "OPTIONS" && !any(r -> r.method == "OPTIONS", routes)
+            return options_response(api, routes, req, path)
+        end
+        i = findfirst(r -> r.method == req.method || (req.method == "HEAD" && r.method == "GET"), routes)
+        if i === nothing
+            r = JsonResponse(Dict("detail" => "Method not allowed"); status = 405)
+            setheader!(r, "Allow", join(allowed_methods(routes), ", "))
+            return r
+        end
+        run_route(api, routes[i], req, pathvals)
+    end
+    render_response(api, renderer, req, resp, routes, path)
+end

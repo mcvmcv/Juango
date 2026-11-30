@@ -373,3 +373,84 @@ end
         configure!(INSTALLED_APPS = old_apps)
     end
 end
+
+@testset "REST framework: versioning, renderers, browsable API, OPTIONS" begin
+    port_block() do
+        p = create(DrfPlate; name = "VR Plate", slug = "vrp")
+        S = ModelSerializer(DrfSample; fields = [:id, :name, :volume, :plate, :note])
+        vs = ModelViewSet(DrfSample; serializer = S, permissions = [IsAuthenticatedOrReadOnly()])
+        action!(vs, "ver") do req
+            Dict("version" => api_version(req))
+        end
+        # URLPathVersioning
+        apiu = API(title = "V"; versioning = URLPathVersioning(allowed = ["v1", "v2"]))
+        add_viewset!(apiu, "samples", vs)
+        # AcceptHeaderVersioning and QueryParameterVersioning
+        apia = API(title = "A"; versioning = AcceptHeaderVersioning(allowed = ["1.0", "2.0"], default = "1.0"))
+        add_viewset!(apia, "samples", vs)
+        apiq = API(title = "Q"; versioning = QueryParameterVersioning(allowed = ["1", "2"]))
+        add_viewset!(apiq, "samples", vs)
+        csv = APIRenderer("text/csv", "csv", (data, req) -> join([d["name"] for d in data], "\n"))
+        apib = API(title = "Lab API"; renderers = [JSONRenderer(), BrowsableAPIRenderer(), csv])
+        add_viewset!(apib, "samples", vs)
+        s = create(DrfSample; name = "vr1", plate = p, note = "http://example.com/x")
+        override_settings(ROOT_URLCONF = [path("u/<str:version>/", api_urls(apiu)), path("a/", api_urls(apia)),
+                                          path("q/", api_urls(apiq)), path("b/", api_urls(apib))]) do
+            c = Client()
+            @test drf_json(get(c, "/u/v2/samples/ver")) == Dict("version" => "v2")
+            r = get(c, "/u/v3/samples/ver")
+            @test r.status == 404 && drf_json(r)["detail"] == "Invalid version in URL path."
+            @test get(c, "/u/v1/samples").status == 200 && get(c, "/u/v1/samples/$(s.id)").status == 200
+            @test haskey(drf_json(get(c, "/u/v1/")), "samples")
+            @test drf_json(get(c, "/a/samples/ver"))["version"] == "1.0"
+            @test drf_json(get(c, "/a/samples/ver"; headers = Dict("Accept" => "application/json; version=2.0")))["version"] == "2.0"
+            r = get(c, "/a/samples/ver"; headers = Dict("Accept" => "application/json; version=9"))
+            @test r.status == 406 && drf_json(r)["detail"] == "Invalid version in \"Accept\" header."
+            @test drf_json(get(c, "/q/samples/ver?version=2"))["version"] == "2" && drf_json(get(c, "/q/samples/ver"))["version"] === nothing
+            @test get(c, "/q/samples/ver?version=7").status == 404
+            # renderers: JSON by default, the browsable page for browsers, ?format=, 406 and 404
+            r = get(c, "/b/samples")
+            @test startswith(getheader(r, "Content-Type"), "application/json") && occursin("Accept", getheader(r, "Vary"))
+            browser = Dict("Accept" => "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            r = get(c, "/b/samples"; headers = browser)
+            h = text(r)
+            @test r.status == 200 && startswith(getheader(r, "Content-Type"), "text/html")
+            @test occursin("Sample List</h1>", h)
+            @test occursin("HTTP 200 OK", h) && occursin("<b>Allow:</b> GET, POST, HEAD, OPTIONS", h) && occursin("&quot;vr1&quot;", h)
+            @test occursin("<a href=\"http://example.com/x\">http://example.com/x</a>", h)
+            @test occursin("name=\"_method\" value=\"POST\"", h) && !occursin("value=\"DELETE\"", h)
+            hd = text(get(c, "/b/samples/$(s.id)"; headers = browser))
+            @test occursin("value=\"PUT\"", hd) && occursin("value=\"PATCH\"", hd) && occursin("value=\"DELETE\"", hd) && occursin("Instance</h1>", hd)
+            @test occursin("Api Root</h1>", text(get(c, "/b/"; headers = browser)))
+            @test startswith(getheader(get(c, "/b/samples?format=json"; headers = browser), "Content-Type"), "application/json")
+            r = get(c, "/b/samples?format=csv")
+            @test startswith(getheader(r, "Content-Type"), "text/csv") && text(r) == "vr1"
+            @test get(c, "/b/samples?format=xml").status == 404
+            r = get(c, "/b/samples"; headers = Dict("Accept" => "application/xml"))
+            @test r.status == 406 && drf_json(r)["detail"] == "Could not satisfy the request Accept header."
+            # a JSON-only API answers JSON whatever the Accept header says
+            @test get(c, "/q/samples"; headers = Dict("Accept" => "application/xml")).status == 200
+            # the browsable API's forms: _method, _content and _content_type
+            force_login!(c, root_user())
+            r = post(c, "/b/samples/$(s.id)", Dict("_method" => "PATCH", "_content_type" => "application/json", "_content" => "{\"note\": \"edited\"}");
+                     headers = browser)
+            @test r.status == 200 && startswith(getheader(r, "Content-Type"), "text/html") && get(DrfSample; id = s.id).note == "edited"
+            r = post(c, "/b/samples", Dict("_content_type" => "application/json", "_content" => "{\"name\": \"vr2\", \"plate\": $(p.id)}"))
+            @test r.status == 201 && drf_json(r)["name"] == "vr2"
+            # OPTIONS: DRF's metadata, with the actions the user may take
+            r = options(c, "/b/samples")
+            m = drf_json(r)
+            @test r.status == 200 && getheader(r, "Allow") == "GET, POST, HEAD, OPTIONS" && occursin("List", m["name"])
+            @test m["renders"] == ["application/json", "text/html", "text/csv"] && "multipart/form-data" in m["parses"]
+            post_ = m["actions"]["POST"]
+            @test post_["name"]["type"] == "string" && post_["name"]["required"] == true && post_["name"]["max_length"] == 10
+            @test post_["id"]["read_only"] == true && post_["volume"]["type"] == "decimal" && post_["volume"]["required"] == false
+            @test post_["plate"]["type"] == "field" && post_["plate"]["required"] == true && post_["note"]["required"] == false
+            @test haskey(drf_json(options(c, "/b/samples/$(s.id)"))["actions"], "PUT")
+            m = drf_json(options(Client(), "/b/samples"))                  # (not logged in: no POST for them)
+            @test !haskey(m, "actions")
+            r = delete(c, "/b/samples/ver")
+            @test r.status == 405 && occursin("OPTIONS", getheader(r, "Allow"))
+        end
+    end
+end
