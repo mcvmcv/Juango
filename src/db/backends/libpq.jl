@@ -82,6 +82,8 @@ end
 
 pg_param(x::AbstractString) = String(x)
 pg_param(x) = string(x)
+# (a date before year 1: PostgreSQL writes the era, "0044-03-15 BC", not Julia's "-0043-03-15")
+pg_param(d::Union{Date,DateTime}) = year(d) > 0 ? string(d) : string(pg_bc(d)) * " BC"
 pg_param(v::AbstractVector) = "{" * join((pg_array_element(x) for x in v), ",") * "}"
 pg_array_element(x::AbstractString) = "\"" * replace(x, "\\" => "\\\\", "\"" => "\\\"") * "\""
 pg_array_element(x) = (x === nothing || x === missing) ? "NULL" : pg_param(x)
@@ -252,16 +254,22 @@ end
 # else an exact Juango.Decimal (expressions that aren't decimal fields are turned into Float64 by the ORM).
 function parse_pg_numeric(s::AbstractString)
     s == "NaN" && return NaN
+    s == "Infinity" && return Inf                          # (numeric infinities, PostgreSQL 14+)
+    s == "-Infinity" && return -Inf
     occursin(r"^-?\d+$", s) ? something(tryparse(Int, s), parse(BigInt, s)) : parse(Decimal, s)
 end
 
+# "0044-03-15 BC" is 44 BC: year -43 in Julia's (ISO 8601) numbering, which has a year 0 (1 BC)
 parse_pg_date(s::AbstractString) = s == "infinity" ? typemax(Date) : s == "-infinity" ? typemin(Date) :
-                                   endswith(s, " BC") ? Date(s[1:end-3]) : Date(s)
+                                   endswith(s, " BC") ? pg_bc(Date(s[1:end-3])) : Date(s)
+pg_bc(d::Date) = Date(1 - year(d), month(d), day(d))
+pg_bc(d::DateTime) = DateTime(pg_bc(Date(d)), Time(d))
 
 # "2025-01-02 03:04:05.123456": Julia's DateTime keeps milliseconds
 function parse_pg_timestamp(s::AbstractString)
     s == "infinity" && return typemax(DateTime)
     s == "-infinity" && return typemin(DateTime)
+    endswith(s, " BC") && return pg_bc(parse_pg_timestamp(s[1:end-3]))
     i = findfirst('.', s)
     base = DateTime(s[1:something(i, lastindex(s) + 1)-1], dateformat"yyyy-mm-dd HH:MM:SS")
     i === nothing && return base
@@ -273,6 +281,10 @@ end
 function parse_pg_timestamptz(s::AbstractString)
     s == "infinity" && return TimeZones.ZonedDateTime(typemax(DateTime), TimeZones.tz"UTC")
     s == "-infinity" && return TimeZones.ZonedDateTime(typemin(DateTime), TimeZones.tz"UTC")
+    if endswith(s, " BC")                                    # ("0044-03-15 12:00:00+00 BC": the era after the offset)
+        z = parse_pg_timestamptz(s[1:end-3])
+        return TimeZones.ZonedDateTime(pg_bc(DateTime(z)), TimeZones.tz"UTC")
+    end
     k = something(findlast(c -> c == '+' || c == '-', s), 0)
     k > 11 || throw(ArgumentError("not a PostgreSQL timestamptz: $s"))
     dt = parse_pg_timestamp(s[1:k-1])

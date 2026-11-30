@@ -34,9 +34,32 @@ function from_db_builtin(f::Field, v)
         return f.decimal_places === nothing ? to_decimal(v) : round(to_decimal(v); digits = f.decimal_places)
     end
     k === :datetime && return datetime_from_db(v isa DateTime || v isa TimeZones.ZonedDateTime ? v :
-                                               something(parse_aware_datetime(v), todatetime(v), v))
+                                               something(parse_aware_datetime(v), todatetime(v), parse_db_datetime(v), v))
     k === :date && return v isa Date ? v : Date(todatetime(v))
     v isa AbstractString ? String(v) : v
+end
+
+const DB_DATETIME_RE = r"^(\d{4,})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?\s*(Z|[+-]\d{2}(?::?\d{2}(?::?\d{2})?)?)?$"i
+"""
+A datetime in any form a database (or another program writing to it, such as Django) stores as text, as
+Django's typecast_timestamp reads: `2010-10-12 15:29:22.063202` (a space or `T`, a one-digit hour, any number of
+fractional digits, kept to milliseconds), with an optional offset (then aware, in UTC). `nothing` if it isn't one.
+"""
+function parse_db_datetime(v)
+    m = match(DB_DATETIME_RE, strip(string(v)))
+    m === nothing && return nothing
+    n(i) = m[i] === nothing ? 0 : parse(Int, m[i])
+    d = tryparse(DateTime, "$(m[1])-$(lpad(m[2], 2, '0'))-$(lpad(m[3], 2, '0'))T$(lpad(n(4), 2, '0')):$(lpad(n(5), 2, '0')):$(lpad(n(6), 2, '0'))",
+                 dateformat"yyyy-mm-ddTHH:MM:SS")
+    d === nothing && return nothing
+    m[7] === nothing || (d += Millisecond(parse(Int, rpad(first(m[7], 3), 3, '0'))))
+    m[8] === nothing && return d
+    off = uppercase(m[8])
+    off == "Z" && return TimeZones.ZonedDateTime(d, UTC_TZ)
+    parts = parse.(Int, split(off[2:end], ':'; keepempty = false))
+    length(parts) == 1 && ncodeunits(off) > 3 && (parts = [parse(Int, off[2:3]), parse(Int, off[4:5])])   # (+0530)
+    secs = parts[1] * 3600 + (length(parts) > 1 ? parts[2] * 60 : 0) + (length(parts) > 2 ? parts[3] : 0)
+    TimeZones.ZonedDateTime(d - Second(off[1] == '-' ? -secs : secs), UTC_TZ)
 end
 
 function to_db(f::Field, v::Model)                                                     # (other values: see fields_extra.jl)

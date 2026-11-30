@@ -524,6 +524,11 @@ function state_forwards!(op::RenameField, st, app)
     st
 end
 state_forwards!(::Union{RunSQL,RunJulia}, st, app) = st
+# An operation of your own (`struct Backfill <: Juango.Operation ... end`, as Django's custom operations) defines
+# `forwards(op, backend, from, to, deferred)` (a list of SQL strings or functions to call) and, as it needs,
+# `backwards` (else it's irreversible), `state_forwards!(op, state, app)` (else it leaves the models' state alone)
+# and `describe(op)`. The optimizer never moves anything across one, and the writer writes it from its fields.
+state_forwards!(::Operation, st, app) = st
 state_forwards!(op::SeparateDatabaseAndState, st, app) = (foreach(o -> state_forwards!(o, st, app), op.state_operations); st)
 
 # --- database changes ---------------------------------------------------------------------------
@@ -618,6 +623,9 @@ function julia_action(f, st)
     end
 end
 forwards(op::RunJulia, b, from, to, deferred) = Any[julia_action(op.forward, copy_state(from))]
+forwards(op::Operation, b, from, to, deferred) =
+    throw(MigrationError("$(nameof(typeof(op))) defines no forwards(op, backend, from, to, deferred)"))
+backwards(op::Operation, b, from, to, deferred) = throw(IrreversibleError("$(nameof(typeof(op))) defines no backwards"))
 function backwards(op::RunJulia, b, from, to, deferred)
     op.backward === nothing && throw(IrreversibleError("RunJulia has no reverse function"))
     Any[julia_action(op.backward, copy_state(from))]
@@ -677,3 +685,4 @@ describe(op::RemoveConstraint) = "Remove constraint $(op.name) from $(op.table)"
 describe(op::RunSQL) = "Raw SQL operation"
 describe(op::SeparateDatabaseAndState) = "Custom state/database change combination"
 describe(op::RunJulia) = "Raw Julia operation"
+describe(op::Operation) = "Custom operation " * string(nameof(typeof(op)))

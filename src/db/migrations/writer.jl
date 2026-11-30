@@ -65,6 +65,15 @@ op_code(op::SeparateDatabaseAndState) = "SeparateDatabaseAndState(database_opera
 op_code(op::RunSQL) = "RunSQL($(jl(op.forward)), $(op.backward === nothing ? "nothing" : jl(op.backward))$(hints_code(op.hints, true))" *
                       "$(op.elidable ? (isempty(op.hints) ? "; " : ", ") * "elidable = true" : ""))"
 
+# an operation of your own: its constructor, by its full name, with its fields
+function op_code(op::Operation)
+    T = typeof(op)
+    mod = join(string.(fullname(parentmodule(T))), ".")
+    "$mod.$(nameof(T))(" * join((jl(getfield(op, n)) for n in fieldnames(T)), ", ") * ")"
+end
+"Built-in schema operations, which the optimizer may fold and move; anything else is a barrier."
+is_barrier(op) = op isa Union{RunSQL,RunJulia,SeparateDatabaseAndState} || parentmodule(typeof(op)) !== @__MODULE__
+
 function migration_code(m::Migration)
     deps = isempty(m.dependencies) ? "[]" :
            "[" * join(["($(jl(a)), $(jl(n)))" for (a, n) in m.dependencies], ", ") * "]"
@@ -312,7 +321,7 @@ function optimize_operations(ops::Vector{Operation}, before::SchemaState, app)
     flush!() = (append!(out, optimize_segment(seg, state, app)); empty!(seg))
     seg_start = copy_state(state)
     for op in ops
-        if op isa Union{RunSQL,RunJulia,SeparateDatabaseAndState}
+        if is_barrier(op)
             flush!()
             state_forwards!(op, state, app)
             push!(out, op)
