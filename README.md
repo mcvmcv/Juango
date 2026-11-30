@@ -1185,6 +1185,33 @@ urlpatterns = [path("api/", api_urls(api))]        # and api/openapi.json, api/d
 - **Auth:** `API(; auth = api_key_auth(key -> user))`, `bearer_auth(token -> user)` or `session_auth` (with `csrf = true`: routes are otherwise CSRF-exempt), per API or per route (`auth = false` for a public one); the result is in `req.meta[:api_auth]`, and nothing or `false` is a 401. `add_router!(api, "/plates", plates_api)` nests one API in another.
 - **OpenAPI 3.1** is served at `openapi.json` (`openapi_schema(api)`), with schemas from the struct types and `ModelSchema`s, and Swagger UI at `docs`.
 
+### REST framework: serializers and viewsets
+
+Django REST framework's core, on the typed API: model serializers that validate and save, and
+viewsets that give a model's endpoints from one declaration.
+
+```julia
+SampleSerializer = ModelSerializer(Sample; fields = [:id, :name, :volume, :plate, :tags, :created],
+                                   related = (; plate = :slug), computed = (; label = s -> uppercase(s.name)))
+ser = SampleSerializer(data = Dict("name" => "S1", "plate" => "p1", "tags" => [1, 2]))
+is_valid(ser) ? save!(ser; owner = req.user) : ser.errors      # Dict("name" => ["This field is required."], ...)
+SampleSerializer(sample).data                                  # Dict("id" => 1, "name" => "S1", "plate" => "p1", ...)
+
+samples = ModelViewSet(Sample; serializer = SampleSerializer, permissions = [IsAuthenticatedOrReadOnly()],
+                       pagination = PageNumberPagination(page_size = 50))
+action!(samples, "archive"; detail = true, methods = ["POST"]) do req, sample
+    sample.archived = true; save!(sample); Dict("status" => "archived")
+end
+api = API(title = "Lab API")
+add_viewset!(api, "samples", samples)          # samples, samples/{pk}, samples/{pk}/archive
+urlpatterns = [path("api/", api_urls(api))]    # plus the API root (api/), openapi.json and docs
+```
+
+- **Serializers** (`ModelSerializer`): called like DRF's, `S(obj)`, `S(data = d)`, `S(obj; data = d, partial = true)`, `S(objs; many = true)`; then `is_valid` (`raise_exception = true` throws), `.errors`, `.validated_data`, `save!(ser; attrs...)` and `.data`. Validation is the model's own (required, max_length, choices, validators, unique and unique_together, a foreign key's row existing) plus DRF's messages for a missing field, a null, or a value of the wrong type; errors are `{"field": ["message"]}` with `non_field_errors` for the rest. The id and non-editable fields are read-only, and so is anything in `read_only`; `write_only` fields aren't shown. Foreign keys and many-to-many fields are by primary key, by a field of the related model (`related = (; plate = :slug)`, written by it too), or `:str` (read-only). `computed` values (DRF's SerializerMethodField) take the object, or the object and the request. `nested = (; plate = PlateSerializer)` shows a related object with its serializer (read-only on a foreign key); on a reverse relation, `nested = (; samples = SampleSerializer)` writes the children too (rows with an `id` update it, rows without one are created, children left out are deleted). `validate = (attrs, instance) -> ...` checks across fields. Decimals are shown to their places (`"4.50"`).
+- **Viewsets** (`ModelViewSet`, `ReadOnlyModelViewSet`): list, create (201), retrieve, update (PUT, every required field), partial update (PATCH) and destroy (204), with 400, 403, 404 answers in DRF's words. `queryset` may be a function of the request; `filter_queryset = (qs, req) -> qs` narrows lists and lookups; `lookup = :slug` finds objects by another field; `get_serializer = (req, action) -> serializer` picks one per action; `perform_create = (ser, req) -> save!(ser; owner = req.user)` (and `perform_update`, `perform_destroy`) replace the plain saves. `action!` adds routes (DRF's `@action`), on the list or, with `detail = true`, on one object.
+- **Permissions** (DRF's classes): `AllowAny()`, `IsAuthenticated()`, `IsAdminUser()`, `IsAuthenticatedOrReadOnly()`, `DjangoModelPermissions()` (add, change and delete permissions by method) and `DjangoModelPermissionsOrAnonReadOnly()`. Your own: subtype `BasePermission` and define `has_permission(p, req, view)` and/or `has_object_permission(p, req, view, obj)` (`view.action` is the action's name). The user is the API `auth`'s, else the session's; not logged in is 401 when the API has an `auth` scheme, else 403, as DRF's.
+- **Pagination**: `PageNumberPagination(page_size = 100, page_size_query_param = nothing)` (`?page=2`) or `LimitOffsetPagination(default_limit = 100)` (`?limit=&offset=`), giving DRF's `{"count", "next", "previous", "results"}` with absolute links.
+
 ### Debug toolbar
 
 `DebugToolbarMiddleware` shows each page's SQL, templates and timings in a panel in the

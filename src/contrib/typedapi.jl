@@ -368,6 +368,10 @@ function api_urls(api::API)
         api.csrf || csrf_exempt(view)
         push!(pats, path(juango_route, view))
     end
+    # (viewsets mounted: the API root lists them, as DRF's DefaultRouter)
+    roots = get(API_ROOTS, api, String[])
+    isempty(roots) || any(p -> p == "/", order) ||
+        push!(pats, path("", req -> JsonResponse(Dict{String,Any}(r => build_absolute_uri(req, req.path * r) for r in roots))))
     if api.docs
         push!(pats, path("openapi.json", req -> JsonResponse(openapi_schema(api; base = req.path[1:end-length("openapi.json")]))))
         push!(pats, path("docs", req -> HttpResponse(swagger_page(api, req.path[1:end-length("docs")] * "openapi.json"))))
