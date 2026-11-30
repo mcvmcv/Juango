@@ -61,8 +61,15 @@ for (L, pre, post) in ((:icontains, "%", "%"), (:istartswith, "", "%"), (:iendsw
         ("$col ILIKE ? ESCAPE '\\'", Any[$pre * escape_like(string(v)) * $post])
 end
 
-alter_column_type_sql(b::PostgresBackend, table, col, ty) =
-    "ALTER TABLE $(quote_name(b, table)) ALTER COLUMN $(quote_name(b, col)) TYPE $ty USING $(quote_name(b, col))::$(replace(ty, r" COLLATE .*$" => ""))"
+function alter_column_type_sql(b::PostgresBackend, table, col, ty)
+    c = quote_name(b, col)
+    # a PostGIS column changing dimension (PointField(dim = 3)): its values forced to the new one, as the typmod
+    # refuses 2D values in a POINTZ column (Django's test_alter_geom_field_dim)
+    m = match(r"^(geometry|geography)\((\w+?)(Z?), *-?[0-9]+\)$", ty)
+    expr = m === nothing ? c :
+        (isempty(m[3]) ? "ST_Force2D" : "ST_Force3D") * "(" * c * (m[1] == "geography" ? "::geometry" : "") * ")"
+    "ALTER TABLE $(quote_name(b, table)) ALTER COLUMN $c TYPE $ty USING $expr::$(replace(ty, r" COLLATE .*$" => ""))"
+end
 
 foreign_key_names(::PostgresBackend, table, col) =
     [String(r[:conname]) for r in execute("""

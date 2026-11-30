@@ -494,18 +494,22 @@ end
 
 """
 A PostGIS column's field, from geometry_columns / geography_columns (Django's PostGIS introspection):
-`PointField()`, `PolygonField(srid = 2276)`, `PointField(geography = true)`; `GeometryField()` when the type isn't known.
+`PointField()`, `PolygonField(srid = 2276)`, `PointField(geography = true)`, `PointField(dim = 3)` for Z coordinates;
+`GeometryField()` when the type isn't known.
 """
 function geometry_field_for(table, column, geography::Bool)
     view, col = geography ? ("geography_columns", "f_geography_column") : ("geometry_columns", "f_geometry_column")
-    rows = collect(execute("SELECT type, srid FROM $view WHERE f_table_schema = current_schema() AND f_table_name = ? AND $col = ?", Any[table, column]))
+    rows = collect(execute("SELECT type, srid, coord_dimension FROM $view WHERE f_table_schema = current_schema() AND f_table_name = ? AND $col = ?",
+                           Any[table, column]))
     isempty(rows) && return "GeometryField()", ""
-    typ, srid = uppercase(String(rows[1][:type])), Int(rows[1][:srid])
+    typ, srid, ndim = uppercase(String(rows[1][:type])), Int(rows[1][:srid]), Int(rows[1][:coord_dimension])
+    endswith(typ, "ZM") ? (typ = typ[1:end-2]) : endswith(typ, "Z") || endswith(typ, "M") ? (typ = typ[1:end-1]) : nothing
     cls = Dict("POINT" => "PointField", "LINESTRING" => "LineStringField", "POLYGON" => "PolygonField", "MULTIPOINT" => "MultiPointField",
                "MULTILINESTRING" => "MultiLineStringField", "MULTIPOLYGON" => "MultiPolygonField",
                "GEOMETRYCOLLECTION" => "GeometryCollectionField")
     opts = String[]
     srid == 4326 || srid == 0 || push!(opts, "srid = $srid")
+    ndim >= 3 && push!(opts, "dim = 3")
     geography && push!(opts, "geography = true")
     get(cls, typ, "GeometryField") * "(" * join(opts, ", ") * ")", ""
 end

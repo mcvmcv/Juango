@@ -9,19 +9,19 @@
 # `description` if it has them). `KMLSitemap(sources)` lists those URLs for each geometry field of the models given
 # (or `(app, model, field)` tuples; every installed model without `sources`).
 
-kml_coords(cs) = "<coordinates>" * join(("$(x),$(y),0" for (x, y) in cs), " ") * "</coordinates>"
+kml_coords(cs) = "<coordinates>" * join(("$(c[1]),$(c[2]),$(length(c) == 3 ? c[3] : 0)" for c in cs), " ") * "</coordinates>"
 """
     kml(g::Geometry)
 
-The geometry as KML (GEOS's `.kml`): coordinates as written, with a 0 height; the polygon rings as `LinearRing`s and
+The geometry as KML (GEOS's `.kml`): coordinates as written, with a 0 height in 2D; the polygon rings as `LinearRing`s and
 collections as a `MultiGeometry`.
 """
-kml(p::Point) = "<Point>" * kml_coords(isempty(p) ? Coord[] : [(p.x, p.y)]) * "</Point>"
-kml(l::LineString) = "<LineString>" * kml_coords(l.coords) * "</LineString>"
+kml(p::Point) = "<Point>" * kml_coords(isempty(p) ? Coord[] : [coords(p)]) * "</Point>"
+kml(l::LineString) = "<LineString>" * kml_coords(coords(l)) * "</LineString>"
 kml_ring(r) = "<LinearRing>" * kml_coords(r) * "</LinearRing>"
-kml(p::Polygon) = isempty(p.rings) ? "<Polygon></Polygon>" :
-    "<Polygon><outerBoundaryIs>" * kml_ring(p.rings[1]) * "</outerBoundaryIs>" *
-    join("<innerBoundaryIs>" * kml_ring(r) * "</innerBoundaryIs>" for r in p.rings[2:end]) * "</Polygon>"
+kml(p::Polygon) = isempty(p.rings) ? "<Polygon></Polygon>" : (rs = coords(p);
+    "<Polygon><outerBoundaryIs>" * kml_ring(rs[1]) * "</outerBoundaryIs>" *
+    join("<innerBoundaryIs>" * kml_ring(r) * "</innerBoundaryIs>" for r in rs[2:end]) * "</Polygon>")
 kml(g::Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}) = "<MultiGeometry>" * join(kml(x) for x in g.geoms) * "</MultiGeometry>"
 
 const KML_CONTENT_TYPE = "application/vnd.google-earth.kml+xml"

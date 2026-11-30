@@ -3,9 +3,8 @@
 # julia --project=test test/django_gis_migrations.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Juango's operations work on tables and columns (`AddField("gis_neighborhood", Column(...))`) where Django's work on
-# models and fields. Not translated: rasters (Juango has none: test_add_raster_field, the NoRasterSupportTests),
-# 3D geometries (test_add_3d_field_opclass, test_alter_geom_field_dim), MySQL's spatial-index rules, and
-# GeometryColumns (Django's model of PostGIS's geometry_columns view; the view is read directly here).
+# models and fields. Not translated: rasters (Juango has none: test_add_raster_field, the NoRasterSupportTests) and
+# MySQL's spatial-index rules. GeometryColumns is Juango's geometry_columns(); the view is also read directly here.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 if IS_POSTGRES
@@ -38,6 +37,28 @@ dgm_columns(t) = [c.name for c in Juango.introspect_columns(t)]
 dgm_spatial_index(t, col) = any(v -> v.index && v.columns == [col], values(Juango.introspect_constraints(t)))
 dgm_geometry_columns(t) = [String(r[:f_geometry_column]) => (String(r[:type]), Int(r[:srid]))
                            for r in Juango.execute("SELECT f_geometry_column, type, srid FROM geometry_columns WHERE f_table_name = ? ORDER BY 1", Any[t])]
+
+@testset "django gis_tests gis_migrations: OperationTests, 3D (#308)" begin
+    # test_add_3d_field_opclass: a 3D column's spatial index is n-dimensional
+    dgm_neighborhood() do st, t
+        st = dgm_run!(st, DGM.AddField(t, dgm_geom("heights", "LINESTRINGZ")))
+        @test dgm_geometry_columns(t)[2] == ("heights" => ("LINESTRING", 4326)) && dgm_spatial_index(t, "heights")
+        idx = [String(r[:indexdef]) for r in Juango.execute("SELECT indexdef FROM pg_indexes WHERE tablename = ?", Any[t])]
+        @test any(d -> occursin("heights", d) && occursin("gist_geometry_ops_nd", d), idx)
+        @test !any(d -> occursin("(geom", d) && occursin("gist_geometry_ops_nd", d), idx)
+        @test only(r[:coord_dimension] for r in Juango.execute("SELECT coord_dimension FROM geometry_columns WHERE f_table_name = ? AND f_geometry_column = 'heights'", Any[t])) == 3
+    end
+    # test_alter_geom_field_dim: 2D to 3D and back, the values kept (a 0 Z added, then dropped)
+    dgm_neighborhood() do st, t
+        st = dgm_run!(st, DGM.AddField(t, dgm_geom("point", "POINT"; null = true)))
+        Juango.execute("INSERT INTO $(dgm_q(t)) (name, geom, point) VALUES ('n', ST_GeomFromEWKT('SRID=4326;MULTIPOLYGON(((0 0, 0 1, 1 1, 0 0)))'), ST_GeomFromEWKT('SRID=4326;POINT(1 2)'))")
+        pt() = parse_wkt(String(only(Juango.execute("SELECT ST_AsEWKT(point) AS p FROM $(dgm_q(t))"))[:p]))
+        st = dgm_run!(st, DGM.AlterField(t, dgm_geom("point", "POINTZ"; null = true)))
+        @test pt() == Point(1, 2, 0)
+        st = dgm_run!(st, DGM.AlterField(t, dgm_geom("point", "POINT"; null = true)))
+        @test pt() == Point(1, 2)
+    end
+end
 
 @testset "django gis_tests gis_migrations: OperationTests" begin
     # test_add_geom_field

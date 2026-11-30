@@ -574,8 +574,11 @@ index_name(table, c::Column) = constraint_name(table, c.name, c.unique ? "uniq" 
 function index_sql(b::DatabaseBackend, table, c::Column; if_not_exists = true)
     (c.unique || c.index) || return String[]
     ine = if_not_exists ? "IF NOT EXISTS " : ""
-    c.kind === :geometry &&       # spatial index
-        return ["CREATE INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) USING GIST ($(quote_name(b, c.name)))"]
+    if c.kind === :geometry       # spatial index (a 3D geometry's indexes all its dimensions, as Django's: gist_geometry_ops_nd)
+        t, _, geog = c.of === nothing ? ("", 0, false) : geo_parse_of(c.of)
+        ops = !geog && endswith(t, "Z") ? " gist_geometry_ops_nd" : ""
+        return ["CREATE INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) USING GIST ($(quote_name(b, c.name))$ops)"]
+    end
     ["CREATE $(c.unique ? "UNIQUE " : "")INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) ($(index_column(b, c)))"]
 end
 
