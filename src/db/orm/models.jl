@@ -320,6 +320,7 @@ Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields:
     for f in m2m
         f.through === nothing && (f.through = make_through_model(T, m, f))
     end
+    haskey(m.extra, :history) && make_history_model(T, m)      # Meta(history = true): contrib/history.jl
     T
 end
 modelmeta_or_nothing(T) = get(MODEL_REGISTRY, T, nothing)

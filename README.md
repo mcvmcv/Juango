@@ -1364,6 +1364,21 @@ render(req, "emails/welcome.mustache", Dict("name" => user.username))
 - **Engines.** `TEMPLATES` lists the engines to search, in order, and the first one that finds the name renders it. `JuangoTemplates(; dirs, app_dirs)` is Juango's own language, and the default uses `TEMPLATE_DIRS`. `MustacheTemplates(; dirs, extension = ".mustache")` uses Mustache.jl once you load it. Context processors work in both.
 - **Your own engine.** Give its type a method `Juango.engine_template(engine, name, tried)` that returns a template or `nothing`. Its templates need a `name` and `render(t, context; request)`.
 
+#### HTML from users: sanitize_html
+
+When users write HTML (a rich-text editor, an import from Word), show it through an allow-list sanitiser, as Python's bleach or nh3:
+
+```julia
+sanitize_html(doc.body)                                          # SafeString: rich-text tags, safe links, no scripts
+sanitize_html(s; tags = ["p", "b", "i", "a"], attributes = Dict("a" => ["href"]), protocols = ["https"])
+sanitize_html(s; attributes = Dict("span" => ["style"]), css_properties = ["color", "font-weight"])
+```
+```django
+{{ doc.body|sanitize }}
+```
+
+Disallowed tags are taken out and their text kept, and `script` and `style` (`clean_content_tags`) go with everything in them. Attributes are allowed per tag (`"*"` for every tag). URL attributes keep only the allowed schemes (`http`, `https`, `mailto` by default) or relative URLs. `style` keeps only the listed CSS properties, and nothing with `url(...)`. Links get `rel="noopener noreferrer"` (`link_rel`), and `attribute_filter(tag, name, value)` can rewrite or drop each attribute. The output is written again from the parse, so it's escaped and well formed: open tags are closed, stray end tags dropped, and `<li>a<li>b` closed as a browser would.
+
 #### humanize
 
 `{% load humanize %}` adds `intcomma` (`1,234,567`, with the active language's separator), `intword` (`1.2 million`), `apnumber` (`four`), `ordinal` (`22nd`), `naturalday` (`today`, `yesterday`, `tomorrow`, else the date) and `naturaltime` (`3 minutes ago`, `an hour from now`).
@@ -2336,6 +2351,28 @@ undo_recorded!(data)               # puts it all back in one transaction, or thr
 ```
 
 Every write inside `recording` is noted, whatever made it: `save!`, `update!`, `bulk_create`, `bulk_update`, `delete!` with its cascades and the links it empties, and many-to-many changes. An undo refuses, saying why, when a row it changed has been changed again since, when deleting what it made would take something made or changed since with it, or when a deleted row's place (a unique value) has been taken. Deleted rows come back with their own keys and `auto_now` stamps. `recording(; exclude = [AuditEntry])` leaves models out, and Juango's own bookkeeping (sessions, the admin log, content types, permissions) is never recorded. A receiver of `undoing_recorded` can redo what an app works out from the rows, since an undo's `update!` and `bulk_create` send no `post_save`. Rows made by `bulk_create` on MySQL have no ids to note, so an undo can't delete them.
+
+### Model history (django-simple-history)
+
+```julia
+@model struct Sample
+    code = CharField(max_length = 10, unique = true)
+    status = CharField(max_length = 20)
+    notes = TextField(blank = true)
+    Meta(history = true)                           # or history = (excluded_fields = [:notes],)
+end
+
+set_change_reason!(s, "rechecked"); save!(s)      # every save and delete writes a record
+with_history_user(user) do ... end                # or HistoryRequestMiddleware: the request's user
+h = first(history(s))                              # its records, newest first (history(Sample): all of them)
+h.history_type, h.history_date, h.history_user, h.history_change_reason, h.status
+diff_against(h, prev_record(h)).changes           # [HistoryChange(:status, "new", "run")]
+history_instance(h)                                # a Sample as it was then (unsaved)
+revert!(h)                                         # save it as it was; a deleted one comes back
+as_of(Sample, DateTime(2026, 1, 1))                # the Samples as they were then
+```
+
+`Meta(history = true)` gives the model a historical model, `HistoricalSample` (table `<app>_historicalsample`), which the ORM, the admin and migrations treat as any other model (run `makemigrations`). It has a copy of each field without unique, primary-key or foreign-key constraints, so a record outlives what it refers to. It also has the object's key as `history_object_id` (Juango keeps `id` for a model's own key; a natural key is copied as it is), plus `history_id`, `history_date`, `history_type` (`"+"`, `"~"`, `"-"`), `history_user` and `history_change_reason`. Records are written from `post_save` and `post_delete`, so `update!` and `bulk_create` write none: use `bulk_create_with_history`, or `create_historical_record!(obj, "~")` yourself. `without_history() do ... end` writes none. Many-to-many changes aren't recorded. In the admin, the object's History page lists its records, with the fields each one changed and a Revert button (for users who may change the object). The undo recorder leaves records alone, and an undo writes a record of its own.
 
 ### Fixtures and serialization
 

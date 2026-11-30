@@ -2535,11 +2535,68 @@ function history_view(req::Request; app, model, id)
     ma = get_admin(app, model)
     obj = admin_object(ma, req, id)
     require_perm(req, ma, :view, :change; obj = obj)
+    Juango.has_history(Juango.concrete_model(ma.model)) && return admin_history_records_view(req, ma, obj)
     entries = collect(select_related(order_by(filter(LogEntry; content_type = get_for_model(ma.model), object_id = admin_pk(obj)),
                                               "action_time", "id"), :user))
     ctx = base_context(req, interpolate(gettext("Change history: %(object)s"), Dict("object" => obj)))
     merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj), "entries" => entries))
     render(req, "admin/object_history.html", ctx)
+end
+
+# -- models with a history (contrib/history.jl): the records, and a revert (simple-history's SimpleHistoryAdmin) --
+
+"The verbose names of the fields that changed from `prev` to `h`, for the admin's history page."
+function history_changes_text(@nospecialize(h::Model), prev)
+    prev === nothing && return ""
+    T = Juango.history_source(typeof(h))
+    join([label(Juango.getfield_meta(T, n)) for n in Juango.diff_against(h, prev).changed_fields], ", ")
+end
+
+"The admin's history page of an object whose model has a history: its records, newest first."
+function admin_history_records_view(req::Request, ma, obj)
+    recs = collect(select_related(Juango.history(obj), :history_user))
+    can_revert = can(req, ma, :change, obj)
+    labels = Dict(Juango.HISTORY_TYPES)
+    rows = [Dict{String,Any}("record" => h, "type" => gettext(labels[h.history_type]),
+                             "changes" => history_changes_text(h, i < length(recs) ? recs[i+1] : nothing),
+                             "revert_url" => can_revert && i > 1 ?
+                                 reverse_url("admin:history_revert"; app = ma.app, model = ma.slug, id = admin_pk(obj), hid = string(h.history_id)) : nothing)
+            for (i, h) in enumerate(recs)]
+    ctx = base_context(req, interpolate(gettext("Change history: %(object)s"), Dict("object" => obj)))
+    merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj), "rows" => rows))
+    render(req, "admin/object_simple_history.html", ctx)
+end
+
+"""
+The admin's page to revert an object to one of its records: the values it had then, and a button (POST) that
+saves them (a new record, by the user, "Reverted from the admin.").
+"""
+function history_revert_view(req::Request; app, model, id, hid)
+    ma = get_admin(app, model)
+    obj = admin_object(ma, req, id)
+    require_perm(req, ma, :change; obj = obj)
+    k = tryparse(Int, string(hid))
+    h = k === nothing ? nothing : first(filter(Juango.history(obj); history_id = k))
+    h === nothing && throw(Http404("No such record of this object"))
+    change_url = reverse_url("admin:change"; app = ma.app, model = ma.slug, id = admin_pk(obj))
+    if req.method == "POST"
+        o = Juango.with_history_user(req.user) do
+            Juango.revert!(h; reason = gettext("Reverted from the admin."))
+        end
+        log_action!(req.user, o, CHANGE, "Reverted to the version of " * string(h.history_date) * ".")
+        message!(req, :success, interpolate(gettext("The %(model)s “%(object)s” was reverted successfully."),
+                                            Dict("model" => opts(ma)["verbose_name"], "object" => object_display(o))))
+        return HttpResponseRedirect(change_url)
+    end
+    old = Juango.history_instance(h)
+    T = Juango.history_source(typeof(h))
+    fields = [(label(f), getproperty(old, f.name)) for f in Juango.all_fields(T)
+              if f.editable && !Juango.is_auto_field(f) && !(f.name in Juango.HISTORY_EXCLUDED[T])]
+    ctx = base_context(req, interpolate(gettext("Revert %(object)s"), Dict("object" => obj)))
+    merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj),
+                                 "record" => h, "fields" => fields, "change_url" => change_url,
+                                 "history_url" => reverse_url("admin:history"; app = ma.app, model = ma.slug, id = admin_pk(obj))))
+    render(req, "admin/history_revert.html", ctx)
 end
 
 "JSON search for autocomplete widgets: `?term=...` over the model's search_fields."
@@ -2709,6 +2766,7 @@ function urls(st::AdminSite = site)
         path("<slug:app>/<slug:model>/<str:id>/change/", s(change_view); name = "change"),
         path("<slug:app>/<slug:model>/<str:id>/delete/", s(delete_view); name = "delete"),
         path("<slug:app>/<slug:model>/<str:id>/history/", s(history_view); name = "history"),
+        path("<slug:app>/<slug:model>/<str:id>/history/<str:hid>/revert/", s(history_revert_view); name = "history_revert"),
         # (a user's password, set by another; admin:password_change is the site's own page for yours, as Django's)
         path("<slug:app>/<slug:model>/<str:id>/password/", s(password_change_view); name = "user_password_change"),
         path("<slug:app>/<slug:model>/<str:id>/", s(object_redirect)),

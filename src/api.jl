@@ -32,7 +32,7 @@ export post, put, patch, delete
 # urls
 export path, re_path, include_urls, reverse_url, reverse_lazy, resolve, get_script_prefix, set_script_prefix, override_script_prefix
 # templates
-export Template, render_to_string, get_template, mark_safe, SafeString, escape_html, format_html, format_html_join, tattr, tattr!, instance_cache,
+export Template, render_to_string, get_template, mark_safe, SafeString, escape_html, sanitize_html, format_html, format_html_join, tattr, tattr!, instance_cache,
        register_filter!, register_tag!, TagLibrary, simple_tag!, inclusion_tag!, tag!, TemplateSyntaxError
 # models and fields
 export Model, @model, @abstract_model, Field, CharField, TextField, EmailField, SlugField, URLField,
@@ -85,6 +85,9 @@ export Form, @form, ModelForm, is_valid, add_widget_attrs!, add_error!, as_p, cl
        order_fields!, non_field_errors, has_error, error_codes, hidden_fields, visible_fields, errors_json_data, errors_as_json, legend_tag, label_tag, css_classes, is_multipart, aria_describedby, ErrorList, flatatt, pretty_name,
        modelform_factory, fields_for_model, construct_instance, model_to_dict, ErrorDict, non_form_errors, total_error_count, all_valid, set_field!, delete_field!
 # views
+export history, history_model, history_instance, revert!, as_of, diff_against, prev_record, next_record, set_change_reason!,
+       with_history_user, without_history, bulk_create_with_history, create_historical_record!, HistoryRequestMiddleware,
+       HistoryChange, HistoryDelta, has_history
 export recording, recorded, undo_recorded!, undo_problem, UndoProblem, not_recording, undoing, undoing_recorded, has_changes,
        render, redirect, resolve_url, query_param, component!, get_text_list, ModelResource, export_data, export_rows, export_download, import_data,
        read_table, parse_csv, read_xlsx, excel_date, has_errors, ImportResult, API, route!, add_router!, api_urls, ModelSchema, openapi_schema,

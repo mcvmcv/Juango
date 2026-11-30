@@ -1,0 +1,16 @@
+{% extends "admin/base.html" %}
+{% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › <a href="{% url 'admin:changelist' app=opts.app_label model=opts.slug %}">{{ opts.verbose_name_plural|capfirst }}</a> › <a href="{{ change_url }}">{{ object_display }}</a> › <a href="{{ history_url }}">History</a> › Revert</div>{% endblock %}
+{% block content %}
+<h1 class="page">{{ title }}</h1>
+<p>The {{ opts.verbose_name }} as it was on {{ record.history_date|date:"N j, Y, g:i a" }}:</p>
+<div class="module">
+<table>
+  <tbody>
+  {% for name, value in fields %}<tr><th>{{ name|capfirst }}</th><td>{{ value|default_if_none:"-" }}</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+<form method="post">{% csrf_token %}
+<div class="submit-row"><input type="submit" class="default" value="{% translate "Revert to this version" %}"> <a href="{{ history_url }}">{% translate "Cancel" %}</a></div>
+</form>
+{% endblock %}

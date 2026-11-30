@@ -1,0 +1,17 @@
+{% extends "admin/base.html" %}
+{% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › <a href="{% url 'admin:changelist' app=opts.app_label model=opts.slug %}">{{ opts.verbose_name_plural|capfirst }}</a> › <a href="{% url 'admin:change' app=opts.app_label model=opts.slug id=object.admin_pk %}">{{ object_display }}</a> › History</div>{% endblock %}
+{% block content %}
+<h1 class="page">{{ title }}</h1>
+<div class="module">
+<table class="history">
+  <thead><tr><th>{% translate "Date/time" %}</th><th>{% translate "User" %}</th><th>{% translate "Action" %}</th><th>{% translate "Changed fields" %}</th><th>{% translate "Change reason" %}</th><th></th></tr></thead>
+  <tbody>
+  {% for row in rows %}
+  <tr><td>{{ row.record.history_date|date:"N j, Y, g:i a" }}</td><td>{% if row.record.history_user %}{{ row.record.history_user }}{% else %}-{% endif %}</td><td>{{ row.type }}</td><td>{{ row.changes }}</td><td>{{ row.record.history_change_reason|default:"" }}</td><td>{% if row.revert_url %}<a href="{{ row.revert_url }}">{% translate "Revert" %}</a>{% endif %}</td></tr>
+  {% empty %}
+  <tr><td colspan="6" class="muted">{% translate "This object doesn’t have a change history." %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

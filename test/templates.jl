@@ -371,3 +371,50 @@ end
     @test [(i, m) for (i, _, m) in Juango.template_issues(dirs = [d])] |> only |> first == "templates.E104"
     delete!(Juango.COMPONENTS, "greeting")
 end
+
+@testset "templates: sanitize_html (bleach / nh3) (#317)" begin
+    s(x; kw...) = string(sanitize_html(x; kw...))
+    @test sanitize_html("<b>x</b>") isa SafeString
+    # disallowed tags taken out with their text kept; script and style with their content
+    @test s("<p>Hi <b>there</b> <script>alert(1)</script><blink>x</blink></p>") == "<p>Hi <b>there</b> x</p>"
+    @test s("<style>p{}</style><SCRIPT>a<b>c</b></SCRIPT>after") == "after"
+    @test s("<<script>script>alert(1)<</script>/script>") == "&lt;/script&gt;"
+    @test s("<object><param name=x></object>ok"; clean_content_tags = ["object"]) == "ok"
+    # attributes: allowed per tag and for every tag; event handlers gone; the first of a repeated one wins
+    @test s("<p onmouseover=x title=\"a\" title=\"b\" class=c>dup</p>") == "<p title=\"a\">dup</p>"
+    @test s("<img src=x onerror=alert(1) alt='a\"b'>") == "<img src=\"x\" alt=\"a&quot;b\">"
+    # URLs: only allowed schemes, relative ones kept, control characters in a scheme don't hide it
+    @test s("<a href=\"javascript:alert(1)\">a</a>") == "<a rel=\"noopener noreferrer\">a</a>"
+    @test s("<a href=\"java\tscript:x\">b</a><a href=\" JaVaScRiPt:x\">c</a><a href=\"&#106;avascript:x\">d</a>") ==
+          "<a rel=\"noopener noreferrer\">b</a><a rel=\"noopener noreferrer\">c</a><a rel=\"noopener noreferrer\">d</a>"
+    @test s("<a href='/rel?x=1:2#y'>c</a>") == "<a href=\"/rel?x=1:2#y\" rel=\"noopener noreferrer\">c</a>"
+    @test s("<img src=\"data:image/png;base64,AA\">") == "<img>"
+    @test s("<img src=\"data:image/png;base64,AA\">"; protocols = ["data"]) == "<img src=\"data:image/png;base64,AA\">"
+    @test s("<a href=\"HTTPS://e.com\" rel=\"me\">d</a>") == "<a href=\"HTTPS://e.com\" rel=\"noopener noreferrer\">d</a>"
+    @test s("<a href=x rel=me>z</a>"; link_rel = nothing, attributes = Dict("a" => ["href", "rel"])) == "<a href=\"x\" rel=\"me\">z</a>"
+    @test s("<img srcset=\"a.png 1x, javascript:x 2x\">"; attributes = Dict("img" => ["srcset"])) == "<img>"
+    @test s("<img srcset=\"a.png 1x, /b.png 2x\">"; attributes = Dict("img" => ["srcset"])) == "<img srcset=\"a.png 1x, /b.png 2x\">"
+    # style: only allowed CSS properties, and nothing that loads anything
+    st = (attributes = Dict("p" => ["style"]), css_properties = ["color", "background"])
+    @test s("<p style=\"color: red; background: url(x); position:fixed\">s</p>"; st...) == "<p style=\"color: red\">s</p>"
+    @test s("<p style=\"background: expression(alert(1))\">s</p>"; st...) == "<p>s</p>"
+    @test s("<p style=\"color: red\">s</p>"; attributes = Dict("p" => ["style"])) == "<p>s</p>"       # (no css_properties: none)
+    # attribute_filter
+    @test s("<a href=x title=y>z</a>"; link_rel = nothing, attribute_filter = (t, n, v) -> n == "title" ? uppercase(v) : v) ==
+          "<a href=\"x\" title=\"Y\">z</a>"
+    @test s("<a href=x title=y>z</a>"; link_rel = nothing, attribute_filter = (t, n, v) -> n == "href" ? nothing : v) ==
+          "<a title=\"y\">z</a>"
+    # well formed: open tags closed, stray end tags dropped, implied end tags as a browser's
+    @test s("<div><p>unclosed <em>em</div></b></i> tail") == "<div><p>unclosed <em>em</em></p></div> tail"
+    @test s("<ul><li>a<li>b<ul><li>c<li>d</ul></ul>") == "<ul><li>a</li><li>b<ul><li>c</li><li>d</li></ul></li></ul>"
+    @test s("<p>one<p>two<div>three</div>") == "<p>one</p><p>two</p><div>three</div>"
+    @test s("<table><tr><td>a<td>b<tr><td>c</table>") == "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>"
+    @test s("<b/>x<br/><img src=a.png />") == "<b></b>x<br><img src=\"a.png\">"
+    # text escaped, references decoded and written again; comments, CDATA and processing instructions gone
+    @test s("&lt;script&gt; &amp; <b>a &amp; b</b> &unknown; <!-- c --><![CDATA[x]]><?pi?>") ==
+          "&lt;script&gt; &amp; <b>a &amp; b</b> &amp;unknown; "
+    @test s("<textarea><b>x</textarea>") == "&lt;b&gt;x"
+    @test s("<b>a</b>"; tags = ["i"]) == "a"
+    # the filter
+    @test render(Template("{{ x|sanitize }}"), Dict("x" => "<b>ok</b><script>bad()</script><i onclick=x>i</i>")) == "<b>ok</b><i>i</i>"
+end

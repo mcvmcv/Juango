@@ -226,6 +226,7 @@ undo_recorded!(data; tell = true) =
             undo_delete_made!(data["made"])
             undo_restore_changed!(data["changed"]; links = false)
             undo_restore_deleted!(data["deleted"])
+            history_after_undo!(data)           # (contrib/history.jl: records of what update! and bulk_create put back)
             end
         end
     end
