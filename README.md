@@ -1379,6 +1379,18 @@ sanitize_html(s; attributes = Dict("span" => ["style"]), css_properties = ["colo
 
 Disallowed tags are taken out and their text kept, and `script` and `style` (`clean_content_tags`) go with everything in them. Attributes are allowed per tag (`"*"` for every tag). URL attributes keep only the allowed schemes (`http`, `https`, `mailto` by default) or relative URLs. `style` keeps only the listed CSS properties, and nothing with `url(...)`. Links get `rel="noopener noreferrer"` (`link_rel`), and `attribute_filter(tag, name, value)` can rewrite or drop each attribute. The output is written again from the parse, so it's escaped and well formed: open tags are closed, stray end tags dropped, and `<li>a<li>b` closed as a browser would.
 
+#### Word documents as HTML: docx_to_html
+
+For "import from Word" pages, `docx_to_html` reads a .docx into simple, semantic HTML, as Python's mammoth:
+
+```julia
+r = docx_to_html(read(req.FILES["doc"]))                 # (html = SafeString, messages = [...])
+r = docx_to_html(data; style_map = Dict("Code Block" => "pre"),
+                 images = (bytes, content_type, name) -> save_picture(bytes, name))   # returns each picture's URL
+```
+
+You get paragraphs, headings (Heading 1-6, Title and Subtitle, by style name), bulleted and numbered lists nested by level, bold, italic, underline, strikethrough, superscript and subscript, line breaks, links (unsafe schemes dropped), tables with merged cells, and pictures with their alt text (inline as data URIs by default, or `images = nothing`). Tracked deletions are left out, and so are fonts, colours and sizes. A paragraph style it doesn't know becomes `<p>`, with a note in `messages`. Text is escaped. Store the HTML as it is, or pass it through `sanitize_html` with your own allow-list.
+
 #### humanize
 
 `{% load humanize %}` adds `intcomma` (`1,234,567`, with the active language's separator), `intword` (`1.2 million`), `apnumber` (`four`), `ordinal` (`22nd`), `naturalday` (`today`, `yesterday`, `tomorrow`, else the date) and `naturaltime` (`3 minutes ago`, `an hour from now`).

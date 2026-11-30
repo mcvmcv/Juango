@@ -90,7 +90,7 @@ export history, history_model, history_instance, revert!, as_of, diff_against, p
        HistoryChange, HistoryDelta, has_history
 export recording, recorded, undo_recorded!, undo_problem, UndoProblem, not_recording, undoing, undoing_recorded, has_changes,
        render, redirect, resolve_url, query_param, component!, get_text_list, ModelResource, export_data, export_rows, export_download, import_data,
-       read_table, parse_csv, read_xlsx, excel_date, has_errors, ImportResult, API, route!, add_router!, api_urls, ModelSchema, openapi_schema,
+       read_table, parse_csv, read_xlsx, docx_to_html, excel_date, has_errors, ImportResult, API, route!, add_router!, api_urls, ModelSchema, openapi_schema,
        paginate_api, api_key_auth, bearer_auth, session_auth, ModelSerializer, ModelViewSet, ReadOnlyModelViewSet, add_viewset!, action!,
        BasePermission, AllowAny, IsAuthenticated, IsAdminUser, IsAuthenticatedOrReadOnly, DjangoModelPermissions,
        DjangoModelPermissionsOrAnonReadOnly, has_permission, has_object_permission, PageNumberPagination, LimitOffsetPagination,
