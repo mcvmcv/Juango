@@ -1258,9 +1258,14 @@ struct PermissionDenied <: Exception
     msg::String
 end
 PermissionDenied() = PermissionDenied("Permission denied")
+"Thrown by a `ratelimit`ed view past its rate: a 403, as PermissionDenied (RatelimitMiddleware's RATELIMIT_VIEW answers it instead)."
+struct Ratelimited <: Exception
+    msg::String
+end
+Ratelimited() = Ratelimited("Ratelimited")
 "Raise to produce a 400 response."
 struct BadRequest <: Exception
     msg::String
 end
 BadRequest() = BadRequest("Bad request")
-Base.showerror(io::IO, e::Union{Http404,PermissionDenied,BadRequest}) = print(io, nameof(typeof(e)), ": ", e.msg)
+Base.showerror(io::IO, e::Union{Http404,PermissionDenied,BadRequest,Ratelimited}) = print(io, nameof(typeof(e)), ": ", e.msg)

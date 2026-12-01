@@ -341,7 +341,7 @@ function response_for_exception_(req::Request, e, bt)
         c === nothing || return c
         r = try_render("404.html", Dict("request_path" => iri_to_uri(req.path), "exception" => e.msg), 404; request = req)
         return something(r, HttpResponseNotFound("<h1>Not Found</h1><p>The requested resource was not found on this server.</p>"))
-    elseif e isa PermissionDenied
+    elseif e isa PermissionDenied || e isa Ratelimited
         log!("juango.request", :warning, "Forbidden (Permission denied): $(escape_log(req.path))"; request = req, status_code = 403)
         c = custom_error_response(req, 403, e)
         c === nothing || return c
