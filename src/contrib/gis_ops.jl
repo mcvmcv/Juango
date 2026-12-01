@@ -1,6 +1,9 @@
 # --- local geometry operations (Django's GEOSGeometry properties and predicates, in plain Julia) --------------
 #
-#     poly.area; line.length; poly.centroid; g.envelope; g.convex_hull; g.boundary
+#     area(poly); geom_length(line); centroid(poly); envelope(g); convex_hull(g); boundary(g); geom_dims(g)
+#
+# Functions, not properties (Django's `poly.area`): a getproperty method for Geometry made Juango take minutes
+# to load, as Julia checked it against every compiled `x.field` whose x it couldn't infer.
 #     distance(a, b); intersects(a, b); contains(poly, p); within(p, poly); disjoint(a, b)
 #     simplify(line, 0.5); interpolate(line, 2.0); project(line, p)
 #
@@ -8,32 +11,6 @@
 # query (Distance, Area, GeoLength, a geography field). Z values are ignored, as by GEOS's 2D operations. Set
 # operations (union, intersection, difference, buffer) are PostGIS's (GeoUnion, Intersection, ...).
 
-const GEOM_PROPERTIES = (:area, :length, :centroid, :envelope, :convex_hull, :boundary, :dims, :geom_type, :hasz,
-                         :empty, :num_points, :extent, :wkt, :ewkt, :hex, :hexewkb, :json, :geojson, :kml)
-function Base.getproperty(g::Geometry, s::Symbol)
-    hasfield(typeof(g), s) && return getfield(g, s)
-    s === :area && return geom_area(g)
-    s === :length && return geom_length(g)
-    s === :centroid && return centroid(g)
-    s === :envelope && return envelope(g)
-    s === :convex_hull && return convex_hull(g)
-    s === :boundary && return boundary(g)
-    s === :dims && return geom_dims(g)
-    s === :geom_type && return geom_type(g)
-    s === :hasz && return hasz(g)
-    s === :empty && return isempty(g)
-    s === :num_points && return num_points(g)
-    s === :extent && return extent(g)
-    s === :wkt && return wkt(g)
-    s === :ewkt && return ewkt(g)
-    s === :hex && return hexwkb(g)
-    s === :hexewkb && return hexewkb(g)
-    s === :json && return JSON.json(geojson(g))
-    s === :geojson && return geojson(g)
-    s === :kml && return kml(g)
-    getfield(g, s)
-end
-Base.propertynames(g::Geometry, private::Bool = false) = (fieldnames(typeof(g))..., GEOM_PROPERTIES...)
 
 "A geometry's topological dimension (Django's `dims`): 0 for points, 1 for lines, 2 for polygons; a collection's highest; -1 empty."
 geom_dims(g::Union{Point,MultiPoint}) = isempty(g) ? -1 : 0
@@ -59,11 +36,11 @@ end
 seglen(a, b) = hypot(b[1] - a[1], b[2] - a[2])
 cross(o, a, b) = (a[1] - o[1]) * (b[2] - o[2]) - (a[2] - o[2]) * (b[1] - o[1])
 
-"The area (Django's `geom.area`): polygons' (holes taken out), in the units of the SRID squared; 0 for points and lines."
-geom_area(g::Polygon) = isempty(g) ? 0.0 : abs(ring_area2(g.rings[1])) / 2 - sum((abs(ring_area2(r)) / 2 for r in g.rings[2:end]); init = 0.0)
-geom_area(g::Union{Point,LineString}) = 0.0
-geom_area(g::Geometry) = sum(geom_area, g.geoms; init = 0.0)
-"The length (Django's `geom.length`): a line's, a polygon's perimeter (all its rings), in the units of the SRID."
+"`area(g)`: the area (Django's `geom.area`): polygons' (holes taken out), in the units of the SRID squared; 0 for points and lines."
+area(g::Polygon) = isempty(g) ? 0.0 : abs(ring_area2(g.rings[1])) / 2 - sum((abs(ring_area2(r)) / 2 for r in g.rings[2:end]); init = 0.0)
+area(g::Union{Point,LineString}) = 0.0
+area(g::Geometry) = sum(area, g.geoms; init = 0.0)
+"`geom_length(g)`: the length (Django's `geom.length`): a line's, a polygon's perimeter (all its rings), in the units of the SRID."
 geom_length(g::Point) = 0.0
 geom_length(g::LineString) = sum((seglen(a, b) for (a, b) in segments(g.coords)); init = 0.0)
 geom_length(g::Polygon) = sum((geom_length(LineString(r, g.srid)) for r in g.rings); init = 0.0)

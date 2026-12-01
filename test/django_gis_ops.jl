@@ -1,4 +1,4 @@
-# Local geometry operations (#308): Django's GEOSGeometry properties and predicates (area, length, centroid,
+# Local geometry operations (#308): Django's GEOSGeometry properties (as functions here) and predicates (area, length, centroid,
 # envelope, convex_hull, boundary, distance, intersects, contains, within, disjoint, simplify, interpolate, project)
 # in plain Julia, after gis_tests geos_tests test_geos.py (test_polygons' area and centroid, test_distance,
 # test_length, test_interpolate, test_project and the centroids of geometries.json). No database needed.
@@ -12,38 +12,38 @@ dgops_close(p::Point, c; atol = 1e-9) = isapprox(p.x, c[1]; atol = atol) && isap
     # test_polygons: area and centroid
     for p in DGOPS["polygons"]
         poly = parse_wkt(p["wkt"])
-        @test isapprox(poly.area, p["area"]; rtol = 1e-9) && dgops_close(poly.centroid, p["centroid"])
+        @test isapprox(area(poly), p["area"]; rtol = 1e-9) && dgops_close(centroid(poly), p["centroid"])
     end
     # the centroids of points, multipoints, lines and multilines
     for k in ("points", "multipoints", "linestrings", "multilinestrings"), g in DGOPS[k]
         geom = parse_wkt(g["wkt"])
-        @test dgops_close(geom.centroid, g["centroid"])
+        @test dgops_close(centroid(geom), g["centroid"])
     end
     # test_length
-    @test Point(0, 0).length == 0.0 && isapprox(LineString([(0, 0), (1, 1)]).length, 1.41421356237; atol = 1e-11)
+    @test geom_length(Point(0, 0)) == 0.0 && isapprox(geom_length(LineString([(0, 0), (1, 1)])), 1.41421356237; atol = 1e-11)
     sq = Polygon([(0, 0), (0, 1), (1, 1), (1, 0)])
-    @test sq.length == 4.0 && MultiPolygon([sq, sq]).length == 8.0 && sq.area == 1.0 && MultiPolygon([sq, sq]).area == 2.0
+    @test geom_length(sq) == 4.0 && geom_length(MultiPolygon([sq, sq])) == 8.0 && area(sq) == 1.0 && area(MultiPolygon([sq, sq])) == 2.0
     holed = Polygon([[(0, 0), (10, 0), (10, 10), (0, 10)], [(2, 2), (4, 2), (4, 4), (2, 4)]])
-    @test holed.area == 96.0 && holed.length == 48.0
-    @test dgops_close(holed.centroid, ((5 * 100 - 3 * 4) / 96, (5 * 100 - 3 * 4) / 96))    # (the hole pulls it away)
-    @test Polygon([(0, 0), (0, 1), (1, 1), (1, 0)]).area == Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]).area   # (either winding)
+    @test area(holed) == 96.0 && geom_length(holed) == 48.0
+    @test dgops_close(centroid(holed), ((5 * 100 - 3 * 4) / 96, (5 * 100 - 3 * 4) / 96))    # (the hole pulls it away)
+    @test area(Polygon([(0, 0), (0, 1), (1, 1), (1, 0)])) == area(Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]))   # (either winding)
     # a collection's centroid is its highest dimension's
-    @test dgops_close(GeometryCollection([sq, Point(100, 100), LineString([(50, 50), (60, 60)])]).centroid, (0.5, 0.5))
-    @test isempty(GeometryCollection(Juango.Geometry[]).centroid)
-    @test sq.dims == 2 && Point(1, 2).dims == 0 && LineString([(0, 0), (1, 1)]).dims == 1 && GeometryCollection(Juango.Geometry[]).dims == -1
-    @test sq.geom_type == "POLYGON" && sq.num_points == 5 && :area in propertynames(sq) && sq.hex == hexwkb(sq)
+    @test dgops_close(centroid(GeometryCollection([sq, Point(100, 100), LineString([(50, 50), (60, 60)])])), (0.5, 0.5))
+    @test isempty(centroid(GeometryCollection(Juango.Geometry[])))
+    @test geom_dims(sq) == 2 && geom_dims(Point(1, 2)) == 0 && geom_dims(LineString([(0, 0), (1, 1)])) == 1 && geom_dims(GeometryCollection(Juango.Geometry[])) == -1
+    @test geom_type(sq) == "POLYGON" && num_points(sq) == 5
     @test sq.srid == 4326 && sq.rings == sq.rings                                                    # (fields are still fields)
 end
 
 @testset "django gis_tests geos_tests: envelope, convex_hull, boundary, simplify (#308)" begin
-    @test Polygon([(0, 0), (4, 1), (2, 5)]).envelope == Polygon([(0, 0), (4, 0), (4, 5), (0, 5)])
-    @test Point(1, 2).envelope == Point(1, 2) && LineString([(0, 1), (5, 1)]).envelope == LineString([(0, 1), (5, 1)])
-    @test MultiPoint([(0, 0), (2, 0), (1, 1), (1, 3), (2, 2), (0, 2)]).convex_hull == Polygon([(0, 0), (2, 0), (2, 2), (1, 3), (0, 2)])
-    @test MultiPoint([(0, 0), (1, 1), (2, 2)]).convex_hull == LineString([(0, 0), (2, 2)]) && Point(3, 4).convex_hull == Point(3, 4)
-    @test LineString([(0, 0), (1, 1), (2, 0)]).boundary == MultiPoint([(0, 0), (2, 0)])
-    @test isempty(LineString([(0, 0), (1, 1), (2, 0), (0, 0)]).boundary)                          # (a closed line has none)
-    @test Polygon([(0, 0), (0, 1), (1, 1), (1, 0)]).boundary == LineString([(0, 0), (0, 1), (1, 1), (1, 0), (0, 0)])
-    @test MultiLineString([[(0, 0), (1, 1)], [(1, 1), (2, 0)]]).boundary == MultiPoint([(0, 0), (2, 0)])   # (the mod-2 rule)
+    @test envelope(Polygon([(0, 0), (4, 1), (2, 5)])) == Polygon([(0, 0), (4, 0), (4, 5), (0, 5)])
+    @test envelope(Point(1, 2)) == Point(1, 2) && envelope(LineString([(0, 1), (5, 1)])) == LineString([(0, 1), (5, 1)])
+    @test convex_hull(MultiPoint([(0, 0), (2, 0), (1, 1), (1, 3), (2, 2), (0, 2)])) == Polygon([(0, 0), (2, 0), (2, 2), (1, 3), (0, 2)])
+    @test convex_hull(MultiPoint([(0, 0), (1, 1), (2, 2)])) == LineString([(0, 0), (2, 2)]) && convex_hull(Point(3, 4)) == Point(3, 4)
+    @test boundary(LineString([(0, 0), (1, 1), (2, 0)])) == MultiPoint([(0, 0), (2, 0)])
+    @test isempty(boundary(LineString([(0, 0), (1, 1), (2, 0), (0, 0)])))                          # (a closed line has none)
+    @test boundary(Polygon([(0, 0), (0, 1), (1, 1), (1, 0)])) == LineString([(0, 0), (0, 1), (1, 1), (1, 0), (0, 0)])
+    @test boundary(MultiLineString([[(0, 0), (1, 1)], [(1, 1), (2, 0)]])) == MultiPoint([(0, 0), (2, 0)])   # (the mod-2 rule)
     zig = LineString([(0, 0), (1, 0.1), (2, -0.1), (3, 0.05), (4, 0), (4, 5)])
     @test simplify(zig, 0.2) == LineString([(0, 0), (4, 0), (4, 5)]) && simplify(zig, 0.01) == zig
     @test simplify(Point(1, 2, 3), 1) == Point(1, 2)
