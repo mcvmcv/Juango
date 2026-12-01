@@ -1208,6 +1208,41 @@ end
     @test Juango.absolute_paths!(Dict("Juango" => Dict("path" => "../..")), "/a/b/c")["Juango"]["path"] == normpath("/a/")
 end
 
+@testset "manage.jl precompile: a package image of what the project's packages invalidate (#319)" begin
+    dir = mktempdir()
+    write(joinpath(dir, "Project.toml"), """
+        [deps]
+        JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
+        Juango = "05cba04f-b8df-4159-83db-d292e8d0197f"
+
+        [sources]
+        Juango = {path = "../juango"}
+        """)
+    write(joinpath(dir, "Manifest.toml"), "[[deps.Juango]]\npath = \"../juango\"\nuuid = \"05cba04f-b8df-4159-83db-d292e8d0197f\"\n")
+    name, pdir = Juango.write_precompile_package(dir)
+    @test name == Juango.precompile_package_name(dir) && endswith(name, "Precompile") && pdir == joinpath(dir, "build", "precompile", name)
+    p = Juango.TOML.parsefile(joinpath(pdir, "Project.toml"))
+    @test p["name"] == name && haskey(p["deps"], "JSON") && haskey(p["deps"], "Juango") && p["deps"]["PrecompileTools"] == Juango.PRECOMPILE_TOOLS_UUID
+    @test p["sources"]["Juango"]["path"] == normpath(joinpath(dir, "..", "juango"))                    # (made absolute)
+    @test Juango.TOML.parsefile(joinpath(pdir, "Manifest.toml"))["deps"]["Juango"][1]["path"] == normpath(joinpath(dir, "..", "juango"))
+    code = read(joinpath(pdir, "src", name * ".jl"), String)
+    @test occursin("module $name", code) && occursin("using JSON, Juango\n", code) && occursin("@compile_workload Juango.precompile_workload()", code)
+    @test strip(read(joinpath(dir, "build", "precompile", "manifest.sha256"), String)) == Juango.manifest_hash(dir)
+    cmd = Juango.precompile_project(; proj_dir = dir, dry_run = true)
+    @test cmd isa Base.AbstractCmd && cmd.exec[end] == "import $name" && any(==("--project=$pdir"), cmd.exec)
+    # loading it: skipped (false, with a warning) when the Manifest changed or it isn't precompiled
+    if !Juango.PRECOMPILED_LOADED[]
+        @test Juango.load_precompiled(mktempdir()) === false                                             # (none made)
+        @test (@test_logs (:warn, r"isn't precompiled") Juango.load_precompiled(dir)) === false
+        write(joinpath(dir, "Manifest.toml"), "# updated\n")
+        @test (@test_logs (:warn, r"another Manifest") Juango.load_precompiled(dir)) === false
+        @test Juango.load_precompiled(dir; warn = false) === false && !(pdir in LOAD_PATH)
+    end
+    @test Juango.precompile_package_name("/x/my-blog") == "MyBlogPrecompile"
+    @test_throws ArgumentError (write(joinpath(dir, "Project.toml"), "[deps]\n"); Juango.write_precompile_package(dir))
+    @test haskey(Juango.all_commands(), "precompile")
+end
+
 @testset "settings from the environment and .env files (django-environ)" begin
     E = Juango.Environ
     saved = Dict(k => get(ENV, k, nothing) for k in ("J_STR", "J_BOOL", "J_INT", "J_LIST", "J_DICT", "J_JSON", "J_QUOTED",

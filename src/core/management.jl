@@ -1017,6 +1017,13 @@ for (n, h, f) in (
         haskey(f, "dry-run") && println("JULIA_LOAD_PATH='@:$BUILD_ENV:@stdlib' ", Base.shell_escape(r.exec...))
         r
     end),
+    ("precompile", "Recompile, once per package update, the code the project's packages invalidate, so commands start faster: precompile [--dry-run]",
+     function (args)
+        _, f = parse_flags(args)
+        r = precompile_project(; dry_run = haskey(f, "dry-run"))
+        haskey(f, "dry-run") && println(Base.shell_escape(r.exec...))
+        r
+    end),
     ("diffsettings", "Show the settings that differ from the defaults: diffsettings [--all] [--output hash|unified]",
      function (args)
         _, f = parse_flags(args)
@@ -1074,6 +1081,7 @@ function execute_from_command_line(args = ARGS)
         isinteractive() || exit(1)
         return nothing
     end
+    cmd in ("precompile", "build") || load_precompiled()                # (see manage.jl precompile)
     try
         entry[2](args[2:end])
     catch e

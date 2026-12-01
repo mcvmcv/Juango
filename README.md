@@ -2490,6 +2490,15 @@ With the image, the example blog answers its first request **3.1-3.6 s** after `
 
 Building takes 9-11 minutes and needs about **11 GB of free memory**. PackageCompiler compiles the image in one process that loads every package from source, and the example blog peaked at 10.9 GB with the heap-size hint `build` passes (12.1 GB without). On a smaller server, build on a 16 GB machine or a CI runner with the same OS, CPU family and Julia version, and copy `build/juango.so` across. Rebuild after changing the project's dependencies. Juango's own code is in the image too, so rebuild after upgrading Juango.
 
+**Precompiling with the project's packages.** Juango's package image holds the code its workload compiled. But when the project loads other packages (XLSX, JSON, its own methods for `Base.show` or `Base.string`), some of their methods are more specific than ones that code calls, so Julia throws that code away and each new process compiles it again on its first requests. `manage.jl precompile` stops that without a system image. It writes a small package into `build/precompile`, which loads every package in the project's `Project.toml` and then runs Juango's workload, and precompiles it, so the code is compiled again with all the methods in place and kept in that package's image:
+
+```sh
+julia --project manage.jl precompile        # a few minutes, once per package update; no PackageCompiler, no extra memory
+julia --project manage.jl runserver         # loads build/precompile first
+```
+
+Every `manage.jl` command loads it first, while the project's `Manifest.toml` is the one it was made for. After `Pkg.update`, or a new Julia or Juango, it's skipped with a warning until `precompile` runs again; it's never precompiled at start-up. A script or test run of your own can call `Juango.load_precompiled()` after loading its packages. With the packages of a LIMS project (XLSX, XML, JSON, HTTP, ZipArchives), the first requests of a fresh process (a page, a URL reversed, the admin login, index and user list) took 13.9 s instead of 16.2 s. A system image (`build`, above) is faster still, but takes ten minutes and 11 GB to build.
+
 **A standalone app.** `manage.jl build --app` goes one step further: `build/app` holds an executable named after the project, Julia's runtime and libraries, the compiled image, and a copy of the project's files, so it runs on a machine without Julia (of the same OS and CPU family). It's made with PackageCompiler's `create_app`, from a small wrapper package `build` writes into `build/app_src`, whose `julia_main` loads the project and runs its command line:
 
 ```sh
