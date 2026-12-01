@@ -89,7 +89,7 @@
         @test length(t) == 8 && occursin(r"^[a-z2-7]{8}$", t) && count(filter(StaticToken; device = s)) == 1
         io = IOBuffer(); call_command("addstatictoken", "otp_bo", "-t", "fixed123"; stdout = io)
         @test strip(String(take!(io))) == "fixed123" && count(filter(StaticToken; device = s)) == 2
-        @test_throws Juango.CommandError call_command("addstatictoken", "nobody"; stdout = IOBuffer())
+        @test_throws Juango.CommandError call_command("addstatictoken", "otp_no_such_user"; stdout = IOBuffer())
 
         # email: a challenge sends a code, valid once and for OTP_EMAIL_TOKEN_VALIDITY
         e = create(EmailDevice; user = bo, name = "mail")
