@@ -85,6 +85,9 @@ export Form, @form, ModelForm, is_valid, add_widget_attrs!, add_error!, as_p, cl
        order_fields!, non_field_errors, has_error, error_codes, hidden_fields, visible_fields, errors_json_data, errors_as_json, legend_tag, label_tag, css_classes, is_multipart, aria_describedby, ErrorList, flatatt, pretty_name,
        modelform_factory, fields_for_model, construct_instance, model_to_dict, ErrorDict, non_form_errors, total_error_count, all_valid, set_field!, delete_field!
 # views
+export UserObjectPermission, GroupObjectPermission, ObjectPermissionBackend, ObjectPermissionChecker, assign_perm, remove_perm,
+       get_perms, get_user_perms, get_group_perms, get_objects_for_user, get_users_with_perms, get_groups_with_perms,
+       prefetch_perms!, clean_orphan_obj_perms
 export history, history_model, history_instance, revert!, as_of, diff_against, prev_record, next_record, set_change_reason!,
        with_history_user, without_history, bulk_create_with_history, create_historical_record!, HistoryRequestMiddleware,
        HistoryChange, HistoryDelta, has_history
