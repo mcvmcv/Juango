@@ -577,6 +577,11 @@ end
 
 # --- built-in auth views -----------------------------------------------------------------------
 
+"The request an AuthenticationForm is validated for (LoginView's; `with_auth_request(f, req)`), passed to `authenticate`."
+const AUTH_FORM_REQUEST = Base.ScopedValues.ScopedValue{Any}(nothing)
+"Validate an AuthenticationForm (`f()`) for a request: `with_auth_request(() -> is_valid(form), req)`, as Django's `AuthenticationForm(request, data)`."
+with_auth_request(f, req) = Base.ScopedValues.with(f, AUTH_FORM_REQUEST => req)
+
 @form AuthenticationForm begin
     username = CharField(max_length = 150)
     password = CharField(widget = :password, max_length = 4096, strip = false)
@@ -591,7 +596,7 @@ user once it's valid. `confirm_login_allowed(user)` may refuse others: return a 
 function clean_form(f::Form, ::Val{:AuthenticationForm})
     u, p = get(f.cleaned_data, :username, nothing), get(f.cleaned_data, :password, nothing)
     (u === nothing || p === nothing) && return
-    user = authenticate(u, p)
+    user = authenticate(AUTH_FORM_REQUEST[]; username = u, password = p)      # (with the request, as Django's: backends and signals see it)
     if user === nothing
         U = get_user_model()
         fld = findfield(modelmeta(U), username_field(U))
@@ -637,7 +642,7 @@ function LoginView(; template = "registration/login.html", redirect_url = nothin
         end
         form = AuthenticationForm(req.method == "POST" ? req.POST : nothing)
         if req.method == "POST"
-            valid = is_valid(form)
+            valid = with_auth_request(() -> is_valid(form), req)
             u = valid ? get_user(form) : nothing
             if require_staff && !(valid && u !== nothing && u.is_staff)
                 (valid || !isempty(get(form.errors, :__all__, String[]))) && (empty!(form.errors); form.validated = true;

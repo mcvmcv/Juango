@@ -88,6 +88,7 @@ export Form, @form, ModelForm, is_valid, add_widget_attrs!, add_error!, as_p, cl
 export UserObjectPermission, GroupObjectPermission, ObjectPermissionBackend, ObjectPermissionChecker, assign_perm, remove_perm,
        get_perms, get_user_perms, get_group_perms, get_objects_for_user, get_users_with_perms, get_groups_with_perms,
        prefetch_perms!, clean_orphan_obj_perms
+export AccessAttempt, AccessLog, AccessFailureLog, AxesBackend, AxesMiddleware, axes_reset, axes_is_locked, user_locked_out
 export history, history_model, history_instance, revert!, as_of, diff_against, prev_record, next_record, set_change_reason!,
        with_history_user, without_history, bulk_create_with_history, create_historical_record!, HistoryRequestMiddleware,
        HistoryChange, HistoryDelta, has_history
