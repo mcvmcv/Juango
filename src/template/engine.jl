@@ -649,6 +649,14 @@ end
 "Where compiled templates' functions live."
 module CompiledTemplates end
 
+"True while Juango's own precompile workload runs (src/precompile.jl): then its modules may be evaluated into."
+const OWN_PRECOMPILE = Ref(false)
+"""
+Whether code can't be evaluated into Juango's modules now: while another package precompiles (`manage.jl
+precompile`'s package running Juango's workload). Templates are interpreted then, not compiled.
+"""
+eval_closed() = ccall(:jl_generating_output, Cint, ()) == 1 && !OWN_PRECOMPILE[]
+
 # Compiled functions by node list identity: the weak ref lets a template made from a string at
 # run time be collected, and tells a reused objectid from the list it was compiled for. Entries
 # for collected lists are swept now and then.
@@ -672,7 +680,7 @@ compile_templates() = COMPILE_TEMPLATES[] !== :interpret
 "Render a list of nodes: through its compiled function when templates are compiled and it's ready."
 function run_nodes(io::IO, nodes::Vector{Node}, ctx::Context)
     mode = COMPILE_TEMPLATES[]
-    mode === :interpret && return render_nodes(io, nodes, ctx)
+    (mode === :interpret || eval_closed()) && return render_nodes(io, nodes, ctx)
     f = compiled_function(nodes, mode === :eager)
     f === nothing ? render_nodes(io, nodes, ctx) : Base.invokelatest(f, io, ctx)
     nothing

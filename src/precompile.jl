@@ -148,6 +148,11 @@ precompile(driver_insert_id, (PostgresBackend, PGConn, String, Vector{Any}))
 
 @setup_workload begin
     @compile_workload begin
-        precompile_workload()
+        OWN_PRECOMPILE[] = true          # (Juango's own: its modules may be evaluated into; false again in the image)
+        try
+            precompile_workload()
+        finally
+            OWN_PRECOMPILE[] = false
+        end
     end
 end

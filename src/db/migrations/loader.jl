@@ -42,12 +42,24 @@ function bind_value_types!(m::Module)
     m
 end
 
+"""
+The built-in apps' migrations as Juango's own precompile workload read them, kept in its image. Another
+package's precompile workload (`manage.jl precompile`) can't evaluate files into any module, so it uses copies
+of these. At run time the files are read as usual.
+"""
+const BUILTIN_MIGRATION_CACHE = Dict{String,Any}()
+
 "Evaluate one migration file."
 function load_migration(path::AbstractString, app::AbstractString)
     # While Juango itself precompiles (its workload migrates the built-in apps), new modules
-    # can't be evaluated into, so the built-in files are read in this module instead.
-    mig = if ccall(:jl_generating_output, Cint, ()) == 1 && startswith(path, BUILTIN_DIR)
-        Base.include(@__MODULE__, path)
+    # can't be evaluated into, so the built-in files are read in this module instead (and kept).
+    generating = ccall(:jl_generating_output, Cint, ()) == 1
+    mig = if generating && haskey(BUILTIN_MIGRATION_CACHE, String(path))
+        deepcopy(BUILTIN_MIGRATION_CACHE[String(path)])
+    elseif generating && startswith(path, BUILTIN_DIR)
+        m0 = Base.include(@__MODULE__, path)
+        m0 isa Migration && (BUILTIN_MIGRATION_CACHE[String(path)] = deepcopy(m0))
+        m0
     else
         m = Module(:JuangoMigration)
         for n in names(@__MODULE__)
