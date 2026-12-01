@@ -384,6 +384,7 @@ register_check!(tags = [:migrations]) do
 end
 register_check!(() -> [CheckMessage(:warning, m; id = "auth.W020") for m in user_model_swap_issues()]; tags = [:models])
 register_check!(() -> [CheckMessage(l, m; id = id, hint = h) for (l, m, id, h) in auth_check_issues()]; tags = [:models])
+register_check!(() -> [CheckMessage(l, m; id = id, hint = h) for (l, m, id, h) in cors_check_issues()])
 register_check!(deploy_checks; tags = [:security], deploy = true)
 
 "Print check messages as `manage.jl check` does (with how many were silenced); returns them."

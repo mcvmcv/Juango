@@ -2154,6 +2154,21 @@ configure!(SECURE_SSL_REDIRECT = true,                         # http:// -> http
 
 It also sends `X-Content-Type-Options: nosniff`, `X-Frame-Options` (`X_FRAME_OPTIONS`, default `DENY`), `Referrer-Policy` (`SECURE_REFERRER_POLICY`) and `Cross-Origin-Opener-Policy` (`SECURE_CROSS_ORIGIN_OPENER_POLICY`). `is_secure(req)` is true for requests served over TLS, or when `SECURE_PROXY_SSL_HEADER` names a header the proxy sets. Set that only if the proxy always sets or strips the header. Likewise `USE_X_FORWARDED_HOST = true` makes `get_host(req)` (and ALLOWED_HOSTS) use the proxy's `X-Forwarded-Host`, and `USE_X_FORWARDED_PORT = true` makes `get_port(req)` use `X-Forwarded-Port`.
 
+For an API or assets used by pages on other origins (a separate front end, `localhost:3000` while developing), add `CorsMiddleware` (django-cors-headers) as early in `MIDDLEWARE` as it can go, before `CommonMiddleware`:
+
+```julia
+configure!(MIDDLEWARE = vcat([CorsMiddleware], settings.MIDDLEWARE),
+           CORS_ALLOWED_ORIGINS = ["https://app.example.com", "http://localhost:3000"],
+           CORS_URLS_REGEX = r"^/api/")              # only these URLs (default: all)
+```
+
+- **Preflights:** the middleware answers them itself, a browser's `OPTIONS` with `Access-Control-Request-Method`. They get `CORS_ALLOW_METHODS`, `CORS_ALLOW_HEADERS` and `CORS_PREFLIGHT_MAX_AGE` (a day).
+- **Other responses:** an allowed origin gets `Access-Control-Allow-Origin`. Responses for the matched URLs vary on `Origin`.
+- **Which origins:** `CORS_ALLOWED_ORIGIN_REGEXES` matches origins by pattern, and `CORS_ALLOW_ALL_ORIGINS` allows any (sending `*` unless `CORS_ALLOW_CREDENTIALS`).
+- **Cookies and headers:** `CORS_ALLOW_CREDENTIALS` lets the page send cookies. `CORS_EXPOSE_HEADERS` lists response headers its JavaScript may read.
+- **Origins from the database:** a `check_request_enabled` receiver (sender `:cors`) returning true allows an origin.
+- **Also:** `CORS_ALLOW_PRIVATE_NETWORK` answers Chrome's private network preflights, and `manage.jl check` reports misconfigured settings (`corsheaders.E001`-`E015`).
+
 For a Content-Security-Policy, add `ContentSecurityPolicyMiddleware`:
 
 ```julia

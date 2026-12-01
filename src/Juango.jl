@@ -119,6 +119,7 @@ include("contrib/htmx.jl")
 
 # request handling, views and the server
 include("http/middleware.jl")
+include("http/cors.jl")           # (cross-origin requests: django-cors-headers)
 include("http/security.jl")
 include("http/views.jl")
 include("http/streaming.jl")
