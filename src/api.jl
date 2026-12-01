@@ -253,7 +253,8 @@ using ..Juango: GeometryField, PointField, LineStringField, PolygonField, MultiP
     IsValid, LineLocatePoint, MakeValid, MemSize, NumDimensions, NumGeometries, NumPoints, Perimeter, PointOnSurface,
     Rotate, Scale, SnapToGrid, SymDifference, Transform, Translate, GeoUnion, Extent, Collect, MakeLine,
     kml, compress_kml, render_to_kml, render_to_kmz, kml_view, kmz_view, kml_urls, KMLSitemap, KMZSitemap,
-    hasz, SpatialRefSys, spatial_ref_sys, geometry_columns
+    hasz, SpatialRefSys, spatial_ref_sys, geometry_columns, centroid, envelope, convex_hull, boundary, intersects, disjoint,
+    within, distance, simplify, interpolate, interpolate_normalized, project, project_normalized
 export GeometryField, PointField, LineStringField, PolygonField, MultiPointField,
     MultiLineStringField, MultiPolygonField, GeometryCollectionField, Point, LineString, Polygon, MultiPoint, MultiLineString,
     MultiPolygon, GeometryCollection, D, A, unit_attname, Distance, Area, GeoLength, AsGeoJSON, geojson, from_geojson, wkt, ewkt, parse_wkt, parse_wkb,
@@ -262,7 +263,8 @@ export GeometryField, PointField, LineStringField, PolygonField, MultiPointField
     IsValid, LineLocatePoint, MakeValid, MemSize, NumDimensions, NumGeometries, NumPoints, Perimeter, PointOnSurface,
     Rotate, Scale, SnapToGrid, SymDifference, Transform, Translate, GeoUnion, Extent, Collect, MakeLine,
     kml, compress_kml, render_to_kml, render_to_kmz, kml_view, kmz_view, kml_urls, KMLSitemap, KMZSitemap,
-    hasz, SpatialRefSys, spatial_ref_sys, geometry_columns
+    hasz, SpatialRefSys, spatial_ref_sys, geometry_columns, centroid, envelope, convex_hull, boundary, intersects, disjoint,
+    within, distance, simplify, interpolate, interpolate_normalized, project, project_normalized
 end
 
 module Postgres

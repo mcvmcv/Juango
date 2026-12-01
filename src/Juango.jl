@@ -149,6 +149,7 @@ include("core/xlsx.jl")
 include("core/tabular.jl")
 include("core/docx.jl")
 include("contrib/gis_kml.jl")         # (after xlsx.jl: KMZ is a zip)
+include("contrib/gis_ops.jl")         # area, centroid, distance, contains, ... in plain Julia
 include("contrib/tables.jl")
 include("contrib/typedapi.jl")
 include("contrib/restframework.jl")

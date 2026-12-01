@@ -4,7 +4,7 @@
 # queries (#308). No database needed.
 # julia --project=test test/django_gis_geos.jl   (see setup.jl)
 #
-# Not translated: 3D (Z) and measured (M) geometries and curves, LinearRing (Juango's polygons hold their rings),
+# 3D (Z) geometries since #308 (the 3D testset below). Not translated: measured (M) geometries and curves, LinearRing (Juango's polygons hold their rings),
 # mutation and the mutable-list protocol, prepared geometries, pickling, KML/GML output (AsKML and AsGML are PostGIS's),
 # test_io's reader/writer objects (byte order and dimension options).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
@@ -67,8 +67,9 @@ dgo_2d(xs) = [x for x in xs if !occursin(r"\b(Z|M|ZM)\b|\(\s*[-0-9.]+ [-0-9.]+ [
     # test_points / test_multipoints / test_linestring / test_multilinestring / test_polygons / test_multipolygons
     for pt in DGO_DATA["points"]
         g = parse_wkt(pt["wkt"])
-        dgo_2d([pt]) == [pt] || continue
-        @test g isa Point && g.x == pt["x"] && g.y == pt["y"] && coords(g) == (pt["x"], pt["y"]) && num_points(g) == 1
+        @test g isa Point && g.x == pt["x"] && g.y == pt["y"] && num_points(g) == 1
+        @test haskey(pt, "z") ? (hasz(g) && g.z == pt["z"] && coords(g) == (pt["x"], pt["y"], pt["z"])) :
+                                (!hasz(g) && coords(g) == (pt["x"], pt["y"]))
     end
     for mp in DGO_DATA["multipoints"]
         g = parse_wkt(mp["wkt"])
@@ -116,4 +117,22 @@ dgo_2d(xs) = [x for x in xs if !occursin(r"\b(Z|M|ZM)\b|\(\s*[-0-9.]+ [-0-9.]+ [
     # (a GeometryCollection's WKB, GeoJSON and EWKB)
     gc = GeometryCollection([Point(1, 2), LineString([(0, 0), (1, 1)]), Polygon([(0, 0), (0, 1), (1, 1), (0, 0)])]; srid = 3857)
     @test parse_wkb(hexewkb(gc)) == gc && parse_wkb(wkb(gc); srid = 3857) == gc
+end
+
+@testset "django gis_tests geos_tests: GEOSTest, 3D geometries (#308)" begin
+    dgo_3d(xs) = [x for x in xs if !(x in dgo_2d(xs)) && !occursin(r"\b(M|ZM)\b", x["wkt"]) && !startswith(x["wkt"], "LINEARRING")]
+    # test_wkt / test_ewkt / test_kml: a 3D point's output (Django's wkt_out: GEOS's "POINT Z (...)")
+    for g in dgo_3d(DGO_DATA["wkt_out"])
+        geom = parse_wkt(g["wkt"])
+        @test hasz(geom) && wkt(geom) == g["ewkt"] && parse_wkt(wkt(geom)) == geom && kml(geom) == g["kml"]
+    end
+    # test_hex: GEOS's 3D WKB flag
+    for g in dgo_3d(DGO_DATA["hex_wkt"])
+        geom = parse_wkt(g["wkt"])
+        @test hexwkb(geom) == g["hex"] && parse_wkb(g["hex"]) == geom && parse_geometry(g["hex"]) == geom
+    end
+    @test !isempty(dgo_3d(DGO_DATA["wkt_out"])) && !isempty(dgo_3d(DGO_DATA["hex_wkt"]))
+    # test_points' 3D point: z, and a Z added to a 2D point's coordinates isn't the same point
+    p = Point(5, 23, 8)
+    @test p.z == 8.0 && p != Point(5, 23) && coords(p) == (5.0, 23.0, 8.0) && wkt(p) == "POINT Z (5 23 8)"
 end
