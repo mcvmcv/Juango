@@ -12,6 +12,8 @@
     {% for e in form.username.errors %}<ul class="errorlist"><li>{{ e }}</li></ul>{% endfor %}
     <p>{{ form.password.label_tag }}<br>{{ form.password }}</p>
     {% for e in form.password.errors %}<ul class="errorlist"><li>{{ e }}</li></ul>{% endfor %}
+    {% for f in form %}{% if f.name != "username" and f.name != "password" %}<p>{{ f.label_tag }}<br>{{ f }}</p>
+    {% for e in f.errors %}<ul class="errorlist"><li>{{ e }}</li></ul>{% endfor %}{% endif %}{% endfor %}
     <input type="hidden" name="next" value="{{ next }}">
     <p><input type="submit" value="{% translate "Log in" %}"></p>
   </form>

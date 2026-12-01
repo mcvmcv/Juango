@@ -89,6 +89,9 @@ export UserObjectPermission, GroupObjectPermission, ObjectPermissionBackend, Obj
        get_perms, get_user_perms, get_group_perms, get_objects_for_user, get_users_with_perms, get_groups_with_perms,
        prefetch_perms!, clean_orphan_obj_perms
 export AccessAttempt, AccessLog, AccessFailureLog, AxesBackend, AxesMiddleware, axes_reset, axes_is_locked, user_locked_out
+export TOTPDevice, HOTPDevice, StaticDevice, StaticToken, EmailDevice, OTPMiddleware, OTPAuthenticationForm, OTPTokenForm, OTPLoginView,
+       otp_required, is_verified, otp_device, otp_login!, verify_token!, verify_is_allowed, generate_challenge!, devices_for_user,
+       user_has_device, match_token, config_url, hotp, totp, otp_admin!, add_static_token!, persistent_id, device_from_persistent_id
 export history, history_model, history_instance, revert!, as_of, diff_against, prev_record, next_record, set_change_reason!,
        with_history_user, without_history, bulk_create_with_history, create_historical_record!, HistoryRequestMiddleware,
        HistoryChange, HistoryDelta, has_history

@@ -259,7 +259,8 @@ default one is `Admin.site`; make others for, say, a staff area with fewer model
 `urls` adds site-wide views (`path("stats/", stats_view; name = "stats")`), behind the same
 login and permission checks, reversed as `"staff:stats"` (or `"admin:stats"` from its pages).
 `index_template`, `app_index_template`, `login_template`, `logout_template`, `password_change_template`,
-`password_change_done_template`: the site's own templates for those pages (Django's AdminSite attributes).
+`password_change_done_template`: the site's own templates for those pages (Django's AdminSite attributes);
+`login_form` the login page's form (`AuthenticationForm`).
 """
 mutable struct AdminSite
     name::String
@@ -271,16 +272,18 @@ mutable struct AdminSite
     has_permission::Any                  # nothing (active staff users), or req -> Bool
     extra_urls::Vector{Any}
     templates::Dict{Symbol,Any}          # :index, :app_index, :login, :logout: the site's own templates (Django's index_template & co.)
+    login_form::Any                      # the login page's form (nothing: AuthenticationForm; Django's AdminSite.login_form)
 end
 AdminSite(name::AbstractString = "admin"; site_header = nothing, site_title = nothing, index_title = nothing,
           has_permission = nothing, urls = Any[], registry = Dict{String,ModelAdmin}(), order = String[],
           index_template = nothing, app_index_template = nothing, login_template = nothing, logout_template = nothing,
-          password_change_template = nothing, password_change_done_template = nothing) =
+          password_change_template = nothing, password_change_done_template = nothing, login_form = nothing) =
     AdminSite(String(name), registry, order, site_header, site_title, index_title, has_permission, collect(Any, urls),
               Dict{Symbol,Any}(k => v for (k, v) in (:index => index_template, :app_index => app_index_template,
                                                     :login => login_template, :logout => logout_template,
                                                     :password_change => password_change_template,
-                                                    :password_change_done => password_change_done_template) if v !== nothing))
+                                                    :password_change_done => password_change_done_template) if v !== nothing),
+              login_form)
 Base.show(io::IO, st::AdminSite) = print(io, "AdminSite(name='", st.name, "')")
 "The site's template for a page, else the admin's (a name or a list of names)."
 site_template(st::AdminSite, which::Symbol, default) = get(st.templates, which, default)
@@ -612,7 +615,9 @@ function admin_login(req::Request)
         return Juango.HttpResponseRedirect(Juango.safe_next(req, reverse_url("admin:index")))
     end
     # (the site's title and header, as Django's AdminSite.login passes each_context, #235)
-    LoginView(template = site_template(current_site(), :login, "admin/login.html"), redirect_url = reverse_url("admin:index"), require_staff = true,
+    st = current_site()
+    LoginView(template = site_template(st, :login, "admin/login.html"), redirect_url = reverse_url("admin:index"), require_staff = true,
+              form_class = something(st.login_form, Juango.AuthenticationForm),
               extra_context = r -> base_context(r, gettext("Log in")))(req)
 end
 "Whether the request's user may use this admin site."
@@ -2616,8 +2621,11 @@ A view of `site`: runs with the site as the current one (its registry, titles, a
 names resolving to its namespace) and, unless `public`, only for users the site admits.
 """
 function site_view(st::AdminSite, view; public = false)
-    checked = public ? view : st.has_permission === nothing ? staff_member_required(view) :
+    # (the site's has_permission as it is at the request: otp_admin! may set it after the URLs were made)
+    staff = staff_member_required(view)
+    checked = public ? view :
         function (req; kw...)
+            st.has_permission === nothing && return staff(req; kw...)
             (Juango.is_authenticated(req.user) && req.user.is_active && st.has_permission(req)) ||
                 return Juango.redirect_to_login(req, reverse_url("admin:login"))
             view(req; kw...)

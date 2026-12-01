@@ -627,9 +627,11 @@ end
 
 A login page view. The template gets `form` and `next` (and `redirect_field_name`, the
 parameter's name: `next` unless `redirect_field_name` says otherwise). `extra_context`, a Dict or a
-function of the request returning one, adds to it (Django's `extra_context`).
+function of the request returning one, adds to it (Django's `extra_context`). `form_class` is the form
+(`AuthenticationForm`; a form of your own that sets `cleaned_data[:_user]` as it does, and optionally
+`cleaned_data[:_after_login]`, a function of the request run after logging in).
 """
-function LoginView(; template = "registration/login.html", redirect_url = nothing, require_staff = false, redirect_field_name = "next",
+function LoginView(; template = "registration/login.html", redirect_url = nothing, require_staff = false, redirect_field_name = "next", form_class = AuthenticationForm,
                    next_page = nothing, redirect_authenticated_user = false, success_url_allowed_hosts = String[], extra_context = nothing)
     target(req) = safe_next(req, something(next_page === nothing ? nothing : resolve_login_url(next_page), redirect_url, settings.LOGIN_REDIRECT_URL),
                             redirect_field_name; extra_hosts = success_url_allowed_hosts)
@@ -640,15 +642,19 @@ function LoginView(; template = "registration/login.html", redirect_url = nothin
             t == req.path && throw(ArgumentError("Redirection loop for authenticated user detected. Check that your LOGIN_REDIRECT_URL doesn't point to a login page."))
             return HttpResponseRedirect(t)
         end
-        form = AuthenticationForm(req.method == "POST" ? req.POST : nothing)
+        form = form_class(req.method == "POST" ? req.POST : nothing)
         if req.method == "POST"
             valid = with_auth_request(() -> is_valid(form), req)
             u = valid ? get_user(form) : nothing
             if require_staff && !(valid && u !== nothing && u.is_staff)
-                (valid || !isempty(get(form.errors, :__all__, String[]))) && (empty!(form.errors); form.validated = true;
+                # (the staff message replaces a failed login's, or says a user isn't staff; a form's own later errors, OTP's, stay)
+                u0 = get_user(form)
+                (u0 === nothing ? valid || !isempty(get(form.errors, :__all__, String[])) : !u0.is_staff) && (empty!(form.errors); form.validated = true;
                     add_error!(form, nothing, "Please enter the correct username and password for a staff account. Note that both fields may be case-sensitive."))
             elseif valid
                 login!(req, u)
+                after = get(form.cleaned_data, :_after_login, nothing)     # (a form of its own may do more: OTP's records the device)
+                after === nothing || after(req)
                 return HttpResponseRedirect(target(req))
             end
         end

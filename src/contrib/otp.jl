@@ -1,0 +1,499 @@
+# --- one-time passwords: two-factor authentication (django-otp) ---------------------------------------------
+#
+#     INSTALLED_APPS = [..., "juango.otp"]                       # then migrate
+#     MIDDLEWARE = [..., AuthenticationMiddleware, OTPMiddleware, ...]
+#     urlpatterns = [path("account/login/", OTPLoginView()), path("secret/", otp_required(secret_view)), ...]
+#     otp_admin!()                                                # the admin wants a token too
+#
+# A user's devices make tokens: TOTPDevice (an authenticator app: RFC 6238, a code every 30 s), HOTPDevice
+# (RFC 4226, a counter), StaticDevice (single-use backup codes, StaticToken rows) and EmailDevice (a code sent
+# by email on request). A login with OTPAuthenticationForm (username, password and token) or, for a user
+# already logged in, OTPTokenForm, records the device that verified it in the session; `is_verified(req)` is
+# then true and `otp_required` lets the request through. Failed tokens slow a device down (django-otp's
+# throttling: 1, 2, 4, ... seconds × the device type's OTP_*_THROTTLE_FACTOR).
+
+const OTP_SETTINGS = [:OTP_LOGIN_URL => nothing, :OTP_ADMIN_HIDE_SENSITIVE_DATA => false,
+                      :OTP_TOTP_ISSUER => nothing, :OTP_TOTP_SYNC => true, :OTP_TOTP_THROTTLE_FACTOR => 1,
+                      :OTP_HOTP_ISSUER => nothing, :OTP_HOTP_THROTTLE_FACTOR => 1, :OTP_STATIC_THROTTLE_FACTOR => 1,
+                      :OTP_EMAIL_THROTTLE_FACTOR => 1, :OTP_EMAIL_TOKEN_VALIDITY => 300, :OTP_EMAIL_SUBJECT => "OTP token",
+                      :OTP_EMAIL_SENDER => nothing, :OTP_EMAIL_BODY_TEMPLATE => nothing,
+                      :OTP_EMAIL_BODY_TEMPLATE_PATH => "otp/email/token.txt"]
+otp_setting(k) = get(settings, k, Dict(OTP_SETTINGS)[k])
+
+"`random_hex(n = 20)`: `n` random bytes as hex (a device's key)."
+random_hex(n::Integer = 20) = bytes2hex(rand(SECURE_RNG, UInt8, n))
+otp_default_key() = random_hex(20)
+
+@model struct TOTPDevice
+    user = ForeignKey(USER_MODEL; on_delete = :CASCADE, help_text = "The user that this device belongs to.")
+    name = CharField(max_length = 64, help_text = "The human-readable name of this device.")
+    confirmed = BooleanField(default = true, help_text = "Is this device ready for use?")
+    key = CharField(max_length = 80, default = otp_default_key, help_text = "A hex-encoded secret key of up to 40 bytes.")
+    step = PositiveSmallIntegerField(default = 30, help_text = "The time step in seconds.")
+    t0 = BigIntegerField(default = 0, help_text = "The Unix time at which to begin counting steps.")
+    digits = PositiveSmallIntegerField(default = 6, choices = [6 => "6", 8 => "8"], help_text = "The number of digits to expect in a token.")
+    tolerance = PositiveSmallIntegerField(default = 1, help_text = "The number of time steps in the past or future to allow.")
+    drift = SmallIntegerField(default = 0, help_text = "The number of time steps the prover is known to deviate from our clock.")
+    last_t = BigIntegerField(default = -1, help_text = "The t value of the latest verified token. The next token must be at a higher time step.")
+    throttling_failure_timestamp = DateTimeField(null = true, blank = true, default = nothing,
+                                                 help_text = "A timestamp of the last failed verification attempt. Null if last attempt succeeded.")
+    throttling_failure_count = PositiveIntegerField(default = 0, help_text = "Number of successive failed attempts.")
+    Meta(table = "juango_otp_totpdevice", app_label = "otp", verbose_name = "TOTP device", verbose_name_plural = "TOTP devices")
+end
+@model struct HOTPDevice
+    user = ForeignKey(USER_MODEL; on_delete = :CASCADE, help_text = "The user that this device belongs to.")
+    name = CharField(max_length = 64, help_text = "The human-readable name of this device.")
+    confirmed = BooleanField(default = true, help_text = "Is this device ready for use?")
+    key = CharField(max_length = 80, default = otp_default_key, help_text = "A hex-encoded secret key of up to 40 bytes.")
+    digits = PositiveSmallIntegerField(default = 6, choices = [6 => "6", 8 => "8"], help_text = "The number of digits to expect in a token.")
+    tolerance = PositiveSmallIntegerField(default = 5, help_text = "The number of missed tokens to tolerate.")
+    counter = BigIntegerField(default = 0, help_text = "The next counter value to expect.")
+    throttling_failure_timestamp = DateTimeField(null = true, blank = true, default = nothing,
+                                                 help_text = "A timestamp of the last failed verification attempt. Null if last attempt succeeded.")
+    throttling_failure_count = PositiveIntegerField(default = 0, help_text = "Number of successive failed attempts.")
+    Meta(table = "juango_otp_hotpdevice", app_label = "otp", verbose_name = "HOTP device", verbose_name_plural = "HOTP devices")
+end
+@model struct StaticDevice
+    user = ForeignKey(USER_MODEL; on_delete = :CASCADE, help_text = "The user that this device belongs to.")
+    name = CharField(max_length = 64, help_text = "The human-readable name of this device.")
+    confirmed = BooleanField(default = true, help_text = "Is this device ready for use?")
+    throttling_failure_timestamp = DateTimeField(null = true, blank = true, default = nothing,
+                                                 help_text = "A timestamp of the last failed verification attempt. Null if last attempt succeeded.")
+    throttling_failure_count = PositiveIntegerField(default = 0, help_text = "Number of successive failed attempts.")
+    Meta(table = "juango_otp_staticdevice", app_label = "otp", verbose_name = "static device", verbose_name_plural = "static devices")
+end
+@model struct StaticToken
+    device = ForeignKey(StaticDevice; on_delete = :CASCADE, related_name = :token_set)
+    token = CharField(max_length = 16, db_index = true)
+    Meta(table = "juango_otp_statictoken", app_label = "otp", verbose_name = "static token", verbose_name_plural = "static tokens")
+end
+@model struct EmailDevice
+    user = ForeignKey(USER_MODEL; on_delete = :CASCADE, help_text = "The user that this device belongs to.")
+    name = CharField(max_length = 64, help_text = "The human-readable name of this device.")
+    confirmed = BooleanField(default = true, help_text = "Is this device ready for use?")
+    email = EmailField(max_length = 254, null = true, blank = true, help_text = "Optional alternative email address to send tokens to")
+    token = CharField(max_length = 16, null = true, blank = true)
+    valid_until = DateTimeField(null = true, blank = true, help_text = "The timestamp of the moment of expiry of the saved token.")
+    throttling_failure_timestamp = DateTimeField(null = true, blank = true, default = nothing,
+                                                 help_text = "A timestamp of the last failed verification attempt. Null if last attempt succeeded.")
+    throttling_failure_count = PositiveIntegerField(default = 0, help_text = "Number of successive failed attempts.")
+    Meta(table = "juango_otp_emaildevice", app_label = "otp", verbose_name = "email device", verbose_name_plural = "email devices")
+end
+"A device that makes or checks one-time passwords."
+const OTPDevice = Union{TOTPDevice,HOTPDevice,StaticDevice,EmailDevice}
+const OTP_DEVICE_MODELS = (TOTPDevice, HOTPDevice, StaticDevice, EmailDevice)
+Base.show(io::IO, d::OTPDevice) = print(io, d.name, " (", modelmeta(typeof(d)).verbose_name, ")")
+Base.show(io::IO, t::StaticToken) = print(io, t.token)
+
+# --- the algorithms: HOTP (RFC 4226) and TOTP (RFC 6238) --------------------------------------------------------
+
+"""
+    hotp(key, counter; digits = 6) -> Int
+
+RFC 4226's HMAC-based one-time password: the token for `counter` (bytes or a hex key).
+"""
+function hotp(key::AbstractVector{UInt8}, counter::Integer; digits::Integer = 6)
+    msg = reverse(reinterpret(UInt8, [UInt64(counter)]))           # (the counter as 8 big-endian bytes)
+    h = SHA.hmac_sha1(Vector{UInt8}(key), collect(msg))
+    o = (h[end] & 0x0f) + 1
+    code = (UInt32(h[o] & 0x7f) << 24) | (UInt32(h[o+1]) << 16) | (UInt32(h[o+2]) << 8) | UInt32(h[o+3])
+    Int(code % UInt32(10)^digits)
+end
+hotp(key::AbstractString, counter::Integer; kw...) = hotp(hex2bytes(key), counter; kw...)
+
+"The TOTP time step for Unix time `t`: `(t - t0) ÷ step + drift`."
+totp_t(t::Real; step = 30, t0 = 0, drift = 0) = Int(fld(floor(Int, t) - t0, step)) + drift
+
+"""
+    totp(key; t = time(), step = 30, t0 = 0, digits = 6, drift = 0) -> Int
+
+RFC 6238's time-based one-time password: the token an authenticator app shows at Unix time `t`.
+"""
+totp(key; t::Real = time(), step::Integer = 30, t0::Integer = 0, digits::Integer = 6, drift::Integer = 0) =
+    hotp(key, totp_t(t; step = step, t0 = t0, drift = drift); digits = digits)
+
+"`format_token(n, digits)`: a token as it's shown, with its leading zeros."
+format_token(n::Integer, digits::Integer = 6) = lpad(string(n), digits, '0')
+
+const B32 = collect("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+"RFC 4648 base 32 (without padding), as authenticator apps take a key."
+function b32encode(bytes::AbstractVector{UInt8})
+    io = IOBuffer()
+    buf, bits = UInt32(0), 0
+    for b in bytes
+        buf = (buf << 8) | b; bits += 8
+        while bits >= 5
+            bits -= 5
+            print(io, B32[((buf >> bits) & 0x1f) + 1])
+        end
+        buf &= (UInt32(1) << bits) - 1
+    end
+    bits > 0 && print(io, B32[((buf << (5 - bits)) & 0x1f) + 1])
+    String(take!(io))
+end
+
+# --- throttling (django-otp's ThrottlingMixin) ---------------------------------------------------------------
+
+otp_throttle_factor(::TOTPDevice) = otp_setting(:OTP_TOTP_THROTTLE_FACTOR)
+otp_throttle_factor(::HOTPDevice) = otp_setting(:OTP_HOTP_THROTTLE_FACTOR)
+otp_throttle_factor(::StaticDevice) = otp_setting(:OTP_STATIC_THROTTLE_FACTOR)
+otp_throttle_factor(::EmailDevice) = otp_setting(:OTP_EMAIL_THROTTLE_FACTOR)
+otp_now() = timezone_now()
+
+"""
+    verify_is_allowed(device) -> (allowed::Bool, reason)
+
+Whether the device may check a token now: after `n` failures in a row, not for `factor × 2^(n-1)` seconds
+from the last one. `reason` is `nothing` or `Dict(:reason => :n_failed_attempts, :failure_count => n, :locked_until => t)`.
+"""
+function verify_is_allowed(d::OTPDevice)
+    n, ts, f = d.throttling_failure_count, d.throttling_failure_timestamp, otp_throttle_factor(d)
+    (n > 0 && ts !== nothing && f > 0) || return (true, nothing)
+    until = ts + Millisecond(round(Int, 1000 * f * 2.0^(n - 1)))
+    otp_now() < until ? (false, Dict(:reason => :n_failed_attempts, :failure_count => n, :locked_until => until)) : (true, nothing)
+end
+function throttle_increment!(d::OTPDevice)
+    d.throttling_failure_timestamp = otp_now()
+    d.throttling_failure_count += 1
+    save!(d; update_fields = [:throttling_failure_timestamp, :throttling_failure_count])
+end
+function throttle_reset!(d::OTPDevice; commit = true)
+    d.throttling_failure_timestamp = nothing
+    d.throttling_failure_count = 0
+    commit && save!(d; update_fields = [:throttling_failure_timestamp, :throttling_failure_count])
+end
+otp_parse_token(token) = token isa Integer ? Int(token) : (s = strip(string(token)); occursin(r"^\d{1,10}$", s) ? parse(Int, s) : nothing)
+
+# --- checking tokens -----------------------------------------------------------------------------------------
+
+"""
+    verify_token!(device, token) -> Bool
+
+Check a token against a device, as django-otp's `verify_token`: a TOTP token from the tolerated steps around
+now (and later than the last one used, so none works twice; the device's drift follows the app's clock with
+OTP_TOTP_SYNC), the next few HOTP counters, one of a static device's tokens (used up), or the code an email
+device sent (before it expires). A throttled device refuses every token; a failure makes it wait longer.
+"""
+function verify_token!(d::OTPDevice, token)
+    verify_is_allowed(d)[1] || return false
+    ok = otp_check!(d, token)
+    ok ? throttle_reset!(d; commit = false) : throttle_increment!(d)
+    ok && save!(d)
+    ok
+end
+
+function otp_check!(d::TOTPDevice, token)
+    n = otp_parse_token(token)
+    n === nothing && return false
+    key = hex2bytes(d.key)
+    t = time()
+    for off in -Int(d.tolerance):Int(d.tolerance)
+        drift = Int(d.drift) + off
+        st = totp_t(t; step = Int(d.step), t0 = Int(d.t0), drift = drift)
+        st > d.last_t || continue
+        if hotp(key, st; digits = Int(d.digits)) == n
+            d.last_t = st
+            otp_setting(:OTP_TOTP_SYNC) === true && (d.drift = drift)
+            return true
+        end
+    end
+    false
+end
+function otp_check!(d::HOTPDevice, token)
+    n = otp_parse_token(token)
+    n === nothing && return false
+    key = hex2bytes(d.key)
+    for c in d.counter:(d.counter + d.tolerance)
+        if hotp(key, c; digits = Int(d.digits)) == n
+            d.counter = c + 1
+            return true
+        end
+    end
+    false
+end
+function otp_check!(d::StaticDevice, token)
+    t = strip(string(token))
+    isempty(t) && return false
+    row = first(filter(StaticToken; device = d, token = t))
+    row === nothing && return false
+    delete!(row)
+    true
+end
+function otp_check!(d::EmailDevice, token)
+    t = strip(string(token))
+    (d.token === nothing || isempty(t) || d.valid_until === nothing) && return false
+    ok = consteq(t, d.token) && otp_now() < d.valid_until
+    ok && (d.token = nothing; d.valid_until = nothing)
+    ok
+end
+
+"""
+    generate_challenge!(device) -> message or nothing
+
+Make the device send a token, for the devices that do (EmailDevice: a 6-digit code by email, valid for
+OTP_EMAIL_TOKEN_VALIDITY seconds); the message says what happened. Others return `nothing`.
+"""
+generate_challenge!(::OTPDevice) = nothing
+function generate_challenge!(d::EmailDevice)
+    d.token = format_token(rand(SECURE_RNG, 0:999_999), 6)
+    d.valid_until = otp_now() + Second(otp_setting(:OTP_EMAIL_TOKEN_VALIDITY))
+    save!(d)
+    ctx = Dict{String,Any}("token" => d.token, "device" => d, "user" => d.user)
+    tpl = otp_setting(:OTP_EMAIL_BODY_TEMPLATE)
+    body = tpl === nothing ? render_to_string(otp_setting(:OTP_EMAIL_BODY_TEMPLATE_PATH), ctx) : render(Template(string(tpl)), ctx)
+    send_mail(otp_setting(:OTP_EMAIL_SUBJECT), body, otp_setting(:OTP_EMAIL_SENDER), [something(d.email, d.user.email)])
+    gettext("sent by email")
+end
+"Whether a device sends tokens (`generate_challenge!`) rather than showing them."
+is_interactive(::OTPDevice) = false
+is_interactive(::EmailDevice) = true
+
+"""
+    config_url(device) -> String
+
+The `otpauth://` URL an authenticator app takes (usually as a QR code) for a TOTP or HOTP device: the key in
+base 32, the digits, the period or counter, and OTP_TOTP_ISSUER (OTP_HOTP_ISSUER), a string or a function of
+the device, as the label's prefix.
+"""
+function config_url(d::Union{TOTPDevice,HOTPDevice})
+    totp = d isa TOTPDevice
+    u = d.user
+    label = string(get_username(u))
+    iss = otp_setting(totp ? :OTP_TOTP_ISSUER : :OTP_HOTP_ISSUER)
+    iss isa Function && (iss = iss(d))
+    q = ["secret" => b32encode(hex2bytes(d.key)), "algorithm" => "SHA1", "digits" => string(d.digits)]
+    push!(q, totp ? "period" => string(d.step) : "counter" => string(d.counter))
+    if iss !== nothing
+        iss = replace(string(iss), ":" => "")
+        label = iss * ":" * label
+        push!(q, "issuer" => iss)
+    end
+    string("otpauth://", totp ? "totp" : "hotp", "/", urlquote(label), "?", join((k * "=" * urlquote(v) for (k, v) in q), "&"))
+end
+
+# --- a user's devices ----------------------------------------------------------------------------------------
+
+"`devices_for_user(user; confirmed = true)`: the user's devices of every kind (`confirmed = nothing`: confirmed or not)."
+function devices_for_user(u; confirmed = true)
+    (u === nothing || !is_authenticated(u)) && return Any[]
+    out = Any[]
+    for M in OTP_DEVICE_MODELS
+        qs = filter(M; user = u)
+        confirmed === nothing || (qs = filter(qs; confirmed = confirmed))
+        append!(out, collect(order_by(qs, "id")))
+    end
+    out
+end
+"`user_has_device(user; confirmed = true)`: whether the user has any device."
+user_has_device(u; confirmed = true) = (u !== nothing && is_authenticated(u)) &&
+    any(M -> (qs = filter(M; user = u); exists(confirmed === nothing ? qs : filter(qs; confirmed = confirmed))), OTP_DEVICE_MODELS)
+
+"""
+    match_token(user, token) -> device or nothing
+
+The first of the user's confirmed devices that accepts the token (django-otp's `match_token`).
+"""
+function match_token(u, token)
+    for d in devices_for_user(u)
+        verify_token!(d, token) && return d
+    end
+    nothing
+end
+
+"A device's persistent id, as django-otp's: `\"otp.totpdevice/1\"`."
+persistent_id(d::OTPDevice) = string("otp.", lowercase(string(nameof(typeof(d)))), "/", d.id)
+"The device a persistent id names, or `nothing` (`for_verify`: only a confirmed one)."
+function device_from_persistent_id(pid; for_verify = false)
+    m = match(r"^otp\.(\w+)/(\d+)$", string(pid))
+    m === nothing && return nothing
+    i = findfirst(M -> lowercase(string(nameof(M))) == m.captures[1], OTP_DEVICE_MODELS)
+    i === nothing && return nothing
+    qs = filter(OTP_DEVICE_MODELS[i]; id = parse(Int, m.captures[2]))
+    for_verify && (qs = filter(qs; confirmed = true))
+    first(qs)
+end
+
+# --- the request: logging in with a device ---------------------------------------------------------------------
+
+const OTP_SESSION_KEY = "otp_device_id"
+
+"""
+    otp_login!(req, device)
+
+Record that the request's user verified a token with `device`: in the session, so `is_verified(req)` holds
+until they log out (django-otp's `login`).
+"""
+function otp_login!(req::Request, d::OTPDevice)
+    req.session isa Session || error("otp_login! requires SessionMiddleware")
+    req.session[OTP_SESSION_KEY] = persistent_id(d)
+    req.meta[:otp_device] = d
+    d
+end
+
+"The device the request's user verified a token with in this session (the user's own, still confirmed), or `nothing`."
+function otp_device(req::Request)
+    haskey(req.meta, :otp_device) && return req.meta[:otp_device]
+    d = nothing
+    u = req.user
+    if u !== nothing && is_authenticated(u) && req.session isa Session
+        pid = get(req.session, OTP_SESSION_KEY, nothing)
+        d = pid === nothing ? nothing : device_from_persistent_id(pid; for_verify = true)
+        d !== nothing && d.user_id != u.id && (d = nothing)
+    end
+    req.meta[:otp_device] = d
+end
+"Whether the request's user logged in with a second factor (django-otp's `user.is_verified()`)."
+is_verified(req::Request) = otp_device(req) !== nothing
+
+"""
+`OTPMiddleware`: after AuthenticationMiddleware, it looks up the device the session's user verified a token
+with, for `otp_device(req)` and `is_verified(req)` (which also work without it, looking it up when first asked).
+"""
+OTPMiddleware(get_response) = function (req::Request)
+    otp_device(req)
+    get_response(req)
+end
+
+"""
+    otp_required(view; login_url = OTP_LOGIN_URL, redirect_field_name = "next", if_configured = false)
+
+Let a request through only when `is_verified(req)`; others go to the OTP login page (OTP_LOGIN_URL, else
+LOGIN_URL). With `if_configured`, a logged-in user without any confirmed device gets through too.
+"""
+function otp_required(view; login_url = nothing, redirect_field_name = "next", if_configured = false)
+    w = function (req; kw...)
+        ok = is_verified(req) || (if_configured && is_authenticated(req.user) && !user_has_device(req.user))
+        ok || return redirect_to_login(req, something(login_url, otp_setting(:OTP_LOGIN_URL), settings.LOGIN_URL); redirect_field_name = redirect_field_name)
+        view(req; kw...)
+    end
+    propagate_flags!(w, view)
+end
+
+# --- the forms -----------------------------------------------------------------------------------------------
+
+@form OTPAuthenticationForm begin
+    username = CharField(max_length = 150)
+    password = CharField(widget = :password, max_length = 4096, strip = false)
+    otp_device = CharField(max_length = 64, blank = true, verbose_name = "OTP Device")
+    otp_token = CharField(max_length = 16, blank = true, verbose_name = "OTP Token")
+end
+@form OTPTokenForm begin
+    otp_device = CharField(max_length = 64, blank = true, verbose_name = "OTP Device")
+    otp_token = CharField(max_length = 16, blank = true, verbose_name = "OTP Token")
+end
+
+"""
+OTPAuthenticationForm checks the username and password as AuthenticationForm does, then the token: against
+the device chosen in `otp_device` (a persistent id; one of the user's), else each of the user's devices. A
+POST with `otp_challenge` asks the chosen (or the first interactive) device to send a token instead. A valid
+form's LoginView logs the user in and records the device (`otp_login!`).
+"""
+function clean_form(f::Form, ::Val{:OTPAuthenticationForm})
+    clean_form(f, Val(:AuthenticationForm))
+    u = get(f.cleaned_data, :_user, nothing)
+    u === nothing || otp_clean!(f, u)
+end
+"OTPTokenForm checks a token for the user already logged in (`with_auth_request(() -> is_valid(form), req)`), as OTPAuthenticationForm does."
+function clean_form(f::Form, ::Val{:OTPTokenForm})
+    req = AUTH_FORM_REQUEST[]
+    u = req === nothing ? nothing : req.user
+    (u === nothing || !is_authenticated(u)) && return add_error!(f, nothing, gettext("You must be logged in."))
+    f.cleaned_data[:_user] = u
+    otp_clean!(f, u)
+end
+
+function otp_clean!(f::Form, u)
+    pid = strip(string(get(f.cleaned_data, :otp_device, "")))
+    dev = nothing
+    if !isempty(pid)
+        dev = device_from_persistent_id(pid; for_verify = true)
+        (dev === nothing || dev.user_id != u.id) && return otp_fail!(f, gettext("Invalid device. Please select a device."))
+    end
+    token = strip(string(something(get(f.cleaned_data, :otp_token, ""), "")))
+    if f.data !== nothing && haskey(f.data, "otp_challenge")
+        dev === nothing && (dev = findfirst_device(is_interactive, u))
+        dev === nothing && return otp_fail!(f, gettext("No device that can send a token. Please enter your OTP token."))
+        msg = try generate_challenge!(dev) catch e
+            @error "otp: generate_challenge! failed" exception = (e, catch_backtrace())
+            return otp_fail!(f, gettext("Error generating challenge."))
+        end
+        return otp_fail!(f, msg === nothing ? gettext("The selected OTP device is not interactive") : interpolate(gettext("OTP Challenge: %(message)s"), Dict("message" => msg)))
+    end
+    isempty(token) && return otp_fail!(f, gettext("Please enter your OTP token."))
+    if dev !== nothing
+        allowed, why = verify_is_allowed(dev)
+        allowed || return otp_fail!(f, otp_throttled_message(why))
+        verify_token!(dev, token) || return otp_fail!(f, gettext("Invalid token. Please make sure you have entered it correctly."))
+    else
+        dev = match_token(u, token)
+        dev === nothing && return otp_fail!(f, gettext("Invalid token. Please make sure you have entered it correctly."))
+    end
+    f.cleaned_data[:_otp_device] = dev
+    f.cleaned_data[:_after_login] = req -> otp_login!(req, dev)
+    nothing
+end
+findfirst_device(pred, u) = (ds = filter(pred, devices_for_user(u)); isempty(ds) ? nothing : first(ds))
+otp_fail!(f::Form, msg) = add_error!(f, nothing, msg)     # (the form is invalid; `get_user` still says who, for the admin's message)
+otp_throttled_message(why) = why === nothing ? gettext("Verification temporarily disabled.") :
+    interpolate(ngettext("Verification temporarily disabled because of %(failure_count)d failed attempt, please try again soon.",
+                         "Verification temporarily disabled because of %(failure_count)d failed attempts, please try again soon.",
+                         why[:failure_count]), Dict("failure_count" => why[:failure_count]))
+
+"""
+    OTPLoginView(; template = "registration/login.html", kw...)
+
+django-otp's LoginView: OTPAuthenticationForm (username, password, token) for an anonymous user, and
+OTPTokenForm (only the token) for one already logged in without a second factor; either way the device is
+then recorded. Takes LoginView's keywords.
+"""
+function OTPLoginView(; kw...)
+    anon = LoginView(; form_class = OTPAuthenticationForm, kw...)
+    known = LoginView(; form_class = OTPTokenForm, kw...)
+    login_not_required(name_view!((req::Request; k...) -> is_authenticated(req.user) ? known(req; k...) : anon(req; k...), "OTPLoginView"))
+end
+
+"""
+    otp_admin!(site = Admin.site)
+
+Make an admin site want a second factor, as django-otp's OTPAdminSite: only verified staff get in, and its
+login page asks for the token too (OTPAuthenticationForm).
+"""
+function otp_admin!(site = Admin.site)
+    prev = site.has_permission
+    site.has_permission = req -> (prev === nothing ? req.user.is_staff : prev(req)) && is_verified(req)
+    site.login_form = OTPAuthenticationForm
+    site
+end
+
+"`add_static_token!(user; token = nothing, device_name = \"backup\")`: a backup token for the user (random unless given), on their static device of that name."
+function add_static_token!(u; token = nothing, device_name = "backup")
+    require_app("otp", "add_static_token!")
+    d = first(get_or_create(StaticDevice; user = u, name = device_name))
+    t = something(token, random_token())
+    create(StaticToken; device = d, token = t)
+    t
+end
+"`random_token(n = 8)`: a random static token: lower-case base 32, as django-otp's `StaticToken.random_token`."
+random_token(n::Integer = 8) = lowercase(String(rand(SECURE_RNG, B32, n)))
+
+const OTP_APP = App("otp"; name = "juango.otp", verbose_name = "OTP", requires = ["auth"], settings = OTP_SETTINGS, ready = function ()
+    if is_installed("admin")
+        hide = otp_setting(:OTP_ADMIN_HIDE_SENSITIVE_DATA) === true
+        for M in (TOTPDevice, HOTPDevice)
+            Admin.is_registered(M) || Admin.register!(M; list_display = [:user, :name, :confirmed], search_fields = [:name, :user__username],
+                                                      exclude = hide ? [:key] : Symbol[])
+        end
+        Admin.is_registered(StaticDevice) || Admin.register!(StaticDevice; list_display = [:user, :name, :confirmed],
+                                                             search_fields = [:name, :user__username],
+                                                             inlines = [Admin.TabularInline(StaticToken; extra = 0)])
+        Admin.is_registered(EmailDevice) || Admin.register!(EmailDevice; list_display = [:user, :name, :confirmed],
+                                                            search_fields = [:name, :user__username], exclude = [:token, :valid_until])
+    end
+    register_command!("addstatictoken"; help = "Adds a single static OTP token to the given user. The token will be added to an arbitrary static device attached to the user, creating one if necessary.",
+                      arguments = [arg("username"), arg("-t", "--token"; help = "The token to add. If omitted, one will be randomly generated.")]) do opts
+        U = get_user_model()
+        u = first(filter(U; Dict(Symbol(username_field(U)) => opts.username)...))
+        u === nothing && throw(CommandError("User \"$(opts.username)\" does not exist."))
+        println(cmd_stdout(), add_static_token!(u; token = opts.token))
+    end
+end)
