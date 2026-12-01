@@ -554,6 +554,7 @@ end
 function to_julia(fld::Field, raw)
     k = fld.kind
     k === :multi && return clean_multi(fld, raw)
+    k === :tags && return tag_field_value(raw), nothing          # (taggit's TagField: a list of names)
     k in RANGE_KINDS && raw isa Union{AbstractVector,Tuple} && return range_from_parts(fld, raw)
     if k in (:modelmultichoice, :multichoice)
         vals = String[strip(string(r)) for r in (raw === nothing ? [] : raw) if !isempty(strip(string(r)))]
@@ -770,6 +771,7 @@ function form_value_errors(fld::Field, v)
     required() = [field_message(fld, "required", fld.kind === :geometry ? gettext("No geometry value provided.") : gettext("This field is required."))]
     fld.kind in MULTI_KINDS && return isempty(v) && !fld.blank ? required() : validator_errors(fld, v)
     fld.kind === :bool && v === false && !fld.blank && return required()
+    fld.kind === :tags && isempty(v) && !fld.blank && return required()               # (taggit's TagField: no names)
     fld.kind === :geometry && v === nothing && !fld.blank && return required()      # ("No geometry value provided.")
     validate_field(fld, v isa Model ? v.id : v)
 end
@@ -1231,6 +1233,7 @@ function display_value(bf::BoundField)
     v === nothing && return v
     fld.kind in (:json, :hstore) && return JSON.json(json_scalar_tree(v))
     fld.kind === :array && return array_form_text(fld, v)
+    fld.kind === :tags && return v isa AbstractString ? v : edit_string_for_tags(v)     # (taggit's TagField: names or tags)
     v isa ValueRange && return string(something(v.lower, ""), ", ", something(v.upper, ""))
     v isa Model && return v.id
     v isa TimeZones.ZonedDateTime && (v = make_naive(v))          # shown in the current time zone

@@ -718,7 +718,7 @@ function self_widget_html(bf::BoundField)
     value = if f.data !== nothing && !form_option(fld, :disabled)
         value_from_datadict(w, f.data, f.files, name)
     else
-        widget_value(fld, initial)
+        fld.kind === :tags ? initial : widget_value(fld, initial)      # (taggit's TagWidget shows the tags themselves)
     end
     b = builtin_widget(w)
     if fld.kind === :multi && b isa MultiWidget && !(value isa Union{AbstractVector,Tuple}) && b.decompress === nothing

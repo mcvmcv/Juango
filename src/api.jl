@@ -93,6 +93,8 @@ export TOTPDevice, HOTPDevice, StaticDevice, StaticToken, EmailDevice, OTPMiddle
        otp_required, is_verified, otp_device, otp_login!, verify_token!, verify_is_allowed, generate_challenge!, devices_for_user,
        user_has_device, match_token, config_url, hotp, totp, otp_admin!, add_static_token!, persistent_id, device_from_persistent_id
 export ratelimit, is_ratelimited, get_usage, Ratelimited, RatelimitMiddleware
+export TaggitTag, TaggitItem, TaggableManager, add_tags!, remove_tags!, set_tags!, clear_tags!, tags_for, tag_names, tag_slugs,
+       tagged_with, most_common, similar_objects, parse_tags, edit_string_for_tags, TagField, TagWidget
 export history, history_model, history_instance, revert!, as_of, diff_against, prev_record, next_record, set_change_reason!,
        with_history_user, without_history, bulk_create_with_history, create_historical_record!, HistoryRequestMiddleware,
        HistoryChange, HistoryDelta, has_history

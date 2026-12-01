@@ -591,6 +591,12 @@ Juango.get_for_model(Post), Juango.model_class(ct)   # ContentType <-> model
 
 - **Content types:** `migrate` fills the `ContentType` table, whose migration ships with Juango.
 - **`GenericRelation`** supports lookups (the join also matches the content type), `Count(:comments)`, `prefetch_related(:comments)`, and deleting the object deletes its comments. `prefetch_related(:content_object)` loads mixed targets with one query per model.
+- **Tags on any model** (django-taggit). Add `"juango.taggit"` to `INSTALLED_APPS` (then migrate) and `tags = TaggableManager()` to a model. It's a GenericRelation to `TaggitItem` rows (Django's `TaggedItem`), each pointing at a `TaggitTag` (Django's `Tag`: a unique name and slug), so one set of tags serves every model.
+  - **Tagging:** `add_tags!(post, "julia", "web")`, `remove_tags!`, `set_tags!(post, ["julia"])` (or a string such as `julia, "web frameworks"`) and `clear_tags!`. New names make tags, with unique slugs (`web_1` when `web` is taken).
+  - **Reading:** `tag_names(post)` and `tags_for(post)`, or `tags_for(Post)` for every tag used on the model.
+  - **Querying:** `tagged_with(Post, "julia", "web"; any = false)`, or lookups such as `filter(Post; tags__tag__name = "julia")`. `most_common(Post)` returns `(tag, num_times)` pairs, and `similar_objects(post)` returns the posts sharing the most tags.
+  - **Forms:** `TagField()` cleans `julia, "web frameworks"` to `["julia", "web frameworks"]` (`parse_tags`; `edit_string_for_tags` writes it back), and shows a list of tags or names the same way.
+  - **Settings and admin:** `TAGGIT_CASE_INSENSITIVE` makes `Julia` and `julia` one tag. The admin lists the tags with their items, and `manage.jl remove_orphaned_tags` deletes unused ones.
 
 #### Constraints, database defaults and generated columns
 
