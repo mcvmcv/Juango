@@ -516,6 +516,17 @@ geojson(objects(City); geometry = :location, properties = [:name])  # a FeatureC
 - **Spatial reference systems.** `spatial_ref_sys(2276)` is PostGIS's row for an SRID (Django's `SpatialRefSys`): `name`, `geographic`, `projected`, `units` (`(0.3048006096012192, "US survey foot")`), `spheroid`, `ellipsoid`, `datum`, `wkt` and `proj4`. `geometry_columns()` lists the database's geometry columns, with their SRID, type and `coord_dimension` (Django's `GeometryColumns`).
 - **Indexes and setup.** Geometry columns get a GiST index, and the `postgis` extension is created the first time a table needs it.
 - **Forms and admin.** Forms accept WKT or GeoJSON. The admin shows a Leaflet map, and clicking it sets a point. The map loads Leaflet 1.9.4 from unpkg and tiles from OpenStreetMap.
+- **Shapefiles and GeoJSON** (Django's `DataSource`, `LayerMapping` and `ogrinspect`, read in plain Julia rather than through GDAL). `DataSource("cities.shp")` reads a shapefile (with its `.dbf` attributes and `.prj` projection; a `.dbf` alone is a layer without geometries) or a GeoJSON file into layers of features: `layer = ds[1]`, `length(layer)`, `field_names(layer)`, `geom_type(layer)`, `layer.srid`, `extent(layer)`, and for each feature `feat["Name"]`, `feat.geom` and `feat.fid`. The field types are OGR's (`:OFTInteger`, `:OFTInteger64`, `:OFTReal`, `:OFTString`, `:OFTDate`, `:OFTDateTime`, `:OFTTime`). `identify_srid` finds a `.prj`'s EPSG code: from its own code, the common geographic systems and UTM zones, else by matching its projection parameters against PostGIS's `spatial_ref_sys`. Rasters and other OGR formats aren't read.
+
+  ```julia
+  lm = LayerMapping(County, "counties.shp",
+                    Dict("name" => "Name", "state" => Dict("name" => "State"), "mpoly" => "MULTIPOLYGON");
+                    source_srs = "NAD83", unique = "name")
+  save!(lm; strict = true)                 # or silent = true, verbose = true, step = 1000, fid_range = 1:100
+  print(ogrinspect("counties.shp", "County"; multi_geom = true))   # a model for the file
+  ```
+
+  `LayerMapping` maps model fields to layer fields, the geometry field to a geometry type, and a `ForeignKey` to a Dict of the related model's fields; it checks the mapping the way Django does (`LayerMappingError`, `InvalidString`, `InvalidDecimal`, `InvalidInteger`, `MissingForeignKey`, all `LayerMapError`s). Geometries in another SRID are transformed by PostGIS; single geometries go into a Multi field as collections; with `unique`, features with the same values update one object, adding to its geometry. `save!` runs in one transaction with each feature in a savepoint, so one bad feature doesn't stop the rest unless `strict`. `manage.jl ogrinspect cities.shp City --mapping` prints a model and its mapping. Layers and features are indexed from 1; `fid_range` also takes Python's slice as a tuple, `(3, 5)`.
 - **Other databases.** GIS fields need PostgreSQL with PostGIS. On other databases they raise an error.
 - **KML.** `kml(geometry)` is the geometry as KML. `render_to_kml(template, context)` and `render_to_kmz(...)` are KML responses (KMZ zips the KML as `doc.kml`). `kml_urls()` serves `kml/<app>/<model>/<field>.kml` (and `.kmz`): every row of the model as a placemark, with its `name` and `description` when it has them, rendered with `gis/kml/placemarks.kml`. `KMLSitemap([City, Country])` and `KMZSitemap(...)` are sitemaps of those URLs for each geometry field, as Django's.
 
