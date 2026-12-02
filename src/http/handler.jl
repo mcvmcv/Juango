@@ -166,12 +166,23 @@ function render_template_response!(req, resp::HttpResponse)
     render_response!(resp)
 end
 
+"""
+A layer of the middleware chain, as the next middleware sees it (its `get_response`). The function is held untyped,
+so a middleware's code is compiled once, whatever is inside it: as plain closures each layer's type held the whole
+chain below it, and a project whose MIDDLEWARE differed from the precompile workload's compiled its chain again on its
+first request (#321).
+"""
+struct GetResponse
+    f::Any
+end
+(g::GetResponse)(req) = g.f(req)
+
 "The middleware chain around `dispatch`, built once per MIDDLEWARE setting (like Django, middleware is instantiated once)."
 function build_handler()
     mws = settings.MIDDLEWARE
     c = HANDLER_CACHE[]
     c !== nothing && c[1] === mws && return c[2]
-    h = dispatch
+    h = GetResponse(dispatch)
     for mw in Iterators.reverse(mws)
         inner = try
             mw(h)
@@ -185,7 +196,7 @@ function build_handler()
         inner === nothing && throw(ImproperlyConfigured("Middleware factory $mw returned None."))
         # an exception from a middleware becomes its response right there, so the middleware around it see a
         # response (Django's convert_exception_to_response around each one)
-        h = convert_exception_to_response(inner)
+        h = GetResponse(convert_exception_to_response(inner))
     end
     HANDLER_CACHE[] = (mws, h)
     h

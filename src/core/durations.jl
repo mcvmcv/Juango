@@ -56,7 +56,8 @@ function parse_iso_duration(s::AbstractString)
     end
     m[1] === nothing ? us : -us
 end
-partition_str(s, c) = (i = findfirst(c, s); i === nothing ? (s, "", "") : (s[1:prevind(s, i)], string(c), s[nextind(s, i):end]))
+partition_str(s, c) = partition_str(String(s), c)
+partition_str(s::String, c) = (i = findfirst(c, s); i === nothing ? (s, "", "") : (s[1:prevind(s, i)], string(c), s[nextind(s, i):end]))
 
 "A duration value from a driver, a form or a fixture."
 to_duration(v::Duration) = duration_from_us(duration_us(v))

@@ -561,7 +561,7 @@ Base.@nospecializeinfer function construct(@nospecialize(T::Type{<:Model}); kwar
         haskey(kw, g.name) && set_fobj!(obj, g, pop!(kw, g.name))
     end
     for k in collect(keys(kw))                   # computed attributes with a setter (tattr!)
-        tattr!(obj, Val(k), kw[k]) === NOTFOUND || delete!(kw, k)
+        Base.inferencebarrier(tattr!)(obj, Val(k), kw[k]) === NOTFOUND || delete!(kw, k)     # (past inference, as below)
     end
     isempty(kw) || throw(ArgumentError("$T got unexpected field(s): $(join(keys(kw), ", "))"))
     any_receivers(post_init) && send(post_init, T; instance = obj)
@@ -898,7 +898,8 @@ Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::S
         end
     end
     if f === nothing && s !== :id
-        tattr!(m, Val(s), v) === NOTFOUND && throw(ArgumentError(
+        # (tattr! past inference: a project's own methods would throw away the callers' compiled code, #321)
+        Base.inferencebarrier(tattr!)(m, Val(s), v) === NOTFOUND && throw(ArgumentError(
             "$(typeof(m)) has no field '$s' (for a value that isn't saved use Juango.instance_cache(obj)[:$s] = v; " *
             "for a computed attribute define Juango.tattr!(::$(nameof(typeof(m))), ::Val{:$s}, v))"))
         return v

@@ -143,7 +143,8 @@ end
 "Remove a lookup or transform registered under `name` (all registrations)."
 unregister_lookup(name) = (delete!(CUSTOM_LOOKUPS, string(name)); delete!(CUSTOM_TRANSFORMS, string(name)); nothing)
 
-is_lookup_name(s) = s in LOOKUPS || haskey(CUSTOM_LOOKUPS, s)
+is_lookup_name(s) = is_lookup_name(String(s))
+is_lookup_name(s::String) = s in LOOKUPS || haskey(CUSTOM_LOOKUPS, s)
 
 "Similarity of two names, as Python's difflib ratio: twice the longest common subsequence over the total length."
 function name_ratio(a::AbstractString, b::AbstractString)

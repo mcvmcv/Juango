@@ -279,7 +279,8 @@ function get_model(label::AbstractString)
     end
     throw(ImproperlyConfigured("no model '$label'"))
 end
-rpartition(s, c) = (i = findlast(c, s); i === nothing ? ("", "", String(s)) : (String(s[1:prevind(s, i)]), string(c), String(s[nextind(s, i):end])))
+rpartition(s, c) = rpartition(String(s), c)
+rpartition(s::String, c) = (i = findlast(c, s); i === nothing ? ("", "", s) : (s[1:prevind(s, i)], string(c), s[nextind(s, i):end]))
 
 "The models of an app (by label or `App`)."
 app_models(a::App) = app_models(a.label)

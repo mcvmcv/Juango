@@ -108,7 +108,9 @@ model_of(::QuerySet{T}) where {T} = T
 All objects of a model through its default queryset, `default_queryset(Model)`.
 `objects(Model, :name)` returns a named queryset defined with `Juango.manager`.
 """
-Base.@nospecializeinfer objects(@nospecialize(T::Type{<:Model})) = default_queryset(T)
+Base.@nospecializeinfer objects(@nospecialize(T::Type{<:Model})) = Base.inferencebarrier(default_queryset)(T)::QuerySet
+# (called past inference: a project's own `default_queryset` method would otherwise throw away the compiled code of
+# everything that lists objects, about 1500 methods with the request handler among them, on every start: #321)
 
 """
     base_objects(Model) -> QuerySet

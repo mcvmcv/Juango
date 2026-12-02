@@ -95,7 +95,8 @@ function set_expiry!(s::Session, value)
     s
 end
 parse_expiry(v::Integer) = v
-parse_expiry(v::AbstractString) = (z = tryparse(TimeZones.ZonedDateTime, v); z === nothing ? something(tryparse(DateTime, v), nothing) : z)
+parse_expiry(v::AbstractString) = parse_expiry(String(v))
+parse_expiry(v::String) = (z = tryparse(TimeZones.ZonedDateTime, v); z === nothing ? something(tryparse(DateTime, v), nothing) : z)
 parse_expiry(v) = nothing
 
 "Seconds until the session expires (Django's get_expiry_age)."

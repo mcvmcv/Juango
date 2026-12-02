@@ -309,7 +309,7 @@ function fallback_catalog(lang)
 end
 
 "The active language: set per task by `activate!`/`LocaleMiddleware`, else `LANGUAGE_CODE`."
-get_language() = (l = get(task_local_storage(), :juango_language, nothing); l === nothing ? string(settings.LANGUAGE_CODE) : l)
+get_language() = (l = get(task_local_storage(), :juango_language, nothing); (l === nothing ? string(settings.LANGUAGE_CODE) : string(l))::String)
 "Make `lang` the active language for the current task."
 activate!(lang) = (task_local_storage(:juango_language, string(lang)); nothing)
 "Go back to `LANGUAGE_CODE`."
@@ -519,7 +519,7 @@ const TIME_INPUT = ["%H:%M:%S", "%H:%M:%S.%f", "%H:%M"]
 
 "The strftime input formats for `kind` (:date, :datetime, :time) in the active language."
 function input_formats(kind::Symbol)
-    lang = split(lowercase(get_language()), r"[-_]")[1]
+    lang = String(split(lowercase(get_language()), r"[-_]")[1])
     dates = get(() -> String.(something(get(settings, :DATE_INPUT_FORMATS, nothing), EN_DATE_INPUT)), LOCALE_DATE_INPUT, lang)
     times = String.(something(get(settings, :TIME_INPUT_FORMATS, nothing), TIME_INPUT))
     kind === :date && return vcat(dates, ["%Y-%m-%d"])

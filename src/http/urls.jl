@@ -40,7 +40,10 @@ const ROUTE_PARAM = r"<(?:(?<conv>[^>:]+):)?(?<name>[^>]+)>"
 regex_escape(s::AbstractString) = replace(s, r"([\\.^$|?*+()\[\]{}])" => s"\\\1")
 
 "Compile a route like `\"posts/<int:id>/\"` into a regex and its parameter list."
-function compile_route(route::AbstractString; endpoint::Bool)
+compile_route(route::AbstractString; endpoint::Bool) = compile_route(String(route); endpoint)
+# (String, not AbstractString, from here on: code compiled for AbstractString is thrown away when a package adds a
+# string type, InlineStrings with XLSX, and with it everything that calls it, the request handler included: #321)
+function compile_route(route::String; endpoint::Bool)
     io = IOBuffer()
     print(io, "^")
     params = Tuple{Symbol,String}[]
@@ -650,6 +653,18 @@ level_source(rx::Regex) = (s = rx.pattern; startswith(s, "^") ? s[2:end] : s)
 level_shown(route, rx) = (s = is_regex_route(route) ? String(route) : rx.pattern; startswith(s, "^") ? s[2:end] : s)
 const LANG_CHECK = "(?:[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*/)?"
 
+"""
+A view as a key of the reverse index. The index holds names (strings) and views; a view as itself would compile the
+Dict's methods again for each view's own function type, on a project's cold first request (#321).
+"""
+struct ViewKey
+    f::Any
+end
+Base.hash(k::ViewKey, h::UInt) = hash(k.f, hash(:ViewKey, h))
+Base.:(==)(a::ViewKey, b::ViewKey) = isequal(a.f, b.f)
+"A reverse index's entries for a name or view, a new list if none."
+reverse_bucket!(idx::Dict{Any,Vector{ReverseEntry}}, k::Union{String,ViewKey}) = get!(Vector{ReverseEntry}, idx, k)
+
 "Add the reverse entries of `patterns` under the prefix (its regex source, check source, shown text, converters)."
 function build_reverse_index!(idx, patterns, src, chk, shown, convs, ns, seen = Set{String}())
     for pat in patterns
@@ -668,8 +683,8 @@ function build_reverse_index!(idx, patterns, src, chk, shown, convs, ns, seen = 
             sh = shown * level_shown(route, rx)
             # (reverse_url tries a name's entries last first: a pattern's ways go in backwards, so it tries them in order)
             es = [ReverseEntry(sh, a, merge_pieces(p), cv, check, Ref{Union{Nothing,Regex}}(nothing), pat.defaults) for (p, a) in Iterators.reverse(ways)]
-            pat.name === nothing || append!(get!(idx, joinns(ns, pat.name), ReverseEntry[]), es)
-            ns === nothing && append!(get!(idx, pat.view, ReverseEntry[]), es)        # (by the view too, as Django)
+            pat.name === nothing || append!(reverse_bucket!(idx, String(joinns(ns, pat.name))), es)
+            ns === nothing && append!(reverse_bucket!(idx, ViewKey(pat.view)), es)        # (by the view too, as Django)
         elseif pat isa URLResolver
             route, rx, params = current_route(pat)
             level = level_source(rx)
@@ -794,7 +809,7 @@ Base.@nospecializeinfer function reverse_url_(@nospecialize(name), args::Vector{
             haskey(idx, alias) && (name = alias)
         end
     end
-    entries = get(idx, name, nothing)
+    entries = get(idx, name isa AbstractString ? String(name) : ViewKey(name), nothing)
     shown_name = name isa AbstractString ? name : anystring(name)
     if entries === nothing
         if name isa AbstractString

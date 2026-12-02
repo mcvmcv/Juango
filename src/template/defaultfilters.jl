@@ -332,7 +332,8 @@ const ENTITIES = merge(Dict{String,String}(String(n) => string(Char(0xa0 + i - 1
                             "lcub" => "{", "lbrace" => "{", "rcub" => "}", "rbrace" => "}", "verbar" => "|", "vert" => "|",
                             "VerticalLine" => "|", "commat" => "@", "Tab" => "\t", "NewLine" => "\n"))
 "Python's `html.unescape`: character references and named entities to characters."
-html_unescape(s::AbstractString) = replace(s, r"&(?:#[xX][0-9a-fA-F]+|#[0-9]+|[A-Za-z][A-Za-z0-9]*);|&(?:amp|lt|gt|quot)(?![A-Za-z0-9;])" => function (m)
+html_unescape(s::AbstractString) = html_unescape(String(s))
+html_unescape(s::String) = replace(s, r"&(?:#[xX][0-9a-fA-F]+|#[0-9]+|[A-Za-z][A-Za-z0-9]*);|&(?:amp|lt|gt|quot)(?![A-Za-z0-9;])" => function (m)
     endswith(m, ';') || return ENTITIES[m[2:end]]             # (&amp without a semicolon, as Python's legacy entities)
     e = m[2:end-1]
     if startswith(e, "#")
