@@ -330,7 +330,7 @@ end
 "A field's choices as one flat list of value => label pairs (nothing without choices)."
 field_choices(f::Field) = (g = choice_groups(f); g === nothing ? nothing : Pair{Any,Any}[c for (_, cs) in g for c in cs])
 
-function Field(kind::Symbol; null = false, blank = false, default = NO_DEFAULT, unique = false,
+Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false, default = NO_DEFAULT, unique = false,
                max_length = nothing, choices = nothing, related = nothing, on_delete = :CASCADE,
                related_name = nothing, auto_now = false, auto_now_add = false, verbose_name = "",
                help_text = "", validators = Any[], widget = nothing, editable = true,
@@ -344,6 +344,7 @@ function Field(kind::Symbol; null = false, blank = false, default = NO_DEFAULT, 
                strip::Bool = true, empty_value = NO_DEFAULT, disabled::Bool = false, label_suffix = nothing, initial = NO_DEFAULT,
                show_hidden_initial::Bool = false, limit_choices_to = nothing, from_db_value = nothing, get_prep_value = nothing,
                db_type = nothing)
+    @nospecialize      # one compiled body, whatever the options' types: a project declares hundreds of fields (#321)
     initial === NO_DEFAULT || (default = initial)          # (a form field's initial value, Django's name for it)
     required === nothing || (blank = !required)
     # form fields: the date formats to accept, and numbers typed in the language's format ("1.234,5")

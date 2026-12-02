@@ -173,9 +173,12 @@ Index(columns, name, unique, method, expressions, condition, include, opclasses)
 "Whether an index item needs the general expression compiler (anything but a field, `F`, `Lower(F)`, `Upper(F)`)."
 general_index_expr(c) = c isa OrderBy || c isa OpClass ||
     c isa Expression && !(c isa F) && !(c isa Func && c.name in (:lower, :upper) && length(c.args) == 1 && c.args[1] isa F)
-function Index(cols...; fields = nothing, name = nothing, unique = false, method = :btree, condition = nothing, include = nothing,
+Index(cols...; kw...) = make_index(Any[cols...]; kw...)
+# (the body, compiled once whatever the options' types: no positional vararg, so it can be @nospecializeinfer, #185, #321)
+Base.@nospecializeinfer function make_index(cols::Vector{Any}; fields = nothing, name = nothing, unique = false, method = :btree, condition = nothing, include = nothing,
                opclasses = String[], expressions = Tuple{String,String}[], params = Pair{String,Any}[], db_tablespace = nothing,
                suffix = nothing, expression_items = Any[])
+    @nospecialize
     islist(x) = x isa AbstractVector || x isa Tuple
     # Django's checks, in Django's order and words
     !isempty(opclasses) && name === nothing && throw(ArgumentError("An index must be named to use opclasses."))

@@ -266,10 +266,77 @@ function write_precompile_package(proj_dir::AbstractString)
     using $(join(loads, ", "))
     using PrecompileTools: @compile_workload
     @compile_workload Juango.precompile_workload()
+    # what a run of the project compiled, over packages' types only (manage.jl precompile traced it)
+    const STATEMENTS = joinpath(@__DIR__, "statements.jl")
+    isfile(STATEMENTS) && (include_dependency(STATEMENTS); Juango.replay_precompile_statements(@__MODULE__, STATEMENTS))
     end
     """)
     write(joinpath(root, "manifest.sha256"), manifest_hash(proj_dir))
     (name, dir)
+end
+
+"""
+    precompile_statements(trace_file) -> Vector{String}
+
+The `precompile(...)` lines of a `--trace-compile` file that a package can compile: those that don't
+name anything in Main (the project's own types and functions, which only Main has).
+"""
+function precompile_statements(trace_file::AbstractString)
+    out = String[]
+    for l in eachline(trace_file)
+        l = replace(l, r"^#=.*?=#\s*" => "", r"\s+# recompile$" => "")      # (--trace-compile-timing's time, "# recompile")
+        startswith(l, "precompile(") && !occursin("Main.", l) && push!(out, l)
+    end
+    unique!(out)
+end
+
+"""
+    replay_precompile_statements(m::Module, file) -> the number compiled
+
+Run the `precompile(...)` statements in `file` (one per line) in module `m`, first giving it a name for
+each loaded package it can't see (so a statement can name an indirect dependency's types), skipping any
+that don't parse or name something not loaded. The precompile package calls it with itself while it's
+precompiled, so the code is kept in its image.
+"""
+function replay_precompile_statements(m::Module, file::AbstractString)
+    for (id, mod) in Base.loaded_modules
+        isdefined(m, nameof(mod)) || Core.eval(m, Expr(:const, Expr(:(=), nameof(mod), mod)))
+    end
+    n = 0
+    for l in eachline(file)
+        try
+            Core.eval(m, Meta.parse(l)) === true && (n += 1)
+        catch
+        end
+    end
+    n
+end
+
+"""
+    trace_project(proj_dir, statements_file; julia, log) -> Bool
+
+Run the project once in a new process under `--trace-compile`, and write the statements a package can
+compile (`precompile_statements`) to `statements_file`. The run is `build`'s workload
+(`build_workload`: project.jl, an in-memory database with the project's schema, a request to each URL
+without parameters, each template), then the project's own `precompile_workload.jl` if it has one.
+Its output goes to build/precompile/trace.log; when it fails, `precompile` goes on without it.
+"""
+function trace_project(proj_dir::AbstractString, statements_file::AbstractString; julia = Base.julia_cmd(), log = println)
+    pf = joinpath(proj_dir, "project.jl")
+    isfile(pf) || (log("No project.jl: precompiling without a run of the project."); return false)
+    root = precompile_root(proj_dir)
+    wfile, tfile, logfile = joinpath(root, "trace_workload.jl"), joinpath(root, "trace.jl"), joinpath(root, "trace.log")
+    own = joinpath(proj_dir, "precompile_workload.jl")
+    write(wfile, build_workload(pf) * (isfile(own) ? "include($(repr(abspath(own))))\n" : ""))
+    log("Running the project once to see what it compiles$(isfile(own) ? " (with precompile_workload.jl)" : "")...")
+    ok = open(logfile, "w") do io
+        success(pipeline(`$julia --project=$proj_dir --trace-compile=$tfile $wfile`; stdout = io, stderr = io))
+    end
+    ok || (log("The run failed (see $(relpath(logfile, proj_dir))): precompiling without it."); return false)
+    st = precompile_statements(tfile)
+    write(statements_file, join(st, "\n"), "\n")
+    log("$(length(st)) methods it compiled will be compiled into the package too.")
+    true
 end
 
 """
@@ -280,10 +347,11 @@ in a new process. Run it again after updating packages: `load_precompiled` skips
 another Manifest.
 """
 function precompile_project(; proj_dir = dirname(something(Base.active_project(), joinpath(pwd(), "Project.toml"))),
-                            julia = Base.julia_cmd(), log = println, dry_run::Bool = false)
+                            julia = Base.julia_cmd(), log = println, dry_run::Bool = false, trace::Bool = true)
     name, dir = write_precompile_package(proj_dir)
     cmd = addenv(`$julia --project=$dir -e $("import $name")`, "JULIA_LOAD_PATH" => "@:@stdlib")
     dry_run && return cmd
+    trace && trace_project(proj_dir, joinpath(dir, "src", "statements.jl"); julia = julia, log = log)
     log("Precompiling $name (a few minutes: it runs Juango's workload with all the project's packages loaded)...")
     t = @elapsed run(cmd)
     log("Done in $(round(Int, t)) s. manage.jl commands load it from now on; run `manage.jl precompile` again after updating packages.")

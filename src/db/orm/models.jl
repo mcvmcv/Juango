@@ -213,7 +213,7 @@ function related_model(f::Field)
     error("ForeignKey target '$r' is not a registered model")
 end
 
-Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields::Vector, meta::NamedTuple = NamedTuple())
+Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields::Vector, @nospecialize(meta::NamedTuple = NamedTuple()))
     # inherited from abstract models: their fields come first, their Meta options are defaults
     inherited = Pair{Symbol,Any}[]
     for S in abstract_bases(T)

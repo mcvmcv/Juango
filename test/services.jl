@@ -1241,6 +1241,22 @@ end
     @test Juango.precompile_package_name("/x/my-blog") == "MyBlogPrecompile"
     @test_throws ArgumentError (write(joinpath(dir, "Project.toml"), "[deps]\n"); Juango.write_precompile_package(dir))
     @test haskey(Juango.all_commands(), "precompile")
+    # a run of the project, traced: what it compiled over packages' types is replayed in the package (#321)
+    @test occursin("Juango.replay_precompile_statements(@__MODULE__, STATEMENTS)", code)
+    tf = joinpath(dir, "trace.jl")
+    write(tf, """
+        #=   12.5 ms =# precompile(Tuple{typeof(Base.string), Int64, Int64})
+        #=    3.0 ms =# precompile(Tuple{typeof(Main.my_view), Juango.Request}) # recompile
+        precompile(Tuple{Juango.var"#f##2#f##3", Symbol}) # recompile
+        precompile(Tuple{typeof(Base.string), Int64, Int64})
+        precompile(Tuple{Type{Main.Book}})
+        """)
+    st = Juango.precompile_statements(tf)
+    @test st == ["precompile(Tuple{typeof(Base.string), Int64, Int64})", "precompile(Tuple{Juango.var\"#f##2#f##3\", Symbol})"]
+    sf = joinpath(dir, "statements.jl")
+    write(sf, "precompile(Tuple{typeof(Base.string), Int8, Int8})\nprecompile(Tuple{NoSuchPackage.T})\nprecompile(Tuple{\n")
+    @test Juango.replay_precompile_statements(Module(), sf) == 1                     # (the others skipped)
+    @test Juango.trace_project(mktempdir(), sf; log = _ -> nothing) === false      # (no project.jl)
 end
 
 @testset "settings from the environment and .env files (django-environ)" begin

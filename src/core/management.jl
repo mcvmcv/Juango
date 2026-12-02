@@ -1018,10 +1018,10 @@ for (n, h, f) in (
         haskey(f, "dry-run") && println("JULIA_LOAD_PATH='@:$BUILD_ENV:@stdlib' ", Base.shell_escape(r.exec...))
         r
     end),
-    ("precompile", "Recompile, once per package update, the code the project's packages invalidate, so commands start faster: precompile [--dry-run]",
+    ("precompile", "Recompile, once per package update, the code the project's packages invalidate and what a run of the project compiles, so commands start faster: precompile [--no-trace] [--dry-run]",
      function (args)
         _, f = parse_flags(args)
-        r = precompile_project(; dry_run = haskey(f, "dry-run"))
+        r = precompile_project(; dry_run = haskey(f, "dry-run"), trace = !haskey(f, "no-trace"))
         haskey(f, "dry-run") && println(Base.shell_escape(r.exec...))
         r
     end),

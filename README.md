@@ -2576,7 +2576,18 @@ julia --project manage.jl precompile        # a few minutes, once per package up
 julia --project manage.jl runserver         # loads build/precompile first
 ```
 
-Every `manage.jl` command loads it first, while the project's `Manifest.toml` is the one it was made for. After `Pkg.update`, or a new Julia or Juango, it's skipped with a warning until `precompile` runs again; it's never precompiled at start-up. A script or test run of your own can call `Juango.load_precompiled()` after loading its packages. With the packages of a LIMS project (XLSX, XML, JSON, HTTP, ZipArchives), the first requests of a fresh process (a page, a URL reversed, the admin login, index and user list) took 3.4-4.6 s instead of 17-18 s (the precompile itself took under 2 minutes). A system image (`build`, above) is faster still, but takes ten minutes and 11 GB to build.
+Every `manage.jl` command loads it first, while the project's `Manifest.toml` is the one it was made for. After `Pkg.update`, or a new Julia or Juango, it's skipped with a warning until `precompile` runs again; it's never precompiled at start-up. A script or test run of your own can call `Juango.load_precompiled()` after loading its packages.
+
+Before writing the package, `precompile` runs the project once in a new process under `--trace-compile`: `project.jl`, then `build`'s workload (an in-memory database with the project's schema, a request to each URL without parameters, each template), then the project's own `precompile_workload.jl` if it has one (a script run after project.jl; for example requests made with `Juango.Testing.Client` to pages that need a login or parameters). Of what that run compiled, the methods that involve only packages' types (field and model declarations, `Dict`s of strings, Juango's code over them) are compiled into the package too. The project's own types and functions live in Main, which no package image can hold, so code over them is still compiled in each process. Its output goes to `build/precompile/trace.log`; `precompile --no-trace` skips it.
+
+On a LIMS project with about 60 models and the packages XLSX, XML, JSON, HTTP and ZipArchives:
+
+| | load (`project.jl`) | first request (a 404) |
+|---|---|---|
+| no precompile package | 34 s | 19 s |
+| `precompile` | 25 s | 0.3 s |
+
+Its own pages still take 1-2 s the first time. The precompile itself took four and a half minutes. A system image (`build`, above) is faster still, but takes ten minutes and 11 GB to build.
 
 **A standalone app.** `manage.jl build --app` goes one step further: `build/app` holds an executable named after the project, Julia's runtime and libraries, the compiled image, and a copy of the project's files, so it runs on a machine without Julia (of the same OS and CPU family). It's made with PackageCompiler's `create_app`, from a small wrapper package `build` writes into `build/app_src`, whose `julia_main` loads the project and runs its command line:
 
