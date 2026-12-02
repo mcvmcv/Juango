@@ -570,6 +570,12 @@ end
 - **Abstract models** can extend each other.
 - **Multi-table children:** saving writes every table in one transaction, deleting a child removes its parent row too, and `update!` splits across the tables. Reverse relations and lookups of the parent work from the child.
 - **Migrations** create child tables with `parent = "place"`.
+- **Trees** (django-treebeard's materialized paths). A model `<: MPNode` gets `path`, `depth` and `numchild`, and is ordered by path, so each part of a tree is one query:
+  - **Building:** `add_root!(Category; name = "Food")`, `add_child!(food; name = "Fruit")` and `add_sibling!(fruit, "left"; ...)`.
+  - **Reading:** `get_children`, `get_descendants`, `get_ancestors`, `get_siblings`, `get_parent` and `get_root`. `get_tree(Category)` returns the whole tree depth-first, and `tree_label(node)` indents a node's name for lists.
+  - **Changing:** `move_node!(node, target, "first-child")` also takes `"last-child"`, `"left"`, `"right"`, `"first-sibling"` or `"last-sibling"`. `delete_node!` deletes the node with its subtree; a plain `delete!` leaves the subtree behind.
+  - **Sorted trees:** `Juango.node_order_by(::Type{Category}) = [:name]` keeps siblings sorted, using the `"sorted-child"` and `"sorted-sibling"` positions.
+  - **Bulk and repairs:** `dump_bulk` and `load_bulk` work with nested dicts. `find_problems` and `fix_tree` check and repair the depths and child counts.
 - **One-to-one fields.** `user.profile` is the object or `nothing` (Django raises), remembered once read, missing included. `user.profile = p` points `p`'s key at the user (save `p`), and `= nothing` clears the key of the one it had. Reading one side caches the other, so `profile.user.profile` makes no second query. `OneToOneField(Place; primary_key = true)` makes the relation the table's key: `restaurant.pk == place.id`, and foreign keys to it store that id.
 
 #### Generic relations

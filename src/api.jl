@@ -95,6 +95,10 @@ export TOTPDevice, HOTPDevice, StaticDevice, StaticToken, EmailDevice, OTPMiddle
 export ratelimit, is_ratelimited, get_usage, Ratelimited, RatelimitMiddleware
 export TaggitTag, TaggitItem, TaggableManager, add_tags!, remove_tags!, set_tags!, clear_tags!, tags_for, tag_names, tag_slugs,
        tagged_with, most_common, similar_objects, parse_tags, edit_string_for_tags, TagField, TagWidget
+export MPNode, add_root!, add_child!, add_sibling!, move_node!, delete_node!, get_root_nodes, get_first_root_node, get_last_root_node,
+       get_tree, is_root, is_leaf, get_depth, get_parent, get_root, get_ancestors, get_children, get_descendants, get_descendant_count,
+       get_siblings, get_first_child, get_last_child, get_first_sibling, get_last_sibling, get_prev_sibling, get_next_sibling,
+       is_descendant_of, is_child_of, is_sibling_of, dump_bulk, load_bulk, find_problems, fix_tree, tree_label
 export history, history_model, history_instance, revert!, as_of, diff_against, prev_record, next_record, set_change_reason!,
        with_history_user, without_history, bulk_create_with_history, create_historical_record!, HistoryRequestMiddleware,
        HistoryChange, HistoryDelta, has_history

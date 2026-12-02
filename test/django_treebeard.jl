@@ -1,0 +1,202 @@
+# Trees (django-treebeard's MP_Node, #112): after treebeard's test_treebeard.py with its sample tree (BASE_DATA):
+# loading and dumping, the getters, add_root / add_child / add_sibling, every kind of move (leaf, branch,
+# among siblings, to a leaf, to the roots), invalid moves, deletion, sorted trees (node_order_by), and
+# find_problems / fix_tree.
+@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+
+@model struct TbNode <: MPNode
+    desc = CharField(max_length = 255)
+    Meta(table = "tb_node", app_label = "tb")
+end
+Base.show(io::IO, n::TbNode) = print(io, n.desc)
+@model struct TbSorted <: MPNode
+    val = IntegerField()
+    desc = CharField(max_length = 255)
+    Meta(table = "tb_sorted", app_label = "tb")
+end
+Juango.node_order_by(::Type{TbSorted}) = [:val, :desc]
+redirect_stdout(devnull) do
+    ms = [TbNode, TbSorted]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+end
+
+const TB_BASE = [Dict("data" => Dict("desc" => "1")),
+                 Dict("data" => Dict("desc" => "2"), "children" => [
+                     Dict("data" => Dict("desc" => "21")),
+                     Dict("data" => Dict("desc" => "22")),
+                     Dict("data" => Dict("desc" => "23"), "children" => [Dict("data" => Dict("desc" => "231"))]),
+                     Dict("data" => Dict("desc" => "24"))]),
+                 Dict("data" => Dict("desc" => "3")),
+                 Dict("data" => Dict("desc" => "4"), "children" => [Dict("data" => Dict("desc" => "41"))])]
+const TB_UNCHANGED = [("1", 1, 0), ("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23", 2, 1), ("231", 3, 0), ("24", 2, 0),
+                      ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)]
+
+@testset "django-treebeard: materialized-path trees (#112)" begin
+    tree() = [(n.desc, n.depth, n.numchild) for n in get_tree(TbNode)]
+    node(d) = only(collect(filter(TbNode; desc = d)))
+    reset!() = (delete!(objects(TbNode)); load_bulk(TbNode, TB_BASE); nothing)
+    ok() = (p = find_problems(TbNode); all(isempty, p))
+
+    # the paths
+    @test Juango.mp_path(nothing, 1, 1) == "0001" && Juango.mp_inc_path("0009") == "000A" && Juango.mp_inc_path("000Z") == "0010"
+    @test Juango.mp_path("00010002", 3, 36) == "000100020010" && Juango.mp_lastpos("0001000Z") == 35
+    @test_throws Juango.PathOverflow Juango.mp_inc_path("ZZZZ")
+
+    # load_bulk / get_tree / dump_bulk
+    reset!()
+    @test tree() == TB_UNCHANGED && ok()
+    @test [n.path for n in get_tree(TbNode)][1:3] == ["0001", "0002", "00020001"]
+    d = dump_bulk(TbNode; keep_ids = false)
+    @test d == TB_BASE
+    @test dump_bulk(TbNode, node("23"); keep_ids = false) == [Dict("data" => Dict("desc" => "23"), "children" => [Dict("data" => Dict("desc" => "231"))])]
+    @test all(x -> haskey(x, "id"), dump_bulk(TbNode))
+    @test [n.desc for n in get_tree(TbNode, node("2"))] == ["2", "21", "22", "23", "231", "24"]
+
+    # the getters
+    @test [n.desc for n in get_root_nodes(TbNode)] == ["1", "2", "3", "4"]
+    @test get_first_root_node(TbNode).desc == "1" && get_last_root_node(TbNode).desc == "4"
+    @test [n.desc for n in get_children(node("2"))] == ["21", "22", "23", "24"] && isempty(collect(get_children(node("1"))))
+    @test [n.desc for n in get_descendants(node("2"))] == ["21", "22", "23", "231", "24"] && get_descendant_count(node("2")) == 5
+    @test isempty(collect(get_descendants(node("231")))) && get_descendant_count(node("3")) == 0
+    @test [n.desc for n in get_ancestors(node("231"))] == ["2", "23"] && isempty(collect(get_ancestors(node("2"))))
+    @test get_parent(node("231")).desc == "23" && get_parent(node("2")) === nothing
+    @test get_root(node("231")).desc == "2" && get_root(node("3")).desc == "3"
+    @test [n.desc for n in get_siblings(node("22"))] == ["21", "22", "23", "24"] && [n.desc for n in get_siblings(node("3"))] == ["1", "2", "3", "4"]
+    @test get_first_child(node("2")).desc == "21" && get_last_child(node("2")).desc == "24" && get_first_child(node("1")) === nothing
+    @test get_first_sibling(node("23")).desc == "21" && get_last_sibling(node("23")).desc == "24"
+    @test get_prev_sibling(node("23")).desc == "22" && get_next_sibling(node("23")).desc == "24"
+    @test get_prev_sibling(node("21")) === nothing && get_next_sibling(node("4")) === nothing
+    @test is_root(node("2")) && !is_root(node("21")) && is_leaf(node("21")) && !is_leaf(node("2")) && get_depth(node("231")) == 3
+    @test is_descendant_of(node("231"), node("2")) && !is_descendant_of(node("2"), node("2")) && !is_descendant_of(node("41"), node("2"))
+    @test is_child_of(node("23"), node("2")) && !is_child_of(node("231"), node("2"))
+    @test is_sibling_of(node("21"), node("24")) && is_sibling_of(node("1"), node("4")) && !is_sibling_of(node("21"), node("41"))
+    @test tree_label(node("231")) == "— — 231"
+
+    # adding
+    r = add_root!(TbNode; desc = "5")
+    @test r.depth == 1 && r.path == "0005" && tree()[end] == ("5", 1, 0)
+    c = add_child!(node("1"); desc = "11")
+    @test c.depth == 2 && tree()[1:2] == [("1", 1, 1), ("11", 2, 0)]
+    add_child!(node("2"), TbNode(; desc = "25"))
+    @test tree()[3:9] == [("2", 1, 5), ("21", 2, 0), ("22", 2, 0), ("23", 2, 1), ("231", 3, 0), ("24", 2, 0), ("25", 2, 0)]
+    reset!()
+    add_sibling!(node("22"), "left"; desc = "new")
+    @test tree()[1:8] == [("1", 1, 0), ("2", 1, 5), ("21", 2, 0), ("new", 2, 0), ("22", 2, 0), ("23", 2, 1), ("231", 3, 0), ("24", 2, 0)] && ok()
+    reset!()
+    add_sibling!(node("22"), "right"; desc = "new")
+    @test [x[1] for x in tree()][3:7] == ["21", "22", "new", "23", "231"] && ok()
+    reset!()
+    add_sibling!(node("22"), "first-sibling"; desc = "new")
+    @test [x[1] for x in tree()][3:5] == ["new", "21", "22"] && ok()
+    reset!()
+    add_sibling!(node("22"), "last-sibling"; desc = "new")
+    @test [x[1] for x in tree()][3:9] == ["21", "22", "23", "231", "24", "new", "3"] && ok()
+    reset!()
+    add_sibling!(node("2"), "left"; desc = "new")
+    @test [x[1] for x in tree()][1:3] == ["1", "new", "2"] && tree()[2] == ("new", 1, 0) && ok()
+    @test_throws Juango.InvalidPosition add_sibling!(node("2"), "sorted-sibling"; desc = "x")      # (no node_order_by)
+    @test_throws Juango.InvalidPosition add_sibling!(node("2"), "sideways"; desc = "x")
+
+    # moving: a leaf
+    mv(a, b, pos) = (move_node!(node(a), node(b), pos); @test ok(); tree())
+    reset!()
+    @test mv("231", "22", "last-sibling") == [("1", 1, 0), ("2", 1, 5), ("21", 2, 0), ("22", 2, 0), ("23", 2, 0), ("24", 2, 0), ("231", 2, 0),
+                                               ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)]
+    reset!()
+    @test mv("231", "22", "first-sibling") == [("1", 1, 0), ("2", 1, 5), ("231", 2, 0), ("21", 2, 0), ("22", 2, 0), ("23", 2, 0), ("24", 2, 0),
+                                                ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)]
+    reset!()
+    @test mv("231", "22", "left") == [("1", 1, 0), ("2", 1, 5), ("21", 2, 0), ("231", 2, 0), ("22", 2, 0), ("23", 2, 0), ("24", 2, 0),
+                                       ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)]
+    reset!()
+    @test mv("231", "22", "right") == [("1", 1, 0), ("2", 1, 5), ("21", 2, 0), ("22", 2, 0), ("231", 2, 0), ("23", 2, 0), ("24", 2, 0),
+                                        ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)]
+    reset!()
+    @test mv("231", "2", "first-child") == [("1", 1, 0), ("2", 1, 5), ("231", 2, 0), ("21", 2, 0), ("22", 2, 0), ("23", 2, 0), ("24", 2, 0),
+                                             ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)]
+    reset!()
+    @test mv("231", "2", "last-child") == [("1", 1, 0), ("2", 1, 5), ("21", 2, 0), ("22", 2, 0), ("23", 2, 0), ("24", 2, 0), ("231", 2, 0),
+                                            ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)]
+    reset!()
+    @test mv("231", "1", "last-child") == [("1", 1, 1), ("231", 2, 0), ("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23", 2, 0), ("24", 2, 0),
+                                            ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)]
+    reset!()
+    @test mv("231", "4", "last-sibling") == [("1", 1, 0), ("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23", 2, 0), ("24", 2, 0), ("3", 1, 0),
+                                              ("4", 1, 1), ("41", 2, 0), ("231", 1, 0)]
+    # a branch
+    reset!()
+    @test mv("4", "23", "first-sibling") == [("1", 1, 0), ("2", 1, 5), ("4", 2, 1), ("41", 3, 0), ("21", 2, 0), ("22", 2, 0), ("23", 2, 1),
+                                              ("231", 3, 0), ("24", 2, 0), ("3", 1, 0)]
+    reset!()
+    @test mv("4", "23", "first-child") == [("1", 1, 0), ("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23", 2, 2), ("4", 3, 1), ("41", 4, 0),
+                                            ("231", 3, 0), ("24", 2, 0), ("3", 1, 0)]
+    reset!()
+    @test mv("4", "23", "last-child") == [("1", 1, 0), ("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23", 2, 2), ("231", 3, 0), ("4", 3, 1),
+                                           ("41", 4, 0), ("24", 2, 0), ("3", 1, 0)]
+    reset!()
+    @test mv("2", "4", "first-child") == [("1", 1, 0), ("3", 1, 0), ("4", 1, 2), ("2", 2, 4), ("21", 3, 0), ("22", 3, 0), ("23", 3, 1),
+                                           ("231", 4, 0), ("24", 3, 0), ("41", 2, 0)]
+    # among its own siblings (left, through a parked path), and the roots
+    reset!()
+    @test mv("4", "2", "left") == [("1", 1, 0), ("4", 1, 1), ("41", 2, 0), ("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23", 2, 1),
+                                    ("231", 3, 0), ("24", 2, 0), ("3", 1, 0)]
+    reset!()
+    @test mv("4", "1", "first-sibling") == [("4", 1, 1), ("41", 2, 0), ("1", 1, 0), ("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23", 2, 1),
+                                             ("231", 3, 0), ("24", 2, 0), ("3", 1, 0)]
+    reset!()
+    @test mv("1", "3", "last-sibling") == [("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23", 2, 1), ("231", 3, 0), ("24", 2, 0), ("3", 1, 0),
+                                            ("4", 1, 1), ("41", 2, 0), ("1", 1, 0)]
+    reset!()
+    @test mv("24", "21", "left") == [("1", 1, 0), ("2", 1, 4), ("24", 2, 0), ("21", 2, 0), ("22", 2, 0), ("23", 2, 1), ("231", 3, 0),
+                                      ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)]
+    reset!()
+    @test mv("21", "24", "right") == [("1", 1, 0), ("2", 1, 4), ("22", 2, 0), ("23", 2, 1), ("231", 3, 0), ("24", 2, 0), ("21", 2, 0),
+                                       ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)]
+    # already there: nothing changes
+    reset!()
+    @test mv("21", "21", "left") == TB_UNCHANGED && mv("24", "22", "last-sibling") == TB_UNCHANGED && mv("1", "3", "first-sibling") == TB_UNCHANGED
+    # not into its own subtree
+    @test_throws Juango.InvalidMoveToDescendant move_node!(node("2"), node("23"), "first-child")
+    @test_throws Juango.InvalidMoveToDescendant move_node!(node("2"), node("231"), "left")
+    @test_throws Juango.InvalidMoveToDescendant move_node!(node("2"), node("2"), "last-child")
+    @test_throws Juango.InvalidPosition move_node!(node("21"), node("3"), "up")
+    @test tree() == TB_UNCHANGED
+
+    # deleting a subtree
+    delete_node!(node("23"))
+    @test tree() == [("1", 1, 0), ("2", 1, 3), ("21", 2, 0), ("22", 2, 0), ("24", 2, 0), ("3", 1, 0), ("4", 1, 1), ("41", 2, 0)] && ok()
+    delete_node!(node("4"))
+    @test [x[1] for x in tree()] == ["1", "2", "21", "22", "24", "3"] && ok()
+
+    # find_problems / fix_tree
+    reset!()
+    update!(filter(TbNode; desc = "2"); numchild = 9)
+    update!(filter(TbNode; desc = "231"); depth = 7)
+    p = find_problems(TbNode)
+    @test p.wrong_numchild == [node("2").id] && p.wrong_depth == [node("231").id] && isempty(p.orphans)
+    fix_tree(TbNode)
+    @test ok() && tree() == TB_UNCHANGED
+
+    # sorted trees: node_order_by keeps siblings in order
+    s = (v, d) -> (val = v, desc = d)
+    add_root!(TbSorted; val = 3, desc = "c")
+    add_root!(TbSorted; val = 1, desc = "a")
+    b = add_root!(TbSorted; val = 2, desc = "b")
+    add_root!(TbSorted; val = 2, desc = "a")
+    stree() = [(n.val, n.desc, n.depth) for n in get_tree(TbSorted)]
+    @test stree() == [(1, "a", 1), (2, "a", 1), (2, "b", 1), (3, "c", 1)]
+    add_child!(b; val = 5, desc = "y")
+    add_child!(Juango.refresh_node(b); val = 4, desc = "z")
+    add_child!(Juango.refresh_node(b); val = 9, desc = "x")
+    @test stree() == [(1, "a", 1), (2, "a", 1), (2, "b", 1), (4, "z", 2), (5, "y", 2), (9, "x", 2), (3, "c", 1)]
+    @test all(isempty, find_problems(TbSorted))
+    @test_throws Juango.InvalidPosition add_sibling!(b, "left"; val = 0, desc = "no")
+    @test_throws Juango.InvalidPosition move_node!(only(collect(filter(TbSorted; desc = "c"))), b, "first-child")
+    move_node!(only(collect(filter(TbSorted; desc = "c"))), Juango.refresh_node(b), "sorted-child")
+    @test stree() == [(1, "a", 1), (2, "a", 1), (2, "b", 1), (3, "c", 2), (4, "z", 2), (5, "y", 2), (9, "x", 2)]
+    move_node!(only(collect(filter(TbSorted; desc = "x"))), only(collect(filter(TbSorted; desc = "a", val = 1))), "sorted-sibling")
+    @test stree() == [(1, "a", 1), (2, "a", 1), (2, "b", 1), (3, "c", 2), (4, "z", 2), (5, "y", 2), (9, "x", 1)]
+    @test all(isempty, find_problems(TbSorted))
+
+    delete!(objects(TbNode)); delete!(objects(TbSorted))
+end
