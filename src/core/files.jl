@@ -118,7 +118,7 @@ end
 #     ))
 #
 # A BACKEND is a Storage value, a type or function called with the OPTIONS as keywords, or
-# one of the names :filesystem, :memory; for "staticfiles" also :static (plain copies) and
+# one of the names :filesystem, :memory, :s3 (S3Storage); for "staticfiles" also :static (plain copies) and
 # :manifest (hashed names, see staticfiles.jl). `storages("name")` returns the instance.
 
 const STORAGE_CACHE = Dict{String,Tuple{Any,Any}}()     # name => (setting entry, instance)
@@ -131,6 +131,7 @@ function make_storage(name, entry)
     backend isa Storage && return backend
     backend === :filesystem && return FileSystemStorage(; kw...)
     backend === :memory && return InMemoryStorage(; kw...)
+    backend === :s3 && return S3Storage(; kw...)                 # (contrib/s3storage.jl)
     if backend in (:static, :manifest)
         name == "staticfiles" || throw(ImproperlyConfigured("STORAGES[\"$name\"]: :$backend is for \"staticfiles\""))
         return FileSystemStorage(; location = get(kw, :location, string(settings.STATIC_ROOT)),
