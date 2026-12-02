@@ -2,8 +2,7 @@
 # fields (distances and areas on the spheroid, in metres).
 # julia --project=test test/django_gis_geogapp.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
-# Not translated: test05_geography_layermapping (LayerMapping reads shapefiles through GDAL: Juango has none),
-# test_geodetic_area_raises_if_not_supported (PostGIS supports it).
+# Not translated: test_geodetic_area_raises_if_not_supported (PostGIS supports it).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 module DggModels
@@ -24,12 +23,18 @@ end
     poly = PolygonField(geography = true)
     Meta(app_label = "geogapp", table = "dgg_zipcode")
 end
+@model struct County
+    name::String = CharField(max_length = 30)
+    state::String = CharField(max_length = 20)
+    mpoly = MultiPolygonField(geography = true)
+    Meta(app_label = "geogapp", table = "dgg_county")
 end
-const DggCity, DggCityUnique, DggZipcode = DggModels.City, DggModels.CityUnique, DggModels.Zipcode
+end
+const DggCity, DggCityUnique, DggZipcode, DggCounty = DggModels.City, DggModels.CityUnique, DggModels.Zipcode, DggModels.County
 
 if IS_POSTGRES
 redirect_stdout(devnull) do
-    ms = [DggCity, DggCityUnique, DggZipcode]
+    ms = [DggCity, DggCityUnique, DggZipcode, DggCounty]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 
@@ -71,6 +76,16 @@ end
         # test_geography_area: square metres
         a = get(annotate(objects(DggZipcode); area = Area(:poly)); code = "77002").area.sq_m
         @test a - a % 1000 == 5439000
+
+        # GeographyTest.test05_geography_layermapping: a NAD83 (4269) shapefile into a geography field (4326)
+        lm = LayerMapping(DggCounty, joinpath(@__DIR__, "gis_data", "counties", "counties.shp"),
+                          Dict("name" => "Name", "state" => "State", "mpoly" => "MULTIPOLYGON"); source_srs = 4269, unique = "name")
+        save!(lm; silent = true, strict = true)
+        counties = collect(order_by(objects(DggCounty), "name"))
+        @test [c.name for c in counties] == ["Bexar", "Galveston", "Harris", "Honolulu", "Pueblo"]
+        @test [length(c.mpoly.geoms) for c in counties] == [1, 2, 1, 19, 1]
+        @test [c.state for c in counties] == ["Texas", "Texas", "Texas", "Hawaii", "Colorado"]
+        @test all(c -> c.mpoly.srid == 4326, counties)
     end
   end
 end

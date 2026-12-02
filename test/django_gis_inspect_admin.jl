@@ -2,10 +2,11 @@
 # the admin's geometry widget (its map's starting place, has_changed, bad input).
 # julia --project=test test/django_gis_inspect_admin.jl   (see setup.jl; inspectdb's part needs PostGIS)
 #
-# Not translated: ogrinspect and the OGR inspection tests (GDAL), 3D columns, test_raster_lookup_not_allowed
+# Not translated: 3D columns, test_raster_lookup_not_allowed
 # (rasters), and the OpenLayers widget's markup and logs (Juango's widget is a textarea with a Leaflet map). Juango has
 # no GISModelAdmin: a ModelAdmin's formfield_overrides give the geometry widget its attrs (Django's gis_widget_kwargs),
 # and the map starts at (0, 0), zoom 1, unless they say (GISModelAdmin's default is 47, 5, zoom 12).
+# The ogrinspect tests are in django_gis_layermap.jl.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 module DgiModels
