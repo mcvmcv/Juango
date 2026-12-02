@@ -122,7 +122,7 @@ end
         # case-insensitive
         override_settings(TAGGIT_CASE_INSENSITIVE = true) do
             add_tags!(pear, "GREEN", "yellow")
-            @test tag_names(pear) == ["green", "yellow"] && !exists(filter(TaggitTag; name = "GREEN"))
+            @test tag_names(pear) == ["green", "yellow"] && !any(t.name == "GREEN" for t in objects(TaggitTag))   # (in Julia: MySQL compares without case)
             remove_tags!(pear, "YELLOW")
             @test tag_names(pear) == ["green"]
             set_tags!(pear, ["Green", "ripe"])
