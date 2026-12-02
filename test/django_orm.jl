@@ -3248,6 +3248,8 @@ redirect_stdout(devnull) do
     Juango.backend() isa Juango.MySQLBackend || push!(ms, DdDbDefault)
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
+# (on MySQL it has no table: unregistered, so a later file that makes every model's tables doesn't trip on it)
+Juango.backend() isa Juango.MySQLBackend && Juango.unregister_model!(DdDbDefault)
 function dd_create_a(name)
     a = DdA(name = name)
     for f in (:auto, :auto_nullable, :setvalue, :setnull, :setdefault, :setdefault_none, :cascade, :cascade_nullable, :protect, :restrict, :donothing)
