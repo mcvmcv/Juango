@@ -690,6 +690,13 @@ function to_julia(fld::Field, raw)
             e isa GeometryFormError || rethrow()
             return nothing, [field_message(fld, e.code, gettext(GEOMETRY_FORM_MESSAGES[e.code]))]
         end
+    elseif k === :raster           # (an editable RasterField: a raster's JSON, as Django's GDALRaster takes)
+        try
+            return to_raster(s), nothing
+        catch e
+            e isa Union{RasterError,ArgumentError} || rethrow()
+            return nothing, [field_message(fld, "invalid", gettext("Enter a valid raster."))]
+        end
     elseif k === :uuid             # (with or without hyphens, as Django's)
         v = tryparse(UUID, s)
         v === nothing && length(s) == 32 && all(isxdigit, s) && (v = UUID(parse(UInt128, s; base = 16)))

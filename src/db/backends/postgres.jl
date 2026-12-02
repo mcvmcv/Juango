@@ -81,7 +81,8 @@ foreign_key_names(::PostgresBackend, table, col) =
 
 column_prereqs(::PostgresBackend, kind::Symbol) = kind === :citext ? ["CREATE EXTENSION IF NOT EXISTS citext"] :
     kind === :hstore ? ["CREATE EXTENSION IF NOT EXISTS hstore"] :
-    kind === :geometry ? ["CREATE EXTENSION IF NOT EXISTS postgis"] : String[]
+    kind === :geometry ? ["CREATE EXTENSION IF NOT EXISTS postgis"] :
+    kind === :raster ? ["CREATE EXTENSION IF NOT EXISTS postgis", "CREATE EXTENSION IF NOT EXISTS postgis_raster"] : String[]
 
 table_exists(::PostgresBackend, table) =
     !isempty(execute("SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?", [table]))

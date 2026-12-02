@@ -3,8 +3,8 @@
 # julia --project=test test/django_gis_migrations.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Juango's operations work on tables and columns (`AddField("gis_neighborhood", Column(...))`) where Django's work on
-# models and fields. Not translated: rasters (Juango has none: test_add_raster_field, the NoRasterSupportTests) and
-# MySQL's spatial-index rules. GeometryColumns is Juango's geometry_columns(); the view is also read directly here.
+# models and fields. Not translated: MySQL's spatial-index rules and the NoRasterSupportTests (a raster column on
+# SQLite or MySQL is an ImproperlyConfigured error, checked in django_gis_raster.jl's terms by the column type). GeometryColumns is Juango's geometry_columns(); the view is also read directly here.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 if IS_POSTGRES
@@ -57,6 +57,37 @@ dgm_geometry_columns(t) = [String(r[:f_geometry_column]) => (String(r[:type]), I
         @test pt() == Point(1, 2, 0)
         st = dgm_run!(st, DGM.AlterField(t, dgm_geom("point", "POINT"; null = true)))
         @test pt() == Point(1, 2)
+    end
+end
+
+dgm_raster(name; index = true, null = true) = Juango.Column(name, :raster; of = Symbol("RASTER:4326"), index = index, null = null)
+dgm_raster_index(t, col) = any(r -> occursin("st_convexhull($col)", lowercase(String(r[:indexdef]))),
+                               Juango.execute("SELECT indexdef FROM pg_indexes WHERE tablename = ?", Any[t]))
+
+@testset "django gis_tests gis_migrations: OperationTests, rasters (#308)" begin
+    # test_add_raster_field, test_add_blank_raster_field: the column, with its index on the raster's convex hull
+    for null in (false, true)
+        dgm_neighborhood() do st, t
+            st = dgm_run!(st, DGM.AddField(t, dgm_raster("heatmap"; null = null)))
+            @test "heatmap" in dgm_columns(t) && dgm_raster_index(t, "heatmap")
+            @test only(r[:udt_name] for r in Juango.execute("SELECT udt_name FROM information_schema.columns WHERE table_name = ? AND column_name = 'heatmap'", Any[t])) == "raster"
+        end
+    end
+    # test_remove_raster_field
+    dgm_neighborhood() do st, t
+        st = dgm_run!(st, DGM.AddField(t, dgm_raster("rast")))
+        @test dgm_raster_index(t, "rast")
+        st = dgm_run!(st, DGM.RemoveField(t, "rast"))
+        @test !("rast" in dgm_columns(t)) && !dgm_raster_index(t, "rast")
+    end
+    # test_alter_raster_field_add_spatial_index, test_alter_raster_field_remove_spatial_index
+    dgm_neighborhood() do st, t
+        st = dgm_run!(st, DGM.AddField(t, dgm_raster("heatmap"; index = false)))
+        @test !dgm_raster_index(t, "heatmap")
+        st = dgm_run!(st, DGM.AlterField(t, dgm_raster("heatmap"; index = true)))
+        @test dgm_raster_index(t, "heatmap")
+        st = dgm_run!(st, DGM.AlterField(t, dgm_raster("heatmap"; index = false)))
+        @test !dgm_raster_index(t, "heatmap")
     end
 end
 

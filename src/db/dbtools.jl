@@ -462,6 +462,7 @@ const PG_RANGE_FIELDS = Dict("int4range" => "IntegerRangeField", "int8range" => 
 function field_for(col; table = nothing)
     t = col.type
     t in ("geometry", "geography") && table !== nothing && return geometry_field_for(table, col.name, t == "geography")
+    t == "raster" && return "RasterField()", ""
     m = match(r"^(?:character varying|varchar|nvarchar|char|character)\s*(?:\((\d+)\))?", t)
     m !== nothing && return "CharField(max_length = $(something(col.max_length, m[1] === nothing ? nothing : parse(Int, m[1]), 255)))", ""
     occursin(r"^tinyint\(1\)|^bool", t) && return "BooleanField()", ""

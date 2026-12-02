@@ -258,6 +258,7 @@ function to_db(f::Field, v)
     k === :duration && return encode_duration(backend(), duration_us(v isa Duration ? v : to_duration(v)))
     k === :decimal && return string(f.decimal_places === nothing ? to_decimal(v) : round(to_decimal(v); digits = f.decimal_places))
     k === :geometry && return encode_geometry(v)
+    k === :raster && return encode_raster(v)
     dbparam(v)
 end
 "A number field's value given as text, or an error naming the field (Django's message)."
@@ -497,6 +498,7 @@ function from_db_extra(f::Field, v)
     k === :uuid && return v isa UUID ? v : UUID(string(v))
     k === :citext && return String(string(v))
     k === :geometry && return decode_geometry(v; srid = geo_spec(f)[2])
+    k === :raster && return decode_raster(v)
     k in (:file, :image) && return file_from_db(f, v)
     NOTFOUND
 end
@@ -734,6 +736,8 @@ Base.@nospecializeinfer function special_lookup(c::SQLCompiler, f::Field, col, l
     k = f.kind
     if k === :geometry
         return spatial_lookup(c, f, col, lookup, value)
+    elseif k === :raster
+        return raster_lookup(c, f, col, lookup, value, nothing, true)
     elseif lookup == "search"
         # dialogue__search = SearchQuery(...) (or F, Lexemes): the column's vector in the query's configuration
         if value isa Union{SearchQueryLike,Expression,LexemeLike}

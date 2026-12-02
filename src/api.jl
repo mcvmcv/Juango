@@ -276,7 +276,9 @@ using ..Juango: GeometryField, PointField, LineStringField, PolygonField, MultiP
     within, distance, simplify, interpolate, interpolate_normalized, project, project_normalized,
     DataSource, DataSourceError, Layer, Feature, OGRFieldDef, field_names, field_types, get_fields, get_geoms, set_spatial_filter!, ogr_field,
     identify_srid, LayerMapping, LayerMapError, LayerMappingError, InvalidString, InvalidDecimal, InvalidInteger, MissingForeignKey,
-    ogrinspect, ogrinspect_mapping
+    ogrinspect, ogrinspect_mapping,
+    Raster, RasterBand, RasterXY, RasterError, RasterField, geotransform, set_geotransform!, band_data, band_data!, band_statistics,
+    from_pgraster, to_pgraster, hexpgraster
 export GeometryField, PointField, LineStringField, PolygonField, MultiPointField,
     MultiLineStringField, MultiPolygonField, GeometryCollectionField, Point, LineString, Polygon, MultiPoint, MultiLineString,
     MultiPolygon, GeometryCollection, D, A, unit_attname, Distance, Area, GeoLength, AsGeoJSON, geojson, from_geojson, wkt, ewkt, parse_wkt, parse_wkb,
@@ -289,7 +291,9 @@ export GeometryField, PointField, LineStringField, PolygonField, MultiPointField
     within, distance, simplify, interpolate, interpolate_normalized, project, project_normalized,
     DataSource, DataSourceError, Layer, Feature, OGRFieldDef, field_names, field_types, get_fields, get_geoms, set_spatial_filter!, ogr_field,
     identify_srid, LayerMapping, LayerMapError, LayerMappingError, InvalidString, InvalidDecimal, InvalidInteger, MissingForeignKey,
-    ogrinspect, ogrinspect_mapping
+    ogrinspect, ogrinspect_mapping,
+    Raster, RasterBand, RasterXY, RasterError, RasterField, geotransform, set_geotransform!, band_data, band_data!, band_statistics,
+    from_pgraster, to_pgraster, hexpgraster
 end
 
 module Postgres

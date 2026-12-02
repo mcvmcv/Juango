@@ -45,6 +45,7 @@ function serial_value(f::Field, v)
     v isa Decimal && return string(v)                  # as Django: "19.90", exactly
     v isa FieldFile && return v.name
     f.kind === :geometry && return ewkt(v)
+    f.kind === :raster && return hexpgraster(to_raster(v))
     v isa ValueRange && return Dict("lower" => serial_value(f, v.lower), "upper" => serial_value(f, v.upper), "bounds" => v.bounds)
     v isa Symbol && return string(v)
     v

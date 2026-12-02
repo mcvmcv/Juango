@@ -616,7 +616,12 @@ it says); or an expression (`F(:poly)`, a GIS function, a subquery).
 function geom_rhs(c::SQLCompiler, f::Field, lookup, value)
     if value isa AbstractString
         t = strip(value)
-        value = occursin(r"^[0-9A-Fa-f]+$", t) ? parse_wkb(t; srid = geo_spec(f)[2]) : parse_wkt(t; srid = geo_spec(f)[2])
+        value = try
+            occursin(r"^[0-9A-Fa-f]+$", t) ? parse_wkb(t; srid = geo_spec(f)[2]) : parse_wkt(t; srid = geo_spec(f)[2])
+        catch err
+            err isa Union{ArgumentError,EOFError} || rethrow()
+            throw(ArgumentError("Couldn't create spatial object from lookup value '$value'."))     # (Django's message)
+        end
     end
     value isa Geometry && return geom_param(f, value)
     if value isa Union{F,OuterRef} && !geo_spec(f)[3]           # (another geometry field, maybe in another SRID)
@@ -630,6 +635,9 @@ end
 
 function spatial_lookup(c::SQLCompiler, f::Field, col, lookup, value)
     lookup == "exact" && value === nothing && return nothing          # (poly = nothing: IS NULL, as everywhere)
+    # (geom__intersects = raster, geom__dwithin = (raster, 500): gis_raster.jl)
+    (value isa Raster || value isa Tuple && !isempty(value) && value[1] isa Raster) &&
+        return raster_lookup(c, f, col, lookup, value, nothing, false)
     if haskey(SPATIAL_FUNCS, lookup)
         g, ps = geom_rhs(c, f, lookup, value)
         return "$(SPATIAL_FUNCS[lookup])($(as_geom(f, col)), $g)", ps

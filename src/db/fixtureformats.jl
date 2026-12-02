@@ -369,7 +369,7 @@ const XML_TYPE_NAMES = Dict(:char => "CharField", :text => "TextField", :int => 
                             :bool => "BooleanField", :date => "DateField", :datetime => "DateTimeField",
                             :email => "EmailField", :slug => "SlugField", :url => "URLField", :json => "JSONField",
                             :uuid => "UUIDField", :file => "FileField", :image => "ImageField", :array => "ArrayField",
-                            :hstore => "HStoreField", :citext => "CICharField", :geometry => "GeometryField",
+                            :hstore => "HStoreField", :citext => "CICharField", :geometry => "GeometryField", :raster => "RasterField",
                             :intrange => "BigIntegerRangeField", :daterange => "DateRangeField",
                             :datetimerange => "DateTimeRangeField", :decimalrange => "DecimalRangeField", :decimal => "DecimalField", :time => "TimeField",
                             :duration => "DurationField", :bigint => "BigIntegerField", :smallint => "SmallIntegerField",
