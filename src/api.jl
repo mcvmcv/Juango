@@ -98,7 +98,7 @@ export TaggitTag, TaggitItem, TaggableManager, add_tags!, remove_tags!, set_tags
 export MPNode, add_root!, add_child!, add_sibling!, move_node!, delete_node!, get_root_nodes, get_first_root_node, get_last_root_node,
        get_tree, is_root, is_leaf, get_depth, get_parent, get_root, get_ancestors, get_children, get_descendants, get_descendant_count,
        get_siblings, get_first_child, get_last_child, get_first_sibling, get_last_sibling, get_prev_sibling, get_next_sibling,
-       is_descendant_of, is_child_of, is_sibling_of, dump_bulk, load_bulk, find_problems, fix_tree, tree_label
+       is_descendant_of, is_child_of, is_sibling_of, dump_bulk, load_bulk, find_problems, fix_tree, tree_label, movenode_form, save_movenode!, register_tree_admin!
 public S3Storage, presigned_url
 export SocialApp, SocialAccount, SocialToken, SocialProvider, SocialLogin, SocialLoginError, socialaccount_urls, provider_login_url,
        register_provider!, social_apps, get_social_app, complete_social_login, social_login_redirect, verify_id_token,

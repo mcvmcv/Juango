@@ -413,3 +413,124 @@ end
 
 "`tree_label(node; indent = \"— \")`: the node's text indented by depth, for lists (an admin `list_display` column)."
 tree_label(n::MPNode; indent = "— ") = repeat(indent, n.depth - 1) * string(n)
+
+# --- the admin: treebeard's MoveNodeForm and TreeAdmin -----------------------------------------------------------
+
+"The positions a node form offers: before, after or first under a node; with `node_order_by`, under or beside it (sorted)."
+mp_form_positions(@nospecialize(T)) = isempty(node_order_by(T)) ?
+    ["first-child" => "First child of", "left" => "Before", "right" => "After"] :
+    ["sorted-child" => "Child of", "sorted-sibling" => "Sibling of"]
+
+"The nodes a node can go relative to: the roots (\"\"), then the tree indented, without `skip`'s subtree."
+function mp_ref_choices(@nospecialize(T), @nospecialize(skip))
+    cs = Pair{String,String}["" => "-- root --"]
+    for n in get_tree(T)
+        skip !== nothing && startswith(n.path, skip.path) && continue
+        push!(cs, string(n.id) => tree_label(n; indent = "\u00a0\u00a0\u00a0\u00a0"))
+    end
+    cs
+end
+
+"Where a saved node is, as a node form's (position, reference node id): after its previous sibling, else first under its parent."
+function mp_form_place(@nospecialize(n::MPNode))
+    p = get_parent(n)
+    isempty(node_order_by(typeof(n))) || return ("sorted-child", p === nothing ? "" : string(p.id))
+    prev = get_prev_sibling(n)
+    prev !== nothing && return ("right", string(prev.id))
+    ("first-child", p === nothing ? "" : string(p.id))
+end
+
+"""
+    movenode_form(Model; data, files, instance, options...) -> form
+
+A model form for a tree node (treebeard's `movenodeform_factory`): the model's fields without `path`, `depth` and
+`numchild`, and two more, `_position` ("first-child", "left" or "right"; "sorted-child" or "sorted-sibling" with
+`node_order_by`) and `_ref_node_id` (the node it's relative to; blank: the roots). An instance's fields start where
+it is. Save it with [`save_movenode!`](@ref). Other options go to `ModelForm`.
+"""
+Base.@nospecializeinfer function movenode_form(@nospecialize(T::Type{<:MPNode}); data = nothing, files = nothing,
+                                               @nospecialize(instance = nothing), exclude = Symbol[], initial = Dict{Symbol,Any}(),
+                                               clean = nothing, kw...)
+    pos = mp_form_positions(T)
+    saved = instance !== nothing && instance.id !== nothing
+    p, r = saved ? mp_form_place(refresh_node(instance)) : (first(first(pos)), "")
+    ini = merge(Dict{Symbol,Any}(:_position => p, :_ref_node_id => r), Dict{Symbol,Any}(Symbol(k) => v for (k, v) in initial))
+    function check(f)
+        cd = f.cleaned_data
+        ref = something(get(cd, :_ref_node_id, ""), "")
+        if isempty(ref) && get(cd, :_position, "") in ("left", "right")
+            add_error!(f, :_ref_node_id, "Choose the node it goes before or after.")
+        end
+        clean === nothing ? nothing : clean(f)
+    end
+    ModelForm(T; data, files, instance, exclude = unique!(vcat(Symbol.(collect(exclude)), [:path, :depth, :numchild])),
+              initial = ini, clean = check, kw...,
+              extra_fields = [:_position => ChoiceField(pos; label = "Position"),
+                              :_ref_node_id => ChoiceField(mp_ref_choices(T, saved ? instance : nothing); required = false,
+                                                           label = "Relative to")])
+end
+
+"""
+    save_movenode!(form) -> node
+    save_movenode!(node, form, change::Bool)
+
+Save a [`movenode_form`](@ref)'s node where its position fields put it (treebeard's `MoveNodeForm.save`): a new node
+is added there, a saved one saved and moved there (when it changed place, or always with `node_order_by`).
+"""
+save_movenode!(form) = save_movenode!(save!(form; commit = false), form, form.instance !== nothing && form.instance.id !== nothing)
+function save_movenode!(@nospecialize(o::MPNode), form, change::Bool)
+    T = typeof(o)
+    cd = form.cleaned_data
+    pos = string(cd[:_position])
+    ref = string(something(get(cd, :_ref_node_id, ""), ""))
+    sorted = !isempty(node_order_by(T))
+    atomic() do
+        target = isempty(ref) ? nothing : get(T; id = parse(Int, ref))
+        if !change
+            if target === nothing
+                add_root!(o)
+                pos == "first-child" && (fr = get_first_root_node(T)).id != o.id && move_node!(o, fr, "first-sibling")
+            elseif pos in MP_CHILD_POS
+                add_child!(target, o)
+                pos == "first-child" && move_node!(o, target, "first-child")
+            else
+                add_sibling!(target, pos, o)
+            end
+        else
+            save!(o)
+            (!sorted && (pos, ref) == mp_form_place(refresh_node(o))) && return o
+            if target === nothing
+                move_node!(o, get_first_root_node(T), sorted ? "sorted-sibling" : "first-sibling")
+            else
+                move_node!(o, target, pos)
+            end
+        end
+        o
+    end
+    refresh!(o)
+    o
+end
+
+"A node in the tree admin's change list: its text, indented by depth."
+mp_admin_label(@nospecialize(n::MPNode)) =
+    SafeString("<span class=\"tree-node\" style=\"padding-left:$(2 * (n.depth - 1))em\">" * escape_html(string(n)) * "</span>")
+
+"""
+    register_tree_admin!(Model; options...)
+
+Register a tree model in the admin (treebeard's `TreeAdmin` with `movenodeform_factory`): the change list shows the
+tree in order, each node indented under its parent (`list_display`'s first column; columns don't sort, as the order is
+the tree's), the add and change forms have [`movenode_form`](@ref)'s position fields, so a node is added or moved
+there, and deleting a node, alone or with "Delete selected", deletes its subtree ([`delete_node!`](@ref)). Other
+options are [`Admin.register!`](@ref)'s; `list_display` columns after the tree's.
+"""
+function register_tree_admin!(@nospecialize(T::Type{<:MPNode}); list_display = Any[], fields = nothing, exclude = Symbol[], kw...)
+    col = Admin.display(mp_admin_label; description = modelmeta(T).verbose_name)
+    Admin.register!(T; list_display = Any[col; collect(Any, list_display)], ordering = ["path"], sortable_by = Symbol[],
+                    get_form = (req, obj, data, files) -> movenode_form(T; data, files, instance = obj, fields, exclude),
+                    save_model = (req, o, form, change) -> save_movenode!(o, form, change),
+                    delete_model = (req, o) -> delete_node!(o),
+                    delete_queryset = (req, qs) -> foreach(sort(collect(qs); by = n -> n.path)) do n
+                        exists(filter(T; id = n.id)) && delete_node!(n)
+                    end, kw...)
+end

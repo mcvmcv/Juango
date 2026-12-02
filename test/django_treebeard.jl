@@ -200,3 +200,89 @@ const TB_UNCHANGED = [("1", 1, 0), ("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23
 
     delete!(objects(TbNode)); delete!(objects(TbSorted))
 end
+
+@testset "django-treebeard: the tree admin and MoveNodeForm (#112)" begin
+    tree() = [(n.desc, n.depth, n.numchild) for n in get_tree(TbNode)]
+    node(d) = only(collect(filter(TbNode; desc = d)))
+    reset!() = (delete!(objects(TbNode)); load_bulk(TbNode, TB_BASE); nothing)
+    ok() = all(isempty, find_problems(TbNode))
+    reset!()
+
+    # the form on its own: a new first root, a node after another; the position fields start where a node is
+    f = movenode_form(TbNode; data = Dict("desc" => "0", "_position" => "first-child", "_ref_node_id" => ""))
+    @test is_valid(f)
+    save_movenode!(f)
+    @test first(tree()) == ("0", 1, 0) && ok()
+    f = movenode_form(TbNode; data = Dict("desc" => "22b", "_position" => "right", "_ref_node_id" => string(node("22").id)))
+    @test is_valid(f)
+    save_movenode!(f)
+    @test [d for (d, _, _) in tree()][4:6] == ["21", "22", "22b"] && node("2").numchild == 5 && ok()
+    f = movenode_form(TbNode; data = Dict("desc" => "x", "_position" => "left", "_ref_node_id" => ""))
+    @test !is_valid(f) && haskey(f.errors, :_ref_node_id)
+    f = movenode_form(TbNode; instance = node("22"))
+    @test f.initial[:_position] == "right" && f.initial[:_ref_node_id] == string(node("21").id)
+    f = movenode_form(TbNode; instance = node("21"))
+    @test f.initial[:_position] == "first-child" && f.initial[:_ref_node_id] == string(node("2").id)
+    f = movenode_form(TbNode; instance = node("1"))
+    @test f.initial[:_position] == "right" && f.initial[:_ref_node_id] == string(node("0").id)
+    labels = [last(c) for c in Juango.mp_ref_choices(TbNode, node("23"))]
+    @test "\u00a0\u00a0\u00a0\u00a022" in labels && !any(l -> occursin("23", l), labels)      # (not itself or its subtree)
+    reset!()
+
+    # the admin
+    register_tree_admin!(TbNode; search_fields = [:desc])
+    su = create_superuser("tbadmin"; password = "secret")
+    c = Client(); force_login!(c, get(User; id = su.id))
+    base = "/admin/tb/tbnode/"
+    t = text(get(c, base))
+    @test occursin("<span class=\"tree-node\" style=\"padding-left:4em\">231</span>", t)         # (indented by depth)
+    @test occursin("<span class=\"tree-node\" style=\"padding-left:0em\">1</span>", t)
+    i = [findfirst(">" * d * "</span>", t) for d in ["1", "2", "21", "231", "24", "3", "41"]]
+    @test all(x -> x !== nothing, i) && issorted(first.(i))                                    # (in tree order)
+    # adding: before 22
+    r = post(c, base * "add/", Dict("desc" => "new", "_position" => "left", "_ref_node_id" => string(node("22").id), "_save" => "Save"))
+    @test r.status == 302
+    @test [d for (d, _, _) in tree()][3:5] == ["21", "new", "22"] && node("2").numchild == 5 && ok()
+    # the change page shows where it is, without itself and its subtree to move to
+    t = text(get(c, base * "$(node("23").id)/change/"))
+    @test occursin("Relative to", t) && occursin("value=\"right\" selected", t)
+    @test occursin(">\u00a0\u00a0\u00a0\u00a022</option>", t) && !occursin(">\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0231</option>", t)
+    # moving a branch: 23 (with 231) first under 1
+    r = post(c, base * "$(node("23").id)/change/", Dict("desc" => "23", "_position" => "first-child", "_ref_node_id" => string(node("1").id), "_save" => "Save"))
+    @test r.status == 302
+    @test tree()[1:3] == [("1", 1, 1), ("23", 2, 1), ("231", 3, 0)] && node("2").numchild == 4 && ok()
+    # saved where it is: only the fields change
+    before = [n.path for n in get_tree(TbNode)]
+    p, ref = Juango.mp_form_place(node("22"))
+    r = post(c, base * "$(node("22").id)/change/", Dict("desc" => "22!", "_position" => p, "_ref_node_id" => ref, "_save" => "Save"))
+    @test r.status == 302 && [n.path for n in get_tree(TbNode)] == before && exists(filter(TbNode; desc = "22!"))
+    # to the roots, and an invalid place
+    r = post(c, base * "$(node("41").id)/change/", Dict("desc" => "41", "_position" => "first-child", "_ref_node_id" => "", "_save" => "Save"))
+    @test r.status == 302 && first(tree()) == ("41", 1, 0) && node("4").numchild == 0 && ok()
+    r = post(c, base * "$(node("41").id)/change/", Dict("desc" => "41", "_position" => "right", "_ref_node_id" => "", "_save" => "Save"))
+    @test r.status == 200 && occursin("Choose the node it goes before or after.", text(r))
+    # deleting a node deletes its subtree; so does "Delete selected"
+    r = post(c, base * "$(node("1").id)/delete/", Dict("post" => "yes"))
+    @test r.status == 302 && !exists(filter(TbNode; desc__in = ["1", "23", "231"])) && ok()
+    ids = [node("2").id, node("21").id, node("3").id]
+    r = post(c, base, Dict("action" => "delete_selected", "_selected_action" => string.(ids), "post" => "yes"))
+    @test r.status == 302 && [d for (d, _, _) in tree()] == ["41", "4"] && ok()
+
+    # with node_order_by: under or beside a node, in its sorted place
+    delete!(objects(TbSorted))
+    @test [first(p) for p in Juango.mp_form_positions(TbSorted)] == ["sorted-child", "sorted-sibling"]
+    a = add_root!(TbSorted; val = 5, desc = "a")
+    f = movenode_form(TbSorted; data = Dict("val" => "1", "desc" => "b", "_position" => "sorted-sibling", "_ref_node_id" => string(a.id)))
+    @test is_valid(f)
+    save_movenode!(f)
+    f = movenode_form(TbSorted; data = Dict("val" => "3", "desc" => "c", "_position" => "sorted-child", "_ref_node_id" => string(a.id)))
+    save_movenode!((is_valid(f); f))
+    @test [(n.desc, n.depth) for n in get_tree(TbSorted)] == [("b", 1), ("a", 1), ("c", 2)]
+    b = only(collect(filter(TbSorted; desc = "b")))
+    f = movenode_form(TbSorted; data = Dict("val" => "9", "desc" => "b", "_position" => "sorted-child", "_ref_node_id" => ""), instance = b)
+    save_movenode!((is_valid(f); f))
+    @test [(n.desc, n.depth) for n in get_tree(TbSorted)] == [("a", 1), ("c", 2), ("b", 1)] && all(isempty, find_problems(TbSorted))
+
+    Admin.unregister!(TbNode)
+    delete!(objects(TbNode)); delete!(objects(TbSorted))
+end
