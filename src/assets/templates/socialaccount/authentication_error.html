@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Third-party login failure</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem}input{font:inherit;padding:.4rem;width:100%;box-sizing:border-box}button{font:inherit}.errorlist,.error{color:#b91c1c}table{border-collapse:collapse}td{padding:.25rem .5rem}</style></head>
+<body>
+<h1>Third-party login failure</h1>
+<p>An error occurred while attempting to login via your third-party account.</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+</body>
+</html>

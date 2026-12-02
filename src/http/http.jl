@@ -610,7 +610,7 @@ urlsafe_base64_encode(b) = rstrip(replace(Base64.base64encode(b), '+' => '-', '/
 "Django's `urlsafe_base64_decode`: the bytes back (the `=` restored); an `ArgumentError` for what isn't base64."
 function urlsafe_base64_decode(s::AbstractString)
     t = replace(String(s), '-' => '+', '_' => '/')
-    t = rpad(t, length(t) + length(t) % 4, '=')
+    t = rpad(t, 4 * cld(length(t), 4), '=')           # (Django pads len % 4, which Python's decoder forgives and Julia's doesn't)
     try Base64.base64decode(t) catch e; throw(ArgumentError("Invalid base64-encoded string: $(sprint(showerror, e))")) end
 end
 

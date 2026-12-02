@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Account connections</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem}input{font:inherit;padding:.4rem;width:100%;box-sizing:border-box}button{font:inherit}.errorlist,.error{color:#b91c1c}table{border-collapse:collapse}td{padding:.25rem .5rem}</style></head>
+<body>
+{% if messages %}<ul class="messages">{% for m in messages %}<li class="{{ m.tags }}">{{ m }}</li>{% endfor %}</ul>{% endif %}
+<h1>Account connections</h1>
+{% if account_list %}<p>You can sign in to your account using any of the following third-party accounts:</p>
+<form method="post">
+  {% csrf_token %}
+  <table>{% for a in account_list %}
+    <tr><td><label><input type="radio" name="account" value="{{ a.id }}" style="width:auto"> {{ a.name }}</label></td><td>{{ a.display }}</td></tr>{% endfor %}
+  </table>
+  <p><button type="submit">Remove</button></p>
+</form>
+{% else %}<p>You currently have no third-party accounts connected to this account.</p>
+{% endif %}<h2>Add a third-party account</h2>
+<ul>{% for p in apps %}
+  <li><form method="post" action="{{ p.connect_url }}">{% csrf_token %}<input type="hidden" name="process" value="connect"><button type="submit">{{ p.name }}</button></form></li>{% endfor %}
+</ul>
+</body>
+</html>

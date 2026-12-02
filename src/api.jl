@@ -100,6 +100,9 @@ export MPNode, add_root!, add_child!, add_sibling!, move_node!, delete_node!, ge
        get_siblings, get_first_child, get_last_child, get_first_sibling, get_last_sibling, get_prev_sibling, get_next_sibling,
        is_descendant_of, is_child_of, is_sibling_of, dump_bulk, load_bulk, find_problems, fix_tree, tree_label
 public S3Storage, presigned_url
+export SocialApp, SocialAccount, SocialToken, SocialProvider, SocialLogin, SocialLoginError, socialaccount_urls, provider_login_url,
+       register_provider!, social_apps, get_social_app, complete_social_login, social_login_redirect, verify_id_token,
+       pre_social_login, social_account_added, social_account_updated, social_account_removed
 export history, history_model, history_instance, revert!, as_of, diff_against, prev_record, next_record, set_change_reason!,
        with_history_user, without_history, bulk_create_with_history, create_historical_record!, HistoryRequestMiddleware,
        HistoryChange, HistoryDelta, has_history
