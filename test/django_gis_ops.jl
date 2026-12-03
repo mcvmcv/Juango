@@ -6,6 +6,8 @@
 # test_buffer and test_buffer_with_style, with geometries.json's topology and buffer geometries; then lines, points,
 # holes and touching shapes; test_relate_pattern and test_covers, and test_prepared's predicates (on the geometry itself:
 # Juango has no prepared geometries) with relate's DE-9IM matrix.
+# Validity and the rest (#308): test_valid_reason, test_make_valid, test_closed, test_line_merge, test_normalize, and
+# geometries.json's valid, num_geom and num_coords for multipolygons and ring for lines and polygons.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 const DGOPS = JSON.parse(read(joinpath(@__DIR__, "gis_fixtures", "geometries.json"), String))
@@ -242,4 +244,84 @@ end
     @test overlaps(P("LINESTRING(0 0,2 0)"), P("LINESTRING(1 0,3 0)")) && !overlaps(P("LINESTRING(0 0,2 0)"), P("LINESTRING(0 0,3 0)"))
     @test covers(sq, P("LINESTRING(0 0,2 0)")) && !contains(sq, P("LINESTRING(0 0,2 0)")) && covered_by(P("LINESTRING(0 0,2 0)"), sq)
     @test !covers(sq, Polygon(Vector{Tuple{Float64,Float64}}[]))
+end
+
+@testset "django gis_tests geos_tests: valid, valid_reason, make_valid, closed, merged, normalize (#308)" begin
+    P = parse_wkt
+    # test_valid_reason
+    g = P("POINT(0 0)")
+    @test is_valid(g) && valid_reason(g) == "Valid Geometry"
+    g = P("LINESTRING(0 0, 0 0)")
+    @test !is_valid(g) && valid_reason(g) isa String && startswith(valid_reason(g), "Too few points in geometry component")
+    # test_make_valid
+    poly = P("POLYGON((0 0, 0 23, 23 0, 23 23, 0 0))")
+    @test is_valid(poly) === false
+    vp = make_valid(poly)
+    @test is_valid(vp) === true && vp != poly
+    vp2 = make_valid(vp)
+    @test is_valid(vp2) === true && vp == vp2
+    # test_closed
+    @test !is_closed(LineString([(0, 0), (1, 1)])) && is_closed(LineString([(0, 0), (1, 1), (0, 0)]))
+    # test_line_merge
+    @test line_merge(P("LINESTRING(1 1, 1 1, 3 3)")) == P("LINESTRING(1 1, 3 3)")
+    @test line_merge(P("MULTILINESTRING((1 1, 3 3), (3 3, 4 2))")) == P("LINESTRING (1 1, 3 3, 4 2)")
+    # test_normalize
+    mp = MultiPoint([Point(0, 0), Point(2, 2), Point(1, 1)])
+    @test normalize_geom(mp) == MultiPoint([Point(2, 2), Point(1, 1), Point(0, 0)]) && mp != normalize_geom(mp)
+    # test_multipolygons: valid, num_geom, num_coords; test_linestring, test_polygons: not rings; test_multipoints: valid points
+    for m in DGOPS["multipolygons"]
+        mpoly = P(m["wkt"])
+        @test is_valid(mpoly) == m["valid"]
+        if m["valid"]
+            @test num_geom(mpoly) == m["num_geom"] && num_coords(mpoly) == m["n_p"] && all(is_valid, mpoly.geoms)
+        end
+    end
+    for l in DGOPS["linestrings"]
+        @test is_ring(P(l["wkt"])) === false && is_valid(P(l["wkt"]))
+    end
+    for p in DGOPS["polygons"]
+        @test is_ring(P(p["wkt"])) === false && is_valid(P(p["wkt"]))
+    end
+    for m in DGOPS["multipoints"], pt in P(m["wkt"]).geoms
+        @test is_valid(pt)
+    end
+    # (Juango's own) GEOS's reasons, with where
+    @test valid_reason(poly) == "Self-intersection[11.5 11.5]"
+    @test valid_reason(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (20 20, 21 20, 21 21, 20 20))")) == "Hole lies outside shell[20 20]"
+    @test valid_reason(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (2 2, 8 2, 8 8, 2 8, 2 2), (3 3, 4 3, 4 4, 3 3))")) == "Nested holes[3 3]"
+    @test startswith(valid_reason(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (5 0, 10 5, 5 10, 0 5, 5 0))")), "Interior is disconnected")
+    @test startswith(valid_reason(P("POLYGON((0 0, 10 0, 5 5, 10 10, 0 10, 5 5, 0 0))")), "Ring Self-intersection")
+    @test valid_reason(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (0 0, 5 2, 5 5, 0 0))")) == "Valid Geometry"     # (a hole touching the shell once)
+    @test startswith(valid_reason(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (5 5, 15 5, 15 6, 5 5))")), "Self-intersection")
+    @test valid_reason(P("MULTIPOLYGON(((0 0, 10 0, 10 10, 0 10, 0 0)), ((2 2, 3 2, 3 3, 2 2)))")) == "Nested shells[2 2]"
+    @test is_valid(P("MULTIPOLYGON(((0 0, 10 0, 10 10, 0 10, 0 0), (1 1, 9 1, 9 9, 1 9, 1 1)), ((2 2, 3 2, 3 3, 2 2)))"))   # (a shell in a hole)
+    @test startswith(valid_reason(P("MULTIPOLYGON(((0 0, 10 0, 10 10, 0 10, 0 0)), ((5 5, 15 5, 15 15, 5 15, 5 5)))")), "Self-intersection")
+    @test valid_reason(Point(NaN, 1.0; srid = 0)) == "Valid Geometry" && valid_reason(Point(Inf, 1.0; srid = 0)) == "Invalid Coordinate[Inf 1]"
+    # make_valid: the bow tie's two triangles, a hole outside its shell as a second polygon, a line of one point
+    @test vp isa MultiPolygon && length(vp.geoms) == 2 && isapprox(area(vp), 264.5) && equals(vp, P("MULTIPOLYGON(((0 0, 0 23, 11.5 11.5, 0 0)), ((11.5 11.5, 23 0, 23 23, 11.5 11.5)))"))
+    mv = make_valid(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (20 20, 21 20, 21 21, 20 20))"))
+    @test mv isa MultiPolygon && is_valid(mv) && isapprox(area(mv), 100.5)
+    @test make_valid(P("LINESTRING(3 4, 3 4)")) == Point(3, 4)
+    @test make_valid(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))")) == P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))")
+    # simple, ring
+    @test is_simple(P("LINESTRING(0 0, 10 10)")) && !is_simple(P("LINESTRING(0 0, 10 10, 10 0, 0 10)")) && !is_simple(P("LINESTRING(0 0, 10 0, 5 0)"))
+    @test is_ring(P("LINESTRING(0 0, 1 0, 1 1, 0 0)")) && !is_ring(P("LINESTRING(0 0, 1 0, 0 1, 1 1, 0 0)"))
+    @test !is_simple(P("MULTIPOINT(1 1, 1 1)")) && is_simple(P("MULTIPOINT(1 1, 2 2)"))
+    @test is_simple(P("MULTILINESTRING((0 0, 1 1), (1 1, 2 0))")) && !is_simple(P("MULTILINESTRING((0 0, 2 2), (0 2, 2 0))"))
+    @test is_closed(P("MULTILINESTRING((0 0, 1 1, 0 0), (2 2, 3 3, 2 2))")) && !is_closed(P("POINT(1 1)")) && num_geom(P("POINT(1 1)")) == 1
+    # line_merge: a loop, lines that don't join, the ends of a line in the other direction
+    @test line_merge(P("MULTILINESTRING((0 0, 1 0), (1 0, 1 1), (1 1, 0 0))")) == P("LINESTRING(0 0, 1 0, 1 1, 0 0)")
+    @test line_merge(P("MULTILINESTRING((0 0, 1 0), (5 5, 6 6))")) == P("MULTILINESTRING((0 0, 1 0), (5 5, 6 6))")
+    @test line_merge(P("MULTILINESTRING((0 0, 1 0), (2 0, 1 0))")) == P("LINESTRING(0 0, 1 0, 2 0)")
+    @test isempty(line_merge(P("POINT(1 1)")))
+    # normalize: a line from its smaller end; a polygon's shell clockwise from its smallest point
+    @test normalize_geom(P("LINESTRING(3 3, 1 1)")) == P("LINESTRING(1 1, 3 3)")
+    @test normalize_geom(P("POLYGON((10 0, 10 10, 0 10, 0 0, 10 0))")) == P("POLYGON((0 0, 0 10, 10 10, 10 0, 0 0))")
+    # point_on_surface: on (in) the geometry
+    for w in ("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (2 2, 8 2, 8 8, 2 8, 2 2))", "POLYGON((0 0, 10 0, 10 10, 9 10, 9 1, 1 1, 1 10, 0 10, 0 0))",
+              "MULTIPOLYGON(((0 0, 1 0, 1 1, 0 1, 0 0)), ((5 5, 9 5, 9 9, 5 9, 5 5)))")
+        g = P(w)
+        @test Juango.locate((point_on_surface(g).x, point_on_surface(g).y), g isa Polygon ? g : g.geoms[2]) === :inside
+    end
+    @test point_on_surface(P("LINESTRING(0 0, 5 0, 10 0)")) == Point(5, 0) && point_on_surface(P("MULTIPOINT(0 0, 4 0, 10 0)")) == Point(4, 0)
 end
