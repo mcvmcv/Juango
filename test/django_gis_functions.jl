@@ -1,6 +1,6 @@
 # Django's gis_tests geoapp test_functions, ported (#227): GISFunctionsTests, on PostGIS. Django's tests check the
-# database's results against GEOS on the Python side (`c.mpoly.difference(geom).equals(c.diff)`); Juango's geometries
-# are plain values without GEOS, so those checks ask PostGIS (`dgf_sql`) or compare coordinates.
+# database's results against GEOS on the Python side (`c.mpoly.difference(geom).equals(c.diff)`): Juango's set
+# operations are in plain Julia (#308), and the other checks ask PostGIS (`dgf_sql`) or compare coordinates.
 # julia --project=test test/django_gis_functions.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Not translated: test_make_valid_output_field (Juango's expressions have no output_field objects: a GIS function's
@@ -286,6 +286,10 @@ const DGF_FIXTURES = joinpath(@__DIR__, "gis_fixtures")
             @test isempty(c.intersection)
             @test dgf_sql("ST_Equals(ST_SymDifference($G, $G), $G)", c.mpoly, geom, c.sym_difference)
             @test dgf_sql("ST_Equals(ST_Union($G, $G), $G)", c.mpoly, geom, c.union)
+            # (and as Django's test checks them, with the geometries' own operations)
+            @test equals(difference(c.mpoly, geom), c.difference) && equals(c.mpoly - geom, c.difference)
+            @test equals(sym_difference(c.mpoly, geom), c.sym_difference) && equals(union(c.mpoly, geom), c.union)
+            @test isempty(intersection(c.mpoly, geom))
         end
         # test_union: fields and geometries, in either order
         houston = Point(-95.363151, 29.763374)

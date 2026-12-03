@@ -9,7 +9,7 @@
 #
 # Planar, in the geometry's own units (degrees for SRID 4326, as GEOS's): for metres on the earth, use PostGIS in a
 # query (Distance, Area, GeoLength, a geography field). Z values are ignored, as by GEOS's 2D operations. Set
-# operations (union, intersection, difference, buffer) are PostGIS's (GeoUnion, Intersection, ...).
+# operations and buffers are in gis_overlay.jl.
 
 
 "A geometry's topological dimension (Django's `dims`): 0 for points, 1 for lines, 2 for polygons; a collection's highest; -1 empty."

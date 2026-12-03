@@ -1,7 +1,7 @@
 # Django's gis_tests geos_tests (test_geos.py, test_io.py), ported (#227): the parts about geometry values (reading and
 # writing WKT, EWKT, WKB, HEXEWKB and GeoJSON; coordinates, points, extents, equality), with Django's geometries.json.
-# Juango's geometries are plain values; the GEOS operations (buffer, union, relate, transform, ...) are PostGIS's in
-# queries (#308). No database needed.
+# Juango's geometries are plain values; GEOS's operations (area, buffer, union, ...) are in django_gis_ops.jl, and
+# relate and transform are PostGIS's in queries (#308). No database needed.
 # julia --project=test test/django_gis_geos.jl   (see setup.jl)
 #
 # 3D (Z) geometries since #308 (the 3D testset below). Not translated: measured (M) geometries and curves, LinearRing (Juango's polygons hold their rings),
