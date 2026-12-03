@@ -1,0 +1,122 @@
+# Django's gis_tests/gdal_tests/test_srs.py (SpatialRefTest), ported (#322). EPSG codes other than 4326, 4322, 4267
+# and 4269 come from PostGIS's spatial_ref_sys, so those checks run on PostgreSQL only.
+# julia --project=test test/django_gis_gdal_srs.jl
+#
+# SpatialReference's attributes are fields; `srs[...]` is attr_value; SRSException and GDALException are SRSException
+# and DataSourceError, Python's TypeError/ValueError an ArgumentError. Mutation (import_wkt, srs assignment) has no
+# counterpart: to_esri/from_esri return new references. Not translated: test_axis_order (transforms are PostGIS's,
+# which keeps x as longitude), and the xml output (GDAL 3.9 dropped it too).
+@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+using Juango.GIS
+
+const SRS_LIST = [
+    (wkt = """GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],TOWGS84[0,0,0,0,0,0,0],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AXIS["Latitude",NORTH],AXIS["Longitude",EAST],AUTHORITY["EPSG","4326"]]""",
+     epsg = 4326, projected = false, geographic = true, lin_name = "unknown", ang_name = "degree", lin_units = 1.0, ang_units = 0.0174532925199,
+     auth = [nothing => ("EPSG", "4326"), "GEOGCS" => ("EPSG", "4326"), "spheroid" => ("EPSG", "7030")],
+     attr = [("DATUM", 0) => "WGS_1984", ("SPHEROID", 1) => "6378137", ("primem|authority", 0) => "EPSG"]),
+    (wkt = """PROJCS["NAD83 / Texas South Central",GEOGCS["NAD83",DATUM["North_American_Datum_1983",SPHEROID["GRS 1980",6378137,298.257222101,AUTHORITY["EPSG","7019"]],AUTHORITY["EPSG","6269"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4269"]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["standard_parallel_1",30.2833333333333],PARAMETER["standard_parallel_2",28.3833333333333],PARAMETER["latitude_of_origin",27.8333333333333],PARAMETER["central_meridian",-99],PARAMETER["false_easting",600000],PARAMETER["false_northing",4000000],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["Easting",EAST],AXIS["Northing",NORTH],AUTHORITY["EPSG","32140"]]""",
+     epsg = 32140, projected = true, geographic = false, lin_name = "metre", ang_name = "degree", lin_units = 1.0, ang_units = 0.0174532925199,
+     auth = [nothing => ("EPSG", "32140"), "PROJCS" => ("EPSG", "32140"), "spheroid" => ("EPSG", "7019"), "unit" => ("EPSG", "9001")],
+     attr = [("DATUM", 0) => "North_American_Datum_1983", ("SPHEROID", 2) => "298.257222101", ("PROJECTION", 0) => "Lambert_Conformal_Conic_2SP"]),
+    (wkt = """PROJCS["NAD83 / Texas South Central (ftUS)",GEOGCS["NAD83",DATUM["North_American_Datum_1983",SPHEROID["GRS 1980",6378137,298.257222101,AUTHORITY["EPSG","7019"]],AUTHORITY["EPSG","6269"]],PRIMEM["Greenwich",0],UNIT["Degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["false_easting",1968500],PARAMETER["false_northing",13123333.3333333],PARAMETER["central_meridian",-99],PARAMETER["standard_parallel_1",28.3833333333333],PARAMETER["standard_parallel_2",30.2833333333333],PARAMETER["latitude_of_origin",27.8333333333333],UNIT["US survey foot",0.304800609601219],AXIS["Easting",EAST],AXIS["Northing",NORTH]]""",
+     epsg = nothing, projected = true, geographic = false, lin_name = "US survey foot", ang_name = "Degree", lin_units = 0.3048006096012192, ang_units = 0.0174532925199,
+     auth = [nothing => (nothing, nothing), "PROJCS" => (nothing, nothing)],
+     attr = [("PROJCS|GeOgCs|spheroid", 0) => "GRS 1980", ("projcs", 9) => "UNIT", ("projcs", 11) => "AXIS"]),
+    (wkt = """LOCAL_CS["Non-Earth (Meter)",LOCAL_DATUM["Local Datum",32767],UNIT["Meter",1],AXIS["X",EAST],AXIS["Y",NORTH]]""",
+     epsg = nothing, projected = false, geographic = false, lin_name = "Meter", ang_name = "degree", lin_units = 1.0, ang_units = 0.0174532925199,
+     auth = nothing, attr = [("LOCAL_DATUM", 0) => "Local Datum"]),
+]
+const SRS_WELL_KNOWN = [
+    (wk = "WGS84", name = "WGS 84", attrs = [("GEOGCS|AUTHORITY", 1) => "4326", ("SPHEROID", 0) => "WGS 84"]),
+    (wk = "WGS72", name = "WGS 72", attrs = [("GEOGCS|AUTHORITY", 1) => "4322", ("SPHEROID", 0) => "WGS 72"]),
+    (wk = "NAD27", name = "NAD27", attrs = [("GEOGCS|AUTHORITY", 1) => "4267", ("SPHEROID", 0) => "Clarke 1866"]),
+    (wk = "NAD83", name = "NAD83", attrs = [("GEOGCS|AUTHORITY", 1) => "4269", ("SPHEROID", 0) => "GRS 1980"]),
+    (wk = "EPSG:27216", name = "NZGD49 / Karamea Circuit", attrs = [("PROJECTION", 0) => "Transverse_Mercator", ("SPHEROID", 0) => "International 1924"]),
+]
+
+@testset "django gis_tests gdal_tests: SpatialRefTest (#322)" begin
+    # test01_wkt
+    @test all(s -> SpatialReference(s.wkt) isa SpatialReference, SRS_LIST)
+    # test02_bad_wkt
+    for bad in ("Foobar", replace(SRS_LIST[2].wkt, r"^PROJCS" => "OOJCS"))
+        @test_throws SRSException Juango.validate(SpatialReference(bad))
+    end
+    # test03_get_wkt
+    for s in SRS_LIST
+        @test replace(SpatialReference(s.wkt).wkt, ",UNIT[\"Meter\",1]" => "") == replace(s.wkt, ",UNIT[\"Meter\",1]" => "")
+    end
+    # test04_proj
+    parts = ["+proj=longlat", "+ellps=WGS84", "+towgs84=0,0,0,0,0,0,0", "+datum=WGS84", "+no_defs"]
+    @test all(in(parts), split(SpatialReference(SRS_LIST[1].wkt).proj)) && all(in(parts), split(SpatialReference("+proj=longlat +datum=WGS84 +no_defs").proj))
+    # test05_epsg (32140 from PostGIS)
+    for s in SRS_LIST
+        (s.epsg === nothing || (s.epsg == 32140 && !IS_POSTGRES)) && continue
+        for srs in (SpatialReference(s.wkt), SpatialReference(s.epsg), SpatialReference(string(s.epsg)), SpatialReference("EPSG:$(s.epsg)"))
+            @test all(srs[k...] == v for (k, v) in s.attr)
+        end
+    end
+    # test07_boolean_props, test08_angular_linear
+    for s in SRS_LIST
+        srs = SpatialReference(s.wkt)
+        @test srs.projected == s.projected && srs.geographic == s.geographic
+        @test srs.angular_name == s.ang_name && srs.linear_name == s.lin_name
+        @test isapprox(srs.angular_units, s.ang_units; atol = 1e-9) && isapprox(srs.linear_units, s.lin_units; atol = 1e-9)
+    end
+    @test SpatialReference(SRS_LIST[4].wkt).is_local && !SpatialReference(SRS_LIST[1].wkt).is_local
+    # test09_authority, test10_attributes
+    for s in SRS_LIST
+        srs = SpatialReference(s.wkt)
+        s.auth === nothing || @test all(auth_name(srs, t) == a[1] && auth_code(srs, t) == a[2] for (t, a) in s.auth)
+        @test all(srs[k...] == v for (k, v) in s.attr)
+    end
+    # test11_wellknown (EPSG:27216 from PostGIS)
+    for s in SRS_WELL_KNOWN
+        startswith(s.wk, "EPSG") && !IS_POSTGRES && continue
+        srs = SpatialReference(s.wk)
+        @test srs.name == s.name && all(srs[k...] == v for (k, v) in s.attrs)
+    end
+    # test12_coordtransform
+    @test CoordTransform(SpatialReference(SRS_LIST[1].wkt), SpatialReference("WGS84")) isa CoordTransform
+    # test13_attr_value
+    s1 = SpatialReference("WGS84")
+    @test_throws ArgumentError s1[0]
+    @test_throws ArgumentError s1[("GEOGCS", "foo")]
+    @test s1["GEOGCS"] == "WGS 84" && s1["DATUM"] == "WGS_1984" && s1["AUTHORITY"] == "EPSG" && parse(Int, s1["AUTHORITY", 1]) == 4326
+    @test s1["FOOBAR"] === nothing
+    # test_unicode
+    wkt = """PROJCS["DHDN / Soldner 39 Langschoß",GEOGCS["DHDN",DATUM["Deutsches_Hauptdreiecksnetz",SPHEROID["Bessel 1841",6377397.155,299.1528128,AUTHORITY["EPSG","7004"]],AUTHORITY["EPSG","6314"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4314"]],PROJECTION["Cassini_Soldner"],PARAMETER["latitude_of_origin",50.66738711],PARAMETER["central_meridian",6.28935703],PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["X",NORTH],AXIS["Y",EAST],AUTHORITY["mj10777.de","187939"]]"""
+    for srs in (SpatialReference(wkt), Juango.clone(SpatialReference(wkt)))
+        @test srs.name == "DHDN / Soldner 39 Langschoß" && srs.wkt == wkt && occursin("Langschoß", srs.pretty_wkt) && srs.srid === nothing
+    end
+    # test_axis_order_invalid has no counterpart (no axis_order keyword); test_esri
+    srs = SpatialReference("NAD83")
+    esri = to_esri(srs)
+    @test esri.wkt != srs.wkt && occursin("DATUM[\"D_North_American_1983\"", esri.wkt)
+    @test occursin("DATUM[\"North_American_Datum_1983\"", from_esri(esri).wkt)
+    # test_srid
+    @test all(SpatialReference(s.wkt).srid == s.epsg for s in SRS_LIST)
+    # test_no_dictionary_access
+    mktempdir() do dir
+        dict = joinpath(dir, "srs.wkt")
+        write(dict, "4326,$(SRS_LIST[1].wkt)\n")
+        for prefix in ("DICT:", "dict:", "DiCt:", "ESRI::DICT:", "esri::dict:", "eSrI::DiCt:"), ws in ("", " ", "\t\r\n\v\f")
+            e = try SpatialReference("$ws$prefix$dict,4326") catch e; e end
+            @test e isa DataSourceError && e.msg == "Spatial references from dictionaries are not supported."
+        end
+    end
+    # test_esri_prefixed_wkt
+    for prefix in ("ESRI::", "esri::", " \teSrI::")
+        @test SpatialReference(prefix * SRS_LIST[1].wkt).wkt == SpatialReference(SRS_LIST[1].wkt).wkt
+    end
+    # test_no_file_access, test_no_network_access
+    @test_throws DataSourceError SpatialReference(joinpath(@__DIR__, "gis_data", "cities", "cities.prj"))
+    @test_throws DataSourceError SpatialReference("https://spatialreference.org/ref/epsg/2796/")
+    # (Juango's own) PROJ strings out for projected systems, in for an ellipsoid; unknown codes; a SpatialRefSys
+    @test SpatialReference(SRS_LIST[2].wkt).proj == "+proj=lcc +lat_0=27.8333333333333 +lat_1=30.2833333333333 +lat_2=28.3833333333333 +lon_0=-99 +x_0=600000 +y_0=4000000 +datum=NAD83 +units=m +no_defs"
+    @test occursin("+units=us-ft", SpatialReference(SRS_LIST[3].wkt).proj)
+    g = SpatialReference("+proj=longlat +ellps=GRS80 +no_defs")
+    @test g.geographic && g["SPHEROID"] == "GRS 1980" && g.proj == "+proj=longlat +a=6378137 +rf=298.257222101 +no_defs"
+    IS_POSTGRES || @test_throws SRSException SpatialReference(32140)
+    @test_throws SRSException SpatialReference("+proj=merc +datum=WGS84")
+    @test_throws ArgumentError SpatialReference(1.5)
+end

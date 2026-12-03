@@ -418,54 +418,54 @@ geojson(g::Union{CircularString,CompoundCurve,CurvePolygon,MultiCurve,MultiSurfa
 # --- Envelope and Driver (Django's gdal.Envelope, gdal.Driver) -----------------------------------------------------
 
 """
-    Envelope(min_x, min_y, max_x, max_y) or Envelope((min_x, min_y, max_x, max_y))
+    OGREnvelope(min_x, min_y, max_x, max_y) or OGREnvelope((min_x, min_y, max_x, max_y))
 
-A bounding box (Django's `gdal.Envelope`): `e.min_x`, `e.min_y`, `e.max_x`, `e.max_y`, `ll(e)`, `ur(e)`, `Tuple(e)`,
-`wkt(e)`; `expand_to_include!(e, ...)` grows it to take in a point (x, y), another extent, an Envelope or a geometry.
+A bounding box (Django's `gdal.Envelope`; `Envelope` is the database function, ST_Envelope): `e.min_x`, `e.min_y`, `e.max_x`, `e.max_y`, `ll(e)`, `ur(e)`, `Tuple(e)`,
+`wkt(e)`; `expand_to_include!(e, ...)` grows it to take in a point (x, y), another extent, an OGREnvelope or a geometry.
 `==` compares with another or a 4-tuple. A minimum above its maximum is a DataSourceError (GDAL's GDALException).
 """
-mutable struct Envelope
+mutable struct OGREnvelope
     min_x::Float64
     min_y::Float64
     max_x::Float64
     max_y::Float64
-    Envelope(a::Float64, b::Float64, c::Float64, d::Float64, ::Val{:checked}) = new(a, b, c, d)
+    OGREnvelope(a::Float64, b::Float64, c::Float64, d::Float64, ::Val{:checked}) = new(a, b, c, d)
 end
 env_num(v) = v isa Real ? Float64(v) : v isa AbstractString ? (x = tryparse(Float64, strip(v)); x === nothing ?
     throw(ArgumentError("could not convert string to float: '$v'")) : x) : throw(ArgumentError("an envelope's coordinates are numbers, not $(typeof(v))"))
-function Envelope(x0, y0, x1, y1)
+function OGREnvelope(x0, y0, x1, y1)
     a, b, c, d = env_num(x0), env_num(y0), env_num(x1), env_num(y1)
-    a > c && throw(DataSourceError("Envelope minimum X > maximum X."))
-    b > d && throw(DataSourceError("Envelope minimum Y > maximum Y."))
-    Envelope(a, b, c, d, Val(:checked))
+    a > c && throw(DataSourceError("OGREnvelope minimum X > maximum X."))
+    b > d && throw(DataSourceError("OGREnvelope minimum Y > maximum Y."))
+    OGREnvelope(a, b, c, d, Val(:checked))
 end
-function Envelope(t::Union{Tuple,AbstractVector})
+function OGREnvelope(t::Union{Tuple,AbstractVector})
     length(t) == 4 || throw(DataSourceError("Incorrect number of tuple elements ($(length(t)))."))
-    Envelope(t...)
+    OGREnvelope(t...)
 end
-Envelope(e::Envelope) = Envelope(e.min_x, e.min_y, e.max_x, e.max_y)
-Envelope(x) = throw(ArgumentError("Incorrect type of argument: $(typeof(x))"))
-Base.Tuple(e::Envelope) = (e.min_x, e.min_y, e.max_x, e.max_y)
-Base.:(==)(a::Envelope, b::Envelope) = Tuple(a) == Tuple(b)
-Base.:(==)(a::Envelope, b::Tuple) = length(b) == 4 && Tuple(a) == Float64.(b)
-Base.:(==)(b::Tuple, a::Envelope) = a == b
-Base.hash(e::Envelope, h::UInt) = hash(Tuple(e), h)
-"The lower-left corner of an Envelope."
-ll(e::Envelope) = (e.min_x, e.min_y)
-"The upper-right corner of an Envelope."
-ur(e::Envelope) = (e.max_x, e.max_y)
-Base.show(io::IO, e::Envelope) = print(io, "(", e.min_x, ", ", e.min_y, ", ", e.max_x, ", ", e.max_y, ")")
-"The Envelope as Django writes its WKT: `POLYGON((0.0 0.0,0.0 3.0,2.0 3.0,2.0 0.0,0.0 0.0))`."
-wkt(e::Envelope) = "POLYGON((" * join(("$(x) $(y)" for (x, y) in ((e.min_x, e.min_y), (e.min_x, e.max_y), (e.max_x, e.max_y), (e.max_x, e.min_y), (e.min_x, e.min_y))), ",") * "))"
+OGREnvelope(e::OGREnvelope) = OGREnvelope(e.min_x, e.min_y, e.max_x, e.max_y)
+OGREnvelope(x) = throw(ArgumentError("Incorrect type of argument: $(typeof(x))"))
+Base.Tuple(e::OGREnvelope) = (e.min_x, e.min_y, e.max_x, e.max_y)
+Base.:(==)(a::OGREnvelope, b::OGREnvelope) = Tuple(a) == Tuple(b)
+Base.:(==)(a::OGREnvelope, b::Tuple) = length(b) == 4 && Tuple(a) == Float64.(b)
+Base.:(==)(b::Tuple, a::OGREnvelope) = a == b
+Base.hash(e::OGREnvelope, h::UInt) = hash(Tuple(e), h)
+"The lower-left corner of an OGREnvelope."
+ll(e::OGREnvelope) = (e.min_x, e.min_y)
+"The upper-right corner of an OGREnvelope."
+ur(e::OGREnvelope) = (e.max_x, e.max_y)
+Base.show(io::IO, e::OGREnvelope) = print(io, "(", e.min_x, ", ", e.min_y, ", ", e.max_x, ", ", e.max_y, ")")
+"The OGREnvelope as Django writes its WKT: `POLYGON((0.0 0.0,0.0 3.0,2.0 3.0,2.0 0.0,0.0 0.0))`."
+wkt(e::OGREnvelope) = "POLYGON((" * join(("$(x) $(y)" for (x, y) in ((e.min_x, e.min_y), (e.min_x, e.max_y), (e.max_x, e.max_y), (e.max_x, e.min_y), (e.min_x, e.min_y))), ",") * "))"
 """
-    expand_to_include!(e::Envelope, x, y) / (e, (x, y)) / (e, x0, y0, x1, y1) / (e, (x0, y0, x1, y1)) / (e, other) / (e, point)
+    expand_to_include!(e::OGREnvelope, x, y) / (e, (x, y)) / (e, x0, y0, x1, y1) / (e, (x0, y0, x1, y1)) / (e, other) / (e, point)
 
-Grow the Envelope to take in a point, an extent, another Envelope, or anything with `x` and `y` (a Point). Returns it.
+Grow the OGREnvelope to take in a point, an extent, another OGREnvelope, or anything with `x` and `y` (a Point). Returns it.
 """
-function expand_to_include!(e::Envelope, args...)
+function expand_to_include!(e::OGREnvelope, args...)
     if length(args) == 1
         a = args[1]
-        a isa Envelope && return expand_to_include!(e, Tuple(a)...)
+        a isa OGREnvelope && return expand_to_include!(e, Tuple(a)...)
         a isa Geometry && !(a isa Point) && (x = extent(a); return x === nothing ? e : expand_to_include!(e, x...))
         a isa Union{Tuple,AbstractVector} && length(a) in (2, 4) && return expand_to_include!(e, a...)
         hasproperty(a, :x) && hasproperty(a, :y) && return expand_to_include!(e, a.x, a.y, a.x, a.y)

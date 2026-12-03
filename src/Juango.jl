@@ -155,6 +155,7 @@ include("contrib/gis_overlay.jl")     # union, intersection, difference, buffer,
 include("contrib/gis_valid.jl")       # is_valid, valid_reason, make_valid, is_simple, line_merge, normalize_geom, ...
 include("contrib/gis_datasource.jl")  # shapefiles and GeoJSON, LayerMapping, ogrinspect (no GDAL)
 include("contrib/gis_ogr.jl")         # OGRGeomType, GDAL's WKT/WKB, GML, GeoJSON CRS checks
+include("contrib/gis_srs.jl")         # SpatialReference (WKT, EPSG, PROJ), CoordTransform
 include("contrib/gis_geoip2.jl")      # GeoIP2: MaxMind DB files, in plain Julia
 include("contrib/gis_raster.jl")      # in-memory rasters and RasterField (PostGIS raster)
 include("contrib/tables.jl")
