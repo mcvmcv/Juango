@@ -809,7 +809,7 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
     end
     # integer__contained_by = ValueRange(1, 98): a value within a range (Django's RangeContainedBy, on any field)
     if lookup == "contained_by" && value isa ValueRange && (f === nothing || !(f.kind in RANGE_KINDS))
-        r = scalar_in_range_sql(col, value; s = x -> x isa TimeZones.ZonedDateTime ? to_utc_naive(x) : x)
+        r = scalar_in_range_sql(col, value; s = x -> x isa TimeZones.ZonedDateTime ? DateTime(TimeZones.astimezone(x, UTC_TZ)) : x)
         return r[1], vcat(colps, r[2])
     end
     if f !== nothing || lookup == "search"

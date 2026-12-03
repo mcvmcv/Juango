@@ -264,7 +264,9 @@ function SplitDateTimeField(; error_messages = nothing, kw...)
         tm = tryparse_time(t)
         tm === nothing && throw(ArgumentError(gettext("Enter a valid time.")))
         dt = DateTime(d) + Dates.Hour(tm) + Dates.Minute(tm) + Dates.Second(tm)
-        settings.USE_TZ ? make_aware(dt) : dt
+        settings.USE_TZ || return dt
+        z, err = form_make_aware(dt)
+        err === nothing ? z : throw(ArgumentError(err))
     end,
     decompress = v -> v === nothing ? [nothing, nothing] :
         (dt = v isa TimeZones.ZonedDateTime ? make_naive(v) : DateTime(v); [Date(dt), Dates.format(dt, "HH:MM")]),

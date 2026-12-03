@@ -628,7 +628,7 @@ function to_julia(fld::Field, raw)
         v = parse_input_datetime(s, :datetime; formats = opts === nothing ? nothing : opts.input_formats)
         # ISO 8601 is taken whatever the input formats, as Django's DateTimeField
         v === nothing && opts !== nothing && opts.input_formats !== nothing && (v = parse_input_datetime(s, :datetime; formats = ISO_INPUT_FORMATS))
-        v === nothing || return (settings.USE_TZ ? make_aware(v) : v), nothing      # typed in the current time zone
+        v === nothing || return settings.USE_TZ ? form_make_aware(v) : (v, nothing)      # typed in the current time zone
         return nothing, gettext("Enter a valid date/time.")
     elseif k === :date
         v = parse_input_datetime(s, :date; formats = opts === nothing ? nothing : opts.input_formats)

@@ -310,11 +310,11 @@ end
 
 "The active language: set per task by `activate!`/`LocaleMiddleware`, else `LANGUAGE_CODE`."
 get_language() = (l = get(task_local_storage(), :juango_language, nothing); (l === nothing ? string(settings.LANGUAGE_CODE) : string(l))::String)
-"Make `lang` the active language for the current task."
-activate!(lang) = (task_local_storage(:juango_language, string(lang)); nothing)
+"Make `lang` the active language for the current task; `nothing` for none (Django's `deactivate_all`: messages untranslated, formats from settings)."
+activate!(lang) = (task_local_storage(:juango_language, lang === nothing ? "" : string(lang)); nothing)
 "Go back to `LANGUAGE_CODE`."
 deactivate!() = (delete!(task_local_storage(), :juango_language); nothing)
-"Run `f()` with `lang` active: `with_language(\"de\") do ... end`."
+"Run `f()` with `lang` active: `with_language(\"de\") do ... end`; `with_language(nothing)` for no language (Django's `override(None)`)."
 function with_language(f, lang)
     old = get(task_local_storage(), :juango_language, nothing)
     activate!(lang)

@@ -778,9 +778,11 @@ spec_string(spec) = join([(d ? "-" : "") * string(i) for (i, d) in spec], ".")
 
 format_value(::Nothing) = "-"
 format_value(v::Bool) = SafeString(v ? "<span class=\"yes\" title=\"True\">✔</span>" : "<span class=\"no\" title=\"False\">✘</span>")
-format_value(v::DateTime) = format_date(v, "N j, Y, g:i a")
-format_value(v::Date) = format_date(v, "N j, Y")
-format_value(v::Juango.TimeZones.ZonedDateTime) = format_date(v, "N j, Y, g:i a T")
+# dates and datetimes in DATE_FORMAT and DATETIME_FORMAT (the language's, else the settings'), an aware one in the
+# current time zone: Django's formats.localize(template_localtime(value))
+format_value(v::DateTime) = format_date(v, Juango.get_format("DATETIME_FORMAT"))
+format_value(v::Date) = format_date(v, Juango.get_format("DATE_FORMAT"))
+format_value(v::Juango.TimeZones.ZonedDateTime) = format_date(Juango.localtime(v), Juango.get_format("DATETIME_FORMAT"))
 format_value(v::AbstractString) = isempty(v) ? "-" : v
 format_value(v) = v
 

@@ -185,7 +185,7 @@ end
     o = only(deserialize(:json, data)).object
     @test o.ints == ValueRange(0, 10) && o.decimals == ValueRange(; empty = true) && o.bigints === nothing
     @test o.dates == ValueRange(Date(2014, 1, 1), Date(2014, 2, 2))
-    utc(x) = x isa DateTime ? x : Juango.to_utc_naive(x)
+    utc(x) = x isa DateTime ? x : DateTime(Juango.TimeZones.astimezone(x, Juango.UTC_TZ))
     @test ValueRange(utc(o.timestamps.lower), utc(o.timestamps.upper)) == ValueRange(lo_dt, hi_dt)
     @test ValueRange(utc(o.timestamps_closed_bounds.lower), utc(o.timestamps_closed_bounds.upper); bounds = o.timestamps_closed_bounds.bounds) ==
           ValueRange(lo_dt, hi_dt; bounds = "()")

@@ -145,7 +145,7 @@ function range_value(f::Field, v)
     v isa Tuple && length(v) == 2 && (v = ValueRange(v[1], v[2]; bounds = range_default_bounds(f)))
     v isa ValueRange || return v
     isempty(v) && return v
-    utc(x) = x isa TimeZones.ZonedDateTime ? to_utc_naive(x) : x
+    utc(x) = x isa TimeZones.ZonedDateTime ? DateTime(TimeZones.astimezone(x, UTC_TZ)) : x
     f.kind === :datetimerange && (v.lower isa TimeZones.ZonedDateTime || v.upper isa TimeZones.ZonedDateTime) ?
         ValueRange(utc(v.lower), utc(v.upper); bounds = v.bounds) : v
 end
@@ -233,6 +233,10 @@ function to_db(f::Field, v)
     f.kind === :fk && fk_to_field(f) !== nothing && return to_db(getfield_meta(related_model(f), fk_to_field(f)), v)   # (#220)
     k = f.kind
     v isa AbstractString && k in (:date, :datetime) && (v = parse_temporal_string(f, v))
+    # a datetime for a date field: its date, in the current time zone when it's aware and USE_TZ is on (Django's)
+    if k === :date && v isa Union{DateTime,TimeZones.ZonedDateTime}
+        v = v isa TimeZones.ZonedDateTime && settings.USE_TZ ? Date(localtime(v)) : Date(DateTime(v))
+    end
     if k === :datetime
         v isa Date && (v = DateTime(v))                   # (a date: its midnight, as Django's)
         settings.USE_TZ && v isa DateTime && warn_naive_datetime(f, v)
@@ -625,7 +629,7 @@ const RANGE_LOOKUPS = ("fully_lt", "fully_gt", "not_lt", "not_gt", "adjacent_to"
 "A bound or an element compared with a range column: as the range's kind stores it (a datetime's date for dates)."
 function range_elem_value(kind, x)
     x isa Value && (x = x.value)
-    x isa TimeZones.ZonedDateTime && (x = to_utc_naive(x))
+    x isa TimeZones.ZonedDateTime && (x = DateTime(TimeZones.astimezone(x, UTC_TZ)))   # (a range's: UTC)
     kind === :daterange && x isa DateTime && return Date(x)
     kind === :decimalrange && x isa Real && !(x isa Decimal) && return to_decimal(x)
     x

@@ -31,12 +31,23 @@ Base.@nospecializeinfer has_natural_key(@nospecialize(T::Type)) = hasmethod(natu
 
 Base.@nospecializeinfer serial_label(@nospecialize(T::Type)) = lowercase(model_label(T))
 
+"""
+A datetime as Django's JSON encoder writes it: ISO 8601, milliseconds only when there are some, an aware one with its
+own offset (`+07:00`, `Z` for UTC).
+"""
+function serial_datetime(v)
+    local_ = v isa TimeZones.ZonedDateTime ? DateTime(v) : v
+    s = Dates.format(local_, millisecond(local_) == 0 ? "yyyy-mm-ddTHH:MM:SS" : "yyyy-mm-ddTHH:MM:SS.sss")
+    v isa TimeZones.ZonedDateTime || return s
+    off = Dates.value(DateTime(v) - DateTime(TimeZones.astimezone(v, UTC_TZ))) ÷ 60_000      # minutes
+    off == 0 && return s * "Z"
+    s * (off < 0 ? "-" : "+") * lpad(abs(off) ÷ 60, 2, '0') * ":" * lpad(abs(off) % 60, 2, '0')
+end
 function serial_value(f::Field, v)
     v === nothing && return nothing
     v isa Model && return v.id
-    v isa DateTime && return Dates.format(v, "yyyy-mm-ddTHH:MM:SS.sss")
-    v isa TimeZones.ZonedDateTime &&                                  # as Django's JSON encoder: UTC, milliseconds, "Z"
-        return Dates.format(DateTime(TimeZones.astimezone(v, UTC_TZ)), "yyyy-mm-ddTHH:MM:SS.sss") * "Z"
+    v isa DateTime && return serial_datetime(v)
+    v isa TimeZones.ZonedDateTime && return serial_datetime(v)
     v isa Date && return string(v)
     v isa UUID && return string(v)
     v isa Dates.Time && return time_string(v)
@@ -201,6 +212,8 @@ function deserial_value(f::Field, v)
     end
     f.kind === :binary && v isa AbstractString && return base64decode(v)
     f.kind === :array && v isa AbstractVector && return collect(v)
+    # an aware datetime stays aware, as Django's to_python (from_db would make it naive without USE_TZ)
+    f.kind === :datetime && v isa AbstractString && (z = parse_aware_datetime(v)) !== nothing && return z
     from_db(f, v)
 end
 

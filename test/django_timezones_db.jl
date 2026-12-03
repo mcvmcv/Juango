@@ -5,7 +5,8 @@
 # Juango's datetimes are Julia's: milliseconds, not microseconds (405060 µs is kept as 405 ms here); an aware one is a
 # ZonedDateTime. "supports_timezones" is PostgreSQL's (SQLite and MySQL refuse aware datetimes without USE_TZ, as
 # Django's). Cursors are `Juango.execute(sql, params)`. Not translated: the database's own TIME_ZONE setting
-# (ForcedTimeZoneDatabaseTests, test_query_convert_timezones, test_cursor_explicit_time_zone: Juango has none).
+# (ForcedTimeZoneDatabaseTests, test_query_convert_timezones, test_cursor_explicit_time_zone: Juango has none). The
+# lookups in a time zone are skipped on MySQL without its time zone tables, as Django's has_zoneinfo_database.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 using Dates
 
@@ -194,7 +195,8 @@ end
             @test (@test_logs (:warn, DTZ_NAIVE) count(filter(objects(DtzEvent); dt__lte = dt))) == 1
             @test (@test_logs (:warn, DTZ_NAIVE) count(filter(objects(DtzEvent); dt__gt = dt))) == 0
         end
-        port_block() do                                                                       # test_query_datetime_lookups
+        # (Django's has_zoneinfo_database: MySQL needs its time zone tables loaded to convert, the test server hasn't them)
+        IS_MYSQL || port_block() do                                                           # test_query_datetime_lookups
             create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 1, 1, 1, 30)); create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 1, 1, 4, 30))
             c(; kw...) = count(filter(objects(DtzEvent); kw...))
             @test c(dt__year = 2011) == 2 && c(dt__month = 1) == 2 && c(dt__day = 1) == 2 && c(dt__week_day = 7) == 2
@@ -264,6 +266,119 @@ end
             e = create(DtzEvent; dt = initial)
             update!(objects(DtzEvent); dt = F(:dt) + Hour(2))
             @test refresh!(e).dt == initial + Hour(2)
+        end
+    end
+end
+
+@testset "django timezones: SerializationTests" begin
+    # each format's text for a datetime, and the value it reads back (JSON keeps milliseconds, as Django's; Juango's
+    # XML and YAML do too, Django's microseconds: 405060 µs is .405 here)
+    jsonhas(s, dt) = occursin("\"dt\":\"$dt\"", s)
+    xmlhas(s, dt) = occursin(">$dt</field>", s)
+    yamlhas(s, dt) = occursin("dt: $dt", s)
+    back(fmt, s) = only(deserialize(fmt, s)).object.dt
+    override_settings(TIME_ZONE = "Africa/Nairobi") do
+        # (Juango writes every format as Django's JSON encoder does: Django's XML and YAML keep microseconds and +00:00)
+        for (dt, txt) in [
+                (DateTime(2011, 9, 1, 13, 20, 30), "2011-09-01T13:20:30"),                                   # test_naive_datetime
+                (DateTime(2011, 9, 1, 13, 20, 30, 405), "2011-09-01T13:20:30.405"),                          # test_naive_datetime_with_microsecond
+                (zdt(DTZ_ICT7, 2011, 9, 1, 17, 20, 30, 405), "2011-09-01T17:20:30.405+07:00"),               # test_aware_datetime_with_microsecond
+                (zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30), "2011-09-01T10:20:30Z"),                              # test_aware_datetime_in_utc
+                (zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30), "2011-09-01T13:20:30+03:00"),                        # test_aware_datetime_in_local_timezone
+                (zdt(DTZ_ICT7, 2011, 9, 1, 17, 20, 30), "2011-09-01T17:20:30+07:00")]                        # test_aware_datetime_in_other_timezone
+            js = xs = ys = txt
+            s = serialize(:json, [DtzEvent(dt = dt)])
+            @test jsonhas(s, js) && back(:json, s) == dt
+            s = serialize(:xml, [DtzEvent(dt = dt)])
+            @test xmlhas(s, xs) && back(:xml, s) == dt
+            s = serialize(:yaml, [DtzEvent(dt = dt)])
+            @test yamlhas(s, ys) && back(:yaml, s) == dt
+        end
+    end
+end
+
+dtz_form(data; kw...) = Form([:dt => DateTimeField(; kw...)]; data)
+@testset "django timezones: LegacyFormsTests, NewFormsTests" begin
+    paris = Juango.TimeZones.TimeZone("Europe/Paris")
+    override_settings(TIME_ZONE = "Africa/Nairobi", USE_TZ = false) do
+        f = dtz_form(Dict("dt" => "2011-09-01 13:20:30"))                                    # test_form
+        @test is_valid(f) && f.cleaned_data[:dt] == DateTime(2011, 9, 1, 13, 20, 30)
+        with_timezone(paris) do                                                               # test_form_with_non_existent_time, _ambiguous_time
+            f = dtz_form(Dict("dt" => "2011-03-27 02:30:00"))
+            @test is_valid(f) && f.cleaned_data[:dt] == DateTime(2011, 3, 27, 2, 30)
+            f = dtz_form(Dict("dt" => "2011-10-30 02:30:00"))
+            @test is_valid(f) && f.cleaned_data[:dt] == DateTime(2011, 10, 30, 2, 30)
+        end
+        f = Form([:dt => SplitDateTimeField()]; data = Dict("dt_0" => "2011-09-01", "dt_1" => "13:20:30"))   # test_split_form
+        @test is_valid(f) && f.cleaned_data[:dt] == DateTime(2011, 9, 1, 13, 20, 30)
+        port_block() do                                                                       # test_model_form
+            save!(ModelForm(DtzEvent; data = Dict("dt" => "2011-09-01 13:20:30"), fields = "__all__"))
+            @test dtz_only(DtzEvent).dt == DateTime(2011, 9, 1, 13, 20, 30)
+        end
+    end
+    override_settings(DATETIME_FORMAT = "c", TIME_ZONE = "Africa/Nairobi", USE_TZ = true) do
+        f = dtz_form(Dict("dt" => "2011-09-01 13:20:30"))                                    # test_form
+        @test is_valid(f) && f.cleaned_data[:dt] == zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30)
+        f = dtz_form(Dict("dt" => "2011-09-01 17:20:30"))                                    # test_form_with_other_timezone
+        with_timezone(DTZ_ICT7) do
+            @test is_valid(f) && f.cleaned_data[:dt] == zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30)
+        end
+        with_timezone(paris) do                                                               # test_form_with_non_existent_time, _ambiguous_time
+            for s in ("2011-03-27 02:30:00", "2011-10-30 02:30:00")
+                f = dtz_form(Dict("dt" => s))
+                @test !is_valid(f) && f.errors[:dt] == ["$s couldn’t be interpreted in time zone Europe/Paris; it may be ambiguous or it may not exist."]
+            end
+        end
+        f = Form([:dt => SplitDateTimeField()]; data = Dict("dt_0" => "2011-09-01", "dt_1" => "13:20:30"))   # test_split_form
+        @test is_valid(f) && f.cleaned_data[:dt] == zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30)
+        lf = Form([:dt => DateTimeField(localize = true)]; initial = Dict(:dt => zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30)))   # test_localized_form
+        with_timezone(DTZ_ICT7) do
+            @test occursin("value=\"2011-09-01T17:20\"", string(Juango.as_p(lf)))      # (an HTML5 datetime-local input: Juango's widget)
+        end
+        port_block() do                                                                       # test_model_form
+            save!(ModelForm(DtzEvent; data = Dict("dt" => "2011-09-01 13:20:30"), fields = "__all__"))
+            @test dtz_only(DtzEvent).dt == zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30)
+        end
+        mf = ModelForm(DtzEvent; instance = DtzEvent(dt = zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30)), fields = "__all__", localized_fields = "__all__")   # test_localized_model_form
+        with_timezone(DTZ_ICT7) do
+            @test occursin("value=\"2011-09-01T17:20\"", string(Juango.as_p(mf)))
+        end
+    end
+end
+
+@testset "django timezones: AdminTests" begin
+    override_settings(DATETIME_FORMAT = "c", TIME_ZONE = "Africa/Nairobi", USE_TZ = true) do
+        Admin.register!(DtzEvent; list_display = [:dt])
+        Admin.register!(DtzTimestamp; readonly_fields = [:created, :updated])
+        try
+            with_language(nothing) do                                                         # (translation.override(None): the settings' DATETIME_FORMAT)
+              port_block() do
+                u = create_superuser("dtz_super"; password = "secret", last_login = zdt(DTZ_UTC, 2007, 5, 30, 13, 20, 10),
+                                     date_joined = zdt(DTZ_UTC, 2007, 5, 30, 13, 20, 10))
+                c = Client(); force_login!(c, get(User; id = u.id))
+                body(path) = String(get(c, path).body)
+                e = create(DtzEvent; dt = zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30))
+                # test_changelist, test_changelist_in_other_timezone: the time in the current time zone, as DATETIME_FORMAT "c"
+                @test occursin("2011-09-01T13:20:30+03:00", body("/admin/project/dtzevent/"))
+                with_timezone(DTZ_ICT7) do
+                    @test occursin("2011-09-01T17:20:30+07:00", body("/admin/project/dtzevent/"))
+                end
+                # test_change_editable, test_change_editable_in_other_timezone (Juango's input: an HTML5 datetime-local)
+                @test occursin("2011-09-01T13:20", body("/admin/project/dtzevent/$(e.id)/change/"))
+                with_timezone(DTZ_ICT7) do
+                    @test occursin("2011-09-01T17:20", body("/admin/project/dtzevent/$(e.id)/change/"))
+                end
+                # test_change_readonly, test_change_readonly_in_other_timezone
+                t = create(DtzTimestamp)
+                local_(tz) = Dates.format(DateTime(Juango.TimeZones.astimezone(t.created, tz)), "yyyy-mm-ddTHH:MM:SS")
+                @test occursin(local_(DTZ_EAT3), body("/admin/project/dtztimestamp/$(t.id)/change/"))
+                with_timezone(DTZ_ICT7) do
+                    @test occursin(local_(DTZ_ICT7), body("/admin/project/dtztimestamp/$(t.id)/change/"))
+                end
+              end
+            end
+        finally
+            Admin.unregister!(DtzEvent); Admin.unregister!(DtzTimestamp)
         end
     end
 end

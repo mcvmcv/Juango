@@ -293,3 +293,20 @@ function warn_naive_datetime(f, v)
     name = f === nothing || f.model === nothing ? "(unbound)" : string(nameof(f.model), ".", f.name)
     @warn "DateTimeField $name received a naive datetime ($v) while time zone support is active." _id = Symbol("naive_", name) maxlog = 1
 end
+
+"""
+A naive datetime typed into a form, in the current time zone (Django's `from_current_timezone`): the aware datetime, or
+nothing and Django's message when the time doesn't exist there or happens twice (a daylight saving change).
+"""
+function form_make_aware(dt::DateTime)
+    tz = get_current_timezone()
+    try
+        return TimeZones.ZonedDateTime(dt, tz; from_utc = false), nothing
+    catch e
+        (e isa TimeZones.AmbiguousTimeError || e isa TimeZones.NonExistentTimeError) || rethrow()
+        msg = replace(gettext("%(datetime)s couldn’t be interpreted in time zone %(current_timezone)s; it may be ambiguous or it may not exist."),
+                      "%(datetime)s" => Dates.format(dt, millisecond(dt) == 0 ? "yyyy-mm-dd HH:MM:SS" : "yyyy-mm-dd HH:MM:SS.sss"),
+                      "%(current_timezone)s" => string(TimeZones.name(tz)))
+        return nothing, msg
+    end
+end
