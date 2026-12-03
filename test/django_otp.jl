@@ -35,10 +35,11 @@
         @test verify_token!(d, tok())
         @test !verify_token!(d, tok())                              # (a replay)
         d.throttling_failure_count = 0; d.throttling_failure_timestamp = nothing; save!(d)
+        t0 = time()
         @test verify_token!(d, Juango.format_token(tok(1)))         # (a string; the app's clock a step ahead)
         @test d.drift == 1
         d = reloaded(d)
-        @test d.drift == 1 && d.last_t == Juango.totp_t(time(); drift = 1)
+        @test d.drift == 1 && d.last_t in (Juango.totp_t(t0; drift = 1), Juango.totp_t(time(); drift = 1))   # (a step may end meanwhile)
         d.last_t = -1; d.drift = 0; save!(d)
         @test !verify_token!(d, tok(3)) && !verify_token!(d, "abc")
         # throttling: a failure, then even the right token waits (1 s, then 2 s, ...)
