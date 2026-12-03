@@ -1,4 +1,4 @@
-# GIS: reading vector data (shapefiles, GeoJSON, CSV, VRT, GeoPackage, KML) and importing it into models, without GDAL ---------------
+# GIS: reading vector data (shapefiles, GeoJSON, CSV, VRT, GeoPackage, KML, GML) and importing it into models, without GDAL ---------------
 #
 #     ds = DataSource("data/cities.shp")                     # Django's gdal.DataSource: layers of features
 #     layer = ds[1]; length(layer); field_names(layer); geom_type(layer); layer.srid
@@ -10,11 +10,11 @@
 # Django reads these through GDAL/OGR. Juango reads the formats people hand around in plain Julia: an ESRI
 # shapefile (.shp with its .dbf attributes and .prj projection; a .dbf alone is a layer without geometries),
 # GeoJSON, CSV (GDAL's CSV driver: text fields, a WKT column), GeoPackage (.gpkg, a SQLite database of feature
-# tables), KML and KMZ (a layer for each folder of placemarks) and OGR's virtual format (.vrt: layers over those files, with PointFromColumns, WKT, WKB or the source's
-# geometries). The field types are OGR's (:OFTInteger, :OFTInteger64, :OFTReal, :OFTString, :OFTDate,
+# tables), KML and KMZ (a layer for each folder of placemarks), GML feature collections and OGR's virtual
+# format (.vrt: layers over those files, with PointFromColumns, WKT, WKB or the source's geometries). The field types are OGR's (:OFTInteger, :OFTInteger64, :OFTReal, :OFTString, :OFTDate,
 # :OFTDateTime, :OFTTime, :OFTBinary), with GDAL's rules for a .dbf's numeric fields. Layers and features are
 # indexed from 1, as Julia's arrays; a feature's `fid` is OGR's (from 0 in shapefiles and GeoJSON, 1 in CSV, the
-# fid column's in a GeoPackage, from 0 in each KML layer).
+# fid column's in a GeoPackage, from 0 in each KML layer, a GML feature's gml:id number).
 
 "An error reading a data source (Django's `GDALException`): a missing or unreadable file, an unknown field."
 struct DataSourceError <: Exception
@@ -59,8 +59,8 @@ end
     DataSource(path; encoding = "utf-8")
 
 A shapefile (`.shp`, or a `.dbf` alone), a GeoJSON file (`.geojson`, `.json`), a CSV file, a GeoPackage (`.gpkg`), KML
-(`.kml`, `.kmz`) or a `.vrt` (OGR's virtual format, over those), as Django's `gdal.DataSource`: `ds.name` (the path), `ds.driver` (\"ESRI
-Shapefile\", \"GeoJSON\", \"CSV\", \"GPKG\", \"KML\" or \"OGR_VRT\"), `length(ds)` layers, `ds[1]` or
+(`.kml`, `.kmz`), GML (`.gml`) or a `.vrt` (OGR's virtual format, over those), as Django's `gdal.DataSource`: `ds.name` (the path), `ds.driver` (\"ESRI
+Shapefile\", \"GeoJSON\", \"CSV\", \"GPKG\", \"KML\", \"GML\" or \"OGR_VRT\"), `length(ds)` layers, `ds[1]` or
 `ds[\"name\"]`. A shapefile's text fields are decoded with `encoding` (\"utf-8\", \"latin-1\", \"cp1252\", \"ascii\").
 """
 struct DataSource
@@ -161,7 +161,8 @@ function DataSource(path::AbstractString; encoding::AbstractString = "utf-8")
     ext == ".vrt" && return DataSource(String(path), "OGR_VRT", read_vrt(path, encoding), String(encoding))
     ext == ".gpkg" && return DataSource(String(path), "GPKG", read_gpkg(path), String(encoding))
     ext in (".kml", ".kmz") && return DataSource(String(path), "KML", read_kml(path), String(encoding))
-    throw(DataSourceError("Could not open the datasource at '$path' (Juango reads shapefiles, GeoJSON, CSV, VRT, GeoPackages and KML)"))
+    ext == ".gml" && return DataSource(String(path), "GML", read_gml(path), String(encoding))
+    throw(DataSourceError("Could not open the datasource at '$path' (Juango reads shapefiles, GeoJSON, CSV, VRT, GeoPackages, KML and GML)"))
 end
 
 # --- text encodings of a .dbf -----------------------------------------------------------------------

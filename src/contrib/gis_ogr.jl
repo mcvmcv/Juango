@@ -232,6 +232,85 @@ function from_gml(s::AbstractString; srid::Integer = 0)
     gml_geometry(root, Int(srid), 2)
 end
 
+const GML_GEOMETRY_TAGS = ("Point", "LineString", "LinearRing", "Curve", "Polygon", "MultiPoint", "MultiLineString", "MultiCurve",
+                           "MultiPolygon", "MultiSurface", "MultiGeometry", "Surface")
+"The GML geometry inside a feature's property element, if it holds one."
+gml_geom_child(e) = (k = findfirst(c -> c isa XMLElement && kml_tag(c) in GML_GEOMETRY_TAGS, e.children); k === nothing ? nothing : e.children[k])
+"OGR's type for a GML property from its texts: integers, reals, else strings (an empty text is unset)."
+function gml_field_type(vals)
+    vs = [v for v in vals if v !== nothing && !isempty(v)]
+    isempty(vs) && return :OFTString
+    all(v -> tryparse(Int, v) !== nothing, vs) && return all(v -> abs(parse(Int, v)) <= typemax(Int32), vs) ? :OFTInteger : :OFTInteger64
+    all(v -> tryparse(Float64, v) !== nothing, vs) && return :OFTReal
+    :OFTString
+end
+"""
+A GML file (`.gml`) as GDAL's GML driver reads it: a feature collection's members (featureMember, featureMembers,
+WFS 2's member), a layer for each kind of feature (its element's name), each simple child element a field (OFTInteger,
+OFTReal or OFTString, from the values) and the first property holding a GML geometry the geometry. A feature's fid is
+the number ending its gml:id (`places.3` is 3), else its place from 0.
+"""
+function read_gml(path)
+    root = try
+        parse_xml(read(path, String))
+    catch e
+        throw(DataSourceError("Could not parse '$path' as GML: $(sprint(showerror, e))"))
+    end
+    feats = XMLElement[]
+    for m in root.children
+        m isa XMLElement || continue
+        t = kml_tag(m)
+        if t in ("featureMember", "member")
+            append!(feats, [c for c in m.children if c isa XMLElement])
+        elseif t == "featureMembers"
+            append!(feats, [c for c in m.children if c isa XMLElement])
+        end
+    end
+    isempty(feats) && kml_tag(root) != "FeatureCollection" && throw(DataSourceError("'$path' isn't a GML feature collection"))
+    order = String[]
+    groups = Dict{String,Vector{XMLElement}}()
+    for f in feats
+        n = kml_tag(f)
+        haskey(groups, n) || (push!(order, n); groups[n] = XMLElement[])
+        push!(groups[n], f)
+    end
+    layers = Layer[]
+    for n in order
+        fs = groups[n]
+        names = String[]
+        for f in fs, c in f.children
+            c isa XMLElement && gml_geom_child(c) === nothing && kml_tag(c) != "boundedBy" && !(kml_tag(c) in names) && push!(names, kml_tag(c))
+        end
+        text(f, name) = (k = findfirst(c -> c isa XMLElement && kml_tag(c) == name, f.children); k === nothing ? nothing : String(strip(xml_text(f.children[k]))))
+        types = Symbol[gml_field_type([text(f, nm) for f in fs]) for nm in names]
+        defs = OGRFieldDef[OGRFieldDef(nm, t, 0, 0) for (nm, t) in zip(names, types)]
+        out = Feature[]
+        srid = nothing
+        for (i, f) in enumerate(fs)
+            g = nothing
+            for c in f.children
+                c isa XMLElement || continue
+                ge = gml_geom_child(c)
+                ge === nothing && continue
+                g = gml_geometry(ge, 0, 2)
+                srid === nothing && haskey(ge.attrs, "srsName") && (srid = g.srid)
+                break
+            end
+            id = something(get(f.attrs, "gml:id", nothing), get(f.attrs, "fid", nothing), Some(nothing))
+            m = id === nothing ? nothing : match(r"(\d+)$", id)
+            vals = Any[(v = text(f, nm); v === nothing || isempty(v) ? nothing : t === :OFTString ? v : t === :OFTReal ? parse(Float64, v) : parse(Int, v))
+                       for (nm, t) in zip(names, types)]
+            push!(out, Feature(m === nothing ? i - 1 : parse(Int, m[1]), defs, vals, g))
+        end
+        srid === nothing || (out = [Feature(f.fid, f.fields, f.values, f.geom === nothing ? nothing : with_srid(f.geom, srid)) for f in out])
+        gs = Set(geom_type(f.geom) for f in out if f.geom !== nothing)
+        push!(layers, Layer(n, length(gs) == 1 ? only(gs) : isempty(gs) ? "NONE" : "UNKNOWN",
+                            any(f -> f.geom !== nothing, out) && all(f -> f.geom === nothing || hasz(f.geom), out), defs, nothing, srid, out, nothing))
+    end
+    isempty(layers) && throw(DataSourceError("'$path' holds no features"))
+    layers
+end
+
 # --- GeoJSON CRSs: refuse those that would make GDAL fetch or read a file (Django's ExternalCRSBlocker) ---------------
 
 const GEOJSON_CRS_AUTHORITIES = Set(["epsg", "epsga", "esri", "ogc", "iau", "iau2000", "iau_2015", "ignf", "mysql", "nkg", "nrcan", "proj"])
@@ -484,13 +563,13 @@ end
     Driver(name_or_index)
 
 A data source driver Juango has (Django's `gdal.Driver`): "ESRI Shapefile", "GeoJSON", "CSV", "GPKG", "KML",
-"OGR_VRT" and, for rasters, "MEM". GDAL's aliases work ("shp", "shape", "esri"). `driver_count()`; an index from 0.
+"GML", "OGR_VRT" and, for rasters, "MEM". GDAL's aliases work ("shp", "shape", "esri"). `driver_count()`; an index from 0.
 """
 struct Driver
     name::String
     Driver(n::String, ::Val{:known}) = new(n)
 end
-const JUANGO_DRIVERS = ["ESRI Shapefile", "GeoJSON", "CSV", "GPKG", "KML", "OGR_VRT", "MEM"]
+const JUANGO_DRIVERS = ["ESRI Shapefile", "GeoJSON", "CSV", "GPKG", "KML", "GML", "OGR_VRT", "MEM"]
 const DRIVER_ALIASES = Dict("esri" => "ESRI Shapefile", "shp" => "ESRI Shapefile", "shape" => "ESRI Shapefile", "json" => "GeoJSON",
                             "geojson" => "GeoJSON", "gpkg" => "GPKG", "geopackage" => "GPKG", "kmz" => "KML", "vrt" => "OGR_VRT", "memory" => "MEM")
 function Driver(name::AbstractString)

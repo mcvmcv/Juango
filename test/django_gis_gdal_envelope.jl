@@ -3,7 +3,7 @@
 #
 # gdal.Envelope is OGREnvelope (Envelope is the database function, ST_Envelope); it's mutable here too; `expand_to_include!` is Django's `expand_to_include`. GDALException is a DataSourceError,
 # Python's ValueError/TypeError an ArgumentError. Juango's drivers are the formats it reads (ESRI Shapefile, GeoJSON,
-# CSV, GPKG, KML, OGR_VRT, MEM): GDAL's others (MapInfo, S57, DGN, GML, GTiff, JPEG, PNG, TIGER) aren't there.
+# CSV, GPKG, KML, GML, OGR_VRT, MEM): GDAL's others (MapInfo, S57, DGN, GTiff, JPEG, PNG, TIGER) aren't there.
 # Not translated: test_registered (no driver registration to do).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 using Juango.GIS
@@ -50,7 +50,7 @@ end
 
 @testset "django gis_tests gdal_tests: DriverTest (#322)" begin
     # test01_valid_driver: the ones Juango has
-    for d in ("ESRI Shapefile", "CSV", "KML", "MEM", "GeoJSON", "GPKG", "OGR_VRT")
+    for d in ("ESRI Shapefile", "CSV", "GML", "KML", "MEM", "GeoJSON", "GPKG", "OGR_VRT")
         @test string(Driver(d)) == d
     end
     # test02_invalid_driver

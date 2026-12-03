@@ -3,7 +3,7 @@
 # gpkg/poly_golden.gpkg, GDAL's (autotest/ogr/data/gpkg, MIT).
 # julia --project=test test/django_gis_layermap.jl   (LayerMapTest needs JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
-# Juango reads shapefiles, GeoJSON, CSV, VRT, GeoPackages and KML in plain Julia rather than through GDAL, so:
+# Juango reads shapefiles, GeoJSON, CSV, VRT, GeoPackages, KML and GML in plain Julia rather than through GDAL, so:
 # - layers and features are indexed from 1 (Julia's arrays); `feat.fid` is OGR's, from 0. `feat["Name"]` is the
 #   value (Django's `feat["Name"].value`); `ogr_field(feat, name)` is the field's definition.
 # - an index out of range is a BoundsError, an unknown name a KeyError (Django's IndexError), a bad encoding or
@@ -266,6 +266,32 @@ const LM_DS_LIST = [
         @test_throws DataSourceError DataSource(joinpath(dir, "bad.kml"))
         write(joinpath(dir, "bad.kmz"), "not a zip")
         @test_throws DataSourceError DataSource(joinpath(dir, "bad.kmz"))
+    end
+    # (Juango's own) GML feature collections: GDAL's GML 2 output (ogr:FeatureCollection) and WFS 2's members
+    mktempdir() do dir
+        write(joinpath(dir, "places.gml"), """<?xml version="1.0" encoding="utf-8" ?>
+        <ogr:FeatureCollection xmlns:ogr="http://ogr.maptools.org/" xmlns:gml="http://www.opengis.net/gml">
+          <gml:featureMember><ogr:places fid="places.0"><ogr:geometryProperty><gml:Point srsName="EPSG:4326"><gml:coordinates>174.77,-41.28</gml:coordinates></gml:Point></ogr:geometryProperty>
+            <ogr:name>Wellington</ogr:name><ogr:pop>215400</ogr:pop><ogr:area>290.0</ogr:area></ogr:places></gml:featureMember>
+          <gml:featureMember><ogr:places fid="places.1"><ogr:geometryProperty><gml:Point srsName="EPSG:4326"><gml:coordinates>172.64,-43.53</gml:coordinates></gml:Point></ogr:geometryProperty>
+            <ogr:name>Christchurch</ogr:name><ogr:pop></ogr:pop><ogr:area>1426.1</ogr:area></ogr:places></gml:featureMember>
+          <gml:featureMember><ogr:roads fid="roads.7"><ogr:geometryProperty><gml:LineString><gml:coordinates>0,0 1,1</gml:coordinates></gml:LineString></ogr:geometryProperty>
+            <ogr:ref>SH1</ogr:ref></ogr:roads></gml:featureMember>
+        </ogr:FeatureCollection>""")
+        g = DataSource(joinpath(dir, "places.gml"))
+        @test g.driver == "GML" && [l.name for l in g] == ["places", "roads"]
+        p = g["places"]
+        @test field_names(p) == ["name", "pop", "area"] && field_types(p) == [:OFTString, :OFTInteger, :OFTReal] && p.srid == 4326
+        @test [f.fid for f in p] == [0, 1] && p[1]["pop"] == 215400 && p[2]["pop"] === nothing && p[1].geom == Point(174.77, -41.28)
+        r = g["roads"]
+        @test r.geom_type == "LINESTRING" && r[1].fid == 7 && r[1]["ref"] == "SH1" && r.srid === nothing
+        write(joinpath(dir, "wfs.gml"), """<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0" xmlns:gml="http://www.opengis.net/gml/3.2">
+          <wfs:member><app:site gml:id="s.12"><app:shape><gml:Polygon srsName="urn:ogc:def:crs:EPSG::2193"><gml:exterior><gml:LinearRing><gml:posList>0 0 10 0 10 10 0 0</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></app:shape>
+            <app:label>A</app:label></app:site></wfs:member></wfs:FeatureCollection>""")
+        w = DataSource(joinpath(dir, "wfs.gml"))[1]
+        @test w.name == "site" && w[1].fid == 12 && w.srid == 2193 && w[1].geom.srid == 2193 && w[1]["label"] == "A" && geom_type(w[1].geom) == "POLYGON"
+        write(joinpath(dir, "bad.gml"), "<nothing/>")
+        @test_throws DataSourceError DataSource(joinpath(dir, "bad.gml"))
     end
 end
 
