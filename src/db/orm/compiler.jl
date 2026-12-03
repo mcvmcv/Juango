@@ -481,6 +481,13 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
         wrap_array_agg!(c, a, fname) && ((sql, colps) = (qname(fname), Any[]))
         col = "($sql)"
         kind = expr_kind(c, a)               # (custom lookups for its kind: trigram_similar on a Concat)
+        # a naive datetime (or a date) against a datetime annotation, with USE_TZ: in the current time zone, with
+        # Django's warning for an unbound DateTimeField
+        if kind === :datetime && settings.USE_TZ && (value isa Date || value isa DateTime)
+            value isa Date && (value = DateTime(value))
+            warn_naive_datetime(nothing, value)
+            value = make_aware(value)
+        end
         # search = "cadeaux" on a SearchVector annotation: a plain query in the vector's configuration, as Django's
         a isa SearchVector && lookup == "exact" && value !== nothing && (value = as_search_query(value, search_vector_config(a)))
         # an annotation that's a JSON, hstore, array or range value takes that field's lookups (array__overlap on an ArrayAgg: #297)

@@ -703,6 +703,7 @@ function expr_kind(c, @nospecialize(e))
     end
     # text functions give text (Concat(Value("I'm "), F(:name)) takes text lookups: trigram_similar, unaccent)
     e isa Func && (e.name in (:concat, :lower, :upper, :unaccent, :keytext) || e.name in TEXT_FUNCS) && return :text
+    e isa Func && e.name in (:now, :transaction_now) && return :datetime     # (Now(): a datetime, as Django's output_field)
     e isa Value && e.value isa Date && return :date
     e isa Value && e.value isa DateTime && return :datetime
     e isa Value && e.value isa AbstractString && return :char

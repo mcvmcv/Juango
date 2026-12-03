@@ -84,7 +84,14 @@ is_aware(x) = x isa TimeZones.ZonedDateTime
 
 "A datetime as stored: naive UTC (aware values converted; naive ones taken as current-time-zone local)."
 function to_utc_naive(v)
-    v isa TimeZones.ZonedDateTime && return DateTime(TimeZones.astimezone(v, UTC_TZ))
+    if v isa TimeZones.ZonedDateTime
+        settings.USE_TZ && return DateTime(TimeZones.astimezone(v, UTC_TZ))
+        # without USE_TZ: the local time (TIME_ZONE's) where the database has time zones to convert with (PostgreSQL);
+        # SQLite and MySQL refuse it, as Django's
+        b = backend()
+        b isa PostgresBackend || throw(ArgumentError("$(vendor(b)) backend does not support timezone-aware datetimes when USE_TZ is False."))
+        return DateTime(TimeZones.astimezone(v, default_timezone()))
+    end
     v isa DateTime && settings.USE_TZ && return DateTime(TimeZones.astimezone(make_aware(v), UTC_TZ))
     v isa AbstractString && (z = parse_aware_datetime(v)) !== nothing && return DateTime(TimeZones.astimezone(z, UTC_TZ))
     v
@@ -276,4 +283,13 @@ function convert_naive_datetimes(; from_tz = settings.TIME_ZONE, verbose = true)
         end
     end
     n
+end
+
+"""
+Django's warning for a naive datetime given to a DateTimeField while USE_TZ is on (it's taken to be in the current
+time zone): once for each field.
+"""
+function warn_naive_datetime(f, v)
+    name = f === nothing || f.model === nothing ? "(unbound)" : string(nameof(f.model), ".", f.name)
+    @warn "DateTimeField $name received a naive datetime ($v) while time zone support is active." _id = Symbol("naive_", name) maxlog = 1
 end

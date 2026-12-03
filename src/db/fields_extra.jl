@@ -233,7 +233,11 @@ function to_db(f::Field, v)
     f.kind === :fk && fk_to_field(f) !== nothing && return to_db(getfield_meta(related_model(f), fk_to_field(f)), v)   # (#220)
     k = f.kind
     v isa AbstractString && k in (:date, :datetime) && (v = parse_temporal_string(f, v))
-    k === :datetime && return dbparam(to_utc_naive(v))
+    if k === :datetime
+        v isa Date && (v = DateTime(v))                   # (a date: its midnight, as Django's)
+        settings.USE_TZ && v isa DateTime && warn_naive_datetime(f, v)
+        return dbparam(to_utc_naive(v))
+    end
     if k === :json
         p = json_nonfinite_path(v)
         p === nothing || throw(ArgumentError("$(f.name): JSON can't hold NaN or infinity (at $p)"))

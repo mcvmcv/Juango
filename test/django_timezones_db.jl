@@ -1,0 +1,269 @@
+# Django's tests/timezones database tests, ported (#323): LegacyDatabaseTests (USE_TZ = false) and NewDatabaseTests
+# (USE_TZ = true), with TIME_ZONE = "Africa/Nairobi" (EAT, +03:00) as Django's.
+# julia --project=test test/django_timezones_db.jl   (see setup.jl)
+#
+# Juango's datetimes are Julia's: milliseconds, not microseconds (405060 µs is kept as 405 ms here); an aware one is a
+# ZonedDateTime. "supports_timezones" is PostgreSQL's (SQLite and MySQL refuse aware datetimes without USE_TZ, as
+# Django's). Cursors are `Juango.execute(sql, params)`. Not translated: the database's own TIME_ZONE setting
+# (ForcedTimeZoneDatabaseTests, test_query_convert_timezones, test_cursor_explicit_time_zone: Juango has none).
+@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+using Dates
+
+@model struct DtzEvent
+    dt = DateTimeField()
+    Meta(table = "timezones_event")
+end
+@model struct DtzMaybeEvent
+    dt = DateTimeField(blank = true, null = true)
+    Meta(table = "timezones_maybeevent")
+end
+@model struct DtzSession
+    name::String = CharField(max_length = 20)
+    Meta(table = "timezones_session")
+end
+@model struct DtzSessionEvent
+    dt = DateTimeField()
+    session = ForeignKey(DtzSession; on_delete = :CASCADE, related_name = :events)
+    Meta(table = "timezones_sessionevent")
+end
+@model struct DtzTimestamp
+    created = DateTimeField(auto_now_add = true)
+    updated = DateTimeField(auto_now = true)
+    Meta(table = "timezones_timestamp")
+end
+@model struct DtzAllDayEvent
+    day = DateField()
+    Meta(table = "timezones_alldayevent")
+end
+redirect_stdout(devnull) do
+    ms = [DtzEvent, DtzMaybeEvent, DtzSession, DtzSessionEvent, DtzTimestamp, DtzAllDayEvent]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+end
+
+const DTZ_UTC = Juango.UTC_TZ
+const DTZ_EAT3 = Juango.fixed_timezone(180)        # Africa/Nairobi
+const DTZ_ICT7 = Juango.fixed_timezone(420)        # Asia/Bangkok
+zdt(tz, args...) = Juango.TimeZones.ZonedDateTime(DateTime(args...), tz)
+dtz_only(T) = only(collect(objects(T)))
+const DTZ_NAIVE = r"DateTimeField DtzEvent.dt received a naive datetime"
+
+@testset "django timezones: LegacyDatabaseTests" begin
+    override_settings(TIME_ZONE = "Africa/Nairobi", USE_TZ = false) do
+        port_block() do                                                                       # test_naive_datetime
+            dt = DateTime(2011, 9, 1, 13, 20, 30)
+            create(DtzEvent; dt)
+            @test dtz_only(DtzEvent).dt == dt
+        end
+        port_block() do                                                                       # test_naive_datetime_with_microsecond
+            dt = DateTime(2011, 9, 1, 13, 20, 30, 405)
+            create(DtzEvent; dt)
+            @test dtz_only(DtzEvent).dt == dt
+        end
+        if IS_POSTGRES
+            # test_aware_datetime_in_local_timezone (and _with_microsecond), _in_utc, _in_other_timezone: kept as the
+            # local time, naive
+            for dt in (zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30), zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30, 405), zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30),
+                       zdt(DTZ_ICT7, 2011, 9, 1, 17, 20, 30))
+                port_block() do
+                    create(DtzEvent; dt)
+                    e = dtz_only(DtzEvent)
+                    @test e.dt isa DateTime && zdt(DTZ_EAT3, e.dt) == dt
+                end
+            end
+        else
+            port_block() do                                                                   # test_aware_datetime_unsupported
+                e = try create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30)); nothing catch e; e end
+                @test e isa ArgumentError && endswith(e.msg, "backend does not support timezone-aware datetimes when USE_TZ is False.")
+            end
+        end
+        port_block() do                                                                       # test_auto_now_and_auto_now_add
+            n = now()
+            create(DtzTimestamp)
+            ts = dtz_only(DtzTimestamp)
+            @test n - Second(2) < ts.created && n - Second(2) < ts.updated && n + Second(2) > ts.updated
+        end
+        port_block() do                                                                       # test_query_filter
+            dt1, dt2 = DateTime(2011, 9, 1, 12, 20, 30), DateTime(2011, 9, 1, 14, 20, 30)
+            create(DtzEvent; dt = dt1); create(DtzEvent; dt = dt2)
+            @test count(filter(objects(DtzEvent); dt__gte = dt1)) == 2 && count(filter(objects(DtzEvent); dt__gt = dt1)) == 1
+            @test count(filter(objects(DtzEvent); dt__gte = dt2)) == 1 && count(filter(objects(DtzEvent); dt__gt = dt2)) == 0
+        end
+        port_block() do                                                                       # test_query_datetime_lookups
+            create(DtzEvent; dt = DateTime(2011, 1, 1, 1, 30)); create(DtzEvent; dt = DateTime(2011, 1, 1, 4, 30))
+            c(; kw...) = count(filter(objects(DtzEvent); kw...))
+            @test c(dt__year = 2011) == 2 && c(dt__month = 1) == 2 && c(dt__day = 1) == 2 && c(dt__week_day = 7) == 2
+            @test c(dt__iso_week_day = 6) == 2 && c(dt__hour = 1) == 1 && c(dt__minute = 30) == 2 && c(dt__second = 0) == 2
+        end
+        port_block() do                                                                       # test_query_aggregation
+            for h in ((23, 20, 20), (13, 20, 30), (3, 20, 40)); create(DtzEvent; dt = DateTime(2011, 9, 1, h...)); end
+            r = aggregate(objects(DtzEvent); dt__min = Min(:dt), dt__max = Max(:dt))
+            @test r[:dt__min] == DateTime(2011, 9, 1, 3, 20, 40) && r[:dt__max] == DateTime(2011, 9, 1, 23, 20, 20)
+        end
+        port_block() do                                                                       # test_query_annotation
+            morning, afternoon = create(DtzSession; name = "morning"), create(DtzSession; name = "afternoon")
+            create(DtzSessionEvent; dt = DateTime(2011, 9, 1, 23, 20, 20), session = afternoon)
+            create(DtzSessionEvent; dt = DateTime(2011, 9, 1, 13, 20, 30), session = afternoon)
+            create(DtzSessionEvent; dt = DateTime(2011, 9, 1, 3, 20, 40), session = morning)
+            m, a = DateTime(2011, 9, 1, 3, 20, 40), DateTime(2011, 9, 1, 13, 20, 30)
+            q = annotate(objects(DtzSession); dt = Min(:events__dt))
+            @test [s.dt for s in order_by(q, :dt)] == [m, a]
+            @test [s.dt for s in filter(q; dt__lt = a)] == [m] && [s.dt for s in filter(q; dt__gte = a)] == [a]
+        end
+        port_block() do                                                                       # test_query_datetimes
+            create(DtzEvent; dt = DateTime(2011, 1, 1, 1, 30)); create(DtzEvent; dt = DateTime(2011, 1, 1, 4, 30))
+            d(kind) = datetimes(objects(DtzEvent), :dt, kind)
+            @test d(:year) == d(:month) == d(:day) == [DateTime(2011, 1, 1)]
+            @test d(:hour) == [DateTime(2011, 1, 1, 1), DateTime(2011, 1, 1, 4)]
+            @test d(:minute) == d(:second) == [DateTime(2011, 1, 1, 1, 30), DateTime(2011, 1, 1, 4, 30)]
+        end
+        port_block() do                                                                       # test_raw_sql
+            dt = DateTime(2011, 9, 1, 13, 20, 30)
+            e = create(DtzEvent; dt)
+            @test [x.id for x in raw(DtzEvent, "SELECT * FROM timezones_event WHERE dt = ?", [dt])] == [e.id]
+        end
+        port_block() do                                                                       # test_cursor_execute_accepts_naive_datetime
+            dt = DateTime(2011, 9, 1, 13, 20, 30)
+            Juango.execute("INSERT INTO timezones_event (dt) VALUES (?)", Any[dt])
+            @test dtz_only(DtzEvent).dt == dt
+        end
+        port_block() do                                                                       # test_cursor_execute_returns_naive_datetime
+            dt = DateTime(2011, 9, 1, 13, 20, 30)
+            create(DtzEvent; dt)
+            v = Juango.execute("SELECT dt FROM timezones_event WHERE dt = ?", Any[dt])[1][:dt]
+            @test Juango.todatetime(v) == dt || v == dt
+        end
+        port_block() do                                                                       # test_filter_date_field_with_aware_datetime
+            create(DtzAllDayEvent; day = Date(2011, 9, 1))
+            IS_POSTGRES && @test exists(filter(objects(DtzAllDayEvent); day__gte = zdt(DTZ_UTC, 2011, 9, 1, 22, 30)))
+        end
+    end
+end
+
+@testset "django timezones: NewDatabaseTests" begin
+    override_settings(TIME_ZONE = "Africa/Nairobi", USE_TZ = true) do
+        port_block() do                                                                       # test_naive_datetime
+            dt = DateTime(2011, 9, 1, 13, 20, 30)
+            @test_logs (:warn, DTZ_NAIVE) create(DtzEvent; dt)
+            @test dtz_only(DtzEvent).dt == zdt(DTZ_EAT3, dt)                                  # (naive: in local time)
+        end
+        port_block() do                                                                       # test_datetime_from_date
+            @test_logs (:warn, DTZ_NAIVE) create(DtzEvent; dt = Date(2011, 9, 1))
+            @test dtz_only(DtzEvent).dt == zdt(DTZ_EAT3, 2011, 9, 1)
+        end
+        port_block() do                                                                       # test_filter_unbound_datetime_with_naive_date
+            @test_logs (:warn, r"DateTimeField \(unbound\) received a naive datetime") match_mode = :any collect(filter(annotate(objects(DtzEvent); unbound_datetime = Now()); unbound_datetime = Date(2011, 9, 1)))
+        end
+        port_block() do                                                                       # test_naive_datetime_with_microsecond
+            dt = DateTime(2011, 9, 1, 13, 20, 30, 405)
+            @test_logs (:warn, DTZ_NAIVE) create(DtzEvent; dt)
+            @test dtz_only(DtzEvent).dt == zdt(DTZ_EAT3, dt)
+        end
+        # test_aware_datetime_in_local_timezone (and _with_microsecond), _in_utc, _in_other_timezone
+        for dt in (zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30), zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30, 405), zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30),
+                   zdt(DTZ_ICT7, 2011, 9, 1, 17, 20, 30))
+            port_block() do
+                create(DtzEvent; dt)
+                @test dtz_only(DtzEvent).dt == dt
+            end
+        end
+        port_block() do                                                                       # test_auto_now_and_auto_now_add
+            n = timezone_now()
+            create(DtzTimestamp)
+            ts = dtz_only(DtzTimestamp)
+            @test n - Second(2) < ts.created && n - Second(2) < ts.updated && n + Second(2) > ts.updated
+        end
+        port_block() do                                                                       # test_query_filter
+            dt1, dt2 = zdt(DTZ_EAT3, 2011, 9, 1, 12, 20, 30), zdt(DTZ_EAT3, 2011, 9, 1, 14, 20, 30)
+            create(DtzEvent; dt = dt1); create(DtzEvent; dt = dt2)
+            @test count(filter(objects(DtzEvent); dt__gte = dt1)) == 2 && count(filter(objects(DtzEvent); dt__gt = dt1)) == 1
+            @test count(filter(objects(DtzEvent); dt__gte = dt2)) == 1 && count(filter(objects(DtzEvent); dt__gt = dt2)) == 0
+        end
+        port_block() do                                                                       # test_query_filter_with_timezones
+            paris = Juango.TimeZones.TimeZone("Europe/Paris")
+            dt = zdt(paris, 2011, 9, 1, 12, 20, 30)
+            create(DtzEvent; dt)
+            nxt, prev = dt + Second(3), dt - Second(3)
+            c(; kw...) = count(filter(objects(DtzEvent); kw...))
+            @test c(dt__exact = dt) == 1 && c(dt__exact = nxt) == 0 && c(dt__in = (prev, nxt)) == 0 && c(dt__in = (prev, dt, nxt)) == 1
+            @test c(dt__range = (prev, nxt)) == 1
+        end
+        port_block() do                                                                       # test_query_filter_with_naive_datetime
+            create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 9, 1, 12, 20, 30))
+            dt = DateTime(2011, 9, 1, 12, 20, 30)
+            @test (@test_logs (:warn, DTZ_NAIVE) count(filter(objects(DtzEvent); dt__exact = dt))) == 1
+            @test (@test_logs (:warn, DTZ_NAIVE) count(filter(objects(DtzEvent); dt__lte = dt))) == 1
+            @test (@test_logs (:warn, DTZ_NAIVE) count(filter(objects(DtzEvent); dt__gt = dt))) == 0
+        end
+        port_block() do                                                                       # test_query_datetime_lookups
+            create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 1, 1, 1, 30)); create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 1, 1, 4, 30))
+            c(; kw...) = count(filter(objects(DtzEvent); kw...))
+            @test c(dt__year = 2011) == 2 && c(dt__month = 1) == 2 && c(dt__day = 1) == 2 && c(dt__week_day = 7) == 2
+            @test c(dt__iso_week_day = 6) == 2 && c(dt__hour = 1) == 1 && c(dt__minute = 30) == 2 && c(dt__second = 0) == 2
+            # test_query_datetime_lookups_in_other_timezone: the same two in UTC fall on different days, months and years
+            with_timezone("UTC") do
+                @test c(dt__year = 2011) == 1 && c(dt__month = 1) == 1 && c(dt__day = 1) == 1 && c(dt__week_day = 7) == 1
+                @test c(dt__iso_week_day = 6) == 1 && c(dt__hour = 22) == 1 && c(dt__minute = 30) == 2 && c(dt__second = 0) == 2
+            end
+        end
+        port_block() do                                                                       # test_query_aggregation
+            for h in ((23, 20, 20), (13, 20, 30), (3, 20, 40)); create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 9, 1, h...)); end
+            r = aggregate(objects(DtzEvent); dt__min = Min(:dt), dt__max = Max(:dt))
+            @test r[:dt__min] == zdt(DTZ_EAT3, 2011, 9, 1, 3, 20, 40) && r[:dt__max] == zdt(DTZ_EAT3, 2011, 9, 1, 23, 20, 20)
+        end
+        port_block() do                                                                       # test_query_annotation
+            morning, afternoon = create(DtzSession; name = "morning"), create(DtzSession; name = "afternoon")
+            create(DtzSessionEvent; dt = zdt(DTZ_EAT3, 2011, 9, 1, 23, 20, 20), session = afternoon)
+            create(DtzSessionEvent; dt = zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30), session = afternoon)
+            create(DtzSessionEvent; dt = zdt(DTZ_EAT3, 2011, 9, 1, 3, 20, 40), session = morning)
+            m, a = zdt(DTZ_EAT3, 2011, 9, 1, 3, 20, 40), zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30)
+            q = annotate(objects(DtzSession); dt = Min(:events__dt))
+            @test [s.dt for s in order_by(q, :dt)] == [m, a]
+            @test [s.dt for s in filter(q; dt__lt = a)] == [m] && [s.dt for s in filter(q; dt__gte = a)] == [a]
+        end
+        port_block() do                                                                       # test_query_datetimes
+            create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 1, 1, 1, 30)); create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 1, 1, 4, 30))
+            d(kind) = datetimes(objects(DtzEvent), :dt, kind)
+            @test d(:year) == d(:month) == d(:day) == [zdt(DTZ_EAT3, 2011, 1, 1)]
+            @test d(:hour) == [zdt(DTZ_EAT3, 2011, 1, 1, 1), zdt(DTZ_EAT3, 2011, 1, 1, 4)]
+            @test d(:minute) == d(:second) == [zdt(DTZ_EAT3, 2011, 1, 1, 1, 30), zdt(DTZ_EAT3, 2011, 1, 1, 4, 30)]
+            # test_query_datetimes_in_other_timezone
+            with_timezone("UTC") do
+                @test d(:year) == [zdt(DTZ_UTC, 2010, 1, 1), zdt(DTZ_UTC, 2011, 1, 1)]
+                @test d(:month) == [zdt(DTZ_UTC, 2010, 12, 1), zdt(DTZ_UTC, 2011, 1, 1)]
+                @test d(:day) == [zdt(DTZ_UTC, 2010, 12, 31), zdt(DTZ_UTC, 2011, 1, 1)]
+                @test d(:hour) == [zdt(DTZ_UTC, 2010, 12, 31, 22), zdt(DTZ_UTC, 2011, 1, 1, 1)]
+                @test d(:minute) == d(:second) == [zdt(DTZ_UTC, 2010, 12, 31, 22, 30), zdt(DTZ_UTC, 2011, 1, 1, 1, 30)]
+            end
+        end
+        port_block() do                                                                       # test_raw_sql
+            dt = zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30)
+            e = create(DtzEvent; dt)
+            @test [x.id for x in raw(DtzEvent, "SELECT * FROM timezones_event WHERE dt = ?", [dt])] == [e.id]
+        end
+        port_block() do                                                                       # test_cursor_execute_accepts_aware_datetime / _naive_datetime
+            dt = zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30)
+            Juango.execute("INSERT INTO timezones_event (dt) VALUES (?)", Any[IS_POSTGRES ? dt : DateTime(Juango.TimeZones.astimezone(dt, DTZ_UTC))])
+            @test dtz_only(DtzEvent).dt == dt
+        end
+        port_block() do                                                                       # test_cursor_execute_returns_aware_datetime / _naive_datetime
+            dt = zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30)
+            create(DtzEvent; dt)
+            v = Juango.execute("SELECT dt FROM timezones_event WHERE dt = ?", Any[dt])[1][:dt]
+            @test Juango.datetime_from_db(v isa AbstractString ? Juango.todatetime(v) : v) == dt
+        end
+        port_block() do                                                                       # test_filter_date_field_with_aware_datetime
+            create(DtzAllDayEvent; day = Date(2011, 9, 1))
+            # (2011-09-02T01:30:00+03:00 in EAT: the 2nd)
+            @test !exists(filter(objects(DtzAllDayEvent); day__gte = zdt(DTZ_UTC, 2011, 9, 1, 22, 30)))
+        end
+        port_block() do                                                                       # test_null_datetime
+            @test create(DtzMaybeEvent).dt === nothing
+        end
+        port_block() do                                                                       # test_update_with_timedelta
+            initial = Juango.TimeZones.ZonedDateTime(floor(DateTime(timezone_now()), Second), DTZ_UTC)
+            e = create(DtzEvent; dt = initial)
+            update!(objects(DtzEvent); dt = F(:dt) + Hour(2))
+            @test refresh!(e).dt == initial + Hour(2)
+        end
+    end
+end
