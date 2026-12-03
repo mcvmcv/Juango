@@ -1,4 +1,4 @@
-# GIS: reading vector data (shapefiles, GeoJSON, CSV, VRT, GeoPackage) and importing it into models, without GDAL ---------------
+# GIS: reading vector data (shapefiles, GeoJSON, CSV, VRT, GeoPackage, KML) and importing it into models, without GDAL ---------------
 #
 #     ds = DataSource("data/cities.shp")                     # Django's gdal.DataSource: layers of features
 #     layer = ds[1]; length(layer); field_names(layer); geom_type(layer); layer.srid
@@ -10,11 +10,11 @@
 # Django reads these through GDAL/OGR. Juango reads the formats people hand around in plain Julia: an ESRI
 # shapefile (.shp with its .dbf attributes and .prj projection; a .dbf alone is a layer without geometries),
 # GeoJSON, CSV (GDAL's CSV driver: text fields, a WKT column), GeoPackage (.gpkg, a SQLite database of feature
-# tables) and OGR's virtual format (.vrt: layers over those files, with PointFromColumns, WKT, WKB or the source's
+# tables), KML and KMZ (a layer for each folder of placemarks) and OGR's virtual format (.vrt: layers over those files, with PointFromColumns, WKT, WKB or the source's
 # geometries). The field types are OGR's (:OFTInteger, :OFTInteger64, :OFTReal, :OFTString, :OFTDate,
 # :OFTDateTime, :OFTTime, :OFTBinary), with GDAL's rules for a .dbf's numeric fields. Layers and features are
 # indexed from 1, as Julia's arrays; a feature's `fid` is OGR's (from 0 in shapefiles and GeoJSON, 1 in CSV, the
-# fid column's in a GeoPackage).
+# fid column's in a GeoPackage, from 0 in each KML layer).
 
 "An error reading a data source (Django's `GDALException`): a missing or unreadable file, an unknown field."
 struct DataSourceError <: Exception
@@ -58,9 +58,9 @@ end
 """
     DataSource(path; encoding = "utf-8")
 
-A shapefile (`.shp`, or a `.dbf` alone), a GeoJSON file (`.geojson`, `.json`), a CSV file, a GeoPackage (`.gpkg`) or a
-`.vrt` (OGR's virtual format, over those), as Django's `gdal.DataSource`: `ds.name` (the path), `ds.driver` (\"ESRI
-Shapefile\", \"GeoJSON\", \"CSV\", \"GPKG\" or \"OGR_VRT\"), `length(ds)` layers, `ds[1]` or
+A shapefile (`.shp`, or a `.dbf` alone), a GeoJSON file (`.geojson`, `.json`), a CSV file, a GeoPackage (`.gpkg`), KML
+(`.kml`, `.kmz`) or a `.vrt` (OGR's virtual format, over those), as Django's `gdal.DataSource`: `ds.name` (the path), `ds.driver` (\"ESRI
+Shapefile\", \"GeoJSON\", \"CSV\", \"GPKG\", \"KML\" or \"OGR_VRT\"), `length(ds)` layers, `ds[1]` or
 `ds[\"name\"]`. A shapefile's text fields are decoded with `encoding` (\"utf-8\", \"latin-1\", \"cp1252\", \"ascii\").
 """
 struct DataSource
@@ -160,7 +160,8 @@ function DataSource(path::AbstractString; encoding::AbstractString = "utf-8")
     ext == ".csv" && return DataSource(String(path), "CSV", [read_csv_layer(path)], String(encoding))
     ext == ".vrt" && return DataSource(String(path), "OGR_VRT", read_vrt(path, encoding), String(encoding))
     ext == ".gpkg" && return DataSource(String(path), "GPKG", read_gpkg(path), String(encoding))
-    throw(DataSourceError("Could not open the datasource at '$path' (Juango reads shapefiles, GeoJSON, CSV, VRT and GeoPackages)"))
+    ext in (".kml", ".kmz") && return DataSource(String(path), "KML", read_kml(path), String(encoding))
+    throw(DataSourceError("Could not open the datasource at '$path' (Juango reads shapefiles, GeoJSON, CSV, VRT, GeoPackages and KML)"))
 end
 
 # --- text encodings of a .dbf -----------------------------------------------------------------------
@@ -691,6 +692,96 @@ function read_gpkg(path)
     finally
         DBInterface.close!(db)
     end
+end
+
+# --- KML and KMZ --------------------------------------------------------------------------------------
+
+xml_kids(e, tag) = [c for c in e.children if c isa XMLElement && kml_tag(c) == tag]
+kml_tag(e) = (t = e.tag; i = findlast(':', t); i === nothing ? t : t[i+1:end])     # (a prefix, kml:Point, dropped)
+kml_kid(e, tag) = (k = xml_kids(e, tag); isempty(k) ? nothing : k[1])
+"A KML <coordinates>' points: lon,lat[,alt] separated by spaces."
+function kml_points(e)
+    e === nothing && return Any[]
+    pts = Any[]
+    for t in split(strip(xml_text(e)))
+        v = [parse(Float64, x) for x in split(t, ',') if !isempty(x)]
+        length(v) in (2, 3) || throw(DataSourceError("bad KML coordinates '$t'"))
+        push!(pts, Tuple(v))
+    end
+    pts
+end
+kml_read_ring(e) = (lr = e === nothing ? nothing : kml_kid(e, "LinearRing"); lr === nothing ? Any[] : kml_points(kml_kid(lr, "coordinates")))
+function kml_geometry(e)
+    t = kml_tag(e)
+    if t == "Point"
+        ps = kml_points(kml_kid(e, "coordinates"))
+        isempty(ps) ? Point(NaN, NaN, nothing, 4326) : Point(ps[1]; srid = 4326)
+    elseif t == "LineString" || t == "LinearRing"
+        LineString(kml_points(kml_kid(e, "coordinates")); srid = 4326)
+    elseif t == "Polygon"
+        rings = Any[kml_read_ring(kml_kid(e, "outerBoundaryIs"))]
+        append!(rings, [kml_read_ring(b) for b in xml_kids(e, "innerBoundaryIs")])
+        isempty(rings[1]) ? Polygon(Vector{Coord}[], 4326) : Polygon(rings; srid = 4326)
+    elseif t == "MultiGeometry"
+        gs = Geometry[kml_geometry(c) for c in e.children if c isa XMLElement && kml_tag(c) in KML_GEOMS]
+        all(g -> g isa Point, gs) && !isempty(gs) ? MultiPoint(Point[g for g in gs], 4326) :
+        all(g -> g isa LineString, gs) && !isempty(gs) ? MultiLineString(LineString[g for g in gs], 4326) :
+        all(g -> g isa Polygon, gs) && !isempty(gs) ? MultiPolygon(Polygon[g for g in gs], 4326) : GeometryCollection(gs, 4326)
+    else
+        nothing
+    end
+end
+const KML_GEOMS = ("Point", "LineString", "LinearRing", "Polygon", "MultiGeometry")
+kml_name(e) = (n = kml_kid(e, "name"); n === nothing ? nothing : String(strip(xml_text(n))))
+
+"""
+A KML file (or a KMZ, its zipped doc.kml) as GDAL's KML driver reads it: a layer for each Document or Folder that
+holds Placemarks (named by its <name>), with the fields Name and Description (OFTString) and each Placemark's
+geometry (Point, LineString, Polygon, MultiGeometry; Z where the coordinates have an altitude), in EPSG:4326.
+"""
+function read_kml(path)
+    text = if lowercase(splitext(path)[2]) == ".kmz"
+        z = try
+            unzip_entries(read(path))
+        catch e
+            throw(DataSourceError("Could not open '$path' as a KMZ (zip) file: $(sprint(showerror, e))"))
+        end
+        k = haskey(z, "doc.kml") ? "doc.kml" : (ks = sort([k for k in keys(z) if endswith(lowercase(k), ".kml")]); isempty(ks) ? nothing : ks[1])
+        k === nothing && throw(DataSourceError("'$path' holds no .kml file"))
+        String(z[k])
+    else
+        read(path, String)
+    end
+    root = try
+        parse_xml(text)
+    catch e
+        throw(DataSourceError("Could not parse '$path' as KML: $(sprint(showerror, e))"))
+    end
+    kml_tag(root) == "kml" || throw(DataSourceError("'$path' isn't KML (its root is <$(root.tag)>)"))
+    defs = [OGRFieldDef("Name", :OFTString, 0, 0), OGRFieldDef("Description", :OFTString, 0, 0)]
+    layers = Layer[]
+    function walk(e)
+        marks = xml_kids(e, "Placemark")
+        if !isempty(marks)
+            feats = Feature[]
+            for (i, pm) in enumerate(marks)
+                gel = findfirst(c -> c isa XMLElement && kml_tag(c) in KML_GEOMS, pm.children)
+                g = gel === nothing ? nothing : kml_geometry(pm.children[gel])
+                d = kml_kid(pm, "description")
+                push!(feats, Feature(i - 1, defs, Any[something(kml_name(pm), ""), d === nothing ? "" : String(strip(xml_text(d)))], g))
+            end
+            gs = Set(geom_type(f.geom) for f in feats if f.geom !== nothing)
+            name = something(kml_name(e), length(layers) == 0 ? splitext(basename(path))[1] : "Layer #$(length(layers))")
+            push!(layers, Layer(name, length(gs) == 1 ? only(gs) : isempty(gs) ? "NONE" : "UNKNOWN",
+                                any(f -> f.geom !== nothing, feats) && all(f -> f.geom === nothing || hasz(f.geom), feats),
+                                defs, nothing, 4326, feats, nothing))
+        end
+        for c in e.children
+            c isa XMLElement && kml_tag(c) in ("Document", "Folder") && walk(c)
+        end
+    end
+    walk(root)
+    layers
 end
 
 # --- spatial reference systems: an EPSG code from a .prj's WKT ---------------------------------------

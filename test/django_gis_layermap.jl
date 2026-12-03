@@ -3,7 +3,7 @@
 # gpkg/poly_golden.gpkg, GDAL's (autotest/ogr/data/gpkg, MIT).
 # julia --project=test test/django_gis_layermap.jl   (LayerMapTest needs JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
-# Juango reads shapefiles, GeoJSON, CSV, VRT and GeoPackages in plain Julia rather than through GDAL, so:
+# Juango reads shapefiles, GeoJSON, CSV, VRT, GeoPackages and KML in plain Julia rather than through GDAL, so:
 # - layers and features are indexed from 1 (Julia's arrays); `feat.fid` is OGR's, from 0. `feat["Name"]` is the
 #   value (Django's `feat["Name"].value`); `ogr_field(feat, name)` is the field's definition.
 # - an index out of range is a BoundsError, an unknown name a KeyError (Django's IndexError), a bad encoding or
@@ -227,6 +227,45 @@ const LM_DS_LIST = [
         @test l.geom_type == "UNKNOWN" && l.srid === nothing && l[1].geom == LineString([(0.0, 0.0), (3.0, 4.0)]; srid = 0)
         write(joinpath(dir, "plain.gpkg"), "not a database")
         @test_throws DataSourceError DataSource(joinpath(dir, "plain.gpkg"))
+    end
+    # (Juango's own) KML and KMZ: a layer for each folder of placemarks, Name and Description, Juango's own kml() read back
+    mktempdir() do dir
+        poly = Polygon([[(0, 0), (4, 0), (4, 4), (0, 4)], [(1, 1), (2, 1), (2, 2), (1, 2)]])
+        doc = """<?xml version="1.0" encoding="UTF-8"?>
+        <kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Trip</name>
+          <Placemark><name>Start</name><description><![CDATA[<b>here</b> & now]]></description>
+            <Point><coordinates>174.77,-41.28,10</coordinates></Point></Placemark>
+          <Folder><name>Routes</name>
+            <Placemark><name>Road</name><LineString><coordinates>
+              0,0 1,1
+              2,0
+            </coordinates></LineString></Placemark>
+            <Placemark><name>Ferry</name><MultiGeometry><LineString><coordinates>0,0 1,1</coordinates></LineString><LineString><coordinates>2,2 3,3</coordinates></LineString></MultiGeometry></Placemark>
+          </Folder>
+          <Folder><name>Areas</name>
+            <Placemark><name>Park</name>$(kml(poly))</Placemark>
+            <Placemark><name>Nothing here</name></Placemark>
+            <Placemark><MultiGeometry><Point><coordinates>1,2</coordinates></Point><Polygon><outerBoundaryIs><LinearRing><coordinates>0,0 1,0 1,1 0,0</coordinates></LinearRing></outerBoundaryIs></Polygon></MultiGeometry></Placemark>
+          </Folder>
+        </Document></kml>"""
+        write(joinpath(dir, "trip.kml"), doc)
+        for path in (joinpath(dir, "trip.kml"), (p = joinpath(dir, "trip.kmz"); write(p, Juango.compress_kml(doc)); p))
+            k = DataSource(path)
+            @test k.driver == "KML" && [l.name for l in k] == ["Trip", "Routes", "Areas"]
+            @test all(l -> field_names(l) == ["Name", "Description"] && field_types(l) == [:OFTString, :OFTString] && l.srid == 4326, k)
+            t = k["Trip"]
+            @test t.geom_type == "POINT" && t.hasz && t[1].fid == 0 && t[1]["Name"] == "Start" && t[1]["Description"] == "<b>here</b> & now"
+            @test t[1].geom == Point(174.77, -41.28, 10.0)
+            r = k["Routes"]
+            @test r.geom_type == "UNKNOWN" && !r.hasz && [f.fid for f in r] == [0, 1] && r[1]["Description"] == ""
+            @test r[1].geom == LineString([(0, 0), (1, 1), (2, 0)]) && r[2].geom == MultiLineString([[(0, 0), (1, 1)], [(2, 2), (3, 3)]])
+            a = k["Areas"]                                          # (kml() writes 2D points with a 0 height: Z = 0)
+            @test hasz(a[1].geom) && Juango.drop_z(a[1].geom) == poly && a[2].geom === nothing && a[3]["Name"] == "" && geom_type(a[3].geom) == "GEOMETRYCOLLECTION"
+        end
+        write(joinpath(dir, "bad.kml"), "<gpx></gpx>")
+        @test_throws DataSourceError DataSource(joinpath(dir, "bad.kml"))
+        write(joinpath(dir, "bad.kmz"), "not a zip")
+        @test_throws DataSourceError DataSource(joinpath(dir, "bad.kmz"))
     end
 end
 
