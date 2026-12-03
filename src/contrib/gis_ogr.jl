@@ -414,3 +414,98 @@ function get_curve_geometry(g::Polygon)
 end
 "GeoJSON has no curves: a curved geometry's GeoJSON is its linear one's (as GDAL writes it)."
 geojson(g::Union{CircularString,CompoundCurve,CurvePolygon,MultiCurve,MultiSurface}) = geojson(get_linear_geometry(g))
+
+# --- Envelope and Driver (Django's gdal.Envelope, gdal.Driver) -----------------------------------------------------
+
+"""
+    Envelope(min_x, min_y, max_x, max_y) or Envelope((min_x, min_y, max_x, max_y))
+
+A bounding box (Django's `gdal.Envelope`): `e.min_x`, `e.min_y`, `e.max_x`, `e.max_y`, `ll(e)`, `ur(e)`, `Tuple(e)`,
+`wkt(e)`; `expand_to_include!(e, ...)` grows it to take in a point (x, y), another extent, an Envelope or a geometry.
+`==` compares with another or a 4-tuple. A minimum above its maximum is a DataSourceError (GDAL's GDALException).
+"""
+mutable struct Envelope
+    min_x::Float64
+    min_y::Float64
+    max_x::Float64
+    max_y::Float64
+    Envelope(a::Float64, b::Float64, c::Float64, d::Float64, ::Val{:checked}) = new(a, b, c, d)
+end
+env_num(v) = v isa Real ? Float64(v) : v isa AbstractString ? (x = tryparse(Float64, strip(v)); x === nothing ?
+    throw(ArgumentError("could not convert string to float: '$v'")) : x) : throw(ArgumentError("an envelope's coordinates are numbers, not $(typeof(v))"))
+function Envelope(x0, y0, x1, y1)
+    a, b, c, d = env_num(x0), env_num(y0), env_num(x1), env_num(y1)
+    a > c && throw(DataSourceError("Envelope minimum X > maximum X."))
+    b > d && throw(DataSourceError("Envelope minimum Y > maximum Y."))
+    Envelope(a, b, c, d, Val(:checked))
+end
+function Envelope(t::Union{Tuple,AbstractVector})
+    length(t) == 4 || throw(DataSourceError("Incorrect number of tuple elements ($(length(t)))."))
+    Envelope(t...)
+end
+Envelope(e::Envelope) = Envelope(e.min_x, e.min_y, e.max_x, e.max_y)
+Envelope(x) = throw(ArgumentError("Incorrect type of argument: $(typeof(x))"))
+Base.Tuple(e::Envelope) = (e.min_x, e.min_y, e.max_x, e.max_y)
+Base.:(==)(a::Envelope, b::Envelope) = Tuple(a) == Tuple(b)
+Base.:(==)(a::Envelope, b::Tuple) = length(b) == 4 && Tuple(a) == Float64.(b)
+Base.:(==)(b::Tuple, a::Envelope) = a == b
+Base.hash(e::Envelope, h::UInt) = hash(Tuple(e), h)
+"The lower-left corner of an Envelope."
+ll(e::Envelope) = (e.min_x, e.min_y)
+"The upper-right corner of an Envelope."
+ur(e::Envelope) = (e.max_x, e.max_y)
+Base.show(io::IO, e::Envelope) = print(io, "(", e.min_x, ", ", e.min_y, ", ", e.max_x, ", ", e.max_y, ")")
+"The Envelope as Django writes its WKT: `POLYGON((0.0 0.0,0.0 3.0,2.0 3.0,2.0 0.0,0.0 0.0))`."
+wkt(e::Envelope) = "POLYGON((" * join(("$(x) $(y)" for (x, y) in ((e.min_x, e.min_y), (e.min_x, e.max_y), (e.max_x, e.max_y), (e.max_x, e.min_y), (e.min_x, e.min_y))), ",") * "))"
+"""
+    expand_to_include!(e::Envelope, x, y) / (e, (x, y)) / (e, x0, y0, x1, y1) / (e, (x0, y0, x1, y1)) / (e, other) / (e, point)
+
+Grow the Envelope to take in a point, an extent, another Envelope, or anything with `x` and `y` (a Point). Returns it.
+"""
+function expand_to_include!(e::Envelope, args...)
+    if length(args) == 1
+        a = args[1]
+        a isa Envelope && return expand_to_include!(e, Tuple(a)...)
+        a isa Geometry && !(a isa Point) && (x = extent(a); return x === nothing ? e : expand_to_include!(e, x...))
+        a isa Union{Tuple,AbstractVector} && length(a) in (2, 4) && return expand_to_include!(e, a...)
+        hasproperty(a, :x) && hasproperty(a, :y) && return expand_to_include!(e, a.x, a.y, a.x, a.y)
+        throw(ArgumentError("Incorrect type of argument: $(typeof(a))"))
+    elseif length(args) == 2
+        return expand_to_include!(e, args[1], args[2], args[1], args[2])
+    elseif length(args) == 4
+        x0, y0, x1, y1 = Float64.(args)
+        e.min_x = min(e.min_x, x0); e.min_y = min(e.min_y, y0); e.max_x = max(e.max_x, x1); e.max_y = max(e.max_y, y1)
+        return e
+    end
+    throw(DataSourceError("Incorrect number of arguments: $(length(args))"))
+end
+
+"""
+    Driver(name_or_index)
+
+A data source driver Juango has (Django's `gdal.Driver`): "ESRI Shapefile", "GeoJSON", "CSV", "GPKG", "KML",
+"OGR_VRT" and, for rasters, "MEM". GDAL's aliases work ("shp", "shape", "esri"). `driver_count()`; an index from 0.
+"""
+struct Driver
+    name::String
+    Driver(n::String, ::Val{:known}) = new(n)
+end
+const JUANGO_DRIVERS = ["ESRI Shapefile", "GeoJSON", "CSV", "GPKG", "KML", "OGR_VRT", "MEM"]
+const DRIVER_ALIASES = Dict("esri" => "ESRI Shapefile", "shp" => "ESRI Shapefile", "shape" => "ESRI Shapefile", "json" => "GeoJSON",
+                            "geojson" => "GeoJSON", "gpkg" => "GPKG", "geopackage" => "GPKG", "kmz" => "KML", "vrt" => "OGR_VRT", "memory" => "MEM")
+function Driver(name::AbstractString)
+    k = lowercase(name)
+    haskey(DRIVER_ALIASES, k) && return Driver(DRIVER_ALIASES[k], Val(:known))
+    i = findfirst(d -> lowercase(d) == k, JUANGO_DRIVERS)
+    i === nothing && throw(DataSourceError("Could not initialize GDAL/OGR Driver on input: $name"))
+    Driver(JUANGO_DRIVERS[i], Val(:known))
+end
+function Driver(i::Integer)
+    0 <= i < length(JUANGO_DRIVERS) || throw(DataSourceError("Could not initialize GDAL/OGR Driver on input: $i"))
+    Driver(JUANGO_DRIVERS[i+1], Val(:known))
+end
+Driver(x) = throw(DataSourceError("Unrecognized input type for GDAL/OGR Driver: $(typeof(x))"))
+"How many drivers Juango has (Django's `Driver.driver_count()`)."
+driver_count() = length(JUANGO_DRIVERS)
+Base.print(io::IO, d::Driver) = print(io, d.name)
+Base.show(io::IO, d::Driver) = print(io, d.name)
