@@ -233,6 +233,7 @@ function parse_wkt(s::AbstractString; srid::Integer = 4326)
     poly(rs) = Polygon([r[1] for r in rs], ringsdim(rs, 2), ringsdim(rs, 3), srid)
     function geom()
         typ = uppercase(next())
+        typ == "LINEARRING" && (typ = "LINESTRING")       # (Juango has no LinearRing: a ring is a closed LineString, as GDAL reads it)
         mflag[] = false
         dims = ""
         while uppercase(peek()) in ("Z", "M", "ZM"); dims = uppercase(next()); mflag[] = dims == "M"; end
@@ -379,7 +380,7 @@ geojson(g::GeometryCollection) = Dict{String,Any}("type" => "GeometryCollection"
 
 "Read a GeoJSON geometry (`Dict` or JSON text). GeoJSON is always SRID 4326."
 function from_geojson(d)
-    d isa AbstractString && (d = JSON.parse(strip(d)))
+    d isa AbstractString && (d = JSON.parse(strip(d)); geojson_check_crs(d))   # (text from outside: no external CRS)
     srid = geojson_srid(d)
     d["type"] == "GeometryCollection" && return GeometryCollection(Geometry[from_geojson(x) for x in d["geometries"]]; srid = srid)
     t, c = d["type"], d["coordinates"]
@@ -1076,11 +1077,6 @@ struct GeometryFormError <: Exception
 end
 const GEOMETRY_FORM_MESSAGES = Dict("invalid_geom" => "Invalid geometry value.", "invalid_geom_type" => "Invalid geometry type.",
     "transform_error" => "An error occurred when transforming the geometry to the SRID of the geometry form field.")
-"Whether GeoJSON names a coordinate reference system by URL (Django refuses it: SuspiciousOperation)."
-geojson_external_crs(d) = d isa AbstractDict && ((haskey(d, "crs") && d["crs"] isa AbstractDict && (get(d["crs"], "type", "") == "link" ||
-    (get(d["crs"], "properties", nothing) isa AbstractDict && haskey(d["crs"]["properties"], "href")))) ||
-    any(geojson_external_crs, (v for (k, v) in d if k != "crs")) ) || d isa AbstractVector && any(geojson_external_crs, d)
-
 """
 Parse form input for a geometry field: WKT, EWKT, (E)WKB hex or GeoJSON, in the field's SRID unless the input says;
 of the field's type (`GeometryFormError("invalid_geom_type")`); transformed to the field's SRID by PostGIS when it's
@@ -1092,7 +1088,7 @@ function parse_geometry_input(f::Field, s::AbstractString)
     g = try
         if startswith(s, "{")
             d = JSON.parse(s)
-            geojson_external_crs(d) && throw(BadRequest("GeoJSON input specified an external CRS."))
+            geojson_check_crs(d)                         # (refuses an external CRS: Django's ExternalCRSBlocker)
             from_geojson(d)
         elseif occursin(r"^[0-9A-Fa-f]+$", s)
             parse_wkb(s; srid = srid)

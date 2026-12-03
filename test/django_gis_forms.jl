@@ -30,13 +30,26 @@ end
         @test dgo_errors(GeometryField(srid = 32140), merc) ==
               ["An error occurred when transforming the geometry to the SRID of the geometry form field."]
     end
-    # test_widgets_reject_external_crs / test_nested_external_crs_rejected: GeoJSON naming a CRS by URL (a 400)
-    ext = """{"type": "Point", "coordinates": [0, 0], "crs": {"type": "link", "properties": {"href": "http://example.com/crs", "type": "proj4"}}}"""
-    @test_throws Juango.BadRequest Juango.clean(GeometryField(), ext)
-    named = """{"type": "Point", "coordinates": [0, 0], "crs": {"type": "name", "properties": {"href": "http://example.com/crs"}}}"""
-    @test_throws Juango.BadRequest Juango.clean(GeometryField(), named)
-    nested = """{"type": "GeometryCollection", "geometries": [$ext]}"""
-    @test_throws Juango.BadRequest Juango.clean(GeometryField(), nested)
+    # test_widgets_reject_external_crs, test_nested_external_crs_rejected: GeoJSON whose CRS would make GDAL fetch or read
+    # a file (a 400, Django's SuspiciousOperation), with Django's fixtures
+    crsdir = joinpath(@__DIR__, "gis_data", "invalid", "external_crs")
+    ext = read(joinpath(crsdir, "root.geojson"), String)
+    for f in readdir(crsdir)
+        e = try Juango.clean(GeometryField(), read(joinpath(crsdir, f), String)); nothing catch e; e end
+        @test e isa Juango.BadRequest && e.msg == "GeoJSON input specified an external CRS."
+    end
+    # test_external_crs_variants_rejected
+    for v in (replace(ext, "type" => "\\u0074\\u0079\\u0070\\u0065"), replace(ext, "link" => "\\u006c\\u0069\\u006e\\u006b"),
+              replace(ext, "link" => "\\u004c\\u0049\\u004e\\u004b"), replace(ext, "\"type\"" => "\"TYPE\""), replace(ext, "\"link\"" => "\"LINK\""),
+              replace(ext, "\"link\"" => "\"linkSuffix\""), replace(ext, "\"link\"" => "\"link \""), replace(ext, "\"link\"" => "\"url\""),
+              replace(ext, "\"type\"" => "\"type\\u0000suffix\""))
+        @test_throws Juango.BadRequest Juango.clean(GeometryField(), v)
+    end
+    # test_geojson_comments, test_geojson_single_quotes: not JSON, so not a geometry
+    @test dgo_errors(GeometryField(), replace(ext, "\"link\"" => "/* comment */ \"link\"")) == ["Invalid geometry value."]
+    @test dgo_errors(GeometryField(), replace(ext, "\"" => "'")) == ["Invalid geometry value."]
+    # (a name-type CRS with no name, or a known authority's code, is fine)
+    @test Juango.clean(GeometryField(), """{"type": "Point", "coordinates": [0, 0], "crs": {"type": "name", "properties": {"href": "http://example.com/crs"}}}""") isa Point
     @test Juango.clean(GeometryField(), """{"type": "Point", "coordinates": [5, 23]}""") == Point(5, 23)
     # test_null
     @test dgo_errors(GeometryField(), nothing) == ["No geometry value provided."]
