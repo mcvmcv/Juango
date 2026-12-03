@@ -4,7 +4,7 @@
 # relate and transform are PostGIS's in queries (#308). No database needed.
 # julia --project=test test/django_gis_geos.jl   (see setup.jl)
 #
-# 3D (Z) geometries since #308 (the 3D testset below). Not translated: measured (M) geometries and curves, LinearRing (Juango's polygons hold their rings),
+# 3D (Z) and measured (M) geometries since #308 (the testsets below). Not translated: curves, LinearRing (Juango's polygons hold their rings),
 # mutation and the mutable-list protocol, prepared geometries, pickling, KML/GML output (AsKML and AsGML are PostGIS's),
 # test_io's reader/writer objects (byte order and dimension options).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
@@ -135,4 +135,47 @@ end
     # test_points' 3D point: z, and a Z added to a 2D point's coordinates isn't the same point
     p = Point(5, 23, 8)
     @test p.z == 8.0 && p != Point(5, 23) && coords(p) == (5.0, 23.0, 8.0) && wkt(p) == "POINT Z (5 23 8)"
+end
+
+@testset "django gis_tests geos_tests: GEOSTest, measured (M) geometries (#308)" begin
+    # test_hasm
+    @test hasm(parse_wkt("POINT M (5 23 8)")) && !hasz(parse_wkt("POINT M (5 23 8)"))
+    pzm = parse_wkt("POINT (5 23 8 0)")
+    @test hasm(pzm) && hasz(pzm) && pzm.z == 8.0 && pzm.m == 0.0
+    @test !hasm(parse_wkt("POINT (1 2 3)")) && !hasm(Point(1, 2))
+    # test_equals_identical
+    for (g1, g2, same) in [
+            ("POINT EMPTY", "LINESTRING EMPTY", false), ("POINT EMPTY", "POINT Z EMPTY", false),
+            ("POINT Z (1 2 3)", "POINT M (1 2 3)", false), ("POINT ZM (1 2 3 4)", "POINT Z (1 2 3)", false),
+            ("LINESTRING (1 1, 2 2)", "MULTILINESTRING ((1 1, 2 2))", false),
+            ("GEOMETRYCOLLECTION (LINESTRING (1 1, 2 2))", "MULTILINESTRING ((1 1, 2 2))", false),
+            ("LINESTRING M (1 1 0, 2 2 1)", "LINESTRING M (1 1 0, 2 2 1)", true),
+            ("LINESTRING M (1 1 0, 2 2 1)", "LINESTRING M (1 1 1, 2 2 1)", false),
+            ("POLYGON ((0 0, 1 0, 1 1, 0 0))", "POLYGON ((0 0, 1 0, 1 1, 0 0))", true),
+            ("POLYGON ((0 0, 1 0, 1 1, 0 0))", "POLYGON ((1 0, 1 1, 0 0, 1 0))", false),
+            ("POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0), (1 1, 2 1, 2 2, 1 1))",
+             "POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0), (1 1, 2 1, 2 2, 1 1), (3 3, 4 3, 4 4, 3 3))", false),
+            ("MULTILINESTRING ((1 1, 2 2), (2 2, 3 3))", "MULTILINESTRING ((1 1, 2 2), (2 2, 3 3))", true),
+            ("MULTILINESTRING ((1 1, 2 2), (2 2, 3 3))", "MULTILINESTRING ((2 2, 3 3), (1 1, 2 2))", false)]
+        @test equals_identical(parse_wkt(g1), parse_wkt(g2)) === same
+    end
+    # test_infinite_values_equals_identical
+    @test equals_identical(Point(NaN, Inf; srid = 0), Point(NaN, Inf; srid = 0))
+    # (Juango's own) M through WKT, EWKT, WKB and HEXEWKB, keyword measures, and dimensions kept by empty geometries
+    for w in ("POINT M (5 23 8)", "POINT ZM (5 23 8 9)", "LINESTRING M (1 1 0, 2 2 1)", "LINESTRING ZM (1 1 5 0, 2 2 6 1)",
+              "POLYGON M ((0 0 1, 1 0 2, 1 1 3, 0 0 1))", "MULTIPOINT M ((1 2 3), (4 5 6))", "MULTILINESTRING ZM ((1 1 5 0, 2 2 6 1))",
+              "GEOMETRYCOLLECTION M (POINT M (1 2 3), LINESTRING M (1 1 0, 2 2 1))", "POINT Z EMPTY", "LINESTRING M EMPTY")
+        g = parse_wkt(w)
+        @test wkt(g) == w
+        @test equals_identical(parse_wkb(wkb(g)), g) && equals_identical(parse_wkb(hexewkb(g)), g) && parse_wkb(hexewkb(g)).srid == g.srid
+        @test equals_identical(parse_wkt(ewkt(g)), g)
+    end
+    @test bytes2hex(wkb(parse_wkt("POINT M (1 2 3)")))[3:10] == "01000040"          # (EWKB's M flag, as GEOS writes it)
+    @test parse_wkb("0101000040000000000000F03F00000000000000400000000000000840").m == 3.0
+    @test parse_wkb("01B90B0000000000000000F03F000000000000004000000000000008400000000000001040").m == 4.0   # (ISO WKB: 3001, POINT ZM)
+    @test Point(1, 2; m = 3) == parse_wkt("POINT M (1 2 3)") && Point(1, 2; m = 3) != Point(1, 2) && Point(1, 2, 3; m = 4).m == 4.0
+    @test LineString([(1, 1), (2, 2)]; m = [0, 1]) == parse_wkt("LINESTRING M (1 1 0, 2 2 1)")
+    @test_throws ArgumentError LineString([(1, 1), (2, 2)]; m = [0])
+    @test_throws ArgumentError parse_wkt("LINESTRING (1 1 0, 2 2)")
+    @test equals_identical(Juango.with_srid(Point(1, 2; m = 3), 3857), Point(1, 2; m = 3))
 end

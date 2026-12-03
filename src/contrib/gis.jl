@@ -25,36 +25,49 @@ function zs_of(cs)
     all(c -> length(c) == n, cs) || throw(ArgumentError("a geometry's points must all be 2D or all 3D"))
     n == 3 ? Float64[Float64(c[3]) for c in cs] : n == 2 ? nothing : throw(ArgumentError("a point has 2 or 3 coordinates, not $n"))
 end
+# measured geometries (Django's `hasm`): an M for each point, beside the Zs (nothing: none)
+function ms_of(m, n)
+    m === nothing && return nothing
+    length(m) == n || throw(ArgumentError("a geometry needs one measure for each of its $n points, not $(length(m))"))
+    Float64[Float64(x) for x in m]
+end
 
 """
 `Point(x, y; srid=4326)`, or `Point(x, y, z; srid=4326)` in 3D: for SRID 4326, x is longitude and y latitude.
+`m = value` gives it a measure (Django's `hasm`: `POINT M (x y m)`, `POINT ZM (x y z m)`).
 """
 struct Point <: Geometry
     x::Float64
     y::Float64
     z::Union{Nothing,Float64}
+    m::Union{Nothing,Float64}
     srid::Int
 end
-Point(x::Real, y::Real; srid::Integer = 4326) = Point(Float64(x), Float64(y), nothing, Int(srid))
-Point(x::Real, y::Real, z::Real; srid::Integer = 4326) = Point(Float64(x), Float64(y), Float64(z), Int(srid))
+Point(x::Real, y::Real, z, srid::Integer) = Point(Float64(x), Float64(y), z === nothing ? nothing : Float64(z), nothing, Int(srid))
+Point(x::Real, y::Real; srid::Integer = 4326, m::Union{Nothing,Real} = nothing) = Point(Float64(x), Float64(y), nothing, m === nothing ? nothing : Float64(m), Int(srid))
+Point(x::Real, y::Real, z::Real; srid::Integer = 4326, m::Union{Nothing,Real} = nothing) = Point(Float64(x), Float64(y), Float64(z), m === nothing ? nothing : Float64(m), Int(srid))
 Point(c::Union{Tuple,AbstractVector}; srid::Integer = 4326) = length(c) == 3 ? Point(c[1], c[2], c[3]; srid = srid) : Point(c[1], c[2]; srid = srid)
 
-"`LineString([(x, y), ...]; srid=4326)`, or `[(x, y, z), ...]` in 3D."
+"`LineString([(x, y), ...]; srid=4326)`, or `[(x, y, z), ...]` in 3D; `m = [measure, ...]`, one for each point."
 struct LineString <: Geometry
     coords::Vector{Coord}
     z::Union{Nothing,Vector{Float64}}
+    m::Union{Nothing,Vector{Float64}}
     srid::Int
 end
-LineString(cs::Vector{Coord}, srid::Int) = LineString(cs, nothing, srid)
-LineString(cs; srid::Integer = 4326) = (v = collect(cs); LineString(Coord[coord(c) for c in v], zs_of(v), Int(srid)))
+LineString(cs, z, srid::Integer) = LineString(cs, z, nothing, Int(srid))
+LineString(cs::Vector{Coord}, srid::Int) = LineString(cs, nothing, nothing, srid)
+LineString(cs; srid::Integer = 4326, m = nothing) = (v = collect(cs); LineString(Coord[coord(c) for c in v], zs_of(v), ms_of(m, length(v)), Int(srid)))
 
 "`Polygon([(x, y), ...]; srid=4326)` or `Polygon([outer_ring, hole...])` (points `(x, y, z)` in 3D). Rings are closed automatically."
 struct Polygon <: Geometry
     rings::Vector{Vector{Coord}}
     z::Union{Nothing,Vector{Vector{Float64}}}
+    m::Union{Nothing,Vector{Vector{Float64}}}
     srid::Int
 end
-Polygon(rings::Vector{Vector{Coord}}, srid::Int) = Polygon(rings, nothing, srid)
+Polygon(rings, z, srid::Integer) = Polygon(rings, z, nothing, Int(srid))
+Polygon(rings::Vector{Vector{Coord}}, srid::Int) = Polygon(rings, nothing, nothing, srid)
 closering(r) = (isempty(r) || r[1] == r[end]) ? r : vcat(r, [r[1]])
 function Polygon(rings; srid::Integer = 4326)
     rs = collect(rings)
@@ -69,6 +82,9 @@ end
 hasz(g::Point) = g.z !== nothing
 hasz(g::Union{LineString,Polygon}) = g.z !== nothing
 hasz(g::Geometry) = !isempty(g.geoms) && all(hasz, g.geoms)
+"Whether a geometry has measures, M values (Django's `hasm`): a collection when its members have."
+hasm(g::Union{Point,LineString,Polygon}) = g.m !== nothing
+hasm(g::Geometry) = !isempty(g.geoms) && all(hasm, g.geoms)
 "A point's coordinates: (x, y), or (x, y, z) in 3D."
 xyz(x, y, z) = z === nothing ? (x, y) : (x, y, z)
 
@@ -97,7 +113,7 @@ end
 GeometryCollection(gs; srid::Integer = 4326) = GeometryCollection(Geometry[with_srid(g, srid) for g in gs], Int(srid))
 
 Base.:(==)(a::G, b::G) where {G<:Geometry} = all(getfield(a, f) == getfield(b, f) for f in fieldnames(G))
-Base.:(==)(a::Point, b::Point) = a.srid == b.srid && (a.x == b.x && a.y == b.y && isequal(a.z, b.z) || isempty(a) && isempty(b))
+Base.:(==)(a::Point, b::Point) = a.srid == b.srid && (a.x == b.x && a.y == b.y && isequal(a.z, b.z) && isequal(a.m, b.m) || isempty(a) && isempty(b))
 """
     isapprox(a::Geometry, b::Geometry; atol = 0)
 
@@ -149,7 +165,19 @@ Base.hash(g::Geometry, h::UInt) = hash(ewkt(g), h)        # (the SRID too, as ==
 Base.show(io::IO, g::Geometry) = print(io, ewkt(g))
 display_string(g::Geometry) = ewkt(g)
 geom_type(g::Geometry) = uppercase(string(nameof(typeof(g))))
-with_srid(g::Point, s) = Point(g.x, g.y, g.z, Int(s))
+"""
+    equals_identical(a, b)
+
+The same kind of geometry, with the same structure, dimensions (Z, M) and coordinates, point for point (GEOS's
+`equals_identical`, Django's `GEOSGeometry.equals_identical`): `POINT EMPTY` and `POINT Z EMPTY` aren't, a NaN
+matches a NaN. The SRIDs aren't compared.
+"""
+equals_identical(a::Geometry, b::Geometry) = false
+equals_identical(a::G, b::G) where {G<:Union{Point,LineString,Polygon}} =
+    all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(G) if f !== :srid)
+equals_identical(a::G, b::G) where {G<:Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}} =
+    length(a.geoms) == length(b.geoms) && all(equals_identical(x, y) for (x, y) in zip(a.geoms, b.geoms))
+with_srid(g::Point, s) = Point(g.x, g.y, g.z, g.m, Int(s))
 with_srid(g::G, s) where {G<:Geometry} = G((getfield(g, f) for f in fieldnames(G)[1:end-1])..., s)
 with_srid(g::G, s) where {G<:Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}} =
     G(eltype(g.geoms)[with_srid(x, s) for x in g.geoms], Int(s))
@@ -157,16 +185,17 @@ with_srid(g::G, s) where {G<:Union{MultiPoint,MultiLineString,MultiPolygon,Geome
 # --- WKT --------------------------------------------------------------------------------------------
 
 fmtnum(x::Float64) = isinteger(x) && abs(x) < 1e15 ? string(Int(x)) : string(x)
-wkt_coords(cs, zs = nothing) = zs === nothing ? join([fmtnum(c[1]) * " " * fmtnum(c[2]) for c in cs], ", ") :
-    join([fmtnum(c[1]) * " " * fmtnum(c[2]) * " " * fmtnum(z) for (c, z) in zip(cs, zs)], ", ")
-wkt_body(g::Point) = "(" * fmtnum(g.x) * " " * fmtnum(g.y) * (g.z === nothing ? "" : " " * fmtnum(g.z)) * ")"
-wkt_body(g::LineString) = "(" * wkt_coords(g.coords, g.z) * ")"
-wkt_body(g::Polygon) = "(" * join(["(" * wkt_coords(r, g.z === nothing ? nothing : g.z[i]) * ")" for (i, r) in enumerate(g.rings)], ", ") * ")"
+wkt_coords(cs, zs = nothing, ms = nothing) = join([fmtnum(c[1]) * " " * fmtnum(c[2]) * (zs === nothing ? "" : " " * fmtnum(zs[i])) *
+                                                    (ms === nothing ? "" : " " * fmtnum(ms[i])) for (i, c) in enumerate(cs)], ", ")
+wkt_body(g::Point) = "(" * fmtnum(g.x) * " " * fmtnum(g.y) * (g.z === nothing ? "" : " " * fmtnum(g.z)) * (g.m === nothing ? "" : " " * fmtnum(g.m)) * ")"
+wkt_body(g::LineString) = "(" * wkt_coords(g.coords, g.z, g.m) * ")"
+wkt_body(g::Polygon) = "(" * join(["(" * wkt_coords(r, g.z === nothing ? nothing : g.z[i], g.m === nothing ? nothing : g.m[i]) * ")" for (i, r) in enumerate(g.rings)], ", ") * ")"
 wkt_body(g::Union{MultiPoint,MultiLineString,MultiPolygon}) = "(" * join([wkt_body(x) for x in g.geoms], ", ") * ")"
 wkt_body(g::GeometryCollection) = "(" * join([wkt(x) for x in g.geoms], ", ") * ")"
 "Well-known text: `POINT(1 2)`, `POINT EMPTY`."
-# (3D: "POINT Z (1 2 3)", as GEOS writes it)
-wkt(g::Geometry) = geom_type(g) * (isempty(g) ? " EMPTY" : (hasz(g) ? " Z " : "") * wkt_body(g))
+# (3D: "POINT Z (1 2 3)", as GEOS writes it; measured: "POINT M (1 2 4)", "POINT ZM (1 2 3 4)")
+wkt_dims(g) = hasz(g) ? (hasm(g) ? " ZM " : " Z ") : hasm(g) ? " M " : ""
+wkt(g::Geometry) = geom_type(g) * (isempty(g) ? rstrip(wkt_dims(g)) * " EMPTY" : wkt_dims(g) * wkt_body(g))
 "Extended WKT with the SRID: `SRID=4326;POINT(1 2)`."
 ewkt(g::Geometry) = "SRID=$(g.srid);" * wkt(g)
 
@@ -180,35 +209,46 @@ function parse_wkt(s::AbstractString; srid::Integer = 4326)
     peek() = i[] <= length(toks) ? toks[i[]] : ""
     next() = (t = peek(); i[] += 1; t)
     expect(t) = next() == t || throw(ArgumentError("invalid WKT near '$(join(toks[max(1, i[]-1):end], " "))'"))
-    # a point's numbers: x y, then z unless the type says M only (POINT M), then m (dropped)
+    # a point's numbers: x y, then z unless the type says M only (POINT M), then m; four numbers are x y z m
     mflag = Ref(false)
     function pt()
         x = parse(Float64, next()); y = parse(Float64, next())
         extra = Float64[]
         while occursin(r"^[-+0-9.]", peek()); push!(extra, parse(Float64, next())); end
-        (x, y, isempty(extra) || (mflag[] && length(extra) == 1) ? nothing : extra[1])
+        length(extra) > 2 && throw(ArgumentError("invalid WKT: a point has 2 to 4 coordinates"))
+        mflag[] && length(extra) == 1 ? (x, y, nothing, extra[1]) :
+            (x, y, isempty(extra) ? nothing : extra[1], length(extra) == 2 ? extra[2] : nothing)
     end
-    ptsz(ps) = (zs = [p[3] for p in ps]; all(z -> z === nothing, zs) ? nothing : any(z -> z === nothing, zs) ?
-        throw(ArgumentError("invalid WKT: a geometry's points must all be 2D or all 3D")) : Float64[z for z in zs])
-    coords() = (expect("("); cs = Any[pt()]; while peek() == ","; next(); push!(cs, pt()); end; expect(")"); (Coord[(p[1], p[2]) for p in cs], ptsz(cs)))
+    function ptsdim(ps, k, what)
+        vs = [p[k] for p in ps]
+        all(v -> v === nothing, vs) ? nothing : any(v -> v === nothing, vs) ?
+            throw(ArgumentError("invalid WKT: a geometry's points must all have $what or none")) : Float64[v for v in vs]
+    end
+    coords() = (expect("("); cs = Any[pt()]; while peek() == ","; next(); push!(cs, pt()); end; expect(")");
+                (Coord[(p[1], p[2]) for p in cs], ptsdim(cs, 3, "a Z"), ptsdim(cs, 4, "an M")))
     rings() = (expect("("); rs = [coords()]; while peek() == ","; next(); push!(rs, coords()); end; expect(")"); rs)
-    line(c) = LineString(c[1], c[2], srid)
-    poly(rs) = Polygon([r[1] for r in rs], all(r -> r[2] === nothing, rs) ? nothing : Vector{Float64}[something(r[2], Float64[]) for r in rs], srid)
+    line(c) = LineString(c[1], c[2], c[3], srid)
+    ringsdim(rs, k) = all(r -> r[k] === nothing, rs) ? nothing : any(r -> r[k] === nothing, rs) ?
+        throw(ArgumentError("invalid WKT: a polygon's rings must all have the same dimensions")) : Vector{Float64}[r[k] for r in rs]
+    poly(rs) = Polygon([r[1] for r in rs], ringsdim(rs, 2), ringsdim(rs, 3), srid)
     function geom()
         typ = uppercase(next())
         mflag[] = false
-        while uppercase(peek()) in ("Z", "M", "ZM"); mflag[] = uppercase(next()) == "M"; end
+        dims = ""
+        while uppercase(peek()) in ("Z", "M", "ZM"); dims = uppercase(next()); mflag[] = dims == "M"; end
         if uppercase(peek()) == "EMPTY"
             next()
-            typ == "POINT" && return Point(NaN, NaN, nothing, srid)
-            typ == "LINESTRING" && return LineString(Coord[], srid)
-            typ == "POLYGON" && return Polygon(Vector{Coord}[], srid)
+            # (an empty geometry keeps its dimensions, as GEOS's: POINT Z EMPTY isn't POINT EMPTY)
+            ez, em = occursin('Z', dims), occursin('M', dims)
+            typ == "POINT" && return Point(NaN, NaN, ez ? NaN : nothing, em ? NaN : nothing, srid)
+            typ == "LINESTRING" && return LineString(Coord[], ez ? Float64[] : nothing, em ? Float64[] : nothing, srid)
+            typ == "POLYGON" && return Polygon(Vector{Coord}[], ez ? Vector{Float64}[] : nothing, em ? Vector{Float64}[] : nothing, srid)
             typ == "MULTIPOINT" && return MultiPoint(Point[], srid)
             typ == "MULTILINESTRING" && return MultiLineString(LineString[], srid)
             typ == "MULTIPOLYGON" && return MultiPolygon(Polygon[], srid)
             typ == "GEOMETRYCOLLECTION" && return GeometryCollection(Geometry[], srid)
         end
-        typ == "POINT" && (c = (expect("("); p = pt(); expect(")"); p); return Point(c[1], c[2], c[3], srid))
+        typ == "POINT" && (c = (expect("("); p = pt(); expect(")"); p); return Point(c[1], c[2], c[3], c[4], srid))
         typ == "LINESTRING" && return line(coords())
         typ == "POLYGON" && return poly(rings())
         if typ == "MULTIPOINT"
@@ -216,7 +256,7 @@ function parse_wkt(s::AbstractString; srid::Integer = 4326)
             ps = Point[]
             while true
                 if peek() == "("; next(); c = pt(); expect(")") else c = pt() end
-                push!(ps, Point(c[1], c[2], c[3], srid))
+                push!(ps, Point(c[1], c[2], c[3], c[4], srid))
                 peek() == "," ? next() : break
             end
             expect(")")
@@ -258,11 +298,12 @@ function read_geom(io, srid)
     hasm = t & 0x40000000 != 0 || (t ÷ 1000) in (2, 3)
     t & 0x20000000 != 0 && (srid = Int(rd(UInt32)))
     base = Int((t & 0x0fffffff) % 1000)
-    pt() = (x = rd(Float64); y = rd(Float64); z = hasz ? rd(Float64) : nothing; hasm && rd(Float64); (x, y, z))
-    pts() = (ps = [pt() for _ in 1:rd(UInt32)]; (Coord[(p[1], p[2]) for p in ps], hasz ? Float64[p[3] for p in ps] : nothing))
-    base == 1 && (c = pt(); return Point(c[1], c[2], c[3], srid))
-    base == 2 && (c = pts(); return LineString(c[1], c[2], srid))
-    base == 3 && (rs = [pts() for _ in 1:rd(UInt32)]; return Polygon([r[1] for r in rs], hasz ? Vector{Float64}[r[2] for r in rs] : nothing, srid))
+    pt() = (x = rd(Float64); y = rd(Float64); z = hasz ? rd(Float64) : nothing; m = hasm ? rd(Float64) : nothing; (x, y, z, m))
+    pts() = (ps = [pt() for _ in 1:rd(UInt32)]; (Coord[(p[1], p[2]) for p in ps], hasz ? Float64[p[3] for p in ps] : nothing, hasm ? Float64[p[4] for p in ps] : nothing))
+    base == 1 && (c = pt(); return Point(c[1], c[2], c[3], c[4], srid))
+    base == 2 && (c = pts(); return LineString(c[1], c[2], c[3], srid))
+    base == 3 && (rs = [pts() for _ in 1:rd(UInt32)]; return Polygon([r[1] for r in rs], hasz ? Vector{Float64}[r[2] for r in rs] : nothing,
+                                                                     hasm ? Vector{Float64}[r[3] for r in rs] : nothing, srid))
     base in (4, 5, 6, 7) || throw(ArgumentError("unsupported WKB geometry type $base"))
     parts = [read_geom(io, srid) for _ in 1:rd(UInt32)]
     base == 7 && return GeometryCollection(Geometry[with_srid(p, srid) for p in parts], srid)
@@ -282,20 +323,23 @@ wkb_type(::MultiPolygon) = 6
 wkb_type(::GeometryCollection) = 7
 function write_wkb(io, g::Geometry, with_srid::Bool)
     write(io, 0x01)                                               # little-endian (NDR)
-    write(io, htol(UInt32(wkb_type(g)) | (with_srid ? 0x20000000 : 0x00000000) | (hasz(g) ? 0x80000000 : 0x00000000)))   # (GEOS's 3D flag)
+    write(io, htol(UInt32(wkb_type(g)) | (with_srid ? 0x20000000 : 0x00000000) | (hasz(g) ? 0x80000000 : 0x00000000) |
+                   (hasm(g) ? 0x40000000 : 0x00000000)))   # (GEOS's 3D and M flags)
     with_srid && write(io, htol(UInt32(g.srid)))
     write_wkb_body(io, g)
 end
-function wkb_pts(io, cs, zs = nothing)
+function wkb_pts(io, cs, zs = nothing, ms = nothing)
     write(io, htol(UInt32(length(cs))))
     for (i, c) in enumerate(cs)
         write(io, htol(c[1])); write(io, htol(c[2]))
         zs === nothing || write(io, htol(zs[i]))
+        ms === nothing || write(io, htol(ms[i]))
     end
 end
-write_wkb_body(io, g::Point) = (write(io, htol(g.x)); write(io, htol(g.y)); g.z === nothing || write(io, htol(g.z)))
-write_wkb_body(io, g::LineString) = wkb_pts(io, g.coords, g.z)
-write_wkb_body(io, g::Polygon) = (write(io, htol(UInt32(length(g.rings)))); foreach(i -> wkb_pts(io, g.rings[i], g.z === nothing ? nothing : g.z[i]), eachindex(g.rings)))
+write_wkb_body(io, g::Point) = (write(io, htol(g.x)); write(io, htol(g.y)); g.z === nothing || write(io, htol(g.z)); g.m === nothing || write(io, htol(g.m)))
+write_wkb_body(io, g::LineString) = wkb_pts(io, g.coords, g.z, g.m)
+write_wkb_body(io, g::Polygon) = (write(io, htol(UInt32(length(g.rings))));
+    foreach(i -> wkb_pts(io, g.rings[i], g.z === nothing ? nothing : g.z[i], g.m === nothing ? nothing : g.m[i]), eachindex(g.rings)))
 write_wkb_body(io, g::Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}) =
     (write(io, htol(UInt32(length(g.geoms)))); foreach(x -> write_wkb(io, x, false), g.geoms))
 "Well-known binary (little-endian, no SRID): Django's `geom.wkb`."

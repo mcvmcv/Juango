@@ -12,7 +12,7 @@
     @test wkt(p) == "POINT Z (1 2 3)" && ewkt(p) == "SRID=4326;POINT Z (1 2 3)"
     @test parse_wkt("POINT Z (1 2 3)") == p && parse_wkt("POINT (1 2 3)") == p           # (three numbers: Z, as PostGIS)
     @test parse_wkt("SRID=32140;POINT Z (1 2 3)") == Point(1, 2, 3; srid = 32140)
-    @test !hasz(parse_wkt("POINT M (1 2 3)")) && parse_wkt("POINT ZM (1 2 3 4)") == p   # (M values are dropped)
+    @test !hasz(parse_wkt("POINT M (1 2 3)")) && parse_wkt("POINT ZM (1 2 3 4)") != p && Juango.with_srid(parse_wkt("POINT ZM (1 2 3 4)"), p.srid) == Point(p.x, p.y, p.z; srid = p.srid, m = 4)   # (M values are kept)
     @test p != Point(1, 2) && p != Point(1, 2, 4) && hash(p) != hash(Point(1, 2))
     # lines and polygons
     l = LineString([(0, 0, 10), (1, 1, 20), (2, 0, 30)])
