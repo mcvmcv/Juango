@@ -179,3 +179,26 @@ end
     @test_throws ArgumentError parse_wkt("LINESTRING (1 1 0, 2 2)")
     @test equals_identical(Juango.with_srid(Point(1, 2; m = 3), 3857), Point(1, 2; m = 3))
 end
+
+@testset "GIS input limits: nested GeometryCollections, WKB counts and containers (#308)" begin
+    nested(depth) = "GEOMETRYCOLLECTION(" ^ depth * "POINT(0 0)" * ")" ^ depth
+    @test parse_wkt(nested(198)) isa GeometryCollection
+    e = try parse_wkt(nested(199)) catch e; e end
+    @test e isa ArgumentError && e.msg == "WKT contains too many possible GeometryCollections."
+    @test parse_wkt(nested(3); max_geom_collections = 3) isa GeometryCollection && (try parse_wkt(nested(4); max_geom_collections = 3); false catch e; e isa ArgumentError end)
+    w = wkb(parse_wkt(nested(4)))
+    @test parse_wkb(w; max_geom_collections = 4) isa GeometryCollection
+    e = try parse_wkb(w; max_geom_collections = 3) catch e; e end
+    @test e isa ArgumentError && e.msg == "WKB contains too many possible GeometryCollections."
+    # a MultiPoint's members are points: a MultiPoint inside one is refused, not recursed into
+    mp_in_mp = UInt8[0x01, 0x04, 0, 0, 0, 0x01, 0, 0, 0, 0x01, 0x04, 0, 0, 0, 0x01, 0, 0, 0, 0x01, 0x01, 0, 0, 0, zeros(UInt8, 16)...]
+    @test_throws ArgumentError parse_wkb(mp_in_mp)
+    # a count larger than the input could hold
+    @test_throws ArgumentError parse_wkb(UInt8[0x01, 0x02, 0, 0, 0, 0xff, 0xff, 0xff, 0xff])
+    # a COMPOUNDCURVE's members are arcs and lines
+    @test_throws ArgumentError parse_wkt("COMPOUNDCURVE(COMPOUNDCURVE((0 0, 1 1)))")
+    @test_throws ArgumentError parse_wkt("MULTISURFACE(MULTISURFACE(((0 0, 1 0, 1 1, 0 0))))")
+    gj(depth) = "{\"type\": \"GeometryCollection\", \"geometries\": [" ^ depth * "{\"type\": \"Point\", \"coordinates\": [0, 0]}" * "]}" ^ depth
+    @test from_geojson(gj(198)) isa GeometryCollection && (try from_geojson(gj(199)); false catch e; e isa ArgumentError end)
+end
+

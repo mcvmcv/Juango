@@ -14,6 +14,8 @@
 # spatial work is done by PostGIS. Coordinates are (x, y) = (longitude, latitude) in SRID 4326.
 
 abstract type Geometry end
+"How many GeometryCollections parsed input may nest (Django's MAX_GEOM_COLLECTIONS): deeper input is refused, not recursed into."
+const MAX_GEOM_COLLECTIONS = 198
 
 const Coord = NTuple{2,Float64}
 coord(p) = (Float64(p[1]), Float64(p[2]))
@@ -249,7 +251,7 @@ wkt(g::Geometry) = geom_type(g) * (isempty(g) ? rstrip(wkt_dims(g)) * " EMPTY" :
 ewkt(g::Geometry) = "SRID=$(g.srid);" * wkt(g)
 
 "Parse WKT or EWKT (`SRID=4326;POINT(1 2)`)."
-function parse_wkt(s::AbstractString; srid::Integer = 4326)
+function parse_wkt(s::AbstractString; srid::Integer = 4326, max_geom_collections::Integer = MAX_GEOM_COLLECTIONS)
     s = strip(s)
     m = match(r"^SRID=(-?[0-9]+);(.*)$"is, s)
     m === nothing || (srid = parse(Int, m[1]); s = strip(m[2]))
@@ -280,6 +282,7 @@ function parse_wkt(s::AbstractString; srid::Integer = 4326)
     ringsdim(rs, k) = all(r -> r[k] === nothing, rs) ? nothing : any(r -> r[k] === nothing, rs) ?
         throw(ArgumentError("invalid WKT: a polygon's rings must all have the same dimensions")) : Vector{Float64}[r[k] for r in rs]
     poly(rs) = Polygon([r[1] for r in rs], ringsdim(rs, 2), ringsdim(rs, 3), srid)
+    depth = Ref(0)
     function geom()
         typ = uppercase(next())
         typ == "LINEARRING" && (typ = "LINESTRING")       # (Juango has no LinearRing: a ring is a closed LineString, as GDAL reads it)
@@ -308,8 +311,11 @@ function parse_wkt(s::AbstractString; srid::Integer = 4326)
         typ == "CIRCULARSTRING" && (c = coords(); return CircularString(c[1], c[2], c[3], srid))
         if typ in ("COMPOUNDCURVE", "CURVEPOLYGON", "MULTICURVE", "MULTISURFACE")
             # members: bare "(...)" plain lines (polygons in a MULTISURFACE), else typed curves
+            kinds = typ == "COMPOUNDCURVE" ? ("CIRCULARSTRING",) : typ == "MULTISURFACE" ? ("CURVEPOLYGON", "POLYGON") :
+                    ("CIRCULARSTRING", "COMPOUNDCURVE", "LINESTRING")      # (the members a curve container may have, as GEOS's)
             member = () -> peek() == "(" ? (typ == "MULTISURFACE" ? poly(rings()) : line(coords())) :
-                           (saved = mflag[]; g = geom(); mflag[] = saved; g)
+                           uppercase(peek()) in kinds ? (saved = mflag[]; g = geom(); mflag[] = saved; g) :
+                           throw(ArgumentError("invalid WKT: $(uppercase(peek())) can't be in a $typ"))
             expect("(")
             gs = Geometry[member()]
             while peek() == ","; next(); push!(gs, member()); end
@@ -338,10 +344,12 @@ function parse_wkt(s::AbstractString; srid::Integer = 4326)
             return MultiPolygon(ps, srid)
         end
         if typ == "GEOMETRYCOLLECTION"
+            (depth[] += 1) > max_geom_collections && throw(ArgumentError("WKT contains too many possible GeometryCollections."))
             expect("(")
             gs = Geometry[geom()]
             while peek() == ","; next(); push!(gs, geom()); end
             expect(")")
+            depth[] -= 1
             return GeometryCollection(gs, srid)
         end
         throw(ArgumentError("unsupported geometry type '$typ'"))
@@ -351,13 +359,16 @@ end
 
 # --- WKB (what PostGIS returns, as hex EWKB) -----------------------------------------------------------
 
-"Parse (E)WKB, given as bytes or a hex string."
-parse_wkb(hex::AbstractString; srid::Integer = 4326) = parse_wkb(hex2bytes(hex); srid = srid)
-function parse_wkb(bytes::AbstractVector{UInt8}; srid::Integer = 4326)
+"Parse (E)WKB, given as bytes or a hex string; at most `max_geom_collections` GeometryCollections nested (Django's guard)."
+parse_wkb(hex::AbstractString; srid::Integer = 4326, max_geom_collections::Integer = MAX_GEOM_COLLECTIONS) =
+    parse_wkb(hex2bytes(hex); srid = srid, max_geom_collections = max_geom_collections)
+function parse_wkb(bytes::AbstractVector{UInt8}; srid::Integer = 4326, max_geom_collections::Integer = MAX_GEOM_COLLECTIONS)
     io = IOBuffer(bytes)
-    read_geom(io, Int(srid))
+    read_geom(io, Int(srid), Int(max_geom_collections))
 end
-function read_geom(io, srid)
+# the kinds a WKB container's members may be (as GEOS's reader and Django's guard): no endless MultiPoint in MultiPoint
+const WKB_CHILD_TYPES = Dict(4 => (1,), 5 => (2,), 6 => (3,), 9 => (2, 8), 10 => (2, 8, 9), 11 => (2, 8, 9), 12 => (3, 10))
+function read_geom(io, srid, maxgc = MAX_GEOM_COLLECTIONS, allowed = nothing)
     le = read(io, UInt8) == 1
     rd(T) = (v = read(io, T); le ? ltoh(v) : ntoh(v))
     t = rd(UInt32)
@@ -365,15 +376,19 @@ function read_geom(io, srid)
     hasm = t & 0x40000000 != 0 || (t ÷ 1000) in (2, 3)
     t & 0x20000000 != 0 && (srid = Int(rd(UInt32)))
     base = Int((t & 0x0fffffff) % 1000)
+    allowed === nothing || base in allowed || throw(ArgumentError("invalid WKB: a geometry of type $base can't be in this container"))
     pt() = (x = rd(Float64); y = rd(Float64); z = hasz ? rd(Float64) : nothing; m = hasm ? rd(Float64) : nothing; (x, y, z, m))
-    pts() = (ps = [pt() for _ in 1:rd(UInt32)]; (Coord[(p[1], p[2]) for p in ps], hasz ? Float64[p[3] for p in ps] : nothing, hasm ? Float64[p[4] for p in ps] : nothing))
+    # (a count no larger than the bytes left could hold: a short input can't ask for billions of points)
+    cnt(minsize) = (n = Int(rd(UInt32)); n * minsize <= bytesavailable(io) || throw(ArgumentError("invalid WKB: a count of $n is more than the input holds")); n)
+    pts() = (ps = [pt() for _ in 1:cnt(16)]; (Coord[(p[1], p[2]) for p in ps], hasz ? Float64[p[3] for p in ps] : nothing, hasm ? Float64[p[4] for p in ps] : nothing))
     base == 1 && (c = pt(); return Point(c[1], c[2], c[3], c[4], srid))
     base == 2 && (c = pts(); return LineString(c[1], c[2], c[3], srid))
-    base == 3 && (rs = [pts() for _ in 1:rd(UInt32)]; return Polygon([r[1] for r in rs], hasz ? Vector{Float64}[r[2] for r in rs] : nothing,
+    base == 3 && (rs = [pts() for _ in 1:cnt(4)]; return Polygon([r[1] for r in rs], hasz ? Vector{Float64}[r[2] for r in rs] : nothing,
                                                                      hasm ? Vector{Float64}[r[3] for r in rs] : nothing, srid))
     base == 8 && (c = pts(); return CircularString(c[1], c[2], c[3], srid))
     base in (4, 5, 6, 7, 9, 10, 11, 12) || throw(ArgumentError("unsupported WKB geometry type $base"))
-    parts = [read_geom(io, srid) for _ in 1:rd(UInt32)]
+    base == 7 && maxgc < 1 && throw(ArgumentError("WKB contains too many possible GeometryCollections."))
+    parts = [read_geom(io, srid, base == 7 ? maxgc - 1 : maxgc, get(WKB_CHILD_TYPES, base, nothing)) for _ in 1:cnt(5)]
     base == 9 && return CompoundCurve(Geometry[with_srid(p, srid) for p in parts], srid)
     base == 10 && return CurvePolygon(Geometry[with_srid(p, srid) for p in parts], srid)
     base == 11 && return MultiCurve(Geometry[with_srid(p, srid) for p in parts], srid)
@@ -455,10 +470,13 @@ geojson(g::MultiPolygon) = Dict{String,Any}("type" => "MultiPolygon", "coordinat
 geojson(g::GeometryCollection) = Dict{String,Any}("type" => "GeometryCollection", "geometries" => [geojson(x) for x in g.geoms])
 
 "Read a GeoJSON geometry (`Dict` or JSON text). GeoJSON is always SRID 4326."
-function from_geojson(d)
+function from_geojson(d; max_geom_collections::Integer = MAX_GEOM_COLLECTIONS)
     d isa AbstractString && (d = JSON.parse(strip(d)); geojson_check_crs(d))   # (text from outside: no external CRS)
     srid = geojson_srid(d)
-    d["type"] == "GeometryCollection" && return GeometryCollection(Geometry[from_geojson(x) for x in d["geometries"]]; srid = srid)
+    if d["type"] == "GeometryCollection"
+        max_geom_collections < 1 && throw(ArgumentError("GeoJSON contains too many possible GeometryCollections."))
+        return GeometryCollection(Geometry[from_geojson(x; max_geom_collections = max_geom_collections - 1) for x in d["geometries"]]; srid = srid)
+    end
     t, c = d["type"], d["coordinates"]
     t == "Point" && return Point(c; srid = srid)
     t == "LineString" && return LineString(c; srid = srid)
@@ -645,11 +663,14 @@ A PostGIS geometry column (`geometry(POINT, 4326)`; `geography=true` for `geogra
 `geometry(POINTZ, 4326)`, as Django's). A GiST index is created unless `spatial_index=false`. Needs PostgreSQL
 with PostGIS.
 """
-function GeometryField(; srid = 4326, geom_type = :GEOMETRY, dim::Integer = 2, geography = false, spatial_index = true, kw...)
+function GeometryField(; srid = 4326, geom_type = :GEOMETRY, dim::Integer = 2, geography = false, spatial_index = true,
+                       max_geom_collections::Union{Nothing,Integer} = nothing, kw...)
     dim in (2, 3) || throw(ArgumentError("dim must be 2 or 3, not $dim"))
     t = uppercase(string(geom_type))
     f = Field(:geometry; db_index = spatial_index, kw...)
-    f.related = (Symbol(t, dim == 3 && !endswith(t, "Z") ? "Z" : ""), Int(srid), geography)
+    spec = (Symbol(t, dim == 3 && !endswith(t, "Z") ? "Z" : ""), Int(srid), geography)
+    # (a form's limit on nested GeometryCollections, Django's max_geom_collections, kept only when given)
+    f.related = max_geom_collections === nothing ? spec : (spec..., Int(max_geom_collections))
     f
 end
 "A geometry field's dimension: 3 when its type ends in Z (`PointField(dim = 3)`: POINTZ), else 2."
@@ -664,7 +685,9 @@ MultiLineStringField(; kw...) = GeometryField(; geom_type = :MULTILINESTRING, kw
 MultiPolygonField(; kw...) = GeometryField(; geom_type = :MULTIPOLYGON, kw...)
 GeometryCollectionField(; kw...) = GeometryField(; geom_type = :GEOMETRYCOLLECTION, kw...)
 
-geo_spec(f::Field) = f.related::Tuple{Symbol,Int,Bool}
+geo_spec(f::Field) = (r = f.related::Tuple; (r[1]::Symbol, r[2]::Int, r[3]::Bool))
+"How many GeometryCollections a geometry field's form input may nest (Django's `max_geom_collections`, default 198)."
+geo_max_collections(f::Field) = (r = f.related::Tuple; length(r) >= 4 ? r[4]::Int : MAX_GEOM_COLLECTIONS)
 function geo_of(f::Field)
     t, s, g = geo_spec(f)
     Symbol(t, ":", s, g ? ":geog" : "")
@@ -1165,11 +1188,11 @@ function parse_geometry_input(f::Field, s::AbstractString)
         if startswith(s, "{")
             d = JSON.parse(s)
             geojson_check_crs(d)                         # (refuses an external CRS: Django's ExternalCRSBlocker)
-            from_geojson(d)
+            from_geojson(d; max_geom_collections = geo_max_collections(f))
         elseif occursin(r"^[0-9A-Fa-f]+$", s)
-            parse_wkb(s; srid = srid)
+            parse_wkb(s; srid = srid, max_geom_collections = geo_max_collections(f))
         else
-            parse_wkt(s; srid = srid)
+            parse_wkt(s; srid = srid, max_geom_collections = geo_max_collections(f))
         end
     catch e
         e isa BadRequest && rethrow()

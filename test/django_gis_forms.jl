@@ -3,8 +3,8 @@
 # julia --project=test test/django_gis_forms.jl   (see setup.jl; the transforms need PostGIS)
 #
 # Not translated: the OpenLayers/OSM widgets' HTML and options (Juango's widget is a textarea with a Leaflet map:
-# OSMWidgetTest, GeometryWidgetTests, test_override_attrs, test_field_string_value's markup), max_geom_collections
-# (GEOS's nesting limit), rasters (test_raster_types), the widget's map_srid (Juango's input is in the field's SRID).
+# OSMWidgetTest, GeometryWidgetTests, test_override_attrs, test_field_string_value's markup), the custom-widget
+# max_geom_collections test (Juango's widget doesn't parse), rasters (test_raster_types), the widget's map_srid (Juango's input is in the field's SRID).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 dgo_errors(f, v) = try
@@ -48,6 +48,19 @@ end
     # test_geojson_comments, test_geojson_single_quotes: not JSON, so not a geometry
     @test dgo_errors(GeometryField(), replace(ext, "\"link\"" => "/* comment */ \"link\"")) == ["Invalid geometry value."]
     @test dgo_errors(GeometryField(), replace(ext, "\"" => "'")) == ["Invalid geometry value."]
+    # test_max_geom_collections_default, test_max_geom_collections_override, test_max_geom_collections_widget_without_deserialize
+    @test Juango.geo_max_collections(GeometryField()) == Juango.MAX_GEOM_COLLECTIONS == 198
+    nested(depth) = "GEOMETRYCOLLECTION(" ^ depth * "POINT(0 0)" * ")" ^ depth
+    fld = GeometryField(max_geom_collections = 5)
+    @test Juango.geo_max_collections(fld) == 5 && dgo_errors(fld, nested(6)) == ["Invalid geometry value."] && Juango.clean(fld, nested(5)) isa GeometryCollection
+    @test dgo_errors(GeometryField(), nested(199)) == ["Invalid geometry value."] && Juango.clean(GeometryField(), nested(198)) isa GeometryCollection
+    # (the same limit for WKB and GeoJSON input)
+    @test dgo_errors(fld, hexewkb(parse_wkt(nested(6)))) == ["Invalid geometry value."] && Juango.clean(fld, hexewkb(parse_wkt(nested(5)))) isa GeometryCollection
+    gj(depth) = "{\"type\": \"GeometryCollection\", \"geometries\": [" ^ depth * "{\"type\": \"Point\", \"coordinates\": [0, 0]}" * "]}" ^ depth
+    @test dgo_errors(fld, gj(6)) == ["Invalid geometry value."]
+    @test Juango.clean(fld, gj(5)) isa GeometryCollection
+    # test_geojson_deeply_nested: JSON nested past what the parser takes is invalid input, not a crash
+    @test dgo_errors(GeometryField(), "{\"type\": \"Point\", \"coordinates\": " * "[" ^ 200_000 * "]" ^ 200_000 * "}") == ["Invalid geometry value."]
     # (a name-type CRS with no name, or a known authority's code, is fine)
     @test Juango.clean(GeometryField(), """{"type": "Point", "coordinates": [0, 0], "crs": {"type": "name", "properties": {"href": "http://example.com/crs"}}}""") isa Point
     @test Juango.clean(GeometryField(), """{"type": "Point", "coordinates": [5, 23]}""") == Point(5, 23)
