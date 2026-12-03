@@ -7,7 +7,7 @@
 # GDALException is a DataSourceError, Python's ValueError an ArgumentError and SuspiciousOperation a BadRequest; a
 # LINEARRING reads as a closed LineString. Not translated: mutation (add, set_3d, set_measured, close_rings, srs
 # assignment), SpatialReference/CoordTransform objects and transform (#322's test_srs), pickling, templates, and
-# curved geometries (next). An empty collection has no dimensions of its own (MULTIPOINT Z EMPTY reads as MULTIPOINT EMPTY).
+# GEOS's refusal of curves (Juango's operations just have no methods for them). An empty collection has no dimensions of its own (MULTIPOINT Z EMPTY reads as MULTIPOINT EMPTY).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 using Juango.GIS
 
@@ -171,7 +171,9 @@ ogr(w; srid = 0) = parse_wkt(w; srid = srid)          # (OGRGeometry(wkt): no SR
     for (name, num) in [("Point", 1), ("LineString", 2), ("Polygon", 3), ("MultiPoint", 4), ("Multilinestring", 5), ("MultiPolygon", 6),
                         ("GeometryCollection", 7), ("Linearring", 2), ("Point Z", -2147483647), ("LineString Z", -2147483646),
                         ("Polygon Z", -2147483645),
-                        ("Point M", 2001), ("LineString M", 2002), ("Polygon M", 2003), ("Point ZM", 3001), ("LineString ZM", 3002), ("Polygon ZM", 3003)]
+                        ("Point M", 2001), ("LineString M", 2002), ("Polygon M", 2003), ("Point ZM", 3001), ("LineString ZM", 3002), ("Polygon ZM", 3003),
+                        ("CircularString", 8), ("CompoundCurve", 9), ("CurvePolygon", 10), ("MultiCurve", 11), ("MultiSurface", 12),
+                        ("CircularString Z", 1008), ("CircularString M", 2008), ("CircularString ZM", 3008)]
         @test ogr_geom_type(ogr("$name EMPTY")).num == num
     end
     for name in ("PolyhedralSurface", "TIN", "Triangle", "PolyhedralSurface Z", "TIN M", "Triangle ZM")
@@ -236,4 +238,54 @@ ogr(w; srid = 0) = parse_wkt(w; srid = srid)          # (OGRGeometry(wkt): no SR
         @test from_gml(gml(geom)) == geom
     end
     @test_throws ArgumentError from_gml("<gml:Solid/>")
+    # test_has_curve, test_curved_geometries
+    for c in DGG["curved_geoms"]
+        g = ogr(c["wkt"])
+        @test has_curve(g) === true && ogr_geom_type(g).name == c["name"] && ogr_geom_type(g).num == c["num"]
+    end
+    @test has_curve(ogr("POINT (0 1)")) === false
+    # test_get_linear_geometry, test_get_linear_geometry_no_conversion_possible
+    lin = get_linear_geometry(ogr("CIRCULARSTRING (-0.797 0.466,-0.481 0.62,-0.419 0.473)"))
+    @test geom_type(lin) == "LINESTRING" && has_curve(lin) === false
+    @test ogr_wkt(get_linear_geometry(ogr("POINT (0 0)"))) == "POINT (0 0)"
+    # test_get_curve_geometry, test_get_curve_geometry_no_conversion_possible
+    ls = ogr("LINESTRING (-0.797 0.466,-0.797500910583869 0.479079607685707,-0.797096828208069 0.49216256476959,-0.795789684575482 0.505186328593822," *
+             "-0.793585728444384 0.518088639471983,-0.79049549575663 0.530807818319715,-0.786533759270668 0.543283061509385,-0.781719457941079 0.555454731539925," *
+             "-0.776075606381369 0.567264642132187,-0.769629184843353 0.578656336386302,-0.76241101023902 0.589575356672327,-0.754455588821145 0.599969504963013," *
+             "-0.745800951227352 0.609789092364991,-0.736488470675795 0.618987176654798,-0.726562665181888 0.627519786684672,-0.716070984741265 0.635346132585369," *
+             "-0.705063584496685 0.642428800760598,-0.693593084972889 0.648733932741749,-0.681714320525941 0.654231387047048,-0.669484077209319 0.658894883272069," *
+             "-0.656960821309923 0.662702127722269,-0.644204419852031 0.665634919987354,-0.631275854404748 0.667679239947688,-0.618236929561618 0.668825314797118," *
+             "-0.60514997748578 0.669067665761503,-0.592077559933017 0.66840513428977,-0.579082169177269 0.666840887592428,-0.566225929268313 0.664382403500809," *
+             "-0.553570299049824 0.661041434719465,-0.541175778357228 0.656833952642756,-0.529101618800212 0.651780071004197,-0.5174055405123 0.645903949723276," *
+             "-0.506143456221622 0.639233679409784,-0.495369203961872 0.631801147077652,-0.485134289701335 0.623641883709865,-0.475487641120239 0.614794894404014," *
+             "-0.46647537371355 0.605302471909454,-0.458140570337321 0.595209994448282,-0.450523075252448 0.58456570878613,-0.443659303650563 0.573420499590156," *
+             "-0.437582067572208 0.561827646176397,-0.432320419050072 0.549842567809747,-0.427899511226613 0.537522558773986,-0.424340478110267 0.524926514478182," *
+             "-0.421660333544978 0.512114649909193,-0.419871889876113 0.499148211775737,-0.418983696701434 0.486089185720561,-0.419 0.473)")
+    curve = get_curve_geometry(ls)
+    @test geom_type(curve) == "CIRCULARSTRING" && ogr_wkt(curve) == "CIRCULARSTRING (-0.797 0.466,-0.618236929561618 0.668825314797118,-0.419 0.473)"
+    g = ogr("LINESTRING (0 0, 1 0, 2 0)")
+    @test ogr_wkt(get_curve_geometry(g)) == ogr_wkt(g)
+    # test_circularstring_has_linestring_features, test_curvepolygon_has_polygon_features
+    cs = ogr("CIRCULARSTRING ZM (1 5 0 1, 6 2 0 2, 7 3 0 3)")
+    @test cs isa CircularString && first.(cs.coords) == [1, 6, 7] && last.(cs.coords) == [5, 2, 3] && cs.z == [0, 0, 0] && cs.m == [1, 2, 3]
+    @test num_points(cs) == 3 && coords(cs)[1] == (1.0, 5.0, 0.0)
+    cp = ogr("CURVEPOLYGON ZM (CIRCULARSTRING ZM (0 0 0 0, 4 0 0 0, 4 4 0 0, 0 4 0 0, 0 0 0 0), (1 1 0 0, 3 3 0 0, 3 1 0 0, 1 1 0 0))")
+    @test cp isa CurvePolygon && cp.geoms[1] isa CircularString && cp.geoms[2] isa LineString
+    # (Juango's own) curves through WKT (PostGIS's and GDAL's), EWKB and GDAL's WKB, the linear versions, GeoJSON
+    for c in DGG["curved_geoms"]
+        g = ogr(c["wkt"])
+        @test equals_identical(parse_wkt(wkt(g); srid = 0), g) && equals_identical(parse_wkt(ogr_wkt(g); srid = 0), g)
+        @test equals_identical(parse_wkb(ewkb(g)), g) && parse_wkb(hexewkb(g)).srid == 0 && equals_identical(parse_wkb(ogr_wkb(g); srid = 0), g)
+        lg = get_linear_geometry(g)
+        @test !has_curve(lg) && hasz(lg) == hasz(g)
+    end
+    @test wkt(ogr("COMPOUNDCURVE((5 3, 5 13), CIRCULARSTRING(5 13, 7 15, 9 13), (9 13, 9 3), CIRCULARSTRING(9 3, 7 1, 5 3))")) ==
+          "COMPOUNDCURVE((5 3, 5 13), CIRCULARSTRING(5 13, 7 15, 9 13), (9 13, 9 3), CIRCULARSTRING(9 3, 7 1, 5 3))"
+    @test bytes2hex(ogr_wkb(ogr("CIRCULARSTRING Z (1 5 1, 6 2 2, 7 3 3)")))[3:10] == "f0030000"           # (ISO 1008: GDAL's Z for curves)
+    circle = get_linear_geometry(ogr("CURVEPOLYGON(CIRCULARSTRING(0 0, 2 0, 0 0))"))      # (a full circle: centre (1, 0), radius 1)
+    @test circle isa Polygon && isapprox(area(circle), π; rtol = 2e-3) && all(p -> isapprox(hypot(p[1] - 1, p[2]), 1; atol = 1e-9), circle.rings[1])
+    half = get_linear_geometry(ogr("CIRCULARSTRING(0 0, 1 1, 2 0)"))
+    @test half.coords[1] == (0.0, 0.0) && half.coords[end] == (2.0, 0.0) && length(half.coords) == 46 && all(p -> p[2] >= -1e-12, half.coords)
+    @test geojson(ogr("CIRCULARSTRING(0 0, 1 1, 2 0)"))["type"] == "LineString"
+    @test get_curve_geometry(Polygon([half.coords; [(0.0, 0.0)]]; srid = 0)) isa CurvePolygon
 end

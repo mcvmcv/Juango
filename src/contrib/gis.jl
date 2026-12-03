@@ -112,6 +112,52 @@ end
 # (a collection's members are in its SRID, as GEOS's)
 GeometryCollection(gs; srid::Integer = 4326) = GeometryCollection(Geometry[with_srid(g, srid) for g in gs], Int(srid))
 
+# Curved geometries (PostGIS's and GDAL's; GEOS has none): arcs, and lines, polygons and collections of them
+"""
+`CircularString([(x, y), ...]; srid=4326)`: circular arcs, each through three points (its start, a point on it and its
+end; the end of one is the start of the next), as PostGIS's and GDAL's.
+"""
+struct CircularString <: Geometry
+    coords::Vector{Coord}
+    z::Union{Nothing,Vector{Float64}}
+    m::Union{Nothing,Vector{Float64}}
+    srid::Int
+end
+CircularString(cs, z, srid::Integer) = CircularString(cs, z, nothing, Int(srid))
+hasz(g::CircularString) = g.z !== nothing
+hasm(g::CircularString) = g.m !== nothing
+CircularString(cs; srid::Integer = 4326, m = nothing) = (v = collect(cs); CircularString(Coord[coord(c) for c in v], zs_of(v), ms_of(m, length(v)), Int(srid)))
+"`CompoundCurve([line_or_arc, ...]; srid=4326)`: LineStrings and CircularStrings end to end."
+struct CompoundCurve <: Geometry
+    geoms::Vector{Geometry}
+    srid::Int
+end
+"`CurvePolygon([ring, ...]; srid=4326)`: a polygon whose rings may be curves (LineStrings, CircularStrings, CompoundCurves)."
+struct CurvePolygon <: Geometry
+    geoms::Vector{Geometry}
+    srid::Int
+end
+"`MultiCurve([curve, ...]; srid=4326)`: LineStrings, CircularStrings and CompoundCurves."
+struct MultiCurve <: Geometry
+    geoms::Vector{Geometry}
+    srid::Int
+end
+"`MultiSurface([surface, ...]; srid=4326)`: Polygons and CurvePolygons."
+struct MultiSurface <: Geometry
+    geoms::Vector{Geometry}
+    srid::Int
+end
+CompoundCurve(gs; srid::Integer = 4326) = CompoundCurve(Geometry[with_srid(g, srid) for g in gs], Int(srid))
+CurvePolygon(gs; srid::Integer = 4326) = CurvePolygon(Geometry[with_srid(g, srid) for g in gs], Int(srid))
+MultiCurve(gs; srid::Integer = 4326) = MultiCurve(Geometry[with_srid(g, srid) for g in gs], Int(srid))
+MultiSurface(gs; srid::Integer = 4326) = MultiSurface(Geometry[with_srid(g, srid) for g in gs], Int(srid))
+"The geometries made of others (collections, and the curves' compound ones)."
+const GeomParts = Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection,CompoundCurve,CurvePolygon,MultiCurve,MultiSurface}
+"Whether a geometry is or holds a curve (Django's `OGRGeometry.has_curve`)."
+has_curve(g::Union{CircularString,CompoundCurve,CurvePolygon,MultiCurve,MultiSurface}) = true
+has_curve(g::GeometryCollection) = any(has_curve, g.geoms)
+has_curve(g::Geometry) = false
+
 Base.:(==)(a::G, b::G) where {G<:Geometry} = all(getfield(a, f) == getfield(b, f) for f in fieldnames(G))
 Base.:(==)(a::Point, b::Point) = a.srid == b.srid && (a.x == b.x && a.y == b.y && isequal(a.z, b.z) && isequal(a.m, b.m) || isempty(a) && isempty(b))
 """
@@ -128,24 +174,24 @@ function Base.isapprox(a::Geometry, b::Geometry; atol::Real = 0)
         (!hasz(a) || all(abs(p - q) <= atol for (p, q) in zip(collect_zs!(Float64[], a), collect_zs!(Float64[], b))))
 end
 coords_shape(g::Point) = isempty(g) ? 0 : 1
-coords_shape(g::LineString) = length(g.coords)
+coords_shape(g::Union{LineString,CircularString}) = length(g.coords)
 coords_shape(g::Polygon) = length.(g.rings)
-coords_shape(g::Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}) = Any[(typeof(x), coords_shape(x)) for x in g.geoms]
+coords_shape(g::GeomParts) = Any[(typeof(x), coords_shape(x)) for x in g.geoms]
 "Whether a geometry has no points (`POINT EMPTY`, `GEOMETRYCOLLECTION EMPTY`; Django's `geom.empty`)."
 Base.isempty(g::Point) = isnan(g.x)
-Base.isempty(g::LineString) = isempty(g.coords)
+Base.isempty(g::Union{LineString,CircularString}) = isempty(g.coords)
 Base.isempty(g::Polygon) = all(isempty, g.rings)
-Base.isempty(g::Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}) = all(isempty, g.geoms)
+Base.isempty(g::GeomParts) = all(isempty, g.geoms)
 "The coordinates: `(x, y)` for a point, the points of a line, the rings of a polygon, those of each part of a collection (Django's `geom.coords`)."
 coords(g::Point) = xyz(g.x, g.y, g.z)
-coords(g::LineString) = g.z === nothing ? g.coords : [(c[1], c[2], z) for (c, z) in zip(g.coords, g.z)]
+coords(g::Union{LineString,CircularString}) = g.z === nothing ? g.coords : [(c[1], c[2], z) for (c, z) in zip(g.coords, g.z)]
 coords(g::Polygon) = g.z === nothing ? g.rings : [[(c[1], c[2], z) for (c, z) in zip(r, rz)] for (r, rz) in zip(g.rings, g.z)]
-coords(g::Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}) = [coords(x) for x in g.geoms]
+coords(g::GeomParts) = [coords(x) for x in g.geoms]
 "The number of points (Django's `geom.num_points`)."
 num_points(g::Point) = isempty(g) ? 0 : 1
-num_points(g::LineString) = length(g.coords)
+num_points(g::Union{LineString,CircularString}) = length(g.coords)
 num_points(g::Polygon) = sum(length, g.rings; init = 0)
-num_points(g::Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}) = sum(num_points, g.geoms; init = 0)
+num_points(g::GeomParts) = sum(num_points, g.geoms; init = 0)
 "The bounding box, `(xmin, ymin, xmax, ymax)` (Django's `geom.extent`); `nothing` when empty."
 function extent(g::Geometry)
     ps = Coord[]
@@ -154,11 +200,11 @@ function extent(g::Geometry)
     (minimum(first, ps), minimum(last, ps), maximum(first, ps), maximum(last, ps))
 end
 collect_points!(ps, g::Point) = isempty(g) ? ps : push!(ps, (g.x, g.y))
-collect_points!(ps, g::LineString) = append!(ps, g.coords)
+collect_points!(ps, g::Union{LineString,CircularString}) = append!(ps, g.coords)
 collect_points!(ps, g::Polygon) = (foreach(r -> append!(ps, r), g.rings); ps)
-collect_points!(ps, g::Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}) = (foreach(x -> collect_points!(ps, x), g.geoms); ps)
+collect_points!(ps, g::GeomParts) = (foreach(x -> collect_points!(ps, x), g.geoms); ps)
 collect_zs!(zs, g::Point) = g.z === nothing ? zs : push!(zs, g.z)
-collect_zs!(zs, g::LineString) = g.z === nothing ? zs : append!(zs, g.z)
+collect_zs!(zs, g::Union{LineString,CircularString}) = g.z === nothing ? zs : append!(zs, g.z)
 collect_zs!(zs, g::Polygon) = g.z === nothing ? zs : (foreach(r -> append!(zs, r), g.z); zs)
 collect_zs!(zs, g::Geometry) = (foreach(x -> collect_zs!(zs, x), g.geoms); zs)
 Base.hash(g::Geometry, h::UInt) = hash(ewkt(g), h)        # (the SRID too, as ==)
@@ -173,13 +219,13 @@ The same kind of geometry, with the same structure, dimensions (Z, M) and coordi
 matches a NaN. The SRIDs aren't compared.
 """
 equals_identical(a::Geometry, b::Geometry) = false
-equals_identical(a::G, b::G) where {G<:Union{Point,LineString,Polygon}} =
+equals_identical(a::G, b::G) where {G<:Union{Point,LineString,Polygon,CircularString}} =
     all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(G) if f !== :srid)
-equals_identical(a::G, b::G) where {G<:Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}} =
+equals_identical(a::G, b::G) where {G<:GeomParts} =
     length(a.geoms) == length(b.geoms) && all(equals_identical(x, y) for (x, y) in zip(a.geoms, b.geoms))
 with_srid(g::Point, s) = Point(g.x, g.y, g.z, g.m, Int(s))
 with_srid(g::G, s) where {G<:Geometry} = G((getfield(g, f) for f in fieldnames(G)[1:end-1])..., s)
-with_srid(g::G, s) where {G<:Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}} =
+with_srid(g::G, s) where {G<:GeomParts} =
     G(eltype(g.geoms)[with_srid(x, s) for x in g.geoms], Int(s))
 
 # --- WKT --------------------------------------------------------------------------------------------
@@ -188,7 +234,10 @@ fmtnum(x::Float64) = isinteger(x) && abs(x) < 1e15 ? string(Int(x)) : string(x)
 wkt_coords(cs, zs = nothing, ms = nothing) = join([fmtnum(c[1]) * " " * fmtnum(c[2]) * (zs === nothing ? "" : " " * fmtnum(zs[i])) *
                                                     (ms === nothing ? "" : " " * fmtnum(ms[i])) for (i, c) in enumerate(cs)], ", ")
 wkt_body(g::Point) = "(" * fmtnum(g.x) * " " * fmtnum(g.y) * (g.z === nothing ? "" : " " * fmtnum(g.z)) * (g.m === nothing ? "" : " " * fmtnum(g.m)) * ")"
-wkt_body(g::LineString) = "(" * wkt_coords(g.coords, g.z, g.m) * ")"
+wkt_body(g::Union{LineString,CircularString}) = "(" * wkt_coords(g.coords, g.z, g.m) * ")"
+# (a curve's plain lines and polygons are written bare, as PostGIS writes them: COMPOUNDCURVE((0 0, 1 1), CIRCULARSTRING(...)))
+curve_member_wkt(x) = x isa Union{LineString,Polygon} ? wkt_body(x) : wkt(x)
+wkt_body(g::Union{CompoundCurve,CurvePolygon,MultiCurve,MultiSurface}) = "(" * join([curve_member_wkt(x) for x in g.geoms], ", ") * ")"
 wkt_body(g::Polygon) = "(" * join(["(" * wkt_coords(r, g.z === nothing ? nothing : g.z[i], g.m === nothing ? nothing : g.m[i]) * ")" for (i, r) in enumerate(g.rings)], ", ") * ")"
 wkt_body(g::Union{MultiPoint,MultiLineString,MultiPolygon}) = "(" * join([wkt_body(x) for x in g.geoms], ", ") * ")"
 wkt_body(g::GeometryCollection) = "(" * join([wkt(x) for x in g.geoms], ", ") * ")"
@@ -244,6 +293,11 @@ function parse_wkt(s::AbstractString; srid::Integer = 4326)
             typ == "POINT" && return Point(NaN, NaN, ez ? NaN : nothing, em ? NaN : nothing, srid)
             typ == "LINESTRING" && return LineString(Coord[], ez ? Float64[] : nothing, em ? Float64[] : nothing, srid)
             typ == "POLYGON" && return Polygon(Vector{Coord}[], ez ? Vector{Float64}[] : nothing, em ? Vector{Float64}[] : nothing, srid)
+            typ == "CIRCULARSTRING" && return CircularString(Coord[], ez ? Float64[] : nothing, em ? Float64[] : nothing, srid)
+            typ == "COMPOUNDCURVE" && return CompoundCurve(Geometry[], srid)
+            typ == "CURVEPOLYGON" && return CurvePolygon(Geometry[], srid)
+            typ == "MULTICURVE" && return MultiCurve(Geometry[], srid)
+            typ == "MULTISURFACE" && return MultiSurface(Geometry[], srid)
             typ == "MULTIPOINT" && return MultiPoint(Point[], srid)
             typ == "MULTILINESTRING" && return MultiLineString(LineString[], srid)
             typ == "MULTIPOLYGON" && return MultiPolygon(Polygon[], srid)
@@ -251,6 +305,18 @@ function parse_wkt(s::AbstractString; srid::Integer = 4326)
         end
         typ == "POINT" && (c = (expect("("); p = pt(); expect(")"); p); return Point(c[1], c[2], c[3], c[4], srid))
         typ == "LINESTRING" && return line(coords())
+        typ == "CIRCULARSTRING" && (c = coords(); return CircularString(c[1], c[2], c[3], srid))
+        if typ in ("COMPOUNDCURVE", "CURVEPOLYGON", "MULTICURVE", "MULTISURFACE")
+            # members: bare "(...)" plain lines (polygons in a MULTISURFACE), else typed curves
+            member = () -> peek() == "(" ? (typ == "MULTISURFACE" ? poly(rings()) : line(coords())) :
+                           (saved = mflag[]; g = geom(); mflag[] = saved; g)
+            expect("(")
+            gs = Geometry[member()]
+            while peek() == ","; next(); push!(gs, member()); end
+            expect(")")
+            T = typ == "COMPOUNDCURVE" ? CompoundCurve : typ == "CURVEPOLYGON" ? CurvePolygon : typ == "MULTICURVE" ? MultiCurve : MultiSurface
+            return T(gs, srid)
+        end
         typ == "POLYGON" && return poly(rings())
         if typ == "MULTIPOINT"
             expect("(")
@@ -305,8 +371,13 @@ function read_geom(io, srid)
     base == 2 && (c = pts(); return LineString(c[1], c[2], c[3], srid))
     base == 3 && (rs = [pts() for _ in 1:rd(UInt32)]; return Polygon([r[1] for r in rs], hasz ? Vector{Float64}[r[2] for r in rs] : nothing,
                                                                      hasm ? Vector{Float64}[r[3] for r in rs] : nothing, srid))
-    base in (4, 5, 6, 7) || throw(ArgumentError("unsupported WKB geometry type $base"))
+    base == 8 && (c = pts(); return CircularString(c[1], c[2], c[3], srid))
+    base in (4, 5, 6, 7, 9, 10, 11, 12) || throw(ArgumentError("unsupported WKB geometry type $base"))
     parts = [read_geom(io, srid) for _ in 1:rd(UInt32)]
+    base == 9 && return CompoundCurve(Geometry[with_srid(p, srid) for p in parts], srid)
+    base == 10 && return CurvePolygon(Geometry[with_srid(p, srid) for p in parts], srid)
+    base == 11 && return MultiCurve(Geometry[with_srid(p, srid) for p in parts], srid)
+    base == 12 && return MultiSurface(Geometry[with_srid(p, srid) for p in parts], srid)
     base == 7 && return GeometryCollection(Geometry[with_srid(p, srid) for p in parts], srid)
     base == 4 && return MultiPoint(Point[with_srid(p, srid) for p in parts], srid)
     base == 5 && return MultiLineString(LineString[with_srid(p, srid) for p in parts], srid)
@@ -322,6 +393,11 @@ wkb_type(::MultiPoint) = 4
 wkb_type(::MultiLineString) = 5
 wkb_type(::MultiPolygon) = 6
 wkb_type(::GeometryCollection) = 7
+wkb_type(::CircularString) = 8
+wkb_type(::CompoundCurve) = 9
+wkb_type(::CurvePolygon) = 10
+wkb_type(::MultiCurve) = 11
+wkb_type(::MultiSurface) = 12
 function write_wkb(io, g::Geometry, with_srid::Bool)
     write(io, 0x01)                                               # little-endian (NDR)
     write(io, htol(UInt32(wkb_type(g)) | (with_srid ? 0x20000000 : 0x00000000) | (hasz(g) ? 0x80000000 : 0x00000000) |
@@ -338,10 +414,10 @@ function wkb_pts(io, cs, zs = nothing, ms = nothing)
     end
 end
 write_wkb_body(io, g::Point) = (write(io, htol(g.x)); write(io, htol(g.y)); g.z === nothing || write(io, htol(g.z)); g.m === nothing || write(io, htol(g.m)))
-write_wkb_body(io, g::LineString) = wkb_pts(io, g.coords, g.z, g.m)
+write_wkb_body(io, g::Union{LineString,CircularString}) = wkb_pts(io, g.coords, g.z, g.m)
 write_wkb_body(io, g::Polygon) = (write(io, htol(UInt32(length(g.rings))));
     foreach(i -> wkb_pts(io, g.rings[i], g.z === nothing ? nothing : g.z[i], g.m === nothing ? nothing : g.m[i]), eachindex(g.rings)))
-write_wkb_body(io, g::Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}) =
+write_wkb_body(io, g::GeomParts) =
     (write(io, htol(UInt32(length(g.geoms)))); foreach(x -> write_wkb(io, x, false), g.geoms))
 "Well-known binary (little-endian, no SRID): Django's `geom.wkb`."
 wkb(g::Geometry) = (io = IOBuffer(); write_wkb(io, g, false); take!(io))

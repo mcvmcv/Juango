@@ -63,7 +63,8 @@ Base.show(io::IO, t::OGRGeomType) = print(io, "<OGRGeomType: ", t.name, ">")
 to_multi(t::OGRGeomType) = startswith(t.name, "Point") || startswith(t.name, "LineString") || startswith(t.name, "Polygon") ?
     OGRGeomType(t.num + 3) : t
 
-const OGR_KIND_NUM = Dict(Point => 1, LineString => 2, Polygon => 3, MultiPoint => 4, MultiLineString => 5, MultiPolygon => 6, GeometryCollection => 7)
+const OGR_KIND_NUM = Dict(Point => 1, LineString => 2, Polygon => 3, MultiPoint => 4, MultiLineString => 5, MultiPolygon => 6, GeometryCollection => 7,
+                          CircularString => 8, CompoundCurve => 9, CurvePolygon => 10, MultiCurve => 11, MultiSurface => 12)
 "A geometry's OGR type (Django's `OGRGeometry.geom_type`): Point25D for 3D, PointM, PointZM with measures."
 function ogr_geom_type(g::Geometry)
     k = ogr_kind_num(g)
@@ -72,9 +73,9 @@ function ogr_geom_type(g::Geometry)
 end
 ogr_kind_num(g::Geometry) = OGR_KIND_NUM[typeof(g)]
 # (an empty geometry keeps its dimensions; a collection has them when its members do)
-ogr_hasz(g::Union{Point,LineString,Polygon}) = g.z !== nothing
+ogr_hasz(g::Union{Point,LineString,Polygon,CircularString}) = g.z !== nothing
 ogr_hasz(g::Geometry) = hasz(g)
-ogr_hasm(g::Union{Point,LineString,Polygon}) = g.m !== nothing
+ogr_hasm(g::Union{Point,LineString,Polygon,CircularString}) = g.m !== nothing
 ogr_hasm(g::Geometry) = hasm(g)
 
 # --- GDAL's WKT and WKB ---------------------------------------------------------------------------------------------
@@ -85,7 +86,9 @@ function ogr_coords(cs, zs, ms)
           for (i, c) in enumerate(cs)], ",")
 end
 ogr_wkt_body(g::Point) = "(" * ogr_coords([(g.x, g.y)], g.z === nothing ? nothing : [g.z], g.m === nothing ? nothing : [g.m]) * ")"
-ogr_wkt_body(g::LineString) = "(" * ogr_coords(g.coords, g.z, g.m) * ")"
+ogr_wkt_body(g::Union{LineString,CircularString}) = "(" * ogr_coords(g.coords, g.z, g.m) * ")"
+ogr_wkt_body(g::Union{CompoundCurve,CurvePolygon,MultiCurve,MultiSurface}) =
+    "(" * join([x isa Union{LineString,Polygon} ? ogr_wkt_body(x) : ogr_wkt(x) for x in g.geoms], ",") * ")"
 ogr_wkt_body(g::Polygon) = "(" * join(["(" * ogr_coords(r, g.z === nothing ? nothing : g.z[i], g.m === nothing ? nothing : g.m[i]) * ")" for (i, r) in enumerate(g.rings)], ",") * ")"
 ogr_wkt_body(g::MultiPoint) = "(" * join([ogr_coords([(p.x, p.y)], p.z === nothing ? nothing : [p.z], p.m === nothing ? nothing : [p.m]) for p in g.geoms], ",") * ")"
 ogr_wkt_body(g::Union{MultiLineString,MultiPolygon}) = "(" * join([ogr_wkt_body(x) for x in g.geoms], ",") * ")"
@@ -97,7 +100,7 @@ The geometry as GDAL writes WKT (Django's `OGRGeometry.wkt`): no space after com
 (`POINT (1 2 3)`), `M` and `ZM` tags with measures.
 """
 function ogr_wkt(g::Geometry)
-    tag = ogr_hasm(g) ? (ogr_hasz(g) ? " ZM" : " M") : ""
+    tag = ogr_hasm(g) ? (ogr_hasz(g) ? " ZM" : " M") : ogr_hasz(g) && ogr_kind_num(g) > 7 ? " Z" : ""   # (curves: ISO's Z tag)
     isempty(g) && return geom_type(g) * (ogr_hasz(g) && !ogr_hasm(g) ? " Z" : tag) * " EMPTY"
     geom_type(g) * tag * " " * ogr_wkt_body(g)
 end
@@ -107,8 +110,8 @@ ogr_ewkt(g::Geometry) = g.srid == 0 ? ogr_wkt(g) : "SRID=$(g.srid);" * ogr_wkt(g
 function ogr_write_wkb(io, g::Geometry)
     write(io, 0x01)
     k, z, m = ogr_kind_num(g), ogr_hasz(g), ogr_hasm(g)
-    write(io, htol(m ? UInt32((z ? 3000 : 2000) + k) : UInt32(k) | (z ? 0x80000000 : 0x00000000)))
-    if g isa Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}
+    write(io, htol(m ? UInt32((z ? 3000 : 2000) + k) : z && k > 7 ? UInt32(1000 + k) : UInt32(k) | (z ? 0x80000000 : 0x00000000)))
+    if g isa GeomParts
         write(io, htol(UInt32(length(g.geoms))))
         foreach(x -> ogr_write_wkb(io, x), g.geoms)
     else
@@ -285,3 +288,129 @@ function geojson_check_crs(d)
     end
     nothing
 end
+
+# --- curves: as lines, and back -------------------------------------------------------------------------------------
+
+"The points of the arc through a, b and c, in steps of at most `step` degrees (GDAL's default 4°): straight if they're in a line."
+function arc_points(a, b, c, za, zb, zc, step)
+    if a == c && a != b                                          # a whole circle, a-b its diameter (as PostGIS's)
+        ux, uy = (a[1] + b[1]) / 2, (a[2] + b[2]) / 2
+        r, t0 = hypot(a[1] - ux, a[2] - uy), atan(a[2] - uy, a[1] - ux)
+        n = max(4, ceil(Int, 360 / step))
+        ps = [(ux + r * cos(t0 + 2π * k / n), uy + r * sin(t0 + 2π * k / n)) for k in 0:n]
+        ps[1] = ps[end] = a
+        return (ps, za === nothing ? nothing : [k / n <= 0.5 ? za + (zb - za) * 2k / n : zb + (zc - zb) * (2k / n - 1) for k in 0:n])
+    end
+    d = 2 * (a[1] * (b[2] - c[2]) + b[1] * (c[2] - a[2]) + c[1] * (a[2] - b[2]))
+    abs(d) < 1e-12 * max(1.0, abs(a[1]) + abs(a[2])) && return ([a, c], za === nothing ? nothing : [za, zc])
+    ux = ((a[1]^2 + a[2]^2) * (b[2] - c[2]) + (b[1]^2 + b[2]^2) * (c[2] - a[2]) + (c[1]^2 + c[2]^2) * (a[2] - b[2])) / d
+    uy = ((a[1]^2 + a[2]^2) * (c[1] - b[1]) + (b[1]^2 + b[2]^2) * (a[1] - c[1]) + (c[1]^2 + c[2]^2) * (b[1] - a[1])) / d
+    r = hypot(a[1] - ux, a[2] - uy)
+    t0, t1, t2 = atan(a[2] - uy, a[1] - ux), atan(b[2] - uy, b[1] - ux), atan(c[2] - uy, c[1] - ux)
+    ccw = cross(a, b, c) > 0                                     # (which way round, by the middle point)
+    sweep(x, y) = ccw ? mod(y - x, 2π) : -mod(x - y, 2π)
+    total = sweep(t0, t2)
+    n = max(2, ceil(Int, abs(total) / deg2rad(step)))
+    ps = [(ux + r * cos(t0 + total * k / n), uy + r * sin(t0 + total * k / n)) for k in 0:n]
+    ps[1], ps[end] = a, c
+    zs = za === nothing ? nothing : begin
+        f1 = sweep(t0, t1) / total
+        [k / n <= f1 ? za + (zb - za) * (k / n) / f1 : zb + (zc - zb) * (k / n - f1) / (1 - f1) for k in 0:n]
+    end
+    (ps, zs)
+end
+function linear_coords(g::CircularString, step)
+    cs, zs = Coord[], g.z === nothing ? nothing : Float64[]
+    for i in 1:2:length(g.coords)-2
+        ps, pz = arc_points(g.coords[i], g.coords[i+1], g.coords[i+2], (g.z === nothing ? (nothing, nothing, nothing) : (g.z[i], g.z[i+1], g.z[i+2]))..., step)
+        append!(cs, isempty(cs) ? ps : ps[2:end])
+        zs === nothing || append!(zs, isempty(zs) ? pz : pz[2:end])
+    end
+    cs, zs
+end
+linear_coords(g::LineString, step) = (g.coords, g.z)
+function linear_coords(g::CompoundCurve, step)
+    cs, zs = Coord[], nothing
+    for x in g.geoms
+        c, z = linear_coords(x, step)
+        z !== nothing && zs === nothing && (zs = Float64[])
+        append!(cs, isempty(cs) ? c : c[2:end])
+        zs === nothing || z === nothing || append!(zs, length(zs) == 0 ? z : z[2:end])
+    end
+    cs, zs
+end
+"""
+    get_linear_geometry(g; step = 4)
+
+The geometry with its arcs as lines (Django's `OGRGeometry.get_linear_geometry`, GDAL's `getLinearGeometry`): a
+CircularString or CompoundCurve becomes a LineString, a CurvePolygon a Polygon, a MultiCurve a MultiLineString, a
+MultiSurface a MultiPolygon, each arc in steps of at most `step` degrees. Geometries without curves come back as they are.
+"""
+get_linear_geometry(g::Geometry; step::Real = 4) = g
+get_linear_geometry(g::Union{CircularString,CompoundCurve}; step::Real = 4) = (c = linear_coords(g, step); LineString(c[1], c[2], g.srid))
+function get_linear_geometry(g::CurvePolygon; step::Real = 4)
+    rs = [linear_coords(r, step) for r in g.geoms]
+    Polygon([r[1] for r in rs], all(r -> r[2] !== nothing, rs) && !isempty(rs) ? Vector{Float64}[r[2] for r in rs] : nothing, g.srid)
+end
+get_linear_geometry(g::MultiCurve; step::Real = 4) = MultiLineString(LineString[get_linear_geometry(x; step) for x in g.geoms], g.srid)
+get_linear_geometry(g::MultiSurface; step::Real = 4) = MultiPolygon(Polygon[get_linear_geometry(x; step) for x in g.geoms], g.srid)
+get_linear_geometry(g::GeometryCollection; step::Real = 4) = GeometryCollection(Geometry[get_linear_geometry(x; step) for x in g.geoms], g.srid)
+
+"The circle through three points: centre and radius (nothing when they're in a line)."
+function circle3(a, b, c)
+    d = 2 * (a[1] * (b[2] - c[2]) + b[1] * (c[2] - a[2]) + c[1] * (a[2] - b[2]))
+    abs(d) < 1e-12 * max(1.0, hypot(b[1] - a[1], b[2] - a[2])^2) && return nothing
+    ux = ((a[1]^2 + a[2]^2) * (b[2] - c[2]) + (b[1]^2 + b[2]^2) * (c[2] - a[2]) + (c[1]^2 + c[2]^2) * (a[2] - b[2])) / d
+    uy = ((a[1]^2 + a[2]^2) * (c[1] - b[1]) + (b[1]^2 + b[2]^2) * (a[1] - c[1]) + (c[1]^2 + c[2]^2) * (b[1] - a[1])) / d
+    ((ux, uy), hypot(a[1] - ux, a[2] - uy))
+end
+"""
+    get_curve_geometry(g)
+
+The geometry with runs of points along circular arcs as arcs (Django's `OGRGeometry.get_curve_geometry`, GDAL's
+`getCurveGeometry`): a LineString whose points (five or more, at even angles) lie on a circle becomes a CircularString
+through its first, middle and last; arcs between straight parts make a CompoundCurve; a Polygon's rings likewise
+(a CurvePolygon). Geometries without such runs come back as they are.
+"""
+get_curve_geometry(g::Geometry) = g
+function get_curve_geometry(g::LineString)
+    cs = g.coords
+    n = length(cs)
+    parts = Geometry[]
+    run = Int[]                                          # (indexes of a straight stretch not yet written)
+    flush_line!(k) = (length(run) >= 1 && run[end] != k && push!(run, k); length(run) >= 2 && push!(parts, LineString(cs[run], nothing, g.srid)); empty!(run))
+    i = 1
+    while i <= n
+        j = i
+        if i + 4 <= n && (circ = circle3(cs[i], cs[i+1], cs[i+2])) !== nothing
+            (u, r), turn = circ, sign(cross(cs[i], cs[i+1], cs[i+2]))
+            ang(p, q) = abs(rem2pi(atan(q[2] - u[2], q[1] - u[1]) - atan(p[2] - u[2], p[1] - u[1]), RoundNearest))
+            step = ang(cs[i], cs[i+1])
+            j = i + 1
+            while j + 1 <= n && abs(hypot(cs[j+1][1] - u[1], cs[j+1][2] - u[2]) - r) <= 1e-6 * r &&
+                  sign(cross(cs[j-1], cs[j], cs[j+1])) == turn && abs(ang(cs[j], cs[j+1]) - step) <= 1e-3 * step + 1e-9
+                j += 1
+            end
+        end
+        if j - i + 1 >= 5
+            flush_line!(i)
+            push!(parts, CircularString([cs[i], cs[(i + j) ÷ 2], cs[j]], nothing, g.srid))
+            i = j
+            i == n && break
+            push!(run, i)
+            i += 1
+        else
+            push!(run, i)
+            i += 1
+        end
+    end
+    flush_line!(n)
+    any(p -> p isa CircularString, parts) || return g
+    length(parts) == 1 ? parts[1] : CompoundCurve(parts, g.srid)
+end
+function get_curve_geometry(g::Polygon)
+    rs = Geometry[get_curve_geometry(LineString(r, nothing, g.srid)) for r in g.rings]
+    any(has_curve, rs) ? CurvePolygon(rs, g.srid) : g
+end
+"GeoJSON has no curves: a curved geometry's GeoJSON is its linear one's (as GDAL writes it)."
+geojson(g::Union{CircularString,CompoundCurve,CurvePolygon,MultiCurve,MultiSurface}) = geojson(get_linear_geometry(g))
