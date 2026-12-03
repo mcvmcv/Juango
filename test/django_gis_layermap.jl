@@ -1,8 +1,9 @@
 # Django's gis_tests layermap/tests.py (LayerMapTest), gdal_tests/test_ds.py (DataSourceTest) and the ogrinspect
-# tests of inspectapp/tests.py, ported (#308). The data files in gis_data/ are Django's (tests/gis_tests/data).
+# tests of inspectapp/tests.py, ported (#308). The data files in gis_data/ are Django's (tests/gis_tests/data), but
+# gpkg/poly_golden.gpkg, GDAL's (autotest/ogr/data/gpkg, MIT).
 # julia --project=test test/django_gis_layermap.jl   (LayerMapTest needs JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
-# Juango reads shapefiles, GeoJSON, CSV and VRT in plain Julia rather than through GDAL, so:
+# Juango reads shapefiles, GeoJSON, CSV, VRT and GeoPackages in plain Julia rather than through GDAL, so:
 # - layers and features are indexed from 1 (Julia's arrays); `feat.fid` is OGR's, from 0. `feat["Name"]` is the
 #   value (Django's `feat["Name"].value`); `ogr_field(feat, name)` is the field's definition.
 # - an index out of range is a BoundsError, an unknown name a KeyError (Django's IndexError), a bad encoding or
@@ -178,6 +179,54 @@ const LM_DS_LIST = [
         @test_throws DataSourceError DataSource(joinpath(dir, "bad.vrt"))
         write(joinpath(dir, "bad2.vrt"), """<OGRVRTDataSource><OGRVRTLayer name="x"><SrcDataSource relativeToVRT="1">places.csv</SrcDataSource><Field name="a" src="nope"/></OGRVRTLayer></OGRVRTDataSource>""")
         @test_throws DataSourceError DataSource(joinpath(dir, "bad2.vrt"))
+    end
+    # (Juango's own) GeoPackages: GDAL's poly_golden.gpkg (its poly.shp, in EPSG:27700)
+    gp = DataSource(joinpath(LM_DATA, "gpkg", "poly_golden.gpkg"))
+    poly = gp[1]
+    @test gp.driver == "GPKG" && length(gp) == 1 && poly.name == "poly" && gp["poly"] === poly && poly.geom_type == "POLYGON" && !poly.hasz
+    @test poly.srid == 27700 && startswith(poly.srs_wkt, "PROJCS[\"OSGB36 / British National Grid\"") && length(poly) == 10 && [f.fid for f in poly] == 1:10
+    @test field_names(poly) == ["AREA", "EAS_ID", "PRFEDEA"] && field_types(poly) == [:OFTReal, :OFTInteger64, :OFTString] && poly.fields[3].width == 16
+    @test get_fields(poly, "EAS_ID") == [168, 179, 171, 173, 172, 169, 166, 158, 165, 170] && poly[9]["AREA"] == -596610.313 && poly[1]["PRFEDEA"] == "35043411"
+    @test extent(poly[1].geom) == (479647.0, 4764856.5, 480389.6875, 4765610.5) && poly[1].geom.srid == 27700
+    @test all(isapprox.(extent(poly), (478315.53125, 4762880.5, 481645.3125, 4765610.5)))
+    # a GeoPackage written here: header flags (big-endian header, no envelope; an xy envelope), a 3D point, NULL geometries,
+    # BOOLEAN/INT/DATE/DATETIME/BLOB columns, an attributes table, a table without an srs
+    mktempdir() do dir
+        path = joinpath(dir, "t.gpkg")
+        db = Juango.SQLite.DB(path)
+        ex(sql, ps = ()) = Juango.DBInterface.execute(db, sql, collect(Any, ps))
+        ex("CREATE TABLE gpkg_spatial_ref_sys (srs_name TEXT, srs_id INTEGER PRIMARY KEY, organization TEXT, organization_coordsys_id INTEGER, definition TEXT, description TEXT)")
+        ex("INSERT INTO gpkg_spatial_ref_sys VALUES ('WGS 84', 4326, 'EPSG', 4326, 'GEOGCS[\"WGS 84\"]', NULL), ('u', 0, 'NONE', 0, 'undefined', NULL)")
+        ex("CREATE TABLE gpkg_contents (table_name TEXT PRIMARY KEY, data_type TEXT, identifier TEXT, srs_id INTEGER)")
+        ex("CREATE TABLE gpkg_geometry_columns (table_name TEXT, column_name TEXT, geometry_type_name TEXT, srs_id INTEGER, z TINYINT, m TINYINT)")
+        ex("INSERT INTO gpkg_contents VALUES ('sites', 'features', 'sites', 4326), ('notes', 'attributes', 'notes', NULL), ('lines', 'features', 'lines', 0)")
+        ex("INSERT INTO gpkg_geometry_columns VALUES ('sites', 'shape', 'POINT', 4326, 1, 0), ('lines', 'geom', 'GEOMETRY', 0, 0, 0)")
+        ex("CREATE TABLE sites (id INTEGER PRIMARY KEY AUTOINCREMENT, shape POINT, ok BOOLEAN, n INT, day DATE, at DATETIME, raw BLOB, label TEXT)")
+        pz = UInt8[0x01; reinterpret(UInt8, [htol(UInt32(1001))]); reinterpret(UInt8, htol.([1.5, 2.5, 3.5]))]
+        bighdr = UInt8[0x47, 0x50, 0x00, 0x00, reinterpret(UInt8, [hton(Int32(4326))])...]        # flags 0: big-endian header, no envelope
+        ex("INSERT INTO sites VALUES (5, ?, 1, 42, '2024-02-29', '2024-02-29T10:20:30.500Z', ?, 'a')", (vcat(bighdr, pz), UInt8[1, 2, 3]))
+        ex("INSERT INTO sites VALUES (8, NULL, 0, NULL, NULL, NULL, NULL, NULL)")
+        ex("CREATE TABLE notes (fid INTEGER PRIMARY KEY, body TEXT)")
+        ex("INSERT INTO notes VALUES (1, 'hello')")
+        ex("CREATE TABLE lines (fid INTEGER PRIMARY KEY, geom GEOMETRY)")
+        ls = UInt8[0x01; reinterpret(UInt8, [htol(UInt32(2)), htol(UInt32(2))]); reinterpret(UInt8, htol.([0.0, 0.0, 3.0, 4.0]))]
+        envhdr = UInt8[0x47, 0x50, 0x00, 0x03, reinterpret(UInt8, [htol(Int32(0))])..., reinterpret(UInt8, htol.([0.0, 3.0, 0.0, 4.0]))...]   # LE, xy envelope
+        ex("INSERT INTO lines VALUES (1, ?)", (vcat(envhdr, ls),))
+        Juango.DBInterface.close!(db)
+        g = DataSource(path)
+        @test [l.name for l in g] == ["sites", "notes", "lines"]
+        s = g["sites"]
+        @test s.geom_type == "POINT" && s.hasz && s.srid == 4326 && field_names(s) == ["ok", "n", "day", "at", "raw", "label"]
+        @test field_types(s) == [:OFTInteger, :OFTInteger, :OFTDate, :OFTDateTime, :OFTBinary, :OFTString]
+        @test [f.fid for f in s] == [5, 8] && s[1].geom == Point(1.5, 2.5, 3.5; srid = 4326) && s[2].geom === nothing
+        @test s[1]["ok"] === true && s[2]["ok"] === false && s[1]["n"] == 42 && s[1]["day"] == Date(2024, 2, 29)
+        @test s[1]["at"] == DateTime(2024, 2, 29, 10, 20, 30, 500) && s[1]["raw"] == UInt8[1, 2, 3] && s[2]["label"] === nothing
+        n = g["notes"]
+        @test n.geom_type == "NONE" && n.srid === nothing && n[1]["body"] == "hello" && n[1].geom === nothing
+        l = g["lines"]
+        @test l.geom_type == "UNKNOWN" && l.srid === nothing && l[1].geom == LineString([(0.0, 0.0), (3.0, 4.0)]; srid = 0)
+        write(joinpath(dir, "plain.gpkg"), "not a database")
+        @test_throws DataSourceError DataSource(joinpath(dir, "plain.gpkg"))
     end
 end
 

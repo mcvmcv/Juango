@@ -1,4 +1,4 @@
-# GIS: reading vector data (shapefiles, GeoJSON, CSV, VRT) and importing it into models, without GDAL ---------------
+# GIS: reading vector data (shapefiles, GeoJSON, CSV, VRT, GeoPackage) and importing it into models, without GDAL ---------------
 #
 #     ds = DataSource("data/cities.shp")                     # Django's gdal.DataSource: layers of features
 #     layer = ds[1]; length(layer); field_names(layer); geom_type(layer); layer.srid
@@ -9,11 +9,12 @@
 #
 # Django reads these through GDAL/OGR. Juango reads the formats people hand around in plain Julia: an ESRI
 # shapefile (.shp with its .dbf attributes and .prj projection; a .dbf alone is a layer without geometries),
-# GeoJSON, CSV (GDAL's CSV driver: text fields, a WKT column) and OGR's virtual format (.vrt: layers over those
-# files, with PointFromColumns, WKT, WKB or the source's geometries). The field types are OGR's (:OFTInteger,
-# :OFTInteger64, :OFTReal, :OFTString, :OFTDate, :OFTDateTime, :OFTTime), with GDAL's rules for a .dbf's numeric
-# fields. Layers and features are
-# indexed from 1, as Julia's arrays; a feature's `fid` is OGR's (from 0 in shapefiles and GeoJSON, 1 in CSV).
+# GeoJSON, CSV (GDAL's CSV driver: text fields, a WKT column), GeoPackage (.gpkg, a SQLite database of feature
+# tables) and OGR's virtual format (.vrt: layers over those files, with PointFromColumns, WKT, WKB or the source's
+# geometries). The field types are OGR's (:OFTInteger, :OFTInteger64, :OFTReal, :OFTString, :OFTDate,
+# :OFTDateTime, :OFTTime, :OFTBinary), with GDAL's rules for a .dbf's numeric fields. Layers and features are
+# indexed from 1, as Julia's arrays; a feature's `fid` is OGR's (from 0 in shapefiles and GeoJSON, 1 in CSV, the
+# fid column's in a GeoPackage).
 
 "An error reading a data source (Django's `GDALException`): a missing or unreadable file, an unknown field."
 struct DataSourceError <: Exception
@@ -57,9 +58,9 @@ end
 """
     DataSource(path; encoding = "utf-8")
 
-A shapefile (`.shp`, or a `.dbf` alone), a GeoJSON file (`.geojson`, `.json`), a CSV file or a `.vrt` (OGR's virtual
-format, over those), as Django's `gdal.DataSource`: `ds.name` (the path), `ds.driver` (\"ESRI Shapefile\", \"GeoJSON\",
-\"CSV\" or \"OGR_VRT\"), `length(ds)` layers, `ds[1]` or
+A shapefile (`.shp`, or a `.dbf` alone), a GeoJSON file (`.geojson`, `.json`), a CSV file, a GeoPackage (`.gpkg`) or a
+`.vrt` (OGR's virtual format, over those), as Django's `gdal.DataSource`: `ds.name` (the path), `ds.driver` (\"ESRI
+Shapefile\", \"GeoJSON\", \"CSV\", \"GPKG\" or \"OGR_VRT\"), `length(ds)` layers, `ds[1]` or
 `ds[\"name\"]`. A shapefile's text fields are decoded with `encoding` (\"utf-8\", \"latin-1\", \"cp1252\", \"ascii\").
 """
 struct DataSource
@@ -158,7 +159,8 @@ function DataSource(path::AbstractString; encoding::AbstractString = "utf-8")
     ext in (".geojson", ".json") && return DataSource(String(path), "GeoJSON", [read_geojson_layer(path)], String(encoding))
     ext == ".csv" && return DataSource(String(path), "CSV", [read_csv_layer(path)], String(encoding))
     ext == ".vrt" && return DataSource(String(path), "OGR_VRT", read_vrt(path, encoding), String(encoding))
-    throw(DataSourceError("Could not open the datasource at '$path' (Juango reads shapefiles, GeoJSON, CSV and VRT)"))
+    ext == ".gpkg" && return DataSource(String(path), "GPKG", read_gpkg(path), String(encoding))
+    throw(DataSourceError("Could not open the datasource at '$path' (Juango reads shapefiles, GeoJSON, CSV, VRT and GeoPackages)"))
 end
 
 # --- text encodings of a .dbf -----------------------------------------------------------------------
@@ -588,6 +590,107 @@ function read_vrt(path, encoding)
     end
     isempty(layers) && throw(DataSourceError("'$path' has no OGRVRTLayer"))
     layers
+end
+
+# --- GeoPackage ---------------------------------------------------------------------------------------
+
+"OGR's type and width for a GeoPackage column's declared type (GDAL's GPKG driver)."
+function gpkg_field_type(decl::AbstractString)
+    t = uppercase(strip(decl))
+    m = match(r"^(TEXT|BLOB)\s*\((\d+)\)$", t)
+    m !== nothing && return (m[1] == "TEXT" ? :OFTString : :OFTBinary, parse(Int, m[2]))
+    t == "INTEGER" && return (:OFTInteger64, 0)
+    t in ("INT", "MEDIUMINT", "SMALLINT", "TINYINT", "BOOLEAN") && return (:OFTInteger, 0)
+    t in ("FLOAT", "DOUBLE", "REAL") && return (:OFTReal, 0)
+    t == "DATE" && return (:OFTDate, 0)
+    t == "DATETIME" && return (:OFTDateTime, 0)
+    t == "BLOB" && return (:OFTBinary, 0)
+    (:OFTString, 0)
+end
+function gpkg_value(t::Symbol, decl::AbstractString, v)
+    v === nothing && return nothing
+    uppercase(strip(decl)) == "BOOLEAN" && v isa Integer && return v != 0
+    t === :OFTReal && v isa Real && return Float64(v)
+    t in (:OFTInteger, :OFTInteger64) && v isa Real && return v isa Integer ? Int(v) : trunc(Int, v)
+    t === :OFTBinary && return v isa AbstractVector{UInt8} ? Vector{UInt8}(v) : v
+    v isa AbstractString ? ogr_text_value(t, v) : v
+end
+
+"A GeoPackage geometry blob (a GP header, its envelope, then WKB) as a Geometry; nothing for NULL."
+function gpkg_geometry(blob, srid)
+    blob === nothing && return nothing
+    b = blob isa AbstractString ? Vector{UInt8}(codeunits(blob)) : Vector{UInt8}(blob)
+    length(b) >= 8 && b[1] == 0x47 && b[2] == 0x50 || throw(DataSourceError("not a GeoPackage geometry (no GP header)"))
+    flags = b[4]
+    env = (flags >> 1) & 0x07
+    env <= 4 || throw(DataSourceError("bad GeoPackage envelope type $env"))
+    off = 8 + (0, 32, 48, 48, 64)[env + 1]
+    parse_wkb(@view(b[off+1:end]); srid = something(srid, 0))
+end
+
+"""
+A GeoPackage (`.gpkg`, a SQLite database, GDAL's GPKG driver): one layer for each table of `gpkg_contents`
+(features, and attributes tables without geometries), with its fid column, its other columns as fields, and its
+geometries from the GP blobs; a layer's srid is its `gpkg_spatial_ref_sys` row's EPSG code.
+"""
+function read_gpkg(path)
+    db = try
+        SQLite.DB(path)
+    catch e
+        throw(DataSourceError("Could not open '$path' as a GeoPackage: $(sprint(showerror, e))"))
+    end
+    q(sql, params = Any[]) = sqlite_run(db, sql, params, true)
+    try
+        contents = try
+            q("SELECT table_name, data_type, srs_id FROM gpkg_contents WHERE data_type IN ('features', 'attributes') ORDER BY rowid")
+        catch e
+            throw(DataSourceError("'$path' isn't a GeoPackage (no gpkg_contents table)"))
+        end
+        layers = Layer[]
+        for c in contents
+            tname = String(c[:table_name])
+            gc = c[:data_type] == "features" ?
+                 q("SELECT column_name, geometry_type_name, srs_id, z FROM gpkg_geometry_columns WHERE table_name = ?", Any[tname]) : Dict{Symbol,Any}[]
+            gcol = isempty(gc) ? nothing : String(gc[1][:column_name])
+            srs_id = isempty(gc) ? c[:srs_id] : gc[1][:srs_id]
+            wkt, srid = nothing, nothing
+            if srs_id !== nothing && srs_id > 0
+                srs = q("SELECT organization, organization_coordsys_id, definition FROM gpkg_spatial_ref_sys WHERE srs_id = ?", Any[srs_id])
+                if !isempty(srs)
+                    d = srs[1][:definition]
+                    wkt = d isa AbstractString && d != "undefined" ? String(d) : nothing
+                    srid = uppercase(string(srs[1][:organization])) == "EPSG" ? Int(srs[1][:organization_coordsys_id]) :
+                           wkt === nothing ? nothing : identify_srid(wkt)
+                end
+            end
+            cols = q("SELECT name, type, pk FROM pragma_table_info(?) ORDER BY cid", Any[tname])
+            pk = findfirst(r -> r[:pk] == 1 && uppercase(string(r[:type])) == "INTEGER", cols)
+            fidcol = pk === nothing ? nothing : String(cols[pk][:name])
+            fcols = [r for r in cols if String(r[:name]) != something(fidcol, "") && String(r[:name]) != something(gcol, "")]
+            decls = String[string(r[:type]) for r in fcols]
+            defs = OGRFieldDef[(tw = gpkg_field_type(d); OGRFieldDef(String(r[:name]), tw[1], tw[2], 0)) for (r, d) in zip(fcols, decls)]
+            qi(n) = "\"" * replace(n, "\"" => "\"\"") * "\""
+            sel = join([qi(something(fidcol, "rowid")); (gcol === nothing ? String[] : [qi(gcol)]); [qi(d.name) for d in defs]], ", ")
+            rows = DBInterface.execute(db, "SELECT $sel FROM $(qi(tname)) ORDER BY $(qi(something(fidcol, "rowid")))")
+            feats = Feature[]
+            for r in rows
+                vs = Any[(v = getproperty(r, n); v === missing ? nothing : v) for n in propertynames(r)]
+                g = gcol === nothing ? nothing : gpkg_geometry(vs[2], srid)
+                k = gcol === nothing ? 1 : 2
+                push!(feats, Feature(Int(vs[1]), defs, Any[gpkg_value(d.type, decl, vs[k + i]) for (i, (d, decl)) in enumerate(zip(defs, decls))], g))
+            end
+            gtype, z = if gcol === nothing
+                ("NONE", false)
+            else
+                t = uppercase(String(gc[1][:geometry_type_name]))
+                (t == "GEOMETRY" ? "UNKNOWN" : t, gc[1][:z] == 1 || gc[1][:z] == 2 && any(f -> f.geom !== nothing && hasz(f.geom), feats))
+            end
+            push!(layers, Layer(tname, gtype, z, defs, wkt, srid, feats, nothing))
+        end
+        layers
+    finally
+        DBInterface.close!(db)
+    end
 end
 
 # --- spatial reference systems: an EPSG code from a .prj's WKT ---------------------------------------
