@@ -2,13 +2,13 @@
 # tests of inspectapp/tests.py, ported (#308). The data files in gis_data/ are Django's (tests/gis_tests/data).
 # julia --project=test test/django_gis_layermap.jl   (LayerMapTest needs JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
-# Juango reads shapefiles and GeoJSON in plain Julia rather than through GDAL, so:
+# Juango reads shapefiles, GeoJSON, CSV and VRT in plain Julia rather than through GDAL, so:
 # - layers and features are indexed from 1 (Julia's arrays); `feat.fid` is OGR's, from 0. `feat["Name"]` is the
 #   value (Django's `feat["Name"].value`); `ogr_field(feat, name)` is the field's definition.
 # - an index out of range is a BoundsError, an unknown name a KeyError (Django's IndexError), a bad encoding or
 #   option an ArgumentError (Python's LookupError, TypeError and ValueError), a bad file a DataSourceError
 #   (GDALException). `fid_range` takes Python's slice as a tuple, `(3, 5)`, or a 1-based range.
-# Not translated: test_vrt (OGR's virtual format), test03c_layer_references (no C objects to keep alive), get_geoms(geos=True)
+# Not translated: test03c_layer_references (no C objects to keep alive), get_geoms(geos=True)
 # (one kind of geometry), test_time_field (ogrinspect of a database through OGR) and LayerMapRouterTest (one database).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 using Juango.GIS
@@ -34,6 +34,10 @@ const LM_DS_LIST = [
                          "boolean" => Any[true, nothing, false],
                          "datetime" => Any[DateTime(1994, 8, 14, 11, 32, 14, 123), nothing, DateTime(2018, 11, 29, 3, 2, 52)],
                          "time" => Any[Time(11, 32, 14, 123), nothing, Time(3, 2, 52)]), fids = 0:2),
+    # VRT over a CSV: every field a string, Point25D from the columns, no projection
+    (name = "test_vrt", path = lm_file("test_vrt", "vrt"), nfeat = 3, nfld = 3, geom = "POINT", driver = "OGR_VRT",
+     fields = Dict("POINT_X" => :OFTString, "POINT_Y" => :OFTString, "NUM" => :OFTString), extent = (1.0, 2.0, 100.0, 523.5), srid = nothing,
+     field_values = Dict("POINT_X" => Any["1.0", "5.0", "100.0"], "POINT_Y" => Any["2.0", "23.0", "523.5"], "NUM" => Any["5", "17", "23"]), fids = 1:3),
 ]
 
 @testset "django gis_tests gdal_tests: DataSourceTest" begin
@@ -89,7 +93,7 @@ const LM_DS_LIST = [
         geoms = get_geoms(layer)
         @test length(geoms) == length(layer)
         for (feat, g) in zip(layer, geoms)
-            @test feat.geom == g && geom_type(g) == src.geom && g.srid == src.srid
+            @test feat.geom == g && geom_type(g) == src.geom && g.srid == something(src.srid, 0)
         end
         @test layer.srid == src.srid
         src.driver == "ESRI Shapefile" && @test occursin(r"^GEOGCS\[\"(GCS_)?WGS[ _](19)?84", layer.srs_wkt)
@@ -135,6 +139,46 @@ const LM_DS_LIST = [
     @test identify_srid("""PROJCS["WGS_1984_UTM_Zone_59S",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",171],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",10000000],UNIT["Meter",1]]""") == 32759
     @test identify_srid("""PROJCS["NZGD_2000_New_Zealand_Transverse_Mercator",GEOGCS["GCS_NZGD_2000",DATUM["D_NZGD_2000",SPHEROID["GRS_1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],UNIT["Meter",1]]""") == 2193
     @test identify_srid("""GEOGCS["Unknown",DATUM["D_Unknown",SPHEROID["Unknown",6378137,298]],PRIMEM["Greenwich",0],UNIT["Degree",0.0174]]""") === nothing
+    # test_vrt's gtype: Point25D, the z from the NUM column
+    vrt = DataSource(lm_file("test_vrt", "vrt"))[1]
+    @test vrt.geom_type == "POINT" && vrt.hasz && vrt[3].geom == Point(100.0, 523.5, 23.0; srid = 0)
+    # (Juango's own) CSV directly, with a .csvt's types and a WKT column; a VRT with <Field>s, LayerSRS, FID and WKT geometries
+    mktempdir() do dir
+        write(joinpath(dir, "places.csv"), "id,name,pop,WKT\n7,Ann,12.5,POINT (1 2)\n9,\"Bo, B\",,\"LINESTRING (0 0, 1 1)\"\n")
+        csv = DataSource(joinpath(dir, "places.csv"))
+        l = csv[1]
+        @test csv.driver == "CSV" && l.name == "places" && field_types(l) == [:OFTString, :OFTString, :OFTString, :OFTString]
+        @test [f.fid for f in l] == [1, 2] && l[2]["name"] == "Bo, B" && l[2]["pop"] == "" && l.geom_type == "UNKNOWN"
+        @test l[1].geom == Point(1, 2; srid = 0) && geom_type(l[2].geom) == "LINESTRING"
+        write(joinpath(dir, "places.csvt"), "Integer,String,Real,WKT\n")
+        l = DataSource(joinpath(dir, "places.csv"))[1]
+        @test field_types(l) == [:OFTInteger, :OFTString, :OFTReal, :OFTString] && l[1]["id"] == 7 && l[1]["pop"] == 12.5 && l[2]["pop"] === nothing
+        write(joinpath(dir, "v.vrt"), """<OGRVRTDataSource>
+          <OGRVRTLayer name="towns">
+            <SrcDataSource relativeToVRT="1">places.csv</SrcDataSource>
+            <SrcLayer>places</SrcLayer>
+            <LayerSRS>EPSG:4326</LayerSRS>
+            <FID>id</FID>
+            <GeometryType>wkbUnknown</GeometryType>
+            <GeometryField encoding="WKT" field="WKT"/>
+            <Field name="label" src="name"/>
+            <Field name="people" src="pop" type="Integer"/>
+          </OGRVRTLayer>
+          <OGRVRTLayer name="pts">
+            <SrcDataSource>$(joinpath(LM_DATA, "test_point", "test_point.shp"))</SrcDataSource>
+          </OGRVRTLayer>
+        </OGRVRTDataSource>""")
+        v = DataSource(joinpath(dir, "v.vrt"))
+        t = v["towns"]
+        @test length(v) == 2 && field_names(t) == ["label", "people"] && field_types(t) == [:OFTString, :OFTInteger]
+        @test [f.fid for f in t] == [7, 9] && t[1]["people"] == 12 && t[1].geom == Point(1, 2; srid = 4326) && t.srid == 4326
+        pts = v[2]
+        @test pts.name == "pts" && length(pts) == 5 && pts.srid == 4326 && pts.geom_type == "POINT" && pts[1]["str"] == "1"
+        write(joinpath(dir, "bad.vrt"), """<OGRVRTDataSource><OGRVRTLayer name="x"><SrcDataSource>nowhere.csv</SrcDataSource></OGRVRTLayer></OGRVRTDataSource>""")
+        @test_throws DataSourceError DataSource(joinpath(dir, "bad.vrt"))
+        write(joinpath(dir, "bad2.vrt"), """<OGRVRTDataSource><OGRVRTLayer name="x"><SrcDataSource relativeToVRT="1">places.csv</SrcDataSource><Field name="a" src="nope"/></OGRVRTLayer></OGRVRTDataSource>""")
+        @test_throws DataSourceError DataSource(joinpath(dir, "bad2.vrt"))
+    end
 end
 
 @testset "django gis_tests inspectapp: OGRInspectTest" begin

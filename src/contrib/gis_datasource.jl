@@ -1,4 +1,4 @@
-# GIS: reading vector data (shapefiles, GeoJSON) and importing it into models, without GDAL ---------------
+# GIS: reading vector data (shapefiles, GeoJSON, CSV, VRT) and importing it into models, without GDAL ---------------
 #
 #     ds = DataSource("data/cities.shp")                     # Django's gdal.DataSource: layers of features
 #     layer = ds[1]; length(layer); field_names(layer); geom_type(layer); layer.srid
@@ -7,11 +7,13 @@
 #     save!(lm; strict = true)                               # Django's LayerMapping(...).save()
 #     print(ogrinspect("data/cities.shp", "City"))           # a model for the file (manage.jl ogrinspect)
 #
-# Django reads these through GDAL/OGR. Juango reads the two formats people hand around in plain Julia: an
-# ESRI shapefile (.shp with its .dbf attributes and .prj projection; a .dbf alone is a layer without
-# geometries) and GeoJSON. The field types are OGR's (:OFTInteger, :OFTInteger64, :OFTReal, :OFTString,
-# :OFTDate, :OFTDateTime, :OFTTime), with GDAL's rules for a .dbf's numeric fields. Layers and features are
-# indexed from 1, as Julia's arrays; a feature's `fid` is OGR's (from 0 in both formats).
+# Django reads these through GDAL/OGR. Juango reads the formats people hand around in plain Julia: an ESRI
+# shapefile (.shp with its .dbf attributes and .prj projection; a .dbf alone is a layer without geometries),
+# GeoJSON, CSV (GDAL's CSV driver: text fields, a WKT column) and OGR's virtual format (.vrt: layers over those
+# files, with PointFromColumns, WKT, WKB or the source's geometries). The field types are OGR's (:OFTInteger,
+# :OFTInteger64, :OFTReal, :OFTString, :OFTDate, :OFTDateTime, :OFTTime), with GDAL's rules for a .dbf's numeric
+# fields. Layers and features are
+# indexed from 1, as Julia's arrays; a feature's `fid` is OGR's (from 0 in shapefiles and GeoJSON, 1 in CSV).
 
 "An error reading a data source (Django's `GDALException`): a missing or unreadable file, an unknown field."
 struct DataSourceError <: Exception
@@ -55,8 +57,9 @@ end
 """
     DataSource(path; encoding = "utf-8")
 
-A shapefile (`.shp`, or a `.dbf` alone) or a GeoJSON file (`.geojson`, `.json`), as Django's `gdal.DataSource`:
-`ds.name` (the path), `ds.driver` (\"ESRI Shapefile\" or \"GeoJSON\"), `length(ds)` layers, `ds[1]` or
+A shapefile (`.shp`, or a `.dbf` alone), a GeoJSON file (`.geojson`, `.json`), a CSV file or a `.vrt` (OGR's virtual
+format, over those), as Django's `gdal.DataSource`: `ds.name` (the path), `ds.driver` (\"ESRI Shapefile\", \"GeoJSON\",
+\"CSV\" or \"OGR_VRT\"), `length(ds)` layers, `ds[1]` or
 `ds[\"name\"]`. A shapefile's text fields are decoded with `encoding` (\"utf-8\", \"latin-1\", \"cp1252\", \"ascii\").
 """
 struct DataSource
@@ -153,7 +156,9 @@ function DataSource(path::AbstractString; encoding::AbstractString = "utf-8")
     isfile(path) || throw(DataSourceError("Could not open the datasource at '$path'"))
     ext in (".shp", ".dbf") && return DataSource(String(path), "ESRI Shapefile", [read_shapefile(path, encoding)], String(encoding))
     ext in (".geojson", ".json") && return DataSource(String(path), "GeoJSON", [read_geojson_layer(path)], String(encoding))
-    throw(DataSourceError("Could not open the datasource at '$path' (Juango reads shapefiles and GeoJSON)"))
+    ext == ".csv" && return DataSource(String(path), "CSV", [read_csv_layer(path)], String(encoding))
+    ext == ".vrt" && return DataSource(String(path), "OGR_VRT", read_vrt(path, encoding), String(encoding))
+    throw(DataSourceError("Could not open the datasource at '$path' (Juango reads shapefiles, GeoJSON, CSV and VRT)"))
 end
 
 # --- text encodings of a .dbf -----------------------------------------------------------------------
@@ -422,6 +427,167 @@ function read_geojson_layer(path)
     name = get(d, "name", nothing)
     Layer(name isa AbstractString ? String(name) : splitext(basename(path))[1], length(gtypes) == 1 ? only(gtypes) : isempty(gtypes) ? "NONE" : "UNKNOWN",
           z, defs, nothing, srid, out, nothing)
+end
+
+# --- CSV and OGR's virtual format (VRT) ---------------------------------------------------------------
+
+const CSVT_TYPES = Dict("INTEGER" => :OFTInteger, "INTEGER64" => :OFTInteger64, "REAL" => :OFTReal, "STRING" => :OFTString,
+                        "DATE" => :OFTDate, "TIME" => :OFTTime, "DATETIME" => :OFTDateTime, "WKT" => :OFTString)
+"A text value as OGR's type `t` (an empty one is nothing, as OGR's unset field); what doesn't parse stays nothing."
+function ogr_text_value(t::Symbol, s)
+    s === nothing && return nothing
+    if !(s isa AbstractString)
+        t in (:OFTInteger, :OFTInteger64) && s isa Real && return s isa Integer ? s : trunc(Int, s)
+        t === :OFTReal && s isa Real && return Float64(s)
+        t === :OFTString && return string(s)
+        return s
+    end
+    t === :OFTString && return String(s)
+    isempty(strip(s)) && return nothing
+    v = strip(s)
+    t in (:OFTInteger, :OFTInteger64) && return something(tryparse(Int, v), (f = tryparse(Float64, v); f === nothing ? nothing : trunc(Int, f)), Some(nothing))
+    t === :OFTReal && return tryparse(Float64, v)
+    t === :OFTDate && return occursin(OGR_DATE_RE, v) ? Date(v) : nothing
+    t === :OFTTime && return occursin(OGR_TIME_RE, v) ? ogr_time(v) : nothing
+    t === :OFTDateTime && return occursin(OGR_DATETIME_RE, replace(v, '/' => '-')) ? ogr_datetime(replace(v, '/' => '-')) : nothing
+    String(s)
+end
+
+"""
+A CSV file as GDAL's CSV driver reads it: the first row names the fields, every field is an OFTString (or the
+type a `.csvt` file beside it gives: Integer, Integer64, Real, String, Date, Time, DateTime), a `WKT` column
+holds the geometries, a `.prj` beside it the projection; fids count from 1.
+"""
+function read_csv_layer(path)
+    rows = try
+        parse_csv(read(path, String); unprotect = false)
+    catch e
+        throw(DataSourceError("Could not parse '$path' as CSV: $(sprint(showerror, e))"))
+    end
+    isempty(rows) && throw(DataSourceError("'$path' has no header row"))
+    names = String.(strip.(rows[1]))
+    stem = splitext(path)[1]
+    types = fill(:OFTString, length(names))
+    csvt = stem * ".csvt"
+    if isfile(csvt)
+        ts = parse_csv(read(csvt, String); unprotect = false)
+        if !isempty(ts)
+            for (i, t) in enumerate(ts[1])
+                i <= length(types) && (types[i] = get(CSVT_TYPES, uppercase(replace(strip(t), r"\(.*\)$" => "")), :OFTString))
+            end
+        end
+    end
+    prj = stem * ".prj"
+    wkt = isfile(prj) ? String(strip(read(prj, String))) : nothing
+    srid = wkt === nothing ? nothing : identify_srid(wkt)
+    wcol = findfirst(n -> uppercase(n) == "WKT", names)
+    defs = OGRFieldDef[OGRFieldDef(n, t, 0, 0) for (n, t) in zip(names, types)]
+    feats = Feature[]
+    for (i, r) in enumerate(rows[2:end])
+        vals = Any[ogr_text_value(types[k], k <= length(r) ? r[k] : "") for k in eachindex(names)]
+        geom = wcol === nothing || wcol > length(r) || isempty(strip(r[wcol])) ? nothing :
+               (try with_srid(parse_wkt(r[wcol]), something(srid, 0)) catch; nothing end)
+        push!(feats, Feature(i, defs, vals, geom))
+    end
+    gtypes = Set(geom_type(f.geom) for f in feats if f.geom !== nothing)
+    z = any(f -> f.geom !== nothing, feats) && all(f -> f.geom === nothing || hasz(f.geom), feats)
+    Layer(basename(stem), wcol === nothing ? "NONE" : length(gtypes) == 1 ? only(gtypes) : isempty(gtypes) ? "UNKNOWN" : "UNKNOWN",
+          z, defs, wkt, srid, feats, nothing)
+end
+
+const VRT_FIELD_TYPES = Dict("INTEGER" => :OFTInteger, "INTEGER64" => :OFTInteger64, "REAL" => :OFTReal, "STRING" => :OFTString,
+                             "DATE" => :OFTDate, "TIME" => :OFTTime, "DATETIME" => :OFTDateTime)
+"A VRT GeometryType (`wkbPoint25D`, `wkbMultiPolygon`, `wkbNone`, ...) as a layer's geometry type and whether it has Z."
+function vrt_geom_type(s::AbstractString)
+    t = uppercase(replace(strip(s), r"^wkb"i => ""))
+    z = endswith(t, "25D") || (endswith(t, "Z") && !endswith(t, "ZM") && t != "Z")
+    t = replace(t, r"(25D|ZM|Z|M)$" => "")
+    t == "NONE" ? ("NONE", false) : t == "UNKNOWN" ? ("UNKNOWN", z) : t == "GEOMETRYCOLLECTION" ? ("GEOMETRYCOLLECTION", z) : (t, z)
+end
+vrt_child(e, tag) = (es = xml_elements(e, tag); isempty(es) ? nothing : es[1])
+vrt_text(e) = e === nothing ? nothing : String(strip(xml_text(e)))
+vrt_float(v) = v === nothing ? nothing : v isa Real ? Float64(v) : tryparse(Float64, strip(string(v)))
+
+"One OGRVRTLayer of a .vrt file: its source layer's features, with the fields, geometries and fids the VRT gives."
+function read_vrt_layer(e, dir::AbstractString, encoding)
+    name = get(e.attrs, "name", nothing)
+    name === nothing && throw(DataSourceError("an OGRVRTLayer needs a name"))
+    vrt_child(e, "SrcSQL") === nothing || throw(DataSourceError("VRT layer '$name': SrcSQL needs a database (Juango reads files)"))
+    srcel = vrt_child(e, "SrcDataSource")
+    srcel === nothing && throw(DataSourceError("VRT layer '$name' has no SrcDataSource"))
+    src = vrt_text(srcel)
+    get(srcel.attrs, "relativeToVRT", "0") in ("1", "true", "TRUE", "yes", "YES") && (src = joinpath(dir, src))
+    sds = DataSource(src; encoding)
+    sname = vrt_text(vrt_child(e, "SrcLayer"))
+    sl = sname === nothing ? sds[1] : sds[sname]
+    # fields: the <Field>s given (name, src, type, width, precision), else all of the source's
+    fels = xml_elements(e, "Field")
+    picks = isempty(fels) ? [(f, f) for f in sl.fields] : map(fels) do fe
+        n = get(fe.attrs, "name", "")
+        s = get(fe.attrs, "src", n)
+        i = findfirst(f -> f.name == s, sl.fields)
+        i === nothing && throw(DataSourceError("VRT layer '$name': no source field '$s'"))
+        t = haskey(fe.attrs, "type") ? get(VRT_FIELD_TYPES, uppercase(fe.attrs["type"]), nothing) : sl.fields[i].type
+        t === nothing && throw(DataSourceError("VRT layer '$name': unknown field type '$(fe.attrs["type"])'"))
+        (sl.fields[i], OGRFieldDef(n, t, something(tryparse(Int, get(fe.attrs, "width", "")), 0), something(tryparse(Int, get(fe.attrs, "precision", "")), 0)))
+    end
+    defs = OGRFieldDef[p[2] for p in picks]
+    srcidx = Int[findfirst(==(p[1]), sl.fields) for p in picks]
+    # the projection: LayerSRS ("WGS84", "EPSG:4326" or WKT), else the source's
+    srs = vrt_text(vrt_child(e, "LayerSRS"))
+    wkt, srid = srs === nothing ? (sl.srs_wkt, sl.srid) :
+                (startswith(srs, r"GEOGCS|PROJCS|GEOGCRS|PROJCRS") ? srs : nothing, try srs_srid(srs) catch; nothing end)
+    # geometries: GeometryField encoding = Direct (the source's), PointFromColumns (x, y, z), WKT or WKB (a field)
+    gel = vrt_child(e, "GeometryField")
+    enc = gel === nothing ? "Direct" : get(gel.attrs, "encoding", "Direct")
+    fieldval(f, col) = (i = findfirst(d -> d.name == col, sl.fields); i === nothing ? throw(DataSourceError("VRT layer '$name': no source field '$col'")) : f.values[i])
+    function geom_of(f::Feature)
+        if enc == "Direct"
+            f.geom === nothing ? nothing : with_srid(f.geom, something(srid, 0))
+        elseif enc == "PointFromColumns"
+            x, y = vrt_float(fieldval(f, gel.attrs["x"])), vrt_float(fieldval(f, gel.attrs["y"]))
+            (x === nothing || y === nothing) && return nothing
+            zc = get(gel.attrs, "z", nothing)
+            z = zc === nothing ? nothing : vrt_float(fieldval(f, zc))
+            z === nothing ? Point(x, y; srid = something(srid, 0)) : Point(x, y, z; srid = something(srid, 0))
+        elseif enc in ("WKT", "WKB")
+            v = fieldval(f, gel.attrs["field"])
+            (v === nothing || v isa AbstractString && isempty(strip(v))) && return nothing
+            with_srid(enc == "WKT" ? parse_wkt(v) : parse_wkb(v isa AbstractString ? strip(v) : v), something(srid, 0))
+        else
+            throw(DataSourceError("VRT layer '$name': GeometryField encoding '$enc' isn't supported (Direct, PointFromColumns, WKT, WKB)"))
+        end
+    end
+    fidcol = vrt_text(vrt_child(e, "FID"))
+    feats = Feature[]
+    for f in sl.features
+        fid = fidcol === nothing ? f.fid : (v = fieldval(f, fidcol); v isa Integer ? Int(v) : parse(Int, strip(string(v))))
+        push!(feats, Feature(fid, defs, Any[i === nothing ? nothing : ogr_text_value(d.type, f.values[i]) for (d, i) in zip(defs, srcidx)], geom_of(f)))
+    end
+    gt = vrt_text(vrt_child(e, "GeometryType"))
+    gtype, z = gt !== nothing ? vrt_geom_type(gt) : enc == "Direct" ? (sl.geom_type, sl.hasz) :
+               (gs = Set(geom_type(f.geom) for f in feats if f.geom !== nothing); (length(gs) == 1 ? only(gs) : "UNKNOWN",
+                any(f -> f.geom !== nothing && hasz(f.geom), feats)))
+    Layer(String(name), gtype, z, defs, wkt, srid, feats, nothing)
+end
+
+"A .vrt file (OGR's virtual format): its OGRVRTLayers, each over a CSV, shapefile or GeoJSON file Juango reads."
+function read_vrt(path, encoding)
+    root = try
+        parse_xml(read(path, String))
+    catch e
+        throw(DataSourceError("Could not parse '$path' as VRT: $(sprint(showerror, e))"))
+    end
+    root.tag == "OGRVRTDataSource" || throw(DataSourceError("'$path' isn't an OGRVRTDataSource"))
+    dir = dirname(abspath(path))
+    layers = Layer[]
+    for c in root.children
+        c isa XMLElement || continue
+        c.tag == "OGRVRTLayer" || throw(DataSourceError("VRT element <$(c.tag)> isn't supported (OGRVRTLayer only)"))
+        push!(layers, read_vrt_layer(c, dir, encoding))
+    end
+    isempty(layers) && throw(DataSourceError("'$path' has no OGRVRTLayer"))
+    layers
 end
 
 # --- spatial reference systems: an EPSG code from a .prj's WKT ---------------------------------------
