@@ -4,7 +4,8 @@
 # test_length, test_interpolate, test_project and the centroids of geometries.json). No database needed.
 # Set operations and buffers (#308): test_intersection, test_union, test_unary_union, test_difference, test_symdifference,
 # test_buffer and test_buffer_with_style, with geometries.json's topology and buffer geometries; then lines, points,
-# holes and touching shapes. Not translated: relate patterns (DE-9IM), prepared geometries.
+# holes and touching shapes; test_relate_pattern and test_covers, and test_prepared's predicates (on the geometry itself:
+# Juango has no prepared geometries) with relate's DE-9IM matrix.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 const DGOPS = JSON.parse(read(joinpath(@__DIR__, "gis_fixtures", "geometries.json"), String))
@@ -201,4 +202,44 @@ end
     for (x, y, inside) in ((5, 0.5, true), (5, -1.9, true), (5, -2.1, false), (-1.9, 0.5, true), (12.1, 0.5, false), (11.9, 0.5, true))
         @test contains(u, Point(x, y)) == inside
     end
+end
+
+@testset "django gis_tests geos_tests: test_relate_pattern, test_covers, test_prepared's predicates (#308)" begin
+    @test_throws "Invalid intersection matrix pattern." relate_pattern(Point(0, 0), Point(0, 0), "invalid pattern, yo")
+    for rg in DGOPS["relate_geoms"]
+        a, b = parse_wkt(rg["wkt_a"]), parse_wkt(rg["wkt_b"])
+        @test relate_pattern(a, b, rg["pattern"]) == rg["result"]
+        @test relate(a, b) == rg["pattern"]
+    end
+    poly = Polygon([(0, 0), (0, 10), (10, 10), (10, 0), (0, 0)])
+    @test covers(poly, Point(5, 5)) && !covers(poly, Point(100, 100)) && covers(poly, Point(0, 5)) && !contains(poly, Point(0, 5))
+    mpoly = parse_wkt("MULTIPOLYGON(((0 0,0 5,5 5,5 0,0 0)),((5 5,5 10,10 10,10 5,5 5)))")
+    for (p, c, i, cv) in ((Point(5, 5), false, true, true), (Point(7.5, 7.5), true, true, true), (Point(2.5, 7.5), false, false, false))
+        @test contains(mpoly, p) == c && intersects(mpoly, p) == i && covers(mpoly, p) == cv
+    end
+    @test crosses(mpoly, parse_wkt("LINESTRING(1 1, 15 15)")) && disjoint(mpoly, Point(-5, -5))
+    @test overlaps(mpoly, Polygon([(-1, -1), (1, 1), (1, 0), (-1, -1)]))
+    @test touches(mpoly, Polygon([(-5, 0), (-5, 5), (0, 5), (-5, 0)]))
+    @test within(mpoly, Polygon([(-1, -1), (-1, 11), (11, 11), (11, -1), (-1, -1)]))
+end
+
+@testset "relate: the DE-9IM matrix (#308)" begin
+    P = parse_wkt
+    sq = P("POLYGON((0 0,2 0,2 2,0 2,0 0))")
+    @test relate(sq, P("POLYGON((1 1,3 1,3 3,1 3,1 1))")) == "212101212"         # overlapping
+    @test relate(sq, P("POLYGON((2 0,4 0,4 2,2 2,2 0))")) == "FF2F11212"         # sharing an edge
+    @test relate(sq, P("POLYGON((2 2,4 2,4 4,2 4,2 2))")) == "FF2F01212"         # at a corner
+    @test relate(sq, P("POLYGON((2 0,0 0,0 2,2 2,2 0))")) == "2FFF1FFF2"         # the same
+    @test relate(sq, P("POLYGON((0.5 0.5,1.5 0.5,1.5 1.5,0.5 1.5,0.5 0.5))")) == "212FF1FF2"   # containing
+    @test relate(Point(1, 1), sq) == "0FFFFF212" && relate(Point(0, 1), sq) == "F0FFFF212"
+    @test relate(P("LINESTRING(-1 1,3 1)"), sq) == "101FF0212"
+    @test relate(P("LINESTRING(0 0,2 2)"), P("LINESTRING(0 2,2 0)")) == "0F1FF0102"
+    @test relate_pattern(sq, Point(1, 1), "T*****FF*") && relate_pattern(sq, Point(1, 1), "t*****ff*") && !relate_pattern(sq, Point(5, 5), "T********")
+    # the predicates
+    @test touches(sq, P("POLYGON((2 0,4 0,4 2,2 2,2 0))")) && !touches(sq, P("POLYGON((1 1,3 1,3 3,1 3,1 1))")) && !touches(Point(0, 0), Point(0, 0))
+    @test crosses(P("LINESTRING(-1 1,3 1)"), sq) && crosses(P("LINESTRING(0 0,2 2)"), P("LINESTRING(0 2,2 0)")) && !crosses(P("LINESTRING(0.5 1,1.5 1)"), sq)
+    @test overlaps(sq, P("POLYGON((1 1,3 1,3 3,1 3,1 1))")) && !overlaps(sq, P("POLYGON((2 0,4 0,4 2,2 2,2 0))")) && !overlaps(sq, Point(1, 1))
+    @test overlaps(P("LINESTRING(0 0,2 0)"), P("LINESTRING(1 0,3 0)")) && !overlaps(P("LINESTRING(0 0,2 0)"), P("LINESTRING(0 0,3 0)"))
+    @test covers(sq, P("LINESTRING(0 0,2 0)")) && !contains(sq, P("LINESTRING(0 0,2 0)")) && covered_by(P("LINESTRING(0 0,2 0)"), sq)
+    @test !covers(sq, Polygon(Vector{Tuple{Float64,Float64}}[]))
 end

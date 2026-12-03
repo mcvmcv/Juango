@@ -133,11 +133,11 @@ end
 ov_snap_lines(ls, q) = [(ov_snap(s[1], q), ov_snap(s[2], q)) for s in ls if ov_snap(s[1], q) != ov_snap(s[2], q)]
 
 """
-The overlay of a and b: `f(in_a, in_b)` says whether a point is in the result, from whether it's in each input.
-`dim` is the dimension of an empty result (GEOS's: the lower input's for an intersection, a's for a difference).
+The arrangement of two geometries: their snapped parts, and the pieces their segments are split into, each with
+where it came from (a's rings, b's rings, a's lines, b's lines) and whether each input's area is on its left and on
+its right.
 """
-function overlay(a::Geometry, b::Geometry, f::Function, empty_dim::Int)
-    srid = a.srid
+function ov_arrange(a::Geometry, b::Geometry)
     ra, rb = ov_rings!(Vector{Coord}[], a), ov_rings!(Vector{Coord}[], b)
     la, lb = ov_lines!(OvSeg[], a), ov_lines!(OvSeg[], b)
     pa, pb = ov_points!(Coord[], a), ov_points!(Coord[], b)
@@ -163,32 +163,45 @@ function overlay(a::Geometry, b::Geometry, f::Function, empty_dim::Int)
         end
         fl = collect(flags[j]); fl[t] = true; flags[j] = Tuple(fl)
     end
+    ring_pieces = [uniq[j] for j in eachindex(uniq) if flags[j][1] || flags[j][2]]
+    sides = Vector{NTuple{4,Bool}}(undef, length(uniq))
+    for (j, s) in enumerate(uniq)
+        m = ((s[1][1] + s[2][1]) / 2, (s[1][2] + s[2][2]) / 2)
+        if flags[j][1] || flags[j][2]
+            # points just off its middle, closer than any other boundary piece
+            δ = seglen(s[1], s[2]) / 4
+            for t in ring_pieces
+                t == s || (δ = min(δ, point_piece_dist(m, t) / 2))
+            end
+            l = seglen(s[1], s[2]); nx, ny = -(s[2][2] - s[1][2]) / l, (s[2][1] - s[1][1]) / l
+            pl, pr = (m[1] + δ * nx, m[2] + δ * ny), (m[1] - δ * nx, m[2] - δ * ny)
+            sides[j] = (ov_winding(pl, ra) != 0, ov_winding(pr, ra) != 0, ov_winding(pl, rb) != 0, ov_winding(pr, rb) != 0)
+        else
+            ina, inb = ov_winding(m, ra) != 0, ov_winding(m, rb) != 0
+            sides[j] = (ina, ina, inb, inb)
+        end
+    end
+    (; ra, rb, la, lb, pa, pb, q, uniq, flags, sides)
+end
+
+"""
+The overlay of a and b: `f(in_a, in_b)` says whether a point is in the result, from whether it's in each input.
+`dim` is the dimension of an empty result (GEOS's: the lower input's for an intersection, a's for a difference).
+"""
+function overlay(a::Geometry, b::Geometry, f::Function, empty_dim::Int)
+    srid = a.srid
+    (; ra, rb, pa, pb, q, uniq, flags, sides) = ov_arrange(a, b)
     nodes = Set{Coord}()
     for s in uniq
         push!(nodes, s[1]); push!(nodes, s[2])
     end
-    ring_pieces = [uniq[j] for j in eachindex(uniq) if flags[j][1] || flags[j][2]]
     area_edges = OvSeg[]; line_edges = OvSeg[]
     on_a = Set{Coord}(); on_b = Set{Coord}()            # nodes on a's (b's) lines or boundary
     for (j, s) in enumerate(uniq)
         ina_ring, inb_ring, ina_line, inb_line = flags[j]
+        al, ar, bl, br = sides[j]
         (ina_ring || ina_line) && (push!(on_a, s[1]); push!(on_a, s[2]))
         (inb_ring || inb_line) && (push!(on_b, s[1]); push!(on_b, s[2]))
-        m = ((s[1][1] + s[2][1]) / 2, (s[1][2] + s[2][2]) / 2)
-        if ina_ring || inb_ring
-            # points just off its middle, closer than any other boundary piece
-            δ = seglen(s[1], s[2]) / 4
-            for t in ring_pieces
-                t === s || t == s || (δ = min(δ, point_piece_dist(m, t) / 2))
-            end
-            l = seglen(s[1], s[2]); nx, ny = -(s[2][2] - s[1][2]) / l, (s[2][1] - s[1][1]) / l
-            pl, pr = (m[1] + δ * nx, m[2] + δ * ny), (m[1] - δ * nx, m[2] - δ * ny)
-            al, ar = ov_winding(pl, ra) != 0, ov_winding(pr, ra) != 0
-            bl, br = ov_winding(pl, rb) != 0, ov_winding(pr, rb) != 0
-        else
-            al = ar = ov_winding(m, ra) != 0
-            bl = br = ov_winding(m, rb) != 0
-        end
         rl, rr = f(al, bl), f(ar, br)
         if rl && !rr
             push!(area_edges, s)
@@ -208,7 +221,6 @@ function overlay(a::Geometry, b::Geometry, f::Function, empty_dim::Int)
     for s in line_edges
         push!(covered, s[1]); push!(covered, s[2])
     end
-    rarea = vcat(ra, rb)
     pts = Coord[]
     for p in unique!(vcat(pa, pb, collect(nodes)))
         p in covered && continue
@@ -216,7 +228,7 @@ function overlay(a::Geometry, b::Geometry, f::Function, empty_dim::Int)
         inb = p in on_b || p in pb || ov_winding_safe(p, rb, q)
         f(ina, inb) || continue
         # (inside the result's area?)
-        isempty(polys) || !any(q -> locate(p, q) === :inside, polys) || continue
+        isempty(polys) || !any(pg -> locate(p, pg) === :inside, polys) || continue
         any(s -> ov_on(p, s[1], s[2], q), line_edges) && continue
         any(s -> ov_on(p, s[1], s[2], q), area_edges) && continue
         push!(pts, p)
@@ -388,6 +400,97 @@ function equals(a::Geometry, b::Geometry)
     (isempty(a) || isempty(b) || ov_dim(a) != ov_dim(b)) && return false
     isempty(sym_difference(a, b))
 end
+
+# --- relate: the DE-9IM matrix --------------------------------------------------------------------------------
+# Each face, piece and node of the arrangement is in the interior, on the boundary or outside of each geometry; an
+# entry of the matrix is the highest dimension of what's at that pair of places (F: nothing). A line's boundary is
+# its ends, by GEOS's mod-2 rule (the ends of an odd number of a multiline's lines); a closed line has none.
+
+const DE9IM_I, DE9IM_B, DE9IM_E = 1, 2, 3
+function line_boundary(g::Geometry, q)
+    n = Dict{Coord,Int}()
+    for p in flat_parts(g)
+        p isa LineString && length(p.coords) >= 2 || continue
+        a, b = ov_snap(p.coords[1], q), ov_snap(p.coords[end], q)
+        a == b && continue
+        n[a] = get(n, a, 0) + 1; n[b] = get(n, b, 0) + 1
+    end
+    Set{Coord}(k for (k, v) in n if isodd(v))
+end
+function de9im_node(p, rings, lines, pts, bnd, q)
+    p in bnd && return DE9IM_B
+    (p in pts || any(s -> p == s[1] || p == s[2] || ov_on(p, s[1], s[2], q), lines)) && return DE9IM_I
+    any(r -> any(i -> p == r[i] || ov_on(p, r[i], r[i+1], q), 1:length(r)-1), rings) && return DE9IM_B
+    ov_winding(p, rings) != 0 ? DE9IM_I : DE9IM_E
+end
+"""
+    relate(a, b)
+
+The DE-9IM intersection matrix of two geometries (GEOS's `relate`), as 9 characters: for a's interior, boundary
+and exterior against b's, the dimension of where they meet (0, 1 or 2), or F where they don't.
+"""
+function relate(a::Geometry, b::Geometry)
+    (; ra, rb, la, lb, pa, pb, q, uniq, flags, sides) = ov_arrange(a, b)
+    m = fill(-1, 3, 3)
+    m[DE9IM_E, DE9IM_E] = 2                              # (the outside of both, always)
+    mark!(i, j, d) = (m[i, j] = max(m[i, j], d))
+    ba, bb = line_boundary(a, q), line_boundary(b, q)
+    nodes = Set{Coord}(vcat(pa, pb))
+    for (j, s) in enumerate(uniq)
+        onra, onrb, onla, onlb = flags[j]
+        al, ar, bl, br = sides[j]
+        # the faces on either side
+        mark!(al ? DE9IM_I : DE9IM_E, bl ? DE9IM_I : DE9IM_E, 2)
+        mark!(ar ? DE9IM_I : DE9IM_E, br ? DE9IM_I : DE9IM_E, 2)
+        # the piece itself
+        pla = onra ? DE9IM_B : onla ? DE9IM_I : al ? DE9IM_I : DE9IM_E
+        plb = onrb ? DE9IM_B : onlb ? DE9IM_I : bl ? DE9IM_I : DE9IM_E
+        mark!(pla, plb, 1)
+        push!(nodes, s[1]); push!(nodes, s[2])
+    end
+    for p in nodes
+        mark!(de9im_node(p, ra, la, pa, ba, q), de9im_node(p, rb, lb, pb, bb, q), 0)
+    end
+    join(d < 0 ? 'F' : Char('0' + d) for d in permutedims(m)[:])
+end
+"""
+    relate_pattern(a, b, pattern)
+
+Whether the geometries' DE-9IM matrix matches a pattern (GEOS's `relate_pattern`): 9 of `T` (any dimension),
+`F` (none), `*` (anything), `0`, `1` or `2`.
+"""
+function relate_pattern(a::Geometry, b::Geometry, pattern::AbstractString)
+    (length(pattern) == 9 && all(in("TF*012"), uppercase(pattern))) || throw(ArgumentError("Invalid intersection matrix pattern."))
+    de9im_matches(relate(a, b), pattern)
+end
+de9im_matches(m::AbstractString, pattern::AbstractString) =
+    all(((c, p),) -> p == '*' || (p == 'T' && c != 'F') || p == c, zip(m, uppercase(pattern)))
+"Whether the geometries touch (GEOS's `touches`): they meet, but only at their boundaries."
+function touches(a::Geometry, b::Geometry)
+    geom_dims(a) == 0 && geom_dims(b) == 0 && return false
+    m = relate(a, b)
+    any(p -> de9im_matches(m, p), ("FT*******", "F**T*****", "F***T****"))
+end
+"Whether the geometries cross (GEOS's `crosses`): their interiors meet in something of a lower dimension than both, and each goes outside the other."
+function crosses(a::Geometry, b::Geometry)
+    da, db = geom_dims(a), geom_dims(b)
+    m = relate(a, b)
+    da < db ? de9im_matches(m, "T*T******") : da > db ? de9im_matches(m, "T*****T**") : da == 1 && de9im_matches(m, "0********")
+end
+"Whether the geometries overlap (GEOS's `overlaps`): of the same dimension, they share some of their interiors and each has some the other hasn't."
+function overlaps(a::Geometry, b::Geometry)
+    da, db = geom_dims(a), geom_dims(b)
+    da == db || return false
+    de9im_matches(relate(a, b), da == 1 ? "1*T***T**" : "T*T***T**")
+end
+"Whether no point of `b` is outside `a` (GEOS's `covers`: `contains`, but a point on `a`'s boundary counts)."
+function covers(a::Geometry, b::Geometry)
+    (isempty(a) || isempty(b)) && return false
+    m = relate(a, b)
+    any(p -> de9im_matches(m, p), ("T*****FF*", "*T****FF*", "***T**FF*", "****T*FF*"))
+end
+"Whether no point of `a` is outside `b` (GEOS's `covered_by`)."
+covered_by(a::Geometry, b::Geometry) = covers(b, a)
 
 # --- buffers: GEOS's offset curves ---------------------------------------------------------------------------
 # A curve at the width's distance from the geometry, with GEOS's joins and caps (OffsetCurveBuilder and
