@@ -68,7 +68,9 @@ function pg_close(conn::PGConn)
     end
     nothing
 end
-pg_usable(conn::PGConn) = conn.ptr != C_NULL && ccall((:PQstatus, LIBPQ_HANDLE), Cint, (Ptr{Cvoid},), conn.ptr) == PG_CONNECTION_OK
+# (#343: and not in the middle of a statement, one an interrupt left running: the pool discards it)
+pg_usable(conn::PGConn) = conn.ptr != C_NULL && ccall((:PQstatus, LIBPQ_HANDLE), Cint, (Ptr{Cvoid},), conn.ptr) == PG_CONNECTION_OK &&
+    !(ccall((:PQtransactionStatus, LIBPQ_HANDLE), Cint, (Ptr{Cvoid},), conn.ptr) in (Cint(1), Cint(4)))
 function pg_ping(conn::PGConn)
     try
         pg_exec(conn, "SELECT 1", Any[])
@@ -114,7 +116,31 @@ function poll_readable(fd::Cint, ms::Int)
     end
 end
 
+"Whether the connection's transaction has failed (PQTRANS_INERROR): a COMMIT now would only roll it back (#337)."
+pg_transaction_failed(conn::PGConn) = conn.ptr != C_NULL && ccall((:PQtransactionStatus, LIBPQ_HANDLE), Cint, (Ptr{Cvoid},), conn.ptr) == Cint(3)
+transaction_failed(::PostgresBackend, h::TaskDB) = h.conn !== nothing && h.conn.conn isa PGConn && pg_transaction_failed(h.conn.conn)
+
 connection_lost(conn::PGConn) = DatabaseError("lost the connection to PostgreSQL: " * pq_error_message(conn.ptr), "08006")
+
+# (#343) libpq returns a COPY result again and again until the copy ends: ended here (COPY IN: refused; COPY OUT: its
+# data read and dropped), so the statement finishes instead of spinning. Whether `res` was one.
+function pg_end_copy!(pg, res)
+    res == C_NULL && return false
+    st = ccall((:PQresultStatus, LIBPQ_HANDLE), Cint, (Ptr{Cvoid},), res)
+    if st == Cint(4) || st == Cint(8)                     # PGRES_COPY_IN, PGRES_COPY_BOTH
+        ccall((:PQputCopyEnd, LIBPQ_HANDLE), Cint, (Ptr{Cvoid}, Cstring), pg, "COPY FROM STDIN isn't supported")
+        return true
+    elseif st == Cint(3)                                  # PGRES_COPY_OUT
+        buf = Ref{Ptr{UInt8}}(C_NULL)
+        while true
+            n = ccall((:PQgetCopyData, LIBPQ_HANDLE), Cint, (Ptr{Cvoid}, Ref{Ptr{UInt8}}, Cint), pg, buf, 0)
+            n > 0 && ccall((:PQfreemem, LIBPQ_HANDLE), Cvoid, (Ptr{Cvoid},), buf[])
+            n < 0 && break
+        end
+        return true
+    end
+    false
+end
 
 "Send the statement and wait for its result (a `PGresult*` the caller must clear)."
 function pg_send_and_wait(conn::PGConn, sql::String, params::Vector{Any})
@@ -147,14 +173,19 @@ function pg_send_and_wait(conn::PGConn, sql::String, params::Vector{Any})
         watcher === nothing || close(watcher)
     end
     # the last result is the statement's (earlier ones, if any, are dropped)
+    copy = false
     res = ccall((:PQgetResult, LIBPQ_HANDLE), Ptr{Cvoid}, (Ptr{Cvoid},), pg)
+    copy |= pg_end_copy!(pg, res)
     while true
         next = ccall((:PQgetResult, LIBPQ_HANDLE), Ptr{Cvoid}, (Ptr{Cvoid},), pg)
         next == C_NULL && break
+        copy |= pg_end_copy!(pg, next)
         ccall((:PQclear, LIBPQ_HANDLE), Cvoid, (Ptr{Cvoid},), res)
         res = next
     end
     res == C_NULL && throw(connection_lost(conn))
+    copy && (ccall((:PQclear, LIBPQ_HANDLE), Cvoid, (Ptr{Cvoid},), res);
+             throw(DatabaseError("COPY ... FROM STDIN / TO STDOUT isn't supported (Juango sends statements, not COPY data)", "0A000")))
     res
 end
 

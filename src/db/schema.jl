@@ -789,7 +789,8 @@ function rename_table_sql(b::DatabaseBackend, old::Table, new::Table)
 end
 
 function add_column_sql(b::DatabaseBackend, t::Table, c::Column, deferred::Vector{String})
-    if c.generated !== nothing && c.generated.persisted && !can_alter_table(b)     # SQLite: ADD COLUMN can't be STORED
+    # SQLite: ADD COLUMN can't be STORED, nor have a non-constant default on a table with rows (#340): the table is made again
+    if ((c.generated !== nothing && c.generated.persisted) || c.default isa Union{SQLDefault,DefaultExpr}) && !can_alter_table(b)
         old = copy(t); filter!(x -> x.name != c.name, old.columns)
         return remake_table_sql(b, old, t)
     end
@@ -840,7 +841,7 @@ function alter_column_sql(b::DatabaseBackend, old::Table, new::Table, name, defe
     p0, p1 = is_positive_kind(c0.kind), is_positive_kind(c1.kind)
     if positive_check(b) && p0 != p1           # the CHECK (col >= 0) of positive integer fields
         cname = quote_name(b, positive_check_name(new.name, name))
-        push!(stmts, p1 ? "ALTER TABLE $t ADD CONSTRAINT $cname CHECK ($col >= 0)" : "ALTER TABLE $t DROP CONSTRAINT IF EXISTS $cname")
+        push!(stmts, p1 ? "ALTER TABLE $t ADD CONSTRAINT $cname CHECK ($col >= 0)" : drop_positive_check_sql(b, new.name, name, cname))
     end
     if !isequal(c0.default, c1.default)
         push!(stmts, "ALTER TABLE $t ALTER COLUMN $col " * (c1.default === nothing ? "DROP DEFAULT" : "SET DEFAULT " * lit(b, c1.default)))

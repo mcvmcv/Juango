@@ -346,6 +346,22 @@ end
         :returned
     end
     @test r === :returned && n("t147 marked") == 0 && !ran[]          # rolled back, no exception, no callback
+    # (#337) PostgreSQL: a statement's error caught inside the block leaves the transaction failed; COMMIT would roll it
+    # back, so the block is an error and its callbacks don't run (Juango.backend() isa PostgresBackend only)
+    if Juango.backend() isa Juango.PostgresBackend
+        ran337 = Ref(false)
+        @test_throws "The transaction was rolled back" atomic() do
+            create(Topic; name = "t337")
+            on_commit(() -> (ran337[] = true))
+            try Juango.execute("SELECT 1/0") catch end
+        end
+        @test !ran337[] && n("t337") == 0
+        # (#343) COPY ... FROM STDIN / TO STDOUT is refused, not an endless loop; the connection still works
+        @test_throws "isn't supported" Juango.execute("COPY (SELECT 1) TO STDOUT")
+        Juango.execute("CREATE TEMP TABLE IF NOT EXISTS t343 (x int)")
+        @test_throws "isn't supported" Juango.execute("COPY t343 FROM STDIN")
+        @test Juango.execute("SELECT 1 AS one")[1][:one] == 1
+    end
     atomic() do
         create(Topic; name = "t147 outer")
         atomic() do

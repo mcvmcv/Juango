@@ -109,3 +109,17 @@ end
 advisory_release(::PostgresBackend, name::String) = nothing
 
 bitwise_sql(::PostgresBackend, op, a, b) = "($a $op $b)"     # # is XOR here (#217)
+
+# (#344) PostgreSQL keeps a CHECK's name when its column or table is renamed: the CHECK (col >= 0) is found by what it says
+# about the column now, whatever its name, and dropped
+function drop_positive_check_sql(b::PostgresBackend, table, col, cname)
+    lit_(s) = "'" * replace(s, "'" => "''") * "'"
+    """DO \$\$ DECLARE r record; BEGIN
+         FOR r IN SELECT conname FROM pg_constraint
+                  WHERE conrelid = $(lit_(quote_name(b, table)))::regclass AND contype = 'c'
+                    AND pg_get_constraintdef(oid) = $(lit_("CHECK ((" * quote_name_if_needed(col) * " >= 0))")) LOOP
+           EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', $(lit_(table)), r.conname);
+         END LOOP; END \$\$"""
+end
+# (how pg_get_constraintdef writes a column: bare when it's a plain lower-case name, else quoted)
+quote_name_if_needed(c) = occursin(r"^[a-z_][a-z0-9_]*$", c) ? c : "\"" * replace(c, "\"" => "\"\"") * "\""

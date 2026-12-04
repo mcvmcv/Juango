@@ -769,17 +769,27 @@ end
             stamp = DateTimeField(db_default = Now())
             total = GeneratedField(expression = F(:price) * F(:qty) + 1, output_field = FloatField())
             shout = GeneratedField(expression = Upper(:label), output_field = CharField(max_length = 20), db_persist = $persist)
+            added = DateTimeField(db_default = Now())          # (#340: a non-constant default added to a table with rows)
             Meta(table = "gf_item", name = "GfItem", app_label = "miggen")
         end
         p2 = only(quiet(() -> makemigrations(app = "miggen", questioner = _ -> false)))
         @test occursin("AlterField(\"gf_item\", Column(\"total\"", read(p2, String))
         quiet(() -> migrate())
-        @test get(GfItem2; id = o.id).total == 8.5
+        @test get(GfItem2; id = o.id).total == 8.5 && get(GfItem2; id = o.id).added !== nothing
         quiet(() -> migrate(app = "miggen", target = "0001"))
         @test get(GfItem2; id = o.id).total == 7.5
         quiet(() -> migrate(app = "miggen", target = "zero"))
         @test !Juango.table_exists(Juango.backend(), "gf_item")
         @test_throws ArgumentError Juango.column_state(Juango.Field(:int; db_default = Lower(:x)))
+        # (#344) PostgreSQL: a positive integer's CHECK is found by its column after a rename, and dropped
+        if IS_POSTGRES
+            Juango.execute("CREATE TABLE t344 (qty integer CHECK (qty >= 0))")
+            Juango.execute("ALTER TABLE t344 RENAME COLUMN qty TO amount")
+            Juango.execute(Juango.drop_positive_check_sql(Juango.backend(), "t344", "amount", "\"t344_amount_check\""))
+            Juango.execute("INSERT INTO t344 (amount) VALUES (-1)")
+            @test Juango.execute("SELECT count(*) AS n FROM t344")[1][:n] == 1
+            Juango.execute("DROP TABLE t344")
+        end
     finally
         foreach(Juango.unregister_model!, filter(T -> Juango.modelmeta(T).app == "miggen", Juango.all_models()))
         configure!(MIGRATION_MODULES = Dict{String,String}())

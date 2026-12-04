@@ -88,6 +88,12 @@ inline_foreign_keys(::SQLiteBackend) = true   # SQLite can't add constraints to 
 # (keys of tables created before #260 aren't DEFERRABLE: deferred in each transaction instead)
 function schema_atomic(f, ::SQLiteBackend)
     outside = commit_holder().depth == 0        # (PRAGMA foreign_keys can't change inside a transaction)
+    # (#341, as Django's: inside a transaction with the keys enforced, a table rebuild's DROP TABLE would run the foreign
+    # keys' ON DELETE actions on the rows that point at it)
+    !outside && only(values(first(execute("PRAGMA foreign_keys")))) == 1 && throw(NotSupportedError(
+        "SQLite schema editor cannot be used while foreign key constraint checks are enabled. Make sure to disable them " *
+        "before entering a transaction.atomic() context because SQLite does not support disabling them in the middle of " *
+        "a multi-statement transaction."))
     outside && execute("PRAGMA foreign_keys = OFF")
     try
         atomic(() -> (r = f(); check_foreign_keys(); r))
