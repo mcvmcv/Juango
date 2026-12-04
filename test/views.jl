@@ -766,6 +766,12 @@ end
         configure!(SECURE_SSL_REDIRECT = true, SECURE_REDIRECT_EXEMPT = ["^health/"])
         r = mw(Request("GET", "/a/?q=1"; headers = Dict("host" => "example.com")))
         @test r.status == 301 && getheader(r, "Location") == "https://example.com/a/?q=1"
+        # (#357) the path quoted again: an escaped ? or # stays in the path, an escaped % stays escaped
+        @test getheader(mw(Request("GET", "/files/a%3Fb%23c"; headers = Dict("host" => "example.com"))), "Location") == "https://example.com/files/a%3Fb%23c"
+        @test getheader(mw(Request("GET", "/docs/100%25"; headers = Dict("host" => "example.com"))), "Location") == "https://example.com/docs/100%25"
+        # (#355) a malformed escape is text, not an error
+        @test Request("GET", "/search?q=100%").GET["q"] == "100%" && Request("GET", "/%zz").path == "/%zz"
+        @test Juango.percent_decode("a%2Fb%zz%4") == "a/b%zz%4"
         @test mw(rq("/health/")).status == 200 && mw(rq(; var"x-forwarded-proto" = "https")).status == 200
         configure!(SECURE_SSL_HOST = "secure.example.com")
         @test getheader(mw(rq()), "Location") == "https://secure.example.com/x/"
@@ -2596,6 +2602,28 @@ end
         c = Client()
         @test text(get(c, "/qp/?n=4")) == "4" && get(c, "/qp/?n=four").status == 400
     end
+end
+
+@testset "requests and responses: review fixes (#350, #359, #362, #363)" begin
+    # (#359) a multipart text field's invalid UTF-8 is replaced, as an urlencoded one's
+    body = "--B\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\nab\xffc\r\n--B--\r\n"
+    req = Request("POST", "/"; headers = Dict("content-type" => "multipart/form-data; boundary=B"), body = Vector{UInt8}(codeunits(body)))
+    Juango.parse_multipart_fields(req)
+    @test isvalid(req.POST["t"]) && occursin('\ufffd', req.POST["t"])
+    # (#362) one leading slash, as Django's: //x/ isn't /x/
+    @test Juango.resolve("//admin/", [path("admin/", r -> HttpResponse("a"))]) === nothing
+    @test Juango.resolve("/admin/", [path("admin/", r -> HttpResponse("a"))]) !== nothing
+    # (#363) a FileResponse dropped unread (a HEAD request) closes its file
+    f = tempname(); write(f, "data")
+    io = open(f)
+    r = FileResponse(io; filename = "d.txt")
+    Juango.drop_stream!(r)
+    @test !isopen(io) && r.stream === nothing
+    # (#350) two files saved under one name get two names
+    st = Juango.FileSystemStorage(mktempdir(), "/m/")
+    a, b = Juango.save_file(st, "x.txt", UInt8[0x61]), Juango.save_file(st, "x.txt", UInt8[0x62])
+    @test a != b && read(Juango.path(st, a), String) == "a" && read(Juango.path(st, b), String) == "b"
+    @test !any(startswith(".juango-upload-"), readdir(dirname(Juango.path(st, a))))
 end
 
 @testset "protected media (#176)" begin

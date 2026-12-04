@@ -94,6 +94,15 @@ function i18n_command_options(args)
        flag = k -> haskey(flags, k), value = k -> get(flags, k, nothing))
 end
 
+# (#351) flags that take no value: never the next word's (`migrate --fake blog 0003` fakes blog's 0003, not the project's)
+const BOOLEAN_FLAGS = Set(["check", "plan", "noinput", "no-input", "dry-run", "pdb", "fake", "fake-initial", "no-fake-initial",
+                           "update-snapshots", "update", "timing", "sync", "stop-when-empty", "reverse", "prune", "noreload",
+                           "natural-primary", "natural-foreign", "merge", "keepdb", "empty", "deploy", "debug-sql", "debug-mode",
+                           "failfast", "buffer", "backwards", "run-syncdb", "clear", "link", "no-post-process", "all",
+                           "ignorenonexistent", "insecure", "nostatic", "nothreading", "ipv6", "no-color", "force-color",
+                           "skip-checks", "traceback", "include-stale-apps", "scriptable", "check-changes", "no-optimize",
+                           "list-tags", "verbose", "quiet", "force", "no-header", "settings-only"])
+
 function parse_flags(args)
     flags = Dict{String,String}()
     positional = String[]
@@ -104,7 +113,7 @@ function parse_flags(args)
             if occursin('=', a)
                 k, v = split(a[3:end], '='; limit = 2)
                 flags[k] = v
-            elseif i < length(args) && !startswith(args[i+1], "--")
+            elseif i < length(args) && !startswith(args[i+1], "--") && !(a[3:end] in BOOLEAN_FLAGS)
                 flags[a[3:end]] = args[i+1]
                 i += 1
             else

@@ -287,7 +287,7 @@ function handle_request_inner(req::Request)
             r.deferred === nothing || render_response!(r)          # a middleware returned a TemplateResponse
             r
         end
-        req.method == "HEAD" && (resp.body = UInt8[]; resp.stream = nothing)
+        req.method == "HEAD" && (resp.body = UInt8[]; drop_stream!(resp))
         resp
     catch e
         response_for_exception(req, e, catch_backtrace())

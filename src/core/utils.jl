@@ -230,7 +230,29 @@ function path_quote(s::AbstractString)
     end
     String(take!(io))
 end
-urlunquote(s) = URIs.unescapeuri(replace(string(s), '+' => ' '))
+urlunquote(s) = percent_decode(replace(string(s), '+' => ' '))
+"""
+    percent_decode(s) -> String
+
+`s` with its %XX escapes decoded; a % not followed by two hex digits stays as it is, as Python's `unquote` (Django's)
+leaves it (#355: "100%" or "%zz" in a URL or form is text, not an error and a 500).
+"""
+function percent_decode(s::AbstractString)
+    occursin('%', s) || return String(s)
+    b = codeunits(s)
+    out = UInt8[]
+    sizehint!(out, length(b))
+    hexval(c) = 0x30 <= c <= 0x39 ? c - 0x30 : 0x41 <= c <= 0x46 ? c - 0x37 : 0x61 <= c <= 0x66 ? c - 0x57 : nothing
+    i = 1
+    while i <= length(b)
+        if b[i] == UInt8('%') && i + 2 <= length(b) && (h = hexval(b[i+1])) !== nothing && (l = hexval(b[i+2])) !== nothing
+            push!(out, UInt8(h << 4 | l)); i += 3
+        else
+            push!(out, b[i]); i += 1
+        end
+    end
+    String(out)
+end
 
 """
     iri_to_uri(iri) -> String

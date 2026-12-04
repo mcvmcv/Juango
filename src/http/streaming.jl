@@ -20,6 +20,15 @@
 struct StreamBody
     source::Any
     locals::Vector{Pair{Symbol,Any}}      # the view's language and time zone, restored while streaming
+    on_drop::Any                          # called when the body is dropped unread (a HEAD request): closes a file (#363)
+end
+StreamBody(source, locals) = StreamBody(source, locals, nothing)
+"Drop a response's stream unread, letting it release what it holds (a FileResponse's open file, #363)."
+function drop_stream!(r)
+    sb = r.stream
+    r.stream = nothing
+    sb isa StreamBody && sb.on_drop !== nothing && try sb.on_drop() catch end
+    nothing
 end
 
 const STREAM_LOCALS = (:juango_language, :juango_timezone, :juango_localtime_off)
@@ -153,6 +162,7 @@ function FileResponse(io::IO; filename = "", as_attachment::Bool = false, conten
         end
     end
     r = StreamingHttpResponse(writer; status = status, content_type = ct, headers = headers)
+    r.stream = StreamBody(r.stream.source, r.stream.locals, () -> close(io))      # (closed if it's never sent: #363)
     n === nothing || setheader!(r, "Content-Length", string(n))
     (cd = content_disposition(filename; attachment = as_attachment)) === nothing || setheader!(r, "Content-Disposition", cd)
     r

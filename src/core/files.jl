@@ -288,7 +288,25 @@ function save_file(s::FileSystemStorage, name::AbstractString, data)
         dperm = get(settings, :FILE_UPLOAD_DIRECTORY_PERMISSIONS, nothing)
         dperm === nothing || chmod(dir, dperm)
     end
-    data isa UploadedFile ? cp(temporary_file_path(data), p) : write(p, data)
+    # (#350) the data goes to a temporary file, then takes the name with a hard link, which fails if the name was taken
+    # meanwhile (two uploads of image.jpg at once): then another name, as Django's O_EXCL loop. Never one file for two.
+    tmp = joinpath(dir, ".juango-upload-" * random_string(12))
+    data isa UploadedFile ? cp(temporary_file_path(data), tmp) : write(tmp, data)
+    try
+        for attempt in 1:100
+            try
+                hardlink(tmp, p)
+                break
+            catch e
+                (e isa Base.IOError && e.code == Base.UV_EEXIST && attempt < 100) || rethrow()
+                candidate = get_available_name(s, joinpath_(dirname(candidate), basename(name)))
+                exists(s, candidate) && continue
+                p = path(s, candidate)
+            end
+        end
+    finally
+        rm(tmp; force = true)
+    end
     perm = get(settings, :FILE_UPLOAD_PERMISSIONS, nothing)
     perm === nothing || chmod(p, perm)
     candidate
@@ -557,7 +575,7 @@ function serve_media(req::Request)
     rel = req.path[ncodeunits(settings.MEDIA_URL)+1:end]
     st = FileSystemStorage()
     p = try
-        path(st, URIs.unescapeuri(rel))
+        path(st, rel)                                               # (req.path is decoded already: not again, #355)
     catch
         throw(Http404("Media file '$rel' not found"))
     end

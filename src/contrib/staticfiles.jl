@@ -227,7 +227,7 @@ Serve a file of STATIC_ROOT for STATIC_URL (`SERVE_STATIC = true`; DEBUG off): s
 function serve_static_root(req::Request)
     req.method in ("GET", "HEAD") || return HttpResponseNotAllowed(["GET", "HEAD"])
     root = normpath(abspath(string(settings.STATIC_ROOT)))
-    rel = URIs.unescapeuri(req.path[ncodeunits(settings.STATIC_URL)+1:end])
+    rel = req.path[ncodeunits(settings.STATIC_URL)+1:end]           # (req.path is decoded already: not again, #355)
     p = normpath(joinpath(root, rel))
     (startswith(p, root * Base.Filesystem.path_separator) && isfile(p) && !endswith(p, ".gz")) || throw(Http404("Static file '$rel' not found"))
     e = static_entry(p)

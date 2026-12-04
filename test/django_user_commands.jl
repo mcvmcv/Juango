@@ -132,3 +132,10 @@ register_command!(o -> nothing, "specific_system_checks"; requires_system_checks
     # not translated: OutputWrapper, @no_translations, find_command and eggs, subparsers (not supported), create_parser's
     # kwargs, requires_migrations_checks, the colour handling of Python 3.14's argparse, CommandRunTests (scripts)
 end
+
+# (#351) a flag that takes no value doesn't swallow the positional after it
+@testset "manage.jl flags: booleans keep the next word positional" begin
+    @test Juango.parse_flags(["--fake", "blog", "0003"]) == (["blog", "0003"], Dict("fake" => "true"))
+    @test Juango.parse_flags(["--natural-foreign", "auth.User"]) == (["auth.User"], Dict("natural-foreign" => "true"))
+    @test Juango.parse_flags(["--format", "json", "auth"]) == (["auth"], Dict("format" => "json"))
+end

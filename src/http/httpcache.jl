@@ -335,7 +335,7 @@ A streaming body compressed as one gzip file, chunk by chunk: each chunk is flus
 (`Z_SYNC_FLUSH`), so it still goes out as soon as the view produces it.
 """
 function gzip_stream(sb::StreamBody; max_random_bytes::Integer = 100)
-    StreamBody(Pair{Symbol,Any}[]) do io
+    StreamBody(Pair{Symbol,Any}[], sb.on_drop) do io
         z = CodecZlib.ZStream()
         code = CodecZlib.deflate_init!(z, CodecZlib.Z_DEFAULT_COMPRESSION, -15)     # raw deflate: our own header
         code == CodecZlib.Z_OK || error("zlib deflateInit failed ($code)")

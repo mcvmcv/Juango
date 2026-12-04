@@ -385,9 +385,16 @@ function cull_db!(c::DatabaseCache)
     nothing
 end
 function raw_set(c::DatabaseCache, k, v, exp)
+    val = serialize_value(c, v)
     atomic() do
         execute_changes("DELETE FROM \"$(c.table)\" WHERE \"cache_key\" = ?", [k]) == 0 && cull_db!(c)
-        execute("INSERT INTO \"$(c.table)\" (\"cache_key\", \"value\", \"expires\") VALUES (?, ?, ?)", [k, serialize_value(c, v), exp])
+        # (#352) another request may have set the key meanwhile: then this value replaces it, not a unique violation (a 500)
+        try
+            atomic(() -> execute("INSERT INTO \"$(c.table)\" (\"cache_key\", \"value\", \"expires\") VALUES (?, ?, ?)", [k, val, exp]))
+        catch e
+            e isa IntegrityError || rethrow()
+            execute_changes("UPDATE \"$(c.table)\" SET \"value\" = ?, \"expires\" = ? WHERE \"cache_key\" = ?", [val, exp, k])
+        end
     end
 end
 raw_delete(c::DatabaseCache, k) = execute_changes("DELETE FROM \"$(c.table)\" WHERE \"cache_key\" = ?", [k]) > 0
@@ -424,13 +431,27 @@ function resp_read(io)
 end
 function redis(c::RedisCache, args...)
     lock(c.lock) do
+        # (#353) the connection is kept only once AUTH and SELECT worked (a failed SELECT would otherwise leave it on db 0), and
+        # dropped when a command fails half-way (a reply left unread would answer the next command)
         if c.sock === nothing || !isopen(c.sock)
-            c.sock = Sockets.connect(c.host, c.port)
-            c.password === nothing || (write(c.sock, resp_encode(["AUTH", c.password])); resp_read(c.sock))
-            c.db == 0 || (write(c.sock, resp_encode(["SELECT", c.db])); resp_read(c.sock))
+            sock = Sockets.connect(c.host, c.port)
+            try
+                c.password === nothing || (write(sock, resp_encode(["AUTH", c.password])); resp_read(sock))
+                c.db == 0 || (write(sock, resp_encode(["SELECT", c.db])); resp_read(sock))
+            catch
+                close(sock)
+                rethrow()
+            end
+            c.sock = sock
         end
-        write(c.sock, resp_encode(collect(args)))
-        resp_read(c.sock)
+        try
+            write(c.sock, resp_encode(collect(args)))
+            resp_read(c.sock)
+        catch
+            try close(c.sock) catch end
+            c.sock = nothing
+            rethrow()
+        end
     end
 end
 function raw_get(c::RedisCache, k)
@@ -624,7 +645,8 @@ cache_delete_many(keys; version = nothing, cache_name = "default") =
 """
     incr(key, delta=1) -> new value
 
-Add to a cached number (it must exist). Atomic on :locmem and :redis.
+Add to a cached number (it must exist). Atomic on :locmem; on the other caches, among this process's calls only
+(Redis's values are stored serialized: a GET and a SET, not INCRBY).
 """
 function incr(key, delta::Integer = 1; version = nothing, cache_name = "default")
     c = cache(cache_name)

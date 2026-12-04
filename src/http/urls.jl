@@ -322,7 +322,7 @@ get_urlconf() = (r = URLCONF_REF[]; r === nothing ? nothing : r[])
     resolve(path, urlpatterns = <the current URLconf>) -> Union{ResolverMatch,Nothing}
 """
 resolve(p::AbstractString, patterns = current_urlconf()) =
-    _resolve(patterns, lstrip(p, '/'), Dict{Symbol,Any}(), nothing, "")
+    _resolve(patterns, chopprefix(p, "/"), Dict{Symbol,Any}(), nothing, "")     # (one slash, as Django's: //admin/ isn't /admin/, #362)
 
 "All routes as `(route, name)` tuples, used by the debug 404 page and `showurls`."
 function all_routes(patterns = settings.ROOT_URLCONF, prefix = "", ns = nothing)

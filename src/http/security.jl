@@ -48,7 +48,8 @@ function SecurityMiddleware(get_response)
         if settings.SECURE_SSL_REDIRECT && !is_secure(req) &&
            !any(p -> occursin(Regex(p), lstrip(req.path, '/')), settings.SECURE_REDIRECT_EXEMPT)
             host = something(settings.SECURE_SSL_HOST, get_host(req))
-            return HttpResponsePermanentRedirect("https://" * host * full_path(req))
+            # (#357: the path quoted again, and the query string as it came: "a%3Fb" stays one path segment)
+            return HttpResponsePermanentRedirect("https://" * host * redirect_path(req.path) * (isempty(req.query_string) ? "" : "?" * req.query_string))
         end
         resp = get_response(req)
         s = settings

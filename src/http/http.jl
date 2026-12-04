@@ -174,7 +174,7 @@ function Request(method::AbstractString, target::AbstractString;
     p, q = occursin('?', target) ? split(target, '?'; limit = 2) : (target, "")
     hdrs = Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in pairs_of(headers))
     body = body isa AbstractString ? Vector{UInt8}(codeunits(body)) : Vector{UInt8}(body)
-    path = URIs.unescapeuri(String(p))
+    path = percent_decode(String(p))
     isempty(path) && (path = "/")
     req = Request(uppercase(method), path, String(q), hdrs, body, QueryDict(q), QueryDict(),
                   parse_cookies(get(hdrs, "cookie", "")), nothing, nothing, nothing,
@@ -497,7 +497,8 @@ function parse_multipart_fields(req::Request)
             throw(BadRequest("Request body exceeded settings.DATA_UPLOAD_MAX_MEMORY_SIZE."))
         for p in parts
             if p.filename === nothing
-                push!(get!(q.data, p.name, String[]), String(p.data))
+                # (#359: invalid UTF-8 replaced, as urlencoded fields are, not a String that fails later)
+                push!(get!(q.data, valid_text(p.name), String[]), valid_text(String(p.data)))
             else
                 fname = sanitize_file_name(p.filename)
                 fname === nothing && continue                  # an empty file input, or a name that's only a path
