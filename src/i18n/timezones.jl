@@ -85,15 +85,16 @@ is_aware(x) = x isa TimeZones.ZonedDateTime
 "A datetime as stored: naive UTC (aware values converted; naive ones taken as current-time-zone local)."
 function to_utc_naive(v)
     if v isa TimeZones.ZonedDateTime
-        settings.USE_TZ && return DateTime(TimeZones.astimezone(v, UTC_TZ))
+        settings.USE_TZ && return DateTime(TimeZones.astimezone(v, stored_timezone()))
         # without USE_TZ: the local time (TIME_ZONE's) where the database has time zones to convert with (PostgreSQL);
         # SQLite and MySQL refuse it, as Django's
         b = backend()
         b isa PostgresBackend || throw(ArgumentError("$(vendor(b)) backend does not support timezone-aware datetimes when USE_TZ is False."))
         return DateTime(TimeZones.astimezone(v, default_timezone()))
     end
-    v isa DateTime && settings.USE_TZ && return DateTime(TimeZones.astimezone(make_aware(v), UTC_TZ))
-    v isa AbstractString && (z = parse_aware_datetime(v)) !== nothing && return DateTime(TimeZones.astimezone(z, UTC_TZ))
+    v isa DateTime && settings.USE_TZ && return DateTime(TimeZones.astimezone(make_aware(v), stored_timezone()))
+    v isa AbstractString && (z = parse_aware_datetime(v)) !== nothing &&
+        return DateTime(TimeZones.astimezone(z, settings.USE_TZ ? stored_timezone() : UTC_TZ))
     v
 end
 """
@@ -120,14 +121,16 @@ function parse_aware_datetime(s::AbstractString)
 end
 parse_aware_datetime(_) = nothing
 
-"A datetime read from the database (USE_TZ: aware, in UTC)."
+"A datetime read from the database (USE_TZ: aware, in UTC; a naive one was stored in the database's TIME_ZONE, else UTC)."
 function datetime_from_db(v)
     settings.USE_TZ || return v isa TimeZones.ZonedDateTime ? DateTime(TimeZones.astimezone(v, default_timezone())) : v
     v isa TimeZones.ZonedDateTime && return TimeZones.astimezone(v, UTC_TZ)
-    v isa DateTime ? TimeZones.ZonedDateTime(v, UTC_TZ) : v
+    v isa DateTime || return v
+    tz = db_timezone()
+    tz === nothing ? TimeZones.ZonedDateTime(v, UTC_TZ) : TimeZones.astimezone(make_aware(v, tz), UTC_TZ)
 end
-adapt_param(::DatabaseBackend, z::TimeZones.ZonedDateTime) = DateTime(TimeZones.astimezone(z, UTC_TZ))
-adapt_param(b::SQLiteBackend, z::TimeZones.ZonedDateTime) = adapt_param(b, DateTime(TimeZones.astimezone(z, UTC_TZ)))
+adapt_param(::DatabaseBackend, z::TimeZones.ZonedDateTime) = DateTime(TimeZones.astimezone(z, stored_timezone()))
+adapt_param(b::SQLiteBackend, z::TimeZones.ZonedDateTime) = adapt_param(b, DateTime(TimeZones.astimezone(z, stored_timezone())))
 
 # --- templates ---------------------------------------------------------------------------------------------------
 

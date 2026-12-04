@@ -4,9 +4,10 @@
 #
 # Juango's datetimes are Julia's: milliseconds, not microseconds (405060 µs is kept as 405 ms here); an aware one is a
 # ZonedDateTime. "supports_timezones" is PostgreSQL's (SQLite and MySQL refuse aware datetimes without USE_TZ, as
-# Django's). Cursors are `Juango.execute(sql, params)`. Not translated: the database's own TIME_ZONE setting
-# (ForcedTimeZoneDatabaseTests, test_query_convert_timezones, test_cursor_explicit_time_zone: Juango has none). The
-# lookups in a time zone are skipped on MySQL without its time zone tables, as Django's has_zoneinfo_database.
+# Django's). Cursors are `Juango.execute(sql, params)`. The database's own TIME_ZONE (#324) is a Dict setting's
+# ("URL", "TIME_ZONE"); Django's override_database_connection_timezone is `dtz_db_timezone`. Not translated:
+# test_cursor_explicit_time_zone (a PostgreSQL session's time zone: Juango's sessions stay in UTC). The lookups in a
+# time zone are skipped on MySQL without its time zone tables, as Django's has_zoneinfo_database.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 using Dates
 
@@ -47,6 +48,8 @@ const DTZ_ICT7 = Juango.fixed_timezone(420)        # Asia/Bangkok
 zdt(tz, args...) = Juango.TimeZones.ZonedDateTime(DateTime(args...), tz)
 dtz_only(T) = only(collect(objects(T)))
 const DTZ_NAIVE = r"DateTimeField DtzEvent.dt received a naive datetime"
+# Django's override_database_connection_timezone: the default database's setting with a TIME_ZONE
+dtz_db_timezone(f, tz) = override_settings(f; DATABASE = Dict("URL" => Juango.db_setting_url(Juango.settings.DATABASE), "TIME_ZONE" => tz))
 
 @testset "django timezones: LegacyDatabaseTests" begin
     override_settings(TIME_ZONE = "Africa/Nairobi", USE_TZ = false) do
@@ -207,6 +210,19 @@ end
                 @test c(dt__iso_week_day = 6) == 1 && c(dt__hour = 22) == 1 && c(dt__minute = 30) == 2 && c(dt__second = 0) == 2
             end
         end
+        port_block() do                                                                       # test_query_convert_timezones
+            # the database's time zone is the current one: nothing converted
+            dtz_db_timezone("Africa/Nairobi") do
+                d = zdt(DTZ_EAT3, 2016, 1, 2, 23, 10, 11)
+                e = create(DtzEvent; dt = d)
+                @test first(filter(objects(DtzEvent); dt__date = Date(d))).id == e.id
+            end
+            # another one: converted (-4h); MySQL needs its time zone tables for that
+            IS_MYSQL || dtz_db_timezone("Asia/Bangkok") do
+                e = create(DtzEvent; dt = zdt(DTZ_ICT7, 2016, 1, 2, 3, 10, 11))
+                @test first(filter(objects(DtzEvent); dt__date = Date(2016, 1, 1))).id == e.id
+            end
+        end
         port_block() do                                                                       # test_query_aggregation
             for h in ((23, 20, 20), (13, 20, 30), (3, 20, 40)); create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 9, 1, h...)); end
             r = aggregate(objects(DtzEvent); dt__min = Min(:dt), dt__max = Max(:dt))
@@ -266,6 +282,57 @@ end
             e = create(DtzEvent; dt = initial)
             update!(objects(DtzEvent); dt = F(:dt) + Hour(2))
             @test refresh!(e).dt == initial + Hour(2)
+        end
+    end
+end
+
+# Juango: a TIME_ZONE without USE_TZ is refused when used, as Django's check_settings when connecting
+@testset "django timezones: database TIME_ZONE without USE_TZ" begin
+    override_settings(TIME_ZONE = "Africa/Nairobi", USE_TZ = false) do
+        dtz_db_timezone("Asia/Bangkok") do
+            @test_throws Juango.ImproperlyConfigured("Connection 'default' cannot set TIME_ZONE because USE_TZ is False.") Juango.db_timezone()
+        end
+    end
+    # the settings check: a Dict setting's options
+    @test Juango.database_setting_issue(Dict("URL" => ":memory:", "TIME_ZONE" => "Asia/Bangkok")) === nothing
+    @test Juango.database_setting_issue(Dict("TIME_ZONE" => "Asia/Bangkok")) == "a Dict setting needs a \"URL\" (a path, a URL or a DatabaseBackend)"
+    @test Juango.database_setting_issue(Dict("URL" => ":memory:", "TIME_ZONE" => "Mars/Olympus")) == "TIME_ZONE \"Mars/Olympus\" is not a time zone"
+    @test startswith(Juango.database_setting_issue(Dict("URL" => ":memory:", "TZ" => "UTC")), "unknown option \"TZ\"")
+    # a test database keeps the setting's TIME_ZONE
+    @test Juango.test_database_setting(Dict("URL" => "postgresql://h/db", "TIME_ZONE" => "Asia/Bangkok")) ==
+          Dict{Any,Any}("URL" => "postgresql://h/test_db", "TIME_ZONE" => "Asia/Bangkok")
+end
+
+# ForcedTimeZoneDatabaseTests: a database without time zone support keeps datetimes in its TIME_ZONE (Django's reads and
+# writes through a second connection; here the setting changes and the connection stays: the same database)
+@testset "django timezones: ForcedTimeZoneDatabaseTests" begin
+    IS_POSTGRES || override_settings(TIME_ZONE = "Africa/Nairobi", USE_TZ = true) do
+        port_block() do                                                                       # test_read_datetime
+            create(DtzEvent; dt = zdt(DTZ_UTC, 2011, 9, 1, 17, 20, 30))
+            ev = dtz_db_timezone(() -> dtz_only(DtzEvent), "Asia/Bangkok")
+            @test ev.dt == zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30)
+        end
+        port_block() do                                                                       # test_write_datetime
+            dtz_db_timezone(() -> create(DtzEvent; dt = zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30)), "Asia/Bangkok")
+            @test dtz_only(DtzEvent).dt == zdt(DTZ_UTC, 2011, 9, 1, 17, 20, 30)
+        end
+        # Juango: the lookups and truncations of a database in Asia/Bangkok, shown in Africa/Nairobi (MySQL: with its time
+        # zone tables, which the test server hasn't)
+        IS_MYSQL || port_block() do
+            dtz_db_timezone("Asia/Bangkok") do
+                create(DtzEvent; dt = zdt(DTZ_EAT3, 2011, 1, 1, 1, 30))
+                @test startswith(replace(string(Juango.execute("SELECT dt FROM timezones_event")[1][:dt]), " " => "T"), "2011-01-01T05:30")
+                c(; kw...) = count(filter(objects(DtzEvent); kw...))
+                @test c(dt__year = 2011) == 1 && c(dt__day = 1) == 1 && c(dt__hour = 1) == 1 && c(dt__date = Date(2011, 1, 1)) == 1
+                @test datetimes(objects(DtzEvent), :dt, :hour) == [zdt(DTZ_EAT3, 2011, 1, 1, 1)]
+                with_timezone("UTC") do
+                    @test c(dt__year = 2010) == 1 && c(dt__hour = 22) == 1
+                    @test datetimes(objects(DtzEvent), :dt, :day) == [zdt(DTZ_UTC, 2010, 12, 31)]
+                end
+                with_timezone("Asia/Bangkok") do                                             # (as stored: nothing converted)
+                    @test c(dt__hour = 5) == 1 && datetimes(objects(DtzEvent), :dt, :hour) == [zdt(DTZ_ICT7, 2011, 1, 1, 5)]
+                end
+            end
         end
     end
 end

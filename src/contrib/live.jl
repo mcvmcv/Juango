@@ -221,7 +221,7 @@ const LIVE_LISTENER_LOCK = ReentrantLock()
 function ensure_live_listener()
     settings.LIVE_PUBSUB === :postgres || return
     lock(LIVE_LISTENER_LOCK) do
-        url = db_state().setting
+        url = db_setting_url(db_state().setting)
         cur = LIVE_LISTENER[]
         cur !== nothing && cur[2] == url && return
         cur === nothing || close(cur[1])
@@ -254,7 +254,7 @@ function ensure_live_listener()
 end
 stop_live_listener() = lock(() -> (cur = LIVE_LISTENER[]; cur === nothing || close(cur[1]); LIVE_LISTENER[] = nothing), LIVE_LISTENER_LOCK)
 push!(SETTINGS_CHANGED_HOOKS, () -> (cur = LIVE_LISTENER[]; cur !== nothing && (settings.LIVE_PUBSUB !== :postgres ||
-                                     get(database_settings(), "default", nothing) != cur[2]) && stop_live_listener()))
+                                     db_setting_url(get(database_settings(), "default", nothing)) != cur[2]) && stop_live_listener()))
 
 function publish_local(topic::AbstractString, msg)
     inboxes = lock(() -> [(ch, haskey(PLAIN_SUBSCRIBERS, ch)) for ch in get(LIVE_TOPICS, String(topic), Set{Channel{Any}}())], LIVE_TOPICS_LOCK)

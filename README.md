@@ -872,6 +872,12 @@ configure!(DATABASE = "postgresql://user:pass@localhost:5432/mydb")   # PostgreS
 configure!(DATABASE = MyBackend(...))           # any DatabaseBackend instance
 ```
 
+A setting can also be a Dict, as Django's `DATABASES` entries: `"URL"` (any of the above) and `"TIME_ZONE"`. With `USE_TZ`, a database without time zone support of its own (SQLite, MySQL) then keeps its datetimes as local times of that zone instead of UTC (a legacy database another program writes, say), and date lookups convert from it. PostgreSQL converts aware datetimes itself, so there it changes nothing; without `USE_TZ` it is refused, as Django's.
+
+```julia
+configure!(USE_TZ = true, DATABASE = Dict("URL" => "mysql://.../legacy", "TIME_ZONE" => "Europe/Paris"))
+```
+
 #### MySQL and MariaDB
 
 ```sh

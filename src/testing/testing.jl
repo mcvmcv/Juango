@@ -751,6 +751,7 @@ end
 The test database for a database setting (`TEST_DATABASE` overrides it for the default database):
 `":memory:"` for SQLite, and `test_<name>` on the same server for a PostgreSQL or MySQL URL.
 """
+test_database_setting(d::AbstractDict) = db_setting_with_url(d, test_database_setting(db_setting_url(d)))
 function test_database_setting(s)
     s isa AbstractString || throw(ImproperlyConfigured("set TEST_DATABASE: can't derive a test database from a $(typeof(s))"))
     m = match(r"^([A-Za-z][A-Za-z0-9+.-]*://[^/?]*)(?:/([^?]*))?(\?.*)?$", s)
@@ -788,6 +789,7 @@ end
 A `test --parallel` worker's own copy of a test database URL: the name with `_<k>` added (JUANGO_TEST_WORKER = k),
 as Django's `test_db_1`, `test_db_2`. Unchanged outside a worker, and for SQLite.
 """
+worker_database(d::AbstractDict) = db_setting_with_url(d, worker_database(db_setting_url(d)))
 function worker_database(url)
     k = get(ENV, "JUANGO_TEST_WORKER", "")
     (isempty(k) || !(url isa AbstractString) || !occursin("://", url) || startswith(lowercase(url), "sqlite")) && return url
@@ -808,20 +810,20 @@ function setup_test_database(; keepdb::Bool = false, verbose::Bool = false)
     others = get(settings, :DATABASES, nothing)
     tests = others === nothing ? nothing :
             Dict{String,Any}(string(k) => (string(k) == "default" ? default : worker_database(test_database_setting(v))) for (k, v) in pairs(others))
-    if tests === nothing && default == ":memory:" && settings.DATABASE == ":memory:"     # already a throwaway database
+    if tests === nothing && db_setting_url(default) == ":memory:" && db_setting_url(settings.DATABASE) == ":memory:"     # already a throwaway database
         migrate(verbose = verbose)
         return TestDatabases(saved, String[], true)
     end
     # the test databases are dropped and created again: never one of the real ones
-    real = Set(string(v) for v in vcat([settings.DATABASE], others === nothing ? Any[] : collect(values(others))))
+    real = Set(string(db_setting_url(v)) for v in vcat([settings.DATABASE], others === nothing ? Any[] : collect(values(others))))
     realnames = Set(test_database_name(u) for u in real if occursin("://", u))
-    for url in vcat([default], tests === nothing ? Any[] : collect(values(tests)))
+    for url in db_setting_url.(vcat([default], tests === nothing ? Any[] : collect(values(tests))))
         url isa AbstractString && url != ":memory:" || continue
         (url in real || (occursin("://", url) && test_database_name(url) in realnames)) &&
             throw(ImproperlyConfigured("the test database $(repr(url)) is one of DATABASE/DATABASES; it would be dropped. Set TEST_DATABASE to another"))
     end
     created = String[]
-    for url in unique(vcat([default], tests === nothing ? String[] : collect(values(tests))))
+    for url in unique(db_setting_url.(vcat([default], tests === nothing ? Any[] : collect(values(tests)))))
         url isa AbstractString && occursin("://", url) && !startswith(lowercase(url), "sqlite") || continue
         name = test_database_name(url)
         b = backend_from_setting(url)

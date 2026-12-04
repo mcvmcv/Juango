@@ -58,6 +58,30 @@ Interpret `settings.DATABASE`: a backend instance is used as-is, a string with a
 SQLite file path (or `\":memory:\"`).
 """
 backend_from_setting(b::DatabaseBackend) = b
+# A database setting may also be a Dict, as Django's DATABASES entries: "URL" (a path, URL or backend, as above)
+# and "TIME_ZONE" (with USE_TZ, the time zone a database without time zone support keeps its datetimes in).
+backend_from_setting(d::AbstractDict) = backend_from_setting(db_setting_url(d))
+
+"A database setting's path, URL or backend (a Dict setting's \"URL\")."
+db_setting_url(s) = s
+function db_setting_url(d::AbstractDict)
+    u = db_setting_option(d, :URL)
+    u === nothing && throw(ImproperlyConfigured("a database setting given as a Dict needs a \"URL\" (a path, a URL or a DatabaseBackend)"))
+    u
+end
+"Whether two database settings name the same database (only a Dict setting's options differ)."
+same_database(a, b) = (a isa AbstractDict || b isa AbstractDict) &&
+    (try isequal(db_setting_url(a), db_setting_url(b)) catch; false end)
+"An option of a database setting given as a Dict (`nothing` when it isn't one, or doesn't give it)."
+db_setting_option(s, key) = nothing
+db_setting_option(d::AbstractDict, key) = get(d, string(key), get(d, Symbol(key), nothing))
+"The setting with another URL (a Dict setting's other options kept)."
+db_setting_with_url(s, url) = url
+function db_setting_with_url(d::AbstractDict, url)
+    c = Dict{Any,Any}(k => v for (k, v) in pairs(d) if string(k) != "URL")
+    c["URL"] = url
+    c
+end
 function backend_from_setting(s::AbstractString)
     m = match(r"^([A-Za-z][A-Za-z0-9+.-]*)://", s)
     m === nothing && return SQLiteBackend(String(s))
@@ -79,6 +103,15 @@ function database_setting_issue(s::AbstractString)
     scheme = lowercase(m.captures[1])
     haskey(BACKEND_SCHEMES, scheme) ? nothing : "no database backend for '$scheme://'. " *
         get(PLANNED_BACKENDS, scheme, "Registered schemes: " * join(sort(collect(keys(BACKEND_SCHEMES))), ", "))
+end
+function database_setting_issue(d::AbstractDict)
+    u = db_setting_option(d, :URL)
+    u === nothing && return "a Dict setting needs a \"URL\" (a path, a URL or a DatabaseBackend)"
+    bad = [string(k) for k in keys(d) if !(string(k) in ("URL", "TIME_ZONE"))]
+    isempty(bad) || return "unknown option$(length(bad) > 1 ? "s" : "") $(join(repr.(bad), ", ")) (a Dict setting takes \"URL\" and \"TIME_ZONE\")"
+    tz = db_setting_option(d, :TIME_ZONE)
+    tz === nothing || (tz isa AbstractString && TimeZones.istimezone(tz)) || return "TIME_ZONE $(repr(tz)) is not a time zone"
+    database_setting_issue(u)
 end
 database_setting_issue(x) = "must be a path, a URL or a DatabaseBackend, not $(typeof(x))"
 
@@ -566,7 +599,9 @@ function db_state_slow(alias::AbstractString)
         haskey(confs, alias) || throw(ImproperlyConfigured("no database '$alias' in DATABASES (have: $(join(sort(collect(keys(confs))), ", ")))"))
         s = confs[alias]
         st = get(DB_STATES, alias, nothing)
-        if st === nothing || !isequal(st.setting, s)
+        if st !== nothing && !isequal(st.setting, s) && same_database(s, st.setting)
+            st.setting = s                      # only a Dict setting's options (TIME_ZONE) changed
+        elseif st === nothing || !isequal(st.setting, s)
             st === nothing || close_state!(st)
             st = DB_STATES[alias] = DatabaseState(alias, s, backend_from_setting(s), nothing, 0, nothing)
             publish_db_states!()
@@ -577,6 +612,25 @@ end
 
 "The backend of the current database (no connection is opened)."
 backend() = db_state().backend
+
+"""
+    db_timezone(alias = current_alias()) -> TimeZone or nothing
+
+The time zone database `alias` keeps datetimes in, with USE_TZ, when its setting gives a "TIME_ZONE"
+(Django's `DATABASES[alias]["TIME_ZONE"]`) and the database has no time zone support of its own (SQLite,
+MySQL); `nothing`: UTC. PostgreSQL converts aware values itself, so there it changes nothing stored. A
+TIME_ZONE without USE_TZ is refused, as Django's.
+"""
+function db_timezone(alias::AbstractString = current_alias())
+    st = db_state(alias)
+    tz = db_setting_option(st.setting, :TIME_ZONE)
+    tz === nothing && return nothing
+    settings.USE_TZ || throw(ImproperlyConfigured("Connection '$alias' cannot set TIME_ZONE because USE_TZ is False."))
+    st.backend isa PostgresBackend && return nothing
+    tz_named(string(tz))
+end
+"The time zone datetimes are stored in: the database's TIME_ZONE, else UTC."
+stored_timezone() = something(db_timezone(), UTC_TZ)
 
 "Per-task database state for pooled backends: the connection a transaction holds, and its depth."
 mutable struct TaskDB
@@ -719,7 +773,10 @@ push!(SETTINGS_CHANGED_HOOKS, function ()
     lock(DB_LOCK) do
         confs = database_settings()
         for (a, st) in collect(DB_STATES)
-            isequal(get(confs, a, nothing), st.setting) && continue
+            s = get(confs, a, nothing)
+            isequal(s, st.setting) && continue
+            # only a Dict setting's options (TIME_ZONE) changed: the same database, its connection kept
+            s !== nothing && same_database(s, st.setting) && (st.setting = s; continue)
             close_state!(st)
             delete!(DB_STATES, a)
         end

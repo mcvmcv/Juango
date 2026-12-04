@@ -21,6 +21,9 @@ const TRUNC_KINDS = (:year, :quarter, :month, :week, :day, :hour, :minute, :seco
 
 "The time zone datetimes are shown in (nothing without USE_TZ)."
 local_tz_name() = settings.USE_TZ ? string(TimeZones.name(get_current_timezone())) : nothing
+"The time zone datetimes are stored in (SQLite and MySQL: the database's TIME_ZONE, else UTC)."
+stored_tz_name() = (z = db_timezone(); z === nothing ? "UTC" : string(TimeZones.name(z)))
+mysql_tz(name) = name == "UTC" ? "+00:00" : name
 
 "`(sql, kind)` for a built-in date transform of `col`, or nothing when it doesn't apply."
 function date_transform(col, kind, name)
@@ -59,8 +62,11 @@ function trunc_expr(b::DatabaseBackend, kind::Symbol, col, ink)
 end
 
 function local_sql(::MySQLBackend, col, kind)
+    kind === :datetime || return col
     tz = local_tz_name()
-    kind === :datetime && tz !== nothing && tz != "UTC" ? "CONVERT_TZ($col, '+00:00', '$tz')" : col
+    tz === nothing && return col
+    src = stored_tz_name()
+    tz == src ? col : "CONVERT_TZ($col, '$(mysql_tz(src))', '$(mysql_tz(tz))')"
 end
 function date_part_expr(b::MySQLBackend, part::Symbol, col, kind)
     x = local_sql(b, col, kind)
@@ -81,10 +87,19 @@ function trunc_expr(b::MySQLBackend, kind::Symbol, col, ink)
                                         :second => "%Y-%m-%d %H:%i:%s")[kind] * "') AS DATETIME)"
     ink === :date && return "DATE($t)"
     tz = local_tz_name()
-    tz === nothing || tz == "UTC" ? t : "CONVERT_TZ($t, '$tz', '+00:00')"
+    ink === :datetime && tz !== nothing || return t
+    src = stored_tz_name()
+    tz == src ? t : "CONVERT_TZ($t, '$(mysql_tz(tz))', '$(mysql_tz(src))')"
 end
 
-tzarg(kind) = kind === :datetime ? something(local_tz_name(), "") : ""
+# the time zone a stored datetime is shown in: "" (as stored), a name (stored in UTC), or "stored>shown"
+function tzarg(kind)
+    kind === :datetime || return ""
+    tz = local_tz_name()
+    tz === nothing && return ""
+    src = stored_tz_name()
+    src == "UTC" ? tz : src == tz ? "" : src * ">" * tz
+end
 date_part_expr(b::SQLiteBackend, part::Symbol, col, kind) = "juango_datepart('$part', $col, '$(tzarg(kind))')"
 trunc_expr(b::SQLiteBackend, kind::Symbol, col, ink) = "juango_trunc('$kind', $col, '$(tzarg(ink))', '$ink')"
 
@@ -98,16 +113,27 @@ function sqlite_temporal(v)
     occursin(r"^\d{1,2}:\d{2}", s) && return tryparse_time(s)
     something(todatetime(s), Some(nothing))
 end
-tz_local(dt::DateTime, tz) = isempty(tz) ? dt : DateTime(TimeZones.astimezone(TimeZones.ZonedDateTime(dt, TimeZones.tz"UTC"), tz_named(tz)))
+# (tz: see tzarg; "stored>shown" when the database keeps datetimes in its own TIME_ZONE)
+tz_pair(tz) = (i = findfirst('>', tz); i === nothing ? ("UTC", tz) : (tz[1:prevind(tz, i)], tz[nextind(tz, i):end]))
+function tz_local(dt::DateTime, tz)
+    isempty(tz) && return dt
+    src, dst = tz_pair(tz)
+    DateTime(TimeZones.astimezone(tz_wall(dt, src), tz_named(dst)))
+end
 function tz_utc(dt::DateTime, tz)
     isempty(tz) && return dt
-    z = try
-        TimeZones.ZonedDateTime(dt, tz_named(tz))
+    src, dst = tz_pair(tz)
+    DateTime(TimeZones.astimezone(tz_wall(dt, dst), tz_named(src)))
+end
+# a wall-clock time in zone `name` (an ambiguous one: the first; a nonexistent one: an hour later)
+function tz_wall(dt::DateTime, name)
+    name == "UTC" && return TimeZones.ZonedDateTime(dt, TimeZones.tz"UTC")
+    try
+        TimeZones.ZonedDateTime(dt, tz_named(name))
     catch e
-        e isa TimeZones.AmbiguousTimeError ? TimeZones.ZonedDateTime(dt, tz_named(tz), 1) :
-        e isa TimeZones.NonExistentTimeError ? TimeZones.ZonedDateTime(dt + Dates.Hour(1), tz_named(tz)) : rethrow()
+        e isa TimeZones.AmbiguousTimeError ? TimeZones.ZonedDateTime(dt, tz_named(name), 1) :
+        e isa TimeZones.NonExistentTimeError ? TimeZones.ZonedDateTime(dt + Dates.Hour(1), tz_named(name)) : rethrow()
     end
-    DateTime(TimeZones.astimezone(z, TimeZones.tz"UTC"))
 end
 sqlite_datetime_text(dt::DateTime) = Dates.format(dt, "yyyy-mm-ddTHH:MM:SS.sss")
 
