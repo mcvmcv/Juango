@@ -1014,7 +1014,7 @@ Base.@nospecializeinfer function validate_unique(@nospecialize(obj::Model); excl
         f.name in exclude && continue
         v = field_data(obj, attname(f))
         # a constant db_default is the value the row will get, so it's checked too (as Django; an expression isn't known yet)
-        v === DB_DEFAULT && (v = f.db_default isa Value ? f.db_default.value : f.db_default isa Expression ? nothing : f.db_default)
+        v = db_default_known(f, v)
         v === nothing && continue
         vname = uppercasefirst(string(modelmeta(something(f.model, T)).verbose_name))     # (the model with the field: a parent's)
         # (a natural primary key is unique too)
@@ -1038,7 +1038,8 @@ Base.@nospecializeinfer function validate_unique(@nospecialize(obj::Model); excl
             end
         end
     end
-    values = Dict{Symbol,Any}(f.name => field_data(obj, attname(f)) for f in all_fields(T) if !(f.name in exclude))
+    # (a database default: its constant, or nothing for an expression, whose check is then skipped, as Django's)
+    values = Dict{Symbol,Any}(f.name => db_default_known(f, field_data(obj, attname(f))) for f in all_fields(T) if !(f.name in exclude))
     errs = unique_together_errors(T, values, self_; message = unique_together_message)
     isempty(errs) || append!(get!(errors, :__all__, String[]), errs)
     errors
@@ -1089,6 +1090,8 @@ Base.@nospecializeinfer function adjacent_by(@nospecialize(obj::Model), field::S
     o
 end
 
+"A field's value for a unique check: a DB_DEFAULT is its constant db_default, or nothing for an expression (not known yet)."
+db_default_known(f, v) = v === DB_DEFAULT ? (f.db_default isa Value ? f.db_default.value : f.db_default isa Expression ? nothing : f.db_default) : v
 "Messages for `Meta(unique_together = ...)` sets that `values` would duplicate."
 Base.@nospecializeinfer function unique_together_errors(@nospecialize(T::Type{<:Model}), values, id; message = nothing)
     errs = String[]

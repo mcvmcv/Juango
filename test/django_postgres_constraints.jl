@@ -4,8 +4,7 @@
 # julia --project=test test/django_postgres_constraints.jl   (see setup.jl)
 #
 # Not translated: the deconstruct() tests (Python's migration serializer; Juango's migration files hold a ConstraintSpec,
-# whose code is tested below); test_validate_generated_field_range_adjacent (a generated field in a constraint is
-# validated from its expression in Django; not yet in Juango, #232). "end" is a Julia keyword: HotelReservation's end is
+# whose code is tested below). "end" is a Julia keyword: HotelReservation's end is
 # `stop`.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
@@ -45,7 +44,12 @@ end
     Meta(table = "dco_modelwithexclusionconstraint",
          constraints = [ExclusionConstraint(name = "exclusion_equal_number_tc", expressions = [("number", RangeOperators.EQUAL)])])
 end
-const DCO_MODELS = [DcoScene, DcoRangesModel, DcoIntegerArrayModel, DcoRoom, DcoHotelReservation, DcoModelWithExclusionConstraint]
+@model struct DcoRangesModelGeneratedField                                                      # (test_validate_generated_field_range_adjacent)
+    ints = IntegerRangeField(blank = true, null = true)
+    ints_generated = GeneratedField(expression = F(:ints), output_field = IntegerRangeField(null = true), db_persist = true)
+    Meta(table = "dco_rangesmodelgeneratedfield")
+end
+const DCO_MODELS = [DcoScene, DcoRangesModel, DcoRangesModelGeneratedField, DcoIntegerArrayModel, DcoRoom, DcoHotelReservation, DcoModelWithExclusionConstraint]
 const DCO_PG = Juango.backend() isa Juango.PostgresBackend
 redirect_stdout(devnull) do
     DCO_PG && Juango.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
@@ -332,6 +336,16 @@ port_block() do
             @test dco_error(c, DcoRangesModel, DcoRangesModel(ints = ValueRange(10, 19))) === nothing
             @test dco_error(c, DcoRangesModel, DcoRangesModel(ints = ValueRange(51, 60))) === nothing
             @test dco_error(c, DcoRangesModel, DcoRangesModel(ints = ValueRange(10, 20)); exclude = [:ints]) === nothing
+        end
+        dco_case() do                                                                                 # test_validate_generated_field_range_adjacent
+            c = ExclusionConstraint(name = "ints_adjacent", expressions = [("ints_generated", RangeOperators.ADJACENT_TO)],
+                                    violation_error_code = "custom_code", violation_error_message = "Custom error message.")
+            create(DcoRangesModelGeneratedField; ints = ValueRange(20, 50))
+            obj = DcoRangesModelGeneratedField(ints = ValueRange(3, 20))
+            @test dco_msg(dco_error(c, DcoRangesModelGeneratedField, obj)) == "Custom error message."
+            # excluding the referenced or the generated field skips it
+            @test dco_error(c, DcoRangesModelGeneratedField, obj; exclude = [:ints]) === nothing
+            @test dco_error(c, DcoRangesModelGeneratedField, obj; exclude = [:ints_generated]) === nothing
         end
         dco_case() do                                                                                 # test_validate_with_custom_code_and_condition
             c = ExclusionConstraint(name = "ints_adjacent", expressions = [("ints", RangeOperators.ADJACENT_TO)],

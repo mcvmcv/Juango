@@ -214,7 +214,14 @@ Base.@nospecializeinfer function validate_filtered_relation(@nospecialize(T::Typ
             i <= length(rparts) && rparts[i] != p && throw(ArgumentError(
                 "FilteredRelation's condition doesn't support relations outside the '$(fr.relation)' (got '$k')."))
         end
-        startswith(k, fr.relation * "__") && length(fparts) > length(rparts) + 1 && throw(ArgumentError(
+        # the relations the condition goes through (a transform after a field, `added__year`, isn't one)
+        hops, M_ = 0, T
+        for i in 1:length(ps)-1
+            R = fr_target(M_, ps[i])
+            (R !== nothing && (fr_target(R, ps[i+1]) !== nothing || findfield(modelmeta(R), Symbol(ps[i+1])) !== nothing)) || break
+            hops += 1; M_ = R
+        end
+        startswith(k, fr.relation * "__") && hops > length(rparts) && throw(ArgumentError(
             "FilteredRelation's condition doesn't support nested relations deeper than the relation_name (got '$k' for '$(fr.relation)')."))
     end
     check(fr.condition)

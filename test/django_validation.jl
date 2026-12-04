@@ -4,8 +4,7 @@
 # them, so Django's assertFailsValidation(clean, fields) is `dva_fails(obj) == fields`.
 #
 # Not translated: GetUniqueCheckTests (Model._get_unique_checks, an internal API), the "_adding" query-count
-# tests of PerformUniqueChecksTest (Django's ModelState), the db_default expression tests (Now() as a db_default
-# needs supports_expression_defaults; Juango's validate_unique skips DB_DEFAULT values), test_picklable
+# tests of PerformUniqueChecksTest (Django's ModelState), test_picklable
 # (Python's pickle) and the lazy() value of test_invalid_generic_ip_raises_error.
 
 using Dates
@@ -17,6 +16,15 @@ dva_answer(v) = v == 42 ? true : throw(ValidationError("This is not the answer t
     unique_integerfield = IntegerField(unique = true, db_default = 42)
     non_unique_field = IntegerField()
     Meta(table = "dva_uniquefieldsmodel")
+end
+@model struct DvaUniqueDbDefaultExpressionModel
+    unique_created = DateTimeField(unique = true, db_default = Now())
+    Meta(table = "dva_uniquedbdefaultexpressionmodel")
+end
+@model struct DvaUniqueTogetherDbDefaultExpressionModel
+    number = IntegerField()
+    created = DateTimeField(db_default = Now())
+    Meta(table = "dva_uniquetogetherdbdefaultexpressionmodel", unique_together = [(:number, :created)])
 end
 @model struct DvaModelToValidate
     name = CharField(max_length = 100)
@@ -120,7 +128,7 @@ end
 
 redirect_stdout(devnull) do
     ms = Any[DvaUniqueFieldsModel, DvaModelToValidate, DvaCustomPKModel, DvaUniqueTogetherModel, DvaCustomMessagesModel, DvaAuthor,
-             DvaArticle, DvaPost, DvaFlexibleDatePost, DvaUniqueErrorsModel, DvaGenericIPAddressTestModel, DvaGenericIPAddrUnpackUniqueTest,
+             DvaArticle, DvaPost, DvaUniqueDbDefaultExpressionModel, DvaUniqueTogetherDbDefaultExpressionModel, DvaFlexibleDatePost, DvaUniqueErrorsModel, DvaGenericIPAddressTestModel, DvaGenericIPAddrUnpackUniqueTest,
              DvaProduct, DvaChildProduct, DvaUniqueConstraintProduct, DvaChildUniqueConstraintProduct, DvaUniqueConstraintConditionProduct]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
@@ -240,6 +248,15 @@ end
     create(DvaUniqueFieldsModel; unique_charfield = "foo", non_unique_field = 42)
     @test full_clean(DvaUniqueFieldsModel(; unique_charfield = "bar", non_unique_field = 42)) ==
           Dict(:unique_integerfield => ["Dva unique fields model with this Unique integerfield already exists."])
+    # test_unique_db_default_expression: a non-constant db_default can't be checked before the INSERT makes it (the
+    # database's constraint does), so the check is skipped: no query
+    create(DvaUniqueDbDefaultExpressionModel)
+    errs, n = count_queries(() -> full_clean(DvaUniqueDbDefaultExpressionModel()))
+    @test isempty(errs) && n == 0
+    # test_unique_together_db_default_expression: a unique check with such a field is skipped entirely
+    create(DvaUniqueTogetherDbDefaultExpressionModel; number = 1)
+    errs, n = count_queries(() -> full_clean(DvaUniqueTogetherDbDefaultExpressionModel(; number = 1)))
+    @test isempty(errs) && n == 0
     # test_unique_for_date
     create(DvaPost; title = "Django 1.0 is released", slug = "Django 1.0", subtitle = "Finally", posted = Date(2008, 9, 3))
     @test full_clean(DvaPost(; title = "Django 1.0 is released", posted = Date(2008, 9, 3))) ==

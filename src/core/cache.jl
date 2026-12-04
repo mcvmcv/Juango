@@ -266,6 +266,9 @@ function cache_encode(m::Model)
     names = Set(attname(f) for f in all_fields(T))
     extra = Dict{String,Any}(string(k) => cache_encode(v) for (k, v) in data if k !== :id && !(k in names))
     isempty(extra) || (out["extra"] = extra)
+    # its fetch mode, as Django's pickle keeps _state.fetch_mode (not its peers)
+    mode = get(getfield(m, :_cache)::Dict{Symbol,Any}, :__fetch_mode, nothing)
+    mode === nothing || (out["fetch_mode"] = string(mode))
     out
 end
 # a QuerySet is stored as its results (Django's pickle evaluates it): it comes back as a Vector
@@ -323,7 +326,10 @@ function cache_decode(d::AbstractDict)
             data[Symbol(k)] = cache_decode(v)
         end
         db = cache_decode(d["db"])
-        return T(data, db === nothing ? Dict{Symbol,Any}() : Dict{Symbol,Any}(:__db => db))
+        c = db === nothing ? Dict{Symbol,Any}() : Dict{Symbol,Any}(:__db => db)
+        mode = get(d, "fetch_mode", nothing)
+        mode isa AbstractString && (s = Symbol(mode); s in (FETCH_ONE, FETCH_PEERS, FETCH_RAISE)) && (c[:__fetch_mode] = s)
+        return T(data, c)
     end
     if tag == "response"
         r = HttpResponse(base64decode(d["body"]); status = d["status"])

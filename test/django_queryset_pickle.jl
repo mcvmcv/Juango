@@ -5,8 +5,8 @@
 # julia --project=test test/django_queryset_pickle.jl   (see setup.jl)
 #
 # Not translated: the exception classes (DoesNotExist and friends are plain Julia types, nothing to pickle),
-# test_missing_django_version_unpickling / test_unsupported_unpickle (Django's version stamp), fetch modes
-# (Juango has none) and FilteredRelation (#227 notes it elsewhere).
+# test_missing_django_version_unpickling / test_unsupported_unpickle (Django's version stamp). A query (Django's
+# pickled `qs.query`) goes through Serialization.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 @model struct DqpGroup
@@ -23,6 +23,7 @@ end
     name::String = CharField(max_length = 100, default = "test")
     number::Int = IntegerField(default = 1)
     data::Vector{UInt8} = BinaryField(default = UInt8[])
+    event = OneToOneField(DqpEvent; on_delete = :CASCADE, null = true)
     Meta(table = "dqp_happening")
 end
 @model struct DqpM2M
@@ -94,5 +95,32 @@ dqp_ids(xs) = sort([x.id for x in xs])
         cache_set("dqp-qs", filter(objects(DqpGroup); name__startswith = "Ponies"))
         @test dqp_ids(cache_get("dqp-qs")) == dqp_ids(qs)
         cache_delete("dqp-qs")
+    end
+    port_block() do                                                                           # test_pickle_filteredrelation
+        g = create(DqpGroup; name = "group")
+        e1, e2 = create(DqpEvent; title = "Big event", group = g), create(DqpEvent; title = "Small event", group = g)
+        bulk_create([DqpHappening(; event = e1, number = 5), DqpHappening(; event = e2, number = 3)])
+        qs = annotate(annotate(objects(DqpGroup); big_events = FilteredRelation("event_set"; condition = Q(event_set__title__startswith = "Big")));
+                      sum_number = Sum("big_events__dqphappening__number"))
+        @test get(dqp_ser(qs)).sum_number == 5
+    end
+    port_block() do                                                                           # test_pickle_filteredrelation_m2m
+        g = create(DqpGroup; name = "group")
+        m = create(DqpM2M; added = Date(2020, 1, 1))
+        add!(m.groups, g)
+        qs = annotate(annotate(objects(DqpGroup); first_m2mmodels = FilteredRelation("dqpm2m"; condition = Q(dqpm2m__added__year = 2020)));
+                      count_groups = Count("first_m2mmodels__groups"))
+        @test get(dqp_ser(qs)).count_groups == 1
+    end
+    port_block() do
+        h = create(DqpHappening)
+        @test Juango.fetch_mode(dqp_rt(h)) === FETCH_ONE                                     # test_fetch_mode_fetch_one
+        create(DqpHappening)
+        objs = collect(fetch_mode(objects(DqpHappening), FETCH_PEERS))                        # test_fetch_mode_fetch_peers
+        @test Juango.fetch_mode(objs[1]) === FETCH_PEERS && length(Juango.peers_of(objs[1])) == 2
+        r = dqp_rt(objs)
+        @test Juango.fetch_mode(r[1]) === FETCH_PEERS && Juango.peers_of(r[1]) === nothing     # (its peers aren't kept)
+        objs = collect(fetch_mode(objects(DqpHappening), FETCH_RAISE))                        # test_fetch_mode_raise
+        @test Juango.fetch_mode(objs[1]) === FETCH_RAISE && Juango.fetch_mode(dqp_rt(objs)[1]) === FETCH_RAISE
     end
 end
