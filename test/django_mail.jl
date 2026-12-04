@@ -68,6 +68,9 @@ dml_b64(s) = "=?utf-8?b?" * Juango.base64encode(s) * "?="
     end
     @test_throws BadHeaderError Juango.message_string(EmailMessage("Subject", "Content"; to = ["to@example.com"], headers = Dict("X-Custom" => "a\nb")))
     @test_throws BadHeaderError Juango.message_string(EmailMessage("Subject", "Content"; to = ["to@example.com\nBcc: evil@example.com"]))
+    # (#346) an envelope address with a newline would add SMTP commands: refused before any is sent
+    @test_throws BadHeaderError Juango.addr_only("a@b.c>\r\nRCPT TO:<victim@x>")
+    @test Juango.addr_only("Ann <ann@example.com>") == "ann@example.com"
     m = EmailMessage("Subject", "Content"; to = ["to@example.com"],                       # test_message_header_overrides
                      headers = Dict("date" => "Fri, 09 Nov 2001 01:08:47 -0000", "Message-ID" => "foo"))
     hs = dml_headers(m)

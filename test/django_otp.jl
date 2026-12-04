@@ -161,6 +161,14 @@
         c4 = Client()
         post(c4, "/plain/", Dict("username" => "otp_cy", "password" => "pw-cy"))
         @test text(get(c4, "/maybe/")) == "secret" && get(c4, "/secret/").status == 302
+        # (#380) with two backends, the token step of a user already logged in keeps the session's backend (not a 500)
+        override_settings(AUTHENTICATION_BACKENDS = Any[ModelBackend(), AllowAllUsersModelBackend()]) do
+            c5 = Client()
+            @test post(c5, "/plain/", Dict("username" => "otp_al", "password" => "pw-al")).status == 302
+            d = reloaded(d); d.last_t = -1; d.throttling_failure_count = 0; d.throttling_failure_timestamp = nothing; save!(d)
+            @test post(c5, "/login/", Dict("otp_token" => Juango.format_token(tok()))).status == 302
+            @test text(get(c5, "/secret/")) == "secret"
+        end
         # logging out forgets the device; a device that's removed is forgotten too
         post(c, "/admin/logout/")
         @test get(c, "/secret/").status == 302

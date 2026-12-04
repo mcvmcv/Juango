@@ -253,6 +253,9 @@ const LIVE_SERVER_RUNNING = Ref(false)
 
 function handle_request_inner(req::Request)
     try
+        # (#358: the Host checked first, for the media and static files too: in DEBUG it's what stops DNS rebinding)
+        host_allowed(req) || (log!("juango.security.DisallowedHost", :warning, "Invalid HTTP_HOST header: '$(get_host(req))'"; request = req);
+                              throw(BadRequest("Invalid HTTP_HOST header: '$(get_host(req))'. You may need to add it to ALLOWED_HOSTS.")))
         # in DEBUG, uploads are served as they are, unless a URL pattern of the project's takes the path
         # (protected_media(), a login check): its route wins, as Django's opt-in static() lets it (#226)
         if (settings.DEBUG || LIVE_SERVER_RUNNING[]) && !isempty(string(settings.MEDIA_ROOT)) && startswith(req.path, settings.MEDIA_URL) &&
@@ -274,10 +277,8 @@ function handle_request_inner(req::Request)
         # (a body over DATA_UPLOAD_MAX_MEMORY_SIZE: runserver refuses it before reading, this catches the rest, as Django's
         # RequestDataTooBig; a multipart body's fields are counted when parsed)
         (lim = get(settings, :DATA_UPLOAD_MAX_MEMORY_SIZE, nothing)) === nothing ||
-            startswith(lowercase(something(header(req, "content-type"), "")), "multipart/") || length(req.body) <= lim ||
+            startswith(lowercase(something(header(req, "content-type"), "")), "multipart/form-data") || length(req.body) <= lim ||
             throw(BadRequest("Request body exceeded settings.DATA_UPLOAD_MAX_MEMORY_SIZE."))
-        host_allowed(req) || (log!("juango.security.DisallowedHost", :warning, "Invalid HTTP_HOST header: '$(get_host(req))'"; request = req);
-                              throw(BadRequest("Invalid HTTP_HOST header: '$(get_host(req))'. You may need to add it to ALLOWED_HOSTS.")))
         req.resolver_match = resolve(req.path_info)
         req.resolver_match === nothing || req.resolver_match.language === nothing ||
             (req.meta[:language_prefix] = req.resolver_match.language)

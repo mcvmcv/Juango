@@ -65,6 +65,47 @@ Base.show(io::IO, a::SocialAccount) = print(io, a.provider, ": ", a.uid)
 end
 Base.show(io::IO, t::SocialToken) = print(io, t.token)
 
+"""
+A user's email address, and whether it's verified (allauth's account.EmailAddress). A social signup or connect records
+the provider's addresses, verified when the provider says so; SOCIALACCOUNT_EMAIL_AUTHENTICATION logs a social login
+into the user with that address only when it's verified here (a local user's `email` field proves nothing: anyone can
+type one). A project's own confirmation flow marks one with `verify_email!(user, email)`.
+"""
+@model struct EmailAddress
+    user = ForeignKey(USER_MODEL; on_delete = :CASCADE, related_name = :emailaddress_set)
+    email = CharField(max_length = 254, verbose_name = "email address")
+    verified = BooleanField(default = false, verbose_name = "verified")
+    primary = BooleanField(default = false, verbose_name = "primary")
+    Meta(table = "juango_socialaccount_emailaddress", app_label = "socialaccount", unique_together = [(:user, :email)],
+         verbose_name = "email address", verbose_name_plural = "email addresses")
+end
+Base.show(io::IO, e::EmailAddress) = print(io, e.email)
+
+"""
+    verify_email!(user, email; primary = false) -> EmailAddress
+
+Record `email` as the user's, verified (by the project's own flow: a link mailed to it, say): SOCIALACCOUNT_EMAIL_AUTHENTICATION
+may then log a social login with that verified address into this user.
+"""
+function verify_email!(user, email::AbstractString; primary::Bool = false)
+    e = first(filter(EmailAddress; user = user, email__iexact = email))
+    e === nothing && return create(EmailAddress; user = user, email = String(email), verified = true, primary = primary)
+    update!(filter(EmailAddress; id = e.id); verified = true, primary = primary || e.primary)
+    refresh!(e)
+end
+# the provider's addresses, as the user's: verified when it says so (an address already there is marked verified, never unverified)
+function sa_record_emails!(sl, u; primary = nothing)
+    for (e, v, _) in sl.emails
+        isempty(e) && continue
+        old = first(filter(EmailAddress; user = u, email__iexact = e))
+        if old === nothing
+            create(EmailAddress; user = u, email = e, verified = v, primary = primary !== nothing && lowercase(e) == lowercase(primary))
+        elseif v && !old.verified
+            update!(filter(EmailAddress; id = old.id); verified = true)
+        end
+    end
+end
+
 # signals, as allauth's (sender: the user model; request, sociallogin)
 const pre_social_login = Signal("pre_social_login")
 const social_account_added = Signal("social_account_added")
@@ -513,7 +554,7 @@ end
 "Log in `u` after a social login: the next page, or the inactive-account page."
 function sa_login_user(req, sl::SocialLogin, u)
     u.is_active || return render(req, "socialaccount/account_inactive.html", Dict{String,Any}("provider" => sl.app))
-    login!(req, u; backend = first(auth_backends()))
+    login!(req, u; backend = user_loading_backend(u))
     sa_redirect_next(req, sl)
 end
 sa_redirect_next(req, sl) = HttpResponseRedirect(something(sl.next, resolve_login_url(settings.LOGIN_REDIRECT_URL)))
@@ -521,6 +562,7 @@ sa_redirect_next(req, sl) = HttpResponseRedirect(something(sl.next, resolve_logi
 function sa_save_account!(sl::SocialLogin, u)
     acct = SocialAccount(; user = u, provider = sl.app.key, uid = sl.uid, extra_data = sl.extra_data)
     save!(acct)
+    sa_record_emails!(sl, u; primary = u.email)
     sl.account = acct
     sa_store_token!(sl, acct)
     acct
@@ -555,6 +597,9 @@ function sa_signup!(req, sl::SocialLogin; username, email)
     set_unusable_password!(u)
     save!(u)
     sa_save_account!(sl, u)
+    # (an address typed into the signup form that the provider didn't give: the user's, not verified)
+    !isempty(email) && !exists(filter(EmailAddress; user = u, email__iexact = email)) &&
+        create(EmailAddress; user = u, email = email, verified = false, primary = true)
     has_receivers(social_account_added, typeof(u)) && send(social_account_added, typeof(u); request = req, sociallogin = sl)
     sa_login_user(req, sl, u)
 end
@@ -596,7 +641,9 @@ function complete_social_login(req::Request, sl::SocialLogin)
     # a user with the same verified email
     if get(sl.app.settings, :EMAIL_AUTHENTICATION, sa_setting(:SOCIALACCOUNT_EMAIL_AUTHENTICATION)) === true
         for e in sa_verified_emails(sl)
-            u = first(filter(U; email__iexact = e))
+            # (a user whose address is verified here: a local account's email field could be anyone's, #384)
+            ea = first(filter(EmailAddress; email__iexact = e, verified = true))
+            u = ea === nothing ? nothing : ea.user
             u === nothing && continue
             if get(sl.app.settings, :EMAIL_AUTHENTICATION_AUTO_CONNECT, sa_setting(:SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT)) === true
                 sa_save_account!(sl, u)

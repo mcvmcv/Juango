@@ -175,8 +175,10 @@ function requested_sort(t::Table)
     out = Tuple{Symbol,Bool}[]
     for part in split(raw, ','; keepempty = false)
         desc = startswith(part, "-")
-        name = Symbol(lstrip(part, '-'))
-        c = table_column(t, name)
+        # (a column's name, matched as text: a Symbol made of each request value would never be freed)
+        i = findfirst(p -> string(p.first) == lstrip(part, '-'), t.columns)
+        i === nothing && continue
+        name, c = t.columns[i]
         c !== nothing && column_orderable(t, name, c) && push!(out, (name, desc))
     end
     out

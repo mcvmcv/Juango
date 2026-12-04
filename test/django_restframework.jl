@@ -137,7 +137,19 @@ end
         action!(samples, "total") do req
             (; total = string(sum((s.volume for s in objects(DrfSample)); init = dec"0")))
         end
-        plates = ReadOnlyModelViewSet(DrfPlate; lookup = :slug, permissions = [DjangoModelPermissionsOrAnonReadOnly()])
+        plates = ReadOnlyModelViewSet(DrfPlate; serializer = ModelSerializer(DrfPlate; fields = :__all__), lookup = :slug,
+                                      permissions = [DjangoModelPermissionsOrAnonReadOnly()])
+        # (#394) a serializer names its fields, as DRF's; a viewset has one
+        @test_throws "without either the `fields` or the `exclude` option" ModelSerializer(DrfSample)
+        @test_throws "needs a serializer" ModelViewSet(DrfSample)
+        @test :name in ModelSerializer(DrfSample; exclude = [:note]).fields
+        # (#392) an integer past the range is the field's error, not an InexactError
+        idf = IntegerField()
+        @test Juango.decode_field_value(idf, 1e30)[1] === nothing && Juango.decode_field_value(idf, big(10)^30)[1] === nothing
+        @test Juango.decode_field_value(idf, 12.0) == (12, nothing)
+        errs = Juango.APIError[]
+        @test Juango.decode_value(Int8, 300, Any["q"], errs) === nothing && length(errs) == 1
+        @test Juango.decode_value(Int8, 1e30, Any["q"], errs) === nothing && Juango.decode_value(Int8, 12, Any["q"], errs) === Int8(12)
         api = API(title = "Lab")
         add_viewset!(api, "samples", samples)
         add_viewset!(api, "plates", plates)
@@ -153,6 +165,13 @@ end
             id1 = drf_json(r)["id"]
             r = jpost(c, "/api/samples", Dict("plate" => p1.id))
             @test r.status == 400 && drf_json(r)["name"] == ["This field is required."]
+            # (#386) an unsafe request the session authenticates passes the CSRF check, as DRF's SessionAuthentication
+            cs = Client(; enforce_csrf = true); force_login!(cs, root_user())
+            r = jpost(cs, "/api/samples", Dict("name" => "csrf", "plate" => p1.id, "volume" => "1"))
+            @test r.status == 403 && startswith(drf_json(r)["detail"], "CSRF Failed: ")
+            r = post(cs, "/api/samples", Dict("_method" => "DELETE", "_content" => "{}"))           # (before a browser form's override)
+            @test r.status == 403
+            @test get(cs, "/api/samples").status == 200 && !exists(filter(DrfSample; name = "csrf"))
             r = jpost(anon, "/api/samples", Dict("name" => "v9", "plate" => p1.id))
             @test r.status == 403 && drf_json(r)["detail"] == "Authentication credentials were not provided."
             for n in ("v2", "v3", "w1")
@@ -287,15 +306,19 @@ Juango.throttle_wait(::DrfNeedsHeader, req, view) = Juango.header(req, "x-pass",
             r = post(c, "/api/samples", Dict("name" => "s5", "plate" => string(pb.id), "volume" => "4.5"))
             @test r.status == 201 && drf_json(r)["volume"] == "4.50" && drf_json(r)["plate"] == pb.id
             delete!(get(DrfSample; name = "s5"))
-            # throttles: anonymous by address, users by id; Retry-After; one of one's own
-            h = Dict("X-Forwarded-For" => "10.9.$(rand(1:250)).$(rand(1:250))")
-            @test get(c, "/api/thr"; headers = h).status == 200 && get(c, "/api/thr"; headers = h).status == 200
-            r = get(c, "/api/thr"; headers = h)
-            @test r.status == 429 && parse(Int, getheader(r, "Retry-After")) in 59:60 &&
-                  occursin(r"^Request was throttled. Expected available in \d+ seconds.$", drf_json(r)["detail"])
-            u = create_user("drf_thr_$(rand(1000:9999))"; password = "pw12345")
-            cu = Client(); force_login!(cu, get(User; id = u.id))
-            @test [get(cu, "/api/thr"; headers = h).status for _ in 1:4] == [200, 200, 200, 429]
+            # throttles: anonymous by address (behind one proxy: the address it saw), users by id; Retry-After; one of one's own
+            override_settings(NUM_PROXIES = 1) do
+                h = Dict("X-Forwarded-For" => "10.9.$(rand(1:250)).$(rand(1:250))")
+                @test get(c, "/api/thr"; headers = h).status == 200 && get(c, "/api/thr"; headers = h).status == 200
+                r = get(c, "/api/thr"; headers = h)
+                @test r.status == 429 && parse(Int, getheader(r, "Retry-After")) in 59:60 &&
+                      occursin(r"^Request was throttled. Expected available in \d+ seconds.$", drf_json(r)["detail"])
+                # (#387) the client's own entries to the left of the proxy's don't make it someone else
+                @test get(c, "/api/thr"; headers = Dict("X-Forwarded-For" => "1.2.3.4, " * h["X-Forwarded-For"])).status == 429
+                u = create_user("drf_thr_$(rand(1000:9999))"; password = "pw12345")
+                cu = Client(); force_login!(cu, get(User; id = u.id))
+                @test [get(cu, "/api/thr"; headers = h).status for _ in 1:4] == [200, 200, 200, 429]
+            end
             r = get(c, "/api/samples/gated")
             @test r.status == 429 && getheader(r, "Retry-After") == "7" && drf_json(r)["detail"] == "Request was throttled. Expected available in 7 seconds."
             @test get(c, "/api/samples/gated"; headers = Dict("X-Pass" => "1")).status == 200

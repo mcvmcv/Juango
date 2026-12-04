@@ -76,7 +76,7 @@ axes_active() = is_installed("axes") && get(settings, :AXES_ENABLED, true) === t
 axes_setting(k) = get(settings, k, Dict(AXES_SETTINGS)[k])
 
 # (what the request and the credentials say about the client)
-axes_ip(req) = req === nothing ? nothing : (a = get(req.meta, :remote_addr, nothing); a === nothing ? nothing : string(a))
+axes_ip(req) = req === nothing ? nothing : client_ip(req)          # (behind a proxy: NUM_PROXIES)
 axes_user_agent(req) = req === nothing ? "<unknown>" : first(something(header(req, "user-agent", nothing), "<unknown>"), 255)
 function axes_username(req, creds)
     f = axes_setting(:AXES_USERNAME_CALLABLE)
@@ -173,10 +173,19 @@ function axes_login_failed(sender; request = nothing, credentials = Dict{String,
     accept, path = first(something(header(request, "accept", nothing), "<unknown>"), 1025), first(request.path, 255)
     a = first(filter(objects(AccessAttempt); username = user, ip_address = ip, user_agent = ua))
     if a === nothing
-        create(AccessAttempt; username = user, ip_address = ip, user_agent = ua, http_accept = accept, path_info = path,
-               get_data = axes_query_text(request.GET), post_data = axes_query_text(request.POST), failures_since_start = 1)
-    else
-        update!(filter(objects(AccessAttempt); id = a.id); failures_since_start = a.failures_since_start + 1, attempt_time = now_aware(),
+        # (a parallel first failure may have made the row: then this one counts on it)
+        try
+            atomic(() -> create(AccessAttempt; username = user, ip_address = ip, user_agent = ua, http_accept = accept, path_info = path,
+                                get_data = axes_query_text(request.GET), post_data = axes_query_text(request.POST), failures_since_start = 1))
+        catch e
+            e isa IntegrityError || rethrow()
+            a = first(filter(objects(AccessAttempt); username = user, ip_address = ip, user_agent = ua))
+            a === nothing && rethrow()
+        end
+    end
+    if a !== nothing
+        # (the count in the database, + 1: parallel failures are each counted)
+        update!(filter(objects(AccessAttempt); id = a.id); failures_since_start = F(:failures_since_start) + 1, attempt_time = now_aware(),
                 http_accept = accept, path_info = path, get_data = a.get_data * "\n---------\n" * axes_query_text(request.GET),
                 post_data = a.post_data * "\n---------\n" * axes_query_text(request.POST))
     end

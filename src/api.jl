@@ -100,7 +100,7 @@ export MPNode, add_root!, add_child!, add_sibling!, move_node!, delete_node!, ge
        get_siblings, get_first_child, get_last_child, get_first_sibling, get_last_sibling, get_prev_sibling, get_next_sibling,
        is_descendant_of, is_child_of, is_sibling_of, dump_bulk, load_bulk, find_problems, fix_tree, tree_label, movenode_form, save_movenode!, register_tree_admin!
 public S3Storage, presigned_url
-export SocialApp, SocialAccount, SocialToken, SocialProvider, SocialLogin, SocialLoginError, socialaccount_urls, provider_login_url,
+export SocialApp, SocialAccount, SocialToken, EmailAddress, verify_email!, SocialProvider, SocialLogin, SocialLoginError, socialaccount_urls, provider_login_url,
        register_provider!, social_apps, get_social_app, complete_social_login, social_login_redirect, verify_id_token,
        pre_social_login, social_account_added, social_account_updated, social_account_removed
 export history, history_model, history_instance, revert!, as_of, diff_against, prev_record, next_record, set_change_reason!,
@@ -129,7 +129,7 @@ export User, AbstractUser, AnonymousUser, USER_MODEL, get_user_model, authentica
        LoginRequiredMiddleware, RemoteUserMiddleware, PersistentRemoteUserMiddleware, RemoteUserBackend,
        AllowAllUsersRemoteUserBackend, AbstractRemoteUserBackend, with_perm, email_user,
        PasswordChangeView, PasswordChangeDoneView, PasswordResetView, PasswordResetConfirmView
-export message!, get_messages, peek_messages, MessageMiddleware, MessageFailure, url_has_allowed_host_and_scheme, get_host, safe_next
+export message!, get_messages, peek_messages, MessageMiddleware, MessageFailure, url_has_allowed_host_and_scheme, get_host, client_ip, safe_next
 export HtmxDetails, is_htmx, hx_redirect, hx_refresh, hx_location, hx_stop_polling, hx_push_url, hx_replace_url,
        hx_retarget, hx_reswap, hx_reselect, hx_trigger, form_status, HtmxMiddleware, HTMX_STOP_POLLING
 export LiveView, live, mount, handle_event, handle_info, live_context, live_redirect, subscribe, unsubscribe, publish, subscribe_channel,

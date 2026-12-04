@@ -33,12 +33,17 @@ function ratelimit_rate(rate)
     (parse(Int, m[1]), (isempty(m[2]) ? 1 : parse(Int, m[2])) * RL_UNITS[m[3][1]])
 end
 
-"The client's address for `key = \"ip\"`: RATELIMIT_IP_META_KEY (a header, or a function of the request) or the socket's, masked to RATELIMIT_IPV4_MASK / RATELIMIT_IPV6_MASK bits."
+"""
+The client's address for `key = \"ip\"`, masked to RATELIMIT_IPV4_MASK / RATELIMIT_IPV6_MASK bits: `client_ip` (the
+socket's, or behind NUM_PROXIES proxies the address the outermost saw), or RATELIMIT_IP_META_KEY's (a function of the
+request, or a header: of a list such as X-Forwarded-For the last entry, the one the nearest proxy added; the ones to its
+left are the client's to write).
+"""
 function rl_ip(req)
     k = get(settings, :RATELIMIT_IP_META_KEY, nothing)
-    ip = k === nothing ? get(req.meta, :remote_addr, nothing) : k isa Function ? k(req) : header(req, string(k))
-    ip === nothing && throw(ImproperlyConfigured("ratelimit: no client IP address (set RATELIMIT_IP_META_KEY to a header or function behind a proxy)"))
-    s = strip(first(split(string(ip), ',')))          # (X-Forwarded-For: the first)
+    ip = k === nothing ? client_ip(req) : k isa Function ? k(req) : header(req, string(k))
+    ip === nothing && throw(ImproperlyConfigured("ratelimit: no client IP address (set NUM_PROXIES, or RATELIMIT_IP_META_KEY to a function, behind a proxy)"))
+    s = strip(last(split(string(ip), ',')))
     addr = try parse(Sockets.IPAddr, s) catch
         throw(ImproperlyConfigured("ratelimit: $(repr(s)) is not an IP address"))
     end

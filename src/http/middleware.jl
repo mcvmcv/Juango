@@ -43,7 +43,13 @@ function SessionMiddleware(get_response)
                 if isempty(s.data) && s.key === nothing
                     # nothing to store
                 else
-                    save_session!(s)
+                    # (its stored copy deleted meanwhile, by a logout: a 400, and no cookie, as Django's)
+                    try
+                        save_session!(s)
+                    catch e
+                        e isa SessionInterrupted || rethrow()
+                        throw(BadRequest(SESSION_INTERRUPTED_MESSAGE))
+                    end
                     # browsers drop cookies over about 4 KB, which loses a signed-cookie session silently
                     ncodeunits(s.key) > 4000 && log!("juango.security.SessionCookieTooLarge", :warning,
                         "The session cookie is $(ncodeunits(s.key)) bytes: browsers may drop it. Store less in signed-cookie sessions."; request = req)
@@ -54,7 +60,8 @@ function SessionMiddleware(get_response)
                                 samesite = get(st, :SESSION_COOKIE_SAMESITE, "Lax"), path = path, domain = domain)
                 end
             end
-            s.modified && patch_vary!(resp, "Cookie")
+            # (a session read from its cookie, or changed: the page depends on who asks, as Django's accessed)
+            (s.modified || (getfield(s, :pending) === nothing && session_loaded(s) && haskey(req.COOKIES, name))) && patch_vary!(resp, "Cookie")
         end
         resp
     end
@@ -511,6 +518,8 @@ function csrf_process(req::Request, call; enforce::Union{Nothing,Bool} = nothing
     if get(req.meta, :csrf_cookie_needs_update, false) || (get(req.meta, :csrf_used, false) && cookie === nothing)
         store_csrf_secret!(req, resp)
     end
+    # (#345) a page with a CSRF token in it is the visitor's own: never one cached for everyone
+    get(req.meta, :csrf_used, false) && resp isa HttpResponse && patch_vary!(resp, "Cookie")
     resp
 end
 

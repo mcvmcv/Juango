@@ -248,8 +248,10 @@ function serve_static_root(req::Request)
     rng = header(req, "range", nothing)
     if rng !== nothing && (m = match(r"^bytes=(\d*)-(\d*)$", strip(rng))) !== nothing
         a, b = m[1], m[2]
-        first_, last_ = isempty(a) ? (max(0, e.size - parse(Int, b)), e.size - 1) :
-                        (parse(Int, a), isempty(b) ? e.size - 1 : min(parse(Int, b), e.size - 1))
+        # (#392: a number past Int's range is just very big: a 416, or the whole file)
+        num(s) = something(tryparse(Int, s), typemax(Int))
+        first_, last_ = isempty(a) ? (isempty(b) ? 0 : max(0, e.size - num(b)), e.size - 1) :
+                        (num(a), isempty(b) ? e.size - 1 : min(num(b), e.size - 1))
         if isempty(a) && isempty(b) || first_ > last_ || first_ >= e.size
             r = HttpResponse(""; status = 416)
             setheader!(r, "Content-Range", "bytes */$(e.size)")

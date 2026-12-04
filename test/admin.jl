@@ -225,6 +225,18 @@ end
     @test post(c, "/admin/project/article/", Dict("action" => "delete_selected", "_selected_action" => string(a.id))).status == 403
     @test exists(filter(Article; id = a.id))
 
+    # (#375) delete_selected needs the delete permission for what the objects cascade to, as delete_view (Django's perms_needed)
+    deleter = create_user("deleter"; password = "pw12345"); deleter.is_staff = true; save!(deleter)
+    add!(deleter.user_permissions, perm("view_author"), perm("delete_author"))
+    cd_ = Client(); force_login!(cd_, deleter)
+    @test post(cd_, "/admin/project/author/", Dict("action" => "delete_selected", "_selected_action" => string(a.author_id), "post" => "yes")).status == 403
+    @test exists(filter(Author; id = a.author_id)) && exists(filter(Article; id = a.id))
+    # (#374) the user admin refuses lookups on the password, which would be an oracle for the hashes
+    cr = Client(); force_login!(cr, root_user())
+    @test get(cr, "/admin/auth/user/?password__startswith=pbkdf2").status == 400
+    @test get(cr, "/admin/auth/user/?password=x").status == 400
+    @test get(cr, "/admin/auth/user/?is_staff__exact=1").status == 200
+
     viewer = create_user("viewer"; password = "pw12345"); viewer.is_staff = true; save!(viewer)
     add!(viewer.user_permissions, perm("view_article"))
     c2 = Client()

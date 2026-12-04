@@ -45,7 +45,7 @@ function Base.getproperty(h::HtmxDetails, s::Symbol)
     if s === :current_url_abs_path
         u = hx_header(req, "current-url")
         u === nothing && return nothing
-        uri = URIs.URI(u)
+        uri = try URIs.URI(u) catch; return nothing end              # (#392: a malformed header is no URL, not a 500)
         (isempty(uri.host) || uri.host == split(get_host(req), ':')[1]) || return nothing    # another site
         return (isempty(uri.path) ? "/" : uri.path) * (isempty(uri.query) ? "" : "?" * uri.query)
     end

@@ -959,7 +959,11 @@ function query_value(::Type{T}, k, raw, choices) where {T}
     v = if T === String || T === Any
         String(s)
     elseif T === Symbol
-        Symbol(s)
+        # (matched as text: a Symbol made from the request would never be freed, so only a choice's is returned)
+        choices === nothing && throw(ArgumentError("query_param(req, :$k, Symbol) needs `choices` (a Symbol made from any request value is never freed); read it as a String"))
+        i = findfirst(c -> string(c) == s, collect(choices))
+        i === nothing && throw(BadRequest("The query parameter '$k' must be one of $(join(string.(choices), ", ")), not $(repr(String(raw)))."))
+        Symbol(string(collect(choices)[i]))
     elseif T === Bool
         l = lowercase(s)
         l in ENV_TRUE ? true : l in ENV_FALSE ? false : nothing

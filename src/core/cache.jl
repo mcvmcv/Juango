@@ -660,6 +660,9 @@ decr_version(key, delta::Integer = 1; kw...) = incr_version(key, -delta; kw...)
 cacheable(req, resp) = req.method in ("GET", "HEAD") && resp.status == 200 && isempty(resp.cookies) && !is_streaming(resp) &&
     !occursin(r"cookie"i, something(getheader(resp, "Vary"), "")) && !occursin(r"no-store|private"i, something(getheader(resp, "Cache-Control"), ""))
 page_key(req, prefix) = "views.cache_page:" * prefix * ":" * get_host(req) * full_path(req)
+# (#345) a request with a session cookie or credentials may get a page of its own: it neither gets a cached page (the key
+# is the URL only) nor leaves one for everyone else
+personal_request(req) = haskey(req.COOKIES, string(settings.SESSION_COOKIE_NAME)) || header(req, "authorization") !== nothing
 
 """
     cache_page(view; timeout=nothing, key_prefix="", cache_name="default")
@@ -669,7 +672,7 @@ the cookie (session-dependent pages) aren't cached.
 """
 function cache_page(view; timeout = nothing, key_prefix = "", cache_name = "default")
     w = function (req; kw...)
-        req.method in ("GET", "HEAD") || return to_response(view(req; kw...))
+        (req.method in ("GET", "HEAD") && !personal_request(req)) || return to_response(view(req; kw...))
         k = page_key(req, key_prefix)
         hit = cache_get(k; cache_name = cache_name)
         hit === nothing || return hit
@@ -690,7 +693,7 @@ Per-site cache middleware: caches every cacheable GET response for
 """
 function CacheMiddleware(get_response)
     function (req::Request)
-        req.method in ("GET", "HEAD") || return get_response(req)
+        (req.method in ("GET", "HEAD") && !personal_request(req)) || return get_response(req)
         k = page_key(req, "site")
         hit = cache_get(k)
         hit === nothing || return hit

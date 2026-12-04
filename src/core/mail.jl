@@ -255,7 +255,12 @@ end
 
 # --- SMTP ---------------------------------------------------------------------------------------------------
 
-addr_only(s) = (m = match(r"<([^>]+)>", s); m === nothing ? strip(s) : m[1])
+# (#346: an address with a newline would add SMTP commands of its own: refused, as a header with one is)
+function addr_only(s)
+    occursin(r"[\r\n]", s) && throw(BadHeaderError("Email addresses can't contain newlines (got $(repr(s)))"))
+    m = match(r"<([^>]+)>", s)
+    m === nothing ? strip(s) : m[1]
+end
 
 function smtp_read(io)
     lines = String[]
@@ -304,10 +309,12 @@ function smtp_send(msgs)
         for m in msgs
             rcpts = recipients(m)
             isempty(rcpts) && continue
-            smtp_cmd(io, "MAIL FROM:<$(addr_only(m.from_email))>", (250,))
-            foreach(r -> smtp_cmd(io, "RCPT TO:<$(addr_only(r))>", (250, 251)), rcpts)
-            smtp_cmd(io, "DATA", (354,))
+            # (the message, its headers checked, and every address, before the first command: nothing half-sent)
             data = replace(message_string(m), r"(?m)^\." => "..")        # dot-stuffing
+            from, tos = addr_only(m.from_email), [addr_only(r) for r in rcpts]
+            smtp_cmd(io, "MAIL FROM:<$from>", (250,))
+            foreach(r -> smtp_cmd(io, "RCPT TO:<$r>", (250, 251)), tos)
+            smtp_cmd(io, "DATA", (354,))
             write(io, data * (endswith(data, "\r\n") ? "" : "\r\n") * ".\r\n")
             code, text = smtp_read(io)
             code == 250 || throw(ErrorException("SMTP server refused the message: $text"))

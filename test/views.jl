@@ -937,6 +937,9 @@ end
             rg = get(c, "/static/css/base.css"; headers = Dict("Range" => "bytes=0-3"))
             @test rg.status == 206 && String(copy(rg.body)) == "body" && getheader(rg, "Content-Range") == "bytes 0-3/19"
             @test get(c, "/static/css/base.css"; headers = Dict("Range" => "bytes=50-60")).status == 416
+            # (#392) numbers past Int's range: a 416, or the whole file, not a 500
+            @test get(c, "/static/css/base.css"; headers = Dict("Range" => "bytes=99999999999999999999-")).status == 416
+            @test get(c, "/static/css/base.css"; headers = Dict("Range" => "bytes=-99999999999999999999")).status == 206
             @test get(c, "/static/nope.css").status == 404 && get(c, "/static/..%2F..%2Fetc%2Fpasswd").status == 404
             @test get(c, "/static/juango/htmx.min.js.gz").status == 404                 # .gz copies aren't served by name
         end
@@ -1219,6 +1222,9 @@ end
                                                                         "HX-Prompt-URI-AutoEncoded" => "true",
                                                                         "HX-Current-URL" => "https://elsewhere.example/x"))))
         @test d["prompt"] == "café" && d["path"] === nothing
+        # (#392) a malformed HX-Current-URL is no URL, not a 500
+        r = get(c, "/hx/info/"; headers = Dict("HX-Request" => "true", "HX-Current-URL" => "http://[::1"))
+        @test r.status == 200 && Juango.JSON.parse(text(r))["path"] === nothing
         @test Juango.truthy(HtmxDetails(Request("GET", "/"; headers = Dict("HX-Request" => "true"))))
         @test tr("{% if request.htmx %}hx{% else %}page{% endif %}", Dict("request" => Request("GET", "/"))) == "page"
 
@@ -1642,8 +1648,7 @@ end
                 ws_send(ws1, Dict("type" => "join", "params" => Dict()))
                 recv(ws1)
                 H.WebSockets.open("ws://127.0.0.1:$port/keep/") do ws2
-                    ws_send(ws2, Dict("type" => "join", "params" => Dict()))
-                    try recv(ws2); nothing catch e; e end
+                    try recv(ws2); nothing catch e; e end                    # (refused as it opens, before any join: #388)
                 end
             end
             @test code isa H.WebSockets.WebSocketError && code.message.code == 4429
@@ -1679,9 +1684,35 @@ end
             end
             @test code isa H.WebSockets.WebSocketError && code.message.code == 4413
         end
+        # (#388) all of a socket's waiting uploads together, at most LIVE_MAX_PENDING_UPLOAD_BYTES
+        override_settings(LIVE_MAX_PENDING_UPLOAD_BYTES = 5) do
+            code = H.WebSockets.open("ws://127.0.0.1:$port/keep/") do ws
+                ws_send(ws, Dict("type" => "join", "params" => Dict()))
+                recv(ws)
+                for r in ("a", "b")
+                    ws_send(ws, Dict("type" => "upload", "ref" => r, "name" => "x", "chunk" => Juango.base64encode("xxxx"), "last" => true))
+                end
+                try recv(ws); nothing catch e; e end
+            end
+            @test code isa H.WebSockets.WebSocketError && code.message.code == 4413
+        end
+        # (#388) a socket counts from the start, and one that doesn't join within LIVE_JOIN_TIMEOUT seconds is closed
+        override_settings(LIVE_JOIN_TIMEOUT = 1) do
+            code = H.WebSockets.open("ws://127.0.0.1:$port/keep/") do ws
+                sleep(0.3)
+                @test Juango.LIVE_OPEN_TOTAL[] == 1
+                try recv(ws); nothing catch e; e end
+            end
+            @test code isa H.WebSockets.WebSocketError && code.message.code == 4408
+        end
+        sleep(0.2)
+        @test Juango.LIVE_OPEN_TOTAL[] == 0
     finally
         close(server)
     end
+    # (#393) the URL's parameters win over the query string's and the join message's
+    p = Juango.live_params(Request("GET", "/orders/3/?id=7&q=x"), Dict(:id => 3), Dict("id" => 9, "extra" => 1))
+    @test p["id"] == 3 && p["q"] == "x" && p["extra"] == 1
 
     # LiveForm: errors only for the fields touched, all of them on submit
     # make(data, files), as the docstring offers: the first form is built with both too (#256)
@@ -2553,6 +2584,8 @@ end
     @test_throws Juango.BadRequest query_param(rq("d=15th"), :d, Date)
     @test query_param(rq("x=1.5"), :x, Float64) == 1.5 && query_param(rq("q=hi"), :q) == "hi"
     @test query_param(rq("sort=date"), :sort, Symbol; choices = (:name, :date)) === :date
+    # (#360) a Symbol only from the choices: one made from any value would never be freed
+    @test_throws ArgumentError query_param(rq("sort=date"), :sort, Symbol)
     e = try query_param(rq("sort=evil"), :sort, Symbol; choices = (:name, :date)); nothing catch err; err end
     @test e isa Juango.BadRequest && occursin("must be one of name, date", e.msg)
     @test query_param(rq("t=1&t=2&t=5"), :t, Vector{Int}) == [1, 2, 5] && query_param(rq(""), :t, Vector{Int}; default = Int[]) == Int[]
@@ -2585,6 +2618,9 @@ end
         @test get(c, "/files/secret.txt").status == 403
         @test get(c, "/files/nosuch.png").status == 404
         @test get(c, "/files/..%2F..%2Fetc%2Fpasswd").status in (400, 404)
+        # (#348) the name allow checks is the one served: "u/../secret.txt" would pass a check on "u/"
+        @test get(c, "/files/u/../secret.txt").status == 404 && get(c, "/files/u/%2e%2e/secret.txt").status == 404
+        @test get(c, "/files/u/%252e%252e/secret.txt").status == 404
         r = get(c, "/acc/u/r.svg")                                                             # nginx sends it
         @test getheader(r, "X-Accel-Redirect") == "/protected/u/r.svg" && occursin("attachment", getheader(r, "Content-Disposition"))
     end

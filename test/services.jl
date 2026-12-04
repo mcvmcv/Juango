@@ -1298,6 +1298,10 @@ end
         ENV["DATABASE_URL"] = "psql://u:p@db.example:5432/app"
         @test E.env_db() == "postgresql://u:p@db.example:5432/app"
         @test E.env_db("NOPE"; default = "sqlite://:memory:") == "sqlite:///:memory:"
+        # (#354) an error never shows a URL's credentials
+        e = try E.env_db("NOPE"; default = "user:hunter2@db/app"); nothing catch err; err end
+        @test e isa Juango.ImproperlyConfigured && !occursin("hunter2", sprint(showerror, e)) && occursin("***@db/app", sprint(showerror, e))
+        @test Juango.masked_url("smtp://user:p@ss/word@host:25") == "smtp://***@host:25"
         @test Juango.backend_from_setting(E.env_db("NOPE"; default = "sqlite3:////tmp/x.db")) isa Juango.SQLiteBackend
         ENV["CACHE_URL"] = "redis://cache:6379/1?timeout=60&key_prefix=app"
         c = E.env_cache()

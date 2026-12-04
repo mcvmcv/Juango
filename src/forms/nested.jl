@@ -75,11 +75,16 @@ function nested_form(F; data = nothing, initial = Dict{String,Any}(), prefix::Ab
     doc = as_doc(initial)
     names = first.(kids)
     form = F(data; prefix = prefix, initial = form_initial(doc, names))
-    NestedForm(form, Pair{Symbol,Any}[name => bind_set(spec, data, child_prefix(prefix, name), get(doc, string(name), nothing))
+    budget = Ref(NESTED_MAX_FORMS)
+    NestedForm(form, Pair{Symbol,Any}[name => bind_set(spec, data, child_prefix(prefix, name), get(doc, string(name), nothing); budget)
                                       for (name, spec) in kids], doc)
 end
 
-function bind_set(spec::NestedSetSpec, data, prefix, rows_doc)
+# (#366) the most forms one nested form's formsets may build together: each formset alone is held to its absolute_max,
+# but the client's TOTAL_FORMS of every row's child formsets would otherwise multiply (2000 rows × 2000 children)
+const NESTED_MAX_FORMS = 5000
+
+function bind_set(spec::NestedSetSpec, data, prefix, rows_doc; budget = Ref(NESTED_MAX_FORMS))
     docs = Dict{String,Any}[as_doc(r) for r in something(rows_doc, Any[])]
     names = first.(spec.children)
     o = spec.options
@@ -89,9 +94,11 @@ function bind_set(spec::NestedSetSpec, data, prefix, rows_doc)
                      validate_max = get(o, :validate_max, false), can_delete = get(o, :can_delete, false),
                      can_order = get(o, :can_order, false), clean = get(o, :clean, nothing))
     rows = NestedForm[]
+    budget[] -= total_form_count(fs)                    # (counted before the forms are built)
+    budget[] < 0 && throw(BadRequest("Too many forms in the nested formsets (more than $NESTED_MAX_FORMS in all)."))
     for (i, f) in enumerate(build_forms!(fs))
         d = i <= length(docs) ? docs[i] : Dict{String,Any}()
-        push!(rows, NestedForm(f, Pair{Symbol,Any}[n => bind_set(s, data, child_prefix(f.prefix, n), get(d, string(n), nothing))
+        push!(rows, NestedForm(f, Pair{Symbol,Any}[n => bind_set(s, data, child_prefix(f.prefix, n), get(d, string(n), nothing); budget)
                                                    for (n, s) in spec.children], d))
     end
     NestedFormSet(fs, spec, rows)

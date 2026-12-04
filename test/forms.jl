@@ -602,6 +602,10 @@ nt_block(d; prefix = "", initial = Dict()) = Form([:label => CharField(max_lengt
                 "plates-1-blocks-0-label" => "C", "plates-1-blocks-0-wells" => "2")
     t2 = nested_form(nt_sheet; data = same, initial = doc, children = spec)
     @test !has_changed(t2) && is_valid(t2)
+    # (#366) the client's TOTAL_FORMS can't multiply across levels: a few fields asking for millions of forms is a 400
+    huge = Dict{String,Any}("title" => "x", "plates-TOTAL_FORMS" => "2000", "plates-INITIAL_FORMS" => "0")
+    for i in 0:9; huge["plates-$i-blocks-TOTAL_FORMS"] = "2000"; huge["plates-$i-blocks-INITIAL_FORMS"] = "0"; end
+    @test_throws Juango.BadRequest nested_form(nt_sheet; data = huge, children = spec)
     @test has_changed(nested_form(nt_sheet; data = merge(same, Dict("plates-1-blocks-0-label" => "CC")), initial = doc, children = spec))   # three levels down
     @test has_changed(nested_form(nt_sheet; data = merge(same, Dict("plates-0-ORDER" => "2", "plates-1-ORDER" => "1")), initial = doc, children = spec))  # moved
     # an error three levels down fails the whole tree, and is on that row's form

@@ -1503,6 +1503,11 @@ end
     @test Juango.column_type_for(Juango.backend(), c) == (IS_MYSQL ? "DECIMAL(8, 2)" : "NUMERIC(8, 2)")
     @test occursin("max_digits = 8, decimal_places = 2", Juango.Migrations.column_code(c))
 
+    # (#342) PostgreSQL: a NUL in a parameter is refused (a C string would end there, and "admin\0x" match "admin")
+    IS_POSTGRES && @test_throws "cannot contain NUL" count(filter(Author; name = "admin\0x"))
+    # (#347) a number with a huge exponent (or digits not ASCII) isn't one: comparing it would build big(10)^exponent
+    @test tryparse(Juango.Decimal, "1e999999999") === nothing && tryparse(Juango.Decimal, "1e99999999999999999999") === nothing
+    @test tryparse(Juango.Decimal, "١٢") === nothing && tryparse(Juango.Decimal, "1.5e3") == dec"1500"
     a = create(Ledger; label = "a", amount = dec"19.99", rate = dec"0.0000001234")
     b = create(Ledger; label = "b", amount = 5, rate = nothing)               # integers and floats convert
     cc = create(Ledger; label = "c", amount = 0.1)

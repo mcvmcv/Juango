@@ -71,6 +71,9 @@ function default_settings()
         :LIVE_MAX_VIEWS => 10_000,                     # live views open at once in this process
         :LIVE_MAX_MESSAGE_BYTES => 262_144,            # one message from the browser
         :LIVE_MAX_UPLOAD_BYTES => 10_485_760,          # one file uploaded over a live view's socket
+        :LIVE_MAX_PENDING_UPLOAD_BYTES => 52_428_800,  # all of one socket's uploads not yet taken by an event
+        :LIVE_JOIN_TIMEOUT => 10,                      # seconds a new live socket may wait before its join message
+        :WEBSOCKET_MAX_FRAME_BYTES => 1_048_576,       # one WebSocket frame (a message: at most 16 of them)
         :LIVE_SNAPSHOT_MAX_AGE => 3600,                # seconds a reconnecting browser's state snapshot stays valid
         :LIVE_PUBSUB => nothing,                       # nothing: publish in this process; :postgres: to every process, by LISTEN/NOTIFY
         :TEST_DATABASE => nothing,                     # the test runner's database (nothing: SQLite in memory, or test_<name> on the same server)
@@ -169,6 +172,7 @@ function default_settings()
         :PASSWORD_ITERATIONS => 1_200_000,          # (Django 6.0's; #261)
         :SQL_DEBUG => false,
         :INTERNAL_IPS => String[],                     # addresses shown the debug toolbar (when DEBUG)
+        :NUM_PROXIES => nothing,                       # reverse proxies in front (client_ip: the Nth X-Forwarded-For entry from the right)
         :DEBUG_TOOLBAR_SHOW => nothing,                # nothing: DEBUG and an INTERNAL_IPS client; or a function req -> Bool
         :DEBUG_TOOLBAR_PREFIX => "/__debug__/",        # the history of recorded requests
         :DEBUG_TOOLBAR_HISTORY => 25,                  # how many recorded requests to keep

@@ -29,9 +29,10 @@ const NO_DATA = :__no_data__
     ModelSerializer(Model; fields = nothing, exclude = [], read_only = [], write_only = [], computed = (;),
                     related = (;), nested = (;), validate = nothing)
 
-How a model is read from and written to JSON (DRF's ModelSerializer). `fields`: the id, the concrete
-fields and many-to-many fields by default. The id, non-editable fields (`auto_now`, generated) and
-`computed` ones are read-only.
+How a model is read from and written to JSON (DRF's ModelSerializer). `fields` or `exclude` is required,
+as DRF's: `fields = :__all__` (or `exclude`) is the id, the concrete fields and many-to-many fields (less
+`exclude`'s), every one of them writable, a password hash and `is_superuser` included. The id, non-editable
+fields (`auto_now`, generated) and `computed` ones are read-only.
 
 - `related = (; plate = :slug)`: a foreign key or many-to-many field by a field of the related model
   (DRF's SlugRelatedField, written by it too), or `:str` (shown as `string(obj)`, read-only). By default
@@ -60,6 +61,11 @@ end
 function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_only = Symbol[], write_only = Symbol[], computed = (;),
                          related = (;), nested = (;), validate = nothing)
     comp = Pair{Symbol,Any}[Symbol(k) => v for (k, v) in pairs(computed)]
+    fields === nothing && isempty(exclude) && throw(ArgumentError(
+        "Creating a ModelSerializer without either the `fields` or the `exclude` option is disallowed (DRF's): " *
+        "ModelSerializer($(nameof(T))) would show and accept every field. Name them with fields = [...], or exclude = [...]; " *
+        "fields = :__all__ for all of them."))
+    fields in (:__all__, "__all__") && (fields = nothing)
     names = fields === nothing ?
         vcat([:id], Symbol[f.name for f in concrete_fields(T) if f.name !== :id], Symbol[f.name for f in modelmeta(concrete_model(T)).m2m],
              Symbol[k for (k, _) in pairs(nested) if findfield(modelmeta(T), Symbol(k)) === nothing], first.(comp)) :
@@ -199,8 +205,8 @@ function decode_field_value(f::Field, x)
         return (nothing, type_message(f))
     elseif k in INT_KINDS
         x isa Bool && return (nothing, type_message(f))
-        x isa Integer && return (Int(x), nothing)
-        x isa AbstractFloat && isinteger(x) && return (Int(x), nothing)
+        # (#392: within Int's range, else the field's error, not an InexactError's 500: {"count": 1e30})
+        x isa Real && !(x isa Bool) && isfinite(x) && isinteger(x) && typemin(Int) <= x <= typemax(Int) && return (Int(x), nothing)
         x isa AbstractString && (v = tryparse(Int, strip(x))) !== nothing && return (v, nothing)
         return (nothing, type_message(f))
     elseif k === :float
@@ -556,11 +562,12 @@ function parse_rate(rate::AbstractString)
     secs = Dict('s' => 1.0, 'm' => 60.0, 'h' => 3600.0, 'd' => 86400.0)[lowercase(strip(period))[1]]
     (parse(Int, strip(num)), secs)
 end
-"The client's identity for throttling: X-Forwarded-For when there is one, else the address (DRF's get_ident)."
-function throttle_ident(req)
-    xff = header(req, "x-forwarded-for", nothing)
-    xff === nothing ? string(get(req.meta, :remote_addr, "")) : replace(xff, r"\s" => "")
-end
+"""
+The client's identity for throttling (DRF's get_ident): `client_ip`, the socket's address or, with NUM_PROXIES, the one
+the outermost proxy saw. (Unlike DRF's without NUM_PROXIES, never the whole X-Forwarded-For header: a client could
+send a new one with each request and never be throttled.)
+"""
+throttle_ident(req) = something(client_ip(req), "")
 user_ident(req) = (u = api_user(req); api_authenticated(req) && u isa AbstractUser ? string(u.id) : nothing)
 
 throttle_key(::AnonRateThrottle, req) = user_ident(req) === nothing ? "throttle_anon_" * throttle_ident(req) : nothing
@@ -630,6 +637,7 @@ function paginate(p::CursorPagination, qs, req)
         c = decode_cursor(raw)
         c === nothing && return nothing                                    # (DRF's 404 "Invalid cursor")
         rev, key = c["r"] === true, pk_value(T, c["k"])
+        f === nothing || haskey(c, "p") || return nothing                  # (a forged cursor without its position)
         pos = f === nothing ? nothing : try value_from_json(f, get(c, "p", nothing)) catch; return nothing end
     end
     down = desc ⊻ rev                    # walking towards smaller values
@@ -763,7 +771,7 @@ struct ExtraAction
 end
 
 """
-    ModelViewSet(Model; serializer = ModelSerializer(Model), queryset = objects(Model), permissions = [AllowAny()],
+    ModelViewSet(Model; serializer, queryset = objects(Model), permissions = [AllowAny()],
                  lookup = :pk, actions = [:list, :create, :retrieve, :update, :partial_update, :destroy],
                  pagination = nothing, filter_queryset = nothing, get_serializer = nothing,
                  perform_create = nothing, perform_update = nothing, perform_destroy = nothing,
@@ -810,7 +818,7 @@ mutable struct ViewSet
     filter_backends::Vector{Any}
     throttles::Vector{Any}
 end
-function ModelViewSet(T::Type; serializer = ModelSerializer(T), queryset = nothing, permissions = Any[AllowAny()], lookup = :pk,
+function ModelViewSet(T::Type; serializer = nothing, queryset = nothing, permissions = Any[AllowAny()], lookup = :pk,
                       actions = [:list, :create, :retrieve, :update, :partial_update, :destroy], pagination = nothing,
                       filter_queryset = nothing, get_serializer = nothing, perform_create = nothing, perform_update = nothing,
                       perform_destroy = nothing, search_fields = String[], ordering_fields = nothing, ordering = nothing,
@@ -818,6 +826,9 @@ function ModelViewSet(T::Type; serializer = ModelSerializer(T), queryset = nothi
     for a in actions
         a in (:list, :create, :retrieve, :update, :partial_update, :destroy) || throw(ArgumentError("ModelViewSet: unknown action :$a"))
     end
+    # (as DRF's serializer_class: a ModelSerializer naming its fields, so nothing is exposed by default)
+    serializer === nothing && throw(ArgumentError(
+        "ModelViewSet($(nameof(T))) needs a serializer: serializer = ModelSerializer($(nameof(T)); fields = [...])"))
     ViewSet(T, serializer, queryset, collect(Any, permissions), Symbol(lookup), Symbol.(collect(actions)), pagination, filter_queryset,
             get_serializer, perform_create, perform_update, perform_destroy, ExtraAction[], String[string(x) for x in search_fields],
             ordering_fields === nothing || ordering_fields === :__all__ ? ordering_fields : Symbol[Symbol(x) for x in ordering_fields],
@@ -900,7 +911,8 @@ function drf_body(req, ser = nothing)
         d = Dict{String,Any}()
         for k in keys(req.POST)
             vals = getlist(req.POST, k)
-            many = ser !== nothing && (f = findfield(modelmeta(ser.model), Symbol(k))) !== nothing && f.kind === :m2m
+            # (the m2m fields' names compared as text: a Symbol made of each key would never be freed)
+            many = ser !== nothing && any(f -> string(f.name) == k, modelmeta(concrete_model(ser.model)).m2m)
             d[k] = many || length(vals) > 1 ? collect(Any, vals) : first(vals)
         end
         for (k, v) in pairs(req.FILES)
@@ -1359,10 +1371,33 @@ function options_response(api, routes, req, path)
     r
 end
 
+"""
+DRF's SessionAuthentication: an unsafe request that the session cookie authenticates (not the API's own
+`auth`, which a request presents in its Authorization header) must pass the CSRF check, although the API's
+routes are CSRF-exempt. `nothing` when it passes or doesn't apply, else the 403.
+"""
+function session_csrf_failure(api, req)
+    api.csrf && return nothing                                 # (the middleware checked it)
+    req.method in DRF_SAFE_METHODS && return nothing
+    (haskey(req.meta, :force_auth) || get(req.meta, :dont_enforce_csrf, false)) && return nothing   # (the test client's)
+    api.auth !== nothing && api.auth !== false && header(req, "authorization") !== nothing && return nothing
+    is_authenticated(req.user) || return nothing
+    try
+        check_csrf(req)
+        nothing
+    catch e
+        e isa CsrfFailure || rethrow()
+        drf_detail("CSRF Failed: $(e.reason)", 403)
+    end
+end
+
 "Serve one of an API's URLs: browser forms, the renderer, the version, then the route (or OPTIONS)."
 function api_dispatch(api, routes, req, pathvals, path)
     renderer = JSONRenderer()
     resp = guarded() do
+        # (before a browser form's _method / _content turns its POST into a PUT, PATCH or DELETE)
+        r = session_csrf_failure(api, req)
+        r === nothing || return r
         browser_override!(api, req)
         renderer = negotiate_renderer(api, req)
         req.meta[:api_version] = determine_version(api.versioning, req, pathvals)

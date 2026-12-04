@@ -237,12 +237,20 @@ sa_who(c) = text(get(c, "/sa_whoami/"))
             @test r.status == 200 && occursin("A user with that username already exists.", text(r)) && occursin("already registered with this email", text(r))
             r = post(c, "/accounts/social/signup/", Dict("username" => "sa_bob2", "email" => "sa_bob2@example.com"))
             @test r.status == 302 && sa_who(c) == "sa_bob2"
+            # (the provider's address, verified as it said, and the typed one, not verified)
+            bob2 = get(User; username = "sa_bob2")
+            @test Dict(e.email => e.verified for e in filter(EmailAddress; user = bob2)) ==
+                  Dict("sa_bob@example.com" => true, "sa_bob2@example.com" => false)
             @test only(collect(filter(SocialAccount; uid = "sub-bob"))).user.username == "sa_bob2"
             @test get(c, "/accounts/social/signup/").status == 302                    # (nothing pending now)
             # email authentication: a verified email logs in its user (and with AUTO_CONNECT, connects the account)
             carol = create_user("sa_carol", "SA_Carol@example.com", "pw")
             SA_USERS["sub-carol"] = Dict{String,Any}("email" => "sa_carol@example.com", "email_verified" => true, "name" => "Carol")
             override_settings(SOCIALACCOUNT_EMAIL_AUTHENTICATION = true) do
+                # (#384) only an address verified here: a local user's email field could have been typed by anyone
+                c = Client()
+                @test Juango.getheader(sa_login(c, "sub-carol"), "Location") == "/accounts/social/signup/" && sa_who(c) == "anonymous"
+                verify_email!(carol, "sa_carol@example.com"; primary = true)
                 c = Client()
                 @test Juango.getheader(sa_login(c, "sub-carol"), "Location") == "/sa_home/" && sa_who(c) == "sa_carol"
                 @test !exists(filter(SocialAccount; uid = "sub-carol"))
@@ -254,6 +262,12 @@ sa_who(c) = text(get(c, "/sa_whoami/"))
                 SA_USERS["sub-mallory"] = Dict{String,Any}("email" => "sa_carol@example.com", "email_verified" => false)
                 c = Client()
                 @test Juango.getheader(sa_login(c, "sub-mallory"), "Location") == "/accounts/social/signup/" && sa_who(c) == "anonymous"
+            end
+            # (#379) a backend first in the list that can't load users (AxesBackend): the session names one that can
+            override_settings(AUTHENTICATION_BACKENDS = Any[AxesBackend(), ModelBackend()]) do
+                c = Client()
+                sa_login(c, "sub-carol")
+                @test sa_who(c) == "sa_carol"
             end
             # no automatic signup: the form, even when nothing clashes
             override_settings(SOCIALACCOUNT_AUTO_SIGNUP = false) do

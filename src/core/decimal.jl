@@ -27,7 +27,11 @@ struct Decimal <: Real
 end
 
 const DECIMAL_PRECISION = 28           # significant digits of a quotient, as Python's default context
-const DECIMAL_RE = r"^\s*([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?\s*$"
+const DECIMAL_RE = r"^\s*([+-]?)([0-9]*)(?:\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?\s*$"     # (ASCII digits: Julia's \d is Unicode's)
+# (#347) the most digits and the largest exponent a parsed number may have: comparing or printing one makes
+# big(10)^exponent, so "1e999999999" would cost hundreds of MB (PostgreSQL's numeric itself stops near these)
+const DECIMAL_MAX_DIGITS = 10_000
+const DECIMAL_MAX_EXPONENT = 10_000
 
 Decimal(d::Decimal) = d
 Decimal(n::Integer) = Decimal(n, 0, Val(:raw))
@@ -41,8 +45,11 @@ function Base.tryparse(::Type{Decimal}, s::AbstractString)
     m === nothing && return nothing
     whole, frac = m[2], something(m[3], "")
     isempty(whole) && isempty(frac) && return nothing
+    length(whole) + length(frac) > DECIMAL_MAX_DIGITS && return nothing
+    e = m[4] === nothing ? 0 : tryparse(Int, m[4])
+    (e === nothing || abs(e) > DECIMAL_MAX_EXPONENT) && return nothing
     c = parse(BigInt, string(whole, frac))
-    q = -length(frac) + (m[4] === nothing ? 0 : parse(Int, m[4]))
+    q = -length(frac) + e
     Decimal(m[1] == "-" ? -c : c, q, Val(:raw))
 end
 function Base.parse(::Type{Decimal}, s::AbstractString)

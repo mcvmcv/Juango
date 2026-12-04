@@ -298,6 +298,14 @@ end
             @test text(r(private_view, "/p/")) != text(r(private_view, "/p/"))
             notfound = cache_page(req -> (count_[] += 1; HttpResponseNotFound("n$(count_[])")))   # (only 200 responses)
             @test text(r(notfound, "/n/")) != text(r(notfound, "/n/"))
+            # (#345) a request with a session cookie or credentials neither gets the cached page nor leaves its own
+            mine = cache_page(req -> (count_[] += 1; HttpResponse("m$(count_[])")))
+            rs(h) = mine(Request("GET", "/m/"; headers = merge(Dict("host" => "testserver"), h)))
+            ann = text(rs(Dict("cookie" => "sessionid=ann-session-key")))
+            @test text(rs(Dict())) != ann                                                 # (Ann's page wasn't stored)
+            anon = text(rs(Dict()))
+            @test text(rs(Dict())) == anon && text(rs(Dict("cookie" => "sessionid=bob"))) != anon
+            @test text(rs(Dict("authorization" => "Token x"))) != anon
         end
     finally
         configure!(CACHES = old)

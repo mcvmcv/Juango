@@ -495,6 +495,18 @@ function login_backend_name(u, backend)
     length(bs) == 1 || throw(ArgumentError("You have multiple authentication backends configured and therefore must provide the `backend` argument or set the `backend` attribute on the user."))
     backend_name(bs[1])
 end
+"""
+The first of AUTHENTICATION_BACKENDS that can load `u` again for a later request (its `backend_get_user` finds it), for a
+login no `authenticate` chose a backend for (a social login, a password reset's): an AxesBackend first in the list can't.
+"""
+function user_loading_backend(u)
+    bs = auth_backends()
+    for b in bs
+        found = try backend_get_user(b, u.id) catch; nothing end
+        found === nothing || return b
+    end
+    first(bs)
+end
 
 "Log the current user out and flush the session (`user_logged_out` is sent with `user = nothing` for an anonymous one, as Django's)."
 function logout!(req::Request)
@@ -652,7 +664,9 @@ function LoginView(; template = "registration/login.html", redirect_url = nothin
                 (u0 === nothing ? valid || !isempty(get(form.errors, :__all__, String[])) : !u0.is_staff) && (empty!(form.errors); form.validated = true;
                     add_error!(form, nothing, "Please enter the correct username and password for a staff account. Note that both fields may be case-sensitive."))
             elseif valid
-                login!(req, u)
+                # (a user already logged in, OTP's second step: the session's backend, which loaded them)
+                again = u !== nothing && is_authenticated(req.user) && req.user.id == u.id
+                login!(req, u; backend = again ? get(req.session, "_auth_user_backend", nothing) : nothing)
                 after = get(form.cleaned_data, :_after_login, nothing)     # (a form of its own may do more: OTP's records the device)
                 after === nothing || after(req)
                 return HttpResponseRedirect(target(req))

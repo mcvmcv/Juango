@@ -175,6 +175,16 @@ OTP_TOTP_SYNC), the next few HOTP counters, one of a static device's tokens (use
 device sent (before it expires). A throttled device refuses every token; a failure makes it wait longer.
 """
 function verify_token!(d::OTPDevice, token)
+    d.id === nothing && return verify_token_here!(d, token)
+    # (as django-otp's, with the device's row locked and read again: parallel guesses are each counted, and a code
+    # works once although two requests bring it)
+    atomic() do
+        collect(select_for_update(filter(base_objects(typeof(d)); id = d.id)))
+        refresh!(d)
+        verify_token_here!(d, token)
+    end
+end
+function verify_token_here!(d::OTPDevice, token)
     verify_is_allowed(d)[1] || return false
     ok = otp_check!(d, token)
     ok ? throttle_reset!(d; commit = false) : throttle_increment!(d)

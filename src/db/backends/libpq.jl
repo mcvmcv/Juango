@@ -119,6 +119,9 @@ connection_lost(conn::PGConn) = DatabaseError("lost the connection to PostgreSQL
 "Send the statement and wait for its result (a `PGresult*` the caller must clear)."
 function pg_send_and_wait(conn::PGConn, sql::String, params::Vector{Any})
     strs = Union{Nothing,String}[(p === nothing || p === missing) ? nothing : pg_param(p) for p in params]
+    # (#342) parameters go as C strings, which a NUL would cut short: "admin\0x" would match "admin". Refused, as psycopg's
+    any(s -> s !== nothing && occursin('\0', s), strs) &&
+        throw(ArgumentError("A string literal cannot contain NUL (0x00) characters."))
     ptrs = Ptr{UInt8}[s === nothing ? Ptr{UInt8}(C_NULL) : pointer(s) for s in strs]
     pg = conn.ptr
     pg == C_NULL && throw(DatabaseError("the PostgreSQL connection is closed", "08003"))

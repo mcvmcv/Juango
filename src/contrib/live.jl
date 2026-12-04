@@ -90,12 +90,17 @@ end
 current_live_session() = get(task_local_storage(), :juango_live, nothing)
 with_live_session(f, s::LiveSession) = task_local_storage(f, :juango_live, s)
 
+# The query string's values, then the client's join "params", then the URL's (#393: last, so they win: what the URL
+# resolved, and a middleware or wrapper checked, is what mount gets)
 function live_params(req::Request, kwargs, extra = nothing)
-    p = Dict{String,Any}(string(k) => v for (k, v) in kwargs)
+    p = Dict{String,Any}()
     for (k, v) in req.GET
         p[k] = v
     end
-    extra === nothing || foreach(((k, v),) -> p[string(k)] = v, pairs(extra))
+    extra isa AbstractDict && foreach(((k, v),) -> p[string(k)] = v, pairs(extra))
+    for (k, v) in kwargs
+        p[string(k)] = v
+    end
     p
 end
 
@@ -442,6 +447,8 @@ function live_upload_chunk!(s::LiveSession, m)
     bytes = base64decode(string(get(m, "chunk", "")))
     u["size"] += length(bytes)
     u["size"] > settings.LIVE_MAX_UPLOAD_BYTES && throw(LiveTooLarge("upload $(u["name"])"))
+    # (#388) and all of the socket's uploads waiting for an event: refs nothing takes would otherwise pile up
+    sum(x -> x["size"], values(s.uploads)) > settings.LIVE_MAX_PENDING_UPLOAD_BYTES && throw(LiveTooLarge("uploads"))
     if u["path"] === nothing && u["size"] > settings.FILE_UPLOAD_MAX_MEMORY_SIZE
         path, io = mktemp(something(settings.FILE_UPLOAD_TEMP_DIR, tempdir()))
         write(io, take!(u["buf"]))
@@ -507,10 +514,21 @@ function run_live(ws, req::Request, lr::LiveRoute, kwargs)
     owner = live_owner(req)
     claimed = false
     try
-        join = JSON.parse(String(ws_receive(ws)))
-        get(join, "type", "") == "join" || return
+        # (#388) counted from the start, not after the join message, and closed if that doesn't come in LIVE_JOIN_TIMEOUT
+        # seconds: idle sockets that never join can't pile up uncounted
         claimed = live_claim!(owner)
         claimed || return close(ws, HTTP.WebSockets.CloseFrameBody(4429, "too many live views"))
+        joined = Ref(false)
+        timer = Timer(settings.LIVE_JOIN_TIMEOUT) do _
+            joined[] || try close(ws, HTTP.WebSockets.CloseFrameBody(4408, "join timeout")) catch end
+        end
+        join = try
+            JSON.parse(String(ws_receive(ws)))
+        finally
+            joined[] = true
+            close(timer)
+        end
+        join isa AbstractDict && get(join, "type", "") == "join" || return
         diff = get(join, "diff", false) === true
         s = LiveSession(lr.view(), req, lr.template)
         try

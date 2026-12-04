@@ -30,6 +30,16 @@ The environment variable `name` as a `T` (django-environ's `env.str`, `env.bool`
 Without `default`, a missing variable throws `ImproperlyConfigured` naming it (a setting the
 deployment must give); `default` is returned as it is when the variable isn't set.
 """
+# (#354) configuration errors end up in logs and error mails: a URL's credentials (everything between :// and the last @,
+# which also covers an unencoded @ or / in a password) and a secret-looking variable's value are never shown
+function masked_url(url)
+    j = findlast('@', url)
+    j === nothing && return url
+    i = findfirst("://", url)
+    i === nothing || last(i) > j ? "***" * url[j:end] : url[1:last(i)] * "***" * url[j:end]
+end
+env_shown(name, raw) = occursin(r"SECRET|PASSWORD|PASSWD|TOKEN|KEY|URL"i, string(name)) ? "(not shown)" : repr(raw)
+
 function env(name::AbstractString, ::Type{T} = String; default = NO_ENV_DEFAULT) where {T}
     raw = get(ENV, string(name), nothing)
     if raw === nothing
@@ -40,7 +50,7 @@ function env(name::AbstractString, ::Type{T} = String; default = NO_ENV_DEFAULT)
         env_parse(T, raw)
     catch e
         e isa ImproperlyConfigured && rethrow()
-        throw(ImproperlyConfigured("The $name environment variable isn't a valid $T: $(repr(raw))"))
+        throw(ImproperlyConfigured("The $name environment variable isn't a valid $T: $(env_shown(name, raw))"))
     end
 end
 env(name::Symbol, T::Type = String; kw...) = env(string(name), T; kw...)
@@ -86,7 +96,7 @@ function read_env(path::AbstractString = ".env"; overwrite::Bool = false)
         (isempty(s) || startswith(s, '#')) && continue
         startswith(s, "export ") && (s = strip(s[8:end]))
         m = match(r"^([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*)$", s)
-        m === nothing && throw(ImproperlyConfigured("$path, line $i: expected KEY=value, got $(repr(line))"))
+        m === nothing && throw(ImproperlyConfigured("$path, line $i: expected KEY=value"))     # (not the line: it may hold a secret, #354)
         key, raw = String(m[1]), String(m[2])
         value = if startswith(raw, '\'')
             endswith(raw, '\'') && length(raw) >= 2 || throw(ImproperlyConfigured("$path, line $i: unclosed quote"))
@@ -122,7 +132,7 @@ A database URL from the environment, as a `DATABASE` (or `DATABASES` entry) sett
 function env_db(name::AbstractString = "DATABASE_URL"; default = NO_ENV_DEFAULT)
     url = env(name; default = default)
     m = match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$"s, url)
-    m === nothing && throw(ImproperlyConfigured("$name isn't a database URL (scheme://...): $(repr(url))"))
+    m === nothing && throw(ImproperlyConfigured("$name isn't a database URL (scheme://...): $(repr(masked_url(url)))"))
     scheme = get(DB_SCHEME_ALIASES, lowercase(m[1]), lowercase(m[1]))
     scheme == "sqlite" && m[2] in ("", ":memory:", "/:memory:") && return "sqlite:///:memory:"
     scheme * "://" * m[2]
@@ -138,7 +148,7 @@ A cache from a URL, as a `CACHES` entry: `locmem://`, `dummy://`, `file:///path/
 function env_cache(name::AbstractString = "CACHE_URL"; default = NO_ENV_DEFAULT)
     url = env(name; default = default)
     m = match(r"^([a-z]+)://([^?]*)(?:\?(.*))?$"i, url)
-    m === nothing && throw(ImproperlyConfigured("$name isn't a cache URL (scheme://...): $(repr(url))"))
+    m === nothing && throw(ImproperlyConfigured("$name isn't a cache URL (scheme://...): $(repr(masked_url(url)))"))
     scheme, rest, query = lowercase(m[1]), m[2], m[3]
     d = Dict{Symbol,Any}()
     if scheme in ("locmem", "dummy")
@@ -174,7 +184,7 @@ TLS from the start), `consolemail://`, `filemail:///path/to/dir`, `memorymail://
 function env_email(name::AbstractString = "EMAIL_URL"; default = NO_ENV_DEFAULT)
     url = env(name; default = default)
     m = match(r"^([a-z+]+)://(?:([^:@/]*)(?::([^@/]*))?@)?([^:/?]*)(?::(\d+))?(/[^?]*)?$"i, url)
-    m === nothing && throw(ImproperlyConfigured("$name isn't an email URL (scheme://...): $(repr(url))"))
+    m === nothing && throw(ImproperlyConfigured("$name isn't an email URL (scheme://...): $(repr(masked_url(url)))"))
     scheme = lowercase(m[1])
     dec(x) = x === nothing ? "" : URIs.unescapeuri(String(x))
     scheme == "consolemail" && return (EMAIL_BACKEND = :console,)

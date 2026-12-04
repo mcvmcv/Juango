@@ -30,12 +30,13 @@ mutable struct Session <: AbstractDict{String,Any}
     flushed::Bool
     loaded::Bool
     pending::Union{Nothing,String}      # the cookie value to load from, until loaded
+    stored::Bool                        # its key was loaded from the store (saving updates that row, never makes it again)
 end
-Session(key, data, modified, flushed) = Session(key, data, modified, flushed, true, nothing)
+Session(key, data, modified, flushed) = Session(key, data, modified, flushed, true, nothing, key !== nothing)
 Session() = Session(nothing, Dict{String,Any}(), false, false)
 
 "A session for the cookie value `key`, loaded from the store on first use."
-lazy_session(key) = key === nothing ? Session() : Session(nothing, Dict{String,Any}(), false, false, false, String(key))
+lazy_session(key) = key === nothing ? Session() : Session(nothing, Dict{String,Any}(), false, false, false, String(key), false)
 "Whether the session has been read from its store (or never needed to be)."
 session_loaded(s::Session) = getfield(s, :loaded)
 
@@ -45,6 +46,7 @@ function ensure_loaded!(s::Session)
     r = load_session(getfield(s, :pending))
     setfield!(s, :key, getfield(r, :key))
     setfield!(s, :data, getfield(r, :data))
+    setfield!(s, :stored, getfield(r, :stored))
     setfield!(s, :pending, nothing)
     s
 end
@@ -185,6 +187,14 @@ function load_session(key::Union{Nothing,AbstractString})
     Session(String(key), data, false, false)
 end
 
+"""
+Thrown when saving a session whose stored copy is gone: a concurrent request (a logout) deleted it before this one
+finished. The middleware answers 400 and sets no cookie, as Django's SessionInterrupted (saving would undo the logout).
+"""
+struct SessionInterrupted <: Exception end
+Base.showerror(io::IO, ::SessionInterrupted) = print(io, "SessionInterrupted: ", SESSION_INTERRUPTED_MESSAGE)
+const SESSION_INTERRUPTED_MESSAGE = "The request's session was deleted before the request completed. The user may have logged out in a concurrent request, for example."
+
 function save_session!(s::Session)
     if cookie_sessions()
         s.key = signing_dumps(s.data; salt = SESSION_SALT)      # the cookie value is the data
@@ -194,18 +204,31 @@ function save_session!(s::Session)
     if s.key === nothing
         s.key = random_string(32)
     end
+    stored = getfield(s, :stored)        # (a session loaded from the store updates its copy: never makes it again)
     if file_sessions()
+        stored && (f = session_file(s.key); f === nothing || !isfile(f)) && throw(SessionInterrupted())
         save_file_session!(s)
+        setfield!(s, :stored, true)
         s.modified = false
         return s
     end
+    if cache_sessions() && !db_sessions()
+        stored && cache_get(session_cache_key(s.key)) === nothing && throw(SessionInterrupted())
+    end
+    if db_sessions()
+        if stored
+            n = update!(filter(objects(SessionRecord); session_key = s.key); session_data = JSON.json(s.data), expire_date = get_expiry_date(s))
+            # (MySQL counts the rows changed, not matched: 0 for an unchanged row, so whether it's there is asked)
+            if n == 0 && !exists(filter(objects(SessionRecord); session_key = s.key))
+                cache_sessions() && cache_delete(session_cache_key(s.key))
+                throw(SessionInterrupted())
+            end
+        else
+            create(SessionRecord; session_key = s.key, session_data = JSON.json(s.data), expire_date = get_expiry_date(s))
+        end
+    end
     cache_sessions() && cache_set(session_cache_key(s.key), s.data; timeout = get_expiry_age(s))
-    db_sessions() || (s.modified = false; return s)
-    rec = first(filter(objects(SessionRecord); session_key = s.key))
-    rec === nothing && (rec = SessionRecord(session_key = s.key))
-    rec.session_data = JSON.json(s.data)
-    rec.expire_date = get_expiry_date(s)
-    save!(rec)
+    setfield!(s, :stored, true)
     s.modified = false
     s
 end
@@ -215,6 +238,7 @@ function cycle_key!(s::Session)
     old = s.key
     old === nothing || drop_session(old)
     s.key = random_string(32)
+    setfield!(s, :stored, false)
     s.modified = true
     s
 end
@@ -224,6 +248,7 @@ function flush!(s::Session)
     s.key === nothing || drop_session(s.key)
     empty!(s.data)
     s.key = nothing
+    setfield!(s, :stored, false)
     s.modified = false
     s.flushed = true
     s

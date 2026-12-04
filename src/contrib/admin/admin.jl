@@ -555,7 +555,7 @@ end
 can_model(req, T::Type, action) = Juango.has_perm(req.user, Juango.perm_name(T, action))
 Base.@nospecializeinfer can_view(req, ma, @nospecialize(obj = nothing)) = can(req, ma, :view, obj) || can(req, ma, :change, obj)
 "Throw 403 unless the user may do one of `actions` on the model (or on `obj`)."
-Base.@nospecializeinfer require_perm(req, ma, actions...; obj = nothing) = any(a -> can(req, ma, a, obj), actions) ||
+require_perm(req, ma, actions...; obj = nothing) = any(a -> can(req, ma, a, obj), actions) ||
     throw(Juango.PermissionDenied("You don't have permission to $(join(string.(actions), " or ")) $(modelmeta(ma.model).verbose_name_plural)."))
 # (any permission on the model lists it, delete only too, as Django's has_module_permission and the index's perms)
 visible_models(req) = (st = current_site(); [s for s in st.order if listed_on_index(req, st.registry[s])])
@@ -1143,8 +1143,11 @@ to the related object's key (`?author__id__exact=1`, `?author__isnull=True`), al
 goes further through relations only when a list filter (or the date hierarchy) names that path,
 so `list_filter = ["author__name"]` doesn't open `?author__password__startswith=`. Others are
 refused with 400. Override it with `register!(...; lookup_allowed = (lookup, value, req) -> ...)`.
+A lookup on one of the `password_fields` is always refused (the user admin's `password`, as Django's
+`UserAdmin.lookup_allowed`: `?password__startswith=` would be an oracle for the hashes).
 """
 Base.@nospecializeinfer function lookup_allowed(ma::ModelAdmin, lookup::AbstractString, @nospecialize(value), req)
+    Symbol(first(split(lookup, "__"))) in ma.password_fields && return false
     h = option(ma, :lookup_allowed)
     h === nothing || return h(lookup, value, req) === true
     M = ma.model
@@ -1288,6 +1291,9 @@ Base.@nospecializeinfer function delete_selected(ma::ModelAdmin, req::Request, @
                                      "ids" => [Juango.pk_string(o) for o in objs], "deleting" => true))
         return render(req, "admin/action_confirmation.html", ctx)
     end
+    # each object, and what it cascades to, needs the delete permission (the per-object has_delete_permission too), as
+    # Django's delete_selected refuses when get_deleted_objects' perms_needed isn't empty
+    any(o -> !isempty(get_deleted_objects(req, o).perms_needed), objs) && throw(PermissionDenied())
     try
         Juango.atomic() do
             foreach(o -> log_action!(req.user, o, DELETION), objs)
@@ -2543,7 +2549,7 @@ function history_view(req::Request; app, model, id)
     obj = admin_object(ma, req, id)
     require_perm(req, ma, :view, :change; obj = obj)
     Juango.has_history(Juango.concrete_model(ma.model)) && return admin_history_records_view(req, ma, obj)
-    entries = collect(select_related(order_by(filter(LogEntry; content_type = get_for_model(ma.model), object_id = admin_pk(obj)),
+    entries = collect(select_related(order_by(filter(LogEntry; content_type = get_for_model(ma.model), object_id = Juango.pk_string(obj)),
                                               "action_time", "id"), :user))
     ctx = base_context(req, interpolate(gettext("Change history: %(object)s"), Dict("object" => obj)))
     merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj), "entries" => entries))

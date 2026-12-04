@@ -15,6 +15,12 @@
         create_user("axe_bo"; password = "right-pass-2")
         login_post(c, user, pw; kw...) = post(c, "/login/", Dict("username" => user, "password" => pw); kw...)
         req_from(ip; ua = "agent") = Request("POST", "/login/"; remote_addr = ip, headers = Dict("User-Agent" => ua))
+        # (#376) behind a proxy (NUM_PROXIES), the address it saw, not its own; without the setting, the socket's
+        behind = Request("POST", "/login/"; remote_addr = "10.0.0.1", headers = Dict("X-Forwarded-For" => "6.6.6.6, 203.0.113.5"))
+        @test Juango.axes_ip(behind) == "10.0.0.1"
+        override_settings(NUM_PROXIES = 1) do
+            @test Juango.axes_ip(behind) == "203.0.113.5"
+        end
 
         # by IP address (the default): three failures, then even the right password is refused, with a 429
         c = Client()

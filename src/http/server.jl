@@ -35,7 +35,8 @@ function log_request(req::Request, resp::HttpResponse)
     settings.ACCESS_LOG === false && return
     ts = Dates.format(now(), "dd/u/yyyy HH:MM:SS")
     size = is_streaming(resp) ? something(getheader(resp, "Content-Length"), "-") : string(length(resp.body))
-    line = "[$ts] \"$(req.method) $(full_path(req)) HTTP/1.1\" $(resp.status) $size"
+    # (#361: the path escaped, as the other loggers do: a %0A in it would forge a line, a %1B drive the terminal)
+    line = "[$ts] \"$(escape_log(req.method)) $(escape_log(full_path(req))) HTTP/1.1\" $(resp.status) $size"
     color = resp.status >= 500 ? :red : resp.status >= 400 ? :yellow : resp.status >= 300 ? :cyan : :normal
     printstyled(stderr, line, "\n"; color = color)
     flush(stderr)
@@ -104,10 +105,10 @@ function hreq_header(hreq, name, default = "")
 end
 
 """
-The most bytes a request body may have: `FILE_UPLOAD_MAX_SIZE` for multipart uploads,
-`DATA_UPLOAD_MAX_MEMORY_SIZE` otherwise (`nothing` means no limit).
+The most bytes a request body may have: `FILE_UPLOAD_MAX_SIZE` for uploads (multipart/form-data, the only
+multipart body parsed as one: #356), `DATA_UPLOAD_MAX_MEMORY_SIZE` otherwise (`nothing` means no limit).
 """
-body_limit(hreq) = startswith(lowercase(hreq_header(hreq, "Content-Type")), "multipart/") ?
+body_limit(hreq) = startswith(lowercase(hreq_header(hreq, "Content-Type")), "multipart/form-data") ?
     get(settings, :FILE_UPLOAD_MAX_SIZE, nothing) : get(settings, :DATA_UPLOAD_MAX_MEMORY_SIZE, nothing)
 
 "Read the body, or return `nothing` as soon as it is longer than `limit`."
@@ -161,8 +162,11 @@ function stream_handler(stream::HTTP.Stream; secure::Bool = false)
             try
                 proto = select_subprotocol(req, view.subprotocols)
                 # Juango checked the origin above (same host or CSRF_TRUSTED_ORIGINS).
+                # (frames up to WEBSOCKET_MAX_FRAME_BYTES, and 16 of them to a message: HTTP.jl's defaults allow 16 MiB × 1024)
                 HTTP.WebSockets.upgrade(stream; subprotocols = proto === nothing ? String[] : [proto],
-                                        check_origin = (_, _) -> true) do ws
+                                        check_origin = (_, _) -> true,
+                                        maxframesize = something(get(settings, :WEBSOCKET_MAX_FRAME_BYTES, nothing), 1_048_576),
+                                        maxfragmentation = 16) do ws
                     isempty(kwargs) ? view.handler(ws, req) : view.handler(ws, req; kwargs...)
                 end
             catch e

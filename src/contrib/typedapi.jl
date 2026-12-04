@@ -161,8 +161,10 @@ function decode_value(::Type{T}, x, loc, errs) where {T}
         x isa AbstractString && lowercase(x) in ("true", "1", "yes", "on") && return true
         x isa AbstractString && lowercase(x) in ("false", "0", "no", "off") && return false
     elseif T <: Integer
-        x isa Integer && !(x isa Bool) && return T(x)
-        x isa AbstractFloat && isinteger(x) && return T(x)
+        # (#392: within T's range, else the parameter's error, not an InexactError's 500)
+        fits(v) = T === BigInt || typemin(T) <= v <= typemax(T)
+        x isa Integer && !(x isa Bool) && fits(x) && return T(x)
+        x isa AbstractFloat && isfinite(x) && isinteger(x) && fits(x) && return T(x)
         x isa AbstractString && (v = tryparse(T, strip(x))) !== nothing && return v
         push!(errs, APIError(loc, "expected an integer")); return nothing
     elseif T <: AbstractFloat

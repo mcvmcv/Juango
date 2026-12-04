@@ -150,6 +150,25 @@ mutable struct Request
     meta::Dict{Symbol,Any}
 end
 
+"""
+    client_ip(req) -> String or nothing
+
+The client's address: the socket's peer, or with `NUM_PROXIES = n` (the reverse proxies in front of the
+app, as DRF's setting) the address the outermost of them saw, the n-th `X-Forwarded-For` entry from the
+right. The entries to its left are the client's to write, so they're never trusted: without NUM_PROXIES
+behind a proxy every client has the proxy's address (axes, ratelimit and the API throttles key on this).
+"""
+function client_ip(req)
+    peer = get(req.meta, :remote_addr, nothing)
+    n = get(settings, :NUM_PROXIES, nothing)
+    (n === nothing || n == 0) && return peer === nothing ? nothing : string(peer)
+    xff = get(req.headers, "x-forwarded-for", nothing)
+    xff === nothing && return peer === nothing ? nothing : string(peer)
+    addrs = [strip(a) for a in split(xff, ',') if !isempty(strip(a))]
+    isempty(addrs) && return peer === nothing ? nothing : string(peer)
+    String(addrs[end - min(Int(n), length(addrs)) + 1])
+end
+
 function Request(method::AbstractString, target::AbstractString;
                  headers = Dict{String,String}(), body = UInt8[], remote_addr = "127.0.0.1")
     p, q = occursin('?', target) ? split(target, '?'; limit = 2) : (target, "")

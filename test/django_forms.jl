@@ -44,6 +44,11 @@ renders_to(f, html; kw...) = html_attrs(Juango.widget_html(Form([:f => f]; kw...
     @test renders_to(CharField(max_length = nothing, disabled = true), "<input type=\"text\" name=\"f\" id=\"id_f\" disabled required>")
     @test raises(CharField(), "\0something", "Null characters are not allowed.")
     # a disabled field keeps its initial value whatever is submitted
+    # (#364) whatever the widget, and for a file: a disabled field keeps its initial value
+    dw = Form([:role => CharField(disabled = true, widget = TextInput()), :doc => FileField(disabled = true, blank = true)];
+              data = Dict("role" => "admin", "doc-clear" => "on"), files = Dict("doc" => Juango.UploadedFile("x.txt", "x")),
+              initial = Dict(:role => "user", :doc => "old.txt"))
+    @test is_valid(dw) && dw.cleaned_data[:role] == "user" && dw.cleaned_data[:doc] == "old.txt"
     df = Form([:name => CharField(disabled = true)]; data = Dict("name" => "changed"), initial = Dict(:name => "kept"))
     @test is_valid(df) && df.cleaned_data[:name] == "kept"
 

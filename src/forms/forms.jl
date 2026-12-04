@@ -494,9 +494,10 @@ end
 pretty_name(name) = name === nothing ? "" : uppercasefirst(replace(string(name), '_' => ' '))
 
 function raw_value(f::Form, fld::Field)
+    # (a disabled field keeps its initial value, as Django's, whatever its widget: #364)
+    f.data !== nothing && form_option(fld, :disabled) && return initial_for(f, fld)
     renders_itself(fld.widget) && return value_from_datadict(fld.widget, f.data, f.files, html_name(f, fld))
     f.data === nothing && return nothing
-    form_option(fld, :disabled) && return initial_for(f, fld)      # (a disabled field keeps its initial value, as Django)
     fld.kind === :multi && return multi_raw(f, fld)
     if fld.widget isa SelectDateWidget                 # three selects: name_year, name_month, name_day
         n = html_name(f, fld)
@@ -1089,6 +1090,7 @@ file_cleared(f::Form, fld::Field) = f.data !== nothing && haskey(f.data, html_na
 
 "A file field's value: the upload, `nothing` when cleared, else the current file."
 function clean_file_field(f::Form, fld::Field)
+    form_option(fld, :disabled) && return initial_for(f, fld), String[]      # (no upload or clearing for a disabled field: #364)
     is_multiple_file(fld) && return clean_multiple_files(f, fld)
     up = file_upload(f, fld)
     if up === nothing && f.files !== nothing && (x = get(f.files, html_name(f, fld), nothing)) !== nothing &&
@@ -1498,7 +1500,7 @@ function input_html(bf::BoundField)
         print(io, "<select$attrs multiple>")
         for o in choices_queryset(fld)
             sel = string(o.id) in chosen ? " selected" : ""
-            print(io, "<option value=\"", o.id, "\"", sel, ">", escape_html(string(o)), "</option>")
+            print(io, "<option value=\"", escape_html(string(o.id)), "\"", sel, ">", escape_html(string(o)), "</option>")   # (#365: a text key escaped)
         end
         print(io, "</select>")
         return String(take!(io))

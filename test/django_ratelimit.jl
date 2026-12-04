@@ -98,8 +98,19 @@ struct RLTooMany <: Exception end
         @test Juango.rl_ip(rq(; headers = Dict("X-Real-IP" => "1.2.3.4"))) == "1.2.3.4"
         @test_throws Juango.ImproperlyConfigured Juango.rl_ip(rq(; headers = Dict("X-Real-IP" => "not-an-ip")))
     end
+    # (#383) of a list, the last entry: the one the nearest proxy added (those to its left are the client's to write)
     override_settings(RATELIMIT_IP_META_KEY = r -> header(r, "x-forwarded-for")) do
-        @test Juango.rl_ip(rq(; headers = Dict("X-Forwarded-For" => "5.6.7.8, 10.0.0.1"))) == "5.6.7.8"
+        @test Juango.rl_ip(rq(; headers = Dict("X-Forwarded-For" => "5.6.7.8, 10.0.0.1"))) == "10.0.0.1"
+    end
+    # NUM_PROXIES (client_ip): the n-th entry from the right; the socket's address without it or without the header
+    @test Juango.rl_ip(rq(; ip = "10.0.0.9", headers = Dict("X-Forwarded-For" => "5.6.7.8"))) == "10.0.0.9"
+    override_settings(NUM_PROXIES = 1) do
+        @test Juango.rl_ip(rq(; ip = "10.0.0.9", headers = Dict("X-Forwarded-For" => "6.6.6.6, 5.6.7.8"))) == "5.6.7.8"
+        @test Juango.rl_ip(rq(; ip = "10.0.0.9")) == "10.0.0.9"
+    end
+    override_settings(NUM_PROXIES = 2) do
+        @test Juango.rl_ip(rq(; ip = "10.0.0.9", headers = Dict("X-Forwarded-For" => "6.6.6.6, 5.6.7.8, 10.0.0.2"))) == "5.6.7.8"
+        @test Juango.rl_ip(rq(; ip = "10.0.0.9", headers = Dict("X-Forwarded-For" => "5.6.7.8"))) == "5.6.7.8"
     end
     # turned off; a cache that fails (closed by default, open with RATELIMIT_FAIL_OPEN)
     override_settings(RATELIMIT_ENABLE = false) do

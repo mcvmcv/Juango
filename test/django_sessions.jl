@@ -6,6 +6,7 @@ djs_set(req; kw...) = (req.session["hello"] = "world"; HttpResponse("set"))
 djs_flush(req; kw...) = (Juango.flush!(req.session); HttpResponse("flushed"))
 djs_read(req; kw...) = HttpResponse(string(get(req.session, "hello", "-")))
 djs_500(req; kw...) = (req.session["hello"] = "world"; HttpResponse("boom"; status = 500))
+djs_gone(req; kw...) = (Juango.drop_session(req.session.key); req.session["hello"] = "again"; HttpResponse("ok"))   # (a logout meanwhile)
 djs_expiry(req; kw...) = (set_expiry!(req.session, parse(Int, req.GET["s"])); req.session["x"] = 1; HttpResponse("ok"))
 
 @testset "django sessions: SessionTestsMixin" begin
@@ -37,6 +38,20 @@ djs_expiry(req; kw...) = (set_expiry!(req.session, parse(Int, req.GET["s"])); re
             engine === :signed_cookies || @test !haskey(Juango.load_session(key), "a")        # (the old key is gone)
             Juango.flush!(s)
             @test s.key === nothing && isempty(s)
+            # (#377) a session deleted while a request had it (a logout in another request) isn't made again when that
+            # request saves, as Django's SessionInterrupted; a session that was never stored is
+            if engine !== :signed_cookies
+                s2 = Juango.Session(); s2["u"] = 1; Juango.save_session!(s2)
+                loaded = Juango.load_session(s2.key)
+                Juango.drop_session(s2.key)
+                loaded["u"] = 2
+                @test_throws Juango.SessionInterrupted Juango.save_session!(loaded)
+                @test isempty(Juango.load_session(s2.key))
+                again = Juango.load_session(s2.key); again["u"] = 3; Juango.save_session!(again)       # (a new key)
+                @test again.key != s2.key && Juango.load_session(again.key)["u"] == 3
+                same = Juango.load_session(again.key); Juango.save_session!(same)                       # (unchanged: saved again)
+                @test Juango.load_session(again.key)["u"] == 3
+            end
             # test_invalid_key, test_session_key_too_short_invalid, test_session_key_empty_string_invalid
             @test isempty(Juango.load_session("1234567")) && isempty(Juango.load_session("")) && isempty(Juango.load_session("0"^40))
             # test_default_expiry, test_custom_expiry_seconds, test_custom_expiry_timedelta, test_custom_expiry_datetime,
@@ -80,7 +95,7 @@ end
 @testset "django sessions: SessionMiddlewareTests" begin
     old_urls = Juango.settings.ROOT_URLCONF
     configure!(ROOT_URLCONF = [path("set/", djs_set), path("flush/", djs_flush), path("read/", djs_read), path("boom/", djs_500),
-                               path("expiry/", djs_expiry)])
+                               path("expiry/", djs_expiry), path("gone/", djs_gone)])
     cookie(r) = (h = filter(x -> startswith(x, "sessionid="), r.cookies); isempty(h) ? nothing : h[1])
     try
         c = Client()
@@ -92,6 +107,10 @@ end
         sc = cookie(get(Client(), "/set/"))
         @test occursin("Secure", sc) && occursin("SameSite=Strict", sc) && !occursin("HttpOnly", sc)  # test_no_httponly_session_cookie
         configure!(SESSION_COOKIE_SECURE = false, SESSION_COOKIE_SAMESITE = "Lax", SESSION_COOKIE_HTTPONLY = true)
+        # test_session_update_error_redirect: a session deleted before the request finished isn't saved again (400, no cookie)
+        cg = Client(); get(cg, "/set/")
+        r = get(cg, "/gone/")
+        @test r.status == 400 && cookie(r) === nothing && text(get(cg, "/read/")) == "-"
         # test_session_save_on_500, test_session_save_on_5xx (a failed response doesn't save the session)
         @test cookie(get(Client(), "/boom/")) === nothing
         # test_session_delete_on_end, test_session_delete_on_end_with_custom_domain_and_path

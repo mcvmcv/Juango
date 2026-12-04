@@ -521,7 +521,11 @@ function protected_media(; allow = (req, name) -> is_authenticated(req.user), st
                          prefix::AbstractString = "/protected/")
     sendfile in (nothing, :x_accel_redirect, :x_sendfile) || throw(ArgumentError("protected_media: sendfile is nothing, :x_accel_redirect or :x_sendfile"))
     function serve_protected(req; name, kw...)
-        name = URIs.unescapeuri(string(name))
+        # (#348) the name allow sees is the one served: never decoded a second time, and no . or .. segment, backslash or
+        # leading / ("users/42/../7/file" would pass a users/42/ check and serve users/7/file)
+        name = string(name)
+        (startswith(name, '/') || occursin('\\', name) || occursin('\0', name) ||
+         any(seg -> seg in (".", ".."), split(name, '/'))) && throw(Http404("File not found"))
         if !allow(req, name)
             is_authenticated(req.user) || return redirect_to_login(req)
             throw(PermissionDenied("You can't see this file."))
