@@ -222,6 +222,10 @@ function read_dbf(path, encoding)
         i += 32
     end
     decode = decoder(encoding)
+    # (#396) a record is the deletion flag and its fields, and there are no more records than the file holds: the header's
+    # count and length aren't trusted (rl = 0 and n = 2^32 would otherwise loop four billion times)
+    rl >= 1 + sum(widths; init = 0) || throw(DataSourceError("bad dBASE file (a record of $rl bytes for fields of $(sum(widths; init = 0))): $path"))
+    n = min(n, max(length(b) - hl, 0) ÷ rl)
     recs = Union{Nothing,Vector{Any}}[]
     for r in 0:n-1
         off = hl + r * rl + 1
@@ -258,13 +262,49 @@ end
 A shapefile polygon's rings as polygons (OGR's organizePolygons, by containment): a ring inside an outer
 ring is its hole, a ring inside a hole is a new outer ring (an island). One polygon, or a MultiPolygon.
 """
+# Whether ring `inner` lies in ring `outer`: one of its vertices that isn't on `outer`'s boundary is inside (a vertex
+# on it, a corner they share, says nothing); all of them on it: the same ring
+function ring_within(inner, outer)
+    for v in inner
+        any(i -> on_segment(v, outer[i], outer[mod1(i + 1, length(outer))]), eachindex(outer)) && continue
+        return point_in_ring(v, outer)
+    end
+    true
+end
+
+"""
+A shapefile polygon's rings as GDAL's organizePolygons reads them (#397): clockwise rings are outer, counterclockwise
+ones holes, each in the smallest outer ring it lies in (a hole in none is a polygon of its own). Rings all turning the same
+way (a writer that ignored the rule): by containment, the largest first.
+"""
 function shp_polygons(rings::Vector{Vector{Coord}}, zs, srid)
+    areas = [ring_area(r) for r in rings]
+    shells, holes = [i for i in eachindex(rings) if areas[i] < 0], [i for i in eachindex(rings) if areas[i] > 0]
+    isempty(shells) && !isempty(holes) && return shp_polygons_by_containment(rings, zs, srid)
+    sort!(shells; by = i -> abs(areas[i]))                        # (the smallest shell first)
+    owner = Dict{Int,Int}()
+    for h in holes
+        j = findfirst(s -> abs(areas[s]) > abs(areas[h]) && ring_within(rings[h], rings[s]), shells)
+        j === nothing || (owner[h] = shells[j])
+    end
+    polys = Polygon[]
+    for s in sort(shells; by = i -> -abs(areas[i]))
+        idx = [s; [h for h in holes if get(owner, h, 0) == s]]
+        push!(polys, Polygon(rings[idx], zs === nothing ? nothing : zs[idx], srid))
+    end
+    for h in holes                                                # (a hole in no shell: a polygon of its own)
+        haskey(owner, h) || push!(polys, Polygon(rings[[h]], zs === nothing ? nothing : zs[[h]], srid))
+    end
+    isempty(polys) && return Polygon(Vector{Coord}[], srid)
+    length(polys) == 1 ? polys[1] : MultiPolygon(polys, srid)
+end
+function shp_polygons_by_containment(rings::Vector{Vector{Coord}}, zs, srid)
     order = sortperm(rings; by = r -> -abs(ring_area(r)))
     parent = zeros(Int, length(rings)); outer = falses(length(rings))
     for (k, i) in enumerate(order)
         p = 0
         for j in Iterators.reverse(order[1:k-1])                 # (the smallest ring containing it)
-            !isempty(rings[i]) && point_in_ring(rings[i][1], rings[j]) && (p = j; break)
+            !isempty(rings[i]) && ring_within(rings[i], rings[j]) && (p = j; break)
         end
         parent[i] = p
         outer[i] = p == 0 || !outer[p]
@@ -276,6 +316,12 @@ function shp_polygons(rings::Vector{Vector{Coord}}, zs, srid)
         push!(polys, Polygon(rings[idx], zs === nothing ? nothing : zs[idx], srid))
     end
     length(polys) == 1 ? polys[1] : MultiPolygon(polys, srid)
+end
+
+# (#396) a count from the file, checked against the bytes left: one record can't ask for gigabytes up front
+function shp_count(io, n, size; reserved = 0)
+    (0 <= n && Int(n) * size + reserved <= bytesavailable(io)) || throw(DataSourceError("bad shapefile record (a count of $n)"))
+    Int(n)
 end
 
 function read_shp_geom(io, srid)
@@ -290,13 +336,17 @@ function read_shp_geom(io, srid)
     end
     skip(io, 32)                                                   # (the bounding box)
     if base == 8
-        np = ltoh(read(io, Int32))
+        np = shp_count(io, ltoh(read(io, Int32)), 16)
         pts = [(ltoh(read(io, Float64)), ltoh(read(io, Float64))) for _ in 1:np]
         zv = z ? (skip(io, 16); [ltoh(read(io, Float64)) for _ in 1:np]) : nothing
         return MultiPoint(Point[Point(p[1], p[2], zv === nothing ? nothing : zv[k], srid) for (k, p) in enumerate(pts)], srid)
     end
-    nparts, np = ltoh(read(io, Int32)), ltoh(read(io, Int32))
+    nparts_, np_ = ltoh(read(io, Int32)), ltoh(read(io, Int32))
+    nparts = shp_count(io, nparts_, 4)
+    np = shp_count(io, np_, 16; reserved = 4 * nparts)
     parts = [Int(ltoh(read(io, Int32))) for _ in 1:nparts]
+    # (the parts' first points: in order, from 0, within the points)
+    (isempty(parts) || (parts[1] == 0 && issorted(parts) && parts[end] <= np)) || throw(DataSourceError("bad shapefile record (its parts)"))
     pts = Coord[(ltoh(read(io, Float64)), ltoh(read(io, Float64))) for _ in 1:np]
     zv = z ? (skip(io, 16); Float64[ltoh(read(io, Float64)) for _ in 1:np]) : nothing
     ranges = [parts[k]+1:(k < nparts ? parts[k+1] : np) for k in 1:nparts]
@@ -344,7 +394,13 @@ function read_shapefile(path, encoding)
         for st in starts
             st + 12 <= length(bytes) || (push!(geoms, nothing); continue)
             seek(io, st + 8)
-            push!(geoms, read_shp_geom(io, something(srid, 0)))
+            g = try
+                read_shp_geom(io, something(srid, 0))
+            catch e
+                e isa Union{EOFError,BoundsError} || rethrow()
+                throw(DataSourceError("bad shapefile record at byte $st: $path"))
+            end
+            push!(geoms, g)
         end
     end
     n = max(length(geoms), length(recs))
@@ -521,6 +577,13 @@ function read_vrt_layer(e, dir::AbstractString, encoding)
     srcel === nothing && throw(DataSourceError("VRT layer '$name' has no SrcDataSource"))
     src = vrt_text(srcel)
     get(srcel.attrs, "relativeToVRT", "0") in ("1", "true", "TRUE", "yes", "YES") && (src = joinpath(dir, src))
+    # (#403) the source is a file in the VRT's directory (or below): a VRT someone supplied can't read any file on the
+    # server (GDAL's allows it). A VRT already being opened is a cycle.
+    real = realpath_or(abspath(src))
+    root = realpath_or(dir)
+    (real == root || startswith(real, root * "/")) ||
+        throw(DataSourceError("VRT layer '$name': its SrcDataSource '$src' is outside the VRT's directory"))
+    real in vrt_open() && throw(DataSourceError("VRT layer '$name': its SrcDataSource '$src' is a VRT already being read (a cycle)"))
     sds = DataSource(src; encoding)
     sname = vrt_text(vrt_child(e, "SrcLayer"))
     sl = sname === nothing ? sds[1] : sds[sname]
@@ -576,7 +639,22 @@ function read_vrt_layer(e, dir::AbstractString, encoding)
 end
 
 "A .vrt file (OGR's virtual format): its OGRVRTLayers, each over a CSV, shapefile or GeoJSON file Juango reads."
+realpath_or(p) = try realpath(p) catch; normpath(p) end
+"The VRT files being read (task-local): a VRT whose source leads back to one of them is a cycle."
+vrt_open() = get!(() -> Set{String}(), task_local_storage(), :juango_vrt_open)::Set{String}
 function read_vrt(path, encoding)
+    me = realpath_or(abspath(path))
+    open_ = vrt_open()
+    me in open_ && throw(DataSourceError("'$path' is a VRT already being read (a cycle)"))
+    length(open_) >= 8 && throw(DataSourceError("VRTs nested more than 8 deep"))
+    push!(open_, me)
+    try
+        read_vrt_here(path, encoding)
+    finally
+        delete!(open_, me)
+    end
+end
+function read_vrt_here(path, encoding)
     root = try
         parse_xml(read(path, String))
     catch e
@@ -712,7 +790,7 @@ function kml_points(e)
     pts
 end
 kml_read_ring(e) = (lr = e === nothing ? nothing : kml_kid(e, "LinearRing"); lr === nothing ? Any[] : kml_points(kml_kid(lr, "coordinates")))
-function kml_geometry(e)
+function kml_geometry(e, depth = 0)
     t = kml_tag(e)
     if t == "Point"
         ps = kml_points(kml_kid(e, "coordinates"))
@@ -724,7 +802,9 @@ function kml_geometry(e)
         append!(rings, [kml_read_ring(b) for b in xml_kids(e, "innerBoundaryIs")])
         isempty(rings[1]) ? Polygon(Vector{Coord}[], 4326) : Polygon(rings; srid = 4326)
     elseif t == "MultiGeometry"
-        gs = Geometry[kml_geometry(c) for c in e.children if c isa XMLElement && kml_tag(c) in KML_GEOMS]
+        # (nested no deeper than WKT's collections may be, #398: the walk recurses)
+        depth >= MAX_GEOM_COLLECTIONS && throw(DataSourceError("MultiGeometry nested more than $MAX_GEOM_COLLECTIONS deep"))
+        gs = Geometry[kml_geometry(c, depth + 1) for c in e.children if c isa XMLElement && kml_tag(c) in KML_GEOMS]
         all(g -> g isa Point, gs) && !isempty(gs) ? MultiPoint(Point[g for g in gs], 4326) :
         all(g -> g isa LineString, gs) && !isempty(gs) ? MultiLineString(LineString[g for g in gs], 4326) :
         all(g -> g isa Polygon, gs) && !isempty(gs) ? MultiPolygon(Polygon[g for g in gs], 4326) : GeometryCollection(gs, 4326)
@@ -743,7 +823,7 @@ geometry (Point, LineString, Polygon, MultiGeometry; Z where the coordinates hav
 function read_kml(path)
     text = if lowercase(splitext(path)[2]) == ".kmz"
         z = try
-            unzip_entries(read(path))
+            unzip_entries(read(path); want = n -> endswith(lowercase(n), ".kml"))     # (only the KML, its size capped: #398)
         catch e
             throw(DataSourceError("Could not open '$path' as a KMZ (zip) file: $(sprint(showerror, e))"))
         end
@@ -761,7 +841,8 @@ function read_kml(path)
     kml_tag(root) == "kml" || throw(DataSourceError("'$path' isn't KML (its root is <$(root.tag)>)"))
     defs = [OGRFieldDef("Name", :OFTString, 0, 0), OGRFieldDef("Description", :OFTString, 0, 0)]
     layers = Layer[]
-    function walk(e)
+    function walk(e, depth = 0)
+        depth > MAX_GEOM_COLLECTIONS && throw(DataSourceError("Documents and Folders nested more than $MAX_GEOM_COLLECTIONS deep"))
         marks = xml_kids(e, "Placemark")
         if !isempty(marks)
             feats = Feature[]
@@ -778,7 +859,7 @@ function read_kml(path)
                                 defs, nothing, 4326, feats, nothing))
         end
         for c in e.children
-            c isa XMLElement && kml_tag(c) in ("Document", "Folder") && walk(c)
+            c isa XMLElement && kml_tag(c) in ("Document", "Folder") && walk(c, depth + 1)
         end
     end
     walk(root)
@@ -789,7 +870,8 @@ end
 
 const WELL_KNOWN_SRIDS = Dict("WGS84" => 4326, "WGS72" => 4322, "NAD83" => 4269, "NAD27" => 4267)
 # geographic systems by their datum (ESRI's D_ names and OGC's), on the Greenwich meridian
-const DATUM_SRIDS = ["WGS_1984" => 4326, "WGS84" => 4326, "WGS_1972" => 4322, "NORTH_AMERICAN_1983" => 4269, "NAD83" => 4269,
+const DATUM_SRIDS = ["NORTH_AMERICAN_1983_HARN" => 4152, "NAD83_HARN" => 4152, "NORTH_AMERICAN_1983_CSRS" => 4617, "NAD83_CSRS" => 4617,
+                     "NAD_1983_2011" => 6318, "NAD83_2011" => 6318, "WGS_1984" => 4326, "WGS84" => 4326, "WGS_1972" => 4322, "NORTH_AMERICAN_1983" => 4269, "NAD83" => 4269,
                      "NORTH_AMERICAN_1927" => 4267, "NAD27" => 4267, "ETRS_1989" => 4258, "EUROPEAN_TERRESTRIAL_REFERENCE_SYSTEM_1989" => 4258,
                      "GDA94" => 4283, "GEOCENTRIC_DATUM_OF_AUSTRALIA_1994" => 4283, "GDA2020" => 7844, "NZGD_2000" => 4167,
                      "NEW_ZEALAND_GEODETIC_DATUM_2000" => 4167, "OSGB_1936" => 4277, "ED_1950" => 4230, "EUROPEAN_DATUM_1950" => 4230]
@@ -821,16 +903,19 @@ function identify_srid(wkt::AbstractString)
     s = wktkey(wkt)
     if startswith(s, "GEOGCS") || startswith(s, "GEOGCRS")
         occursin("PRIMEM_GREENWICH", s) || return nothing
+        # (#404: the datum's whole name, up to its spheroid: NORTH_AMERICAN_1983_HARN isn't NORTH_AMERICAN_1983)
         for (k, v) in DATUM_SRIDS
-            (occursin("DATUM_D_" * k, s) || occursin("DATUM_" * k, s)) && return v
+            occursin(Regex("DATUM_(?:D_)?" * k * "_(?:SPHEROID|ELLIPSOID)"), s) && return v
         end
         return nothing
     end
     name = (m = match(r"^PROJCS\[\"([^\"]+)\"", wkt); m === nothing ? "" : wktkey(m[1]))
     occursin(r"WEB_MERCATOR|PSEUDO_MERCATOR|POPULAR_VISUALISATION", name) && return 3857
     occursin("NEW_ZEALAND_TRANSVERSE_MERCATOR", name) && return 2193
-    (m = match(r"^WGS_1984_UTM_ZONE_(\d+)([NS])$", name)) !== nothing && return (m[2] == "N" ? 32600 : 32700) + parse(Int, m[1])
-    (m = match(r"^NAD_1983_UTM_ZONE_(\d+)N$", name)) !== nothing && return 26900 + parse(Int, m[1])
+    # (UTM zones are 1 to 60; NAD83's EPSG:269xx codes go to zone 23: #404)
+    (m = match(r"^WGS_1984_UTM_ZONE_(\d+)([NS])$", name)) !== nothing && 1 <= parse(Int, m[1]) <= 60 &&
+        return (m[2] == "N" ? 32600 : 32700) + parse(Int, m[1])
+    (m = match(r"^NAD_1983_UTM_ZONE_(\d+)N$", name)) !== nothing && 1 <= parse(Int, m[1]) <= 23 && return 26900 + parse(Int, m[1])
     srid_from_proj(wkt)
 end
 

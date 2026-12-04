@@ -135,9 +135,15 @@ end
 boundary(g::Geometry) = throw(ArgumentError("$(geom_type(g)) has no boundary operation here"))
 
 # --- predicates and distance ------------------------------------------------------------------------------------
-"Whether `p` is on segment a-b."
-on_segment(p, a, b) = abs(cross(a, b, p)) <= 1e-12 * max(1.0, seglen(a, b)) &&
-    min(a[1], b[1]) - 1e-12 <= p[1] <= max(a[1], b[1]) + 1e-12 && min(a[2], b[2]) - 1e-12 <= p[2] <= max(a[2], b[2]) + 1e-12
+"""
+Whether `p` is on segment a-b, within a distance that follows the coordinates' magnitude (#400: 16 ulps of the largest,
+at least 1e-12): in metres, at UTM's millions, rounding alone is about 1e-9, far past a fixed 1e-12.
+"""
+function on_segment(p, a, b)
+    t = max(1e-12, 16 * eps(Float64) * max(abs(a[1]), abs(a[2]), abs(b[1]), abs(b[2]), abs(p[1]), abs(p[2])))
+    abs(cross(a, b, p)) <= t * max(1.0, seglen(a, b)) &&
+        min(a[1], b[1]) - t <= p[1] <= max(a[1], b[1]) + t && min(a[2], b[2]) - t <= p[2] <= max(a[2], b[2]) + t
+end
 "Whether segments a-b and c-d meet (touching counts)."
 function segments_meet(a, b, c, d)
     d1, d2, d3, d4 = cross(c, d, a), cross(c, d, b), cross(a, b, c), cross(a, b, d)
@@ -201,10 +207,10 @@ function part_contains(x::Geometry, y::Geometry)
         # each of y's edges: its middle not outside (an edge between two boundary points may cut across a notch)
         all(((a, b),) -> locate(((a[1] + b[1]) / 2, (a[2] + b[2]) / 2), x) !== :outside, part_segments(y)) || return false
         y isa Polygon && any(r -> any(p -> locate(p, y) === :inside, r), x.rings[2:end]) && return false   # (a hole of x in y)
-        # some interior in common: a point of y inside x, or a polygon's centroid
+        # some interior in common: a point of y inside x, or a point on a polygon's surface (its centroid may be in a notch: #399)
         return any(p -> locate(p, x) === :inside, ps) ||
                any(((a, b),) -> locate(((a[1] + b[1]) / 2, (a[2] + b[2]) / 2), x) === :inside, part_segments(y)) ||
-               (y isa Polygon && locate((centroid(y).x, centroid(y).y), x) === :inside)
+               (y isa Polygon && (q = point_on_surface(y); locate((q.x, q.y), x) === :inside))
     end
 end
 """

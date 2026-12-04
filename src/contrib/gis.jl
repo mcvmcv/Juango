@@ -250,6 +250,8 @@ wkt(g::Geometry) = geom_type(g) * (isempty(g) ? rstrip(wkt_dims(g)) * " EMPTY" :
 "Extended WKT with the SRID: `SRID=4326;POINT(1 2)`."
 ewkt(g::Geometry) = "SRID=$(g.srid);" * wkt(g)
 
+const WKT_TYPE_NAMES = ("POINT", "LINESTRING", "LINEARRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON",
+                        "GEOMETRYCOLLECTION", "CIRCULARSTRING", "COMPOUNDCURVE", "CURVEPOLYGON", "MULTICURVE", "MULTISURFACE")
 "Parse WKT or EWKT (`SRID=4326;POINT(1 2)`)."
 function parse_wkt(s::AbstractString; srid::Integer = 4326, max_geom_collections::Integer = MAX_GEOM_COLLECTIONS)
     s = strip(s)
@@ -285,9 +287,13 @@ function parse_wkt(s::AbstractString; srid::Integer = 4326, max_geom_collections
     depth = Ref(0)
     function geom()
         typ = uppercase(next())
-        typ == "LINEARRING" && (typ = "LINESTRING")       # (Juango has no LinearRing: a ring is a closed LineString, as GDAL reads it)
         mflag[] = false
         dims = ""
+        # (#405) PostGIS's EWKT writes a measured geometry's type with the M on it: POINTM(1 2 3), as ST_AsEWKT gives it
+        if endswith(typ, "M") && typ[1:end-1] in WKT_TYPE_NAMES
+            typ = typ[1:end-1]; dims = "M"; mflag[] = true
+        end
+        typ == "LINEARRING" && (typ = "LINESTRING")       # (Juango has no LinearRing: a ring is a closed LineString, as GDAL reads it)
         while uppercase(peek()) in ("Z", "M", "ZM"); dims = uppercase(next()); mflag[] = dims == "M"; end
         if uppercase(peek()) == "EMPTY"
             next()

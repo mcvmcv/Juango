@@ -100,6 +100,21 @@ end
     @test centroid(Polygon([(0, 0), (0, 2), (2, 2)]; srid = 32140)).srid == 32140 && interpolate(LineString([(0, 0), (1, 0)]; srid = 3857), 0.5).srid == 3857
 end
 
+@testset "predicates: concave polygons, metre coordinates, measured EWKT (#399, #400, #405)" begin
+    # (#399) a U-shaped polygon contains and is within itself (its centroid is in the notch)
+    u = parse_wkt("POLYGON((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))")
+    @test contains(u, u) && within(u, u)
+    # (#400) in metres, at UTM's magnitudes: a point computed on a diagonal edge is on it
+    a, b = (500000.123, 4649776.224), (500777.701, 4650333.909)
+    m = ((a[1] + b[1]) / 2, (a[2] + b[2]) / 2)
+    @test Juango.on_segment(m, a, b) && !Juango.on_segment((m[1] + 0.01, m[2]), a, b)
+    # (#405) PostGIS's EWKT for measured geometries (ST_AsEWKT): POINTM, LINESTRINGM
+    p = parse_wkt("SRID=3857;POINTM(1 2 3)")
+    @test p.srid == 3857 && p.x == 1 && p.m == 3 && p.z === nothing
+    l = parse_wkt("LINESTRINGM(0 0 1,1 1 2)")
+    @test l.m == [1.0, 2.0]
+end
+
 @testset "django gis_tests geos_tests: set operations (#308)" begin
     for (k, op, sym) in (("intersect_geoms", intersection, &), ("union_geoms", union, |), ("diff_geoms", difference, -), ("sdiff_geoms", sym_difference, xor))
         for (t, r) in zip(DGOPS["topology_geoms"], DGOPS[k])

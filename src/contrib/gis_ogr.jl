@@ -183,8 +183,10 @@ function gml_srid(e, default)
     m === nothing ? default : parse(Int, m[1])
 end
 gml_member_kids(e) = [c for c in e.children if c isa XMLElement]
-function gml_geometry(e, srid, dim)
+function gml_geometry(e, srid, dim, depth = 0)
     t = kml_tag(e)
+    # (nested no deeper than WKT's collections may be, #398: the walk recurses)
+    depth > MAX_GEOM_COLLECTIONS && throw(ArgumentError("GML geometry nested more than $MAX_GEOM_COLLECTIONS deep"))
     srid = gml_srid(e, srid)
     dim = parse(Int, get(e.attrs, "srsDimension", string(dim)))
     ring(x) = (lr = x === nothing ? nothing : kml_kid(x, "LinearRing"); lr === nothing ? Any[] : gml_points(lr, dim))
@@ -192,7 +194,7 @@ function gml_geometry(e, srid, dim)
         ps = gml_points(e, dim)
         isempty(ps) ? Point(NaN, NaN, nothing, srid) : Point(ps[1]; srid = srid)
     elseif t in ("LineString", "LinearRing", "Curve")
-        t == "Curve" ? line_merge(GeometryCollection(Geometry[gml_geometry(s, srid, dim) for x in xml_kids(e, "segments") for s in gml_member_kids(x)], srid)) :
+        t == "Curve" ? line_merge(GeometryCollection(Geometry[gml_geometry(s, srid, dim, depth + 1) for x in xml_kids(e, "segments") for s in gml_member_kids(x)], srid)) :
                        LineString(gml_points(e, dim); srid = srid)
     elseif t == "LineStringSegment"
         LineString(gml_points(e, dim); srid = srid)
@@ -206,7 +208,7 @@ function gml_geometry(e, srid, dim)
         for m in gml_member_kids(e)
             mt = kml_tag(m)
             endswith(mt, "Member") || endswith(mt, "Members") || continue
-            append!(parts, [gml_geometry(x, srid, dim) for x in gml_member_kids(m)])
+            append!(parts, [gml_geometry(x, srid, dim, depth + 1) for x in gml_member_kids(m)])
         end
         t == "MultiPoint" ? MultiPoint(Point[p for p in parts], srid) :
         t in ("MultiLineString", "MultiCurve") ? MultiLineString(LineString[p for p in parts], srid) :

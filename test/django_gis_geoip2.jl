@@ -30,6 +30,10 @@ function geoip_class_tests(label, city_db, country_db, expected_city)
                           GeoIP2(joinpath(GEOIP_DATA, country_db); city = ""))
                     @test g isa GeoIP2 && isfile(g.path)
                 end
+                # (#402) a pointer to a pointer (a cycle), a size past the end, an offset past the end: GeoIP2Exception
+                @test_throws GeoIP2Exception Juango.mmdb_decode(UInt8[0x20, 0x00], 1, 1)
+                @test_throws GeoIP2Exception Juango.mmdb_decode(UInt8[0xff, 0xff, 0xff, 0xff], 1, 1)
+                @test_throws GeoIP2Exception Juango.mmdb_decode(UInt8[0x27, 0xff], 1, 1)
                 for bad in (23, "foo", 15.23)
                     @test_throws GeoIP2Exception GeoIP2(; cache = bad)
                     @test_throws (bad isa AbstractString ? GeoIP2Exception : ArgumentError) GeoIP2(bad; cache = 0)

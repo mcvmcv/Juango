@@ -130,6 +130,9 @@ rowmajor(m) = vec(permutedims(m))
     @test_throws "Specify srid for JSON or dict input." Raster(Dict("width" => 1, "height" => 1))
     @test_throws RasterError Raster(Dict("width" => 1, "height" => 1, "srid" => 4326, "driver" => "tif"))
     @test_throws RasterError Raster("/no/such/raster.tif")
+    # (#401) sizes past the in-memory limit, or negative, before any band is made
+    @test_throws RasterError Raster(Dict("width" => 60000, "height" => 60000, "srid" => 4326, "nr_of_bands" => 50))
+    @test_throws RasterError Raster(Dict("width" => -1, "height" => 1, "srid" => 4326))
 
     # PostGIS's raster serialization (Django's pgraster), both ways
     for dt in 1:7

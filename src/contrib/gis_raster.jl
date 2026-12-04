@@ -89,6 +89,9 @@ pixel(::Type{T}, v) where {T<:AbstractFloat} = T(v)
 xy(v, default) = v === nothing ? RasterXY(default...) : (length(v) == 2 ? RasterXY(Float64(v[1]), Float64(v[2])) :
                                  throw(ArgumentError("an x/y pair needs 2 values, got $(repr(v))")))
 
+# (#401) the most pixels (width × height × bands) a raster may have: Juango's rasters are in memory
+const RASTER_MAX_PIXELS = 200_000_000
+
 function Raster(d::AbstractDict)
     g(k, default = nothing) = haskey(d, k) ? d[k] : haskey(d, Symbol(k)) ? d[Symbol(k)] : default
     driver = g("driver", "MEM")
@@ -102,6 +105,10 @@ function Raster(d::AbstractDict)
     w, h = Int(g("width")), Int(g("height"))
     bdefs = collect(something(g("bands"), Any[]))
     n = Int(g("nr_of_bands", length(bdefs)))
+    # (#401) the sizes a JSON or Dict asks for, bounded before the bands are made: 60000 × 60000 × 50 would be terabytes
+    (w >= 0 && h >= 0 && n >= 0) || throw(RasterError("A raster's width, height and number of bands can't be negative."))
+    big(w) * h * max(n, length(bdefs), 1) <= RASTER_MAX_PIXELS ||
+        throw(RasterError("A raster of $w × $h × $(max(n, length(bdefs))) is larger than Juango's in-memory limit ($RASTER_MAX_PIXELS pixels)."))
     r = Raster(w, h, Int(g("srid")), xy(g("origin"), (0.0, 0.0)), xy(g("scale"), (1.0, 1.0)), xy(g("skew"), (0.0, 0.0)),
                RasterBand[], string(something(g("name"), raster_name())), "MEM")
     T = RASTER_TYPES[dt]
@@ -240,6 +247,8 @@ function from_pgraster(bytes::AbstractVector{UInt8})
         T = RASTER_TYPES[dt]
         ST = pt == 3 ? Int8 : T                          # (8BSI is read as GDAL's Byte, as Django's)
         nd = rd(ST)
+        # (#401: the pixels the header announces, there before they're read)
+        w * h * sizeof(ST) <= bytesavailable(io) || throw(RasterError("The PostGIS raster's band is shorter than its $w × $h pixels."))
         px = T[pixel(T, ST === T ? rd(ST) : reinterpret(UInt8, rd(ST))) for _ in 1:w*h]
         push!(bands, RasterBand(dt, w, h, px, flags & BANDTYPE_FLAG_HASNODATA != 0 ? (ST === T ? nd : reinterpret(UInt8, nd)) : nothing, ""))
     end

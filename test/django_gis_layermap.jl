@@ -140,6 +140,19 @@ const LM_DS_LIST = [
     @test identify_srid("""PROJCS["WGS_1984_UTM_Zone_59S",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",171],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",10000000],UNIT["Meter",1]]""") == 32759
     @test identify_srid("""PROJCS["NZGD_2000_New_Zealand_Transverse_Mercator",GEOGCS["GCS_NZGD_2000",DATUM["D_NZGD_2000",SPHEROID["GRS_1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],UNIT["Meter",1]]""") == 2193
     @test identify_srid("""GEOGCS["Unknown",DATUM["D_Unknown",SPHEROID["Unknown",6378137,298]],PRIMEM["Greenwich",0],UNIT["Degree",0.0174]]""") === nothing
+    # (#397) rings by orientation: clockwise outer, counterclockwise holes; a square touching another at a corner is a polygon
+    # of its own, not a hole (its first vertex is on the other's boundary)
+    A = Juango.Coord[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]          # clockwise
+    B = Juango.Coord[(0.0, 0.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (0.0, 0.0)]      # clockwise, touching A at (0, 0)
+    H = Juango.Coord[(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75), (0.25, 0.25)]  # counterclockwise, in A
+    g = Juango.shp_polygons([A, B], nothing, 0)
+    @test g isa MultiPolygon && length(g.geoms) == 2
+    g = Juango.shp_polygons([A, H, B], nothing, 0)
+    @test g isa MultiPolygon && length(g.geoms) == 2 && length(g.geoms[1].rings) == 2
+    # (#404) a datum's whole name (HARN isn't NAD83), and UTM zones that exist
+    @test identify_srid("""GEOGCS["GCS_North_American_1983_HARN",DATUM["D_North_American_1983_HARN",SPHEROID["GRS_1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]]""") == 4152
+    @test identify_srid("""PROJCS["NAD_1983_UTM_Zone_59N",GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],UNIT["Meter",1]]""") != 26959
+    @test identify_srid("""PROJCS["WGS_1984_UTM_Zone_99N",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],UNIT["Meter",1]]""") != 32699
     # test_vrt's gtype: Point25D, the z from the NUM column
     vrt = DataSource(lm_file("test_vrt", "vrt"))[1]
     @test vrt.geom_type == "POINT" && vrt.hasz && vrt[3].geom == Point(100.0, 523.5, 23.0; srid = 0)
@@ -154,6 +167,7 @@ const LM_DS_LIST = [
         write(joinpath(dir, "places.csvt"), "Integer,String,Real,WKT\n")
         l = DataSource(joinpath(dir, "places.csv"))[1]
         @test field_types(l) == [:OFTInteger, :OFTString, :OFTReal, :OFTString] && l[1]["id"] == 7 && l[1]["pop"] == 12.5 && l[2]["pop"] === nothing
+        for f in readdir(joinpath(LM_DATA, "test_point")); cp(joinpath(LM_DATA, "test_point", f), joinpath(dir, f)); end
         write(joinpath(dir, "v.vrt"), """<OGRVRTDataSource>
           <OGRVRTLayer name="towns">
             <SrcDataSource relativeToVRT="1">places.csv</SrcDataSource>
@@ -166,7 +180,7 @@ const LM_DS_LIST = [
             <Field name="people" src="pop" type="Integer"/>
           </OGRVRTLayer>
           <OGRVRTLayer name="pts">
-            <SrcDataSource>$(joinpath(LM_DATA, "test_point", "test_point.shp"))</SrcDataSource>
+            <SrcDataSource>$(joinpath(dir, "test_point.shp"))</SrcDataSource>
           </OGRVRTLayer>
         </OGRVRTDataSource>""")
         v = DataSource(joinpath(dir, "v.vrt"))
@@ -179,6 +193,14 @@ const LM_DS_LIST = [
         @test_throws DataSourceError DataSource(joinpath(dir, "bad.vrt"))
         write(joinpath(dir, "bad2.vrt"), """<OGRVRTDataSource><OGRVRTLayer name="x"><SrcDataSource relativeToVRT="1">places.csv</SrcDataSource><Field name="a" src="nope"/></OGRVRTLayer></OGRVRTDataSource>""")
         @test_throws DataSourceError DataSource(joinpath(dir, "bad2.vrt"))
+        # (#403) a source outside the VRT's directory, and a VRT that leads back to itself, are refused
+        write(joinpath(dir, "out.vrt"), """<OGRVRTDataSource><OGRVRTLayer name="x"><SrcDataSource>$(joinpath(LM_DATA, "test_point", "test_point.shp"))</SrcDataSource></OGRVRTLayer></OGRVRTDataSource>""")
+        @test_throws "outside the VRT's directory" DataSource(joinpath(dir, "out.vrt"))
+        write(joinpath(dir, "up.vrt"), """<OGRVRTDataSource><OGRVRTLayer name="x"><SrcDataSource relativeToVRT="1">../places.csv</SrcDataSource></OGRVRTLayer></OGRVRTDataSource>""")
+        @test_throws "outside the VRT's directory" DataSource(joinpath(dir, "up.vrt"))
+        write(joinpath(dir, "a.vrt"), """<OGRVRTDataSource><OGRVRTLayer name="x"><SrcDataSource relativeToVRT="1">b.vrt</SrcDataSource></OGRVRTLayer></OGRVRTDataSource>""")
+        write(joinpath(dir, "b.vrt"), """<OGRVRTDataSource><OGRVRTLayer name="x"><SrcDataSource relativeToVRT="1">a.vrt</SrcDataSource></OGRVRTLayer></OGRVRTDataSource>""")
+        @test_throws "a cycle" DataSource(joinpath(dir, "a.vrt"))
     end
     # (Juango's own) GeoPackages: GDAL's poly_golden.gpkg (its poly.shp, in EPSG:27700)
     gp = DataSource(joinpath(LM_DATA, "gpkg", "poly_golden.gpkg"))
@@ -266,6 +288,15 @@ const LM_DS_LIST = [
         @test_throws DataSourceError DataSource(joinpath(dir, "bad.kml"))
         write(joinpath(dir, "bad.kmz"), "not a zip")
         @test_throws DataSourceError DataSource(joinpath(dir, "bad.kmz"))
+        # (#398) MultiGeometry nested past MAX_GEOM_COLLECTIONS is refused (not a stack overflow)
+        deep = "<Point><coordinates>1,2</coordinates></Point>"
+        for _ in 1:300; deep = "<MultiGeometry>" * deep * "</MultiGeometry>"; end
+        write(joinpath(dir, "deep.kml"), "<kml><Document><Placemark>$deep</Placemark></Document></kml>")
+        @test_throws DataSourceError DataSource(joinpath(dir, "deep.kml"))
+        # (#396) a .dbf whose header asks for 4 billion records of no bytes
+        hdr = zeros(UInt8, 32); hdr[1] = 0x03; hdr[5:8] .= 0xff; hdr[9] = 33
+        write(joinpath(dir, "bomb.dbf"), vcat(hdr, UInt8[0x0d]))
+        @test_throws DataSourceError DataSource(joinpath(dir, "bomb.dbf"))
     end
     # (Juango's own) GML feature collections: GDAL's GML 2 output (ogr:FeatureCollection) and WFS 2's members
     mktempdir() do dir

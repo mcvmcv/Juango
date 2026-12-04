@@ -37,6 +37,20 @@ end
 
 "Decode the value at `pos` (1-based) of `buf`, whose pointers count from `base`; the value and the position after it."
 function mmdb_decode(buf::Vector{UInt8}, pos::Int, base::Int)
+    # (#402) a damaged or crafted file is a GeoIP2Exception: offsets past the end, pointers to pointers (the spec forbids
+    # them: a cycle), nesting deeper than MMDB_MAX_DEPTH, or more than MMDB_MAX_VALUES values (pointers can repeat a big map)
+    try
+        mmdb_decode_(buf, pos, base, 0, Ref(MMDB_MAX_VALUES), false)
+    catch e
+        e isa BoundsError && throw(GeoIP2Exception("Invalid MaxMind DB data: an offset past the end of the file"))
+        rethrow()
+    end
+end
+const MMDB_MAX_DEPTH = 64
+const MMDB_MAX_VALUES = 1_000_000
+function mmdb_decode_(buf::Vector{UInt8}, pos::Int, base::Int, depth::Int, budget::Ref{Int}, from_pointer::Bool)
+    depth > MMDB_MAX_DEPTH && throw(GeoIP2Exception("Invalid MaxMind DB data: nested more than $MMDB_MAX_DEPTH deep"))
+    (budget[] -= 1) < 0 && throw(GeoIP2Exception("Invalid MaxMind DB data: more than $MMDB_MAX_VALUES values in one record"))
     ctrl = buf[pos]; pos += 1
     t = Int(ctrl >> 5)
     if t == 1                                                       # a pointer
@@ -50,7 +64,8 @@ function mmdb_decode(buf::Vector{UInt8}, pos::Int, base::Int)
         else
             (Int(buf[pos]) << 24) | (Int(buf[pos+1]) << 16) | (Int(buf[pos+2]) << 8) | buf[pos+3]
         end
-        val, _ = mmdb_decode(buf, base + p, base)
+        from_pointer && throw(GeoIP2Exception("Invalid MaxMind DB data: a pointer to a pointer"))
+        val, _ = mmdb_decode_(buf, base + p, base, depth + 1, budget, true)
         return val, pos + ss + 1
     end
     if t == 0                                                       # an extended type
@@ -65,6 +80,8 @@ function mmdb_decode(buf::Vector{UInt8}, pos::Int, base::Int)
         size = 65821 + ((Int(buf[pos]) << 16) | (Int(buf[pos+1]) << 8) | buf[pos+2]); pos += 3
     end
     uint(n) = (x = UInt128(0); for i in 0:n-1; x = (x << 8) | buf[pos+i]; end; x)
+    # (a map's or array's entries take a byte each at least: no more of them than the bytes left)
+    t in (7, 11) && size > length(buf) - pos + 1 && throw(GeoIP2Exception("Invalid MaxMind DB data: a size of $size past the end of the file"))
     if t == 2                                                       # utf-8 string
         return String(buf[pos:pos+size-1]), pos + size
     elseif t == 3                                                   # double
@@ -77,8 +94,8 @@ function mmdb_decode(buf::Vector{UInt8}, pos::Int, base::Int)
     elseif t == 7                                                   # map
         d = Dict{String,Any}()
         for _ in 1:size
-            k, pos = mmdb_decode(buf, pos, base)
-            v, pos = mmdb_decode(buf, pos, base)
+            k, pos = mmdb_decode_(buf, pos, base, depth + 1, budget, false)
+            v, pos = mmdb_decode_(buf, pos, base, depth + 1, budget, false)
             d[k] = v
         end
         return d, pos
@@ -88,7 +105,7 @@ function mmdb_decode(buf::Vector{UInt8}, pos::Int, base::Int)
     elseif t == 11                                                  # array
         a = Any[]
         for _ in 1:size
-            v, pos = mmdb_decode(buf, pos, base)
+            v, pos = mmdb_decode_(buf, pos, base, depth + 1, budget, false)
             push!(a, v)
         end
         return a, pos

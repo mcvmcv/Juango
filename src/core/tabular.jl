@@ -53,8 +53,12 @@ end
 
 # --- XLSX: unzip, then the shared strings and the first worksheet ---
 
-"The entries of a zip archive, name => bytes (stored or deflated)."
-function unzip_entries(data::Vector{UInt8})
+"""
+The entries of a zip archive, name => bytes (stored or deflated): those `want` accepts (all by default), each inflated
+to at most `max_size` bytes (a few compressed MB can inflate to gigabytes: an entry past it is an error, #349, #398).
+"""
+const UNZIP_MAX_SIZE = 256 * 1024 * 1024
+function unzip_entries(data::Vector{UInt8}; want = _ -> true, max_size::Integer = UNZIP_MAX_SIZE)
     le16(i) = UInt16(data[i]) | UInt16(data[i+1]) << 8
     le32(i) = UInt32(le16(i)) | UInt32(le16(i + 2)) << 16
     eocd = findlast(i -> data[i] == 0x50 && data[i+1] == 0x4b && data[i+2] == 0x05 && data[i+3] == 0x06, 1:length(data)-21)
@@ -70,9 +74,14 @@ function unzip_entries(data::Vector{UInt8})
         name = String(data[p+46:p+45+nlen])
         le32(local_) == 0x04034b50 || throw(ArgumentError("a damaged zip entry: $name"))
         start = local_ + 30 + Int(le16(local_ + 26)) + Int(le16(local_ + 28))
-        raw = data[start:start+csize-1]
-        out[name] = method == 0 ? raw : method == 8 ? transcode(CodecZlib.DeflateDecompressor, raw) :
+        if want(name)
+            raw = data[start:start+csize-1]
+            bytes = method == 0 ? raw :
+                    method == 8 ? read(CodecZlib.DeflateDecompressorStream(IOBuffer(raw)), max_size + 1) :
                     throw(ArgumentError("zip entry $name uses compression method $method"))
+            length(bytes) > max_size && throw(ArgumentError("zip entry $name is larger than $max_size bytes"))
+            out[name] = bytes
+        end
         p += 46 + nlen + xlen + clen
     end
     out
