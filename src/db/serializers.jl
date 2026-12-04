@@ -263,7 +263,9 @@ function deserialize_one(d::AbstractDict; ignorenonexistent::Union{Nothing,Bool}
     for f in modelmeta(concrete_model(T)).m2m
         haskey(fs, string(f.name)) || continue
         through_model(f) <: AutoThrough || continue      # (its rows come as objects of the through model)
-        m2m[f.name] = Any[resolve_ref(related_model(f), v) for v in fs[string(f.name)]]
+        # (natural keys are looked up when the object is saved: the objects they name may be saved just before, as
+        # with Django's lazy deserializer)
+        m2m[f.name] = collect(Any, fs[string(f.name)])
     end
     # a composite key's parts from "pk" (as Django's): the fields not given, from it
     pkv = get(d, "pk", nothing)
@@ -350,8 +352,9 @@ function save!(d::DeserializedObject)
         foreach(M -> save_table!(M, data, M === chain_[1], false), chain_)
         heard && send(post_save, T; instance = obj, created = created, update_fields = nothing, raw = true, database = current_alias())
     end
-    for (name, ids) in d.m2m
-        set!(getproperty(obj, name), ids)
+    for (name, refs) in d.m2m
+        f = only(x for x in modelmeta(concrete_model(T)).m2m if x.name === name)
+        set!(getproperty(obj, name), Any[resolve_ref(related_model(f), v) for v in refs])
     end
     obj
 end
@@ -465,7 +468,8 @@ function dumpdata_here(labels::AbstractString...; format = :json, indent = nothi
     db = current_alias()
     filter!(T -> migrate_allowed(db, modelmeta(T).app; model = T), models)
     objs = Any[]
-    for T in dependency_order(models)
+    # with natural foreign keys, the objects they name first (Django's sort_dependencies, cycles allowed)
+    for T in (natural_foreign ? sort_dependencies(dependency_order(models); allow_cycles = true) : dependency_order(models))
         qs = order_by(base_objects(T), "pk")
         primary_keys === nothing || (qs = filter(qs; pk__in = collect(primary_keys)))
         append!(objs, collect(qs))
