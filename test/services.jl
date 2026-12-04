@@ -734,7 +734,7 @@ end
         force_login!(c, root_user())
         @test get(c, "/admin/").status == 200 && root_user().date_joined isa TZ.ZonedDateTime
         r = get(c, "/admin/project/article/$(a.id)/change/")
-        @test r.status == 200 && occursin(r"NZ[SD]T", text(r))
+        @test r.status == 200 && occursin(string(Juango.Admin.format_value(get(Article; id = a.id).created)), text(r))   # Auckland time, DATETIME_FORMAT
 
         # TimezoneMiddleware activates the session's time zone
         mw = TimezoneMiddleware(req -> HttpResponse(string(get_current_timezone())))
