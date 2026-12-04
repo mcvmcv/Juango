@@ -274,13 +274,16 @@ function makemigrations(; app = "project", name = nothing, empty = false, merge 
         union!(deps, ol)
     end
     # a renamed table: other apps' migrations name it by its old name, so they must run first (#252);
-    # the rename depends on the latest migration of each app with a foreign key to it
-    if any(op -> op isa RenameModel, ops)
+    # the rename depends on the latest migration of each app with a foreign key to it. A changed primary
+    # key too: its SQL alters the foreign keys and children it sees in the state before it (#339)
+    if any(op -> op isa Union{RenameModel,AlterPrimaryKey}, ops)
         full = replay(g, keys(g.nodes))
         for op in ops
-            op isa RenameModel || continue
+            op isa Union{RenameModel,AlterPrimaryKey} || continue
+            target = op isa RenameModel ? op.old : op.table      # (not `name`: that's makemigrations' own argument)
             for t in values(full)
-                (t.app == app || !any(c -> c.references == op.old, t.columns)) && continue
+                t.app == app && continue
+                (t.parent == target || any(c -> c.references !== nothing && Juango.ref_table(c.references) == target, t.columns)) || continue
                 union!(deps, leaf_nodes(g, t.app))
             end
         end

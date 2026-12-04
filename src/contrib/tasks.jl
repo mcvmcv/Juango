@@ -535,15 +535,33 @@ function claim_task(queues)
 end
 
 """
-    db_worker(; queues = nothing, max_tasks = nothing, sleep_seconds = 1.0, stop_when_empty = false) -> Int
+    reclaim_stale_tasks(seconds; queues = nothing) -> Int
+
+Mark failed the tasks that have been `running` for longer than `seconds`: their worker was killed
+(OOM, `kill -9`, a lost machine) before it could store a result, so nothing else would ever finish
+them. Returns how many. `db_worker(; stale_after = seconds)` calls it before each claim (#389).
+"""
+function reclaim_stale_tasks(seconds; queues = nothing)
+    qs = filter(TaskRecord; status = "running", started_at__lt = timezone_now() - Dates.Millisecond(round(Int, 1000 * seconds)))
+    queues === nothing || (qs = filter(qs; queue_name__in = collect(queues)))
+    update!(qs; status = "failed", finished_at = timezone_now(),
+            error = "the worker running it stopped: no result after $(seconds) seconds")
+end
+
+"""
+    db_worker(; queues = nothing, max_tasks = nothing, sleep_seconds = 1.0, stop_when_empty = false,
+              stale_after = nothing) -> Int
 
 Run tasks from the database backend: claim the next ready one (several workers can run at
 once on PostgreSQL and MySQL), run it, store the result, repeat. Returns how many ran.
+With `stale_after` (seconds; longer than any task takes), a task left `running` that long by a
+worker that died is marked failed (`reclaim_stale_tasks`).
 """
-function db_worker(; queues = nothing, max_tasks = nothing, sleep_seconds = 1.0, stop_when_empty = false)
+function db_worker(; queues = nothing, max_tasks = nothing, sleep_seconds = 1.0, stop_when_empty = false, stale_after = nothing)
     n = 0
     worker = random_string(32)
     while max_tasks === nothing || n < max_tasks
+        stale_after === nothing || reclaim_stale_tasks(stale_after; queues = queues)
         rec = claim_task(queues)
         if rec === nothing
             stop_when_empty && break

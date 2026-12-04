@@ -1455,3 +1455,127 @@ end
         configure!(MIGRATION_MODULES = Dict{String,String}())
     end
 end
+
+@testset "migrations: renaming a multi-table parent's table (#336)" begin
+    configure!(MIGRATION_MODULES = Dict("mrp" => mktempdir()))
+    quiet(f) = redirect_stdout(f, devnull)
+    try
+        @eval @model struct MrShop
+            name = CharField(max_length = 20)
+            Meta(table = "mr_shop", app_label = "mrp")
+        end
+        @eval @model struct MrCafe <: MrShop
+            seats = IntegerField(default = 0)
+            Meta(table = "mr_cafe", app_label = "mrp")
+        end
+        quiet(() -> makemigrations(app = "mrp", questioner = _ -> false)); quiet(() -> migrate())
+        Juango.unregister_model!(MrCafe); Juango.unregister_model!(MrShop)
+        @eval @model struct MrShop2
+            name = CharField(max_length = 20)
+            Meta(table = "mr_store", name = "MrShop", app_label = "mrp")
+        end
+        @eval @model struct MrCafe2 <: MrShop2
+            seats = IntegerField(default = 0)
+            Meta(table = "mr_cafe", name = "MrCafe", app_label = "mrp")
+        end
+        # (it threw "changing the parent model of table mr_cafe isn't supported")
+        src = read(only(quiet(() -> makemigrations(app = "mrp", questioner = _ -> false))), String)
+        @test occursin("RenameModel(\"mr_shop\", \"mr_store\"", src)
+        quiet(() -> migrate())
+        @test isempty(quiet(() -> makemigrations(app = "mrp", questioner = _ -> false)))
+        g = Juango.Migrations.build_graph()
+        st = Juango.Migrations.replay(g, keys(g.nodes))
+        @test st["mr_cafe"].parent == "mr_store"
+        c = create(MrCafe2; name = "Rio", seats = 4)
+        @test get(objects(MrCafe2); pk = c.pk).name == "Rio"
+    finally
+        foreach(Juango.unregister_model!, filter(T -> Juango.modelmeta(T).app == "mrp", Juango.all_models()))
+        configure!(MIGRATION_MODULES = Dict{String,String}())
+    end
+end
+
+@testset "migrations: a changed primary key depends on the apps with foreign keys to it (#339)" begin
+    configure!(MIGRATION_MODULES = Dict("pkb" => mktempdir(), "pka" => mktempdir()))
+    quiet(f) = redirect_stdout(f, devnull)
+    coltype(t, c) = only(filter(x -> x.name == c, Juango.introspect_columns(t))).type
+    try
+        @eval @model struct PkPost
+            title = CharField(max_length = 20)
+            Meta(table = "pk_post", app_label = "pkb", pk = AutoField())
+        end
+        @eval @model struct PkOrder
+            post = ForeignKey(PkPost; on_delete = :CASCADE)
+            Meta(table = "pk_order", app_label = "pka")
+        end
+        quiet(() -> makemigrations(app = "pkb", questioner = _ -> false))
+        pa = only(quiet(() -> makemigrations(app = "pka", questioner = _ -> false)))
+        quiet(() -> migrate())
+        Juango.unregister_model!(PkOrder); Juango.unregister_model!(PkPost)
+        @eval @model struct PkPost2
+            title = CharField(max_length = 20)
+            Meta(table = "pk_post", name = "PkPost", app_label = "pkb", pk = BigAutoField())
+        end
+        @eval @model struct PkOrder2
+            post = ForeignKey(PkPost2; on_delete = :CASCADE)
+            Meta(table = "pk_order", name = "PkOrder", app_label = "pka")
+        end
+        src = read(only(quiet(() -> makemigrations(app = "pkb", questioner = _ -> false))), String)
+        @test occursin("AlterPrimaryKey(\"pk_post\", :auto)", src)
+        @test occursin("(\"pka\", \"$(splitext(basename(pa))[1])\")", src)
+        quiet(() -> migrate())
+        @test isempty(quiet(() -> makemigrations(app = "pka", questioner = _ -> false))) &&
+              isempty(quiet(() -> makemigrations(app = "pkb", questioner = _ -> false)))
+        if IS_POSTGRES || IS_MYSQL                 # pk_order.post_id was left INTEGER while the state said bigint
+            @test startswith(coltype("pk_order", "post_id"), "bigint")
+        end
+        p = create(PkPost2; title = "a"); o = create(PkOrder2; post = p)
+        @test get(objects(PkOrder2); pk = o.pk).post_id == p.pk
+    finally
+        foreach(Juango.unregister_model!, filter(T -> Juango.modelmeta(T).app in ("pka", "pkb"), Juango.all_models()))
+        configure!(MIGRATION_MODULES = Dict{String,String}())
+    end
+end
+
+@testset "migrations: a rename then a foreign key's change in one migration (#338)" begin
+    configure!(MIGRATION_MODULES = Dict("rfk" => mktempdir()))
+    quiet(f) = redirect_stdout(f, devnull)
+    try
+        @eval @model struct RfOne
+            name = CharField(max_length = 20)
+            Meta(table = "rf_one", app_label = "rfk")
+        end
+        @eval @model struct RfTwo
+            name = CharField(max_length = 20)
+            Meta(table = "rf_two", app_label = "rfk")
+        end
+        @eval @model struct RfLink
+            target = ForeignKey(RfOne; on_delete = :CASCADE)
+            Meta(table = "rf_a", app_label = "rfk")
+        end
+        quiet(() -> makemigrations(app = "rfk", questioner = _ -> false)); quiet(() -> migrate())
+        p2 = joinpath(Juango.SETTINGS[:MIGRATION_MODULES]["rfk"], "0002_rename_alter.jl")
+        p1 = only(filter(f -> startswith(f, "0001"), readdir(Juango.SETTINGS[:MIGRATION_MODULES]["rfk"])))
+        # what the autodetector writes for a renamed table whose foreign key changed target
+        write(p2, """
+        using Juango.Migrations
+        Migration(; dependencies = [("rfk", "$(splitext(p1)[1])")], operations = [
+            RenameModel("rf_a", "rf_b"),
+            AlterField("rf_b", Column("target_id", :fk; index = true, references = "rf_two")),
+        ])
+        """)
+        Juango.unregister_model!(RfLink)
+        @eval @model struct RfLink2
+            target = ForeignKey(RfTwo; on_delete = :CASCADE)
+            Meta(table = "rf_b", name = "RfLink", app_label = "rfk")
+        end
+        quiet(() -> migrate())
+        # the old constraint was dropped: a link to a row of rf_two only (not of rf_one) is accepted
+        @test length(Juango.foreign_key_names(Juango.backend(), "rf_b", "target_id")) == ((IS_POSTGRES || IS_MYSQL) ? 1 : 0)
+        create(RfOne; name = "x")
+        foreach(n -> create(RfTwo; name = n), ("y", "z")); t = create(RfTwo; name = "w")     # (no rf_one row has its id)
+        @test create(RfLink2; target = t).target_id == t.pk
+    finally
+        foreach(Juango.unregister_model!, filter(T -> Juango.modelmeta(T).app == "rfk", Juango.all_models()))
+        configure!(MIGRATION_MODULES = Dict{String,String}())
+    end
+end

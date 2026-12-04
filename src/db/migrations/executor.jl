@@ -18,8 +18,13 @@ function swapped_tables()
 end
 skips_database(op::Operation, swapped) = !isempty(swapped) && hasfield(typeof(op), :table) && getfield(op, :table) in swapped
 
-"The SQL (and functions) a migration runs, without running it."
-function migration_actions(g::Graph, k; backwards = false)
+"""
+The SQL (and functions) a migration runs, without running it. With `each`, each operation's actions are given to
+`each` as soon as they're made instead (and nothing is returned), so the next operation's are made after they've
+run: an operation that looks at the database (a foreign key's constraint names) sees the table a rename before it
+made, as Django's executor runs each operation's `database_forwards` in turn (#338).
+"""
+function migration_actions(g::Graph, k; backwards = false, each = nothing)
     m = g.nodes[k]
     b = backend()
     states = [state_before(g, k)]
@@ -33,7 +38,8 @@ function migration_actions(g::Graph, k; backwards = false)
         for i in length(m.operations):-1:1
             skips_database(m.operations[i], swapped) && continue
             Base.ScopedValues.with(Juango.STATE_USER_TABLE => Juango.state_user_table(states[i+1])) do
-                append!(actions, op_actions(m.operations[i], b, states[i], states[i+1], deferred; back = true, app = m.app))
+                acts = op_actions(m.operations[i], b, states[i], states[i+1], deferred; back = true, app = m.app)
+                each === nothing ? append!(actions, acts) : each(acts)
             end
         end
     else
@@ -41,10 +47,12 @@ function migration_actions(g::Graph, k; backwards = false)
             skips_database(op, swapped) && continue
             # (a reference to the user model is to its table as this point in history names it, #252)
             Base.ScopedValues.with(Juango.STATE_USER_TABLE => Juango.state_user_table(states[i])) do
-                append!(actions, op_actions(op, b, states[i], states[i+1], deferred; app = m.app))
+                acts = op_actions(op, b, states[i], states[i+1], deferred; app = m.app)
+                each === nothing ? append!(actions, acts) : each(acts)
             end
         end
     end
+    each === nothing || (each(copy(deferred)); return nothing)
     append!(actions, deferred)
     b isa Juango.PostgresBackend ? settle_deferred_triggers(actions) : actions
 end
@@ -79,9 +87,9 @@ tests on empty tables and fails in production: a backfill or RunPython step, the
 change. After a data write, the next `ALTER TABLE` gets `SET CONSTRAINTS ALL IMMEDIATE` (run the
 checks now) before it and `SET CONSTRAINTS ALL DEFERRED` after.
 """
-function settle_deferred_triggers(actions)
+function settle_deferred_triggers(actions, written = Ref(false))      # (written: carried from one batch to the next)
     out = Any[]
-    dirty = false
+    dirty = written[]
     for a in actions
         if a isa AbstractString
             if dirty && occursin(r"^\s*ALTER\s+TABLE\b"i, a)
@@ -95,6 +103,7 @@ function settle_deferred_triggers(actions)
         end
         push!(out, a)
     end
+    written[] = dirty
     out
 end
 
@@ -127,7 +136,11 @@ function apply!(g::Graph, k; backwards = false, fake = false, fake_initial = tru
         return
     end
     run = () -> begin
-        fake || foreach(run_action, migration_actions(g, k; backwards = backwards))
+        if !fake
+            pg, written = Juango.backend() isa Juango.PostgresBackend, Ref(false)
+            migration_actions(g, k; backwards = backwards,
+                              each = acts -> foreach(run_action, pg ? settle_deferred_triggers(acts, written) : acts))
+        end
         backwards ? record_unapplied_all!(m) : record_applied_all!(m)
     end
     # CREATE INDEX CONCURRENTLY & co. can't run in a transaction (Django's Migration.atomic = False)

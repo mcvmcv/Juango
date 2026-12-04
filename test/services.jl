@@ -1061,6 +1061,16 @@ end
         @test get_result(r3.id).status === :ready && db_worker(; stop_when_empty = true) == 0
         r4 = enqueue(add_numbers, 1, 1; queue_name = "other")
         @test db_worker(; queues = ["default"], stop_when_empty = true) == 0 && db_worker(; queues = ["other"], max_tasks = 1) == 1
+        # (#389) a task its worker died running (claimed, never finished) is marked failed once it's stale
+        r5 = enqueue(add_numbers, 2, 2)
+        rec = Juango.claim_task(nothing)
+        @test rec.task_id == r5.id && get_result(r5.id).status === :running
+        @test Juango.reclaim_stale_tasks(3600) == 0 && get_result(r5.id).status === :running     # (not stale yet)
+        update!(filter(Juango.TaskRecord; pk = rec.pk); started_at = Juango.timezone_now() - Hour(2))
+        @test Juango.reclaim_stale_tasks(3600; queues = ["other"]) == 0
+        @test db_worker(; stale_after = 3600, stop_when_empty = true) == 0
+        g5 = get_result(r5.id)
+        @test g5.status === :failed && occursin("worker running it stopped", g5.error) && g5.finished_at !== nothing
     finally
         configure!(INSTALLED_APPS = old_apps, TASKS = Dict("default" => Dict("backend" => :immediate)))
     end

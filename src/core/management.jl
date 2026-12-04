@@ -974,12 +974,13 @@ for (n, h, f) in (
          isempty(r.waiting) || println("$(length(r.waiting)) deploy task(s) waiting; they'll be tried again next time.")
      end),
     ("sqlmigrate", "Print the SQL for a migration: sqlmigrate [app] <name> [--backwards]", cmd_sqlmigrate),
-    ("db_worker", "Run background tasks of the database backend: db_worker [--queue a,b] [--max-tasks N] [--stop-when-empty]",
+    ("db_worker", "Run background tasks of the database backend: db_worker [--queue a,b] [--max-tasks N] [--stop-when-empty] [--stale-after SECONDS]",
      function (args)
          _, flags = parse_flags(args)
          n = db_worker(; queues = haskey(flags, "queue") ? split(flags["queue"], ',') : nothing,
                        max_tasks = haskey(flags, "max-tasks") ? parse(Int, flags["max-tasks"]) : nothing,
-                       stop_when_empty = haskey(flags, "stop-when-empty"))
+                       stop_when_empty = haskey(flags, "stop-when-empty"),
+                       stale_after = haskey(flags, "stale-after") ? parse(Float64, flags["stale-after"]) : nothing)
          println("Ran $n task(s).")
      end),
     ("flush", "Delete all data from the database: flush [--noinput]", cmd_flush),

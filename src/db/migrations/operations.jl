@@ -486,6 +486,7 @@ function state_forwards!(op::RenameModel, st, app)
     st[op.new] = t
     for other in values(st)
         other.columns = [c.references == op.old ? with_column(c; references = op.new) : c for c in other.columns]
+        other.parent == op.old && (other.parent = op.new)     # a multi-table child's parent (#336)
     end
     st
 end
