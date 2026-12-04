@@ -2445,3 +2445,34 @@ end
         Juango.unregister_model!(RvCountry)
     end
 end
+
+@testset "ORM review fixes, part 2 (#325, #327, #331)" begin
+    a1, a2 = create(Author; name = "rv2-a1"), create(Author; name = "rv2-a2")
+    for i in 1:3; create(Article; title = "rv2-x$i", author = a2); end
+    create(Article; title = "rv2-y", author = a1)
+    try
+        # (#325) a sliced queryset ordered by an annotation, as a subquery: the expression, not a column it doesn't select
+        top = order_by(annotate(filter(Author; name__startswith = "rv2-"); n = Count(:articles)), "-n")[1:1]
+        @test [a.name for a in filter(Author; pk__in = top)] == ["rv2-a2"]
+        # (#331) a FilteredRelation named with a multi-byte character
+        qs = annotate(filter(Author; name__startswith = "rv2-"); récents = FilteredRelation("articles"; condition = Q(articles__title__startswith = "rv2-x")))
+        @test sort(unique([a.name for a in filter(qs; récents__title = "rv2-x1")])) == ["rv2-a2"]
+    finally
+        delete!(filter(Article; title__startswith = "rv2-")); delete!(filter(Author; name__startswith = "rv2-"))
+    end
+    # (#327) a reverse relation to a model with a natural key counts its key column
+    @eval @model struct RvBook
+        isbn = CharField(max_length = 13, primary_key = true)
+        author = ForeignKey(Author; on_delete = :CASCADE, related_name = :rvbooks)
+        Meta(table = "rv_book")
+    end
+    redirect_stdout(() -> Juango.sync_models!([RvBook]), devnull)
+    try
+        au = create(Author; name = "rv2-isbn")
+        create(RvBook; isbn = "978-1", author = au); create(RvBook; isbn = "978-2", author = au)
+        @test get(annotate(filter(Author; name = "rv2-isbn"); n = Count(:rvbooks))).n == 2
+    finally
+        delete!(filter(Author; name__startswith = "rv2-"))
+        Juango.execute("DROP TABLE " * Juango.qname("rv_book")); Juango.unregister_model!(RvBook)
+    end
+end

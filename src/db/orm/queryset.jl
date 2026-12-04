@@ -718,6 +718,9 @@ Base.@nospecializeinfer function build_select(@nospecialize(qs::QuerySet); colum
         c.annotations[k] = v
     end
     union!(c.alias_names, qs.aliases)
+    # (#325) selecting only some columns or the ids (a subquery): the annotations aren't selected, so an ORDER BY or a
+    # condition on one compiles its expression, as for alias()'s (an ORDER BY "n" of a column not there is an error)
+    (columns !== nothing || idonly) && union!(c.alias_names, (k for (k, v) in qs.annotations if !is_filtered_relation(v)))
     grouped = any(p -> contains_aggregate(p.second), qs.annotations)
     # WHERE is compiled first, so values() and annotations can reuse its joins (its SQL still goes after them)
     # WHERE, HAVING for conditions on aggregate annotations, or an outer WHERE for window ones
@@ -1525,13 +1528,16 @@ Base.@nospecializeinfer is_ordered(@nospecialize(qs::QuerySet)) =
                   # a grouped query (an aggregate annotation) ignores Meta.ordering, as Django
                   (!isempty(modelmeta(model_of(qs)).ordering) && !any(p -> contains_aggregate(p.second), qs.annotations))))
 const WARNED_UNORDERED = Set{Tuple{Any,String}}()
+const WARNED_UNORDERED_LOCK = ReentrantLock()
 "In DEBUG, warn (once per model and use) that the rows of an unordered queryset come in any order, so pages can overlap or skip rows."
 Base.@nospecializeinfer function warn_unordered(@nospecialize(qs::QuerySet), what::String)
     get(SETTINGS, :DEBUG, false) === true || return
     (qs.cache === nothing && qs.combinator === nothing && !is_ordered(qs)) || return
     key = (model_of(qs), what)
-    key in WARNED_UNORDERED && return
-    push!(WARNED_UNORDERED, key)
+    # (requests warn in parallel: the set is changed under a lock, #334)
+    lock(WARNED_UNORDERED_LOCK) do
+        key in WARNED_UNORDERED ? true : (push!(WARNED_UNORDERED, key); false)
+    end && return
     T = model_of(qs)
     # (a model with Meta.ordering whose query groups: say why its ordering doesn't count, as Django's GROUP BY drops it, #246)
     advice = !isempty(modelmeta(T).ordering) && any(p -> contains_aggregate(p.second), qs.annotations) ?

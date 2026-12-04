@@ -76,6 +76,8 @@ struct CustomTransform
 end
 const CUSTOM_LOOKUPS = Dict{String,Vector{CustomLookup}}()
 const CUSTOM_TRANSFORMS = Dict{String,Vector{CustomTransform}}()
+# (#334) registering takes a lock; lookups are registered as a project loads, and only read while it serves
+const CUSTOM_LOOKUPS_LOCK = ReentrantLock()
 
 kinds_vec(k) = k === nothing ? nothing : k isa Symbol ? [k] : Symbol[Symbol(x) for x in k]
 fields_vec(f) = f === nothing ? nothing : f isa AbstractVector ? collect(Any, f) : Any[f]
@@ -115,8 +117,10 @@ A registered lookup takes precedence over a built-in one of the same name.
 """
 function register_lookup(sql, name::Union{AbstractString,Symbol}; kinds = nothing, prepare = identity, field = nothing,
                          transform = nothing)
-    push!(get!(Vector{CustomLookup}, CUSTOM_LOOKUPS, string(name)),
-          CustomLookup(kinds_vec(kinds), sql, prepare, fields_vec(field), transform === nothing ? nothing : string(transform)))
+    lock(CUSTOM_LOOKUPS_LOCK) do
+        push!(get!(Vector{CustomLookup}, CUSTOM_LOOKUPS, string(name)),
+              CustomLookup(kinds_vec(kinds), sql, prepare, fields_vec(field), transform === nothing ? nothing : string(transform)))
+    end
     nothing
 end
 
@@ -135,13 +139,17 @@ lookups apply after it.
 """
 function register_transform(sql, name::Union{AbstractString,Symbol}; kinds = nothing, output = nothing, field = nothing,
                             bilateral::Bool = false)
-    push!(get!(Vector{CustomTransform}, CUSTOM_TRANSFORMS, string(name)),
-          CustomTransform(kinds_vec(kinds), sql, output === nothing ? nothing : Symbol(output), fields_vec(field), bilateral))
+    lock(CUSTOM_LOOKUPS_LOCK) do
+        push!(get!(Vector{CustomTransform}, CUSTOM_TRANSFORMS, string(name)),
+              CustomTransform(kinds_vec(kinds), sql, output === nothing ? nothing : Symbol(output), fields_vec(field), bilateral))
+    end
     nothing
 end
 
 "Remove a lookup or transform registered under `name` (all registrations)."
-unregister_lookup(name) = (delete!(CUSTOM_LOOKUPS, string(name)); delete!(CUSTOM_TRANSFORMS, string(name)); nothing)
+unregister_lookup(name) = lock(CUSTOM_LOOKUPS_LOCK) do
+    delete!(CUSTOM_LOOKUPS, string(name)); delete!(CUSTOM_TRANSFORMS, string(name)); nothing
+end
 
 is_lookup_name(s) = is_lookup_name(String(s))
 is_lookup_name(s::String) = s in LOOKUPS || haskey(CUSTOM_LOOKUPS, s)

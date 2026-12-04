@@ -597,7 +597,9 @@ end
 Base.@nospecializeinfer function update_or_create_here(@nospecialize(T::Type{<:Model}); defaults = Dict{Symbol,Any}(), create_defaults = nothing, kw...)
     atomic() do
         # (the row locked while it's updated, as Django's: two at once don't lose one's changes, #333)
-        o = first(select_for_update(filter(objects(T); kw...)))
+        # (of its own table only: PostgreSQL can't lock the nullable side of an outer join a lookup makes)
+        qs = filter(objects(T); kw...)
+        o = first(backend() isa PostgresBackend ? select_for_update(qs; of = ("self",)) : select_for_update(qs))
         # create_defaults (Django 5.0): what a new object gets instead of defaults
         if o === nothing
             ps = create_params(T, kw, something(create_defaults, defaults))

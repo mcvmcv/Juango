@@ -724,7 +724,7 @@ function annotation_transform(anns, path::AbstractString)
     names = sort!([string(p.first) for p in anns if !is_filtered_relation(p.second)]; by = length, rev = true)
     for n in names
         startswith(path, n * "__") || continue
-        return AnnotationTransform(Symbol(n), String.(split(path[length(n)+3:end], "__")))
+        return AnnotationTransform(Symbol(n), String.(split(chopprefix(path, n * "__"), "__")))     # (by bytes, #331)
     end
     nothing
 end
@@ -747,7 +747,7 @@ Base.@nospecializeinfer function resolve_path(c::SQLCompiler, alias, @nospeciali
         end
         if i == 1 && alias == c.base && is_filtered_relation(get(c.annotations, Symbol(s), nothing))
             alias, T = filtered_join!(c, alias, T, Symbol(s))
-            last_ && return qcol(alias, "id"), nothing
+            last_ && return resolve_path(c, alias, T, "id")      # (its key: a natural one too, #327)
             continue
         end
         f = findfield(modelmeta(T), Symbol(s))
@@ -792,7 +792,7 @@ Base.@nospecializeinfer function resolve_path(c::SQLCompiler, alias, @nospeciali
             alias = join!(c, alias, expr_key(c, alias, g.name), modelmeta(M).table, column(getfield_meta(M, fkf)), owner_pk_column(T);
                           left = true, extra_on = a -> "$(qcol(a, ctcol)) = $ctid")
             T = M
-            last_ && return qcol(alias, "id"), nothing
+            last_ && return resolve_path(c, alias, T, "id")      # (its key: a natural one too, #327)
             continue
         end
         rg = find_reverse_generic(T, s)
@@ -814,7 +814,7 @@ Base.@nospecializeinfer function resolve_path(c::SQLCompiler, alias, @nospeciali
             Cm = child_models(concrete_model(T))[ci]
             alias = join!(c, alias, expr_key(c, alias, child_accessor(Cm)), modelmeta(Cm).table, "id", "id"; left = true)
             T = Cm
-            last_ && return qcol(alias, "id"), nothing
+            last_ && return resolve_path(c, alias, T, "id")      # (its key: a natural one too, #327)
             continue
         end
         # through a ForeignObject (forward, or back from its target): LEFT JOIN on every part
@@ -838,7 +838,7 @@ Base.@nospecializeinfer function resolve_path(c::SQLCompiler, alias, @nospeciali
         rn, M, rf = rel
         alias = join!(c, alias, expr_key(c, alias, rn), modelmeta(M).table, column(rf), target_column(rf); left = true)
         T = M
-        last_ && return qcol(alias, "id"), nothing
+        last_ && return resolve_path(c, alias, T, "id")      # (its key: a natural one too, #327)
     end
 end
 

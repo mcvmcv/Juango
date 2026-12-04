@@ -445,7 +445,7 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
         ks = string(key)
         for n in sort!([string(k) for k in keys(c.annotations) if occursin("__", string(k))]; by = length, rev = true)
             (ks == n || startswith(ks, n * "__")) || continue
-            rem = ks == n ? String[] : String.(split(ks[length(n)+3:end], "__"))
+            rem = ks == n ? String[] : String.(split(chopprefix(ks, n * "__"), "__"))      # (by bytes: a name may be "récents", #331)
             if length(rem) <= 1 && (isempty(rem) || rem[1] in LOOKUPS)
                 fname, rest, lookup = n, String[], isempty(rem) ? "exact" : rem[1]
                 break
