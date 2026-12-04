@@ -1069,7 +1069,7 @@ end
     # bulk_create: one INSERT per batch; ids come back where the database can return them
     arts = [Article(; title = "bu-$i", author = au, views = i) for i in 1:5]
     objs, n = count_queries(() -> bulk_create(arts; batch_size = 2))
-    @test objs === arts && n <= 4                   # 3 INSERTs (+ MariaDB's one-time version check)
+    @test objs === arts && n <= 4                   # 3 INSERTs (+ MariaDB's one-time version check; BEGIN and COMMIT aren't counted)
     qs = filter(Article; title__startswith = "bu-")
     @test count(qs) == 5 && all(a -> a.created !== nothing, arts)
     got_ids = all(a -> a.id !== nothing, arts)
@@ -2404,4 +2404,34 @@ end
     delete!(filter(Article; title__startswith = "undo")); delete!(filter(Article; title = "uses it"))
     delete!(filter(Author; name__startswith = "Undo")); delete!(e); delete!(filter(Topic; name__startswith = "undo"))
     delete!(filter(Tag; label__startswith = "undo"))
+end
+
+@testset "ORM fixes from the review (#326, #328, #329, #330, #332)" begin
+    @eval @model struct RvCountry
+        iso = CharField(max_length = 5, primary_key = true)
+        name = CharField(max_length = 30)
+        Meta(table = "rv_country")
+    end
+    redirect_stdout(() -> Juango.sync_models!([RvCountry]), devnull)
+    try
+        # (#326) bulk_update of a model whose key is a field of its own (no id column)
+        cs = [create(RvCountry; iso = "NZ", name = "nz"), create(RvCountry; iso = "AU", name = "au")]
+        cs[1].name = "New Zealand"; cs[2].name = "Australia"
+        @test bulk_update(cs, [:name]) == 2 && get(RvCountry; pk = "NZ").name == "New Zealand" && get(RvCountry; pk = "AU").name == "Australia"
+        # (#328) bulk_create's batches all or none: a duplicate in the third leaves none of them
+        @test_throws IntegrityError bulk_create([Author(; name = "rv-a1"), Author(; name = "rv-a2"), Author(; name = "rv-a1")]; batch_size = 1)
+        @test !exists(filter(Author; name__startswith = "rv-a"))
+        # (#329) iterator() with an expression in the ordering
+        create(Author; name = "rv-it1"); create(Author; name = "rv-it2")
+        @test [a.name for a in iterator(order_by(filter(Author; name__startswith = "rv-it"), Desc(:name)); chunk_size = 1)] == ["rv-it2", "rv-it1"]
+        # (#332) exclude(Model, expression), as exclude(queryset, expression)
+        @test sort([a.name for a in exclude(Author, Exists(filter(Article; author = OuterRef(:id)))) if startswith(a.name, "rv-it")]) == ["rv-it1", "rv-it2"]
+        @test get(Author, Exists(filter(Author; name = "rv-it1")); name = "rv-it1").name == "rv-it1"
+        # (#330) a datetime with a UTC offset is that instant
+        @test Juango.clean_value(DateTimeField(), "2024-01-01T10:00:00+05:00") == Juango.TimeZones.ZonedDateTime(DateTime(2024, 1, 1, 5), Juango.UTC_TZ)
+    finally
+        delete!(filter(Author; name__startswith = "rv-"))
+        Juango.execute("DROP TABLE " * Juango.qname("rv_country"))
+        Juango.unregister_model!(RvCountry)
+    end
 end

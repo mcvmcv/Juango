@@ -596,7 +596,8 @@ Base.@nospecializeinfer function update_or_create(@nospecialize(T::Type{<:Model}
 end
 Base.@nospecializeinfer function update_or_create_here(@nospecialize(T::Type{<:Model}); defaults = Dict{Symbol,Any}(), create_defaults = nothing, kw...)
     atomic() do
-        o = first(filter(objects(T); kw...))
+        # (the row locked while it's updated, as Django's: two at once don't lose one's changes, #333)
+        o = first(select_for_update(filter(objects(T); kw...)))
         # create_defaults (Django 5.0): what a new object gets instead of defaults
         if o === nothing
             ps = create_params(T, kw, something(create_defaults, defaults))
@@ -877,6 +878,13 @@ function clean_value(f::Field, v)
                           "invalid_datetime")
                 x = DateTime(d) + Hour(parse(Int, m[4])) + Minute(parse(Int, m[5])) + Second(something(tryparse(Int, something(m[6], "0")), 0)) +
                     Millisecond(m[7] === nothing ? 0 : parse(Int, rpad(m[7], 6, '0')) ÷ 1000)
+                # (#330) with a UTC offset: that instant, aware (in UTC), as Django's parse_datetime gives it
+                if m[8] !== nothing
+                    off = uppercase(m[8])
+                    mins = off == "Z" ? 0 : (dg = replace(off[2:end], ":" => "");
+                                             (parse(Int, dg[1:2]) * 60 + (length(dg) >= 4 ? parse(Int, dg[3:4]) : 0)) * (off[1] == '-' ? -1 : 1))
+                    x = TimeZones.ZonedDateTime(x - Minute(mins), UTC_TZ)
+                end
             else
                 m = match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", t)
                 m === nothing && bad("“%(value)s” value has an invalid format. It must be in YYYY-MM-DD HH:MM[:ss[.uuuuuu]][TZ] format.")

@@ -5058,7 +5058,7 @@ end
     _, n = nq(() -> add!(bacon.tags, t1, t2)); @test n == 1
     @test t1.content_object.pk == bacon.pk && get(DkTaggedItem; pk = t2.pk).content_object.pk == bacon.pk
     b2 = create(DkVegetable; name = "Bacon2", is_yucky = false)
-    _, n = nq(() -> add!(b2.tags, t1, t2; bulk = false)); @test n == 4      # (two saves, each in a transaction here)
+    _, n = nq(() -> add!(b2.tags, t1, t2; bulk = false)); @test n == 2      # (one save of each, as Django's)
     @test get(DkTaggedItem; pk = t1.pk).object_id == b2.pk
     @test tr(() -> add!(bacon.tags, DkTaggedItem(content_object = quartz, tag = "x"))) isa Exception
     @test tr(() -> add!(bacon.tags, lion)) isa Exception

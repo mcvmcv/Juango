@@ -865,7 +865,9 @@ end
 Base.@nospecializeinfer function run_on(@nospecialize(f), b, conn, sql, @nospecialize(params))
     ws = get(task_local_storage(), :juango_execute_wrappers, nothing)
     ws === nothing || return run_wrapped(f, b, conn, sql, params, ws, 1)
-    Threads.atomic_add!(QUERY_COUNT, 1)
+    # (a transaction's BEGIN, COMMIT and ROLLBACK aren't counted, as Django's query log leaves them out: count_queries
+    # gives Django's assertNumQueries numbers whether or not the code opens a transaction; savepoints count, as in Django)
+    sql == "BEGIN" || sql == "COMMIT" || sql == "ROLLBACK" || Threads.atomic_add!(QUERY_COUNT, 1)
     settings.SQL_DEBUG && @info "SQL" sql params
     ps = Any[adapt_param(b, p) for p in params]
     logged = log_enabled("juango.db.backends", 10)

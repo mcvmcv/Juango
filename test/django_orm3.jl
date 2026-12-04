@@ -335,8 +335,8 @@ redirect_stdout(devnull) do
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 pks(qs) = [o.pk for o in qs]
-# Django's TestCase runs each test in a transaction, so the atomic blocks of what it counts send no BEGIN/COMMIT
-# (Juango counts those): a count of queries is taken inside one here
+# Django's TestCase runs each test in a transaction, so the atomic blocks of what it counts send no BEGIN/COMMIT: a count
+# of queries is taken inside one here, as Django's (Juango doesn't count BEGIN/COMMIT either, since #328)
 in_test_tx(f) = atomic(f)
 
 # --- tests/m2o_recursive ------------------------------------------------------------------------------

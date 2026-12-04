@@ -351,7 +351,7 @@ function exclude(@nospecialize(qs::QuerySet), qargs::Union{Q,Expression}...; kw.
     push!(w, Q(:AND, Any[qargs..., (k => v for (k, v) in kw)...], true))
     chain(qs; where = w)
 end
-exclude(@nospecialize(T::Type{<:Model}), qargs::Q...; kw...) = exclude(objects(T), qargs...; kw...)
+exclude(@nospecialize(T::Type{<:Model}), qargs::Union{Q,Expression}...; kw...) = exclude(objects(T), qargs...; kw...)   # (Exists(...) too, #332)
 
 """
     qs1 | qs2

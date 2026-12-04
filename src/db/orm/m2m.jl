@@ -166,7 +166,8 @@ function m2m_add_ids!(o, ids, through_defaults)
                                      (Symbol(k) => v for (k, v) in pairs(through_defaults))...)
                            for id in new if !(id in back || id == o.id)])
         end
-        bulk_create(rows)
+        # (#333) a link a concurrent add! made meanwhile is no error, as Django's ignore_conflicts for an auto-created table
+        bulk_create(rows; ignore_conflicts = o.through <: AutoThrough)
         m2m_signal(o, :post_add, new)
     end
     m2m_changed!(o)
@@ -186,8 +187,10 @@ end
 function m2m_remove_ids!(o, ids)
     isempty(ids) && return
     m2m_signal(o, :pre_remove, ids)
-    delete!(filter(base_objects(o.through), Q(idkey(o.mine) => o.id), Q(idkeys(o.other) => ids)))
-    o.symmetrical && delete!(filter(base_objects(o.through), Q(idkey(o.other) => o.id), Q(idkeys(o.mine) => ids)))
+    atomic(; savepoint = false) do                                 # (#328: both directions of a symmetrical relation, or neither)
+        delete!(filter(base_objects(o.through), Q(idkey(o.mine) => o.id), Q(idkeys(o.other) => ids)))
+        o.symmetrical && delete!(filter(base_objects(o.through), Q(idkey(o.other) => o.id), Q(idkeys(o.mine) => ids)))
+    end
     m2m_signal(o, :post_remove, ids)
     m2m_changed!(o)
 end
@@ -200,8 +203,10 @@ function clear!(qs::QuerySet; bulk::Bool = true)
         qs.owner isa GenericOwner && return gen_clear!(qs; bulk = bulk)
         o = m2m_owner(qs)
         m2m_signal(o, :pre_clear, nothing)
-        delete!(filter(base_objects(o.through), Q(idkey(o.mine) => o.id)))
-        o.symmetrical && delete!(filter(base_objects(o.through), Q(idkey(o.other) => o.id)))
+        atomic(; savepoint = false) do
+            delete!(filter(base_objects(o.through), Q(idkey(o.mine) => o.id)))
+            o.symmetrical && delete!(filter(base_objects(o.through), Q(idkey(o.other) => o.id)))
+        end
         m2m_signal(o, :post_clear, nothing)
         m2m_changed!(o)
         qs
