@@ -448,7 +448,7 @@ function xml_unescape(s::AbstractString)
     replace(s, r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);" => function (m)
         e = m[2:end-1]
         e == "amp" ? "&" : e == "lt" ? "<" : e == "gt" ? ">" : e == "quot" ? "\"" : e == "apos" ? "'" :
-        string(Char(startswith(e, "#x") ? parse(UInt32, e[3:end]; base = 16) : parse(UInt32, e[2:end])))
+        xml_char(startswith(e, "#x") ? tryparse(Int, e[3:end]; base = 16) : tryparse(Int, e[2:end]))   # (U+FFFD past Unicode: #349)
     end)
 end
 

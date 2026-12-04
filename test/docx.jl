@@ -77,3 +77,8 @@ h(body; kw...) = string(docx_to_html(make_docx(body); kw...).html)
     @test_throws ArgumentError docx_to_html(Juango.zip_bytes(["a.txt" => UInt8[0x61]]))
     @test_throws ArgumentError docx_to_html(UInt8[1, 2, 3])
 end
+
+# (#349) a character reference past Unicode's range is U+FFFD, not an error
+@testset "xml character references out of range" begin
+    @test Juango.xml_unescape("a&#99999999;b&#xD800;c&#65;") == "a�b�cA"
+end

@@ -196,7 +196,8 @@ function docx_paragraph!(r::DocxReader, p::XNode)
     if numpr !== nothing && (nid = xfirst(numpr, "w:numId")) !== nothing && xattr(nid, "w:val", "0") != "0"
         numid = xattr(nid, "w:val", "")
         il = xfirst(numpr, "w:ilvl")
-        level = il === nothing ? 0 : parse(Int, xattr(il, "w:val", "0"))
+        # (Word's levels are 0 to 8: a file's 999999999 would open that many lists, #349)
+        level = il === nothing ? 0 : clamp(something(tryparse(Int, xattr(il, "w:val", "0")), 0), 0, 8)
         ordered = get(r.numbering, (numid, level), false)
         depth = level + 1
         docx_close_lists!(r, depth)

@@ -550,7 +550,16 @@ function db_worker(; queues = nothing, max_tasks = nothing, sleep_seconds = 1.0,
             sleep(sleep_seconds)
             continue
         end
-        r = run_task!(record_result(rec), worker)
+        r = try
+            run_task!(record_result(rec), worker)
+        catch e
+            # (#389) a worker stopped mid-task (Ctrl-C, a deploy's SIGTERM): the task is marked failed, not left "running"
+            if e isa InterruptException
+                rec.status = "failed"; rec.finished_at = timezone_now(); rec.error = "InterruptException: the worker was stopped"
+                try save!(rec) catch end
+            end
+            rethrow()
+        end
         rec.status = string(r.status)
         rec.finished_at = timezone_now()
         rec.return_value = r.status === :successful ? JSON.json(r.return_value) : ""      # (JSON already: run_task! checked it)

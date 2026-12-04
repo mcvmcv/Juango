@@ -350,4 +350,19 @@ function undo_restore_deleted!(deleted)
             throw(UndoProblem("the $(join([counted(get_model(l), length(deleted[l])) for l in blocked], " and ")) it deleted can't be put back: something has taken their place since."))
         pending = blocked
     end
+    # (#390) what the rows point at must still be there (or be put back with them): checked here, as the keys' own checks
+    # are deferred to the commit (PostgreSQL, SQLite) or off (MySQL)
+    for (label, rows) in deleted
+        T = get_model(label)
+        for f in undo_fields(T; stamps = true)
+            f.kind === :fk || continue
+            R = related_model(f)
+            vals = unique(filter(!isnothing, [value_from_json(f, get(row, string(attname(f)), nothing)) for (_, row) in rows]))
+            isempty(vals) && continue
+            found = Set(values_list(filter(base_objects(R), Q(Symbol(fk_target_name(f), "__in") => vals)), Symbol(fk_target_name(f)); flat = true))
+            missing_ = [v for v in vals if !(v in found)]
+            isempty(missing_) || throw(UndoProblem("the $(counted(T, length(rows))) it deleted point at $(counted(R, length(missing_))) deleted since."))
+        end
+    end
 end
+fk_target_name(f) = (t = fk_to_field(f); t === nothing ? "pk" : string(t))

@@ -87,8 +87,10 @@ function unzip_entries(data::Vector{UInt8}; want = _ -> true, max_size::Integer 
     out
 end
 
-xml_unescape(s) = replace(s, "&lt;" => "<", "&gt;" => ">", "&quot;" => "\"", "&apos;" => "'", r"&#(\d+);" => m -> string(Char(parse(Int, m[3:end-1]))),
-                          r"&#x([0-9a-fA-F]+);" => m -> string(Char(parse(Int, m[4:end-1]; base = 16))), "&amp;" => "&")
+# (a character reference past Unicode's range is U+FFFD, not an error: #349)
+xml_char(n) = (n === nothing || n > 0x10FFFF || 0xD800 <= n <= 0xDFFF) ? "\ufffd" : string(Char(n))
+xml_unescape(s) = replace(s, "&lt;" => "<", "&gt;" => ">", "&quot;" => "\"", "&apos;" => "'", r"&#(\d+);" => m -> xml_char(tryparse(Int, m[3:end-1])),
+                          r"&#x([0-9a-fA-F]+);" => m -> xml_char(tryparse(Int, m[4:end-1]; base = 16)), "&amp;" => "&")
 "The text of the `<t>` runs inside an XML fragment (a shared string or an inline string)."
 xml_text_runs(frag) = join(xml_unescape(m[1]) for m in eachmatch(r"<t(?:\s[^>]*)?>(.*?)</t>"s, frag))
 "A cell reference's column number: `\"C7\"` → 3."
@@ -118,8 +120,9 @@ function read_xlsx(data::Vector{UInt8}; sheet = 1)
         sheets[i]
     end
     rels = rd("xl/_rels/workbook.xml.rels")
-    m = match(Regex("<Relationship\\b[^>]*\\bId=\"$(pick[2])\"[^>]*\\bTarget=\"([^\"]+)\""), rels)
-    m === nothing && (m = match(Regex("<Relationship\\b[^>]*\\bTarget=\"([^\"]+)\"[^>]*\\bId=\"$(pick[2])\""), rels))
+    rid = replace(pick[2], r"[\\^$.|?*+()\[\]{}]" => s"\\\0")            # (the file's id, as text in the pattern: #349)
+    m = match(Regex("<Relationship\\b[^>]*\\bId=\"$(rid)\"[^>]*\\bTarget=\"([^\"]+)\""), rels)
+    m === nothing && (m = match(Regex("<Relationship\\b[^>]*\\bTarget=\"([^\"]+)\"[^>]*\\bId=\"$(rid)\""), rels))
     target = m === nothing ? "worksheets/sheet1.xml" : m[1]
     path = startswith(target, "/") ? target[2:end] : "xl/" * target
     xml = rd(path)

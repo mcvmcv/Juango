@@ -2395,6 +2395,16 @@ end
     end
     create(Article; title = "uses it", author = get(Author; name = "Undo Made Author"))
     @test occursin("since", something(undo_problem(data3), ""))
+    # (#390) a deleted row whose foreign key's target was deleted since: refused, on every database
+    au5 = create(Author; name = "Undo Gone Author")
+    a5 = create(Article; title = "undo orphan", author = au5)
+    data5 = recording() do rec
+        delete!(a5); recorded(rec)
+    end
+    delete!(au5)
+    @test occursin("deleted since", something(undo_problem(data5), ""))
+    @test_throws UndoProblem undo_recorded!(data5)
+    @test !exists(filter(Article; title = "undo orphan"))
     # outside recording(), and the writes undo makes, aren't recorded; excluded models aren't either
     data4 = recording(; exclude = [Tag]) do rec
         create(Tag; label = "undo excluded")

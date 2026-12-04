@@ -42,7 +42,10 @@ Base.@nospecializeinfer function get_for_model(@nospecialize(T::Type); for_concr
     # one query when it exists (a transaction around get_or_create only when it has to be made)
     ct = first(filter(base_objects(ContentType); app_label = m.app, model = lowercase(m.name)))
     ct === nothing && (ct = first(get_or_create(ContentType; app_label = m.app, model = lowercase(m.name))))
-    lock(() -> get!(CT_CACHE, key, ct), CT_LOCK)
+    # (#395) inside a transaction the row may not be committed (made by this one): cached when it commits, so a rollback
+    # doesn't leave the process a content type that doesn't exist
+    remember() = lock(() -> get!(CT_CACHE, key, ct), CT_LOCK)
+    in_atomic() ? (on_commit(remember); ct) : remember()
 end
 Base.@nospecializeinfer get_for_model(@nospecialize(obj::Model); for_concrete_model::Bool = true) =
     get_for_model(typeof(obj); for_concrete_model = for_concrete_model)
