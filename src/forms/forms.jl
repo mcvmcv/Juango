@@ -543,12 +543,12 @@ const ISO_INPUT_FORMATS = ["%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%
 "A whole number as a form takes one, as Django: \"５０\" (other scripts' digits), \"1.0\" and \"1.\" too."
 function parse_form_int(s)
     s = Base.Unicode.normalize(String(s), :NFKC)
-    v = tryparse(Int, s)
+    v = tryparse(Int, s; base = 10)                  # (base 10: Julia's own parse reads "0x1F" as 31, #371)
     v === nothing || return v
     # (beyond an Int's range: a BigInt, so the field's range check gives its message, as Django's)
-    occursin(r"^[+-]?\d+$", s) && return tryparse(BigInt, s)
+    occursin(r"^[+-]?\d+$", s) && return tryparse(BigInt, s; base = 10)
     m = match(r"^([+-]?\d+)\.0*$", s)
-    m === nothing ? nothing : something(tryparse(Int, m[1]), tryparse(BigInt, m[1]), Some(nothing))
+    m === nothing ? nothing : something(tryparse(Int, m[1]; base = 10), tryparse(BigInt, m[1]; base = 10), Some(nothing))
 end
 
 "Convert submitted text into a typed value. Returns `(value, error_or_nothing)`."
@@ -619,7 +619,9 @@ function to_julia(fld::Field, raw)
         v = parse_form_int(s)
         return v, v === nothing ? gettext("Enter a whole number.") : nothing
     elseif k === :float
-        v = tryparse(Float64, Base.Unicode.normalize(String(s), :NFKC))
+        t = Base.Unicode.normalize(String(s), :NFKC)
+        # (decimal notation only: Julia's parse also takes hex floats, "0x1p3", #371)
+        v = occursin(r"^\s*[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\s*$", t) ? tryparse(Float64, t) : nothing
         (v === nothing || !isfinite(v)) && return nothing, gettext("Enter a number.")
         return v, nothing
     elseif k === :decimal

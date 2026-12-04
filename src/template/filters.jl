@@ -266,6 +266,7 @@ let F = register_filter!
     F("linebreaks", (v, _, ae) -> SafeString(linebreaks_html(str(v), ae && !(v isa SafeString))); needs_autoescape = true)
     F("yesno", (v, a) -> begin
         opts = split(a === nothing ? "yes,no,maybe" : str(a), ',')
+        length(opts) < 2 && return v                     # (fewer than two options: the value, as Django's, #373)
         v === nothing ? (length(opts) > 2 ? opts[3] : opts[2]) : truthy(v) ? opts[1] : opts[2]
     end)
     F("slugify", (v, _) -> slugify(str(v)); is_safe = true)

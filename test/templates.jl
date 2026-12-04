@@ -271,9 +271,11 @@ end
         @test Juango.COMPILE_TEMPLATES[] === :background
         t = Template("{% for x in xs %}{{ x|add:1 }},{% endfor %}{% if ok %}yes{% endif %}")
         ctx = Dict{String,Any}("xs" => [1, 2, 3], "ok" => true)
-        @test render(t, ctx) == "2,3,4,yes"                     # interpreted while the task compiles it
+        @test render(t, ctx) == "2,3,4,yes"                     # interpreted, the first time: not compiled yet (#367)
         entry() = lock(() -> get(Juango.COMPILED_NODES, objectid(t.nodes), nothing), Juango.COMPILED_LOCK)
-        @test entry() !== nothing
+        @test entry() !== nothing && !entry().queued
+        @test render(t, ctx) == "2,3,4,yes"                     # the second time: interpreted while the task compiles it
+        @test entry().queued
         t0 = time()
         while (e = entry(); e === nothing || e.f === nothing) && time() - t0 < 60
             sleep(0.05)
@@ -417,4 +419,15 @@ end
     @test s("<b>a</b>"; tags = ["i"]) == "a"
     # the filter
     @test render(Template("{{ x|sanitize }}"), Dict("x" => "<b>ok</b><script>bad()</script><i onclick=x>i</i>")) == "<b>ok</b><i>i</i>"
+end
+
+@testset "templates: review fixes (#369, #370, #373)" begin
+    # (#373) yesno with fewer than two options: the value
+    for v in (false, nothing)
+        @test tr("{{ f|yesno:\"on\" }}", Dict("f" => v)) == tr("{{ f }}", Dict("f" => v))
+    end
+    # (#370) a Rational or Irrational shows as a number
+    @test tr("{{ r }}", Dict("r" => 1 // 4)) == "0.25" && startswith(tr("{{ p }}", Dict("p" => π)), "3.14")
+    # (#369) a value's own %% stays as it is in blocktranslate
+    @test tr("{% load i18n %}{% blocktranslate %}Note: {{ text }}{% endblocktranslate %}", Dict("text" => "50%% off")) == "Note: 50%% off"
 end

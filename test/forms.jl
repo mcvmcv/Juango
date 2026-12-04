@@ -522,6 +522,18 @@ end
     @test html == "[qty][qty]"                                                   # the idiom works: DELETE left out
 end
 
+@testset "form review fixes (#371, #372)" begin
+    # (#371) numbers in decimal notation only: Julia's own parse would take 0x1F and 0x1p3
+    f = Form([:n => IntegerField(), :x => FloatField()]; data = Dict("n" => "0x1F", "x" => "0x1p3"))
+    @test !is_valid(f) && haskey(f.errors, :n) && haskey(f.errors, :x)
+    g = Form([:n => IntegerField(), :x => FloatField()]; data = Dict("n" => "31", "x" => "8.5e0"))
+    @test is_valid(g) && g.cleaned_data[:n] == 31 && g.cleaned_data[:x] == 8.5
+    # (#372) a widget object takes the template's attributes too
+    wf = Form([:name => CharField(widget = TextInput(attrs = Dict("class" => "base")))])
+    out = render(Template("{% render_field form.name class+=\"wide\" placeholder=\"Name\" %}"), Dict{String,Any}("form" => wf))
+    @test occursin("class=\"base wide\"", out) && occursin("placeholder=\"Name\"", out)
+end
+
 @testset "field attributes from the template: render_field, add_class, attr (#112)" begin
     f = Form([:title => CharField(max_length = 20), :body => TextField(blank = true, widget = Widget(:textarea; attrs = Dict("class" => "own"))),
               :colour => CharField(max_length = 1, choices = ["r" => "Red", "g" => "Green"]), :ok => BooleanField(blank = true)])

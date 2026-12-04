@@ -663,7 +663,9 @@ eval_closed() = ccall(:jl_generating_output, Cint, ()) == 1 && !OWN_PRECOMPILE[]
 mutable struct CompiledEntry
     nodes::WeakRef
     f::Any                     # the function, or `nothing` while it's being compiled
+    queued::Bool               # sent to the compile task (a node list is, the second time it's rendered: #367)
 end
+CompiledEntry(nodes, f) = CompiledEntry(nodes, f, true)
 const COMPILED_NODES = Dict{UInt,CompiledEntry}()
 const COMPILED_LOCK = ReentrantLock()
 const COMPILED_SWEEP = Ref(1024)
@@ -695,15 +697,20 @@ function compiled_function(nodes::Vector{Node}, eager::Bool = true)
     lock(COMPILED_LOCK) do
         e = get(COMPILED_NODES, id, nothing)
         if e !== nothing && e.nodes.value === nodes
-            (e.f !== nothing || !eager) && return e.f
+            e.f !== nothing && return e.f
+            if !eager
+                # (#367) compiled in the background the second time it's rendered: a node list parsed afresh for every
+                # render (Template(src), a string template) is never compiled, whose functions Julia would never free
+                e.queued || (e.queued = true; put!(compile_queue(), (nodes, id)))
+                return nothing
+            end
         end
         if length(COMPILED_NODES) >= COMPILED_SWEEP[]
             filter!(kv -> kv[2].nodes.value !== nothing, COMPILED_NODES)
             COMPILED_SWEEP[] = max(1024, 2 * length(COMPILED_NODES))
         end
         eager && return (COMPILED_NODES[id] = CompiledEntry(WeakRef(nodes), compile_nodes(nodes))).f
-        COMPILED_NODES[id] = CompiledEntry(WeakRef(nodes), nothing)
-        put!(compile_queue(), (nodes, id))
+        COMPILED_NODES[id] = CompiledEntry(WeakRef(nodes), nothing, false)
         nothing
     end
 end
@@ -947,10 +954,19 @@ struct LocMemTemplates
     templates::Dict{String,String}
 end
 LocMemTemplates(templates::AbstractDict) = LocMemTemplates(Dict{String,String}(string(k) => string(v) for (k, v) in templates))
+# (#367) parsed once per name and source, as the file loaders cache theirs: a fresh parse for every request would be
+# compiled again and again
+const LOCMEM_PARSED = Dict{Tuple{String,String},Any}()
+const LOCMEM_LOCK = ReentrantLock()
 function engine_template(e::LocMemTemplates, name::AbstractString, tried)
     src = get(e.templates, String(name), nothing)
     src === nothing && (push!(tried, "locmem:" * String(name)); return nothing)
-    Template(src; name = String(name), origin = "locmem:" * String(name))
+    key = (String(name), src)
+    lock(LOCMEM_LOCK) do
+        get(LOCMEM_PARSED, key, nothing) === nothing || return LOCMEM_PARSED[key]
+        length(LOCMEM_PARSED) >= 1000 && empty!(LOCMEM_PARSED)
+        LOCMEM_PARSED[key] = Template(src; name = String(name), origin = "locmem:" * String(name))
+    end
 end
 
 """

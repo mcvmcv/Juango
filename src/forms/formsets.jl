@@ -59,7 +59,7 @@ const DEFAULT_MAX_NUM = 1000
 function management_count(fs::FormSet, key)
     v = get(fs.data, fs.prefix * "-" * key, nothing)
     v isa AbstractVector && (v = isempty(v) ? nothing : first(v))
-    v === nothing ? nothing : tryparse(Int, strip(string(v)))
+    v === nothing ? nothing : tryparse(Int, strip(string(v)); base = 10)
 end
 
 # (a model formset's initial forms are its objects; its `initial` fills the extra forms, as Django's initial_extra)

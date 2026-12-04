@@ -8,7 +8,7 @@
 stringish(x) = x isa AbstractString || x isa SafeString
 "Python's `int(x)`: an integer, a float truncated, or text that is a whole number; else `nothing`."
 py_int(x) = x isa Bool ? Int(x) : x isa Integer ? x : x isa AbstractFloat ? (isfinite(x) ? trunc(Int, x) : nothing) :
-            stringish(x) ? tryparse(Int, strip(str(x))) : nothing
+            stringish(x) ? tryparse(Int, strip(str(x)); base = 10) : nothing
 "Python's `x + y`, or `nothing` where Python raises."
 function py_add(x, y)
     stringish(x) && stringish(y) && return str(x) * str(y)

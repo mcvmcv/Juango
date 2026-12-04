@@ -532,9 +532,11 @@ end
 const STRFTIME_CODES = Dict('Y' => "yyyy", 'm' => "mm", 'd' => "dd", 'y' => "yy", 'H' => "HH", 'M' => "MM", 'S' => "SS",
                             'f' => "s", 'b' => "u", 'B' => "U", 'I' => "I", 'p' => "p")
 const STRFTIME_CACHE = Dict{String,Union{Nothing,DateFormat}}()
+const STRFTIME_LOCK = ReentrantLock()          # (requests parse dates in parallel: #368)
 
 "A strftime format (Django's input formats: \"%d.%m.%Y\") as a Julia `DateFormat`; `nothing` if it has directives Julia can't parse."
-function strftime_dateformat(fmt::AbstractString)
+strftime_dateformat(fmt::AbstractString) = lock(() -> strftime_dateformat_(fmt), STRFTIME_LOCK)
+function strftime_dateformat_(fmt::AbstractString)
     get!(STRFTIME_CACHE, fmt) do
         io = IOBuffer()
         i = firstindex(fmt)
@@ -593,6 +595,8 @@ function number_format(x::Real; decimals = nothing, lang = get_language(), group
     s = if x isa Decimal
         string(decimals === nothing ? x : round(x, RoundNearestTiesAway; digits = decimals))
     else
+        # (any other Real, a Rational or an Irrational, as a float: #370)
+        x isa Union{Integer,AbstractFloat} || (x = float(x))
         decimals === nothing ? (x isa Integer ? string(x) : !isfinite(x) ? string(Float64(x)) : (signbit(x) ? "-" : "") * fixed_digits(float_digits(x)...; min_fraction = 1)) : Printf.format(Printf.Format("%.$(decimals)f"), x)
     end
     neg = startswith(s, "-")
@@ -1033,7 +1037,8 @@ function render!(io::IO, n::BlockTranslateNode, ctx::Context)
                 v = haskey(vars, name) ? vars[name] : eval_fe(parse_filter_expr(name), ctx)
                 vals[name] = ctx.autoescape ? conditional_escape(v) : display_string(v)
             end
-            replace(replace(s, r"%\(([\w.]+)\)s" => m -> vals[match(r"%\(([\w.]+)\)s", m)[1]]), "%%" => "%")
+            # (one pass: %% and the placeholders, so a value's own %% stays as it is, #369)
+            replace(s, r"%%|%\(([\w.]+)\)s" => m -> m == "%%" ? "%" : vals[match(r"%\(([\w.]+)\)s", m)[1]])
         end, ctx, vars)
     n.asvar === nothing ? write(io, out) : (ctx.stack[end][n.asvar] = SafeString(out); nothing)
 end

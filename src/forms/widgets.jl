@@ -732,6 +732,14 @@ function self_widget_html(bf::BoundField)
     haskey(f.errors, fld.name) && !is_hidden(w) && (attrs["aria-invalid"] = "true")
     ids = haskey(b.attrs, "aria-describedby") || use_fieldset(w) ? nothing : aria_describedby(bf)
     ids === nothing || isempty(ids) || (attrs["aria-describedby"] = ids)
+    # (#372) the template's attributes too ({% render_field %}, add_class, attr, the form packs), as merged_widget_attrs adds them
+    for (k, v) in TEMPLATE_WIDGET_ATTRS[]
+        append = startswith(k, "+")
+        k = append ? k[2:end] : k
+        k in FIXED_WIDGET_ATTRS && continue
+        old = string(get(attrs, k, get(b.attrs, k, "")))
+        attrs[k] = append && !isempty(old) ? old * " " * v : v
+    end
     render(w, name, value; attrs).s
 end
 
