@@ -395,7 +395,9 @@ function get_or_create(qs::QuerySet; defaults = Dict{Symbol,Any}(), through_defa
             o = first(filter(rel_here(qs); kw...))
             o === nothing || return (o, false)
             ps = create_params(model_of(qs), kw, defaults)
-            (create(rel_here(qs); through_defaults = through_defaults, ps...), true)
+            # (another request made it meanwhile: the IntegrityError's row is fetched, as Django's get_or_create, #333)
+            create_or_find(() -> create(rel_here(qs); through_defaults = through_defaults, ps...),
+                           () -> first(filter(rel_here(qs); kw...)))
         end
     end
 end
@@ -404,9 +406,13 @@ function update_or_create(qs::QuerySet; defaults = Dict{Symbol,Any}(), create_de
     in_rel_write_db(qs) do
         qs.owner isa Union{M2MOwner,ReverseFKOwner,GenericOwner} || throw(ArgumentError("update_or_create(qs; ...) needs a relation such as group.members; use update_or_create(Model; ...)"))
         atomic() do
+            # (the row locked while it's updated, as the model's update_or_create, #333: by its key in its own table,
+            # since a relation's query is DISTINCT, which PostgreSQL can't lock)
             o = first(filter(rel_here(qs); kw...))
-            o === nothing && return (create(rel_here(qs); through_defaults = through_defaults,
-                                            create_params(model_of(qs), kw, something(create_defaults, defaults))...), true)
+            o === nothing || (o = something(first(lock_own_rows(filter(base_objects(typeof(o)); pk = o.pk))), o))
+            o === nothing && return create_or_find(() -> create(rel_here(qs); through_defaults = through_defaults,
+                                                               create_params(model_of(qs), kw, something(create_defaults, defaults))...),
+                                                   () -> first(filter(rel_here(qs); kw...)))
             for (k, v) in create_params(model_of(qs), (;), defaults)
                 setproperty!(o, k, v)
             end

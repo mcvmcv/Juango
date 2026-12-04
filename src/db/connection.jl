@@ -1087,7 +1087,21 @@ Base.@nospecializeinfer function transaction(@nospecialize(f), b, h::Union{Datab
     end
 end
 
-commit_holder() = supports_pooling(backend()) ? task_db() : db_state()
+"""
+What holds the current task's transaction depth and `on_commit` hooks: its own `TaskDB` on a pooled backend. On SQLite
+the one connection's `DatabaseState`, but an atomic block there is the task's holding `DB_LOCK` (`atomic` keeps it to
+the end): another task sees no transaction (a fresh, empty holder), so its `on_commit` runs at once instead of joining
+that block's hooks, and its errors don't mark that block (#335). A `set_autocommit(false)` transaction is the
+connection's, shared by every task (documented there).
+"""
+function commit_holder()
+    supports_pooling(backend()) && return task_db()
+    st = db_state()
+    (st.depth == 0 || st.manual || holds_db_lock()) ? st : TaskDB(nothing, 0)
+end
+holds_db_lock() = DB_LOCK.locked_by === current_task()
+# (set_autocommit, commit and rollback on SQLite: the state checked and changed holding DB_LOCK, as atomic does)
+with_state_lock(f) = supports_pooling(backend()) ? f() : lock(f, DB_LOCK)
 
 # set_rollback!: the atomic levels (per database) marked to roll back when they end
 rollback_marks() = get!(() -> Dict{String,Set{Int}}(), task_local_storage(), :juango_rollback_marks)::Dict{String,Set{Int}}
@@ -1177,6 +1191,9 @@ autocommit back on commits what's pending. (On SQLite the one connection is shar
 """
 function set_autocommit(flag::Bool; db = nothing)
     db === nothing || return with_db(() -> set_autocommit(flag), db)
+    with_state_lock(() -> set_autocommit_here(flag))
+end
+function set_autocommit_here(flag::Bool)
     h = commit_holder()
     validate_no_atomic_block(h)
     flag == !h.manual && return nothing
@@ -1217,6 +1234,9 @@ function clear_transaction_flags!()
 end
 function commit(; db = nothing)
     db === nothing || return with_db(() -> commit(), db)
+    with_state_lock(commit_here)
+end
+function commit_here()
     h = commit_holder()
     validate_no_atomic_block(h)
     h.manual || return nothing                             # (autocommit: nothing pending)
@@ -1227,6 +1247,9 @@ function commit(; db = nothing)
 end
 function rollback(; db = nothing)
     db === nothing || return with_db(() -> rollback(), db)
+    with_state_lock(rollback_here)
+end
+function rollback_here()
     h = commit_holder()
     validate_no_atomic_block(h)
     h.manual || return nothing

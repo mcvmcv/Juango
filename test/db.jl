@@ -469,3 +469,21 @@ end
     @test Juango.advisory_name("plates:2026") == "juango:plates:2026" && length(Juango.advisory_name(repeat("x", 100))) <= 64
     @test Juango.advisory_key("plates:2026") == Juango.advisory_key("plates:2026") != Juango.advisory_key("plates:2027")
 end
+
+@testset "another task doesn't share an open atomic block (#335)" begin
+    # (SQLite's one connection: the block is the task's holding the lock; pooled backends: each task its own)
+    ran = Ref(false)
+    seen = Ref{Any}(nothing)
+    atomic() do
+        t = @async begin
+            on_commit(() -> (ran[] = true))                       # outside any transaction of its own: runs at once
+            seen[] = (Juango.in_atomic(), get_autocommit(),
+                      try set_rollback!(true); :marked catch e; e isa TransactionManagementError ? :refused : e end)
+        end
+        wait(t)
+        @test Juango.in_atomic()
+        set_rollback!(true)                                       # (this block rolls back: its hooks are dropped)
+    end
+    @test ran[]                                                   # (it joined the block's hooks and was dropped)
+    @test seen[] == (false, true, :refused)
+end

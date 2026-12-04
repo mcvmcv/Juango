@@ -590,6 +590,9 @@ Base.@nospecializeinfer function get_or_create_here(@nospecialize(T::Type{<:Mode
     end
 end
 
+"`select_for_update` of the query's own table (on PostgreSQL `of = self`: it can't lock the nullable side of an outer join)."
+lock_own_rows(@nospecialize(qs)) = backend() isa PostgresBackend ? select_for_update(qs; of = ("self",)) : select_for_update(qs)
+
 "`(obj, created::Bool)` — update the object matching lookups with `defaults`, or create it."
 Base.@nospecializeinfer function update_or_create(@nospecialize(T::Type{<:Model}); kw...)
     with_db(() -> update_or_create_here(T; kw...), routed_db(T, true))
@@ -598,8 +601,7 @@ Base.@nospecializeinfer function update_or_create_here(@nospecialize(T::Type{<:M
     atomic() do
         # (the row locked while it's updated, as Django's: two at once don't lose one's changes, #333)
         # (of its own table only: PostgreSQL can't lock the nullable side of an outer join a lookup makes)
-        qs = filter(objects(T); kw...)
-        o = first(backend() isa PostgresBackend ? select_for_update(qs; of = ("self",)) : select_for_update(qs))
+        o = first(lock_own_rows(filter(objects(T); kw...)))
         # create_defaults (Django 5.0): what a new object gets instead of defaults
         if o === nothing
             ps = create_params(T, kw, something(create_defaults, defaults))

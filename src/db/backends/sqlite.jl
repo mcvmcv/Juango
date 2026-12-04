@@ -86,7 +86,8 @@ autoincrement_pk(b::SQLiteBackend, int = :bigint; name = "id") = quote_name(b, n
 sql_literal(::SQLiteBackend, p::Bool) = p ? "1" : "0"
 inline_foreign_keys(::SQLiteBackend) = true   # SQLite can't add constraints to an existing table
 # (keys of tables created before #260 aren't DEFERRABLE: deferred in each transaction instead)
-function schema_atomic(f, ::SQLiteBackend)
+schema_atomic(f, b::SQLiteBackend) = lock(() -> sqlite_schema_atomic(f), DB_LOCK)    # (whether a transaction is open: #335)
+function sqlite_schema_atomic(f)
     outside = commit_holder().depth == 0        # (PRAGMA foreign_keys can't change inside a transaction)
     # (#341, as Django's: inside a transaction with the keys enforced, a table rebuild's DROP TABLE would run the foreign
     # keys' ON DELETE actions on the rows that point at it)
