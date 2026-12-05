@@ -36,7 +36,7 @@ PAGES = [  # name, method, path (Juango), path (Django), description
     ("template", "GET", "/template/", "/template/", "template: 100-row loop, no database"),
     ("posts", "GET", "/posts/?page=3", "/posts/?page=3", "list: join + pagination (20 of 1000)"),
     ("form", "POST", "/form/", "/form/", "form POST with CSRF"),
-    ("admin", "GET", "/admin/post/", "/admin/benchapp/post/", "admin change list (logged in)"),
+    ("admin", "GET", "/admin/project/post/", "/admin/benchapp/post/", "admin change list (logged in)"),
 ]
 
 

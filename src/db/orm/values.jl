@@ -33,10 +33,55 @@ function from_db_builtin(f::Field, v)
         v isa AbstractFloat && (v = round(v; sigdigits = 15))
         return f.decimal_places === nothing ? to_decimal(v) : round(to_decimal(v); digits = f.decimal_places)
     end
-    k === :datetime && return datetime_from_db(v isa DateTime || v isa TimeZones.ZonedDateTime ? v :
-                                               something(parse_aware_datetime(v), todatetime(v), parse_db_datetime(v), v))
+    k === :datetime && return datetime_from_db(v isa DateTime || v isa TimeZones.ZonedDateTime ? v : db_datetime_value(v))
     k === :date && return v isa Date ? v : Date(todatetime(v))
     v isa AbstractString ? String(v) : v
+end
+
+"A datetime column's value read as text: the usual form without a regex, else each form a database may hold, in turn."
+function db_datetime_value(v)
+    if v isa AbstractString
+        d = plain_db_datetime(v)
+        d === nothing || return d
+    end
+    a = parse_aware_datetime(v)
+    a === nothing || return a
+    t = todatetime(v)
+    t === nothing || return t
+    something(parse_db_datetime(v), v)
+end
+"""
+`YYYY-MM-DD[T ]HH:MM[:SS[.fraction]]` exactly, the form datetimes are written to SQLite in, as a DateTime (the fraction kept
+to milliseconds); `nothing` for any other text. One per row of a list page: read without a regex or a string made.
+"""
+function plain_db_datetime(s::AbstractString)
+    cu = codeunits(s)
+    n = length(cu)
+    (n == 16 || n >= 19) || return nothing
+    isd(i) = 0x30 <= cu[i] <= 0x39
+    dig(i) = Int(cu[i] - 0x30)
+    for i in (1, 2, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16)
+        isd(i) || return nothing
+    end
+    (cu[5] == UInt8('-') && cu[8] == UInt8('-') && (cu[11] == UInt8('T') || cu[11] == UInt8(' ')) && cu[14] == UInt8(':')) || return nothing
+    y = 1000dig(1) + 100dig(2) + 10dig(3) + dig(4)
+    mo, d, h, mi = 10dig(6) + dig(7), 10dig(9) + dig(10), 10dig(12) + dig(13), 10dig(15) + dig(16)
+    sec = ms = 0
+    if n > 16
+        (cu[17] == UInt8(':') && isd(18) && isd(19)) || return nothing
+        sec = 10dig(18) + dig(19)
+        if n > 19
+            (cu[20] == UInt8('.') && n >= 21) || return nothing
+            for i in 21:n
+                isd(i) || return nothing
+            end
+            for i in 21:23
+                ms = 10ms + (i <= n ? dig(i) : 0)
+            end
+        end
+    end
+    (1 <= mo <= 12 && 1 <= d <= Dates.daysinmonth(y, mo) && h <= 23 && mi <= 59 && sec <= 59) || return nothing
+    DateTime(y, mo, d, h, mi, sec, ms)
 end
 
 const DB_DATETIME_RE = r"^(\d{4,})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?\s*(Z|[+-]\d{2}(?::?\d{2}(?::?\d{2})?)?)?$"i

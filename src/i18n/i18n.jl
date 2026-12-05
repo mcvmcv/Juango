@@ -15,7 +15,7 @@
 
 # --- catalogues ------------------------------------------------------------------------------------------
 
-struct Catalog
+mutable struct Catalog          # (mutable: a Dict holds it by reference, not copied out, boxed, on each lookup)
     messages::Dict{Tuple{String,String},Vector{String}}   # (context, msgid) => translations (plural forms)
     plural::Function                                      # n -> index of the plural form
     plural_expr::String                                   # the same rule as a C expression (for JavaScriptCatalog)
@@ -264,9 +264,21 @@ to_language(locale) = lowercase(replace(string(locale), '_' => '-'))
 const BUILTIN_LOCALE_DIR = joinpath(ASSETS_DIR, "locale")
 const CATALOGS = Dict{String,Catalog}()
 const CATALOG_LOCK = ReentrantLock()
-push!(SETTINGS_CHANGED_HOOKS, () -> lock(() -> empty!(CATALOGS), CATALOG_LOCK))
+# Every translated message looks its catalogue up, a dozen times in a row of a change list: these copies are read without
+# the lock, and replaced whole (under it) when a catalogue is loaded or they're forgotten.
+const CATALOGS_SNAPSHOT = Ref(Dict{String,Catalog}())
+const FALLBACK_CATALOGS = Ref(Dict{String,Union{Nothing,Catalog}}())
+function forget_catalogs!()
+    lock(CATALOG_LOCK) do
+        empty!(CATALOGS)
+        CATALOGS_SNAPSHOT[] = Dict{String,Catalog}()
+        FALLBACK_CATALOGS[] = Dict{String,Union{Nothing,Catalog}}()
+    end
+    nothing
+end
+push!(SETTINGS_CHANGED_HOOKS, forget_catalogs!)
 "Forget loaded catalogues (after editing .po/.mo files)."
-reload_translations!() = lock(() -> empty!(CATALOGS), CATALOG_LOCK)
+reload_translations!() = forget_catalogs!()
 
 locale_dirs() = vcat(String[string(p) for p in settings.LOCALE_PATHS], app_locale_dirs(), [BUILTIN_LOCALE_DIR])
 
@@ -279,8 +291,18 @@ end
 
 "The merged catalogue for a language (LOCALE_PATHS first, Juango's own last)."
 function catalog(lang)
+    key = lang isa String ? lang : string(lang)
+    c = get(CATALOGS_SNAPSHOT[], key, nothing)
+    c === nothing || return c
     lock(CATALOG_LOCK) do
-        get!(CATALOGS, string(lang)) do
+        loaded = load_catalog!(key)
+        CATALOGS_SNAPSHOT[] = copy(CATALOGS)
+        loaded
+    end
+end
+function load_catalog!(lang::String)
+    begin
+        get!(CATALOGS, lang) do
             loc = to_locale(lang)
             names = unique([loc, split(loc, '_')[1]])
             msgs = Dict{Tuple{String,String},Vector{String}}()
@@ -304,8 +326,16 @@ The catalogue a language's missing messages come from, as Django's: LANGUAGE_COD
 is LANGUAGE_CODE or an English variant.
 """
 function fallback_catalog(lang)
-    l, d = lowercase(string(lang)), lowercase(string(settings.LANGUAGE_CODE))
-    (l == d || startswith(l, "en")) ? nothing : catalog(d)
+    key = lang isa String ? lang : string(lang)
+    fbs = FALLBACK_CATALOGS[]
+    haskey(fbs, key) && return fbs[key]
+    l, d = lowercase(key), lowercase(string(settings.LANGUAGE_CODE))
+    c = (l == d || startswith(l, "en")) ? nothing : catalog(d)
+    # (languages come from requests' headers: kept for the first few hundred only)
+    length(fbs) < 256 && lock(CATALOG_LOCK) do
+        new = copy(FALLBACK_CATALOGS[]); new[key] = c; FALLBACK_CATALOGS[] = new
+    end
+    c
 end
 
 "The active language: set per task by `activate!`/`LocaleMiddleware`, else `LANGUAGE_CODE`."
@@ -466,15 +496,48 @@ Django's: `DATE_FORMAT`, `DATETIME_FORMAT`, `SHORT_DATE_FORMAT`, `DECIMAL_SEPARA
 any other name comes back as it is.
 """
 get_format(lang = get_language()) = is_format_name(lang) ? get_format(lang, get_language()) :
-    get(FORMATS, split(lowercase(string(lang)), r"[-_]")[1], settings_formats())
-is_format_name(s) = s isa AbstractString && length(s) > 3 && s == uppercase(s) && occursin(r"^[A-Z_]+$", s)
-settings_formats() = (decimal = string(get(settings, :DECIMAL_SEPARATOR, ".")), thousand = string(get(settings, :THOUSAND_SEPARATOR, ",")),
-                      date = string(get(settings, :DATE_FORMAT, "N j, Y")), datetime = string(get(settings, :DATETIME_FORMAT, "N j, Y, P")),
-                      short_date = string(get(settings, :SHORT_DATE_FORMAT, "m/d/Y")))
+    get(FORMATS, lang_base(lang), settings_formats())
+"Whether `s` is one of Django's format names (`DATE_FORMAT`): more than three of A-Z and `_`."
+function is_format_name(s)
+    s isa AbstractString || return false
+    n = 0
+    for c in s
+        ('A' <= c <= 'Z' || c == '_') || return false
+        n += 1
+    end
+    n > 3
+end
+"A language's base code, lowercase: `\"pt-BR\"` -> `\"pt\"` (kept, for the formats looked up for each value shown)."
+function lang_base(lang)
+    key = lang isa String ? lang : string(lang)
+    bases = LANG_BASES[]
+    b = get(bases, key, nothing)
+    b === nothing || return b
+    base = String(split(lowercase(key), r"[-_]")[1])
+    length(bases) < 256 && remember_lang_base!(key, base)
+    base
+end
+remember_lang_base!(key::String, base::String) =
+    lock(() -> (new = copy(LANG_BASES[]); new[key] = base; LANG_BASES[] = new; nothing), LANG_BASES_LOCK)
+const LANG_BASES = Ref(Dict{String,String}())
+const LANG_BASES_LOCK = ReentrantLock()
+const FormatSet = @NamedTuple{decimal::String, thousand::String, date::String, datetime::String, short_date::String}
+# (made once per settings change: every number and date shown asks for them)
+const SETTINGS_FORMATS_CACHE = Ref{Union{Nothing,FormatSet}}(nothing)
+push!(SETTINGS_CHANGED_HOOKS, () -> (SETTINGS_FORMATS_CACHE[] = nothing))
+function settings_formats()
+    f = SETTINGS_FORMATS_CACHE[]
+    f === nothing || return f
+    f = FormatSet((string(get(settings, :DECIMAL_SEPARATOR, ".")), string(get(settings, :THOUSAND_SEPARATOR, ",")),
+                   string(get(settings, :DATE_FORMAT, "N j, Y")), string(get(settings, :DATETIME_FORMAT, "N j, Y, P")),
+                   string(get(settings, :SHORT_DATE_FORMAT, "m/d/Y"))))
+    SETTINGS_FORMATS_CACHE[] = f
+    f
+end
 function get_format(name::AbstractString, lang)
     is_format_name(name) || return get_format(name)
     name in FORMAT_SETTINGS || return name
-    base = split(lowercase(string(lang)), r"[-_]")[1]
+    base = lang_base(lang)
     f = get(FORMATS, base, nothing)
     ex = get(FORMAT_EXTRAS, base, nothing)
     if f === nothing                                        # (no locale formats: the settings, as Django)
@@ -591,21 +654,40 @@ end
 A number with the language's decimal separator (and thousands separators when `grouping`).
 """
 function number_format(x::Real; decimals = nothing, lang = get_language(), grouping = settings.USE_THOUSAND_SEPARATOR)
-    f = get_format(lang)
-    s = if x isa Decimal
-        string(decimals === nothing ? x : round(x, RoundNearestTiesAway; digits = decimals))
-    else
-        # (any other Real, a Rational or an Irrational, as a float: #370)
-        x isa Union{Integer,AbstractFloat} || (x = float(x))
-        decimals === nothing ? (x isa Integer ? string(x) : !isfinite(x) ? string(Float64(x)) : (signbit(x) ? "-" : "") * fixed_digits(float_digits(x)...; min_fraction = 1)) : Printf.format(Printf.Format("%.$(decimals)f"), x)
-    end
+    s = number_digits(x, decimals)
     neg = startswith(s, "-")
-    neg && (s = s[2:end])
-    ip, fp = occursin('.', s) ? split(s, '.'; limit = 2) : (s, "")
-    if grouping
-        ip = reverse(join([reverse(ip)[i:min(end, i + 2)] for i in 1:3:length(ip)], reverse(f.thousand)))
+    dot = findfirst('.', s)
+    # (an integer without grouping is its digits: no formats looked up, no other string made)
+    dot === nothing && !grouping && return s
+    f = get_format(lang)
+    ip = SubString(s, neg ? 2 : 1, dot === nothing ? lastindex(s) : prevind(s, dot))
+    io = IOBuffer(sizehint = ncodeunits(s) + 8)
+    neg && write(io, '-')
+    if grouping                                  # (groups of three from the right)
+        n = ncodeunits(ip)
+        for (k, b) in enumerate(codeunits(ip))
+            write(io, b)
+            r = n - k
+            r > 0 && r % 3 == 0 && write(io, f.thousand)
+        end
+    else
+        write(io, ip)
     end
-    (neg ? "-" : "") * ip * (isempty(fp) ? "" : f.decimal * fp)
+    if dot !== nothing && dot < lastindex(s)
+        write(io, f.decimal)
+        write(io, SubString(s, nextind(s, dot)))
+    end
+    String(take!(io))
+end
+"A number's digits as `number_format` groups them: `-1234.5`."
+function number_digits(x::Real, decimals)
+    x isa Decimal && return string(decimals === nothing ? x : round(x, RoundNearestTiesAway; digits = decimals))
+    # (any other Real, a Rational or an Irrational, as a float: #370)
+    y = x isa Union{Integer,AbstractFloat} ? x : float(x)
+    decimals === nothing || return Printf.format(Printf.Format("%.$(decimals)f"), y)
+    y isa Integer && return string(y)
+    isfinite(y) || return string(Float64(y))
+    (signbit(y) ? "-" : "") * fixed_digits(float_digits(y)...; min_fraction = 1)
 end
 
 """
@@ -743,7 +825,8 @@ localize_input(value, default = nothing) = value
 "Whether template output is localized here: `{% localize on %}` (true), `off` (false), else on, as Django 5's (#271)."
 localize_output() = get(task_local_storage(), :juango_localize, true) === true
 "`{{ x }}` in a template: numbers and dates in the language's format (DATE_FORMAT, DATETIME_FORMAT, TIME_FORMAT)."
-localized_output(x::Real) = x isa Bool ? x : number_format(x)
+# (an Int without thousands separators is its digits: given back for the template to write without a string made)
+localized_output(x::Real) = x isa Bool ? x : x isa Int && !settings.USE_THOUSAND_SEPARATOR ? x : number_format(x)
 localized_output(x::Union{Date,DateTime}) = localize(x)
 localized_output(x::Dates.Time) = format_date(x, get_format("TIME_FORMAT", get_language()))
 localized_output(x) = x

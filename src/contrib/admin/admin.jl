@@ -669,6 +669,7 @@ related-field columns), or nothing for other columns.
 """
 Base.@nospecializeinfer function related_column_field(@nospecialize(T::Type), col)
     col isa Union{Symbol,AbstractString} || return nothing
+    col isa Symbol && !has_dunder(col) && return nothing        # (asked for each cell: no string made for a plain name)
     parts = split(string(col), "__")
     length(parts) > 1 || return nothing
     M = T
@@ -680,6 +681,34 @@ Base.@nospecializeinfer function related_column_field(@nospecialize(T::Type), co
         M = related_model(f)
     end
     nothing
+end
+# A change list's rows and cells, as the template reads them (row.id, row.cells, cell.value, cell.link ...). One object
+# each: as NamedTuples of the values' types they were built through a Tuple, and copied out each time a field was read.
+# (The SafeString fields are Any: one stored inline would be boxed again for each read.)
+mutable struct ChangeListCell
+    value::Any
+    link::Bool
+end
+mutable struct ChangeListRow
+    id::String
+    cells::Vector{Any}
+    hidden::Any
+    nonfield::Any
+    ncols::Int
+    url::String
+    popup_value::Any
+end
+const EMPTY_SAFE = SafeString("")
+"Whether a name has `__` in it, read from the Symbol itself (a Symbol's text is never freed)."
+function has_dunder(s::Symbol)
+    p = Base.unsafe_convert(Ptr{UInt8}, s)
+    prev = 0x00
+    while (b = unsafe_load(p)) != 0x00
+        b == UInt8('_') && prev == UInt8('_') && return true
+        prev = b
+        p += 1
+    end
+    false
 end
 "The value of a related-field column: through the relations, nothing where one is empty."
 Base.@nospecializeinfer function related_column_value(@nospecialize(obj), col)
@@ -1579,16 +1608,21 @@ function changelist(req::Request; app, model)
     # (each object's form: by its instance, as a posted form set may have fewer rows than the page)
     form_of(o) = forms === nothing ? nothing :
         (j = findfirst(f -> f.instance !== nothing && Juango.pk_string(f.instance) == Juango.pk_string(o), forms); j === nothing ? nothing : forms[j])
+    # each row's change link: reversed once, with each row's key put in its place (as reverse_url quotes it)
+    url_head, url_tail = let u = reverse_url("admin:change"; app = ma.app, model = ma.slug, id = "JUANGOROWKEY"), r = findfirst("JUANGOROWKEY", u)
+        u[1:prevind(u, first(r))], u[nextind(u, last(r)):end] * back_q
+    end
     for (k, o) in enumerate(objs)
         cells = Any[]
         fo = form_of(o)
-        for (i, c) in enumerate(cols)
+        for i in 1:length(cols)
+            c = cols[i]
             if fo !== nothing && c isa Symbol && c in ma.list_editable && can(req, ma, :change, o)
                 bf = fo[c]
                 errs = get(fo.errors, c, String[])
-                push!(cells, (value = SafeString((isempty(errs) ? "" : Juango.errors_html(errs)) * Juango.widget_html(bf)), link = false))
+                push!(cells, ChangeListCell(SafeString((isempty(errs) ? "" : Juango.errors_html(errs)) * Juango.widget_html(bf)), false))
             else
-                push!(cells, (value = cell_value(ma, o, c), link = linked(i, c)))
+                push!(cells, ChangeListCell(cell_value(ma, o, c), linked(i, c)))
             end
         end
         hidden = fo === nothing ? "" : hidden_id_html(fo)
@@ -1596,9 +1630,10 @@ function changelist(req::Request; app, model)
         # a NamedTuple, not a Dict: the template reads row.id, row.cells ..., and this is per row
         # (a row's errors that aren't a field's, unique_together: on a row of their own above it, as Django's)
         nonfield = fo === nothing ? "" : Juango.errors_html(get(fo.errors, :__all__, String[]); class = "nonfield")
-        push!(rows, (id = pk, cells = cells, hidden = SafeString(hidden), nonfield = SafeString(nonfield), ncols = length(cells) + 1,
-                     url = reverse_url("admin:change"; app = ma.app, model = ma.slug, id = admin_quote(pk)) * back_q,
-                     popup_value = popup ? popup_value(o, to_field) : nothing))
+        push!(rows, ChangeListRow(pk, cells, isempty(hidden) ? EMPTY_SAFE : SafeString(hidden),
+                                  isempty(nonfield) ? EMPTY_SAFE : SafeString(nonfield), length(cells) + 1,
+                                  string(url_head, Juango.quote_url_path(admin_quote(pk)), url_tail),
+                                  popup ? popup_value(o, to_field) : nothing))
     end
     sf = option(ma, :show_facets, :allow)
     facets_on = sf === :always || (sf === :allow && haskey(req.GET, "_facets"))
@@ -2366,7 +2401,7 @@ end
 const QUOTE_CHARS = Set(collect("\":/_#?;@&=+\$,[]<>%\n\\"))
 hex2(c) = uppercase(string(UInt8(c); base = 16, pad = 2))
 "A primary key as the admin writes it in URLs (Django's `admin.utils.quote`): `\"a/b\"` is `\"a_2Fb\"`."
-admin_quote(s::AbstractString) = join(c in QUOTE_CHARS ? "_" * hex2(c) : string(c) for c in s)
+admin_quote(s::AbstractString) = any(in(QUOTE_CHARS), s) ? join(c in QUOTE_CHARS ? "_" * hex2(c) : string(c) for c in s) : String(s)
 const UNQUOTE_RE = Regex("_(" * join(sort([hex2(c) for c in QUOTE_CHARS]), "|") * ")")
 "The primary key from an admin URL (Django's `unquote`)."
 admin_unquote(s::AbstractString) = replace(s, UNQUOTE_RE => m -> string(Char(parse(UInt8, m[2:end]; base = 16))))

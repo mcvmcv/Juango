@@ -431,3 +431,43 @@ end
     # (#369) a value's own %% stays as it is in blocktranslate
     @test tr("{% load i18n %}{% blocktranslate %}Note: {{ text }}{% endblocktranslate %}", Dict("text" => "50%% off")) == "Note: 50%% off"
 end
+
+@testset "allocation fast paths give the same results (#406)" begin
+    tr(s, ctx = Dict{String,Any}()) = render(Template(s), ctx)
+    # datetimes read as text: the regex-free parser, and the other forms after it
+    p = Juango.plain_db_datetime
+    @test p("2025-01-02T03:04:05") == DateTime(2025, 1, 2, 3, 4, 5) && p("2025-01-02 03:04") == DateTime(2025, 1, 2, 3, 4)
+    @test p("2025-01-02 03:04:05.5") == DateTime(2025, 1, 2, 3, 4, 5, 500) && p("2025-01-02 03:04:05.123456") == DateTime(2025, 1, 2, 3, 4, 5, 123)
+    @test p("2025-13-02 03:04:05") === nothing && p("2025-02-30 00:00:00") === nothing && p("2025-01-02 03:04:05+01:00") === nothing
+    @test p("2025-01-02") === nothing && p("2025-01-02 3:04:05") === nothing && p("2025-01-02 03:04:05.") === nothing
+    for s in ("2025-01-02T03:04:05", "2025-01-02 03:04:05.25", "2025-01-02 03:04", "2025-01-02 3:04:05", "2025-01-02",
+              "2010-10-12 15:29:22.063202", "2025-01-02T03:04:05Z", "2025-01-02 03:04:05+05:30")
+        old = something(Juango.parse_aware_datetime(s), Juango.todatetime(s), Juango.parse_db_datetime(s), s)
+        @test Juango.db_datetime_value(s) == old
+    end
+    # numbers: grouping from the right, the decimal part kept, a negative sign before the groups
+    @test Juango.number_format(1234567; grouping = true) == "1,234,567" && Juango.number_format(-1234.5; grouping = true) == "-1,234.5"
+    @test Juango.number_format(123; grouping = true) == "123" && Juango.number_format(-12; grouping = false) == "-12"
+    @test Juango.number_format(1234.5678; decimals = 2, grouping = true) == "1,234.57" && Juango.number_format(0.5) == "0.5"
+    @test tr("{{ n }} {{ m }}", Dict("n" => 1234, "m" => -7)) == "1234 -7"
+    @test Juango.is_format_name("DATE_FORMAT") && !Juango.is_format_name("Date_FORMAT") && !Juango.is_format_name("ABC")
+    @test Juango.lang_base("pt-BR") == "pt" && Juango.lang_base("zh_Hant") == "zh" && Juango.lang_base(:en) == "en"
+    # URL paths: the /s kept, the rest quoted as each segment is
+    @test Juango.quote_url_path("/a b/ü/x~y/") == "/a%20b/%C3%BC/x~y/" && Juango.quote_url_path("/plain/") == "/plain/"
+    @test Juango.path_quote("a/b") == "a%2Fb"
+    @test Juango.Admin.has_dunder(:author__name) && !Juango.Admin.has_dunder(:author_name) && !Juango.Admin.has_dunder(:_x)
+    @test Juango.Admin.admin_quote("a/b_c") == "a_2Fb_5Fc" && Juango.Admin.admin_quote("plain") == "plain"
+    # title: Python's, ASCII or not
+    @test tr("{{ s|title }}", Dict("s" => "hello wORLD 3rd o'neil")) == "Hello World 3rd O&#x27;Neil"
+    @test tr("{{ s|title }}", Dict("s" => "élan vital")) == "Élan Vital"
+    @test tr("{{ xs|join:\", \" }}", Dict("xs" => ["a", "<b>", Juango.SafeString("<i>")])) == "a, &lt;b&gt;, <i>"
+    # NamedTuple fields, and a missing one
+    @test tr("{{ t.a }}{{ t.b }}[{{ t.c }}]", Dict("t" => (a = 1, b = "x<"))) == "1x&lt;[]"
+    # cycles keep their own counters, and resetcycle still resets them
+    @test tr("{% for i in xs %}{% cycle 'a' 'b' %}{% cycle 'x' 'y' 'z' %}{% endfor %}", Dict("xs" => 1:4)) == "axbyazbx"
+    @test tr("{% for i in xs %}{% cycle 'a' 'b' as c %}{% if i == 2 %}{% resetcycle c %}{% endif %}{% endfor %}", Dict("xs" => 1:4)) == "abab"
+    # a loop's scope is reused for the next loop, and nothing of the last one is left in it
+    @test tr("{% for i in xs %}{{ i }}{% endfor %}|{% for j in ys %}{{ i }}{{ j }}{% endfor %}", Dict("xs" => 1:2, "ys" => 3:4)) == "12|34"
+    @test tr("{% for r in rows %}{% for c in r %}{{ forloop.parentloop.counter }}{{ c }}{% endfor %}{% endfor %}",
+             Dict("rows" => [[1, 2], [3]])) == "111223"
+end

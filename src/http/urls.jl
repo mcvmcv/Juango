@@ -863,7 +863,7 @@ Base.@nospecializeinfer function reverse_url_(@nospecialize(name), args::Vector{
                   replace(url, LANG_ALWAYS => lang * "/", LANG_OPTIONAL => lang == default_language() ? "" : lang * "/")
         end
         occursin(entry_check(e), url) || continue                         # (the whole pattern matches it)
-        url = join(path_quote.(split(url, '/')), '/')
+        url = quote_url_path(url)
         startswith(url, "//") && (url = "/%2F" * url[3:end])            # (not a scheme-relative URL: Django's escape_leading_slashes)
         sp = get_script_prefix()
         sp == "/" || (url = join(path_quote.(split(String(rstrip(sp, '/')), '/')), '/') * url)     # (under the script prefix)

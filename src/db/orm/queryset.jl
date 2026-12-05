@@ -1092,12 +1092,14 @@ Base.@nospecializeinfer function select_sql(@nospecialize(qs::QuerySet); columns
 end
 
 "Build a model from columns labelled `prefix*column` (as produced for `select_related`)."
-Base.@nospecializeinfer function from_prefixed_row(@nospecialize(T::Type), row::Dict{Symbol,Any}, prefix::String)
-    idkey, plan = prefixed_plan(T, prefix)
+Base.@nospecializeinfer from_prefixed_row(@nospecialize(T::Type), row::Dict{Symbol,Any}, prefix::String) =
+    from_prefixed_row(T, row, prefixed_plan(T, prefix))
+Base.@nospecializeinfer function from_prefixed_row(@nospecialize(T::Type), row::Dict{Symbol,Any},
+                                                   (idkey, plan)::Tuple{Symbol,Vector{Tuple{Field,Symbol,Symbol}}})
     id = get(row, idkey, nothing)
     id === nothing && return nothing
-    data = Dict{Symbol,Any}(:id => pk_value(T, id))
-    sizehint!(data, length(plan) + 1)
+    data = sizehint!(Dict{Symbol,Any}(), length(plan) + 1)
+    data[:id] = pk_value(T, id)
     for (f, key, att) in plan                    # inherited fields too (joined from the parent tables)
         v = get(row, key, NOTFOUND)
         v === NOTFOUND && continue               # deferred (only(:rel__field)): loaded on first access
@@ -1149,8 +1151,9 @@ Base.@nospecializeinfer function fetch_here(@nospecialize(qs::QuerySet))
     end
     if !isempty(related)
         isempty(objs) || foreach(r -> note_eager_load(T, r[1][1], :select_related), related)
+        rplans = [prefixed_plan(M, alias * "__") for (_, M, alias) in related]     # (once, not for each row)
         for (obj, row) in zip(objs, rows)
-            for (path, M, alias) in related
+            for (j, (path, M, alias)) in enumerate(related)
                 parent = obj
                 for s in path[1:end-1]
                     parent = get((getfield(parent, :_cache)::Dict{Symbol,Any}), s, nothing)
@@ -1158,7 +1161,7 @@ Base.@nospecializeinfer function fetch_here(@nospecialize(qs::QuerySet))
                     parent === nothing && break
                 end
                 parent === nothing && continue
-                r = from_prefixed_row(M, row, alias * "__")
+                r = from_prefixed_row(M, row, rplans[j])
                 r === nothing || set_instance_db!(r)            # (it belongs to the database it was read from)
                 pf = findfield(modelmeta(typeof(parent)), path[end])
                 if length(path) == 1 && is_filtered_relation(ann_get(qs.annotations, path[1]))

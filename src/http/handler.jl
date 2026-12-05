@@ -45,7 +45,22 @@ server through a DNS name it controls (DNS rebinding).
 """
 function host_allowed(req::Request)
     get(req.meta, :test_client, false) && return true
-    host = host_name(get_host(req))
+    # (the answer for each Host value, kept until the settings change: a request's Host is checked on every request)
+    raw = get_host(req)
+    known = HOST_ALLOWED_CACHE[]
+    r = get(known, raw, nothing)
+    r === nothing || return r
+    ok = host_allowed_uncached(raw)
+    length(known) < 64 && lock(HOST_ALLOWED_LOCK) do
+        new = copy(HOST_ALLOWED_CACHE[]); new[String(raw)] = ok; HOST_ALLOWED_CACHE[] = new
+    end
+    ok
+end
+const HOST_ALLOWED_CACHE = Ref(Dict{String,Bool}())
+const HOST_ALLOWED_LOCK = ReentrantLock()
+push!(SETTINGS_CHANGED_HOOKS, () -> lock(() -> (HOST_ALLOWED_CACHE[] = Dict{String,Bool}()), HOST_ALLOWED_LOCK))
+function host_allowed_uncached(raw::AbstractString)
+    host = host_name(raw)
     host === nothing && return false
     allowed_hosts = settings.ALLOWED_HOSTS
     settings.DEBUG && isempty(allowed_hosts) && (allowed_hosts = [".localhost", "127.0.0.1", "[::1]"])

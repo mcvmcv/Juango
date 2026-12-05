@@ -112,9 +112,11 @@ struct OnDeleteSet
 end
 SET(v) = OnDeleteSet(v)
 norm_on_delete(x::OnDeleteSet) = x
+const ON_DELETE_NAMES = (:CASCADE, :SET_NULL, :PROTECT, :RESTRICT, :SET_DEFAULT, :DO_NOTHING, :DB_CASCADE, :DB_SET_NULL, :DB_SET_DEFAULT)
 function norm_on_delete(x)
+    x isa Symbol && x in ON_DELETE_NAMES && return x         # (as written: no string made, for each field of each form)
     s = Symbol(uppercase(string(x)))
-    s in (:CASCADE, :SET_NULL, :PROTECT, :RESTRICT, :SET_DEFAULT, :DO_NOTHING, :DB_CASCADE, :DB_SET_NULL, :DB_SET_DEFAULT) ||
+    s in ON_DELETE_NAMES ||
         throw(ArgumentError("on_delete must be :CASCADE, :SET_NULL, :PROTECT, :RESTRICT, :SET_DEFAULT, :DO_NOTHING, :DB_CASCADE, :DB_SET_NULL, :DB_SET_DEFAULT or SET(...), not $(repr(x))"))
     s
 end

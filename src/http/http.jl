@@ -519,7 +519,11 @@ function parse_multipart_fields(req::Request)
 end
 
 "Case-insensitive request header lookup."
-header(req::Request, name::AbstractString, default = nothing) = get(req.headers, lowercase(name), default)
+function header(req::Request, name::AbstractString, default = nothing)
+    # (lowercased only when it has a capital: middleware asks for a dozen headers per request)
+    any(b -> UInt8('A') <= b <= UInt8('Z'), codeunits(name)) && (name = lowercase(name))
+    get(req.headers, name, default)
+end
 
 "Parse the request body as JSON."
 json_body(req::Request) = JSON.parse(String(copy(req.body)))

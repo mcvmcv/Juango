@@ -44,7 +44,12 @@ function join_filter(v, a, ae)
     for x in to_iterable(v)
         first || write(io, sep)
         first = false
-        write(io, ae ? conditional_escape(x) : str(x))
+        if ae                                  # (escaped into the buffer: no string made for each item)
+            h = __html__(x)
+            h === nothing ? escape_html(io, display_string(x)) : write(io, h)
+        else
+            write(io, str(x))
+        end
     end
     SafeString(String(take!(io)))
 end
@@ -81,7 +86,8 @@ function format_date(d, fmt::AbstractString)
     dt = todatetime(d)
     dt === nothing && return ""
     z = d isa PinnedTime ? d.z : d isa TimeZones.ZonedDateTime ? (get(task_local_storage(), :juango_localtime_off, false) ? d : localtime(d)) : nothing
-    tzz = z !== nothing ? z : d isa DateTime ? naive_zone(dt) : nothing        # (the time zone the characters use)
+    # (the time zone the characters use: looked up only for a format with a character that needs it)
+    tzz = z !== nothing ? z : d isa DateTime && any(in("TOZIr"), fmt) ? naive_zone(dt) : nothing
     if d isa Date
         esc0 = false
         for c in fmt

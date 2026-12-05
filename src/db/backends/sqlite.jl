@@ -31,18 +31,22 @@ function sqlite_run(db, sql, params, collect_rows::Bool)
     rows = Dict{Symbol,Any}[]
     try
         q = DBInterface.execute(stmt, params)
-        if collect_rows
-            for r in q
-                d = Dict{Symbol,Any}()
-                for n in propertynames(r)
-                    v = getproperty(r, n)
-                    d[n] = v === missing ? nothing : v
-                end
-                push!(rows, d)
-            end
-        end
+        collect_rows && sqlite_collect!(rows, q)
     finally
         DBInterface.close!(stmt)
+    end
+    rows
+end
+
+# (a function barrier: the query's type isn't known where it's made, and iterating it there boxed each row)
+function sqlite_collect!(rows::Vector{Dict{Symbol,Any}}, q::Q) where {Q}
+    for r in q
+        d = Dict{Symbol,Any}()
+        for n in propertynames(r)
+            v = getproperty(r, n)
+            d[n] = v === missing ? nothing : v
+        end
+        push!(rows, d)
     end
     rows
 end

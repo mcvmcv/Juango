@@ -209,9 +209,9 @@ function tag_resetcycle(p::Parser, t::Token)
     ResetCycleNode(length(bits) == 2 ? bits[2] : nothing)
 end
 function render!(io::IO, n::ResetCycleNode, ctx::Context)
-    counters = get!(Dict{UInt,Int}, ctx.render_ctx, :cycles)
+    counters = get!(IdDict{Any,Int}, ctx.render_ctx, :cycles)::IdDict{Any,Int}
     k = n.name === nothing ? get(ctx.render_ctx, :last_cycle, nothing) :
-        get(get(ctx.render_ctx, :cycle_names, Dict{String,UInt}()), n.name, nothing)
+        get(get(ctx.render_ctx, :cycle_names, Dict{String,Any}()), n.name, nothing)
     k === nothing || (counters[k] = 0)
     nothing
 end

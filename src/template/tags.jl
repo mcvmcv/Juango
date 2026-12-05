@@ -276,11 +276,24 @@ function run_for(io::IO, n::ForNode, ctx::Context, body, empty)
     parent = lookup(ctx, "forloop")
     len = length(items)
     loop = ForLoop(0, 0, 0, 0, false, false, len, parent === UNDEF ? nothing : parent)
-    with_scope(ctx) do
-        ctx["forloop"] = loop
+    scope = take_scope!(ctx)
+    push_scope!(ctx, scope)
+    try
+        scope["forloop"] = loop
         for_items(io, n, ctx, body, items, loop, len)
+    finally
+        pop_scope!(ctx)
+        give_scope!(ctx, scope)
     end
 end
+# A loop's scope is a Dict from this render's pool, emptied and put back when the loop ends: a list page runs a loop
+# for each row, and a new Dict's first entry allocates its tables.
+function take_scope!(ctx::Context)
+    pool = get(ctx.render_ctx, :scope_pool, nothing)
+    pool === nothing || isempty(pool) ? Dict{String,Any}() : pop!(pool::Vector{Dict{String,Any}})
+end
+give_scope!(ctx::Context, d::Dict{String,Any}) =
+    (empty!(d); push!(get!(Vector{Dict{String,Any}}, ctx.render_ctx, :scope_pool)::Vector{Dict{String,Any}}, d); nothing)
 # A function barrier: the loop is compiled for the items' type (usually Vector{Any}), not iterated
 # through dynamic dispatch, which boxed every step.
 function for_items(io::IO, n::ForNode, ctx::Context, body::F, items::V, loop::ForLoop, len::Int) where {F,V}
@@ -631,7 +644,7 @@ end
 
 # --- cycle / firstof / now --------------------------------------------------------------
 
-struct CycleNode <: Node
+mutable struct CycleNode <: Node        # (mutable: a key of the render's counters, not boxed for each use)
     values::Vector{FilterExpr}
     asvar::Union{Nothing,String}
     silent::Bool
@@ -671,12 +684,12 @@ function set_upward!(ctx::Context, k::String, v)
     ctx.stack[1][k] = v
 end
 function render!(io::IO, n::CycleNode, ctx::Context)
-    counters = get!(Dict{UInt,Int}, ctx.render_ctx, :cycles)
-    k = objectid(n)
-    ctx.render_ctx[:last_cycle] = k                                   # for {% resetcycle %}
-    n.asvar === nothing || (get!(Dict{String,UInt}, ctx.render_ctx, :cycle_names)[n.asvar] = k)
-    i = get(counters, k, 0)
-    counters[k] = i + 1
+    # (keyed by the node itself: a key made per row would be boxed into these Dicts)
+    counters = get!(IdDict{Any,Int}, ctx.render_ctx, :cycles)::IdDict{Any,Int}
+    ctx.render_ctx[:last_cycle] = n                                   # for {% resetcycle %}
+    n.asvar === nothing || (get!(Dict{String,Any}, ctx.render_ctx, :cycle_names)[n.asvar] = n)
+    i = get(counters, n, 0)
+    counters[n] = i + 1
     v = eval_fe(n.values[mod(i, length(n.values))+1], ctx)
     n.asvar === nothing || set_upward!(ctx, n.asvar, v)
     n.silent || write(io, ctx.autoescape ? conditional_escape(v) : display_string(v))

@@ -220,13 +220,16 @@ end
 
 urlquote(s) = URIs.escapeuri(string(s))
 "Escape a URL path segment as Django's `reverse` does: RFC 3986 sub-delimiters, `:`, `@` and `~` stay as they are."
-function path_quote(s::AbstractString)
-    safe(c) = isascii(c) && (isletter(c) || isdigit(c) || c in "-._~!\$&'()*+,;=:@")
-    all(safe, s) && return String(s)
+path_quote(s::AbstractString) = quote_bytes(s, false)
+"A URL path quoted as `path_quote` quotes each of its segments, the `/`s kept (a string as it is when nothing needs it)."
+quote_url_path(s::AbstractString) = quote_bytes(s, true)
+path_safe_byte(b::UInt8, slash::Bool) = (UInt8('a') <= b <= UInt8('z')) || (UInt8('A') <= b <= UInt8('Z')) || (UInt8('0') <= b <= UInt8('9')) ||
+    b in codeunits("-._~!\$&'()*+,;=:@") || (slash && b == UInt8('/'))
+function quote_bytes(s::AbstractString, slash::Bool)
+    all(b -> path_safe_byte(b, slash), codeunits(s)) && return String(s)
     io = IOBuffer()
     for b in codeunits(s)
-        c = Char(b)
-        b < 0x80 && safe(c) ? write(io, b) : print(io, '%', uppercase(string(b; base = 16, pad = 2)))
+        path_safe_byte(b, slash) ? write(io, b) : print(io, '%', uppercase(string(b; base = 16, pad = 2)))
     end
     String(take!(io))
 end
@@ -422,12 +425,8 @@ end
 
 "`Vector{Any}` with `v`'s elements, compiled once for every element type."
 Base.@nospecializeinfer function any_vector(@nospecialize(v::AbstractVector))
-    out = Vector{Any}(undef, length(v))
-    i = 0
-    for x in v
-        out[i += 1] = x
-    end
-    out
+    # (one call, compiled for v's type: iterating a vector of unknown type here boxed each step's (item, state) tuple)
+    copyto!(Vector{Any}(undef, length(v)), v)
 end
 
 # --- debug toolbar recording (contrib/debugtoolbar.jl) ------------------------------------------

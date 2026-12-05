@@ -181,7 +181,7 @@ function Variable(parts::AbstractVector{<:AbstractString})
     syms = Symbol[Symbol(p) for p in ps]
     Variable(ps, syms, Any[Val(s) for s in syms], Int[all(isdigit, p) && !isempty(p) ? parse(Int, p) + 1 : -1 for p in ps])
 end
-struct FilterExpr
+mutable struct FilterExpr      # (mutable: held by reference in nodes' vectors, not copied out and boxed on each render)
     base::Union{Literal,Variable}
     filters::Vector{Tuple{TemplateFilter,Any}}   # (filter, nothing | Literal | Variable)
 end
@@ -377,6 +377,8 @@ Base.@nospecializeinfer function getattr_other(@nospecialize(obj), part::Abstrac
             return idx <= length(rows) ? rows[idx] : UNDEF
         end
     end
+    # (a NamedTuple's field read from the boxed tuple: its own getproperty, specialized, would box a copy each time)
+    obj isa NamedTuple && return hasfield(typeof(obj), sym) ? getfield(obj, sym) : UNDEF
     if !(obj isa AbstractDict) && hasproperty(obj, sym)
         return getproperty(obj, sym)
     end

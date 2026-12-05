@@ -65,7 +65,7 @@ configure!(
 Juango.register_command!("seed", "The benchmark data: 20 authors, 1000 posts, superuser admin / admin-pass", function (args)
     exists(objects(Post)) && return println("Already seeded.")
     atomic() do
-        create_superuser("admin", "admin-pass"; email = "admin@example.com")
+        create_superuser("admin", "admin@example.com", "admin-pass")
         bulk_create([Author(name = "Author $i", email = "author$i@example.com") for i in 1:20])
         authors = collect(order_by(objects(Author), "id"))
         t0 = DateTime(2025, 1, 1)
