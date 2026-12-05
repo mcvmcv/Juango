@@ -3522,7 +3522,7 @@ end
   port_block() do
     # test_inline_formsets_with_wrong_fk_name (#23451)
     @test (try inlineformset_factory(MfsAuthor, MfsBook; fields = "__all__", fk = :title); "" catch e; e isa ArgumentError ? e.msg : rethrow() end) ==
-          "fk_name 'title' is not a ForeignKey to 'MfsAuthor'."
+          "fk_name 'title' is not a ForeignKey to 'project.MfsAuthor'."
     # test_unique_true_enforces_max_num_one: a unique foreign key has at most one row
     place = create(MfsPlace; name = "Giordanos", city = "Chicago")
     FormSet = inlineformset_factory(MfsPlace, MfsLocation; can_delete = false, fields = "__all__")
@@ -3898,9 +3898,9 @@ end
     @test inlineformset_factory(IfsParent, IfsChild; exclude = [:school], fk = :mother) isa Function
     @test inlineformset_factory(IfsParent, IfsChild; exclude = (:school,), fk = :mother) isa Function
     msg(f) = try f(); "" catch e; e isa ArgumentError ? e.msg : rethrow() end
-    @test startswith(msg(() -> inlineformset_factory(IfsParent, IfsChild)), "'IfsChild' has more than one ForeignKey to 'IfsParent'.")
-    @test msg(() -> inlineformset_factory(IfsParent, IfsChild; fk = :school)) == "fk_name 'school' is not a ForeignKey to 'IfsParent'."
-    @test msg(() -> inlineformset_factory(IfsParent, IfsChild; fk = :test)) == "'IfsChild' has no field named 'test'."
+    @test startswith(msg(() -> inlineformset_factory(IfsParent, IfsChild)), "'project.IfsChild' has more than one ForeignKey to 'project.IfsParent'.")
+    @test msg(() -> inlineformset_factory(IfsParent, IfsChild; fk = :school)) == "fk_name 'school' is not a ForeignKey to 'project.IfsParent'."
+    @test msg(() -> inlineformset_factory(IfsParent, IfsChild; fk = :test)) == "'project.IfsChild' has no field named 'test'."
     # (test_zero_primary_key: an automatic key of 0)
     # test_unsaved_fk_validate_unique: rows of an unsaved parent still mustn't repeat each other
     PoemFormSet = inlineformset_factory(IfsPoet, IfsPoem; fields = [:name])

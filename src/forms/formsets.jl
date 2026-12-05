@@ -424,12 +424,12 @@ function inlineformset_factory(P::Type, T::Type; fk = nothing, fields = nothing,
                                edit_only::Bool = false, absolute_max = nothing, can_delete_extra::Bool = true)
     if fk !== nothing         # (Django's messages)
         g = findfield(modelmeta(T), Symbol(fk))
-        g === nothing && throw(ArgumentError("'$(nameof(T))' has no field named '$fk'."))
-        (g.kind !== :fk || !(P in lineage(related_model(g)))) && throw(ArgumentError("fk_name '$fk' is not a ForeignKey to '$(nameof(P))'."))
+        g === nothing && throw(ArgumentError("'$(model_label(T))' has no field named '$fk'."))
+        (g.kind !== :fk || !(P in lineage(related_model(g)))) && throw(ArgumentError("fk_name '$fk' is not a ForeignKey to '$(model_label(P))'."))
     end
     fks = [f for f in all_fields(T) if f.kind === :fk && P in lineage(related_model(f)) && (fk === nothing || f.name === Symbol(fk))]
-    isempty(fks) && throw(ArgumentError("'$(nameof(T))' has no ForeignKey to '$(nameof(P))'."))
-    length(fks) > 1 && throw(ArgumentError("'$(nameof(T))' has more than one ForeignKey to '$(nameof(P))'. You must specify a 'fk_name' attribute."))
+    isempty(fks) && throw(ArgumentError("'$(model_label(T))' has no ForeignKey to '$(model_label(P))'."))
+    length(fks) > 1 && throw(ArgumentError("'$(model_label(T))' has more than one ForeignKey to '$(model_label(P))'. You must specify a 'fk_name' attribute."))
     fkf = only(fks)
     (fkf.unique || fkf.one_to_one) && (max_num = 1)        # (one child at most, as Django's)
     excl = vcat(Symbol.(collect(exclude)), [fkf.name])

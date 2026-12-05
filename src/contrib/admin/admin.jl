@@ -2831,6 +2831,22 @@ model_label(T) = modelmeta(T).app * "." * string(nameof(T))
 missing_field(ma, option, field, T = ma.model) =
     "The value of '$option' refers to '$field', which is not a field of '$(model_label(T))'."
 dups(xs) = length(unique(xs)) != length(xs)
+"The values `xs` has more than once, in the order they first appear (Django's Counter of them)."
+duplicated(xs) = [x for x in unique(xs) if count(==(x), xs) > 1]
+remove_dups_hint(xs) = "Remove duplicates of " * join(["'$x'" for x in xs], ", ") * "."
+"Whether an instance of `T` answers `obj.n`: a field, a relation, a property, or a computed attribute (`Juango.tattr(::T, ::Val{:n})`)."
+function model_attr(@nospecialize(T), n)
+    s = Symbol(n)
+    s in Juango.property_set(T) && return true
+    which(Juango.tattr, Tuple{T,Val{s}}) !== which(Juango.tattr, Tuple{Model,Val})
+end
+"E035: the read-only names that aren't a field or an attribute of `T` (an admin's or an inline's)."
+function readonly_errors!(err, names, T, who)
+    for (i, n) in enumerate(names)
+        admin_field(T, n) === nothing && related_column_field(T, n) === nothing && !model_attr(T, n) &&
+            err("The value of 'readonly_fields[$(i-1)]' refers to '$n', which is not a callable, an attribute of '$who', or an attribute of '$(model_label(T))'.", "admin.E035")
+    end
+end
 
 """
     Admin.check_admin(ma) -> Vector{CheckMessage}
@@ -2842,7 +2858,7 @@ aren't fields of the model, or the wrong kind of field for the option, duplicate
 Base.@nospecializeinfer function check_admin(ma::ModelAdmin)
     T = ma.model
     out = Juango.CheckMessage[]
-    err(msg, id) = push!(out, Juango.CheckMessage(:error, admin_label(ma) * ": " * msg; id = id))
+    err(msg, id; hint = nothing) = push!(out, Juango.CheckMessage(:error, admin_label(ma) * ": " * msg; id = id, hint = hint))
     # raw_id_fields (E002, E003)
     for (i, n) in enumerate(ma.raw_id_fields)
         f = admin_field(T, n)
@@ -2851,20 +2867,23 @@ Base.@nospecializeinfer function check_admin(ma::ModelAdmin)
     end
     # fields and fieldsets (E005, E006, E012, E013)
     ma.fields !== nothing && !isempty(ma.fieldsets) && err("Both 'fieldsets' and 'fields' are specified.", "admin.E005")
-    ma.fields !== nothing && dups(ma.fields) && err("The value of 'fields' contains duplicate field(s).", "admin.E006")
+    ma.fields !== nothing && dups(ma.fields) &&
+        err("The value of 'fields' contains duplicate field(s).", "admin.E006"; hint = remove_dups_hint(duplicated(ma.fields)))
     seen = Symbol[]
     for (i, (_, names)) in enumerate(ma.fieldsets)
-        any(n -> n in seen, names) || dups(names) ? err("There are duplicate field(s) in 'fieldsets[$(i-1)][1]'.", "admin.E012") : nothing
+        # (as Django's: the fields seen so far more than once, that this fieldset has)
         append!(seen, names)
+        d = [n for n in duplicated(seen) if n in names]
+        isempty(d) || err("There are duplicate field(s) in 'fieldsets[$(i-1)][1]'.", "admin.E012"; hint = remove_dups_hint(d))
     end
     m2m_through(n) = (f = findfirst_m2m(modelmeta(T), Symbol(n)); f !== nothing && f.through !== nothing && !(Juango.through_model(f) <: Juango.AutoThrough))
     for (label, names) in vcat(ma.fields === nothing ? Pair{String,Vector{Symbol}}[] : ["fields" => ma.fields],
-                               ["fieldsets[$(i-1)][1]['fields']" => last(fs) for (i, fs) in enumerate(ma.fieldsets)])
+                               ["fieldsets[$(i-1)][1][\"fields\"]" => last(fs) for (i, fs) in enumerate(ma.fieldsets)])
         for n in names
             m2m_through(n) && err("The value of '$label' cannot include the ManyToManyField '$n', because that field manually specifies a relationship model.", "admin.E013")
         end
     end
-    dups(ma.exclude) && err("The value of 'exclude' contains duplicate field(s).", "admin.E015")
+    dups(ma.exclude) && err("The value of 'exclude' contains duplicate field(s).", "admin.E015"; hint = remove_dups_hint(duplicated(ma.exclude)))
     # filter_horizontal / filter_vertical (E019, E020, E013)
     for opt in (:filter_vertical, :filter_horizontal), (i, n) in enumerate(option(ma, opt, Symbol[]))
         f = admin_field(T, n)
@@ -2927,12 +2946,17 @@ Base.@nospecializeinfer function check_admin(ma::ModelAdmin)
     md = option(ma, :delete_confirmation_max_display)
     md === nothing || (md isa Integer && !(md isa Bool) && md >= 0) ||
         err("The value of 'delete_confirmation_max_display' must be a non-negative integer or None.", "admin.E041")
-    # list_display (E109), list_display_links (E111)
+    # readonly_fields (E035)
+    readonly_errors!(err, ma.readonly_fields, T, "ModelAdmin")
+    # list_display (E108, E109), list_display_links (E111)
     for (i, c) in enumerate(ma.list_display)
         c isa Union{Symbol,AbstractString} || continue
         f = admin_field(T, c)
         f !== nothing && f.kind === :m2m &&
             err("The value of 'list_display[$(i-1)]' must not be a many-to-many field or a reverse foreign key.", "admin.E109")
+        # (not with a `queryset` option: its annotations are names too, which only a query would show)
+        f === nothing && Symbol(c) !== :__str__ && ma.queryset === nothing && related_column_field(T, c) === nothing && !model_attr(T, c) &&
+            err("The value of 'list_display[$(i-1)]' refers to '$c', which is not a callable or attribute of 'ModelAdmin', or an attribute, method, or field on '$(model_label(T))'.", "admin.E108")
     end
     links = option(ma, :list_display_links)
     if links !== nothing
@@ -2954,7 +2978,9 @@ Base.@nospecializeinfer function check_admin(ma::ModelAdmin)
     for (i, n) in enumerate(ma.list_editable)
         f = admin_field(T, n)
         label = "list_editable[$(i-1)]"
-        if f === nothing
+        if f === nothing && Symbol(n) === :id && !Juango.is_composite(T)      # (the automatic key: a field, not an editable one)
+            err("The value of '$label' refers to 'id', which is not editable through the admin.", "admin.E125")
+        elseif f === nothing
             err(missing_field(ma, label, n), "admin.E121")
         elseif !(n in ld)
             err("The value of '$label' refers to '$n', which is not contained in 'list_display'.", "admin.E122")
@@ -2979,8 +3005,21 @@ Base.@nospecializeinfer function check_admin(ma::ModelAdmin)
     end
     # inlines (E201, E202)
     for ia in ma.inlines
-        ilabel = "<$(ia.style === :tabular ? "TabularInline" : "StackedInline") $(admin_key(ia.model))>"
+        iname = ia.style === :tabular ? "TabularInline" : "StackedInline"
+        ilabel = "<$iname $(admin_key(ia.model))>"
+        ierr(msg, id) = push!(out, Juango.CheckMessage(:error, ilabel * ": " * msg; id = id))
+        readonly_errors!(ierr, inline_option(ia, :readonly_fields, Symbol[]), ia.model, iname)
         if (gen = inline_option(ia, :generic)) !== nothing            # (a generic inline: its content type field, as Django's GenericInlineModelAdminChecks)
+            M = ia.model
+            if isempty(Juango.generic_fks(M))
+                ierr("'$(model_label(M))' has no GenericForeignKey.", "admin.E301"); continue
+            elseif admin_field(M, gen[1]) === nothing
+                ierr("'ct_field' references '$(gen[1])', which is not a field on '$(model_label(M))'.", "admin.E302"); continue
+            elseif admin_field(M, gen[2]) === nothing
+                ierr("'ct_fk_field' references '$(gen[2])', which is not a field on '$(model_label(M))'.", "admin.E303"); continue
+            elseif !any(g -> Tuple(Symbol.(g.related)) == (Symbol(gen[1]), Symbol(gen[2])), Juango.generic_fks(M))
+                ierr("'$(model_label(M))' has no GenericForeignKey using content type field '$(gen[1])' and object ID field '$(gen[2])'.", "admin.E304"); continue
+            end
             try
                 Juango.generic_inlineformset_factory(ia.model; ct_field = gen[1], fk_field = gen[2])
             catch e
@@ -3015,10 +3054,46 @@ function admin_path_field(T, p::AbstractString)
     f
 end
 
+"""
+    Admin.check_dependencies() -> Vector{CheckMessage}
+
+What the admin needs from the settings (Django's `admin.checks.check_dependencies`): the contenttypes, auth and
+messages apps (admin.E401, E405, E406); Juango's template engine (E403), with `cp_auth` among its context processors
+while `ModelBackend` authenticates (E402) and `cp_messages` (E404), as the admin's pages show `user` and `messages`;
+`AuthenticationMiddleware` (E408), `SessionMiddleware` (E410) and, for the cookie message storages, `MessageMiddleware`
+(E409). (Django's W411, `request` for the navigation sidebar: Juango's admin has no sidebar that needs it.)
+"""
+function check_dependencies()
+    out = Juango.CheckMessage[]
+    err(msg, id; hint = nothing) = push!(out, Juango.CheckMessage(:error, msg; id = id, hint = hint))
+    for (app, id) in (("contenttypes", "admin.E401"), ("auth", "admin.E405"), ("messages", "admin.E406"))
+        Juango.is_installed(app) || err("'juango.$app' must be in INSTALLED_APPS in order to use the admin application.", id)
+    end
+    i = findfirst(e -> e isa Juango.JuangoTemplates, Juango.template_engines())
+    if i === nothing
+        err("A 'Juango.JuangoTemplates' instance must be configured in TEMPLATES in order to use the admin application.", "admin.E403")
+    else
+        cps = something(Juango.template_engines()[i].context_processors, Juango.settings.CONTEXT_PROCESSORS)
+        any(b -> b isa Juango.ModelBackend, get(Juango.settings, :AUTHENTICATION_BACKENDS, Any[Juango.ModelBackend()])) && !(Juango.cp_auth in cps) &&
+            err("'cp_auth' must be enabled in the template engine's context processors (CONTEXT_PROCESSORS) if using the default auth backend in order to use the admin application.", "admin.E402")
+        Juango.cp_messages in cps ||
+            err("'cp_messages' must be enabled in the template engine's context processors (CONTEXT_PROCESSORS) in order to use the admin application.", "admin.E404")
+    end
+    mw = collect(Any, get(Juango.settings, :MIDDLEWARE, Any[]))
+    Juango.AuthenticationMiddleware in mw ||
+        err("'AuthenticationMiddleware' must be in MIDDLEWARE in order to use the admin application.", "admin.E408")
+    Juango.storage_kind() === :session || Juango.MessageMiddleware in mw ||
+        err("'MessageMiddleware' must be in MIDDLEWARE in order to use the admin application (MESSAGE_STORAGE = :$(Juango.storage_kind())).", "admin.E409")
+    Juango.SessionMiddleware in mw ||
+        err("'SessionMiddleware' must be in MIDDLEWARE in order to use the admin application.", "admin.E410";
+            hint = "Insert 'SessionMiddleware' before 'AuthenticationMiddleware'.")
+    out
+end
+
 "Every problem in the mounted admin sites' ModelAdmins (`manage.jl check`, tag `admin`)."
 admin_check_issues() = reduce(vcat, (check_admin(ma) for st in unique(vcat([site], CHECKED_SITES)) for ma in values(st.registry));
                               init = Juango.CheckMessage[])
-Juango.register_check!(() -> Juango.is_installed("admin") ? admin_check_issues() : Juango.CheckMessage[]; tags = [:admin])
+Juango.register_check!(() -> Juango.is_installed("admin") ? vcat(check_dependencies(), admin_check_issues()) : Juango.CheckMessage[]; tags = [:admin])
 
 push!(Juango.SETTINGS_CHANGED_HOOKS, user_admin_setting_hook)
 

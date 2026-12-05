@@ -155,9 +155,9 @@ const DAC = "project.DacValidation"
     # FkNameCheckTests, InlinesCheckTests
     @test dac_valid(; inlines = [Admin.TabularInline(DacInline)])
     @test dac(; inlines = [Admin.TabularInline(DacTwoKeys)]) == [("admin.E202",
-          "<TabularInline project.dactwokeys>: 'DacTwoKeys' has more than one ForeignKey to 'DacValidation'. You must specify a 'fk_name' attribute.")]
+          "<TabularInline project.dactwokeys>: 'project.DacTwoKeys' has more than one ForeignKey to 'project.DacValidation'. You must specify a 'fk_name' attribute.")]
     @test dac(; inlines = [Admin.TabularInline(DacInline; fk = :nope)]) ==
-          [("admin.E202", "<TabularInline project.dacinline>: 'DacInline' has no field named 'nope'.")]
+          [("admin.E202", "<TabularInline project.dacinline>: 'project.DacInline' has no field named 'nope'.")]
     @test dac_valid(; inlines = [Admin.TabularInline(DacTwoKeys; fk = :one)])
     @test dac(; inlines = [Admin.TabularInline(DacInline; exclude = [:parent])]) ==                     # (ExcludeCheckTests, admin.E201)
           [("admin.E201", "<TabularInline project.dacinline>: Cannot exclude the field 'parent', because it is the foreign key to the parent model '$DAC'.")]
@@ -172,6 +172,169 @@ const DAC = "project.DacValidation"
         filter!(s -> s !== DAC_SITE, Admin.CHECKED_SITES)
     end
     # not translated: the type checks (E001, E004, E007-E011, E014, E016-E018, E021, E024-E026, E029, E031, E034, E101-E107,
-    # E110, E112-E115, E117-E120, E126, E203-E206: Juango's options are typed), E035/E108 (Juango's list_display
-    # and readonly_fields may name any property of the object), the delete_confirmation_max_display and formset checks
+    # E110, E112-E115, E117-E120, E126, E203-E206: Juango's options are typed), the delete_confirmation_max_display and
+    # formset checks. (E035 and E108 are in admin_checks' tests below.)
+end
+
+# --- tests/admin_checks/tests.py: the admin's dependencies on the settings, and more ModelAdmin and inline checks -------
+
+@model struct DckAlbum
+    title = CharField(max_length = 150)
+    Meta(table = "dck_album")
+end
+@model struct DckSong
+    title = CharField(max_length = 150)
+    album = ForeignKey(DckAlbum; on_delete = :CASCADE)
+    original_release = DateField(editable = false)
+    Meta(table = "dck_song", ordering = ["title"])
+end
+Juango.tattr(::DckSong, ::Val{:readonly_method_on_model}) = nothing      # (a computed attribute: Django's model method)
+@model struct DckTwoAlbumFKAndAnE
+    album1 = ForeignKey(DckAlbum; on_delete = :CASCADE, related_name = :album1_set)
+    album2 = ForeignKey(DckAlbum; on_delete = :CASCADE, related_name = :album2_set)
+    e = CharField(max_length = 1)
+    Meta(table = "dck_two_album_fk_and_an_e")
+end
+@model struct DckAuthor
+    name = CharField(max_length = 100)
+    Meta(table = "dck_author")
+end
+@model struct DckBook
+    name = CharField(max_length = 100)
+    subtitle = CharField(max_length = 100)
+    price = FloatField()
+    authors = ManyToManyField(:DckAuthor; through = :DckAuthorsBooks)
+    Meta(table = "dck_book")
+end
+@model struct DckAuthorsBooks
+    author = ForeignKey(DckAuthor; on_delete = :CASCADE)
+    book = ForeignKey(DckBook; on_delete = :CASCADE)
+    featured = BooleanField()
+    Meta(table = "dck_authors_books")
+end
+@model struct DckState
+    name = CharField(max_length = 15)
+    Meta(table = "dck_state")
+end
+@model struct DckCity
+    state = ForeignKey(DckState; on_delete = :CASCADE)
+    Meta(table = "dck_city")
+end
+@model struct DckInfluence
+    name = TextField()
+    content_type = ForeignKey(ContentType; on_delete = :CASCADE)
+    object_id = PositiveIntegerField()
+    content_object = GenericForeignKey()
+    Meta(table = "dck_influence")
+end
+
+"A ModelAdmin's (or its inlines') problems as (id, message, hint), the `<ModelAdmin ...>: ` / `<TabularInline ...>: ` taken off."
+function dck(T; kw...)
+    Admin.register!(T; site = DAC_SITE, kw...)
+    [(m.id, replace(m.msg, r"^<[^>]*>: " => ""), m.hint) for m in Admin.check_admin(DAC_SITE.registry[Admin.admin_key(T)])]
+end
+dck_valid(T; kw...) = (r = dck(T; kw...); isempty(r) ? true : (println(r); false))
+dck_invalid(msg, id, T; hint = nothing, kw...) = (r = dck(T; kw...); r == [(id, msg, hint)] ? true : (println(r); false))
+dep_ids() = [m.id for m in Admin.check_dependencies()]
+
+@testset "django admin_checks" begin
+    # SystemChecksTestCase. (test_checks_are_performed, test_custom_adminsite, test_allows_checks_relying_on_other_modeladmins:
+    # a ModelAdmin subclass's own check(); Juango's are functions given to register_check!.)
+    @test isempty(Admin.check_dependencies())                                     # (the test project's settings)
+    override_settings(INSTALLED_APPS = Any["juango.admin"]) do                    # test_apps_dependencies
+        @test dep_ids() == ["admin.E401", "admin.E405", "admin.E406"]
+        @test Admin.check_dependencies()[1].msg == "'juango.contenttypes' must be in INSTALLED_APPS in order to use the admin application."
+    end
+    override_settings(TEMPLATES = Any[]) do                                       # test_no_template_engines
+        @test dep_ids() == ["admin.E403"]
+    end
+    override_settings(TEMPLATES = Any[Juango.JuangoTemplates(context_processors = Any[])]) do    # test_context_processor_dependencies
+        # (Django's W411 too: 'request' for the navigation sidebar, which Juango's admin doesn't have)
+        @test dep_ids() == ["admin.E402", "admin.E404"]
+        override_settings(AUTHENTICATION_BACKENDS = Any[]) do                     # (only with ModelBackend)
+            @test dep_ids() == ["admin.E404"]
+        end
+    end
+    # test_several_templates_backends: another engine first is passed over
+    override_settings(TEMPLATES = Any[(backend = :strings,), Juango.JuangoTemplates(context_processors = Any[Juango.cp_request, Juango.cp_auth, Juango.cp_messages])]) do
+        @test isempty(Admin.check_dependencies())
+    end
+    override_settings(MIDDLEWARE = Any[]) do                                      # test_middleware_dependencies
+        ms = Admin.check_dependencies()
+        @test [m.id for m in ms] == ["admin.E408", "admin.E410"]                  # (E409 only for the cookie message storages)
+        @test ms[2].hint == "Insert 'SessionMiddleware' before 'AuthenticationMiddleware'."
+        override_settings(MESSAGE_STORAGE = :cookie) do
+            @test dep_ids() == ["admin.E408", "admin.E409", "admin.E410"]
+        end
+    end
+    # (test_middleware_subclasses, test_admin_check_ignores_import_error_in_middleware: Python's classes and imports)
+    SONG, ALBUM, BOOK, INFL = "project.DckSong", "project.DckAlbum", "project.DckBook", "project.DckInfluence"
+    # test_field_name_not_in_list_display, test_list_editable_missing_field: register! refuses a list_editable name that isn't
+    # in list_display at once (Django's E122 at the next check; E121 then comes with E122, as list_display has it or not)
+    @test_throws "list_editable field 'original_release' must also be in list_display" dck(DckSong; list_editable = [:original_release])
+    @test dck(DckSong; list_display = [:title, :test], list_editable = (:test,)) ==
+          [("admin.E108", "The value of 'list_display[1]' refers to 'test', which is not a callable or attribute of 'ModelAdmin', or an attribute, method, or field on '$SONG'.", nothing),
+           ("admin.E121", "The value of 'list_editable[0]' refers to 'test', which is not a field of '$SONG'.", nothing)]
+    @test dck_invalid("The value of 'list_editable[0]' refers to 'original_release', which is not editable through the admin.",
+                      "admin.E125", DckSong; readonly_fields = [:original_release], list_display = [:pk, :original_release],
+                      list_editable = [:original_release], fieldsets = ["" => [:title, :original_release]])  # test_readonly_and_editable
+    @test dck_invalid("The value of 'list_editable[0]' refers to 'id', which is not editable through the admin.", "admin.E125",
+                      DckSong; list_display = [:title, :id], list_editable = [:id])                         # test_pk_not_editable
+    @test dck_valid(DckSong; list_display = [:pk, :title], list_editable = [:title],
+                    fieldsets = ["" => [:title, :original_release]])                                       # test_editable
+    @test dck_valid(DckSong; fields = [:title])                                   # test_custom_modelforms_with_fields_fieldsets
+    @test dck_valid(DckSong; fields = [:title, :extra_data])                      # test_non_model_fields (a form's own field)
+    @test dck_valid(DckSong; fields = [:extra_data, :title])                      # test_non_model_first_field
+    @test dck_invalid("The value of 'exclude' contains duplicate field(s).", "admin.E015", DckBook; exclude = (:name, :name),
+                      hint = "Remove duplicates of 'name'.")                                               # test_exclude_duplicate_values
+    @test dck_invalid("Cannot exclude the field 'album', because it is the foreign key to the parent model '$ALBUM'.", "admin.E201",
+                      DckAlbum; inlines = [Admin.StackedInline(DckSong; exclude = [:album])])               # test_exclude_inline_model_admin
+    # generic inlines (GenericInlineModelAdminChecks)
+    @test dck_valid(DckSong; inlines = [Admin.GenericStackedInline(DckInfluence)])                         # test_valid_generic_inline_model_admin
+    @test dck_invalid("'$BOOK' has no GenericForeignKey.", "admin.E301", DckSong;
+                      inlines = [Admin.GenericStackedInline(DckBook)])                                     # test_generic_inline_model_admin_non_generic_model
+    @test dck_invalid("'ct_field' references 'nonexistent', which is not a field on '$INFL'.", "admin.E302", DckSong;
+                      inlines = [Admin.GenericStackedInline(DckInfluence; ct_field = :nonexistent)])       # test_generic_inline_model_admin_bad_ct_field
+    @test dck_invalid("'ct_fk_field' references 'nonexistent', which is not a field on '$INFL'.", "admin.E303", DckSong;
+                      inlines = [Admin.GenericStackedInline(DckInfluence; ct_fk_field = :nonexistent)])    # test_generic_inline_model_admin_bad_fk_field
+    @test dck_invalid("'$INFL' has no GenericForeignKey using content type field 'name' and object ID field 'object_id'.", "admin.E304",
+                      DckSong; inlines = [Admin.GenericStackedInline(DckInfluence; ct_field = :name)])     # test_generic_inline_model_admin_non_gfk_ct_field
+    @test dck_invalid("'$INFL' has no GenericForeignKey using content type field 'content_type' and object ID field 'name'.", "admin.E304",
+                      DckSong; inlines = [Admin.GenericStackedInline(DckInfluence; ct_fk_field = :name)])  # test_generic_inline_model_admin_non_gfk_fk_field
+    @test dck_invalid("The value of 'raw_id_fields[0]' refers to 'nonexistent', which is not a field of '$ALBUM'.", "admin.E002",
+                      DckAlbum; raw_id_fields = (:nonexistent,))                                           # test_app_label_in_admin_checks
+    @test dck_valid(DckAlbum; inlines = [Admin.TabularInline(DckTwoAlbumFKAndAnE; exclude = (:e,), fk = :album1)])     # test_fk_exclusion
+    @test dck_invalid("'project.DckTwoAlbumFKAndAnE' has more than one ForeignKey to '$ALBUM'. You must specify a 'fk_name' attribute.",
+                      "admin.E202", DckAlbum; inlines = [Admin.TabularInline(DckTwoAlbumFKAndAnE)])        # test_inline_self_check
+    @test dck_valid(DckAlbum; inlines = [Admin.TabularInline(DckTwoAlbumFKAndAnE; fk = :album1)])          # test_inline_with_specified
+    @test dck_valid(DckState; inlines = [Admin.TabularInline(DckCity)])                                    # test_inlines_property
+    # readonly_fields (E035). (test_readonly_on_method, _on_modeladmin, _dynamic_attribute_on_modeladmin, test_readonly_lambda:
+    # Juango's readonly_fields are names, of the model's fields and attributes.)
+    @test dck_valid(DckSong; readonly_fields = (:title,))                                                  # test_readonly
+    @test dck_valid(DckSong; readonly_fields = (:readonly_method_on_model,))                               # test_readonly_method_on_model
+    @test dck_valid(DckSong; readonly_fields = (:album__title, :pk))
+    @test dck_invalid("The value of 'readonly_fields[1]' refers to 'nonexistent', which is not a callable, an attribute of 'ModelAdmin', or an attribute of '$SONG'.",
+                      "admin.E035", DckSong; readonly_fields = (:title, :nonexistent))                     # test_nonexistent_field
+    @test dck_invalid("The value of 'readonly_fields[0]' refers to 'i_dont_exist', which is not a callable, an attribute of 'TabularInline', or an attribute of 'project.DckCity'.",
+                      "admin.E035", DckState; inlines = [Admin.TabularInline(DckCity; readonly_fields = [:i_dont_exist])])   # test_nonexistent_field_on_inline
+    @test dck_invalid("The value of 'fields' cannot include the ManyToManyField 'authors', because that field manually specifies a relationship model.",
+                      "admin.E013", DckBook; fields = [:authors])                                          # test_graceful_m2m_fail
+    @test dck_invalid("The value of 'fieldsets[1][1][\"fields\"]' cannot include the ManyToManyField 'authors', because that field manually specifies a relationship model.",
+                      "admin.E013", DckBook; fieldsets = ["Header 1" => [:name], "Header 2" => [:authors]])  # test_cannot_include_through
+    # (test_nested_fields, test_nested_fieldsets: Juango's fields are a flat list)
+    @test dck_valid(DckBook; fields = [:price, :name, :subtitle])
+    @test dck_valid(DckBook; inlines = [Admin.TabularInline(DckAuthorsBooks)])                             # test_explicit_through_override
+    @test dck_invalid("The value of 'fields' contains duplicate field(s).", "admin.E006", DckSong; fields = [:state, :state],
+                      hint = "Remove duplicates of 'state'.")                                              # test_check_sublists_for_duplicates
+    @test dck_invalid("There are duplicate field(s) in 'fieldsets[0][1]'.", "admin.E012", DckSong;
+                      fieldsets = ["" => [:title, :album, :title, :album]], hint = "Remove duplicates of 'title', 'album'.")  # test_check_fieldset_sublists_for_duplicates
+    @test dck(DckSong; fieldsets = ["Header 1" => [:title, :album], "Header 2" => [:album, :name], "Header 3" => [:name, :other, :title]]) ==
+          [("admin.E012", "There are duplicate field(s) in 'fieldsets[1][1]'.", "Remove duplicates of 'album'."),
+           ("admin.E012", "There are duplicate field(s) in 'fieldsets[2][1]'.", "Remove duplicates of 'title', 'name'.")]   # test_check_multiple_duplicates_across_fieldsets
+    @test dck_valid(DckBook; list_filter = [:dckauthorsbooks__featured])          # test_list_filter_works_on_through_field_even_when_apps_not_ready
+    @test dck_valid(DckSong; list_display = [:pk, :original_release, :album__title])                      # test_related_field_list_display
+    @test dck_invalid("The value of 'list_display[2]' refers to 'album__hello', which is not a callable or attribute of 'ModelAdmin', or an attribute, method, or field on '$SONG'.",
+                      "admin.E108", DckSong; list_display = [:pk, :original_release, :album__hello])      # test_related_field_list_display_wrong_field
+    @test dck_valid(DckSong; list_display = [:__str__, :readonly_method_on_model, :album, :album_id])
+    # (E008, E014, E034, E120: "must be a list or tuple"; Juango's options are typed)
 end
