@@ -39,47 +39,51 @@ Both apps run with `DEBUG` off, no access log, persistent database connections, 
 
 ## Results
 
-Measured on 2026-11-14 in the afternoon, after #101 and #102 (`results/results.md`, written by `bench.py`):
+Measured on 2026-12-07 in the morning, on an otherwise idle machine, after the allocation work of #406 (`results/results.md`, written by `bench.py`):
 
-Machine: Intel(R) Core(TM) i5-4440 CPU @ 3.10GHz, 4 cores, Linux 6.12.116+deb13-amd64. julia version 1.13.3; Python 3.13.5, Django 5.2.19.
+Machine: Intel(R) Core(TM) i5-4440 CPU @ 3.10GHz, 4 cores, Linux 6.12.117+deb13-amd64. julia version 1.13.4; Python 3.13.5, Django 5.2.19.
 32 connections, 10 s per page after 3 s of warm-up; the load generator runs on the same machine (one core). Juango: `runserver` with --threads=4,1; Django: 4 gunicorn sync workers, or 4 uvicorn workers (ASGI).
 
 ### SQLite
 
 | Page | juango | gunicorn | uvicorn |
 |---|---:|---:|---:|
-| JSON response | 18,884 req/s<br>p50 1.1 / p99 6.5 ms | 4,214 req/s<br>p50 7.2 / p99 14.2 ms | 839 req/s<br>p50 28.4 / p99 99.9 ms |
-| template: 100-row loop, no database | 4,146 req/s<br>p50 7.0 / p99 22.5 ms | 427 req/s<br>p50 74.0 / p99 111.3 ms | 191 req/s<br>p50 153.2 / p99 267.2 ms |
-| list: join + pagination (20 of 1000) | 3,187 req/s<br>p50 8.3 / p99 41.2 ms | 668 req/s<br>p50 45.8 / p99 82.4 ms | 400 req/s<br>p50 99.5 / p99 172.8 ms |
-| form POST with CSRF | 13,513 req/s<br>p50 1.6 / p99 9.0 ms | 2,815 req/s<br>p50 10.7 / p99 21.6 ms | 757 req/s<br>p50 40.6 / p99 87.6 ms |
-| admin change list (logged in) | 555 req/s<br>p50 47.8 / p99 196.6 ms | 48 req/s<br>p50 656.8 / p99 865.0 ms | 50 req/s<br>p50 348.1 / p99 2216.5 ms |
-| start to first response | 7.4 s | 0.5 s | 0.7 s |
-| first request to each page | 1, 73, 109, 5, 188 ms | 5, 15, 77, 64, 93 ms | 4, 22, 27, 53, 78 ms |
-| peak memory | 499 MB | 163 MB | 283 MB |
+| JSON response | 25,608 req/s<br>p50 0.9 / p99 3.9 ms | 7,195 req/s<br>p50 4.3 / p99 6.5 ms | 1,334 req/s<br>p50 25.0 / p99 50.9 ms |
+| template: 100-row loop, no database | 7,561 req/s<br>p50 3.8 / p99 11.5 ms | 685 req/s<br>p50 45.2 / p99 70.1 ms | 408 req/s<br>p50 89.6 / p99 175.7 ms |
+| list: join + pagination (20 of 1000) | 6,385 req/s<br>p50 4.5 / p99 13.1 ms | 1,194 req/s<br>p50 26.2 / p99 35.8 ms | 522 req/s<br>p50 74.3 / p99 138.0 ms |
+| form POST with CSRF | 17,652 req/s<br>p50 1.3 / p99 4.9 ms | 4,872 req/s<br>p50 6.4 / p99 9.4 ms | 1,179 req/s<br>p50 30.6 / p99 50.7 ms |
+| admin change list (logged in) | 990 req/s<br>p50 28.9 / p99 83.6 ms | 80 req/s<br>p50 395.7 / p99 445.9 ms | 39 req/s<br>p50 832.1 / p99 992.1 ms |
+| start to first response | 17.3 s | 0.3 s | 0.5 s |
+| first request to each page | 1, 94, 133, 2, 539 ms | 1, 13, 45, 55, 55 ms | 3, 17, 11, 42, 74 ms |
+| peak memory | 530 MB | 165 MB | 289 MB |
 
 ### PostgreSQL
 
 | Page | juango | gunicorn | uvicorn |
 |---|---:|---:|---:|
-| JSON response | 19,594 req/s<br>p50 1.0 / p99 6.8 ms | 5,113 req/s<br>p50 5.9 / p99 11.8 ms | 928 req/s<br>p50 22.8 / p99 102.3 ms |
-| template: 100-row loop, no database | 3,762 req/s<br>p50 7.5 / p99 29.6 ms | 503 req/s<br>p50 62.8 / p99 93.0 ms | 313 req/s<br>p50 144.0 / p99 234.8 ms |
-| list: join + pagination (20 of 1000) | 1,906 req/s<br>p50 9.3 / p99 130.4 ms | 620 req/s<br>p50 50.6 / p99 73.1 ms | 215 req/s<br>p50 147.9 / p99 262.0 ms |
-| form POST with CSRF | 13,340 req/s<br>p50 1.8 / p99 8.5 ms | 3,546 req/s<br>p50 8.6 / p99 16.3 ms | 821 req/s<br>p50 30.1 / p99 104.4 ms |
-| admin change list (logged in) | 177 req/s<br>p50 143.9 / p99 650.3 ms | 52 req/s<br>p50 606.6 / p99 694.9 ms | 41 req/s<br>p50 680.4 / p99 1669.2 ms |
-| start to first response | 7.4 s | 0.4 s | 0.6 s |
-| first request to each page | 1, 73, 105, 1, 198 ms | 5, 14, 61, 76, 83 ms | 3, 22, 21, 70, 79 ms |
-| peak memory | 630 MB | 184 MB | 291 MB |
+| JSON response | 26,622 req/s<br>p50 0.9 / p99 3.4 ms | 7,192 req/s<br>p50 4.3 / p99 6.6 ms | 1,183 req/s<br>p50 25.0 / p99 44.1 ms |
+| template: 100-row loop, no database | 7,587 req/s<br>p50 3.8 / p99 12.1 ms | 693 req/s<br>p50 44.9 / p99 61.6 ms | 413 req/s<br>p50 87.7 / p99 164.6 ms |
+| list: join + pagination (20 of 1000) | 2,826 req/s<br>p50 7.5 / p99 64.8 ms | 904 req/s<br>p50 34.2 / p99 52.2 ms | 269 req/s<br>p50 143.5 / p99 232.8 ms |
+| form POST with CSRF | 16,669 req/s<br>p50 1.3 / p99 5.3 ms | 4,930 req/s<br>p50 6.3 / p99 9.3 ms | 1,028 req/s<br>p50 28.8 / p99 52.6 ms |
+| admin change list (logged in) | 584 req/s<br>p50 39.2 / p99 234.5 ms | 75 req/s<br>p50 423.4 / p99 459.6 ms | 53 req/s<br>p50 592.8 / p99 1403.5 ms |
+| start to first response | 17.1 s | 0.4 s | 0.6 s |
+| first request to each page | 1, 93, 133, 5, 543 ms | 1, 16, 45, 60, 70 ms | 3, 24, 19, 60, 70 ms |
+| peak memory | 537 MB | 186 MB | 304 MB |
 
 What it shows:
-- **Throughput:** Juango answers 4-5x as many requests as Django under gunicorn on the simple pages (JSON, form POST), about 8-10x on the template page, 3-5x on the paginated list and 3-12x on the admin change list. Latency follows the same pattern.
+- **Throughput:** Juango answers about 3.5x as many requests as Django under gunicorn on the simple pages (JSON, form POST), about 11x on the template page, 5x on the paginated list on SQLite (3x on PostgreSQL), and 12x on the admin change list on SQLite (8x on PostgreSQL). Latency follows the same pattern: p50 is 4-14x lower.
 - **Django under uvicorn is slower than under gunicorn here:** this app's views are synchronous, and Django's ASGI handler runs them one at a time per worker, in a single thread (`sync_to_async(thread_sensitive=True)`).
-- **Start-up and first requests:** 7.4 s from start to the first response on either database, and 70-200 ms for the first request to each page. Django takes 0.4-0.7 s and 15-90 ms. `manage.jl build` (a system image) is the remedy for the start-up time.
-- **Memory:** Juango's one process peaks at 0.5-0.65 GB, against 165-300 MB for Django's four worker processes. Most of it is code: bare Julia is 230 MB and loading Juango adds about 200 MB; the data live at a time is 20-60 MB.
-- **Tail latency:** Juango's p99 is 4-14x its p50 on the database pages, mostly garbage-collection pauses, which stop every thread (a collection every 70-150 ms under this load, each taking 5-10 ms when the machine is busy). Django's is about 1.5-2x.
+- **Start-up and first requests:** 17 s from start to the first response, and up to 0.55 s for the first request to a page (the admin change list). Django takes 0.3-0.6 s and 10-75 ms. This is worse than in November (7.4 s and 0.2 s): Juango has grown since (GIS, the Django REST framework port, the ecosystem apps), and loading it takes longer. `manage.jl build` (a system image) is the remedy.
+- **Memory:** Juango's one process peaks at 530-540 MB, against 165-305 MB for Django's four worker processes. Most of it is code: bare Julia is 230 MB and loading Juango adds the rest; the data live at a time is 20-60 MB.
+- **Tail latency:** on SQLite, Juango's p99 is about 3x its p50; on PostgreSQL's database pages 6-9x. Most of the difference is garbage-collection pauses, which stop every thread. Django's is 1.1-1.5x.
 
-This run was on a busy machine (other work pushed the load average to 11 by the end), so absolute numbers are lower than on an idle one, for every server; the comparison between servers still holds. The earlier run (2026-11-14, idle machine, before #101 and #102) is in `results/results-95.md`: start-up was 7.2 s on SQLite and 14 s on PostgreSQL, first requests up to 3.4 s, and peak memory 0.84-1.32 GB.
+The previous run (2026-11-14, a busy machine, after #101 and #102) is in this file's history. Since then, #406 halved the allocations of the template, list and admin pages: on the same machine and the same day, Juango alone went from 3,822 to 7,467 req/s on the template page, 4,253 to 6,271 on the list, and 506 to 1,012 on the admin change list, with p99 halved. The earliest run (2026-11-14, idle machine, before #101 and #102) is in `results/results-95.md`.
 
 ### What this benchmark changed in Juango
+
+#406 (fewer allocations per request; allocation profiles of each page, then the biggest sites first):
+- **Templates and i18n:** a for loop's scope is reused within a render, loop and cycle state is held by reference instead of copied and boxed, translation catalogues and format settings are read without a lock, and the date, number and join filters write into a buffer kept per task. The template page went from 5,351 to 571 allocations per request.
+- **ORM and admin:** datetimes are parsed without a regex; a model instance keeps its database in a field instead of a Dict entry (whose first entry allocated the Dict's tables for every object loaded); SQLite reuses prepared statements per connection; the admin change list reverses each row's link once per page and keeps rows as small mutable structs. The paginated list went from 2,551 to 1,152 allocations, the admin change list from about 17,900 to 9,019.
 
 #101 and #102 (after the first run):
 - **First requests:** ORM, admin and form code compiled again for each project model on its first request (4.75 s for the list page). It's now compiled once in Juango's precompile workload, for every model.
