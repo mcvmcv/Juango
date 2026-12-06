@@ -83,6 +83,25 @@ __html__(x::SafeString) = x.s
 take_string!(io::IOBuffer) = @static isdefined(Base, :takestring!) ? takestring!(io) : String(take!(io))
 take_string!(io::IO) = String(take!(io))
 
+# Buffers kept per task for building a String that's returned (a filter's value): only the String is allocated,
+# not a buffer and its memory each time. One is taken out while in use, so a nested use gets another.
+const SCRATCH_IO_KEY = :juango_scratch_io
+function take_scratch_io!()
+    pool = get(task_local_storage(), SCRATCH_IO_KEY, nothing)
+    pool isa Vector{IOBuffer} && !isempty(pool) && return pop!(pool)
+    IOBuffer()
+end
+"The scratch buffer's contents as a String; the buffer is emptied and kept for the next use (unless it grew large)."
+function scratch_string!(io::IOBuffer)
+    s = GC.@preserve io unsafe_string(pointer(io.data), position(io))     # (written from the start: data[1:position])
+    if length(io.data) <= 1 << 16
+        truncate(io, 0)
+        pool = get!(Vector{IOBuffer}, task_local_storage(), SCRATCH_IO_KEY)::Vector{IOBuffer}
+        length(pool) < 8 && push!(pool, io)
+    end
+    s
+end
+
 "Write an Int's digits without allocating."
 function write_int(io::IO, n::Int)
     n == typemin(Int) && return (print(io, n); nothing)

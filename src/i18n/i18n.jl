@@ -661,7 +661,7 @@ function number_format(x::Real; decimals = nothing, lang = get_language(), group
     dot === nothing && !grouping && return s
     f = get_format(lang)
     ip = SubString(s, neg ? 2 : 1, dot === nothing ? lastindex(s) : prevind(s, dot))
-    io = IOBuffer(sizehint = ncodeunits(s) + 8)
+    io = take_scratch_io!()
     neg && write(io, '-')
     if grouping                                  # (groups of three from the right)
         n = ncodeunits(ip)
@@ -677,7 +677,7 @@ function number_format(x::Real; decimals = nothing, lang = get_language(), group
         write(io, f.decimal)
         write(io, SubString(s, nextind(s, dot)))
     end
-    take_string!(io)
+    scratch_string!(io)
 end
 "A number's digits as `number_format` groups them: `-1234.5`."
 function number_digits(x::Real, decimals)

@@ -450,6 +450,13 @@ end
     @test Juango.number_format(123; grouping = true) == "123" && Juango.number_format(-12; grouping = false) == "-12"
     @test Juango.number_format(1234.5678; decimals = 2, grouping = true) == "1,234.57" && Juango.number_format(0.5) == "0.5"
     @test tr("{{ n }} {{ m }}", Dict("n" => 1234, "m" => -7)) == "1234 -7"
+    # strings built in a reused buffer stay as they were when the buffer is used again; a nested use gets its own
+    a = Juango.number_format(1234567; grouping = true); b = Juango.number_format(7654321.25; grouping = true)
+    @test a == "1,234,567" && b == "7,654,321.25"
+    @test Juango.format_date(DateTime(2026, 1, 2, 3, 4, 5), "c") == "2026-01-02T03:04:05" &&
+          Juango.format_date(DateTime(2026, 1, 2, 3, 4, 5, 250), "j c") == "2 2026-01-02T03:04:05.250000"
+    big = Juango.join_filter(fill("x", 50_000), ",", false)
+    @test length(big.s) == 99_999 && Juango.join_filter(["a", "b"], "-", false).s == "a-b"
     @test Juango.is_format_name("DATE_FORMAT") && !Juango.is_format_name("Date_FORMAT") && !Juango.is_format_name("ABC")
     @test Juango.lang_base("pt-BR") == "pt" && Juango.lang_base("zh_Hant") == "zh" && Juango.lang_base(:en) == "en"
     # URL paths: the /s kept, the rest quoted as each segment is

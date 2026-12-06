@@ -37,15 +37,15 @@ end
 "Python's `str.title()`: each run of letters starts upper case, the rest lower."
 function py_title(s::AbstractString)
     if s isa String && isascii(s)                  # (the usual case: the bytes changed in place in one new string)
-        v = Base.StringVector(ncodeunits(s))
+        t = Base._string_n(ncodeunits(s))         # (a new String, written before anything else sees it)
         prevl = false
-        for (i, b) in enumerate(codeunits(s))
+        GC.@preserve t for (i, b) in enumerate(codeunits(s))
             l = UInt8('a') <= b <= UInt8('z')
             u = UInt8('A') <= b <= UInt8('Z')
-            v[i] = l && !prevl ? b - 0x20 : u && prevl ? b + 0x20 : b
+            unsafe_store!(pointer(t), l && !prevl ? b - 0x20 : u && prevl ? b + 0x20 : b, i)
             prevl = l || u
         end
-        return String(v)
+        return t
     end
     io = IOBuffer()
     prev = false

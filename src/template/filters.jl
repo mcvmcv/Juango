@@ -39,7 +39,7 @@ end
 function join_filter(v, a, ae)
     v === nothing && return ""
     sep = ae ? conditional_escape(something(a, "")) : str(a)
-    io = IOBuffer()
+    io = take_scratch_io!()
     first = true
     for x in to_iterable(v)
         first || write(io, sep)
@@ -51,7 +51,7 @@ function join_filter(v, a, ae)
             write(io, str(x))
         end
     end
-    SafeString(take_string!(io))
+    SafeString(scratch_string!(io))
 end
 
 "Write a non-negative integer with leading zeros to `width` digits, without allocating."
@@ -96,7 +96,7 @@ function format_date(d, fmt::AbstractString)
             c in TIME_FORMAT_CHARS && throw(ArgumentError("The format for date objects may not contain time-related format specifiers (found '$c')."))
         end
     end
-    io = IOBuffer()
+    io = take_scratch_io!()
     esc = false
     for c in fmt
         if esc
@@ -171,7 +171,7 @@ function format_date(d, fmt::AbstractString)
             print(io, c)
         end
     end
-    take_string!(io)
+    scratch_string!(io)
 end
 
 const TIME_STRINGS = ["year" => ("%(num)d year", "%(num)d years"), "month" => ("%(num)d month", "%(num)d months"),
