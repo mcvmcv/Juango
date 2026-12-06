@@ -19,7 +19,7 @@
 module Tables
 
 # (explicit imports: this file loads before Juango's export list)
-import ..Juango: csv_field, lookup_value, render!, __html__, Node, Parser, Token, FilterExpr, Context, parse_filter_expr, split_contents,
+import ..Juango: take_string!, csv_field, lookup_value, render!, __html__, Node, Parser, Token, FilterExpr, Context, parse_filter_expr, split_contents,
                  register_tag!, eval_fe, display_string, truthy, format_date, localtime, model_of, resolve_path,
                  SQLCompiler, modelmeta, label, Field, urlencode, MIME_TYPES, xlsx_bytes, Template, Model, QuerySet,
                  SafeString, HttpResponse, setheader!, content_disposition, get_template, render, objects, order_by,
@@ -343,7 +343,7 @@ function render_table(t::Table)
         pg.has_next && print(io, " <a href=\"", escape_html(query_url(t, param(t, "page") => pg.next_page_number)), "\" rel=\"next\">next ›</a>")
         print(io, "</nav>")
     end
-    SafeString(String(take!(io)))
+    SafeString(take_string!(io))
 end
 Base.show(io::IO, ::MIME"text/html", t::Table) = print(io, render_table(t).s)
 __html__(t::Table) = render_table(t).s

@@ -436,7 +436,7 @@ function parse_html(s::AbstractString)
     rx_tag = r"\G<(/?)([A-Za-z][A-Za-z0-9:-]*)((?:\s+[^\s\"'>/=]+(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?)*)\s*(/?)>"s
     rx_attr = r"([^\s\"'>/=]+)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?"
     text = IOBuffer()
-    flush_text!() = (t = String(take!(text)); isempty(t) || push!(stack[end].children, stack[end].tag in ("script", "style") ? t : decode_entities(t)))
+    flush_text!() = (t = take_string!(text); isempty(t) || push!(stack[end].children, stack[end].tag in ("script", "style") ? t : decode_entities(t)))
     while i <= lastindex(s)
         if s[i] == '<'
             if !isempty(stack) && stack[end].tag in ("script", "style")     # raw text up to its end tag, as Django's

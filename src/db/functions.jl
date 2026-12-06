@@ -9,7 +9,6 @@
 # in the `name` field); the text arguments of Replace, LPad, StringAgg ... are literals.
 # SQLite lacks many of these, so Juango registers them as functions on its connections.
 
-const SQLITE_UDF = Dict{Symbol,String}()       # function name => the SQLite function Juango registers for it
 
 "A function whose SQL is the same everywhere apart from the name: `NAME(args...)`."
 fn(name::Symbol, args...) = Func(name, Any[args...])
@@ -116,8 +115,6 @@ end
 
 const TEXT_FUNCS = (:replace, :substr, :trim, :ltrim, :rtrim, :lpad, :rpad, :repeat, :reverse, :md5, :sha256, :chr, :left, :right,
                     :sha1, :sha224, :sha384, :sha512)
-const MATH_FUNCS = (:abs, :ceil, :floor, :mod, :power, :sqrt, :sign, :ln, :log, :exp, :sin, :cos, :tan, :cot,
-                    :asin, :acos, :atan, :atan2, :degrees, :radians, :pi, :random)
 
 "SQL for the functions above (`nothing` for the ones expressions.jl handles itself)."
 function function_sql(b::DatabaseBackend, n::Symbol, sqls, e)

@@ -158,7 +158,7 @@ function docx_to_html(data::AbstractVector{UInt8}; style_map = Dict{String,Strin
     body = xfind(doc, "w:body")
     body === nothing || docx_blocks!(r, body)
     docx_close_lists!(r, 0)
-    (html = SafeString(String(take!(r.out))), messages = r.messages)
+    (html = SafeString(take_string!(r.out)), messages = r.messages)
 end
 
 "The block-level content of `n` (the body, a table cell, ...): paragraphs and tables, in order."
@@ -290,7 +290,7 @@ function docx_run!(io::IO, r::DocxReader, run::XNode)
             docx_images!(body, r, c)
         end
     end
-    t = String(take!(body))
+    t = take_string!(body)
     isempty(t) && return
     opens = String[]
     b && push!(opens, "strong"); i && push!(opens, "em"); u && push!(opens, "u"); s && push!(opens, "s")

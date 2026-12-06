@@ -105,12 +105,10 @@ function rewrite_static(content::String, name::String, lookup; strict::Bool = fa
             print(out, replace(m.match, matched => replace(template, "%s" => t)))
         end
         print(out, SubString(content, last))
-        content = String(take!(out))
+        content = take_string!(out)
     end
     content
 end
-"Kept for callers of the CSS-only version: CSS references rewritten from a name => hashed name map."
-rewrite_css(content::String, name::String, hashed::Dict{String,String}) = rewrite_static(content, name, t -> get(hashed, t, nothing))
 
 """
 Add hashed copies of the collected files in `root` and write the manifest (called by `collectstatic`), as

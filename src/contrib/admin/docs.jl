@@ -11,7 +11,7 @@ function docstring(x)
     (x isa Function || x isa Type) || return ""
     T = x isa Function ? typeof(x) : x
     isdefined(T, :name) || return ""
-    name = x isa Function ? nameof(x) : nameof(x)
+    name = nameof(x)
     b = Base.Docs.Binding(parentmodule(x), name)
     m = get(Base.Docs.meta(b.mod), b, nothing)
     m === nothing && return ""

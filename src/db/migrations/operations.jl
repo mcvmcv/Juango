@@ -197,7 +197,7 @@ CryptoExtension() = CreateExtension("pgcrypto")
 state_forwards!(::CreateExtension, st, app) = st
 # (only when it isn't installed yet, as Django: CREATE EXTENSION needs privileges an installed one doesn't)
 forwards(op::CreateExtension, b, from, to, deferred) =
-    b isa Juango.PostgresBackend ? ["DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = " * sql_string(op.name) *
+    b isa Juango.PostgresBackend ? ["DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = " * Juango.sql_string_literal(b, op.name) *
                                     ") THEN CREATE EXTENSION IF NOT EXISTS " * quote_name(b, op.name) * "; END IF; END \$\$"] : String[]
 backwards(op::CreateExtension, b, from, to, deferred) =
     b isa Juango.PostgresBackend ? ["DROP EXTENSION IF EXISTS " * quote_name(b, op.name)] : String[]
@@ -205,7 +205,6 @@ describe(op::CreateExtension) = "Creates extension $(op.name)"
 op_code(op::CreateExtension) = "CreateExtension($(jl(op.name))$(hints_code(op.hints, true)))"
 "An operation's `hints` keyword in migration code (`first`: the first keyword argument)."
 hints_code(h, first) = isempty(h) ? "" : (first ? "; " : ", ") * "hints = " * repr(h)
-sql_string(s) = "'" * replace(s, "'" => "''") * "'"
 
 """
     CreateCollation(name, locale; provider = "libc", deterministic = true)    RemoveCollation(name, locale; ...)
@@ -366,12 +365,12 @@ function split_sql(s::AbstractString)
             j = r === nothing ? n : last(r)
             print(buf, SubString(s, i, j)); i = nextind(s, j)
         elseif c == ';'
-            push!(out, strip(String(take!(buf)))); i = nextind(s, i)
+            push!(out, strip(take_string!(buf))); i = nextind(s, i)
         else
             print(buf, c); i = nextind(s, i)
         end
     end
-    push!(out, strip(String(take!(buf))))
+    push!(out, strip(take_string!(buf)))
     filter!(x -> !isempty(x) && !all(l -> isempty(strip(l)) || startswith(strip(l), "--"), split(x, '\n')), out)
 end
 

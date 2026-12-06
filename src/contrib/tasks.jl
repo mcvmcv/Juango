@@ -343,7 +343,6 @@ function task_backends(alias = DEFAULT_TASK_BACKEND_ALIAS)
 end
 "The default backend (Django's `default_task_backend`)."
 default_task_backend() = task_backends(DEFAULT_TASK_BACKEND_ALIAS)
-task_backend_kind(alias) = (b = task_backends(alias); b isa ImmediateBackend ? :immediate : b isa DummyBackend ? :dummy : b isa DatabaseTaskBackend ? :database : :custom)
 
 """
     validate_task(backend, task)

@@ -56,7 +56,7 @@ function yaml_dump(ds::AbstractVector{<:AbstractDict})
             end
         end
     end
-    String(take!(io))
+    take_string!(io)
 end
 
 # --- YAML reader ---
@@ -91,7 +91,7 @@ function yaml_double_quoted(s::AbstractString, i::Int)
     while i <= ncodeunits(s)
         c = s[i]
         if c == '"'
-            return String(take!(io)), nextind(s, i)
+            return take_string!(io), nextind(s, i)
         elseif c == '\\'
             i = nextind(s, i)
             i > ncodeunits(s) && break
@@ -118,7 +118,7 @@ function yaml_single_quoted(s::AbstractString, i::Int)
         c = s[i]
         if c == '\''
             j = nextind(s, i)
-            j <= ncodeunits(s) && s[j] == '\'' || return String(take!(io)), j
+            j <= ncodeunits(s) && s[j] == '\'' || return take_string!(io), j
             print(io, '\'')
             i = nextind(s, j)
             continue
@@ -325,7 +325,7 @@ function fold_lines(body)
         k > 1 && print(io, isempty(l) || isempty(body[k-1]) || startswith(l, ' ') ? "\n" : " ")
         print(io, l)
     end
-    replace(String(take!(io)), "\n\n" => "\n")
+    replace(take_string!(io), "\n\n" => "\n")
 end
 
 function yaml_map(y::YAMLLines, ind::Int)
@@ -430,7 +430,7 @@ function xml_dump(ds::AbstractVector{<:AbstractDict}, objs; indent = nothing)
     end
     indent === nothing || print(io, '\n')
     print(io, "</django-objects>\n")
-    String(take!(io))
+    take_string!(io)
 end
 
 # --- XML reader (the elements fixtures use: no namespaces or DTDs) ---
@@ -443,14 +443,6 @@ end
 xml_text(e::XMLElement) = join(c for c in e.children if c isa String)
 xml_elements(e::XMLElement, tag) = [c for c in e.children if c isa XMLElement && c.tag == tag]
 
-function xml_unescape(s::AbstractString)
-    occursin('&', s) || return String(s)
-    replace(s, r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);" => function (m)
-        e = m[2:end-1]
-        e == "amp" ? "&" : e == "lt" ? "<" : e == "gt" ? ">" : e == "quot" ? "\"" : e == "apos" ? "'" :
-        xml_char(startswith(e, "#x") ? tryparse(Int, e[3:end]; base = 16) : tryparse(Int, e[2:end]))   # (U+FFFD past Unicode: #349)
-    end)
-end
 
 "Parse an XML document into its root `XMLElement`."
 function parse_xml(src::AbstractString)

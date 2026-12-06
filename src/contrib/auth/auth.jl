@@ -88,7 +88,6 @@ Use as a foreign key target to point at whatever `AUTH_USER_MODEL` is:
 swappable, so they work whichever user model a project chooses.
 """
 const USER_MODEL = :__user_model__
-const USER_MODEL_TABLE = "__user_model__"
 
 "The field a user logs in with (define a method for your user model to change it)."
 username_field(::Type) = :username

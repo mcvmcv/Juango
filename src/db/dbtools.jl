@@ -222,10 +222,8 @@ installed_models(tables) = Set{Any}(T for T in all_models()
 
 "A table's primary key column (the first, for a composite key), or `nothing` (Django's `get_primary_key_column`)."
 function introspect_primary_key_column(table)
-    for c in values(introspect_constraints(table))
-        c.primary_key && !isempty(c.columns) && return c.columns[1]
-    end
-    nothing
+    cols = introspect_primary_key_columns(table)
+    isempty(cols) ? nothing : cols[1]
 end
 
 """
@@ -311,25 +309,6 @@ function introspect_columns(table)
     [(name = String(r[:c]), type = lowercase(String(b isa MySQLBackend ? r[:ct] : b isa PostgresBackend && r[:t] == "USER-DEFINED" ? r[:u] : r[:t])),
       max_length = r[:l] === nothing ? nothing : Int(r[:l]), null = String(r[:n]) == "YES", pk = String(r[:c]) in pks,
       precision = r[:np] === nothing ? nothing : Int(r[:np]), scale = r[:ns] === nothing ? nothing : Int(r[:ns])) for r in rows]
-end
-
-"Foreign keys of a table: column => referenced table."
-function introspect_foreign_keys(table)
-    b = backend()
-    rows = if b isa SQLiteBackend
-        [(c = String(r[:from]), t = String(r[:table])) for r in execute("PRAGMA foreign_key_list($(quote_name(b, table)))")]
-    elseif b isa PostgresBackend
-        [(c = String(r[:c]), t = String(r[:t])) for r in execute(
-            "SELECT kcu.column_name AS c, ccu.table_name AS t FROM information_schema.table_constraints tc " *
-            "JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema " *
-            "JOIN information_schema.constraint_column_usage ccu ON tc.constraint_name = ccu.constraint_name AND tc.table_schema = ccu.table_schema " *
-            "WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = current_schema() AND tc.table_name = ?", [table])]
-    else
-        [(c = String(r[:c]), t = String(r[:t])) for r in execute(
-            "SELECT column_name AS c, referenced_table_name AS t FROM information_schema.key_column_usage " *
-            "WHERE table_schema = DATABASE() AND table_name = ? AND referenced_table_name IS NOT NULL", [table])]
-    end
-    Dict(r.c => r.t for r in rows)
 end
 
 """
@@ -627,7 +606,7 @@ function inspectdb(tables = nothing; app_label = "project", table_name_filter = 
         println(io, "    Meta(", meta, ")")
         println(io, "end\n")
     end
-    out = String(take!(io))
+    out = take_string!(io)
     # (GIS fields: Juango.GIS's)
     occursin(r"= (Geometry|Point|LineString|Polygon|MultiPoint|MultiLineString|MultiPolygon|GeometryCollection)Field\(", out) &&
         (out = replace(out, "using Juango\n" => "using Juango, Juango.GIS\n"; count = 1))

@@ -185,7 +185,6 @@ end
 # --- CSRF --------------------------------------------------------------------------------------
 
 const CSRF_EXEMPT = IdDict{Any,Bool}()
-const UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 "Methods CSRF protection lets through (RFC 9110's safe methods); every other one is checked, as in Django."
 const SAFE_METHODS = ("GET", "HEAD", "OPTIONS", "TRACE")
 

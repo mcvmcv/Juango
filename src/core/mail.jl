@@ -139,7 +139,7 @@ function message_string(m::EmailMessage; message_id = nothing)
         end
         print(io, "--$b--\r\n")
     end
-    String(take!(io))
+    take_string!(io)
 end
 
 # --- backends --------------------------------------------------------------------------------------------

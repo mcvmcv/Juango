@@ -241,7 +241,7 @@ function render_nested(n::NestedForm, layout)
         foreach(r -> print(io, "<div class=\"nested-row\">", layout(r).s, "</div>"), s.rows)
         print(io, "</fieldset>")
     end
-    SafeString(String(take!(io)))
+    SafeString(take_string!(io))
 end
 "All of a nested form with its forms as `<div>` rows (the default, as Django's forms)."
 as_div(n::NestedForm) = render_nested(n, as_div)

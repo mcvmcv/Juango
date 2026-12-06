@@ -1684,6 +1684,10 @@ end
     @test_throws ArgumentError ForeignKey(Venue, on_delete = :SET_DEFAULT)
     @test_throws ArgumentError ForeignKey(Venue, on_delete = :SET_NULL)
     @test_throws ArgumentError ForeignKey(Venue, on_delete = :EXPLODE)
+    # (a one-to-one field's on_delete is checked as a foreign key's)
+    @test_throws ArgumentError OneToOneField(Venue, on_delete = :SET_NULL)
+    @test_throws ArgumentError OneToOneField(Venue, on_delete = :SET_DEFAULT)
+    @test OneToOneField(Venue, on_delete = :SET_NULL, null = true).on_delete === :SET_NULL
 
     # RESTRICT: a record with tracks can't be deleted on its own...
     band = create(Band; name = "The Julias")

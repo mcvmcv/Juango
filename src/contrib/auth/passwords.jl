@@ -388,7 +388,7 @@ function bcrypt_b64encode(data::AbstractVector{UInt8})
         write(io, BCRYPT_B64[(c1 | (c2 >> 6)) + 1])
         write(io, BCRYPT_B64[(c2 & 0x3f) + 1])
     end
-    String(take!(io))
+    take_string!(io)
 end
 function bcrypt_b64decode(s::AbstractString, nbytes::Int)
     vals = [something(findfirst(==(ch), BCRYPT_B64), 1) - 1 for ch in s]

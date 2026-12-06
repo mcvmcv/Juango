@@ -120,7 +120,7 @@ function strip_closure_params(s::AbstractString)
             end
         end
     end
-    String(take!(io))
+    take_string!(io)
 end
 frame_location(f::Base.StackTraces.StackFrame) =
     (frame_kind(f) === :juango ? "Juango/src/" * relpath(string(f.file), JUANGO_SRC) : string(f.file)) * ":" * string(f.line)
@@ -194,7 +194,7 @@ function exception_report_text(req::Union{Nothing,Request}, @nospecialize(e), bt
             end
         end
     end
-    String(take!(io))
+    take_string!(io)
 end
 
 function technical_500(req::Request, e, bt)

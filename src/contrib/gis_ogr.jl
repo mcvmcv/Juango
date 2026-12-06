@@ -63,20 +63,13 @@ Base.show(io::IO, t::OGRGeomType) = print(io, "<OGRGeomType: ", t.name, ">")
 to_multi(t::OGRGeomType) = startswith(t.name, "Point") || startswith(t.name, "LineString") || startswith(t.name, "Polygon") ?
     OGRGeomType(t.num + 3) : t
 
-const OGR_KIND_NUM = Dict(Point => 1, LineString => 2, Polygon => 3, MultiPoint => 4, MultiLineString => 5, MultiPolygon => 6, GeometryCollection => 7,
-                          CircularString => 8, CompoundCurve => 9, CurvePolygon => 10, MultiCurve => 11, MultiSurface => 12)
 "A geometry's OGR type (Django's `OGRGeometry.geom_type`): Point25D for 3D, PointM, PointZM with measures."
 function ogr_geom_type(g::Geometry)
-    k = ogr_kind_num(g)
-    z, m = ogr_hasz(g), ogr_hasm(g)
+    k = wkb_type(g)
+    z, m = hasz(g), hasm(g)
     OGRGeomType(m ? (z ? 3000 : 2000) + k : z ? (k <= 7 ? OGR_WKB25BIT + k : 1000 + k) : k)
 end
-ogr_kind_num(g::Geometry) = OGR_KIND_NUM[typeof(g)]
-# (an empty geometry keeps its dimensions; a collection has them when its members do)
-ogr_hasz(g::Union{Point,LineString,Polygon,CircularString}) = g.z !== nothing
-ogr_hasz(g::Geometry) = hasz(g)
-ogr_hasm(g::Union{Point,LineString,Polygon,CircularString}) = g.m !== nothing
-ogr_hasm(g::Geometry) = hasm(g)
+# (OGR's geometry numbers are WKB's; an empty geometry keeps its dimensions, a collection has them when its members do)
 
 # --- GDAL's WKT and WKB ---------------------------------------------------------------------------------------------
 
@@ -100,8 +93,8 @@ The geometry as GDAL writes WKT (Django's `OGRGeometry.wkt`): no space after com
 (`POINT (1 2 3)`), `M` and `ZM` tags with measures.
 """
 function ogr_wkt(g::Geometry)
-    tag = ogr_hasm(g) ? (ogr_hasz(g) ? " ZM" : " M") : ogr_hasz(g) && ogr_kind_num(g) > 7 ? " Z" : ""   # (curves: ISO's Z tag)
-    isempty(g) && return geom_type(g) * (ogr_hasz(g) && !ogr_hasm(g) ? " Z" : tag) * " EMPTY"
+    tag = hasm(g) ? (hasz(g) ? " ZM" : " M") : hasz(g) && wkb_type(g) > 7 ? " Z" : ""   # (curves: ISO's Z tag)
+    isempty(g) && return geom_type(g) * (hasz(g) && !hasm(g) ? " Z" : tag) * " EMPTY"
     geom_type(g) * tag * " " * ogr_wkt_body(g)
 end
 "GDAL's EWKT: `SRID=4326;` and its WKT (Django's `OGRGeometry.ewkt`; no SRID prefix for SRID 0)."
@@ -109,7 +102,7 @@ ogr_ewkt(g::Geometry) = g.srid == 0 ? ogr_wkt(g) : "SRID=$(g.srid);" * ogr_wkt(g
 
 function ogr_write_wkb(io, g::Geometry)
     write(io, 0x01)
-    k, z, m = ogr_kind_num(g), ogr_hasz(g), ogr_hasm(g)
+    k, z, m = wkb_type(g), hasz(g), hasm(g)
     write(io, htol(m ? UInt32((z ? 3000 : 2000) + k) : z && k > 7 ? UInt32(1000 + k) : UInt32(k) | (z ? 0x80000000 : 0x00000000)))
     if g isa GeomParts
         write(io, htol(UInt32(length(g.geoms))))

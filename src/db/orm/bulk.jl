@@ -186,17 +186,15 @@ written too, unless `touch_auto_now = false` (Django leaves them alone).
 """
 bulk_update(objs::AbstractVector{T}, fields; db = nothing, kw...) where {T<:Model} =
     with_db(isempty(objs) ? db : write_db(first(objs), db)) do
-        isempty(objs) || !has_receivers(pre_write, T) ||
-            send(pre_write, T; action = :update, via = :bulk_update, ids = Any[o.pk for o in objs],
-                 fields = unique(vcat(Symbol[Symbol(f) for f in fields],
-                                      get(kw, :touch_auto_now, true) ? Symbol[f.name for f in all_fields(T) if f.auto_now] : Symbol[])),
-                 instances = collect(objs))
+        signal = !isempty(objs) && (has_receivers(pre_write, T) || has_receivers(post_write, T))
+        written = signal ? unique(vcat(Symbol[Symbol(f) for f in fields],
+                                       get(kw, :touch_auto_now, true) ? Symbol[f.name for f in all_fields(T) if f.auto_now && f.generated === nothing] : Symbol[])) :
+                           Symbol[]
+        signal && has_receivers(pre_write, T) &&
+            send(pre_write, T; action = :update, via = :bulk_update, ids = Any[o.pk for o in objs], fields = written, instances = collect(objs))
         n = atomic(() -> bulk_update_here(objs, fields; kw...); savepoint = false)      # (#328: all of it or none)
-        isempty(objs) || !has_receivers(post_write, T) ||
-            send(post_write, T; action = :update, via = :bulk_update, ids = Any[o.pk for o in objs],
-                 fields = unique(vcat(Symbol[Symbol(f) for f in fields],
-                                      get(kw, :touch_auto_now, true) ? Symbol[f.name for f in all_fields(T) if f.auto_now] : Symbol[])),
-                 instances = collect(objs))
+        signal && has_receivers(post_write, T) &&
+            send(post_write, T; action = :update, via = :bulk_update, ids = Any[o.pk for o in objs], fields = written, instances = collect(objs))
         n
     end
 function bulk_update_here(objs::AbstractVector{T}, fields; batch_size = nothing, touch_auto_now::Bool = true) where {T<:Model}
@@ -352,8 +350,8 @@ Base.@nospecializeinfer function combine(op, @nospecialize(qs::QuerySet), others
             throw(ArgumentError("$op: the querysets must select the same number of columns ($(length(vf)))"))
     end
     vm = first(parts).values_mode
-    QuerySet{T}(Q[], String[], nothing, 0, false, Vector{Symbol}[], copy(qs.prefetch), nothing, nothing,
-                Pair{Symbol,Any}[], vf, false, Symbol[], nothing, nothing, (op, parts, keep_all), qs.db, Dict{Symbol,Int}(), vm, nothing, Symbol[], nothing, nothing, qs.fetch_mode)
+    chain(QuerySet{T}(Q[], String[], nothing, 0, false); prefetch = copy(qs.prefetch), values_fields = vf,
+          combinator = (op, parts, keep_all), db = qs.db, values_mode = vm, fetch_mode = qs.fetch_mode)
 end
 
 """
@@ -723,7 +721,6 @@ end
 
 Base.show(io::IO, qs::QuerySet{T}) where {T} = print(io, "<QuerySet{", nameof(T), "}>")
 Base.@nospecializeinfer function Base.show(io::IO, ::MIME"text/plain", @nospecialize(qs::QuerySet))
-    T = model_of(qs)
     items = fetch(qs[1:min(something(qs.limit, 21), 21)])
     print(io, "<QuerySet [", join([repr(x) for x in first(items, 20)], ", "), length(items) > 20 ? ", ...(remaining elements truncated)..." : "", "]>")
 end

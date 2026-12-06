@@ -216,8 +216,6 @@ that can't take them (DDL, keys written into a query).
 """
 sql_string_literal(::DatabaseBackend, s::AbstractString) = "'" * replace(s, "'" => "''") * "'"
 sql_string_literal(s::AbstractString) = sql_string_literal(backend(), s)
-"The literal for a backslash, as a LIKE pattern's ESCAPE character."
-backslash_literal(::DatabaseBackend) = "'\\'"
 
 "An INSERT statement; `cols` are already quoted. An empty `cols` inserts a row of defaults."
 function insert_sql(b::DatabaseBackend, table, cols::Vector{String}; returning = "id")
@@ -306,11 +304,11 @@ SQL for the string and date lookups whose spelling differs between databases:
 are standard SQL and are built by the ORM directly.
 """
 lookup_sql(b::DatabaseBackend, ::Val{:iexact}, col, v) = ("LOWER($col) = LOWER(?)", Any[string(v)])
-lookup_sql(b::DatabaseBackend, ::Val{:contains}, col, v) = ("$col LIKE ? ESCAPE '\\'", Any["%" * escape_like(string(v)) * "%"])
+lookup_sql(b::DatabaseBackend, ::Val{:contains}, col, v) = (like_sensitive_sql(b, col, "?"), Any["%" * escape_like(string(v)) * "%"])
 lookup_sql(b::DatabaseBackend, ::Val{:icontains}, col, v) = ("LOWER($col) LIKE ? ESCAPE '\\'", Any["%" * escape_like(lowercase(string(v))) * "%"])
-lookup_sql(b::DatabaseBackend, ::Val{:startswith}, col, v) = ("$col LIKE ? ESCAPE '\\'", Any[escape_like(string(v)) * "%"])
+lookup_sql(b::DatabaseBackend, ::Val{:startswith}, col, v) = (like_sensitive_sql(b, col, "?"), Any[escape_like(string(v)) * "%"])
 lookup_sql(b::DatabaseBackend, ::Val{:istartswith}, col, v) = ("LOWER($col) LIKE ? ESCAPE '\\'", Any[escape_like(lowercase(string(v))) * "%"])
-lookup_sql(b::DatabaseBackend, ::Val{:endswith}, col, v) = ("$col LIKE ? ESCAPE '\\'", Any["%" * escape_like(string(v))])
+lookup_sql(b::DatabaseBackend, ::Val{:endswith}, col, v) = (like_sensitive_sql(b, col, "?"), Any["%" * escape_like(string(v))])
 lookup_sql(b::DatabaseBackend, ::Val{:iendswith}, col, v) = ("LOWER($col) LIKE ? ESCAPE '\\'", Any["%" * escape_like(lowercase(string(v)))])
 
 escape_like(s) = replace(s, "\\" => "\\\\", "%" => "\\%", "_" => "\\_")

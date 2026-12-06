@@ -774,7 +774,7 @@ function test_in_parallel(args, files, n::Int)
             io = IOBuffer()
             cmd = addenv(TEST_WORKER_CMD[](g, flags), "JUANGO_TEST_WORKER" => string(k))
             ok = success(pipeline(cmd; stdout = io, stderr = io))
-            results[k] = (ok, String(take!(io)))
+            results[k] = (ok, take_string!(io))
             println("\n=== worker $k ($(join(g, ", "))): ", ok ? "passed" : "FAILED")
             print(results[k][2]); flush(stdout)
         end

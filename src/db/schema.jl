@@ -739,7 +739,7 @@ function index_spec_sql(b::DatabaseBackend, table, ix::Index; if_not_exists = fa
     pg && !isempty(ix.params) && print(io, " WITH (", join(("$k = $v" for (k, v) in ix.params), ", "), ")")
     pg && ix.tablespace !== nothing && print(io, " TABLESPACE ", quote_name(b, ix.tablespace))
     ix.condition === nothing || print(io, " WHERE ", ddl_condition_sql(b, table, ix.condition))
-    [String(take!(io))]
+    [take_string!(io)]
 end
 "Whether the database builds this index (others skip it, as Django does)."
 index_supported(b::DatabaseBackend, ix::Index) = supports_index_method(b, ix.method) &&

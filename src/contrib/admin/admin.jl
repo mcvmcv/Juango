@@ -10,7 +10,7 @@
 module Admin
 
 using ..Juango
-import ..Juango: Model, Field, Request, modelmeta, attname, label, findfield, related_model, format_date,
+import ..Juango: take_string!, Model, Field, Request, modelmeta, attname, label, findfield, related_model, format_date,
                  SafeString, escape_html, render, NOTFOUND, tattr, urlencode, QueryDict, User, AbstractUser, LoginView,
                  make_password, set_unusable_password!, reverse_relations, Paginator, page, Http404,
                  ProtectedError, RestrictedError, staff_member_required, message!, reverse_url, get_absolute_url, absolute_url, model_name,
@@ -92,7 +92,7 @@ Base.@nospecializeinfer function TabularInline(@nospecialize(T); fields = nothin
     for k in (:raw_id_fields, :autocomplete_fields)
         haskey(o, k) && (o[k] = Symbol.(collect(o[k])))
     end
-    haskey(o, :fieldsets) && (o[:fieldsets] = inline_fieldset_pairs(o[:fieldsets]))
+    haskey(o, :fieldsets) && (o[:fieldsets] = fieldset_pairs(o[:fieldsets]))
     if haskey(o, :inlines)
         Symbol(style) === :stacked || throw(ArgumentError("TabularInline: nested inlines need a StackedInline (a table row can't hold them)"))
         o[:inlines] = collect(InlineAdmin, o[:inlines])
@@ -112,12 +112,15 @@ GenericTabularInline(T; ct_field = :content_type, ct_fk_field = :object_id, kw..
     TabularInline(T; kw..., generic = (Symbol(ct_field), Symbol(ct_fk_field)))
 GenericStackedInline(T; kw...) = GenericTabularInline(T; kw..., style = :stacked)
 inline_option(ia::InlineAdmin, k::Symbol, default = nothing) = get(ia.options, k, default)
-inline_fieldset_pairs(xs) = Pair{String,Vector{Symbol}}[string(something(k, "")) => Symbol.(collect(v)) for (k, v) in xs]
+"Fieldsets as `title => field names` (a `nothing` title is \"\")."
+fieldset_pairs(xs) = Pair{String,Vector{Symbol}}[string(something(k, "")) => Symbol.(collect(v)) for (k, v) in xs]
+"The fields of fieldsets, each once (Django's flatten_fieldsets)."
+flatten_fieldsets(fsets) = unique!(reduce(vcat, (last(x) for x in fsets); init = Symbol[]))
 "The inline's fieldsets (Django's InlineModelAdmin.get_fieldsets): the `get_fieldsets` hook's, else `fieldsets`; empty: none."
 Base.@nospecializeinfer inline_fieldsets(ia::InlineAdmin, req, @nospecialize(obj)) =
-    (h = inline_option(ia, :get_fieldsets); h === nothing ? inline_option(ia, :fieldsets, Pair{String,Vector{Symbol}}[]) : inline_fieldset_pairs(h(req, obj)))
+    (h = inline_option(ia, :get_fieldsets); h === nothing ? inline_option(ia, :fieldsets, Pair{String,Vector{Symbol}}[]) : fieldset_pairs(h(req, obj)))
 "The inline's fields: the fieldsets' when it has fieldsets (Django's get_formset, flatten_fieldsets), else `fields` (`nothing`: the model's)."
-inline_base_fields(ia::InlineAdmin, fsets) = isempty(fsets) ? ia.fields : unique!(reduce(vcat, (last(x) for x in fsets); init = Symbol[]))
+inline_base_fields(ia::InlineAdmin, fsets) = isempty(fsets) ? ia.fields : flatten_fieldsets(fsets)
 "The inline's verbose names, as Django's: its own, else the model's (a `verbose_name` alone gets an \"s\")."
 function inline_verbose_names(ia::InlineAdmin)
     m = modelmeta(ia.model)
@@ -402,7 +405,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                 admin_ordering_terms(ordering), fields === nothing ? nothing : Symbol.(fields),
                                 Symbol.(collect(exclude)), list_per_page, Symbol.(collect(password_fields)), queryset, acts,
                                 collect(InlineAdmin, inlines), Symbol.(collect(readonly_fields)),
-                                Pair{String,Vector{Symbol}}[string(k) => Symbol.(collect(v)) for (k, v) in fieldsets],
+                                fieldset_pairs(fieldsets),
                                 Dict{Symbol,Vector{Symbol}}(Symbol(k) => Symbol.(collect(v)) for (k, v) in prepopulated_fields),
                                 Symbol.(collect(raw_id_fields)), Symbol.(collect(autocomplete_fields)), Symbol.(collect(list_editable)),
                                 date_hierarchy === nothing ? nothing : Symbol(date_hierarchy), save_as, add_form,
@@ -940,9 +943,7 @@ Base.@nospecializeinfer function filter_field(@nospecialize(T::Type), path::Stri
             continue
         end
         # the reverse side of a many-to-many field (books_contributed)
-        rm = findfirst(r -> !r[3] && string(something(r[2].related_query_name, r[2].related_name,
-                                                      Juango.default_related_name(r[2].model),
-                                                      Symbol(lowercase(modelmeta(r[2].model).name)))) == part, Juango.m2m_relations(M))
+        rm = findfirst(r -> !r[3] && string(Juango.reverse_query_name(r[2])) == part, Juango.m2m_relations(M))
         if rm !== nothing
             r = Juango.m2m_relations(M)[rm]
             last && return (r[2], :m2m, r[2].model, true, modelmeta(r[2].model).verbose_name_plural)
@@ -960,7 +961,7 @@ end
 "A filter parameter's value as a value of the field (nothing when it isn't one)."
 function filter_value(f, v::AbstractString)
     k = f.kind
-    k in (:int, :bigint, :smallint, :posint, :posbigint, :possmallint, :fk, :o2o, :auto) && return tryparse(Int, v)
+    (k in Juango.INT_KINDS || k in (:fk, :o2o, :auto)) && return tryparse(Int, v)
     k === :float && return tryparse(Float64, v)
     k === :decimal && return (try Juango.Decimal(v) catch; nothing end)
     k === :bool && return v in ("1", "True", "true") ? true : v in ("0", "False", "false") ? false : nothing
@@ -1061,7 +1062,7 @@ Base.@nospecializeinfer function field_list_filter(req, ma::ModelAdmin, path::St
         gte, lt = P("gte"), P("lt")
         today = Juango.localdate()
         month1 = Date(year(today), month(today), 1)
-        bound(d) = f.kind === :date ? string(d) : string(d)     # (the date; midnight in the current time zone)
+        bound = string     # (the date; midnight in the current time zone)
         ch = [choice(gettext("Today"), gte => bound(today), lt => bound(today + Day(1))),
               choice(gettext("Past 7 days"), gte => bound(today - Day(7)), lt => bound(today + Day(1))),
               choice(gettext("This month"), gte => bound(month1), lt => bound(month1 + Month(1))),
@@ -1424,7 +1425,7 @@ end
 const SMART_SPLIT_RE = r"""((?:[^\s'"]*(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')[^\s'"]*)+)|\S+)"""
 search_words(term) = String[m.match for m in eachmatch(SMART_SPLIT_RE, term)]
 
-is_lookup_name(s) = s in Juango.LOOKUPS || haskey(Juango.CUSTOM_LOOKUPS, s)
+is_lookup_name(s) = Juango.is_lookup_name(s)
 
 "A search field as a lookup, and the field a word must be a value of (exact lookups on non-text fields)."
 Base.@nospecializeinfer function search_lookup(@nospecialize(T::Type), f::String)
@@ -1452,21 +1453,7 @@ end
 findfirst_m2m(meta, name) = (i = findfirst(x -> x.name === name, meta.m2m); i === nothing ? nothing : meta.m2m[i])
 
 "A search word as a value of a field, or nothing when it isn't one (strict booleans, as Django's)."
-function search_value(f, bit::AbstractString)
-    k = f.kind
-    k in (:int, :bigint, :smallint, :posint, :posbigint, :possmallint, :fk, :o2o, :auto) && return tryparse(Int, bit)
-    k === :float && return tryparse(Float64, bit)
-    k === :decimal && return (try Juango.Decimal(bit) catch; nothing end)
-    if k === :bool
-        bit in ("True", "true", "1") && return true
-        bit in ("False", "false", "0") && return false
-        f.null && bit in ("None", "null") && return nothing    # (as no value: skipped)
-        return nothing
-    end
-    k === :date && return tryparse(Date, bit)
-    k === :uuid && return tryparse(Juango.UUIDs.UUID, bit)
-    bit
-end
+search_value(f, bit::AbstractString) = f.kind === :datetime ? bit : filter_value(f, bit)
 
 "Whether a lookup path crosses a many-to-many or reverse relation (Django's lookup_spawns_duplicates)."
 Base.@nospecializeinfer function search_spawns_duplicates(@nospecialize(T::Type), lookup::AbstractString)
@@ -1476,9 +1463,7 @@ Base.@nospecializeinfer function search_spawns_duplicates(@nospecialize(T::Type)
         f = findfield(modelmeta(M), Symbol(part))
         if f === nothing
             # a many-to-many relation (either side) or a reverse foreign key can repeat rows
-            any(r -> string(r[1]) == part || (!r[3] && string(something(r[2].related_query_name, r[2].related_name,
-                                                                         Juango.default_related_name(r[2].model),
-                                                                         Symbol(lowercase(modelmeta(r[2].model).name)))) == part),
+            any(r -> string(r[1]) == part || (!r[3] && string(Juango.reverse_query_name(r[2])) == part),
                 Juango.m2m_relations(M)) && return true
             rev = Juango.find_reverse(M, part)
             rev === nothing && return false            # a lookup, or a custom filter's parameter
@@ -1667,8 +1652,7 @@ end
 
 "The change form's fieldsets (Django's `get_fieldsets`): the `get_fieldsets` hook's, else `fieldsets` (empty: none declared)."
 Base.@nospecializeinfer admin_fieldsets(ma::ModelAdmin, req = nothing, @nospecialize(obj = nothing)) =
-    (h = option(ma, :get_fieldsets); h === nothing ? ma.fieldsets :
-     Pair{String,Vector{Symbol}}[string(something(k, "")) => Symbol.(collect(v)) for (k, v) in h(req, obj)])
+    (h = option(ma, :get_fieldsets); h === nothing ? ma.fieldsets : fieldset_pairs(h(req, obj)))
 
 """
 The change form's editable fields, as Django's `get_form`: the fieldsets' fields when there are
@@ -1677,7 +1661,7 @@ or the model's editable fields; without the excluded, read-only and password one
 """
 Base.@nospecializeinfer function admin_fields(ma::ModelAdmin, req = nothing, @nospecialize(obj = nothing))
     fsets = admin_fieldsets(ma, req, obj)
-    fs = !isempty(fsets) ? unique!(reduce(vcat, (last(x) for x in fsets); init = Symbol[])) :
+    fs = !isempty(fsets) ? flatten_fieldsets(fsets) :
          ma.get_fields !== nothing ? Symbol.(collect(ma.get_fields(req, obj))) : ma.fields !== nothing ? ma.fields :
          [f.name for f in vcat(Juango.all_fields(ma.model), modelmeta(ma.model).m2m) if f.editable]
     ro = req === nothing ? ma.readonly_fields : readonly_fields(ma, req, obj)
@@ -2085,7 +2069,7 @@ function (w::RawIdLinks)(bf, html)
                   "<a href=\"" * escape_html(replace(w.change, "__fk__" => admin_pk(cur))) * "\">" * escape_html(string(cur)) * "</a>", "</strong>")
     end
     print(io, "</div>")
-    String(take!(io))
+    take_string!(io)
 end
 function raw_id_links(req, f)
     R = related_model(f)
@@ -2129,7 +2113,7 @@ function (w::RelatedLinks)(bf, html)
     w.delete === nothing || link("delete", w.delete, interpolate(gettext("Delete selected %(model)s"), Dict("model" => vn)), "✕")
     w.view === nothing || link("view", w.view, interpolate(gettext("View selected %(model)s"), Dict("model" => vn)), "👁"; popup = false)
     print(io, "</div>")
-    String(take!(io))
+    take_string!(io)
 end
 Base.@nospecializeinfer function related_links(req, ma::ModelAdmin, f)
     R = related_model(f)
@@ -2569,7 +2553,7 @@ function truncated_list(nodes, max_items)
             sub = isempty(children) ? "" : "<ul>" * fmt(children) * "</ul>"
             shown && print(io, "<li>", html, sub, "</li>")
         end
-        String(take!(io))
+        take_string!(io)
     end
     max_items !== nothing && max_items <= 0 && return ""
     out = fmt(nodes)
@@ -2867,7 +2851,7 @@ admin_label(ma::ModelAdmin) = "<ModelAdmin $(admin_key(ma.model))>"
 model_label(T) = modelmeta(T).app * "." * string(nameof(T))
 missing_field(ma, option, field, T = ma.model) =
     "The value of '$option' refers to '$field', which is not a field of '$(model_label(T))'."
-dups(xs) = length(unique(xs)) != length(xs)
+dups(xs) = !allunique(xs)
 "The values `xs` has more than once, in the order they first appear (Django's Counter of them)."
 duplicated(xs) = [x for x in unique(xs) if count(==(x), xs) > 1]
 remove_dups_hint(xs) = "Remove duplicates of " * join(["'$x'" for x in xs], ", ") * "."

@@ -112,8 +112,6 @@ Base.propertynames(::BoundSerializer) = (:data, :errors, :validated_data, :insta
 
 # --- reading -------------------------------------------------------------------------------------------------
 
-"The field of the serializer's model by that name (a foreign key's, a many-to-many's), or nothing."
-ser_field(s::ModelSerializer, n::Symbol) = (f = findfield(modelmeta(s.model), n); f === nothing ? m2m_field(s.model, n) : f)
 m2m_field(T, n) = (i = findfirst(f -> f.name === n, modelmeta(concrete_model(T)).m2m); i === nothing ? nothing : modelmeta(concrete_model(T)).m2m[i])
 "A reverse relation of the model by name: (name, child model, its key to the parent), or nothing."
 reverse_rel(T, n::Symbol) = (rs = reverse_relations(T); i = findfirst(r -> r[1] === n, rs); i === nothing ? nothing : rs[i])
@@ -1307,7 +1305,7 @@ function browsable_page(api, req, resp, data, routes, path)
     "DELETE" in allow && print(io, "<form method=\"post\" action=\"", action, "\">", csrf,
                                "<input type=\"hidden\" name=\"_method\" value=\"DELETE\"><button type=\"submit\">DELETE</button></form>")
     print(io, "</main></body></html>")
-    String(take!(io))
+    take_string!(io)
 end
 "The API's root URL from a request to one of its paths."
 api_base(req, path) = (p = replace(path, r"\{\w+\}" => "x"); n = count(==('/'), strip(p, '/')) + (isempty(strip(p, '/')) ? 0 : 1);

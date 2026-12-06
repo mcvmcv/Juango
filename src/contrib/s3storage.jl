@@ -84,7 +84,7 @@ function s3_uriencode(s::AbstractString; path::Bool = false)
             print(io, '%', uppercase(string(b; base = 16, pad = 2)))
         end
     end
-    String(take!(io))
+    take_string!(io)
 end
 s3_hex_sha256(data) = bytes2hex(SHA.sha256(data))
 s3_amzdate(t::DateTime) = Dates.format(t, dateformat"yyyymmdd\THHMMSS\Z")

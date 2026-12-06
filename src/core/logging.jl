@@ -293,7 +293,7 @@ function escape_log(s::AbstractString)
             print(io, c)
         end
     end
-    String(take!(io))
+    take_string!(io)
 end
 escape_log(x) = string(x)
 

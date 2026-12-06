@@ -410,9 +410,7 @@ function eval_fe(fe::FilterExpr, ctx::Context; ignore_failures::Bool = false)
         a === UNDEF && (a = nothing)
         was_safe = val isa SafeString
         val = f.needs_autoescape ? f.fn(val, a, ctx.autoescape) : f.fn(val, a)
-        if f.is_safe && was_safe && val isa AbstractString
-            val = SafeString(val)
-        end
+        f.is_safe && (val = keep_safe(was_safe, val))
     end
     val
 end
@@ -679,7 +677,6 @@ function template_compile_mode()
         throw(ImproperlyConfigured("TEMPLATE_COMPILE must be true, false, :eager or nothing, not $(repr(v))"))
 end
 push!(SETTINGS_CHANGED_HOOKS, () -> (COMPILE_TEMPLATES[] = template_compile_mode()))
-compile_templates() = COMPILE_TEMPLATES[] !== :interpret
 
 "Render a list of nodes: through its compiled function when templates are compiled and it's ready."
 function run_nodes(io::IO, nodes::Vector{Node}, ctx::Context)

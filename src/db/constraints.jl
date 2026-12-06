@@ -423,10 +423,7 @@ end
 
 # --- SQL ----------------------------------------------------------------------------------------
 
-function like_literal(b, v, pre, post)
-    s = replace(string(v), "\\" => "\\\\", "%" => "\\%", "_" => "\\_")
-    lit(b, pre * s * post) * " ESCAPE " * backslash_literal(b)
-end
+like_literal(b, v, pre, post) = lit(b, pre * escape_like(string(v)) * post) * " ESCAPE '\\'"
 
 "A condition (over column names) as SQL with the values written in as literals."
 function condition_sql(b::DatabaseBackend, q::Q)
@@ -462,13 +459,13 @@ function condition_sql(b::DatabaseBackend, q::Q)
         end
         push!(parts, sql)
     end
-    isempty(parts) && push!(parts, b isa SQLiteBackend ? "1" : "TRUE")
+    isempty(parts) && push!(parts, sql_literal(b, true))
     s = q.connector === :XOR ? xor_sql(b, parts) : join(parts, q.connector === :OR ? " OR " : " AND ")
     q.negated ? "NOT (" * s * ")" : s
 end
 
-supports_partial_indexes(b::DatabaseBackend) = !(b isa MySQLBackend)
-supports_expression_indexes(b::DatabaseBackend) = !(b isa MySQLBackend)
+supports_partial_indexes(::DatabaseBackend) = true
+supports_expression_indexes(::DatabaseBackend) = true
 
 "`CONSTRAINT name CHECK (...)` for CREATE TABLE."
 check_clause(b::DatabaseBackend, c::ConstraintSpec, table = nothing) =

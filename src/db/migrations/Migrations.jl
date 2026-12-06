@@ -19,7 +19,7 @@ module Migrations
 
 using Dates
 import ..Juango
-using ..Juango: Column, Table, Index, ConstraintSpec, Q, F, Value, CombinedExpression, Func, get_model, objects, save!, create, update!, SchemaState, copy_state, getcolumn, hascolumn, with_column, same_definition,
+using ..Juango: take_string!, Column, Table, Index, ConstraintSpec, Q, F, Value, CombinedExpression, Func, get_model, objects, save!, create, update!, SchemaState, copy_state, getcolumn, hascolumn, with_column, same_definition,
     backend, execute, atomic, settings, table_exists, table_columns, models_state, sync_models!, modelmeta,
     all_models, create_table_sql, drop_table_sql, rename_table_sql, add_column_sql, drop_column_sql,
     rename_column_sql, alter_column_sql, backfill_value, quote_name, VERSION_STRING, Decimal, @dec_str,

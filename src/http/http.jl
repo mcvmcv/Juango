@@ -405,8 +405,9 @@ function unescape_uri_bytes(s::AbstractString; charset = "utf-8")
     i = 1
     cu = codeunits(s)
     while i <= length(cu)
-        if cu[i] == UInt8('%') && i + 2 <= length(cu) && (h = tryparse(UInt8, String(cu[i+1:i+2]); base = 16)) !== nothing
-            push!(b, h); i += 3
+        # (two hex digits: tryparse alone would take "% f" or "%+f")
+        if cu[i] == UInt8('%') && i + 2 <= length(cu) && isxdigit(Char(cu[i+1])) && isxdigit(Char(cu[i+2]))
+            push!(b, parse(UInt8, String(cu[i+1:i+2]); base = 16)); i += 3
         else
             push!(b, cu[i]); i += 1
         end
@@ -949,7 +950,6 @@ accepts(req::Request, media_type) = accepted_type(req, media_type) !== nothing
 full_path(req::Request) = isempty(req.query_string) ? req.path : req.path * "?" * req.query_string
 build_absolute_uri(req::Request, loc = full_path(req)) =
     (is_secure(req) ? "https://" : "http://") * get_host(req) * loc
-is_ajax(req::Request) = header(req, "x-requested-with", "") == "XMLHttpRequest"
 Base.show(io::IO, r::Request) = print(io, "<Request: ", r.method, " ", repr(full_path(r)), ">")
 
 # --- responses ------------------------------------------------------------------------

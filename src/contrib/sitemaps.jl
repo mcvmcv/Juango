@@ -111,7 +111,7 @@ function sitemap_view(sitemaps)
         end
         print(io, "</urlset>\n")
         mods = [utc_datetime(e.lastmod) for e in entries]
-        sitemap_response(String(take!(io)), !isempty(mods) && all(!isnothing, mods) ? maximum(mods) : nothing)
+        sitemap_response(take_string!(io), !isempty(mods) && all(!isnothing, mods) ? maximum(mods) : nothing)
     end, "sitemap")
 end
 
@@ -136,7 +136,7 @@ function sitemap_index_view(sitemaps; section_url = nothing)
             end
         end
         print(io, "</sitemapindex>\n")
-        sitemap_response(String(take!(io)), nothing)
+        sitemap_response(take_string!(io), nothing)
     end, "sitemap_index")
 end
 

@@ -108,7 +108,7 @@ attributes (`add_class = "x"` appends to the pack's class).
 """
 module Layout
 import ..Juango
-import ..Juango: Form, BoundField, field_html, escape_html, tweak, pack_classes
+import ..Juango: take_string!, Form, BoundField, field_html, escape_html, tweak, pack_classes
 export FormLayout, Fieldset, Row, Column, Div, RawHTML, Submit, FormField
 
 "A form's layout: `{% form form layout=... %}` or `form_html(form; layout)` renders only the fields it places."
@@ -193,6 +193,6 @@ render_item(io, x, f, pack, cls) = throw(ArgumentError("not a layout item: $(rep
 function Juango.layout_html(l::FormLayout, f::Form, pack::String)
     io = IOBuffer()
     render_items(io, l.items, f, pack, pack_classes(pack))
-    String(take!(io))
+    take_string!(io)
 end
 end # module Layout

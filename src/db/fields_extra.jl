@@ -360,7 +360,7 @@ function encode_hstore(b::DatabaseBackend, d)
         print(io, "=>")
         v === nothing ? print(io, "NULL") : hstore_quote(io, string(v))
     end
-    String(take!(io))
+    take_string!(io)
 end
 
 "Parse an hstore literal (or the JSON object other databases store)."
@@ -381,7 +381,7 @@ function decode_hstore(v)
                 i = nextind(s, i)
             end
             i = nextind(s, i)
-            return String(take!(buf))
+            return take_string!(buf)
         end
         j = i
         while j <= n && !(s[j] in (',', '=')) && !isspace(s[j]); j = nextind(s, j); end
@@ -436,7 +436,7 @@ function parse_pg_array(s::AbstractString)
                 print(buf, inner[i])
                 i = nextind(inner, i)
             end
-            push!(out, String(take!(buf)))
+            push!(out, take_string!(buf))
             i = nextind(inner, i)
         else
             j = something(findnext(',', inner, i), n + 1)
@@ -1003,7 +1003,6 @@ function compile_expr(c::SQLCompiler, e::SearchVector)
     end
     "(" * join(parts, " || ") * ")", ps
 end
-repr_sql_string(s) = "'" * replace(s, "'" => "''") * "'"
 
 function compile_expr(c::SQLCompiler, e::SearchQuery)
     need_full_text()
@@ -1077,7 +1076,7 @@ function SearchHeadline(expression, query; config = nothing, start_sel = nothing
     SearchHeadline(ref(expression), as_search_query(query), search_config(config), opts)
 end
 headline_option(v::Bool) = v ? "true" : "false"
-headline_option(v::AbstractString) = "'" * replace(v, "'" => "''") * "'"
+headline_option(v::AbstractString) = sql_string_literal(v)
 headline_option(v) = string(v)
 function compile_expr(c::SQLCompiler, e::SearchHeadline)
     need_full_text()

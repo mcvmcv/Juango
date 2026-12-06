@@ -186,11 +186,15 @@ model's natural primary key (`primary_key = true`, #221). `nothing` for an id.
 """
 fk_to_field(f::Field) = getfield(f, :to_field) !== nothing ? getfield(f, :to_field) :
     f.kind === :fk && (R = related_model(f); natural_pk(R)) ? pk_fields(related_model(f))[1].name : nothing
+"Whether `V`'s objects are `R`'s: the same model, a proxy of it, or a parent or child in its multi-table lineage."
+function in_lineage(@nospecialize(R), @nospecialize(V))
+    a, b = concrete_model(R), concrete_model(V)
+    a === b || a in lineage(b) || b in lineage(a)
+end
 "`child.parent = x`: `x` must be the related model (or a proxy, parent or child of it), as Django checks."
 function check_related_assignment(f::Field, @nospecialize(T), @nospecialize(v::Model))
     R = related_model(f)
-    a, b = concrete_model(R), concrete_model(typeof(v))
-    (a === b || a in lineage(b) || b in lineage(a)) ||
+    in_lineage(R, typeof(v)) ||
         throw(ArgumentError("cannot assign $(repr(v)): \"$(nameof(T)).$(f.name)\" must be a \"$(nameof(R))\" instance"))
 end
 "The related model's field a foreign key stores: its id, or its `to_field` (#220)."
@@ -423,6 +427,16 @@ reverse_name(fk::Field) = fk.related_name !== nothing ? fk.related_name :
               fk.one_to_one ? Symbol(lowercase(modelmeta(fk.model).name)) : Symbol(lowercase(modelmeta(fk.model).name), :_set))
 
 """
+    reverse_query_name(f, M = f.model)
+
+The name lookups reach a relation's model by from the other side (Django's query name): the field's
+`related_query_name`, else its `related_name`, else `M`'s default_related_name, else `M`'s name in lower case
+(not `post_set`). `M` is the model holding the foreign key or many-to-many field.
+"""
+reverse_query_name(f::Field, @nospecialize(M) = f.model) =
+    something(f.related_query_name, f.related_name, default_related_name(M), Symbol(lowercase(modelmeta(M).name)))
+
+"""
 The model's `Meta(default_related_name = "...")`, the reverse name of its relations that don't name
 one (Django's), with `%(class)s` (or `%(model_name)s`) and `%(app_label)s` filled in; `nothing` without it.
 """
@@ -470,8 +484,7 @@ field's name, or for the reverse side its query name: `related_query_name`, else
 Base.@nospecializeinfer function find_m2m_query(@nospecialize(T::Type), name)
     for r in m2m_relations(T)
         f = r[2]
-        q = r[3] ? string(r[1]) :
-            string(something(f.related_query_name, f.related_name, default_related_name(f.model), Symbol(lowercase(modelmeta(f.model).name))))
+        q = r[3] ? string(r[1]) : string(reverse_query_name(f))
         # (the accessor's name too, unless a related_query_name replaces it, as for reverse foreign keys)
         (q == name || (string(r[1]) == name && (r[3] || f.related_query_name === nothing))) && return r
     end
@@ -886,8 +899,7 @@ Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::S
                 old isa PrefetchedList && !isempty(old.items) && setproperty!(old.items[1], rf.name, nothing)
                 cache[s] = PrefetchedList(Any[])
             else
-                a, b = concrete_model(R), concrete_model(typeof(v))
-                (a === b || a in lineage(b) || b in lineage(a)) ||
+                in_lineage(R, typeof(v)) ||
                     throw(ArgumentError("cannot assign $(repr(v)): \"$(nameof(typeof(m))).$s\" must be a \"$(nameof(R))\" instance"))
                 # an unsaved object without a database takes the other's (Django's instance hint), then the link is
                 # checked as a forward assignment

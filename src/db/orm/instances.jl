@@ -291,19 +291,22 @@ Base.@nospecializeinfer function save_here!(@nospecialize(obj::Model), only::Uni
             end
         end
     end
-    refresh_computed!(obj)
-    refresh_expression_fields!(obj, exprs)
+    refresh_computed!(obj, exprs)
     has_receivers(post_save, T) && send(post_save, T; instance = obj, created = created, update_fields = only, raw = SAVE_RAW[], database = current_alias())
     has_receivers(post_write, T) && send(post_write, T; action = created ? :insert : :update, via = :save, ids = Any[obj.pk],
                                          fields = only === nothing ? nothing : collect(only), instances = [obj])
     obj
 end
 
-"Read back the values the database computed: generated fields, and db_default fields just filled in."
-Base.@nospecializeinfer function refresh_computed!(@nospecialize(obj::Model))
+"""
+Read back the values the database computed: generated fields, db_default fields just filled in, and
+`exprs`, the fields a save wrote as expressions (`F(:views) + 1`).
+"""
+Base.@nospecializeinfer function refresh_computed!(@nospecialize(obj::Model), exprs = Field[])
     T = typeof(obj)
     data = (getfield(obj, :_data)::Dict{Symbol,Any})
-    fs = [f for f in all_fields(T) if f.generated !== nothing || get(data, attname(f), nothing) === DB_DEFAULT]
+    fs = Field[f for f in all_fields(T) if f.generated !== nothing || get(data, attname(f), nothing) === DB_DEFAULT]
+    foreach(f -> any(g -> g === f, fs) || push!(fs, f), exprs)
     isempty(fs) && return obj
     for tbl in unique(modelmeta(f.model).table for f in fs)
         mine = [f for f in fs if modelmeta(f.model).table == tbl]
@@ -362,21 +365,6 @@ Base.@nospecializeinfer function row_where(@nospecialize(M::Type), id)
     parts = pk_parts(id)
     any(p -> p === nothing || p === DB_DEFAULT, parts) && return nothing
     (join([qname(column(f)) * " = ?" for f in pk_fields(M)], " AND "), parts)
-end
-"After a save with expression values: read the values the database computed into the object."
-Base.@nospecializeinfer function refresh_expression_fields!(@nospecialize(obj::Model), exprs)
-    isempty(exprs) && return
-    data = (getfield(obj, :_data)::Dict{Symbol,Any})
-    for tbl in unique(modelmeta(f.model).table for f in exprs)
-        mine = [f for f in exprs if modelmeta(f.model).table == tbl]
-        w = row_where(mine[1].model, data[:id])
-        w === nothing && continue
-        row = execute("SELECT " * join([qname(column(f)) for f in mine], ", ") * " FROM $(qname(tbl)) WHERE $(w[1])", w[2])
-        isempty(row) && continue
-        for f in mine
-            data[attname(f)] = from_db(f, row[1][Symbol(column(f))])
-        end
-    end
 end
 
 "UPDATE some columns of one table's row for `save!(...; update_fields)`; the row must exist."
@@ -506,7 +494,6 @@ Base.@nospecializeinfer function refresh!(@nospecialize(obj::Model); fields = no
         names = Symbol.(collect(fields))
         any(n -> occursin("__", string(n)), names) &&
             throw(ArgumentError("Found \"__\" in fields argument. Relations and transforms are not allowed in fields."))
-        cache = (getfield(obj, :_cache)::Dict{Symbol,Any})
         # a relation that isn't a column (reverse keys, many-to-many, a reverse one-to-one): its cached rows go
         rels = [n for n in names if findfield(modelmeta(T), n) === nothing]
         foreach(n -> forget_prefetched!(obj, n), rels)
@@ -616,17 +603,9 @@ end
 
 # --- validation --------------------------------------------------------------------------
 
-const EMAIL_RE = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 const SLUG_RE = r"^[-a-zA-Z0-9_]+$"
 const UNICODE_SLUG_RE = r"^[-\p{L}\p{N}_]+$"
-const URL_RE = r"^https?://[^\s/$.?#].[^\s]*$"i
 
-"""
-    clean_ip(s, protocol = "both", unpack_ipv4 = false) -> String or (error,)
-
-An IP address in its normal form (`2001:DB8::0:1` → `2001:db8::1`), or a one-element tuple
-holding Django's error message.
-"""
 # eight groups of up to four hex digits (the last two may be a dotted IPv4 address), or fewer with one "::"
 function ipv6_shape(t)
     gs = split(t, ':')
@@ -635,6 +614,12 @@ function ipv6_shape(t)
     n = count(!isempty, v4 ? gs[1:end-1] : gs) + (v4 ? 2 : 0)
     occursin("::", t) ? count("::", t) == 1 && n <= 7 : n == 8
 end
+"""
+    clean_ip(s, protocol = "both", unpack_ipv4 = false) -> String or (error,)
+
+An IP address in its normal form (`2001:DB8::0:1` → `2001:db8::1`), or a one-element tuple
+holding Django's error message.
+"""
 function clean_ip(s::AbstractString, protocol = "both", unpack_ipv4 = false)
     p = lowercase(string(protocol))
     msg = p == "ipv4" ? gettext("Enter a valid IPv4 address.") : p == "ipv6" ? gettext("Enter a valid IPv6 address.") :
@@ -820,8 +805,6 @@ end
 item_details(m) = m isa ValidationError ? error_details(m) : m isa AbstractDict ? error_details(ValidationError(m)) : Any[ErrorDetail(string(m), nothing, nothing)]
 ValidationError(msgs::AbstractVector) = error_from_details(Dict{Symbol,Vector{Any}}(:__all__ => Any[d for m in msgs for d in item_details(m)]))
 # (a field's messages: a string, a ValidationError, or a list of them, as Django's)
-validation_messages(v) = v isa AbstractString ? String[String(v)] : v isa ValidationError ? v.messages :
-                         String[m for x in v for m in (x isa ValidationError ? x.messages : (string(x),))]
 field_details(v) = v isa AbstractString || v isa ValidationError ? item_details(v) : Any[d for x in v for d in item_details(x)]
 ValidationError(d::AbstractDict) = error_from_details(Dict{Symbol,Vector{Any}}(Symbol(k) => field_details(v) for (k, v) in d))
 # e.messages: all the messages, as Django's ValidationError.messages

@@ -98,7 +98,7 @@ Base.@nospecializeinfer function model_check_issues(@nospecialize(T::Type))
         ism2m && f.symmetrical && R === T && continue           # (a symmetrical relation has no reverse side)
         acc = ism2m ? something(f.related_name, default_related_name(T), Symbol(lowercase(m.name), :_set)) : reverse_name(f)
         (startswith(string(acc), "+") || endswith(string(acc), "+")) && continue
-        q = something(f.related_query_name, f.related_name === nothing ? default_related_name(T) : f.related_name, Symbol(lowercase(m.name)))
+        q = reverse_query_name(f, T)
         fname = "$label.$(f.name)"
         rlabel = model_check_label(R)
         rnames = Set(vcat([g.name for g in all_fields(R)], [g.name for g in many_to_many(R)]))

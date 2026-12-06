@@ -32,8 +32,6 @@ Mark `s` as safe HTML that must not be escaped by templates. As Django's, a valu
 mark_safe(s) = __html__(s) !== nothing ? s : SafeString(string(s))
 mark_safe(f::Function) = (args...; kw...) -> mark_safe(f(args...; kw...))
 
-const HTML_ESCAPES = ('&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '"' => "&quot;", '\'' => "&#x27;")
-
 @inline needs_html_escape(b::UInt8) = b == UInt8('&') || b == UInt8('<') || b == UInt8('>') || b == UInt8('"') || b == UInt8('\'')
 @inline html_entity(b::UInt8) = b == UInt8('&') ? "&amp;" : b == UInt8('<') ? "&lt;" : b == UInt8('>') ? "&gt;" :
                                 b == UInt8('"') ? "&quot;" : "&#x27;"
@@ -50,7 +48,7 @@ function escape_html(s::String)
     any(needs_html_escape, codeunits(s)) || return s        # the common case: nothing to escape
     io = IOBuffer(; sizehint = ncodeunits(s) + 32)
     escape_html(io, s)
-    String(take!(io))
+    take_string!(io)
 end
 escape_html(s::SafeString) = escape_html(s.s)
 escape_html(x) = escape_html(string(x))
@@ -255,7 +253,7 @@ function quote_bytes(s::AbstractString, slash::Bool)
     for b in codeunits(s)
         path_safe_byte(b, slash) ? write(io, b) : print(io, '%', uppercase(string(b; base = 16, pad = 2)))
     end
-    String(take!(io))
+    take_string!(io)
 end
 urlunquote(s) = percent_decode(replace(string(s), '+' => ' '))
 """
@@ -417,8 +415,6 @@ function to_context_dict(x)
     d
 end
 
-"Format seconds since epoch as an HTTP date."
-http_date(dt::DateTime) = Dates.format(dt, "e, dd u yyyy HH:MM:SS") * " GMT"
 
 """
     within(root, p) -> Bool

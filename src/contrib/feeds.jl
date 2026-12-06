@@ -228,7 +228,7 @@ function (f::Feed)(req::Request; kw...)
         print(io, "</channel></rss>")
         ct = "application/rss+xml; charset=utf-8"
     end
-    resp = HttpResponse(String(take!(io)); content_type = ct)
+    resp = HttpResponse(take_string!(io); content_type = ct)
     latest === nothing || setheader!(resp, "Last-Modified", http_date(utc_of(latest)))
     resp
 end

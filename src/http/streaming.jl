@@ -208,7 +208,7 @@ function sse_event(data; event = nothing, id = nothing, retry = nothing)
         print(io, "data: ", line, "\n")
     end
     print(io, "\n")
-    String(take!(io))
+    take_string!(io)
 end
 "A comment line: keeps an idle event stream from being closed by proxies."
 sse_comment(text = "") = ": " * replace(string(text), '\n' => ' ') * "\n\n"

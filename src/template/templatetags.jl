@@ -247,9 +247,7 @@ struct QueryStringNode <: Node
     asvar::Union{Nothing,String}
 end
 function tag_querystring(p::Parser, t::Token)
-    bits = split_contents(t.contents)[2:end]
-    asvar = length(bits) >= 2 && bits[end-1] == "as" ? bits[end] : nothing
-    asvar === nothing || (bits = bits[1:end-2])
+    bits, asvar = split_asvar(split_contents(t.contents)[2:end])
     base = !isempty(bits) && !occursin('=', bits[1]) ? parse_filter_expr(popfirst!(bits)) : nothing
     QueryStringNode(base, parse_kwargs(bits), asvar)
 end
@@ -366,8 +364,7 @@ Base.filter!(f::Function, lib::TagLibrary, name; kw...) = filter!(lib, name, f; 
 
 "Arguments of a simple/inclusion tag: positional and `name=value`, then an optional `as var`."
 function parse_tag_args(bits)
-    asvar = length(bits) >= 2 && bits[end-1] == "as" ? bits[end] : nothing
-    asvar === nothing || (bits = bits[1:end-2])
+    bits, asvar = split_asvar(bits)
     args = FilterExpr[]
     kwargs = Tuple{String,FilterExpr}[]
     for b in bits

@@ -62,9 +62,6 @@ function clean_form(f::Form, ::Val{:SetPasswordForm})
     p1 == p2 || return add_error!(f, :new_password2, gettext("The two password fields didn’t match."))
 end
 
-"The `AUTH_PASSWORD_VALIDATORS` messages for a password (see `validate_password`)."
-password_problems(p; user = nothing) = validate_password(p; user = user)
-
 "Run the password validators on a valid set-password form's new password, for `user`. Returns whether it passed."
 function check_new_password!(form::Form, user)
     admin = form.name == "AdminPasswordChangeForm"
@@ -184,7 +181,7 @@ function password_summary(x)
     else
         print(io, " hash: ", mask(parts[end]))
     end
-    String(take!(io))
+    take_string!(io)
 end
 mask(s, shown = 6) = (n = min(shown, length(s)); first(s, n) * "*"^max(length(s) - n, 0))
 

@@ -702,10 +702,10 @@ struct FirstOfAsNode <: Node
     values::Vector{FilterExpr}
     asvar::String
 end
+"A tag's arguments without a trailing `as var`, and `var` (or `nothing`)."
+split_asvar(bits) = length(bits) >= 2 && bits[end-1] == "as" ? (bits[1:end-2], bits[end]) : (bits, nothing)
 function tag_firstof(p, t)
-    bits = split_contents(t.contents)[2:end]
-    asvar = length(bits) >= 2 && bits[end-1] == "as" ? bits[end] : nothing
-    asvar === nothing || (bits = bits[1:end-2])
+    bits, asvar = split_asvar(split_contents(t.contents)[2:end])
     isempty(bits) && throw(TemplateSyntaxError("'firstof' statement requires at least one argument"))
     fes = [parse_filter_expr(b) for b in bits]
     asvar === nothing ? FirstOfNode(fes) : FirstOfAsNode(fes, asvar)

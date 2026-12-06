@@ -73,8 +73,6 @@ Base.iterate(s::Session, st...) = iterate(s.data, st...)
 Base.keys(s::Session) = keys(s.data)
 Base.empty!(s::Session) = (empty!(s.data); s.modified = true; s)
 
-session_expiry() = timezone_now() + Second(settings.SESSION_COOKIE_AGE)
-
 # --- per-session expiry (Django's set_expiry), kept in the data as "_session_expiry" -----------------
 
 """

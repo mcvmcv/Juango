@@ -360,43 +360,8 @@ struct ReverseEntry
 end
 
 const REVERSE_CACHE = IdDict{Any,Dict{String,Dict{Any,Vector{ReverseEntry}}}}()     # urlconf => language => name or view => entries
-"Per URLconf: application namespace => its instance namespaces, in the order they're mounted."
-const APP_INSTANCES = IdDict{Any,Dict{String,Vector{String}}}()
 const REVERSE_LOCK = ReentrantLock()
-push!(SETTINGS_CHANGED_HOOKS, () -> lock(() -> (empty!(REVERSE_CACHE); empty!(APP_INSTANCES); empty!(TRANSLATED_ROUTES)), REVERSE_LOCK))
-
-function collect_app_instances!(apps, patterns, ns, app)
-    for pat in patterns
-        if pat isa URLResolver
-            ns2, app2 = joinns(ns, pat.namespace), joinns(app, pat.app_name)
-            if pat.app_name !== nothing && ns2 !== nothing
-                v = get!(apps, app2, String[])
-                ns2 in v || push!(v, ns2)
-            end
-            collect_app_instances!(apps, pat.patterns, ns2, app2)
-        elseif pat isa AbstractVector
-            collect_app_instances!(apps, pat, ns, app)
-        elseif pat isa LocalePrefix
-            collect_app_instances!(apps, pat.patterns, ns, app)
-        end
-    end
-    apps
-end
-
-"""
-The instance namespace to reverse `app:...` in: `current_app` if it's one of the app's instances,
-else the current request's (CURRENT_APP), else the instance named like the app, else the last
-one mounted (Django's rules). `nothing` when `app` isn't an application namespace.
-"""
-function pick_instance(apps, app::AbstractString, current_app)
-    insts = get(apps, app, nothing)
-    insts === nothing && return nothing
-    current_app !== nothing && string(current_app) in insts && return string(current_app)
-    cur = CURRENT_APP[]
-    cur !== nothing && cur.first == app && cur.second in insts && return cur.second
-    app in insts && return app
-    insts[end]
-end
+push!(SETTINGS_CHANGED_HOOKS, () -> lock(() -> (empty!(REVERSE_CACHE); empty!(TRANSLATED_ROUTES)), REVERSE_LOCK))
 
 """
 A level's namespaces, as Django's resolver has them: instance namespace => its patterns (the first include of a name
@@ -788,11 +753,10 @@ Base.@nospecializeinfer function reverse_url_(@nospecialize(name), args::Vector{
     name === nothing && throw(NoReverseMatch("Reverse for 'None' not found. 'None' is not a valid view function or pattern name."))
     !isempty(args) && !isempty(kw) && throw(ArgumentError("Don't mix *args and **kwargs in call to reverse()!"))
     fragment === nothing || fragment isa AbstractString || throw(ArgumentError("fragment must be a string, not $(typeof(fragment))"))
-    idx, apps = lock(REVERSE_LOCK) do
+    idx = lock(REVERSE_LOCK) do
         # (one index per language: translated routes reverse to the active language's)
         get!(() -> build_reverse_index!(Dict{Any,Vector{ReverseEntry}}(), urlconf, "", nothing),
-             get!(() -> Dict{String,Dict{Any,Vector{ReverseEntry}}}(), REVERSE_CACHE, urlconf), get_language()),
-        get!(() -> collect_app_instances!(Dict{String,Vector{String}}(), urlconf, nothing, nothing), APP_INSTANCES, urlconf)
+             get!(() -> Dict{String,Dict{Any,Vector{ReverseEntry}}}(), REVERSE_CACHE, urlconf), get_language())
     end
     nserr = nothing
     if name isa AbstractString

@@ -113,7 +113,7 @@ bitwise_sql(::PostgresBackend, op, a, b) = "($a $op $b)"     # # is XOR here (#2
 # (#344) PostgreSQL keeps a CHECK's name when its column or table is renamed: the CHECK (col >= 0) is found by what it says
 # about the column now, whatever its name, and dropped
 function drop_positive_check_sql(b::PostgresBackend, table, col, cname)
-    lit_(s) = "'" * replace(s, "'" => "''") * "'"
+    lit_(s) = sql_string_literal(b, s)
     """DO \$\$ DECLARE r record; BEGIN
          FOR r IN SELECT conname FROM pg_constraint
                   WHERE conrelid = $(lit_(quote_name(b, table)))::regclass AND contype = 'c'

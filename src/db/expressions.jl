@@ -248,7 +248,7 @@ function compile_stat_aggregate(c::SQLCompiler, e::Aggregate)
         tok === nothing ? print(out, m.match) : tok == "X" ? (print(out, X); append!(ps, XP)) :
             tok == "Y" ? (print(out, Y); append!(ps, YP)) : print(out, stat_sqrt(b))
     end
-    String(take!(out)), ps
+    take_string!(out), ps
 end
 stat_sqrt(::SQLiteBackend) = "juango_sqrt"
 
@@ -1177,7 +1177,7 @@ function compile_expr(c::SQLCompiler, e::Case)
     end
     d, dps = compile_expr(c, e.default)
     print(io, " ELSE ", d, " END")
-    sql = String(take!(io))
+    sql = take_string!(io)
     # PostgreSQL types a CASE of parameters as text, which it won't write to an inet column: the output field's
     # type, as Django's
     backend() isa PostgresBackend && output_kind(e.output) === :ipaddress && (sql = "CAST($sql AS inet)")
@@ -1298,6 +1298,25 @@ compile_expr(c::SQLCompiler, x) = throw(ArgumentError("not an expression: $(repr
 # --- queryset API ---------------------------------------------------------------------------
 
 """
+An annotation or alias `k => v` into `anns` (annotate, alias): one of that name is replaced, and `F(k)` in
+the new one means the old one, as Django's. An aggregate over an aggregate annotation is Django's FieldError.
+"""
+function put_annotation!(anns::Vector{Pair{Symbol,Any}}, k::Symbol, v)
+    i = findlast(p -> p.first === k, anns)
+    e = ref(v)
+    if e isa Aggregate
+        for r in all_refs(e)
+            j = findlast(p -> string(p.first) == r, anns)
+            j === nothing || !aggregating(anns[j].second, anns) ||
+                throw(LookupError("Cannot compute $(titlecase(lowercase(e.func)))('$r'): '$r' is an aggregate"))
+        end
+    end
+    i === nothing || (e = subst_ref(e, string(k), anns[i].second))
+    filter!(p -> p.first !== k, anns)
+    push!(anns, k => e)
+end
+
+"""
     annotate(qs; name = expression, ...)
 
 Add computed values to each result, available as `obj.name` (or as keys in `values`).
@@ -1313,19 +1332,7 @@ Base.@nospecializeinfer function annotate(@nospecialize(qs::QuerySet); kw...)
         (string(k) in names || k === :pk) && throw(ArgumentError("The annotation '$k' conflicts with a field on the model."))
         v isa FilteredRelation && validate_filtered_relation(T, k, v, Dict{Symbol,Any}(anns))
         check_alias_name(k)
-        # an annotation or alias of that name is replaced; F(k) in the new one means the old one (as Django)
-        i = findlast(p -> p.first === k, anns)
-        e = ref(v)
-        if e isa Aggregate          # an aggregate of an aggregate annotation: Django's FieldError
-            for r in all_refs(e)
-                j = findlast(p -> string(p.first) == r, anns)
-                j === nothing || !aggregating(anns[j].second, anns) ||
-                    throw(LookupError("Cannot compute $(titlecase(lowercase(e.func)))('$r'): '$r' is an aggregate"))
-            end
-        end
-        i === nothing || (e = subst_ref(e, string(k), anns[i].second))
-        filter!(p -> p.first !== k, anns)
-        push!(anns, k => e)
+        put_annotation!(anns, k, v)
     end
     after = copy(qs.annotated_after)
     for (k, _) in kw
@@ -1376,18 +1383,7 @@ Base.@nospecializeinfer function alias(@nospecialize(qs::QuerySet); kw...)
         (findfield(modelmeta(T), k) !== nothing || k in (:id, :pk)) &&
             throw(ArgumentError("alias '$k' conflicts with a field of $T"))
         check_alias_name(k)
-        i = findlast(p -> p.first === k, anns)
-        e = ref(v)
-        if e isa Aggregate          # an aggregate of an aggregate annotation: Django's FieldError
-            for r in all_refs(e)
-                j = findlast(p -> string(p.first) == r, anns)
-                j === nothing || !aggregating(anns[j].second, anns) ||
-                    throw(LookupError("Cannot compute $(titlecase(lowercase(e.func)))('$r'): '$r' is an aggregate"))
-            end
-        end
-        i === nothing || (e = subst_ref(e, string(k), anns[i].second))
-        filter!(p -> p.first !== k, anns)
-        push!(anns, k => e); after[k] = length(qs.where)
+        put_annotation!(anns, k, v); after[k] = length(qs.where)
     end
     chain(qs; annotations = anns, annotated_after = after, aliases = unique!(vcat(qs.aliases, collect(keys(kw)))))
 end
@@ -1588,14 +1584,8 @@ const DATETIME_RESULT = Field(:datetime)       # converts computed datetimes lik
 
 "The DecimalField an expression's values come from (`F(:price)`, `Sum(:price)`, `F(:price) * 2`), else nothing."
 Base.@nospecializeinfer decimal_source(@nospecialize(T), e) = nothing
-Base.@nospecializeinfer function decimal_source(@nospecialize(T), e::F)
-    f = try
-        last(resolve_path(SQLCompiler(T), modelmeta(T).table, T, e.name))
-    catch
-        nothing
-    end
-    f isa Field && f.kind === :decimal ? f : nothing
-end
+Base.@nospecializeinfer decimal_source(@nospecialize(T), e::F) =
+    (f = output_field(T, e); f !== nothing && f.kind === :decimal ? f : nothing)
 Base.@nospecializeinfer decimal_source(@nospecialize(T), e::Aggregate) = e.func in ("SUM", "MIN", "MAX", "AVG") && e.arg !== nothing ? decimal_source(T, e.arg) : nothing
 Base.@nospecializeinfer decimal_source(@nospecialize(T), e::CombinedExpression) = something(decimal_source(T, e.lhs), decimal_source(T, e.rhs), Some(nothing))
 
@@ -1742,6 +1732,17 @@ Base.@nospecializeinfer function aggregates_relation(@nospecialize(T::Type), v)
     f === nothing || (f.kind === :fk && occursin("__", a.name))
 end
 
+"An aggregate() call's SELECT list (`expr AS name, ...`) and its parameters."
+function aggregate_select(c::SQLCompiler, kw)
+    sel, ps = String[], Any[]
+    for (k, v) in kw
+        sql, p = compile_expr(c, ref(v))
+        push!(sel, "$sql AS $(qname(string(k)))")
+        append!(ps, p)
+    end
+    join(sel, ", "), ps
+end
+
 """
 Aggregates over relations, after filter() calls on them: computed over the filters' joins (as in
 Django), so `aggregate(filter(Author; book__shelf = 1); n = Count(:book))` counts the books on
@@ -1752,13 +1753,8 @@ Base.@nospecializeinfer function aggregate_joined(@nospecialize(qs::QuerySet), k
     c = SQLCompiler(T)
     wsql, wps = where_clause(c, qs)                # each filter() call's joins, as in the query itself
     c.reuse_upto = length(qs.where)
-    sel, ps = String[], Any[]
-    for (k, v) in kw
-        sql, p = compile_expr(c, ref(v))
-        push!(sel, "$sql AS $(qname(string(k)))")
-        append!(ps, p)
-    end
-    row = execute("SELECT $(join(sel, ", ")) FROM $(qname(c.table))$(join(c.joins))$wsql", vcat(ps, c.join_params, wps))[1]
+    sel, ps = aggregate_select(c, kw)
+    row = execute("SELECT $sel FROM $(qname(c.table))$(join(c.joins))$wsql", vcat(ps, c.join_params, wps))[1]
     Dict{Symbol,Any}(k => expr_value(T, ref(v), row[k]) for (k, v) in kw)
 end
 
@@ -1799,15 +1795,10 @@ Base.@nospecializeinfer function aggregate_here(@nospecialize(qs::QuerySet); kw.
     for (k, v) in qs.annotations
         is_filtered_relation(v) && (c.annotations[k] = v)
     end
-    sel, ps = String[], Any[]
-    for (k, v) in kw
-        sql, p = compile_expr(c, ref(v))
-        push!(sel, "$sql AS $(qname(string(k)))")
-        append!(ps, p)
-    end
+    sel, ps = aggregate_select(c, kw)
     # a sliced queryset keeps its order, which decides which rows are in the slice (#200)
     sub, sps = select_sql(qs; columns = pk_select(c.table, T), ordered = !(qs.limit === nothing && qs.offset == 0))
-    row = execute("SELECT $(join(sel, ", ")) FROM $(qname(c.table))$(join(c.joins)) WHERE $(pk_ref(c.base, T)) IN ($(in_subquery(backend(), sub)))",
+    row = execute("SELECT $sel FROM $(qname(c.table))$(join(c.joins)) WHERE $(pk_ref(c.base, T)) IN ($(in_subquery(backend(), sub)))",
                   vcat(ps, c.join_params, sps))[1]
     Dict{Symbol,Any}(k => expr_value(T, ref(v), row[k]) for (k, v) in kw)
 end
@@ -1823,13 +1814,8 @@ Base.@nospecializeinfer function aggregate_over(@nospecialize(qs::QuerySet), ana
     for n in anames
         c.annotations[Symbol(n)] = ColRef(qcol(c.base, n))
     end
-    sel, ps = String[], Any[]
-    for (k, v) in kw
-        sql, p = compile_expr(c, ref(v))
-        push!(sel, "$sql AS $(qname(string(k)))")
-        append!(ps, p)
-    end
-    row = execute("SELECT $(join(sel, ", ")) FROM ($inner) AS $(qname(c.base))$(join(c.joins))", vcat(ps, ips, c.join_params))[1]
+    sel, ps = aggregate_select(c, kw)
+    row = execute("SELECT $sel FROM ($inner) AS $(qname(c.base))$(join(c.joins))", vcat(ps, ips, c.join_params))[1]
     Dict{Symbol,Any}(k => expr_value(T, ref(v), row[k], nothing) for (k, v) in kw)
 end
 "A column of an enclosing query's FROM, as an expression (aggregate_over)."

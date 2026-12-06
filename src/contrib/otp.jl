@@ -129,7 +129,7 @@ function b32encode(bytes::AbstractVector{UInt8})
         buf &= (UInt32(1) << bits) - 1
     end
     bits > 0 && print(io, B32[((buf << (5 - bits)) & 0x1f) + 1])
-    String(take!(io))
+    take_string!(io)
 end
 
 # --- throttling (django-otp's ThrottlingMixin) ---------------------------------------------------------------

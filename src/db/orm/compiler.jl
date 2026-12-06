@@ -249,8 +249,7 @@ Base.@nospecializeinfer function find_reverse(@nospecialize(T::Type), name)
         # (Django's query name: related_query_name, else related_name, else the model's name; with a related_name the
         # model's name isn't one (#275). The accessor's name works too when there's no related_query_name.)
         ((rf.related_query_name === nothing && string(rn) == name) || !startswith(string(rn), "+") &&
-            string(something(rf.related_query_name, rf.related_name === nothing ? default_related_name(M) : rn,
-                             Symbol(lowercase(modelmeta(M).name)))) == name) && return (rn, M, rf)
+            string(reverse_query_name(rf, M)) == name) && return (rn, M, rf)
     end
     nothing
 end
@@ -268,14 +267,13 @@ function lookup_choices(T)
     for r in m2m_relations(T)
         f = r[2]
         !r[3] && f.symmetrical && continue          # a symmetrical self relation has no reverse name
-        n = r[3] ? string(r[1]) : string(something(f.related_query_name, f.related_name, default_related_name(f.model), Symbol(lowercase(modelmeta(f.model).name))))
+        n = r[3] ? string(r[1]) : string(reverse_query_name(f))
         startswith(n, "+") || push!(names, n)
     end
     for (rn, M, rf) in reverse_relations(T)
         startswith(string(rn), "+") && continue
         # (Django's query name: related_query_name, else related_name, else the model's name)
-        push!(names, string(something(rf.related_query_name, rf.related_name === nothing ? default_related_name(M) : rn,
-                                      Symbol(lowercase(modelmeta(M).name)))))
+        push!(names, string(reverse_query_name(rf, M)))
     end
     foreach(C -> push!(names, string(child_accessor(C))), child_models(concrete_model(T)))
     foreach(g -> push!(names, string(g.name)), generic_relations(T))        # (GenericRelations: tags)
@@ -903,8 +901,7 @@ end
 "An object as a value for a key of model `R`: of `R`, a proxy of it, or a parent or child in its multi-table lineage."
 function check_model_type(@nospecialize(R), @nospecialize(v::Model))
     R === nothing && return v
-    a, b = concrete_model(R), concrete_model(typeof(v))
-    (a === b || a in lineage(b) || b in lineage(a)) ||
+    in_lineage(R, typeof(v)) ||
         throw(ArgumentError("cannot query \"$v\": must be a $(nameof(R)) instance, not $(nameof(typeof(v)))"))
     v
 end

@@ -477,7 +477,7 @@ function sa_exchange_code(req, a::ResolvedApp, code, verifier)
         throw(SocialLoginError("the provider refused the code: $(r.status) $(get(d, "error", "")) $(get(d, "error_description", ""))"))
     d
 end
-parse_querystring(s) = [String(URIs.unescapeuri(first(kv))) => String(URIs.unescapeuri(length(kv) > 1 ? kv[2] : "")) for kv in
+parse_querystring(s) = [urlunquote(first(kv)) => urlunquote(length(kv) > 1 ? kv[2] : "") for kv in
                         (split(p, '='; limit = 2) for p in split(s, '&') if !isempty(p))]
 
 "What the provider says about the user: the ID token's claims and the profile (userinfo) endpoint's answer."

@@ -1350,7 +1350,7 @@ function select_date_html(bf::BoundField)
             print(io, "<option value=\"", v, "\"", string(v) == cur ? " selected" : "", ">", escape_html(string(lbl)), "</option>")
         end
         print(io, "</select>")
-        String(take!(io))
+        take_string!(io)
     end
     parts = Dict("day" => sel("day", [(i, i) for i in 1:31], d, w.empty_labels[3]),
                  "month" => sel("month", [(k, l) for (k, l) in w.month_choices], m, w.empty_labels[2]),
@@ -1493,7 +1493,7 @@ function input_html(bf::BoundField)
         r = (!fld.blank && !has_file && f.use_required_attribute) ? " required" : ""
         print(io, "<input type=\"file\"", a, r, is_multiple_file(fld) ? " multiple" : "",
               fld.kind === :image ? " accept=\"image/*\"" : "", ">")
-        return String(take!(io))
+        return take_string!(io)
     elseif fld.kind === :geometry
         return geometry_widget(name, id, fld, f.data !== nothing ? val : get(f.initial, fld.name, nothing))
     elseif fld.kind === :m2m
@@ -1505,7 +1505,7 @@ function input_html(bf::BoundField)
             print(io, "<option value=\"", escape_html(string(o.id)), "\"", sel, ">", escape_html(string(o)), "</option>")   # (#365: a text key escaped)
         end
         print(io, "</select>")
-        return String(take!(io))
+        return take_string!(io)
     elseif fld.kind in (:modelchoice, :modelmultichoice, :multichoice)
         multiple = fld.kind !== :modelchoice
         chosen = chosen_values(bf)          # (objects by their to_field_name)
@@ -1524,7 +1524,7 @@ function input_html(bf::BoundField)
                   option_attrs_html(fld.widget, k, lbl), ">", escape_html(string(lbl)), "</option>")
         end
         print(io, "</select>")
-        return String(take!(io))
+        return take_string!(io)
     elseif (fld.kind === :fk || fld.choices !== nothing || fld.kind === :filepath) && widget_kind(fld.widget) !== :hidden
         groups = fld.kind === :fk ? [(nothing, Pair{Any,Any}[target_value(fld, o) => string(o) for o in choices_queryset(fld)])] :
                  fld.kind === :filepath ? [(nothing, filepath_choices(fld))] : choice_groups(fld)
@@ -1550,7 +1550,7 @@ function input_html(bf::BoundField)
             glabel === nothing || print(io, "</optgroup>")
         end
         print(io, "</select>")
-        return String(take!(io))
+        return take_string!(io)
     elseif (fld.kind in (:text, :json, :hstore) && widget_kind(fld.widget) === nothing) || widget_kind(fld.widget) === :textarea
         wa = fld.widget isa Widget ? fld.widget.attrs : Dict{String,String}()      # (the widget's own rows and cols replace these)
         # (a text field's max_length is the textarea's maxlength, as Django's)
@@ -1751,7 +1751,7 @@ function choice_list_html(bf::BoundField)
         print(io, "<div>", subwidget_html(w), "</div>")
     end
     print(io, "</div>")
-    String(take!(io))
+    take_string!(io)
 end
 
 """

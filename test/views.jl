@@ -2906,4 +2906,6 @@ end
     @test get_text_list(["a", "b", "c"]) == "a, b or c" && get_text_list(["a", "b"], "and") == "a and b"
     @test get_text_list(["solo"]) == "solo" && get_text_list(String[]) == "" && get_text_list([1, 2, 3], "and") == "1, 2 and 3"
     @test render(Template("{{ xs|text_list:\"and\" }}"), Dict{String,Any}("xs" => ["x", "y", "z"])) == "x, y and z"
+    # a multipart filename*'s %XX escapes: only two hex digits are one ("% f" and "%+f" stay as they are)
+    @test Juango.unescape_uri_bytes("a%C3%A9% f%+f%4") == "a\u00e9% f%+f%4"
 end

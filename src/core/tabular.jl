@@ -20,7 +20,7 @@ function parse_csv(text::AbstractString; delimiter::Char = ',', unprotect::Bool 
     rows = Vector{Vector{String}}()
     row, field = String[], IOBuffer()
     inq, quoted, i, n = false, false, firstindex(s), lastindex(s)
-    endfield() = (v = String(take!(field)); push!(row, unprotect && !quoted && occursin(r"^'[=+\-@]", v) ? v[2:end] : v); quoted = false)
+    endfield() = (v = take_string!(field); push!(row, unprotect && !quoted && occursin(r"^'[=+\-@]", v) ? v[2:end] : v); quoted = false)
     endrow() = (all(isempty, row) && length(row) <= 1 || push!(rows, row); row = String[])
     while i <= n
         c = s[i]
@@ -89,8 +89,15 @@ end
 
 # (a character reference past Unicode's range is U+FFFD, not an error: #349)
 xml_char(n) = (n === nothing || n > 0x10FFFF || 0xD800 <= n <= 0xDFFF) ? "\ufffd" : string(Char(n))
-xml_unescape(s) = replace(s, "&lt;" => "<", "&gt;" => ">", "&quot;" => "\"", "&apos;" => "'", r"&#(\d+);" => m -> xml_char(tryparse(Int, m[3:end-1])),
-                          r"&#x([0-9a-fA-F]+);" => m -> xml_char(tryparse(Int, m[4:end-1]; base = 16)), "&amp;" => "&")
+"XML text with its entity and character references replaced, in one pass (`&amp;lt;` is `&lt;`)."
+function xml_unescape(s::AbstractString)
+    occursin('&', s) || return String(s)
+    replace(s, r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);" => function (m)
+        e = m[2:end-1]
+        e == "amp" ? "&" : e == "lt" ? "<" : e == "gt" ? ">" : e == "quot" ? "\"" : e == "apos" ? "'" :
+        xml_char(startswith(e, "#x") ? tryparse(Int, e[3:end]; base = 16) : tryparse(Int, e[2:end]))
+    end)
+end
 "The text of the `<t>` runs inside an XML fragment (a shared string or an inline string)."
 xml_text_runs(frag) = join(xml_unescape(m[1]) for m in eachmatch(r"<t(?:\s[^>]*)?>(.*?)</t>"s, frag))
 "A cell reference's column number: `\"C7\"` → 3."

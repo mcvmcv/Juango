@@ -27,14 +27,13 @@ Base.@nospecializeinfer function related_objects(@nospecialize(T::Type))
     out = RelatedObject[]
     for (rn, M, f) in reverse_relations(T)
         hidden = startswith(string(rn), "+")
-        q = something(f.related_query_name, f.related_name === nothing ? default_related_name(M) : f.related_name,
-                      Symbol(lowercase(modelmeta(M).name)))
+        q = reverse_query_name(f, M)
         push!(out, RelatedObject(Symbol(q), rn, T, M, f, !f.one_to_one, f.one_to_one, false, hidden))
     end
     for (rn, f, fwd) in m2m_relations(T)
         fwd && continue
         hidden = startswith(string(rn), "+")
-        q = something(f.related_query_name, f.related_name, default_related_name(f.model), Symbol(lowercase(modelmeta(f.model).name)))
+        q = reverse_query_name(f)
         push!(out, RelatedObject(Symbol(q), rn, T, f.model, f, false, false, true, hidden))
     end
     out

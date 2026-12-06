@@ -596,8 +596,9 @@ Django's `to_field`: `filter(Well; plate = "P-0001")` then compares barcodes.
 `db_constraint = false` (as Django's) creates no FOREIGN KEY constraint: the column may hold keys of
 rows that don't exist (a legacy table, rows deleted elsewhere); joins and lookups work as usual.
 """
-function ForeignKey(to; on_delete = :CASCADE, kw...)
-    f = Field(:fk; related = to, on_delete = on_delete, db_index = true, kw...)
+ForeignKey(to; on_delete = :CASCADE, kw...) = check_on_delete(Field(:fk; related = to, on_delete = on_delete, db_index = true, kw...))
+"A foreign key's `on_delete`, checked against its other options (`:SET_NULL` needs `null = true`, ...)."
+function check_on_delete(f::Field)
     f.on_delete === :SET_DEFAULT && f.default isa NoDefault &&
         throw(ArgumentError("on_delete = :SET_DEFAULT needs a default for the foreign key"))
     f.on_delete === :SET_NULL && !f.null && throw(ArgumentError("on_delete = :SET_NULL needs null = true"))
@@ -618,7 +619,7 @@ A foreign key with a unique constraint. The reverse side is a single object (or
 model name.
 """
 OneToOneField(to; on_delete = :CASCADE, kw...) =
-    Field(:fk; related = to, on_delete = on_delete, unique = true, one_to_one = true, kw...)
+    check_on_delete(Field(:fk; related = to, on_delete = on_delete, unique = true, one_to_one = true, kw...))
 
 """
     ManyToManyField(Model; related_name=nothing, through=nothing, blank=false, kw...)
