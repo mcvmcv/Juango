@@ -234,7 +234,7 @@ function sanitize_html(html; tags = SANITIZE_TAGS, attributes = SANITIZE_ATTRIBU
     for t in Iterators.reverse(h.stack)
         print(h.out, "</", t, ">")
     end
-    SafeString(String(take!(h.out)))
+    SafeString(take_string!(h.out))
 end
 
 register_filter!("sanitize", (v, _) -> sanitize_html(v); is_safe = true)

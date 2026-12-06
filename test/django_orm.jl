@@ -3799,7 +3799,7 @@ dc_names(qs) = [x.name for x in qs]
     # objects come back as saved ones would
     nl, be = DcCountry(name = "Netherlands", iso_two_letter = "NL"), DcCountry(name = "Belgium", iso_two_letter = "BE")
     bulk_create([nl]); save!(be)
-    dbof(o) = get(getfield(o, :_cache), :__db, :none)
+    dbof(o) = something(Juango.instance_db(o), :none)
     @test dbof(nl) == dbof(be) && dbof(nl) !== :none
     @test get(DcCountry; pk = nl.pk).name == "Netherlands"
     ca, ny = DcState(two_letter_code = "CA"), DcState(two_letter_code = "NY"); bulk_create([ca]); save!(ny); @test dbof(ca) == dbof(ny)

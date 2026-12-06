@@ -417,7 +417,7 @@ function replace_placeholders(next, sql::AbstractString)
         end
     end
     start <= len && write(io, view(cu, start:len))
-    String(take!(io))
+    take_string!(io)
 end
 
 # --- connection state ---------------------------------------------------------------------

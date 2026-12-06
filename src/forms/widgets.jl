@@ -448,7 +448,7 @@ function widget_attrs_html(attrs)
         print(io, " ", k)
         v === true || print(io, "=\"", widget_esc(v), "\"")
     end
-    String(take!(io))
+    take_string!(io)
 end
 widget_esc(v) = v isa SafeString ? v.s : escape_html(widget_str(v))
 widget_truthy(v) = !(v === nothing || v === false || v == "" || (v isa AbstractVector && isempty(v)) || v == 0)
@@ -474,7 +474,7 @@ function render_widget_context(w::AbstractDict)
             gname === nothing || print(io, "\n  </optgroup>")
         end
         print(io, "\n</select>")
-        return String(take!(io))
+        return take_string!(io)
     elseif tn == WT * "select_option.html"
         return "<option value=\"" * widget_esc(w["value"]) * "\"" * widget_attrs_html(w["attrs"]) * ">" * widget_esc(w["label"]) * "</option>"
     elseif tn in OPTION_LIST_TEMPLATES
@@ -490,7 +490,7 @@ function render_widget_context(w::AbstractDict)
             widget_truthy(gname) && print(io, "\n  </div>")
         end
         print(io, "\n</div>")
-        return String(take!(io))
+        return take_string!(io)
     elseif tn in OPTION_INPUT_TEMPLATES
         wrap = w["wrap_label"] === true
         id = get(w["attrs"], "id", nothing)
@@ -515,7 +515,7 @@ function render_widget_context(w::AbstractDict)
             print(io, "<br>\n", widget_esc(w["input_text"]), ":")
         end
         print(io, "\n<input type=\"", widget_esc(w["type"]), "\" name=\"", widget_esc(w["name"]), "\"", widget_attrs_html(a), ">")
-        return String(take!(io))
+        return take_string!(io)
     end
     render(get_template(tn), Dict{String,Any}("widget" => w))
 end

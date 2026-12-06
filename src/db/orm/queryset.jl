@@ -97,8 +97,9 @@ end
 Base.@nospecializeinfer in_db(f, @nospecialize(qs::QuerySet), write::Bool = false) = with_db(f, query_db(qs, write))
 
 "The database an object was loaded from or saved to (`nothing` if neither yet)."
-Base.@nospecializeinfer instance_db(@nospecialize(m::Model)) = get((getfield(m, :_cache)::Dict{Symbol,Any}), :__db, nothing)
-Base.@nospecializeinfer set_instance_db!(@nospecialize(m::Model)) = ((getfield(m, :_cache)::Dict{Symbol,Any})[:__db] = current_alias(); m)
+# (a field of its own, not in the instance's cache Dict: the first entry in that made it allocate its tables, per object)
+Base.@nospecializeinfer instance_db(@nospecialize(m::Model)) = getfield(m, :_db)
+Base.@nospecializeinfer set_instance_db!(@nospecialize(m::Model), db = current_alias()) = (setfield!(m, :_db, db); m)
 
 model_of(::QuerySet{T}) where {T} = T
 

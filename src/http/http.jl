@@ -228,7 +228,7 @@ function cookie_quote(v::AbstractString)
         end
     end
     print(io, '"')
-    String(take!(io))
+    take_string!(io)
 end
 
 """
@@ -378,12 +378,12 @@ function header_params(v::AbstractString)
         if c == '"'
             inq = !inq; print(buf, c)
         elseif c == ';' && !inq
-            push!(items, String(take!(buf)))
+            push!(items, take_string!(buf))
         else
             print(buf, c)
         end
     end
-    push!(items, String(take!(buf)))
+    push!(items, take_string!(buf))
     params = Dict{String,String}()
     for it in items[2:end]
         i = findfirst('=', it)

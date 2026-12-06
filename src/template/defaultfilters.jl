@@ -31,7 +31,7 @@ function py_quote(s::AbstractString, safe::AbstractString = "/")
             end
         end
     end
-    String(take!(io))
+    take_string!(io)
 end
 
 "Python's `str.title()`: each run of letters starts upper case, the rest lower."
@@ -53,7 +53,7 @@ function py_title(s::AbstractString)
         print(io, isletter(c) ? (prev ? lowercase(c) : uppercase(c)) : c)
         prev = isletter(c)
     end
-    String(take!(io))
+    take_string!(io)
 end
 
 "Python's `json.dumps` (`\", \"` and `\": \"` between items, non-ASCII as `\\u` escapes), for `json_script`."
@@ -78,7 +78,7 @@ function py_json(x)
             end
         end
     end
-    String(take!(io))
+    take_string!(io)
 end
 
 "Python's slice of a sequence of length `n`: 1-based indices, or `nothing` for a step of 0."
@@ -245,7 +245,7 @@ function expand_tabs(s::AbstractString)
             print(io, c); col += 1
         end
     end
-    String(take!(io))
+    take_string!(io)
 end
 "One line wrapped as Python's TextWrapper (long words kept whole, a break uses up its space)."
 function wrap_line(line::AbstractString, width::Int)
@@ -634,7 +634,7 @@ hp_entityref(h::TagStripper, name::AbstractString) = print(h.out, "&", name, ";"
 hp_charref(h::TagStripper, name::AbstractString) = print(h.out, "&#", name, ";")
 
 "One pass of Python's HTMLParser over `s`, keeping what Django's MLStripper keeps: tags, comments and so on go."
-strip_once(s::String) = (h = TagStripper(IOBuffer()); hp_parse(h, s; convert_charrefs = false); String(take!(h.out)))
+strip_once(s::String) = (h = TagStripper(IOBuffer()); hp_parse(h, s; convert_charrefs = false); take_string!(h.out))
 
 """
     strip_tags(value)
@@ -823,7 +823,7 @@ function urlize_text(text, trim_limit = nothing; nofollow::Bool = true, autoesca
         last_ = m.offset + ncodeunits(sep)
     end
     print(io, word_html(s[last_:end]))
-    String(take!(io))
+    take_string!(io)
 end
 
 let F = register_filter!

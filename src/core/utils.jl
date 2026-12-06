@@ -78,6 +78,11 @@ itself as HTML (and therefore must not be escaped), or `nothing` otherwise.
 __html__(x) = nothing
 __html__(x::SafeString) = x.s
 
+"""A buffer's contents as a String, emptying it: `String(take!(io))` without the Vector between (Julia 1.13's
+`takestring!`, where there is one)."""
+take_string!(io::IOBuffer) = @static isdefined(Base, :takestring!) ? takestring!(io) : String(take!(io))
+take_string!(io::IO) = String(take!(io))
+
 "Write an Int's digits without allocating."
 function write_int(io::IO, n::Int)
     n == typemin(Int) && return (print(io, n); nothing)

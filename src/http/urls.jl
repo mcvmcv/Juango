@@ -63,7 +63,7 @@ function compile_route(route::String; endpoint::Bool)
     end
     print(io, regex_escape(route[last:end]))
     endpoint && print(io, "\\z")          # (\z, not $: a trailing newline doesn't match, as Django's)
-    Regex(String(take!(io))), params
+    Regex(take_string!(io)), params
 end
 
 "A single route → view mapping."
@@ -856,7 +856,7 @@ Base.@nospecializeinfer function reverse_url_(@nospecialize(name), args::Vector{
         for x in e.pieces
             write(io, x isa Symbol ? get(text, x, "") : x::String)
         end
-        url = String(take!(io))
+        url = take_string!(io)
         if occursin("\0lang", url)
             lang = something(supported_language(get_language()), default_language())
             url = !settings.USE_I18N ? replace(url, LANG_ALWAYS => "", LANG_OPTIONAL => "") :

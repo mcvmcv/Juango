@@ -332,7 +332,9 @@ own type, `AutoThrough{:post_tags}`, so it is a normal model to the ORM and migr
 mutable struct AutoThrough{N} <: Model
     _data::Dict{Symbol,Any}
     _cache::Dict{Symbol,Any}
+    _db::Any
 end
+(::Type{AutoThrough{N}})(d::Dict{Symbol,Any}, c::Dict{Symbol,Any}) where {N} = AutoThrough{N}(d, c, nothing)
 (::Type{AutoThrough{N}})(; kwargs...) where {N} = construct(AutoThrough{N}; kwargs...)
 
 # (a many-to-many to USER_MODEL names its join column `user_id`, whichever model AUTH_USER_MODEL names)
@@ -508,11 +510,12 @@ macro model(expr)
     M = GlobalRef(@__MODULE__, :Model)
     sup = super === nothing ? M : :($(GlobalRef(@__MODULE__, :model_supertype))($super))
     structdef = Expr(:struct, true, Expr(:(<:), name, sup),
-                     Expr(:block, :(_data::Dict{Symbol,Any}), :(_cache::Dict{Symbol,Any})))
+                     Expr(:block, :(_data::Dict{Symbol,Any}), :(_cache::Dict{Symbol,Any}), :(_db::Any)))
     metaexpr = super === nothing ? metaexpr : :(merge((_parent = $(esc(super)),), $metaexpr))
     quote
         Base.@__doc__ $(esc(structdef))                          # (a docstring before @model documents the struct)
         $(esc(name))(; kwargs...) = $(GlobalRef(@__MODULE__, :construct))($(esc(name)); kwargs...)
+        $(esc(name))(d::Dict{Symbol,Any}, c::Dict{Symbol,Any}) = $(esc(name))(d, c, nothing)    # (not read from a database yet)
         $(GlobalRef(@__MODULE__, :register_model!))($(esc(name)), Pair{Symbol,Any}[$(fieldpairs...)], $metaexpr)
         $(esc(name))
     end
@@ -850,7 +853,7 @@ Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::S
             # an unsaved object without one takes the related object's (Django's db_for_write instance hint). A router's
             # allow_relation = false refuses any pair, unsaved objects and one database's too, as Django's.
             if instance_db(m) === nothing && getfield(m, :_data)[:id] === nothing && !is_composite(typeof(m))
-                instance_db(v) === nothing || db_pinned() || ((getfield(m, :_cache)::Dict{Symbol,Any})[:__db] = hinted_write_db(m, v))
+                instance_db(v) === nothing || db_pinned() || set_instance_db!(m, hinted_write_db(m, v))
                 isempty(routers()) || ask_routers(allow_relation, v, m) !== false || throw(router_prevents(v))
             else
                 let a = something(instance_db(m), "default"), b = something(instance_db(v), "default")
@@ -889,7 +892,7 @@ Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::S
                 # an unsaved object without a database takes the other's (Django's instance hint), then the link is
                 # checked as a forward assignment
                 if instance_db(m) === nothing && getfield(m, :_data)[:id] === nothing && instance_db(v) !== nothing && !db_pinned()
-                    cache[:__db] = hinted_write_db(m, v)
+                    set_instance_db!(m, hinted_write_db(m, v))
                 end
                 setproperty!(v, rf.name, m)
                 cache[s] = PrefetchedList(Any[v])
@@ -967,10 +970,7 @@ Another instance with the same field values (Django's `copy.copy(instance)`): it
 objects aren't shared, so pointing the copy's key elsewhere leaves the original alone.
 """
 Base.@nospecializeinfer function Base.copy(@nospecialize(m::Model))
-    c = typeof(m)(copy(getfield(m, :_data)::Dict{Symbol,Any}), Dict{Symbol,Any}())
-    db = get(getfield(m, :_cache)::Dict{Symbol,Any}, :__db, nothing)
-    db === nothing || ((getfield(c, :_cache)::Dict{Symbol,Any})[:__db] = db)
-    c
+    typeof(m)(copy(getfield(m, :_data)::Dict{Symbol,Any}), Dict{Symbol,Any}(), getfield(m, :_db))
 end
 Base.@nospecializeinfer Base.hash(@nospecialize(m::Model), h::UInt) = (k = set_pk(m); k === nothing ? objectid(m) ⊻ h : hash((concrete_model(typeof(m)), k), h))
 """

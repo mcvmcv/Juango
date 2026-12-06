@@ -360,7 +360,7 @@ function tattr(b::BlockRef, ::Val{:super})
     get_block(bc, b.node.name) === nothing && return SafeString("")
     io = IOBuffer()
     render_block(io, b.node, b.ctx)
-    SafeString(String(take!(io)))
+    SafeString(take_string!(io))
 end
 
 function tag_block(p::Parser, t::Token)
@@ -607,7 +607,7 @@ function tag_verbatim(p::Parser, t::Token)
     while p.pos <= length(p.tokens)
         tok = p.tokens[p.pos]
         p.pos += 1
-        tok.kind === :block && tok.contents == endname && return VerbatimNode(String(take!(io)))
+        tok.kind === :block && tok.contents == endname && return VerbatimNode(take_string!(io))
         print(io, tok.contents)
     end
     throw(TemplateSyntaxError("unclosed verbatim tag"))

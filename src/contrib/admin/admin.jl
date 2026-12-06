@@ -698,7 +698,8 @@ mutable struct ChangeListRow
     url::String
     popup_value::Any
 end
-const EMPTY_SAFE = SafeString("")
+# (kept boxed: read from a Vector{Any}, each row gets this one object; a constant SafeString was boxed anew for each)
+const EMPTY_SAFE_BOX = Any[SafeString("")]
 "Whether a name has `__` in it, read from the Symbol itself (a Symbol's text is never freed)."
 function has_dunder(s::Symbol)
     p = Base.unsafe_convert(Ptr{UInt8}, s)
@@ -1612,10 +1613,11 @@ function changelist(req::Request; app, model)
     url_head, url_tail = let u = reverse_url("admin:change"; app = ma.app, model = ma.slug, id = "JUANGOROWKEY"), r = findfirst("JUANGOROWKEY", u)
         u[1:prevind(u, first(r))], u[nextind(u, last(r)):end] * back_q
     end
+    ncols = length(cols)::Int
     for (k, o) in enumerate(objs)
         cells = Any[]
         fo = form_of(o)
-        for i in 1:length(cols)
+        for i in 1:ncols
             c = cols[i]
             if fo !== nothing && c isa Symbol && c in ma.list_editable && can(req, ma, :change, o)
                 bf = fo[c]
@@ -1630,8 +1632,8 @@ function changelist(req::Request; app, model)
         # a NamedTuple, not a Dict: the template reads row.id, row.cells ..., and this is per row
         # (a row's errors that aren't a field's, unique_together: on a row of their own above it, as Django's)
         nonfield = fo === nothing ? "" : Juango.errors_html(get(fo.errors, :__all__, String[]); class = "nonfield")
-        push!(rows, ChangeListRow(pk, cells, isempty(hidden) ? EMPTY_SAFE : SafeString(hidden),
-                                  isempty(nonfield) ? EMPTY_SAFE : SafeString(nonfield), length(cells) + 1,
+        push!(rows, ChangeListRow(pk, cells, isempty(hidden) ? EMPTY_SAFE_BOX[1] : SafeString(hidden),
+                                  isempty(nonfield) ? EMPTY_SAFE_BOX[1] : SafeString(nonfield), length(cells) + 1,
                                   string(url_head, Juango.quote_url_path(admin_quote(pk)), url_tail),
                                   popup ? popup_value(o, to_field) : nothing))
     end

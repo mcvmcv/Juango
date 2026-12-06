@@ -120,12 +120,12 @@ function split_contents(s::AbstractString)
             q = c
             print(buf, c)
         elseif isspace(c)
-            buf.size > 0 && push!(parts, String(take!(buf)))
+            buf.size > 0 && push!(parts, take_string!(buf))
         else
             print(buf, c)
         end
     end
-    buf.size > 0 && push!(parts, String(take!(buf)))
+    buf.size > 0 && push!(parts, take_string!(buf))
     parts
 end
 
@@ -590,7 +590,7 @@ end
 function render_nodes(nodes::Vector{Node}, ctx::Context)
     io = IOBuffer()
     render_nodes(io, nodes, ctx)
-    String(take!(io))
+    take_string!(io)
 end
 
 "Sub-node lists of a node (for finding blocks)."
@@ -630,7 +630,7 @@ function render(t::Template, context = Dict{String,Any}(); request = nothing, au
         note_template_name!(e, t)
         rethrow()
     end
-    String(take!(io))
+    take_string!(io)
 end
 
 # --- compiled templates --------------------------------------------------------------------------------

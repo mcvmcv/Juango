@@ -357,7 +357,7 @@ function group_cols(sql::AbstractString, aliases)
             write(buf, ch); i = nextind(sql, i)
         end
     end
-    rest = String(take!(buf))
+    rest = take_string!(buf)
     unique(String[m.match for m in eachmatch(r"([\"`][^\"`]+[\"`])\.[\"`][^\"`]+[\"`]", rest) if m[1] in aliases])
 end
 
@@ -812,7 +812,7 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
             m.captures[1] == "LHS" ? (print(out, col); append!(ps, colps)) :
             m.captures[1] == "RHS" ? (print(out, rsql); append!(ps, rps)) : print(out, tr_inner)
         end
-        return String(take!(out)), ps
+        return take_string!(out), ps
     end
     # integer__contained_by = ValueRange(1, 98): a value within a range (Django's RangeContainedBy, on any field)
     if lookup == "contained_by" && value isa ValueRange && (f === nothing || !(f.kind in RANGE_KINDS))

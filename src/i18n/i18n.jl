@@ -41,7 +41,7 @@ function po_unescape(s)
             i = nextind(s, i)
         end
     end
-    String(take!(io))
+    take_string!(io)
 end
 po_escape(s) = replace(s, "\\" => "\\\\", "\"" => "\\\"", "\n" => "\\n", "\t" => "\\t")
 
@@ -616,7 +616,7 @@ function strftime_dateformat_(fmt::AbstractString)
             isletter(c) ? print(io, '\\', c) : print(io, c)          # a literal letter is escaped
             i = nextind(fmt, i)
         end
-        DateFormat(String(take!(io)))
+        DateFormat(take_string!(io))
     end
 end
 
@@ -677,7 +677,7 @@ function number_format(x::Real; decimals = nothing, lang = get_language(), group
         write(io, f.decimal)
         write(io, SubString(s, nextind(s, dot)))
     end
-    String(take!(io))
+    take_string!(io)
 end
 "A number's digits as `number_format` groups them: `-1234.5`."
 function number_digits(x::Real, decimals)
@@ -746,7 +746,7 @@ function numberformat(number, decimal_sep::AbstractString = "."; decimal_pos = n
             end
             print(out, ch); cnt += 1
         end
-        ip = reverse(String(take!(out)))
+        ip = reverse(take_string!(out))
     end
     sign * ip * dp
 end
@@ -1052,7 +1052,7 @@ function blocktrans_msgid(tokens, trimmed)
             print(io, "%(", name, ")s")
         end
     end
-    s = String(take!(io))
+    s = take_string!(io)
     trimmed && (s = strip(replace(s, r"\s*\n\s*" => " ")))
     s, names
 end
@@ -1335,7 +1335,7 @@ function extract_template(src::AbstractString, file; location = "full")
                 i += 1
             end
             i += 1
-            text = String(take!(body))
+            text = take_string!(body)
             startswith(lstrip(text), "Translators") ? note(text) : empty!(pending)
         elseif bits[1] in ("translate", "trans") && length(bits) >= 2 && template_literal(bits[2]) !== nothing
             add(tk, context_of(bits), template_literal(bits[2]))
@@ -1506,7 +1506,7 @@ function makemessages(lang = nothing; root = pwd(), locale_dir = isempty(setting
             if !isempty(obsolete)
                 buf = IOBuffer()
                 write_po(buf, obsolete)
-                for line in split(String(take!(buf)), '\n')
+                for line in split(take_string!(buf), '\n')
                     println(io, isempty(line) ? "" : "#~ " * line)
                 end
             end

@@ -326,10 +326,10 @@ function cache_decode(d::AbstractDict)
             data[Symbol(k)] = cache_decode(v)
         end
         db = cache_decode(d["db"])
-        c = db === nothing ? Dict{Symbol,Any}() : Dict{Symbol,Any}(:__db => db)
+        c = Dict{Symbol,Any}()
         mode = get(d, "fetch_mode", nothing)
         mode isa AbstractString && (s = Symbol(mode); s in (FETCH_ONE, FETCH_PEERS, FETCH_RAISE)) && (c[:__fetch_mode] = s)
-        return T(data, c)
+        return T(data, c, db)
     end
     if tag == "response"
         r = HttpResponse(base64decode(d["body"]); status = d["status"])

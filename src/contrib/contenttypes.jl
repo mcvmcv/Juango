@@ -281,7 +281,7 @@ Base.@nospecializeinfer function set_generic!(@nospecialize(m::Model), f::Field,
         cache = (getfield(m, :_cache)::Dict{Symbol,Any})
         # one without a database takes the related object's (through the routers, as Django's content type assignment)
         if instance_db(m) === nothing && data[:id] === nothing && instance_db(v) !== nothing && !db_pinned()
-            cache[:__db] = hinted_write_db(m, v)
+            set_instance_db!(m, hinted_write_db(m, v))
         end
         data[Symbol(ctf, :_id)] = generic_ct(typeof(v), f).id
         data[fkf] = v.id === nothing ? nothing : getfield_meta(typeof(m), fkf).kind in STRING_KINDS ? string(v.id) : v.id   # (a text key column)

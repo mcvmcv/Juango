@@ -550,7 +550,7 @@ function unordered_list_html(items, ae)
         end
     end
     walk(items, 1)
-    rstrip(String(take!(io)), '\n')
+    rstrip(take_string!(io), '\n')
 end
 
 

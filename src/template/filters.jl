@@ -51,7 +51,7 @@ function join_filter(v, a, ae)
             write(io, str(x))
         end
     end
-    SafeString(String(take!(io)))
+    SafeString(take_string!(io))
 end
 
 "Write a non-negative integer with leading zeros to `width` digits, without allocating."
@@ -109,11 +109,11 @@ function format_date(d, fmt::AbstractString)
         if c == '\\'
             esc = true
         elseif c == 'd'; write_padded(io, day(dt), 2)
-        elseif c == 'j'; print(io, day(dt))
+        elseif c == 'j'; write_int(io, day(dt))
         elseif c == 'D'; print(io, gettext(dayabbr(dt)))
         elseif c == 'l'; print(io, gettext(dayname(dt)))
         elseif c == 'm'; write_padded(io, month(dt), 2)
-        elseif c == 'n'; print(io, month(dt))
+        elseif c == 'n'; write_int(io, month(dt))
         elseif c == 'M'; print(io, pgettext("abbrev. month", monthabbr(dt)))
         elseif c == 'b'; print(io, lowercase(pgettext("abbrev. month", monthabbr(dt))))
         elseif c == 'F'; print(io, gettext(monthname(dt)))
@@ -121,9 +121,9 @@ function format_date(d, fmt::AbstractString)
         elseif c == 'y'; print(io, lpad(year(dt) % 100, 2, '0'))
         elseif c == 'Y'; write_padded(io, year(dt), 4)
         elseif c == 'H'; write_padded(io, h, 2)
-        elseif c == 'G'; print(io, h)
+        elseif c == 'G'; write_int(io, h)
         elseif c == 'h'; write_padded(io, h12, 2)
-        elseif c == 'g'; print(io, h12)
+        elseif c == 'g'; write_int(io, h12)
         elseif c == 'i'; write_padded(io, minute(dt), 2)
         elseif c == 's'; write_padded(io, second(dt), 2)
         elseif c == 'A'; print(io, h < 12 ? "AM" : "PM")
@@ -171,7 +171,7 @@ function format_date(d, fmt::AbstractString)
             print(io, c)
         end
     end
-    String(take!(io))
+    take_string!(io)
 end
 
 const TIME_STRINGS = ["year" => ("%(num)d year", "%(num)d years"), "month" => ("%(num)d month", "%(num)d months"),

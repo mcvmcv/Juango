@@ -525,7 +525,7 @@ Base.@nospecializeinfer function refresh!(@nospecialize(obj::Model); fields = no
     fresh = with_db(() -> get(base_objects(T); id = obj.id), db)
     merge!((getfield(obj, :_data)::Dict{Symbol,Any}), (getfield(fresh, :_data)::Dict{Symbol,Any}))
     empty!((getfield(obj, :_cache)::Dict{Symbol,Any}))
-    db === nothing || ((getfield(obj, :_cache)::Dict{Symbol,Any})[:__db] = db)
+    set_instance_db!(obj, db)
     obj
 end
 

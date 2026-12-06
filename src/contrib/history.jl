@@ -27,7 +27,9 @@
 mutable struct HistoricalRecord{N} <: Model
     _data::Dict{Symbol,Any}
     _cache::Dict{Symbol,Any}
+    _db::Any
 end
+(::Type{HistoricalRecord{N}})(d::Dict{Symbol,Any}, c::Dict{Symbol,Any}) where {N} = HistoricalRecord{N}(d, c, nothing)
 (::Type{HistoricalRecord{N}})(; kwargs...) where {N} = construct(HistoricalRecord{N}; kwargs...)
 
 const HISTORY_MODELS = IdDict{Any,Any}()          # model => its historical model
