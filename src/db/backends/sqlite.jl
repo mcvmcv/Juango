@@ -24,16 +24,54 @@ function open_connection(b::SQLiteBackend)
     register_sqlite_extras!(db)                     # LPAD, MD5, math, REGEXP, STDDEV ... (functions.jl)
 end
 
-close_connection(::SQLiteBackend, db) = DBInterface.close!(db)
+close_connection(::SQLiteBackend, db) = (forget_sqlite_stmts!(db); DBInterface.close!(db))
+
+# Prepared statements kept per connection, by their SQL: preparing (parsing and planning) took about a third of a small
+# query's time. One is taken out while it runs, so a query run inside another (or on another task) prepares its own;
+# it goes back reset (its read lock released), and one that failed is closed. SQLite re-prepares a kept statement
+# itself after a schema change. A connection keeps at most SQLITE_STMTS_MAX (SQL with values in it would fill it).
+const SQLITE_STMTS = IdDict{Any,Dict{String,Any}}()
+const SQLITE_STMTS_LOCK = ReentrantLock()
+const SQLITE_STMTS_MAX = 256
+
+function take_sqlite_stmt(db, sql::String)
+    st = lock(SQLITE_STMTS_LOCK) do
+        c = get(SQLITE_STMTS, db, nothing)
+        c === nothing ? nothing : pop!(c, sql, nothing)
+    end
+    st === nothing ? DBInterface.prepare(db, sql) : st
+end
+
+function give_sqlite_stmt(db, sql::String, st)
+    full = lock(SQLITE_STMTS_LOCK) do
+        c = get!(() -> Dict{String,Any}(), SQLITE_STMTS, db)
+        length(c) >= SQLITE_STMTS_MAX && return true
+        haskey(c, sql) && return true            # (one prepared meanwhile is kept)
+        c[sql] = st
+        false
+    end
+    full && DBInterface.close!(st)
+    nothing
+end
+
+function forget_sqlite_stmts!(db)
+    c = lock(() -> pop!(SQLITE_STMTS, db, nothing), SQLITE_STMTS_LOCK)
+    c === nothing || foreach(st -> (try DBInterface.close!(st) catch end), values(c))
+    nothing
+end
 
 function sqlite_run(db, sql, params, collect_rows::Bool)
-    stmt = DBInterface.prepare(db, sql)
+    s = String(sql)
+    stmt = take_sqlite_stmt(db, s)
     rows = Dict{Symbol,Any}[]
+    ok = false
     try
         q = DBInterface.execute(stmt, params)
         collect_rows && sqlite_collect!(rows, q)
+        DBInterface.close!(q)                    # (resets the statement: done with, or not read to the end)
+        ok = true
     finally
-        DBInterface.close!(stmt)
+        ok ? give_sqlite_stmt(db, s, stmt) : DBInterface.close!(stmt)
     end
     rows
 end
