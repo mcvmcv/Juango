@@ -1040,7 +1040,7 @@ api_roots!(api::API) = get!(API_ROOTS, api, String[])
 
 # --- token authentication (DRF's rest_framework.authtoken) ---------------------------------------------------
 #
-#     INSTALLED_APPS = [..., "juango.authtoken"]                 # then migrate
+#     INSTALLED_APPS = [..., "juangorest.authtoken"]             # then migrate
 #     api = API(title = "Lab API", auth = token_auth)            # Authorization: Token 9944b09199c62bcf9418ad846dd0e4bbdfc6ee4b
 #     urlpatterns = [path("api/", api_urls(api)), path("api-token-auth/", obtain_auth_token)]
 #
@@ -1104,7 +1104,8 @@ function obtain_auth_token(req::Request)
     end
 end
 
-const AUTHTOKEN_APP = App("authtoken"; name = "juango.authtoken", verbose_name = "Auth Token", requires = ["auth"], ready = function ()
+const AUTHTOKEN_APP = App("authtoken"; name = "juangorest.authtoken", verbose_name = "Auth Token", requires = ["auth"],
+                          path = dirname(@__DIR__), ready = function ()       # (its migrations: ../migrations)
     csrf_exempt(obtain_auth_token)
     is_installed("admin") && !Admin.is_registered(AuthToken) &&
         Admin.register!(AuthToken; list_display = [:key, :user, :created], search_fields = ["user__username"])

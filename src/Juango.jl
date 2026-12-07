@@ -159,8 +159,6 @@ include("contrib/gis_srs.jl")         # SpatialReference (WKT, EPSG, PROJ), Coor
 include("contrib/gis_geoip2.jl")      # GeoIP2: MaxMind DB files, in plain Julia
 include("contrib/gis_raster.jl")      # in-memory rasters and RasterField (PostGIS raster)
 include("contrib/tables.jl")
-include("contrib/typedapi.jl")
-include("contrib/restframework.jl")
 include("contrib/importexport.jl")
 include("contrib/undo.jl")
 include("contrib/history.jl")

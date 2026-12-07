@@ -1,7 +1,8 @@
 # REST framework parity (#314): model serializers, viewsets, permissions and pagination, as Django REST
 # framework's (its serializers, viewsets, routers, permissions and pagination tests, for what Juango builds).
-# julia --project=test test/django_restframework.jl   (see setup.jl)
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+# julia --project=test lib/JuangoREST/test/django_restframework.jl   (from Juango's root; see test/setup.jl)
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoREST
 
 @model struct DrfPlate
     name = CharField(max_length = 20, unique = true)
@@ -32,7 +33,7 @@ end
 drf_json(r) = Juango.JSON.parse(text(r))
 "An object permission of one's own: only the user named in the note may change it."
 struct DrfOwnNotes <: BasePermission end
-Juango.has_object_permission(::DrfOwnNotes, req, view, obj) = req.method == "GET" || obj.note == req.user.username
+JuangoREST.has_object_permission(::DrfOwnNotes, req, view, obj) = req.method == "GET" || obj.note == req.user.username
 jpost(c, u, d) = post(c, u, d; content_type = "application/json")
 jput(c, u, d) = put(c, u, d; content_type = "application/json")
 jpatch(c, u, d) = patch(c, u, d; content_type = "application/json")
@@ -145,11 +146,11 @@ end
         @test :name in ModelSerializer(DrfSample; exclude = [:note]).fields
         # (#392) an integer past the range is the field's error, not an InexactError
         idf = IntegerField()
-        @test Juango.decode_field_value(idf, 1e30)[1] === nothing && Juango.decode_field_value(idf, big(10)^30)[1] === nothing
-        @test Juango.decode_field_value(idf, 12.0) == (12, nothing)
-        errs = Juango.APIError[]
-        @test Juango.decode_value(Int8, 300, Any["q"], errs) === nothing && length(errs) == 1
-        @test Juango.decode_value(Int8, 1e30, Any["q"], errs) === nothing && Juango.decode_value(Int8, 12, Any["q"], errs) === Int8(12)
+        @test JuangoREST.decode_field_value(idf, 1e30)[1] === nothing && JuangoREST.decode_field_value(idf, big(10)^30)[1] === nothing
+        @test JuangoREST.decode_field_value(idf, 12.0) == (12, nothing)
+        errs = JuangoREST.APIError[]
+        @test JuangoREST.decode_value(Int8, 300, Any["q"], errs) === nothing && length(errs) == 1
+        @test JuangoREST.decode_value(Int8, 1e30, Any["q"], errs) === nothing && JuangoREST.decode_value(Int8, 12, Any["q"], errs) === Int8(12)
         api = API(title = "Lab")
         add_viewset!(api, "samples", samples)
         add_viewset!(api, "plates", plates)
@@ -244,7 +245,7 @@ end
 
 "A throttle of one's own: only requests with a header get through."
 struct DrfNeedsHeader <: BaseThrottle end
-Juango.throttle_wait(::DrfNeedsHeader, req, view) = Juango.header(req, "x-pass", nothing) === nothing ? 7 : nothing
+JuangoREST.throttle_wait(::DrfNeedsHeader, req, view) = Juango.header(req, "x-pass", nothing) === nothing ? 7 : nothing
 
 @testset "REST framework: filters, throttles, cursor pagination, exceptions, parsers" begin
     port_block() do
@@ -259,7 +260,7 @@ Juango.throttle_wait(::DrfNeedsHeader, req, view) = Juango.header(req, "x-pass",
             throw(APIException(409, "Busy."; headers = ["X-Why" => "busy"]))
         end
         action!(vs, "check"; methods = ["POST"]) do req
-            ser = S(; data = Juango.drf_body(req, S), request = req)
+            ser = S(; data = JuangoREST.drf_body(req, S), request = req)
             is_valid(ser; raise_exception = true)
             Dict("ok" => true)
         end
@@ -354,7 +355,7 @@ end
 
 @testset "REST framework: token authentication (authtoken)" begin
     old_apps = settings.INSTALLED_APPS
-    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.authtoken"]))
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juangorest.authtoken"]))
     try
         migrate(verbose = false)
         u = create_user("drf_tok"; password = "tok-pass-1")

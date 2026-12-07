@@ -90,7 +90,7 @@ macro abstract_model(expr)
     sup = super === nothing ? M : esc(super)
     quote
         Base.@__doc__ abstract type $(esc(name)) <: $sup end      # (a docstring before @abstract_model documents the type)
-        $(GlobalRef(@__MODULE__, :ABSTRACT_MODELS))[$(esc(name))] = (Pair{Symbol,Any}[$(fieldpairs...)], $metaexpr)
+        $(GlobalRef(@__MODULE__, :define_abstract_model!))($(esc(name)), Pair{Symbol,Any}[$(fieldpairs...)], $metaexpr)
         $(esc(name))
     end
 end
@@ -529,9 +529,19 @@ macro model(expr)
         Base.@__doc__ $(esc(structdef))                          # (a docstring before @model documents the struct)
         $(esc(name))(; kwargs...) = $(GlobalRef(@__MODULE__, :construct))($(esc(name)); kwargs...)
         $(esc(name))(d::Dict{Symbol,Any}, c::Dict{Symbol,Any}) = $(esc(name))(d, c, nothing)    # (not read from a database yet)
-        $(GlobalRef(@__MODULE__, :register_model!))($(esc(name)), Pair{Symbol,Any}[$(fieldpairs...)], $metaexpr)
+        $(GlobalRef(@__MODULE__, :define_model!))($(esc(name)), Pair{Symbol,Any}[$(fieldpairs...)], $metaexpr)
         $(esc(name))
     end
+end
+
+# (@model's and @abstract_model's registration, recorded in a precompiling package too: see register_package!)
+Base.@nospecializeinfer function define_model!(@nospecialize(T::Type), fields::Vector, @nospecialize(meta::NamedTuple))
+    record_for_package!(parentmodule(T), (:model, T, fields, meta))
+    register_model!(T, fields, meta)
+end
+Base.@nospecializeinfer function define_abstract_model!(@nospecialize(T::Type), fields::Vector, @nospecialize(meta::NamedTuple))
+    record_for_package!(parentmodule(T), (:abstract, T, fields, meta))
+    ABSTRACT_MODELS[T] = (fields, meta)
 end
 
 function default_value(f::Field)

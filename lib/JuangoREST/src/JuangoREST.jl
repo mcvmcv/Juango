@@ -1,0 +1,38 @@
+"""
+    using Juango, JuangoREST
+
+APIs for Juango: the typed API (`API`, `route!`, `api_urls`, OpenAPI and its docs page), and on it Django
+REST framework's model serializers, viewsets, permissions, pagination, throttling, versioning,
+renderers and token authentication (`"juangorest.authtoken"` in INSTALLED_APPS).
+"""
+module JuangoREST
+
+using Juango
+import Juango: @model, AbstractUser, Admin, App, CharField, CommandError, CsrfFailure, DateTimeField, Decimal, Field, FilterSet,
+               Http404, HttpResponse, INT_KINDS, JsonResponse, NO_DEFAULT, OneToOneField, PermissionDenied, Q, QueryDict, QuerySet,
+               Request, STRING_KINDS, USER_MODEL, ValidationError, all_fields, arg, atomic, attname, authenticate, base_objects,
+               build_absolute_uri, cache_get, cache_set, check_csrf, client_ip, cmd_stdout, concrete_fields, concrete_model, create,
+               csrf_exempt, delete, distinct, escape_html, exclude, exists, extra, fetch, field_data, findfield, full_clean,
+               get_csrf_token, get_user_model, getheader, getlist, has_perm, header, include_urls, is_authenticated, is_installed,
+               is_valid, lookup, model_of, modelmeta, ms, natural_pk, num, objects, order_by, page, patch, patch_vary!, path, pk_kind,
+               pk_value, post, prefix, put, query_param, raw, register_command!, related_model, render, request, require_app,
+               reverse_relations, root, save!, set!, setheader!, take_string!, urlencode, username_field, validate, value_from_json,
+               value_to_json
+using Base64, Dates, JSON, Random, UUIDs
+using PrecompileTools: @setup_workload, @compile_workload
+
+export API, route!, add_router!, api_urls, ModelSchema, openapi_schema, paginate_api, api_key_auth, bearer_auth, session_auth,
+       ModelSerializer, ModelViewSet, ReadOnlyModelViewSet, add_viewset!, action!, BasePermission, AllowAny, IsAuthenticated,
+       IsAdminUser, IsAuthenticatedOrReadOnly, DjangoModelPermissions, DjangoModelPermissionsOrAnonReadOnly, has_permission,
+       has_object_permission, PageNumberPagination, LimitOffsetPagination, CursorPagination, APIException, BaseThrottle,
+       AnonRateThrottle, UserRateThrottle, ScopedRateThrottle, throttle_wait, AuthToken, get_or_create_token, token_auth,
+       obtain_auth_token, URLPathVersioning, AcceptHeaderVersioning, QueryParameterVersioning, api_version, APIRenderer,
+       JSONRenderer, BrowsableAPIRenderer
+
+include("typedapi.jl")
+include("restframework.jl")
+
+# (its App and the AuthToken model, registered again at load: see Juango.register_package!)
+__init__() = Juango.register_package!(@__MODULE__)
+
+end # module

@@ -78,3 +78,42 @@ end
         Juango.RELOAD[] = old
     end
 end
+
+@testset "apps and models in a precompiled package: register_package! (#408)" begin
+    # A package's App and @model register in Juango's registries while it precompiles, and Julia keeps none
+    # of that: here, the definitions recorded as if precompiling, the registries' entries then removed.
+    m = Module(:PkgAppTest)
+    Core.eval(m, :(using Juango))
+    Juango.RECORD_ALWAYS[] = true
+    try
+        Core.eval(m, quote
+            const APP = App("pkgapptest"; mod = @__MODULE__, settings = (:PKGAPP_COLOUR => "red",))
+            @abstract_model struct PkgStamped
+                made = DateTimeField(auto_now_add = true)
+            end
+            @model struct PkgThing <: PkgStamped
+                name = CharField(max_length = 10)
+            end
+        end)
+    finally
+        Juango.RECORD_ALWAYS[] = false
+    end
+    T, S = m.PkgThing, m.PkgStamped
+    @test Juango.modelmeta(T).app == "pkgapptest" && length(getfield(m, Juango.PACKAGE_RECORD)) == 2
+    Juango.unregister_model!(T)
+    delete!(Juango.ABSTRACT_MODELS, S)
+    delete!(Juango.APP_DEFS, "pkgapptest"); delete!(Juango.MODULE_APPS, m); delete!(Juango.DECLARED_SETTINGS, :PKGAPP_COLOUR)
+    @test Juango.modelmeta_or_nothing(T) === nothing && !(T in Juango.all_models())
+
+    Juango.register_package!(m)
+    @test Juango.APP_DEFS["pkgapptest"] === m.APP && Juango.MODULE_APPS[m] == "pkgapptest" && Juango.DECLARED_SETTINGS[:PKGAPP_COLOUR] == "red"
+    @test Juango.modelmeta(T).app == "pkgapptest" && T in Juango.all_models() && haskey(Juango.ABSTRACT_MODELS, S)
+    @test [f.name for f in Juango.concrete_fields(T) if f.name !== :id] == [:made, :name]   # the abstract model's field first
+    Juango.register_package!(m)                                                    # (again: left alone)
+    @test count(==(T), Juango.all_models()) == 1
+    # outside a precompiling package, nothing is recorded
+    Core.eval(m, :(@model struct PkgOther; x = IntegerField(); end))
+    @test length(getfield(m, Juango.PACKAGE_RECORD)) == 2
+    Juango.unregister_model!(T); Juango.unregister_model!(m.PkgOther)
+    delete!(Juango.APP_DEFS, "pkgapptest"); delete!(Juango.MODULE_APPS, m)
+end

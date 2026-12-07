@@ -41,6 +41,7 @@ mutable struct App
     requires::Vector{String}
     is_ready::Bool
     default_auto_field::Any     # nothing (settings.DEFAULT_AUTO_FIELD), or :AutoField / :BigAutoField / :SmallAutoField
+    settings::Vector{Any}       # its declared settings (names, or name => default), declared again by register_package!
 end
 
 "Every app defined so far, by label (INSTALLED_APPS may name them by label or name)."
@@ -55,11 +56,66 @@ function App(label::AbstractString; mod = nothing, path = nothing, verbose_name 
     cmds = Dict{String,Tuple{String,Function}}(string(k) => (string(v[1]), v[2]) for (k, v) in commands)
     a = App(String(label), String(name), something(verbose_name, titlecase(replace(String(label), "_" => " "))),
             mod, path === nothing ? nothing : abspath(string(path)), ready, urls, cmds, String[string(r) for r in requires], false,
-            default_auto_field)
-    APP_DEFS[a.label] = a
-    declare_settings!((s isa Pair ? s : Symbol(s) for s in (settings isa AbstractDict ? pairs(settings) : settings))...)
-    mod === nothing || (MODULE_APPS[mod] = a.label)
-    a
+            default_auto_field, Any[s isa Pair ? s : Symbol(s) for s in (settings isa AbstractDict ? pairs(settings) : settings)])
+    add_app!(a)
+end
+add_app!(a::App) = (APP_DEFS[a.label] = a; declare_settings!(a.settings...); a.mod === nothing || (MODULE_APPS[a.mod] = a.label); a)
+
+# --- apps and models in a precompiled package ----------------------------------------------------------------
+#
+#     module Blog                                  # a package: Blog/src/Blog.jl
+#     using Juango
+#     const APP = App("blog"; mod = @__MODULE__, path = pkgdir(@__MODULE__))
+#     @model struct Post ... end
+#     __init__() = Juango.register_package!(@__MODULE__)
+#     end
+#
+# While a package precompiles, its App and @model register themselves in Juango's registries, and Julia
+# keeps none of the changes a package makes to another module's globals. So @model also records its
+# definition in the package's own module, and register_package! (from the package's __init__) puts its
+# apps and models back. (Signals, commands and admin registrations belong in the App's `ready`.)
+
+"The name of the list a package's models are recorded in, in the package's module."
+const PACKAGE_RECORD = Symbol("#juango_registrations")
+
+is_juango_module(m::Module) = (m === @__MODULE__) || (parentmodule(m) !== m && is_juango_module(parentmodule(m)))
+
+"(tests: record as if precompiling)"
+const RECORD_ALWAYS = Ref(false)
+
+"Record a definition (`(:model, T, fields, meta)`, `(:abstract, ...)`) in `mod`, if a package is precompiling it."
+function record_for_package!(mod::Module, r)
+    ccall(:jl_generating_output, Cint, ()) == 1 || RECORD_ALWAYS[] || return nothing
+    is_juango_module(mod) && return nothing
+    v = isdefined(mod, PACKAGE_RECORD) ? getfield(mod, PACKAGE_RECORD) : Core.eval(mod, :(const $PACKAGE_RECORD = Any[]))
+    push!(v, r)
+    nothing
+end
+
+"""
+    __init__() = Juango.register_package!(@__MODULE__)
+
+Register a precompiled package's apps (its module's `App` constants) and the models it defines with
+`@model` and `@abstract_model` again when it loads: Julia doesn't keep what precompiling the package
+put in Juango's registries. Models already registered are left alone.
+"""
+function register_package!(mod::Module)
+    for n in names(mod; all = true)
+        isdefined(mod, n) || continue
+        a = getfield(mod, n)
+        a isa App || continue
+        a.is_ready = false
+        add_app!(a)
+    end
+    isdefined(mod, PACKAGE_RECORD) || return nothing
+    for r in getfield(mod, PACKAGE_RECORD)
+        if r[1] === :abstract
+            ABSTRACT_MODELS[r[2]] = (r[3], r[4])
+        elseif r[1] === :model && !haskey(MODEL_REGISTRY, r[2])
+            register_model!(r[2], r[3], r[4])
+        end
+    end
+    nothing
 end
 Base.show(io::IO, a::App) = print(io, "<App: ", a.label, ">")
 
@@ -75,7 +131,7 @@ const BUILTIN_APPS = (ADMIN_APP, AUTH_APP, CONTENTTYPES_APP, SESSIONS_APP, MESSA
 default_installed_apps() = Any["juango.admin", "juango.auth", "juango.contenttypes", "juango.sessions", "juango.messages"]
 
 "Labels of Juango's own apps (flatpages, sites and redirects are defined in their own files)."
-const BUILTIN_LABELS = ("admin", "auth", "contenttypes", "sessions", "messages", "flatpages", "sites", "redirects", "tasks", "authtoken", "guardian", "axes", "otp", "taggit", "socialaccount")
+const BUILTIN_LABELS = ("admin", "auth", "contenttypes", "sessions", "messages", "flatpages", "sites", "redirects", "tasks", "guardian", "axes", "otp", "taggit", "socialaccount")
 
 """
 Whether a model takes part in migrations, content types and permissions: models of Juango's

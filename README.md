@@ -1193,69 +1193,16 @@ has_errors(res) || import_data(r, read(path); format = :xlsx, dry_run = false)
 
 In the admin, `Admin.register!(Sample; import_export = r)` (or `true` for every field) adds Import and Export buttons to the change list. Importing shows a dry run first, row by row, with a button to confirm it; it needs the add and change permissions.
 
-### Typed JSON APIs (django-ninja style)
+### APIs: JuangoREST
 
-Django's answer for APIs is Django REST framework; Juango builds in django-ninja's idea instead: a handler's argument types validate the input and produce OpenAPI docs.
-
-```julia
-api = API(title = "Lab API", version = "1")
-struct SampleIn; name::String; volume_ul::Float64; plate_id::Int; end
-struct SampleOut; id::Int; name::String; well::String; end
-
-get(api, "/samples/{id}"; response = SampleOut) do req, id::Int
-    s = get_object_or_404(Sample; id); SampleOut(s.id, s.name, s.well)
-end
-post(api, "/samples"; status = 201, response = SampleOut) do req, body::SampleIn
-    s = create(Sample; name = body.name, volume_ul = body.volume_ul, plate_id = body.plate_id)
-    SampleOut(s.id, s.name, s.well)
-end
-search(req, q::String, limit::Union{Int,Nothing} = nothing) = paginate_api(filter(Sample; name__icontains = q), req)
-get(search, api, "/samples/search"; response = ModelSchema(Sample; fields = [:id, :name], many = true))
-route!(api, "DELETE", "/samples/{id}"; status = 204) do req, id::Int ... end
-
-urlpatterns = [path("api/", api_urls(api))]        # and api/openapi.json, api/docs (Swagger UI)
-```
-
-- **Parameters** come from the handler's arguments after `req`: a name in the path (`{id}`) is a path parameter; a struct (or a vector of them) is the JSON body, decoded with nested structs, vectors, dicts, enums (by name), dates, UUIDs and Decimals; anything else is a query parameter (`Vector{T}` for a repeated one). `Union{T,Nothing}` or a default makes one optional.
-- **Bad input** is a 422 listing every problem with where it is, as ninja and FastAPI answer: `{"detail": [{"loc": ["body", "wells", 0, "col"], "msg": "field required"}, ...]}`. Unknown fields are reported too.
-- **Replies** are encoded from structs, named tuples, dicts, vectors, models and querysets (through `ModelSchema(Model; fields)`); an `HttpResponse` goes out as it is. `paginate_api(items, req)` pages a list with `?limit=&offset=`.
-- **Auth:** `API(; auth = api_key_auth(key -> user))`, `bearer_auth(token -> user)` or `session_auth` (with `csrf = true`: routes are otherwise CSRF-exempt), per API or per route (`auth = false` for a public one); the result is in `req.meta[:api_auth]`, and nothing or `false` is a 401. `add_router!(api, "/plates", plates_api)` nests one API in another.
-- **OpenAPI 3.1** is served at `openapi.json` (`openapi_schema(api)`), with schemas from the struct types and `ModelSchema`s, and Swagger UI at `docs`.
-
-### REST framework: serializers and viewsets
-
-Django REST framework's core, on the typed API: model serializers that validate and save, and
-viewsets that give a model's endpoints from one declaration.
+The typed API (django-ninja's idea: a handler's argument types validate the input and produce OpenAPI docs) and Django REST framework's serializers, viewsets, permissions, pagination, throttling, versioning and token authentication are a separate package, **JuangoREST**, in [`lib/JuangoREST`](lib/JuangoREST/README.md), so projects without an API don't load them:
 
 ```julia
-SampleSerializer = ModelSerializer(Sample; fields = [:id, :name, :volume, :plate, :tags, :created],
-                                   related = (; plate = :slug), computed = (; label = s -> uppercase(s.name)))
-ser = SampleSerializer(data = Dict("name" => "S1", "plate" => "p1", "tags" => [1, 2]))
-is_valid(ser) ? save!(ser; owner = req.user) : ser.errors      # Dict("name" => ["This field is required."], ...)
-SampleSerializer(sample).data                                  # Dict("id" => 1, "name" => "S1", "plate" => "p1", ...)
-
-samples = ModelViewSet(Sample; serializer = SampleSerializer, permissions = [IsAuthenticatedOrReadOnly()],
-                       pagination = PageNumberPagination(page_size = 50))
-action!(samples, "archive"; detail = true, methods = ["POST"]) do req, sample
-    sample.archived = true; save!(sample); Dict("status" => "archived")
-end
+using Juango, JuangoREST
 api = API(title = "Lab API")
-add_viewset!(api, "samples", samples)          # samples, samples/{pk}, samples/{pk}/archive
-urlpatterns = [path("api/", api_urls(api))]    # plus the API root (api/), openapi.json and docs
+add_viewset!(api, "samples", ModelViewSet(Sample; serializer = ModelSerializer(Sample; fields = :__all__)))
+urlpatterns = [path("api/", api_urls(api))]
 ```
-
-- **Serializers** (`ModelSerializer`): called like DRF's, `S(obj)`, `S(data = d)`, `S(obj; data = d, partial = true)`, `S(objs; many = true)`; then `is_valid` (`raise_exception = true` throws), `.errors`, `.validated_data`, `save!(ser; attrs...)` and `.data`. Validation is the model's own (required, max_length, choices, validators, unique and unique_together, a foreign key's row existing) plus DRF's messages for a missing field, a null, or a value of the wrong type; errors are `{"field": ["message"]}` with `non_field_errors` for the rest. The id and non-editable fields are read-only, and so is anything in `read_only`; `write_only` fields aren't shown. Foreign keys and many-to-many fields are by primary key, by a field of the related model (`related = (; plate = :slug)`, written by it too), or `:str` (read-only). `computed` values (DRF's SerializerMethodField) take the object, or the object and the request. `nested = (; plate = PlateSerializer)` shows a related object with its serializer (read-only on a foreign key); on a reverse relation, `nested = (; samples = SampleSerializer)` writes the children too (rows with an `id` update it, rows without one are created, children left out are deleted). `validate = (attrs, instance) -> ...` checks across fields. Decimals are shown to their places (`"4.50"`).
-- **Viewsets** (`ModelViewSet`, `ReadOnlyModelViewSet`): list, create (201), retrieve, update (PUT, every required field), partial update (PATCH) and destroy (204), with 400, 403, 404 answers in DRF's words. `queryset` may be a function of the request; `filter_queryset = (qs, req) -> qs` narrows lists and lookups; `lookup = :slug` finds objects by another field; `get_serializer = (req, action) -> serializer` picks one per action; `perform_create = (ser, req) -> save!(ser; owner = req.user)` (and `perform_update`, `perform_destroy`) replace the plain saves. `action!` adds routes (DRF's `@action`), on the list or, with `detail = true`, on one object.
-- **Permissions** (DRF's classes): `AllowAny()`, `IsAuthenticated()`, `IsAdminUser()`, `IsAuthenticatedOrReadOnly()`, `DjangoModelPermissions()` (add, change and delete permissions by method) and `DjangoModelPermissionsOrAnonReadOnly()`. Your own: subtype `BasePermission` and define `has_permission(p, req, view)` and/or `has_object_permission(p, req, view, obj)` (`view.action` is the action's name). The user is the API `auth`'s, else the session's; not logged in is 401 when the API has an `auth` scheme, else 403, as DRF's.
-- **Pagination**: `PageNumberPagination(page_size = 100, page_size_query_param = nothing)` (`?page=2`) or `LimitOffsetPagination(default_limit = 100)` (`?limit=&offset=`), giving DRF's `{"count", "next", "previous", "results"}` with absolute links, or `CursorPagination(page_size = 100, ordering = "-created")` (an opaque `?cursor=`, no count, pages that stay put as rows are added).
-- **Filtering** (DRF's filter backends, on lists and the object routes): `search_fields = [:note, "plate__name", "=code", "^name"]` (`?search=red apple`: each term matches one of the fields), `ordering_fields = [:name, :created]` or `:__all__` with `ordering = "-created"` as the default (`?ordering=-created,name`), `filterset_fields = [:plate, :status]` or `filterset = (qs, req) -> FilterSet(...)` (`?status=done`, a bad value is 400), and `filter_backends = [(qs, req, viewset) -> qs]` for your own.
-- **Throttling**: `throttles = [AnonRateThrottle("100/day"), UserRateThrottle("1000/day"), ScopedRateThrottle("uploads", "10/hour")]` on a viewset or an action: past the rate, 429 with `Retry-After`. The history is kept in the cache. Your own: subtype `BaseThrottle` and define `throttle_wait(t, req, view)` (`nothing`, or the seconds to wait).
-- **Exceptions and parsers**: throw `APIException(409, "Busy.")` (or a Dict body, and `headers`) from any of a viewset's code; a `ValidationError` answers 400 with its errors, `Http404` 404 and `PermissionDenied` 403. Bodies may be JSON or a form (urlencoded or multipart, with its files); anything else is 415.
-- **Token authentication** (DRF's authtoken): add `"juango.authtoken"` to `INSTALLED_APPS` and migrate, then `API(...; auth = token_auth)` takes `Authorization: Token <key>` (`token_auth("Bearer")` for another keyword). `path("api-token-auth/", obtain_auth_token)` trades a username and password for the user's token; `get_or_create_token(user)` and `manage.jl drf_create_token alice [--reset]` make one; tokens are in the admin.
-- **Versioning**: `API(...; versioning = URLPathVersioning(allowed = ["v1", "v2"]))` with `path("api/<str:version>/", api_urls(api))`, `AcceptHeaderVersioning` (`Accept: application/json; version=2.0`) or `QueryParameterVersioning` (`?version=2`). `api_version(req)` is the request's version. A version that isn't allowed gives 404, or 406 for the Accept header.
-- **Renderers and the browsable API**: `API(...; renderers = [JSONRenderer(), BrowsableAPIRenderer()])` gives browsers an HTML page per URL showing the answer, its headers, and forms for POST/PUT/PATCH/DELETE (DRF's `_method`/`_content` form overrides). `?format=json` forces JSON. A renderer of your own: `APIRenderer("text/csv", "csv", (data, req) -> ...)`. Content negotiation is by Accept or `?format=` (406 or 404 when nothing fits). With JSON alone, the default, every answer is JSON.
-- **OPTIONS**: every URL answers with DRF's metadata (`name`, `renders`, `parses`, and for viewsets `actions` with each field's type, required, read_only, label, max_length and choices, shown only when the user may take that action). 405 responses carry `Allow`.
-- **Tests**: `force_authenticate!(client, user)` makes the typed API's routes see `user` whatever their `auth` (DRF's `force_authenticate`); `force_authenticate!(client, nothing)` undoes it.
 
 ### Debug toolbar
 
