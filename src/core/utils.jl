@@ -446,7 +446,14 @@ end
 "`Vector{Any}` with `v`'s elements, compiled once for every element type."
 Base.@nospecializeinfer function any_vector(@nospecialize(v::AbstractVector))
     # (one call, compiled for v's type: iterating a vector of unknown type here boxed each step's (item, state) tuple)
-    copyto!(Vector{Any}(undef, length(v)), v)
+    fill_any!(Vector{Any}(undef, length(v)), v)
+end
+# (a plain loop: copyto!'s generic method took 40 ms to compile for each model's vector, #407)
+function fill_any!(out::Vector{Any}, v::AbstractVector)
+    for (i, x) in enumerate(v)
+        @inbounds out[i] = x
+    end
+    out
 end
 
 # --- debug toolbar recording (contrib/debugtoolbar.jl) ------------------------------------------

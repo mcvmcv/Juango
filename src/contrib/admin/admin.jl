@@ -1013,7 +1013,10 @@ Base.@nospecializeinfer function field_list_filter(req, ma::ModelAdmin, path::St
         relma = get(current_site().registry, admin_key(rel), nothing)
         ords = relma !== nothing ? ordering(relma, req) : Any[]
         isempty(ords) || (objs = collect(order_by(filter(objects(rel); id__in = Any[o.id for o in objs]), ords...)))
-        ch = [choice(string(o), key => (tf === nothing ? Juango.pk_string(o) : string(Juango.target_value(f, o)))) for o in objs]
+        ch = Tuple{String,Dict{String,String}}[]         # (a loop: a comprehension's generator is compiled again for each model)
+        for o in objs
+            push!(ch, choice(string(o), key => (tf === nothing ? Juango.pk_string(o) : string(Juango.target_value(f, o)))))
+        end
         nullable && push!(ch, choice(empty_label, P("isnull") => "True"))
         return (title = title, params = [key, P("isnull")], choices = ch,
                 apply = (qs, vals) -> begin
@@ -1104,7 +1107,11 @@ filter_values(req::Request, fl) = Dict{String,String}(p => req.GET[p] for p in f
 The filter sidebar. With `base` (the searched queryset) and facets on, each choice shows how many
 rows it would leave, counting the search and the other filters (Django 5's facets).
 """
-function filter_specs(req::Request, ma::ModelAdmin, filters = list_filters(req, ma); base = nothing, facets::Bool = false)
+filter_specs(req::Request, ma::ModelAdmin, filters = list_filters(req, ma); base = nothing, facets::Bool = false) =
+    filter_sidebar(req, ma, filters, base, facets)
+
+# (positional, so the searched queryset isn't specialized on: compiled once, not for each model)
+Base.@nospecializeinfer function filter_sidebar(req::Request, ma::ModelAdmin, filters, @nospecialize(base), facets::Bool)
     specs = Any[]
     for fl in filters
         cur = filter_values(req, fl)
@@ -1401,7 +1408,7 @@ on a field that isn't text skips words that aren't a value of it ("abc" for a nu
 second value says whether the search crosses a many-to-many or reverse relation, which can
 repeat rows (the caller makes the queryset distinct).
 """
-Base.@nospecializeinfer function search_results(@nospecialize(T::Type), qs, search_fields, term)
+Base.@nospecializeinfer function search_results(@nospecialize(T::Type), @nospecialize(qs), search_fields, term)
     (isempty(search_fields) || isempty(term)) && return qs, false
     lookups = [search_lookup(T, string(f)) for f in search_fields]
     terms = Q[]

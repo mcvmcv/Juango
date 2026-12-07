@@ -61,7 +61,7 @@ function precompile_workload()
     old_stdout = stdout
     try
         configure!(DATABASE = ":memory:", ROOT_URLCONF = urls, TEMPLATE_DIRS = [tdir], DEBUG = false, TEMPLATE_COMPILE = :eager,
-                   PASSWORD_ITERATIONS = 1, ALLOWED_HOSTS = ["testserver"], SECRET_KEY = "precompile")
+                   PASSWORD_ITERATIONS = 1, ALLOWED_HOSTS = ["testserver", "127.0.0.1"], SECRET_KEY = "precompile")
         Admin.register_builtin!()                 # done by __init__ at load time
         migrate(verbose = false)
         root = create_superuser("root"; password = "precompile-pw")
@@ -113,6 +113,23 @@ function precompile_workload()
         # the server's side of a response
         hreq = HTTP.Request("GET", "/api/1/", ["Host" => "testserver", "Cookie" => "a=1"], UInt8[])
         to_http(consume_stream!(handle_request(from_http(hreq))))       # http_handler without the log line
+
+        # what runserver does before its first response (#407): the system checks and the migrations
+        # lint, then the server itself, a request each way over a socket (its connection loop is
+        # specialized on Juango's handler, so only Juango's image can keep it)
+        run_checks()
+        Migrations.unapplied_migrations_message()
+        srv = runserver("127.0.0.1", 0; block = false, quiet = true, reload = false)
+        try
+            base = "http://127.0.0.1:$(HTTP.port(srv))"
+            redirect_stdio(stderr = devnull) do                  # (the access log's lines)
+                HTTP.get(base * "/api/1/"; status_exception = false, retry = false)
+                HTTP.post(base * "/signup/", ["Content-Type" => "application/x-www-form-urlencoded"], "username=x";
+                          status_exception = false, retry = false)
+            end
+        finally
+            close(srv)
+        end
     catch e
         @warn "Juango precompile workload failed (please report this)" exception = (e, catch_backtrace())
     finally
