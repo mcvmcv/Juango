@@ -31,6 +31,7 @@ export API, route!, add_router!, api_urls, ModelSchema, openapi_schema, paginate
 
 include("typedapi.jl")
 include("restframework.jl")
+include("precompile.jl")
 
 # (its App and the AuthToken model, registered again at load: see Juango.register_package!)
 __init__() = Juango.register_package!(@__MODULE__)
