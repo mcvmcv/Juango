@@ -2,17 +2,22 @@
 
 A Django-style web framework in Julia. Roadmap: GitHub issues on mcvmcv/Juango.
 
-## Running tests: this machine has 16 GB of RAM
+## Running tests: this machine has 30 GB of RAM and 24 cores
 
-- **Never run more than one test suite at a time.** `test/runtests.jl` already runs three
-  groups of files in parallel (`JUANGO_TEST_JOBS`, default 3); each process peaks at about
-  1-1.5 GB, about 4.5 GB in all. Test the databases one after another, never in parallel. When the machine is
-  otherwise idle (no other Julia process, 9 GB+ free), `JUANGO_TEST_JOBS=4` under a 6G cap is allowed; don't
-  go higher without asking.
+- **Test runs share three slots** of about 6 GB each, so the Julia runs on the machine stay under about
+  20 GB together (the rest is the desktop, the database servers and other sessions). Take slots with
+  `~/.local/share/juango-testdb/slot.sh <n> <command>`, which waits until they're free:
+  - 1 slot: a focused run (one or a few test files), one database's full suite at `JUANGO_TEST_JOBS=4`
+    under a 6G cap, a benchmark or a debug script.
+  - 2 slots: one full suite at `JUANGO_TEST_JOBS=6` under a 9G cap.
+  - The three databases at once: three 1-slot suites (SQLite, PostgreSQL, MySQL), each at 4 jobs under
+    6G. Each run makes its own throwaway database, so they don't interfere.
+  `test/runtests.jl`'s default is 3 jobs, for smaller machines and CI. Don't go past these numbers
+  without asking.
 - **Cap every run** so it can't take the machine down (the cap covers the child processes):
 
-      systemd-run --user --scope -q -p MemoryMax=5G -p MemorySwapMax=0 \
-          julia --project=test test/runtests.jl
+      ~/.local/share/juango-testdb/slot.sh 2 env JUANGO_TEST_JOBS=6 \
+          systemd-run --user --scope -q -p MemoryMax=9G -p MemorySwapMax=0 julia --project=test test/runtests.jl
 
 - **Run only the part you're working on** while developing: `test/templates.jl`, `orm.jl`,
   `forms.jl`, `views.jl`, `admin.jl`, `services.jl`, `db.jl`, `migrations.jl` or `django_orm.jl` (Django's own ORM tests, ported), each on its
