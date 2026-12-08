@@ -59,8 +59,9 @@ function array_op_sql(b::MySQLBackend, op, col, f::Field, v)
     op == "@>" && return "JSON_CONTAINS($col, ?)", Any[p]
     op == "<@" && return "JSON_CONTAINS(?, $col)", Any[p]
     op == "&&" && return "JSON_OVERLAPS($col, ?)", Any[p]
-    # (equal as JSON: JSON_CONTAINS both ways would match [[null, null]] with [null, null])
-    is_mariadb(b) ? ("JSON_EQUALS($col, ?)", Any[p]) : ("$col = CAST(? AS JSON)", Any[p])
+    # (equal as JSON: JSON_CONTAINS both ways would match [[null, null]] with [null, null]. "= 1": MariaDB 11.8
+    # takes a bare JSON_EQUALS(NULL, ...) in a WHERE as true, so a NULL array matched every exact lookup)
+    is_mariadb(b) ? ("JSON_EQUALS($col, ?) = 1", Any[p]) : ("$col = CAST(? AS JSON)", Any[p])
 end
 array_len_sql(::MySQLBackend, col) = "JSON_LENGTH($col)"
 array_index_sql(::MySQLBackend, col, is::Vector{Int}) = mysql_jtext(col), Any["\$" * join("[$i]" for i in is)]
