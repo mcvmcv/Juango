@@ -719,9 +719,8 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
             else
                 f = nothing
             end
-        elseif f.kind === :raster && length(rest) == 1 && all(isdigit, rest[1])
-            # rast__0__contains: a band (0-based, as Django's RasterBandTransform)
-            r = raster_lookup(c, f, qcol(alias, column(f)), lookup, value, parse(Int, rest[1]), true)
+        elseif extension_kind(f.kind) && (r = kind_path_lookup(Val(f.kind), c, f, qcol(alias, column(f)), rest, lookup, value)) !== NOTFOUND
+            # (rast__0__contains: a band of a raster, JuangoGIS's)
             r === nothing || return r
             f = nothing
         elseif !isempty(rest) && (tr = apply_transforms(qcol(alias, column(f)), f.kind, rest; field = f, bilateral = bil)) !== nothing

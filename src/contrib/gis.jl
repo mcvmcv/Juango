@@ -1394,3 +1394,71 @@ function geometry_columns(; table = nothing)
     [(f_table_name = String(r[:f_table_name]), f_geometry_column = String(r[:f_geometry_column]), coord_dimension = Int(r[:coord_dimension]),
       srid = Int(r[:srid]), type = String(r[:type])) for r in execute(sql, table === nothing ? Any[] : Any[String(table)])]
 end
+
+
+# --- the geometry field kind: core's hooks (db/fieldkinds.jl) ---
+register_field_kind!(:geometry)
+kind_to_db(::Val{:geometry}, f, v) = encode_geometry(v)
+kind_from_db(::Val{:geometry}, f, v) = decode_geometry(v; srid = geo_spec(f)[2])
+kind_column_of(::Val{:geometry}, f) = geo_of(f)
+kind_column_type(b, ::Val{:geometry}, of) = geometry_column_type(b, of)
+# a spatial index (a 3D geometry's indexes all its dimensions, as Django's: gist_geometry_ops_nd)
+function kind_index_sql(b, ::Val{:geometry}, table, c, ine)
+    t, _, geog = c.of === nothing ? ("", 0, false) : geo_parse_of(c.of)
+    ops = !geog && endswith(t, "Z") ? " gist_geometry_ops_nd" : ""
+    ["CREATE INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) USING GIST ($(quote_name(b, c.name))$ops)"]
+end
+kind_placeholder(::Val{:geometry}, f, v) = geometry_placeholder(f, v)
+kind_lookup(::Val{:geometry}, c, f, col, lookup, value) = spatial_lookup(c, f, col, lookup, value)
+kind_serial_value(::Val{:geometry}, f, v) = ewkt(v)
+function kind_form_value(::Val{:geometry}, fld, s)
+    try
+        return parse_geometry_input(fld, s), nothing
+    catch e
+        e isa GeometryFormError || rethrow()
+        return nothing, [field_message(fld, e.code, gettext(GEOMETRY_FORM_MESSAGES[e.code]))]
+    end
+end
+kind_widget(::Val{:geometry}, name, id, fld, val) = geometry_widget(name, id, fld, val)
+
+"A geometry as GeoRSS (feeds.jl's `georss_element`): a point (W3C Geo too), a line or a polygon's outer ring."
+function georss_geometry(geom::Geometry, w3c::Bool)
+    geom isa Point && return georss_point((geom.x, geom.y), w3c)
+    w3c && throw(ArgumentError("W3C Geo only supports Point geometries."))
+    geom isa LineString && return "<georss:line>$(georss_coords(geom.coords))</georss:line>"
+    geom isa Polygon && return "<georss:polygon>$(georss_coords(geom.rings[1]))</georss:polygon>"
+    throw(ArgumentError("Geometry type \"$(geom_type(geom))\" not supported."))
+end
+
+serialize_format(::Val{:geojson}, objs; fields = nothing, geometry_field = nothing, id_field = nothing, srid = 4326, indent = nothing, kw...) =
+    geojson_serialize(objs; fields, geometry_field, id_field, srid, indent)
+"""
+`serialize(:geojson, objects; geometry_field, id_field, srid = 4326, fields)`: a GeoJSON FeatureCollection (Django's
+geojson serializer), one Feature per object: its geometry (`geometry_field`, else the model's first geometry field,
+transformed to `srid` by PostGIS), its `id` (the pk, or `id_field`'s value) and its other fields as properties (with
+"pk"). Serialization only.
+"""
+Base.@nospecializeinfer function geojson_serialize(@nospecialize(objs); fields = nothing, geometry_field = nothing, id_field = nothing,
+                                                   srid = 4326, indent = nothing)
+    sel = fields === nothing ? nothing : Symbol.(collect(fields))
+    gf = geometry_field === nothing ? nothing : Symbol(geometry_field)
+    sel !== nothing && gf !== nothing && !(gf in sel) && (sel = vcat(sel, gf))
+    features = Any[]
+    for o in objs
+        T = typeof(o)
+        g = gf
+        if g === nothing
+            i = findfirst(f -> f.kind === :geometry, all_fields(T))
+            g = i === nothing ? nothing : all_fields(T)[i].name
+        end
+        props = serialize_object(o; fields = sel === nothing ? nothing : filter(!=(g), sel))["fields"]
+        g === nothing || delete!(props, string(g))
+        (sel === nothing || :pk in sel) && !haskey(props, "pk") && (props["pk"] = string(o.pk))
+        geom = g === nothing ? nothing : getproperty(o, g)
+        geom === nothing || geom.srid == srid || (geom = transform_geometry(geom, srid))
+        push!(features, JSON.Object{String,Any}("type" => "Feature", "id" => id_field === nothing ? o.pk : getproperty(o, Symbol(id_field)),
+                                                "properties" => props, "geometry" => geom === nothing ? nothing : geojson(geom)))
+    end
+    d = JSON.Object{String,Any}("type" => "FeatureCollection", "features" => features)
+    indent === nothing ? JSON.json(d) : JSON.json(d; pretty = indent)
+end

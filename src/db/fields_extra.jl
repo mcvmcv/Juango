@@ -265,8 +265,10 @@ function to_db(f::Field, v)
     end
     k === :duration && return encode_duration(backend(), duration_us(v isa Duration ? v : to_duration(v)))
     k === :decimal && return string(f.decimal_places === nothing ? to_decimal(v) : round(to_decimal(v); digits = f.decimal_places))
-    k === :geometry && return encode_geometry(v)
-    k === :raster && return encode_raster(v)
+    if extension_kind(k)
+        kv = kind_to_db(Val(k), f, v)
+        kv === NOTFOUND || return kv
+    end
     dbparam(v)
 end
 "A number field's value given as text, or an error naming the field (Django's message)."
@@ -505,8 +507,7 @@ function from_db_extra(f::Field, v)
     k in RANGE_KINDS && return decode_range(f, v)
     k === :uuid && return v isa UUID ? v : UUID(string(v))
     k === :citext && return String(string(v))
-    k === :geometry && return decode_geometry(v; srid = geo_spec(f)[2])
-    k === :raster && return decode_raster(v)
+    extension_kind(k) && return kind_from_db(Val(k), f, v)
     k in (:file, :image) && return file_from_db(f, v)
     NOTFOUND
 end
@@ -742,10 +743,8 @@ when the field/lookup pair isn't special.
 Base.@nospecializeinfer function special_lookup(c::SQLCompiler, f::Field, col, lookup, @nospecialize(value))
     b = backend()
     k = f.kind
-    if k === :geometry
-        return spatial_lookup(c, f, col, lookup, value)
-    elseif k === :raster
-        return raster_lookup(c, f, col, lookup, value, nothing, true)
+    if extension_kind(k) && (kv = kind_lookup(Val(k), c, f, col, lookup, value)) !== NOTFOUND
+        return kv
     elseif lookup == "search"
         # dialogue__search = SearchQuery(...) (or F, Lexemes): the column's vector in the query's configuration
         if value isa Union{SearchQueryLike,Expression,LexemeLike}

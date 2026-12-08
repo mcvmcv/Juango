@@ -458,3 +458,29 @@ function raster_lookup(c::SQLCompiler, f::Field, col, lookup, value, band, lhs_r
     end
     "$(RASTER_OPS[lookup][1])($lsql, $rsql)", ps
 end
+
+
+# --- the raster field kind: core's hooks (db/fieldkinds.jl) ---
+register_field_kind!(:raster)
+kind_to_db(::Val{:raster}, f, v) = encode_raster(v)
+kind_from_db(::Val{:raster}, f, v) = decode_raster(v)
+kind_column_of(::Val{:raster}, f) = raster_of(f)
+kind_column_type(b, ::Val{:raster}, of) = raster_column_type(b)
+# a raster's spatial index is on its convex hull (Django's PostGIS schema editor's)
+kind_index_sql(b, ::Val{:raster}, table, c, ine) =
+    ["CREATE INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) USING GIST (ST_ConvexHull($(quote_name(b, c.name))))"]
+kind_placeholder(::Val{:raster}, f, v) = raster_placeholder(f, v)
+kind_lookup(::Val{:raster}, c, f, col, lookup, value) = raster_lookup(c, f, col, lookup, value, nothing, true)
+# rast__0__contains: a band (0-based, as Django's RasterBandTransform)
+kind_path_lookup(::Val{:raster}, c, f, col, rest, lookup, value) =
+    length(rest) == 1 && all(isdigit, rest[1]) ? raster_lookup(c, f, col, lookup, value, parse(Int, rest[1]), true) : NOTFOUND
+kind_serial_value(::Val{:raster}, f, v) = hexpgraster(to_raster(v))
+# (an editable RasterField: a raster's JSON, as Django's GDALRaster takes)
+function kind_form_value(::Val{:raster}, fld, s)
+    try
+        return to_raster(s), nothing
+    catch e
+        e isa Union{RasterError,ArgumentError} || rethrow()
+        return nothing, [field_message(fld, "invalid", gettext("Enter a valid raster."))]
+    end
+end

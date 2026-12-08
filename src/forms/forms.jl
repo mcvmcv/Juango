@@ -686,20 +686,8 @@ function to_julia(fld::Field, raw)
             end
         end
         return isempty(errs) ? (out, nothing) : (nothing, errs)
-    elseif k === :geometry
-        try
-            return parse_geometry_input(fld, s), nothing
-        catch e
-            e isa GeometryFormError || rethrow()
-            return nothing, [field_message(fld, e.code, gettext(GEOMETRY_FORM_MESSAGES[e.code]))]
-        end
-    elseif k === :raster           # (an editable RasterField: a raster's JSON, as Django's GDALRaster takes)
-        try
-            return to_raster(s), nothing
-        catch e
-            e isa Union{RasterError,ArgumentError} || rethrow()
-            return nothing, [field_message(fld, "invalid", gettext("Enter a valid raster."))]
-        end
+    elseif extension_kind(k) && (kv = kind_form_value(Val(k), fld, s)) !== NOTFOUND     # (JuangoGIS: geometries, rasters)
+        return kv
     elseif k === :uuid             # (with or without hyphens, as Django's)
         v = tryparse(UUID, s)
         v === nothing && length(s) == 32 && all(isxdigit, s) && (v = UUID(parse(UInt128, s; base = 16)))
@@ -1494,8 +1482,9 @@ function input_html(bf::BoundField)
         print(io, "<input type=\"file\"", a, r, is_multiple_file(fld) ? " multiple" : "",
               fld.kind === :image ? " accept=\"image/*\"" : "", ">")
         return take_string!(io)
-    elseif fld.kind === :geometry
-        return geometry_widget(name, id, fld, f.data !== nothing ? val : get(f.initial, fld.name, nothing))
+    elseif extension_kind(fld.kind) &&
+           (w = kind_widget(Val(fld.kind), name, id, fld, f.data !== nothing ? val : get(f.initial, fld.name, nothing))) !== nothing
+        return w
     elseif fld.kind === :m2m
         chosen = Set(string(x isa Model ? x.id : x) for x in (val isa AbstractVector ? val : Any[]))
         io = IOBuffer()

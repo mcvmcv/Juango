@@ -55,8 +55,10 @@ function serial_value(f::Field, v)
     v isa Duration && return duration_string(v; serial = true)   # Django's "1 02:00:00"
     v isa Decimal && return string(v)                  # as Django: "19.90", exactly
     v isa FieldFile && return v.name
-    f.kind === :geometry && return ewkt(v)
-    f.kind === :raster && return hexpgraster(to_raster(v))
+    if extension_kind(f.kind)
+        kv = kind_serial_value(Val(f.kind), f, v)
+        kv === NOTFOUND || return kv
+    end
     v isa ValueRange && return Dict("lower" => serial_value(f, v.lower), "upper" => serial_value(f, v.upper), "bounds" => v.bounds)
     v isa Symbol && return string(v)
     v
@@ -102,49 +104,18 @@ end
 Serialize model instances (a queryset or any collection) as `:json`, `:jsonl`, `:yaml` or
 `:xml` (Django's formats). `indent` applies to JSON and XML.
 """
-function serialize(format::Symbol, objs; fields = nothing, natural_foreign = false, natural_primary = false, indent = nothing,
-                   geometry_field = nothing, id_field = nothing, srid = 4326)
-    format in SERIAL_FORMATS || throw(ArgumentError("unknown serialization format :$format (have $(join(SERIAL_FORMATS, ", ")))"))
+function serialize(format::Symbol, objs; fields = nothing, natural_foreign = false, natural_primary = false, indent = nothing, kw...)
     objs = collect(objs)
-    format === :geojson && return geojson_serialize(objs; fields, geometry_field, id_field, srid, indent)
+    # (a package's format: JuangoGIS's :geojson, with its own keywords)
+    format in SERIAL_FORMATS || return serialize_format(Val(format), objs; fields, indent, kw...)
     ds = AbstractDict{String,Any}[serialize_object(o; fields = fields === nothing ? nothing : Symbol.(fields),
                                            natural_foreign = natural_foreign, natural_primary = natural_primary) for o in objs]
     format === :json ? (indent === nothing ? JSON.json(ds) : JSON.json(ds; pretty = indent)) :
     format === :jsonl ? join(JSON.json(d) * "\n" for d in ds) :
     format === :yaml ? yaml_dump(ds) : xml_dump(ds, objs; indent = indent)
 end
-const SERIAL_FORMATS = (:json, :jsonl, :yaml, :xml, :geojson)
+const SERIAL_FORMATS = (:json, :jsonl, :yaml, :xml)
 
-"""
-`serialize(:geojson, objects; geometry_field, id_field, srid = 4326, fields)`: a GeoJSON FeatureCollection (Django's
-geojson serializer), one Feature per object: its geometry (`geometry_field`, else the model's first geometry field,
-transformed to `srid` by PostGIS), its `id` (the pk, or `id_field`'s value) and its other fields as properties (with
-"pk"). Serialization only.
-"""
-Base.@nospecializeinfer function geojson_serialize(@nospecialize(objs); fields = nothing, geometry_field = nothing, id_field = nothing,
-                                                   srid = 4326, indent = nothing)
-    sel = fields === nothing ? nothing : Symbol.(collect(fields))
-    gf = geometry_field === nothing ? nothing : Symbol(geometry_field)
-    sel !== nothing && gf !== nothing && !(gf in sel) && (sel = vcat(sel, gf))
-    features = Any[]
-    for o in objs
-        T = typeof(o)
-        g = gf
-        if g === nothing
-            i = findfirst(f -> f.kind === :geometry, all_fields(T))
-            g = i === nothing ? nothing : all_fields(T)[i].name
-        end
-        props = serialize_object(o; fields = sel === nothing ? nothing : filter(!=(g), sel))["fields"]
-        g === nothing || delete!(props, string(g))
-        (sel === nothing || :pk in sel) && !haskey(props, "pk") && (props["pk"] = string(o.pk))
-        geom = g === nothing ? nothing : getproperty(o, g)
-        geom === nothing || geom.srid == srid || (geom = transform_geometry(geom, srid))
-        push!(features, JSON.Object{String,Any}("type" => "Feature", "id" => id_field === nothing ? o.pk : getproperty(o, Symbol(id_field)),
-                                                "properties" => props, "geometry" => geom === nothing ? nothing : geojson(geom)))
-    end
-    d = JSON.Object{String,Any}("type" => "FeatureCollection", "features" => features)
-    indent === nothing ? JSON.json(d) : JSON.json(d; pretty = indent)
-end
 "The compressions a fixture file can have, as Django's: .gz and .zip read by Juango, .bz2, .lzma and .xz through the bzip2 and xz programs."
 const FIXTURE_COMPRESSIONS = (".gz", ".zip", ".bz2", ".lzma", ".xz")
 const COMPRESSION_TOOLS = Dict(".bz2" => ("bzip2", String[]), ".xz" => ("xz", String[]), ".lzma" => ("xz", ["--format=lzma"]))

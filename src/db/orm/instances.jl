@@ -343,7 +343,7 @@ Base.@nospecializeinfer function write_values(@nospecialize(M::Type), fields, da
             isempty(c.joins) || throw(ArgumentError("Joined field references are not permitted in this query ($(f.name) = $(repr(v)))"))
             push!(phs, "($sql)"); append!(vals, ps)
         else
-            push!(phs, f.kind === :geometry ? geometry_placeholder(f, v) : f.kind === :raster ? raster_placeholder(f, v) : "?"); push!(vals, to_db(f, v))
+            push!(phs, extension_kind(f.kind) ? kind_placeholder(Val(f.kind), f, v) : "?"); push!(vals, to_db(f, v))
         end
     end
     phs, vals

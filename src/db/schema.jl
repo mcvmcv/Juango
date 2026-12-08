@@ -371,7 +371,7 @@ function column_state_base(f::Field)
     ref = f.kind !== :fk || !f.db_constraint ? nothing : f.related === :__user_model__ ? "__user_model__" : modelmeta(related_model(f)).table
     f.kind === :fk && is_composite(related_model(f)) && !natural_pk(related_model(f)) &&
         throw(ArgumentError("$(nameof(f.model)).$(f.name): foreign keys to $(nameof(related_model(f))) has a composite primary key; point at it with ForeignObject(...; from_fields = ...)"))
-    of = f.kind === :array ? f.related : f.kind === :geometry ? geo_of(f) : f.kind === :raster ? raster_of(f) : f.kind === :fk ? fk_of(related_model(f)) :
+    of = f.kind === :array ? f.related : extension_kind(f.kind) ? kind_column_of(Val(f.kind), f) : f.kind === :fk ? fk_of(related_model(f)) :
          is_auto_field(f) ? :identity : nothing
     if f.kind === :fk && fk_to_field(f) !== nothing          # the column holds the target field's values (#220)
         tf = getfield_meta(related_model(f), fk_to_field(f))
@@ -541,8 +541,10 @@ function column_type_for(b::DatabaseBackend, c::Column)
     c.db_type isa Dict && haskey(c.db_type, lowercase(vendor(b))) && return c.db_type[lowercase(vendor(b))]
     c.kind === :decimal && return decimal_column_type(b, c.max_digits, c.decimal_places)
     c.kind === :array && return array_column_type(b, c.of, c.max_length)
-    c.kind === :geometry && return geometry_column_type(b, c.of)
-    c.kind === :raster && return raster_column_type(b)
+    if extension_kind(c.kind)
+        t = kind_column_type(b, Val(c.kind), c.of)
+        t === nothing || return t
+    end
     c.kind === :fk && c.of !== nothing && return column_type(b, c.of, nothing)        # uuid, int or smallint keys
     column_type(b, c.kind === :string ? :char : c.kind, c.max_length)
 end
@@ -578,13 +580,9 @@ index_name(table, c::Column) = constraint_name(table, c.name, c.unique ? "uniq" 
 function index_sql(b::DatabaseBackend, table, c::Column; if_not_exists = true)
     (c.unique || c.index) || return String[]
     ine = if_not_exists ? "IF NOT EXISTS " : ""
-    if c.kind === :geometry       # spatial index (a 3D geometry's indexes all its dimensions, as Django's: gist_geometry_ops_nd)
-        t, _, geog = c.of === nothing ? ("", 0, false) : geo_parse_of(c.of)
-        ops = !geog && endswith(t, "Z") ? " gist_geometry_ops_nd" : ""
-        return ["CREATE INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) USING GIST ($(quote_name(b, c.name))$ops)"]
-    end
-    if c.kind === :raster         # a raster's spatial index is on its convex hull (Django's PostGIS schema editor's)
-        return ["CREATE INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) USING GIST (ST_ConvexHull($(quote_name(b, c.name))))"]
+    if extension_kind(c.kind)     # (JuangoGIS: a spatial index)
+        stmts = kind_index_sql(b, Val(c.kind), table, c, ine)
+        stmts === nothing || return stmts
     end
     ["CREATE $(c.unique ? "UNIQUE " : "")INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) ($(index_column(b, c)))"]
 end

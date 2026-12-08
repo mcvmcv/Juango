@@ -471,7 +471,7 @@ Base.@nospecializeinfer function update_here!(@nospecialize(qs::QuerySet); kw...
             push!(sets, qname(column(f)) * " = " * sql)
             append!(ps, p)
         else
-            push!(sets, qname(column(f)) * " = " * (f.kind === :geometry ? geometry_placeholder(f, v) : f.kind === :raster ? raster_placeholder(f, v) : "?"))
+            push!(sets, qname(column(f)) * " = " * (extension_kind(f.kind) ? kind_placeholder(Val(f.kind), f, v) : "?"))
             push!(ps, to_db(f, v))
         end
     end

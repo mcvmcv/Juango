@@ -256,9 +256,5 @@ function georss_element(geom, w3c::Bool)
         w3c && throw(ArgumentError("Cannot use simple GeoRSS box in W3C Geo feeds."))
         return "<georss:box>$(georss_coords(box))</georss:box>"
     end
-    geom isa Point && return georss_point((geom.x, geom.y), w3c)
-    w3c && throw(ArgumentError("W3C Geo only supports Point geometries."))
-    geom isa LineString && return "<georss:line>$(georss_coords(geom.coords))</georss:line>"
-    geom isa Polygon && return "<georss:polygon>$(georss_coords(geom.rings[1]))</georss:polygon>"
-    throw(ArgumentError("Geometry type \"$(geom_type(geom))\" not supported."))
+    georss_geometry(geom, w3c)                         # (JuangoGIS's geometries)
 end

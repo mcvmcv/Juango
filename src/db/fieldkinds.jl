@@ -1,0 +1,51 @@
+# Field kinds from other packages (JuangoGIS's :geometry and :raster). A package makes a kind with
+# `Field(:mykind; related = ...)`, names it in `register_field_kind!(:mykind)` from its `__init__` (a registry
+# filled while the package precompiles isn't saved), and adds methods for `Val{:mykind}` to the hooks below.
+# Core only calls a hook for a registered kind, so the other fields pay one Set lookup.
+
+"The field kinds that come from packages (see `register_field_kind!`)."
+const EXTENSION_KINDS = Set{Symbol}()
+
+"""
+    register_field_kind!(kind::Symbol)
+
+Make core call the field-kind hooks (`kind_to_db`, `kind_column_type`, ...) for fields of `kind`. Call it
+from the package's `__init__` (and before its precompile workload uses the kind).
+"""
+register_field_kind!(kind::Symbol) = (push!(EXTENSION_KINDS, kind); nothing)
+
+"Whether `k` is a package's field kind (one with hooks)."
+extension_kind(k::Symbol) = !isempty(EXTENSION_KINDS) && k in EXTENSION_KINDS
+
+# --- the hooks: each has a default that does what core does for a kind it doesn't know ---
+
+"A value as the database takes it (`to_db`), or `NOTFOUND` to store it as it is."
+kind_to_db(::Val, f, v) = NOTFOUND
+"A database value as Julia's (`from_db`), or `NOTFOUND` to keep it."
+kind_from_db(::Val, f, v) = NOTFOUND
+"The `of` a field's schema column records (its type details: SRID, geometry type...), or nothing."
+kind_column_of(::Val, f) = nothing
+"The SQL type of a column of the kind (`of`: what `kind_column_of` recorded), or nothing for the backend's default."
+kind_column_type(b, ::Val, of) = nothing
+"The statements that index a column of the kind (`c` a schema `Column`; `ine` \"IF NOT EXISTS \" or \"\"), or nothing for a plain index."
+kind_index_sql(b, ::Val, table, c, ine) = nothing
+"The placeholder for a value in an INSERT or UPDATE (a function around `?`, such as a transform to the column's SRID)."
+kind_placeholder(::Val, f, v) = "?"
+"A lookup's `(sql, params)` on a column of the kind (`field__lookup = value`), or `NOTFOUND` for the generic lookups."
+kind_lookup(::Val, c, f, col, lookup, value) = NOTFOUND
+"""A lookup through a path after the field (`rast__0__contains`: a band of a raster), as `(sql, params)`, nothing when
+it doesn't apply to the path's value, or `NOTFOUND` when the path isn't the kind's."""
+kind_path_lookup(::Val, c, f, col, rest, lookup, value) = NOTFOUND
+"A value as the serializers write it (JSON, YAML, XML), or `NOTFOUND`."
+kind_serial_value(::Val, f, v) = NOTFOUND
+"A form's text for a field of the kind as `(value, nothing)` or `(nothing, errors)`, or `NOTFOUND` for text."
+kind_form_value(::Val, fld, s) = NOTFOUND
+"A form field's input HTML (`val`: the bound or initial value), or nothing for a text input."
+kind_widget(::Val, name, id, fld, val) = nothing
+"""A serialization format from a package (`serialize(:geojson, objects; kw...)`): `Val(format)`'s method returns
+the text; the default says the format is unknown."""
+serialize_format(::Val{F}, objs; kw...) where {F} =
+    throw(ArgumentError("unknown serialization format :$F (have $(join(SERIAL_FORMATS, ", ")))"))
+"""A feed's geometry as GeoRSS elements (feeds.jl's `georss_element`, for a value that isn't a point or box):
+JuangoGIS's geometries."""
+georss_geometry(geom, w3c::Bool) = throw(ArgumentError("Geometry type \"$(typeof(geom))\" not supported."))
