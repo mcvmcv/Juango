@@ -180,6 +180,7 @@ end
 @model struct BigPlace <: Place
     Meta(proxy = true, ordering = ["-name"])
 end
+Juango.tattr(::Type{Place}, p, ::Val{:place_label}) = string(uppercase(p.name), " (", p.city, ")")   # (orm.jl: inherited by children and proxies)
 Juango.default_queryset(::Type{BigPlace}) = filter(base_objects(BigPlace); city = "Auckland")
 
 @model struct Profile

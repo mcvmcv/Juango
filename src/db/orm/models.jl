@@ -1089,4 +1089,16 @@ Base.@nospecializeinfer function tattr(@nospecialize(m::Model), ::Val{:get_absol
     u === nothing ? NOTFOUND : u
 end
 Base.@nospecializeinfer tattr(@nospecialize(m::Model), ::Val{:verbose_name}) = modelmeta(typeof(m)).verbose_name
+# Computed attributes through the model's ancestry: `tattr(::Type{P}, obj, ::Val{name})` of each parent model (multi-table
+# or proxy) and the model itself, nearest first. A multi-table child or a proxy isn't a Julia subtype of its parent, so a
+# parent's `tattr(p::P, ...)` doesn't reach it; this does (JuangoCMS's page.url for every page type).
+Base.@nospecializeinfer function tattr(@nospecialize(m::Model), @nospecialize(v::Val))
+    T = typeof(m)
+    while T !== nothing
+        r = tattr(T, m, v)
+        r === NOTFOUND || return r
+        T = modelmeta(T).parent
+    end
+    NOTFOUND
+end
 Base.@nospecializeinfer tattr(@nospecialize(m::Model), ::Val{:pk_string}) = pk_string(m)

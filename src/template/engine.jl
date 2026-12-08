@@ -40,6 +40,16 @@ through `obj.name`). Return `Juango.NOTFOUND` when not applicable.
 tattr(obj, ::Val) = NOTFOUND
 
 """
+    tattr(::Type{M}, obj, ::Val{name})
+
+A computed attribute that model `M` gives its multi-table children and proxies too (they aren't Julia subtypes
+of `M`, so `tattr(obj::M, ...)` doesn't reach them). `obj` is an instance of `M` or of one of them.
+
+    Juango.tattr(::Type{Place}, p, ::Val{:label}) = uppercase(p.name)     # place.label, restaurant.label
+"""
+tattr(::Type, obj, ::Val) = NOTFOUND
+
+"""
     tattr!(obj, ::Val{name}, value)
 
 The setter to go with a computed `tattr`: for models, `obj.name = value` and `Model(; name = value)`

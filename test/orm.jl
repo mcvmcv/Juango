@@ -636,6 +636,12 @@ end
     # three levels
     nap = create(Pizzeria; name = "Napoli", serves_pizza = true, oven = "coal", city = "Auckland")
     g = get(Pizzeria; name = "Napoli")
+    # a parent's computed attribute reaches its children and proxies: tattr(::Type{Place}, obj, ::Val{name})
+    @test g.place_label == "NAPOLI (Auckland)" && get(Restaurant; id = r.id).place_label == "PP (Wellington)"
+    @test plain.place_label == "LIBRARY (Wellington)"
+    @test render(Template("{{ p.place_label }}"), Dict{String,Any}("p" => g)) == "NAPOLI (Auckland)"
+    @test get(BigPlace; id = nap.id).place_label == "NAPOLI (Auckland)"                      # (a proxy: its default queryset is Auckland)
+    @test Juango.tattr(Review(; stars = 1), Val(:place_label)) === Juango.NOTFOUND           # (not a place)
     @test g.oven == "coal" && g.serves_pizza && g.city == "Auckland"
     @test count(filter(Pizzeria; city = "Auckland", serves_pizza = true)) == 1
     @test get(Place; id = nap.id).restaurant.pizzeria.oven == "coal"
