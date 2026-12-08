@@ -68,6 +68,9 @@ Base.@nospecializeinfer function model_check_issues(@nospecialize(T::Type))
             select_sql(order_by(base_objects(T), o))
         catch e
             e isa InterruptException && rethrow()          # (whatever the ORM refuses the name with)
+            # (but an ordering that comes back to the model through related orderings is fine here: Django reports
+            # its infinite loop when such a query runs, not as a check; Django's LoopX/LoopY/LoopZ pass its checks)
+            occursin("infinite loop caused by ordering", sprint(showerror, e)) && continue
             push!(out, CheckMessage(:error, "$label: 'ordering' refers to the nonexistent field, related field, or lookup '$(lstrip(o, '-'))'."; id = "models.E015"))
         end
     end
