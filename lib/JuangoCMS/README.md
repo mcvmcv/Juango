@@ -5,9 +5,9 @@ A Wagtail-style CMS for [Juango](../../README.md). Pages live in a tree (Juango'
 and expire. Several sites can share one database, and pages are served at their URL paths. Its tests
 are Wagtail's own, ported (`test/cms_pages.jl`) and run on Wagtail's test fixture.
 
-This is the first version. Still to come: StreamField-style block bodies and rich text, an image
-library with renditions, the editor's interface, then workflows, search, redirects, view
-restrictions and translations (#410).
+Page bodies can be StreamFields made of blocks, or rich text. Still to come: an image library with
+renditions, the editor's interface, then workflows, search, redirects, view restrictions (#412) and
+translations (#410).
 
 ```julia
 # Project.toml: JuangoCMS = {url = "https://github.com/mcvmcv/Juango", subdir = "lib/JuangoCMS"} under [sources]
@@ -69,6 +69,69 @@ delete_page!(post)
 - **Others:** `not_page`, `in_site(qs, site)`, `first_common_ancestor(qs)`.
 
 The `*_q` forms (for example `type_q(T)`) give a `Q` you can combine with others.
+
+## StreamField, blocks and rich text
+
+A `StreamField` holds a sequence of blocks of the types you name, in any order, stored as JSON
+(`[{"type": "heading", "value": "...", "id": "..."}, ...]`). Its value is a `StreamValue`, a vector of
+`StreamChild`ren (`block_type(c)`, `c.value`, `c.id`):
+
+```julia
+@model struct BlogPost <: Page
+    body = StreamField([
+        :heading   => CharBlock(form_classname = "title"),
+        :paragraph => RichTextBlock(),
+        :person    => StructBlock([:name => CharBlock(), :photo_page => PageChooserBlock(required = false)];
+                                  template = "blog/blocks/person.html"),
+        :links     => ListBlock(URLBlock()),
+        :quote     => BlockQuoteBlock(),
+    ]; blank = true)                     # also min_num, max_num, block_counts = Dict("heading" => Dict("max_num" => 1))
+end
+
+post.body = [("heading", "Hello"), ("paragraph", "<p>World</p>")]   # or the stored JSON, or a StreamValue
+push!(post.body, ("quote", "Now is the time..."))
+blocks_by_name(post.body, "heading"); first_block_by_name(post.body, "paragraph")
+clean(stream_block(BlogPost, :body), post.body)    # a BlockValidationError: error_json(e) for the editor
+```
+
+These are the blocks:
+
+- **Field blocks:** `CharBlock`, `TextBlock`, `BlockQuoteBlock`, `EmailBlock`, `URLBlock`, `IntegerBlock`,
+  `FloatBlock`, `DecimalBlock`, `RegexBlock`, `BooleanBlock`, `DateBlock`, `TimeBlock`, `DateTimeBlock`,
+  `ChoiceBlock`, `MultipleChoiceBlock`, `RichTextBlock`, `RawHTMLBlock`.
+- **Others:** `PageChooserBlock`, `StaticBlock`.
+- **Blocks of blocks:** `StructBlock` (its value is a `StructValue`, a Dict), `ListBlock` (a `ListValue`) and
+  `StreamBlock` (nested streams).
+
+Each block takes Wagtail's options as keywords (`required`, `default`, `label`, `help_text`, `template`,
+`icon`, `group`, `search_index`, ...), plus `get_context` and `get_template` functions to change how it renders.
+Its functions are Wagtail's methods: `to_python`, `get_prep_value`, `normalize`, `get_default`,
+`clean`, `render`, `render_basic`, `get_searchable_content`, `bulk_to_python` and
+`get_api_representation`. For a block type of your own, write a struct `<: Block` with a
+`meta::BlockMeta` field and give it methods of these.
+
+In templates, `{{ page.body }}` renders each block in a `<div class="block-heading">`. To control the
+markup yourself, loop over the blocks:
+
+```django
+{% load cms_tags %}
+{% for block in page.body %}
+    {% if block.block_type == "heading" %}<h2>{{ block.value }}</h2>{% else %}{% include_block block %}{% endif %}
+{% endfor %}
+```
+
+`{% include_block value with name=value only %}` renders a block value with its block's template and the
+page's context. A StructBlock's template gets the value as `value` (`{{ value.name }}`) and can render a
+child as `{{ value.bound_blocks.name.render }}`.
+
+Values are converted only when used. Each block type's values are converted together, so a stream's page
+choosers take one query. A child you don't touch is saved back as it was stored.
+
+Rich text is HTML stored with placeholders for what can change. A link to a page is stored as
+`<a linktype="page" id="3">`, so it follows the page when the page moves. A `RichTextBlock`'s value is a
+`RichText`, which shows as its expanded HTML. A `RichTextField` model field is shown with
+`{{ page.intro|richtext }}`. `register_link_handler!` and `register_embed_handler!` add other link and
+embed types: each handler gets all of a text's tags of its type together.
 
 ## Drafts, revisions and publishing
 

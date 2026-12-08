@@ -26,7 +26,7 @@ import Juango:
     add_child!, delete_node!, get_children, get_descendants, MP_STEPLEN, mp_parent_path, MPNode, NoReverseMatch,
     objects, order_by, parent_accessor, Q, QuerySet, re_path, Request, reverse_url, save!, select_related, send,
     serialize_object, settings, Signal, slugify, Substr, TemplateResponse, timezone_now, update!, ValidationError,
-    Value, values_list, full_clean, Lower, is_descendant_of
+    Value, values_list, full_clean, Lower, is_descendant_of, gettext, SafeString, render_to_string, uuid4, clean
 
 export Page, Revision, is_page_model, is_page, page_models, page_option, is_subpage_model, specific, specific_class,
     allowed_subpage_models, allowed_parent_page_models, creatable_subpage_models, is_creatable, can_exist_under,
@@ -40,10 +40,22 @@ export Page, Revision, is_page_model, is_page, page_models, page_option, is_subp
     revision_object, is_latest_revision, previous_revision, next_revision, page_content, with_content_json,
     latest_revision_as_object, save_revision!, publish!, unpublish!, scheduled_revision, approved_schedule,
     status_string, publish_scheduled, lock_page!, unlock_page!, page_published, page_unpublished, page_slug_changed,
-    page_moved, page_copied
+    page_moved, page_copied,
+    # rich text and StreamField (richtext.jl, blocks.jl, streamfield.jl)
+    RichText, RichTextField, expand_db_html, text_for_indexing, register_link_handler!, register_embed_handler!,
+    Block, BlockMeta, BlockValidationError, CharBlock, TextBlock, BlockQuoteBlock, EmailBlock, URLBlock, IntegerBlock,
+    FloatBlock, DecimalBlock, RegexBlock, BooleanBlock, DateBlock, TimeBlock, DateTimeBlock, ChoiceBlock,
+    MultipleChoiceBlock, RichTextBlock, RawHTMLBlock, PageChooserBlock, StaticBlock, StructBlock, ListBlock, StreamBlock,
+    StructValue, ListValue, StreamValue, StreamChild, ListChild, BoundBlock, FieldBlock, block_name, block_label,
+    block_option, block_type, child_block, to_python, bulk_to_python, get_prep_value, normalize, get_default,
+    get_searchable_content, get_api_representation, render_basic, block_template, render_as_block, bound_blocks,
+    blocks_by_name, first_block_by_name, raw_data, error_json, block_check_errors, StreamField, stream_block, clean
 
 include("pages.jl")
 include("revisions.jl")
+include("richtext.jl")
+include("blocks.jl")
+include("streamfield.jl")
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
@@ -87,11 +99,54 @@ function slugurl_tag(ctx, slug)
     p === nothing ? nothing : page_url(p, req)
 end
 
+# {% include_block value [with name=value ...] [only] %}: a block value rendered by its block with the page's context
+# (or only the given variables); any other value as escaped text (Wagtail's include_block).
+struct IncludeBlockNode <: Juango.Node
+    value::Juango.FilterExpr
+    extra::Vector{Tuple{String,Juango.FilterExpr}}
+    only::Bool
+end
+function parse_include_block(p, t)
+    bits = Juango.split_contents(t.contents)
+    length(bits) >= 2 || throw(Juango.TemplateSyntaxError("include_block tag requires an argument"))
+    rest = bits[3:end]
+    only = !isempty(rest) && rest[end] == "only"
+    only && pop!(rest)
+    extra = Tuple{String,Juango.FilterExpr}[]
+    if !isempty(rest)
+        rest[1] == "with" || throw(Juango.TemplateSyntaxError("expected 'with' in include_block tag"))
+        extra = Juango.parse_kwargs(rest[2:end])
+    end
+    IncludeBlockNode(Juango.parse_filter_expr(bits[2]), extra, only)
+end
+function Juango.render!(io::IO, n::IncludeBlockNode, ctx::Juango.Context)
+    v = Juango.eval_fe(n.value, ctx)
+    d = Dict{String,Any}()
+    if !n.only
+        for layer in ctx.stack
+            merge!(d, layer)
+        end
+    end
+    ctx.request === nothing || (d["request"] = ctx.request)
+    for (k, fe) in n.extra
+        d[k] = Juango.eval_fe(fe, ctx)
+    end
+    if is_block_value(v)
+        out = render_as_block(v; context = d)
+        write(io, out isa SafeString ? out.s : ctx.autoescape ? Juango.escape_html(string(out)) : string(out))
+    else
+        write(io, ctx.autoescape ? Juango.conditional_escape(v) : Juango.display_string(v))
+    end
+    nothing
+end
+
 function cms_tag_library()
     lib = Juango.TagLibrary("cms_tags")
     Juango.simple_tag!(pageurl_tag, lib, "pageurl"; takes_context = true)
     Juango.simple_tag!(fullpageurl_tag, lib, "fullpageurl"; takes_context = true)
     Juango.simple_tag!(slugurl_tag, lib, "slugurl"; takes_context = true)
+    Juango.tag!(lib, "include_block", parse_include_block)
+    filter!(lib, "richtext", richtext_filter; is_safe = true)
     lib
 end
 
@@ -99,6 +154,8 @@ include("precompile.jl")
 
 function __init__()
     Juango.register_package!(@__MODULE__)
+    Juango.register_field_kind!(:streamfield)
+    register_link_handler!("page", page_link_handler)
     cms_tag_library()
     nothing
 end

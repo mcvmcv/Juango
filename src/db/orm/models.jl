@@ -940,8 +940,8 @@ Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::S
     data[s] = f === nothing ? v : coerce_value(f, v)
 end
 
-coerce_value(f::Field, v) = v
-coerce_value(f::Field, v::SafeString) = v.s
+coerce_value(f::Field, v) = extension_kind(f.kind) ? kind_coerce(Val(f.kind), f, v) : v
+coerce_value(f::Field, v::SafeString) = extension_kind(f.kind) ? kind_coerce(Val(f.kind), f, v) : v.s
 
 # `{{ obj.field }}`: a model's fields are a Dict lookup (relations and the rest go the long way, through getattr_other)
 Base.@nospecializeinfer function getattr(@nospecialize(obj::Model), part::AbstractString, sym::Symbol, @nospecialize(val), idx::Int)

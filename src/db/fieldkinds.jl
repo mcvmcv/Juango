@@ -36,6 +36,9 @@ kind_lookup(::Val, c, f, col, lookup, value) = NOTFOUND
 """A lookup through a path after the field (`rast__0__contains`: a band of a raster), as `(sql, params)`, nothing when
 it doesn't apply to the path's value, or `NOTFOUND` when the path isn't the kind's."""
 kind_path_lookup(::Val, c, f, col, rest, lookup, value) = NOTFOUND
+"A value assigned to a field of the kind (`obj.field = v`, a constructor's keyword) as the field keeps it (JuangoCMS:
+a StreamField's stored JSON made a StreamValue), by default as it is."
+kind_coerce(::Val, f, v) = v
 "A value as the serializers write it (JSON, YAML, XML), or `NOTFOUND`."
 kind_serial_value(::Val, f, v) = NOTFOUND
 "A form's text for a field of the kind as `(value, nothing)` or `(nothing, errors)`, or `NOTFOUND` for text."

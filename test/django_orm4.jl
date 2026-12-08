@@ -66,7 +66,7 @@ end
     name = CharField(max_length = 20)
     Meta(table = "dmp_category", ordering = ["name"])
 end
-@model struct DmpArticle
+@model struct DmpO4Article
     headline = CharField(max_length = 50)
     pub_date = DateTimeField()
     primary_categories = ManyToManyField(DmpCategory; related_name = :primary_article_set)
@@ -210,7 +210,7 @@ redirect_stdout(devnull) do
     ms = Any[DgeArticle, DgePerson, DgeComment, DgeOrderedArticle,
              DmoUser, DmoIssue, DmoStringReferenceModel, through(DmoIssue, :cc), through(DmoStringReferenceModel, :others),
              DmqReporter, DmqArticle, DmqWriter,
-             DmpCategory, DmpArticle, through(DmpArticle, :primary_categories), through(DmpArticle, :secondary_categories),
+             DmpCategory, DmpO4Article, through(DmpO4Article, :primary_categories), through(DmpO4Article, :secondary_categories),
              DtrPerson, DtrGroup, DtrMembership, DtrUserMembership, DtrCar, DtrDriver, DtrCarDriver,
              DtrEvent, DtrCompetitor, DtrIndividualCompetitor, DtrCompetingTeam,
              DccAuthor, DccArticle, through(DccArticle, :authors), DcxArticle, DrnThing, DtyDonut, DtyRumBaba, DprPerson,
@@ -363,9 +363,9 @@ end
 @testset "django m2m_multiple" begin
   port_block() do                     # test_multiple
     c1, c2, c3, c4 = (create(DmpCategory; name = n) for n in ("Sports", "News", "Crime", "Life"))
-    a1 = create(DmpArticle; headline = "Parrot steals", pub_date = DateTime(2005, 11, 27))
+    a1 = create(DmpO4Article; headline = "Parrot steals", pub_date = DateTime(2005, 11, 27))
     add!(a1.primary_categories, c2, c3); add!(a1.secondary_categories, c4)
-    a2 = create(DmpArticle; headline = "Parrot runs", pub_date = DateTime(2005, 11, 28))
+    a2 = create(DmpO4Article; headline = "Parrot runs", pub_date = DateTime(2005, 11, 28))
     add!(a2.primary_categories, c1, c2); add!(a2.secondary_categories, c4)
     names(qs) = [c.name for c in qs]
     heads(qs) = [a.headline for a in qs]

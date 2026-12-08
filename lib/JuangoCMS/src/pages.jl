@@ -186,7 +186,7 @@ function specific_class(@nospecialize(page))
     ctid = page.content_type_id
     ctid === nothing && return typeof(page)
     C = get!(instance_cache(page), :_cms_specific_class) do
-        model_class(get(objects(ContentType); id = ctid))
+        model_class(Juango.get_for_id(ctid))           # (cached, as Django's ContentType.objects.get_for_id)
     end
     C
 end
