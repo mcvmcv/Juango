@@ -5,6 +5,8 @@
 # julia --project=test lib/JuangoGIS/test/django_gis_measure.jl   (see setup.jl)
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
 const GD, GA = JuangoGIS.D, JuangoGIS.A
 gm_throws(f) = try f(); false catch e; e isa ArgumentError end

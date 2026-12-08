@@ -71,7 +71,7 @@ end
     pub_date = DateTimeField()
     primary_categories = ManyToManyField(DmpCategory; related_name = :primary_article_set)
     secondary_categories = ManyToManyField(DmpCategory; related_name = :secondary_article_set)
-    Meta(table = "dmp_article", ordering = ["pub_date"])
+    Meta(table = "dmp_ord_article", ordering = ["pub_date"])
 end
 # --- tests/m2m_through_regress/models.py ----------------------------------------------------------------
 @model struct DtrPerson

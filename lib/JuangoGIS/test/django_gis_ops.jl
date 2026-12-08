@@ -10,6 +10,8 @@
 # geometries.json's valid, num_geom and num_coords for multipolygons and ring for lines and polygons.
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
 const DGOPS = JSON.parse(read(joinpath(@__DIR__, "gis_fixtures", "geometries.json"), String))
 dgops_close(p::Point, c; atol = 1e-9) = isapprox(p.x, c[1]; atol = atol) && isapprox(p.y, c[2]; atol = atol)

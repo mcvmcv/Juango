@@ -5,6 +5,8 @@
 # julia --project=test lib/JuangoGIS/test/django_gis_3d.jl   (the PostGIS parts need JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
 @testset "GIS 3D geometries: Z coordinates in WKT, WKB, GeoJSON and KML (#308)" begin
     p = Point(1, 2, 3)

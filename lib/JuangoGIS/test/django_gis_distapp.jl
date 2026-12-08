@@ -8,6 +8,8 @@
 # SpatiaLite's differences, test_distance_function_raw_result (no geodetic support is PostGIS's case too).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
 module DgdModels
 using Juango, JuangoGIS

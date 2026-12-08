@@ -9,12 +9,12 @@
 # mirrors (Juango's DATABASES have no TEST DEPENDENCIES or MIRROR); custom test runner classes (TEST_RUNNER).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
-@model struct DtrPerson
+@model struct DtrRunPerson
     first_name::String = CharField(max_length = 20)
-    Meta(table = "dtr_person")
+    Meta(table = "dtr_run_person")
 end
 redirect_stdout(devnull) do
-    Juango.sync_models!([DtrPerson]); push!(PORT_MODELS, DtrPerson)
+    Juango.sync_models!([DtrRunPerson]); push!(PORT_MODELS, DtrRunPerson)
 end
 
 const DTR_ROOT = mktempdir()
@@ -93,12 +93,12 @@ end
     end
     # AutoIncrementResetTest (reset_sequences = True): after a flush, ids start from 1 again
     port_block() do
-        create(DtrPerson; first_name = "Jack"); create(DtrPerson; first_name = "Jill")
+        create(DtrRunPerson; first_name = "Jack"); create(DtrRunPerson; first_name = "Jill")
         serialized_rollback() do
             flush!()
-            @test create(DtrPerson; first_name = "Jack").id == 1
-            @test create(DtrPerson; first_name = "Jill").id == 2
+            @test create(DtrRunPerson; first_name = "Jack").id == 1
+            @test create(DtrRunPerson; first_name = "Jill").id == 2
         end
-        @test sort([p.first_name for p in objects(DtrPerson)]) == ["Jack", "Jill"]
+        @test sort([p.first_name for p in objects(DtrRunPerson)]) == ["Jack", "Jill"]
     end
 end

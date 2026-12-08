@@ -33,7 +33,7 @@ end
 # --- tests/filtered_relation/models.py ----------------------------------------------------------
 @model struct DfrAuthor
     name = CharField(max_length = 50, unique = true)
-    favorite_books = ManyToManyField(:DfrBook; related_name = "preferred_by_authors", related_query_name = "preferred_by_authors")
+    favorite_books = ManyToManyField(:DfrlBook; related_name = "preferred_by_authors", related_query_name = "preferred_by_authors")
     content_type = ForeignKey(ContentType; on_delete = :CASCADE, null = true)
     object_id = PositiveIntegerField(null = true)
     content_object = GenericForeignKey()
@@ -43,7 +43,7 @@ end
     name = CharField(max_length = 255)
     Meta(table = "dfr_editor")
 end
-@model struct DfrBook
+@model struct DfrlBook
     title = CharField(max_length = 255)
     author = ForeignKey(DfrAuthor; on_delete = :CASCADE, related_name = "books", related_query_name = "book")
     editor = ForeignKey(DfrEditor; on_delete = :CASCADE)
@@ -52,7 +52,7 @@ end
     generic_author = GenericRelation(:DfrAuthor)
     state = CharField(max_length = 9, choices = [("available", "Available"), ("reserved", "reserved"), ("rented", "Rented")],
                       default = "available")
-    Meta(table = "dfr_book")
+    Meta(table = "dfrl_book")
 end
 @model struct DfrBorrower
     name = CharField(max_length = 50, unique = true)
@@ -60,13 +60,13 @@ end
 end
 @model struct DfrReservation
     borrower = ForeignKey(DfrBorrower; on_delete = :CASCADE, related_name = "reservations", related_query_name = "reservation")
-    book = ForeignKey(DfrBook; on_delete = :CASCADE, related_name = "reservations", related_query_name = "reservation")
+    book = ForeignKey(DfrlBook; on_delete = :CASCADE, related_name = "reservations", related_query_name = "reservation")
     state = CharField(max_length = 7, choices = [("new", "New"), ("stopped", "Stopped")], default = "new")
     Meta(table = "dfr_reservation")
 end
 @model struct DfrRentalSession
     borrower = ForeignKey(DfrBorrower; on_delete = :CASCADE, related_name = "rental_sessions", related_query_name = "rental_session")
-    book = ForeignKey(DfrBook; on_delete = :CASCADE, related_name = "rental_sessions", related_query_name = "rental_session")
+    book = ForeignKey(DfrlBook; on_delete = :CASCADE, related_name = "rental_sessions", related_query_name = "rental_session")
     state = CharField(max_length = 7, choices = [("new", "New"), ("stopped", "Stopped")], default = "new")
     Meta(table = "dfr_rentalsession")
 end
@@ -86,7 +86,7 @@ end
     Meta(table = "dfr_exchangerate")
 end
 @model struct DfrBookDailySales
-    book = ForeignKey(DfrBook; on_delete = :CASCADE, related_name = "daily_sales")
+    book = ForeignKey(DfrlBook; on_delete = :CASCADE, related_name = "daily_sales")
     sale_date = DateField()
     currency = ForeignKey(DfrCurrency; on_delete = :CASCADE)
     seller = ForeignKey(DfrSeller; on_delete = :CASCADE)
@@ -96,7 +96,7 @@ end
 
 redirect_stdout(devnull) do
     ms = Any[DewClassification, DewEmployee, DewPastEmployeeDepartment, DewDetail,
-             DfrEditor, DfrBook, DfrAuthor, through(DfrAuthor, :favorite_books), DfrBorrower, DfrReservation, DfrRentalSession,
+             DfrEditor, DfrlBook, DfrAuthor, through(DfrAuthor, :favorite_books), DfrBorrower, DfrReservation, DfrRentalSession,
              DfrSeller, DfrCurrency, DfrExchangeRate, DfrBookDailySales]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
@@ -497,14 +497,14 @@ FR(rel; kw...) = FilteredRelation(rel; kw...)
         author2 = create(DfrAuthor; name = "Jane")
         editor_a = create(DfrEditor; name = "a")
         editor_b = create(DfrEditor; name = "b")
-        book1 = create(DfrBook; title = "Poem by Alice", editor = editor_a, author = author1)
+        book1 = create(DfrlBook; title = "Poem by Alice", editor = editor_a, author = author1)
         author2.content_object = book1; save!(author2)            # book1.generic_author.set([author2])
-        book2 = create(DfrBook; title = "The book by Jane A", editor = editor_b, author = author2)
-        book3 = create(DfrBook; title = "The book by Jane B", editor = editor_b, author = author2)
-        book4 = create(DfrBook; title = "The book by Alice", editor = editor_a, author = author1)
+        book2 = create(DfrlBook; title = "The book by Jane A", editor = editor_b, author = author2)
+        book3 = create(DfrlBook; title = "The book by Jane B", editor = editor_b, author = author2)
+        book4 = create(DfrlBook; title = "The book by Alice", editor = editor_a, author = author1)
         add!(author1.favorite_books, book2)
         add!(author1.favorite_books, book3)
-        A, B = objects(DfrAuthor), objects(DfrBook)
+        A, B = objects(DfrAuthor), objects(DfrlBook)
         alice(rel = "book") = FR(rel; condition = Q(book__title__iexact = "poem by alice"))
         pks(q) = [x.pk for x in collect(q)]
         # test_select_related
@@ -542,7 +542,7 @@ FR(rel; kw...) = FilteredRelation(rel; kw...)
         @test pks(filter(annotate(A; book_alice = FR("book"; condition = Q(Q(book__title__iexact = "poem by alice") | Q(book__state = "rented")))),
                          book_alice__isnull = false)) == [author1.pk]
         # test_internal_queryset_alias_mapping: Juango's join aliases are j1, j2...; the join is a LEFT JOIN
-        @test occursin("JOIN $(Juango.qname("dfr_book"))", first(Juango.select_sql(filter(annotate(A; book_alice = alice()); book_alice__isnull = false))))
+        @test occursin("JOIN $(Juango.qname("dfrl_book"))", first(Juango.select_sql(filter(annotate(A; book_alice = alice()); book_alice__isnull = false))))
         # test_period_forbidden
         @test_throws "FilteredRelation doesn't support aliases with periods (got 'book.alice')." annotate(A; Symbol("book.alice") => alice())
         # test_multiple
@@ -578,8 +578,8 @@ FR(rel; kw...) = FilteredRelation(rel; kw...)
         @test_broken (try collect(values(qe, "editor__name")) == [Dict(:editor__name => editor_a.pk)] catch; false end)
         # test_lookup_sep_in_alias_order_by
         editor_d = create(DfrEditor; name = "d"); editor_c = create(DfrEditor; name = "c")
-        book5 = create(DfrBook; title = "Poems from outer space", editor = editor_d, author = author1)
-        book6 = create(DfrBook; title = "Stories from outer space", editor = editor_c, author = author1)
+        book5 = create(DfrlBook; title = "Poems from outer space", editor = editor_d, author = author1)
+        book6 = create(DfrlBook; title = "Stories from outer space", editor = editor_c, author = author1)
         qe = filter(annotate(B; Symbol("editor__name") => FR("editor"; condition = Q(editor__isnull = false))); title__contains = "outer space")
         @test_broken (try pks(order_by(qe, "editor__name")) == [book5.pk, book6.pk] catch; false end)
         delete!(filter(B; pk__in = [book5.pk, book6.pk])); delete!(filter(objects(DfrEditor); pk__in = [editor_c.pk, editor_d.pk]))
@@ -723,13 +723,13 @@ end
     port_block() do
         author1 = create(DfrAuthor; name = "Alice")
         editor_a = create(DfrEditor; name = "a")
-        book1 = create(DfrBook; title = "Poem by Alice", editor = editor_a, author = author1)
+        book1 = create(DfrlBook; title = "Poem by Alice", editor = editor_a, author = author1)
         borrower1 = create(DfrBorrower; name = "Jenny"); borrower2 = create(DfrBorrower; name = "Kevin")
         for b in (borrower1, borrower2)
             create(DfrReservation; borrower = b, book = book1, state = "stopped")
             create(DfrRentalSession; borrower = b, book = book1, state = "stopped")
         end
-        B = objects(DfrBook)
+        B = objects(DfrlBook)
         # test_aggregate
         qs = distinct(filter(annotate(B; is_reserved_or_rented_by = Case(When(; reservation__state = "new", then = F("reservation__borrower__pk")),
                                                                          When(; rental_session__state = "new", then = F("rental_session__borrower__pk"));
@@ -758,9 +758,9 @@ end
 @testset "django filtered_relation: FilteredRelationAnalyticalAggregationTests" begin
     port_block() do
         author = create(DfrAuthor; name = "Author"); editor = create(DfrEditor; name = "Editor")
-        book1 = create(DfrBook; title = "Poem by Alice", editor, author)
-        book2 = create(DfrBook; title = "The book by Jane A", editor, author)
-        book3 = create(DfrBook; title = "The book by Jane B", editor, author)
+        book1 = create(DfrlBook; title = "Poem by Alice", editor, author)
+        book2 = create(DfrlBook; title = "The book by Jane A", editor, author)
+        book3 = create(DfrlBook; title = "The book by Jane B", editor, author)
         seller1 = create(DfrSeller; name = "Seller 1"); seller2 = create(DfrSeller; name = "Seller 2")
         usd = create(DfrCurrency; currency = "USD"); eur = create(DfrCurrency; currency = "EUR")
         d1, d2 = Date(2020, 7, 6), Date(2020, 7, 7)
@@ -776,7 +776,7 @@ end
                                         DfrBookDailySales(; book = book2, sale_date = d2, currency = eur, sales = D("100.00"), seller = seller2)])
         # test_aggregate
         for cnd in (Q(daily_sales__sale_date__gte = d2), !Q(daily_sales__seller = seller1))
-            qs = order_by(values(annotate(annotate(objects(DfrBook);
+            qs = order_by(values(annotate(annotate(objects(DfrlBook);
                                                    recent_sales = FR("daily_sales"; condition = cnd),
                                                    recent_sales_rates = FR("recent_sales__currency__rates_from";
                                                        condition = Q(recent_sales__currency__rates_from__rate_date = F("recent_sales__sale_date"),

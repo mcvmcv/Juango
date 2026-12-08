@@ -2,6 +2,8 @@
 # julia --project=test lib/JuangoGIS/test/gis.jl
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
 @testset "GIS" begin
     # geometry values: WKT, EWKT, WKB and GeoJSON (no database needed)

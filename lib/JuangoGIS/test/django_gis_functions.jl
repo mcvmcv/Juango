@@ -8,6 +8,8 @@
 # test_argument_validation's "SRID is required" (a Juango geometry always has one). Union is GeoUnion (Julia's Union).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
 module DgfModels
 using Juango, JuangoGIS

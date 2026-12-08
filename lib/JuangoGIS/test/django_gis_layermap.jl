@@ -13,6 +13,8 @@
 # (one kind of geometry), test_time_field (ogrinspect of a database through OGR) and LayerMapRouterTest (one database).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 using Dates
 
 const LM_DATA = joinpath(@__DIR__, "gis_data")

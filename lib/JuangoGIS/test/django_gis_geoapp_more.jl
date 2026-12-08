@@ -11,6 +11,8 @@
 # (KMLSitemap, KMZSitemap and the kml/kmz views, #309) is GeoSitemapTest below.
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 isdefined(Main, :DgfModels) || include("django_gis_functions.jl")
 
 module DgxModels

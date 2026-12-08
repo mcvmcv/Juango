@@ -9,6 +9,8 @@
 # test_io's reader/writer objects (byte order and dimension options).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
 const DGO_DATA = JSON.parse(read(joinpath(@__DIR__, "gis_fixtures", "geometries.json"), String))
 dgo_2d(xs) = [x for x in xs if !occursin(r"\b(Z|M|ZM)\b|\(\s*[-0-9.]+ [-0-9.]+ [-0-9.]+", x["wkt"]) && !startswith(x["wkt"], "LINEARRING")]

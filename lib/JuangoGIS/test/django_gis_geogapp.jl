@@ -5,6 +5,8 @@
 # Not translated: test_geodetic_area_raises_if_not_supported (PostGIS supports it).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
 module DggModels
 using Juango, JuangoGIS

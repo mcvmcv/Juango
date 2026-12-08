@@ -20,16 +20,16 @@ end
     Meta(table = "dmr_person")
 end
 # --- tests/m2m_recursive/models.py --------------------------------------------------------------------
-@model struct DmmPerson
+@model struct DmmsPerson
     name = CharField(max_length = 20)
     friends = ManyToManyField(:self)
     colleagues = ManyToManyField(:self; symmetrical = true, through = :DmmColleague)
     idols = ManyToManyField(:self; symmetrical = false, related_name = :stalkers)
-    Meta(table = "dmm_person")
+    Meta(table = "dmms_person")
 end
 @model struct DmmColleague
-    first = ForeignKey(DmmPerson; on_delete = :CASCADE)
-    second = ForeignKey(DmmPerson; on_delete = :CASCADE, related_name = Symbol("+"))
+    first = ForeignKey(DmmsPerson; on_delete = :CASCADE)
+    second = ForeignKey(DmmsPerson; on_delete = :CASCADE, related_name = Symbol("+"))
     first_meet = DateField()
     Meta(table = "dmm_colleague")
 end
@@ -323,7 +323,7 @@ end
 end
 
 redirect_stdout(devnull) do
-    ms = [DmrCategory, DmrPerson, DmmPerson, DmmColleague, through(DmmPerson, :friends), through(DmmPerson, :idols),
+    ms = [DmrCategory, DmrPerson, DmmsPerson, DmmColleague, through(DmmsPerson, :friends), through(DmmsPerson, :idols),
           DmnReporter, DmnArticle, DmnCar, DmnDriver, DrlUser, DrlPoll, DrlChoice, DmuParent, DmuChild,
           DnoAuthor, DnoArticle, DnoSystemInfo, DnoForum, DnoPost, DnoComment,
           DslFoo, DslWhiz, DslBar, DslBase, DslChild, DslArticle, DmlPersonWithDefaultMaxLengths, DmlPersonWithCustomMaxLengths,
@@ -364,7 +364,7 @@ end
 @testset "django m2m_recursive: RecursiveM2MTests" begin
     function each(f)
         port_block() do
-            a, b, c, d = (create(DmmPerson; name = n) for n in ("Anne", "Bill", "Chuck", "David"))
+            a, b, c, d = (create(DmmsPerson; name = n) for n in ("Anne", "Bill", "Chuck", "David"))
             add!(a.friends, b, c); add!(d.friends, a, c)
             f(a, b, c, d)
         end
@@ -403,7 +403,7 @@ end
 @testset "django m2m_recursive: RecursiveSymmetricalM2MThroughTests" begin
     function each(f)
         port_block() do
-            a, b, c, d = (create(DmmPerson; name = n) for n in ("Anne", "Bill", "Chuck", "David"))
+            a, b, c, d = (create(DmmsPerson; name = n) for n in ("Anne", "Bill", "Chuck", "David"))
             add!(a.colleagues, b, c; through_defaults = Dict(:first_meet => Date(2013, 1, 5)))
             add!(d.colleagues, a, c; through_defaults = Dict(:first_meet => Date(2015, 6, 15)))
             f(a, b, c, d)

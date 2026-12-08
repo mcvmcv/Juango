@@ -14,6 +14,8 @@
 # test_geometry_lookup_falls_back_to_default_max_geom_collections (Juango's WKT parser has no such limit).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 const JSON = Juango.JSON
 
 const JSON_RASTER = """{
@@ -149,20 +151,20 @@ rowmajor(m) = vec(permutedims(m))
     @test rowmajor(band_data(back.bands[1])) == [3] && back.bands[1].nodata_value == 3
 end
 
-module DgrModels
+module DgrastModels   # (unmanaged off PostgreSQL: another file's migrate on SQLite would create raster columns)
 using Juango, JuangoGIS
 @model struct RasterModel
     rast = RasterField("A Verbose Raster Name"; null = true, srid = 4326, spatial_index = true, blank = true)
     rastprojected = RasterField("A Projected Raster Table"; srid = 3086, null = true, editable = true)
     geom = PointField(null = true)
-    Meta(app_label = "rasterapp", table = "dgr_rastermodel")
+    Meta(app_label = "rasterapp", table = "dgr_rastermodel", managed = Main.IS_POSTGRES)
 end
 @model struct RasterRelatedModel
     rastermodel = ForeignKey(RasterModel, on_delete = :CASCADE)
-    Meta(app_label = "rasterapp", table = "dgr_rasterrelatedmodel")
+    Meta(app_label = "rasterapp", table = "dgr_rasterrelatedmodel", managed = Main.IS_POSTGRES)
 end
 end
-const DgrRasterModel, DgrRasterRelatedModel = DgrModels.RasterModel, DgrModels.RasterRelatedModel
+const DgrRasterModel, DgrRasterRelatedModel = DgrastModels.RasterModel, DgrastModels.RasterRelatedModel
 
 @testset "django gis_tests rasterapp: RasterFieldFormTest" begin
     # test_raster_field_defaults_editable_false

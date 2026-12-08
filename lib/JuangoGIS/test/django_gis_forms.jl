@@ -7,6 +7,8 @@
 # max_geom_collections test (Juango's widget doesn't parse), rasters (test_raster_types), the widget's map_srid (Juango's input is in the field's SRID).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
+# (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
+IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
 dgo_errors(f, v) = try
     Juango.clean(f, v); nothing
