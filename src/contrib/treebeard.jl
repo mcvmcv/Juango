@@ -68,9 +68,24 @@ mp_lastpos(path) = mp_str2int(path[end-MP_STEPLEN+1:end])
 mp_inc_path(path) = mp_path(path, length(path) ÷ MP_STEPLEN, mp_lastpos(path) + 1)
 mp_parent_path(path) = length(path) <= MP_STEPLEN ? "" : path[1:end-MP_STEPLEN]
 
+"""
+`mp_tree(T)`: the tree's model for nodes of type `T`: `T` itself, or for a multi-table child of a tree model (a
+Wagtail page type under `Page <: MPNode`) the ancestor that is the `MPNode`. Tree queries go to its table, so a tree
+holds nodes of every child type.
+"""
+function mp_tree(@nospecialize(T::Type))
+    R = T
+    while !(R <: MPNode)
+        P = modelmeta(R).parent
+        P === nothing && throw(ArgumentError("$(nameof(T)) is not a tree node (an MPNode model or a multi-table child of one)"))
+        R = P
+    end
+    R
+end
+
 # --- reading the tree ------------------------------------------------------------------------------------------------
 
-mp_objects(n::MPNode) = objects(typeof(n))
+mp_objects(n::Model) = objects(mp_tree(typeof(n)))
 "`get_root_nodes(Node)`: the roots, in order."
 get_root_nodes(@nospecialize(T::Type{<:MPNode})) = filter(T; depth = 1)
 "`get_first_root_node(Node)`, `get_last_root_node(Node)`: or `nothing`."
@@ -80,39 +95,39 @@ get_last_root_node(@nospecialize(T::Type{<:MPNode})) = first(order_by(get_root_n
 get_tree(@nospecialize(T::Type{<:MPNode}), parent = nothing) = parent === nothing ? order_by(objects(T), "path") :
     order_by(filter(T; path__startswith = parent.path, depth__gte = parent.depth), "path")
 
-is_root(n::MPNode) = n.depth == 1
-is_leaf(n::MPNode) = n.numchild == 0
-get_depth(n::MPNode) = n.depth
+is_root(n::Model) = n.depth == 1
+is_leaf(n::Model) = n.numchild == 0
+get_depth(n::Model) = n.depth
 "`get_parent(node)`: or `nothing` for a root (looked up fresh)."
-get_parent(n::MPNode) = is_root(n) ? nothing : first(filter(typeof(n); path = mp_parent_path(n.path)))
+get_parent(n::Model) = is_root(n) ? nothing : first(filter(mp_tree(typeof(n)); path = mp_parent_path(n.path)))
 "`get_root(node)`: the root of its tree (itself for a root)."
-get_root(n::MPNode) = is_root(n) ? n : first(filter(typeof(n); path = n.path[1:MP_STEPLEN]))
+get_root(n::Model) = is_root(n) ? n : first(filter(mp_tree(typeof(n)); path = n.path[1:MP_STEPLEN]))
 "`get_ancestors(node)`: from the root down to its parent."
-get_ancestors(n::MPNode) = is_root(n) ? none(mp_objects(n)) :
-    order_by(filter(typeof(n); path__in = [n.path[1:i*MP_STEPLEN] for i in 1:n.depth-1]), "depth")
+get_ancestors(n::Model) = is_root(n) ? none(mp_objects(n)) :
+    order_by(filter(mp_tree(typeof(n)); path__in = [n.path[1:i*MP_STEPLEN] for i in 1:n.depth-1]), "depth")
 "`get_children(node)`: its children, in order."
-get_children(n::MPNode) = is_leaf(n) ? none(order_by(mp_objects(n), "path")) : order_by(filter(typeof(n); depth = n.depth + 1, path__startswith = n.path), "path")
+get_children(n::Model) = is_leaf(n) ? none(order_by(mp_objects(n), "path")) : order_by(filter(mp_tree(typeof(n)); depth = n.depth + 1, path__startswith = n.path), "path")
 "`get_descendants(node)`: its whole subtree but itself, depth-first."
-get_descendants(n::MPNode) = is_leaf(n) ? none(order_by(mp_objects(n), "path")) : order_by(filter(typeof(n); depth__gt = n.depth, path__startswith = n.path), "path")
+get_descendants(n::Model) = is_leaf(n) ? none(order_by(mp_objects(n), "path")) : order_by(filter(mp_tree(typeof(n)); depth__gt = n.depth, path__startswith = n.path), "path")
 "`get_descendant_count(node)`."
-get_descendant_count(n::MPNode) = is_leaf(n) ? 0 : count(filter(typeof(n); depth__gt = n.depth, path__startswith = n.path))
+get_descendant_count(n::Model) = is_leaf(n) ? 0 : count(filter(mp_tree(typeof(n)); depth__gt = n.depth, path__startswith = n.path))
 "`get_siblings(node)`: the nodes with its parent (the roots for a root), itself included."
-get_siblings(n::MPNode) = is_root(n) ? order_by(get_root_nodes(typeof(n)), "path") :
-    order_by(filter(typeof(n); depth = n.depth, path__startswith = mp_parent_path(n.path)), "path")
-get_first_child(n::MPNode) = is_leaf(n) ? nothing : first(get_children(n))
-get_last_child(n::MPNode) = is_leaf(n) ? nothing : first(order_by(get_children(n), "-path"))
-get_first_sibling(n::MPNode) = first(get_siblings(n))
-get_last_sibling(n::MPNode) = first(order_by(get_siblings(n), "-path"))
-get_prev_sibling(n::MPNode) = first(order_by(filter(get_siblings(n); path__lt = n.path), "-path"))
-get_next_sibling(n::MPNode) = first(filter(get_siblings(n); path__gt = n.path))
-is_descendant_of(n::MPNode, o::MPNode) = n.depth > o.depth && startswith(n.path, o.path)
-is_child_of(n::MPNode, o::MPNode) = n.depth == o.depth + 1 && startswith(n.path, o.path)
-is_sibling_of(n::MPNode, o::MPNode) = n.depth == o.depth && mp_parent_path(n.path) == mp_parent_path(o.path)
+get_siblings(n::Model) = is_root(n) ? order_by(get_root_nodes(mp_tree(typeof(n))), "path") :
+    order_by(filter(mp_tree(typeof(n)); depth = n.depth, path__startswith = mp_parent_path(n.path)), "path")
+get_first_child(n::Model) = is_leaf(n) ? nothing : first(get_children(n))
+get_last_child(n::Model) = is_leaf(n) ? nothing : first(order_by(get_children(n), "-path"))
+get_first_sibling(n::Model) = first(get_siblings(n))
+get_last_sibling(n::Model) = first(order_by(get_siblings(n), "-path"))
+get_prev_sibling(n::Model) = first(order_by(filter(get_siblings(n); path__lt = n.path), "-path"))
+get_next_sibling(n::Model) = first(filter(get_siblings(n); path__gt = n.path))
+is_descendant_of(n::Model, o::Model) = n.depth > o.depth && startswith(n.path, o.path)
+is_child_of(n::Model, o::Model) = n.depth == o.depth + 1 && startswith(n.path, o.path)
+is_sibling_of(n::Model, o::Model) = n.depth == o.depth && mp_parent_path(n.path) == mp_parent_path(o.path)
 
 # --- changing it -----------------------------------------------------------------------------------------------------
 
 mp_newnode(T, kw) = T(; kw...)
-function mp_save_new!(@nospecialize(obj::MPNode), path, depth)
+function mp_save_new!(@nospecialize(obj::Model), path, depth)
     obj.path = path; obj.depth = depth
     obj.numchild = 0
     save!(obj)
@@ -121,9 +136,9 @@ end
 mp_numchild!(T, path, delta) = isempty(path) || update!(filter(T; path = path); numchild = F(:numchild) + delta)
 
 "The siblings that sort after `obj` by `node_order_by` (treebeard's `get_sorted_pos_queryset`)."
-function mp_sorted_after(siblings, @nospecialize(obj::MPNode))
-    fs = node_order_by(typeof(obj))
-    isempty(fs) && throw(InvalidPosition("sorted positions need node_order_by(::Type{$(nameof(typeof(obj)))})"))
+function mp_sorted_after(siblings, @nospecialize(obj::Model))
+    fs = node_order_by(mp_tree(typeof(obj)))
+    isempty(fs) && throw(InvalidPosition("sorted positions need node_order_by(::Type{$(nameof(mp_tree(typeof(obj))))})"))
     ors = Q[]
     prev = Pair{Symbol,Any}[]
     for f in fs
@@ -199,8 +214,8 @@ A new root, after the last one (in its sorted place with `node_order_by`).
 function add_root!(@nospecialize(T::Type{<:MPNode}); kw...)
     add_root!(mp_newnode(T, kw))
 end
-function add_root!(@nospecialize(obj::MPNode))
-    T = typeof(obj)
+function add_root!(@nospecialize(obj::Model))
+    T = mp_tree(typeof(obj))
     atomic() do
         last = get_last_root_node(T)
         last !== nothing && !isempty(node_order_by(T)) && return add_sibling!(last, "sorted-sibling", obj)
@@ -214,9 +229,9 @@ end
 
 A new child, after the parent's last one (sorted with `node_order_by`).
 """
-add_child!(@nospecialize(parent::MPNode); kw...) = add_child!(parent, mp_newnode(typeof(parent), kw))
-function add_child!(@nospecialize(parent::MPNode), @nospecialize(obj::MPNode))
-    T = typeof(parent)
+add_child!(@nospecialize(parent::Model); kw...) = add_child!(parent, mp_newnode(mp_tree(typeof(parent)), kw))
+function add_child!(@nospecialize(parent::Model), @nospecialize(obj::Model))
+    T = mp_tree(typeof(parent))
     atomic() do
         p = refresh_node(parent)
         if !is_leaf(p) && !isempty(node_order_by(T))
@@ -231,7 +246,7 @@ function add_child!(@nospecialize(parent::MPNode), @nospecialize(obj::MPNode))
         obj
     end
 end
-refresh_node(n::MPNode) = something(first(filter(typeof(n); id = n.id)), n)
+refresh_node(n::Model) = something(first(filter(mp_tree(typeof(n)); id = n.id)), n)
 
 const MP_SIBLING_POS = ("first-sibling", "left", "right", "last-sibling", "sorted-sibling")
 const MP_CHILD_POS = ("first-child", "last-child", "sorted-child")
@@ -243,10 +258,10 @@ const MP_CHILD_POS = ("first-child", "last-child", "sorted-child")
 A new node beside `node`: `pos` is "first-sibling", "left", "right", "last-sibling" or "sorted-sibling" (with
 `node_order_by`).
 """
-add_sibling!(@nospecialize(n::MPNode), pos::AbstractString; kw...) = add_sibling!(n, pos, mp_newnode(typeof(n), kw))
-function add_sibling!(@nospecialize(n::MPNode), pos::AbstractString, @nospecialize(obj::MPNode))
+add_sibling!(@nospecialize(n::Model), pos::AbstractString; kw...) = add_sibling!(n, pos, mp_newnode(mp_tree(typeof(n)), kw))
+function add_sibling!(@nospecialize(n::Model), pos::AbstractString, @nospecialize(obj::Model))
     pos in MP_SIBLING_POS || throw(InvalidPosition("invalid sibling position $(repr(pos))"))
-    T = typeof(n)
+    T = mp_tree(typeof(n))
     !isempty(node_order_by(T)) && pos != "sorted-sibling" && throw(InvalidPosition("with node_order_by, siblings go in their sorted place: \"sorted-sibling\""))
     atomic() do
         n = refresh_node(n)
@@ -270,9 +285,9 @@ Move a node and its subtree: `pos` is "first-child", "last-child" or "sorted-chi
 "first-sibling", "left", "right", "last-sibling" or "sorted-sibling" beside it (treebeard's `move`). The
 parents' child counts follow. Reload nodes you hold afterwards (`refresh!`).
 """
-function move_node!(@nospecialize(n::MPNode), @nospecialize(target::MPNode), pos::AbstractString = "first-child")
+function move_node!(@nospecialize(n::Model), @nospecialize(target::Model), pos::AbstractString = "first-child")
     pos in MP_SIBLING_POS || pos in MP_CHILD_POS || throw(InvalidPosition("invalid position $(repr(pos))"))
-    T = typeof(n)
+    T = mp_tree(typeof(n))
     !isempty(node_order_by(T)) && !(pos in ("sorted-child", "sorted-sibling")) &&
         throw(InvalidPosition("with node_order_by, nodes move to their sorted place: \"sorted-child\" or \"sorted-sibling\""))
     atomic() do
@@ -311,8 +326,8 @@ function move_node!(@nospecialize(n::MPNode), @nospecialize(target::MPNode), pos
 end
 
 "`delete_node!(node)`: delete it with its subtree, and update its parent's child count."
-function delete_node!(@nospecialize(n::MPNode))
-    T = typeof(n)
+function delete_node!(@nospecialize(n::Model))
+    T = mp_tree(typeof(n))
     atomic() do
         n = refresh_node(n)
         delete!(filter(T; path__startswith = n.path))
@@ -323,8 +338,8 @@ end
 
 # --- bulk, checks ----------------------------------------------------------------------------------------------------
 
-mp_data(@nospecialize(n::MPNode)) = Dict{String,Any}(string(f.name) => getproperty(n, f.name)
-                                                     for f in modelmeta(typeof(n)).fields if !(f.name in (:id, :path, :depth, :numchild)) && f.kind !== :m2m)
+mp_data(@nospecialize(n::Model)) = Dict{String,Any}(string(f.name) => getproperty(n, f.name)
+                                                     for f in modelmeta(mp_tree(typeof(n))).fields if !(f.name in (:id, :path, :depth, :numchild)) && f.kind !== :m2m)
 """
     dump_bulk(Node, parent = nothing; keep_ids = true) -> Vector{Dict}
 
@@ -412,7 +427,7 @@ function fix_tree(@nospecialize(T::Type{<:MPNode}))
 end
 
 "`tree_label(node; indent = \"— \")`: the node's text indented by depth, for lists (an admin `list_display` column)."
-tree_label(n::MPNode; indent = "— ") = repeat(indent, n.depth - 1) * string(n)
+tree_label(n::Model; indent = "— ") = repeat(indent, n.depth - 1) * string(n)
 
 # --- the admin: treebeard's MoveNodeForm and TreeAdmin -----------------------------------------------------------
 
@@ -432,9 +447,9 @@ function mp_ref_choices(@nospecialize(T), @nospecialize(skip))
 end
 
 "Where a saved node is, as a node form's (position, reference node id): after its previous sibling, else first under its parent."
-function mp_form_place(@nospecialize(n::MPNode))
+function mp_form_place(@nospecialize(n::Model))
     p = get_parent(n)
-    isempty(node_order_by(typeof(n))) || return ("sorted-child", p === nothing ? "" : string(p.id))
+    isempty(node_order_by(mp_tree(typeof(n)))) || return ("sorted-child", p === nothing ? "" : string(p.id))
     prev = get_prev_sibling(n)
     prev !== nothing && return ("right", string(prev.id))
     ("first-child", p === nothing ? "" : string(p.id))
@@ -478,8 +493,8 @@ Save a [`movenode_form`](@ref)'s node where its position fields put it (treebear
 is added there, a saved one saved and moved there (when it changed place, or always with `node_order_by`).
 """
 save_movenode!(form) = save_movenode!(save!(form; commit = false), form, form.instance !== nothing && form.instance.id !== nothing)
-function save_movenode!(@nospecialize(o::MPNode), form, change::Bool)
-    T = typeof(o)
+function save_movenode!(@nospecialize(o::Model), form, change::Bool)
+    T = mp_tree(typeof(o))
     cd = form.cleaned_data
     pos = string(cd[:_position])
     ref = string(something(get(cd, :_ref_node_id, ""), ""))
@@ -512,7 +527,7 @@ function save_movenode!(@nospecialize(o::MPNode), form, change::Bool)
 end
 
 "A node in the tree admin's change list: its text, indented by depth."
-mp_admin_label(@nospecialize(n::MPNode)) =
+mp_admin_label(@nospecialize(n::Model)) =
     SafeString("<span class=\"tree-node\" style=\"padding-left:$(2 * (n.depth - 1))em\">" * escape_html(string(n)) * "</span>")
 
 """
