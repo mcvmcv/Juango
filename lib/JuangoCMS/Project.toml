@@ -1,0 +1,16 @@
+name = "JuangoCMS"
+uuid = "ac33432d-5d7e-4917-b209-6e233d96c8f5"
+version = "0.1.0"
+
+[deps]
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+Juango = "05cba04f-b8df-4159-83db-d292e8d0197f"
+PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
+
+[sources]
+Juango = {path = "../.."}
+
+[compat]
+Juango = "0.1"
+PrecompileTools = "1"
+julia = "1.11"

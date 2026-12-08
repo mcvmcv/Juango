@@ -1,0 +1,9 @@
+{% extends "tests/base.html" %}
+{% load cms_tags %}
+
+{% block html_title %}Event: {{ self.title }}{% endblock %}
+{% block content %}
+    <h2>Event</h2>
+    {{ self.body|safe }}
+    <p><a href="{% slugurl 'events' %}">Back to events index</a></p>
+{% endblock %}

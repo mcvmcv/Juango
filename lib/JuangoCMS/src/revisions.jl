@@ -1,0 +1,287 @@
+# --- revisions, drafts, publishing and scheduling (Wagtail's Revision, RevisionMixin, DraftStateMixin) -----------
+#
+#     page.title = "New title"                     # an edit: saved as a revision, the live page unchanged
+#     rev = save_revision!(page; user = editor)    # page.has_unpublished_changes, page.draft_title = "New title"
+#     publish!(rev)                                # the revision's content becomes the live page
+#     page.go_live_at = now() + Day(1); publish!(save_revision!(page))   # scheduled: `publish_scheduled` publishes it
+#     unpublish!(page)                             # a draft again
+#
+# A revision is the page's content as JSON (every field of its type, as the serializers write them), so any
+# revision can be shown, compared or published again (a revert).
+
+@model struct Revision
+    content_type = ForeignKey(ContentType; on_delete = :CASCADE, related_name = Symbol("+"), verbose_name = "content type")
+    base_content_type = ForeignKey(ContentType; on_delete = :CASCADE, related_name = Symbol("+"), verbose_name = "base content type")
+    object_id = CharField(max_length = 255, verbose_name = "object id")
+    created_at = DateTimeField(db_index = true, verbose_name = "created at")
+    user = ForeignKey(:__user_model__; null = true, blank = true, on_delete = :SET_NULL, related_name = :cms_revisions, verbose_name = "user")
+    object_str = TextField(default = "")
+    content = JSONField(verbose_name = "content")
+    approved_go_live_at = DateTimeField(null = true, blank = true, verbose_name = "approved go live at")
+    Meta(table = "cms_revision", app_label = "cms", verbose_name = "revision",
+         indexes = [Index(fields = ["content_type", "object_id"], name = "cms_content_object_idx"),
+                    Index(fields = ["base_content_type", "object_id"], name = "cms_base_content_object_idx")])
+end
+Base.show(io::IO, r::Revision) = print(io, '"', r.object_str, "\" at ", r.created_at)
+
+"`page_revisions(page)`: the page's revisions, the latest first."
+page_revisions(@nospecialize(page)) =
+    order_by(filter(objects(Revision); base_content_type = get_for_model(Page), object_id = string(page.id)), "-created_at", "-id")
+
+"`revision_page(rev)`: the page a revision is of (the live row, as its own type)."
+revision_page(r::Revision) = specific(get(objects(Page); id = parse(Int, r.object_id)))
+
+"`is_latest_revision(rev)`: no later revision of its page (an unsaved one is the latest)."
+function is_latest_revision(r::Revision)
+    r.id === nothing && return true
+    latest = first(order_by(filter(objects(Revision); base_content_type_id = r.base_content_type_id, object_id = r.object_id), "-created_at", "-id"))
+    latest !== nothing && latest.id == r.id
+end
+"`previous_revision(rev)`, `next_revision(rev)`: the page's revision before or after it, or nothing."
+previous_revision(r::Revision) = first(order_by(filter(objects(Revision), Q(base_content_type_id = r.base_content_type_id, object_id = r.object_id) &
+    (Q(created_at__lt = r.created_at) | Q(created_at = r.created_at, id__lt = r.id))), "-created_at", "-id"))
+next_revision(r::Revision) = first(order_by(filter(objects(Revision), Q(base_content_type_id = r.base_content_type_id, object_id = r.object_id) &
+    (Q(created_at__gt = r.created_at) | Q(created_at = r.created_at, id__gt = r.id))), "created_at", "id"))
+
+# --- a page's content as JSON, and back ------------------------------------------------------------------------------
+
+"""
+    page_content(page) -> Dict
+
+The page's field values as JSON (Wagtail's `serializable_data`): every field of its own type, written as the
+serializers write them, and `pk`.
+"""
+function page_content(@nospecialize(page))
+    d = serialize_object(page)
+    out = Dict{String,Any}(string(k) => v for (k, v) in d["fields"])
+    out["pk"] = page.id
+    out
+end
+
+# Fields that belong to the page rather than to a revision: kept from the live page when a revision is loaded
+# (Wagtail's with_content_json)
+const PAGE_KEPT_FIELDS = (:id, :content_type_id, :path, :depth, :numchild, :draft_title, :live, :has_unpublished_changes,
+                          :owner_id, :locked, :locked_by_id, :locked_at, :latest_revision_id, :latest_revision_created_at,
+                          :first_published_at)
+
+"""
+    with_content_json(page, content) -> page
+
+A copy of the page (of its own type, not saved) with the field values of `content` (a revision's), keeping what
+belongs to the page as a whole: its place in the tree, live state, owner, lock and revision fields.
+"""
+function with_content_json(@nospecialize(page), content::AbstractDict)
+    live_ = specific(page)
+    C = typeof(live_)
+    fields = Dict{String,Any}(string(k) => v for (k, v) in content if string(k) != "pk")
+    # (fields the revision doesn't have, added to the type since: the live page's values)
+    known = Set(string(f.name) for f in all_fields(C))
+    filter!(p -> p.first in known, fields)
+    obj = Juango.deserialize_one(Dict{String,Any}("model" => Juango.serial_label(C), "pk" => live_.id, "fields" => fields);
+                                 ignorenonexistent = true).object
+    for k in PAGE_KEPT_FIELDS
+        setproperty!(obj, k, getproperty(live_, k))
+    end
+    set_url_path!(obj, page_parent(live_))
+    obj
+end
+
+"`revision_object(rev)`: the page as it is in the revision (Wagtail's `revision.as_object()`), not saved."
+revision_object(r::Revision) = with_content_json(revision_page(r), r.content)
+
+"`latest_revision_as_object(page)`: the page with its latest draft (itself when it has no unpublished changes)."
+function latest_revision_as_object(@nospecialize(page))
+    page.has_unpublished_changes === true || return specific(page)
+    r = first(page_revisions(page))
+    r === nothing ? specific(page) : revision_object(r)
+end
+
+# --- saving revisions and publishing -------------------------------------------------------------------------------
+
+"""
+    save_revision!(page; user = nothing, approved_go_live_at = nothing, changed = true, clean = true) -> Revision
+
+Save the page's current values as a new revision (Wagtail's `save_revision`). The live page keeps its content:
+only `draft_title`, `latest_revision`, `latest_revision_created_at` and (with `changed`) `has_unpublished_changes`
+are written. Call it on the page as its own type (`specific(page)`).
+"""
+function save_revision!(@nospecialize(page::Model); user = nothing, approved_go_live_at = nothing, changed::Bool = true,
+                        clean::Bool = true, log_action = false, previous_revision = nothing)
+    typeof(page) === specific_class(page) ||
+        throw(ArgumentError("save_revision! must be called on the specific version of the page: save_revision!(specific(page))"))
+    if clean
+        errs = clean_page(page; full = true)
+        isempty(errs) || throw(ValidationError(errs))
+    end
+    atomic() do
+        rev = create(Revision; content_type = get_for_model(typeof(page)), base_content_type = get_for_model(Page),
+                     object_id = string(page.id), created_at = timezone_now(), user = user,
+                     approved_go_live_at = approved_go_live_at, content = page_content(page), object_str = string(page))
+        page.latest_revision_created_at = rev.created_at
+        page.draft_title = page.title
+        page.latest_revision = rev
+        fields = [:latest_revision_created_at, :draft_title, :latest_revision]
+        changed && (page.has_unpublished_changes = true; push!(fields, :has_unpublished_changes))
+        save_page!(page; clean = false, update_fields = fields)
+        rev
+    end
+end
+
+"""
+    publish!(rev::Revision; user = nothing, changed = true, previous_revision = nothing) -> page
+
+Make the revision the live page (Wagtail's `revision.publish()`): its content is written to the page, which is
+live, with `live_revision`, `last_published_at` and (the first time) `first_published_at` set. A page whose
+`go_live_at` is still to come is scheduled instead: the revision gets `approved_go_live_at` and
+`publish_scheduled` publishes it then; a live page stays as it is until then. Sends `page_published`.
+"""
+function publish!(rev::Revision; user = nothing, changed::Bool = true, log_action = true, previous_revision = nothing)
+    obj = revision_object(rev)
+    atomic() do
+        now_ = timezone_now()
+        if obj.go_live_at !== nothing && obj.go_live_at > now_
+            obj.has_unpublished_changes = true
+            rev.approved_go_live_at = obj.go_live_at
+            save!(rev; update_fields = [:approved_go_live_at])
+            update!(exclude(page_revisions(obj); id = rev.id); approved_go_live_at = nothing)
+            obj.live_revision_id === nothing || return obj        # (live already: it stays as it is until then)
+            obj.live = false
+        else
+            obj.live = true
+            obj.has_unpublished_changes = !is_latest_revision(rev)
+            update!(page_revisions(obj); approved_go_live_at = nothing)
+        end
+        obj.expired = false
+        if obj.live
+            obj.last_published_at = now_
+            obj.live_revision = rev
+            obj.first_published_at === nothing && (obj.first_published_at = now_)
+        else
+            obj.live_revision = nothing
+        end
+        save_page!(obj)
+        send(page_published, typeof(obj); instance = obj, revision = rev)
+        obj
+    end
+end
+
+"`publish!(page)`: save the page's current values as a revision and publish it."
+publish!(@nospecialize(page::Model); user = nothing, kw...) = publish!(save_revision!(specific(page); user = user); user = user, kw...)
+
+"""
+    unpublish!(page; set_expired = false, include_descendants = false, user = nothing)
+
+Take the page off the site (Wagtail's `unpublish`): not live, no live revision, its content kept as a draft.
+`set_expired` marks it expired (as `publish_scheduled` does at `expire_at`). Sends `page_unpublished`.
+"""
+function unpublish!(@nospecialize(page::Model); set_expired::Bool = false, commit::Bool = true, user = nothing,
+                    log_action = true, include_descendants::Bool = false)
+    p = specific(page)
+    atomic() do
+        if p.live === true
+            p.live = false
+            p.has_unpublished_changes = true
+            p.live_revision = nothing
+            set_expired && (p.expired = true)
+            if commit
+                save_page!(p; clean = false)
+                update!(page_revisions(p); approved_go_live_at = nothing)
+                send(page_unpublished, typeof(p); instance = p)
+            end
+        end
+        if include_descendants
+            for d in specific(live(get_descendants(p)))
+                unpublish!(d; user = user)
+            end
+        end
+    end
+    page !== p && (page.live = p.live; page.has_unpublished_changes = p.has_unpublished_changes; page.live_revision_id = p.live_revision_id;
+                   page.expired = p.expired)
+    p
+end
+"`unpublish!(qs)`: unpublish every page of a queryset (Wagtail's `PageQuerySet.unpublish`)."
+unpublish!(@nospecialize(qs::QuerySet)) = (foreach(p -> unpublish!(p), specific(qs)); nothing)
+
+"`scheduled_revision(page)`: the revision waiting for its `approved_go_live_at`, or nothing."
+scheduled_revision(@nospecialize(page)) = first(filter(page_revisions(page); approved_go_live_at__isnull = false))
+"`approved_schedule(page)`: a revision of the page is scheduled to go live."
+approved_schedule(@nospecialize(page)) = scheduled_revision(page) !== nothing
+
+"`status_string(page)`: \"live\", \"draft\", \"live + draft\", \"scheduled\", \"live + scheduled\" or \"expired\" (Wagtail's)."
+function status_string(@nospecialize(page))
+    if page.live !== true
+        page.expired === true ? "expired" : approved_schedule(page) ? "scheduled" : "draft"
+    else
+        approved_schedule(page) ? "live + scheduled" : page.has_unpublished_changes === true ? "live + draft" : "live"
+    end
+end
+
+"""
+    publish_scheduled(; dryrun = false, io = stdout) -> (unpublished, published)
+
+What `manage.jl publish_scheduled` does (Wagtail's command; run it every few minutes from cron): unpublish live
+pages whose `expire_at` has passed (marked expired), then publish the revisions whose `approved_go_live_at` has
+come (one whose own `expire_at` has passed is dropped instead).
+"""
+function publish_scheduled(; dryrun::Bool = false, io::IO = stdout)
+    now_ = timezone_now()
+    expired = collect(order_by(filter(objects(Page); live = true, expire_at__lt = now_), "expire_at"))
+    revs = collect(order_by(filter(objects(Revision); approved_go_live_at__lt = now_), "approved_go_live_at"))
+    if dryrun
+        println(io, "Will do a dry run.")
+        println(io, isempty(expired) ? "No objects to be unpublished." : "Expired objects to be unpublished:")
+        for p in expired
+            println(io, Dates.format(p.expire_at, "yyyy-mm-dd HH:MM"), "\t", nameof(specific_class(p)), "\t", p.slug, "\t", p.title)
+        end
+        println(io, isempty(revs) ? "No objects to go live." : "Revisions to be published:")
+        for r in revs
+            println(io, Dates.format(r.approved_go_live_at, "yyyy-mm-dd HH:MM"), "\t", r.object_str)
+        end
+        return (length(expired), length(revs))
+    end
+    for p in expired
+        unpublish!(p; set_expired = true)
+    end
+    published = 0
+    for r in revs
+        exp = get(r.content, "expire_at", nothing)
+        if exp !== nothing && exp != "" && parse_cms_datetime(exp) < now_
+            r.approved_go_live_at = nothing
+            save!(r; update_fields = [:approved_go_live_at])
+        else
+            publish!(r)
+            published += 1
+        end
+    end
+    (length(expired), published)
+end
+
+parse_cms_datetime(s) = s isa DateTime ? s : DateTime(replace(first(String(s), 23), r"Z$" => ""), dateformat"yyyy-mm-ddTHH:MM:SS.s")
+
+# --- locking (Wagtail's LockableMixin) --------------------------------------------------------------------------
+
+"`lock_page!(page, user)`: lock the page for editing by others (Wagtail's lock)."
+function lock_page!(@nospecialize(page::Model), user = nothing)
+    page.locked = true; page.locked_by = user; page.locked_at = timezone_now()
+    save_page!(page; clean = false, update_fields = [:locked, :locked_by, :locked_at])
+    page
+end
+"`unlock_page!(page)`."
+function unlock_page!(@nospecialize(page::Model))
+    page.locked = false; page.locked_by = nothing; page.locked_at = nothing
+    save_page!(page; clean = false, update_fields = [:locked, :locked_by, :locked_at])
+    page
+end
+
+# --- signals (Wagtail's wagtail.signals) ------------------------------------------------------------------------
+
+"Sent after a page is published (or scheduled): `instance` (the page as its own type) and `revision`."
+const page_published = Signal("page_published")
+"Sent after a page is unpublished: `instance`."
+const page_unpublished = Signal("page_unpublished")
+"Sent after a page's slug changes (its `url_path` and its descendants' have changed): `instance`."
+const page_slug_changed = Signal("page_slug_changed")
+"Sent after `move_page!`: `instance`, `url_path_before`, `url_path_after`."
+const page_moved = Signal("page_moved")
+"Sent after `copy_page!`: `instance` (the copy) and `source`."
+const page_copied = Signal("page_copied")
