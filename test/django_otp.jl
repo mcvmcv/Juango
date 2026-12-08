@@ -111,6 +111,8 @@
 
         # a user's devices; persistent ids; match_token
         e.throttling_failure_count = 0; e.throttling_failure_timestamp = nothing; e.confirmed = false; save!(e)
+        # (the static device is throttled for a second by the refused reuse above: on a fast machine that's still now)
+        s = reloaded(s); s.throttling_failure_count = 0; s.throttling_failure_timestamp = nothing; save!(s)
         @test [typeof(x) for x in devices_for_user(bo)] == [HOTPDevice, StaticDevice]
         @test length(devices_for_user(bo; confirmed = nothing)) == 3 && length(devices_for_user(bo; confirmed = false)) == 1
         @test user_has_device(al) && !user_has_device(create_user("otp_cy"; password = "pw-cy")) && !user_has_device(AnonymousUser())
