@@ -2,10 +2,11 @@
 # Area (A) are Juango's D and A (Juango's Distance and Area are the database functions). Python's `x += y` is
 # `x = x + y`; a unit the object doesn't have is an ArgumentError (Django's AttributeError) and arithmetic with the
 # wrong kind of value one too (Django's TypeError); `repr` shows `D(m=100.0)` (Django's `Distance(m=100.0)`).
-# julia --project=test test/django_gis_measure.jl   (see setup.jl)
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+# julia --project=test lib/JuangoGIS/test/django_gis_measure.jl   (see setup.jl)
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
-const GD, GA = Juango.D, Juango.A
+const GD, GA = JuangoGIS.D, JuangoGIS.A
 gm_throws(f) = try f(); false catch e; e isa ArgumentError end
 
 @testset "django gis_tests test_measure: DistanceTest" begin
@@ -42,16 +43,16 @@ gm_throws(f) = try f(); false catch e; e isa ArgumentError end
     @test GD(m = 201.168).furlong == 1                                               # test_furlong
     for (nm, att) in [("Yard", "yd"), ("Nautical Mile", "nm"), ("German legal metre", "german_m"),   # test_unit_att_name
                       ("Indian yard", "indian_yd"), ("Chain (Sears)", "chain_sears"), ("Chain", "chain"), ("Furrow Long", "furlong")]
-        @test Juango.unit_attname(GD, nm) == att
+        @test JuangoGIS.unit_attname(GD, nm) == att
     end
     for T in (GD, GA)                                                                # test_unit_att_name_invalid
-        e = try Juango.unit_attname(T, "invalid-unit-name"); nothing catch err; err end
+        e = try JuangoGIS.unit_attname(T, "invalid-unit-name"); nothing catch err; err end
         @test e isa ArgumentError && occursin("Unknown unit type: invalid-unit-name", e.msg)
     end
     @test hash(GD(m = 100)) == hash(GD(km = 0.1)) && hash(GD(m = 99)) != hash(GD(m = 100))   # test_hash
     @test hash(GD(m = 99)) != hash(GD(km = 0.1))
     # (a distance still works where spatial lookups take one: metres)
-    @test Juango.meters(GD(km = 5)) == 5000.0 && Juango.meters(GD(mi = 2)) == 2 * 1609.344
+    @test JuangoGIS.meters(GD(km = 5)) == 5000.0 && JuangoGIS.meters(GD(mi = 2)) == 2 * 1609.344
     @test GD(5000) == GD(km = 5) && GD(km = 5, default_unit = "mi").unit == "mi"
 end
 
@@ -79,6 +80,6 @@ end
     @test string(GA(sq_m = 100)) == "100.0 sq_m" && string(GA(sq_km = 3.5)) == "3.5 sq_km"   # test_units_str
     @test repr(GA(sq_m = 100)) == "A(sq_m=100.0)" && repr(GA(sq_km = 3.5)) == "A(sq_km=3.5)"
     @test GA(sq_m = 10000).ha == 1                                                   # test_hectare
-    @test Juango.unit_attname(GA, "Hectare") == "ha"                                 # test_hectare_unit_att_name
+    @test JuangoGIS.unit_attname(GA, "Hectare") == "ha"                                 # test_hectare_unit_att_name
     @test hash(GA(sq_m = 1000000)) == hash(GA(sq_km = 1)) && hash(GA(sq_m = 100)) != hash(GA(sq_m = 1000000))   # test_hash
 end

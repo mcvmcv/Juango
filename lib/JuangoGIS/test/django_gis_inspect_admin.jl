@@ -1,16 +1,17 @@
 # Django's gis_tests inspectapp (InspectDbTests) and geoadmin tests, ported (#227): inspectdb of PostGIS columns, and
 # the admin's geometry widget (its map's starting place, has_changed, bad input).
-# julia --project=test test/django_gis_inspect_admin.jl   (see setup.jl; inspectdb's part needs PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_inspect_admin.jl   (see setup.jl; inspectdb's part needs PostGIS)
 #
 # Not translated: 3D columns, test_raster_lookup_not_allowed
 # (rasters), and the OpenLayers widget's markup and logs (Juango's widget is a textarea with a Leaflet map). Juango has
 # no GISModelAdmin: a ModelAdmin's formfield_overrides give the geometry widget its attrs (Django's gis_widget_kwargs),
 # and the map starts at (0, 0), zoom 1, unless they say (GISModelAdmin's default is 47, 5, zoom 12).
 # The ogrinspect tests are in django_gis_layermap.jl.
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 module DgiModels
-using Juango, Juango.GIS
+using Juango, JuangoGIS
 @model struct AllFields
     name::String = CharField(max_length = 10)
     geom = PolygonField()
@@ -35,7 +36,7 @@ if IS_POSTGRES
     @testset "django gis_tests inspectapp: InspectDbTests" begin
         # test_geom_columns: the geometry type and SRID from geometry_columns (and geography_columns)
         out = Juango.inspectdb(; table_name_filter = ==("inspectapp_allogrfields"))
-        @test occursin("using Juango, Juango.GIS", out)
+        @test occursin("using Juango, JuangoGIS", out)
         @test occursin("geom = PolygonField()", out)
         @test occursin("point = PointField()", out)
         @test occursin("route = LineStringField(srid = 2276, blank = true, null = true)", out)

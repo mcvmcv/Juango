@@ -86,7 +86,6 @@ include("db/functions.jl")
 include("db/foreignobject.jl")
 include("db/fields_extra.jl")
 include("db/fieldkinds.jl")      # hooks for field kinds from packages (JuangoGIS)
-include("contrib/gis.jl")
 include("core/files.jl")
 include("db/schema.jl")
 include("db/constraints.jl")
@@ -150,15 +149,6 @@ include("db/introspection.jl")
 include("core/xlsx.jl")
 include("core/tabular.jl")
 include("core/docx.jl")
-include("contrib/gis_kml.jl")         # (after xlsx.jl: KMZ is a zip)
-include("contrib/gis_ops.jl")         # area, centroid, distance, contains, ... in plain Julia
-include("contrib/gis_overlay.jl")     # union, intersection, difference, buffer, ... in plain Julia
-include("contrib/gis_valid.jl")       # is_valid, valid_reason, make_valid, is_simple, line_merge, normalize_geom, ...
-include("contrib/gis_datasource.jl")  # shapefiles and GeoJSON, LayerMapping, ogrinspect (no GDAL)
-include("contrib/gis_ogr.jl")         # OGRGeomType, GDAL's WKT/WKB, GML, GeoJSON CRS checks
-include("contrib/gis_srs.jl")         # SpatialReference (WKT, EPSG, PROJ), CoordTransform
-include("contrib/gis_geoip2.jl")      # GeoIP2: MaxMind DB files, in plain Julia
-include("contrib/gis_raster.jl")      # in-memory rasters and RasterField (PostGIS raster)
 include("contrib/tables.jl")
 include("contrib/importexport.jl")
 include("contrib/undo.jl")
@@ -184,7 +174,7 @@ include("core/system_checks.jl")
 include("core/shell.jl")
 include("core/build.jl")
 
-include("api.jl")           # exports, public names, Juango.Testing / GIS / Postgres
+include("api.jl")           # exports, public names, Juango.Testing / Postgres
 include("precompile.jl")    # last: the workload needs the exports above
 
 function __init__()

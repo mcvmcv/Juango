@@ -2,8 +2,9 @@
 # KML), PointField(dim = 3) and the rest on PostGIS; Django's SpatialRefSys and GeometryColumns as spatial_ref_sys and
 # geometry_columns. After Django's gis_tests geo3d (the parts that are values and columns, not GEOS operations) and
 # test_spatialrefsys.py.
-# julia --project=test test/django_gis_3d.jl   (the PostGIS parts need JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+# julia --project=test lib/JuangoGIS/test/django_gis_3d.jl   (the PostGIS parts need JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 @testset "GIS 3D geometries: Z coordinates in WKT, WKB, GeoJSON and KML (#308)" begin
     p = Point(1, 2, 3)
@@ -12,7 +13,7 @@
     @test wkt(p) == "POINT Z (1 2 3)" && ewkt(p) == "SRID=4326;POINT Z (1 2 3)"
     @test parse_wkt("POINT Z (1 2 3)") == p && parse_wkt("POINT (1 2 3)") == p           # (three numbers: Z, as PostGIS)
     @test parse_wkt("SRID=32140;POINT Z (1 2 3)") == Point(1, 2, 3; srid = 32140)
-    @test !hasz(parse_wkt("POINT M (1 2 3)")) && parse_wkt("POINT ZM (1 2 3 4)") != p && Juango.with_srid(parse_wkt("POINT ZM (1 2 3 4)"), p.srid) == Point(p.x, p.y, p.z; srid = p.srid, m = 4)   # (M values are kept)
+    @test !hasz(parse_wkt("POINT M (1 2 3)")) && parse_wkt("POINT ZM (1 2 3 4)") != p && JuangoGIS.with_srid(parse_wkt("POINT ZM (1 2 3 4)"), p.srid) == Point(p.x, p.y, p.z; srid = p.srid, m = 4)   # (M values are kept)
     @test p != Point(1, 2) && p != Point(1, 2, 4) && hash(p) != hash(Point(1, 2))
     # lines and polygons
     l = LineString([(0, 0, 10), (1, 1, 20), (2, 0, 30)])
@@ -40,7 +41,7 @@
     # WKB / EWKB: the 3D flag, as GEOS writes it
     @test startswith(hexewkb(p), "01010000A0E6100000") && startswith(hexwkb(p), "0101000080")
     for g in (p, l, poly, holed, mp, ml, mpoly, gc)
-        g2 = Juango.with_srid(g, 32140)
+        g2 = JuangoGIS.with_srid(g, 32140)
         @test parse_wkb(wkb(g)) == g && parse_wkb(hexewkb(g2)) == g2
     end
     @test parse_wkb(hexwkb(Point(1, 2))) == Point(1, 2)                                  # (2D unchanged)
@@ -60,11 +61,11 @@
 
     # fields: dim = 3 is the type with Z, as PostGIS names it
     f = PointField(dim = 3)
-    @test Juango.geo_spec(f)[1] === :POINTZ && Juango.geo_dim(f) == 3 && Juango.geo_dim(PointField()) == 2
-    @test Juango.geo_of(LineStringField(dim = 3, srid = 32140)) === Symbol("LINESTRINGZ:32140")
-    @test Juango.geo_spec(GeometryField(dim = 3))[1] === :GEOMETRYZ
+    @test JuangoGIS.geo_spec(f)[1] === :POINTZ && JuangoGIS.geo_dim(f) == 3 && JuangoGIS.geo_dim(PointField()) == 2
+    @test JuangoGIS.geo_of(LineStringField(dim = 3, srid = 32140)) === Symbol("LINESTRINGZ:32140")
+    @test JuangoGIS.geo_spec(GeometryField(dim = 3))[1] === :GEOMETRYZ
     @test_throws ArgumentError PointField(dim = 4)
-    @test Juango.geometry_column_type(Juango.PostgresBackend(""), Juango.geo_of(f)) == "geometry(POINTZ, 4326)"
+    @test JuangoGIS.geometry_column_type(Juango.PostgresBackend(""), JuangoGIS.geo_of(f)) == "geometry(POINTZ, 4326)"
     # the alter of a column's dimension forces its values to it
     sql = Juango.alter_column_type_sql(Juango.PostgresBackend(""), "t", "pt", "geometry(POINTZ, 4326)")
     @test occursin("USING ST_Force3D(\"pt\")::geometry(POINTZ, 4326)", sql)
@@ -74,7 +75,7 @@ end
 
 @testset "GIS spatial reference systems: SpatialRefSys from its WKT (#308)" begin
     # test_spatialrefsys.py's test_get_units / test_ellipsoid / test_osr, on WKT as PostGIS stores it
-    wgs84 = Juango.SpatialRefSys(4326, "EPSG", 4326,
+    wgs84 = JuangoGIS.SpatialRefSys(4326, "EPSG", 4326,
         """GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]]""",
         "+proj=longlat +datum=WGS84 +no_defs")
     @test wgs84.name == "WGS 84" && wgs84.geographic && !wgs84.projected && wgs84.datum == "WGS_1984"
@@ -82,14 +83,14 @@ end
     @test isapprox(wgs84.semi_minor, 6356752.314245179; rtol = 1e-12) && wgs84.ellipsoid[1] == 6378137.0
     @test wgs84.units == (0.0174532925199433, "degree") && wgs84.angular_name == "degree" && wgs84.linear_units === nothing
     @test wgs84.wkt == wgs84.srtext && wgs84.proj4 == "+proj=longlat +datum=WGS84 +no_defs" && wgs84.auth_srid == 4326
-    tx = Juango.SpatialRefSys(2276, "EPSG", 2276,
+    tx = JuangoGIS.SpatialRefSys(2276, "EPSG", 2276,
         """PROJCS["NAD83 / Texas North Central (ftUS)",GEOGCS["NAD83",DATUM["North_American_Datum_1983",SPHEROID["GRS 1980",6378137,298.257222101,AUTHORITY["EPSG","7019"]],TOWGS84[0,0,0,0,0,0,0],AUTHORITY["EPSG","6269"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4269"]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["standard_parallel_1",33.98333333333333],UNIT["US survey foot",0.3048006096012192,AUTHORITY["EPSG","9003"]],AXIS["X",EAST],AXIS["Y",NORTH],AUTHORITY["EPSG","2276"]]""",
         "+proj=lcc +units=us-ft +no_defs")
     @test tx.projected && !tx.geographic && tx.name == "NAD83 / Texas North Central (ftUS)"
     @test tx.units == (0.3048006096012192, "US survey foot") && tx.linear_name == "US survey foot"
     @test tx.angular_units == 0.0174532925199433 && tx.spheroid == "GRS 1980" && tx.datum == "North_American_Datum_1983"
     @test :ellipsoid in propertynames(tx) && sprint(show, tx) == "SpatialRefSys(2276, \"NAD83 / Texas North Central (ftUS)\")"
-    @test Juango.parse_srs_wkt("") === nothing && Juango.SpatialRefSys(1, nothing, nothing, "", "").name === nothing
+    @test JuangoGIS.parse_srs_wkt("") === nothing && JuangoGIS.SpatialRefSys(1, nothing, nothing, "", "").name === nothing
 end
 
 if IS_POSTGRES

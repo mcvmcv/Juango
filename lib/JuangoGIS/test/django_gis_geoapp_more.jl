@@ -1,6 +1,6 @@
 # Django's gis_tests geoapp test_regress.py, test_expressions.py, test_indexes.py, test_serializers.py and test_feeds.py, and test_fields.py, ported
 # (#227), on PostGIS, with the models and fixture of django_gis_functions.jl.
-# julia --project=test test/django_gis_geoapp_more.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_geoapp_more.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Juango's Value has no output field: Django's `Value(p, GeometryField(srid=4326))` is the geometry itself, and
 # `Transform(p, 4326)` where Django's Value transforms it to the field's SRID. Not translated:
@@ -9,11 +9,12 @@
 # tests (Juango's geometries are 2D). The feeds are Juango Feeds with
 # item_geometry and geometry (Django's gis Feed's methods), on items of named tuples (no database). test_sitemaps
 # (KMLSitemap, KMZSitemap and the kml/kmz views, #309) is GeoSitemapTest below.
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 isdefined(Main, :DgfModels) || include("django_gis_functions.jl")
 
 module DgxModels
-using Juango, Juango.GIS
+using Juango, JuangoGIS
 import ..DgfModels
 @model struct PennsylvaniaCity <: DgfModels.City
     county::String = CharField(max_length = 30)
@@ -79,27 +80,33 @@ const DgxPennsylvaniaCity, DgxMultiFields, DgxTruth = DgxModels.PennsylvaniaCity
 end
 
 @testset "django gis_tests geoapp: test_kmz, GEOS kml (#309)" begin
-    # test_kmz: render_to_kmz with non-ASCII data, one entry doc.kml, deflated
-    name = "Åland Islands"
-    places = [Dict("name" => name, "description" => name, "kml" => "<Point><coordinates>5.0,23.0</coordinates></Point>")]
-    r = render_to_kmz("gis/kml/placemarks.kml", Dict("places" => places))
-    @test Juango.getheader(r, "Content-Type") == "application/vnd.google-earth.kmz"
-    z = Juango.unzip_entries(r.body)
-    @test collect(keys(z)) == ["doc.kml"] && occursin("<name>Åland Islands</name>", String(z["doc.kml"]))
-    @test r.body[9] == 0x08                                          # (compression method 8: deflate)
-    k = render_to_kml("gis/kml/placemarks.kml", Dict("places" => places))
-    @test Juango.getheader(k, "Content-Type") == "application/vnd.google-earth.kml+xml"
-    @test occursin("<kml xmlns=\"http://earth.google.com/kml/2.1\">", text(k)) && count("<Placemark>", text(k)) == 1
-    # GEOS's .kml
-    @test kml(Point(5, 23)) == "<Point><coordinates>5.0,23.0,0</coordinates></Point>"
-    @test kml(LineString([(0, 0), (1, 1)])) == "<LineString><coordinates>0.0,0.0,0 1.0,1.0,0</coordinates></LineString>"
-    @test kml(Polygon([[(0, 0), (0, 5), (5, 5), (5, 0)], [(1, 1), (1, 2), (2, 2), (2, 1)]])) ==
-        "<Polygon><outerBoundaryIs><LinearRing><coordinates>0.0,0.0,0 0.0,5.0,0 5.0,5.0,0 5.0,0.0,0 0.0,0.0,0</coordinates></LinearRing></outerBoundaryIs>" *
-        "<innerBoundaryIs><LinearRing><coordinates>1.0,1.0,0 1.0,2.0,0 2.0,2.0,0 2.0,1.0,0 1.0,1.0,0</coordinates></LinearRing></innerBoundaryIs></Polygon>"
-    @test kml(MultiPoint([(1, 2), (3, 4)])) == "<MultiGeometry><Point><coordinates>1.0,2.0,0</coordinates></Point><Point><coordinates>3.0,4.0,0</coordinates></Point></MultiGeometry>"
-    # KMLSitemap's sources: a 3-tuple or a model
-    @test_throws ArgumentError KMLSitemap([("a", "b")])
-    @test_throws ArgumentError KMLSitemap([42])
+    old_apps = settings.INSTALLED_APPS
+    configure!(INSTALLED_APPS = vcat(old_apps, ["juangogis"]))   # (its KML templates and ogrinspect)
+    try
+        # test_kmz: render_to_kmz with non-ASCII data, one entry doc.kml, deflated
+        name = "Åland Islands"
+        places = [Dict("name" => name, "description" => name, "kml" => "<Point><coordinates>5.0,23.0</coordinates></Point>")]
+        r = render_to_kmz("gis/kml/placemarks.kml", Dict("places" => places))
+        @test Juango.getheader(r, "Content-Type") == "application/vnd.google-earth.kmz"
+        z = Juango.unzip_entries(r.body)
+        @test collect(keys(z)) == ["doc.kml"] && occursin("<name>Åland Islands</name>", String(z["doc.kml"]))
+        @test r.body[9] == 0x08                                          # (compression method 8: deflate)
+        k = render_to_kml("gis/kml/placemarks.kml", Dict("places" => places))
+        @test Juango.getheader(k, "Content-Type") == "application/vnd.google-earth.kml+xml"
+        @test occursin("<kml xmlns=\"http://earth.google.com/kml/2.1\">", text(k)) && count("<Placemark>", text(k)) == 1
+        # GEOS's .kml
+        @test kml(Point(5, 23)) == "<Point><coordinates>5.0,23.0,0</coordinates></Point>"
+        @test kml(LineString([(0, 0), (1, 1)])) == "<LineString><coordinates>0.0,0.0,0 1.0,1.0,0</coordinates></LineString>"
+        @test kml(Polygon([[(0, 0), (0, 5), (5, 5), (5, 0)], [(1, 1), (1, 2), (2, 2), (2, 1)]])) ==
+            "<Polygon><outerBoundaryIs><LinearRing><coordinates>0.0,0.0,0 0.0,5.0,0 5.0,5.0,0 5.0,0.0,0 0.0,0.0,0</coordinates></LinearRing></outerBoundaryIs>" *
+            "<innerBoundaryIs><LinearRing><coordinates>1.0,1.0,0 1.0,2.0,0 2.0,2.0,0 2.0,1.0,0 1.0,1.0,0</coordinates></LinearRing></innerBoundaryIs></Polygon>"
+        @test kml(MultiPoint([(1, 2), (3, 4)])) == "<MultiGeometry><Point><coordinates>1.0,2.0,0</coordinates></Point><Point><coordinates>3.0,4.0,0</coordinates></Point></MultiGeometry>"
+        # KMLSitemap's sources: a 3-tuple or a model
+        @test_throws ArgumentError KMLSitemap([("a", "b")])
+        @test_throws ArgumentError KMLSitemap([42])
+    finally
+        configure!(INSTALLED_APPS = old_apps)
+    end
 end
 
 @testset "django gis_tests test_fields: GeometryFieldTests" begin
@@ -155,38 +162,44 @@ end
 end
 
 @testset "django gis_tests geoapp: GeoSitemapTest (#309)" begin
-  override_settings(FIXTURE_DIRS = [DGF_FIXTURES]) do
-    port_block() do
-        loaddata("geoapp_initial")
-        old = settings.ROOT_URLCONF
-        maps = Dict("kml" => KMLSitemap([DgfCity, DgfCountry]), "kmz" => KMZSitemap([DgfCity, DgfCountry]))
-        configure!(ROOT_URLCONF = vcat(old, [kml_urls()..., path("sitemaps/<str:section>.xml", Juango.sitemap_view(maps))]))
-        try
-            c = Client()
-            tags(x, tag) = [m[1] for m in eachmatch(Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>", "s"), x)]
-            for kml_type in ("kml", "kmz")                                  # test_geositemap_kml
-                x = text(get(c, "/sitemaps/$kml_type.xml"))
-                @test occursin("xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"", x)
-                urls = tags(x, "url")
-                @test length(urls) == 2 && all(u -> occursin(r"^<loc>[^<]*</loc>$", u), urls)
-                for u in urls
-                    kml_url = split(only(tags(u, "loc")), "http://testserver")[2]
-                    r = get(c, kml_url)
-                    @test r.status == 200
-                    doc = kml_type == "kml" ? text(r) : (z = Juango.unzip_entries(r.body); @test collect(keys(z)) == ["doc.kml"]; String(z["doc.kml"]))
-                    model = occursin("city", kml_url) ? DgfCity : DgfCountry
-                    @test count(objects(model)) == count("<Placemark>", doc) && occursin("<coordinates>", doc)
+    old_apps = settings.INSTALLED_APPS
+    configure!(INSTALLED_APPS = vcat(old_apps, ["juangogis"]))   # (its KML templates)
+    try
+      override_settings(FIXTURE_DIRS = [DGF_FIXTURES]) do
+        port_block() do
+            loaddata("geoapp_initial")
+            old = settings.ROOT_URLCONF
+            maps = Dict("kml" => KMLSitemap([DgfCity, DgfCountry]), "kmz" => KMZSitemap([DgfCity, DgfCountry]))
+            configure!(ROOT_URLCONF = vcat(old, [kml_urls()..., path("sitemaps/<str:section>.xml", Juango.sitemap_view(maps))]))
+            try
+                c = Client()
+                tags(x, tag) = [m[1] for m in eachmatch(Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>", "s"), x)]
+                for kml_type in ("kml", "kmz")                                  # test_geositemap_kml
+                    x = text(get(c, "/sitemaps/$kml_type.xml"))
+                    @test occursin("xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"", x)
+                    urls = tags(x, "url")
+                    @test length(urls) == 2 && all(u -> occursin(r"^<loc>[^<]*</loc>$", u), urls)
+                    for u in urls
+                        kml_url = split(only(tags(u, "loc")), "http://testserver")[2]
+                        r = get(c, kml_url)
+                        @test r.status == 200
+                        doc = kml_type == "kml" ? text(r) : (z = Juango.unzip_entries(r.body); @test collect(keys(z)) == ["doc.kml"]; String(z["doc.kml"]))
+                        model = occursin("city", kml_url) ? DgfCity : DgfCountry
+                        @test count(objects(model)) == count("<Placemark>", doc) && occursin("<coordinates>", doc)
+                    end
                 end
+                @test occursin("<name>Pueblo</name>", text(get(c, "/kml/geoapp/city/point.kml")))
+                @test get(c, "/kml/geoapp/nothing/point.kml").status == 404
+                @test get(c, "/kml/geoapp/city/name.kml").status == 404      # (not a geometry field)
+                @test get(c, "/kml/geoapp/city/nofield.kml").status == 404
+            finally
+                configure!(ROOT_URLCONF = old)
             end
-            @test occursin("<name>Pueblo</name>", text(get(c, "/kml/geoapp/city/point.kml")))
-            @test get(c, "/kml/geoapp/nothing/point.kml").status == 404
-            @test get(c, "/kml/geoapp/city/name.kml").status == 404      # (not a geometry field)
-            @test get(c, "/kml/geoapp/city/nofield.kml").status == 404
-        finally
-            configure!(ROOT_URLCONF = old)
         end
+      end
+    finally
+        configure!(INSTALLED_APPS = old_apps)
     end
-  end
 end
 
 @testset "django gis_tests geoapp: GeoExpressionsTests" begin
@@ -200,17 +213,17 @@ end
         # test_geometry_value_annotation_different_srid
         p2 = Point(1, 1; srid = 32140)
         q = first(annotate(cities; p = Transform(p2, 4326))).p
-        @test q.srid == 4326 && isapprox(q, Juango.transform_geometry(p2, 4326); atol = 1e-5)
+        @test q.srid == 4326 && isapprox(q, JuangoGIS.transform_geometry(p2, 4326); atol = 1e-5)
         # test_geography_value: a polygon's area on the spheroid
         poly = Polygon([(1, 1), (1, 2), (2, 2), (2, 1), (1, 1)])
         @test isapprox(first(annotate(cities; a = Area(poly))).a.sq_km, 12305.1; atol = 0.5)
         # test_update_from_other_field
         p1, p2 = Point(1, 1), Point(2, 2)
-        obj = create(DgfManyPointModel; name = "m", point1 = p1, point2 = p2, point3 = Juango.transform_geometry(p2, 3857))
+        obj = create(DgfManyPointModel; name = "m", point1 = p1, point2 = p2, point3 = JuangoGIS.transform_geometry(p2, 3857))
         update!(filter(objects(DgfManyPointModel); id = obj.id); point2 = F(:point1))
         @test (refresh!(obj); obj).point2 == p1
         update!(filter(objects(DgfManyPointModel); id = obj.id); point3 = F(:point1))
-        @test isapprox((refresh!(obj); obj).point3, Juango.transform_geometry(p1, 3857); atol = 0.1)
+        @test isapprox((refresh!(obj); obj).point3, JuangoGIS.transform_geometry(p1, 3857); atol = 0.1)
         # test_multiple_annotation
         houston = get(cities; name = "Houston")
         create(DgxMultiFields; name = "x", point = Point(1, 1), city = houston, poly = poly)

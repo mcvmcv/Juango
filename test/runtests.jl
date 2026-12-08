@@ -12,21 +12,21 @@ const FILES = [
     "django_templates", "django_migrations", "django_custom_migration_operations", "django_auth", "django_auth_backends", "django_guardian", "django_axes", "django_otp",
     "django_ratelimit", "django_taggit", "django_treebeard", "django_socialaccount", "django_generic_views", "django_shortcuts", "django_view_tests", "django_test_client",
     "django_test_client_regress", "django_flatpages", "django_sites", "django_signed_cookies", "django_context_processors", "django_introspection", "django_foreign_object", "django_admin2",
-    "django_middleware2", "django_cors", "django_fixtures_regress", "django_inspectdb", "django_urlpatterns_reverse", "django_script_prefix", "django_gis_raster", "django_gis_geoip2",
-    "django_gis_gdal_geom", "django_gis_gdal_envelope", "django_gis_gdal_srs", "services", "django_forms", "django_admin", "django_csrf", "django_sessions",
+    "django_middleware2", "django_cors", "django_fixtures_regress", "django_inspectdb", "django_urlpatterns_reverse", "django_script_prefix", "../lib/JuangoGIS/test/django_gis_raster", "../lib/JuangoGIS/test/django_gis_geoip2",
+    "../lib/JuangoGIS/test/django_gis_gdal_geom", "../lib/JuangoGIS/test/django_gis_gdal_envelope", "../lib/JuangoGIS/test/django_gis_gdal_srs", "services", "django_forms", "django_admin", "django_csrf", "django_sessions",
     "django_urls", "django_middleware", "django_httpwrappers", "django_pagination", "django_messages", "django_signing", "django_handlers", "django_i18n",
     "django_i18n_patterns", "django_i18n_formats", "django_orm6", "django_validation", "django_composite_pk", "django_modeladmin", "django_admin_inlines", "django_admin_widgets",
     "django_admin_views", "django_admin_registration", "django_generic_inline_admin", "django_admin_docs", "django_admin_checks", "django_user_commands", "django_model_meta", "django_file_uploads",
     "django_tasks", "django_template_backends", "django_db_utils", "django_dbshell", "django_shell", "django_admin_scripts", "django_bash_completion", "django_field_subclassing",
-    "django_field_deconstruction", "django_model_package", "django_migration_test_data_persistence", "django_queryset_pickle", "django_fixtures_model_package", "django_test_runner", "django_project_template", "django_gis_measure",
-    "django_gis_functions", "django_gis_geoapp", "django_gis_distapp", "django_gis_geogapp", "django_gis_relatedapp", "django_gis_migrations", "django_gis_forms", "django_gis_inspect_admin",
-    "django_gis_geos", "django_gis_geoapp_more", "django_gis_3d", "django_gis_ops", "django_gis_layermap", "templates", "forms", "django_orm",
+    "django_field_deconstruction", "django_model_package", "django_migration_test_data_persistence", "django_queryset_pickle", "django_fixtures_model_package", "django_test_runner", "django_project_template", "../lib/JuangoGIS/test/django_gis_measure",
+    "../lib/JuangoGIS/test/django_gis_functions", "../lib/JuangoGIS/test/django_gis_geoapp", "../lib/JuangoGIS/test/django_gis_distapp", "../lib/JuangoGIS/test/django_gis_geogapp", "../lib/JuangoGIS/test/django_gis_relatedapp", "../lib/JuangoGIS/test/django_gis_migrations", "../lib/JuangoGIS/test/django_gis_forms", "../lib/JuangoGIS/test/django_gis_inspect_admin",
+    "../lib/JuangoGIS/test/django_gis_geos", "../lib/JuangoGIS/test/django_gis_geoapp_more", "../lib/JuangoGIS/test/django_gis_3d", "../lib/JuangoGIS/test/django_gis_ops", "../lib/JuangoGIS/test/django_gis_layermap", "templates", "forms", "django_orm",
     "django_humanize", "django_validators", "django_mail", "django_cache", "django_sitemaps", "django_syndication", "django_decorators", "django_file_storage",
     "django_s3storage", "django_i18n_tools", "django_orm2", "django_orm3", "django_orm4", "django_orm7", "django_orm8", "django_forms2",
     "django_widgets", "django_test_utils", "django_check_framework", "django_settings_tests", "django_staticfiles", "django_requests", "django_logging", "django_invalid_models",
     "django_utils_html", "django_utils_text", "django_utils_timesince", "django_utils_dateparse", "django_utils_http", "django_utils_crypto", "django_utils_dateformat", "django_utils_encoding",
     "django_utils_safestring", "django_utils_lorem", "django_utils_csp", "django_utils_os", "django_utils_feedgenerator", "django_utils_decorators", "django_files", "django_test_exceptions",
-    "django_servers", "django_app_loading", "../lib/JuangoREST/test/django_restframework", "../lib/JuangoREST/test/typedapi", "django_history", "docx", "pdf"]
+    "django_servers", "django_app_loading", "../lib/JuangoREST/test/django_restframework", "../lib/JuangoREST/test/typedapi", "../lib/JuangoGIS/test/gis", "django_history", "docx", "pdf"]
 const JOBS = parse(Int, get(ENV, "JUANGO_TEST_JOBS", "3"))
 # browser tests of live.js (they need chromium and node): JUANGO_BROWSER_TESTS=1
 get(ENV, "JUANGO_BROWSER_TESTS", "") == "1" && push!(FILES, "browser")

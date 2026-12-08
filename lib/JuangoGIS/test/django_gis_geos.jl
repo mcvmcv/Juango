@@ -2,12 +2,13 @@
 # writing WKT, EWKT, WKB, HEXEWKB and GeoJSON; coordinates, points, extents, equality), with Django's geometries.json.
 # Juango's geometries are plain values; GEOS's operations (area, buffer, union, ...) are in django_gis_ops.jl, and
 # relate and transform are PostGIS's in queries (#308). No database needed.
-# julia --project=test test/django_gis_geos.jl   (see setup.jl)
+# julia --project=test lib/JuangoGIS/test/django_gis_geos.jl   (see setup.jl)
 #
 # 3D (Z) and measured (M) geometries since #308 (the testsets below). Not translated: curves, LinearRing (Juango's polygons hold their rings),
 # mutation and the mutable-list protocol, prepared geometries, pickling, KML/GML output (AsKML and AsGML are PostGIS's),
 # test_io's reader/writer objects (byte order and dimension options).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 const DGO_DATA = JSON.parse(read(joinpath(@__DIR__, "gis_fixtures", "geometries.json"), String))
 dgo_2d(xs) = [x for x in xs if !occursin(r"\b(Z|M|ZM)\b|\(\s*[-0-9.]+ [-0-9.]+ [-0-9.]+", x["wkt"]) && !startswith(x["wkt"], "LINEARRING")]
@@ -177,7 +178,7 @@ end
     @test LineString([(1, 1), (2, 2)]; m = [0, 1]) == parse_wkt("LINESTRING M (1 1 0, 2 2 1)")
     @test_throws ArgumentError LineString([(1, 1), (2, 2)]; m = [0])
     @test_throws ArgumentError parse_wkt("LINESTRING (1 1 0, 2 2)")
-    @test equals_identical(Juango.with_srid(Point(1, 2; m = 3), 3857), Point(1, 2; m = 3))
+    @test equals_identical(JuangoGIS.with_srid(Point(1, 2; m = 3), 3857), Point(1, 2; m = 3))
 end
 
 @testset "GIS input limits: nested GeometryCollections, WKB counts and containers (#308)" begin

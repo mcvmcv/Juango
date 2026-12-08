@@ -1,15 +1,16 @@
 # Django's gis_tests distapp tests, ported (#227): DistanceTest and DistanceFunctionsTests, on PostGIS: distance
 # lookups and the measurement functions on projected SRIDs (metres, US survey feet) and geodetic ones.
-# julia --project=test test/django_gis_distapp.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_distapp.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Juango's Distance, Area, GeoLength (Length) and Perimeter give Django's D and A (#306): metres for a geodetic
 # geometry, else shown in the SRID's unit (a US-survey-feet SRID's distances as D(survey_ft = ...)). Its dwithin on a geodetic
 # geometry field takes a number in degrees, as Django's, and a D in metres (Django refuses one, #307). Not translated: the tolerance parameter (Oracle's), MySQL's and
 # SpatiaLite's differences, test_distance_function_raw_result (no geodetic support is PostGIS's case too).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 module DgdModels
-using Juango, Juango.GIS
+using Juango, JuangoGIS
 @model struct SouthTexasCity
     name::String = CharField(max_length = 30)
     point = PointField(srid = 32140)

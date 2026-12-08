@@ -1,12 +1,13 @@
 # Django's gis_tests geoapp tests.py, ported (#227): GeoModelTest, SaveLoadTests, GeoLookupTest and GeoQuerySetTest,
 # on PostGIS (the functions are in django_gis_functions.jl, whose models and fixture this file uses).
-# julia --project=test test/django_gis_geoapp.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_geoapp.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Not translated: the proxy and multi-table inherited models (test_proxy, test_inherited_geofields: plain Juango
 # models, nothing GIS), test_gis_query_as_string, GeoLookupUnsafeTests (rasters and external CRS: Juango has no
 # rasters; its geometries are values, not strings handed to GDAL), the tolerance of Union (Oracle's), Oracle's and
 # MySQL's differences, test_non_concrete_field. Union is GeoUnion (Julia's Union).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 isdefined(Main, :DgfModels) || include("django_gis_functions.jl")
 
 if IS_POSTGRES
@@ -33,7 +34,7 @@ if IS_POSTGRES
         # test_geometryfield: any geometry in a GeometryField
         for gm in (Point(5, 23), LineString([(0, 0), (1, 1), (5, 5)]), Polygon([(0, 0), (0, 5), (5, 5), (5, 0)]),
                    MultiPolygon([Polygon([(0, 0), (0, 5), (5, 5), (5, 0)]), Polygon([(1, 1), (1, 2), (2, 2), (2, 1)])]))
-            f = create(DgfFeature; name = Juango.geom_type(gm), geom = gm)
+            f = create(DgfFeature; name = JuangoGIS.geom_type(gm), geom = gm)
             @test get(objects(DgfFeature); id = f.id).geom == gm
         end
         # test_raw_sql_query: a raw query's geometries come back as geometries
@@ -48,7 +49,7 @@ if IS_POSTGRES
         loaddata(path)
         @test sort([(x.name, x.point) for x in cities]; by = first) == before
         # test_empty_geometries: an empty geometry of each kind, saved and loaded
-        for gm in (Point(NaN, NaN), LineString(Juango.Coord[]), Polygon(Vector{Juango.Coord}[]), MultiPoint(Point[]),
+        for gm in (Point(NaN, NaN), LineString(JuangoGIS.Coord[]), Polygon(Vector{JuangoGIS.Coord}[]), MultiPoint(Point[]),
                    MultiLineString(LineString[]), MultiPolygon(Polygon[]), GeometryCollection([]))
             f = create(DgfFeature; name = "empty", geom = gm)
             g2 = get(objects(DgfFeature); id = f.id).geom

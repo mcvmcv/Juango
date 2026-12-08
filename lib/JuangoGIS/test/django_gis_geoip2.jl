@@ -1,12 +1,12 @@
 # Django's gis_tests/test_geoip2.py (GeoLite2Test, GeoIP2Test, DBIPLiteTest, ErrorTest), ported (#308). The databases in
 # gis_data/geoip2 are Django's (MaxMind's test databases, MIT; DB-IP's, CC BY 4.0: see their README.md).
-# julia --project=test test/django_gis_geoip2.jl   (no database needed)
+# julia --project=test lib/JuangoGIS/test/django_gis_geoip2.jl   (no database needed)
 #
 # Juango reads MaxMind DB files in plain Julia: `country(g, ip)` is Django's `g.country(ip)`, and so on. A query of the
-# wrong type is an ArgumentError (Python's TypeError); host names are resolved by `Juango.GEOIP_RESOLVER[]`, swapped here
+# wrong type is an ArgumentError (Python's TypeError); host names are resolved by `JuangoGIS.GEOIP_RESOLVER[]`, swapped here
 # as Django mocks socket.gethostbyname. Not translated: test_del (the file is read into memory, no handle stays open).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
-using Juango.GIS
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 using Sockets
 
 const GEOIP_DATA = joinpath(@__DIR__, "gis_data", "geoip2")
@@ -21,8 +21,8 @@ const GEOIP_EXPECTED_COUNTRY = Dict{String,Any}("continent_code" => "EU", "conti
 function geoip_class_tests(label, city_db, country_db, expected_city)
     @testset "django gis_tests test_geoip2: $label" begin
         override_settings(GEOIP_PATH = GEOIP_DATA, GEOIP_CITY = city_db, GEOIP_COUNTRY = country_db) do
-            old = Juango.GEOIP_RESOLVER[]
-            Juango.GEOIP_RESOLVER[] = host -> "2.125.160.216"             # (mock.patch("socket.gethostbyname"))
+            old = JuangoGIS.GEOIP_RESOLVER[]
+            JuangoGIS.GEOIP_RESOLVER[] = host -> "2.125.160.216"             # (mock.patch("socket.gethostbyname"))
             try
                 queries = ("sky.uk", "2.125.160.216", "::ffff:027d:a0d8", ip"2.125.160.216", ip"::ffff:027d:a0d8")
                 # test_init
@@ -31,9 +31,9 @@ function geoip_class_tests(label, city_db, country_db, expected_city)
                     @test g isa GeoIP2 && isfile(g.path)
                 end
                 # (#402) a pointer to a pointer (a cycle), a size past the end, an offset past the end: GeoIP2Exception
-                @test_throws GeoIP2Exception Juango.mmdb_decode(UInt8[0x20, 0x00], 1, 1)
-                @test_throws GeoIP2Exception Juango.mmdb_decode(UInt8[0xff, 0xff, 0xff, 0xff], 1, 1)
-                @test_throws GeoIP2Exception Juango.mmdb_decode(UInt8[0x27, 0xff], 1, 1)
+                @test_throws GeoIP2Exception JuangoGIS.mmdb_decode(UInt8[0x20, 0x00], 1, 1)
+                @test_throws GeoIP2Exception JuangoGIS.mmdb_decode(UInt8[0xff, 0xff, 0xff, 0xff], 1, 1)
+                @test_throws GeoIP2Exception JuangoGIS.mmdb_decode(UInt8[0x27, 0xff], 1, 1)
                 for bad in (23, "foo", 15.23)
                     @test_throws GeoIP2Exception GeoIP2(; cache = bad)
                     @test_throws (bad isa AbstractString ? GeoIP2Exception : ArgumentError) GeoIP2(bad; cache = 0)
@@ -76,7 +76,7 @@ function geoip_class_tests(label, city_db, country_db, expected_city)
                 m = geoip_metadata(g)
                 @test repr(g) == "<GeoIP2 [v$(m["binary_format_major_version"]).$(m["binary_format_minor_version"])] _path='$(g.path)'>"
             finally
-                Juango.GEOIP_RESOLVER[] = old
+                JuangoGIS.GEOIP_RESOLVER[] = old
             end
         end
     end
@@ -98,7 +98,7 @@ geoip_class_tests("DBIPLiteTest", "dbip-city-lite-test.mmdb", "dbip-country-lite
         @test e isa GeoIP2Exception && e.msg == "Unable to handle database edition: GeoLite2-ASN"
     end
     # (Juango's own) the ASN database read directly, an IPv6 address, a file that isn't a MaxMind DB
-    db = Juango.MMDB(joinpath(GEOIP_DATA, "GeoLite2-ASN-Test.mmdb"))
+    db = JuangoGIS.MMDB(joinpath(GEOIP_DATA, "GeoLite2-ASN-Test.mmdb"))
     @test db.metadata["database_type"] == "GeoLite2-ASN" && db.metadata["ip_version"] == 6
     g = GeoIP2(joinpath(GEOIP_DATA, "GeoLite2-City-Test.mmdb"))
     @test country_code(g, "2001:218::1") isa Union{Nothing,String}

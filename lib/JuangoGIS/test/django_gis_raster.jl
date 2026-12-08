@@ -1,6 +1,6 @@
 # Django's gis_tests rasterapp (RasterFieldTest, RasterFieldFormTest) and the in-memory parts of gdal_tests/test_raster.py
 # (GDALRasterTests, GDALBandTests), ported (#308): Raster values on every backend, RasterField on PostGIS.
-# julia --project=test test/django_gis_raster.jl   (RasterFieldTest needs JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_raster.jl   (RasterFieldTest needs JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Juango's rasters are in memory, in plain Julia (no GDAL), so:
 # - `band.data()` is `band_data(band)`, a height x width matrix (numpy's shape); `band.data(values, offset, size, shape)`
@@ -12,8 +12,8 @@
 # info), warp and transform (GDAL's; a raster saved to a RasterField in another SRID is transformed by PostGIS, as
 # test_implicit_raster_transformation checks), color_interp, test_lookup_invalid_band_lhs (a custom transform class),
 # test_geometry_lookup_falls_back_to_default_max_geom_collections (Juango's WKT parser has no such limit).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
-using Juango.GIS
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 const JSON = Juango.JSON
 
 const JSON_RASTER = """{
@@ -150,7 +150,7 @@ rowmajor(m) = vec(permutedims(m))
 end
 
 module DgrModels
-using Juango, Juango.GIS
+using Juango, JuangoGIS
 @model struct RasterModel
     rast = RasterField("A Verbose Raster Name"; null = true, srid = 4326, spatial_index = true, blank = true)
     rastprojected = RasterField("A Projected Raster Table"; srid = 3086, null = true, editable = true)

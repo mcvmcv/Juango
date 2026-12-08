@@ -8,7 +8,8 @@
 # Juango has no prepared geometries) with relate's DE-9IM matrix.
 # Validity and the rest (#308): test_valid_reason, test_make_valid, test_closed, test_line_merge, test_normalize, and
 # geometries.json's valid, num_geom and num_coords for multipolygons and ring for lines and polygons.
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 const DGOPS = JSON.parse(read(joinpath(@__DIR__, "gis_fixtures", "geometries.json"), String))
 dgops_close(p::Point, c; atol = 1e-9) = isapprox(p.x, c[1]; atol = atol) && isapprox(p.y, c[2]; atol = atol)
@@ -34,8 +35,8 @@ dgops_close(p::Point, c; atol = 1e-9) = isapprox(p.x, c[1]; atol = atol) && isap
     @test area(Polygon([(0, 0), (0, 1), (1, 1), (1, 0)])) == area(Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]))   # (either winding)
     # a collection's centroid is its highest dimension's
     @test dgops_close(centroid(GeometryCollection([sq, Point(100, 100), LineString([(50, 50), (60, 60)])])), (0.5, 0.5))
-    @test isempty(centroid(GeometryCollection(Juango.Geometry[])))
-    @test geom_dims(sq) == 2 && geom_dims(Point(1, 2)) == 0 && geom_dims(LineString([(0, 0), (1, 1)])) == 1 && geom_dims(GeometryCollection(Juango.Geometry[])) == -1
+    @test isempty(centroid(GeometryCollection(JuangoGIS.Geometry[])))
+    @test geom_dims(sq) == 2 && geom_dims(Point(1, 2)) == 0 && geom_dims(LineString([(0, 0), (1, 1)])) == 1 && geom_dims(GeometryCollection(JuangoGIS.Geometry[])) == -1
     @test geom_type(sq) == "POLYGON" && num_points(sq) == 5
     @test sq.srid == 4326 && sq.rings == sq.rings                                                    # (fields are still fields)
 end
@@ -67,7 +68,7 @@ end
     sq = Polygon([(0, 0), (0, 10), (10, 10), (10, 0)])
     @test distance(sq, Point(5, 5)) == 0.0 && distance(sq, Point(13, 14)) == 5.0 && distance(Point(5, 15), sq) == 5.0
     @test distance(sq, Polygon([(12, 0), (12, 10), (20, 10)])) == 2.0
-    @test_throws ArgumentError distance(Point(0, 0), LineString(Juango.Coord[], 4326))
+    @test_throws ArgumentError distance(Point(0, 0), LineString(JuangoGIS.Coord[], 4326))
     # intersects / disjoint
     @test intersects(sq, Point(5, 5)) && intersects(sq, Point(10, 5)) && !intersects(sq, Point(11, 5)) && disjoint(sq, Point(11, 5))
     @test intersects(LineString([(-1, 5), (11, 5)]), sq) && intersects(LineString([(0, 0), (2, 2)]), LineString([(0, 2), (2, 0)]))
@@ -107,7 +108,7 @@ end
     # (#400) in metres, at UTM's magnitudes: a point computed on a diagonal edge is on it
     a, b = (500000.123, 4649776.224), (500777.701, 4650333.909)
     m = ((a[1] + b[1]) / 2, (a[2] + b[2]) / 2)
-    @test Juango.on_segment(m, a, b) && !Juango.on_segment((m[1] + 0.01, m[2]), a, b)
+    @test JuangoGIS.on_segment(m, a, b) && !JuangoGIS.on_segment((m[1] + 0.01, m[2]), a, b)
     # (#405) PostGIS's EWKT for measured geometries (ST_AsEWKT): POINTM, LINESTRINGM
     p = parse_wkt("SRID=3857;POINTM(1 2 3)")
     @test p.srid == 3857 && p.x == 1 && p.m == 3 && p.z === nothing
@@ -336,7 +337,7 @@ end
     for w in ("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (2 2, 8 2, 8 8, 2 8, 2 2))", "POLYGON((0 0, 10 0, 10 10, 9 10, 9 1, 1 1, 1 10, 0 10, 0 0))",
               "MULTIPOLYGON(((0 0, 1 0, 1 1, 0 1, 0 0)), ((5 5, 9 5, 9 9, 5 9, 5 5)))")
         g = P(w)
-        @test Juango.locate((point_on_surface(g).x, point_on_surface(g).y), g isa Polygon ? g : g.geoms[2]) === :inside
+        @test JuangoGIS.locate((point_on_surface(g).x, point_on_surface(g).y), g isa Polygon ? g : g.geoms[2]) === :inside
     end
     @test point_on_surface(P("LINESTRING(0 0, 5 0, 10 0)")) == Point(5, 0) && point_on_surface(P("MULTIPOINT(0 0, 4 0, 10 0)")) == Point(4, 0)
 end

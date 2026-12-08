@@ -1387,7 +1387,7 @@ function ogrinspect(source, model_name::AbstractString; layer_key = 1, srid = no
     call(t, args) = t * "(" * join(args, ", ") * ")"
     lines = String[]
     if imports
-        push!(lines, "# This is an auto-generated Juango model module created by ogrinspect.", "using Juango", "using Juango.GIS", "")
+        push!(lines, "# This is an auto-generated Juango model module created by ogrinspect.", "using Juango", "using JuangoGIS", "")
     end
     push!(lines, "@model struct $model_name")
     for f in l.fields

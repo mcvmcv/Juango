@@ -1,11 +1,12 @@
 # Django's gis_tests gis_migrations tests, ported (#227): OperationTests and MigrateTests, on PostGIS: geometry columns
 # added, removed and altered by migrations, with their spatial (GiST) indexes; makemigrations and migrate of GIS models.
-# julia --project=test test/django_gis_migrations.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_migrations.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Juango's operations work on tables and columns (`AddField("gis_neighborhood", Column(...))`) where Django's work on
 # models and fields. Not translated: MySQL's spatial-index rules and the NoRasterSupportTests (a raster column on
 # SQLite or MySQL is an ImproperlyConfigured error, checked in django_gis_raster.jl's terms by the column type). GeometryColumns is Juango's geometry_columns(); the view is also read directly here.
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 if IS_POSTGRES
 const DGM = Juango.Migrations

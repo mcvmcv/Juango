@@ -1,13 +1,13 @@
 # Django's gis_tests/gdal_tests/test_srs.py (SpatialRefTest), ported (#322). EPSG codes other than 4326, 4322, 4267
 # and 4269 come from PostGIS's spatial_ref_sys, so those checks run on PostgreSQL only.
-# julia --project=test test/django_gis_gdal_srs.jl
+# julia --project=test lib/JuangoGIS/test/django_gis_gdal_srs.jl
 #
 # SpatialReference's attributes are fields; `srs[...]` is attr_value; SRSException and GDALException are SRSException
 # and DataSourceError, Python's TypeError/ValueError an ArgumentError. Mutation (import_wkt, srs assignment) has no
 # counterpart: to_esri/from_esri return new references. Not translated: test_axis_order (transforms are PostGIS's,
 # which keeps x as longitude), and the xml output (GDAL 3.9 dropped it too).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
-using Juango.GIS
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 const SRS_LIST = [
     (wkt = """GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],TOWGS84[0,0,0,0,0,0,0],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AXIS["Latitude",NORTH],AXIS["Longitude",EAST],AUTHORITY["EPSG","4326"]]""",
@@ -85,7 +85,7 @@ const SRS_WELL_KNOWN = [
     @test s1["FOOBAR"] === nothing
     # test_unicode
     wkt = """PROJCS["DHDN / Soldner 39 Langschoß",GEOGCS["DHDN",DATUM["Deutsches_Hauptdreiecksnetz",SPHEROID["Bessel 1841",6377397.155,299.1528128,AUTHORITY["EPSG","7004"]],AUTHORITY["EPSG","6314"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4314"]],PROJECTION["Cassini_Soldner"],PARAMETER["latitude_of_origin",50.66738711],PARAMETER["central_meridian",6.28935703],PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["X",NORTH],AXIS["Y",EAST],AUTHORITY["mj10777.de","187939"]]"""
-    for srs in (SpatialReference(wkt), Juango.clone(SpatialReference(wkt)))
+    for srs in (SpatialReference(wkt), JuangoGIS.clone(SpatialReference(wkt)))
         @test srs.name == "DHDN / Soldner 39 Langschoß" && srs.wkt == wkt && occursin("Langschoß", srs.pretty_wkt) && srs.srid === nothing
     end
     # test_axis_order_invalid has no counterpart (no axis_order keyword); test_esri

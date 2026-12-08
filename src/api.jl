@@ -7,7 +7,6 @@
 # export their names:
 #
 #     using Juango.Testing      # Client, RequestFactory, assertions, override_settings, outbox ...
-#     using Juango.GIS          # geometry fields and types, distances, GeoJSON and WKT
 #     using Juango.Postgres     # hstore, citext, full-text search, trigrams, exclusion constraints
 #     using Juango.Functions    # Greatest, Replace, LPad, Round, Sqrt, StdDev, StringAgg ... (Django's db.models.functions)
 #
@@ -214,7 +213,7 @@ public colorize, termcolor_style, parse_color_setting, PALETTES, Style, make_sty
        remove_stale_contenttypes, installed_apps, is_installed, get_app, model_label, model_label_lower, get_field, get_fields, RelatedObject, related_objects, app_models, static_dirs, default_settings,
        startproject, startapp, collectstatic, register_command!, slugify, sanitize_file_name, arg, exclusive_group, cmd_stdout, cmd_stderr
 
-# --- Juango.Testing, Juango.GIS, Juango.Postgres ----------------------------------------------------
+# --- Juango.Testing, Juango.Postgres ----------------------------------------------------
 
 """
 `using Juango.Environ` for settings from the environment and .env files (django-environ):
@@ -258,55 +257,6 @@ export Lower, Upper, Length, Coalesce, Concat, Cast, Now, Greatest, Least, NullI
     StatAggregate, Corr, CovarPop, RegrAvgX, RegrAvgY, RegrCount, RegrIntercept, RegrR2, RegrSlope, RegrSXX, RegrSXY, RegrSYY, SQLFunction
 end
 
-module GIS
-using ..Juango: GeometryField, PointField, LineStringField, PolygonField, MultiPointField,
-    MultiLineStringField, MultiPolygonField, GeometryCollectionField, Point, LineString, Polygon, MultiPoint, MultiLineString,
-    MultiPolygon, GeometryCollection, D, A, unit_attname, Distance, Area, GeoLength, AsGeoJSON, geojson, from_geojson, wkt, ewkt, parse_wkt, parse_wkb,
-    coords, num_points, extent, wkb, ewkb, hexwkb, hexewkb, parse_geometry, GeoFunc, AsGML, AsKML, AsSVG, AsWKB, AsWKT, Azimuth, BoundingCircle, Centroid, ClosestPoint,
-    Difference, Envelope, ForcePolygonCW, FromWKB, FromWKT, GeoHash, GeometryDistance, GeometryType, Intersection, IsEmpty,
-    IsValid, LineLocatePoint, MakeValid, MemSize, NumDimensions, NumGeometries, NumPoints, Perimeter, PointOnSurface,
-    Rotate, Scale, SnapToGrid, SymDifference, Transform, Translate, GeoUnion, Extent, Collect, MakeLine,
-    kml, compress_kml, render_to_kml, render_to_kmz, kml_view, kmz_view, kml_urls, KMLSitemap, KMZSitemap,
-    GeoIP2, GeoIP2Exception, AddressNotFoundError, country, country_code, country_name, city, lat_lon, lon_lat, geos, geoip_metadata,
-    is_valid, valid_reason, make_valid, is_simple, is_ring, is_closed, num_geom, num_coords, line_merge, normalize_geom, point_on_surface,
-    CircularString, CompoundCurve, CurvePolygon, MultiCurve, MultiSurface, has_curve, get_linear_geometry, get_curve_geometry,
-    OGREnvelope, ll, ur, expand_to_include!, Driver, driver_count,
-    SpatialReference, SRSException, CoordTransform, auth_name, auth_code, to_esri, from_esri,
-    OGRGeomType, ogr_geom_type, ogr_wkt, ogr_ewkt, ogr_wkb, to_multi, from_bbox, gml, from_gml, geojson_check_crs,
-    hasz, hasm, equals_identical, SpatialRefSys, spatial_ref_sys, geometry_columns, area, geom_length, geom_dims, geom_type, centroid, envelope, convex_hull, boundary, intersects, disjoint,
-    within, distance, simplify, interpolate, interpolate_normalized, project, project_normalized,
-    intersection, difference, sym_difference, unary_union, equals, buffer, buffer_with_style,
-    relate, relate_pattern, touches, crosses, overlaps, covers, covered_by,
-    DataSource, DataSourceError, Layer, Feature, OGRFieldDef, field_names, field_types, get_fields, get_geoms, set_spatial_filter!, ogr_field,
-    identify_srid, LayerMapping, LayerMapError, LayerMappingError, InvalidString, InvalidDecimal, InvalidInteger, MissingForeignKey,
-    ogrinspect, ogrinspect_mapping,
-    Raster, RasterBand, RasterXY, RasterError, RasterField, geotransform, set_geotransform!, band_data, band_data!, band_statistics,
-    from_pgraster, to_pgraster, hexpgraster
-export GeometryField, PointField, LineStringField, PolygonField, MultiPointField,
-    MultiLineStringField, MultiPolygonField, GeometryCollectionField, Point, LineString, Polygon, MultiPoint, MultiLineString,
-    MultiPolygon, GeometryCollection, D, A, unit_attname, Distance, Area, GeoLength, AsGeoJSON, geojson, from_geojson, wkt, ewkt, parse_wkt, parse_wkb,
-    coords, num_points, extent, wkb, ewkb, hexwkb, hexewkb, parse_geometry, GeoFunc, AsGML, AsKML, AsSVG, AsWKB, AsWKT, Azimuth, BoundingCircle, Centroid, ClosestPoint,
-    Difference, Envelope, ForcePolygonCW, FromWKB, FromWKT, GeoHash, GeometryDistance, GeometryType, Intersection, IsEmpty,
-    IsValid, LineLocatePoint, MakeValid, MemSize, NumDimensions, NumGeometries, NumPoints, Perimeter, PointOnSurface,
-    Rotate, Scale, SnapToGrid, SymDifference, Transform, Translate, GeoUnion, Extent, Collect, MakeLine,
-    kml, compress_kml, render_to_kml, render_to_kmz, kml_view, kmz_view, kml_urls, KMLSitemap, KMZSitemap,
-    GeoIP2, GeoIP2Exception, AddressNotFoundError, country, country_code, country_name, city, lat_lon, lon_lat, geos, geoip_metadata,
-    is_valid, valid_reason, make_valid, is_simple, is_ring, is_closed, num_geom, num_coords, line_merge, normalize_geom, point_on_surface,
-    CircularString, CompoundCurve, CurvePolygon, MultiCurve, MultiSurface, has_curve, get_linear_geometry, get_curve_geometry,
-    OGREnvelope, ll, ur, expand_to_include!, Driver, driver_count,
-    SpatialReference, SRSException, CoordTransform, auth_name, auth_code, to_esri, from_esri,
-    OGRGeomType, ogr_geom_type, ogr_wkt, ogr_ewkt, ogr_wkb, to_multi, from_bbox, gml, from_gml, geojson_check_crs,
-    hasz, hasm, equals_identical, SpatialRefSys, spatial_ref_sys, geometry_columns, area, geom_length, geom_dims, geom_type, centroid, envelope, convex_hull, boundary, intersects, disjoint,
-    within, distance, simplify, interpolate, interpolate_normalized, project, project_normalized,
-    intersection, difference, sym_difference, unary_union, equals, buffer, buffer_with_style,
-    relate, relate_pattern, touches, crosses, overlaps, covers, covered_by,
-    DataSource, DataSourceError, Layer, Feature, OGRFieldDef, field_names, field_types, get_fields, get_geoms, set_spatial_filter!, ogr_field,
-    identify_srid, LayerMapping, LayerMapError, LayerMappingError, InvalidString, InvalidDecimal, InvalidInteger, MissingForeignKey,
-    ogrinspect, ogrinspect_mapping,
-    Raster, RasterBand, RasterXY, RasterError, RasterField, geotransform, set_geotransform!, band_data, band_data!, band_statistics,
-    from_pgraster, to_pgraster, hexpgraster
-end
-
 module Postgres
 using ..Juango: HStoreField, OpClass, RangeOperators, RangeBoundary, CICharField, SearchVector, SearchQuery, SearchRank, SearchHeadline, SearchConfig, SearchVectorField, Lexeme, quote_lexeme, TrigramSimilarity,
     TrigramWordSimilarity, TrigramStrictWordSimilarity, TrigramDistance, TrigramWordDistance, TrigramStrictWordDistance, TransactionNow, RandomUUID, Unaccent,
@@ -316,4 +266,4 @@ export HStoreField, OpClass, RangeOperators, RangeBoundary, CICharField, SearchV
     ExclusionConstraint, GinIndex, GistIndex, BrinIndex, SpGistIndex, HashIndex, BloomIndex, BTreeIndex
 end
 
-public Testing, GIS, Postgres, Functions, Migrations
+public Testing, Postgres, Functions, Migrations

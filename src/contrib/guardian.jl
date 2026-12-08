@@ -34,7 +34,7 @@ end
     Meta(table = "juango_guardian_groupobjectpermission", app_label = "guardian", unique_together = [(:group, :permission, :object_pk)],
          verbose_name = "group object permission", verbose_name_plural = "group object permissions")
 end
-# (no getproperty methods for content_object: a new getproperty method can make Juango slow to load, see gis_ops.jl)
+# (no getproperty methods for content_object: a new getproperty method can make Juango slow to load, see JuangoGIS's gis_ops.jl)
 Base.show(io::IO, p::UserObjectPermission) = print(io, obj_perm_repr(p), " | ", p.user, " | ", p.permission.codename)
 Base.show(io::IO, p::GroupObjectPermission) = print(io, obj_perm_repr(p), " | ", p.group, " | ", p.permission.codename)
 obj_perm_repr(p) = (o = obj_perm_object(p); o === nothing ? "$(p.content_type.model) $(p.object_pk) (deleted)" : string(o))

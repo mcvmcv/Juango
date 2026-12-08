@@ -84,19 +84,19 @@ abstract type ConvertedExpression <: Expression end
 function convert_result end
 "A converted expression's value for model `T` (a GIS measurement's unit depends on its field)."
 convert_result(e, v, @nospecialize(T)) = convert_result(e, v)
-"A GIS measurement through a generic function (Length of a geometry field), or nothing (gis.jl)."
+"A GIS measurement through a generic function (Length of a geometry field), or nothing (JuangoGIS)."
 geometry_measure_result(@nospecialize(T), e, v) = nothing
-"Whether an expression gives a GIS measure (gis.jl)."
+"Whether an expression gives a GIS measure (JuangoGIS)."
 is_measure(e) = false
-"The SQL of `Length(:path)` of a geometry field (gis.jl)."
+"The SQL of `Length(:path)` of a geometry field (JuangoGIS)."
 function geometry_length_sql end
-"An update's expression for a geometry field, in the field's SRID (gis.jl: ST_Transform when its SRID differs)."
+"An update's expression for a geometry field, in the field's SRID (JuangoGIS: ST_Transform when its SRID differs)."
 function geometry_expr_sql end
-"An annotated `Value`'s result when its value says how to read it (gis.jl: a geometry), else nothing."
+"An annotated `Value`'s result when its value says how to read it (JuangoGIS: a geometry), else nothing."
 value_result(x, v) = nothing
-"A GIS aggregate's argument SQL (gis.jl: a geography field cast to geometry, as Django's)."
+"A GIS aggregate's argument SQL (JuangoGIS: a geography field cast to geometry, as Django's)."
 function gis_aggregate_arg end
-"A GIS aggregate's value (`Extent`'s box, `Collect`'s geometry; gis.jl)."
+"A GIS aggregate's value (`Extent`'s box, `Collect`'s geometry; JuangoGIS)."
 function gis_aggregate_value end
 "Lower-case text."
 Lower(x) = Func(:lower, [ref(x)])

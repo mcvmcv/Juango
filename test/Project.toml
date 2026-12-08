@@ -1,6 +1,7 @@
 [deps]
 Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
 Juango = "05cba04f-b8df-4159-83db-d292e8d0197f"
+JuangoGIS = "8272a37a-ee49-4e0f-9659-403e91ee71ea"
 JuangoREST = "58705131-df80-4a16-bbf6-9b429fe1652f"
 Mustache = "ffc61752-8dc7-55ee-8c37-f3e9cdd09e70"
 MySQL = "39abe10b-433b-5dbd-92d4-e302a9df00cd"
@@ -8,6 +9,7 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [sources]
 Juango = {path = ".."}
+JuangoGIS = {path = "../lib/JuangoGIS"}
 JuangoREST = {path = "../lib/JuangoREST"}
 
 [compat]

@@ -1,7 +1,7 @@
 # Django's gis_tests layermap/tests.py (LayerMapTest), gdal_tests/test_ds.py (DataSourceTest) and the ogrinspect
 # tests of inspectapp/tests.py, ported (#308). The data files in gis_data/ are Django's (tests/gis_tests/data), but
 # gpkg/poly_golden.gpkg, GDAL's (autotest/ogr/data/gpkg, MIT).
-# julia --project=test test/django_gis_layermap.jl   (LayerMapTest needs JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_layermap.jl   (LayerMapTest needs JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Juango reads shapefiles, GeoJSON, CSV, VRT, GeoPackages, KML and GML in plain Julia rather than through GDAL, so:
 # - layers and features are indexed from 1 (Julia's arrays); `feat.fid` is OGR's, from 0. `feat["Name"]` is the
@@ -11,8 +11,8 @@
 #   (GDALException). `fid_range` takes Python's slice as a tuple, `(3, 5)`, or a 1-based range.
 # Not translated: test03c_layer_references (no C objects to keep alive), get_geoms(geos=True)
 # (one kind of geometry), test_time_field (ogrinspect of a database through OGR) and LayerMapRouterTest (one database).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
-using Juango.GIS
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 using Dates
 
 const LM_DATA = joinpath(@__DIR__, "gis_data")
@@ -142,12 +142,12 @@ const LM_DS_LIST = [
     @test identify_srid("""GEOGCS["Unknown",DATUM["D_Unknown",SPHEROID["Unknown",6378137,298]],PRIMEM["Greenwich",0],UNIT["Degree",0.0174]]""") === nothing
     # (#397) rings by orientation: clockwise outer, counterclockwise holes; a square touching another at a corner is a polygon
     # of its own, not a hole (its first vertex is on the other's boundary)
-    A = Juango.Coord[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]          # clockwise
-    B = Juango.Coord[(0.0, 0.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (0.0, 0.0)]      # clockwise, touching A at (0, 0)
-    H = Juango.Coord[(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75), (0.25, 0.25)]  # counterclockwise, in A
-    g = Juango.shp_polygons([A, B], nothing, 0)
+    A = JuangoGIS.Coord[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]          # clockwise
+    B = JuangoGIS.Coord[(0.0, 0.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (0.0, 0.0)]      # clockwise, touching A at (0, 0)
+    H = JuangoGIS.Coord[(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75), (0.25, 0.25)]  # counterclockwise, in A
+    g = JuangoGIS.shp_polygons([A, B], nothing, 0)
     @test g isa MultiPolygon && length(g.geoms) == 2
-    g = Juango.shp_polygons([A, H, B], nothing, 0)
+    g = JuangoGIS.shp_polygons([A, H, B], nothing, 0)
     @test g isa MultiPolygon && length(g.geoms) == 2 && length(g.geoms[1].rings) == 2
     # (#404) a datum's whole name (HARN isn't NAD83), and UTM zones that exist
     @test identify_srid("""GEOGCS["GCS_North_American_1983_HARN",DATUM["D_North_American_1983_HARN",SPHEROID["GRS_1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]]""") == 4152
@@ -271,7 +271,7 @@ const LM_DS_LIST = [
           </Folder>
         </Document></kml>"""
         write(joinpath(dir, "trip.kml"), doc)
-        for path in (joinpath(dir, "trip.kml"), (p = joinpath(dir, "trip.kmz"); write(p, Juango.compress_kml(doc)); p))
+        for path in (joinpath(dir, "trip.kml"), (p = joinpath(dir, "trip.kmz"); write(p, JuangoGIS.compress_kml(doc)); p))
             k = DataSource(path)
             @test k.driver == "KML" && [l.name for l in k] == ["Trip", "Routes", "Areas"]
             @test all(l -> field_names(l) == ["Name", "Description"] && field_types(l) == [:OFTString, :OFTString] && l.srid == 4326, k)
@@ -282,7 +282,7 @@ const LM_DS_LIST = [
             @test r.geom_type == "UNKNOWN" && !r.hasz && [f.fid for f in r] == [0, 1] && r[1]["Description"] == ""
             @test r[1].geom == LineString([(0, 0), (1, 1), (2, 0)]) && r[2].geom == MultiLineString([[(0, 0), (1, 1)], [(2, 2), (3, 3)]])
             a = k["Areas"]                                          # (kml() writes 2D points with a 0 height: Z = 0)
-            @test hasz(a[1].geom) && Juango.drop_z(a[1].geom) == poly && a[2].geom === nothing && a[3]["Name"] == "" && geom_type(a[3].geom) == "GEOMETRYCOLLECTION"
+            @test hasz(a[1].geom) && JuangoGIS.drop_z(a[1].geom) == poly && a[2].geom === nothing && a[3]["Name"] == "" && geom_type(a[3].geom) == "GEOMETRYCOLLECTION"
         end
         write(joinpath(dir, "bad.kml"), "<gpx></gpx>")
         @test_throws DataSourceError DataSource(joinpath(dir, "bad.kml"))
@@ -327,50 +327,56 @@ const LM_DS_LIST = [
 end
 
 @testset "django gis_tests inspectapp: OGRInspectTest" begin
-    expected(model, fields) = join(["# This is an auto-generated Juango model module created by ogrinspect.", "using Juango", "using Juango.GIS", "",
-                                    "@model struct $model", ["    " * f for f in fields]..., "end"], "\n")
-    # test_poly
-    @test ogrinspect(lm_file("test_poly"), "MyModel") ==
-          expected("MyModel", ["float = FloatField()", "int = BigIntegerField()", "str = CharField(max_length = 80)", "geom = PolygonField()"])
-    # test_poly_multi (the 2.5D gas lines: their srid only where PostGIS can match the .prj, as GDAL's database does;
-    # checked in LayerMapTest, once PostGIS is set up)
-    @test occursin("geom = MultiPolygonField()", ogrinspect(lm_file("test_poly"), "MyModel"; multi_geom = true))
-    @test occursin(r"geom = MultiLineStringField\(srid = (31253|-1)\)", ogrinspect(joinpath(LM_DATA, "gas_lines", "gas_leitung.shp"), "MyModel"; multi_geom = true))
-    # test_date_field
-    @test ogrinspect(lm_file("cities"), "City") ==
-          expected("City", ["name = CharField(max_length = 80)", "population = BigIntegerField()", "density = FloatField()",
-                            "created = DateField()", "geom = PointField()"])
-    # (Juango's own) the options: decimal, null, blank, srid, name_field, imports; no .prj (srid = -1)
-    m = ogrinspect(lm_file("cities"), "City"; decimal = ["Density"], null = true, blank = ["Name"], srid = 4269, name_field = "Name", imports = false)
-    @test startswith(m, "@model struct City\n")
-    @test occursin("    name = CharField(max_length = 80, null = true, blank = true)\n", m)
-    @test occursin("    density = DecimalField(max_digits = 24, decimal_places = 15, null = true)\n", m)
-    @test occursin("    geom = PointField(srid = 4269, null = true)\nend\n\nBase.show(io::IO, x::City) = print(io, x.name)", m)
-    @test occursin("geom = PolygonField(srid = -1)", ogrinspect(lm_file("counties"), "County"))
-    @test Juango.ogr_model_field_name("end") == "end_field" && Juango.ogr_model_field_name("Area_") == "area_field" &&
-          Juango.ogr_model_field_name("2nd name") == "f_2nd_name"
-    # test_management_command, test_mapping_option
-    function command_output(args)
-        f = tempname()
-        open(io -> redirect_stdout(() -> Juango.execute_from_command_line(args), io), f, "w")
-        read(f, String)
-    end
-    @test occursin("@model struct City\n", command_output(["ogrinspect", lm_file("cities"), "City"]))
-    out = command_output(["ogrinspect", lm_file("cities"), "--mapping", "City"])
-    @test occursin("""    geom = PointField()
+    old_apps = settings.INSTALLED_APPS
+    configure!(INSTALLED_APPS = vcat(old_apps, ["juangogis"]))   # (its KML templates and ogrinspect)
+    try
+        expected(model, fields) = join(["# This is an auto-generated Juango model module created by ogrinspect.", "using Juango", "using JuangoGIS", "",
+                                        "@model struct $model", ["    " * f for f in fields]..., "end"], "\n")
+        # test_poly
+        @test ogrinspect(lm_file("test_poly"), "MyModel") ==
+              expected("MyModel", ["float = FloatField()", "int = BigIntegerField()", "str = CharField(max_length = 80)", "geom = PolygonField()"])
+        # test_poly_multi (the 2.5D gas lines: their srid only where PostGIS can match the .prj, as GDAL's database does;
+        # checked in LayerMapTest, once PostGIS is set up)
+        @test occursin("geom = MultiPolygonField()", ogrinspect(lm_file("test_poly"), "MyModel"; multi_geom = true))
+        @test occursin(r"geom = MultiLineStringField\(srid = (31253|-1)\)", ogrinspect(joinpath(LM_DATA, "gas_lines", "gas_leitung.shp"), "MyModel"; multi_geom = true))
+        # test_date_field
+        @test ogrinspect(lm_file("cities"), "City") ==
+              expected("City", ["name = CharField(max_length = 80)", "population = BigIntegerField()", "density = FloatField()",
+                                "created = DateField()", "geom = PointField()"])
+        # (Juango's own) the options: decimal, null, blank, srid, name_field, imports; no .prj (srid = -1)
+        m = ogrinspect(lm_file("cities"), "City"; decimal = ["Density"], null = true, blank = ["Name"], srid = 4269, name_field = "Name", imports = false)
+        @test startswith(m, "@model struct City\n")
+        @test occursin("    name = CharField(max_length = 80, null = true, blank = true)\n", m)
+        @test occursin("    density = DecimalField(max_digits = 24, decimal_places = 15, null = true)\n", m)
+        @test occursin("    geom = PointField(srid = 4269, null = true)\nend\n\nBase.show(io::IO, x::City) = print(io, x.name)", m)
+        @test occursin("geom = PolygonField(srid = -1)", ogrinspect(lm_file("counties"), "County"))
+        @test JuangoGIS.ogr_model_field_name("end") == "end_field" && JuangoGIS.ogr_model_field_name("Area_") == "area_field" &&
+              JuangoGIS.ogr_model_field_name("2nd name") == "f_2nd_name"
+        # test_management_command, test_mapping_option
+        function command_output(args)
+            f = tempname()
+            open(io -> redirect_stdout(() -> Juango.execute_from_command_line(args), io), f, "w")
+            read(f, String)
         end
+        @test occursin("@model struct City\n", command_output(["ogrinspect", lm_file("cities"), "City"]))
+        out = command_output(["ogrinspect", lm_file("cities"), "--mapping", "City"])
+        @test occursin("""    geom = PointField()
+            end
 
 
-        # Auto-generated LayerMapping mapping for the City model
-        city_mapping = Dict(
-            "name" => "Name",
-            "population" => "Population",
-            "density" => "Density",
-            "created" => "Created",
-            "geom" => "POINT",
-        )
-        """, out)
-    @test ogrinspect_mapping(lm_file("counties"); multi_geom = true) == ["name" => "Name", "state" => "State", "geom" => "MULTIPOLYGON"]
+            # Auto-generated LayerMapping mapping for the City model
+            city_mapping = Dict(
+                "name" => "Name",
+                "population" => "Population",
+                "density" => "Density",
+                "created" => "Created",
+                "geom" => "POINT",
+            )
+            """, out)
+        @test ogrinspect_mapping(lm_file("counties"); multi_geom = true) == ["name" => "Name", "state" => "State", "geom" => "MULTIPOLYGON"]
+    finally
+        configure!(INSTALLED_APPS = old_apps)
+    end
 end
 
 if IS_POSTGRES

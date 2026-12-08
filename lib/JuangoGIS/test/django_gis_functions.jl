@@ -1,15 +1,16 @@
 # Django's gis_tests geoapp test_functions, ported (#227): GISFunctionsTests, on PostGIS. Django's tests check the
 # database's results against GEOS on the Python side (`c.mpoly.difference(geom).equals(c.diff)`): Juango's set
 # operations are in plain Julia (#308), and the other checks ask PostGIS (`dgf_sql`) or compare coordinates.
-# julia --project=test test/django_gis_functions.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_functions.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Not translated: test_make_valid_output_field (Juango's expressions have no output_field objects: a GIS function's
 # geometries come back as geometries), test_num_dimensions' 3D feature (Juango's geometries are 2D), and
 # test_argument_validation's "SRID is required" (a Juango geometry always has one). Union is GeoUnion (Julia's Union).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 module DgfModels
-using Juango, Juango.GIS
+using Juango, JuangoGIS
 @model struct Country
     name::String = CharField(max_length = 30)
     mpoly = MultiPolygonField()
@@ -59,13 +60,13 @@ const DgfManyPointModel = DgfModels.ManyPointModel
 
 "PostGIS's answer for an expression of geometries (each `\$G` a geometry argument): GEOS on Django's side."
 const G = "ST_GeomFromEWKT(?)"
-dgf_sql(expr, gs::Juango.Geometry...) = only(collect(execute("SELECT $expr AS r", Any[ewkt(g) for g in gs])))[:r]
+dgf_sql(expr, gs::JuangoGIS.Geometry...) = only(collect(execute("SELECT $expr AS r", Any[ewkt(g) for g in gs])))[:r]
 dgf_equals(a, b) = dgf_sql("ST_Equals($G, $G)", a, b) == true
 dgf_get(qs, name) = only(collect(filter(qs; name = name)))
 
 if !IS_POSTGRES
     @testset "django gis_tests geoapp: GIS functions (PostGIS only)" begin
-        @test_throws Juango.ImproperlyConfigured Juango.geometry_column_type(Juango.backend(), :POINT)
+        @test_throws Juango.ImproperlyConfigured JuangoGIS.geometry_column_type(Juango.backend(), :POINT)
     end
 else
 redirect_stdout(devnull) do

@@ -1,0 +1,24 @@
+name = "JuangoGIS"
+uuid = "8272a37a-ee49-4e0f-9659-403e91ee71ea"
+version = "0.1.0"
+
+[deps]
+DBInterface = "a10d1c49-ce27-4219-8d33-6db1a4562965"
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
+Juango = "05cba04f-b8df-4159-83db-d292e8d0197f"
+PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+SQLite = "0aa819cd-b072-5ff4-a722-6bc24af294d9"
+Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
+
+[sources]
+Juango = {path = "../.."}
+
+[compat]
+DBInterface = "2"
+JSON = "1"
+Juango = "0.1"
+PrecompileTools = "1"
+SQLite = "1"
+julia = "1.11"

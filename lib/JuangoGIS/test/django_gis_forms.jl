@@ -1,11 +1,12 @@
 # Django's gis_tests test_geoforms.py, ported (#227): GeometryFieldTest and SpecializedFieldTest's cleaning. A geometry
 # form field is Juango's GeometryField (PointField, ...) in a Form, as any field.
-# julia --project=test test/django_gis_forms.jl   (see setup.jl; the transforms need PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_forms.jl   (see setup.jl; the transforms need PostGIS)
 #
 # Not translated: the OpenLayers/OSM widgets' HTML and options (Juango's widget is a textarea with a Leaflet map:
 # OSMWidgetTest, GeometryWidgetTests, test_override_attrs, test_field_string_value's markup), the custom-widget
 # max_geom_collections test (Juango's widget doesn't parse), rasters (test_raster_types), the widget's map_srid (Juango's input is in the field's SRID).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 dgo_errors(f, v) = try
     Juango.clean(f, v); nothing
@@ -49,10 +50,10 @@ end
     @test dgo_errors(GeometryField(), replace(ext, "\"link\"" => "/* comment */ \"link\"")) == ["Invalid geometry value."]
     @test dgo_errors(GeometryField(), replace(ext, "\"" => "'")) == ["Invalid geometry value."]
     # test_max_geom_collections_default, test_max_geom_collections_override, test_max_geom_collections_widget_without_deserialize
-    @test Juango.geo_max_collections(GeometryField()) == Juango.MAX_GEOM_COLLECTIONS == 198
+    @test JuangoGIS.geo_max_collections(GeometryField()) == JuangoGIS.MAX_GEOM_COLLECTIONS == 198
     nested(depth) = "GEOMETRYCOLLECTION(" ^ depth * "POINT(0 0)" * ")" ^ depth
     fld = GeometryField(max_geom_collections = 5)
-    @test Juango.geo_max_collections(fld) == 5 && dgo_errors(fld, nested(6)) == ["Invalid geometry value."] && Juango.clean(fld, nested(5)) isa GeometryCollection
+    @test JuangoGIS.geo_max_collections(fld) == 5 && dgo_errors(fld, nested(6)) == ["Invalid geometry value."] && Juango.clean(fld, nested(5)) isa GeometryCollection
     @test dgo_errors(GeometryField(), nested(199)) == ["Invalid geometry value."] && Juango.clean(GeometryField(), nested(198)) isa GeometryCollection
     # (the same limit for WKB and GeoJSON input)
     @test dgo_errors(fld, hexewkb(parse_wkt(nested(6)))) == ["Invalid geometry value."] && Juango.clean(fld, hexewkb(parse_wkt(nested(5)))) isa GeometryCollection

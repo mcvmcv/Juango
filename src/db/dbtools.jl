@@ -607,8 +607,8 @@ function inspectdb(tables = nothing; app_label = "project", table_name_filter = 
         println(io, "end\n")
     end
     out = take_string!(io)
-    # (GIS fields: Juango.GIS's)
+    # (GIS fields: JuangoGIS's)
     occursin(r"= (Geometry|Point|LineString|Polygon|MultiPoint|MultiLineString|MultiPolygon|GeometryCollection)Field\(", out) &&
-        (out = replace(out, "using Juango\n" => "using Juango, Juango.GIS\n"; count = 1))
+        (out = replace(out, "using Juango\n" => "using Juango, JuangoGIS\n"; count = 1))
     out
 end

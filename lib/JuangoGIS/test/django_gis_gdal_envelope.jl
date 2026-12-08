@@ -1,12 +1,12 @@
 # Django's gis_tests/gdal_tests/test_envelope.py (EnvelopeTest) and test_driver.py (DriverTest), ported (#322). No database.
-# julia --project=test test/django_gis_gdal_envelope.jl
+# julia --project=test lib/JuangoGIS/test/django_gis_gdal_envelope.jl
 #
 # gdal.Envelope is OGREnvelope (Envelope is the database function, ST_Envelope); it's mutable here too; `expand_to_include!` is Django's `expand_to_include`. GDALException is a DataSourceError,
 # Python's ValueError/TypeError an ArgumentError. Juango's drivers are the formats it reads (ESRI Shapefile, GeoJSON,
 # CSV, GPKG, KML, GML, OGR_VRT, MEM): GDAL's others (MapInfo, S57, DGN, GTiff, JPEG, PNG, TIGER) aren't there.
 # Not translated: test_registered (no driver registration to do).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
-using Juango.GIS
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 struct EnvTestPoint
     x::Float64

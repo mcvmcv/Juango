@@ -1,12 +1,13 @@
 # Django's gis_tests geogapp tests, ported (#227): GeographyTest and GeographyFunctionTests, on PostGIS: geography
 # fields (distances and areas on the spheroid, in metres).
-# julia --project=test test/django_gis_geogapp.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_geogapp.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Not translated: test_geodetic_area_raises_if_not_supported (PostGIS supports it).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 module DggModels
-using Juango, Juango.GIS
+using Juango, JuangoGIS
 @model struct City
     name::String = CharField(max_length = 30)
     point = PointField(geography = true)

@@ -1,15 +1,15 @@
 # Django's gis_tests/gdal_tests/test_geom.py (OGRGeomTest), ported (#322) onto Juango's geometry values: OGRGeometry's
 # views are functions here (ogr_geom_type, ogr_wkt, ogr_ewkt, ogr_wkb, gml, from_gml, from_bbox), its geometry methods
 # Juango's own (area, centroid, intersection, contains, ...). No database needed.
-# julia --project=test test/django_gis_gdal_geom.jl
+# julia --project=test lib/JuangoGIS/test/django_gis_gdal_geom.jl
 #
 # Differences: a geometry always has an SRID in Juango (0 for none; GeoJSON without a CRS is WGS 84, 4326); GDAL's
 # GDALException is a DataSourceError, Python's ValueError an ArgumentError and SuspiciousOperation a BadRequest; a
 # LINEARRING reads as a closed LineString. Not translated: mutation (add, set_3d, set_measured, close_rings, srs
 # assignment), SpatialReference/CoordTransform objects and transform (#322's test_srs), pickling, templates, and
 # GEOS's refusal of curves (Juango's operations just have no methods for them). An empty collection has no dimensions of its own (MULTIPOINT Z EMPTY reads as MULTIPOINT EMPTY).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
-using Juango.GIS
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 const DGG = JSON.parse(read(joinpath(@__DIR__, "gis_fixtures", "geometries.json"), String))
 ogr(w; srid = 0) = parse_wkt(w; srid = srid)          # (OGRGeometry(wkt): no SRID unless the text gives one)
@@ -33,7 +33,7 @@ ogr(w; srid = 0) = parse_wkt(w; srid = srid)          # (OGRGeometry(wkt): no SR
     # test_geom_type_repr
     @test repr(OGRGeomType("point")) == "<OGRGeomType: Point>" && string(OGRGeomType("point")) == "Point"
     # test_geomtype_25d
-    w25 = Juango.OGR_WKB25BIT
+    w25 = JuangoGIS.OGR_WKB25BIT
     @test OGRGeomType(w25 + 1) == "Point25D" && OGRGeomType("MultiLineString25D") == 5 + w25
     @test OGRGeomType("GeometryCollection25D").django == "GeometryCollectionField"
     @test to_multi(OGRGeomType("Point25D")) == "MultiPoint25D" && to_multi(OGRGeomType("Polygon")) == "MultiPolygon"

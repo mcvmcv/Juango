@@ -986,19 +986,6 @@ for (n, h, f) in (
     ("flush", "Delete all data from the database: flush [--noinput]", cmd_flush),
     ("dbshell", "Open the database's command-line client: dbshell [-- parameters for the client]",
      args -> dbshell(String[a for a in (!isempty(args) && first(args) == "--" ? args[2:end] : args)])),
-    ("ogrinspect", "Write a model for a shapefile or GeoJSON layer: ogrinspect <path> <ModelName> [--mapping] [--multi-geom] [--srid N] [--layer N|name] [--geom-name geom] [--name-field f] [--decimal f,g] [--blank f,g|true] [--null f,g|true] [--no-imports]",
-     function (args)
-        pos, f = parse_flags([a in ("--mapping", "--multi-geom", "--no-imports") ? a * "=true" : a for a in args])   # (flags without values)
-        length(pos) == 2 || throw(CommandError("ogrinspect needs a data source and a model name: ogrinspect <path> <ModelName>"))
-        lst(k) = (v = get(f, k, nothing); v === nothing ? false : v == "true" || v === true ? true : split(string(v), ","))
-        lk = get(f, "layer", "1"); lk = something(tryparse(Int, string(lk)), string(lk))
-        gname = string(get(f, "geom-name", "geom"))
-        print(ogrinspect(pos[1], pos[2]; layer_key = lk, multi_geom = haskey(f, "multi-geom"), geom_name = gname,
-                         srid = haskey(f, "srid") ? parse(Int, string(f["srid"])) : nothing,
-                         name_field = get(f, "name-field", nothing), imports = !haskey(f, "no-imports"),
-                         decimal = lst("decimal"), blank = lst("blank"), null = lst("null")), "\n")
-        haskey(f, "mapping") && print("\n\n", ogrinspect_mapping_code(pos[1], pos[2]; layer_key = lk, multi_geom = haskey(f, "multi-geom"), geom_name = gname))
-    end),
     ("inspectdb", "Write models for existing tables: inspectdb [table ...]", args -> print(inspectdb(isempty(first(parse_flags(args))) ? nothing : first(parse_flags(args))))),
     ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--pdb] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--parallel[=N]] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
     ("dumpdata", "Write the database's objects as a fixture: dumpdata [app[.Model] ...] [--format json|jsonl|yaml|xml] [--indent N] [--output FILE] [--database DB]", cmd_dumpdata),

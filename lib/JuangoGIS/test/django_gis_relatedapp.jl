@@ -1,13 +1,15 @@
 # Django's gis_tests relatedapp tests, ported (#227): RelatedGeoModelTest, on PostGIS: geometries across relations
 # (select_related, aggregates and F() through foreign keys, in other SRIDs).
-# julia --project=test test/django_gis_relatedapp.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_relatedapp.jl   (see setup.jl; JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
 # Not translated: test15_invalid_select_related (it checks Django's query string building for a select_related
 # through a unique foreign key's reverse side). Union is GeoUnion (Julia's Union).
-@isdefined(TEST_SETUP_DONE) || include("setup.jl")
+@isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
+using JuangoGIS
 
 module DgrModels
-using Juango, Juango.GIS, Dates
+using Juango, JuangoGIS
+using Dates
 @model struct Location
     point = PointField()
     Meta(app_label = "relatedapp", table = "dgr_location")

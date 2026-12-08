@@ -348,7 +348,7 @@ Base.@nospecializeinfer function write_values(@nospecialize(M::Type), fields, da
     end
     phs, vals
 end
-"A geometry value's placeholder (gis.jl: in another SRID, transformed to the column's, as Django's)."
+"A geometry value's placeholder (JuangoGIS: in another SRID, transformed to the column's, as Django's)."
 function geometry_placeholder end
 "An INSERT's `?` placeholders, in order, replaced by `phs` (expressions' SQL, or `?`)."
 function fill_placeholders(sql::AbstractString, phs::Vector{String})
