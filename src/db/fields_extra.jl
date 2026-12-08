@@ -183,13 +183,41 @@ pg_elem(::Nothing) = "NULL"
 pg_elem(x::AbstractVector) = pg_array_literal(x)
 pg_elem(x::Dates.Time) = time_string(x)
 pg_elem(x) = string(x)
-pg_array_literal(v) = "{" * join([pg_elem(x) for x in v], ",") * "}"
+# (the array literals are loops over unspecialized arrays: a recursive comprehension over an AbstractVector made
+# inference copy the callees' edges at every level, which doubled Juango's load time, #409)
+Base.@nospecializeinfer function pg_array_literal(@nospecialize(v))
+    io = IOBuffer()
+    print(io, '{')
+    for (i, x) in enumerate(v)
+        i > 1 && print(io, ',')
+        print(io, pg_elem(x))
+    end
+    print(io, '}')
+    String(take!(io))
+end
 "An array literal whose items are JSON or ranges (written as quoted text), at any depth."
-pg_array_literal(b, v, kind) =
-    "{" * join([x === nothing ? "NULL" : x isa AbstractVector && kind !== :json ? pg_array_literal(b, x, kind) :
-                kind === :json ? pg_elem(JSON.json(json_scalar_tree(x))) :
-                kind in RANGE_KINDS && x isa ValueRange ? pg_elem(encode_range(b, x)) :
-                kind === :hstore && x isa AbstractDict ? pg_elem(encode_hstore(b, x)) : pg_elem(x) for x in v], ",") * "}"
+Base.@nospecializeinfer function pg_array_literal(b, @nospecialize(v), kind::Symbol)
+    io = IOBuffer()
+    pg_array_literal!(io, b, v, kind)
+    String(take!(io))
+end
+Base.@nospecializeinfer function pg_array_literal!(io::IOBuffer, b, @nospecialize(v), kind::Symbol)
+    print(io, '{')
+    for (i, x) in enumerate(v)
+        i > 1 && print(io, ',')
+        if x === nothing
+            print(io, "NULL")
+        elseif x isa AbstractVector && kind !== :json
+            pg_array_literal!(io, b, x, kind)
+        else
+            print(io, kind === :json ? pg_elem(JSON.json(json_scalar_tree(x))) :
+                      kind in RANGE_KINDS && x isa ValueRange ? pg_elem(encode_range(b, x)) :
+                      kind === :hstore && x isa AbstractDict ? pg_elem(encode_hstore(b, x)) : pg_elem(x))
+        end
+    end
+    print(io, '}')
+    nothing
+end
 
 json_scalar(x::DateTime) = Dates.format(x, "yyyy-mm-ddTHH:MM:SS.sss")
 json_scalar(x::Union{Date,UUID}) = string(x)
