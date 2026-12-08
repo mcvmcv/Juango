@@ -269,7 +269,7 @@ end
         loaddata("geoapp_initial")
         cities = order_by(objects(DgfCity), :name)
         # test_builtin_serializers
-        @test :geojson in Juango.SERIAL_FORMATS
+        @test :geojson in Juango.serializer_formats()
         # test_serialization_base
         geodata = JSON.parse(serialize(:geojson, cities))
         @test collect(keys(geodata)) == ["type", "features"] && geodata["type"] == "FeatureCollection"

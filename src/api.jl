@@ -176,7 +176,7 @@ public uuid4, FieldFile, FileSystemStorage, InMemoryStorage, storages, default_s
        DatabaseBackend, register_backend!, execute, db_for_read, db_for_write, allow_migrate, allow_relation
 # migrations and database tools
 public showmigrations, sqlmigrate, squashmigrations, optimizemigration, flush!, inspectdb, introspect_tables, introspect_columns, introspect_constraints, introspect_relations, introspect_primary_key_column, introspect_primary_key_columns, introspect_comments, django_table_names, installed_models, dbshell_cmd, dbshell_args, dbshell,
-       serialize, deserialize, dumpdata, loaddata, load_fixtures
+       serialize, deserialize, serializer_formats, dumpdata, loaddata, load_fixtures
 # forms
 public management_form, empty_form, deleted_forms, ordered_forms, clean_form
 # auth

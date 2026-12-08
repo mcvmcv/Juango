@@ -45,7 +45,23 @@ kind_widget(::Val, name, id, fld, val) = nothing
 """A serialization format from a package (`serialize(:geojson, objects; kw...)`): `Val(format)`'s method returns
 the text; the default says the format is unknown."""
 serialize_format(::Val{F}, objs; kw...) where {F} =
-    throw(ArgumentError("unknown serialization format :$F (have $(join(SERIAL_FORMATS, ", ")))"))
+    throw(ArgumentError("unknown serialization format :$F (have $(join(serializer_formats(), ", ")))"))
+"""
+    serializer_formats() -> Vector{Symbol}
+
+The formats `serialize` writes (Django's `get_serializer_formats`): core's, then those packages add a
+`serialize_format` method for (JuangoGIS's `:geojson`).
+"""
+function serializer_formats()
+    out = Symbol[SERIAL_FORMATS...]
+    for m in methods(serialize_format)
+        sig = Base.unwrap_unionall(m.sig)
+        length(sig.parameters) >= 2 || continue
+        V = sig.parameters[2]
+        V isa DataType && V <: Val && !isempty(V.parameters) && V.parameters[1] isa Symbol && push!(out, V.parameters[1])
+    end
+    unique!(out)
+end
 """A feed's geometry as GeoRSS elements (feeds.jl's `georss_element`, for a value that isn't a point or box):
 JuangoGIS's geometries."""
 georss_geometry(geom, w3c::Bool) = throw(ArgumentError("Geometry type \"$(typeof(geom))\" not supported."))
