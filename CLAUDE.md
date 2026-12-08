@@ -7,17 +7,19 @@ A Django-style web framework in Julia. Roadmap: GitHub issues on mcvmcv/Juango.
 - **Test runs share three slots** of about 6 GB each, so the Julia runs on the machine stay under about
   20 GB together (the rest is the desktop, the database servers and other sessions). Take slots with
   `~/.local/share/juango-testdb/slot.sh <n> <command>`, which waits until they're free:
-  - 1 slot: a focused run (one or a few test files), one database's full suite at `JUANGO_TEST_JOBS=4`
+  - 1 slot: a focused run (one or a few test files), one database's full suite at `JUANGO_TEST_JOBS=3`
     under a 6G cap, a benchmark or a debug script.
-  - 2 slots: one full suite at `JUANGO_TEST_JOBS=6` under a 9G cap.
-  - The three databases at once: three 1-slot suites (SQLite, PostgreSQL, MySQL), each at 4 jobs under
+  - 3 slots (the whole budget): one full suite at `JUANGO_TEST_JOBS=8` under a 16G cap, about 5 minutes on
+    SQLite. More jobs don't help: `django_orm.jl` alone takes about 4 minutes.
+  - The three databases at once: three 1-slot suites (SQLite, PostgreSQL, MySQL), each at 3 jobs under
     6G. Each run makes its own throwaway database, so they don't interfere.
-  `test/runtests.jl`'s default is 3 jobs, for smaller machines and CI. Don't go past these numbers
-  without asking.
+  `test/runtests.jl` splits the files into `JUANGO_TEST_JOBS` groups balanced by `test/file_times.txt`
+  (default 3 jobs, for smaller machines and CI); after adding long tests, refresh that file with a full
+  SQLite run under `JUANGO_TEST_UPDATE_TIMES=1`. Don't go past these numbers without asking.
 - **Cap every run** so it can't take the machine down (the cap covers the child processes):
 
-      ~/.local/share/juango-testdb/slot.sh 2 env JUANGO_TEST_JOBS=6 \
-          systemd-run --user --scope -q -p MemoryMax=9G -p MemorySwapMax=0 julia --project=test test/runtests.jl
+      ~/.local/share/juango-testdb/slot.sh 3 env JUANGO_TEST_JOBS=8 \
+          systemd-run --user --scope -q -p MemoryMax=16G -p MemorySwapMax=0 julia --project=test test/runtests.jl
 
 - **Run only the part you're working on** while developing: `test/templates.jl`, `orm.jl`,
   `forms.jl`, `views.jl`, `admin.jl`, `services.jl`, `db.jl`, `migrations.jl` or `django_orm.jl` (Django's own ORM tests, ported), each on its
