@@ -520,7 +520,16 @@ end
             redirect_stdout(() -> Juango.execute_from_command_line(["help"]), io); flush(io); read(path, String)
         end
         @test occursin("shophello", helptext)
-        @test isempty(quiet(() -> Juango.execute_from_command_line(["check"])))
+        # (check: nothing about this app's models; other test files' models in this process may have issues of their own,
+        # and call_command raises where execute_from_command_line would exit the process)
+        checkout = IOBuffer()
+        checked = try
+            call_command("check"; stdout = checkout); String(take!(checkout))
+        catch e
+            e isa Juango.CommandError || rethrow()
+            String(take!(checkout)) * e.msg
+        end
+        @test !occursin("shop.", lowercase(checked))
 
         # leaving built-in apps out
         configure!(INSTALLED_APPS = ["juango.auth", "juango.contenttypes", Shop])
