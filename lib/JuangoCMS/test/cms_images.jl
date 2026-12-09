@@ -1,0 +1,645 @@
+# JuangoCMS's image library, with Wagtail's own tests ported (wagtail/images/tests: test_models.py, tests.py,
+# test_image_operations.py, test_templatetags.py, test_blocks.py, test_rich_text.py, test_shortcuts.py), plus checks of
+# the pure-Julia codecs against images made by ImageMagick-free round trips. Left out: search, permissions and usage
+# (#413), the admin's views and forms (the editor, #410), AVIF/HEIC/lossy WebP and feature detection (#413).
+# julia --project=test lib/JuangoCMS/test/cms_images.jl   (from Juango's root; see test/setup.jl)
+@isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
+
+const IMG = JuangoCMS.Imaging
+const IMG_FILES = joinpath(@__DIR__, "fixtures", "images")
+
+const NAMED_COLOURS = Dict("white" => (255, 255, 255, 255), "green" => (0, 128, 0, 255), "red" => (255, 0, 0, 255))
+"Wagtail's get_test_image_file: a PNG of one colour (640×480 white by default)."
+function test_image_file(name = "test.png"; colour = "white", size = (640, 480))
+    UploadedFile(name, IMG.save_as_png(IMG.Raster(size[1], size[2], NAMED_COLOURS[colour])); content_type = "image/png")
+end
+function test_image_file_svg(name = "test.svg"; width = 100, height = 100, view_box = "0 0 100 100")
+    svg = """<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" id="Layer_1" xmlns="http://www.w3.org/2000/svg" width="$width" height="$height" viewBox="$view_box">
+</svg>"""
+    UploadedFile(name, Vector{UInt8}(svg); content_type = "image/svg+xml")
+end
+"Wagtail's get_test_image_filename: the URL of a rendition of `image` with `filterspec` ('.'-joined)."
+function test_image_filename(image, filterspec)
+    name, ext = splitext(basename(image.file.name))
+    if occursin("format-", filterspec)
+        ext = "." * replace(split(split(split(filterspec, "format-")[2], "-")[1], ".")[1], "jpeg" => "jpg")
+    end
+    "/media/images/$name.$filterspec$ext"
+end
+new_image(; title = "Test image", file = test_image_file(), kw...) = create(Image; title, file, kw...)
+"A Wagtail TestCase without the page fixture: the cms app and its root collection (made by the migrations there)."
+img_block(f; kw...) = cms_block(; fixture = false, kw...) do
+    Juango.add_root!(Collection; name = "Root")
+    f()
+end
+render_src(src, ctx = Dict{String,Any}()) = render(Template(src), ctx)
+
+# Wagtail's DummyImageTransform: records the operations run on it
+struct DummyTransform
+    size::Tuple{Int,Int}
+    operations::Vector{Any}
+end
+function dummy_check(size)
+    (isinteger(size[1]) && isinteger(size[2])) || throw(ArgumentError("Image size must be a 2-tuple of integers"))
+    (size[1] >= 1 && size[2] >= 1) || throw(DomainError(size, "Image width and height must both be 1 or greater"))
+end
+DummyTransform(size) = (dummy_check(size); DummyTransform(Tuple(Int.(size)), Any[]))
+JuangoCMS.transform_size(t::DummyTransform) = t.size
+function JuangoCMS.resize_transform(t::DummyTransform, size)
+    dummy_check(size)
+    DummyTransform(Tuple(Int.(size)), vcat(t.operations, [("resize", Tuple(Int.(size)))]))
+end
+function JuangoCMS.crop_transform(t::DummyTransform, r::Rect)
+    sz = (rect_width(r), rect_height(r))
+    dummy_check(sz)
+    DummyTransform(Tuple(Int.(sz)), vcat(t.operations, [("crop", Int.((r.left, r.top, r.right, r.bottom)))]))
+end
+
+const FILL_RUN_TESTS = [
+    ("fill-800x600", (width = 1000, height = 1000), [("crop", (0, 125, 1000, 875)), ("resize", (800, 600))]),
+    ("fill-200x200", (width = 539, height = 720), [("crop", (0, 90, 539, 630)), ("resize", (200, 200))]),
+    ("fill-800x600-c100", (width = 1000, height = 1000), [("crop", (0, 125, 1000, 875)), ("resize", (800, 600))]),
+    ("fill-80x60", (width = 1000, height = 1000, focal_point_x = 1000, focal_point_y = 500, focal_point_width = 0, focal_point_height = 0),
+     [("crop", (0, 125, 1000, 875)), ("resize", (80, 60))]),
+    ("fill-80x60-c100", (width = 1000, height = 1000, focal_point_x = 1000, focal_point_y = 500, focal_point_width = 0, focal_point_height = 0),
+     [("crop", (920, 470, 1000, 530))]),
+    ("fill-100x60-c100", (width = 2000, height = 1000, focal_point_x = 2000, focal_point_y = 500, focal_point_width = 0, focal_point_height = 0),
+     [("crop", (1900, 470, 2000, 530))]),
+    ("fill-50x50-c100", (width = 2000, height = 1000, focal_point_x = 1000, focal_point_y = 500, focal_point_width = 100, focal_point_height = 20),
+     [("crop", (950, 450, 1050, 550)), ("resize", (50, 50))]),
+    ("fill-1000x800", (width = 100, height = 100), [("crop", (0, 10, 100, 90))]),
+    ("fill-1000x800-c100", (width = 1500, height = 1000, focal_point_x = 750, focal_point_y = 500, focal_point_width = 0, focal_point_height = 0),
+     [("crop", (250, 100, 1250, 900))]),
+    ("fill-1500x1500-c100", (width = 1500, height = 1500, focal_point_x = 750, focal_point_y = 750, focal_point_width = 1500, focal_point_height = 1500),
+     [("crop", (0, 0, 1500, 1500))]),
+    ("fill-100x100", (width = 1, height = 1), [("crop", (0, 0, 1, 1))]),
+    ("fill-100x150", (width = 1, height = 1), [("crop", (0, 0, 1, 1))]),
+    ("fill-150x100", (width = 1, height = 1), [("crop", (0, 0, 1, 1))]),
+]
+const OTHER_RUN_TESTS = [
+    ("min-800x600", (width = 1000, height = 1000), [("resize", (800, 800))]),
+    ("max-800x600", (width = 1000, height = 1000), [("resize", (600, 600))]),
+    ("max-400x400", (width = 1000, height = 1), [("resize", (400, 1))]),
+    ("max-400x400", (width = 1, height = 1000), [("resize", (1, 400))]),
+    ("width-400", (width = 1000, height = 500), [("resize", (400, 200))]),
+    ("height-400", (width = 1000, height = 500), [("resize", (800, 400))]),
+    ("width-400", (width = 1000, height = 1), [("resize", (400, 1))]),
+    ("height-400", (width = 1, height = 800), [("resize", (1, 400))]),
+    ("scale-100", (width = 1000, height = 500), [("resize", (1000, 500))]),
+    ("scale-50", (width = 1000, height = 500), [("resize", (500, 250))]),
+    ("scale-83.0322", (width = 1000, height = 500), [("resize", (trunc(Int, 1000 * 0.830322), trunc(Int, 500 * 0.830322)))]),
+    ("scale-50", (width = 1000, height = 1), [("resize", (500, 1))]),
+    ("scale-50", (width = 1, height = 500), [("resize", (1, 250))]),
+]
+
+@testset "JuangoCMS: images (#410)" begin
+
+@testset "codecs" begin
+    # PNG: every colour type round-trips exactly
+    for ch in 1:4
+        r = IMG.Raster(7, 5, ch, UInt8[UInt8((i * 53) % 256) for i in 1:7*5*ch])
+        back = IMG.open_image(IMG.save_as_png(r))
+        @test back.channels == ch && back.data == r.data && IMG.image_format(IMG.save_as_png(r)) === :png
+    end
+    # GIF: a few colours exactly, transparency kept
+    r = IMG.Raster(9, 4, 4, vcat([[0xff, 0x00, 0x00, 0xff], [0x00, 0x00, 0xff, 0xff], [0x00, 0x00, 0x00, 0x00]][mod1.(1:36, 3)]...))
+    g = IMG.open_image(IMG.save_as_gif(r))
+    @test IMG.image_format(IMG.save_as_gif(r)) === :gif && IMG.get_size(g) == (9, 4) && IMG.has_alpha(g)
+    @test IMG.convert_channels(g, 4).data == r.data
+    # JPEG: close to the original (lossy), baseline and progressive, grey and colour
+    grad = IMG.Raster(64, 48, 3, UInt8[UInt8(c == 1 ? 4x : c == 2 ? 5y : 128) for y in 0:47 for x in 0:63 for c in 1:3])
+    for progressive in (false, true), quality in (50, 95)
+        j = IMG.open_image(IMG.save_as_jpeg(grad; quality, progressive))
+        @test IMG.get_size(j) == (64, 48) && maximum(abs.(Int.(j.data) .- Int.(grad.data))) < (quality == 95 ? 8 : 24)
+    end
+    grey = IMG.convert_channels(grad, 1)
+    @test IMG.open_image(IMG.save_as_jpeg(grey)).channels == 1
+    # WebP: lossless, so only the signature and the header's size can be checked here (ImageMagick checked the rest)
+    w = IMG.save_as_webp(grad)
+    @test IMG.image_format(w) === :webp && String(w[13:16]) == "VP8L"
+    @test 1 + (Int(w[22]) | (Int(w[23]) & 0x3f) << 8) == 64
+    # resizing (Lanczos): a flat colour stays flat; a size of its own
+    flat = IMG.resize(IMG.Raster(640, 480, (10, 20, 30, 255)), (321, 17))
+    @test IMG.get_size(flat) == (321, 17) && all(==(0x0a), flat.data[1:4:end]) && all(==(0x1e), flat.data[3:4:end])
+    @test_throws IMG.UnsupportedImageFormat IMG.open_image(vcat(Vector{UInt8}("II*\0"), zeros(UInt8, 20)))
+    @test_throws IMG.ImageDecodeError IMG.open_image(UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0])
+    @test IMG.image_format(Vector{UInt8}("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")) === :svg
+end
+
+@testset "Rect (wagtail/images/tests/tests.py TestRect)" begin
+    rect = Rect(100, 150, 200, 250)
+    @test (rect.left, rect.top, rect.right, rect.bottom) == (100, 150, 200, 250)
+    @test JuangoCMS.rect_attr(rect, :size) == Vec2(100, 100) && JuangoCMS.rect_attr(rect, :centroid) == Vec2(150, 200)
+    @test rect_width(rect) == 100 && rect_height(rect) == 100
+    @test JuangoCMS.with_size(rect, (200, 400)) == Rect(50, 0, 250, 400)
+    @test JuangoCMS.with_centroid(rect, (0, 0)) == Rect(-50, -50, 50, 50)
+    @test rect_from_point(100, 200, 50, 20) == Rect(75, 190, 125, 210)
+    @test move_to_clamp(Rect(-100, -100, 0, 0), Rect(0, 0, 640, 480)) == Rect(0, 0, 100, 100)
+    @test move_to_clamp(Rect(600, 400, 700, 500), Rect(0, 0, 640, 480)) == Rect(540, 380, 640, 480)
+    @test round_rect(Rect(1.4, 1.6, 3.2, 3.9)) == Rect(1, 1, 4, 4)
+end
+
+@testset "filters (test_models.py TestFilters)" begin
+    @test expand_spec("width-100") == ["width-100"]
+    @test expand_spec("width-100 jpegquality-20") == ["width-100|jpegquality-20"]
+    @test expand_spec("width-100|jpegquality-20") == ["width-100|jpegquality-20"]
+    @test expand_spec(["width-100", "jpegquality-20"]) == ["width-100|jpegquality-20"]
+    @test expand_spec("width-{100,200}") == ["width-100", "width-200"]
+    @test expand_spec("width-{100,200} jpegquality-40") == ["width-100|jpegquality-40", "width-200|jpegquality-40"]
+    @test expand_spec("width-{100,200}|jpegquality-40") == ["width-100|jpegquality-40", "width-200|jpegquality-40"]
+    @test expand_spec("width-{100,200} jpegquality-{40,80} grayscale") ==
+          ["width-100|jpegquality-40|grayscale", "width-100|jpegquality-80|grayscale",
+           "width-200|jpegquality-40|grayscale", "width-200|jpegquality-80|grayscale"]
+end
+
+@testset "image model (test_models.py TestImage)" begin
+    img_block() do
+        image = new_image()
+        @test get_image_model() === Image && rendition_model(Image) === Rendition
+        @test !is_portrait(image) && is_landscape(image)
+        @test get_rect(image) == Rect(0, 0, 640, 480)
+        @test get_focal_point(image) === nothing && !has_focal_point(image)
+        image.focal_point_x = 100; image.focal_point_y = 200; image.focal_point_width = 50; image.focal_point_height = 20
+        @test get_focal_point(image) == Rect(75, 190, 125, 210) && has_focal_point(image)
+        image2 = new_image()
+        @test image2.focal_point_x === nothing && image2.focal_point_height === nothing
+        set_focal_point!(image2, Rect(100, 150, 200, 350))
+        @test (image2.focal_point_x, image2.focal_point_y, image2.focal_point_width, image2.focal_point_height) == (150, 250, 100, 200)
+        set_focal_point!(image2, nothing)
+        @test image2.focal_point_x === nothing && image2.focal_point_y === nothing && image2.focal_point_width === nothing
+        @test is_stored_locally(image)
+        @test get_file_size(image) isa Integer && get_file_size(image) > 0
+        @test get_file_hash(image) == bytes2hex(Juango.SHA.sha1(read(image.file)))
+        @test image.file_size == get_file_size(image) && image.file_hash == get_file_hash(image)
+        @test image.width == 640 && image.height == 480 && image.collection_id == get_root_collection_id()
+        svg = new_image(title = "Test SVG", file = test_image_file_svg())
+        @test get_suggested_focal_point(svg) === nothing && is_svg(svg) && svg.width == 100 && svg.height == 100
+        withdesc = new_image(title = "Test Image", description = "This is a test description")
+        @test withdesc.default_alt_text == "This is a test description"
+        @test new_image(title = "Test Image").default_alt_text == "Test Image"
+        # a missing file (Wagtail's test empties the field with file.delete(save=False); the size it stored goes too)
+        rm(image.file.path)
+        image.file_size = nothing
+        @test_throws SourceImageIOError get_file_size(image)
+    end
+end
+
+@testset "renditions (test_models.py TestRenditions)" begin
+    img_block(; CACHES = Dict("default" => Dict(:backend => :dummy))) do
+        image = new_image()
+        svg_image = new_image(title = "Test SVG image", file = test_image_file_svg())
+        r = get_rendition(image, "width-400")
+        @test r.width == 400 && r.height == 300 && r.filter_spec == "width-400"
+        @test (get_rendition(image, "max-100x100").width, get_rendition(image, "max-100x100").height) == (100, 75)
+        @test (get_rendition(image, "min-120x120").width, get_rendition(image, "min-120x120").height) == (160, 120)
+        @test (get_rendition(image, "original").width, get_rendition(image, "original").height) == (640, 480)
+        # the same rendition again, from a filter too
+        @test get_rendition(image, "width-400") == r && get_rendition(image, ImageFilter("width-400")) == r
+        # prefetched renditions are used (test_prefetched_rendition_found/not_found, prefetch_renditions)
+        # (Wagtail counts 5 and 4 queries here: its test settings put the cache in the database, 2 more each time; the
+        # cache is a dummy here)
+        local original
+        @test nq(() -> (original = get_rendition(image, "width-100"))) == 3
+        for qs in (prefetch_related(objects(Image), "renditions"), prefetch_renditions(objects(Image), "width-100"))
+            fresh = get(qs; pk = image.pk)
+            local second, third, other
+            @test nq(() -> (second = get_rendition(fresh, "width-100"))) == 0
+            @test second == original
+            spec = "height-66"
+            delete!(filter(objects(Rendition); image_id = image.id, filter_spec = spec))
+            fresh = get(qs; pk = image.pk)
+            @test nq(() -> (other = get_rendition(fresh, spec))) == 2
+            @test other != original
+            @test nq(() -> (third = get_rendition(fresh, spec))) == 0
+            @test third === other
+        end
+        # get_renditions: in the order asked
+        @test collect(values(get_renditions(image, "width-400")))[1] == collect(values(get_renditions(image, ImageFilter("width-400"))))[1]
+        get_rendition(image, "width-40")
+        @test collect(keys(get_renditions(image, "width-30", "width-40", "width-50"))) == ["width-30", "width-40", "width-50"]
+        # get_renditions' queries, the renditions cache disabled (dummy)
+        specs = ("height-66", "width-100", "width-400")
+        delete!(filter(objects(Rendition); image_id = image.id, filter_spec__in = collect(specs)))
+        perf(n; prefetch = nothing) = begin
+            qs = prefetch === :all ? prefetch_related(objects(Image), "renditions") :
+                 prefetch === :restricted ? prefetch_renditions(objects(Image), specs...) : objects(Image)
+            im = get(qs; id = image.id)
+            nq(() -> get_renditions(im, specs...)) == n
+        end
+        @test perf(3)
+        @test perf(1)
+        @test perf(0; prefetch = :all) && perf(0; prefetch = :restricted)
+        # create_renditions
+        filters = [ImageFilter(s) for s in specs]
+        delete!(filter(objects(Rendition); image_id = image.id))
+        local res, res2, res3
+        @test nq(() -> (res = create_renditions(image, filters...))) == 2
+        @test all(f.spec == rr.filter_spec for (f, rr) in res) && Set(f.spec for f in keys(res)) == Set(specs)
+        @test nq(() -> (res2 = create_renditions(image, filters...))) == 1
+        @test Set(f.spec for f in keys(res2)) == Set(specs) && collect(values(res2)) == collect(values(res))
+        delete!(filter(objects(Rendition); image_id = image.id, filter_spec = specs[1]))
+        @test nq(() -> (res3 = create_renditions(image, filters...))) == 2
+        @test collect(values(res3)) != collect(values(res)) && [f.spec for f in keys(res3)] == [f.spec for f in keys(res)]
+        # alt text, full URL
+        @test get_rendition(image, "width-400").alt == "Test image"
+        o = get_rendition(image, "original")
+        @test o.full_url == "http://testserver/media/images/" * split(o.file.name, "/")[2] ||
+              o.full_url == "/media/images/" * split(o.file.name, "/")[2]
+        # focal points
+        image.focal_point_x = 100; image.focal_point_y = 200; image.focal_point_width = 50; image.focal_point_height = 20
+        save!(image)
+        fp = get_rendition(image, "width-320")
+        @test round_rect(fp.focal_point) == Rect(37, 95, 63, 105)
+        @test rect_centroid(fp.focal_point) == Vec2(50, 100) && rect_width(fp.focal_point) == 25 && rect_height(fp.focal_point) == 10
+        @test fp.background_position_style == "background-position: 15% 41%;"
+        @test fp.background_position_x == "15%" && fp.background_position_y == "41%"
+        plain = new_image()
+        d = get_rendition(plain, "width-320")
+        @test d.background_position_style == "background-position: 50% 50%;" && d.background_position_x == "50%"
+        # the storage setting
+        @test get_rendition_storage() === Juango.default_storage()
+        # preserve-svg
+        r1 = get_rendition(image, "width-400|bgcolor-000|format-jpeg|preserve-svg")
+        @test r1.filter_spec == "width-400|bgcolor-000|format-jpeg"
+        @test get_rendition(image, "width-400|bgcolor-000|format-jpeg") == r1
+        @test get_rendition(image, ImageFilter("width-400|bgcolor-000|format-jpeg|preserve-svg")) == r1
+        @test_throws InvalidFilterSpecError get_rendition(image, "preserve-svg")
+        s1 = get_rendition(svg_image, "width-400|bgcolor-000|format-jpeg|preserve-svg")
+        @test s1.filter_spec == "width-400"
+        @test get_rendition(svg_image, ImageFilter("width-400|bgcolor-000|format-jpeg|preserve-svg")) == s1
+        @test get_rendition(svg_image, ImageFilter("bgcolor-000|format-jpeg|preserve-svg")).filter_spec == "original"
+        s4 = get_rendition(svg_image, ImageFilter("width-400"))
+        @test s4.filter_spec == "width-400" && get_rendition(svg_image, ImageFilter("width-400|preserve-svg")) == s4
+        @test_throws Exception get_rendition(svg_image, ImageFilter("width-400|bgcolor-000|format-jpeg"))
+        rs = get_renditions(plain, "width-400|bgcolor-000|format-jpeg|preserve-svg", "width-200|bgcolor-000|format-jpeg|preserve-svg")
+        @test rs["width-400|bgcolor-000|format-jpeg"].filter_spec == "width-400|bgcolor-000|format-jpeg"
+        @test rs["width-400|bgcolor-000|format-jpeg"].url == test_image_filename(plain, "width-400.bgcolor-000.format-jpeg")
+        @test rs["width-200|bgcolor-000|format-jpeg"].url == test_image_filename(plain, "width-200.bgcolor-000.format-jpeg")
+        srs = get_renditions(svg_image, "width-400|bgcolor-000|format-jpeg|preserve-svg", "width-200|bgcolor-000|format-jpeg|preserve-svg")
+        @test srs["width-400"].filter_spec == "width-400" && srs["width-400"].url == test_image_filename(svg_image, "width-400")
+        @test srs["width-200"].url == test_image_filename(svg_image, "width-200")
+        # TestIssue312: the database refuses a duplicate
+        a = get_rendition(image, "fill-100x100")
+        @test get_rendition(image, "fill-100x100") == a
+        @test_throws Juango.IntegrityError atomic(() -> create(Rendition; image = a.image, filter_spec = a.filter_spec, width = a.width,
+                                                               height = a.height, focal_point_key = a.focal_point_key))
+    end
+end
+
+@testset "renditions cache (test_models.py, CACHES[\"renditions\"])" begin
+    img_block(; CACHES = Dict("default" => Dict(:backend => :dummy), "renditions" => Dict(:backend => :locmem, :location => "cms-renditions-test"))) do
+        Juango.cache_clear(; cache_name = "renditions")
+        @test JuangoCMS.rendition_cache_name() == "renditions"
+        image = new_image()
+        specs = ("height-66", "width-100", "width-400")
+        perf(n; all = false) = (im = get(all ? prefetch_related(objects(Image), "renditions") : objects(Image); id = image.id);
+                                nq(() -> get_renditions(im, specs...)) == n)
+        @test perf(3)
+        @test perf(0)
+        @test perf(0; all = true)
+        # test_renditions_cache: what's cached is what get_rendition returns; prefetched renditions win
+        r = get_rendition(image, "width-500")
+        key = JuangoCMS.rendition_cache_key(r)
+        @test Juango.cache_get(key; cache_name = "renditions") == r
+        @test nq(() -> get_rendition(image, "width-500")) == 0
+        # changing the file and deleting the renditions makes new ones
+        image.file = test_image_file(colour = "green"); save!(image)
+        delete!(filter(objects(Rendition); image_id = image.id))
+        r2 = get_rendition(image, "width-500")
+        @test r2.id != r.id
+        Juango.cache_clear(; cache_name = "renditions")
+    end
+    override_settings(; CACHES = Dict("default" => Dict(:backend => :dummy))) do
+        @test JuangoCMS.rendition_cache_name() == "default"
+    end
+end
+
+@testset "prefetching renditions through a relation (TestPrefetchRenditions)" begin
+    cms_block(; CACHES = Dict("default" => Dict(:backend => :dummy))) do
+        images = Any[]; pks = Int[]
+        for page in collect(objects(CT.EventPage))[1:3]
+            image = new_image(title = "Test image {i}")
+            page.feed_image = image
+            save!(page; update_fields = [:feed_image])
+            push!(images, image); push!(pks, page.pk)
+        end
+        small = [get_rendition(i, "max-100x100") for i in images]
+        large = [get_rendition(i, "min-300x600") for i in images]
+        local pages
+        @test nq(() -> (pages = collect(filter(prefetch_related(objects(CT.EventPage),
+                                                                Prefetch("feed_image"; queryset = prefetch_renditions(objects(Image), "max-100x100")));
+                                               pk__in = pks)))) == 3
+        local got
+        @test nq(() -> (got = [get_rendition(p.feed_image, "max-100x100") for p in pages])) == 0
+        @test got == small
+        @test nq(() -> (got = [get_rendition(p.feed_image, "min-300x600") for p in pages])) == 3
+        @test got == large
+    end
+end
+
+@testset "file names, missing files, orientation (TestIssue573, TestFilenameReduction, TestRenditionOrientation)" begin
+    img_block() do
+        image = new_image(file = test_image_file("thisisaverylongfilename-cdefghijklmnopqrstuvwxyzab-supercalifragilisticexpialidocious.png"),
+                          focal_point_x = 1000, focal_point_y = 1000, focal_point_width = 1000, focal_point_height = 1000)
+        r = get_rendition(image, "fill-800x600")
+        @test length(basename(r.file.name)) <= 60
+        noext = new_image(file = test_image_file("thisisaverylongfilename-defghijklmnopqrstuvwxyzabc-supercalifragilisticexpialidocioussuperlong"))
+        save!(noext)
+        @test noext.file.name == "original_images/thisisaverylongfilename-defghijklmnopqrstuvwxyzabc-supercalifragilisticexpiali"
+        ext = new_image(file = test_image_file("thisisaverylongfilename-efghijklmnopqrstuvwxyzabcd-supercalifragilisticexpialidocioussuperlong.png"))
+        save!(ext)
+        @test ext.file.name == "original_images/thisisaverylongfilename-efghijklmnopqrstuvwxyzabcd-supercalifragilisticexp.png"
+        # get_willow_image: a missing file is a SourceImageIOError
+        bad = new_image()
+        rm(bad.file.path)
+        @test_throws SourceImageIOError get_willow_image(bad)
+        @test get_willow_image(image) isa IMG.Raster
+        # EXIF orientation: the rendition is upright (600×450), whatever the stored size
+        near(c, want) = all(abs(Int(c[i]) - want[i]) <= 25 for i in 1:3)
+        for n in (1, 3, 6, 8)
+            im = create(Image; title = "Test image", file = UploadedFile("landscape_$n.jpg", read(joinpath(IMG_FILES, "landscape_$n.jpg"))))
+            @test (im.width, im.height) == (n >= 5 ? (450, 600) : (600, 450))
+            o = get_rendition(im, "original")
+            @test (o.width, o.height) == (600, 450)
+            raster = IMG.convert_channels(IMG.open_image(read(o.file)), 3)
+            @test IMG.get_size(raster) == (600, 450)
+            @test near(IMG.pixel(raster, 155, 282), (217, 38, 46))        # the red flower, bottom left
+            @test near(IMG.pixel(raster, 377, 434), (85, 93, 65))         # the water at the bottom
+        end
+    end
+end
+
+@testset "ResponsiveImage and Picture (TestResponsiveImage, TestPicture)" begin
+    img_block() do
+        image = new_image()
+        r10 = get_rendition(image, "width-10")
+        @test ResponsiveImage(Dict()).renditions == [] && ResponsiveImage(Dict()).attrs === nothing
+        @test ResponsiveImage(Dict("a" => r10)).renditions == [r10]
+        @test !Juango.truthy(ResponsiveImage(Dict())) && !Juango.truthy(ResponsiveImage(Dict(), Dict("sizes" => "100vw")))
+        @test Juango.truthy(ResponsiveImage(Dict("a" => r10)))
+        v1 = ResponsiveImage(Dict("a" => r10))
+        @test v1 == ResponsiveImage(Dict("a" => r10)) && v1 != ResponsiveImage(Dict("a" => get_rendition(image, "width-15")))
+        @test v1 != 12345 && v1 != ResponsiveImage(Dict("a" => r10), Dict("sizes" => "100vw"))
+        r90 = get_rendition(image, "width-90")
+        f10, f90 = test_image_filename(image, "width-10"), test_image_filename(image, "width-90")
+        @test JuangoCMS.width_srcset([r10, r90]) == "$f10 10w, $f90 90w"
+        @test JuangoCMS.width_srcset([r10]) == f10
+        two = ResponsiveImage(JuangoCMS.ODict{String,Any}("width-10" => r10, "width-90" => r90))
+        @test assert_html_equal(Juango.__html__(two), """<img alt="Test image" src="$f10" srcset="$f10 10w, $f90 90w" width="10" height="7">""")
+        @test assert_html_equal(Juango.__html__(ResponsiveImage(Dict("width-10" => r10))), img_tag(r10).s)
+        # Picture
+        P(pairs...) = Picture(JuangoCMS.ODict{String,Any}(pairs...))
+        @test P("format-jpeg" => r10, "format-webp" => r10).formats == Dict("jpeg" => [r10], "webp" => [r10])
+        @test isempty(P("format-jpeg" => r10).formats)
+        @test P("format-jpeg" => r10, "format-webp" => r10, "format-webp-lossless" => r10).formats == Dict("jpeg" => [r10], "webp" => [r10, r10])
+        rs = get_renditions(image, "format-jpeg", "format-webp")
+        pic = Picture(rs)
+        fj, fw = test_image_filename(image, "format-jpeg"), test_image_filename(image, "format-webp")
+        @test assert_html_equal(Juango.__html__(pic),
+            """<picture><source srcset="$fw" type="image/webp"><img alt="Test image" src="$fj" width="640" height="480"></picture>""")
+        @test assert_html_equal(Juango.__html__(P("width-10" => r10)), "<picture>" * img_tag(r10).s * "</picture>")
+    end
+end
+
+@testset "operations (test_image_operations.py)" begin
+    op(T, spec) = JuangoCMS.make_operation(T, split(spec, "-")...)
+    F, MM, WH, SC = JuangoCMS.FillOperation, JuangoCMS.MinMaxOperation, JuangoCMS.WidthHeightOperation, JuangoCMS.ScaleOperation
+    for (spec, w, h, c) in [("fill-800x600", 800, 600, 0), ("hello-800x600", 800, 600, 0), ("fill-800x600-c0", 800, 600, 0),
+                            ("fill-800x600-c100", 800, 600, 1), ("fill-800x600-c50", 800, 600, 0.5), ("fill-800x600-c1000", 800, 600, 1),
+                            ("fill-800000x100", 800000, 100, 0)]
+        o = op(F, spec)
+        @test (o.width, o.height, o.crop_closeness) == (w, h, c)
+    end
+    @test (op(MM, "min-800x600").method, op(MM, "min-800x600").width, op(MM, "max-800x600").method) == ("min", 800, "max")
+    @test (op(WH, "width-800").method, op(WH, "width-800").size, op(WH, "height-600").size) == ("width", 800, 600)
+    @test op(SC, "scale-100").percent == 100 && op(SC, "scale-50").percent == 50
+    for (T, bad) in [(F, ["fill", "fill-800", "fill-abc", "fill-800xabc", "fill-800x600-", "fill-800x600x10", "fill-800x600-d100"]),
+                     (MM, ["min", "min-800", "min-abc", "min-800xabc", "min-800x600-", "min-800x600-c100", "min-800x600x10"]),
+                     (WH, ["width", "width-800x600", "width-abc", "width-800-c100"]),
+                     (SC, ["scale", "scale-800x600", "scale-abc", "scale-800-c100"])], spec in bad
+        @test_throws InvalidFilterSpecError op(T, spec)
+    end
+    img_block() do
+        for (spec, kw, expected) in vcat(FILL_RUN_TESTS, OTHER_RUN_TESTS)
+            image = Image(; title = "t", file = "original_images/t.png", kw...)
+            T = JuangoCMS.IMAGE_OPERATIONS[split(spec, "-")[1]]
+            t = JuangoCMS.run_operation(op(T, spec), DummyTransform((image.width, image.height)), image)
+            @test t.operations == expected
+        end
+    end
+    # a whole filter's size, on the real transform
+    tr(spec, size) = JuangoCMS.transform_size(JuangoCMS.get_transform(ImageFilter(spec),
+                                                                      Image(; title = "t", width = size[1], height = size[2], file = "original_images/t.png")))
+    @test tr("width-400|height-150", (640, 480)) == (200, 150)
+    for bad in ("jpegquality-abc", "jpegquality-101", "format-abc", "bgcolor-xyz", "bgcolor-1234", "nonexistant-100")
+        @test_throws InvalidFilterSpecError JuangoCMS.filter_operations(ImageFilter(bad))
+    end
+    # cache keys: only operations that vary on the focal point
+    img_block() do
+        image = new_image(focal_point_x = 100, focal_point_y = 100, focal_point_width = 20, focal_point_height = 20)
+        @test JuangoCMS.get_cache_key(ImageFilter("width-400"), image) == ""
+        k = JuangoCMS.get_cache_key(ImageFilter("fill-100x100"), image)
+        @test length(k) == 8 && k == JuangoCMS.get_cache_key(ImageFilter("fill-100x100"), image)
+        image.focal_point_x = 200
+        @test JuangoCMS.get_cache_key(ImageFilter("fill-100x100"), image) != k
+        # output formats and quality
+        fmt(spec) = IMG.image_format(read(get_rendition(image, spec).file))
+        @test fmt("width-100") === :png
+        @test fmt("width-100|format-jpeg") === :jpeg && fmt("width-100|format-gif") === :gif && fmt("width-100|format-webp") === :webp
+        @test fmt("width-100|format-png") === :png
+        @test get_rendition(image, "width-100|format-jpeg").file.name |> endswith(".jpg")
+        @test filesize(get_rendition(image, "width-100|format-jpeg|jpegquality-20").file.path) <=
+              filesize(get_rendition(image, "width-100|format-jpeg|jpegquality-95").file.path)
+        @test_throws Exception get_rendition(image, "width-100|format-avif")
+        # bgcolor: a transparent PNG composited on the colour
+        t = create(Image; title = "t", file = UploadedFile("t.png", IMG.save_as_png(IMG.Raster(10, 10, (0, 0, 0, 0)))))
+        bg = IMG.open_image(read(get_rendition(t, "original|bgcolor-f00").file))
+        @test IMG.pixel(bg, 5, 5)[1:3] == (0xff, 0x00, 0x00) && !IMG.has_alpha(bg)
+        # an unanimated GIF becomes a PNG, as Wagtail's default conversions
+        gif = create(Image; title = "g", file = UploadedFile("g.gif", IMG.save_as_gif(IMG.Raster(10, 10, (1, 2, 3, 255)))))
+        @test IMG.image_format(read(get_rendition(gif, "width-5").file)) === :png
+        @test override_settings(() -> IMG.image_format(read(get_rendition(gif, "width-6").file)); WAGTAILIMAGES_FORMAT_CONVERSIONS = Dict("gif" => "gif")) === :gif
+    end
+end
+
+@testset "image tags (tests.py TestImageTag, test_templatetags.py)" begin
+    img_block(; SECRET_KEY = "not needed") do
+        image = new_image()
+        tag(spec, ctx = Dict{String,Any}("image_obj" => image)) = render_src("{% load cms_image_tags %}{% image image_obj " * spec * "%}", ctx)
+        res = tag("width-400")
+        @test occursin("width=\"400\"", res) && occursin("height=\"300\"", res) && occursin("alt=\"Test image\"", res)
+        @test tag("width-500", Dict{String,Any}("image_obj" => nothing)) == ""
+        @test_throws Exception tag("width-500", Dict{String,Any}("image_obj" => "foobar"))
+        res = render_src("{% load cms_image_tags %}{% image image_obj width-400 as test_img %}<img {{ test_img.attrs }} />", Dict{String,Any}("image_obj" => image))
+        @test occursin("width=\"400\"", res) && occursin("height=\"300\"", res) && occursin("alt=\"Test image\"", res)
+        res = render_src("{% load cms_image_tags %}{% image image_obj width-400 class=\"photo\" title=title|lower alt=\"Alternate\" %}",
+                         Dict{String,Any}("image_obj" => image, "title" => "My Wonderful Title"))
+        @test all(s -> occursin(s, res), ["width=\"400\"", "height=\"300\"", "class=\"photo\"", "alt=\"Alternate\"", "title=\"my wonderful title\""])
+        res = render_src("{% load cms_image_tags %}{% image image_primary|default:image_alternate width-400 %}",
+                         Dict{String,Any}("image_primary" => nothing, "image_alternate" => image))
+        @test occursin("width=\"400\"", res) && occursin("height=\"300\"", res)
+        res = tag("fill-200x200 height-150")
+        @test occursin("width=\"150\"", res) && occursin("height=\"150\"", res)
+        for bad in ("{% image image_obj fill-200x200|height-150 %}", "{% image image_obj fill-800x600 alt\"test\" %}",
+                    "{% image image_obj fill-200x200 as test_img this_one_should_not_be_there %}", "{% image image_obj %}",
+                    "{% image image_obj as foo %}", "{% image image_obj class=\"cover-image\"%}")
+            @test_throws Juango.TemplateSyntaxError Template("{% load cms_image_tags %}" * bad)
+        end
+        # image_url
+        url = render_src("{% load cms_image_tags %}{% image_url image_obj \"width-400\" \"wagtailimages_serve\" %}", Dict{String,Any}("image_obj" => image))
+        @test occursin(Regex("/images/.*/width-400/" * split(image.file.name, "/")[end]), url)
+        @test_throws Juango.ImproperlyConfigured render_src("{% load cms_image_tags %}{% image_url image_obj \"width-400\" \"mynonexistingimageserve_view\" %}",
+                                                             Dict{String,Any}("image_obj" => image))
+        # srcset_image and picture
+        res = render_src("{% load cms_image_tags %}{% srcset_image image_obj width-{20,40} sizes=\"100vw\" class=\"test\" %}", Dict{String,Any}("image_obj" => image))
+        f20, f40 = test_image_filename(image, "width-20"), test_image_filename(image, "width-40")
+        @test assert_html_equal(res, """<img alt="Test image" class="test" height="15" sizes="100vw" src="$f20" srcset="$f20 20w, $f40 40w" width="20">""")
+        res = render_src("{% load cms_image_tags %}{% srcset_image image_obj width-{20,40} as bg %}{{ bg.renditions.0.url }} {{ bg.renditions.1.width }}",
+                         Dict{String,Any}("image_obj" => image))
+        @test res == "$f20 40"
+        res = render_src("{% load cms_image_tags %}{% picture image_obj format-{webp,jpeg} width-40 %}", Dict{String,Any}("image_obj" => image))
+        fw, fj = test_image_filename(image, "format-webp.width-40"), test_image_filename(image, "format-jpeg.width-40")
+        @test occursin("<picture>", res) && occursin("type=\"image/webp\"", res) && occursin(fw, res) && occursin("src=\"$fj\"", res)
+        @test render_src("{% load cms_image_tags %}{% picture image_obj width-40 %}", Dict{String,Any}("image_obj" => nothing)) == ""
+        # a missing file: a broken image instead of an error (TestMissingImage, shortcuts)
+        gone = new_image()
+        rm(gone.file.path)
+        res = tag("width-400", Dict{String,Any}("image_obj" => gone))
+        @test assert_html_equal(res, """<img src="/media/not-found" width="0" height="0" alt="Test image">""")
+    end
+end
+
+@testset "missing images on pages (TestMissingImage)" begin
+    cms_block() do
+        r = get(Client(), "/events/christmas/")
+        @test r.status == 200
+        @test occursin(r"<img[^>]*src=\"/media/not-found\"", text(r)) && occursin("alt=\"A missing image\"", text(r)) &&
+              occursin("class=\"feed-image\"", text(r))
+        r = get(Client(), "/events/final-event/")
+        @test r.status == 200 && occursin("class=\"richtext-image full-width\"", text(r)) &&
+              occursin("alt=\"where did my image go?\"", text(r)) && occursin("src=\"/media/not-found\"", text(r))
+    end
+end
+
+@testset "image formats and rich text (TestFormat, test_rich_text.py)" begin
+    img_block() do
+        image = new_image()
+        fmt = ImageFormat("test name", "test label", "test is-primary", "original")
+        @test editor_attributes(fmt, image, "test alt text") ==
+              Dict("data-alt" => "test alt text", "data-embedtype" => "image", "data-format" => "test name", "data-id" => image.pk)
+        h = image_to_editor_html(fmt, image, "test alt text")
+        @test all(s -> occursin(s, h), ["data-embedtype=\"image\"", "data-id=\"$(image.pk)\"", "data-format=\"test name\"",
+                                         "data-alt=\"test alt text\"", "class=\"test is-primary\"", "width=\"640\"", "alt=\"test alt text\""])
+        h = image_to_editor_html(fmt, image, "Arthur \"two sheds\" Jackson")
+        @test occursin("data-alt=\"Arthur &quot;two sheds&quot; Jackson\"", h) && occursin("alt=\"Arthur &quot;two sheds&quot; Jackson\"", h)
+        nocls = ImageFormat("test name", "test label", nothing, "original")
+        h = image_to_html(nocls, image, "test alt text")
+        @test !occursin("class=", h) && occursin("width=\"640\"", h) && occursin("height=\"480\"", h)
+        h = image_to_html(fmt, image, "Arthur \"two sheds\" Jackson")
+        @test occursin("class=\"test is-primary\"", h) && occursin("alt=\"Arthur &quot;two sheds&quot; Jackson\"", h)
+        register_image_format!(fmt)
+        @test get_image_format("test name") === fmt
+        unregister_image_format!("test name")
+        # rich text: an image embed becomes the format's <img>
+        html = expand_db_html("<p>a <embed embedtype=\"image\" id=\"$(image.id)\" alt=\"test-alt\" format=\"left\" /></p>")
+        @test occursin("class=\"richtext-image left\"", html) && occursin("alt=\"test-alt\"", html) && occursin("width=\"500\"", html)
+        html = expand_db_html("<embed embedtype=\"image\" id=\"$(image.id)\" alt=\"x\" format=\"fullwidth\" />")
+        @test occursin("class=\"richtext-image full-width\"", html) && occursin("width=\"640\"", html)
+        # an unknown image: an <img> with no src
+        @test occursin("<img alt=\"\">", expand_db_html("<embed embedtype=\"image\" id=\"999999\" alt=\"x\" format=\"left\" />"))
+    end
+end
+
+@testset "ImageChooserBlock and ImageBlock (test_blocks.py)" begin
+    img_block() do
+        image = new_image()
+        b = ImageChooserBlock()
+        @test to_python(b, image.id) == image && to_python(b, nothing) === nothing
+        @test get_prep_value(b, image) == image.id
+        @test normalize(b, image.id) == image && normalize(b, image) == image
+        html = string(render(b, image))
+        @test occursin("<img", html) && occursin("alt=\"Test image\"", html) && occursin("src=\"" * get_rendition(image, "original").url, html)
+        local vals
+        @test nq(() -> (vals = bulk_to_python(b, [image.id, nothing, image.id]))) == 1
+        @test vals[1] == image && vals[2] === nothing && vals[3] == image && vals[1] !== vals[3]
+        @test extract_references(b, image) == [(Image, string(image.pk), "", "")]
+        # ImageBlock: image, decorative and alt text together
+        ib = ImageBlock(required = false)
+        v = to_python(ib, Dict("image" => image.id, "decorative" => false, "alt_text" => "Sample alt text"))
+        @test v.id == image.id && v.contextual_alt_text == "Sample alt text" && v.decorative == false
+        @test v != image                                            # (the alt text counts, as Wagtail's __eq__)
+        @test get_prep_value(ib, v) == Dict("image" => image.id, "decorative" => false, "alt_text" => "Sample alt text")
+        d = to_python(ib, Dict("image" => image.id, "decorative" => true, "alt_text" => "x"))
+        @test d.decorative == true && d.contextual_alt_text == ""
+        fromid = to_python(ib, image.id)                            # a stored id (an ImageChooserBlock before)
+        @test fromid.id == image.id && fromid.contextual_alt_text == "Test image" && fromid.decorative == false
+        @test to_python(ib, Dict("image" => nothing, "decorative" => false, "alt_text" => "")) === nothing
+        html = string(render(ib, v))
+        @test occursin("<figure>", html) && occursin("alt=\"Sample alt text\"", html) && occursin("width=\"600\"", html) && occursin("loading=\"lazy\"", html)
+        @test assert_html_equal(string(render(ImageBlock(), d)), "<figure>" * img_tag(get_rendition(d, "fill-600x338"), Dict("loading" => "lazy")).s * "</figure>")
+        req = ImageBlock()
+        @test_throws BlockValidationError clean(req, to_python(req, Dict("image" => image.id, "decorative" => false, "alt_text" => "")))
+        @test clean(req, to_python(req, Dict("image" => image.id, "decorative" => true, "alt_text" => ""))).id == image.id
+        @test_throws BlockValidationError clean(req, nothing)
+        @test clean(ImageBlock(required = false), nothing) === nothing
+    end
+end
+
+@testset "the serve view (tests.py TestFrontendServeView, TestSignatureGeneration)" begin
+    @test generate_signature(100, "fill-800x600"; key = "not needed") == "xnZOzQyUg6pkfciqcfRJRosOrGg="
+    override_settings(; SECRET_KEY = "not needed") do
+        @test generate_signature(100, "fill-800x600") == "xnZOzQyUg6pkfciqcfRJRosOrGg="
+        @test verify_signature("xnZOzQyUg6pkfciqcfRJRosOrGg=", 100, "fill-800x600")
+        @test !verify_signature("xnZOzQyUg6pkfciqcfRJRosOrGg=", 200, "fill-800x600")
+        @test !verify_signature("xnZOzQyUg6pkfciqcfRJRosOrGg=", 100, "fill-800x700")
+    end
+    urls = Any[image_serve_urls()...,
+               image_serve_urls(; name = "wagtailimages_serve_action_serve", prefix = "testimages/actions/serve/", action = "serve")...,
+               image_serve_urls(; name = "wagtailimages_serve_action_redirect", prefix = "testimages/actions/redirect/", action = "redirect")...,
+               image_serve_urls(; name = "wagtailimages_serve_custom_key", prefix = "testimages/custom_key/", key = "custom")...,
+               cms_urls()...]
+    img_block(; SECRET_KEY = "not needed", ROOT_URLCONF = urls) do
+        image = new_image()
+        sig(id = image.id, spec = "fill-800x600"; key = nothing) = generate_signature(id, spec; key)
+        u(name, s, spec = "fill-800x600"; id = image.id) = (x = reverse_url(name; signature = s, image_id = string(id), filter_spec = spec);
+                                                            endswith(x, "/") ? x : x * "/")
+        r = get(Client(), u("wagtailimages_serve", sig()))
+        @test r.status == 200 && getheader(r, "Content-Type") == "image/png"
+        @test getheader(r, "Content-Security-Policy") == "default-src 'none'" && getheader(r, "X-Content-Type-Options") == "nosniff"
+        @test IMG.image_format(Vector{UInt8}(r.body)) === :png && IMG.get_size(IMG.open_image(Vector{UInt8}(r.body))) == (640, 480)
+        svg = new_image(title = "Test SVG", file = test_image_file_svg())
+        r = get(Client(), u("wagtailimages_serve", sig(svg.id); id = svg.id))
+        @test r.status == 200 && getheader(r, "Content-Type") == "image/svg+xml" && occursin("<svg", String(copy(r.body)))
+        @test get(Client(), u("wagtailimages_serve", sig()) * "test.png").status == 200
+        @test get(Client(), u("wagtailimages_serve", sig()) * "test/test.png").status == 404
+        r = get(Client(), u("wagtailimages_serve_action_serve", sig()))
+        @test r.status == 200 && getheader(r, "Content-Type") == "image/png" && getheader(r, "Cache-Control") == "max-age=3600, public"
+        r = get(Client(), u("wagtailimages_serve_action_redirect", sig()))
+        name, ext = splitext(basename(image.file.name))
+        @test r.status == 302 && getheader(r, "Location") == "/media/images/$name.2e16d0ba.fill-800x600$ext"
+        @test_throws Juango.ImproperlyConfigured image_serve_view(; action = "unknown")
+        @test get(Client(), u("wagtailimages_serve_custom_key", sig(; key = "custom")) * "test.png").status == 200
+        @test get(Client(), u("wagtailimages_serve_custom_key", sig()) * "test.png").status == 403
+        @test get(Client(), u("wagtailimages_serve", sig(image.id + 1))).status == 403
+        @test get(Client(), u("wagtailimages_serve", sig(image.id, "bad-filter-spec"), "bad-filter-spec")).status == 400
+        rm(image.file.path)
+        delete!(filter(objects(Rendition); image_id = image.id))           # (Wagtail's test has made none yet)
+        @test get(Client(), u("wagtailimages_serve", sig())).status == 410
+    end
+end
+
+@testset "deleting files (signal handlers)" begin
+    img_block() do
+        image = new_image()
+        r = get_rendition(image, "width-100")
+        paths = [image.file.path, r.file.path]
+        @test all(isfile, paths)
+        delete!(image)
+        @test !any(isfile, paths)
+        @test count(objects(Rendition)) == 0
+    end
+end
+
+end # testset

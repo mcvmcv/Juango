@@ -1,459 +1,524 @@
 [
- {
-  "model": "cms.page",
-  "pk": 1,
-  "fields": {
-   "title": "Root",
-   "draft_title": "Root",
-   "numchild": 2,
-   "show_in_menus": false,
-   "live": true,
-   "depth": 1,
-   "content_type": [
-    "cms",
-    "page"
-   ],
-   "path": "0001",
-   "url_path": "/",
-   "slug": "root"
+  {
+    "model": "cms.collection",
+    "pk": 1,
+    "fields": {
+      "path": "0001",
+      "depth": 1,
+      "numchild": 3,
+      "name": "Root"
+    }
+  },
+  {
+    "model": "cms.collection",
+    "pk": 2,
+    "fields": {
+      "path": "00010001",
+      "depth": 2,
+      "numchild": 0,
+      "name": "Password protected"
+    }
+  },
+  {
+    "model": "cms.collection",
+    "pk": 3,
+    "fields": {
+      "path": "00010002",
+      "depth": 2,
+      "numchild": 0,
+      "name": "Login protected"
+    }
+  },
+  {
+    "model": "cms.collection",
+    "pk": 4,
+    "fields": {
+      "path": "00010003",
+      "depth": 2,
+      "numchild": 0,
+      "name": "Group protected"
+    }
+  },
+  {
+    "pk": 1,
+    "model": "cms.image",
+    "fields": {
+      "title": "A missing image",
+      "file": "original_images/missing.jpg",
+      "width": 1000,
+      "height": 1000,
+      "created_at": "2014-01-01T12:00:00",
+      "collection": 1
+    }
+  },
+  {
+    "pk": 2,
+    "model": "cms.image",
+    "fields": {
+      "title": "Another image",
+      "file": "original_images/another.jpg",
+      "width": 1000,
+      "height": 1000,
+      "created_at": "2020-01-01T12:00:00",
+      "collection": 1
+    }
+  },
+  {
+    "model": "cms.page",
+    "pk": 1,
+    "fields": {
+      "title": "Root",
+      "draft_title": "Root",
+      "numchild": 2,
+      "show_in_menus": false,
+      "live": true,
+      "depth": 1,
+      "content_type": [
+        "cms",
+        "page"
+      ],
+      "path": "0001",
+      "url_path": "/",
+      "slug": "root"
+    }
+  },
+  {
+    "model": "cms.page",
+    "pk": 2,
+    "fields": {
+      "title": "Welcome to the Wagtail test site!",
+      "draft_title": "Welcome to the Wagtail test site!",
+      "numchild": 10,
+      "show_in_menus": false,
+      "live": true,
+      "depth": 2,
+      "content_type": [
+        "cms",
+        "page"
+      ],
+      "path": "00010001",
+      "url_path": "/home/",
+      "slug": "home",
+      "first_published_at": "2014-01-01T12:00:00.000"
+    }
+  },
+  {
+    "model": "cmstests.eventindex",
+    "pk": 3,
+    "fields": {
+      "title": "Events",
+      "draft_title": "Events",
+      "numchild": 6,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 3,
+      "content_type": [
+        "cmstests",
+        "eventindex"
+      ],
+      "path": "000100010001",
+      "url_path": "/home/events/",
+      "slug": "events",
+      "intro": "Look at our lovely events."
+    }
+  },
+  {
+    "model": "cmstests.eventpage",
+    "pk": 4,
+    "fields": {
+      "title": "Christmas",
+      "draft_title": "Christmas",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 4,
+      "content_type": [
+        "cmstests",
+        "eventpage"
+      ],
+      "path": "0001000100010001",
+      "url_path": "/home/events/christmas/",
+      "slug": "christmas",
+      "date_from": "2014-12-25",
+      "audience": "public",
+      "location": "The North Pole",
+      "body": "<p>Chestnuts roasting on an open fire</p>",
+      "cost": "Free",
+      "feed_image": 1
+    }
+  },
+  {
+    "model": "cmstests.eventpage",
+    "pk": 5,
+    "fields": {
+      "title": "Tentative Unpublished Event",
+      "draft_title": "Tentative Unpublished Event",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": false,
+      "depth": 4,
+      "content_type": [
+        "cmstests",
+        "eventpage"
+      ],
+      "path": "0001000100010002",
+      "url_path": "/home/events/tentative-unpublished-event/",
+      "slug": "tentative-unpublished-event",
+      "date_from": "2015-07-04",
+      "audience": "public",
+      "location": "The moon",
+      "body": "<p>I haven't worked out the details yet, but it's going to have cake and ponies</p>",
+      "cost": "Free"
+    }
+  },
+  {
+    "model": "cmstests.eventpage",
+    "pk": 6,
+    "fields": {
+      "title": "Someone Else's Event",
+      "draft_title": "Someone Else's Event",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": false,
+      "depth": 4,
+      "content_type": [
+        "cmstests",
+        "eventpage"
+      ],
+      "path": "0001000100010003",
+      "url_path": "/home/events/someone-elses-event/",
+      "slug": "someone-elses-event",
+      "date_from": "2015-07-04",
+      "audience": "private",
+      "location": "The moon",
+      "body": "<p>your name's not down, you're not coming in</p>",
+      "cost": "Free (but not for you)"
+    }
+  },
+  {
+    "model": "cmstests.eventpage",
+    "pk": 9,
+    "fields": {
+      "title": "Ameristralia Day",
+      "draft_title": "Ameristralia Day",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 4,
+      "content_type": [
+        "cmstests",
+        "eventpage"
+      ],
+      "path": "0001000100010004",
+      "url_path": "/home/events/final-event/",
+      "slug": "final-event",
+      "date_from": "2015-04-22",
+      "audience": "public",
+      "location": "Ameristralia",
+      "body": "<p>come celebrate the independence of Ameristralia <embed embedtype=\"image\" format=\"fullwidth\" id=\"1\" alt=\"where did my image go?\" /></p>",
+      "cost": "Free"
+    }
+  },
+  {
+    "model": "cmstests.singleeventpage",
+    "pk": 13,
+    "fields": {
+      "title": "Saint Patrick",
+      "draft_title": "Saint Patrick",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 4,
+      "content_type": [
+        "cmstests",
+        "singleeventpage"
+      ],
+      "path": "0001000100010005",
+      "url_path": "/home/events/saint-patrick/",
+      "slug": "saint-patrick",
+      "date_from": "2014-12-25",
+      "audience": "private",
+      "location": "Wellington",
+      "body": "<p>The day when nothing makes sense.</p>",
+      "cost": "Semi-free",
+      "excerpt": "A little tiny excerpt for Saint Patrick."
+    }
+  },
+  {
+    "model": "cmstests.businessindex",
+    "pk": 15,
+    "fields": {
+      "title": "Businessy events",
+      "draft_title": "Businessy events",
+      "numchild": 1,
+      "show_in_menus": true,
+      "live": false,
+      "depth": 4,
+      "content_type": [
+        "cmstests",
+        "businessindex"
+      ],
+      "path": "0001000100010006",
+      "url_path": "/home/events/businessy-events/",
+      "slug": "businessy-events"
+    }
+  },
+  {
+    "model": "cmstests.businesssubindex",
+    "pk": 16,
+    "fields": {
+      "title": "Board meetings",
+      "draft_title": "Board meetings",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": false,
+      "depth": 5,
+      "content_type": [
+        "cmstests",
+        "businesssubindex"
+      ],
+      "path": "00010001000100060001",
+      "url_path": "/home/events/businessy-events/board-meetings/",
+      "slug": "board-meetings"
+    }
+  },
+  {
+    "model": "cmstests.simplepage",
+    "pk": 7,
+    "fields": {
+      "title": "About us",
+      "draft_title": "About us",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 3,
+      "content_type": [
+        "cmstests",
+        "simplepage"
+      ],
+      "path": "000100010002",
+      "url_path": "/home/about-us/",
+      "slug": "about-us",
+      "first_published_at": "2014-01-01T12:00:00.000",
+      "content": "<p>We are really good.</p>"
+    }
+  },
+  {
+    "model": "cmstests.formpage",
+    "pk": 8,
+    "fields": {
+      "title": "Contact us",
+      "draft_title": "Contact us",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 3,
+      "content_type": [
+        "cmstests",
+        "formpage"
+      ],
+      "path": "000100010003",
+      "url_path": "/home/contact-us/",
+      "slug": "contact-us",
+      "to_address": "to@email.com",
+      "from_address": "from@email.com",
+      "subject": "The subject"
+    }
+  },
+  {
+    "model": "cmstests.pagewitholdstyleroutemethod",
+    "pk": 10,
+    "fields": {
+      "title": "Old style route method",
+      "draft_title": "Old style route method",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 3,
+      "content_type": [
+        "cmstests",
+        "pagewitholdstyleroutemethod"
+      ],
+      "path": "000100010004",
+      "url_path": "/home/old-style-route/",
+      "slug": "old-style-route",
+      "content": "<p>Test with old style route method</p>"
+    }
+  },
+  {
+    "model": "cmstests.simplepage",
+    "pk": 11,
+    "fields": {
+      "title": "Secret plans",
+      "draft_title": "Secret plans",
+      "numchild": 1,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 3,
+      "content_type": [
+        "cmstests",
+        "simplepage"
+      ],
+      "path": "000100010005",
+      "url_path": "/home/secret-plans/",
+      "slug": "secret-plans",
+      "content": "<p>muahahahaha</p>"
+    }
+  },
+  {
+    "model": "cmstests.eventpage",
+    "pk": 12,
+    "fields": {
+      "title": "Steal underpants",
+      "draft_title": "Steal underpants",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 4,
+      "content_type": [
+        "cmstests",
+        "eventpage"
+      ],
+      "path": "0001000100050001",
+      "url_path": "/home/secret-plans/steal-underpants/",
+      "slug": "steal-underpants",
+      "date_from": "2015-07-04",
+      "audience": "private",
+      "location": "Marks and Spencer",
+      "body": "<p>meet in the menswear department at noon</p>",
+      "cost": "free"
+    }
+  },
+  {
+    "model": "cms.page",
+    "pk": 14,
+    "fields": {
+      "title": "My locked page",
+      "draft_title": "My locked page",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 3,
+      "content_type": [
+        "cms",
+        "page"
+      ],
+      "path": "000100010006",
+      "url_path": "/home/my-locked-page/",
+      "slug": "my-locked-page",
+      "locked": true
+    }
+  },
+  {
+    "model": "cmstests.formpagewithcustomsubmission",
+    "pk": 17,
+    "fields": {
+      "title": "Contact us one more time",
+      "draft_title": "Contact us one more time",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 3,
+      "content_type": [
+        "cmstests",
+        "formpagewithcustomsubmission"
+      ],
+      "path": "000100010007",
+      "url_path": "/home/contact-us-one-more-time/",
+      "slug": "contact-us-one-more-time",
+      "to_address": "to@email.com",
+      "from_address": "from@email.com",
+      "subject": "The subject"
+    }
+  },
+  {
+    "model": "cmstests.simplepage",
+    "pk": 18,
+    "fields": {
+      "title": "Secret event editor plans",
+      "draft_title": "Secret event editor plans",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 3,
+      "content_type": [
+        "cmstests",
+        "simplepage"
+      ],
+      "path": "000100010008",
+      "url_path": "/home/secret-event-editor-plans/",
+      "slug": "secret-event-editor-plans",
+      "content": "<p>let's move Easter to Christmas</p>"
+    }
+  },
+  {
+    "model": "cmstests.simplepage",
+    "pk": 19,
+    "fields": {
+      "title": "Secret login plans",
+      "draft_title": "Secret login plans",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 3,
+      "content_type": [
+        "cmstests",
+        "simplepage"
+      ],
+      "path": "000100010009",
+      "url_path": "/home/secret-login-plans/",
+      "slug": "secret-login-plans",
+      "content": "<p>collect logs</p>"
+    }
+  },
+  {
+    "model": "cmstests.pagewithexcludedcopyfield",
+    "pk": 21,
+    "fields": {
+      "title": "This page has a field that shouldn't be copied",
+      "draft_title": "This page has a field that shouldn't be copied",
+      "numchild": 0,
+      "show_in_menus": true,
+      "live": true,
+      "depth": 3,
+      "content_type": [
+        "cmstests",
+        "pagewithexcludedcopyfield"
+      ],
+      "path": "000100010010",
+      "url_path": "/home/page-with-exclude-fields-in-copy/",
+      "slug": "page-with-exclude-fields-in-copy",
+      "content": "Copy me.",
+      "special_field": "Don't copy me."
+    }
+  },
+  {
+    "model": "cms.page",
+    "pk": 20,
+    "fields": {
+      "title": "This page doesn't get served",
+      "draft_title": "This page doesn't get served",
+      "numchild": 0,
+      "show_in_menus": false,
+      "live": true,
+      "depth": 2,
+      "content_type": [
+        "cms",
+        "page"
+      ],
+      "path": "00010002",
+      "url_path": "/does-not-exist/",
+      "slug": "does-not-exist"
+    }
+  },
+  {
+    "model": "cms.site",
+    "pk": 1,
+    "fields": {
+      "root_page": 2,
+      "hostname": "localhost",
+      "port": 80,
+      "is_default_site": true
+    }
   }
- },
- {
-  "model": "cms.page",
-  "pk": 2,
-  "fields": {
-   "title": "Welcome to the Wagtail test site!",
-   "draft_title": "Welcome to the Wagtail test site!",
-   "numchild": 10,
-   "show_in_menus": false,
-   "live": true,
-   "depth": 2,
-   "content_type": [
-    "cms",
-    "page"
-   ],
-   "path": "00010001",
-   "url_path": "/home/",
-   "slug": "home",
-   "first_published_at": "2014-01-01T12:00:00.000"
-  }
- },
- {
-  "model": "cmstests.eventindex",
-  "pk": 3,
-  "fields": {
-   "title": "Events",
-   "draft_title": "Events",
-   "numchild": 6,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 3,
-   "content_type": [
-    "cmstests",
-    "eventindex"
-   ],
-   "path": "000100010001",
-   "url_path": "/home/events/",
-   "slug": "events",
-   "intro": "Look at our lovely events."
-  }
- },
- {
-  "model": "cmstests.eventpage",
-  "pk": 4,
-  "fields": {
-   "title": "Christmas",
-   "draft_title": "Christmas",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 4,
-   "content_type": [
-    "cmstests",
-    "eventpage"
-   ],
-   "path": "0001000100010001",
-   "url_path": "/home/events/christmas/",
-   "slug": "christmas",
-   "date_from": "2014-12-25",
-   "audience": "public",
-   "location": "The North Pole",
-   "body": "<p>Chestnuts roasting on an open fire</p>",
-   "cost": "Free"
-  }
- },
- {
-  "model": "cmstests.eventpage",
-  "pk": 5,
-  "fields": {
-   "title": "Tentative Unpublished Event",
-   "draft_title": "Tentative Unpublished Event",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": false,
-   "depth": 4,
-   "content_type": [
-    "cmstests",
-    "eventpage"
-   ],
-   "path": "0001000100010002",
-   "url_path": "/home/events/tentative-unpublished-event/",
-   "slug": "tentative-unpublished-event",
-   "date_from": "2015-07-04",
-   "audience": "public",
-   "location": "The moon",
-   "body": "<p>I haven't worked out the details yet, but it's going to have cake and ponies</p>",
-   "cost": "Free"
-  }
- },
- {
-  "model": "cmstests.eventpage",
-  "pk": 6,
-  "fields": {
-   "title": "Someone Else's Event",
-   "draft_title": "Someone Else's Event",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": false,
-   "depth": 4,
-   "content_type": [
-    "cmstests",
-    "eventpage"
-   ],
-   "path": "0001000100010003",
-   "url_path": "/home/events/someone-elses-event/",
-   "slug": "someone-elses-event",
-   "date_from": "2015-07-04",
-   "audience": "private",
-   "location": "The moon",
-   "body": "<p>your name's not down, you're not coming in</p>",
-   "cost": "Free (but not for you)"
-  }
- },
- {
-  "model": "cmstests.eventpage",
-  "pk": 9,
-  "fields": {
-   "title": "Ameristralia Day",
-   "draft_title": "Ameristralia Day",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 4,
-   "content_type": [
-    "cmstests",
-    "eventpage"
-   ],
-   "path": "0001000100010004",
-   "url_path": "/home/events/final-event/",
-   "slug": "final-event",
-   "date_from": "2015-04-22",
-   "audience": "public",
-   "location": "Ameristralia",
-   "body": "<p>come celebrate the independence of Ameristralia <embed embedtype=\"image\" format=\"fullwidth\" id=\"1\" alt=\"where did my image go?\" /></p>",
-   "cost": "Free"
-  }
- },
- {
-  "model": "cmstests.singleeventpage",
-  "pk": 13,
-  "fields": {
-   "title": "Saint Patrick",
-   "draft_title": "Saint Patrick",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 4,
-   "content_type": [
-    "cmstests",
-    "singleeventpage"
-   ],
-   "path": "0001000100010005",
-   "url_path": "/home/events/saint-patrick/",
-   "slug": "saint-patrick",
-   "date_from": "2014-12-25",
-   "audience": "private",
-   "location": "Wellington",
-   "body": "<p>The day when nothing makes sense.</p>",
-   "cost": "Semi-free",
-   "excerpt": "A little tiny excerpt for Saint Patrick."
-  }
- },
- {
-  "model": "cmstests.businessindex",
-  "pk": 15,
-  "fields": {
-   "title": "Businessy events",
-   "draft_title": "Businessy events",
-   "numchild": 1,
-   "show_in_menus": true,
-   "live": false,
-   "depth": 4,
-   "content_type": [
-    "cmstests",
-    "businessindex"
-   ],
-   "path": "0001000100010006",
-   "url_path": "/home/events/businessy-events/",
-   "slug": "businessy-events"
-  }
- },
- {
-  "model": "cmstests.businesssubindex",
-  "pk": 16,
-  "fields": {
-   "title": "Board meetings",
-   "draft_title": "Board meetings",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": false,
-   "depth": 5,
-   "content_type": [
-    "cmstests",
-    "businesssubindex"
-   ],
-   "path": "00010001000100060001",
-   "url_path": "/home/events/businessy-events/board-meetings/",
-   "slug": "board-meetings"
-  }
- },
- {
-  "model": "cmstests.simplepage",
-  "pk": 7,
-  "fields": {
-   "title": "About us",
-   "draft_title": "About us",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 3,
-   "content_type": [
-    "cmstests",
-    "simplepage"
-   ],
-   "path": "000100010002",
-   "url_path": "/home/about-us/",
-   "slug": "about-us",
-   "first_published_at": "2014-01-01T12:00:00.000",
-   "content": "<p>We are really good.</p>"
-  }
- },
- {
-  "model": "cmstests.formpage",
-  "pk": 8,
-  "fields": {
-   "title": "Contact us",
-   "draft_title": "Contact us",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 3,
-   "content_type": [
-    "cmstests",
-    "formpage"
-   ],
-   "path": "000100010003",
-   "url_path": "/home/contact-us/",
-   "slug": "contact-us",
-   "to_address": "to@email.com",
-   "from_address": "from@email.com",
-   "subject": "The subject"
-  }
- },
- {
-  "model": "cmstests.pagewitholdstyleroutemethod",
-  "pk": 10,
-  "fields": {
-   "title": "Old style route method",
-   "draft_title": "Old style route method",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 3,
-   "content_type": [
-    "cmstests",
-    "pagewitholdstyleroutemethod"
-   ],
-   "path": "000100010004",
-   "url_path": "/home/old-style-route/",
-   "slug": "old-style-route",
-   "content": "<p>Test with old style route method</p>"
-  }
- },
- {
-  "model": "cmstests.simplepage",
-  "pk": 11,
-  "fields": {
-   "title": "Secret plans",
-   "draft_title": "Secret plans",
-   "numchild": 1,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 3,
-   "content_type": [
-    "cmstests",
-    "simplepage"
-   ],
-   "path": "000100010005",
-   "url_path": "/home/secret-plans/",
-   "slug": "secret-plans",
-   "content": "<p>muahahahaha</p>"
-  }
- },
- {
-  "model": "cmstests.eventpage",
-  "pk": 12,
-  "fields": {
-   "title": "Steal underpants",
-   "draft_title": "Steal underpants",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 4,
-   "content_type": [
-    "cmstests",
-    "eventpage"
-   ],
-   "path": "0001000100050001",
-   "url_path": "/home/secret-plans/steal-underpants/",
-   "slug": "steal-underpants",
-   "date_from": "2015-07-04",
-   "audience": "private",
-   "location": "Marks and Spencer",
-   "body": "<p>meet in the menswear department at noon</p>",
-   "cost": "free"
-  }
- },
- {
-  "model": "cms.page",
-  "pk": 14,
-  "fields": {
-   "title": "My locked page",
-   "draft_title": "My locked page",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 3,
-   "content_type": [
-    "cms",
-    "page"
-   ],
-   "path": "000100010006",
-   "url_path": "/home/my-locked-page/",
-   "slug": "my-locked-page",
-   "locked": true
-  }
- },
- {
-  "model": "cmstests.formpagewithcustomsubmission",
-  "pk": 17,
-  "fields": {
-   "title": "Contact us one more time",
-   "draft_title": "Contact us one more time",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 3,
-   "content_type": [
-    "cmstests",
-    "formpagewithcustomsubmission"
-   ],
-   "path": "000100010007",
-   "url_path": "/home/contact-us-one-more-time/",
-   "slug": "contact-us-one-more-time",
-   "to_address": "to@email.com",
-   "from_address": "from@email.com",
-   "subject": "The subject"
-  }
- },
- {
-  "model": "cmstests.simplepage",
-  "pk": 18,
-  "fields": {
-   "title": "Secret event editor plans",
-   "draft_title": "Secret event editor plans",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 3,
-   "content_type": [
-    "cmstests",
-    "simplepage"
-   ],
-   "path": "000100010008",
-   "url_path": "/home/secret-event-editor-plans/",
-   "slug": "secret-event-editor-plans",
-   "content": "<p>let's move Easter to Christmas</p>"
-  }
- },
- {
-  "model": "cmstests.simplepage",
-  "pk": 19,
-  "fields": {
-   "title": "Secret login plans",
-   "draft_title": "Secret login plans",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 3,
-   "content_type": [
-    "cmstests",
-    "simplepage"
-   ],
-   "path": "000100010009",
-   "url_path": "/home/secret-login-plans/",
-   "slug": "secret-login-plans",
-   "content": "<p>collect logs</p>"
-  }
- },
- {
-  "model": "cmstests.pagewithexcludedcopyfield",
-  "pk": 21,
-  "fields": {
-   "title": "This page has a field that shouldn't be copied",
-   "draft_title": "This page has a field that shouldn't be copied",
-   "numchild": 0,
-   "show_in_menus": true,
-   "live": true,
-   "depth": 3,
-   "content_type": [
-    "cmstests",
-    "pagewithexcludedcopyfield"
-   ],
-   "path": "000100010010",
-   "url_path": "/home/page-with-exclude-fields-in-copy/",
-   "slug": "page-with-exclude-fields-in-copy",
-   "content": "Copy me.",
-   "special_field": "Don't copy me."
-  }
- },
- {
-  "model": "cms.page",
-  "pk": 20,
-  "fields": {
-   "title": "This page doesn't get served",
-   "draft_title": "This page doesn't get served",
-   "numchild": 0,
-   "show_in_menus": false,
-   "live": true,
-   "depth": 2,
-   "content_type": [
-    "cms",
-    "page"
-   ],
-   "path": "00010002",
-   "url_path": "/does-not-exist/",
-   "slug": "does-not-exist"
-  }
- },
- {
-  "model": "cms.site",
-  "pk": 1,
-  "fields": {
-   "root_page": 2,
-   "hostname": "localhost",
-   "port": 80,
-   "is_default_site": true
-  }
- }
 ]

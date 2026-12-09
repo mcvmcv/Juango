@@ -2,6 +2,7 @@
 # balances its process groups by them. A file not listed counts as 10 s.
 admin 31
 cms_blocks 30
+cms_images 40
 cms_pages 44
 db 27
 django_admin 26

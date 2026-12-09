@@ -1,6 +1,7 @@
 # JuangoCMS's blocks, StreamField and rich text, with Wagtail's own tests ported (wagtail/tests/test_blocks.py,
 # test_streamfield.py, test_rich_text.py). The admin's form tests (adapters, form state) wait for the editor.
-# Image choosers become page choosers until the image library is in.
+# Wagtail's tests use image choosers in their streams; these use page choosers, which exercise the same chooser
+# behaviour on the page fixture (ImageChooserBlock's own tests are in cms_images.jl).
 # julia --project=test lib/JuangoCMS/test/cms_blocks.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -40,12 +41,11 @@ redirect_stdout(devnull) do
     ms = Any[BT.JSONStreamModel, BT.JSONMinMaxCountStreamModel, BT.JSONBlockCountsStreamModel, BT.StreamPage, BT.ComplexDefaultStreamPage]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
-json(x) = Juango.JSON.json(x)
+tojson(x) = Juango.JSON.json(x)
 "A block's rendering as a String (a template's SafeString, or render_basic's text)."
 rstr(x) = x isa SafeString ? x.s : string(x)
 render_tpl(name, ctx) = rstr(render_to_string(name, Dict{String,Any}(string(k) => v for (k, v) in ctx)))
 "How many queries `f()` runs."
-nq(f) = Juango.count_queries(f)[2]
 with_templates(f) = override_settings(f; TEMPLATE_DIRS = vcat(collect(Juango.settings.TEMPLATE_DIRS), [CMS_TEMPLATES]))
 
 # --- test_blocks.py: field blocks -----------------------------------------------------------------------------------
@@ -534,9 +534,9 @@ end
     cms_block() do
         target = page_at("/home/events/christmas/")       # (Wagtail's tests have an image here)
         M = BT.JSONStreamModel
-        with_image = create(M; body = json([Dict("type" => "image", "value" => target.id), Dict("type" => "text", "value" => "foo")]))
-        no_image = create(M; body = json([Dict("type" => "text", "value" => "foo")]))
-        three = create(M; body = json([Dict("type" => "text", "value" => "foo"), Dict("type" => "image", "value" => target.id), Dict("type" => "text", "value" => "bar")]))
+        with_image = create(M; body = tojson([Dict("type" => "image", "value" => target.id), Dict("type" => "text", "value" => "foo")]))
+        no_image = create(M; body = tojson([Dict("type" => "text", "value" => "foo")]))
+        three = create(M; body = tojson([Dict("type" => "text", "value" => "foo"), Dict("type" => "image", "value" => target.id), Dict("type" => "text", "value" => "bar")]))
         # TestLazyStreamField.test_lazy_load: nothing fetched until a chooser's value is used
         local inst, body
         @test nq(() -> (inst = get(objects(M); id = with_image.id))) == 1
@@ -555,7 +555,7 @@ end
         @test nq(() -> lookup[no_image.id].body[1]) == 0
         # test_lazy_load_queryset_bulk: all the chooser's values in one query
         about = page_at("/home/about-us/")
-        wi = create(M; body = json([Dict("type" => "image", "value" => target.id), Dict("type" => "image", "value" => nothing),
+        wi = create(M; body = tojson([Dict("type" => "image", "value" => target.id), Dict("type" => "image", "value" => nothing),
                                     Dict("type" => "image", "value" => about.id), Dict("type" => "text", "value" => "foo")]))
         inst = get(objects(M); id = wi.id)
         inst.body[1]
@@ -565,7 +565,7 @@ end
         @test nq(() -> save!(inst)) == 1
         @test get(objects(M); id = with_image.id).body.raw[1]["value"] == target.id
         # TestStreamValueAccess
-        jb = create(M; body = json([Dict("type" => "text", "value" => "foo")]))
+        jb = create(M; body = tojson([Dict("type" => "text", "value" => "foo")]))
         jb.body = [("rich_text", RichText("<h2>hello world</h2>"))]                             # test_can_assign_as_list
         save!(jb)
         fb = get(objects(M); id = jb.id).body
@@ -573,7 +573,7 @@ end
         jb.body = [("rich_text", "<h2>hello world</h2>")]                                       # test_normalize_on_assign
         save!(jb)
         @test get(objects(M); id = jb.id).body[1].value == RichText("<h2>hello world</h2>")
-        jb = create(M; body = json([Dict("type" => "text", "value" => "foo")]))
+        jb = create(M; body = tojson([Dict("type" => "text", "value" => "foo")]))
         push!(jb.body, ("text", "bar")); save!(jb)                                               # test_can_append
         fb = get(objects(M); id = jb.id).body
         @test length(fb) == 2 && block_type(fb[1]) == "text" && fb[1].value == "foo" && fb[2].value == "bar"
@@ -607,7 +607,7 @@ end
         push!(cd.body, ("rich_text", "x"))
         @test length(BT.ComplexDefaultStreamPage(; title = "Another").body) == 2
         # TestStreamFieldRendering, TestStreamFieldDjangoRendering
-        inst = create(M; body = json([Dict("type" => "rich_text", "value" => "<p>Rich text</p>"), Dict("type" => "rich_text", "value" => "<p>Привет, Микола</p>"),
+        inst = create(M; body = tojson([Dict("type" => "rich_text", "value" => "<p>Rich text</p>"), Dict("type" => "rich_text", "value" => "<p>Привет, Микола</p>"),
                                       Dict("type" => "image", "value" => target.id), Dict("type" => "text", "value" => "Hello, World!")]))
         inst = get(objects(M); id = inst.id)
         expected = join(["<div class=\"block-rich_text\"><p>Rich text</p></div>", "<div class=\"block-rich_text\"><p>Привет, Микола</p></div>",
@@ -624,13 +624,13 @@ end
         @test JuangoCMS.block_required(stream_block(StreamField([:paragraph => CharBlock()])))
         @test stream_block(BT.JSONStreamModel, :body) === BT.JSONStreamModel(; body = []).body.block && JuangoCMS.child_names(stream_block(BT.JSONStreamModel, :body)) == ["text", "rich_text", "image"]
         # TestStreamFieldCountValidation
-        mm = create(BT.JSONMinMaxCountStreamModel; body = json([]))
+        mm = create(BT.JSONMinMaxCountStreamModel; body = tojson([]))
         @test block_option(mm.body.block, :min_num) == 2 && block_option(mm.body.block, :max_num) == 5        # test_minmax_pass_to_block
-        bc = create(BT.JSONBlockCountsStreamModel; body = json([]))
+        bc = create(BT.JSONBlockCountsStreamModel; body = tojson([]))
         counts = block_option(bc.body.block, :block_counts)
         @test counts["text"] == Dict("min_num" => 1) && counts["rich_text"] == Dict("max_num" => 1) && counts["image"] == Dict("min_num" => 1, "max_num" => 1)
         rich, img, txt = Dict("type" => "rich_text", "value" => "<p>Rich text</p>"), Dict("type" => "image", "value" => target.id), Dict("type" => "text", "value" => "Hello, World!")
-        cleaned(T, body) = (i = get(objects(T); id = create(T; body = json(body)).id); clean(i.body.block, i.body))
+        cleaned(T, body) = (i = get(objects(T); id = create(T; body = tojson(body)).id); clean(i.body.block, i.body))
         failure(T, body) = try; cleaned(T, body); nothing; catch e; error_json(e); end
         @test failure(BT.JSONMinMaxCountStreamModel, [rich]) == Dict("messages" => ["The minimum number of items is 2"])     # test_minimum_count
         @test length(cleaned(BT.JSONMinMaxCountStreamModel, [rich, txt])) == 2
@@ -647,7 +647,7 @@ end
         f = StreamField(StreamBlock([:heading => CharBlock()]; min_num = 1, max_num = 3); min_num = 2)
         @test block_option(stream_block(f), :min_num) == 2 && block_option(stream_block(f), :max_num) == 3
         # TestJSONStreamField: stored as JSON, what was created from JSON text equals what was created from values
-        t1 = create(M; body = json([Dict("type" => "text", "value" => "foo")]))
+        t1 = create(M; body = tojson([Dict("type" => "text", "value" => "foo")]))
         t2 = create(M; body = [("text", "foo")])
         @test get(objects(M); id = t1.id).body[1].value == get(objects(M); id = t2.id).body[1].value == "foo"
         @test Juango.serialize_object(get(objects(M); id = t1.id))["fields"]["body"][1]["value"] == "foo"

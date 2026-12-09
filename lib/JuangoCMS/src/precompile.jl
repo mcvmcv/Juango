@@ -21,6 +21,14 @@ function cms_precompile_workload()
         e isa BlockValidationError || rethrow()
         error_json(e)
     end
+    # images: the codecs, resizing and filter specs on a small picture
+    r = Imaging.Raster(32, 24, (200, 100, 50, 255))
+    for b in (Imaging.save_as_png(r), Imaging.save_as_jpeg(r; progressive = false), Imaging.save_as_jpeg(r), Imaging.save_as_gif(r))
+        Imaging.resize(Imaging.auto_orient(Imaging.open_image(b)), (16, 12))
+    end
+    Imaging.save_as_webp(r)
+    filter_operations(ImageFilter("fill-16x16-c50|format-jpeg|jpegquality-60|bgcolor-fff"))
+    expand_spec("width-{100,200}")
     nothing
 end
 

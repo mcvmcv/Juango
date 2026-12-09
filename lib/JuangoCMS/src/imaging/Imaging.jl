@@ -1,0 +1,107 @@
+"""
+    JuangoCMS.Imaging
+
+Image decoding, encoding and processing in pure Julia, the part of Willow and Pillow that Wagtail's
+image library uses: PNG, GIF and JPEG (baseline and progressive) in and out, lossless WebP out, Lanczos resizing,
+cropping, compositing onto a background colour and EXIF auto-orientation.
+
+    img = Imaging.open_image(read("photo.jpg"))
+    Imaging.get_size(img)                       # (width, height)
+    small = Imaging.resize(Imaging.auto_orient(img), (320, 240))
+    write("small.png", Imaging.save_as_png(small))
+"""
+module Imaging
+
+import Juango
+const CodecZlib = Juango.CodecZlib
+
+export Raster, open_image, get_size, get_frame_count, has_alpha, has_animation, image_format,
+    crop, resize, auto_orient, set_background_color_rgb, save_as_png, save_as_jpeg, save_as_gif,
+    save_as_webp, save_as, UnsupportedImageFormat, ImageDecodeError
+
+"An image whose format Juango's imaging can't read or write (WebP, AVIF, HEIC, TIFF and the rest)."
+struct UnsupportedImageFormat <: Exception
+    format::String
+end
+Base.showerror(io::IO, e::UnsupportedImageFormat) = print(io, "UnsupportedImageFormat: ", e.format)
+
+"Bytes that claim to be an image but can't be decoded."
+struct ImageDecodeError <: Exception
+    msg::String
+end
+Base.showerror(io::IO, e::ImageDecodeError) = print(io, "ImageDecodeError: ", e.msg)
+
+include("raster.jl")
+include("crc.jl")
+include("png.jl")
+include("gif.jl")
+include("jpeg.jl")
+include("jpeg_encode.jl")
+include("resample.jl")
+include("webp.jl")
+
+"""
+    image_format(bytes) -> Symbol
+
+The format the bytes' signature names: `:png`, `:gif`, `:jpeg`, `:webp`, `:avif`, `:heic`, `:tiff`,
+`:bmp`, `:ico`, `:svg`, or `:unknown`.
+"""
+function image_format(b::AbstractVector{UInt8})
+    n = length(b)
+    n >= 8 && b[1:8] == PNG_SIGNATURE && return :png
+    n >= 6 && (b[1:6] == b"GIF87a" || b[1:6] == b"GIF89a") && return :gif
+    n >= 3 && b[1] == 0xff && b[2] == 0xd8 && b[3] == 0xff && return :jpeg
+    n >= 12 && b[1:4] == b"RIFF" && b[9:12] == b"WEBP" && return :webp
+    if n >= 12 && b[5:8] == b"ftyp"
+        brand = String(b[9:12])
+        brand in ("avif", "avis") && return :avif
+        brand in ("heic", "heix", "hevc", "heim", "heis", "mif1", "msf1") && return :heic
+    end
+    n >= 4 && (b[1:4] == UInt8[0x49, 0x49, 0x2a, 0x00] || b[1:4] == UInt8[0x4d, 0x4d, 0x00, 0x2a]) && return :tiff
+    n >= 2 && b[1:2] == b"BM" && return :bmp
+    n >= 4 && b[1:4] == UInt8[0x00, 0x00, 0x01, 0x00] && return :ico
+    head = lowercase(String(b[1:min(n, 1024)]))
+    occursin("<svg", head) && return :svg
+    return :unknown
+end
+
+"""
+    open_image(bytes) -> Raster
+
+Decode a PNG, GIF (its first frame; the frame count is kept) or JPEG. Other formats throw
+`UnsupportedImageFormat`, and broken files `ImageDecodeError`.
+"""
+function open_image(b::AbstractVector{UInt8})
+    fmt = image_format(b)
+    bytes = b isa Vector{UInt8} ? b : Vector{UInt8}(b)
+    try
+        fmt === :png && return decode_png(bytes)
+        fmt === :gif && return decode_gif(bytes)
+        fmt === :jpeg && return decode_jpeg(bytes)
+    catch e
+        e isa ImageDecodeError && rethrow()
+        e isa UnsupportedImageFormat && rethrow()
+        (e isa BoundsError || e isa ArgumentError || e isa ErrorException || e isa EOFError ||
+         e isa CodecZlib.TranscodingStreams.Codecs.Error || e isa InexactError) &&
+            throw(ImageDecodeError("corrupt $(fmt) image: " * sprint(showerror, e)))
+        rethrow()
+    end
+    throw(UnsupportedImageFormat(String(fmt)))
+end
+open_image(io::IO) = open_image(read(io))
+
+"""
+    save_as(img, format; quality=85, progressive=true, optimize=true) -> Vector{UInt8}
+
+Encode as `"png"`, `"jpeg"`, `"gif"` or `"webp"` (lossless); any other format throws `UnsupportedImageFormat`.
+"""
+function save_as(img::Raster, format::AbstractString; quality::Integer = 85, progressive::Bool = true,
+                 optimize::Bool = true)
+    format == "png" && return save_as_png(img; optimize)
+    format in ("jpeg", "jpg") && return save_as_jpeg(img; quality, progressive, optimize)
+    format == "gif" && return save_as_gif(img)
+    format == "webp" && return save_as_webp(img; quality)
+    throw(UnsupportedImageFormat(String(format)))
+end
+
+end # module

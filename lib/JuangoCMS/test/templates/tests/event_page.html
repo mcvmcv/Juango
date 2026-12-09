@@ -1,9 +1,12 @@
 {% extends "tests/base.html" %}
-{% load cms_tags %}
+{% load cms_tags cms_image_tags %}
 
 {% block html_title %}Event: {{ self.title }}{% endblock %}
 {% block content %}
     <h2>Event</h2>
-    {{ self.body|safe }}
+    {% if self.feed_image %}
+        {% image self.feed_image width-200 class="feed-image" %}
+    {% endif %}
+    {{ self.body|richtext }}
     <p><a href="{% slugurl 'events' %}">Back to events index</a></p>
 {% endblock %}

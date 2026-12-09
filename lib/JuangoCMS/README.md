@@ -5,19 +5,21 @@ A Wagtail-style CMS for [Juango](../../README.md). Pages live in a tree (Juango'
 and expire. Several sites can share one database, and pages are served at their URL paths. Its tests
 are Wagtail's own, ported (`test/cms_pages.jl`) and run on Wagtail's test fixture.
 
-Page bodies can be StreamFields made of blocks, or rich text. Still to come: an image library with
-renditions, the editor's interface, then workflows, search, redirects, view restrictions (#412) and
+Page bodies can be StreamFields made of blocks, or rich text, and there's an image library with
+renditions (`test/cms_blocks.jl` and `test/cms_images.jl` port Wagtail's tests for those). Still to
+come: the editor's interface, then workflows, search, redirects, view restrictions (#412) and
 translations (#410).
 
 ```julia
 # Project.toml: JuangoCMS = {url = "https://github.com/mcvmcv/Juango", subdir = "lib/JuangoCMS"} under [sources]
 using Juango, JuangoCMS
-configure!(INSTALLED_APPS = [..., "juango.contenttypes", "juango.auth", "cms"],
-           ROOT_URLCONF = [path("admin/", admin_urls()), cms_urls()...])   # cms_urls() last: it serves every path
+configure!(INSTALLED_APPS = [..., "juango.contenttypes", "juango.auth", "taggit", "cms"],
+           MEDIA_ROOT = "media", MEDIA_URL = "/media/",
+           ROOT_URLCONF = [path("admin/", admin_urls()), image_serve_urls()..., cms_urls()...])   # cms_urls() last: it serves every path
 ```
 
-`manage.jl migrate` creates the tables, a root page, a home page under it at `/home/`, and a
-default site (`localhost`, port 80) whose root is the home page.
+`manage.jl migrate` creates the tables, a root page, a home page under it at `/home/`, a
+default site (`localhost`, port 80) whose root is the home page, and the root image collection.
 
 ## Page types
 
@@ -155,3 +157,34 @@ Wagtail matches it: by hostname and port, then by the hostname of the default si
 site, then the hostname on another port. `find_site(req)` returns the match and
 `route_for_request(req, path)` the page. In templates, `{% load cms_tags %}` gives you
 `{% pageurl page %}`, `{% fullpageurl page %}` and `{% slugurl "slug" %}`.
+
+## Images
+
+```julia
+img = create(Image; title = "Harbour", file = UploadedFile("harbour.jpg", read("harbour.jpg")))
+img.width, img.height                         # read from the file; also file_size and file_hash
+r = get_rendition(img, "fill-300x200")        # made once, then found (in the database, or the "renditions" cache)
+r.url, r.width, r.height; img_tag(r, Dict("class" => "photo"))
+rs = get_renditions(img, "width-400", "width-800|format-webp")   # several at once: one query to look, one to save
+set_focal_point!(img, Rect(100, 50, 300, 250)); save!(img)       # fill crops keep the focal point in view
+objects(Image) |> qs -> prefetch_renditions(qs, "fill-300x200")  # so get_rendition needs no query
+```
+
+Filter specs are Wagtail's: `original`, `fill-WxH[-cN]`, `max-WxH`, `min-WxH`, `width-N`, `height-N`,
+`scale-N`, `format-{jpeg,png,gif,webp}`, `jpegquality-N`, `bgcolor-hex`, joined with `|`.
+`register_image_operation!` adds your own. SVGs are cropped and resized by rewriting their `viewBox`, and
+`preserve-svg` drops what an SVG can't do. A missing source file gives a broken `<img>` instead of an error.
+
+In templates, `{% load cms_image_tags %}` gives you `{% image page.photo fill-300x200 class="photo" %}`
+(or `... as photo` to use `photo.url` and `photo.attrs`), `{% srcset_image img width-{400,800} sizes="50vw" %}`,
+`{% picture img format-{webp,jpeg} width-400 %}` and `{% image_url img "width-400" %}`. That last one is a URL
+of `image_serve_urls()`'s view, which makes the rendition on the first request; its URLs are signed with
+`SECRET_KEY`. In StreamFields, `ImageChooserBlock()` stores an image and `ImageBlock()` an image with its alt
+text (or marked decorative). Rich text embeds images as `<embed embedtype="image" id="3" format="left" alt="…">`,
+and `register_image_format!` adds formats to the default `fullwidth`, `left` and `right`.
+
+The images are decoded, resized and encoded in pure Julia (`JuangoCMS.Imaging`): PNG, GIF and JPEG in;
+PNG, GIF, JPEG and lossless WebP out. EXIF rotation is applied, and resizing uses Lanczos. Lossy WebP,
+AVIF, HEIC and feature detection aren't supported yet (#413). `WAGTAILIMAGES_IMAGE_MODEL` names your own
+image model (`@model struct MyImage <: AbstractImage`, with a rendition model `<: AbstractRendition` whose
+`image = ForeignKey(MyImage; related_name = :renditions)`).

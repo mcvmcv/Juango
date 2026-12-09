@@ -130,7 +130,7 @@ end
         at = DateTimeField(null = true)
         Meta(table = "gv_event", ordering = ["day"])
     end
-    @eval @form ContactForm begin
+    @eval @form GvContactForm begin
         email = EmailField()
         message = CharField(max_length = 200)
     end
@@ -167,7 +167,7 @@ end
         path("gv-perm/<int:id>/", UpdateView(GvEvent; fields = [:name], permission_required = "project.change_gvevent")),
         path("gv-del/<int:id>/", DeleteView(GvEvent; get_success_url = v -> "/gone/$(v.object.name)/")),
         path("gv-private/<str:slug>/", LoginRequiredMixin(DetailView(GvEvent; slug_field = :slug))),
-        path("contact/", FormView(ContactForm; template = "contact.html", success_url = "/thanks/",
+        path("contact/", FormView(GvContactForm; template = "contact.html", success_url = "/thanks/",
                                   initial = Dict(:email => "me@example.com"),
                                   form_valid = (v, f) -> (sent[] = f.cleaned_data; default_hook(:form_valid, v, f)))),
         path("arch/", A(ArchiveIndexView)),

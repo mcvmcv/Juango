@@ -6,7 +6,7 @@ publishing, sites and their URLs. Load it next to Juango:
 
     using Juango, JuangoCMS
 
-add `"cms"` to `INSTALLED_APPS` (it needs "contenttypes" and "auth"), migrate, and end the URLconf with
+add `"cms"` to `INSTALLED_APPS` (it needs "contenttypes", "auth" and "taggit"), migrate, and end the URLconf with
 `cms_urls()...`. Page types are multi-table children of `Page`:
 
     @model struct BlogPage <: Page
@@ -26,7 +26,8 @@ import Juango:
     add_child!, delete_node!, get_children, get_descendants, MP_STEPLEN, mp_parent_path, MPNode, NoReverseMatch,
     objects, order_by, parent_accessor, Q, QuerySet, re_path, Request, reverse_url, save!, select_related, send,
     serialize_object, settings, Signal, slugify, Substr, TemplateResponse, timezone_now, update!, ValidationError,
-    Value, values_list, full_clean, Lower, is_descendant_of, gettext, SafeString, render_to_string, uuid4, clean
+    Value, values_list, full_clean, Lower, is_descendant_of, gettext, SafeString, render_to_string, uuid4, clean,
+    @abstract_model, CharField, ImageField, IntegerField, PositiveIntegerField, DateTimeField, ForeignKey
 
 export Page, Revision, is_page_model, is_page, page_models, page_option, is_subpage_model, specific, specific_class,
     allowed_subpage_models, allowed_parent_page_models, creatable_subpage_models, is_creatable, can_exist_under,
@@ -49,13 +50,39 @@ export Page, Revision, is_page_model, is_page, page_models, page_option, is_subp
     StructValue, ListValue, StreamValue, StreamChild, ListChild, BoundBlock, FieldBlock, block_name, block_label,
     block_option, block_type, child_block, to_python, bulk_to_python, get_prep_value, normalize, get_default,
     get_searchable_content, get_api_representation, render_basic, block_template, render_as_block, bound_blocks,
-    blocks_by_name, first_block_by_name, raw_data, error_json, block_check_errors, StreamField, stream_block, clean
+    blocks_by_name, first_block_by_name, raw_data, error_json, block_check_errors, StreamField, stream_block, clean,
+    # the image library (images/*.jl) and its imaging (imaging/*.jl)
+    Imaging, Collection, get_root_collection_id, AbstractImage, AbstractRendition, Image, Rendition, get_image_model,
+    get_image_model_string, rendition_model, SourceImageIOError, InvalidFilterSpecError, UnknownOutputImageFormatError,
+    ImageFilter, ImageTransform, Rect, Vec2, rect_from_point, rect_width, rect_height, rect_size, rect_centroid, round_rect,
+    move_to_clamp, move_to_cover, transform_rect, transform_vector, untransform_vector, get_rect, ImageOperation,
+    TransformOperation, FilterOperation, DoNothingOperation, FillOperation, MinMaxOperation, WidthHeightOperation,
+    ScaleOperation, JPEGQualityOperation, WebPQualityOperation, AvifQualityOperation, FormatOperation,
+    BackgroundColorOperation, make_operation, construct_operation, run_operation, vary_fields, register_image_operation!,
+    transform_size, resize_transform, crop_transform, expand_spec, filter_operations, get_transform, get_cache_key,
+    run_filter, parse_color_string, get_rendition, get_renditions, find_existing_rendition, find_existing_renditions,
+    create_rendition, create_renditions, generate_rendition_file, prefetch_renditions, get_rendition_or_not_found,
+    get_renditions_or_not_found, img_tag, attrs_dict, ResponsiveImage, Picture, is_portrait, is_landscape, is_svg,
+    is_stored_locally, get_file_size, get_file_hash, get_willow_image, image_bytes, get_upload_to, get_focal_point,
+    has_focal_point, set_focal_point!, get_suggested_focal_point, default_alt_text, purge_from_cache, construct_cache_key,
+    get_rendition_storage, to_svg_safe_spec, clean_filter_for_svg, generate_signature, verify_signature,
+    generate_image_url, image_serve_view, image_serve_urls, ImageChooserBlock, ImageBlock, extract_references,
+    ImageFormat, register_image_format!, unregister_image_format!, get_image_formats, get_image_format, image_to_html,
+    image_to_editor_html, editor_attributes, set_image_file_metadata!
 
+include("imaging/Imaging.jl")
 include("pages.jl")
 include("revisions.jl")
 include("richtext.jl")
 include("blocks.jl")
 include("streamfield.jl")
+include("images/odict.jl")
+include("images/rect.jl")
+include("images/operations.jl")
+include("images/svg.jl")
+include("images/models.jl")
+include("images/tags.jl")
+include("images/blocks.jl")
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
@@ -65,6 +92,7 @@ function cms_ready()
     clear_cache(sender; kw...) = clear_site_root_paths_cache!()
     Juango.connect!(Juango.post_save, clear_cache; sender = Site, dispatch_uid = "cms_site_saved")
     Juango.connect!(Juango.post_delete, clear_cache; sender = Site, dispatch_uid = "cms_site_deleted")
+    register_image_signal_handlers!(get_image_model())
     Juango.register_command!("publish_scheduled"; help = "Publish and unpublish the pages scheduled to go live or expire",
                              arguments = [Juango.arg("--dryrun"; action = :store_true, help = "Show what would be done, without doing it")]) do opts
         publish_scheduled(; dryrun = opts.dryrun, io = Juango.cmd_stdout())
@@ -74,7 +102,7 @@ end
 
 "JuangoCMS's app (Wagtail's wagtailcore): pages, sites and revisions, their migrations (../migrations) and templates."
 const CMS_APP = App("cms"; name = "juangocms", verbose_name = "CMS", path = dirname(@__DIR__),
-                    requires = ["contenttypes", "auth"], ready = cms_ready)
+                    requires = ["contenttypes", "auth", "taggit"], ready = cms_ready)
 
 # --- template tags: {% load cms_tags %} (Wagtail's wagtailcore_tags) --------------------------------------------
 
@@ -156,7 +184,10 @@ function __init__()
     Juango.register_package!(@__MODULE__)
     Juango.register_field_kind!(:streamfield)
     register_link_handler!("page", page_link_handler)
+    register_embed_handler!("image", image_embed_handler)
+    register_default_image_formats!()
     cms_tag_library()
+    cms_image_tag_library()
     nothing
 end
 

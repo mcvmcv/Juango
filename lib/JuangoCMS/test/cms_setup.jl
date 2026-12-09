@@ -23,6 +23,7 @@ end
     body = TextField(blank = true)
     cost = CharField(max_length = 255)
     signup_link = URLField(blank = true)
+    feed_image = ForeignKey(Image; null = true, blank = true, on_delete = :SET_NULL, related_name = "+")
     Meta(app_label = "cmstests", table = "cmstests_eventpage", template = "tests/event_page.html")
 end
 @model struct SingleEventPage <: EventPage
@@ -123,11 +124,14 @@ const CMS_TYPES = [CT.SimplePage, CT.EventPage, CT.SingleEventPage, CT.EventInde
 
 @testset "cms migrations" begin
     old_apps = collect(Juango.settings.INSTALLED_APPS)
-    override_settings(; INSTALLED_APPS = vcat(old_apps, ["cms"]), ROOT_URLCONF = Any[cms_urls()...]) do
+    override_settings(; INSTALLED_APPS = vcat(old_apps, ["taggit", "cms"]), ROOT_URLCONF = Any[cms_urls()...]) do
         redirect_stdout(devnull) do
             call_command("migrate", "cms")
         end
         @test Juango.table_exists(Juango.backend(), "cms_page") && Juango.table_exists(Juango.backend(), "cms_revision")
+        @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_collection", "cms_image", "cms_rendition"])
+        rc = get(objects(Collection); depth = 1)
+        @test rc.name == "Root" && rc.path == "0001" && get_root_collection_id() == rc.id
         root, home = get(objects(Page); depth = 1), get(objects(Page); depth = 2)
         @test root.title == "Root" && root.url_path == "/" && root.numchild == 1 && specific_class(root) === Page
         @test home.slug == "home" && home.url_path == "/home/" && get_parent(home) == root
@@ -143,16 +147,25 @@ const CMS_TYPES = [CT.SimplePage, CT.EventPage, CT.SingleEventPage, CT.EventInde
             call_command("migrate", "cms", "zero")
         end
         @test !Juango.table_exists(Juango.backend(), "cms_page") && !Juango.table_exists(Juango.backend(), "cms_site")
+        @test !Juango.table_exists(Juango.backend(), "cms_image") && !Juango.table_exists(Juango.backend(), "cms_collection")
         JuangoCMS.clear_site_root_paths_cache!()
     end
 end
 
 redirect_stdout(devnull) do
-    ms = Any[Revision, Page, JuangoCMS.Site, CMS_TYPES...]
+    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Revision, Page, JuangoCMS.Site, CMS_TYPES...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
+# (the tables were made from the models: the cms migrations are recorded as applied, so a later migrate() in this
+# process, from another test file, doesn't try to make them again)
+override_settings(; INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS), ["taggit", "cms"])) do
+    redirect_stdout(devnull) do
+        call_command("migrate", "cms", "--fake")
+    end
+end
 
-const CMS_URLCONF = Any[cms_urls()...]
+const CMS_URLCONF = Any[image_serve_urls()..., cms_urls()...]
+const CMS_MEDIA = mktempdir()
 const CMS_FIXTURE = read(joinpath(@__DIR__, "fixtures", "test.json"), String)
 const CMS_TEMPLATES = joinpath(@__DIR__, "templates")
 
@@ -160,9 +173,9 @@ const CMS_TEMPLATES = joinpath(@__DIR__, "templates")
 function cms_block(f; fixture::Bool = true, settings_kw...)
     old_apps = collect(Juango.settings.INSTALLED_APPS)
     port_block() do
-        override_settings(; INSTALLED_APPS = vcat(old_apps, ["cms"]), ROOT_URLCONF = CMS_URLCONF,
-                          TEMPLATE_DIRS = vcat(collect(Juango.settings.TEMPLATE_DIRS), [CMS_TEMPLATES]), settings_kw...) do
-            foreach(get_for_model, Any[Page, CMS_TYPES...])
+        override_settings(; INSTALLED_APPS = vcat(old_apps, ["taggit", "cms"]), ROOT_URLCONF = CMS_URLCONF,
+                          MEDIA_ROOT = CMS_MEDIA, MEDIA_URL = "/media/", TEMPLATE_DIRS = vcat(collect(Juango.settings.TEMPLATE_DIRS), [CMS_TEMPLATES]), settings_kw...) do
+            foreach(get_for_model, Any[Page, Image, CMS_TYPES...])
             if fixture
                 for o in Juango.deserialize(:json, CMS_FIXTURE; ignorenonexistent = true)
                     save!(o)
@@ -180,6 +193,8 @@ function cms_request(path = "/"; site = nothing, host = nothing, headers...)
     get(RequestFactory(; host = h, headers = Dict{String,String}(string(k) => string(v) for (k, v) in headers)), path)
 end
 
+"The number of SQL statements `f()` runs."
+nq(f) = Juango.count_queries(f)[2]
 page_at(url_path) = get(objects(Page); url_path = url_path)
 default_site() = get(objects(JuangoCMS.Site); is_default_site = true)
 

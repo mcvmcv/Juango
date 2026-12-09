@@ -199,7 +199,8 @@ end
 
 "Whether a file or directory exists (Django's `exists`)."
 exists(s::FileSystemStorage, name) = (p = path(s, name); ispath(p) || islink(p))
-Base.size(s::FileSystemStorage, name) = filesize(path(s, name))
+# (a missing file is an error, as Django's os.path.getsize: Julia's filesize would give 0)
+Base.size(s::FileSystemStorage, name) = (p = path(s, name); isfile(p) ? filesize(p) : throw(SystemError("stat $(repr(p))", Libc.ENOENT)))
 Base.read(s::FileSystemStorage, name) = read(path(s, name))
 "Delete a stored file, or an empty directory (no error if it is already gone)."
 function delete_file(s::FileSystemStorage, name)
@@ -386,9 +387,13 @@ MultipleFileField(; max_files = nothing, images::Bool = false, max_length = 100,
      f.related = ("", nothing, nothing, nothing, (multiple = true, max_files = max_files)); f)
 "Whether a file field takes several files (`MultipleFileField`)."
 is_multiple_file(fld) = fld.related isa Tuple && length(fld.related) >= 5 && fld.related[5] isa NamedTuple && get(fld.related[5], :multiple, false)
-"A field's storage: its `storage` option (a Storage, or the name of one in `STORAGES`), else the default."
+"""
+A field's storage: its `storage` option (a Storage, the name of one in `STORAGES`, or a function returning either,
+called each time, as Django's callable storage), else the default.
+"""
 function field_storage(f::Field)
     s = f.related[2]
+    s isa Function && (s = s())
     s === nothing ? default_storage() : s isa Union{AbstractString,Symbol} ? storages(string(s)) : s
 end
 
