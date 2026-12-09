@@ -1,0 +1,7 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>Choose which type of page you'd like to create.</p>
+<ul class="page-types">
+{% for t in page_types %}<li><a href="{{ t.url }}">{{ t.name }}</a>{% if t.description %}<div class="description">{{ t.description }}</div>{% endif %}</li>{% empty %}<li>No page types can be created here.</li>{% endfor %}
+</ul>
+{% endblock %}

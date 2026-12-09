@@ -554,6 +554,7 @@ end
 "Convert submitted text into a typed value. Returns `(value, error_or_nothing)`."
 function to_julia(fld::Field, raw)
     k = fld.kind
+    extension_kind(k) && (kv = kind_form_clean(Val(k), fld, raw)) !== NOTFOUND && return kv
     k === :multi && return clean_multi(fld, raw)
     k === :tags && return tag_field_value(raw), nothing          # (taggit's TagField: a list of names)
     k in RANGE_KINDS && raw isa Union{AbstractVector,Tuple} && return range_from_parts(fld, raw)

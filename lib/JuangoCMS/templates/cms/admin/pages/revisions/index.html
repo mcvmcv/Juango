@@ -1,0 +1,11 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p><a href="{% url 'cmsadmin:edit' page_id=page.id %}">Back to the editor</a></p>
+<table class="listing"><thead><tr><th>Date</th><th>By</th><th>Status</th><th></th></tr></thead><tbody>
+{% for r in revisions %}<tr>
+  <td>{{ r.created_at|date:"j M Y H:i" }}</td><td>{{ r.user }}</td>
+  <td>{% if r.is_live %}<span class="status live">live</span>{% endif %}{% if r.is_latest %} <span class="status">current draft</span>{% endif %}{% if r.scheduled %} <span class="status">scheduled for {{ r.scheduled|date:"j M Y H:i" }}</span>{% endif %}</td>
+  <td class="actions"><a href="{{ r.preview_url }}">Preview</a>{% if not r.is_latest %} <a href="{{ r.revert_url }}">Review this version</a>{% endif %}</td>
+</tr>{% empty %}<tr><td colspan="4">This page has no revisions.</td></tr>{% endfor %}
+</tbody></table>
+{% endblock %}

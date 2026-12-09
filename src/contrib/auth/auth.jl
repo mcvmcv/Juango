@@ -29,9 +29,9 @@ ASCIIUsernameValidator(v) = occursin(r"^[\w.@+-]+\z"a, v) ||
                              help_text = "Designates whether this user should be treated as active. Unselect this instead of deleting accounts.")
     date_joined = DateTimeField(auto_now_add = true, verbose_name = "date joined")
     last_login = DateTimeField(null = true, blank = true, editable = false, verbose_name = "last login")
-    groups = ManyToManyField(:Group; blank = true, related_name = :user_set, verbose_name = "groups",
+    groups = ManyToManyField(:Group; blank = true, related_name = :user_set, related_query_name = :user, verbose_name = "groups",
                              help_text = "The groups this user belongs to. A user will get all permissions granted to each of their groups.")
-    user_permissions = ManyToManyField(:Permission; blank = true, related_name = :user_set,
+    user_permissions = ManyToManyField(:Permission; blank = true, related_name = :user_set, related_query_name = :user,
                                        verbose_name = "user permissions", help_text = "Specific permissions for this user.")
     Meta(ordering = ["username"])
 end

@@ -39,7 +39,7 @@ normalize(b::ImageChooserBlock, v) = v isa Model || v === nothing ? v : to_pytho
 function Juango.clean(b::ImageChooserBlock, v)
     img = normalize(b, v)
     if img === nothing
-        block_required(b) && throw(ValidationError(gettext("This field is required."); code = "required"))
+        block_required(b) && !is_deferred_validation() && throw(ValidationError(gettext("This field is required."); code = "required"))
         return nothing
     end
     img
@@ -109,7 +109,7 @@ function Juango.clean(b::ImageBlock, v)
         e isa ValidationError || rethrow()
         throw(BlockValidationError(; block_errors = Dict{Any,Any}("image" => e)))
     end
-    if v !== nothing && !block_option(b, :deferred_validation, false) && isempty(something(v.contextual_alt_text, "")) && v.decorative !== true
+    if v !== nothing && !is_deferred_validation() && isempty(something(v.contextual_alt_text, "")) && v.decorative !== true
         throw(BlockValidationError(; block_errors = Dict{Any,Any}("alt_text" => ValidationError(
             gettext("Please add some alt text for your image or mark it as decorative")))))
     end

@@ -337,7 +337,7 @@ end
     end
     cms_block() do
         # test_copy_page_updates_user
-        u = Juango.create_user("eventmoderator", "eventmoderator@example.com", "pw")
+        u = get(objects(Juango.User); email = "eventmoderator@example.com")
         ev = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
         save_revision!(ev)
         newev = copy_page!(ev; update_attrs = Dict(:title => "New christmas event", :slug => "new-christmas-event"), user = u)

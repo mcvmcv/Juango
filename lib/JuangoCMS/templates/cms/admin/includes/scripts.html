@@ -1,0 +1,134 @@
+<script>
+/* JuangoCMS's editor: tabs, streams and lists of blocks, the rich text editor and the choosers. The forms work without
+   it, except for adding blocks and choosing pages. */
+(function () {
+  var CHOOSE_PAGE_URL = "{% url 'cmsadmin:choose_page' %}";
+
+  /* --- tabs --- */
+  function showTab(tabs, id) {
+    tabs.querySelectorAll(".tab-link").forEach(function (a) { a.classList.toggle("active", a.dataset.tab === id); });
+    tabs.querySelectorAll(".tab-panel").forEach(function (s) { s.classList.toggle("active", s.id === id); });
+  }
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest(".tab-link");
+    if (!a) return;
+    e.preventDefault();
+    showTab(a.closest("[data-tabs]"), a.dataset.tab);
+  });
+
+  /* --- streams and lists --- */
+  function sequenceOf(el) { return el.closest(".sequence"); }
+  function children(seq) { return Array.prototype.filter.call(seq.querySelector(":scope > .sequence-children").children, function (c) { return c.classList.contains("sequence-child") && !c.hidden; }); }
+  function renumber(seq) {
+    children(seq).forEach(function (c, i) {
+      var order = c.querySelector(":scope > input[name$='-order']");
+      if (order) order.value = i;
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest(".sequence-add-button, .sequence-up, .sequence-down, .sequence-delete");
+    if (!b) return;
+    e.preventDefault();
+    var seq = sequenceOf(b);
+    if (b.classList.contains("sequence-add-button")) {
+      var tpl = seq.querySelector(":scope > template[data-child-template='" + b.dataset.type + "']");
+      var count = seq.querySelector(":scope > input[data-count]");
+      var n = parseInt(count.value, 10) || 0;
+      /* placeholders: "__PREFIX__" is this sequence's prefix, "__INDEX__" the new child's position */
+      var child = tpl.content.cloneNode(true).firstElementChild;
+      fix(child, seq.dataset.prefix, n);
+      seq.querySelector(":scope > .sequence-children").appendChild(child);
+      count.value = n + 1;
+      renumber(seq);
+      initRichText(child);
+    } else {
+      var c = b.closest(".sequence-child");
+      if (b.classList.contains("sequence-delete")) {
+        c.querySelector(":scope > input[name$='-deleted']").value = "1";
+        c.hidden = true;
+      } else if (b.classList.contains("sequence-up")) {
+        var prev = c.previousElementSibling; while (prev && prev.hidden) prev = prev.previousElementSibling;
+        if (prev) c.parentNode.insertBefore(c, prev);
+      } else {
+        var next = c.nextElementSibling; while (next && next.hidden) next = next.nextElementSibling;
+        if (next) c.parentNode.insertBefore(next, c);
+      }
+      renumber(seq);
+    }
+  });
+  /* Replace the placeholders in a new child's names, ids and labels (not inside nested templates). */
+  function fix(el, prefix, n) {
+    var full = prefix + "-" + n;
+    ["name", "id", "for", "data-prefix", "value", "data-index"].forEach(function (at) {
+      var v = el.getAttribute && el.getAttribute(at);
+      if (v != null && (v.indexOf("__PREFIX__") >= 0 || v.indexOf("__INDEX__") >= 0)) {
+        if (at === "value" || at === "data-index") v = v.split("__INDEX__").join(String(n));
+        el.setAttribute(at, v.split("__PREFIX__-__INDEX__").join(full).split("__PREFIX__").join(prefix).split("__INDEX__").join(String(n)));
+      }
+    });
+    if (el.tagName === "TEMPLATE") return;           /* a nested sequence's own children */
+    Array.prototype.forEach.call(el.children, function (c) { fix(c, prefix, n); });
+  }
+
+  /* --- rich text --- */
+  function sync(ed) { ed.querySelector(".rt-source").value = ed.querySelector(".rt-content").innerHTML; }
+  function initRichText(root) {
+    (root || document).querySelectorAll(".richtext-editor").forEach(function (ed) {
+      if (ed.dataset.ready) return;
+      if (ed.closest("template")) return;
+      ed.dataset.ready = "1";
+      var content = ed.querySelector(".rt-content");
+      content.addEventListener("input", function () { sync(ed); });
+      ed.querySelectorAll(".rt-tool").forEach(function (t) {
+        t.addEventListener("mousedown", function (e) { e.preventDefault(); });
+        t.addEventListener("click", function (e) {
+          e.preventDefault();
+          var c = t.dataset.command;
+          if (c === "bold" || c === "italic") document.execCommand(c);
+          else if (c === "h2" || c === "h3" || c === "h4") document.execCommand("formatBlock", false, c);
+          else if (c === "ol") document.execCommand("insertOrderedList");
+          else if (c === "ul") document.execCommand("insertUnorderedList");
+          else if (c === "hr") document.execCommand("insertHorizontalRule");
+          else if (c === "link") { var u = prompt("Link to (URL):", "https://"); if (u) document.execCommand("createLink", false, u); }
+          else if (c === "pagelink") {
+            var sel = window.getSelection(), range = sel.rangeCount ? sel.getRangeAt(0) : null;
+            openChooser(CHOOSE_PAGE_URL, function (p) {
+              if (!range) return;
+              sel.removeAllRanges(); sel.addRange(range);
+              document.execCommand("createLink", false, p.url || "#");
+              var a = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentNode).closest("a");
+              if (a) { a.setAttribute("data-linktype", "page"); a.setAttribute("data-id", p.id); if (p.parentId) a.setAttribute("data-parent-id", p.parentId); }
+              sync(ed);
+            });
+          }
+          sync(ed);
+        });
+      });
+    });
+  }
+  document.addEventListener("submit", function (e) { e.target.querySelectorAll(".richtext-editor").forEach(sync); }, true);
+
+  /* --- choosers --- */
+  var chooserCallback = null;
+  function openChooser(url, cb) {
+    chooserCallback = cb;
+    var w = window.open(url, "cms_chooser", "height=640,width=900,resizable=yes,scrollbars=yes");
+    if (w) w.focus();
+  }
+  window.cmsChooserDone = function (win, data) { win.close(); if (chooserCallback) chooserCallback(data); chooserCallback = null; };
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest(".chooser-choose, .chooser-clear");
+    if (!b) return;
+    e.preventDefault();
+    var ch = b.closest(".chooser"), input = ch.querySelector("input[type=hidden]"), title = ch.querySelector(".chooser-title");
+    if (b.classList.contains("chooser-clear")) { input.value = ""; title.textContent = ""; ch.classList.add("blank"); return; }
+    if (ch.dataset.chooser !== "page") return;
+    var url = CHOOSE_PAGE_URL + "?field=" + encodeURIComponent(input.name);
+    if (ch.dataset.targetModels) url += "&target_models=" + encodeURIComponent(ch.dataset.targetModels);
+    if (ch.parentNode.querySelector("[data-can-choose-root]")) url += "&can_choose_root=1";
+    openChooser(url, function (p) { input.value = p.id; title.textContent = p.title; ch.classList.remove("blank"); });
+  });
+
+  document.addEventListener("DOMContentLoaded", function () { initRichText(document); });
+})();
+</script>

@@ -154,6 +154,7 @@ A model field of rich text (Wagtail's `RichTextField`): a text column holding th
 """
 function RichTextField(; features = nothing, kw...)
     f = Juango.TextField(; kw...)
+    f.widget === nothing && (f.widget = RichTextArea(features))  # (admin/block_forms.jl: the editor)
     features === nothing || (RICHTEXT_FEATURES[f] = String[string(x) for x in features])
     f
 end

@@ -1,0 +1,25 @@
+{% extends "cms/admin/base.html" %}
+{% block sidebar %}{% endblock %}
+{% block content %}
+<form method="get" style="margin-bottom:12px;display:flex;gap:8px">
+  {% for k, v in request.GET.items %}{% if k != "q" and k != "parent" %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endif %}{% endfor %}
+  <input type="text" name="q" value="{{ q }}" placeholder="Search pages"><button class="button button-secondary" type="submit">Search</button>
+</form>
+{% if not q %}<p class="breadcrumbs" style="list-style:none">{% for a in ancestors %}<a href="{{ a.browse_url }}">{{ a.title }}</a> › {% endfor %}<strong>{{ parent_row.title }}</strong>
+{% if parent_row.choosable %} <a href="#" class="choose" data-page='{"id": {{ parent_row.id }}, "title": "{{ parent_row.title|escapejs }}", "url": "{{ parent_row.url|escapejs }}", "parentId": {{ parent_row.parent_id|default:"null" }}}'>Choose this page</a>{% endif %}</p>{% endif %}
+<table class="listing"><thead><tr><th>Title</th><th>Type</th><th>Status</th><th></th></tr></thead><tbody>
+{% for p in pages %}<tr>
+  <td class="title">{% if p.choosable %}<a href="#" class="choose" data-page='{"id": {{ p.id }}, "title": "{{ p.title|escapejs }}", "url": "{{ p.url|escapejs }}", "parentId": {{ p.parent_id|default:"null" }}}'>{{ p.title }}</a>{% else %}{{ p.title }}{% endif %}</td>
+  <td>{{ p.type }}</td><td><span class="status">{{ p.status }}</span></td>
+  <td>{% if p.has_children %}<a href="{{ p.browse_url }}">Child pages ›</a>{% endif %}</td>
+</tr>{% empty %}<tr><td colspan="4">No pages.</td></tr>{% endfor %}
+</tbody></table>
+<script>
+document.addEventListener("click", function (e) {
+  var a = e.target.closest && e.target.closest("a.choose");
+  if (!a) return;
+  e.preventDefault();
+  if (window.opener && window.opener.cmsChooserDone) window.opener.cmsChooserDone(window, JSON.parse(a.dataset.page));
+});
+</script>
+{% endblock %}

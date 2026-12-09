@@ -279,8 +279,20 @@ function form_output(b::FieldBlock, v)
     v
 end
 
+"""
+Whether a draft is being saved (Wagtail's deferred validation, `with_deferred_validation(f)`): required blocks may be
+left empty then, and a stream's or list's minimum counts aren't checked; a block with `required_on_save = true` still is.
+"""
+const DEFERRED_VALIDATION = Base.ScopedValues.ScopedValue(false)
+is_deferred_validation() = DEFERRED_VALIDATION[]
+with_deferred_validation(f, on::Bool = true) = Base.ScopedValues.with(f, DEFERRED_VALIDATION => on)
+
 function Juango.clean(b::FieldBlock, v)
     k = b.kind
+    if is_deferred_validation() && !b.field.blank && block_option(b, :required_on_save, false) !== true
+        x = form_input(b, v)
+        (x === nothing || x == "" || x === false || (x isa AbstractVector && isempty(x))) && return form_output(b, k === :boolean ? false : x)
+    end
     (k === :char || k === :text || k === :blockquote || k === :email || k === :url || k === :regex) && v === nothing && (v = "")
     form_output(b, Juango.clean(b.field, form_input(b, v)))
 end
@@ -406,7 +418,7 @@ normalize(b::PageChooserBlock, v) = v isa Model || v === nothing ? v : to_python
 function Juango.clean(b::PageChooserBlock, v)
     p = normalize(b, v)
     if p === nothing
-        block_required(b) && throw(ValidationError(gettext("This field is required."); code = "required"))
+        block_required(b) && !is_deferred_validation() && throw(ValidationError(gettext("This field is required."); code = "required"))
         return nothing
     end
     any(T -> is_subpage_model(specific_class(p), T), target_models(b)) ||
@@ -660,7 +672,7 @@ function Juango.clean(b::ListBlock, v)
     end
     non = String[]
     mn, mx = block_option(b, :min_num), block_option(b, :max_num)
-    mn !== nothing && length(l) < mn && push!(non, Juango.interpolate(gettext("The minimum number of items is %(min_num)d"), Dict("min_num" => mn)))
+    mn !== nothing && length(l) < mn && !is_deferred_validation() && push!(non, Juango.interpolate(gettext("The minimum number of items is %(min_num)d"), Dict("min_num" => mn)))
     mx !== nothing && length(l) > mx && push!(non, Juango.interpolate(gettext("The maximum number of items is %(max_num)d"), Dict("max_num" => mx)))
     (isempty(errors) && isempty(non)) || throw(BlockValidationError(; block_errors = errors, non_block_errors = non))
     ListValue(b, out)
@@ -816,6 +828,8 @@ function to_python(b::StreamBlock, v)
         names = Set(child_names(b))
         return StreamValue(b, Any[Dict{String,Any}(string(k) => x for (k, x) in d) for d in items if get(d, "type", nothing) in names]; is_lazy = true)
     end
+    # (a stream's children, as a StreamValue iterates: kept as they are)
+    all(x -> x isa StreamChild, items) && return StreamValue(b, Any[x for x in items if child_block(b, block_type(x)) !== nothing])
     StreamValue(b, Any[x for x in items if child_block(b, x[1]) !== nothing])
 end
 function bulk_to_python(b::StreamBlock, vs)
@@ -846,7 +860,7 @@ end
 block_required(b::StreamBlock) = block_option(b, :required, true) === true
 function Juango.clean(b::StreamBlock, v; ignore_required_constraints::Bool = false)
     s = normalize(b, v)
-    required = block_required(b) && !ignore_required_constraints
+    required = block_required(b) && !ignore_required_constraints && !is_deferred_validation()
     out = Any[]
     errors = Dict{Any,Any}()
     for (i, c) in enumerate(s)

@@ -50,7 +50,10 @@
     locked_at = DateTimeField(null = true, editable = false, verbose_name = "locked at")
     locked_by = ForeignKey(:__user_model__; null = true, blank = true, editable = false, on_delete = :SET_NULL,
                            related_name = :locked_pages, verbose_name = "locked by")
-    Meta(table = "cms_page", app_label = "cms", verbose_name = "page", template = "cms/page.html", is_creatable = false)
+    Meta(table = "cms_page", app_label = "cms", verbose_name = "page", template = "cms/page.html", is_creatable = false,
+         permissions = [("bulk_delete_page", "Delete pages with children"), ("lock_page", "Lock/unlock pages you've locked"),
+                        ("publish_page", "Publish any page"), ("unlock_page", "Unlock any page"),
+                        ("access_admin", "Can access the CMS editor")])
 end
 Base.show(io::IO, p::Page) = print(io, p.title)
 
@@ -159,8 +162,16 @@ function default_can_create_at(@nospecialize(T), @nospecialize(parent))
     true
 end
 
-"`can_move_to(page, parent)`: the page's type may go under `parent` (its slug is checked when it moves)."
-can_move_to(@nospecialize(page), @nospecialize(parent)) = can_exist_under(specific_class(page), parent)
+"""
+`can_move_to(page, parent)`: the page's type may go under `parent`, and there's room for it there (`Meta(max_count_per_parent)`,
+not counting the page itself), as Wagtail's. Its slug is checked when it moves.
+"""
+function can_move_to(@nospecialize(page), @nospecialize(parent))
+    T = specific_class(page)
+    can_exist_under(T, parent) || return false
+    mcp = page_option(T, :max_count_per_parent, nothing)
+    mcp === nothing || count(exclude(filter(objects(Page), child_of_q(parent) & Q(content_type = get_for_model(T))); id = page.id)) < mcp
+end
 
 "`page_template(page, req = nothing)`: the template its `serve` renders: `Meta(template)`, or `Meta(ajax_template)` for XHR requests; by default \"<app>/<model_name>.html\" (\"blog/blog_page.html\")."
 function page_template(@nospecialize(page), req = nothing)
@@ -376,6 +387,11 @@ end
 "`delete_page!(page)`: delete the page and its subtree (Wagtail's `page.delete()`)."
 function delete_page!(@nospecialize(page::Model))
     atomic() do
+        # (live pages are unpublished first, as Wagtail's pre_delete handler: page_unpublished is sent for each)
+        for p in specific(live(descendant_of(objects(Page), page; inclusive = true)))
+            p.live = false
+            send(page_unpublished, typeof(p); instance = p)
+        end
         delete_node!(page)
         clear_site_root_paths_cache!()
     end

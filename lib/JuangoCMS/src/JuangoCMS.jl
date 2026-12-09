@@ -27,7 +27,8 @@ import Juango:
     objects, order_by, parent_accessor, Q, QuerySet, re_path, Request, reverse_url, save!, select_related, send,
     serialize_object, settings, Signal, slugify, Substr, TemplateResponse, timezone_now, update!, ValidationError,
     Value, values_list, full_clean, Lower, is_descendant_of, gettext, SafeString, render_to_string, uuid4, clean,
-    @abstract_model, CharField, ImageField, IntegerField, PositiveIntegerField, DateTimeField, ForeignKey
+    @abstract_model, CharField, ImageField, IntegerField, PositiveIntegerField, DateTimeField, ForeignKey, value_from_datadict,
+    value_omitted_from_data
 
 export Page, Revision, is_page_model, is_page, page_models, page_option, is_subpage_model, specific, specific_class,
     allowed_subpage_models, allowed_parent_page_models, creatable_subpage_models, is_creatable, can_exist_under,
@@ -68,7 +69,19 @@ export Page, Revision, is_page_model, is_page, page_models, page_option, is_subp
     get_rendition_storage, to_svg_safe_spec, clean_filter_for_svg, generate_signature, verify_signature,
     generate_image_url, image_serve_view, image_serve_urls, ImageChooserBlock, ImageBlock, extract_references,
     ImageFormat, register_image_format!, unregister_image_format!, get_image_formats, get_image_format, image_to_html,
-    image_to_editor_html, editor_attributes, set_image_file_metadata!
+    image_to_editor_html, editor_attributes, set_image_file_metadata!,
+    # the editor (admin/*.jl): its forms, permissions, hooks, panels, views and URLs
+    Whitelister, DbWhitelister, EditorHTMLConverter, WhitelistRule, LinkTypeRule, EmbedTypeRule, attribute_rule,
+    allow_without_attributes, check_url, clean_html, to_database_format, from_database_format, register_richtext_feature!,
+    parse_html_tree, value_from_datadict, value_omitted_from_data, BlockWidget, RichTextArea,
+    is_deferred_validation, with_deferred_validation, GroupPagePermission, grant_page_permission!, PagePermissionTester,
+    page_permissions, can_add_subpage, can_edit, can_delete, can_unpublish, can_publish, can_unschedule, can_lock, can_unlock,
+    can_publish_subpage, can_reorder_children, can_move, can_copy, can_copy_to, can_view_revisions, user_has_lock,
+    page_locked, user_has_any_page_permission, pages_user_has_any_permission_for, explorable_root_page, explorable_pages,
+    register_hook!, unregister_hook!, get_hooks, with_hook, run_hook, Panel, FieldPanel, TitleFieldPanel, MultiFieldPanel,
+    FieldRowPanel, ObjectList, TabbedInterface, PublishingPanel, HelpPanel, content_panels, promote_panels, settings_panels,
+    edit_handler, field_panels, page_form, page_form_valid, render_panel, cms_admin_urls, user_has_admin_access, is_preview,
+    init_new_page
 
 include("imaging/Imaging.jl")
 include("pages.jl")
@@ -83,6 +96,12 @@ include("images/svg.jl")
 include("images/models.jl")
 include("images/tags.jl")
 include("images/blocks.jl")
+include("admin/editor_html.jl")
+include("admin/block_forms.jl")
+include("admin/permissions.jl")
+include("admin/hooks.jl")
+include("admin/panels.jl")
+include("admin/views.jl")
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
@@ -186,6 +205,7 @@ function __init__()
     register_link_handler!("page", page_link_handler)
     register_embed_handler!("image", image_embed_handler)
     register_default_image_formats!()
+    register_default_richtext_features!()
     cms_tag_library()
     cms_image_tag_library()
     nothing

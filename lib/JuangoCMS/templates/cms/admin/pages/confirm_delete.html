@@ -1,0 +1,13 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>Are you sure you want to delete this page?{% if descendant_count %} This will also delete {{ descendant_count }} more subpage{{ descendant_count|pluralize }}.{% endif %}</p>
+<form method="post">{% csrf_token %}{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  {% if confirm_site_name %}
+  <p>This action will delete <b>{{ total_count }}</b> pages in total.</p>
+  <div class="field"><label for="id_confirm_site_name">Please type <b>{{ site_name }}</b> to confirm.</label>
+    <input type="text" name="confirm_site_name" id="id_confirm_site_name" required></div>
+  {% endif %}
+  <button type="submit" class="button serious">Yes, delete it</button>
+  <a class="button button-secondary" href="{% url 'cmsadmin:edit' page_id=page.id %}">No, don't delete it</a>
+</form>
+{% endblock %}

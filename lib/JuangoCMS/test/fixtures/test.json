@@ -1,5 +1,278 @@
 [
   {
+    "model": "auth.group",
+    "pk": 9003,
+    "fields": {
+      "name": "Event editors",
+      "permissions": [
+        [
+          "access_admin",
+          "cms",
+          "page"
+        ],
+        [
+          "add_image",
+          "cms",
+          "image"
+        ],
+        [
+          "change_image",
+          "cms",
+          "image"
+        ],
+        [
+          "delete_image",
+          "cms",
+          "image"
+        ]
+      ]
+    }
+  },
+  {
+    "model": "auth.group",
+    "pk": 9004,
+    "fields": {
+      "name": "Event moderators",
+      "permissions": [
+        [
+          "access_admin",
+          "cms",
+          "page"
+        ],
+        [
+          "add_image",
+          "cms",
+          "image"
+        ],
+        [
+          "change_image",
+          "cms",
+          "image"
+        ],
+        [
+          "delete_image",
+          "cms",
+          "image"
+        ]
+      ]
+    }
+  },
+  {
+    "model": "auth.group",
+    "pk": 9005,
+    "fields": {
+      "name": "Site-wide editors",
+      "permissions": [
+        [
+          "access_admin",
+          "cms",
+          "page"
+        ],
+        [
+          "add_image",
+          "cms",
+          "image"
+        ],
+        [
+          "change_image",
+          "cms",
+          "image"
+        ],
+        [
+          "delete_image",
+          "cms",
+          "image"
+        ]
+      ]
+    }
+  },
+  {
+    "model": "auth.group",
+    "pk": 9006,
+    "fields": {
+      "name": "Admin non-editors",
+      "permissions": [
+        [
+          "access_admin",
+          "cms",
+          "page"
+        ]
+      ]
+    }
+  },
+  {
+    "model": "auth.group",
+    "pk": 9007,
+    "fields": {
+      "name": "Corporate Editor",
+      "permissions": [
+        [
+          "access_admin",
+          "cms",
+          "page"
+        ],
+        [
+          "add_image",
+          "cms",
+          "image"
+        ],
+        [
+          "change_image",
+          "cms",
+          "image"
+        ],
+        [
+          "delete_image",
+          "cms",
+          "image"
+        ]
+      ]
+    }
+  },
+  {
+    "model": "auth.user",
+    "pk": 9001,
+    "fields": {
+      "username": "superuser",
+      "email": "superuser@example.com",
+      "password": "!",
+      "is_active": true,
+      "is_superuser": true,
+      "is_staff": true,
+      "groups": [],
+      "user_permissions": [],
+      "date_joined": "2014-01-01T00:00:00",
+      "first_name": "",
+      "last_name": ""
+    }
+  },
+  {
+    "model": "auth.user",
+    "pk": 9002,
+    "fields": {
+      "username": "eventeditor",
+      "email": "eventeditor@example.com",
+      "password": "!",
+      "is_active": true,
+      "is_superuser": false,
+      "is_staff": false,
+      "groups": [
+        [
+          "Event editors"
+        ]
+      ],
+      "user_permissions": [],
+      "date_joined": "2014-01-01T00:00:00",
+      "first_name": "",
+      "last_name": ""
+    }
+  },
+  {
+    "model": "auth.user",
+    "pk": 9003,
+    "fields": {
+      "username": "eventmoderator",
+      "email": "eventmoderator@example.com",
+      "password": "!",
+      "is_active": true,
+      "is_superuser": false,
+      "is_staff": false,
+      "groups": [
+        [
+          "Event moderators"
+        ]
+      ],
+      "user_permissions": [],
+      "date_joined": "2014-01-01T00:00:00",
+      "first_name": "",
+      "last_name": ""
+    }
+  },
+  {
+    "model": "auth.user",
+    "pk": 9004,
+    "fields": {
+      "username": "inactiveuser",
+      "email": "inactiveuser@example.com",
+      "password": "!",
+      "is_active": false,
+      "is_superuser": false,
+      "is_staff": false,
+      "groups": [
+        [
+          "Event moderators"
+        ]
+      ],
+      "user_permissions": [],
+      "date_joined": "2014-01-01T00:00:00",
+      "first_name": "",
+      "last_name": ""
+    }
+  },
+  {
+    "model": "auth.user",
+    "pk": 9005,
+    "fields": {
+      "username": "siteeditor",
+      "email": "siteeditor@example.com",
+      "password": "!",
+      "is_active": true,
+      "is_superuser": false,
+      "is_staff": false,
+      "groups": [
+        [
+          "Site-wide editors"
+        ]
+      ],
+      "user_permissions": [],
+      "date_joined": "2014-01-01T00:00:00",
+      "first_name": "",
+      "last_name": ""
+    }
+  },
+  {
+    "model": "auth.user",
+    "pk": 9006,
+    "fields": {
+      "username": "admin_only_user",
+      "email": "admin_only_user@example.com",
+      "password": "!",
+      "is_active": true,
+      "is_superuser": false,
+      "is_staff": false,
+      "groups": [
+        [
+          "Admin non-editors"
+        ]
+      ],
+      "user_permissions": [],
+      "date_joined": "2014-01-01T00:00:00",
+      "first_name": "",
+      "last_name": ""
+    }
+  },
+  {
+    "model": "auth.user",
+    "pk": 9007,
+    "fields": {
+      "username": "corporateeditor",
+      "email": "corporateeditor@example.com",
+      "password": "!",
+      "is_active": true,
+      "is_superuser": false,
+      "is_staff": false,
+      "groups": [
+        [
+          "Corporate Editor"
+        ]
+      ],
+      "user_permissions": [],
+      "date_joined": "2014-01-01T00:00:00",
+      "first_name": "",
+      "last_name": ""
+    }
+  },
+  {
     "model": "cms.collection",
     "pk": 1,
     "fields": {
@@ -144,7 +417,8 @@
       "location": "The North Pole",
       "body": "<p>Chestnuts roasting on an open fire</p>",
       "cost": "Free",
-      "feed_image": 1
+      "feed_image": 1,
+      "owner": 9002
     }
   },
   {
@@ -168,7 +442,8 @@
       "audience": "public",
       "location": "The moon",
       "body": "<p>I haven't worked out the details yet, but it's going to have cake and ponies</p>",
-      "cost": "Free"
+      "cost": "Free",
+      "owner": 9002
     }
   },
   {
@@ -192,7 +467,8 @@
       "audience": "private",
       "location": "The moon",
       "body": "<p>your name's not down, you're not coming in</p>",
-      "cost": "Free (but not for you)"
+      "cost": "Free (but not for you)",
+      "owner": 9003
     }
   },
   {
@@ -216,7 +492,8 @@
       "audience": "public",
       "location": "Ameristralia",
       "body": "<p>come celebrate the independence of Ameristralia <embed embedtype=\"image\" format=\"fullwidth\" id=\"1\" alt=\"where did my image go?\" /></p>",
-      "cost": "Free"
+      "cost": "Free",
+      "owner": 9003
     }
   },
   {
@@ -241,7 +518,8 @@
       "location": "Wellington",
       "body": "<p>The day when nothing makes sense.</p>",
       "cost": "Semi-free",
-      "excerpt": "A little tiny excerpt for Saint Patrick."
+      "excerpt": "A little tiny excerpt for Saint Patrick.",
+      "owner": 9002
     }
   },
   {
@@ -260,7 +538,8 @@
       ],
       "path": "0001000100010006",
       "url_path": "/home/events/businessy-events/",
-      "slug": "businessy-events"
+      "slug": "businessy-events",
+      "owner": 9002
     }
   },
   {
@@ -279,7 +558,8 @@
       ],
       "path": "00010001000100060001",
       "url_path": "/home/events/businessy-events/board-meetings/",
-      "slug": "board-meetings"
+      "slug": "board-meetings",
+      "owner": 9002
     }
   },
   {
@@ -519,6 +799,141 @@
       "hostname": "localhost",
       "port": 80,
       "is_default_site": true
+    }
+  },
+  {
+    "model": "cms.grouppagepermission",
+    "pk": 1,
+    "fields": {
+      "group": [
+        "Event editors"
+      ],
+      "page": 3,
+      "permission": [
+        "add_page",
+        "cms",
+        "page"
+      ]
+    }
+  },
+  {
+    "model": "cms.grouppagepermission",
+    "pk": 2,
+    "fields": {
+      "group": [
+        "Event moderators"
+      ],
+      "page": 3,
+      "permission": [
+        "add_page",
+        "cms",
+        "page"
+      ]
+    }
+  },
+  {
+    "model": "cms.grouppagepermission",
+    "pk": 3,
+    "fields": {
+      "group": [
+        "Event moderators"
+      ],
+      "page": 3,
+      "permission": [
+        "change_page",
+        "cms",
+        "page"
+      ]
+    }
+  },
+  {
+    "model": "cms.grouppagepermission",
+    "pk": 4,
+    "fields": {
+      "group": [
+        "Event moderators"
+      ],
+      "page": 3,
+      "permission": [
+        "publish_page",
+        "cms",
+        "page"
+      ]
+    }
+  },
+  {
+    "model": "cms.grouppagepermission",
+    "pk": 5,
+    "fields": {
+      "group": [
+        "Site-wide editors"
+      ],
+      "page": 2,
+      "permission": [
+        "change_page",
+        "cms",
+        "page"
+      ]
+    }
+  },
+  {
+    "model": "cms.grouppagepermission",
+    "pk": 6,
+    "fields": {
+      "group": [
+        "Event moderators"
+      ],
+      "page": 3,
+      "permission": [
+        "lock_page",
+        "cms",
+        "page"
+      ]
+    }
+  },
+  {
+    "model": "cms.grouppagepermission",
+    "pk": 7,
+    "fields": {
+      "group": [
+        "Corporate Editor"
+      ],
+      "page": 7,
+      "permission": [
+        "change_page",
+        "cms",
+        "page"
+      ]
+    }
+  },
+  {
+    "model": "cms.grouppagepermission",
+    "pk": 8,
+    "fields": {
+      "group": [
+        "Corporate Editor"
+      ],
+      "page": 15,
+      "permission": [
+        "add_page",
+        "cms",
+        "page"
+      ]
+    }
+  },
+  {
+    "model": "cms.grouppagepermission",
+    "pk": 9,
+    "fields": {
+      "group": [
+        "Event moderators"
+      ],
+      "page": 3,
+      "permission": [
+        "unlock_page",
+        "cms",
+        "page"
+      ]
     }
   }
 ]

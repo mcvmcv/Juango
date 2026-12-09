@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="{% get_current_language as LANG %}{{ LANG }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ title }} - JuangoCMS{% endblock %}</title>
+<style>
+:root{--teal:#007d7e;--teal-dark:#005b5e;--bg:#fff;--fg:#1c1c1c;--muted:#5c5c5c;--border:#dcdcdc;--row:#f6f6f8;--err:#cd4444;--ok:#1b8666;--warn:#faa500;--side:#262626}
+@media (prefers-color-scheme:dark){:root{--bg:#1d1d1d;--fg:#e6e6e6;--muted:#a8a8a8;--border:#3a3a3a;--row:#262626;--teal:#2db2b1;--side:#111}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);display:flex;min-height:100vh}
+a{color:var(--teal)}
+#sidebar{width:200px;flex-shrink:0;background:var(--side);color:#fff;padding:16px 0}
+#sidebar .brand{display:block;color:#fff;font-weight:700;font-size:18px;padding:0 20px 16px;text-decoration:none}
+#sidebar nav a{display:block;color:#ddd;padding:8px 20px;text-decoration:none}#sidebar nav a:hover,#sidebar nav a.active{background:#000;color:#fff}
+#sidebar form{padding:8px 20px}#sidebar button{background:none;border:0;color:#aaa;cursor:pointer;padding:0;font:inherit}
+#main{flex:1;min-width:0}
+header.page-header{padding:16px 32px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header.page-header h1{margin:0;font-size:24px;font-weight:600}
+.breadcrumbs{list-style:none;margin:0 0 4px;padding:0;font-size:13px;display:flex;gap:6px;flex-wrap:wrap}.breadcrumbs li+li:before{content:"›";margin-right:6px;color:var(--muted)}
+#content{padding:24px 32px}
+.messages{list-style:none;margin:0;padding:0}.messages li{padding:12px 32px;background:#e6f5f0;border-bottom:1px solid var(--border)}
+.messages li.error{background:#fbe8e8}.messages li.warning{background:#fff4dd}
+@media (prefers-color-scheme:dark){.messages li{background:#17352c}.messages li.error{background:#452222}.messages li.warning{background:#43391b}}
+table.listing{border-collapse:collapse;width:100%}table.listing th,table.listing td{text-align:left;padding:10px;border-bottom:1px solid var(--border);vertical-align:top}
+table.listing thead th{font-size:13px;color:var(--muted);font-weight:600}table.listing tbody tr:hover{background:var(--row)}
+.title a{font-weight:600;text-decoration:none;color:var(--fg)}.actions{font-size:13px;margin-top:4px;display:flex;gap:10px;flex-wrap:wrap}
+.status{display:inline-block;font-size:12px;padding:1px 8px;border-radius:10px;border:1px solid var(--border);color:var(--muted)}
+.status.live{border-color:var(--ok);color:var(--ok)}
+.button{display:inline-block;background:var(--teal);color:#fff;border:0;border-radius:4px;padding:8px 16px;font:inherit;cursor:pointer;text-decoration:none;line-height:1.4}
+.button:hover{background:var(--teal-dark)}.button-secondary{background:transparent;color:var(--teal);border:1px solid var(--teal)}
+.button-small{padding:3px 10px;font-size:13px}.button.serious,.button.no{background:var(--err);color:#fff;border:0}
+form .field{margin:0 0 20px}form label,.field-label{display:block;font-weight:600;margin-bottom:4px}
+.field.title input{font-size:24px;font-weight:600;width:100%}
+input[type=text],input[type=email],input[type=url],input[type=number],input[type=date],input[type=datetime-local],input[type=time],input[type=password],select,textarea{
+  font:inherit;padding:8px 10px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--fg);width:100%;max-width:800px}
+textarea{min-height:80px}.help{color:var(--muted);font-size:13px;margin:4px 0 0}.required{color:var(--err)}
+.error-message{color:var(--err);list-style:none;padding:0;margin:4px 0 0;font-size:14px}.field.error input,.field.error textarea{border-color:var(--err)}
+fieldset.panel{border:1px solid var(--border);border-radius:6px;padding:12px 16px 4px;margin:0 0 20px;max-width:840px}fieldset.panel legend{font-weight:700;padding:0 6px}
+fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.field{flex:1}
+.tabs .tab-nav{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:20px}
+.tabs .tab-link{padding:8px 16px;text-decoration:none;color:var(--muted);border-bottom:3px solid transparent}.tabs .tab-link.active{color:var(--fg);border-bottom-color:var(--teal)}
+.tabs .tab-link.errors{color:var(--err)}.js .tabs .tab-panel{display:none}.js .tabs .tab-panel.active{display:block}
+.footer-actions{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--border);padding:12px 0;display:flex;gap:8px;flex-wrap:wrap}
+.sequence{border-left:3px solid var(--border);padding-left:12px;max-width:840px}.sequence-child{border:1px solid var(--border);border-radius:6px;margin:0 0 12px;background:var(--bg)}
+.sequence-child-header{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:var(--row);border-bottom:1px solid var(--border);font-size:13px;font-weight:600}
+.sequence-child-body{padding:10px}.sequence-controls{display:flex;gap:4px}.sequence-add{margin:8px 0}
+.block-struct-field{margin-bottom:12px}
+.richtext-editor{border:1px solid var(--border);border-radius:4px;max-width:800px}.rt-toolbar{display:flex;gap:2px;padding:4px;border-bottom:1px solid var(--border);background:var(--row);flex-wrap:wrap}
+.rt-tool{background:none;border:1px solid transparent;border-radius:3px;padding:2px 8px;cursor:pointer;color:var(--fg);font:inherit;font-size:13px}.rt-tool:hover{border-color:var(--border)}
+.rt-content{min-height:100px;padding:8px 12px;outline:none}.no-js .rt-content{display:none}.no-js .rt-source{display:block!important;width:100%;min-height:120px}
+.chooser{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.chooser.blank .chooser-clear{display:none}.chooser-title{font-weight:600}
+.page-types li{margin:0 0 12px}.page-types .description{color:var(--muted);font-size:14px}
+.side-panel{border:1px solid var(--border);border-radius:6px;padding:12px 16px;margin-bottom:16px;font-size:14px}
+.pagination{margin-top:16px;display:flex;gap:12px;align-items:center}
+</style>
+{% block extrahead %}{% endblock %}
+</head>
+<body class="no-js">
+<script>document.body.classList.remove("no-js");document.body.classList.add("js");</script>
+{% block sidebar %}{% if user.is_authenticated %}
+<aside id="sidebar">
+  <a class="brand" href="{{ admin_home_url }}">JuangoCMS</a>
+  <nav>
+    <a href="{{ admin_home_url }}">Dashboard</a>
+    <a href="{{ explorer_root_url }}">Pages</a>
+  </nav>
+  <form method="post" action="{% url 'cmsadmin:logout' %}">{% csrf_token %}<button type="submit">Log out ({{ user.username }})</button></form>
+</aside>
+{% endif %}{% endblock %}
+<div id="main">
+{% block header %}<header class="page-header">
+  <div>{% if breadcrumbs %}<ul class="breadcrumbs">{% for b in breadcrumbs %}<li><a href="{{ b.url }}">{{ b.title }}</a></li>{% endfor %}</ul>{% endif %}
+  <h1>{% block page_title %}{{ title }}{% endblock %}</h1></div>
+  <div>{% block header_actions %}{% endblock %}</div>
+</header>{% endblock %}
+{% if messages %}<ul class="messages">{% for message in messages %}<li class="{{ message.tags }}">{{ message }}</li>{% endfor %}</ul>{% endif %}
+<div id="content">
+{% block content %}{% endblock %}
+</div>
+</div>
+{% include "cms/admin/includes/scripts.html" %}
+{% block extrajs %}{% endblock %}
+</body>
+</html>

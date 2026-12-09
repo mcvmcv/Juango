@@ -1,0 +1,19 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<form method="post">{% csrf_token %}{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  <div class="field{% if errors.new_title %} error{% endif %}"><label for="id_new_title">New title</label>
+    <input type="text" name="new_title" id="id_new_title" value="{{ values.new_title }}">
+    {% if errors.new_title %}<ul class="error-message">{% for e in errors.new_title %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}</div>
+  <div class="field{% if errors.new_slug %} error{% endif %}"><label for="id_new_slug">New slug</label>
+    <input type="text" name="new_slug" id="id_new_slug" value="{{ values.new_slug }}">
+    {% if errors.new_slug %}<ul class="error-message">{% for e in errors.new_slug %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}</div>
+  <div class="field{% if errors.new_parent_page %} error{% endif %}"><div class="field-label">New parent page</div>{{ parent_chooser }}
+    <p class="help">This copy will be a child of this given parent page.</p>
+    {% if errors.new_parent_page %}<ul class="error-message">{% for e in errors.new_parent_page %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}</div>
+  {% if show_copy_subpages %}<div class="field"><label><input type="checkbox" name="copy_subpages"{% if values.copy_subpages %} checked{% endif %}> Copy subpages</label>
+    <p class="help">This will copy {{ subpage_count }} subpage{{ subpage_count|pluralize }}.</p></div>{% endif %}
+  {% if show_publish_copies %}<div class="field"><label><input type="checkbox" name="publish_copies"{% if values.publish_copies %} checked{% endif %}> {% if subpage_count %}Publish copies{% else %}Publish copied page{% endif %}</label>
+    <p class="help">{% if subpage_count %}{{ live_count }} of the pages being copied {{ live_count|pluralize:"is,are" }} live. Would you like to publish {{ live_count|pluralize:"its copy,their copies" }}?{% else %}This page is live. Would you like to publish its copy as well?{% endif %}</p></div>{% endif %}
+  <button type="submit" class="button">Copy this page</button>
+</form>
+{% endblock %}

@@ -129,7 +129,7 @@ const CMS_TYPES = [CT.SimplePage, CT.EventPage, CT.SingleEventPage, CT.EventInde
             call_command("migrate", "cms")
         end
         @test Juango.table_exists(Juango.backend(), "cms_page") && Juango.table_exists(Juango.backend(), "cms_revision")
-        @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_collection", "cms_image", "cms_rendition"])
+        @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_collection", "cms_image", "cms_rendition", "cms_grouppagepermission"])
         rc = get(objects(Collection); depth = 1)
         @test rc.name == "Root" && rc.path == "0001" && get_root_collection_id() == rc.id
         root, home = get(objects(Page); depth = 1), get(objects(Page); depth = 2)
@@ -148,12 +148,13 @@ const CMS_TYPES = [CT.SimplePage, CT.EventPage, CT.SingleEventPage, CT.EventInde
         end
         @test !Juango.table_exists(Juango.backend(), "cms_page") && !Juango.table_exists(Juango.backend(), "cms_site")
         @test !Juango.table_exists(Juango.backend(), "cms_image") && !Juango.table_exists(Juango.backend(), "cms_collection")
+        @test !Juango.table_exists(Juango.backend(), "cms_grouppagepermission")
         JuangoCMS.clear_site_root_paths_cache!()
     end
 end
 
 redirect_stdout(devnull) do
-    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Revision, Page, JuangoCMS.Site, CMS_TYPES...]
+    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Revision, Page, JuangoCMS.Site, GroupPagePermission, CMS_TYPES...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 # (the tables were made from the models: the cms migrations are recorded as applied, so a later migrate() in this
@@ -164,10 +165,16 @@ override_settings(; INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS
     end
 end
 
-const CMS_URLCONF = Any[image_serve_urls()..., cms_urls()...]
+# (the page permissions and the editor's: Page's Meta permissions, which the fixture's groups have)
+Juango.update_permissions!(Any[Page, Image, Collection, Rendition, GroupPagePermission])
+
+const CMS_URLCONF = Any[Juango.path("admin/", cms_admin_urls()), image_serve_urls()..., cms_urls()...]
 const CMS_MEDIA = mktempdir()
 const CMS_FIXTURE = read(joinpath(@__DIR__, "fixtures", "test.json"), String)
 const CMS_TEMPLATES = joinpath(@__DIR__, "templates")
+
+"The page types other test files add (their content types are made for each block, as CMS_TYPES')."
+const CMS_EXTRA_TYPES = Any[]
 
 "A block of Wagtail's TestCase with `fixtures = [\"test.json\"]`: the cms app installed, the fixture loaded, emptied after."
 function cms_block(f; fixture::Bool = true, settings_kw...)
@@ -175,16 +182,62 @@ function cms_block(f; fixture::Bool = true, settings_kw...)
     port_block() do
         override_settings(; INSTALLED_APPS = vcat(old_apps, ["taggit", "cms"]), ROOT_URLCONF = CMS_URLCONF,
                           MEDIA_ROOT = CMS_MEDIA, MEDIA_URL = "/media/", TEMPLATE_DIRS = vcat(collect(Juango.settings.TEMPLATE_DIRS), [CMS_TEMPLATES]), settings_kw...) do
-            foreach(get_for_model, Any[Page, Image, CMS_TYPES...])
+            foreach(get_for_model, Any[Page, Image, CMS_TYPES..., CMS_EXTRA_TYPES...])
             if fixture
-                for o in Juango.deserialize(:json, CMS_FIXTURE; ignorenonexistent = true)
-                    save!(o)
+                # (each saved before the next is read, as loaddata: the page permissions name the groups by natural key)
+                for d in Juango.serial_items(:json, CMS_FIXTURE; ignorenonexistent = true)
+                    o = Juango.deserialize_one(d; ignorenonexistent = true)
+                    o === nothing || save!(o)
                 end
             end
             JuangoCMS.clear_site_root_paths_cache!()
-            f()
+            try
+                f()
+            finally
+                # (the fixture's users and groups, and the ones the tests made: other test files share the tables)
+                delete!(filter(objects(Juango.User); id__gte = 9000))
+                delete!(filter(objects(Juango.User); username__in = CMS_TEST_USERNAMES))
+                delete!(filter(objects(Juango.Group); id__gte = 9000))
+                delete!(filter(objects(Juango.Group); name__startswith = "cmstest "))
+            end
         end
     end
+end
+"The users the tests make (`cms_login`, `cms_user`), deleted after each block."
+const CMS_TEST_USERNAMES = String["test@email.com", "cmstest-editor", "cmstest-moderator", "cmstest-other", "cmstest-admin"]
+
+"""
+Wagtail's `self.login()`: a superuser ("test@email.com") logged in with the client; `username` logs in one of the fixture's users
+("eventeditor", "eventmoderator", "siteeditor", ...) instead.
+"""
+function cms_login(c::Client; username = nothing)
+    u = username === nothing ? cms_user("test@email.com"; superuser = true) : get(objects(Juango.User); username = username)
+    force_login!(c, u)
+    u
+end
+"A user of the tests (made once per block): `superuser`, `access_admin` (the editor's permission), in `groups` (names)."
+function cms_user(username; superuser::Bool = false, access_admin::Bool = false, groups = String[], is_active::Bool = true)
+    u = first(filter(objects(Juango.User); username = username))
+    if u === nothing
+        u = create(Juango.User; username = username, email = occursin('@', username) ? username : username * "@example.com",
+                   password = "!", is_superuser = superuser, is_staff = superuser, is_active = is_active)
+    end
+    access_admin && Juango.add!(u.user_permissions, get(objects(Juango.Permission); codename = "access_admin"))
+    for g in groups
+        Juango.add!(u.groups, get(objects(Juango.Group); name = g))
+    end
+    u
+end
+"Reload a user (their permissions are cached on the object)."
+reload_user(u) = get(objects(Juango.User); id = u.id)
+
+"The messages a response's page shows (after following a redirect, the page it went to)."
+function cms_messages(c, r)
+    if r.status in (301, 302)
+        r = get(c, Juango.getheader(r, "Location"))
+    end
+    ms = r.context isa AbstractDict ? get(r.context, "messages", nothing) : nothing
+    ms === nothing ? String[] : String[string(m) for m in ms]
 end
 
 "Wagtail's get_dummy_request: a GET for `path` with the site's host (and its port, when it isn't 80)."
@@ -196,6 +249,10 @@ end
 "The number of SQL statements `f()` runs."
 nq(f) = Juango.count_queries(f)[2]
 page_at(url_path) = get(objects(Page); url_path = url_path)
+"A page of the fixture, as its own type (Wagtail's `EventPage.objects.get(url_path = ...)`)."
+spage(url_path) = specific(page_at(url_path))
+"One of the fixture's users, by username (Wagtail's tests get them by email)."
+fixture_user(name) = get(objects(Juango.User); username = name)
 default_site() = get(objects(JuangoCMS.Site); is_default_site = true)
 
 const CMS_SETUP_DONE = true

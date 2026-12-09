@@ -142,7 +142,7 @@ end
 obj_codenames(qs) = String[string(c) for c in values_list(qs, :permission__codename; flat = true)]
 user_obj_rows(u, ct, pk) = filter(UserObjectPermission; user = u, content_type = ct, object_pk = pk)
 group_obj_rows(who, ct, pk) = grd_is_group(who) ? filter(GroupObjectPermission; group = who, content_type = ct, object_pk = pk) :
-                                              filter(GroupObjectPermission; group__user_set = who, content_type = ct, object_pk = pk)
+                                              filter(GroupObjectPermission; group__user = who, content_type = ct, object_pk = pk)
 
 "The codenames assigned to the user themselves for `obj` (not through groups)."
 get_user_perms(u::AbstractUser, obj) = (require_app("guardian", "get_user_perms");
@@ -234,7 +234,7 @@ function get_objects_for_user(u, perms; klass = nothing, any_perm::Bool = false,
     end
     have = Dict{String,Set{String}}()
     rows = Any[filter(UserObjectPermission; user = u, content_type = ct, permission__codename__in = codes)]
-    use_groups && push!(rows, filter(GroupObjectPermission; group__user_set = u, content_type = ct, permission__codename__in = codes))
+    use_groups && push!(rows, filter(GroupObjectPermission; group__user = u, content_type = ct, permission__codename__in = codes))
     for r in rows, row in values(r, :object_pk, :permission__codename)
         push!(get!(Set{String}, have, string(row[:object_pk])), string(row[:permission__codename]))
     end
@@ -330,7 +330,7 @@ function prefetch_perms!(c::ObjectPermissionChecker, objs)
     got = Dict{String,Set{String}}(k => Set{String}() for k in pks)
     rows = grd_is_group(who) ? Any[filter(GroupObjectPermission; group = who, content_type = ct, object_pk__in = pks)] :
            Any[filter(UserObjectPermission; user = who, content_type = ct, object_pk__in = pks),
-               filter(GroupObjectPermission; group__user_set = who, content_type = ct, object_pk__in = pks)]
+               filter(GroupObjectPermission; group__user = who, content_type = ct, object_pk__in = pks)]
     for r in rows, row in values(r, :object_pk, :permission__codename)
         push!(got[string(row[:object_pk])], string(row[:permission__codename]))
     end

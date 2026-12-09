@@ -1,0 +1,68 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}{% if can_add %}<a class="button" href="{{ add_url }}">Add child page</a>{% endif %}{% endblock %}
+{% block content %}
+{% if not is_root %}<div class="side-panel">
+  <span class="status{% if parent_row.live %} live{% endif %}">{{ parent_row.status }}</span> {{ parent_row.type }}
+  <span class="actions" style="display:inline-flex">
+  {% if parent_row.can_edit %}<a href="{{ parent_row.edit_url }}">Edit</a>{% endif %}
+  {% if parent_row.url and parent_row.live %}<a href="{{ parent_row.url }}">View live</a>{% endif %}
+  {% if parent_row.can_move %}<a href="{% url 'cmsadmin:move' page_id=parent_page.id %}">Move</a>{% endif %}
+  {% if parent_row.can_copy %}<a href="{% url 'cmsadmin:copy' page_id=parent_page.id %}">Copy</a>{% endif %}
+  {% if parent_row.can_delete %}<a href="{% url 'cmsadmin:delete' page_id=parent_page.id %}">Delete</a>{% endif %}
+  {% if parent_row.can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=parent_page.id %}">Unpublish</a>{% endif %}
+  <a href="{% url 'cmsadmin:revisions_index' page_id=parent_page.id %}">History</a>
+  </span>
+</div>{% endif %}
+<form method="get" style="margin-bottom:16px;display:flex;gap:8px;max-width:500px"><input type="text" name="q" value="{{ q }}" placeholder="Search child pages"><button class="button button-secondary" type="submit">Search</button></form>
+{% if pages %}
+<table class="listing{% if can_reorder %} reorderable{% endif %}">
+<thead><tr>
+  <th><a href="?ordering={% if ordering == 'title' %}-title{% else %}title{% endif %}">Title</a></th>
+  <th><a href="?ordering={% if ordering == '-latest_revision_created_at' %}latest_revision_created_at{% else %}-latest_revision_created_at{% endif %}">Updated</a></th>
+  <th><a href="?ordering={% if ordering == 'content_type' %}-content_type{% else %}content_type{% endif %}">Type</a></th>
+  <th><a href="?ordering={% if ordering == 'live' %}-live{% else %}live{% endif %}">Status</a></th>
+  <th></th>
+</tr></thead>
+<tbody>
+{% for r in pages %}<tr data-page-id="{{ r.id }}">
+  <td class="title">{% if r.can_edit %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}{% if r.locked %} 🔒{% endif %}
+    <div class="actions">
+      {% if r.can_edit %}<a href="{{ r.edit_url }}">Edit</a>{% endif %}
+      {% if r.url and r.live %}<a href="{{ r.url }}">View live</a>{% endif %}
+      {% if r.can_add %}<a href="{% url 'cmsadmin:add_subpage' parent_page_id=r.id %}">Add child page</a>{% endif %}
+      {% if r.can_move %}<a href="{% url 'cmsadmin:move' page_id=r.id %}">Move</a>{% endif %}
+      {% if r.can_copy %}<a href="{% url 'cmsadmin:copy' page_id=r.id %}">Copy</a>{% endif %}
+      {% if r.can_delete %}<a href="{% url 'cmsadmin:delete' page_id=r.id %}">Delete</a>{% endif %}
+      {% if r.can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=r.id %}">Unpublish</a>{% endif %}
+    </div></td>
+  <td>{{ r.updated|date:"j M Y H:i" }}</td>
+  <td>{{ r.type }}</td>
+  <td><span class="status{% if r.live %} live{% endif %}">{{ r.status }}</span></td>
+  <td>{% if r.has_children %}<a href="{{ r.explore_url }}">Child pages ›</a>{% elif r.can_add %}<a href="{% url 'cmsadmin:add_subpage' parent_page_id=r.id %}">Add child page</a>{% endif %}</td>
+</tr>{% endfor %}
+</tbody></table>
+{% if page_obj.has_other_pages %}<div class="pagination">
+{% if page_obj.has_previous %}<a href="?p={{ page_obj.previous_page_number }}&amp;ordering={{ ordering }}">‹ Previous</a>{% endif %}
+<span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+{% if page_obj.has_next %}<a href="?p={{ page_obj.next_page_number }}&amp;ordering={{ ordering }}">Next ›</a>{% endif %}
+</div>{% endif %}
+{% else %}
+<p>{% if q %}No pages match “{{ q }}”.{% else %}No pages have been created at this location.{% if can_add %} Why not <a href="{{ add_url }}">create one</a>?{% endif %}{% endif %}</p>
+{% endif %}
+{% if can_reorder %}<script>
+document.querySelectorAll("table.reorderable tbody tr").forEach(function (tr) {
+  tr.draggable = true;
+  tr.addEventListener("dragstart", function (e) { e.dataTransfer.setData("text/plain", tr.dataset.pageId); tr.classList.add("dragging"); });
+  tr.addEventListener("dragover", function (e) { e.preventDefault(); });
+  tr.addEventListener("drop", function (e) {
+    e.preventDefault();
+    var id = e.dataTransfer.getData("text/plain"), src = document.querySelector("tr[data-page-id='" + id + "']");
+    if (!src || src === tr) return;
+    tr.parentNode.insertBefore(src, tr);
+    var pos = Array.prototype.indexOf.call(tr.parentNode.children, src);
+    var csrf = document.cookie.match(/csrftoken=([^;]+)/);
+    fetch("{% url 'cmsadmin:explore_root' %}" + id + "/set_position/?position=" + pos, {method: "POST", headers: {"X-CSRFToken": csrf ? csrf[1] : ""}});
+  });
+});
+</script>{% endif %}
+{% endblock %}

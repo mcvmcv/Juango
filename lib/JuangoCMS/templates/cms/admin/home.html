@@ -1,0 +1,18 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>Welcome to the JuangoCMS editor, {% firstof user.first_name user.username %}.</p>
+{% if root_page %}<p><a class="button" href="{{ explorer_root_url }}">Browse pages</a> ({{ pages_count }} page{{ pages_count|pluralize }} you can edit)</p>{% endif %}
+{% if locked_pages %}
+<h2>Your locked pages</h2>
+<table class="listing"><thead><tr><th>Title</th><th>Locked at</th><th></th></tr></thead><tbody>
+{% for r in locked_pages %}<tr><td class="title"><a href="{{ r.edit_url }}">{{ r.title }}</a></td><td>{{ r.locked_at|date:"j M Y H:i" }}</td>
+<td><form method="post" action="{{ r.unlock_url }}">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button type="submit" class="button button-small button-secondary">Unlock</button></form></td></tr>{% endfor %}
+</tbody></table>
+{% endif %}
+{% if recent_pages %}
+<h2>Your most recent edits</h2>
+<table class="listing"><thead><tr><th>Title</th><th>Updated</th><th>Status</th></tr></thead><tbody>
+{% for r in recent_pages %}<tr><td class="title"><a href="{{ r.edit_url }}">{{ r.title }}</a></td><td>{{ r.updated|date:"j M Y H:i" }}</td><td><span class="status{% if r.live %} live{% endif %}">{{ r.status }}</span></td></tr>{% endfor %}
+</tbody></table>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,18 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}<span class="status{% if live_page.live %} live{% endif %}">{{ page_status }}</span>
+{% if page_url and live_page.live %}<a class="button button-small button-secondary" href="{{ page_url }}">View live</a>{% endif %}
+<a class="button button-small button-secondary" href="{% url 'cmsadmin:view_draft' page_id=live_page.id %}">View draft</a>{% endblock %}
+{% block content %}
+<div class="side-panel">
+  {% if live_page.locked %}<p>🔒 Locked{% if locked_by %} by {% if user_has_lock %}you{% else %}{{ locked_by }}{% endif %}{% endif %}.</p>{% endif %}
+  {% if scheduled_revision %}<p>Scheduled to go live at {{ scheduled_revision.approved_go_live_at|date:"j M Y H:i" }}.</p>{% endif %}
+  <span class="actions" style="display:inline-flex">
+  {% if can_view_revisions %}<a href="{% url 'cmsadmin:revisions_index' page_id=live_page.id %}">History</a>{% endif %}
+  {% if can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=live_page.id %}">Unpublish</a>{% endif %}
+  {% if can_delete %}<a href="{% url 'cmsadmin:delete' page_id=live_page.id %}">Delete</a>{% endif %}
+  </span>
+  {% if live_page.locked %}{% if can_unlock %}<form method="post" action="{% url 'cmsadmin:unlock' page_id=live_page.id %}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Unlock</button></form>{% endif %}
+  {% elif can_lock %}<form method="post" action="{% url 'cmsadmin:lock' page_id=live_page.id %}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Lock</button></form>{% endif %}
+</div>
+{% include "cms/admin/includes/editor_form.html" %}
+{% endblock %}

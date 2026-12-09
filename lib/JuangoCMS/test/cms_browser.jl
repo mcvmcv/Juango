@@ -1,0 +1,53 @@
+# The CMS editor's script in a browser (blocks added, moved and deleted, rich text, nested streams, tabs): headless
+# Chromium driven over the DevTools protocol by browser/editor.mjs. Opt-in (it needs chromium and node): JUANGO_BROWSER_TESTS=1.
+# julia --project=test lib/JuangoCMS/test/cms_browser.jl   (from Juango's root; see test/setup.jl)
+@isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
+
+module CmsBrowserTests
+using Juango, JuangoCMS
+@model struct BrowserStreamPage <: Page
+    body = StreamField([:text => CharBlock(), :rich_text => RichTextBlock(),
+                        :books => StreamBlock([:title => CharBlock(), :author => CharBlock()]),
+                        :product => StructBlock([:name => CharBlock(), :price => CharBlock()])]; blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_browserstreampage")
+end
+end # module CmsBrowserTests
+
+redirect_stdout(devnull) do
+    ms = Any[CmsBrowserTests.BrowserStreamPage]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms); append!(CMS_EXTRA_TYPES, ms)
+end
+
+@testset "cms editor in a browser" begin
+    cms_block(; DEBUG = true) do
+        c = Client()
+        cms_login(c)
+        key = getfield(c, :cookies)[settings.SESSION_COOKIE_NAME]
+        home = page_at("/home/")
+        port = let s = Juango.Sockets.listen(Juango.Sockets.localhost, 0)
+            p = Int(Juango.Sockets.getsockname(s)[2]); close(s); p
+        end
+        server = runserver("127.0.0.1", port; block = false, quiet = true)
+        try
+            add = reverse_url("cmsadmin:add"; app = "cmstests", model = "browserstreampage", parent_page_id = home.id)
+            out = read(`node --experimental-websocket $(joinpath(@__DIR__, "browser", "editor.mjs")) http://127.0.0.1:$port $(settings.SESSION_COOKIE_NAME) $key $add`, String)
+            r = Juango.JSON.parse(strip(split(strip(out), '\n')[end]))
+            (haskey(r, "error") || get(ENV, "SHOWBROWSER", "") != "") && @info "browser test" r
+            @test get(r, "loaded", false) === true && get(r, "tabs", false) === true
+            @test get(r, "added", false) === true && get(r, "moved", false) === true && get(r, "deleted", false) === true
+            @test get(r, "richtext", false) === true
+            @test get(r, "nested_prefix", false) === true && get(r, "nested_added", false) === true
+            @test get(r, "saved", false) === true && get(r, "reshown", false) === true && get(r, "renumbered", false) === true
+            @test isempty(get(r, "errors", ["(no results)"]))
+            page = specific(get(objects(Page); title = "Browser page"))
+            @test get(r, "edit_path", "") == reverse_url("cmsadmin:edit"; page_id = page.id)
+            body = latest_revision_as_object(page).body
+            @test [block_type(ch) for ch in body] == ["text", "rich_text", "books", "product"]
+            @test body[1].value == "B" && body[2].value.source == "<p>Hi <b>there</b></p>"
+            @test [block_type(ch) for ch in body[3].value] == ["title"] && body[3].value[1].value == "Dune"
+            @test body[4].value["name"] == "Shoes" && body[4].value["price"] == "10"
+        finally
+            close(server)
+        end
+    end
+end

@@ -33,6 +33,7 @@ function StreamField(block_types; blank::Bool = false, min_num = nothing, max_nu
     mk = default === nothing ? () -> StreamValue(sb) : () -> to_python(sb, deepcopy(default isa Function ? default() : default))
     f = Juango.Field(:streamfield; blank = blank, default = mk, kw...)
     f.related = sb
+    f.widget === nothing && (f.widget = BlockWidget(sb))       # (admin/block_forms.jl: the stream's form)
     f
 end
 "A StreamField's StreamBlock: `stream_block(field)` or `stream_block(BlogPost, :body)`."

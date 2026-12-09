@@ -132,8 +132,8 @@ function model_perm_set(u, which::Symbol)
     (u isa AbstractUser && u.is_active) || return Set{String}()
     get!((getfield(u, :_cache)::Dict{Symbol,Any}), which) do
         u.is_superuser ? perm_strings(base_objects(Permission)) :
-        which === :_user_perm_cache ? perm_strings(filter(base_objects(Permission); user_set = u)) :
-        which === :_group_perm_cache ? perm_strings(filter(base_objects(Permission); group_set__user_set = u)) :
+        which === :_user_perm_cache ? perm_strings(filter(base_objects(Permission); user = u)) :
+        which === :_group_perm_cache ? perm_strings(filter(base_objects(Permission); group__user = u)) :
             union(model_perm_set(u, :_user_perm_cache), model_perm_set(u, :_group_perm_cache))
     end
 end

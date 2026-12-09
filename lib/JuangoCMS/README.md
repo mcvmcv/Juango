@@ -6,16 +6,17 @@ and expire. Several sites can share one database, and pages are served at their 
 are Wagtail's own, ported (`test/cms_pages.jl`) and run on Wagtail's test fixture.
 
 Page bodies can be StreamFields made of blocks, or rich text, and there's an image library with
-renditions (`test/cms_blocks.jl` and `test/cms_images.jl` port Wagtail's tests for those). Still to
-come: the editor's interface, then workflows, search, redirects, view restrictions (#412) and
-translations (#410).
+renditions (`test/cms_blocks.jl` and `test/cms_images.jl` port Wagtail's tests for those). Editors work in
+a web interface of its own (`test/cms_admin.jl` and `test/cms_editor.jl`). Still to come: workflows,
+search, redirects, view restrictions (#412) and translations (#410), and the rest of Wagtail's editor (#414).
 
 ```julia
 # Project.toml: JuangoCMS = {url = "https://github.com/mcvmcv/Juango", subdir = "lib/JuangoCMS"} under [sources]
 using Juango, JuangoCMS
 configure!(INSTALLED_APPS = [..., "juango.contenttypes", "juango.auth", "taggit", "cms"],
            MEDIA_ROOT = "media", MEDIA_URL = "/media/",
-           ROOT_URLCONF = [path("admin/", admin_urls()), image_serve_urls()..., cms_urls()...])   # cms_urls() last: it serves every path
+           ROOT_URLCONF = [path("admin/", admin_urls()), path("cms-admin/", cms_admin_urls()),
+                           image_serve_urls()..., cms_urls()...])   # cms_urls() last: it serves every path
 ```
 
 `manage.jl migrate` creates the tables, a root page, a home page under it at `/home/`, a
@@ -188,3 +189,38 @@ PNG, GIF, JPEG and lossless WebP out. EXIF rotation is applied, and resizing use
 AVIF, HEIC and feature detection aren't supported yet (#413). `WAGTAILIMAGES_IMAGE_MODEL` names your own
 image model (`@model struct MyImage <: AbstractImage`, with a rendition model `<: AbstractRendition` whose
 `image = ForeignKey(MyImage; related_name = :renditions)`).
+
+## The editor
+
+`cms_admin_urls()` is the editor (Wagtail's admin for pages), with its URLs named in the `cmsadmin` namespace
+(`reverse_url("cmsadmin:edit"; page_id = 3)`). It has a dashboard, an explorer of the page tree, forms to add and edit
+pages (save a draft, publish, schedule with "go live" and "expiry" dates, preview), each page's revisions (preview one, or
+bring it back), and pages to delete, unpublish, move, copy, lock and unlock pages. Child pages are reordered by dragging
+them in the explorer when it's sorted by "ord". StreamFields are edited as blocks you can add, move and delete, and
+rich text in a small editor whose HTML is cleaned by Wagtail's whitelister rules. Page choosers open a page browser.
+
+Signing in to it needs the `cms.access_admin` permission (or a superuser), and what someone may do to a page comes
+from their groups' page permissions, as Wagtail's: "add", "change", "publish", "bulk_delete", "lock" and "unlock",
+each given at a page for that page and everything below it.
+
+```julia
+editors = create(Group; name = "Editors")
+grant_page_permission!(editors, page_at("/home/news/"), "add")          # may add pages there, and edit their own
+grant_page_permission!(editors, page_at("/home/news/"), "publish")
+perms = page_permissions(page, user)                                    # Wagtail's PagePermissionTester
+can_edit(perms), can_publish(perms), can_move_to(perms, other_page)
+explorable_pages(user), pages_user_has_any_permission_for(user, ["change"])
+```
+
+A page type's form comes from its panels: `content_panels`, `promote_panels` and `settings_panels`, functions of the
+type you can give your own methods (`JuangoCMS.content_panels(::Type{BlogPage}) = [TitleFieldPanel(:title),
+FieldPanel(:intro; heading = "Introduction"), MultiFieldPanel([FieldPanel(:date), FieldPanel(:author)]; heading = "About")]`),
+or replace them all with `edit_handler(::Type{BlogPage}) = TabbedInterface([...])`. Saving a draft doesn't require the
+fields that can be left empty in the database for now (text, and fields with `null = true`), nor the blocks in a
+StreamField; publishing requires everything.
+
+Wagtail's hooks are there: `register_hook!("before_edit_page") do req, page ... end` (or `with_hook` in tests). A hook
+that returns a response replaces the view's. The hooks are `before_`/`after_` + `create_page`, `edit_page`,
+`publish_page`, `delete_page`, `unpublish_page`, `move_page` and `copy_page`, and `construct_explorer_page_queryset`.
+`register_richtext_feature!` adds features to the rich text editor's cleaning (the defaults are Wagtail's:
+`h2 h3 h4 ol ul bold italic link document-link image embed`), and `RichTextField(features = [...])` limits a field.

@@ -1,0 +1,9 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>Are you sure you want to unpublish this page?</p>
+<form method="post">{% csrf_token %}{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  {% if live_descendant_count %}<p><label><input type="checkbox" name="include_descendants" checked> Unpublish its {{ live_descendant_count }} live subpage{{ live_descendant_count|pluralize }} too</label></p>{% endif %}
+  <button type="submit" class="button serious">Yes, unpublish it</button>
+  <a class="button button-secondary" href="{% url 'cmsadmin:edit' page_id=page.id %}">No, don't unpublish</a>
+</form>
+{% endblock %}

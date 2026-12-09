@@ -1,0 +1,8 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>Are you sure you want to move this page{% if descendant_count %} and its {{ descendant_count }} subpage{{ descendant_count|pluralize }}{% endif %} into '{{ destination.title }}'?</p>
+<form method="post">{% csrf_token %}
+  <button type="submit" class="button">Yes, move this page</button>
+  <a class="button button-secondary" href="{% url 'cmsadmin:move' page_id=page.id %}">No, don't move it</a>
+</form>
+{% endblock %}

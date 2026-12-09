@@ -1,0 +1,9 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<form method="post">{% csrf_token %}
+  <div class="field{% if errors %} error{% endif %}"><div class="field-label">New parent page</div>{{ chooser }}
+    <p class="help">Select a new parent for this page.</p>
+    {% if errors %}<ul class="error-message">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}</div>
+  <button type="submit" class="button">Confirm</button>
+</form>
+{% endblock %}

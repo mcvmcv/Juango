@@ -43,6 +43,9 @@ kind_coerce(::Val, f, v) = v
 kind_serial_value(::Val, f, v) = NOTFOUND
 "A form's text for a field of the kind as `(value, nothing)` or `(nothing, errors)`, or `NOTFOUND` for text."
 kind_form_value(::Val, fld, s) = NOTFOUND
+"""A form's value for a field of the kind, as its widget read it (JuangoCMS: a StreamField's StreamValue), cleaned:
+`(value, nothing)` or `(nothing, errors)`, or `NOTFOUND` to read it as text (`kind_form_value`)."""
+kind_form_clean(::Val, fld, raw) = NOTFOUND
 "A form field's input HTML (`val`: the bound or initial value), or nothing for a text input."
 kind_widget(::Val, name, id, fld, val) = nothing
 """A serialization format from a package (`serialize(:geojson, objects; kw...)`): `Val(format)`'s method returns
