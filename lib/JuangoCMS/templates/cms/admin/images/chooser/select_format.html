@@ -1,0 +1,8 @@
+<div class="image-select-format">
+  <h2>Choose a format</h2>
+  <img src="{{ preview.url }}" width="{{ preview.width }}" height="{{ preview.height }}" alt="">
+  <form action="{{ select_format_action_url }}" method="post" novalidate>{% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" class="button">Insert image</button>
+  </form>
+</div>

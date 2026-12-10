@@ -129,7 +129,7 @@ const CMS_TYPES = [CT.SimplePage, CT.EventPage, CT.SingleEventPage, CT.EventInde
             call_command("migrate", "cms")
         end
         @test Juango.table_exists(Juango.backend(), "cms_page") && Juango.table_exists(Juango.backend(), "cms_revision")
-        @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_collection", "cms_image", "cms_rendition", "cms_grouppagepermission"])
+        @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_collection", "cms_image", "cms_rendition", "cms_grouppagepermission", "cms_groupcollectionpermission"])
         rc = get(objects(Collection); depth = 1)
         @test rc.name == "Root" && rc.path == "0001" && get_root_collection_id() == rc.id
         root, home = get(objects(Page); depth = 1), get(objects(Page); depth = 2)
@@ -149,12 +149,13 @@ const CMS_TYPES = [CT.SimplePage, CT.EventPage, CT.SingleEventPage, CT.EventInde
         @test !Juango.table_exists(Juango.backend(), "cms_page") && !Juango.table_exists(Juango.backend(), "cms_site")
         @test !Juango.table_exists(Juango.backend(), "cms_image") && !Juango.table_exists(Juango.backend(), "cms_collection")
         @test !Juango.table_exists(Juango.backend(), "cms_grouppagepermission")
+        @test !Juango.table_exists(Juango.backend(), "cms_groupcollectionpermission")
         JuangoCMS.clear_site_root_paths_cache!()
     end
 end
 
 redirect_stdout(devnull) do
-    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Revision, Page, JuangoCMS.Site, GroupPagePermission, CMS_TYPES...]
+    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Revision, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission, CMS_TYPES...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 # (the tables were made from the models: the cms migrations are recorded as applied, so a later migrate() in this
@@ -166,7 +167,7 @@ override_settings(; INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS
 end
 
 # (the page permissions and the editor's: Page's Meta permissions, which the fixture's groups have)
-Juango.update_permissions!(Any[Page, Image, Collection, Rendition, GroupPagePermission])
+Juango.update_permissions!(Any[Page, Image, Collection, Rendition, GroupPagePermission, GroupCollectionPermission])
 
 const CMS_URLCONF = Any[Juango.path("admin/", cms_admin_urls()), image_serve_urls()..., cms_urls()...]
 const CMS_MEDIA = mktempdir()

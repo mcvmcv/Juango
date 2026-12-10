@@ -8,7 +8,8 @@ using Juango, JuangoCMS
 @model struct BrowserStreamPage <: Page
     body = StreamField([:text => CharBlock(), :rich_text => RichTextBlock(),
                         :books => StreamBlock([:title => CharBlock(), :author => CharBlock()]),
-                        :product => StructBlock([:name => CharBlock(), :price => CharBlock()])]; blank = true)
+                        :product => StructBlock([:name => CharBlock(), :price => CharBlock()]),
+                        :photo => ImageChooserBlock()]; blank = true)
     Meta(app_label = "cmstests", table = "cmstests_browserstreampage")
 end
 end # module CmsBrowserTests
@@ -24,6 +25,8 @@ end
         cms_login(c)
         key = getfield(c, :cookies)[settings.SESSION_COOKIE_NAME]
         home = page_at("/home/")
+        img = create(Image; title = "Browser kitten",
+                     file = UploadedFile("kitten.png", JuangoCMS.Imaging.save_as_png(JuangoCMS.Imaging.Raster(4, 3, (200, 100, 50, 255))); content_type = "image/png"))
         port = let s = Juango.Sockets.listen(Juango.Sockets.localhost, 0)
             p = Int(Juango.Sockets.getsockname(s)[2]); close(s); p
         end
@@ -38,11 +41,14 @@ end
             @test get(r, "richtext", false) === true
             @test get(r, "nested_prefix", false) === true && get(r, "nested_added", false) === true
             @test get(r, "saved", false) === true && get(r, "reshown", false) === true && get(r, "renumbered", false) === true
+            @test get(r, "image_chosen", false) === true
+            @test get(r, "richtext_image", false) === true
             @test isempty(get(r, "errors", ["(no results)"]))
             page = specific(get(objects(Page); title = "Browser page"))
             @test get(r, "edit_path", "") == reverse_url("cmsadmin:edit"; page_id = page.id)
             body = latest_revision_as_object(page).body
-            @test [block_type(ch) for ch in body] == ["text", "rich_text", "books", "product"]
+            @test [block_type(ch) for ch in body] == ["text", "rich_text", "books", "product", "photo"]
+            @test body[5].value isa Image && body[5].value.id == img.id
             @test body[1].value == "B" && body[2].value.source == "<p>Hi <b>there</b></p>"
             @test [block_type(ch) for ch in body[3].value] == ["title"] && body[3].value[1].value == "Dune"
             @test body[4].value["name"] == "Shoes" && body[4].value["price"] == "10"

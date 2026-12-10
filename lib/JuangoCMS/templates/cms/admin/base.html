@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}{{ title }} - JuangoCMS{% endblock %}</title>
 <style>
+.cms-modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-start;justify-content:center;z-index:100;overflow:auto}
+.cms-modal-dialog{position:relative;background:#fff;margin:40px 16px;padding:24px;border-radius:6px;width:min(960px,100%)}
+.cms-modal-close{position:absolute;top:8px;right:12px;border:0;background:none;font-size:24px;cursor:pointer}
+ul.listing.horiz.images{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:16px}
+ul.listing.horiz.images h3{font-size:14px;margin:6px 0 0;word-break:break-word}
 :root{--teal:#007d7e;--teal-dark:#005b5e;--bg:#fff;--fg:#1c1c1c;--muted:#5c5c5c;--border:#dcdcdc;--row:#f6f6f8;--err:#cd4444;--ok:#1b8666;--warn:#faa500;--side:#262626}
 @media (prefers-color-scheme:dark){:root{--bg:#1d1d1d;--fg:#e6e6e6;--muted:#a8a8a8;--border:#3a3a3a;--row:#262626;--teal:#2db2b1;--side:#111}}
 *{box-sizing:border-box}
@@ -64,11 +69,12 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
   <nav>
     <a href="{{ admin_home_url }}">Dashboard</a>
     <a href="{{ explorer_root_url }}">Pages</a>
+    <a href="{% url 'cmsadmin:images_index' %}">Images</a>
   </nav>
   <form method="post" action="{% url 'cmsadmin:logout' %}">{% csrf_token %}<button type="submit">Log out ({{ user.username }})</button></form>
 </aside>
 {% endif %}{% endblock %}
-<div id="main">
+<main id="main">
 {% block header %}<header class="page-header">
   <div>{% if breadcrumbs %}<ul class="breadcrumbs">{% for b in breadcrumbs %}<li><a href="{{ b.url }}">{{ b.title }}</a></li>{% endfor %}</ul>{% endif %}
   <h1>{% block page_title %}{{ title }}{% endblock %}</h1></div>
@@ -78,7 +84,7 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
 <div id="content">
 {% block content %}{% endblock %}
 </div>
-</div>
+</main>
 {% include "cms/admin/includes/scripts.html" %}
 {% block extrajs %}{% endblock %}
 </body>

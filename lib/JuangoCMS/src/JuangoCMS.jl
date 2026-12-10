@@ -81,7 +81,13 @@ export Page, Revision, is_page_model, is_page, page_models, page_option, is_subp
     register_hook!, unregister_hook!, get_hooks, with_hook, run_hook, Panel, FieldPanel, TitleFieldPanel, MultiFieldPanel,
     FieldRowPanel, ObjectList, TabbedInterface, PublishingPanel, HelpPanel, content_panels, promote_panels, settings_panels,
     edit_handler, field_panels, page_form, page_form_valid, render_panel, cms_admin_urls, user_has_admin_access, is_preview,
-    init_new_page
+    init_new_page, GroupCollectionPermission, grant_collection_permission!, PermissionPolicy, BlanketPermissionPolicy,
+    AuthenticationOnlyPermissionPolicy, ModelPermissionPolicy, OwnershipPermissionPolicy, CollectionPermissionPolicy,
+    CollectionOwnershipPermissionPolicy, CollectionManagementPermissionPolicy, user_has_permission, user_has_any_permission,
+    users_with_permission, users_with_any_permission, user_has_permission_for_instance, user_has_any_permission_for_instance,
+    instances_user_has_permission_for, instances_user_has_any_permission_for, users_with_permission_for_instance,
+    users_with_any_permission_for_instance, collections_user_has_permission_for, collections_user_has_any_permission_for,
+    image_permission_policy, image_form, save_image_form!, image_upload_error, indented_collection_name
 
 include("imaging/Imaging.jl")
 include("pages.jl")
@@ -99,9 +105,11 @@ include("images/blocks.jl")
 include("admin/editor_html.jl")
 include("admin/block_forms.jl")
 include("admin/permissions.jl")
+include("admin/policies.jl")
 include("admin/hooks.jl")
 include("admin/panels.jl")
 include("admin/views.jl")
+include("admin/images.jl")
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 

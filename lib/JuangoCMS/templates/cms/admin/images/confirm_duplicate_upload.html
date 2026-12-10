@@ -1,0 +1,6 @@
+<div class="duplicate-upload">
+  <p>This image may already exist:</p>
+  <img src="{{ existing_preview.url }}" width="{{ existing_preview.width }}" height="{{ existing_preview.height }}" alt="">
+  <p>{{ existing_image.title }}</p>
+  <form method="post" action="{{ delete_action }}">{% csrf_token %}<button type="submit" class="button button-secondary">Delete the new upload</button></form>
+</div>

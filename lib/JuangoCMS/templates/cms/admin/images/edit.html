@@ -1,0 +1,18 @@
+{% extends "cms/admin/base.html" %}
+{% load l10n %}
+{% block content %}
+<div class="image-edit">
+<form method="post" action="{{ request.path }}" enctype="multipart/form-data" novalidate>
+  {% csrf_token %}
+  {% if next %}<input type="hidden" value="{{ next }}" name="next">{% endif %}
+  {{ form_html }}
+  <div class="footer-actions"><button type="submit" class="button">Save</button>{% if can_delete %} <a class="button no" href="{{ delete_url }}">Delete image</a>{% endif %}</div>
+</form>
+<aside class="side-panel">
+  <div class="focal-point-chooser" data-focal-point data-original-width="{{ image.width|unlocalize }}" data-original-height="{{ image.height|unlocalize }}" data-focal-point-x="{{ image.focal_point_x|unlocalize }}" data-focal-point-y="{{ image.focal_point_y|unlocalize }}" data-focal-point-width="{{ image.focal_point_width|unlocalize }}" data-focal-point-height="{{ image.focal_point_height|unlocalize }}"><img src="{{ preview.url }}" width="{{ preview.width }}" height="{{ preview.height }}" alt="{{ preview.alt }}"></div>
+  <dl><dt>Max dimensions</dt><dd>{{ image.width }}x{{ image.height }}</dd>
+  <dt>Filesize</dt><dd>{% if filesize %}{{ filesize }}{% else %}File not found{% endif %}</dd></dl>
+  {% if url_generator_url %}<a class="button button-secondary" href="{{ url_generator_url }}">URL generator</a>{% endif %}
+</aside>
+</div>
+{% endblock %}

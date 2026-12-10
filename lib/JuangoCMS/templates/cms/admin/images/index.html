@@ -1,0 +1,17 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}{% if can_add %}<a href="{{ add_url }}" class="button">Add an image</a>{% endif %}{% endblock %}
+{% block content %}
+<div class="image-filters">
+  <form action="{{ results_url }}" method="get" role="search" class="search-form" data-results-target="#image-results">
+    <input type="text" name="q" value="{{ query_string }}" placeholder="Search images" aria-label="Search images">
+    {% if collections %}<select name="collection_id" aria-label="Collection"><option value="">All collections</option>{% for c in collections %}<option value="{{ c.id }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select>{% endif %}
+    <select name="ordering" aria-label="Sort by">{% for o in orderings %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
+    <input type="hidden" name="layout" value="{{ layout }}">
+    {% if tags %}<fieldset id="id_tag" class="tag-filter"><legend>Tags</legend>{% for t in tags %}<label><input type="checkbox" name="tag" value="{{ t.name }}"{% if t.checked %} checked{% endif %}> {{ t.name }}</label> {% endfor %}</fieldset>{% endif %}
+    <button type="submit" class="button button-small">Search</button>
+  </form>
+  {% if current_tags %}<ul class="active-filters">{% for t in current_tags %}<li data-w-active-filter-id="id_tag">Tag: {{ t }}</li>{% endfor %}</ul>{% endif %}
+  <label class="w-layout-toggle-button"><a href="{% if layout == "grid" %}{{ list_url }}{% else %}{{ grid_url }}{% endif %}">{% if layout == "grid" %}List view{% else %}Grid view{% endif %}</a></label>
+</div>
+<div id="image-results">{% include "cms/admin/images/results.html" %}</div>
+{% endblock %}

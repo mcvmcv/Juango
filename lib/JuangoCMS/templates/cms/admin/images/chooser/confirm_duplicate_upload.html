@@ -1,0 +1,7 @@
+<div class="duplicate-upload">
+  <p>This image may already exist. Use the existing image, or keep the new one?</p>
+  <figure><img src="{{ existing_preview.url }}" alt=""><figcaption>{{ existing_image.title }}</figcaption></figure>
+  <figure><img src="{{ new_preview.url }}" alt=""><figcaption>{{ new_image.title }}</figcaption></figure>
+  <a class="button image-choice" href="{{ confirm_duplicate_upload_action }}">Use the new image</a>
+  <form method="post" action="{{ cancel_duplicate_upload_action }}">{% csrf_token %}<button type="submit" class="button button-secondary">Use the existing image</button></form>
+</div>

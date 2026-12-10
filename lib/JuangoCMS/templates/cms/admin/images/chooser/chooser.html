@@ -1,0 +1,12 @@
+<div class="image-chooser" data-chooser-modal>
+  <h2>Choose an image</h2>
+  <form class="image-search" action="{{ results_url }}" method="get" role="search">
+    <input type="text" name="q" value="{{ query_string }}" placeholder="Search" aria-label="Search">
+    {% if collections %}<label for="id_chooser_collection_id">Collection</label> <select name="collection_id" id="id_chooser_collection_id"><option value="">All collections</option>{% for c in collections %}<option value="{{ c.id }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select>{% endif %}
+    <button type="submit" class="button button-small">Search</button>
+  </form>
+  {% if popular_tags %}<p class="popular-tags">{% for t in popular_tags %}<a class="tag" href="{{ results_url }}{% if "?" in results_url %}&amp;{% else %}?{% endif %}tag={{ t|urlencode }}">{{ t }}</a> {% endfor %}</p>{% endif %}
+  <div id="image-chooser-results">{% include "cms/admin/images/chooser/results.html" %}</div>
+  {% if upload_form %}<section class="image-chooser-upload"><h3>Upload</h3>
+  {% include "cms/admin/images/chooser/creation_form.html" %}</section>{% endif %}
+</div>

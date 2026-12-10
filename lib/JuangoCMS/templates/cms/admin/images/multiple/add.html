@@ -1,0 +1,14 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<form method="post" action="{{ upload_url }}" enctype="multipart/form-data" class="multiple-upload" data-max-file-size="{{ max_filesize }}"
+      data-max-title-length="{{ max_title_length }}" data-allowed-extensions="{{ allowed_extensions|join:"," }}"
+      data-error-max-file-size="{{ error_max_file_size }}" data-error-accepted-file-types="{{ error_accepted_file_types }}">
+  {% csrf_token %}
+  <p class="help">{{ help_text }}</p>
+  {% if collections %}<div class="w-field"><label class="w-field__label" for="id_adddocument_collection">Add to collection:</label>
+    <select name="collection" id="id_adddocument_collection">{% for c in collections %}<option value="{{ c.id }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></div>{% endif %}
+  <input type="file" name="files[]" multiple accept="{{ accept_attributes }}" id="fileupload">
+  <noscript><button type="submit" class="button">Upload</button></noscript>
+</form>
+<ul id="upload-list" class="upload-list"></ul>
+{% endblock %}

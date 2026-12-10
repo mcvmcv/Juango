@@ -1,0 +1,11 @@
+{% if rows %}
+{% if layout == "list" %}<table class="listing"><thead><tr><th>Preview</th><th>Title</th><th>Collection</th><th>Created</th></tr></thead><tbody>
+{% for r in rows %}<tr><td class="image-preview"><img src="{{ r.preview.url }}" width="{{ r.preview.width }}" height="{{ r.preview.height }}" alt=""></td>
+<td class="title title-with-filename"><div class="title-wrapper"><a class="image-choice" href="{{ r.chosen_url }}">{{ r.title }}</a></div><div class="filename-wrapper">{{ r.filename }}</div></td>
+<td>{{ r.collection }}</td><td>{{ r.created }}</td></tr>{% endfor %}</tbody></table>
+{% else %}<ul class="listing horiz images chooser">{% for r in rows %}
+  <li><a class="image-choice" href="{{ r.chosen_url }}" title="{{ r.title }}"><img src="{{ r.preview.url }}" width="{{ r.preview.width }}" height="{{ r.preview.height }}" alt=""><h3>{{ r.title }}</h3></a></li>{% endfor %}
+</ul>{% endif %}
+{% if page_obj.has_other_pages %}<nav class="pagination">{% if prev_url %}<a class="page-link" href="{{ prev_url }}">Previous</a>{% endif %}
+<span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>{% if next_page_url %}<a class="page-link" href="{{ next_page_url }}">Next</a>{% endif %}</nav>{% endif %}
+{% else %}<p>{% if is_searching %}Sorry, no images match "<em>{{ query_string }}</em>"{% else %}No images have been uploaded yet.{% endif %}</p>{% endif %}

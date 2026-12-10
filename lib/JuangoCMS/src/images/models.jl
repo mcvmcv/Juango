@@ -314,6 +314,8 @@ function prefetched_renditions(img)
     c = getfield(img, :_cache)::Dict{Symbol,Any}
     for k in (:renditions, :prefetched_renditions)
         v = get(c, k, nothing)
+        # (read past the accessor: tell the N+1 tracker the prefetch was used)
+        (v isa Juango.PrefetchedList || v isa AbstractVector) && Juango.note_eager_use(typeof(img), k)
         v isa Juango.PrefetchedList && return v.items
         v isa AbstractVector && return v
     end

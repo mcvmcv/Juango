@@ -1,0 +1,12 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<form method="get" action="{{ request.path }}" id="image-url-generator-form" class="url-generator" data-controller="w-swap" data-action="change->w-swap#submitLazy input->w-swap#submitLazy" data-w-swap-loading-class="loading" data-w-swap-messages-value="{{ message_labels }}" data-w-swap-src-value="{{ output_url }}" data-w-swap-target-value="output[form='image-url-generator-form']">
+  <div class="w-field"><label class="w-field__label" for="id_filter_method">Filter</label>
+    <select name="filter_method" id="id_filter_method">{% for m in methods %}<option value="{{ m.value }}"{% if m.selected %} selected{% endif %}>{{ m.label }}</option>{% endfor %}</select></div>
+  <div class="w-field"><label class="w-field__label" for="id_width">Width</label><input type="number" name="width" id="id_width" min="0" value="{{ data.width }}"></div>
+  <div class="w-field"><label class="w-field__label" for="id_height">Height</label><input type="number" name="height" id="id_height" min="0" value="{{ data.height }}"></div>
+  <div class="w-field"><label class="w-field__label" for="id_closeness">Closeness</label><input type="number" name="closeness" id="id_closeness" min="0" max="100" value="{{ data.closeness }}"></div>
+  <button type="submit" class="button">Generate</button>
+</form>
+<output id="url-generator-output" form="image-url-generator-form">{% include "cms/admin/images/url_generator_output.html" %}</output>
+{% endblock %}

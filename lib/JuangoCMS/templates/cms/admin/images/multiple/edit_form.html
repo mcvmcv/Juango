@@ -1,0 +1,6 @@
+<form method="post" action="{{ edit_action }}" class="image-edit-form" data-delete-action="{{ delete_action }}" novalidate>
+  {% csrf_token %}
+  {{ form_html }}
+  <button type="submit" class="button">Update</button>
+  <button type="button" class="button no delete" data-delete-action="{{ delete_action }}">Delete</button>
+</form>

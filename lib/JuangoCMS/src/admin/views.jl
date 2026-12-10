@@ -720,5 +720,6 @@ function cms_admin_urls()
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/view/", v(revisions_view_view); name = "revisions_view"),
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/revert/", v(revisions_revert_view); name = "revisions_revert"),
         Juango.path("choose-page/", v(choose_page_view); name = "choose_page"),
+        cms_image_admin_urls(v)...,
     ]; namespace = "cmsadmin", app_name = "cmsadmin")
 end

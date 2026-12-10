@@ -3,6 +3,7 @@
    it, except for adding blocks and choosing pages. */
 (function () {
   var CHOOSE_PAGE_URL = "{% url 'cmsadmin:choose_page' %}";
+  var CHOOSE_IMAGE_URL = "{% url 'cmsadmin:image_chooser' %}";
 
   /* --- tabs --- */
   function showTab(tabs, id) {
@@ -101,6 +102,15 @@
               sync(ed);
             });
           }
+          else if (c === "image") {
+            var isel = window.getSelection(), irange = isel.rangeCount ? isel.getRangeAt(0) : null;
+            openModal(CHOOSE_IMAGE_URL + "?select_format=true", function (img) {
+              content.focus();
+              if (irange) { isel.removeAllRanges(); isel.addRange(irange); }
+              document.execCommand("insertHTML", false, img.html);
+              sync(ed);
+            });
+          }
           sync(ed);
         });
       });
@@ -122,12 +132,67 @@
     e.preventDefault();
     var ch = b.closest(".chooser"), input = ch.querySelector("input[type=hidden]"), title = ch.querySelector(".chooser-title");
     if (b.classList.contains("chooser-clear")) { input.value = ""; title.textContent = ""; ch.classList.add("blank"); return; }
+    if (ch.dataset.chooser === "image") {
+      openModal(CHOOSE_IMAGE_URL, function (img) { input.value = img.id; title.textContent = img.title; ch.classList.remove("blank"); });
+      return;
+    }
     if (ch.dataset.chooser !== "page") return;
     var url = CHOOSE_PAGE_URL + "?field=" + encodeURIComponent(input.name);
     if (ch.dataset.targetModels) url += "&target_models=" + encodeURIComponent(ch.dataset.targetModels);
     if (ch.parentNode.querySelector("[data-can-choose-root]")) url += "&can_choose_root=1";
     openChooser(url, function (p) { input.value = p.id; title.textContent = p.title; ch.classList.remove("blank"); });
   });
+
+  /* --- modal choosers (Wagtail's modal workflow): each response is JSON {step, html} (htmlFragment for a duplicate upload) or {step: "chosen", result} --- */
+  var modal = null, modalCallback = null;
+  function closeModal() { if (modal) modal.remove(); modal = null; modalCallback = null; }
+  function modalStep(data) {
+    if (data.step === "chosen") { var cb = modalCallback; closeModal(); if (cb) cb(data.result); return; }
+    if (data.step === "reshow_creation_form") {
+      var cf = modal.querySelector("[data-chooser-modal-creation-form]");
+      if (cf) { cf.outerHTML = data.html; return; }
+    }
+    var html = data.html !== undefined ? data.html : data.htmlFragment;
+    if (html !== undefined) modal.querySelector(".cms-modal-body").innerHTML = html;
+  }
+  function modalFetch(url, opts, target) {
+    fetch(url, Object.assign({ credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" } }, opts || {}))
+      .then(function (r) {
+        var json = (r.headers.get("Content-Type") || "").indexOf("application/json") >= 0;
+        return (json ? r.json() : r.text()).then(function (d) { return { json: json, data: d }; });
+      })
+      .then(function (res) {
+        if (!modal) return;
+        if (res.json) modalStep(res.data);
+        else (target || modal.querySelector(".cms-modal-body")).innerHTML = res.data;
+      });
+  }
+  function openModal(url, cb) {
+    closeModal();
+    modalCallback = cb;
+    modal = document.createElement("div");
+    modal.className = "cms-modal";
+    modal.innerHTML = '<div class="cms-modal-dialog" role="dialog" aria-modal="true"><button type="button" class="cms-modal-close" aria-label="Close">×</button><div class="cms-modal-body">…</div></div>';
+    document.body.appendChild(modal);
+    modal.addEventListener("click", function (e) {
+      if (e.target === modal || e.target.closest(".cms-modal-close")) { closeModal(); return; }
+      var a = e.target.closest("a[href]");
+      if (!a || a.getAttribute("href").charAt(0) === "#") return;
+      e.preventDefault();
+      var results = a.closest("[id$=-results]");
+      modalFetch(a.href, null, a.classList.contains("image-choice") ? null : results);
+    });
+    modal.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var f = e.target, method = (f.getAttribute("method") || "get").toUpperCase();
+      if (method === "GET") {
+        var q = new URLSearchParams(new FormData(f)).toString(), act = f.getAttribute("action") || url;
+        modalFetch(act + (act.indexOf("?") >= 0 ? "&" : "?") + q, null, modal.querySelector("[id$=-results]"));
+      } else modalFetch(f.getAttribute("action"), { method: "POST", body: new FormData(f) });
+    });
+    modalFetch(url);
+  }
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && modal) closeModal(); });
 
   document.addEventListener("DOMContentLoaded", function () { initRichText(document); });
 })();

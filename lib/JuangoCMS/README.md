@@ -224,3 +224,36 @@ that returns a response replaces the view's. The hooks are `before_`/`after_` + 
 `publish_page`, `delete_page`, `unpublish_page`, `move_page` and `copy_page`, and `construct_explorer_page_queryset`.
 `register_richtext_feature!` adds features to the rich text editor's cleaning (the defaults are Wagtail's:
 `h2 h3 h4 ol ul bold italic link document-link image embed`), and `RichTextField(features = [...])` limits a field.
+
+### Images in the editor
+
+The editor's "Images" page (`reverse_url("cmsadmin:images_index")`) lists the image library as a grid or a list,
+searched by title, filtered by collection and tag, and ordered. From there images are added one at a time or several
+at once (each upload gets its own small form to fill in afterwards), edited (title, collection, tags, alt text, a new
+file, a focal point), deleted, and given rendition URLs with the URL generator. Image choosers in StreamFields
+(`ImageChooserBlock`, `ImageBlock`) and the rich text editor open a chooser that searches, filters by tag, and uploads.
+Uploading an image that's already in the library (the same file hash) asks whether to keep the new one.
+
+Uploads are checked as Wagtail's are: the file must decode as an image, its extension must be in
+`WAGTAILIMAGES_EXTENSIONS` (default `gif jpg jpeg png`, the formats Juango reads), and match its format, and it must
+fit `WAGTAILIMAGES_MAX_UPLOAD_SIZE` (10 MB) and `WAGTAILIMAGES_MAX_IMAGE_PIXELS` (128 million, counting each frame of a
+GIF). The `construct_image_chooser_queryset` hook narrows what the chooser offers.
+
+What someone may do to images comes from collection permissions: `add_image`, `change_image` and `choose_image`, given
+to a group at a collection, hold for that collection and every collection below it. Someone with `add_image` may also
+change and delete the images they uploaded themselves. The rules are Wagtail's permission policies, which you can use for
+your own models too:
+
+```julia
+grant_collection_permission!(editors, get(objects(Collection); name = "Photos"), "add_image")
+policy = image_permission_policy()      # a CollectionOwnershipPermissionPolicy on the image model
+user_has_permission(policy, user, "add")
+user_has_permission_for_instance(policy, user, "change", img)
+instances_user_has_permission_for(policy, user, "choose")       # a queryset of images
+collections_user_has_any_permission_for(policy, user, ["add", "change"])
+users_with_permission(policy, "change")
+```
+
+The other policies are `BlanketPermissionPolicy`, `AuthenticationOnlyPermissionPolicy`, `ModelPermissionPolicy`,
+`OwnershipPermissionPolicy`, `CollectionPermissionPolicy` and `CollectionManagementPermissionPolicy`. There's no
+collections admin yet, and collection permissions can only be given in code (#415).

@@ -1,0 +1,10 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<img src="{{ preview.url }}" width="{{ preview.width }}" height="{{ preview.height }}" alt="">
+<p>Are you sure you want to delete this image?</p>
+<form action="{{ request.path }}" method="POST">
+  {% csrf_token %}{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  <button type="submit" class="button serious">Yes, delete</button>
+  <a class="button button-secondary" href="{% url 'cmsadmin:images_edit' image_id=image.id %}">No, don't delete</a>
+</form>
+{% endblock %}
