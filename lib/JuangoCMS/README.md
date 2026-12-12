@@ -136,6 +136,34 @@ Rich text is HTML stored with placeholders for what can change. A link to a page
 `{{ page.intro|richtext }}`. `register_link_handler!` and `register_embed_handler!` add other link and
 embed types: each handler gets all of a text's tags of its type together.
 
+## Child objects (ParentalKey)
+
+JuangoCMS has django-modelcluster, which Wagtail's InlinePanel is built on: objects that belong to a parent and are
+kept in memory with it until the parent is saved.
+
+```julia
+@model struct Band
+    name = CharField(max_length = 255)
+end
+@model struct BandMember <: Orderable                 # sort_order, and ordering by it
+    band = ParentalKey(Band; related_name = :members)
+    name = CharField(max_length = 255)
+end
+
+beatles = Band(; name = "The Beatles", members = [BandMember(; name = "John"), BandMember(; name = "Paul")])
+filter(beatles.members, name = "Paul")                # in memory: nothing is saved yet
+save!(beatles)                                        # saves the band, then its members
+beatles.members = [BandMember(; name = "George")]     # in memory again: John and Paul are deleted on the next save!
+```
+
+While a parent holds its children in memory, `parent.members` is a `FakeQuerySet` over them, with `filter`, `exclude`,
+`order_by`, `get`, `values_list` and the rest, and templates' `{{ band.members.all }}`. Otherwise it's the database's
+queryset. `ParentalManyToManyField` does the same for many-to-many relations. `serializable_data(obj)` and
+`from_serializable_data(T, data)` write and read a parent with its children (nested clusters too), and
+`copy_cluster(obj)` and `copy_all_child_relations(src, target)` copy them. `clusterform_factory(Band; fields = [:name],
+formsets = [:members])` makes a form with a formset for each child relation, which `save!(form; commit = false)` leaves in
+memory.
+
 ## Drafts, revisions and publishing
 
 ```julia

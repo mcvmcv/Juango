@@ -247,6 +247,14 @@ Juango.manager(::Type{DsfCustomArticle}, ::Val{:on_site}) = CurrentSiteManager(D
         end
     finally
         delete!(objects(Redirect)); delete!(objects(Site)); clear_site_cache!()
+        # (the sites_framework models point at Site, whose app is only installed here: gone afterwards, so a later
+        # migrate() in this process doesn't make their tables without juango_site, which a flush then can't empty)
+        dsf = Any[DsfExclusiveArticle, DsfSyndicatedArticle, DsfCustomArticle, DsfConfusedArticle]
+        for t in ("dsf_syndicatedarticle_sites", "dsf_exclusivearticle", "dsf_syndicatedarticle", "dsf_customarticle", "dsf_confusedarticle")
+            Juango.table_exists(Juango.backend(), t) && Juango.execute("DROP TABLE " * Juango.quote_name(Juango.backend(), t))
+        end
+        filter!(m -> !any(d -> d === m, dsf), PORT_MODELS)
+        foreach(Juango.unregister_model!, dsf)
         configure!(INSTALLED_APPS = old_apps, MIDDLEWARE = old_mw, APPEND_SLASH = old_slash, ROOT_URLCONF = old_urls)
     end
 end

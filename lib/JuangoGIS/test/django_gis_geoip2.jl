@@ -9,7 +9,7 @@
 using JuangoGIS
 # (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
 IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
-using Sockets
+using Sockets: IPv4, IPv6, @ip_str     # (only these: Sockets.send would make Juango.send ambiguous for the files after this one)
 
 const GEOIP_DATA = joinpath(@__DIR__, "gis_data", "geoip2")
 

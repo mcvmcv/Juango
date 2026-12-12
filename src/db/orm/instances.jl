@@ -159,6 +159,8 @@ Base.@nospecializeinfer function update_field_set(@nospecialize(T::Type), names)
     for n in names
         s = Symbol(n)
         f = findfirst(f -> f.name === s || attname(f) === s, all_fields(T))
+        # a package's relation kept in memory (JuangoCMS's ParentalKey): named for post_save, which commits it
+        f === nothing && related_assign_hook(T, s) !== nothing && (push!(out, s); continue)
         f === nothing && throw(ArgumentError("$(nameof(T)) has no field '$s' (in update_fields)"))
         # a composite key's parts aren't updated (the row is found by them), as Django's message
         multi_pk(T) && any(g -> g === all_fields(T)[f], pk_fields(T)) &&

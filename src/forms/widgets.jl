@@ -353,6 +353,14 @@ already, a checkbox list, or a select whose first option has a value.
 use_required_attribute(w::AbstractWidget, initial) = _use_required_attribute(builtin_widget(w), w, initial)
 _use_required_attribute(b, w, initial) = !is_hidden(w)
 _use_required_attribute(b::Union{FileInput,ClearableFileInput}, w, initial) = !is_hidden(w) && !truthy_initial(initial)
+"""
+    checkbox_checked(value) -> Bool
+
+Whether a submitted checkbox value means checked, as Django's `CheckboxInput` with `BooleanField`: any value but
+an empty one, `"false"` or `"0"` (a browser sends `"on"`, or the input's `value`). Used for boolean fields and
+formsets' `DELETE`.
+"""
+checkbox_checked(v) = v === true || (v !== false && v !== nothing && !(lowercase(strip(string(v))) in ("", "false", "0")))
 truthy_initial(x) = !(x === nothing || x === false || x == "" || (x isa FieldFile && isempty(x.name)))
 _use_required_attribute(b::CheckboxSelectMultiple, w, initial) = false
 function _use_required_attribute(b::Union{Select,SelectMultiple,NullBooleanSelect}, w, initial)

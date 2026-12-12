@@ -1182,12 +1182,14 @@ end
     end
     rows(sql) = Juango.execute(sql)
     # test_creation_deletion_reserved_names (a table and columns named with SQL keywords)
-    op = DM.CreateModel("select"; columns = [dmcol("when"), dmcol("order"; null = true)])
+    # ("group", not Django's "select": django_orm4.jl's model has that table, and django_backends.jl's "order", and
+    # either may run first in this process)
+    op = DM.CreateModel("group"; columns = [dmcol("when"), dmcol("order"; null = true)])
     st = dm_run!(S, op)
-    dm_insert("select", :when => 1)
-    @test only(rows("SELECT $(q("when")) FROM $(q("select"))"))[:when] == 1
+    dm_insert("group", :when => 1)
+    @test only(rows("SELECT $(q("when")) FROM $(q("group"))"))[:when] == 1
     dm_run!(S, op; backwards = true)
-    @test !("select" in dm_tables())
+    @test !("group" in dm_tables())
     # test_fk (the constraint is enforced)
     st = dm_run!(S, DM.CreateModel("sc_author"; columns = [dmstr("name")]),
                  DM.CreateModel("sc_book"; columns = [dmcol("author_id", :fk; references = "sc_author"), dmstr("title")]))

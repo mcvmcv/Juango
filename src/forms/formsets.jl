@@ -188,7 +188,7 @@ function management_form(fs::FormSet)
 end
 
 marked_delete(fs::FormSet, f::Form) = fs.can_delete && (j = findlast(x -> x.name === :DELETE, f.fields); j !== nothing &&
-                                       (r = raw_value(f, f.fields[j]); r !== nothing && lowercase(string(r isa AbstractVector ? first(r) : r)) in ("on", "true", "1", "yes")))
+                                       (r = raw_value(f, f.fields[j]); r !== nothing && checkbox_checked(r isa AbstractVector ? first(r) : r)))
 "Extra forms left blank don't count and aren't validated."
 blank_extra(fs::FormSet, f::Form, i) = i >= initial_form_count(fs) && !has_changed(f)
 

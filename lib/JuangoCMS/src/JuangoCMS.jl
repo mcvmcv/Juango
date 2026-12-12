@@ -27,10 +27,17 @@ import Juango:
     objects, order_by, parent_accessor, Q, QuerySet, re_path, Request, reverse_url, save!, select_related, send,
     serialize_object, settings, Signal, slugify, Substr, TemplateResponse, timezone_now, update!, ValidationError,
     Value, values_list, full_clean, Lower, is_descendant_of, gettext, SafeString, render_to_string, uuid4, clean,
-    @abstract_model, CharField, ImageField, IntegerField, PositiveIntegerField, DateTimeField, ForeignKey, value_from_datadict,
+    @abstract_model, get_queryset, CharField, ImageField, IntegerField, PositiveIntegerField, DateTimeField, ForeignKey, value_from_datadict,
     value_omitted_from_data
 
-export Page, Revision, is_page_model, is_page, page_models, page_option, is_subpage_model, specific, specific_class,
+export # clusters (cluster/*.jl): child objects kept in memory with their parent until it's saved (django-modelcluster)
+    ParentalKey, ParentalManyToManyField, no_serialize, Orderable, sort_order_field, ChildRelation, child_relations,
+    child_m2m_relations, get_queryset, DeferringRelatedManager, is_deferring, commit!, commit_cluster!, FakeQuerySet,
+    ManyToManyTraversalError, NullRelationshipValueEncountered, sort_by_fields!, serializable_data, serializable_fields,
+    to_cluster_json, from_serializable_data, model_from_serializable_data, from_cluster_json, copy_child_relation,
+    copy_all_child_relations, copy_cluster, ClusterForm, ClusterFormClass, ChildFormSet, ChildFormSetClass,
+    clusterform_factory, childformset_factory, transientmodelformset_factory, cluster_form_isa,
+    Page, Revision, is_page_model, is_page, page_models, page_option, is_subpage_model, specific, specific_class,
     allowed_subpage_models, allowed_parent_page_models, creatable_subpage_models, is_creatable, can_exist_under,
     can_create_at, can_move_to, page_template, page_type_display_name, save_page!, clean_page, slug_is_available,
     move_page!, delete_page!, copy_page!, descendant_of, not_descendant_of, child_of, not_child_of, ancestor_of,
@@ -90,12 +97,16 @@ export Page, Revision, is_page_model, is_page, page_models, page_option, is_subp
     image_permission_policy, image_form, save_image_form!, image_upload_error, indented_collection_name
 
 include("imaging/Imaging.jl")
+include("images/odict.jl")
+include("cluster/queryset.jl")
+include("cluster/fields.jl")
+include("cluster/serialize.jl")
+include("cluster/forms.jl")
 include("pages.jl")
 include("revisions.jl")
 include("richtext.jl")
 include("blocks.jl")
 include("streamfield.jl")
-include("images/odict.jl")
 include("images/rect.jl")
 include("images/operations.jl")
 include("images/svg.jl")
@@ -114,6 +125,7 @@ include("admin/images.jl")
 # --- the app ---------------------------------------------------------------------------------------------------------
 
 function cms_ready()
+    connect_cluster_receiver!()
     Juango.connect!(Juango.pre_save, page_pre_save; dispatch_uid = "cms_page_pre_save")
     Juango.connect!(Juango.post_save, page_post_save; dispatch_uid = "cms_page_post_save")
     clear_cache(sender; kw...) = clear_site_root_paths_cache!()
@@ -209,6 +221,8 @@ include("precompile.jl")
 
 function __init__()
     Juango.register_package!(@__MODULE__)
+    connect_cluster_receiver!()
+    register_cluster_checks!()
     Juango.register_field_kind!(:streamfield)
     register_link_handler!("page", page_link_handler)
     register_embed_handler!("image", image_embed_handler)

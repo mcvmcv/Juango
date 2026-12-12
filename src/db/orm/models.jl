@@ -470,6 +470,37 @@ Base.@nospecializeinfer function compute_m2m_relations(@nospecialize(T::Type))
     end
     out
 end
+"""
+    related_manager_hook(field) -> Union{Nothing,Function}
+
+A package's own related manager for a relation: a `ForeignKey` (for its reverse side) or a `ManyToManyField` (for
+its forward side) whose form options hold `:related_manager => f` (set on the field after it's made:
+`fld.form = Dict{Symbol,Any}(:related_manager => f)`) makes `obj.<accessor>` return `f(obj, accessor, queryset)`
+instead of the queryset. JuangoCMS's `ParentalKey` uses it for related objects kept in memory until the
+parent is saved (django-modelcluster's deferring managers).
+"""
+related_manager_hook(f) = f.form === nothing ? nothing : get(f.form, :related_manager, nothing)
+
+"""
+    related_assign_hook(T, name) -> Union{Nothing,Function}
+
+The setter a package gave a relation of `T` with `:related_manager_set => g` in its field's form options (beside
+`:related_manager`): `obj.name = objs` and `T(; name = objs)` call `g(obj, name, objs)` (JuangoCMS's `band.members = [...]`,
+kept in memory until the parent is saved). `nothing` when the name isn't such a relation.
+"""
+Base.@nospecializeinfer function related_assign_hook(@nospecialize(T::Type), s::Symbol)
+    for r in m2m_relations(T)
+        (r[3] && r[1] === s) || continue
+        f = r[2]
+        return f.form === nothing ? nothing : get(f.form, :related_manager_set, nothing)
+    end
+    for (rn, _, rf) in reverse_relations(T)
+        (rn === s && !rf.one_to_one) || continue
+        return rf.form === nothing ? nothing : get(rf.form, :related_manager_set, nothing)
+    end
+    nothing
+end
+
 Base.@nospecializeinfer function find_m2m(@nospecialize(T::Type), name)
     for r in m2m_relations(T)
         string(r[1]) == name && return r
@@ -586,7 +617,9 @@ Base.@nospecializeinfer function construct(@nospecialize(T::Type{<:Model}); kwar
     for g in foreign_objects(T)
         haskey(kw, g.name) && set_fobj!(obj, g, pop!(kw, g.name))
     end
-    for k in collect(keys(kw))                   # computed attributes with a setter (tattr!)
+    for k in collect(keys(kw))                   # computed attributes with a setter (tattr!), a package's relation setter
+        h = related_assign_hook(T, k)
+        h === nothing || (h(obj, k, pop!(kw, k)); continue)
         Base.inferencebarrier(tattr!)(obj, Val(k), kw[k]) === NOTFOUND || delete!(kw, k)     # (past inference, as below)
     end
     isempty(kw) || throw(ArgumentError("$T got unexpected field(s): $(join(keys(kw), ", "))"))
@@ -739,8 +772,14 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     f = findfield(modelmeta(T), s)
     if f !== nothing && f.kind === :fk
         id = field_data(m, attname(f))
-        id === nothing && (note_eager_use(T, s); return nothing)     # (a select_related on a NULL key was still read, #262)
         cache = (getfield(m, :_cache)::Dict{Symbol,Any})
+        if id === nothing
+            # an unsaved object assigned (child.parent = p, p not saved yet): that object, as Django's descriptor gives it
+            c = get(cache, s, nothing)
+            c isa Model && (getfield(c, :_data)::Dict{Symbol,Any})[:id] === nothing && return c
+            note_eager_use(T, s)          # (a select_related on a NULL key was still read, #262)
+            return nothing
+        end
         c = get(cache, s, nothing)
         (c !== nothing && target_value(f, c) == id) && (note_eager_use(T, s); return c)
         check_fetch!(m, s)
@@ -776,7 +815,9 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     mm = find_m2m(T, string(s))
     if mm !== nothing
         qs = with_fetch_mode(m2m_queryset(m, mm[2], mm[3], s), m)
-        pre isa PrefetchedList && (note_eager_use(T, s); return chain(qs; cache = pre.items, owner = qs.owner))
+        h = mm[3] ? related_manager_hook(mm[2]) : nothing
+        pre isa PrefetchedList && (note_eager_use(T, s); qs = chain(qs; cache = pre.items, owner = qs.owner); return h === nothing ? qs : h(m, s, qs))
+        h === nothing || return h(m, s, qs)          # (the package's manager: a query only if it runs one)
         note_lazy_load(T, s, :reverse, m)
         return qs
     end
@@ -807,7 +848,9 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
             r === nothing || ((getfield(r, :_cache)::Dict{Symbol,Any})[rf.name] = m)
             return r
         end
-        pre isa PrefetchedList && (note_eager_use(T, s); return chain(qs; cache = pre.items, owner = qs.owner))
+        h = related_manager_hook(rf)
+        pre isa PrefetchedList && (note_eager_use(T, s); qs = chain(qs; cache = pre.items, owner = qs.owner); return h === nothing ? qs : h(m, s, qs))
+        h === nothing || return h(m, s, qs)          # (the package's manager: a query only if it runs one)
         note_lazy_load(T, s, :reverse, m)
         return qs
     end
@@ -923,6 +966,8 @@ Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::S
         end
     end
     if f === nothing && s !== :id
+        h = related_assign_hook(typeof(m), s)            # a package's relation setter (JuangoCMS: band.members = [...])
+        h === nothing || (h(m, s, v); return v)
         # (tattr! past inference: a project's own methods would throw away the callers' compiled code, #321)
         Base.inferencebarrier(tattr!)(m, Val(s), v) === NOTFOUND && throw(ArgumentError(
             "$(typeof(m)) has no field '$s' (for a value that isn't saved use Juango.instance_cache(obj)[:$s] = v; " *

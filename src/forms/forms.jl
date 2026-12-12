@@ -602,7 +602,7 @@ function to_julia(fld::Field, raw)
         return objs, nothing
     end
     if k === :bool          # as Django: "false", "0" and empty are false, any other value true
-        return !(raw === nothing || raw === false || lowercase(strip(string(raw))) in ("", "false", "0")), nothing
+        return !(raw === nothing || raw === false) && checkbox_checked(raw), nothing
     end
     s = raw === nothing ? "" : (widget_kind(fld.widget) === :password || !form_option(fld, :strip) ? string(raw) : strip(string(raw)))
     k === :typedchoice && isempty(s) && return fld.related.empty_value, nothing     # not coerced, as in Django
@@ -1454,7 +1454,7 @@ function input_html(bf::BoundField)
     haskey(f.errors, fld.name) && !is_hidden_field(fld) && (attrs *= " aria-invalid=\"true\"")
     attrs *= described_by(bf)
     if fld.kind === :bool
-        checked = f.data !== nothing ? (val !== nothing && lowercase(string(val)) in ("on", "true", "1", "yes")) : truthy(val)
+        checked = f.data !== nothing ? (val !== nothing && checkbox_checked(val)) : truthy(val)
         return "<input type=\"checkbox\"$attrs$(checked ? " checked" : "")>"
     elseif fld.kind === :m2m && widget_kind(fld.widget) === :raw_id        # Django's ManyToManyRawIdWidget: ids, comma-separated
         return raw_id_input(bf)
