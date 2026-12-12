@@ -498,7 +498,11 @@ function viewset_index_view(vs::ModelViewSet, req::Request; results_only::Bool =
     ordering = get(req.GET, "ordering", "")
     sortable = Set(c.sort_key for c in cols if c.sort_key !== nothing)
     current = lstrip(ordering, '-') in sortable ? [String(ordering)] : default_ordering(vs)
-    qs = order_by(qs, (ordering_term(o) for o in current)...)
+    terms = Any[ordering_term(o) for o in current]
+    # (revisions' times are milliseconds here, Django's microseconds: revisions saved in the same millisecond keep
+    # the order they were made in, by key, as Wagtail's do by time)
+    any(o -> lstrip(o, '-') == "_updated_at", current) && push!(terms, startswith(current[end], "-") ? "-pk" : "pk")
+    qs = order_by(qs, terms...)
     paginator = Juango.Paginator(qs, vs.list_per_page)
     page_obj = Juango.get_page(paginator, get(req.GET, "p", "1"))
     index = viewset_url(vs, index_view_name(vs))

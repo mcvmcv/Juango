@@ -818,6 +818,9 @@ Juango.username_field(::Type{Member}) = :email
         @test Admin.is_registered(Member) && !Admin.is_registered(User)
         @test_throws Juango.ImproperlyConfigured (configure!(AUTH_USER_MODEL = Article); get_user_model())
     finally
+        # (while Member is the user model, so its groups' join rows go too: a later file's group can get this one's id)
+        configure!(AUTH_USER_MODEL = "project.Member")
+        delete!(filter(objects(Group); name = "members-group")); delete!(objects(Member))
         configure!(AUTH_USER_MODEL = User)
         @test Admin.is_registered(User) && !Admin.is_registered(Member)
         Admin.is_registered(Member) && Admin.unregister!(Member)
