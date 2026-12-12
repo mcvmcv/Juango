@@ -50,6 +50,7 @@ function chooser_value_from_datadict(b, data, prefix)
 end
 value_from_datadict(b::PageChooserBlock, data, files, prefix) = chooser_value_from_datadict(b, data, prefix)
 value_from_datadict(b::ImageChooserBlock, data, files, prefix) = chooser_value_from_datadict(b, data, prefix)
+value_from_datadict(b::DocumentChooserBlock, data, files, prefix) = chooser_value_from_datadict(b, data, prefix)
 value_from_datadict(b::StaticBlock, data, files, prefix) = nothing
 
 value_from_datadict(b::StructBlock, data, files, prefix) =
@@ -136,7 +137,7 @@ function richtext_editor_html(name, source, features)
     tools = String[]
     for (f, label, cmd) in (("bold", "B", "bold"), ("italic", "I", "italic"), ("h2", "H2", "h2"), ("h3", "H3", "h3"), ("h4", "H4", "h4"),
                             ("ol", "1.", "ol"), ("ul", "•", "ul"), ("link", "Link", "link"), ("link", "Page", "pagelink"),
-                            ("image", "Image", "image"), ("hr", "―", "hr"))
+                            ("document-link", "Document", "documentlink"), ("image", "Image", "image"), ("hr", "―", "hr"))
         f in fs && push!(tools, "<button type=\"button\" class=\"rt-tool\" data-command=\"$cmd\" title=\"$(hesc(cmd))\">$(hesc(label))</button>")
     end
     "<div class=\"richtext-editor\" data-features=\"" * hesc(join(fs, " ")) * "\">" *
@@ -164,6 +165,9 @@ end
 Juango.render_form(b::ImageChooserBlock, value, prefix; errors = nothing) =
     "<div class=\"block-field block-image" * (errors === nothing ? "" : " error") * "\">" *
         chooser_html("image", prefix, value isa Model ? value : nothing, gettext("Choose an image")) * help_html(b) * errors_html(errors) * "</div>"
+Juango.render_form(b::DocumentChooserBlock, value, prefix; errors = nothing) =
+    "<div class=\"block-field block-document" * (errors === nothing ? "" : " error") * "\">" *
+        chooser_html("document", prefix, value isa Model ? value : nothing, gettext("Choose a document")) * help_html(b) * errors_html(errors) * "</div>"
 Juango.render_form(b::StaticBlock, value, prefix; errors = nothing) =
     "<div class=\"block-static\">" * hesc(something(block_option(b, :admin_text), block_label(b))) * "</div>"
 

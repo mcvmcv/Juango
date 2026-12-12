@@ -1,0 +1,9 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<form method="post" action="{{ request.path }}" novalidate>
+  {% csrf_token %}
+  {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {{ form_html }}
+  <div class="footer-actions"><button type="submit" class="button">Save</button>{% if can_delete %} <a class="button no" href="{{ delete_url }}">Delete redirect</a>{% endif %}</div>
+</form>
+{% endblock %}

@@ -186,6 +186,8 @@ function cms_formfield(f)
         f.form[:show_hidden_initial] = false
     end
     f.name === :slug && (f.blank = true)
+    # (a ForeignKey to the document model: the document chooser, Wagtail's AdminDocumentChooser)
+    f.kind === :fk && f.widget === nothing && Juango.related_model(f) <: AbstractDocument && (f.widget = AdminDocumentChooser())
     f
 end
 

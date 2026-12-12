@@ -1,0 +1,11 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<section id="summary">
+  <p class="help-block help-warning">Found {{ import_summary.total }} redirects, created {{ import_summary.successes }} and found {{ import_summary.errors_count }} errors.</p>
+  <table class="listing">
+    <thead><tr><th>From</th><th>To</th><th>Error</th></tr></thead>
+    <tbody>{% for error in import_summary.errors %}<tr>{% for value in error %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table>
+  <a href="{% url 'cmsadmin:redirects_index' %}" class="button">Continue</a>
+</section>
+{% endblock %}

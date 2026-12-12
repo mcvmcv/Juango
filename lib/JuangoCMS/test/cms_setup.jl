@@ -207,6 +207,7 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         end
         @test Juango.table_exists(Juango.backend(), "cms_page") && Juango.table_exists(Juango.backend(), "cms_revision")
         @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_collection", "cms_image", "cms_rendition", "cms_grouppagepermission", "cms_groupcollectionpermission"])
+        @test Juango.table_exists(Juango.backend(), "cms_document")
         rc = get(objects(Collection); depth = 1)
         @test rc.name == "Root" && rc.path == "0001" && get_root_collection_id() == rc.id
         root, home = get(objects(Page); depth = 1), get(objects(Page); depth = 2)
@@ -227,12 +228,13 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test !Juango.table_exists(Juango.backend(), "cms_image") && !Juango.table_exists(Juango.backend(), "cms_collection")
         @test !Juango.table_exists(Juango.backend(), "cms_grouppagepermission")
         @test !Juango.table_exists(Juango.backend(), "cms_groupcollectionpermission")
+        @test !Juango.table_exists(Juango.backend(), "cms_document")
         JuangoCMS.clear_site_root_paths_cache!()
     end
 end
 
 redirect_stdout(devnull) do
-    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Revision, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission, CMS_TYPES...,
+    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Document, Revision, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission, CMS_TYPES...,
              CMS_CHILD_MODELS...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
@@ -245,9 +247,9 @@ override_settings(; INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS
 end
 
 # (the page permissions and the editor's: Page's Meta permissions, which the fixture's groups have)
-Juango.update_permissions!(Any[Page, Image, Collection, Rendition, GroupPagePermission, GroupCollectionPermission])
+Juango.update_permissions!(Any[Page, Image, Collection, Rendition, GroupPagePermission, GroupCollectionPermission, Document])
 
-const CMS_URLCONF = Any[Juango.path("admin/", cms_admin_urls()), image_serve_urls()..., cms_urls()...]
+const CMS_URLCONF = Any[Juango.path("admin/", cms_admin_urls()), image_serve_urls()..., document_serve_urls()..., cms_urls()...]
 const CMS_MEDIA = mktempdir()
 const CMS_FIXTURE = read(joinpath(@__DIR__, "fixtures", "test.json"), String)
 const CMS_TEMPLATES = joinpath(@__DIR__, "templates")
@@ -261,7 +263,7 @@ function cms_block(f; fixture::Bool = true, settings_kw...)
     port_block() do
         override_settings(; INSTALLED_APPS = vcat(old_apps, ["taggit", "cms"]), ROOT_URLCONF = CMS_URLCONF,
                           MEDIA_ROOT = CMS_MEDIA, MEDIA_URL = "/media/", TEMPLATE_DIRS = vcat(collect(Juango.settings.TEMPLATE_DIRS), [CMS_TEMPLATES]), settings_kw...) do
-            foreach(get_for_model, Any[Page, Image, CMS_TYPES..., CMS_EXTRA_TYPES...])
+            foreach(get_for_model, Any[Page, Image, Document, CMS_TYPES..., CMS_EXTRA_TYPES...])
             if fixture
                 # (each saved before the next is read, as loaddata: the page permissions name the groups by natural key)
                 for d in Juango.serial_items(:json, CMS_FIXTURE; ignorenonexistent = true)

@@ -95,7 +95,14 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     users_with_permission, users_with_any_permission, user_has_permission_for_instance, user_has_any_permission_for_instance,
     instances_user_has_permission_for, instances_user_has_any_permission_for, users_with_permission_for_instance,
     users_with_any_permission_for_instance, collections_user_has_permission_for, collections_user_has_any_permission_for,
-    image_permission_policy, image_form, save_image_form!, image_upload_error, indented_collection_name
+    image_permission_policy, image_form, save_image_form!, image_upload_error, indented_collection_name,
+    # the document library (documents/models.jl, admin/documents.jl)
+    AbstractDocument, Document, get_document_model, get_document_model_string, document_served, is_editable_by_user,
+    set_document_file_metadata!, document_serve, document_serve_urls, DocumentChooserBlock, document_link_handler,
+    document_permission_policy, DocumentFileField, check_document_file_size, document_form, save_document_form!,
+    AdminDocumentChooser,
+    # redirects (redirects/*.jl, the "cmsredirects" app; its model is JuangoCMS.Redirect)
+    RedirectMiddleware, add_redirect
 
 include("imaging/Imaging.jl")
 include("images/odict.jl")
@@ -114,6 +121,7 @@ include("images/svg.jl")
 include("images/models.jl")
 include("images/tags.jl")
 include("images/blocks.jl")
+include("documents/models.jl")
 include("admin/editor_html.jl")
 include("admin/block_forms.jl")
 include("admin/permissions.jl")
@@ -122,6 +130,13 @@ include("admin/hooks.jl")
 include("admin/panels.jl")
 include("admin/views.jl")
 include("admin/images.jl")
+include("admin/documents.jl")
+include("redirects/models.jl")
+include("redirects/middleware.jl")
+include("redirects/signal_handlers.jl")
+include("redirects/imports.jl")
+include("redirects/admin.jl")
+include("redirects/app.jl")
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
@@ -133,6 +148,7 @@ function cms_ready()
     Juango.connect!(Juango.post_save, clear_cache; sender = Site, dispatch_uid = "cms_site_saved")
     Juango.connect!(Juango.post_delete, clear_cache; sender = Site, dispatch_uid = "cms_site_deleted")
     register_image_signal_handlers!(get_image_model())
+    register_document_signal_handlers!(get_document_model())
     Juango.register_command!("publish_scheduled"; help = "Publish and unpublish the pages scheduled to go live or expire",
                              arguments = [Juango.arg("--dryrun"; action = :store_true, help = "Show what would be done, without doing it")]) do opts
         publish_scheduled(; dryrun = opts.dryrun, io = Juango.cmd_stdout())
@@ -226,9 +242,11 @@ function __init__()
     register_cluster_checks!()
     Juango.register_field_kind!(:streamfield)
     register_link_handler!("page", page_link_handler)
+    register_link_handler!("document", document_link_handler)
     register_embed_handler!("image", image_embed_handler)
     register_default_image_formats!()
     register_default_richtext_features!()
+    init_redirects!()
     cms_tag_library()
     cms_image_tag_library()
     nothing

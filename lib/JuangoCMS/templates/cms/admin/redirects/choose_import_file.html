@@ -1,0 +1,13 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<div class="help-block help-info">
+  <p>Select a file where redirects are separated into rows and contains the columns representing <code>from</code> and <code>to</code> (they can be named anything).</p>
+  <p>After submitting you will be taken to a confirmation view where you can customize your redirects before import.</p>
+</div>
+<form action="{{ request.path }}" method="POST" novalidate enctype="multipart/form-data">
+  {% csrf_token %}
+  {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {{ form_html }}
+  <div class="footer-actions"><input type="submit" value="Import" class="button"></div>
+</form>
+{% endblock %}

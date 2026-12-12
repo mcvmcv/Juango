@@ -100,6 +100,9 @@ end
 Django's CommonMiddleware: refuses user agents matching `DISALLOWED_USER_AGENTS` (403), adds
 `www.` to the host with `PREPEND_WWW`, redirects `/foo` to `/foo/` with `APPEND_SLASH` when only
 the latter matches, and gives a buffered response a Content-Length.
+
+As Django's, the slash is added when the response is a 404 (or with the `www.` redirect), so a
+middleware after it that answers the 404 (a redirect from the old path, a flat page) goes first.
 """
 function CommonMiddleware(get_response)
     function (req::Request)
@@ -109,25 +112,31 @@ function CommonMiddleware(get_response)
         end
         host = get_host(req)
         www = get(settings, :PREPEND_WWW, false) && !isempty(host) && !startswith(host, "www.")
-        slash = settings.APPEND_SLASH && req.resolver_match === nothing && !endswith(req.path, "/") &&
-                (m = resolve(req.path_info * "/", something(req.urlconf, current_urlconf())); m !== nothing && !haskey(NO_APPEND_SLASH, m.view))
-        if slash && req.method in ("POST", "PUT", "PATCH") && settings.DEBUG
-            error("You called this URL via $(req.method), but the URL doesn't end in a slash and APPEND_SLASH is set. " *
-                  "Juango can't redirect to the slash URL while maintaining $(req.method) data. " *
-                  "Change your form to point to $(req.path)/ (note the trailing slash).")
-        end
-        if www || slash
-            q = isempty(req.query_string) ? "" : "?" * req.query_string
-            loc = redirect_path(req.path * (slash ? "/" : "")) * q
-            www && (loc = (is_secure(req) ? "https://" : "http://") * "www." * host * loc)
-            return HttpResponsePermanentRedirect(loc)
-        end
+        www && return common_redirect(req, host, true, should_redirect_with_slash(req))
         resp = get_response(req)
+        resp.status == 404 && should_redirect_with_slash(req) && return common_redirect(req, host, false, true)
         # (as Django's: a buffered response says how long it is)
         resp isa HttpResponse && !is_streaming(resp) && !hasheader(resp, "Content-Length") &&
             setheader!(resp, "Content-Length", string(length(resp.body)))
         resp
     end
+end
+
+"Whether APPEND_SLASH sends the request to its path with a slash: only that resolves (Django's `should_redirect_with_slash`)."
+should_redirect_with_slash(req::Request) =
+    settings.APPEND_SLASH && req.resolver_match === nothing && !endswith(req.path, "/") &&
+    (m = resolve(req.path_info * "/", something(req.urlconf, current_urlconf())); m !== nothing && !haskey(NO_APPEND_SLASH, m.view))
+"CommonMiddleware's redirect: to the path with a slash and/or to the `www.` host."
+function common_redirect(req::Request, host, www::Bool, slash::Bool)
+    if slash && req.method in ("POST", "PUT", "PATCH") && settings.DEBUG
+        error("You called this URL via $(req.method), but the URL doesn't end in a slash and APPEND_SLASH is set. " *
+              "Juango can't redirect to the slash URL while maintaining $(req.method) data. " *
+              "Change your form to point to $(req.path)/ (note the trailing slash).")
+    end
+    q = isempty(req.query_string) ? "" : "?" * req.query_string
+    loc = redirect_path(req.path * (slash ? "/" : "")) * q
+    www && (loc = (is_secure(req) ? "https://" : "http://") * "www." * host * loc)
+    HttpResponsePermanentRedirect(loc)
 end
 
 """

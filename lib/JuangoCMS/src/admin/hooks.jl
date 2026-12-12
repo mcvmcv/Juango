@@ -9,7 +9,8 @@
 # The editor's hooks: before_/after_create_page (req, parent, page type) / (req, page), before_/after_edit_page
 # (req, page), before_/after_delete_page, before_/after_publish_page, before_/after_unpublish_page,
 # before_/after_copy_page (req, page[, new page]), before_/after_move_page (req, page[, destination]),
-# construct_explorer_page_queryset (parent, pages, req) -> pages.
+# construct_explorer_page_queryset (parent, pages, req) -> pages, register_admin_menu_item (req) -> Dict("label", "url")
+# or nothing (an item of the sidebar).
 
 const HOOKS = Dict{String,Vector{Tuple{Int,Any}}}()
 

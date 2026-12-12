@@ -8,7 +8,7 @@ are Wagtail's own, ported (`test/cms_pages.jl`) and run on Wagtail's test fixtur
 Page bodies can be StreamFields made of blocks, or rich text, and there's an image library with
 renditions (`test/cms_blocks.jl` and `test/cms_images.jl` port Wagtail's tests for those). Editors work in
 a web interface of its own (`test/cms_admin.jl` and `test/cms_editor.jl`). Still to come: workflows,
-search, redirects, view restrictions (#412) and translations (#410), and the rest of Wagtail's editor (#414).
+search, view restrictions (#412) and translations (#410), and the rest of Wagtail's editor (#414).
 
 ```julia
 # Project.toml: JuangoCMS = {url = "https://github.com/mcvmcv/Juango", subdir = "lib/JuangoCMS"} under [sources]
@@ -202,6 +202,37 @@ site, then the hostname on another port. `find_site(req)` returns the match and
 `route_for_request(req, path)` the page. In templates, `{% load cms_tags %}` gives you
 `{% pageurl page %}`, `{% fullpageurl page %}` and `{% slugurl "slug" %}`.
 
+## Redirects
+
+The `"cmsredirects"` app (Wagtail's `wagtail.contrib.redirects`) answers old URLs with redirects. Install it after
+`"cms"`, migrate, and put `RedirectMiddleware` last in `MIDDLEWARE`:
+
+```julia
+configure!(INSTALLED_APPS = [..., "cms", "cmsredirects"], MIDDLEWARE = [..., RedirectMiddleware])
+add_redirect("/old-news", page)                                         # 301 to the page's URL
+add_redirect("/promo?utm=x", "https://example.com/", false; site = site) # 302, on one site only
+r = JuangoCMS.Redirect(old_path = "/a", redirect_link = "/b"); save!(r)  # the model (not exported: Juango has its own)
+r.link; JuangoCMS.get_for_site(site); JuangoCMS.normalise_path("http://x.com/Hello/?b=2&a=1")   # "/Hello?a=1&b=2"
+```
+
+When a page answers 404, the middleware looks for a redirect from its path, normalised (no host or trailing slash, the
+query string sorted, percent-encoded UTF-8 decoded), with its query string and then without; a redirect for the
+request's site wins over one for every site. Permanent redirects answer 301, temporary ones 302. A redirect to a page
+can name a route below it (`page_route_path`), followed when the page type says it answers it
+(`JuangoCMS.resolve_subpage(p::MyPage, path) = ...`).
+
+Moving a page or changing its slug adds redirects from its old URLs, and its live descendants', on the sites it stays
+on (`WAGTAILREDIRECTS_AUTO_CREATE`: `true` for live pages, `"always"`, or `false`). A page type that answers more paths
+lists them with `JuangoCMS.page_route_paths(p::MyPage) = ["/", "/archive/"]`, and each gets its redirect.
+
+The editor's "Redirects" page (`reverse_url("cmsadmin:redirects_index")`, in the sidebar for those with the
+`cmsredirects.add_redirect`, `change_redirect` or `delete_redirect` permission) lists them, searched, filtered by type
+and site, ordered, and downloaded as CSV or XLSX; redirects are added, edited and deleted there, and imported from a
+CSV, TSV or XLSX file: you choose the file, then its "from" and "to" columns, the site and the type. The file waits
+between the two steps in the temporary directory, or the cache with `WAGTAIL_REDIRECTS_FILE_STORAGE = "cache"`. From
+the command line: `manage.jl import_redirects --src redirects.csv [--from 0 --to 1 --site 2 --permanent false
+--format csv --offset 10 --limit 100 --dry-run --ask]`.
+
 ## Images
 
 ```julia
@@ -232,6 +263,46 @@ PNG, GIF, JPEG and lossless WebP out. EXIF rotation is applied, and resizing use
 AVIF, HEIC and feature detection aren't supported yet (#413). `WAGTAILIMAGES_IMAGE_MODEL` names your own
 image model (`@model struct MyImage <: AbstractImage`, with a rendition model `<: AbstractRendition` whose
 `image = ForeignKey(MyImage; related_name = :renditions)`).
+
+## Documents
+
+Wagtail's document library (wagtail.documents): files of any kind, with a title, collection and tags.
+
+```julia
+doc = create(Document; title = "Annual report", file = UploadedFile("report.pdf", read("report.pdf")))
+doc.url, doc.filename, doc.file_extension, doc.content_type    # "/documents/3/report.pdf", "report.pdf", "pdf", "application/pdf"
+set_document_file_metadata!(doc); save!(doc)                   # file_size and file_hash (the admin's forms do this)
+is_editable_by_user(doc, user)
+```
+
+`document_serve_urls()` adds the view that serves them at `documents/<id>/<filename>`, and a document's `url` points
+there. How it serves them is `WAGTAILDOCS_SERVE_METHOD`, as Wagtail's:
+
+- `"serve_view"` streams the file from the view, with an ETag from its hash (so `If-None-Match` gives 304).
+- `"redirect"` redirects to the storage's URL.
+- `"direct"` makes `url` the storage's URL itself.
+
+When it isn't set, files on a local disk are streamed and other storages are redirected to. Content types in
+`WAGTAILDOCS_INLINE_CONTENT_TYPES` (default PDF) are served inline, everything else as an attachment.
+`WAGTAILDOCS_CONTENT_TYPES` maps extensions to content types. Served files get `Content-Security-Policy: default-src
+'none'` unless `WAGTAILDOCS_BLOCK_EMBEDDED_CONTENT = false`. The view also sends the `document_served` signal and runs
+the `before_serve_document` hooks, whose response, if they return one, is served instead. Documents in private
+collections, and passwords for them, wait on view restrictions (#412).
+
+`WAGTAILDOCS_EXTENSIONS` limits the extensions a document may have (checked by the model's `clean`, so by the admin's
+forms too), and `WAGTAILDOCS_MAX_UPLOAD_SIZE` the size of an upload (default no limit). `WAGTAILDOCS_DOCUMENT_MODEL`
+names your own document model (`@model struct MyDocument <: AbstractDocument`), as `get_document_model()` returns it.
+A document's file is deleted from storage when the document is deleted (after the transaction commits).
+
+In StreamFields, `DocumentChooserBlock()` stores a document and renders a link to it. In rich text, a document link is
+`<a linktype="document" id="3">`. The editor's "Documents" page (`reverse_url("cmsadmin:documents_index")`) works as
+the images one does: a listing searched by title, filtered by collection and tag, and ordered, adding one or several
+documents, editing (with a new file) and deleting. The document chooser opens from a `DocumentChooserBlock`, from a
+page's ForeignKey to the document model (`AdminDocumentChooser`, which `FieldPanel` uses for them), and from the rich
+text editor's "Document" tool. It searches and uploads, and `construct_document_chooser_queryset` narrows what it offers.
+Permissions are collection permissions, as for images (`add_document`, `change_document`, `choose_document`, with
+`grant_collection_permission!(group, collection, "add_document"; model = Document)`), and `document_permission_policy()`
+is their policy.
 
 ## The editor
 

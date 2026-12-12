@@ -317,7 +317,7 @@ end
 const page_published = Signal("page_published")
 "Sent after a page is unpublished: `instance`."
 const page_unpublished = Signal("page_unpublished")
-"Sent after a page's slug changes (its `url_path` and its descendants' have changed): `instance`."
+"Sent after a page's slug changes (its `url_path` and its descendants' have changed): `instance`, and `instance_before` (the page as it was in the database, as its own type)."
 const page_slug_changed = Signal("page_slug_changed")
 "Sent after `move_page!`: `instance`, `url_path_before`, `url_path_after`."
 const page_moved = Signal("page_moved")

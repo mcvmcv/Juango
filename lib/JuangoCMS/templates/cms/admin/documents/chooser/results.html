@@ -1,0 +1,8 @@
+{% if rows %}
+<table class="listing"><thead><tr><th>Title</th><th>File</th>{% if collections %}<th>Collection</th>{% endif %}<th>Created</th></tr></thead><tbody>
+{% for r in rows %}<tr><td class="title"><a class="document-choice" href="{{ r.chosen_url }}">{{ r.title }}</a></td>
+<td><a href="{{ r.url }}" download>{{ r.filename }}</a></td>{% if collections %}<td>{{ r.collection }}</td>{% endif %}<td>{{ r.created }}</td></tr>{% endfor %}</tbody></table>
+{% if page_obj.has_other_pages %}<nav class="pagination">{% if prev_url %}<a class="page-link" href="{{ prev_url }}">Previous</a>{% endif %}
+<span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>{% if next_page_url %}<a class="page-link" href="{{ next_page_url }}">Next</a>{% endif %}</nav>{% endif %}
+{% elif is_searching %}<p>Sorry, no documents match "<em>{{ query_string }}</em>"</p>
+{% else %}<p>{% if is_filtering_by_collection %}You haven't uploaded any documents in this collection.{% else %}You haven't uploaded any documents.{% endif %}{% if can_create %} Why not <a class="upload-one-now" href="#tab-upload">upload one now</a>?{% endif %}</p>{% endif %}

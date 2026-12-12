@@ -4,6 +4,7 @@
 (function () {
   var CHOOSE_PAGE_URL = "{% url 'cmsadmin:choose_page' %}";
   var CHOOSE_IMAGE_URL = "{% url 'cmsadmin:image_chooser' %}";
+  var CHOOSE_DOCUMENT_URL = "{% url 'cmsadmin:document_chooser' %}";
 
   /* --- tabs --- */
   function showTab(tabs, id) {
@@ -176,6 +177,27 @@
               sync(ed);
             });
           }
+          else if (c === "documentlink") {
+            var dsel = window.getSelection(), drange = dsel.rangeCount ? dsel.getRangeAt(0) : null;
+            openModal(CHOOSE_DOCUMENT_URL, function (doc) {
+              content.focus();
+              if (!drange) return;
+              dsel.removeAllRanges(); dsel.addRange(drange);
+              if (drange.collapsed) {
+                var dl = document.createElement("a");
+                dl.setAttribute("href", doc.url || "#"); dl.setAttribute("data-linktype", "document"); dl.setAttribute("data-id", doc.id);
+                dl.textContent = doc.title;
+                document.execCommand("insertHTML", false, dl.outerHTML);
+                sync(ed);
+                return;
+              }
+              document.execCommand("createLink", false, doc.url || "#");
+              var da = dsel.anchorNode && (dsel.anchorNode.nodeType === 1 ? dsel.anchorNode : dsel.anchorNode.parentNode).closest("a");
+              if (!da && drange.commonAncestorContainer) da = (drange.commonAncestorContainer.nodeType === 1 ? drange.commonAncestorContainer : drange.commonAncestorContainer.parentNode).querySelector("a[href='" + (doc.url || "#") + "']");
+              if (da) { da.setAttribute("data-linktype", "document"); da.setAttribute("data-id", doc.id); }
+              sync(ed);
+            });
+          }
           sync(ed);
         });
       });
@@ -197,8 +219,9 @@
     e.preventDefault();
     var ch = b.closest(".chooser"), input = ch.querySelector("input[type=hidden]"), title = ch.querySelector(".chooser-title");
     if (b.classList.contains("chooser-clear")) { input.value = ""; title.textContent = ""; ch.classList.add("blank"); return; }
-    if (ch.dataset.chooser === "image") {
-      openModal(CHOOSE_IMAGE_URL, function (img) { input.value = img.id; title.textContent = img.title; ch.classList.remove("blank"); });
+    if (ch.dataset.chooser === "image" || ch.dataset.chooser === "document") {
+      openModal(ch.dataset.chooser === "image" ? CHOOSE_IMAGE_URL : CHOOSE_DOCUMENT_URL,
+                function (o) { input.value = o.id; title.textContent = o.title; ch.classList.remove("blank"); });
       return;
     }
     if (ch.dataset.chooser !== "page") return;
@@ -215,7 +238,7 @@
     if (data.step === "chosen") { var cb = modalCallback; closeModal(); if (cb) cb(data.result); return; }
     if (data.step === "reshow_creation_form") {
       var cf = modal.querySelector("[data-chooser-modal-creation-form]");
-      if (cf) { cf.outerHTML = data.html; return; }
+      if (cf) { cf.outerHTML = data.html !== undefined ? data.html : data.htmlFragment; return; }
     }
     var html = data.html !== undefined ? data.html : data.htmlFragment;
     if (html !== undefined) modal.querySelector(".cms-modal-body").innerHTML = html;
@@ -245,7 +268,7 @@
       if (!a || a.getAttribute("href").charAt(0) === "#") return;
       e.preventDefault();
       var results = a.closest("[id$=-results]");
-      modalFetch(a.href, null, a.classList.contains("image-choice") ? null : results);
+      modalFetch(a.href, null, a.classList.contains("image-choice") || a.classList.contains("document-choice") ? null : results);
     });
     modal.addEventListener("submit", function (e) {
       e.preventDefault();

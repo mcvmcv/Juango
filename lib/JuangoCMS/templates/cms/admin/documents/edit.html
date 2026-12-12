@@ -1,0 +1,15 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<div class="document-edit">
+<form method="post" action="{{ request.path }}" enctype="multipart/form-data" novalidate>
+  {% csrf_token %}
+  {% if next %}<input type="hidden" value="{{ next }}" name="next">{% endif %}
+  {{ form_html }}
+  <div class="footer-actions"><button type="submit" class="button">Save</button>{% if can_delete %} <a class="button no" href="{{ delete_url }}">Delete document</a>{% endif %}</div>
+</form>
+<aside class="side-panel">
+  <dl><dt>Filesize</dt><dd>{% if filesize %}{{ filesize }}{% else %}File not found{% endif %}</dd>
+  <dt>File</dt><dd><a href="{{ document.url }}">{{ document.filename }}</a></dd></dl>
+</aside>
+</div>
+{% endblock %}

@@ -1,0 +1,8 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<form method="post" action="{{ request.path }}" enctype="multipart/form-data" novalidate>
+  {% csrf_token %}
+  {{ form_html }}
+  <div class="footer-actions"><button type="submit" class="button">Save</button></div>
+</form>
+{% endblock %}

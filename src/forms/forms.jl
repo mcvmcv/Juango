@@ -318,6 +318,8 @@ Base.@nospecializeinfer function fields_for_model(@nospecialize(T::Type{<:Model}
         end
         mf = something(m2m_field(n), Some(nothing))
         f = deepcopy(mf === nothing ? getfield_meta(T, n) : mf)
+        # (a model field's own verbose_name labels it capitalised, as Django's formfield(label = capfirst(verbose_name)))
+        isempty(f.verbose_name) || (f.verbose_name = uppercasefirst(String(f.verbose_name)))
         f.kind === :bool && (f.blank = true)        # (a model's checkbox needn't be checked, as Django's BooleanField.formfield())
         # a default that's a function: its value is sent back in a hidden input, so has_changed compares
         # with the value the form was shown with (Django's show_hidden_initial for callable defaults)

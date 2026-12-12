@@ -275,9 +275,7 @@ function register_default_richtext_features!()
     register_richtext_feature!("blockquote", [WhitelistRule("blockquote", allow_without_attributes)])
     register_richtext_feature!("link", [WhitelistRule("a", attribute_rule(Dict("href" => check_url))),
                                         LinkTypeRule("page", page_link_db_attributes, page_link_editor_tag)])
-    # (documents aren't in JuangoCMS yet: a document link keeps its id, and shows as a plain link)
-    register_richtext_feature!("document-link", [LinkTypeRule("document", t -> Dict{String,String}("id" => something(attr(t, "data-id"), "")),
-                                                              a -> "<a data-linktype=\"document\" data-id=\"" * Juango.escape_html(get(a, "id", "")) * "\">")])
+    register_richtext_feature!("document-link", [LinkTypeRule("document", document_link_db_attributes, document_link_editor_tag)])
     register_richtext_feature!("image", [EmbedTypeRule("image", image_embed_db_attributes, image_embed_editor_html)])
     register_richtext_feature!("embed", [EmbedTypeRule("media", t -> Dict{String,String}("url" => something(attr(t, "data-url"), "")),
                                                        a -> "<div data-embedtype=\"media\" data-url=\"" * Juango.escape_html(get(a, "url", "")) * "\"></div>")])

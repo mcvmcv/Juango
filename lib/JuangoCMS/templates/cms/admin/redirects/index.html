@@ -1,0 +1,20 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}{% if can_add %}<a href="{{ add_url }}" class="button">Add redirect</a> <a href="{{ import_url }}" class="button button-secondary">Import redirects</a>{% endif %}{% endblock %}
+{% block content %}
+<form action="{{ request.path }}" method="get" role="search" class="search-form redirect-filters" data-results-target="#redirect-results">
+  <input type="text" name="q" value="{{ query_string }}" placeholder="Search redirects" aria-label="Search redirects">
+  <fieldset><legend>Type</legend>
+    <label><input type="radio" name="is_permanent" value=""{% if not is_permanent %} checked{% endif %}> All</label>
+    <label><input type="radio" name="is_permanent" value="True"{% if is_permanent == "True" %} checked{% endif %}> Permanent</label>
+    <label><input type="radio" name="is_permanent" value="False"{% if is_permanent == "False" %} checked{% endif %}> Temporary</label>
+  </fieldset>
+  <select name="site" aria-label="Site"><option value="">All sites</option>{% for s in sites %}<option value="{{ s.id }}"{% if s.selected %} selected{% endif %}>{{ s.label }}</option>{% endfor %}</select>
+  <input type="hidden" name="ordering" value="{{ ordering }}">
+  <button type="submit" class="button button-small">Search</button>
+</form>
+<form method="post" action="{{ request.path }}?export=csv{% if request.query_string %}&amp;{{ request.query_string }}{% endif %}" class="export">{% csrf_token %}
+  <button type="submit" class="button button-small button-secondary">Download CSV</button>
+  <button type="submit" class="button button-small button-secondary" formaction="{{ request.path }}?export=xlsx{% if request.query_string %}&amp;{{ request.query_string }}{% endif %}">Download XLSX</button>
+</form>
+<div id="redirect-results">{% include "cms/admin/redirects/index_results.html" %}</div>
+{% endblock %}

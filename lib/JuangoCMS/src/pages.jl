@@ -326,6 +326,9 @@ function page_pre_save(sender; instance, raw = false, update_fields = nothing, k
     elseif update_fields === nothing || :slug in update_fields || "slug" in update_fields
         old = first(values_list(filter(objects(Page); id = page.id), :slug, :url_path))
         if old !== nothing && old[1] != page.slug
+            # (the page as it was, as its own type, for page_slug_changed's `instance_before`, as Wagtail's)
+            C = something(specific_class(page), typeof(page))
+            instance_cache(page)[:_cms_old_record] = first(filter(objects(C); id = page.id))
             set_url_path!(page, page_parent(page))
             instance_cache(page)[:_cms_old_url_path] = old[2]
         end
@@ -340,7 +343,7 @@ function page_post_save(sender; instance, raw = false, created = false, kw...)
     old = pop!(instance_cache(page), :_cms_old_url_path, nothing)
     if old !== nothing
         update_descendant_url_paths!(page, old, page.url_path)
-        send(page_slug_changed, typeof(page); instance = page)
+        send(page_slug_changed, typeof(page); instance = page, instance_before = pop!(instance_cache(page), :_cms_old_record, nothing))
     end
     (created || old !== nothing) && is_site_root(page) && clear_site_root_paths_cache!()
     nothing

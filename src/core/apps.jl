@@ -134,10 +134,17 @@ default_installed_apps() = Any["juango.admin", "juango.auth", "juango.contenttyp
 const BUILTIN_LABELS = ("admin", "auth", "contenttypes", "sessions", "messages", "flatpages", "sites", "redirects", "tasks", "guardian", "axes", "otp", "taggit", "socialaccount")
 
 """
-Whether a model takes part in migrations, content types and permissions: models of Juango's
-own apps only while their app is installed; every other model always.
+Labels of a package's optional apps whose models, like those of Juango's own apps, take part only while the
+app is installed (JuangoCMS's "cmsredirects": its foreign key to pages mustn't make page deletion look for a
+table that was never made). A package `push!`es its labels from `__init__`.
 """
-model_in_use(T) = (a = modelmeta(T).app; (!(a in BUILTIN_LABELS) || is_installed(a)) && !is_swapped(T) && !swapped_through(T))
+const INSTALL_GATED_LABELS = Set{String}()
+
+"""
+Whether a model takes part in migrations, content types, permissions and deletion cascades: models of
+Juango's own apps (and of `INSTALL_GATED_LABELS`) only while their app is installed; every other model always.
+"""
+model_in_use(T) = (a = modelmeta(T).app; (!(a in BUILTIN_LABELS || a in INSTALL_GATED_LABELS) || is_installed(a)) && !is_swapped(T) && !swapped_through(T))
 "The join model of a swapped user model's many-to-many fields."
 swapped_through(T) = T <: AutoThrough && any(f -> f.kind === :fk && is_swapped(related_model(f)), modelmeta(T).fields)
 

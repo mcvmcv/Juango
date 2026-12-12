@@ -39,8 +39,11 @@ end
 "The context every editor page has."
 admin_context(req, title; kw...) = merge!(Dict{String,Any}("title" => title, "request" => req, "user" => req.user,
                                                           "admin_home_url" => admin_url("home"),
-                                                          "explorer_root_url" => admin_url("explore_root")),
+                                                          "explorer_root_url" => admin_url("explore_root"),
+                                                          "admin_menu_items" => admin_menu_items(req)),
                                           Dict{String,Any}(string(k) => v for (k, v) in kw))
+"The sidebar's items from the `register_admin_menu_item` hooks (`req -> Dict(\"label\" => ..., \"url\" => ...)` or nothing)."
+admin_menu_items(req) = Any[it for it in (f(req) for f in get_hooks("register_admin_menu_item")) if it !== nothing]
 render_admin(req, template, title; status = 200, kw...) = render(req, ADMIN_TEMPLATES * template, admin_context(req, title; kw...); status = status)
 
 "A page by id, as its own type (404 when there's none)."
@@ -724,5 +727,7 @@ function cms_admin_urls()
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/revert/", v(revisions_revert_view); name = "revisions_revert"),
         Juango.path("choose-page/", v(choose_page_view); name = "choose_page"),
         cms_image_admin_urls(v)...,
+        cms_document_admin_urls(v)...,
+        cms_redirect_admin_urls(v)...,
     ]; namespace = "cmsadmin", app_name = "cmsadmin")
 end

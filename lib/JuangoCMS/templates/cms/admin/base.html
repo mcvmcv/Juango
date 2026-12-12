@@ -73,6 +73,8 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
     <a href="{{ admin_home_url }}">Dashboard</a>
     <a href="{{ explorer_root_url }}">Pages</a>
     <a href="{% url 'cmsadmin:images_index' %}">Images</a>
+    <a href="{% url 'cmsadmin:documents_index' %}">Documents</a>
+    {% for item in admin_menu_items %}<a href="{{ item.url }}">{{ item.label }}</a>{% endfor %}
   </nav>
   <form method="post" action="{% url 'cmsadmin:logout' %}">{% csrf_token %}<button type="submit">Log out ({{ user.username }})</button></form>
 </aside>
