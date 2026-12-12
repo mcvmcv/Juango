@@ -1134,7 +1134,9 @@ function changed_fields(f::Form)
     out = Symbol[]
     f.data === nothing && return out
     for fld in f.fields
-        fld.name in (:DELETE, :ORDER, :id) && continue
+        # (a formset row's DELETE box and object key aren't its data; its ORDER is, as Django's: a new row with only an
+        # ORDER (one the editor added) has changed, and is validated)
+        fld.name in (:DELETE, :id) && continue
         form_option(fld, :inline_fk) === false || continue      # (an inline formset's parent key never changes, as Django's)
         if fld.kind in FILE_KINDS
             (file_upload(f, fld) !== nothing || file_cleared(f, fld)) && push!(out, fld.name)

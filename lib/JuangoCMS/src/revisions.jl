@@ -49,12 +49,22 @@ next_revision(r::Revision) = first(order_by(filter(objects(Revision), Q(base_con
     page_content(page) -> Dict
 
 The page's field values as JSON (Wagtail's `serializable_data`): every field of its own type, written as the
-serializers write them, and `pk`.
+serializers write them, and `pk`; each child relation (ParentalKey) under its accessor's name, a list of its children's
+`serializable_data` (`"pk"`, their fields, their own children), and each ParentalManyToManyField as a list of keys.
+The children are those the page holds in memory (an edit's), else the saved ones.
 """
 function page_content(@nospecialize(page))
     d = serialize_object(page)
     out = Dict{String,Any}(string(k) => v for (k, v) in d["fields"])
     out["pk"] = page.id
+    T = typeof(page)
+    for rel in child_relations(T)
+        out[string(rel.name)] = Any[serializable_data(c) for c in getproperty(page, rel.name)]
+    end
+    for f in child_m2m_relations(T)
+        cluster_serialized(f) || continue
+        out[string(f.name)] = Any[c.pk for c in getproperty(page, f.name)]
+    end
     out
 end
 
@@ -68,7 +78,10 @@ const PAGE_KEPT_FIELDS = (:id, :content_type_id, :path, :depth, :numchild, :draf
     with_content_json(page, content) -> page
 
 A copy of the page (of its own type, not saved) with the field values of `content` (a revision's), keeping what
-belongs to the page as a whole: its place in the tree, live state, owner, lock and revision fields.
+belongs to the page as a whole: its place in the tree, live state, owner, lock and revision fields. The revision's
+child objects and ParentalManyToManyField values are held in memory on it (Wagtail's `from_serializable_data`), so
+saving it (as `publish!` does) writes them: children no longer in the revision are deleted. A relation the revision
+doesn't have (one added to the type since) keeps the live page's.
 """
 function with_content_json(@nospecialize(page), content::AbstractDict)
     live_ = specific(page)
@@ -83,6 +96,31 @@ function with_content_json(@nospecialize(page), content::AbstractDict)
         setproperty!(obj, k, getproperty(live_, k))
     end
     set_url_path!(obj, page_parent(live_))
+    revision_clusters!(obj, content)
+    obj
+end
+
+# A revision's child objects (strict about their foreign keys: one whose CASCADE key is gone is dropped, as
+# modelcluster's) and ParentalManyToManyField objects, held in memory on the page made from it.
+Base.@nospecializeinfer function revision_clusters!(@nospecialize(obj::Model), content::AbstractDict)
+    C = typeof(obj)
+    for rel in child_relations(C)
+        list = get(content, string(rel.name), nothing)
+        list isa AbstractVector || continue
+        children = Any[]
+        for cd in list
+            cd isa AbstractDict || continue
+            c = from_serializable_data(rel.model, cd; strict_fks = true)
+            c === nothing || push!(children, c)
+        end
+        setproperty!(obj, rel.name, children)
+    end
+    for f in child_m2m_relations(C)
+        ks = get(content, string(f.name), nothing)
+        ks isa AbstractVector || continue
+        R = Juango.related_model(f)
+        setproperty!(obj, f.name, isempty(ks) ? Any[] : collect(Any, filter(base_objects(R); id__in = collect(ks))))
+    end
     obj
 end
 

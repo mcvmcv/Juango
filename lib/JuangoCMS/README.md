@@ -164,6 +164,21 @@ queryset. `ParentalManyToManyField` does the same for many-to-many relations. `s
 formsets = [:members])` makes a form with a formset for each child relation, which `save!(form; commit = false)` leaves in
 memory.
 
+A page's child objects are part of its revisions (each relation under its name in `rev.content`, nested ones too, and a
+ParentalManyToManyField's keys), so drafts and previews have their own children and `publish!` writes them (children no
+longer in the revision are deleted). `copy_page!` copies them, with `process_child_object = (source, copy, relation,
+child) -> ...` to adjust each copy and `exclude_fields` naming relations to leave out. In the editor an `InlinePanel`
+edits them:
+
+```julia
+JuangoCMS.content_panels(::Type{BandPage}) = [TitleFieldPanel(:title),
+    InlinePanel(:members; label = "member", min_num = 1, max_num = 10, help_text = "The line-up")]
+JuangoCMS.model_panels(::Type{BandMember}) = [:name, :instrument, InlinePanel(:albums)]   # a child's own panels
+```
+
+A page type with InlinePanels has a `ClusterForm` (`page_form(T)`): add, delete and reorder children in the form; a
+draft may leave their fields empty, and have fewer than `min_num`.
+
 ## Drafts, revisions and publishing
 
 ```julia

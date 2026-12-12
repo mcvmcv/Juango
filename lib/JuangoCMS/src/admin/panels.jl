@@ -62,6 +62,40 @@ struct HelpPanel <: Panel
 end
 HelpPanel(content = ""; heading = nothing, classname = "") = HelpPanel(string(content), heading === nothing ? nothing : string(heading), string(classname))
 
+"""
+    InlinePanel(relation_name; panels = nothing, heading = "", label = "", min_num = nothing, max_num = nothing,
+                classname = "", help_text = nothing)
+
+The child objects of a child relation (a `ParentalKey`'s `related_name`) edited in the page's form, each with its own
+panels (Wagtail's InlinePanel): a formset of the children, with buttons to add, delete and (for an `Orderable` child
+model) move them. `panels` are the child's panels (field names stand for `FieldPanel`s); by default the child model's
+`model_panels`, else its editable fields but the ParentalKey. An InlinePanel among a child's panels edits that child's
+own children (nested formsets). `heading` defaults to the label, else the relation's name (\"Carousel items\");
+`label` names one child (\"Add <label>\") and defaults to the child model's `verbose_name`. `min_num` and `max_num`
+limit the number of children (a draft may be saved with fewer than `min_num`).
+"""
+struct InlinePanel <: Panel
+    relation_name::Symbol
+    panels::Union{Nothing,Vector{Panel}}
+    heading::String
+    label::String
+    min_num::Union{Nothing,Int}
+    max_num::Union{Nothing,Int}
+    classname::String
+    help_text::Union{Nothing,String}
+end
+function InlinePanel(relation_name; panels = nothing, heading = "", label = "", min_num = nothing, max_num = nothing,
+                     classname = "", help_text = nothing)
+    rn = Symbol(relation_name)
+    h = !isempty(something(heading, "")) ? string(heading) : !isempty(something(label, "")) ? uppercasefirst(string(label)) :
+        uppercasefirst(replace(string(rn), '_' => ' '))
+    InlinePanel(rn, panels === nothing ? nothing : Panel[as_panel(x) for x in panels], h, string(something(label, "")),
+                min_num, max_num, string(classname), help_text === nothing ? nothing : string(help_text))
+end
+"A panel from a panel definition: a field's name stands for its `FieldPanel` (as Wagtail's panel lists)."
+as_panel(p::Panel) = p
+as_panel(p::Union{Symbol,AbstractString}) = FieldPanel(p)
+
 # --- a page type's panels ----------------------------------------------------------------------------------------
 
 "The fields a page type adds to Page, as the default content panels show them."
@@ -78,6 +112,15 @@ promote_panels(@nospecialize(T)) = Panel[
     MultiFieldPanel([FieldPanel(:show_in_menus)]; heading = gettext("For site menus"))]
 "`settings_panels(T)`: the Settings tab's panels: scheduled publishing."
 settings_panels(@nospecialize(T)) = Panel[PublishingPanel()]
+"""
+    model_panels(T) -> panels or nothing
+
+A (non-page) model's panels, as an InlinePanel of its objects shows them when it isn't given its own (Wagtail's
+`Model.panels`); field names stand for `FieldPanel`s. Nothing (the default): its editable fields.
+
+    JuangoCMS.model_panels(::Type{EventPageSpeaker}) = [:first_name, :last_name, InlinePanel(:awards; label = "award")]
+"""
+model_panels(@nospecialize(T)) = nothing
 
 """
     edit_handler(T) -> Panel
@@ -94,10 +137,37 @@ function edit_handler(@nospecialize(T))
     TabbedInterface(tabs)
 end
 
-"The field panels in a panel, in order."
+"The field panels in a panel, in order (not those of its InlinePanels' children)."
 field_panels(p::FieldPanel) = FieldPanel[p]
 field_panels(p::PanelGroup) = reduce(vcat, (field_panels(c) for c in p.children); init = FieldPanel[])
 field_panels(p::Panel) = FieldPanel[]
+field_panels(ps::AbstractVector) = reduce(vcat, (field_panels(c) for c in ps); init = FieldPanel[])
+"The InlinePanels in a panel, in order (not those nested in another InlinePanel's children)."
+inline_panels(p::InlinePanel) = InlinePanel[p]
+inline_panels(p::PanelGroup) = reduce(vcat, (inline_panels(c) for c in p.children); init = InlinePanel[])
+inline_panels(p::Panel) = InlinePanel[]
+inline_panels(ps::AbstractVector) = reduce(vcat, (inline_panels(c) for c in ps); init = InlinePanel[])
+
+"The child relation an InlinePanel edits, on model `T` (an `ArgumentError` if `T` has none of the name)."
+function inline_relation(@nospecialize(T), p::InlinePanel)
+    for r in child_relations(T)
+        r.name === p.relation_name && return r
+    end
+    throw(ArgumentError("InlinePanel(:$(p.relation_name)): $(nameof(T)) has no child relation (ParentalKey) named '$(p.relation_name)'"))
+end
+"The child's panels of an InlinePanel: its own, else the child model's `model_panels`, else its editable fields but the ParentalKey."
+function inline_child_panels(p::InlinePanel, r::ChildRelation)
+    p.panels === nothing || return p.panels
+    mp = model_panels(r.model)
+    mp === nothing || return Panel[as_panel(x) for x in mp]
+    C = r.model
+    names = Symbol[f.name for f in all_fields(C) if f.editable && !f.primary_key && f.name !== r.field.name &&
+                                                   !(f.kind === :o2o && f.name === parent_accessor(C))]
+    append!(names, Symbol[f.name for f in modelmeta(Juango.concrete_model(C)).m2m if f.editable])
+    Panel[FieldPanel(n) for n in names]
+end
+"An InlinePanel's label (one child: \"Add <label>\"): its own, else the child model's verbose name."
+inline_label(p::InlinePanel, r::ChildRelation) = isempty(p.label) ? string(modelmeta(r.model).verbose_name) : p.label
 
 "Whether a draft may be saved with this field empty (Wagtail's deferred required fields)."
 function defers_required(p::FieldPanel, @nospecialize(T))
@@ -120,32 +190,92 @@ function cms_formfield(f)
 end
 
 """
-    page_form(T; data = nothing, files = nothing, instance = nothing, parent_page = nothing, deferred = false) -> Form
+    page_form(T; data = nothing, files = nothing, instance = nothing, parent_page = nothing, deferred = false,
+              handler = edit_handler(T)) -> Form or ClusterForm
 
 The editor's form for a page of type `T` (Wagtail's WagtailAdminPageForm): the fields of its panels, checking that the
 slug is free under `parent_page` and the scheduled dates make sense. `deferred` is a draft's save: the fields that allow
-it may be left empty (`page_form_valid(form)` validates it so).
+it may be left empty (`page_form_valid(form)` validates it so), the InlinePanels' children's too, and an InlinePanel may
+have fewer children than its `min_num`.
+
+A page type whose panels have InlinePanels (or a ParentalManyToManyField) gets a `ClusterForm`: `cf.form` is the page's
+own form, `cf.formsets` a formset for each InlinePanel (named by its relation; nested InlinePanels give the rows nested
+formsets, with no extra rows: the editor adds them). `save!(cf; commit = false)` leaves the children in memory on the
+page, for a revision. Other page types get a plain `Form`. `handler` is the panels the form is made for (the page type's
+`edit_handler` by default; Wagtail's `panel.bind_to_model(T).get_form_class()`).
 """
-function page_form(@nospecialize(T); data = nothing, files = nothing, instance = nothing, parent_page = nothing, deferred::Bool = false)
-    h = edit_handler(T)
+function page_form(@nospecialize(T); data = nothing, files = nothing, instance = nothing, parent_page = nothing, deferred::Bool = false,
+                   handler = nothing)
+    h = handler === nothing ? edit_handler(T) : handler
     fps = [p for p in field_panels(h) if !p.read_only]
     widgets = Dict{Symbol,Any}(p.field_name => p.widget for p in fps if p.widget !== nothing)
     names = unique!(Symbol[p.field_name for p in fps])
-    form = Juango.ModelForm(T; data = data, files = files, instance = instance, fields = names, widgets = widgets,
-                            formfield_callback = cms_formfield, clean = PageFormClean(parent_page))
+    ips = inline_panels(h)
+    if isempty(ips) && !any(f -> f.name in names, child_m2m_relations(T))
+        form = Juango.ModelForm(T; data = data, files = files, instance = instance, fields = names, widgets = widgets,
+                                formfield_callback = cms_formfield, clean = PageFormClean(parent_page))
+    else
+        cls = clusterform_factory(T; fields = names, widgets = widgets, formfield_callback = cms_formfield,
+                                  clean = PageFormClean(parent_page), formsets = inline_formset_options(T, ips))
+        form = cls(data; files = files, instance = instance)
+    end
+    pf = plain_form(form)
     for p in fps
-        p.help_text === nothing || ((i = findfirst(x -> x.name === p.field_name, form.fields)) === nothing || (form.fields[i].help_text = p.help_text))
+        p.help_text === nothing || ((i = findfirst(x -> x.name === p.field_name, pf.fields)) === nothing || (pf.fields[i].help_text = p.help_text))
     end
     if deferred
         defer = Set(p.field_name for p in fps if defers_required(p, T))
-        for fld in form.fields
+        for fld in pf.fields
             fld.name in defer && (fld.blank = true)
         end
-        form.initial[:__deferred__] = true
+        form isa ClusterForm && defer_inline_children!(form, T, ips)
+        pf.initial[:__deferred__] = true
     end
     form
 end
-is_deferred_form(form) = get(form.initial, :__deferred__, false) === true
+"A page form's own form: a ClusterForm's ModelForm, or the form itself."
+plain_form(form) = form isa ClusterForm ? form.form : form
+is_deferred_form(form) = get(plain_form(form).initial, :__deferred__, false) === true
+
+"The formset options of InlinePanels for `clusterform_factory` (Wagtail's InlinePanel.get_form_options), nested ones too."
+function inline_formset_options(@nospecialize(T), ips::Vector{InlinePanel})
+    out = Dict{Symbol,Any}()
+    for ip in ips
+        r = inline_relation(T, ip)
+        cps = inline_child_panels(ip, r)
+        fps = [p for p in field_panels(cps) if !p.read_only]
+        o = Dict{Symbol,Any}(:fields => unique!(Symbol[p.field_name for p in fps]),
+                             :widgets => Dict{Symbol,Any}(p.field_name => p.widget for p in fps if p.widget !== nothing),
+                             :min_num => ip.min_num, :validate_min => ip.min_num !== nothing,
+                             :max_num => ip.max_num, :validate_max => ip.max_num !== nothing,
+                             :extra => 0, :formfield_callback => cms_formfield)    # (no extra rows: the editor adds them)
+        sub = inline_panels(cps)
+        isempty(sub) || (o[:formsets] = inline_formset_options(r.model, sub))
+        out[ip.relation_name] = o
+    end
+    out
+end
+
+# A draft's InlinePanels (Wagtail's defer_required_fields on the formsets): the children's fields that allow it may be
+# empty, and there may be fewer children than `min_num`.
+function defer_inline_children!(cf::ClusterForm, @nospecialize(T), ips::Vector{InlinePanel})
+    for ip in ips
+        cfs = get(cf.formsets, string(ip.relation_name), nothing)
+        cfs === nothing && continue
+        r = inline_relation(T, ip)
+        cps = inline_child_panels(ip, r)
+        defer = Set(p.field_name for p in field_panels(cps) if !p.read_only && defers_required(p, r.model))
+        cfs.formset.min_num = 0
+        sub = inline_panels(cps)
+        for row in cfs.forms
+            for fld in row.form.fields
+                fld.name in defer && (fld.blank = true)
+            end
+            isempty(sub) || defer_inline_children!(row, r.model, sub)
+        end
+    end
+    cf
+end
 
 "Validate a page form (with deferred validation for a draft's)."
 page_form_valid(form) = with_deferred_validation(() -> Juango.is_valid(form), is_deferred_form(form))
@@ -182,6 +312,7 @@ show_schedule_publishing_toggle(form) = any(f -> f.name === :go_live_at, form.fi
 A panel's HTML with the form's fields (their errors and help); `instance` shows a read-only field's value.
 """
 function render_panel(p::FieldPanel, form; instance = nothing)
+    form = plain_form(form)
     i = findfirst(f -> f.name === p.field_name, form.fields)
     if i === nothing
         p.read_only || return ""
@@ -207,15 +338,113 @@ function render_panel(p::FieldPanel, form; instance = nothing)
         print(io, "<label for=\"", hesc(id), "\">", label, fld.blank ? "" : " <span class=\"required\">*</span>", "</label>")
     end
     print(io, "<div class=\"field-content\">", Juango.widget_html(bf), "</div>")
-    isempty(something(fld.help_text, "")) || print(io, "<p class=\"help\">", fld.help_text isa SafeString ? fld.help_text.s : hesc(fld.help_text), "</p>")
+    help = something(p.help_text, fld.help_text, Some(nothing))
+    isempty(something(help, "")) || print(io, "<p class=\"help\">", help isa SafeString ? help.s : hesc(help), "</p>")
     (self_errors || isempty(errs)) || print(io, "<ul class=\"error-message\">", join("<li>" * hesc(e) * "</li>" for e in errs), "</ul>")
     print(io, "</div>")
     String(take!(io))
 end
 render_panel(p::HelpPanel, form; instance = nothing) =
     "<div class=\"help-panel " * hesc(p.classname) * "\">" * (p.heading === nothing ? "" : "<h3>" * hesc(p.heading) * "</h3>") * p.content * "</div>"
-"Whether any of a panel's fields has an error."
-panel_has_errors(p::Panel, form) = any(fp -> haskey(form.errors, fp.field_name), field_panels(p))
+"Whether any of a panel's fields has an error, or one of its InlinePanels' formsets (a child's, or the formset's own)."
+function panel_has_errors(p::Panel, form)
+    pf = plain_form(form)
+    any(fp -> haskey(pf.errors, fp.field_name), field_panels(p)) && return true
+    form isa ClusterForm || return false
+    any(ip -> inline_has_errors(ip, form), inline_panels(p))
+end
+function inline_has_errors(ip::InlinePanel, cf::ClusterForm)
+    cfs = get(cf.formsets, string(ip.relation_name), nothing)
+    (cfs === nothing || cfs.formset.data === nothing) && return false
+    fs = cfs.formset
+    fs.validated || return false
+    isempty(Juango.non_form_errors(fs)) || return true
+    sub = inline_panels(inline_child_panels(ip, inline_relation(cf.class.model, ip)))
+    for row in cfs.forms
+        Juango.marked_delete(fs, row.form) && continue
+        isempty(row.form.errors) || return true
+        any(x -> inline_has_errors(x, row), sub) && return true
+    end
+    false
+end
+
+"""
+    render_panel(::InlinePanel, form)
+
+Wagtail's inline_panel.html: the formset's management form and errors, a child for each row (its panels, hidden `id`,
+`DELETE` and `ORDER` inputs, and buttons to move it up or down and delete it), an empty child in a `<template>` (its
+names with `__prefix__` for the index) and an "Add <label>" button. A bound valid formset's rows show in their new order.
+"""
+function render_panel(p::InlinePanel, form; instance = nothing)
+    form isa ClusterForm || return ""
+    cfs = get(form.formsets, string(p.relation_name), nothing)
+    cfs === nothing && return ""
+    r = inline_relation(form.class.model, p)
+    cps = inline_child_panels(p, r)
+    label = inline_label(p, r)
+    fs = cfs.formset
+    pre = fs.prefix
+    rows = collect(ClusterForm, cfs.forms)
+    # (a valid formset may have been reordered: its rows in that order when the page's form is shown again, as Wagtail's)
+    if fs.can_order && fs.data !== nothing && Juango.is_valid(cfs)
+        rows = sort(rows; by = cf -> something(get(cf.form.cleaned_data, :ORDER, nothing), 1), alg = MergeSort)
+    end
+    io = IOBuffer()
+    print(io, "<fieldset class=\"panel inline-panel", isempty(p.classname) ? "" : " " * hesc(p.classname), "\" id=\"inline_panel_", hesc(pre),
+          "\" data-inline-panel data-formset-prefix=\"", hesc(pre), "\" data-can-order=\"", fs.can_order ? "true" : "false",
+          "\" data-max-forms=\"", fs.max_num, "\">")
+    print(io, "<legend>", hesc(p.heading), "</legend>")
+    print(io, Juango.management_form(fs).s)
+    nfe = Juango.non_form_errors(fs)
+    isempty(nfe) || print(io, "<div class=\"error-message\">", join("<span>" * hesc(e) * "</span>" for e in nfe), "</div>")
+    p.help_text === nothing || print(io, "<p class=\"help\">", hesc(p.help_text), "</p>")
+    print(io, "<div id=\"id_", hesc(pre), "-FORMS\" class=\"inline-panel-children\">")
+    for (i, row) in enumerate(rows)
+        render_inline_child(io, p, cps, label, cfs, row, i)
+    end
+    print(io, "</div>")
+    print(io, "<template id=\"id_", hesc(pre), "-EMPTY_FORM_TEMPLATE\">")
+    render_inline_child(io, p, cps, label, cfs, Juango.empty_form(cfs), nothing)
+    print(io, "</template>")
+    print(io, "<div class=\"inline-panel-add\"><button type=\"button\" class=\"button button-small button-secondary inline-panel-add-button\" id=\"id_",
+          hesc(pre), "-ADD\">", hesc(Juango.interpolate(gettext("Add %(label)s"), Dict("label" => label))), "</button></div>")
+    print(io, "</fieldset>")
+    String(take!(io))
+end
+
+# One child of an InlinePanel (Wagtail's inline_panel_child.html); `pos` is its place (nothing: the empty form's).
+function render_inline_child(io::IO, p::InlinePanel, cps::Vector{Panel}, label::AbstractString, cfs::ChildFormSet, row::ClusterForm, pos)
+    f = row.form
+    fs = cfs.formset
+    deleted = pos !== nothing && fs.data !== nothing && fs.can_delete && Juango.marked_delete(fs, f)
+    print(io, "<div data-inline-panel-child id=\"inline_child_", hesc(f.prefix), "\" class=\"inline-panel-child\" data-contentpath-disabled",
+          deleted ? " hidden" : "", ">")
+    print(io, "<div class=\"inline-panel-child-header\"><h3 class=\"inline-panel-child-heading\">", hesc(uppercasefirst(label)),
+          "<span data-inline-panel-child-count></span></h3><div class=\"inline-panel-controls\">")
+    if fs.can_order
+        print(io, "<button type=\"button\" class=\"button button-small button-secondary\" data-inline-panel-child-move-up title=\"",
+              hesc(gettext("Move up")), "\">↑</button>")
+        print(io, "<button type=\"button\" class=\"button button-small button-secondary\" data-inline-panel-child-move-down title=\"",
+              hesc(gettext("Move down")), "\">↓</button>")
+    end
+    delid = "id_" * f.prefix * "-DELETE"
+    fs.can_delete && print(io, "<button type=\"button\" class=\"button button-small button-secondary\" id=\"", hesc(delid),
+                           "-button\" data-inline-panel-child-delete title=\"", hesc(gettext("Delete")), "\">", hesc(gettext("Delete")), "</button>")
+    print(io, "</div></div><div class=\"inline-panel-child-body\">")
+    nfe = Juango.non_field_errors(f)
+    isempty(nfe) || print(io, "<ul>", join("<li class=\"error-message\"><span>" * hesc(e) * "</span></li>" for e in nfe), "</ul>")
+    # (the hidden inputs: the child's id, and DELETE and ORDER, which the editor's script sets)
+    j = findfirst(x -> x.name === :id, f.fields)
+    j === nothing || print(io, Juango.widget_html(Juango.BoundField(f, f.fields[j])))
+    fs.can_delete && print(io, "<input type=\"hidden\" name=\"", hesc(f.prefix), "-DELETE\" id=\"", hesc(delid), "\" value=\"", deleted ? "1" : "", "\">")
+    fs.can_order && print(io, "<input type=\"hidden\" name=\"", hesc(f.prefix), "-ORDER\" id=\"id_", hesc(f.prefix), "-ORDER\" value=\"",
+                          pos === nothing ? "" : pos, "\">")
+    for c in cps
+        print(io, render_panel(c, row; instance = row.instance))
+    end
+    print(io, "</div></div>")
+    nothing
+end
 function render_panel(p::PanelGroup, form; instance = nothing)
     io = IOBuffer()
     if p.kind === :tabbed

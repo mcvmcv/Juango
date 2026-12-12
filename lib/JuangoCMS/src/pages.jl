@@ -408,10 +408,15 @@ A copy of the page, of its own type (Wagtail's `page.copy`): under `to`, or besi
 fields of the copy (a slug that's free there, at least); `Meta(exclude_fields_in_copy)` and `exclude_fields` keep
 their defaults. Its revisions are copied too, and its latest draft saved as the copy's latest revision. With
 `keep_live = false` the copy is a draft; `recursive = true` copies the subtree.
+
+Its child objects (ParentalKey relations, nested ones too) and ParentalManyToManyField values are copied with it, but
+those whose accessor's name is in `exclude_fields`. `process_child_object(source, copy, relation, child)` is called for
+each copied child before the copy is saved (`relation` a `ChildRelation`). In the copied revisions each child's key
+points to the copy and its `pk` to its copy's (`nothing` for a child that's gone).
 """
 function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = false, update_attrs = Dict{Symbol,Any}(),
                     exclude_fields = Symbol[], copy_revisions::Bool = true, keep_live::Bool = true, user = nothing,
-                    _place = nothing)
+                    process_child_object = nothing, _place = nothing)
     page.id === nothing && throw(ArgumentError("copy_page! called on an unsaved page"))
     recursive && to !== nothing && (to.id == page.id || is_descendant_of(to, page)) &&
         throw(ArgumentError("You cannot copy a tree branch recursively into itself"))
@@ -438,17 +443,46 @@ function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = 
         for (k, v) in base
             k in names && setproperty!(copy_, k, v)            # (as Wagtail's _copy: only fields that are copied)
         end
-        copy_ = to === nothing ? Juango.add_sibling!(get(objects(Page); id = src.id), "last-sibling", copy_) : add_child!(to, copy_)
-        for f in modelmeta(C).m2m                               # (and its many-to-many values)
+        # (its ParentalManyToManyField values and child objects, in memory: saved with the copy, as Wagtail's _copy)
+        for f in child_m2m_relations(C)
             f.name in exclude && continue
+            vals = collect(Any, getproperty(src, f.name))
+            isempty(vals) || setproperty!(copy_, f.name, vals)
+        end
+        child_map = copy_all_child_relations(src, copy_; exclude = collect(exclude))
+        if process_child_object !== nothing
+            for ((rel, _), obj) in child_map
+                for o in (obj isa AbstractVector ? obj : Any[obj])
+                    process_child_object(src, copy_, rel, o)
+                end
+            end
+        end
+        copy_ = to === nothing ? Juango.add_sibling!(get(objects(Page); id = src.id), "last-sibling", copy_) : add_child!(to, copy_)
+        for f in modelmeta(C).m2m                               # (and its other many-to-many values)
+            (f.name in exclude || is_parental_m2m(f)) && continue
             Juango.set!(getproperty(copy_, f.name), collect(getproperty(src, f.name)))
         end
         if copy_revisions
+            rels = child_relations(C)
+            copy_data = nothing
             for rev in order_by(page_revisions(src), "created_at", "id")
-                content = Dict{String,Any}(rev.content)
+                content = deepcopy(Dict{String,Any}(rev.content))
                 content["pk"] = copy_.id
-                for k in Symbol.(page_option(C, :exclude_fields_in_copy, Symbol[]))
-                    haskey(content, string(k)) && (content[string(k)] = serial_field_value(copy_, k))
+                for rel in rels
+                    list = get(content, string(rel.name), nothing)    # (none: a revision made before the relation was)
+                    list isa AbstractVector || continue
+                    for cd in list
+                        cd isa AbstractDict || continue
+                        cd[string(rel.field.name)] = copy_.id
+                        new = get(child_map, (rel, get(cd, "pk", nothing)), nothing)
+                        cd["pk"] = new isa Model ? new.pk : nothing
+                    end
+                end
+                # (what isn't copied: the copy's values, as Wagtail's)
+                for k in exclude
+                    haskey(content, string(k)) || continue
+                    copy_data === nothing && (copy_data = page_content(copy_))
+                    content[string(k)] = get(copy_data, string(k), nothing)
                 end
                 new = create(Revision; content_type_id = rev.content_type_id, base_content_type_id = rev.base_content_type_id,
                              object_id = string(copy_.id), created_at = rev.created_at, user_id = rev.user_id, object_str = rev.object_str,
@@ -473,7 +507,8 @@ function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = 
         copy_.live === true && send(page_published, C; instance = copy_, revision = rev)
         if recursive
             for child in get_children(get(objects(Page); id = src.id))
-                copy_page!(child; to = copy_, recursive = true, keep_live = keep_live, user = user, copy_revisions = copy_revisions)
+                copy_page!(child; to = copy_, recursive = true, keep_live = keep_live, user = user, copy_revisions = copy_revisions,
+                           process_child_object = process_child_object)
             end
         end
         send(page_copied, C; instance = copy_, source = src)
@@ -481,7 +516,6 @@ function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = 
     end
 end
 
-serial_field_value(@nospecialize(obj), k::Symbol) = (f = Juango.getfield_meta(typeof(obj), k); Juango.serial_value(f, Juango.field_data(obj, attname(f))))
 
 "`next_siblings(page; inclusive = false)`, `prev_siblings(page; inclusive = false)`: its siblings after (before) it, nearest first."
 next_siblings(@nospecialize(page); inclusive::Bool = false) =

@@ -12,11 +12,22 @@ using Juango, JuangoCMS
                         :photo => ImageChooserBlock()]; blank = true)
     Meta(app_label = "cmstests", table = "cmstests_browserstreampage")
 end
+@model struct BrowserInlinePage <: Page
+    Meta(app_label = "cmstests", table = "cmstests_browserinlinepage")
+end
+@model struct BrowserInlineItem <: Orderable
+    page = ParentalKey(BrowserInlinePage; related_name = :items, on_delete = :CASCADE)
+    caption = CharField(max_length = 255)
+    body = RichTextField(blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_browserinlineitem")
+end
+JuangoCMS.content_panels(::Type{BrowserInlinePage}) = Panel[TitleFieldPanel(:title), InlinePanel(:items; label = "item", max_num = 3)]
 end # module CmsBrowserTests
 
 redirect_stdout(devnull) do
-    ms = Any[CmsBrowserTests.BrowserStreamPage]
-    Juango.sync_models!(ms); append!(PORT_MODELS, ms); append!(CMS_EXTRA_TYPES, ms)
+    ms = Any[CmsBrowserTests.BrowserStreamPage, CmsBrowserTests.BrowserInlinePage]
+    Juango.sync_models!(Any[ms..., CmsBrowserTests.BrowserInlineItem]); append!(PORT_MODELS, Any[ms..., CmsBrowserTests.BrowserInlineItem])
+    append!(CMS_EXTRA_TYPES, ms)
 end
 
 @testset "cms editor in a browser" begin
@@ -33,7 +44,8 @@ end
         server = runserver("127.0.0.1", port; block = false, quiet = true)
         try
             add = reverse_url("cmsadmin:add"; app = "cmstests", model = "browserstreampage", parent_page_id = home.id)
-            out = read(`node --experimental-websocket $(joinpath(@__DIR__, "browser", "editor.mjs")) http://127.0.0.1:$port $(settings.SESSION_COOKIE_NAME) $key $add`, String)
+            add_inline = reverse_url("cmsadmin:add"; app = "cmstests", model = "browserinlinepage", parent_page_id = home.id)
+            out = read(`node --experimental-websocket $(joinpath(@__DIR__, "browser", "editor.mjs")) http://127.0.0.1:$port $(settings.SESSION_COOKIE_NAME) $key $add $add_inline`, String)
             r = Juango.JSON.parse(strip(split(strip(out), '\n')[end]))
             (haskey(r, "error") || get(ENV, "SHOWBROWSER", "") != "") && @info "browser test" r
             @test get(r, "loaded", false) === true && get(r, "tabs", false) === true
@@ -52,6 +64,14 @@ end
             @test body[1].value == "B" && body[2].value.source == "<p>Hi <b>there</b></p>"
             @test [block_type(ch) for ch in body[3].value] == ["title"] && body[3].value[1].value == "Dune"
             @test body[4].value["name"] == "Shoes" && body[4].value["price"] == "10"
+            # an InlinePanel: three children added (B moved above A, C deleted), saved, shown again
+            @test get(r, "inline_added", false) === true && get(r, "inline_richtext", false) === true
+            @test get(r, "inline_moved", false) === true && get(r, "inline_deleted", false) === true && get(r, "inline_max", false) === true
+            @test get(r, "inline_saved", false) === true && get(r, "inline_reshown", false) === true
+            ipage = get(objects(CmsBrowserTests.BrowserInlinePage); title = "Inline page")
+            items = collect(ipage.items)
+            @test [i.caption for i in items] == ["B", "A"] && [i.sort_order for i in items] == [0, 1]
+            @test items[1].body == "<p>Bee <b>body</b></p>"
         finally
             close(server)
         end

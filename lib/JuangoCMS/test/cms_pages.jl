@@ -292,10 +292,110 @@ end
         @test latest.title == "New christmas event" && latest.slug == "new-christmas-event"
         latest = revision_object(first(page_revisions(newev)))
         @test latest.title == "New christmas event" && latest.slug == "new-christmas-event"
-        @test first(page_revisions(newev)).content["pk"] == newev.id
+        new_content = first(page_revisions(newev)).content
+        @test new_content["pk"] == newev.id
+        @test new_content["speakers"][1]["page"] == newev.id
+        # (the child objects in the copied revision have their copies' keys)
+        old_ids = Set(values_list(ev.speakers, :id; flat = true))
+        @test isempty(intersect(old_ids, Set(sp["pk"] for sp in new_content["speakers"])))
         # test_copy_page_copies_child_objects_with_nonspecific_class
         newev2 = copy_page!(page_at("/home/events/christmas/"); update_attrs = Dict(:title => "New christmas event", :slug => "new-christmas-event-2"))
         @test newev2 isa CT.EventPage && newev2.location == "The North Pole"
+        @test count(newev2.speakers) == 1                                     # (Child objects weren't copied)
+    end
+    cms_block() do
+        # test_copy_page_copies_child_objects
+        christmas = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
+        new = copy_page!(christmas; update_attrs = Dict(:title => "New christmas event", :slug => "new-christmas-event"))
+        @test count(new.speakers) == 1                                        # (Child objects weren't copied)
+        @test count(christmas.speakers) == 1                                  # (Child objects were removed from the original page)
+        # (advert_placements is a relation of Page, not EventPage: copied too)
+        @test count(new.advert_placements) == 1
+        @test count(christmas.advert_placements) == 1
+        # test_copy_page_does_not_copy_child_objects_if_accessor_name_in_exclude_fields
+        new2 = copy_page!(christmas; update_attrs = Dict(:title => "New christmas event", :slug => "new-christmas-event-2"),
+                          exclude_fields = [:advert_placements])
+        @test count(new2.speakers) == 1 && count(christmas.speakers) == 1
+        @test !exists(new2.advert_placements)
+        @test count(christmas.advert_placements) == 1
+        # (and the copy's revision hasn't the excluded children: publishing it doesn't make them)
+        @test isempty(get(objects(Revision); id = get(objects(Page); id = new2.id).latest_revision_id).content["advert_placements"])
+        publish!(get(objects(Revision); id = get(objects(Page); id = new2.id).latest_revision_id))
+        @test !exists(get(objects(CT.EventPage); id = new2.id).advert_placements)
+    end
+    cms_block() do
+        # test_copy_page_copies_parental_relations
+        christmas = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
+        summer = create(CT.EventCategory; name = "Summer")
+        holiday = create(CT.EventCategory; name = "Holidays")
+        christmas.categories = [summer, holiday]
+        save!(christmas)
+        new = copy_page!(christmas; update_attrs = Dict(:title => "New christmas event", :slug => "new-christmas-event"))
+        @test count(christmas.categories) == 2          # (Child objects (parental many to many) defined on the superclass were removed from the original page)
+        @test count(new.categories) == 2                # (Child objects (parental many to many) weren't copied)
+        @test Set(values_list(get(objects(CT.EventPage); id = new.id).categories, :id; flat = true)) ==
+              Set(values_list(get(objects(CT.EventPage); id = christmas.id).categories, :id; flat = true))
+    end
+    # (test_copy_page_does_not_copy_comments: JuangoCMS has no comments)
+    cms_block() do
+        # test_copy_page_with_process_child_object_supplied
+        calls = Any[]
+        modify_child(args...) = push!(calls, args)
+        old_event = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
+        child_event = copy_page!(old_event; update_attrs = Dict(:title => "Child christmas event", :slug => "child-christmas-event"))
+        move_page!(child_event, old_event, "last-child")
+        new_event = copy_page!(old_event; update_attrs = Dict(:title => "New christmas event", :slug => "new-christmas-event"),
+                               process_child_object = modify_child, recursive = true)
+        # (each relation as a ChildRelation: Wagtail's RelatedObject)
+        rel_of(T, name) = only(filter(r -> r.name === name, child_relations(T)))
+        called(src, cp, rel, child) = any(c -> c[1].id == src.id && c[2].id == cp.id && c[3] === rel && c[4] == child, calls)
+        @test called(old_event, new_event, rel_of(CT.EventPage, :advert_placements), get(new_event.advert_placements))
+        @test called(old_event, new_event, rel_of(CT.EventPage, :speakers), get(new_event.speakers))
+        # (and on the child event page, copied with it)
+        new_child_event = specific(get(get_children(new_event)))
+        @test called(child_event, new_child_event, rel_of(CT.EventPage, :speakers), get(new_child_event.speakers))
+    end
+    cms_block() do
+        # test_copy_page_copies_recursively_with_child_objects
+        events = get(objects(CT.EventIndex); url_path = "/home/events/")
+        new_events = copy_page!(events; recursive = true, update_attrs = Dict(:title => "New events index", :slug => "new-events-index"))
+        old_christmas = first(filter(get_children(events); slug = "christmas"))
+        new_christmas = first(filter(get_children(new_events); slug = "christmas"))
+        @test count(specific(new_christmas).speakers) == 1                   # (Child objects weren't copied)
+        @test count(specific(old_christmas).speakers) == 1                   # (Child objects were removed from the original page)
+    end
+    cms_block() do
+        # test_copy_page_with_excluded_parental_and_child_relations
+        extra = Juango.modelmeta(CT.EventPage).extra
+        try
+            extra[:exclude_fields_in_copy] = [:advert_placements, :categories, :signup_link]
+            christmas = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
+            summer = create(CT.EventCategory; name = "Summer")
+            holiday = create(CT.EventCategory; name = "Holidays")
+            christmas.signup_link = "https://christmas-is-awesome.com/rsvp"
+            christmas.categories = [summer, holiday]
+            save!(christmas)
+            new = copy_page!(christmas; update_attrs = Dict(:title => "New christmas event", :slug => "new-christmas-event"))
+            @test christmas.signup_link == "https://christmas-is-awesome.com/rsvp"
+            @test new.signup_link == ""
+            @test count(christmas.categories) == 2
+            @test count(new.categories) == 0
+            @test count(christmas.advert_placements) == 1
+            @test count(new.advert_placements) == 0
+        finally
+            delete!(extra, :exclude_fields_in_copy)
+        end
+    end
+    cms_block() do
+        # test_copy_page_with_unique_uuids_in_orderables (JuangoCMS has no translation keys: the copy's children are its own rows)
+        christmas = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
+        add!(christmas.speakers, CT.EventPageSpeaker(; first_name = "Santa", last_name = "Claus"))
+        save!(christmas)
+        publish!(save_revision!(christmas))
+        new = copy_page!(christmas; update_attrs = Dict(:title => "Orderable Page", :slug => "translated-orderable-page"))
+        publish!(save_revision!(new))
+        @test count(new.speakers) == 2
+        @test isempty(intersect(Set(values_list(christmas.speakers, :id; flat = true)), Set(values_list(new.speakers, :id; flat = true))))
     end
     cms_block() do
         # test_copy_page_copies_revisions_and_doesnt_change_created_at
@@ -491,6 +591,50 @@ end
         update!(filter(objects(CT.EventPage); id = ev.id); location = "")
         unpublish!(get(objects(CT.EventPage); id = ev.id))
         @test !get(objects(Page); id = ev.id).live
+    end
+end
+
+@testset "JuangoCMS revisions: child objects and ParentalManyToManyFields" begin
+    cms_block() do
+        christmas = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
+        speaker = first(christmas.speakers)
+        party = create(CT.EventCategory; name = "Parties")
+        # page_content: each child relation by its accessor's name (nested ones too), the ParentalManyToManyFields as keys
+        christmas.speakers = [speaker, CT.EventPageSpeaker(; first_name = "Rudolph", last_name = "Reindeer", sort_order = 1,
+                                                           awards = [CT.EventPageSpeakerAward(; name = "Red nose")])]
+        christmas.categories = [party]
+        rev = save_revision!(christmas)
+        @test [sp["first_name"] for sp in rev.content["speakers"]] == ["Father", "Rudolph"]
+        @test rev.content["speakers"][1]["pk"] == speaker.id && rev.content["speakers"][2]["pk"] === nothing
+        @test rev.content["speakers"][2]["awards"][1]["name"] == "Red nose"
+        @test rev.content["categories"] == [party.id]
+        @test haskey(rev.content, "advert_placements") && length(rev.content["advert_placements"]) == 1
+        # save_revision! leaves the live page's child rows alone
+        live_ = get(objects(CT.EventPage); id = christmas.id)
+        @test count(live_.speakers) == 1 && count(live_.categories) == 0
+        # with_content_json: the revision's children in memory, not saved
+        obj = revision_object(rev)
+        @test [s.first_name for s in obj.speakers] == ["Father", "Rudolph"] && [a.name for a in collect(obj.speakers)[2].awards] == ["Red nose"]
+        @test [c.name for c in obj.categories] == ["Parties"]
+        @test count(objects(CT.EventPageSpeaker)) == 1
+        # publish!: the children written, theirs too
+        publish!(rev)
+        live_ = get(objects(CT.EventPage); id = christmas.id)
+        @test collect(values_list(live_.speakers, :first_name; flat = true)) == ["Father", "Rudolph"]
+        @test collect(values_list(objects(CT.EventPageSpeakerAward), :name; flat = true)) == ["Red nose"]
+        @test count(live_.categories) == 1
+        # a child no longer in a published revision is deleted
+        live_.speakers = [first(filter(live_.speakers; first_name = "Rudolph"))]
+        publish!(save_revision!(live_))
+        @test collect(values_list(get(objects(CT.EventPage); id = christmas.id).speakers, :first_name; flat = true)) == ["Rudolph"]
+        @test !exists(filter(objects(CT.EventPageSpeaker); id = speaker.id))
+        # a revision without a relation's key (made before the relation was) keeps the live page's children
+        content = page_content(get(objects(CT.EventPage); id = christmas.id))
+        delete!(content, "speakers")
+        old = with_content_json(get(objects(CT.EventPage); id = christmas.id), content)
+        @test !JuangoCMS.is_deferring(old.speakers)
+        save_page!(old)
+        @test collect(values_list(get(objects(CT.EventPage); id = christmas.id).speakers, :first_name; flat = true)) == ["Rudolph"]
     end
 end
 

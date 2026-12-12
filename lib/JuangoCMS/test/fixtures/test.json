@@ -792,6 +792,42 @@
     }
   },
   {
+    "model": "cmstests.eventpagespeaker",
+    "pk": 1,
+    "fields": {
+      "page": 4,
+      "first_name": "Father",
+      "last_name": "Christmas",
+      "sort_order": 0
+    }
+  },
+  {
+    "model": "cmstests.advert",
+    "pk": 1,
+    "fields": {
+      "text": "test_advert",
+      "url": "http://www.example.com"
+    }
+  },
+  {
+    "model": "cmstests.advertplacement",
+    "pk": 1,
+    "fields": {
+      "page": 2,
+      "advert": 1,
+      "colour": "yellow"
+    }
+  },
+  {
+    "model": "cmstests.advertplacement",
+    "pk": 2,
+    "fields": {
+      "page": 4,
+      "advert": 1,
+      "colour": "greener than a Christmas tree"
+    }
+  },
+  {
     "model": "cms.site",
     "pk": 1,
     "fields": {

@@ -261,8 +261,11 @@ function render_edit_form(req, template, form, T, page, parent; nxt = nothing, h
                  page_class = T, page_type = verbose_type_name(T), next = nxt, can_publish = can_pub,
                  panels = SafeString(render_panel(edit_handler(T), form; instance = page)), preview_url = preview_url,
                  has_unsaved_changes = has_unsaved_changes, breadcrumbs = breadcrumbs(req, parent),
-                 multipart = any(f -> f.kind in (:file, :image), form.fields), kw...)
+                 multipart = form_has_files(form), kw...)
 end
+"Whether a page form has a file input (its InlinePanels' children too, those the editor may add included)."
+form_has_files(form::Juango.Form) = any(f -> f.kind in (:file, :image), form.fields)
+form_has_files(cf::ClusterForm) = form_has_files(cf.form) || any(cfs -> form_has_files(Juango.empty_form(cfs)), values(cf.formsets))
 
 # --- editing a page ---------------------------------------------------------------------------------------------
 

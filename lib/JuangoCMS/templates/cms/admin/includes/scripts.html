@@ -71,6 +71,71 @@
     Array.prototype.forEach.call(el.children, function (c) { fix(c, prefix, n); });
   }
 
+  /* --- InlinePanels (child objects): add, delete and move children; nested panels have their own --- */
+  function panelChildren(panel) {
+    var box = panel.querySelector(":scope > .inline-panel-children");
+    return Array.prototype.filter.call(box.children, function (c) { return c.hasAttribute("data-inline-panel-child"); });
+  }
+  function liveChildren(panel) { return panelChildren(panel).filter(function (c) { return !c.hidden; }); }
+  function childInput(child, panel, name) {
+    var id = child.id.replace(/^inline_child_/, "");
+    return child.querySelector(":scope > .inline-panel-child-body > input[name='" + id + "-" + name + "']");
+  }
+  function inlineUpdate(panel) {
+    var n = 1;
+    liveChildren(panel).forEach(function (c) {
+      var order = childInput(c, panel, "ORDER");
+      if (order) order.value = n;
+      var count = c.querySelector(":scope > .inline-panel-child-header [data-inline-panel-child-count]");
+      if (count) count.textContent = " " + n;
+      n++;
+    });
+    var add = panel.querySelector(":scope > .inline-panel-add > .inline-panel-add-button");
+    var max = parseInt(panel.dataset.maxForms, 10);
+    if (add) add.disabled = !isNaN(max) && liveChildren(panel).length >= max;
+    var kids = liveChildren(panel);
+    kids.forEach(function (c, i) {
+      var up = c.querySelector(":scope > .inline-panel-child-header [data-inline-panel-child-move-up]");
+      var down = c.querySelector(":scope > .inline-panel-child-header [data-inline-panel-child-move-down]");
+      if (up) up.disabled = i === 0;
+      if (down) down.disabled = i === kids.length - 1;
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest(".inline-panel-add-button, [data-inline-panel-child-move-up], [data-inline-panel-child-move-down], [data-inline-panel-child-delete]");
+    if (!b) return;
+    e.preventDefault();
+    var panel = b.closest("[data-inline-panel]"), prefix = panel.dataset.formsetPrefix;
+    if (b.classList.contains("inline-panel-add-button")) {
+      var total = panel.querySelector(":scope > input[name='" + prefix + "-TOTAL_FORMS']");
+      var n = parseInt(total.value, 10) || 0;
+      var tpl = panel.querySelector(":scope > template");
+      /* "<prefix>-__prefix__" is the new child's prefix (nested panels' own "__prefix__"s are left for them) */
+      var holder = document.createElement("div");
+      holder.innerHTML = tpl.innerHTML.split(prefix + "-__prefix__").join(prefix + "-" + n);
+      var child = holder.firstElementChild;
+      panel.querySelector(":scope > .inline-panel-children").appendChild(child);
+      total.value = n + 1;
+      inlineUpdate(panel);
+      initRichText(child);
+      child.querySelectorAll("[data-inline-panel]").forEach(inlineUpdate);
+      return;
+    }
+    var c = b.closest("[data-inline-panel-child]");
+    if (b.hasAttribute("data-inline-panel-child-delete")) {
+      var del = childInput(c, panel, "DELETE");
+      if (del) del.value = "1";
+      c.hidden = true;
+    } else if (b.hasAttribute("data-inline-panel-child-move-up")) {
+      var prev = c.previousElementSibling; while (prev && prev.hidden) prev = prev.previousElementSibling;
+      if (prev) c.parentNode.insertBefore(c, prev);
+    } else {
+      var next = c.nextElementSibling; while (next && next.hidden) next = next.nextElementSibling;
+      if (next) c.parentNode.insertBefore(next, c);
+    }
+    inlineUpdate(panel);
+  });
+
   /* --- rich text --- */
   function sync(ed) { ed.querySelector(".rt-source").value = ed.querySelector(".rt-content").innerHTML; }
   function initRichText(root) {
@@ -194,6 +259,9 @@
   }
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && modal) closeModal(); });
 
-  document.addEventListener("DOMContentLoaded", function () { initRichText(document); });
+  document.addEventListener("DOMContentLoaded", function () {
+    initRichText(document);
+    document.querySelectorAll("[data-inline-panel]").forEach(function (p) { if (!p.closest("template")) inlineUpdate(p); });
+  });
 })();
 </script>

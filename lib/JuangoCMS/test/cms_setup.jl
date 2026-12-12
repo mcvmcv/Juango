@@ -13,6 +13,11 @@ using Juango, JuangoCMS
     Meta(app_label = "cmstests", table = "cmstests_simplepage", template = "tests/simple_page.html",
          page_description = "A simple page description")
 end
+@model struct EventCategory
+    name = CharField(max_length = 255, verbose_name = "Name")
+    Meta(app_label = "cmstests", table = "cmstests_eventcategory")
+end
+Base.show(io::IO, c::EventCategory) = print(io, c.name)
 @model struct EventPage <: Page
     date_from = DateField(null = true, verbose_name = "Start date")
     date_to = DateField(null = true, blank = true, verbose_name = "End date", help_text = "Not required if event is on a single day")
@@ -24,8 +29,60 @@ end
     cost = CharField(max_length = 255)
     signup_link = URLField(blank = true)
     feed_image = ForeignKey(Image; null = true, blank = true, on_delete = :SET_NULL, related_name = "+")
+    categories = ParentalManyToManyField(EventCategory; blank = true)
     Meta(app_label = "cmstests", table = "cmstests_eventpage", template = "tests/event_page.html")
 end
+# (Wagtail's LinkFields and CarouselItem, without link_document: JuangoCMS has no documents)
+@model struct EventPageCarouselItem <: Orderable
+    page = ParentalKey(EventPage; related_name = :carousel_items, on_delete = :CASCADE)
+    link_external = URLField(blank = true, verbose_name = "External link")
+    link_page = ForeignKey(Page; null = true, blank = true, related_name = "+", on_delete = :CASCADE)
+    image = ForeignKey(Image; null = true, blank = true, on_delete = :SET_NULL, related_name = "+")
+    embed_url = URLField(blank = true, verbose_name = "Embed URL")
+    caption = CharField(max_length = 255, blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_eventpagecarouselitem")
+end
+@model struct EventPageRelatedLink <: Orderable
+    page = ParentalKey(EventPage; related_name = :related_links, on_delete = :CASCADE)
+    link_external = URLField(blank = true, verbose_name = "External link")
+    link_page = ForeignKey(Page; null = true, blank = true, related_name = "+", on_delete = :CASCADE)
+    title = CharField(max_length = 255, help_text = "Link title")
+    Meta(app_label = "cmstests", table = "cmstests_eventpagerelatedlink")
+end
+@model struct EventPageSpeaker <: Orderable
+    page = ParentalKey(EventPage; related_name = :speakers, on_delete = :CASCADE)
+    link_external = URLField(blank = true, verbose_name = "External link")
+    link_page = ForeignKey(Page; null = true, blank = true, related_name = "+", on_delete = :CASCADE)
+    first_name = CharField(max_length = 255, blank = true, verbose_name = "Name")
+    last_name = CharField(max_length = 255, blank = true, verbose_name = "Surname")
+    image = ForeignKey(Image; null = true, blank = true, on_delete = :SET_NULL, related_name = "+")
+    Meta(app_label = "cmstests", table = "cmstests_eventpagespeaker")
+end
+name_display(s::EventPageSpeaker) = s.first_name * " " * s.last_name
+# (without its `certificate`, a document: JuangoCMS has no documents)
+@model struct EventPageSpeakerAward <: Orderable
+    speaker = ParentalKey(EventPageSpeaker; related_name = :awards, on_delete = :CASCADE)
+    name = CharField(max_length = 255, verbose_name = "Award name")
+    date_awarded = DateField(null = true, blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_eventpagespeakeraward")
+end
+const LINK_PANELS = [FieldPanel(:link_external), FieldPanel(:link_page)]
+JuangoCMS.model_panels(::Type{EventPageCarouselItem}) = Any[:image, :embed_url, :caption, MultiFieldPanel(LINK_PANELS; heading = "Link")]
+JuangoCMS.model_panels(::Type{EventPageRelatedLink}) = Any[:title, MultiFieldPanel(LINK_PANELS; heading = "Link")]
+JuangoCMS.model_panels(::Type{EventPageSpeakerAward}) = Any[:name, :date_awarded]
+JuangoCMS.model_panels(::Type{EventPageSpeaker}) = Any[:first_name, :last_name, :image, MultiFieldPanel(LINK_PANELS; heading = "Link"),
+                                                      InlinePanel(:awards; label = "award")]
+# (without `head_counts`, Wagtail's InlinePanel of a model whose primary key isn't `id`)
+JuangoCMS.content_panels(::Type{EventPage}) = Panel[
+    TitleFieldPanel(:title; classname = "title"), FieldPanel(:date_from), FieldPanel(:date_to), FieldPanel(:time_from), FieldPanel(:time_to),
+    FieldPanel(:location), FieldPanel(:audience; help_text = "Who this event is for"), FieldPanel(:cost), FieldPanel(:signup_link),
+    InlinePanel(:carousel_items; label = "carousel item"), FieldPanel(:body),
+    InlinePanel(:speakers; label = "speaker", heading = "Speaker lineup", help_text = "Put the keynote speaker first"),
+    InlinePanel(:related_links; label = "related link"), FieldPanel(:categories)]
+JuangoCMS.promote_panels(::Type{EventPage}) = Panel[
+    MultiFieldPanel([FieldPanel(:slug), FieldPanel(:seo_title), FieldPanel(:show_in_menus), FieldPanel(:search_description)];
+                    heading = "Common page configuration", help_text = "For SEO nerds only"),
+    FieldPanel(:feed_image)]
 @model struct SingleEventPage <: EventPage
     excerpt = TextField(max_length = 255, blank = true, null = true, help_text = "Short text to describe what is this action about")
     Meta(app_label = "cmstests", table = "cmstests_singleeventpage", template = "tests/event_page.html")
@@ -91,6 +148,10 @@ end
 @model struct StandardIndex <: Page
     Meta(app_label = "cmstests", table = "cmstests_standardindex", parent_page_types = [Page])
 end
+# (the promote fields in the Content tab, and the Promote tab left out)
+JuangoCMS.content_panels(::Type{StandardIndex}) = Panel[TitleFieldPanel(:title; classname = "title"), FieldPanel(:seo_title), FieldPanel(:slug),
+                                                        InlinePanel(:advert_placements; heading = "Adverts", label = "advert")]
+JuangoCMS.promote_panels(::Type{StandardIndex}) = Panel[]
 @model struct StandardChild <: Page
     Meta(app_label = "cmstests", table = "cmstests_standardchild")
 end
@@ -113,6 +174,19 @@ end
 @model struct MTIChildPage <: MTIBasePage
     Meta(app_label = "cmstests", table = "cmstests_mtichildpage")
 end
+# (a snippet in Wagtail's tests, its tags left out; its placements a child relation of every page)
+@model struct Advert
+    url = URLField(null = true, blank = true)
+    text = CharField(max_length = 255)
+    Meta(app_label = "cmstests", table = "cmstests_advert")
+end
+Base.show(io::IO, a::Advert) = print(io, a.text)
+@model struct AdvertPlacement
+    page = ParentalKey(Page; related_name = :advert_placements, on_delete = :CASCADE)
+    advert = ForeignKey(Advert; related_name = "+", on_delete = :CASCADE)
+    colour = CharField(max_length = 255)
+    Meta(app_label = "cmstests", table = "cmstests_advertplacement")
+end
 end # module CmsTests
 
 const CT = CmsTests
@@ -120,6 +194,9 @@ const CMS_TYPES = [CT.SimplePage, CT.EventPage, CT.SingleEventPage, CT.EventInde
                    CT.PageWithOldStyleRouteMethod, CT.PageWithExcludedCopyField, CT.BusinessIndex, CT.BusinessSubIndex,
                    CT.BusinessChild, CT.BusinessNowherePage, CT.StandardIndex, CT.StandardChild, CT.SingletonPage,
                    CT.SingletonPageViaMaxCount, CT.SimpleParentPage, CT.SimpleChildPage, CT.MTIBasePage, CT.MTIChildPage]
+"The test models that aren't pages: categories, child objects and adverts (made with the page types' tables)."
+const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.EventPageRelatedLink, CT.EventPageSpeaker,
+                             CT.EventPageSpeakerAward, Juango.through(CT.EventPage, :categories), CT.Advert, CT.AdvertPlacement]
 # --- the migrations: the cms tables, the root and home pages and the default site (Wagtail's 0002_initial_data) -----
 
 @testset "cms migrations" begin
@@ -155,7 +232,8 @@ const CMS_TYPES = [CT.SimplePage, CT.EventPage, CT.SingleEventPage, CT.EventInde
 end
 
 redirect_stdout(devnull) do
-    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Revision, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission, CMS_TYPES...]
+    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Revision, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission, CMS_TYPES...,
+             CMS_CHILD_MODELS...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 # (the tables were made from the models: the cms migrations are recorded as applied, so a later migrate() in this

@@ -82,7 +82,10 @@ function lock_as!(p, user)
     save!(p)
     p
 end
-form_errors(r, field) = (f = r.context["form"]; String[string(e) for e in get(f.errors, field, String[])])
+form_errors(r, field) = (f = JuangoCMS.plain_form(r.context["form"]); String[string(e) for e in get(f.errors, field, String[])])
+"An EventPage's empty InlinePanel formsets, as Wagtail's tests post them (`head_counts` too, a relation JuangoCMS's EventPage hasn't)."
+const EVENT_FORMSETS = Dict{String,String}("$n-$k" => "0" for n in ("carousel_items", "speakers", "related_links", "head_counts")
+                                           for k in ("TOTAL_FORMS", "INITIAL_FORMS", "MIN_NUM_FORMS", "MAX_NUM_FORMS"))
 
 # --- test_create_page.py ---------------------------------------------------------------------------------------------
 
@@ -174,7 +177,8 @@ form_errors(r, field) = (f = r.context["form"]; String[string(e) for e in get(f.
         @test !exists(filter(objects(Page); slug = "publish-blank"))
 
         ev = aurl("add"; app = "cmstests", model = "eventpage", parent_page_id = root.id)
-        data = Dict("title" => "Event page", "date_from" => "", "slug" => "event-page", "audience" => "public", "location" => "London", "cost" => "Free")
+        data = merge(Dict("title" => "Event page", "date_from" => "", "slug" => "event-page", "audience" => "public", "location" => "London", "cost" => "Free"),
+                     EVENT_FORMSETS)
         r = post(c, ev, data)                                                              # test_create_eventpage_post_with_blank_start_date
         @test r.status == 302 && exists(filter(objects(Page); slug = "event-page"))
         r = post(c, ev, merge(data, Dict("slug" => "event-page-2", "action-publish" => "Publish")))   # test_cannot_publish_eventpage_post_with_blank_start_date
@@ -387,11 +391,11 @@ end
         r = post(c, aurl("edit"; page_id = event.id), Dict("title" => "Event page", "slug" => "event-page", "location" => "the moon",   # test_edit_scheduled_go_live_before_expiry
                                                            "audience" => "public", "cost" => "free", "date_from" => "2001-01-01",
                                                            "go_live_at" => Dates.format(timezone_now() + Day(2), "yyyy-mm-dd HH:MM"),
-                                                           "expire_at" => Dates.format(timezone_now() + Day(1), "yyyy-mm-dd HH:MM")))
+                                                           "expire_at" => Dates.format(timezone_now() + Day(1), "yyyy-mm-dd HH:MM"), EVENT_FORMSETS...))
         @test r.status == 200 && form_errors(r, :go_live_at) == ["Go live date/time must be before expiry date/time"]
         r = post(c, aurl("edit"; page_id = event.id), Dict("title" => "Event page", "slug" => "event-page", "location" => "the moon",   # test_edit_scheduled_expire_in_the_past
                                                            "audience" => "public", "cost" => "free", "date_from" => "2001-01-01",
-                                                           "expire_at" => Dates.format(timezone_now() - Day(1), "yyyy-mm-dd HH:MM")))
+                                                           "expire_at" => Dates.format(timezone_now() - Day(1), "yyyy-mm-dd HH:MM"), EVENT_FORMSETS...))
         @test r.status == 200 && form_errors(r, :expire_at) == ["Expiry date/time must be in the future."]
     end
     cms_block() do                                                                          # test_preview_on_edit, test_preview_on_edit_no_session_key
@@ -880,7 +884,8 @@ end
         @test occursin("Replace current draft", body_of(r)) && occursin("Publish this version", body_of(r))
         r = post(c, aurl("revisions_revert"; page_id = christmas.id, revision_id = last.id),   # (replacing the draft with it)
                  Dict("title" => "Last Christmas", "slug" => "christmas", "date_from" => "2013-12-25", "audience" => "public",
-                      "location" => "The North Pole", "cost" => "Free", "body" => "<p>Last Christmas I gave you my heart, but the very next day you gave it away</p>"))
+                      "location" => "The North Pole", "cost" => "Free", "body" => "<p>Last Christmas I gave you my heart, but the very next day you gave it away</p>",
+                      EVENT_FORMSETS...))
         @test assert_redirects(r, aurl("edit"; page_id = christmas.id); fetch_redirect_response = false)
         @test occursin("has been replaced with version from", only(cms_messages(c, r)))
         @test latest_revision_as_object(reloaded(christmas)).title == "Last Christmas"
