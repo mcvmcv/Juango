@@ -1,0 +1,14 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if header_icon %}<svg class="icon icon-{{ header_icon }}" aria-hidden="true"><use href="#icon-{{ header_icon }}"></use></svg>{% endif %}
+{% if items %}<p>Are you sure you want to delete {% if items|length == 1 %}this {{ model_name }}{% else %}these {{ items|length }} {{ model_name_plural }}{% endif %}?</p>
+<ul>{% for i in items %}<li><a href="{{ i.edit_url }}" target="_blank" rel="noreferrer">{{ i.title }}</a></li>{% endfor %}</ul>{% endif %}
+{% if items_with_no_access %}<p>You don't have permission to delete {% if items_with_no_access|length == 1 %}this {{ model_name }}{% else %}these {{ model_name_plural }}{% endif %}</p>
+<ul>{% for i in items_with_no_access %}<li>{{ i.title }}</li>{% endfor %}</ul>{% endif %}
+{% if items %}<form action="{{ action_url }}" method="POST">
+  {% csrf_token %}
+  <input type="hidden" name="next" value="{{ next }}">
+  <button type="submit" class="button serious">Yes, delete</button>
+  <a class="button button-secondary" href="{{ next }}">No, don't delete</a>
+</form>{% else %}<a class="button button-secondary" href="{{ next }}">Go back</a>{% endif %}
+{% endblock %}

@@ -1,0 +1,5 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if draftstate_enabled %}<div class="side-panel status-panel">{% if has_schedule %}<p>No publishing schedule set</p>{% endif %}</div>{% endif %}
+{% include "cms/admin/generic/form.html" %}
+{% endblock %}

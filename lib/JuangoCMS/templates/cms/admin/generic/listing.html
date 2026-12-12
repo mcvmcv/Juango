@@ -1,0 +1,7 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<table class="listing">
+  <thead><tr><th>Name</th><th>Instances</th></tr></thead>
+  <tbody>{% for r in rows %}<tr><td class="title"><a href="{{ r.url }}">{{ r.label }}</a></td><td>{{ r.count }}</td></tr>{% endfor %}</tbody>
+</table>
+{% endblock %}

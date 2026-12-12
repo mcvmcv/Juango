@@ -1,8 +1,9 @@
 # The CMS editor's script in a browser (blocks added, moved and deleted, rich text, nested streams, tabs, the image
-# and document choosers): headless
+# and document choosers, a snippet chooser): headless
 # Chromium driven over the DevTools protocol by browser/editor.mjs. Opt-in (it needs chromium and node): JUANGO_BROWSER_TESTS=1.
 # julia --project=test lib/JuangoCMS/test/cms_browser.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
+@isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))      # (the Advert snippet)
 
 module CmsBrowserTests
 using Juango, JuangoCMS
@@ -10,7 +11,8 @@ using Juango, JuangoCMS
     body = StreamField([:text => CharBlock(), :rich_text => RichTextBlock(),
                         :books => StreamBlock([:title => CharBlock(), :author => CharBlock()]),
                         :product => StructBlock([:name => CharBlock(), :price => CharBlock()]),
-                        :photo => ImageChooserBlock(), :doc => DocumentChooserBlock()]; blank = true)
+                        :photo => ImageChooserBlock(), :doc => DocumentChooserBlock(),
+                        :advert => SnippetChooserBlock("cmstests.Advert")]; blank = true)
     Meta(app_label = "cmstests", table = "cmstests_browserstreampage")
 end
 @model struct BrowserInlinePage <: Page
@@ -40,6 +42,7 @@ end
         img = create(Image; title = "Browser kitten",
                      file = UploadedFile("kitten.png", JuangoCMS.Imaging.save_as_png(JuangoCMS.Imaging.Raster(4, 3, (200, 100, 50, 255))); content_type = "image/png"))
         doc = create(Document; title = "Browser report", file = UploadedFile("report.pdf", Vector{UInt8}("%PDF-1.4"); content_type = "application/pdf"))
+        advert = create(CT.Advert; text = "Browser advert")
         port = let s = Juango.Sockets.listen(Juango.Sockets.localhost, 0)
             p = Int(Juango.Sockets.getsockname(s)[2]); close(s); p
         end
@@ -59,14 +62,16 @@ end
             @test get(r, "richtext_image", false) === true
             @test get(r, "document_chosen", false) === true
             @test get(r, "richtext_document", false) === true
+            @test get(r, "snippet_chosen", false) === true
             @test occursin("data-id=\"$(doc.id)\"", get(r, "richtext_value", ""))
             @test isempty(get(r, "errors", ["(no results)"]))
             page = specific(get(objects(Page); title = "Browser page"))
             @test get(r, "edit_path", "") == reverse_url("cmsadmin:edit"; page_id = page.id)
             body = latest_revision_as_object(page).body
-            @test [block_type(ch) for ch in body] == ["text", "rich_text", "books", "product", "photo", "doc"]
+            @test [block_type(ch) for ch in body] == ["text", "rich_text", "books", "product", "photo", "doc", "advert"]
             @test body[5].value isa Image && body[5].value.id == img.id
             @test body[6].value isa Document && body[6].value.id == doc.id
+            @test body[7].value isa CT.Advert && body[7].value.id == advert.id
             @test body[1].value == "B" && body[2].value.source == "<p>Hi <b>there</b></p>"
             @test [block_type(ch) for ch in body[3].value] == ["title"] && body[3].value[1].value == "Dune"
             @test body[4].value["name"] == "Shoes" && body[4].value["price"] == "10"

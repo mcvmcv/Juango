@@ -219,6 +219,13 @@
     e.preventDefault();
     var ch = b.closest(".chooser"), input = ch.querySelector("input[type=hidden]"), title = ch.querySelector(".chooser-title");
     if (b.classList.contains("chooser-clear")) { input.value = ""; title.textContent = ""; ch.classList.add("blank"); return; }
+    if (ch.dataset.chooser === "snippet") {
+      openModal(ch.dataset.chooserUrl, function (o) {
+        input.value = o.id; title.textContent = o.string; ch.classList.remove("blank");
+        b.textContent = ch.dataset.changeLabel;
+      });
+      return;
+    }
     if (ch.dataset.chooser === "image" || ch.dataset.chooser === "document") {
       openModal(ch.dataset.chooser === "image" ? CHOOSE_IMAGE_URL : CHOOSE_DOCUMENT_URL,
                 function (o) { input.value = o.id; title.textContent = o.title; ch.classList.remove("blank"); });
@@ -268,7 +275,7 @@
       if (!a || a.getAttribute("href").charAt(0) === "#") return;
       e.preventDefault();
       var results = a.closest("[id$=-results]");
-      modalFetch(a.href, null, a.classList.contains("image-choice") || a.classList.contains("document-choice") ? null : results);
+      modalFetch(a.href, null, a.classList.contains("image-choice") || a.classList.contains("document-choice") || a.classList.contains("snippet-choice") ? null : results);
     });
     modal.addEventListener("submit", function (e) {
       e.preventDefault();

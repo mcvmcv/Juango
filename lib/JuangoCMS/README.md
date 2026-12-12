@@ -345,6 +345,56 @@ Permissions are collection permissions, as for images (`add_document`, `change_d
 `grant_collection_permission!(group, collection, "add_document"; model = Document)`), and `document_permission_policy()`
 is their policy.
 
+## Snippets
+
+Snippets (wagtail.snippets) are models that aren't pages, edited in the CMS admin: adverts, footers, people, anything a
+page links to. `register_snippet` gives a model its views under `/admin/snippets/<app>/<model>/`: a listing (searched,
+filtered, ordered and paginated), add, edit, copy, delete (one or the listing's selected rows), inspect, history and,
+with the mixins below, publish, unpublish, revert, unschedule, lock, unlock and preview. The "Snippets" menu item lists
+the registered models the user may see that have no menu item of their own.
+
+```julia
+register_snippet(Advert)                                    # returns the model (Wagtail's decorator)
+register_snippet(SnippetViewSet(Person;
+    icon = "user", menu_label = "People", add_to_admin_menu = true, menu_order = 200,
+    list_display = Any["__str__", "email", :_updated_at], list_filter = ["team"], search_fields = [:name, :email],
+    ordering = ["name"], list_per_page = 50, copy_view_enabled = true, inspect_view_enabled = true,
+    panels = Any[FieldPanel(:name), FieldPanel(:email), FieldPanel(:team)]))     # or form_fields, or edit_handler
+snippet_models(), is_snippet_model(Person), snippet_viewset(Person)
+viewset_url(snippet_viewset(Person), "edit", person)        # reverse_url("cmsadmin:wagtailsnippets_myapp_person:edit"; pk = ...)
+```
+
+A viewset's URL names are Wagtail's (`list`, `add`, `edit`, `copy`, `delete`, `inspect`, `history`, `unpublish`,
+`revisions_revert`, `revisions_view`, `revisions_unschedule`, `lock`, `unlock`, `preview_on_add`, `preview_on_edit`), in
+the namespace `cmsadmin:wagtailsnippets_<app>_<model>` (or `name`), and its chooser's (`choose`, `choose_results`,
+`chosen`) in `cmsadmin:wagtailsnippetchoosers_<app>_<model>`. Permissions are the model's (`add_`, `change_`,
+`delete_`, `view_`, and `publish_`, `lock_`, `unlock_` that `create_snippet_permissions!()` makes after migrating), or the
+viewset's `permission_policy`. The hooks are Wagtail's: `before_`/`after_create_snippet`, `before_`/`after_edit_snippet`,
+`before_`/`after_delete_snippet` (whose response, if they return one, is the view's), `before_`/`after_unpublish`, and
+`register_snippet_listing_buttons` / `construct_snippet_listing_buttons` (`ListingButton`, `ButtonWithDropdown`) for the
+listing's buttons. The create and edit views answer JSON when asked to (`Accept: application/json`).
+
+`SnippetChooserBlock(Advert)` (or `"app.Advert"`) chooses one in a StreamField, and a ForeignKey to a snippet model is a
+chooser in the editor's forms (`AdminSnippetChooser`, which `FieldPanel` uses for them): both open the model's chooser
+modal, which searches the viewset's `search_fields` and pages through the snippets.
+
+The mixins (abstract models to subclass with `<:`) add Wagtail's features to a snippet, or to any model:
+
+- `RevisionMixin`: revisions (`save_revision!(obj)`, `object_revisions(obj)`, `latest_revision`), as pages have.
+- `DraftStateMixin` (with revisions): `live`, `has_unpublished_changes`, publishing (`publish!(revision)`,
+  `unpublish!(obj)`, the `published` and `unpublished` signals) and scheduled publishing (`go_live_at`, `expire_at`, with
+  `PublishingPanel()`; `publish_scheduled()` publishes and expires them as it does pages).
+- `LockableMixin` (`LockableRevisionMixin`, `LockableDraftStateMixin`): `locked`, `locked_by`, `locked_at`, and the edit
+  view refuses to save an object someone else has locked (anyone, with `WAGTAILADMIN_GLOBAL_EDIT_LOCK`).
+- Previews: overload `is_previewable_model(::Type{T}) = true` and `preview_template(obj, req, mode)` (and `preview_modes`,
+  `default_preview_mode`, `preview_context` for more): the editor gets a Preview button.
+
+Revisions are one model for pages and other objects (a content type and an object key, as Wagtail's `Revision`).
+The generic model admin snippets are built on is there for other models too: `register_viewset!(ModelViewSet(Model;
+url_prefix = "people", ...))` gives the same views under `/admin/people/` without the snippets' listing. Not there yet:
+usage counts and the reference index, log entries (the history is the revisions), the revisions compare view,
+workflows (#414), locales, list export, and filters beyond exact choices.
+
 ## The editor
 
 `cms_admin_urls()` is the editor (Wagtail's admin for pages), with its URLs named in the `cmsadmin` namespace

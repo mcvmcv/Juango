@@ -1,0 +1,9 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>Are you sure you want to unpublish this {{ model_name }}?</p>
+<form action="{{ action_url }}" method="POST">
+  {% csrf_token %}
+  {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  <button type="submit" class="button">Yes, unpublish it</button>
+</form>
+{% endblock %}

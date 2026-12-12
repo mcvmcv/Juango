@@ -1,0 +1,23 @@
+<form method="post" action="{{ action_url }}{% if request.query_string %}?{{ request.query_string }}{% endif %}" novalidate{% if multipart %} enctype="multipart/form-data"{% endif %} id="w-editor-form"{% if preview_url %} data-preview-url="{{ preview_url }}"{% endif %}>
+  {% csrf_token %}
+  {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {{ panels }}
+  <div class="footer-actions">
+    {% if locked_for_user %}<span class="help">{{ lock_message }}</span>{% else %}
+    {% if draftstate_enabled %}<button type="submit" class="button">{% if revision %}Replace current draft{% else %}Save draft{% endif %}</button>
+    {% if can_publish %}<button type="submit" class="button" name="action-publish" value="action-publish">{% if revision %}Publish this version{% else %}Publish{% endif %}</button>{% endif %}
+    {% else %}<button type="submit" class="button">{% if revision %}Replace current revision{% else %}Save{% endif %}</button>{% endif %}
+    {% endif %}
+    {% if preview_enabled %}<button type="button" class="button button-secondary" id="preview-button">Preview</button>{% endif %}
+  </div>
+</form>
+{% if preview_enabled %}<script>
+document.getElementById("preview-button").addEventListener("click", function () {
+  var form = document.getElementById("w-editor-form");
+  form.querySelectorAll(".richtext-editor").forEach(function (ed) { ed.querySelector(".rt-source").value = ed.querySelector(".rt-content").innerHTML; });
+  var w = window.open("", "cms_preview");
+  fetch(form.dataset.previewUrl, {method: "POST", body: new FormData(form)}).then(function (r) { return r.json(); }).then(function (d) {
+    if (d.is_available) w.location = form.dataset.previewUrl; else { w.close(); alert("The form has errors: save it to see them."); }
+  });
+});
+</script>{% endif %}

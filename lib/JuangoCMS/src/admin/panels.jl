@@ -202,6 +202,8 @@ function cms_formfield(f)
     f.name === :slug && (f.blank = true)
     # (a ForeignKey to the document model: the document chooser, Wagtail's AdminDocumentChooser)
     f.kind === :fk && f.widget === nothing && Juango.related_model(f) <: AbstractDocument && (f.widget = AdminDocumentChooser())
+    # (a ForeignKey to a snippet model: its chooser, Wagtail's AdminSnippetChooser)
+    f.kind === :fk && f.widget === nothing && is_snippet_model(Juango.related_model(f)) && (f.widget = AdminSnippetChooser(Juango.related_model(f)))
     f
 end
 
@@ -242,7 +244,7 @@ function page_form(@nospecialize(T); data = nothing, files = nothing, instance =
     if deferred
         defer = Set(p.field_name for p in fps if defers_required(p, T))
         for fld in pf.fields
-            fld.name in defer && (fld.blank = true)
+            fld.name in defer && !fld.blank && (fld.blank = true; push!(get!(() -> Set{Symbol}(), pf.initial, :__deferred_fields__), fld.name))
         end
         form isa ClusterForm && defer_inline_children!(form, T, ips)
         pf.initial[:__deferred__] = true
@@ -340,10 +342,12 @@ function render_panel(p::FieldPanel, form; instance = nothing)
     end
     fld = form.fields[i]
     bf = Juango.BoundField(form, fld)
+    # (a field whose requirement is deferred to publishing still shows as required, as Wagtail's)
+    required = !fld.blank || fld.name in get(form.initial, :__deferred_fields__, ())
     errs = get(form.errors, fld.name, String[])
     self_errors = fld.widget isa BlockWidget                     # (a stream shows its errors at its blocks)
     cls = "field field-" * hesc(fld.name) * " " * hesc(string(fld.kind)) * (isempty(p.classname) ? "" : " " * hesc(p.classname)) *
-          (fld.blank ? "" : " required") * (isempty(errs) ? "" : " error")
+          (required ? " required" : "") * (isempty(errs) ? "" : " error")
     label = p.heading === nothing ? Juango.label_html(fld) : hesc(p.heading)
     id = Juango.html_id(form, fld)
     io = IOBuffer()
@@ -351,7 +355,7 @@ function render_panel(p::FieldPanel, form; instance = nothing)
     if fld.widget isa BlockWidget
         print(io, "<div class=\"field-label\">", label, "</div>")
     else
-        print(io, "<label for=\"", hesc(id), "\">", label, fld.blank ? "" : " <span class=\"required\">*</span>", "</label>")
+        print(io, "<label for=\"", hesc(id), "\">", label, required ? " <span class=\"required\">*</span>" : "", "</label>")
     end
     print(io, "<div class=\"field-content\">", Juango.widget_html(bf), "</div>")
     help = something(p.help_text, fld.help_text, Some(nothing))
@@ -464,7 +468,9 @@ end
 function render_panel(p::PanelGroup, form; instance = nothing)
     io = IOBuffer()
     if p.kind === :tabbed
-        print(io, "<div class=\"tabs\" data-tabs><div class=\"tab-nav\" role=\"tablist\">")
+        print(io, "<div class=\"tabs\" data-tabs>")
+        p.help_text === nothing || print(io, "<p class=\"help\">", hesc(p.help_text), "</p>")
+        print(io, "<div class=\"tab-nav\" role=\"tablist\">")
         # (a tab's id from its heading, as Wagtail's: "tab-content", "tab-promote")
         heading(i, c) = something(c isa PanelGroup ? c.heading : nothing, "Tab $i")
         tab_id(i, c) = "tab-" * (s = Juango.slugify(heading(i, c)); isempty(s) ? string(i) : s)
@@ -480,6 +486,7 @@ function render_panel(p::PanelGroup, form; instance = nothing)
         print(io, "</div>")
     elseif p.kind === :objectlist
         print(io, "<div class=\"object-list ", hesc(p.classname), "\">")
+        p.help_text === nothing || print(io, "<p class=\"help\">", hesc(p.help_text), "</p>")
         foreach(c -> print(io, render_panel(c, form; instance)), p.children)
         print(io, "</div>")
     else

@@ -730,5 +730,6 @@ function cms_admin_urls()
         cms_document_admin_urls(v)...,
         cms_redirect_admin_urls(v)...,
         cms_settings_admin_urls(v)...,
+        cms_snippet_admin_urls(v)...,
     ]; namespace = "cmsadmin", app_name = "cmsadmin")
 end

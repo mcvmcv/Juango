@@ -1,0 +1,5 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<dl class="inspect">{% for f in fields %}<dt>{{ f.label }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>
+<p>{% if edit_url %}<a class="button" href="{{ edit_url }}">Edit</a>{% endif %} {% if delete_url %}<a class="button serious" href="{{ delete_url }}">Delete</a>{% endif %}</p>
+{% endblock %}

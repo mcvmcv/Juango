@@ -106,7 +106,13 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     # settings (settings/*.jl, the "cmssettings" app: Wagtail's wagtail.contrib.settings)
     BaseSiteSetting, BaseGenericSetting, register_setting, for_site, for_request, load_setting, get_page_url,
     GroupSitePermission, grant_site_permission!, SitePermissionPolicy, sites_user_has_permission_for,
-    sites_user_has_any_permission_for, SettingMenuItem, setting_edit_handler, cp_cms_settings, panel_for_user
+    sites_user_has_any_permission_for, SettingMenuItem, setting_edit_handler, cp_cms_settings, panel_for_user,
+    # revisions, drafts, locking and previews for any model (mixins.jl); snippets and the generic model admin (admin/viewsets.jl, admin/snippets.jl)
+    RevisionMixin, DraftStateMixin, LockableMixin, LockableRevisionMixin, LockableDraftStateMixin, is_revision_model,
+    is_draftstate_model, is_lockable_model, is_previewable_model, preview_modes, default_preview_mode, preview_template,
+    preview_context, object_revisions, latest_str, register_viewset!, viewset_url, viewset_url_name, register_snippet,
+    snippet_models, is_snippet_model, snippet_viewset, SnippetViewSet, create_snippet_permissions!, AdminSnippetChooser,
+    SnippetChooserBlock, ListingButton, ButtonWithDropdown
 
 include("imaging/Imaging.jl")
 include("images/odict.jl")
@@ -116,6 +122,7 @@ include("cluster/serialize.jl")
 include("cluster/forms.jl")
 include("pages.jl")
 include("revisions.jl")
+include("mixins.jl")
 include("richtext.jl")
 include("blocks.jl")
 include("streamfield.jl")
@@ -141,6 +148,8 @@ include("redirects/signal_handlers.jl")
 include("redirects/imports.jl")
 include("redirects/admin.jl")
 include("redirects/app.jl")
+include("admin/viewsets.jl")
+include("admin/snippets.jl")
 include("settings/models.jl")
 include("settings/templates.jl")
 include("settings/admin.jl")
@@ -157,6 +166,10 @@ function cms_ready()
     Juango.connect!(Juango.post_delete, clear_cache; sender = Site, dispatch_uid = "cms_site_deleted")
     register_image_signal_handlers!(get_image_model())
     register_document_signal_handlers!(get_document_model())
+    # (snippets: their revisions go with them, their extra permissions after migrating, the sidebar's Snippets item)
+    Juango.connect!(Juango.post_delete, delete_object_revisions; dispatch_uid = "cms_object_revisions_deleted")
+    Juango.connect!(Juango.post_migrate, snippet_permissions_post_migrate; dispatch_uid = "cms_snippet_permissions")
+    any(f -> f === snippets_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(snippets_menu_item, "register_admin_menu_item"; order = 500)
     Juango.register_command!("publish_scheduled"; help = "Publish and unpublish the pages scheduled to go live or expire",
                              arguments = [Juango.arg("--dryrun"; action = :store_true, help = "Show what would be done, without doing it")]) do opts
         publish_scheduled(; dryrun = opts.dryrun, io = Juango.cmd_stdout())

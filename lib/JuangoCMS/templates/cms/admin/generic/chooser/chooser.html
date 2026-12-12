@@ -1,0 +1,8 @@
+<div class="snippet-chooser" data-chooser-modal>
+  <h2>{{ title }}{% if subtitle %} <span class="subtitle">{{ subtitle }}</span>{% endif %}</h2>
+  {% if is_searchable %}<form class="snippet-search" action="{{ results_url }}" method="get" role="search">
+    <input type="text" name="q" value="{{ query_string }}" placeholder="Search" aria-label="Search term">
+    <button type="submit" class="button button-small">Search</button>
+  </form>{% endif %}
+  <div id="snippet-chooser-results">{% include "cms/admin/snippets/chooser/results.html" %}</div>
+</div>

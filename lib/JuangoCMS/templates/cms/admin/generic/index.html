@@ -1,0 +1,13 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}{% if add_url %}<a href="{{ add_url }}" class="button">{{ add_label }}</a>{% endif %}{% endblock %}
+{% block content %}
+{% if search_form %}<form action="{{ request.path }}" method="get" role="search" class="search-form" data-results-target="#listing-results">
+  <input type="text" name="q" value="{{ query_string }}" placeholder="Search" aria-label="Search term">
+  <button type="submit" class="button button-small">Search</button>
+</form>{% endif %}
+{% if filters %}<form action="{{ request.path }}" method="get" class="filters">{% for f in filters %}{% for l in f.second %}
+  <label>{{ f.first }}{% if l != "exact" %} ({{ l }}){% endif %} <input type="text" name="{% if l == "exact" %}{{ f.first }}{% else %}{{ f.first }}__{{ l }}{% endif %}"></label>{% endfor %}{% endfor %}
+  <button type="submit" class="button button-small button-secondary">Filter</button>
+</form>{% endif %}
+<div id="listing-results">{% block results %}{% include "cms/admin/generic/index_results.html" %}{% endblock %}</div>
+{% endblock %}

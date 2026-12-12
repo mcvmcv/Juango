@@ -1,0 +1,18 @@
+{% if rows %}
+{% if bulk_delete_url %}<form method="get" action="{{ bulk_delete_url }}" class="bulk-actions" data-bulk-actions>{% endif %}
+<table class="listing">
+  <thead><tr>{% if bulk_delete_url %}<th><span class="visuallyhidden">Select</span></th>{% endif %}{% for c in columns %}<th{% if c.sorted %} class="ordered {{ c.sorted }}"{% endif %}>{% if c.url %}<a href="{{ c.url }}">{{ c.label }}</a>{% else %}{{ c.label }}{% endif %}</th>{% endfor %}</tr></thead>
+  <tbody>{% for r in rows %}
+  <tr>{% if bulk_delete_url %}<td><input type="checkbox" name="id" value="{{ r.pk }}" aria-label="Select" data-bulk-action-checkbox></td>{% endif %}{% for cell in r.cells %}<td{% if forloop.first %} class="title"{% endif %}>{{ cell }}{% if forloop.first %}{{ r.buttons }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table>
+{% if bulk_delete_url %}<button type="submit" class="button button-small serious" data-bulk-action-button>Delete selected</button></form>{% endif %}
+{% if page_obj.has_other_pages %}<nav class="pagination" aria-label="Pagination">
+  {% if prev_url %}<a href="{{ prev_url }}">Previous</a>{% endif %}
+  <span>Page {{ page_obj.number }} of {{ paginator.num_pages }}</span>
+  {% if next_page_url %}<a href="{{ next_page_url }}">Next</a>{% endif %}
+</nav>{% endif %}
+{% elif is_searching %}
+<p role="alert">Sorry, there are no {{ verbose_name_plural }} matching "<em>{{ query_string }}</em>"</p>
+{% else %}
+<p>There are no {{ verbose_name_plural }} to display.{% if add_url %} Why not <a href="{{ add_url }}">add one</a>?{% endif %}</p>
+{% endif %}

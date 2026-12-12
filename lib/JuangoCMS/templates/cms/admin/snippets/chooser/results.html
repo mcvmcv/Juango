@@ -1,0 +1,7 @@
+{% if rows %}
+<table class="listing"><thead><tr><th>Title</th>{% if show_status %}<th>Status</th>{% endif %}</tr></thead><tbody>
+{% for r in rows %}<tr><td class="title"><a class="snippet-choice" href="{{ r.chosen_url }}">{{ r.title }}</a></td>{% if show_status %}<td>{{ r.status }}</td>{% endif %}</tr>{% endfor %}</tbody></table>
+{% if results.has_other_pages %}<nav class="pagination">{% if prev_url %}<a class="page-link" href="{{ prev_url }}">Previous</a>{% endif %}
+<span>Page {{ results.number }} of {{ results.paginator.num_pages }}</span>{% if next_page_url %}<a class="page-link" href="{{ next_page_url }}">Next</a>{% endif %}</nav>{% endif %}
+{% elif is_searching %}<p>Sorry, there are no matches for "<em>{{ query_string }}</em>"</p>
+{% else %}<p>You haven't created any {{ snippet_type_name }} snippets.{% if add_url %} Why not <a href="{{ add_url }}" target="_blank" rel="noreferrer">create one now</a>?{% endif %}</p>{% endif %}
