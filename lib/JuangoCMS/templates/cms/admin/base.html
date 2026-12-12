@@ -18,6 +18,7 @@ a{color:var(--teal)}
 #sidebar{width:200px;flex-shrink:0;background:var(--side);color:#fff;padding:16px 0}
 #sidebar .brand{display:block;color:#fff;font-weight:700;font-size:18px;padding:0 20px 16px;text-decoration:none}
 #sidebar nav a{display:block;color:#ddd;padding:8px 20px;text-decoration:none}#sidebar nav a:hover,#sidebar nav a.active{background:#000;color:#fff}
+#sidebar details.submenu summary{color:#ddd;padding:8px 20px;cursor:pointer}#sidebar details.submenu a{padding-left:32px}
 #sidebar form{padding:8px 20px}#sidebar button{background:none;border:0;color:#aaa;cursor:pointer;padding:0;font:inherit}
 #main{flex:1;min-width:0}
 header.page-header{padding:16px 32px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
@@ -74,7 +75,7 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
     <a href="{{ explorer_root_url }}">Pages</a>
     <a href="{% url 'cmsadmin:images_index' %}">Images</a>
     <a href="{% url 'cmsadmin:documents_index' %}">Documents</a>
-    {% for item in admin_menu_items %}<a href="{{ item.url }}">{{ item.label }}</a>{% endfor %}
+    {% for item in admin_menu_items %}{% if item.children %}<details class="submenu" data-menu="{{ item.name }}"><summary>{{ item.label }}</summary>{% for c in item.children %}<a href="{{ c.url }}" class="{{ c.classname }}" data-icon="{{ c.icon }}">{{ c.label }}</a>{% endfor %}</details>{% else %}<a href="{{ item.url }}">{{ item.label }}</a>{% endif %}{% endfor %}
   </nav>
   <form method="post" action="{% url 'cmsadmin:logout' %}">{% csrf_token %}<button type="submit">Log out ({{ user.username }})</button></form>
 </aside>

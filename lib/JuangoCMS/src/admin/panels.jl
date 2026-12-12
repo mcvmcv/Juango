@@ -13,10 +13,11 @@ abstract type Panel end
 
 """
     FieldPanel(field_name; widget = nothing, heading = nothing, classname = "", help_text = nothing, read_only = false,
-               required_on_save = nothing)
+               required_on_save = nothing, permission = nothing)
 
 A model field in the form. `read_only` shows its value without an input. A draft may be saved with the field empty
 unless `required_on_save` (by default: the title and slug, and a field that can't be NULL and isn't text or JSON).
+`permission` ("app.codename") limits the field to the users who have it (`panel_for_user`; the settings' forms use it).
 """
 struct FieldPanel <: Panel
     field_name::Symbol
@@ -26,11 +27,13 @@ struct FieldPanel <: Panel
     help_text::Union{Nothing,String}
     read_only::Bool
     required_on_save::Union{Nothing,Bool}
+    permission::Union{Nothing,String}
 end
 FieldPanel(field_name; widget = nothing, heading = nothing, classname = "", help_text = nothing, read_only::Bool = false,
-           required_on_save = nothing) =
+           required_on_save = nothing, permission = nothing) =
     FieldPanel(Symbol(field_name), widget, heading === nothing ? nothing : string(heading), string(classname),
-               help_text === nothing ? nothing : string(help_text), read_only, required_on_save)
+               help_text === nothing ? nothing : string(help_text), read_only, required_on_save,
+               permission === nothing ? nothing : string(permission))
 "A page's title, in large type (Wagtail's TitleFieldPanel)."
 TitleFieldPanel(field_name = :title; classname = "title", kw...) = FieldPanel(field_name; classname = classname, kw...)
 
@@ -136,6 +139,17 @@ function edit_handler(@nospecialize(T))
     end
     TabbedInterface(tabs)
 end
+
+"""
+    panel_for_user(panel, user) -> Panel
+
+The panel as `user` sees it (Wagtail's FieldPanel `permission`, applied when a panel is bound to a request): without the
+FieldPanels whose `permission` the user lacks.
+"""
+panel_for_user(p::FieldPanel, user) = p.permission === nothing || (user !== nothing && Juango.has_perm(user, p.permission)) ? p : nothing
+panel_for_user(p::PanelGroup, user) =
+    PanelGroup(p.kind, Panel[c for c in (panel_for_user(c, user) for c in p.children) if c !== nothing], p.heading, p.classname, p.help_text)
+panel_for_user(p::Panel, user) = p
 
 "The field panels in a panel, in order (not those of its InlinePanels' children)."
 field_panels(p::FieldPanel) = FieldPanel[p]

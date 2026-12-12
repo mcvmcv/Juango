@@ -233,6 +233,47 @@ between the two steps in the temporary directory, or the cache with `WAGTAIL_RED
 the command line: `manage.jl import_redirects --src redirects.csv [--from 0 --to 1 --site 2 --permanent false
 --format csv --offset 10 --limit 100 --dry-run --ask]`.
 
+## Settings
+
+The `"cmssettings"` app (Wagtail's `wagtail.contrib.settings`) gives a site settings that editors change in the editor.
+A setting is a model with one object per site (`BaseSiteSetting`) or one for every site (`BaseGenericSetting`):
+
+```julia
+configure!(INSTALLED_APPS = [..., "cms", "cmssettings"], CONTEXT_PROCESSORS = [..., cp_cms_settings])
+@model struct SocialMediaSettings <: BaseSiteSetting
+    facebook = URLField(blank = true)
+    privacy_page = ForeignKey(Page; null = true, related_name = "+", on_delete = :SET_NULL)
+    Meta(app_label = "blog", select_related = [:privacy_page])     # select_related: read with the setting, in one query
+end
+@model struct SiteBanner <: BaseGenericSetting
+    text = CharField(max_length = 255, blank = true)
+    Meta(app_label = "blog")
+end
+register_setting(SocialMediaSettings; icon = "site")   # from your app's ready (the registry isn't precompiled)
+register_setting(SiteBanner; order = 10, name = "banner")
+
+s = for_request(SocialMediaSettings, req)    # the request's site's (kept on the request), made if there's none yet
+for_site(SocialMediaSettings, site); load_setting(SiteBanner)     # load_setting(SiteBanner, req) keeps it on the request
+get_page_url(s, :privacy_page)               # the page's URL, relative to the request's site (kept on the object)
+```
+
+In templates, `{{ settings.blog.SocialMediaSettings.facebook }}` reads the request's site's setting (the model name in any
+case; each setting is read once per request), and `{{ settings.blog.SocialMediaSettings.page_url.privacy_page }}` the
+page's URL. Without the context processor, `{% load cms_settings_tags %}{% get_settings %}` puts `settings` in the
+context, `{% get_settings use_default_site=True as site_settings %}` the default site's under another name. A site
+setting with no request and no default site is an error.
+
+The editor's sidebar has a "Settings" menu with each registered setting its user may change. A setting's form comes from
+its panels: `JuangoCMS.model_panels(::Type{SocialMediaSettings}) = [...]`, or `JuangoCMS.edit_handler(::Type{T}) =
+TabbedInterface([...])`, else every editable field (`setting_edit_handler(T)` gives them; InlinePanels work for a
+setting with child objects). `FieldPanel(:secret; permission = "blog.can_edit_secret")` shows a field only to the users
+with that permission. A site setting's page has a switcher of the sites the user may edit. Changing a setting needs its
+`change_<model>` permission: for a site setting, either the model permission (every site) or a group's permission on
+one site, `grant_site_permission!(group, site, "change"; model = SocialMediaSettings)` (Wagtail's `GroupSitePermission`,
+asked through `SitePermissionPolicy`). The hooks `before_edit_setting` and `after_edit_setting` get `(req, setting)`,
+and `register_permissions` lists the settings' permissions. Previews of settings, and the group views that give site
+permissions, aren't there yet.
+
 ## Images
 
 ```julia

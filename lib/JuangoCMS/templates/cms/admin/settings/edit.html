@@ -1,0 +1,18 @@
+{% extends "cms/admin/base.html" %}
+{% block page_title %}{% if header_icon %}<svg class="icon icon-{{ header_icon }}" aria-hidden="true"><use href="#icon-{{ header_icon }}"></use></svg> {% endif %}{{ title }}{% endblock %}
+{% block content %}
+{% if site_switcher %}
+<form method="get" id="settings-site-switch" novalidate>
+  <label for="id_site">Site:</label>
+  <select name="site" id="id_site" onchange="window.location = this.value">{% for o in site_switcher %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
+</form>
+{% elif site_for_header %}
+<div class="site-for-header">Site: {{ site_for_header.hostname }}{% if site_for_header.is_default_site %} [default]{% endif %}</div>
+{% endif %}
+<form method="post" action="{{ request.path }}" novalidate{% if multipart %} enctype="multipart/form-data"{% endif %} id="setting-edit-form">
+  {% csrf_token %}
+  {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {{ panels }}
+  <div class="footer-actions"><button type="submit" class="button">Save</button></div>
+</form>
+{% endblock %}

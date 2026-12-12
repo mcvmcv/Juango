@@ -102,7 +102,11 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     document_permission_policy, DocumentFileField, check_document_file_size, document_form, save_document_form!,
     AdminDocumentChooser,
     # redirects (redirects/*.jl, the "cmsredirects" app; its model is JuangoCMS.Redirect)
-    RedirectMiddleware, add_redirect
+    RedirectMiddleware, add_redirect,
+    # settings (settings/*.jl, the "cmssettings" app: Wagtail's wagtail.contrib.settings)
+    BaseSiteSetting, BaseGenericSetting, register_setting, for_site, for_request, load_setting, get_page_url,
+    GroupSitePermission, grant_site_permission!, SitePermissionPolicy, sites_user_has_permission_for,
+    sites_user_has_any_permission_for, SettingMenuItem, setting_edit_handler, cp_cms_settings, panel_for_user
 
 include("imaging/Imaging.jl")
 include("images/odict.jl")
@@ -137,6 +141,10 @@ include("redirects/signal_handlers.jl")
 include("redirects/imports.jl")
 include("redirects/admin.jl")
 include("redirects/app.jl")
+include("settings/models.jl")
+include("settings/templates.jl")
+include("settings/admin.jl")
+include("settings/app.jl")
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
@@ -247,8 +255,10 @@ function __init__()
     register_default_image_formats!()
     register_default_richtext_features!()
     init_redirects!()
+    init_settings!()
     cms_tag_library()
     cms_image_tag_library()
+    cms_settings_tag_library()
     nothing
 end
 
