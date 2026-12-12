@@ -1,0 +1,20 @@
+{% if rows %}
+<table class="listing">
+  <thead><tr><th>Title</th><th>Status</th><th>Origin</th></tr></thead>
+  <tbody>{% for r in rows %}
+  <tr>
+    <td class="title"><a href="{{ r.url }}">{{ r.title }}</a></td>
+    <td><span class="status">{{ r.status }}</span></td>
+    <td><small><a href="{{ r.edit_url }}" class="nolink">{{ r.type }} ({{ r.content_type.app_label }}.{{ r.content_type.model }})</a></small></td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% if page_obj.has_other_pages %}<nav class="pagination" aria-label="Pagination">
+  {% if prev_url %}<a href="{{ prev_url }}">Previous</a>{% endif %}
+  <span>Page {{ page_obj.number }} of {{ paginator.num_pages }}</span>
+  {% if next_page_url %}<a href="{{ next_page_url }}">Next</a>{% endif %}
+</nav>{% endif %}
+{% elif query_string %}
+<p role="alert">Sorry, no form pages match "<em>{{ query_string }}</em>"</p>
+{% else %}
+<p>No form pages have been created.</p>
+{% endif %}

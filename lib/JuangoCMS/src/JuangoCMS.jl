@@ -112,7 +112,16 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     is_draftstate_model, is_lockable_model, is_previewable_model, preview_modes, default_preview_mode, preview_template,
     preview_context, object_revisions, latest_str, register_viewset!, viewset_url, viewset_url_name, register_snippet,
     snippet_models, is_snippet_model, snippet_viewset, SnippetViewSet, create_snippet_permissions!, AdminSnippetChooser,
-    SnippetChooserBlock, ListingButton, ButtonWithDropdown
+    SnippetChooserBlock, ListingButton, ButtonWithDropdown,
+    # form pages (forms/*.jl, the "cmsforms" app: Wagtail's wagtail.contrib.forms)
+    AbstractFormField, AbstractFormSubmission, FormSubmission, AbstractForm, AbstractEmailForm, FORM_FIELD_CHOICES,
+    cautious_slugify, safe_snake_case, get_field_clean_name, get_data, default_get_data, get_form_fields, get_data_fields,
+    default_get_data_fields, form_builder, get_form_class, get_form_parameters, get_form, get_landing_page_template,
+    get_submission_class, get_submissions, process_form_submission, default_process_form_submission, render_landing_page,
+    default_render_landing_page, form_serve, admin_send_mail, send_form_mail, render_email, get_form_types,
+    get_forms_for_user, is_form_page_model, AbstractFormBuilder, FormBuilder, FormPageFormClass, create_field, formfields,
+    get_field_options, get_formatted_field_choices, get_formatted_field_initial, form_page, form_user, FormSubmissionsPanel,
+    form_page_form_clean, page_form_clean, SubmissionsListView, get_submissions_list_view_class, validate_to_address
 
 include("imaging/Imaging.jl")
 include("images/odict.jl")
@@ -154,6 +163,10 @@ include("settings/models.jl")
 include("settings/templates.jl")
 include("settings/admin.jl")
 include("settings/app.jl")
+include("forms/models.jl")
+include("forms/builder.jl")
+include("forms/admin.jl")
+include("forms/app.jl")
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
@@ -269,6 +282,7 @@ function __init__()
     register_default_richtext_features!()
     init_redirects!()
     init_settings!()
+    init_forms!()
     cms_tag_library()
     cms_image_tag_library()
     cms_settings_tag_library()

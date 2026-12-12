@@ -370,7 +370,7 @@ function preview_view(req, T, page, parent, key)
     form = page_form(T; data = pairs_post(data), instance = page, parent_page = parent, deferred = true)
     page_form_valid(form) || return render_admin(req, "pages/preview_error.html", gettext("Preview not available"))
     obj = save!(form; commit = false)
-    obj.id === nothing && (obj.path = parent.path * "ZZZZ"; obj.depth = parent.depth + 1)
+    obj.id === nothing && (obj.path = parent.path * "ZZZZ"; obj.depth = parent.depth + 1; set_url_path!(obj, parent))   # (Wagtail sets url_path too)
     serve_preview(obj, req)
 end
 function preview_on_add_view(req::Request; app, model, parent_page_id)
@@ -385,8 +385,11 @@ function preview_on_edit_view(req::Request; page_id)
     preview_view(req, typeof(real), latest_revision_as_object(real), specific(get_parent(real)), preview_key(real.id))
 end
 
-"A page as the site would show it, for the editor (Wagtail's `serve_preview`): its template with its context."
-function serve_preview(page, req)
+"""
+A page as the site would show it, for the editor (Wagtail's `serve_preview`): its template with its context. `mode` is
+one of the page's `preview_modes` (the request's `?mode=`; a form page's "landing" shows its landing page).
+"""
+function serve_preview(page, req, mode = get(req.GET, "mode", ""))
     req.meta[:cms_is_preview] = true
     serve(page, req)
 end
@@ -731,5 +734,6 @@ function cms_admin_urls()
         cms_redirect_admin_urls(v)...,
         cms_settings_admin_urls(v)...,
         cms_snippet_admin_urls(v)...,
+        cms_forms_admin_urls(v)...,
     ]; namespace = "cmsadmin", app_name = "cmsadmin")
 end

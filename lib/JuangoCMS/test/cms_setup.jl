@@ -113,14 +113,26 @@ function JuangoCMS.route(p::EventIndex, req, parts)
     default_route(p, req, parts)
 end
 
-@model struct FormPage <: Page
-    to_address = CharField(max_length = 255, blank = true)
-    from_address = CharField(max_length = 255, blank = true)
-    subject = CharField(max_length = 255, blank = true)
-    Meta(app_label = "cmstests", table = "cmstests_formpage")
+# (Wagtail's form pages, their form fields and custom submissions: their methods and panels are in cms_forms_setup.jl)
+@model struct FormPage <: AbstractEmailForm
+    Meta(app_label = "cmstests", table = "cmstests_formpage", template = "tests/form_page.html")
 end
-@model struct FormPageWithCustomSubmission <: FormPage
-    Meta(app_label = "cmstests", table = "cmstests_formpagewithcustomsubmission")
+@model struct FormField <: AbstractFormField
+    page = ParentalKey(FormPage; related_name = :form_fields, on_delete = :CASCADE)
+    Meta(app_label = "cmstests", table = "cmstests_formfield")
+end
+@model struct FormPageWithCustomSubmission <: AbstractEmailForm
+    intro = RichTextField(blank = true)
+    thank_you_text = RichTextField(blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_formpagewithcustomsubmission", template = "tests/form_page_with_custom_submission.html")
+end
+@model struct FormFieldWithCustomSubmission <: AbstractFormField
+    page = ParentalKey(FormPageWithCustomSubmission; related_name = :custom_form_fields, on_delete = :CASCADE)
+    Meta(app_label = "cmstests", table = "cmstests_formfieldwithcustomsubmission")
+end
+@model struct CustomFormPageSubmission <: AbstractFormSubmission
+    user = ForeignKey(:__user_model__; on_delete = :CASCADE)
+    Meta(app_label = "cmstests", table = "cmstests_customformpagesubmission")
 end
 @model struct PageWithOldStyleRouteMethod <: Page
     content = TextField()
@@ -196,7 +208,8 @@ const CMS_TYPES = [CT.SimplePage, CT.EventPage, CT.SingleEventPage, CT.EventInde
                    CT.SingletonPageViaMaxCount, CT.SimpleParentPage, CT.SimpleChildPage, CT.MTIBasePage, CT.MTIChildPage]
 "The test models that aren't pages: categories, child objects and adverts (made with the page types' tables)."
 const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.EventPageRelatedLink, CT.EventPageSpeaker,
-                             CT.EventPageSpeakerAward, Juango.through(CT.EventPage, :categories), CT.Advert, CT.AdvertPlacement]
+                             CT.EventPageSpeakerAward, Juango.through(CT.EventPage, :categories), CT.Advert, CT.AdvertPlacement,
+                             CT.FormField, CT.FormFieldWithCustomSubmission, CT.CustomFormPageSubmission]
 # --- the migrations: the cms tables, the root and home pages and the default site (Wagtail's 0002_initial_data) -----
 
 @testset "cms migrations" begin

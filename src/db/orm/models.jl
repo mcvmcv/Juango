@@ -78,6 +78,11 @@ model_supertype(S::Type) = isabstracttype(S) ? (S <: Model ? S : error("$S is no
 
 An abstract base model: no table, just fields and `Meta` options that models declared
 with `@model struct Post <: TimeStamped` inherit. Abstract models can extend each other.
+
+An abstract model may also extend a concrete model (Django's abstract subclass of a concrete model, as Wagtail's
+`AbstractForm(Page)`): `@abstract_model struct AbstractForm <: Page ... end`. A model declared `<: AbstractForm` is then
+a multi-table child of `Page` with `AbstractForm`'s fields in its own table, and a Julia subtype of `AbstractForm`
+(methods for `AbstractForm` apply to it; its Julia supertype is `Model`, as a concrete parent can't be one).
 """
 macro abstract_model(expr)
     (expr isa Expr && expr.head === :struct) || error("@abstract_model expects a struct definition")
@@ -87,7 +92,9 @@ macro abstract_model(expr)
     end
     fieldpairs, metaexpr = parse_model_body(expr.args[3])
     M = GlobalRef(@__MODULE__, :Model)
-    sup = super === nothing ? M : esc(super)
+    sup = super === nothing ? M : :($(GlobalRef(@__MODULE__, :model_supertype))($(esc(super))))
+    # (a concrete parent is recorded in the Meta options, for the models declared below it)
+    metaexpr = super === nothing ? metaexpr : :(merge($(GlobalRef(@__MODULE__, :abstract_parent_meta))($(esc(super))), $metaexpr))
     quote
         Base.@__doc__ abstract type $(esc(name)) <: $sup end      # (a docstring before @abstract_model documents the type)
         $(GlobalRef(@__MODULE__, :define_abstract_model!))($(esc(name)), Pair{Symbol,Any}[$(fieldpairs...)], $metaexpr)
@@ -114,6 +121,9 @@ function parse_model_body(body)
     end
     fieldpairs, metaexpr
 end
+
+"`(_parent = S,)` for an abstract model declared below a concrete model `S`, else no options."
+abstract_parent_meta(S::Type) = isabstracttype(S) ? NamedTuple() : (_parent = S,)
 
 "Abstract models above `T`, outermost first."
 Base.@nospecializeinfer function abstract_bases(@nospecialize(T::Type))
@@ -229,7 +239,14 @@ Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields:
     end
     fields = vcat(filter(p -> !any(q -> q.first === p.first, fields), inherited), fields)
     parent = get(meta, :_parent, nothing)
-    parent = parent === nothing || isabstracttype(parent) ? nothing : parent
+    if parent !== nothing && isabstracttype(parent)
+        # (declared below an abstract model: the concrete model the nearest abstract base extends, if any)
+        parent = nothing
+        for S in Iterators.reverse(abstract_bases(T))
+            P = get(ABSTRACT_MODELS[S][2], :_parent, nothing)
+            P === nothing || (parent = P; break)
+        end
+    end
     proxy = get(meta, :proxy, false)
     proxy && parent === nothing && error("$T: Meta(proxy=true) needs a concrete parent model (struct $T <: Parent)")
     proxy && !isempty(fields) && error("$T: a proxy model can't add fields")

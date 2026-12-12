@@ -386,7 +386,7 @@ Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false
     Field(kind, :_, null, blank, default, unique, max_length, normchoices(choices), related,
           norm_on_delete(on_delete), related_name === nothing ? nothing : Symbol(related_name),
           auto_now, auto_now_add, verbose_name isa AbstractString ? verbose_name : string(verbose_name),
-          help_text isa AbstractString ? help_text : string(help_text), collect(Any, validators),
+          help_text isa Union{AbstractString,SafeString} ? help_text : string(help_text), collect(Any, validators),   # (SafeString: HTML)
           widget isa Union{AbstractString,Symbol} ? Symbol(widget) : widget, editable, db_index, nothing, through, one_to_one,
           db_default, generated, symmetrical, db_comment === nothing ? nothing : string(db_comment),
           max_digits === nothing ? nothing : Int(max_digits), decimal_places === nothing ? nothing : Int(decimal_places),

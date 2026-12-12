@@ -274,6 +274,54 @@ asked through `SitePermissionPolicy`). The hooks `before_edit_setting` and `afte
 and `register_permissions` lists the settings' permissions. Previews of settings, and the group views that give site
 permissions, aren't there yet.
 
+## Form pages
+
+The `"cmsforms"` app (Wagtail's `wagtail.contrib.forms`) keeps the submissions of form pages: pages whose editors make
+the form, field by field, that visitors fill in. The page types and their field models are in your app:
+
+```julia
+configure!(INSTALLED_APPS = [..., "cms", "cmsforms"])
+@model struct ContactPage <: AbstractEmailForm          # or <: AbstractForm: no email
+    intro = RichTextField(blank = true)
+    Meta(app_label = "blog", template = "blog/contact_page.html")   # the landing page: blog/contact_page_landing.html
+end
+@model struct ContactField <: AbstractFormField           # label, clean_name, field_type, required, choices, ...
+    page = ParentalKey(ContactPage; related_name = :form_fields, on_delete = :CASCADE)
+    Meta(app_label = "blog")
+end
+JuangoCMS.content_panels(::Type{ContactPage}) = Panel[TitleFieldPanel(:title), FieldPanel(:intro),
+    InlinePanel(:form_fields; label = "form field"),
+    MultiFieldPanel([FieldPanel(:to_address), FieldPanel(:from_address), FieldPanel(:subject)]; heading = "Email"),
+    FormSubmissionsPanel()]
+```
+
+A form page is a page (a child of `Page`, as any page type) that is also a Julia subtype of `AbstractForm`, so its
+behaviour is given by methods on it. A GET shows its template with `form` in the context; a valid POST saves a
+`FormSubmission` (the data as JSON, `get_data(submission)` with the submit time) and shows the landing page with
+`form_submission`. An `AbstractEmailForm` also emails the data to `to_address` (addresses separated by commas) from
+`from_address`, through Juango's mail. Its previews have the modes "form" and "landing". To change it, give your type
+methods of: `get_form_fields(page)` (the field objects: `page.form_fields`, else another relation),
+`get_data_fields(page)` (the listing's and export's columns, `default_get_data_fields` for the usual ones),
+`get_submission_class(page)` (your own `<: AbstractFormSubmission` model, with more fields: `get_data(s)` gives its
+values), `process_form_submission(page, form)`, `render_landing_page(page, req, submission)`, `serve`,
+`get_landing_page_template`, `render_email(page, form)`, `get_submissions_list_view_class(page)` (a
+`SubmissionsListView(; paginate_by, default_ordering, ordering_csv, orderable_fields)`), and `form_builder(page)`.
+
+A field's form field comes from its builder (`FormBuilder`): `create_field(builder, Val(:singleline), field,
+options)` for each type of `FORM_FIELD_CHOICES` (singleline, multiline, email, number, url, checkbox, checkboxes,
+dropdown, multiselect, radio, date, datetime, hidden). A builder of your own (`struct MyBuilder <:
+AbstractFormBuilder; fields::Vector{Any}; end`, `JuangoCMS.form_builder(::ContactPage) = MyBuilder`) changes them or adds
+types (with a `field_type` field of more choices on your field model). A field's name is its `clean_name`, set from
+its label when it's first saved (`get_field_clean_name`: ASCII snake case, other characters escaped as Wagtail does;
+your field model can have its own method). The help text is escaped unless `WAGTAILFORMS_HELP_TEXT_ALLOW_HTML = true`.
+
+The editor's "Forms" page (`reverse_url("cmsadmin:forms_index")`, in the sidebar for those who may change some form
+page) lists the form pages, searched and filtered by type; each page's submissions are listed, filtered by date,
+ordered, downloaded as CSV or XLSX, and deleted. The hook `filter_form_submissions_for_user` (`(user, pages) -> pages`)
+narrows the pages whose submissions a user sees (`get_forms_for_user(user)`). The page editor refuses two fields with
+the same name; a page type with a check of its own adds a method of `page_form_clean(::Type{T}, form)` that calls
+`form_page_form_clean(T, form)`.
+
 ## Images
 
 ```julia

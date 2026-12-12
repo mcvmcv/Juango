@@ -229,14 +229,16 @@ function page_form(@nospecialize(T); data = nothing, files = nothing, instance =
     widgets = Dict{Symbol,Any}(p.field_name => p.widget for p in fps if p.widget !== nothing)
     names = unique!(Symbol[p.field_name for p in fps])
     ips = inline_panels(h)
+    pfc = PageFormClean(parent_page, T, Ref{Any}(nothing))
     if isempty(ips) && !any(f -> f.name in names, child_m2m_relations(T))
         form = Juango.ModelForm(T; data = data, files = files, instance = instance, fields = names, widgets = widgets,
-                                formfield_callback = cms_formfield, clean = PageFormClean(parent_page))
+                                formfield_callback = cms_formfield, clean = pfc)
     else
         cls = clusterform_factory(T; fields = names, widgets = widgets, formfield_callback = cms_formfield,
-                                  clean = PageFormClean(parent_page), formsets = inline_formset_options(T, ips))
+                                  clean = pfc, formsets = inline_formset_options(T, ips))
         form = cls(data; files = files, instance = instance)
     end
+    pfc.form[] = form
     pf = plain_form(form)
     for p in fps
         p.help_text === nothing || ((i = findfirst(x -> x.name === p.field_name, pf.fields)) === nothing || (pf.fields[i].help_text = p.help_text))
@@ -298,8 +300,19 @@ end
 "Validate a page form (with deferred validation for a draft's)."
 page_form_valid(form) = with_deferred_validation(() -> Juango.is_valid(form), is_deferred_form(form))
 
+"""
+    page_form_clean(T, form)
+
+A page type's own checks in its editor form, after the page form's (Wagtail's `base_form_class` with a `clean`): `form`
+is the whole form (a `ClusterForm` when the page has InlinePanels: its formsets are `form.formsets`, their rows not
+validated yet); add errors with `Juango.add_error!` (to `plain_form(form)` for the page's own fields). None by default.
+"""
+page_form_clean(@nospecialize(T), form) = nothing
+
 struct PageFormClean
     parent_page::Any
+    model::Any
+    form::Base.RefValue{Any}           # (the whole form, a ClusterForm's too, for page_form_clean)
 end
 function (c::PageFormClean)(form)
     cd = form.cleaned_data
@@ -316,6 +329,7 @@ function (c::PageFormClean)(form)
     end
     ex !== nothing && ex < timezone_now() && Juango.add_error!(form, :expire_at, gettext("Expiry date/time must be in the future."))
     haskey(cd, :first_published_at) && cd[:first_published_at] === nothing && delete!(cd, :first_published_at)
+    page_form_clean(c.model, something(c.form[], form))
     nothing
 end
 

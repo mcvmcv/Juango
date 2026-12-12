@@ -1,0 +1,30 @@
+{% if data_rows %}
+<form class="w-overflow-auto" action="{{ delete_url }}" method="get">
+  <input type="hidden" value="{{ next_url }}" name="next">
+  <table class="listing">
+    <thead>
+      <tr>
+        <th><input type="checkbox" data-select-all></th>
+        {% for heading in data_headings %}<th id="{{ heading.name }}" class="{% if heading.order %}ordered icon {% if heading.order == 'ascending' %}icon-arrow-up-after{% else %}icon-arrow-down-after{% endif %}{% endif %}">{% if heading.order %}<a href="?order_by={% if heading.order == 'ascending' %}-{% endif %}{{ heading.name }}">{{ heading.label }}</a>{% else %}{{ heading.label }}{% endif %}</th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in data_rows %}<tr>
+        <td><input type="checkbox" name="selected-submissions" class="select-submission" value="{{ row.model_id }}"></td>
+        {% for cell in row.fields %}<td>{{ cell }}</td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="nice-padding"><button class="button no">Delete selected submissions</button></div>
+</form>
+{% if page_obj.has_other_pages %}<nav class="pagination" aria-label="Pagination">
+  {% if prev_url %}<a href="{{ prev_url }}">Previous</a>{% endif %}
+  <span>Page {{ page_obj.number }} of {{ paginator.num_pages }}</span>
+  {% if next_page_url %}<a href="{{ next_page_url }}">Next</a>{% endif %}
+</nav>{% endif %}
+{% else %}
+<p>There have been no submissions of the '{{ form_page.title }}' form.</p>
+{% endif %}

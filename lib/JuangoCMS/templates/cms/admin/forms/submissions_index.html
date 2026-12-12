@@ -1,0 +1,16 @@
+{% extends "cms/admin/base.html" %}
+{% block page_title %}Form data <small>{{ subtitle }}</small>{% endblock %}
+{% block header_actions %}
+<form method="post" class="export">{% csrf_token %}
+  <button type="submit" class="button button-small button-secondary" formaction="{{ xlsx_url }}" data-w-action-url-value="{{ xlsx_url }}">Download XLSX</button>
+  <button type="submit" class="button button-small button-secondary" formaction="{{ csv_url }}" data-w-action-url-value="{{ csv_url }}">Download CSV</button>
+</form>
+{% endblock %}
+{% block content %}
+<form action="{{ request.path }}" method="get" class="submission-filters" data-results-target="#submission-results">
+  <label for="id_date_from">Submission date</label>
+  {{ date_form.date_from }} {{ date_form.date_to }}
+  <button type="submit" class="button button-small">Filter</button>
+</form>
+<div id="submission-results">{% include "cms/admin/forms/list_submissions.html" %}</div>
+{% endblock %}

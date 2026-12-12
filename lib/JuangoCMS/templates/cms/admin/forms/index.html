@@ -1,0 +1,11 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<form action="{{ request.path }}" method="get" role="search" class="search-form forms-filters" data-results-target="#form-pages-results">
+  <input type="text" name="q" value="{{ query_string }}" placeholder="Search" aria-label="Search">
+  <fieldset><legend>Page type</legend>
+    {% for ct in content_types %}<label><input type="checkbox" name="content_type" value="{{ ct.id }}"{% if ct.checked %} checked{% endif %}> {{ ct.label }}</label>{% endfor %}
+  </fieldset>
+  <button type="submit" class="button button-small">Search</button>
+</form>
+<div id="form-pages-results">{% include "cms/admin/forms/index_results.html" %}</div>
+{% endblock %}

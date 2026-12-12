@@ -1,0 +1,10 @@
+{% extends "cms/admin/base.html" %}
+{% block page_title %}Delete form data <small>{{ page.title }}</small>{% endblock %}
+{% block content %}
+<p>{% if count == 1 %}Are you sure you want to delete this form submission?{% else %}Are you sure you want to delete these form submissions?{% endif %}</p>
+<form action="{% url 'cmsadmin:forms_delete_submissions' page_id=page.id %}?{{ query }}" method="POST">
+  {% csrf_token %}
+  <input type="hidden" value="{{ next_url }}" name="next">
+  <input type="submit" value="Delete" class="button serious">
+</form>
+{% endblock %}
