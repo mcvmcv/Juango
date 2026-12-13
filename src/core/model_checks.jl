@@ -132,7 +132,7 @@ end
 
 register_check!(tags = [:models]) do
     out = CheckMessage[]
-    for T in MODEL_LIST
+    for T in checked_models()
         model_in_use(T) || continue
         T <: AutoThrough && continue
         append!(out, model_check_issues(T))

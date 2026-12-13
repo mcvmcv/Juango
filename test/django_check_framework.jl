@@ -213,9 +213,23 @@ end
         end
         # (comma-separated tags, as Juango's check took them)
         @test occursin("(dcf.W001)", cc("--tag", "dcf_warn,dcf_deploy", "--deploy"))
+        # test_given_app (#411): check app_label ... runs the checks with those apps (Django's app_configs); the checks
+        # of models look at those apps' models only (checked_models, in_checked_apps)
+        cg_seen = Any[]
+        register_check!(() -> (push!(cg_seen, (Juango.CHECK_APP_LABELS[], Set(Juango.modelmeta(T).app for T in checked_models()))); CheckMessage[]);
+                        tags = [:dcf_apps])
+        cc("auth", "admin", "--tag", "dcf_apps")
+        @test cg_seen[end][1] == Set(["auth", "admin"]) && cg_seen[end][2] == Set(["auth", "admin"])
+        cc("--tag", "dcf_apps")                                                                          # test_simple_call
+        @test cg_seen[end][1] === nothing && "contenttypes" in cg_seen[end][2] && "sessions" in cg_seen[end][2]
+        @test isempty(run_checks(; tags = [:dcf_apps], app_labels = ["sessions"])) && cg_seen[end][2] == Set(["sessions"])
+        @test in_checked_apps(Juango.User) && Juango.CHECK_APP_LABELS[] === nothing
+        @test_throws "No installed app with label 'nosuchapp'." cc("nosuchapp")
+        # the other checks run as they always do
+        @test occursin("(dcf.W001)", cc("auth", "--tag", "dcf_warn"))
     finally
         resize!(Juango.CHECKS, n0)
     end
-    # not translated: test_given_app (Juango's checks aren't per app), test_database_system_checks, the
+    # not translated: test_database_system_checks, the
     # reserved names (CheckFrameworkReservedNamesTests: Juango's models have no check method), ChecksRunDuringTests
 end

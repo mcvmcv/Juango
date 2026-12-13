@@ -419,7 +419,7 @@ function page_search_fields_issues()
 end
 
 function register_search_checks!()
-    Juango.register_check!(() -> reduce(vcat, (search_field_issues(T) for T in get_indexed_models()); init = Juango.CheckMessage[]); tags = [:models])
+    Juango.register_check!(() -> reduce(vcat, (search_field_issues(T) for T in get_indexed_models() if Juango.in_checked_apps(T)); init = Juango.CheckMessage[]); tags = [:models])
     Juango.register_check!(() -> Juango.CheckMessage[m for (_, m) in page_search_fields_issues()]; tags = [:search])
     nothing
 end

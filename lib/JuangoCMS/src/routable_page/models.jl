@@ -220,7 +220,7 @@ function is_path_route(r::Juango.URLPattern)
 end
 
 register_routable_page_checks!() =
-    Juango.register_check!(() -> reduce(vcat, (routable_page_check_errors(T) for T in page_models() if is_routable_page_model(T)); init = Juango.CheckMessage[]);
+    Juango.register_check!(() -> reduce(vcat, (routable_page_check_errors(T) for T in page_models() if is_routable_page_model(T) && Juango.in_checked_apps(T)); init = Juango.CheckMessage[]);
                            tags = [:models])
 
 # --- template tags: {% load cms_routablepage_tags %} (Wagtail's wagtailroutablepage_tags) -----------------------------

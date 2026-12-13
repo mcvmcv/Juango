@@ -3119,7 +3119,8 @@ function check_dependencies()
 end
 
 "Every problem in the mounted admin sites' ModelAdmins (`manage.jl check`, tag `admin`)."
-admin_check_issues() = reduce(vcat, (check_admin(ma) for st in unique(vcat([site], CHECKED_SITES)) for ma in values(st.registry));
+admin_check_issues() = reduce(vcat, (check_admin(ma) for st in unique(vcat([site], CHECKED_SITES)) for ma in values(st.registry)
+                                       if Juango.in_checked_apps(ma.model));        # (check app_label: those apps' models' admins)
                               init = Juango.CheckMessage[])
 Juango.register_check!(() -> Juango.is_installed("admin") ? vcat(check_dependencies(), admin_check_issues()) : Juango.CheckMessage[]; tags = [:admin])
 

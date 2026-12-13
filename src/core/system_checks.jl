@@ -122,7 +122,8 @@ const CHECK_LEVELS = Dict(:debug => 10, :info => 20, :warning => 30, :error => 4
 tags_available(; deploy::Bool = false) = Set{Symbol}(t for (_, ts, dep) in CHECKS if deploy || !dep for t in ts)
 
 register_command!("check"; help = "Checks the entire Juango project for potential problems.", requires_system_checks = [],
-                  arguments = [arg("-t", "--tag"; action = :append, dest = :tags, help = "Run only checks labeled with given tag."),
+                  arguments = [arg("args"; nargs = "*", dest = :app_labels, help = "Run checks for these apps only (their models'): app_label ..."),
+                               arg("-t", "--tag"; action = :append, dest = :tags, help = "Run only checks labeled with given tag."),
                                arg("--list-tags"; action = :store_true, help = "List available tags."),
                                arg("--deploy"; action = :store_true, help = "Check deployment settings."),
                                arg("--fail-level"; default = "ERROR", choices = ["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"],
@@ -138,8 +139,15 @@ register_command!("check"; help = "Checks the entire Juango project for potentia
         bad = findfirst(t -> !(t in avail), tags)
         bad === nothing || throw(CommandError("There is no system check with the '$(tags[bad])' tag."))
     end
-    msgs = run_checks(; tags = tags, deploy = opts.deploy)
-    silenced = length(run_checks(; tags = tags, deploy = opts.deploy, include_silenced = true)) - length(msgs)
+    # (check app_label ...: the checks of models look at those apps only, as Django's app_configs)
+    labels = opts.app_labels === nothing || isempty(opts.app_labels) ? nothing : String[string(l) for l in opts.app_labels]
+    msgs = try
+        run_checks(; tags = tags, deploy = opts.deploy, app_labels = labels)
+    catch e
+        e isa ArgumentError && startswith(e.msg, "No installed app") && throw(CommandError(e.msg))
+        rethrow()
+    end
+    silenced = length(run_checks(; tags = tags, deploy = opts.deploy, include_silenced = true, app_labels = labels)) - length(msgs)
     fail = CHECK_LEVELS[Symbol(lowercase(opts.fail_level))]
     if any(m -> get(CHECK_LEVELS, m.level, 30) >= fail, msgs)
         # (as Django's SystemCheckError: the report as the command's error, exit status 1)

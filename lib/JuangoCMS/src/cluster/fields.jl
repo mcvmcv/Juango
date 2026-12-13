@@ -340,5 +340,5 @@ function parental_key_field_issues(f::Juango.Field)
                                        id = "modelcluster.E002", hint = "Either change it to a valid name or remove it"))
     out
 end
-register_cluster_checks!() = Juango.register_check!(() -> reduce(vcat, (parental_key_issues(T) for T in Juango.all_models()); init = Juango.CheckMessage[]);
+register_cluster_checks!() = Juango.register_check!(() -> reduce(vcat, (parental_key_issues(T) for T in Juango.all_models() if Juango.in_checked_apps(T)); init = Juango.CheckMessage[]);
                                                     tags = [:models])

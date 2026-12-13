@@ -353,7 +353,7 @@ end
 register_check!(() -> [CheckMessage(:error, m; id = "apps.E001") for m in app_issues()]; tags = [:apps])
 register_check!(tags = [:models]) do
     msgs = CheckMessage[]
-    for T in MODEL_LIST, f in modelmeta(T).fields
+    for T in checked_models(), f in modelmeta(T).fields
         f.kind === :fk || continue
         try
             related_model(f)
@@ -369,7 +369,7 @@ end
 const TEXT_FIELD_KINDS = (:char, :text, :email, :slug, :url, :citext)
 register_check!(tags = [:models]) do
     msgs = CheckMessage[]
-    for T in MODEL_LIST
+    for T in checked_models()
         pm = parentmodule(T)
         (pm === Juango || parentmodule(pm) === Juango) && continue
         for f in modelmeta(T).fields
@@ -391,8 +391,9 @@ register_check!(tags = [:migrations]) do
     end
     [CheckMessage(mode === :error ? :error : :warning, "$(w.migration), operation $(w.op): $(w.msg)"; id = w.id, hint = w.hint) for w in ws]
 end
-register_check!(() -> [CheckMessage(:warning, m; id = "auth.W020") for m in user_model_swap_issues()]; tags = [:models])
-register_check!(() -> [CheckMessage(l, m; id = id, hint = h) for (l, m, id, h) in auth_check_issues()]; tags = [:models])
+register_check!(() -> in_checked_apps(get_user_model()) ? [CheckMessage(:warning, m; id = "auth.W020") for m in user_model_swap_issues()] : CheckMessage[];
+                tags = [:models])
+register_check!(() -> [CheckMessage(l, m; id = id, hint = h) for (l, m, id, h) in auth_check_issues(checked_models())]; tags = [:models])
 register_check!(() -> [CheckMessage(l, m; id = id, hint = h) for (l, m, id, h) in cors_check_issues()])
 register_check!(deploy_checks; tags = [:security], deploy = true)
 
@@ -476,13 +477,14 @@ function remove_stale_contenttypes(; include_stale_apps::Bool = false, confirm =
     stale
 end
 
-# check [--deploy] [--tag TAG,...]: prints the problems and returns them (CheckMessages)
+# check [app_label ...] [--deploy] [--tag TAG,...]: prints the problems and returns them (CheckMessages)
 function cmd_check(args)
-    _, flags = parse_flags(args)
+    pos, flags = parse_flags(args)
     tags = haskey(flags, "tag") ? split(flags["tag"], ',') : nothing
     deploy = haskey(flags, "deploy")
-    msgs = run_checks(; tags = tags, deploy = deploy)
-    report_checks(msgs, length(run_checks(; tags = tags, deploy = deploy, include_silenced = true)) - length(msgs))
+    labels = isempty(pos) ? nothing : String[string(p) for p in pos]
+    msgs = run_checks(; tags = tags, deploy = deploy, app_labels = labels)
+    report_checks(msgs, length(run_checks(; tags = tags, deploy = deploy, include_silenced = true, app_labels = labels)) - length(msgs))
 end
 
 # migrate [app] [target] [--fake] [--sync] [--plan] [--check] [--prune] [--no-fake-initial] [--database NAME]
@@ -1020,7 +1022,7 @@ for (n, h, f) in (
     end),
     ("createcachetable", "Create the table for database caches (CACHES backend :db)", _ -> foreach(create_cache_table, keys(settings.CACHES))),
     ("sqlschema", "Print the SQL schema for all models", _ -> println(schema_sql())),
-    ("check", "Run the system checks: check [--deploy] [--tag security,models]", cmd_check),
+    ("check", "Run the system checks: check [app_label ...] [--deploy] [--tag security,models]", cmd_check),
     ("build", "Build a system image that starts fast: build [--output PATH] [--workload urls|tests|none] [--app] [--cpu-target native|generic;...] [--dry-run]", function (args)
         _, f = parse_flags(args)
         r = build(; output = get(f, "output", nothing), workload = Symbol(get(f, "workload", "urls")), dry_run = haskey(f, "dry-run"),

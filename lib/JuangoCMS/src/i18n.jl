@@ -376,7 +376,7 @@ function translatable_check_errors(@nospecialize(T))
     end
     out
 end
-register_translatable_checks!() = Juango.register_check!(() -> reduce(vcat, (translatable_check_errors(T) for T in all_models()); init = Juango.CheckMessage[]);
+register_translatable_checks!() = Juango.register_check!(() -> reduce(vcat, (translatable_check_errors(T) for T in all_models() if Juango.in_checked_apps(T)); init = Juango.CheckMessage[]);
                                                          tags = [:models])
 
 # --- copying for translation (Wagtail's CopyForTranslationAction and CopyPageForTranslationAction) ------------------
