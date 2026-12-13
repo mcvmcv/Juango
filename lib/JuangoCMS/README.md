@@ -681,7 +681,7 @@ end
     Meta(app_label = "blog")
 end
 register_setting(SocialMediaSettings; icon = "site")   # from your app's ready (the registry isn't precompiled)
-register_setting(SiteBanner; order = 10, name = "banner")
+register_setting(SiteBanner; order = 10, name = "banner")   # or SiteBanner |> register_setting(order = 10, name = "banner")
 
 s = for_request(SocialMediaSettings, req)    # the request's site's (kept on the request), made if there's none yet
 for_site(SocialMediaSettings, site); load_setting(SiteBanner)     # load_setting(SiteBanner, req) keeps it on the request
@@ -698,10 +698,11 @@ The editor's sidebar has a "Settings" menu with each registered setting its user
 its panels: `JuangoCMS.model_panels(::Type{SocialMediaSettings}) = [...]`, or `JuangoCMS.edit_handler(::Type{T}) =
 TabbedInterface([...])`, else every editable field (`setting_edit_handler(T)` gives them; InlinePanels work for a
 setting with child objects). `FieldPanel(:secret; permission = "blog.can_edit_secret")` shows a field only to the users
-with that permission. A site setting's page has a switcher of the sites the user may edit. Changing a setting needs its
+with that permission (an InlinePanel's child panels too, the child model's `model_panels` included). A site setting's page has a switcher of the sites the user may edit. Changing a setting needs its
 `change_<model>` permission: for a site setting, either the model permission (every site) or a group's permission on
 one site, `grant_site_permission!(group, site, "change"; model = SocialMediaSettings)` (Wagtail's `GroupSitePermission`,
-asked through `SitePermissionPolicy`). The hooks `before_edit_setting` and `after_edit_setting` get `(req, setting)`,
+in the cms app as Wagtail's: its migration 0019, and the settings app's 0002 moves an older install's rows there; asked
+through `SitePermissionPolicy`). The hooks `before_edit_setting` and `after_edit_setting` get `(req, setting)`,
 and `register_permissions` lists the settings' permissions. Previews of settings, and the group views that give site
 permissions, aren't there yet.
 

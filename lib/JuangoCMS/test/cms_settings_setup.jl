@@ -119,20 +119,39 @@ register_setting(STG.ClusterSiteSetting)
 const ST_APPS = vcat(collect(Juango.settings.INSTALLED_APPS), ["taggit", "cms", "cmssettings"])
 
 @testset "cmssettings migrations" begin
-    override_settings(; INSTALLED_APPS = ST_APPS) do
+    # (in a block with the fixture: a site for 0002's row)
+    cms_block() do; override_settings(; INSTALLED_APPS = ST_APPS) do
+        redirect_stdout(devnull) do
+            call_command("migrate", "cmssettings", "0001")
+        end
+        @test Juango.table_exists(Juango.backend(), "cmssettings_groupsitepermission")
+        # (0002: the rows moved to the cms app's table, cms 0019's, and the table dropped)
+        group, site = create(Juango.Group; name = "cmstest st migration"), first(objects(JuangoCMS.Site))
+        perm = first(objects(Juango.Permission))
+        Juango.execute("INSERT INTO cmssettings_groupsitepermission (group_id, site_id, permission_id) VALUES (?, ?, ?)",
+                       Any[group.id, site.id, perm.id])
         redirect_stdout(devnull) do
             call_command("migrate", "cmssettings")
         end
+        @test !Juango.table_exists(Juango.backend(), "cmssettings_groupsitepermission")
+        @test exists(filter(objects(GroupSitePermission); group_id = group.id, permission_id = perm.id))
+        @test Juango.modelmeta(GroupSitePermission).app == "cms"
+        # (reversed: the table again, with the rows)
+        redirect_stdout(devnull) do
+            call_command("migrate", "cmssettings", "0001")
+        end
         @test Juango.table_exists(Juango.backend(), "cmssettings_groupsitepermission")
+        @test Int(only(Juango.execute("SELECT group_id FROM cmssettings_groupsitepermission"))[:group_id]) == group.id
         redirect_stdout(devnull) do
             call_command("migrate", "cmssettings", "zero")
         end
         @test !Juango.table_exists(Juango.backend(), "cmssettings_groupsitepermission")
-    end
+        delete!(objects(GroupSitePermission))
+    end; end
 end
 
 redirect_stdout(devnull) do
-    ms = Any[ST_MODELS..., GroupSitePermission]
+    ms = Any[ST_MODELS...]                 # (GroupSitePermission: the cms app's, made in cms_setup.jl)
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 override_settings(; INSTALLED_APPS = ST_APPS) do

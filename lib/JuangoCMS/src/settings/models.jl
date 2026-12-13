@@ -41,13 +41,14 @@ Base.show(io::IO, s::BaseGenericSetting) = print(io, modelmeta(typeof(s)).verbos
 
 """
 A group's permission (a site setting's `change_<model>`) on one site (Wagtail's `GroupSitePermission`): its users may
-edit that site's setting.
+edit that site's setting. In the cms app, as Wagtail's (wagtailcore): the cms migration 0019 makes its table, the settings
+app's 0002 moves that app's old table's rows there.
 """
 @model struct GroupSitePermission
     group = ForeignKey(Juango.Group; on_delete = :CASCADE, related_name = :site_permissions, verbose_name = "group")
     site = ForeignKey(Site; on_delete = :CASCADE, related_name = :group_permissions, verbose_name = "site")
     permission = ForeignKey(Juango.Permission; on_delete = :CASCADE, verbose_name = "permission")
-    Meta(table = "cmssettings_groupsitepermission", app_label = "cmssettings", verbose_name = "group site permission",
+    Meta(table = "cms_groupsitepermission", app_label = "cms", verbose_name = "group site permission",
          verbose_name_plural = "group site permissions", unique_together = [(:group, :site, :permission)])
 end
 Base.show(io::IO, g::GroupSitePermission) =
@@ -185,6 +186,20 @@ function register_setting(@nospecialize(T); icon = "cog", kw...)
     register_hook!(SettingPermissionsHook(T), "register_permissions")
     T
 end
+"""
+    register_setting(; icon = "cog", name, order, classname) -> registrar
+
+Wagtail's `@register_setting(icon=...)`, the decorator with options: a function that registers the setting model it's
+given with these options and returns it, `register_setting(icon = "tag")(SocialMediaSettings)` or
+`SocialMediaSettings |> register_setting(icon = "tag")`.
+"""
+register_setting(; kw...) = SettingRegistrar(Dict{Symbol,Any}(kw))
+"`register_setting(; kw...)`'s registrar: called with a setting model, registers it with the options."
+struct SettingRegistrar
+    options::Dict{Symbol,Any}
+end
+(r::SettingRegistrar)(@nospecialize(T)) = register_setting(T; r.options...)
+
 "Forget a registered setting model (its menu item and hooks too)."
 function unregister_setting(@nospecialize(T))
     haskey(SETTING_ENTRIES, T) || return nothing

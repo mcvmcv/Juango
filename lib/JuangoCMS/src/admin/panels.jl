@@ -106,7 +106,12 @@ struct InlinePanel <: Panel
     max_num::Union{Nothing,Int}
     classname::String
     help_text::Union{Nothing,String}
+    # (bound to an editor's user, `Some(user)`, when its child panels are the child model's: they're filtered for the
+    # user when they're read, by `inline_child_panels`; nothing when unbound)
+    for_user::Union{Nothing,Some}
 end
+InlinePanel(rn, panels, heading, label, min_num, max_num, classname, help_text) =
+    InlinePanel(rn, panels, heading, label, min_num, max_num, classname, help_text, nothing)
 function InlinePanel(relation_name; panels = nothing, heading = "", label = "", min_num = nothing, max_num = nothing,
                      classname = "", help_text = nothing)
     rn = Symbol(relation_name)
@@ -176,7 +181,10 @@ function panel_for_user(p::PanelGroup, user)
     isempty(children) && !isempty(p.children) && return nothing
     PanelGroup(p.kind, children, p.heading, p.classname, p.help_text, p.permission)
 end
-panel_for_user(p::InlinePanel, user) = p.panels === nothing ? p :
+# (an InlinePanel's child panels from the child model's `model_panels` are filtered when they're read: the panel only
+# keeps the user)
+panel_for_user(p::InlinePanel, user) = p.panels === nothing ?
+    InlinePanel(p.relation_name, nothing, p.heading, p.label, p.min_num, p.max_num, p.classname, p.help_text, Some(user)) :
     InlinePanel(p.relation_name, Panel[c for c in (panel_for_user(c, user) for c in p.panels) if c !== nothing], p.heading, p.label,
                 p.min_num, p.max_num, p.classname, p.help_text)
 panel_for_user(p::Panel, user) = p
@@ -203,11 +211,19 @@ function inline_relation(@nospecialize(T), p::InlinePanel)
     end
     throw(ArgumentError("InlinePanel(:$(p.relation_name)): $(nameof(T)) has no child relation (ParentalKey) named '$(p.relation_name)'"))
 end
-"The child's panels of an InlinePanel: its own, else the child model's `model_panels`, else its editable fields but the ParentalKey."
+"""
+The child's panels of an InlinePanel: its own, else the child model's `model_panels` (as the panel's user sees them, when
+it's bound to one: `panel_for_user`), else its editable fields but the ParentalKey.
+"""
 function inline_child_panels(p::InlinePanel, r::ChildRelation)
     p.panels === nothing || return p.panels
     mp = model_panels(r.model)
-    mp === nothing || return Panel[model_as_panel(r.model, x) for x in mp]
+    if mp !== nothing
+        ps = Panel[model_as_panel(r.model, x) for x in mp]
+        p.for_user === nothing && return ps
+        user = something(p.for_user)
+        return Panel[c for c in (panel_for_user(c, user) for c in ps) if c !== nothing]
+    end
     C = r.model
     names = Symbol[f.name for f in all_fields(C) if f.editable && !f.primary_key && f.name !== r.field.name &&
                                                    !(f.kind === :o2o && f.name === parent_accessor(C))]
