@@ -1,0 +1,1 @@
+{{ editor_name|safe }} has updated comments on "{{ title|safe }}"

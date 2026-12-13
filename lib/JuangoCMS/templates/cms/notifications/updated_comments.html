@@ -1,0 +1,14 @@
+{% extends "cms/notifications/base.html" %}
+{% block content %}
+    <p>{{ editor_name }} has updated comments on "{{ title }}".</p>
+    {% if new_comments %}<h3>New comments</h3>
+    <ul>{% for comment in new_comments %}<li>{{ comment.text }}</li>{% endfor %}</ul>{% endif %}
+    {% if resolved_comments %}<h3>Resolved comments</h3>
+    <ul>{% for comment in resolved_comments %}<li>{{ comment.text }}</li>{% endfor %}</ul>{% endif %}
+    {% if deleted_comments %}<h3>Deleted comments</h3>
+    <ul>{% for comment in deleted_comments %}<li>{{ comment.text }}</li>{% endfor %}</ul>{% endif %}
+    {% if replied_comments %}<h3>New replies</h3>
+    <ul>{% for thread in replied_comments %}<li>New replies to: {{ thread.comment.text }}
+        <ul>{% for reply in thread.replies %}<li>{{ reply.text }}</li>{% endfor %}</ul></li>{% endfor %}</ul>{% endif %}
+    <p>You can edit the page here: <a href="{{ edit_url }}">{{ edit_url }}</a></p>
+{% endblock %}

@@ -1,4 +1,4 @@
-<form method="post" action="{{ request.path }}{% if next %}?next={{ next|urlencode }}{% endif %}" novalidate{% if multipart %} enctype="multipart/form-data"{% endif %} id="page-edit-form"{% if preview_enabled %} data-preview-url="{{ preview_url }}"{% endif %} data-edit-form data-controller="w-unsaved{% if autosave_enabled %} w-autosave{% endif %}" data-action="w-unsaved#submit{% if autosave_enabled %} w-unsaved:add->w-autosave#save:prevent w-autosave:success->w-unsaved#clear{% endif %}"{% if autosave_enabled %} data-w-autosave-interval-value="{{ autosave_interval }}"{% endif %}>
+<form method="post" action="{{ request.path }}{% if next %}?next={{ next|urlencode }}{% endif %}" novalidate{% if multipart %} enctype="multipart/form-data"{% endif %} id="page-edit-form"{% if preview_enabled %} data-preview-url="{{ preview_url }}"{% endif %} data-edit-form data-controller="w-unsaved{% if autosave_enabled %} w-autosave{% endif %} w-init" data-w-init-event-value="{% if comments_enabled %}w-comments:init{% endif %}" data-action="w-unsaved#submit{% if autosave_enabled %} w-unsaved:add->w-autosave#save:prevent w-autosave:success->w-unsaved#clear{% endif %}"{% if autosave_enabled %} data-w-autosave-interval-value="{{ autosave_interval }}"{% endif %}>
   {% csrf_token %}
   {% if loaded_revision_id %}{% include "cms/admin/includes/loaded_revision_inputs.html" %}{% endif %}
   {% if autosave_enabled %}<input type="hidden" name="overwrite_revision_id" value="">{% endif %}
@@ -6,16 +6,19 @@
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
   {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
   {{ panels }}
+  {% if comments_panel %}{{ comments_panel }}{% endif %}
   <div class="footer-actions">
     {% if locked_for_user %}<span class="help">This page is locked{% if locked_by %} by {{ locked_by }}{% endif %}: it can't be saved.</span>{% else %}
     <button type="submit" class="button" name="action-save" value="save">{% if revision %}Replace current draft{% else %}Save draft{% endif %}</button>
     {% if can_publish %}<button type="submit" class="button" name="action-publish" value="action-publish"{% if publishing_will_cancel_workflow %} data-workflow-cancel-confirm{% endif %}>{% if revision %}Publish this version{% else %}Publish{% endif %}</button>{% endif %}
+    {% if not revision %}{# (the revert view has no workflow actions: Wagtail's action menu for revisions_revert) #}
     {% for a in workflow_actions %}<button type="submit" class="button workflow-action" name="action-workflow-action" value="{{ a.name }}" data-workflow-action-name="{{ a.name }}" data-workflow-task-state-id="{{ a.task_state_id }}" data-workflow-action-url="{{ a.url }}" data-workflow-action-modal="{% if a.modal %}true{% endif %}">{{ a.label }}</button>{% endfor %}
     {% if workflow_actions %}<input type="hidden" name="workflow-action-name" value=""><input type="hidden" name="workflow-task-state-id" value="{{ current_task_state.id }}">{% endif %}
-    {% if can_submit_for_moderation %}<button type="submit" class="button" name="action-submit" value="True">{{ submit_label }}</button>{% endif %}
+    {% if can_submit_for_moderation %}<button type="submit" name="action-submit" value="{{ submit_label }}" class="button">{{ submit_label }}</button>{% endif %}
     {% if can_restart_workflow %}<button type="submit" class="button button-secondary" name="action-restart-workflow" value="True">Restart workflow</button>{% endif %}
     {% endif %}
-    {% if can_cancel_workflow %}<button type="submit" class="button button-secondary" name="action-cancel-workflow" value="True">Cancel workflow</button>{% endif %}
+    {% endif %}
+    {% if can_cancel_workflow and not revision %}<button type="submit" class="button button-secondary" name="action-cancel-workflow" value="True">Cancel workflow</button>{% endif %}
     {% if autosave_enabled %}<span id="w-autosave-indicator" class="help" aria-live="polite"></span>{% endif %}
   </div>
 </form>

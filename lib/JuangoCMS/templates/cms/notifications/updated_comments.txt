@@ -1,0 +1,18 @@
+{% extends "cms/notifications/base.txt" %}
+{% block content %}{{ editor_name|safe }} has updated comments on "{{ title|safe }}".{% if new_comments %}
+
+New comments:{% for comment in new_comments %}
+ - "{{ comment.text|safe }}"{% endfor %}{% endif %}{% if resolved_comments %}
+
+Resolved comments:{% for comment in resolved_comments %}
+ - "{{ comment.text|safe }}"{% endfor %}{% endif %}{% if deleted_comments %}
+
+Deleted comments:{% for comment in deleted_comments %}
+ - "{{ comment.text|safe }}"{% endfor %}{% endif %}{% if replied_comments %}
+
+New replies:{% for thread in replied_comments %}
+
+  New replies to: "{{ thread.comment.text|safe }}"{% for reply in thread.replies %}
+   - "{{ reply.text|safe }}"{% endfor %}{% endfor %}{% endif %}
+
+You can edit the page here: {{ edit_url|safe }}{% endblock %}

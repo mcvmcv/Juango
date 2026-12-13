@@ -274,6 +274,7 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
                                                                  "cms_collectionviewrestriction", "cms_collectionviewrestriction_groups"])
         @test Juango.table_exists(Juango.backend(), "cms_pagelogentry") && Juango.table_exists(Juango.backend(), "cms_modellogentry")
         @test Juango.table_exists(Juango.backend(), "cms_referenceindex")
+        @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_comment", "cms_commentreply", "cms_pagesubscription"])   # (0014_comments)
         # (the workflows' tables, and the default workflow on the root, with the Moderators group if it wasn't there)
         @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_workflow", "cms_task", "cms_groupapprovaltask", "cms_workflowtask",
                                                                  "cms_workflowpage", "cms_workflowcontenttype", "cms_workflowstate", "cms_taskstate"])
@@ -326,6 +327,7 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test !Juango.table_exists(Juango.backend(), "cms_locale") && !Juango.table_exists(Juango.backend(), "cms_referenceindex")
         @test !Juango.table_exists(Juango.backend(), "cms_pagelogentry") && !Juango.table_exists(Juango.backend(), "cms_modellogentry")
         @test !Juango.table_exists(Juango.backend(), "cms_workflow") && !Juango.table_exists(Juango.backend(), "cms_taskstate")
+        @test !Juango.table_exists(Juango.backend(), "cms_comment") && !Juango.table_exists(Juango.backend(), "cms_pagesubscription")
         # (the migrations' groups, which their reversal keeps: in SQL, their page and collection permissions' tables are gone)
         for g in ("Moderators", "Editors")
             Juango.execute("DELETE FROM " * Juango.qname("auth_group_permissions") * " WHERE " * Juango.qname("group_id") * " IN (SELECT " *
@@ -340,7 +342,8 @@ redirect_stdout(devnull) do
     ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Document, Revision, Locale, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission,
              PageViewRestriction, Juango.through(PageViewRestriction, :groups), CollectionViewRestriction,
              Juango.through(CollectionViewRestriction, :groups), ModelLogEntry, PageLogEntry, Workflow, CMSTask, GroupApprovalTask, Juango.through(GroupApprovalTask, :groups), WorkflowTask,
-             WorkflowPage, WorkflowContentType, WorkflowState, TaskState, ReferenceIndex, CMS_TYPES..., CMS_CHILD_MODELS...]
+             WorkflowPage, WorkflowContentType, WorkflowState, TaskState, ReferenceIndex, Comment, CommentReply, PageSubscription,
+             CMS_TYPES..., CMS_CHILD_MODELS...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 # (the tables were made from the models: the cms migrations are recorded as applied, so a later migrate() in this

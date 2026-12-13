@@ -196,11 +196,27 @@ function create_view(req::Request; app, model, parent_page_id)
     nxt = next_url(req)
     if req.method == "POST"
         action = action_of(req, can_publish_subpage(pp))
-        form = page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent, deferred = action == "save")
+        # (submitting it for moderation, to its parent's workflow: Wagtail's CreateView `submit_action`, workflows.jl)
+        submit = action != "publish" && page_create_submits(req, parent)
+        form = page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent, deferred = action == "save" && !submit)
         if page_form_valid(form)
             page = save!(form; commit = false)
+            if submit
+                page.live = false
+                page = add_child!(parent, page)
+                set_default_privacy_setting!(page, req)
+                save_revision!(page; user = req.user, log_action = true)
+                start_workflow!(get_workflow(page), page, req.user)
+                save_comment_subscription!(form, page, req.user)
+                Juango.Messages.success!(req, fmt("Page '%(page_title)s' created and submitted for moderation.", (page_title = admin_display_title(page),));
+                                         fail_silently = true)
+                r = run_hook("after_create_page", req, page)
+                r === nothing || return r
+                return redirect_to(something(nxt, explore_url_of_parent(page)))
+            end
             if action == "publish"
                 page = add_child!(parent, page)
+                save_comment_subscription!(form, page, req.user)    # (admin/comments.jl)
                 set_default_privacy_setting!(page, req)            # (privacy.jl)
                 rev = save_revision!(page; user = req.user, log_action = true)
                 r = run_hook("before_publish_page", req, page)
@@ -223,6 +239,7 @@ function create_view(req::Request; app, model, parent_page_id)
                 add_child!(parent, page)
             end
             set_default_privacy_setting!(page, req)
+            save_comment_subscription!(form, page, req.user)
             rev = save_revision!(page; user = req.user, log_action = true, clean = false)
             if wants_json(req)              # (autosave: autosave.jl)
                 r = run_hook("after_create_page", req, page)
@@ -237,11 +254,12 @@ function create_view(req::Request; app, model, parent_page_id)
         wants_json(req) && return json_error("validation_error", gettext("There are validation errors, click save to highlight them."))
         Juango.Messages.error!(req, gettext("The page could not be created due to validation errors."); fail_silently = true)
         return render_edit_form(req, "pages/create.html", form, T, page, parent; nxt, has_unsaved_changes = true,
-                                create_locale_extras(req, parent, T, page)...)
+                                create_locale_extras(req, parent, T, page)..., page_create_workflow_extras(parent)...)
     end
     send(init_new_page, T; page = page, parent = parent)
     form = page_form(T; instance = page, parent_page = parent)
-    render_edit_form(req, "pages/create.html", form, T, page, parent; nxt, create_locale_extras(req, parent, T, page)...)
+    render_edit_form(req, "pages/create.html", form, T, page, parent; nxt, create_locale_extras(req, parent, T, page)...,
+                     page_create_workflow_extras(parent)...)       # (workflows.jl)
 end
 
 "Sent when the editor starts a new page (Wagtail's `init_new_page`): `page` (not saved yet) and `parent`."
@@ -263,7 +281,7 @@ function render_edit_form(req, template, form, T, page, parent; nxt = nothing, h
                  page_class = T, page_type = verbose_type_name(T), next = nxt, can_publish = can_pub,
                  panels = SafeString(render_panel(edit_handler(T), form; instance = page)),
                  has_unsaved_changes = has_unsaved_changes, breadcrumbs = breadcrumbs(req, parent),
-                 multipart = form_has_files(form), page_usage_context(page)..., kw...)
+                 multipart = form_has_files(form), page_usage_context(page)..., comments_context(req, form, T)..., kw...)     # (comments: admin/comments.jl)
 end
 "The status side panel's usage (Wagtail's): \"Referenced N times\", linking to the page's usage view (nothing for a new page)."
 function page_usage_context(page)
@@ -292,6 +310,7 @@ function edit_view(req::Request; page_id, revision = nothing)
         return render_edit_form(req, "pages/edit_alias.html", page_form(T; instance = real, parent_page = parent), T, real, parent;
                                 nxt = next_url(req), locked_for_user = page_locked(perms), edit_extras(req, real, perms)...)
     end
+    page_subscription!(real, req.user)                     # (admin/comments.jl)
     page = revision === nothing ? latest_revision_as_object(real) : revision_object(revision)
     locked = page_locked(perms)
     nxt = next_url(req)
@@ -327,9 +346,11 @@ function edit_view(req::Request; page_id, revision = nothing)
         action = action_of(req, can_publish(perms))
         form = page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent, deferred = action == "save" && wf.name === nothing)
         valid = page_form_valid(form)
+        has_changes = valid && Juango.has_changed(form)     # (Wagtail's has_content_changes: comments are logged then)
         if valid && wf.name !== nothing
             page = save!(form; commit = !real.live)
-            return page_workflow_action!(req, real, page, form, wf, revision, nxt)
+            save_comment_subscription!(form, page, req.user)
+            return page_workflow_action!(req, real, page, form, wf, revision, nxt; has_changes)
         elseif valid
             # (a page that isn't live is saved itself too, as Wagtail's: the live one only by publishing)
             # (overwriting the revision an earlier autosave made, if the form says so: autosave.jl)
@@ -337,6 +358,7 @@ function edit_view(req::Request; page_id, revision = nothing)
                 atomic() do
                     ow = overwrite_revision_of(req, real)
                     p = save!(form; commit = !real.live)
+                    save_comment_subscription!(form, p, req.user)
                     (p, save_revision!(p; user = req.user, log_action = true, clean = action == "publish", previous_revision = revision,
                                        overwrite_revision = ow))
                 end
@@ -353,6 +375,7 @@ function edit_view(req::Request; page_id, revision = nothing)
                 r = run_hook("before_publish_page", req, page)
                 r === nothing || return r
                 publish!(rev; user = req.user, previous_revision = prev)
+                process_comment_changes!(req, page, form, rev, has_changes)
                 page = admin_page(page.id)
                 r = run_hook("after_publish_page", req, page)
                 r === nothing || return r
@@ -368,6 +391,7 @@ function edit_view(req::Request; page_id, revision = nothing)
                 r === nothing || return r
                 return redirect_to(something(nxt, explore_url_of_parent(page)))
             end
+            process_comment_changes!(req, page, form, rev, has_changes)
             if wants_json(req)
                 r = run_hook("after_edit_page", req, page)
                 is_json_response(r) && return r

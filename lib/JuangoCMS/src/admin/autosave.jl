@@ -68,8 +68,6 @@ function autosave_revision_json!(d, rev)
     d["revision_created_at"] = revision_created_at_iso(fresh)
     d
 end
-"The editor's comments as the JSON responses give them (Wagtail's `serialize_comments`): none until there are comments."
-editor_comments_json(req, @nospecialize(page)) = Dict{String,Any}("comments" => Any[], "user" => string(req.user.pk), "authors" => Dict{String,Any}())
 
 """
 The fields of a saved form the editor should update (Wagtail's `get_field_updates_for_resave`): the new child objects' ids
@@ -116,7 +114,7 @@ end
 "The page editor's JSON after a save (Wagtail's create and edit views' JSON responses)."
 function page_json_success(req, @nospecialize(page), form, rev; creating::Bool, nxt = nothing)
     d = Dict{String,Any}("success" => true, "pk" => page.pk, "field_updates" => form_field_updates(form),
-                         "comments" => editor_comments_json(req, page))
+                         "comments" => serialize_comments(form, req.user))       # (admin/comments.jl)
     autosave_revision_json!(d, rev)
     edit = admin_url("edit"; page_id = page.id)
     if creating

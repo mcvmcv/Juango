@@ -113,8 +113,8 @@ content_panels(@nospecialize(T)) = Panel[TitleFieldPanel(:title); Panel[FieldPan
 promote_panels(@nospecialize(T)) = Panel[
     MultiFieldPanel([FieldPanel(:slug), FieldPanel(:seo_title), FieldPanel(:search_description)]; heading = gettext("For search engines")),
     MultiFieldPanel([FieldPanel(:show_in_menus)]; heading = gettext("For site menus"))]
-"`settings_panels(T)`: the Settings tab's panels: scheduled publishing."
-settings_panels(@nospecialize(T)) = Panel[PublishingPanel()]
+"`settings_panels(T)`: the Settings tab's panels: scheduled publishing, and the comments (`CommentPanel`, admin/comments.jl) unless WAGTAILADMIN_COMMENTS_ENABLED is false."
+settings_panels(@nospecialize(T)) = comments_enabled() ? Panel[PublishingPanel(), CommentPanel()] : Panel[PublishingPanel()]
 """
     model_panels(T) -> panels or nothing
 
@@ -216,7 +216,7 @@ end
 
 """
     page_form(T; data = nothing, files = nothing, instance = nothing, parent_page = nothing, deferred = false,
-              handler = edit_handler(T)) -> Form or ClusterForm
+              handler = edit_handler(T), for_user = <the editor's user>) -> Form or ClusterForm
 
 The editor's form for a page of type `T` (Wagtail's WagtailAdminPageForm): the fields of its panels, checking that the
 slug is free under `parent_page` and the scheduled dates make sense. `deferred` is a draft's save: the fields that allow
@@ -227,19 +227,28 @@ A page type whose panels have InlinePanels (or a ParentalManyToManyField) gets a
 own form, `cf.formsets` a formset for each InlinePanel (named by its relation; nested InlinePanels give the rows nested
 formsets, with no extra rows: the editor adds them). `save!(cf; commit = false)` leaves the children in memory on the
 page, for a revision. Other page types get a plain `Form`. `handler` is the panels the form is made for (the page type's
-`edit_handler` by default; Wagtail's `panel.bind_to_model(T).get_form_class()`).
+`edit_handler` by default; Wagtail's `panel.bind_to_model(T).get_form_class()`). Panels with a `CommentPanel` give a
+ClusterForm with the page's comments (`cf.formsets["comments"]`, checked for `for_user`: by default the user of the log
+context the editor's views run in) and the `comment_notifications` box (admin/comments.jl).
 """
 function page_form(@nospecialize(T); data = nothing, files = nothing, instance = nothing, parent_page = nothing, deferred::Bool = false,
-                   handler = nothing)
+                   handler = nothing, for_user = active_log_context().user)
     h = handler === nothing ? edit_handler(T) : handler
+    cmt = is_page_model(T) && has_comment_panel(h)            # (the comments: admin/comments.jl)
     fps = [p for p in field_panels(h) if !p.read_only]
     widgets = Dict{Symbol,Any}(p.field_name => p.widget for p in fps if p.widget !== nothing)
     names = unique!(Symbol[p.field_name for p in fps])
     ips = inline_panels(h)
     pfc = PageFormClean(parent_page, T, Ref{Any}(nothing))
-    if isempty(ips) && !any(f -> f.name in names, child_m2m_relations(T))
+    if isempty(ips) && !cmt && !any(f -> f.name in names, child_m2m_relations(T))
         form = Juango.ModelForm(T; data = data, files = files, instance = instance, fields = names, widgets = widgets,
                                 formfield_callback = cms_formfield, clean = pfc)
+    elseif cmt
+        cls = clusterform_factory(T; fields = names, widgets = widgets, formfield_callback = cms_formfield, clean = pfc,
+                                  formsets = inline_formset_options(T, ips), extra_fields = comment_notifications_fields())
+        form = cls(data; files = files, instance = instance,
+                   initial = Dict{Symbol,Any}(:comment_notifications => comment_notifications_initial(instance, for_user)))
+        add_comment_formset!(form, data, files, for_user)
     else
         cls = clusterform_factory(T; fields = names, widgets = widgets, formfield_callback = cms_formfield,
                                   clean = pfc, formsets = inline_formset_options(T, ips))

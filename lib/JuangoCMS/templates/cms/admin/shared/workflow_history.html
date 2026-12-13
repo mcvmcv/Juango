@@ -1,0 +1,15 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p><a href="{{ edit_url }}">Edit</a></p>
+{% if rows %}
+<table class="listing">
+  <thead><tr><th>Workflow</th><th>Status</th><th>Requested by</th><th>Started at</th></tr></thead>
+  <tbody>{% for row in rows %}<tr>
+    <td><a href="{{ row.url }}">{{ row.state.workflow.name }}</a></td>
+    <td><span class="status">{{ row.state.status_display }}</span></td>
+    <td>{{ row.state.requested_by }}</td>
+    <td>{{ row.state.created_at|date:"j M Y H:i" }}</td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>This {{ model_name }} hasn't been submitted for moderation yet</p>{% endif %}
+{% endblock %}

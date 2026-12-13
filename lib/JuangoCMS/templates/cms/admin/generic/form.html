@@ -9,8 +9,21 @@
     {% if draftstate_enabled %}<button type="submit" class="button">{% if revision %}Replace current draft{% else %}Save draft{% endif %}</button>
     {% if can_publish %}<button type="submit" class="button" name="action-publish" value="action-publish">{% if revision %}Publish this version{% else %}Publish{% endif %}</button>{% endif %}
     {% else %}<button type="submit" class="button">{% if revision %}Replace current revision{% else %}Save{% endif %}</button>{% endif %}
+    {% if not revision %}{# (the revert view has no workflow actions: Wagtail's action menu for revisions_revert) #}
+    {% for a in workflow_actions %}<button type="submit" class="button workflow-action" name="action-workflow-action" value="{{ a.name }}" data-workflow-action-name="{{ a.name }}" data-workflow-task-state-id="{{ a.task_state_id }}" data-workflow-action-url="{{ a.url }}" data-workflow-action-modal="{% if a.modal %}true{% endif %}">{{ a.label }}</button>{% endfor %}
+    {% if workflow_actions %}<input type="hidden" name="workflow-action-name" value=""><input type="hidden" name="workflow-task-state-id" value="{{ current_task_state.id }}">{% endif %}
+    {% if can_submit_for_moderation %}<button type="submit" name="action-submit" value="{{ submit_label }}" class="button">{{ submit_label }}</button>{% endif %}
+    {% if can_restart_workflow %}<button type="submit" class="button button-secondary" name="action-restart-workflow" value="True">Restart workflow</button>{% endif %}
     {% endif %}
+    {% endif %}
+    {% if can_cancel_workflow and not revision %}<button type="submit" class="button button-secondary" name="action-cancel-workflow" value="True">Cancel workflow</button>{% endif %}
+    {% if workflow_history_url %}<a class="button button-secondary" href="{{ workflow_history_url }}">Workflow history</a>{% endif %}
     {% if autosave_enabled %}<span id="w-autosave-indicator" class="help" aria-live="polite"></span>{% endif %}
   </div>
 </form>
+{% if workflow_actions %}<script>
+document.querySelectorAll("button.workflow-action").forEach(function (b) {
+  b.addEventListener("click", function () { b.form.querySelector("input[name=workflow-action-name]").value = b.value; });
+});
+</script>{% endif %}
 {% include "cms/admin/includes/autosave.html" %}

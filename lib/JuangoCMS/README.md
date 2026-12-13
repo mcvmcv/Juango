@@ -8,7 +8,7 @@ are Wagtail's own, ported (`test/cms_pages.jl`) and run on Wagtail's test fixtur
 Page bodies can be StreamFields made of blocks, or rich text, and there's an image library with
 renditions (`test/cms_blocks.jl` and `test/cms_images.jl` port Wagtail's tests for those). Editors work in
 a web interface of its own (`test/cms_admin.jl` and `test/cms_editor.jl`). Search is Wagtail's (see
-Search), and so are moderation workflows (see Workflows) and translations (see Translations). Still to come:
+Search), and so are moderation workflows (see Workflows), comments (see Comments) and translations (see Translations). Still to come:
 the rest of Wagtail's editor (#414).
 
 ```julia
@@ -272,7 +272,11 @@ Override `notification_enabled(user, notification)` for user preferences: there 
 notification is on. While a task is in progress, its `WorkflowLock` keeps everyone but its reviewers out of the editor.
 
 In the editor:
-- The page editor has "Submit to <workflow>", "Resubmit to <task>", "Restart workflow" and "Cancel workflow".
+- The page editor has "Submit to <workflow>", "Resubmit to <task>", "Restart workflow" and "Cancel workflow"; the
+  create view submits a new page to its parent's workflow. So has the snippet editor, for a workflow model's snippets
+  (submitting a new one to its model's workflow), with the snippets' own `workflow_action`, `collect_workflow_action_data`,
+  `confirm_workflow_cancellation`, `workflow_history`, `workflow_history_detail` and `workflow_preview` views. The revert
+  view (a revision loaded in the editor) has no workflow actions, as Wagtail's.
 - A reviewer gets the task's actions ("Approve", "Approve with comment", "Request changes"). These save the edit and act
   in one go, or go through `cmsadmin:workflow_action` / `:collect_workflow_action_data` (a comment form, JSON for a modal).
 - The side panel shows the lock and the workflow's progress, with `cmsadmin:workflow_history` and `:workflow_history_detail`.
@@ -283,8 +287,38 @@ In the editor:
   models' (`add_workflow`, `change_cmstask`, ...).
 - Reports > Workflows and Workflow tasks list the states the user may see.
 
-Not yet: the snippet editor's workflow actions (snippets in a workflow show its lock and status, but submitting is done in
-code), filters and exports on the workflow reports, the task chooser modal, and user notification preferences.
+Not yet: filters and exports on the workflow reports, the task chooser modal, and user notification preferences.
+
+## Comments
+
+Editors comment on a page's fields, as with Wagtail's comments (`src/comments.jl`, `src/admin/comments.jl`,
+`test/cms_comments.jl`). A `Comment` is a child object of its page (`page.wagtail_admin_comments`) with its `text`, its
+`contentpath` (a field, `"title"`, or a StreamField's block, `"body.<block id>.price"`), a `position` in the field, the
+revision it was made with, and `resolved_at`/`resolved_by`; `CommentReply`s answer it (`comment.replies`). A
+`PageSubscription` says whether a user is emailed about a page's comments.
+
+```julia
+c = create(Comment; page = page, user = u, text = "Is this right?", contentpath = "title")
+create(CommentReply; comment = c, user = other, text = "Yes")
+has_valid_contentpath(c, page); get_block_by_content_path(stream_block(T, :body), page.body, ["<block id>", "price"])
+log_comment!(c, "resolve"; user = u, revision = rev)       # wagtail.comments.resolve (and create, edit, delete, create_reply, ...)
+```
+
+A page type has comments when its panels have a `CommentPanel()`: the default `settings_panels` do, unless
+`WAGTAILADMIN_COMMENTS_ENABLED = false`. Its editor form then has the page's comments as a formset (`comments-TOTAL_FORMS`,
+`comments-0-text`, `-contentpath`, `-position`, `-resolved`, `-DELETE`, and `comments-0-replies-...`) and a
+`comment_notifications` box (the user's subscription: on for a page they create). Anyone who may edit the page may comment,
+reply, resolve and move a comment within its field; only the author may change or delete their comment or reply. A
+revision records the comments with their replies, but the database's are the current ones: loading or publishing a
+revision doesn't bring old ones back, deleting a revision moves its comments to the next one (or deletes them with the
+latest), and copies, aliases and translations don't take them. The edit view logs what changed (with the new revision)
+and emails the page's subscribers and the authors of the threads that were resolved or got replies (not about edits;
+`cms/notifications/updated_comments*`). The editor shows the comments in a panel of the form: who wrote each and on which
+field, the text, a "Resolved" box, replies, buttons to add a comment on one of the form's fields, reply and delete, and the
+notifications box; `#comments-data` is Wagtail's JSON of them, as the editor's JSON responses' `comments` are.
+
+Not yet: comments on rich text positions and on StreamField blocks from the panel (it adds comments on whole fields;
+others made in code show), FieldPanel's `disable_comments`, and user profiles' notification preference.
 
 ## Comparing revisions
 

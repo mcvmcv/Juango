@@ -381,14 +381,17 @@ function Juango.is_valid(cfs::ChildFormSet)
     ok
 end
 
-"Whether the form's data, or any of its formsets' rows', differs from its initial values."
+"Whether the form's data, or any of its formsets' rows', differs from its initial values (a saved row ticked for deletion too, as Django's DELETE in `changed_data`)."
 function Juango.has_changed(cf::ClusterForm)
     for cfs in values(cf.formsets), r in cluster_rows(cfs)
         has_changed(r) && return true
+        cluster_row_deleted(cfs, r) && return true
     end
     has_changed(cf.form)
 end
-Juango.has_changed(cfs::ChildFormSet) = cfs.formset.data !== nothing && any(has_changed, cluster_rows(cfs))
+cluster_row_deleted(cfs::ChildFormSet, r::ClusterForm) =
+    cfs.formset.data !== nothing && r.instance.pk !== nothing && Juango.marked_delete(cfs.formset, r.form)
+Juango.has_changed(cfs::ChildFormSet) = cfs.formset.data !== nothing && any(r -> has_changed(r) || cluster_row_deleted(cfs, r), cluster_rows(cfs))
 
 # --- saving --------------------------------------------------------------------------------------------------------
 

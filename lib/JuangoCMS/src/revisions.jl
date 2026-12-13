@@ -105,6 +105,7 @@ end
 Base.@nospecializeinfer function revision_clusters!(@nospecialize(obj::Model), content::AbstractDict)
     C = typeof(obj)
     for rel in child_relations(C)
+        rel.model === Comment && continue        # (the comments are the database's: comments.jl)
         list = get(content, string(rel.name), nothing)
         list isa AbstractVector || continue
         children = Any[]
@@ -161,6 +162,7 @@ function save_revision!(@nospecialize(page::Model); user = nothing, approved_go_
         isempty(errs) || throw(ValidationError(errs))
     end
     atomic() do
+        new_comments = save_new_comments!(page)          # (comments.jl)
         rev = if overwrite_revision !== nothing
             # (the revision overwritten must be the page's latest, and the user's: Wagtail's autosave)
             latest = first(values_list(filter(objects(Page); id = page.id), :latest_revision_id; flat = true))
@@ -185,6 +187,7 @@ function save_revision!(@nospecialize(page::Model); user = nothing, approved_go_
         fields = [:latest_revision_created_at, :draft_title, :latest_revision]
         changed && (page.has_unpublished_changes = true; push!(fields, :has_unpublished_changes))
         save_page!(page; clean = false, update_fields = fields)
+        commit_revision_comments!(page, new_comments, rev)
         log_revision_saved!(page, rev, user, changed, log_action, previous_revision, overwrite_revision)     # (audit_log.jl)
         rev
     end

@@ -614,7 +614,8 @@ Save a new or edited object as the editor does (Wagtail's CreateAction/EditActio
 draft-state object that's live keeps its row until it's published (a draft is a revision), a new one isn't live; an
 object with revisions gets one. Returns the object and the revision (or nothing).
 """
-function save_viewset_object!(vs::ModelViewSet, req, form, live_obj; publish::Bool, previous_revision = nothing, overwrite_revision = nothing)
+function save_viewset_object!(vs::ModelViewSet, req, form, live_obj; publish::Bool, previous_revision = nothing, overwrite_revision = nothing,
+                              clean::Bool = publish || !is_draftstate_model(vs.model))
     T = vs.model
     draft = is_draftstate_model(T)
     obj = if draft && live_obj !== nothing && live_obj.live === true
@@ -628,7 +629,7 @@ function save_viewset_object!(vs::ModelViewSet, req, form, live_obj; publish::Bo
     end
     rev = nothing
     changed = live_obj === nothing ? true : Juango.has_changed(form)
-    is_revision_model(T) && (rev = save_revision!(obj; user = req.user, clean = publish || !draft, changed = changed,
+    is_revision_model(T) && (rev = save_revision!(obj; user = req.user, clean = clean, changed = changed,
                                                   previous_revision = previous_revision, overwrite_revision = overwrite_revision))
     # (Wagtail's CreateAction/EditAction: the entry, then the publication's own; a revert logs itself, as save_revision's)
     if previous_revision === nothing
@@ -660,7 +661,9 @@ function viewset_form_context(vs::ModelViewSet, req, form, obj; creating::Bool, 
      action_url = creating ? viewset_url(vs, "add") * viewset_locale_query(vs, obj) : get(Dict{Symbol,Any}(kw), :revision, nothing) !== nothing ? req.path :   # (a revert posts to itself)
                   viewset_url(vs, "edit", obj), breadcrumbs = viewset_breadcrumbs(vs, creating ?
                   fmt("New: %(model_name)s", (; model_name = viewset_title_name(vs))) : latest_str(obj)),
-     has_schedule = show_schedule_publishing_toggle(plain_form(form)), kw...)
+     has_schedule = show_schedule_publishing_toggle(plain_form(form)),
+     viewset_workflow_context(vs, req, obj, creating, lock_ !== nothing && lock_.locked)...,       # (workflows.jl)
+     kw...)
 end
 
 function viewset_create_view(vs::ModelViewSet, req::Request; copy_from = nothing)
@@ -675,10 +678,18 @@ function viewset_create_view(vs::ModelViewSet, req::Request; copy_from = nothing
     if req.method == "POST"
         draft = is_draftstate_model(T)
         publish = draft && publishing_action(req) && vs_can(vs, req, "publish")
-        form = viewset_form(vs; data = req.POST, files = req.FILES, instance = instance, deferred = draft && !publish)
+        wf = viewset_workflow_post(vs, req, nothing)          # (submitting it: workflows.jl; publishing comes first)
+        publish && (wf = (; wf..., name = nothing))
+        form = viewset_form(vs; data = req.POST, files = req.FILES, instance = instance, deferred = draft && !publish && wf.name === nothing)
         if page_form_valid(form)
-            obj, rev = atomic(() -> save_viewset_object!(vs, req, form, nothing; publish = publish))
+            obj, rev = atomic(() -> save_viewset_object!(vs, req, form, nothing; publish = publish, clean = publish || !draft || wf.name !== nothing))
             obj = first(filter(objects(T); pk = obj.pk))
+            if wf.name !== nothing
+                viewset_workflow_action!(vs, req, obj, wf; creating = true)
+                r = run_vs_hook(vs, "after_create", req, obj)
+                r === nothing || return r
+                return redirect_to(viewset_url(vs, index_view_name(vs)))
+            end
             r = run_vs_hook(vs, "after_create", req, obj)
             if wants_json(req)
                 is_json_response(r) && return r
@@ -728,6 +739,25 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
         draft = is_draftstate_model(T)
         # (an autosave that would replace a newer revision: autosave.jl)
         wants_json(req) && is_revision_model(T) && revision_out_of_date(req, latest_revision_of(live_obj)) && return outdated_revision_error()
+        wf = viewset_workflow_post(vs, req, live_obj)          # (a workflow action: workflows.jl)
+        if wf.name == "cancel_workflow" && (locked_for_user(live_obj, req.user) || !page_form_valid(viewset_form(vs; data = req.POST, files = req.FILES, instance = obj)))
+            # (the submitter may cancel even when the object is locked for them, or the form invalid: Wagtail's form_invalid)
+            viewset_workflow_action!(vs, req, live_obj, wf)
+            form = viewset_form(vs; data = req.POST, files = req.FILES, instance = obj)
+            page_form_valid(form)
+            return render_admin(req, viewset_template(vs, "edit.html"), title;
+                                viewset_form_context(vs, req, form, obj; creating = false, has_unsaved_changes = true,
+                                                     viewset_edit_extras(vs, req, live_obj, revision)...)...)
+        end
+        if wf.unavailable && wf.name === nothing && !locked_for_user(live_obj, req.user)
+            msg = gettext("The workflow action could not be performed as the workflow state has changed.")
+            wants_json(req) && return json_error("workflow_action_unavailable", msg)
+            Juango.Messages.error!(req, msg; fail_silently = true)
+            form = viewset_form(vs; data = req.POST, files = req.FILES, instance = obj)
+            page_form_valid(form)
+            return render_admin(req, viewset_template(vs, "edit.html"), title;
+                                viewset_form_context(vs, req, form, obj; creating = false, has_unsaved_changes = true, extras...)...)
+        end
         if locked_for_user(live_obj, req.user)
             wants_json(req) && return json_error("locked", fmt("The %(model_name)s could not be saved as it is locked", (; model_name = viewset_model_name(vs))))
             Juango.Messages.error!(req, fmt("The %(model_name)s could not be saved as it is locked", (; model_name = viewset_model_name(vs))); fail_silently = true)
@@ -737,13 +767,15 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
                                 viewset_form_context(vs, req, form, obj; creating = false, has_unsaved_changes = true, extras...)...)
         end
         publish = draft && publishing_action(req) && vs_can(vs, req, "publish")
-        form = viewset_form(vs; data = req.POST, files = req.FILES, instance = obj, deferred = draft && !publish)
+        publish && (wf = (; wf..., name = nothing))           # (publishing comes first: Wagtail's action order)
+        form = viewset_form(vs; data = req.POST, files = req.FILES, instance = obj, deferred = draft && !publish && wf.name === nothing)
         if page_form_valid(form)
             # (overwriting the revision an earlier autosave made, if the form says so: autosave.jl)
             saved = try
                 atomic() do
                     ow = is_revision_model(T) ? overwrite_revision_of(req, live_obj) : nothing
-                    save_viewset_object!(vs, req, form, live_obj; publish = publish, previous_revision = revision, overwrite_revision = ow)
+                    save_viewset_object!(vs, req, form, live_obj; publish = publish, previous_revision = revision, overwrite_revision = ow,
+                                         clean = publish || !draft || wf.name !== nothing)
                 end
             catch e
                 e isa Juango.PermissionDenied || rethrow()
@@ -754,6 +786,13 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
             end
             saved, rev = saved
             fresh = first(filter(objects(T); pk = saved.pk))
+            if wf.name !== nothing
+                viewset_workflow_action!(vs, req, fresh, wf)
+                r = run_vs_hook(vs, "after_edit", req, fresh)
+                r === nothing || return r
+                # (cancelling stays in the editor; the others go back to the listing: Wagtail's get_success_url)
+                return redirect_to(wf.name == "cancel_workflow" ? viewset_url(vs, "edit", fresh) : viewset_url(vs, index_view_name(vs)))
+            end
             r = run_vs_hook(vs, "after_edit", req, fresh)
             if wants_json(req)
                 is_json_response(r) && return r
@@ -1032,5 +1071,6 @@ function viewset_patterns(vs::ModelViewSet)
               Juango.path("unlock/<str:pk>/", v(viewset_unlock_view); name = "unlock"))
     end
     snippet && push!(ps, Juango.path("history/<str:pk>/", v(snippet_history_view); name = "history"))
+    append!(ps, viewset_workflow_patterns(vs, v))       # (workflows.jl)
     ps
 end

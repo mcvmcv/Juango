@@ -177,6 +177,10 @@ export Workflow, CMSTask, GroupApprovalTask, WorkflowTask, WorkflowPage, Workflo
 include("richtext.jl")
 include("blocks.jl")
 include("streamfield.jl")
+include("comments.jl")
+# comments on pages (comments.jl: Wagtail's Comment, CommentReply and PageSubscription; the editor's: admin/comments.jl)
+export Comment, CommentReply, PageSubscription, COMMENTS_RELATION_NAME, log_comment!, get_block_by_content_path,
+    has_valid_contentpath, comments_enabled, CommentPanel, comment_formset, serialize_comments, show_comments_toggle
 include("images/rect.jl")
 include("images/operations.jl")
 include("images/svg.jl")
@@ -192,6 +196,7 @@ include("admin/policies.jl")
 include("admin/hooks.jl")
 include("admin/menu.jl")
 include("admin/panels.jl")
+include("admin/comments.jl")
 include("admin/views.jl")
 include("admin/explorer.jl")
 include("admin/i18n.jl")

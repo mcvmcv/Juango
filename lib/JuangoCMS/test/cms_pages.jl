@@ -337,7 +337,15 @@ end
         @test Set(values_list(get(objects(CT.EventPage); id = new.id).categories, :id; flat = true)) ==
               Set(values_list(get(objects(CT.EventPage); id = christmas.id).categories, :id; flat = true))
     end
-    # (test_copy_page_does_not_copy_comments: JuangoCMS has no comments)
+    cms_block() do
+        # test_copy_page_does_not_copy_comments
+        christmas_event = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
+        setproperty!(christmas_event, COMMENTS_RELATION_NAME, [Comment(; text = "test", user = christmas_event.owner, contentpath = "title")])
+        save!(christmas_event)
+        new_christmas_event = copy_page!(christmas_event; update_attrs = Dict(:title => "New christmas event", :slug => "new-christmas-event"))
+        @test count(getproperty(christmas_event, COMMENTS_RELATION_NAME)) == 1           # (Comments were removed from the original page)
+        @test !exists(getproperty(new_christmas_event, COMMENTS_RELATION_NAME))          # (Comments were copied)
+    end
     cms_block() do
         # test_copy_page_with_process_child_object_supplied
         calls = Any[]

@@ -423,7 +423,7 @@ function delete_page!(@nospecialize(page::Model); user = nothing)
 end
 
 "Fields never copied (Wagtail's `default_exclude_fields_in_copy`); a page type adds its own with `Meta(exclude_fields_in_copy = [...])`."
-const DEFAULT_EXCLUDE_FIELDS_IN_COPY = [:id, :depth, :numchild, :url_path, :path, :latest_revision]
+const DEFAULT_EXCLUDE_FIELDS_IN_COPY = [:id, :depth, :numchild, :url_path, :path, :latest_revision, :wagtail_admin_comments]
 
 """
     copy_page!(page; to = nothing, recursive = false, update_attrs = Dict(), exclude_fields = [], copy_revisions = true,

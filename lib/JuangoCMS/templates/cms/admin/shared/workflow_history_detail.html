@@ -1,13 +1,15 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
+{% if edit_url %}<p><a href="{{ edit_url }}">Edit</a> · <a href="{{ workflow_history_url }}">Workflow history</a></p>{% endif %}
 <p>{{ workflow_state.workflow.name }}: <span class="status">{{ workflow_state.status_display }}</span>. Requested by {{ workflow_state.requested_by }}, {{ workflow_state.created_at|date:"j M Y H:i" }}.</p>
 <table class="listing">
-  <thead><tr><th>Task</th><th>Status</th><th>Finished by</th><th>Finished at</th><th>Comment</th></tr></thead>
+  <thead><tr><th>Task</th><th>Status</th><th>Finished by</th><th>Finished at</th><th>Comment</th><th>Revision</th></tr></thead>
   <tbody>{% for row in rows %}{% for ts in row.task_states %}<tr>
     <td>{{ row.task.name }}</td><td><span class="status">{{ ts.status_display }}</span></td>
     <td>{% if ts.finished_by_id %}{{ ts.finished_by }}{% endif %}</td>
     <td>{% if ts.finished_at %}{{ ts.finished_at|date:"j M Y H:i" }}{% endif %}</td>
     <td>{{ ts.comment }}</td>
-  </tr>{% empty %}<tr><td>{{ row.task.name }}</td><td colspan="4">Not started</td></tr>{% endfor %}{% endfor %}</tbody>
+    <td>{% if ts.revision_id %}{{ ts.revision.object_str }}{% endif %}</td>
+  </tr>{% empty %}<tr><td>{{ row.task.name }}</td><td colspan="5">Not started</td></tr>{% endfor %}{% endfor %}</tbody>
 </table>
 {% endblock %}

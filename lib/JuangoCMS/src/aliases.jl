@@ -12,7 +12,7 @@
 # set to null), as Wagtail's.
 
 "The fields an alias doesn't take from its page (Wagtail's list in CreatePageAliasAction and update_aliases)."
-const ALIAS_EXCLUDE_FIELDS = [:id, :path, :depth, :numchild, :url_path]
+const ALIAS_EXCLUDE_FIELDS = [:id, :path, :depth, :numchild, :url_path, :wagtail_admin_comments]
 
 """
     create_alias!(page; recursive = false, parent = nothing, update_slug = nothing, update_locale = nothing, user = nothing,

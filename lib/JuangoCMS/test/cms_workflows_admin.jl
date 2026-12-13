@@ -3,7 +3,8 @@
 # wagtail/admin/tests/test_workflows.py, for pages. Wagtail's test classes are the testsets, their test methods comments;
 # each method runs in a block of its own. Left out, each noted where it would be: Wagtail's markup (breadcrumbs, Stimulus
 # controllers and data attributes, the status side panel's exact HTML: JuangoCMS's editor shows the same texts in its own
-# markup), the snippet editor's workflow actions (the snippets' classes: not built yet), user profiles' notification
+# markup), the snippet variants of the classes (BaseSnippetWorkflowTests: cms_snippets_workflows.jl has
+# wagtail/snippets/tests/test_workflows.py's), user profiles' notification
 # preferences (JuangoCMS has none: `notification_enabled` is always true), the admin's account page (the emails' "Edit your
 # notification preferences" link), the task chooser (Wagtail's modal for adding a task to a workflow),
 # ordering, search and pagination of the listings, and mock.patch.
@@ -571,6 +572,46 @@ end
 
 # --- the page editor's workflow actions -----------------------------------------------------------------------------------
 
+# --- wagtail/admin/tests/pages/test_create_page.py's workflow tests (TestPageCreation) -----------------------------------
+
+@testset "TestPageCreation workflows" begin
+    # (Wagtail's TestPageCreation: its fixture, the superuser logged in, the home page as `root_page`)
+    block(f; kw...) = wf_block(; fixture = true, kw...) do
+        c = Client(); cms_login(c)
+        f(c, get(objects(Page); id = 2), wf_url("add"; app = "cmstests", model = "simplepage", parent_page_id = 2))
+    end
+    # test_workflow_buttons_not_shown_when_workflow_disabled
+    block(; WAGTAIL_WORKFLOW_ENABLED = false) do c, root_page, add_url
+        r = get(c, add_url)
+        @test r.status == 200
+        @test !occursin("value=\"Submit to Moderators approval\"", wf_html(r))
+    end
+    # test_create_simplepage_post_submit
+    block() do c, root_page, add_url
+        wf_user("cm-moderator"; email = "moderator@email.com", superuser = true)     # (a moderator user for testing email)
+        r = post(c, add_url, Dict("title" => "New page!", "content" => "Some content", "slug" => "hello-world", "action-submit" => "Submit"))
+        page = specific(get(filter(objects(Page); path__startswith = root_page.path); slug = "hello-world"))
+        # Should be redirected to explorer
+        @test r.status == 302 && wf_location(r) == wf_url("explore"; parent_page_id = root_page.id)
+        @test page.title == "New page!"
+        @test page isa CT.SimplePage
+        @test page.live == false
+        @test page.first_published_at === nothing
+        # The page should now be in moderation
+        @test current_workflow_state(page).status == "in_progress"
+    end
+    # test_display_moderation_button_by_default (Wagtail's icon in the button left out)
+    block() do c, root_page, add_url
+        r = get(c, add_url)
+        @test occursin("<button type=\"submit\" name=\"action-submit\" value=\"Submit to Moderators approval\" class=\"button\">Submit to Moderators approval</button>", wf_html(r))
+    end
+    # test_hide_moderation_button
+    block(; WAGTAIL_WORKFLOW_ENABLED = false) do c, root_page, add_url
+        r = get(c, add_url)
+        @test !occursin("Submit to Moderators approval</button>", wf_html(r))
+    end
+end
+
 @testset "TestSubmitPageToWorkflow" begin
     block(f; kw...) = wf_page_workflow_block(; kw...) do t
         save_revision!(t.object)                     # (Ensure a revision exists)
@@ -689,7 +730,33 @@ end
         @test !occursin("Cancel workflow", h) && !occursin("Restart workflow", h)
         @test !occursin("Approve", h) && !occursin("Request changes", h)
     end
-    # test_workflow_action_menu_items_when_reverting: (the revisions' revert view has no workflow actions yet)
+    # test_workflow_action_menu_items_when_reverting (Wagtail's disabled save button: here the "is locked" note)
+    block() do t
+        old_revision = JuangoCMS.wf_latest_revision(wf_reload(t.object))
+        revert_url = wf_url("revisions_revert"; page_id = t.object.id, revision_id = old_revision.id)
+        none_of(h) = !occursin("Submit to test_workflow", h) && !occursin("Cancel workflow", h) && !occursin("Restart workflow", h) &&
+                     !occursin("Approve", h) && !occursin("Request changes", h)
+        # Initial view as the submitter, should only see save button
+        h = wf_html(get(t.c, revert_url))
+        @test occursin("Replace current draft", h) && none_of(h) && !occursin("This page is locked", h)
+        wf_post(t, "submit")                      # (submit for approval)
+        # After submit, as a submitter, should only see locked button
+        h = wf_html(get(t.c, revert_url))
+        @test !occursin("Replace current draft", h) && none_of(h) && occursin("This page is locked", h)
+        # After submit, as a moderator, should only see save button
+        wf_login!(t.c, t.moderator)
+        h = wf_html(get(t.c, revert_url))
+        @test occursin("Replace current draft", h) && none_of(h) && !occursin("This page is locked", h)
+        wf_reject(t)
+        # After reject, as a submitter, should only see save button
+        wf_login!(t.c, t.submitter)
+        h = wf_html(get(t.c, revert_url))
+        @test occursin("Replace current draft", h) && none_of(h) && !occursin("This page is locked", h)
+        # After cancel, as a submitter, should only see save button
+        wf_post(t, "cancel-workflow")
+        h = wf_html(get(t.c, revert_url))
+        @test occursin("Replace current draft", h) && none_of(h) && !occursin("This page is locked", h)
+    end
     # test_submit_sends_mail
     function sends_mail(t; base_url::Bool = true)
         wf_post(t, "submit")

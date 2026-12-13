@@ -14,7 +14,7 @@ wf_msg_error(req, s) = Juango.Messages.error!(req, s; fail_silently = true)
 # --- the page editor: which workflow action a POST asks for, and doing it -------------------------------------------------
 
 "The workflow state the page editor shows (Wagtail's EditView `workflow_state`): the current one, else the latest."
-editor_workflow_state(@nospecialize(obj)) =
+editor_workflow_state(@nospecialize(obj)) = obj.pk === nothing ? nothing :
     something(current_workflow_state(obj), Some(first(order_by(workflow_states(obj), "-created_at", "-id"))))
 
 """
@@ -79,12 +79,13 @@ end
 Do a page editor's workflow action after its form is saved (Wagtail's EditView `submit_action`, `restart_workflow_action`,
 `perform_workflow_action`, `cancel_workflow_action`): the response.
 """
-function page_workflow_action!(req, real, page, form, wf, prev, nxt)
+function page_workflow_action!(req, real, page, form, wf, prev, nxt; has_changes::Bool = false)
     title = admin_display_title(page)
+    comments!(rev) = process_comment_changes!(req, page, form, rev, has_changes)      # (admin/comments.jl)
     away() = redirect_to(something(nxt, explore_url_of_parent(page)))
     after() = run_hook("after_edit_page", req, page)
     if wf.name == "submit"
-        save_revision!(page; user = req.user, log_action = true, previous_revision = prev)
+        comments!(save_revision!(page; user = req.user, log_action = true, previous_revision = prev))
         if wf.state !== nothing && wf.state.status == WF_NEEDS_CHANGES
             resume_workflow!(wf.state; user = req.user)          # (resubmitting: the workflow goes on where it stopped)
         else
@@ -94,14 +95,14 @@ function page_workflow_action!(req, real, page, form, wf, prev, nxt)
         r = after(); r === nothing || return r
         return away()
     elseif wf.name == "restart_workflow"
-        save_revision!(page; user = req.user, log_action = true, previous_revision = prev)
+        comments!(save_revision!(page; user = req.user, log_action = true, previous_revision = prev))
         cancel_workflow!(wf.state; user = req.user)
         start_workflow!(get_workflow(page), page, req.user)
         wf_msg_success(req, fmt("Workflow on page '%(page_title)s' has been restarted.", (; page_title = title)))
         r = after(); r === nothing || return r
         return away()
     elseif wf.name == "perform_workflow_action"
-        Juango.has_changed(form) && save_revision!(page; user = req.user, log_action = true, previous_revision = prev)
+        Juango.has_changed(form) && comments!(save_revision!(page; user = req.user, log_action = true, previous_revision = prev))
         on_action!(current_workflow_task(real), current_workflow_task_state(real), req.user, wf.task_action; workflow_action_extra_data(req)...)
         msg = prev === nothing ? "Page '%(page_title)s' has been updated." : "Page '%(page_title)s' has been replaced with version from %(timestamp)s."
         wf_msg_success(req, fmt(msg, (; page_title = title, timestamp = prev === nothing ? "" : revision_timestamp(prev))))
@@ -109,19 +110,20 @@ function page_workflow_action!(req, real, page, form, wf, prev, nxt)
         return away()
     else                                               # cancel_workflow: the edit saved, and back to the editor
         cancel_workflow!(wf.state; user = req.user)
-        save_revision!(page; user = req.user, log_action = true, previous_revision = prev)
+        comments!(save_revision!(page; user = req.user, log_action = true, previous_revision = prev))
         wf_msg_success(req, fmt("Workflow on page '%(page_title)s' has been cancelled.", (; page_title = title)))
         r = after(); r === nothing || return r
         return redirect_to(admin_url("edit"; page_id = page.id) * (nxt === nothing ? "" : "?next=" * next_quote(nxt)))
     end
 end
 
+"The editor's workflow context without workflows."
+no_workflow_extras() = (; workflow_state = nothing, workflow_actions = Any[], can_submit_for_moderation = false, can_restart_workflow = false,
+                        can_cancel_workflow = false, workflow_tasks = Any[], current_task_state = nothing, workflow_lock_message = nothing,
+                        publishing_will_cancel_workflow = false, submit_label = "")
 "The editor's workflow context for an object (Wagtail's EditView context and its action menu's workflow items)."
 function editor_workflow_extras(req, @nospecialize(obj), can_submit::Bool, action_url_name::Function)
-    workflows_enabled() || return (; workflow_state = nothing, workflow_actions = Any[], can_submit_for_moderation = false,
-                                     can_restart_workflow = false, can_cancel_workflow = false, workflow_tasks = Any[],
-                                     current_task_state = nothing, workflow_lock_message = nothing, publishing_will_cancel_workflow = false,
-                                     submit_label = "")
+    workflows_enabled() || return no_workflow_extras()
     ws = editor_workflow_state(obj)
     active = ws !== nothing && workflow_state_is_active(ws)
     cts = current_workflow_task_state(obj)
@@ -148,6 +150,14 @@ function editor_workflow_extras(req, @nospecialize(obj), can_submit::Bool, actio
        current_task_state = cts, workflow_lock_message = wl !== nothing && wl.locked ? SafeString(wl.message) : nothing,
        publishing_will_cancel_workflow = !isempty(tasks) && wf_setting(:WAGTAIL_WORKFLOW_CANCEL_ON_PUBLISH, true) !== false,
        submit_label = submit_label)
+end
+"Whether a page create view's POST submits the new page for moderation (Wagtail's `action-submit` with the parent's `has_workflow`)."
+page_create_submits(req, @nospecialize(parent)) = !isempty(something(get(req.POST, "action-submit", nothing), "")) && has_workflow(parent)
+"The page create view's workflow context (Wagtail's SubmitForModerationMenuItem for `create`: the parent's workflow)."
+function page_create_workflow_extras(@nospecialize(parent))
+    w = has_workflow(parent) ? get_workflow(parent) : nothing
+    (; no_workflow_extras()..., can_submit_for_moderation = w !== nothing,
+       submit_label = w === nothing ? "" : fmt("Submit to %(workflow_name)s", (; workflow_name = w.name)))
 end
 page_workflow_extras(req, real, perms) =
     (; editor_workflow_extras(req, real, can_submit_for_moderation(perms),
@@ -265,11 +275,11 @@ function object_collect_workflow_action_data(req, @nospecialize(obj), action_nam
     render_workflow_action_form(req, obj, task, action_name, verbose, ts, task_state_comment_form(), submit_url)
 end
 "Whether publishing needs the workflow cancelled first (Wagtail's ConfirmWorkflowCancellation): JSON steps."
-function object_confirm_workflow_cancellation(req, @nospecialize(obj))
+function object_confirm_workflow_cancellation(req, @nospecialize(obj); model_name = "page")
     ws = current_workflow_state(obj)
     (ws === nothing || wf_setting(:WAGTAIL_WORKFLOW_CANCEL_ON_PUBLISH, true) === false) &&
         return wf_json(Dict{String,Any}("step" => "no_confirmation_needed"))
-    ctx = admin_context(req, gettext("Publish"); needs_changes = ws.status == WF_NEEDS_CHANGES,
+    ctx = admin_context(req, gettext("Publish"); needs_changes = ws.status == WF_NEEDS_CHANGES, model_name = model_name,
                         task = ws.current_task_state_id === nothing ? "" : ws.current_task_state.task.name, workflow = ws.workflow.name)
     wf_json_with_html(req, ADMIN_TEMPLATES * "shared/confirm_workflow_cancellation.html", ctx, Dict{String,Any}("step" => "confirm"))
 end
@@ -334,6 +344,143 @@ function page_workflow_history_detail_view(req::Request; page_id, workflow_state
     rows = Any[Dict{String,Any}("task" => t, "task_states" => [s for s in task_states if s.task_id == t.id]) for t in tasks]
     render_admin(req, "shared/workflow_history_detail.html", fmt("Workflow progress for %(title)s", (; title = admin_display_title(page)));
                  object = page, workflow_state = ws, rows = rows, task_states = task_states)
+end
+
+# --- the snippet editor's workflows (Wagtail's CreateEditViewOptionalFeaturesMixin and the snippets' workflow views) ------
+
+"Whether a viewset's model goes through workflows (Wagtail's snippet viewset `workflow_enabled`: a WorkflowMixin; not pages)."
+viewset_uses_workflows(vs::ModelViewSet) = !is_page_model(vs.model) && uses_workflows(vs.model)
+"The editor's workflow (Wagtail's `workflow`): the object's, or for a new one its model's default."
+viewset_workflow(vs::ModelViewSet, @nospecialize(obj)) = obj === nothing || obj.pk === nothing ? get_default_workflow(vs.model) : get_workflow(obj)
+
+"""
+The workflow action a snippet editor POST asks for (Wagtail's `get_available_actions` and `get_action`), as
+`editor_workflow_post`'s: a new object may only be submitted (when its model has a default workflow).
+"""
+function viewset_workflow_post(vs::ModelViewSet, req, @nospecialize(live_obj))
+    none = (; name = nothing, task_action = nothing, state = nothing, unavailable = false)
+    (viewset_uses_workflows(vs) && workflows_enabled()) || return none
+    w = viewset_workflow(vs, live_obj)
+    live_obj === nothing && return w !== nothing && !isempty(something(get(req.POST, "action-submit", nothing), "")) ? (; none..., name = "submit") : none
+    wf = editor_workflow_post(req, live_obj, w !== nothing)
+    # (a workflow in progress can't be restarted, only one that needs changes: Wagtail's `not workflow_in_progress`)
+    wf.name == "restart_workflow" && workflow_in_progress(live_obj) ? (; wf..., name = nothing) : wf
+end
+
+"""
+The snippet editor's workflow context (Wagtail's action menu items: SubmitForModerationMenuItem, the task's actions,
+RestartWorkflowMenuItem, CancelWorkflowMenuItem; and the views' `workflow_history_url`, `confirm_workflow_cancellation_url`).
+"""
+function viewset_workflow_context(vs::ModelViewSet, req, @nospecialize(obj), creating::Bool, locked::Bool)
+    off = (; no_workflow_extras()..., workflow_enabled = false, workflow_history_url = nothing, confirm_workflow_cancellation_url = nothing)
+    (viewset_uses_workflows(vs) && workflows_enabled()) || return off
+    w = viewset_workflow(vs, creating ? nothing : obj)
+    w === nothing && creating && return off
+    can_submit = !locked && w !== nothing && (creating || !workflow_in_progress(obj))
+    ex = editor_workflow_extras(req, obj, can_submit, (name, tsid) -> viewset_url(vs, "workflow_action", obj; action_name = name, task_state_id = tsid))
+    (; ex..., workflow_actions = creating || locked ? Any[] : ex.workflow_actions, workflow_enabled = w !== nothing,
+       workflow_history_url = creating ? nothing : viewset_url(vs, "workflow_history", obj),
+       confirm_workflow_cancellation_url = creating ? nothing : viewset_url(vs, "confirm_workflow_cancellation", obj))
+end
+
+"""
+Do a snippet editor's workflow action after its object is saved (Wagtail's `submit_action`, `restart_workflow_action`,
+`cancel_workflow_action`, `workflow_action_action`), with the success message (Wagtail's `get_success_message`).
+"""
+function viewset_workflow_action!(vs::ModelViewSet, req, @nospecialize(obj), wf; creating::Bool = false)
+    name = (; model_name = viewset_title_name(vs), object = latest_str(obj))
+    if wf.name == "submit"
+        if wf.state !== nothing && wf.state.status == WF_NEEDS_CHANGES
+            resume_workflow!(wf.state; user = req.user)          # (resubmitting: the workflow goes on where it stopped)
+        else
+            start_workflow!(viewset_workflow(vs, obj), obj, req.user)
+        end
+        wf_msg_success(req, fmt(creating ? "%(model_name)s '%(object)s' created and submitted for moderation." :
+                                           "%(model_name)s '%(object)s' has been submitted for moderation.", name))
+    elseif wf.name == "restart_workflow"
+        cancel_workflow!(wf.state; user = req.user)
+        start_workflow!(viewset_workflow(vs, obj), obj, req.user)
+        wf_msg_success(req, fmt("Workflow on %(model_name)s '%(object)s' has been restarted.", name))
+    elseif wf.name == "perform_workflow_action"
+        on_action!(current_workflow_task(obj), current_workflow_task_state(obj), req.user, wf.task_action; workflow_action_extra_data(req)...)
+        wf_msg_success(req, fmt("%(model_name)s '%(object)s' updated.", name))
+    else                                               # cancel_workflow
+        cancel_workflow!(wf.state; user = req.user)
+        wf_msg_success(req, fmt("Workflow on %(model_name)s '%(object)s' has been cancelled.", name))
+    end
+    nothing
+end
+
+viewset_not_in_moderation(vs::ModelViewSet, @nospecialize(obj)) =
+    fmt("The %(model_name)s '%(title)s' is not currently awaiting moderation.", (; model_name = viewset_model_name(vs), title = latest_str(obj)))
+"A snippet's workflow view's object: the user may edit it, or review it (Wagtail's `user_has_permission` with the task's access)."
+function viewset_workflow_object(vs::ModelViewSet, req, pk)
+    obj = viewset_object(vs, req, pk)
+    vs_can(vs, req, "change") || current_workflow_task(obj) !== nothing || throw(Juango.PermissionDenied())
+    obj
+end
+function viewset_workflow_action_view(vs::ModelViewSet, req::Request; pk, action_name, task_state_id)
+    obj = viewset_workflow_object(vs, req, pk)
+    object_workflow_action(req, obj, action_name, task_state_id, something(next_url(req), viewset_url(vs, "edit", obj)),
+                           viewset_url(vs, "workflow_action", obj; action_name = action_name, task_state_id = task_state_id),
+                           viewset_not_in_moderation(vs, obj))
+end
+function viewset_collect_workflow_action_data_view(vs::ModelViewSet, req::Request; pk, action_name, task_state_id)
+    obj = viewset_workflow_object(vs, req, pk)
+    object_collect_workflow_action_data(req, obj, action_name, task_state_id, something(next_url(req), viewset_url(vs, "edit", obj)),
+                                        viewset_url(vs, "collect_workflow_action_data", obj; action_name = action_name, task_state_id = task_state_id),
+                                        viewset_not_in_moderation(vs, obj))
+end
+viewset_confirm_workflow_cancellation_view(vs::ModelViewSet, req::Request; pk) =
+    object_confirm_workflow_cancellation(req, viewset_workflow_object(vs, req, pk); model_name = viewset_model_name(vs))
+"The revision a task is reviewing, previewed (Wagtail's PreviewRevisionForTask, for a snippet)."
+function viewset_workflow_preview_view(vs::ModelViewSet, req::Request; pk, task_id)
+    obj = viewset_workflow_object(vs, req, pk)
+    task = first(filter(objects(CMSTask); id = task_id))
+    task === nothing && throw(Http404("No task $task_id"))
+    task = specific(task)
+    ts = first(filter(task_states_for(obj); task_id = task.id, status = WF_IN_PROGRESS))
+    if ts === nothing
+        wf_msg_error(req, fmt("The %(model_name)s '%(title)s' is not currently awaiting moderation in task '%(task_name)s'.",
+                              (; model_name = viewset_model_name(vs), title = latest_str(obj), task_name = task.name)))
+        return redirect_to(admin_url("home"))
+    end
+    isempty(get_actions(task, obj, req.user)) && throw(Juango.PermissionDenied())
+    serve_preview(revision_object(ts.revision), req)
+end
+"A snippet's workflow history (Wagtail's WorkflowHistoryView): its workflow states, the latest first."
+function viewset_workflow_history_view(vs::ModelViewSet, req::Request; pk)
+    obj = viewset_object(vs, req, pk)
+    require_vs_permission(vs, req, "change")
+    rows = Any[Dict{String,Any}("state" => ws, "url" => viewset_url(vs, "workflow_history_detail", obj; workflow_state_id = ws.id))
+               for ws in order_by(workflow_states(obj), "-created_at", "-id")]
+    render_admin(req, "shared/workflow_history.html", gettext("Workflow history"); object = obj, rows = rows, model_name = viewset_model_name(vs),
+                 edit_url = viewset_url(vs, "edit", obj), header_subtitle = latest_str(obj),
+                 breadcrumbs = viewset_breadcrumbs(vs, gettext("Workflow history")))
+end
+"One workflow state of a snippet (Wagtail's WorkflowHistoryDetailView): its tasks and their task states."
+function viewset_workflow_history_detail_view(vs::ModelViewSet, req::Request; pk, workflow_state_id)
+    obj = viewset_object(vs, req, pk)
+    require_vs_permission(vs, req, "change")
+    ws = first(filter(workflow_states(obj); id = workflow_state_id))
+    ws === nothing && throw(Http404("No workflow state $workflow_state_id"))
+    task_states = collect(order_by(filter(objects(TaskState); workflow_state_id = ws.id), "started_at", "id"))
+    rows = Any[Dict{String,Any}("task" => t, "task_states" => [s for s in task_states if s.task_id == t.id]) for t in workflow_tasks_list(ws.workflow)]
+    render_admin(req, "shared/workflow_history_detail.html", gettext("Workflow progress"); object = obj, workflow_state = ws, rows = rows,
+                 task_states = task_states, edit_url = viewset_url(vs, "edit", obj), workflow_history_url = viewset_url(vs, "workflow_history", obj),
+                 header_subtitle = latest_str(obj), breadcrumbs = viewset_breadcrumbs(vs, gettext("Workflow progress")))
+end
+"A workflow model's viewset URLs (Wagtail's snippet viewset's, `workflow_enabled`)."
+function viewset_workflow_patterns(vs::ModelViewSet, v)
+    viewset_uses_workflows(vs) || return Any[]
+    ps = Any[Juango.path("workflow/action/<str:pk>/<slug:action_name>/<int:task_state_id>/", v(viewset_workflow_action_view); name = "workflow_action"),
+             Juango.path("workflow/collect_action_data/<str:pk>/<slug:action_name>/<int:task_state_id>/", v(viewset_collect_workflow_action_data_view);
+                         name = "collect_workflow_action_data"),
+             Juango.path("workflow/confirm_cancellation/<str:pk>/", v(viewset_confirm_workflow_cancellation_view); name = "confirm_workflow_cancellation"),
+             Juango.path("workflow_history/<str:pk>/", v(viewset_workflow_history_view); name = "workflow_history"),
+             Juango.path("workflow_history/<str:pk>/detail/<int:workflow_state_id>/", v(viewset_workflow_history_detail_view); name = "workflow_history_detail")]
+    previewable_model(vs.model) && push!(ps, Juango.path("workflow/preview/<str:pk>/<int:task_id>/", v(viewset_workflow_preview_view); name = "workflow_preview"))
+    ps
 end
 
 # --- the workflows (Wagtail's workflows views: Index, Create, Edit, Disable, Enable, remove_workflow) -------------------------
