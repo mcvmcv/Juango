@@ -52,13 +52,10 @@ end
 "Whether the request is the edit view rendered as the partials a create view takes once it has autosaved (`?_w_hydrate_create_view=1`)."
 hydrating(req) = !isempty(get(req.GET, "_w_hydrate_create_view", ""))
 
-"A JSON response with the partials' HTML (`html`), the partials' templates and context recorded on it for the test client."
+"A JSON response with the partials' HTML (`html`)."
 function json_with_partials(d::Dict{String,Any}, partials)
     d["html"] = String(copy(partials.body))
-    r = Juango.JsonResponse(d)
-    append!(r.templates, partials.templates)
-    r.context = partials.context
-    r
+    Juango.JsonResponse(d)
 end
 "The JSON of an autosave's revision (Wagtail's `revision_id`, `revision_created_at`)."
 function autosave_revision_json!(d, rev)

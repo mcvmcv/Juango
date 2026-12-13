@@ -581,9 +581,45 @@ function note_template_error!(@nospecialize(e), @nospecialize(n))
     info.line == 0 && n isa VarNode && (info.line = n.line)
     nothing
 end
-"While the test client renders a view's template: the names of the templates extended and included."
-const TEMPLATES_USED = Base.ScopedValues.ScopedValue{Union{Nothing,Vector{String}}}(nothing)
-note_template_used(name) = (v = TEMPLATES_USED[]; v === nothing || push!(v, string(name)); nothing)
+"""
+What the test client collects while it handles a request (Django's test client listening to `template_rendered`):
+every template rendered, in order (rendered, extended, included, rendered to a string), and the contexts they saw.
+"""
+struct TemplateRecorder
+    templates::Vector{String}
+    contexts::Vector{Dict{String,Any}}
+    lock::ReentrantLock
+end
+TemplateRecorder() = TemplateRecorder(String[], Dict{String,Any}[], ReentrantLock())
+"The recorder of the test client's request being handled, else nothing."
+const TEMPLATE_RECORDER = Base.ScopedValues.ScopedValue{Union{Nothing,TemplateRecorder}}(nothing)
+"A context's values as one dict (Django's `Context.flatten`): inner layers over outer ones."
+function flatten_context(stack)
+    d = Dict{String,Any}()
+    for layer in stack
+        for (k, v) in layer
+            d[string(k)] = v
+        end
+    end
+    d
+end
+"""
+A template is being rendered (or extended, or included) with these values: recorded for the test client's request,
+and `template_rendered` sent (Django's `instrumented_test_render`) when anything listens. `values` is a function
+giving the dict, so nothing is built when nobody wants it.
+"""
+function note_template_rendered(@nospecialize(t), values::Function)
+    rec = TEMPLATE_RECORDER[]
+    listening = any_receivers(template_rendered)
+    (rec === nothing && !listening) && return nothing
+    d = values()::Dict{String,Any}
+    rec === nothing || lock(rec.lock) do
+        push!(rec.templates, string(t.name))
+        push!(rec.contexts, d)
+    end
+    listening && send(template_rendered, t; template = t, context = d)
+    nothing
+end
 
 function note_template_name!(@nospecialize(e), t)
     tls = task_local_storage()
@@ -631,6 +667,7 @@ function render(t::Template, context = Dict{String,Any}(); request = nothing, au
     ctx = Context([base, to_context_dict(context)], autoescape, Dict{Symbol,Any}(), request)
     rec = current_debug_record()
     rec === nothing || record_template!(rec, t.name, "render", ctx.stack)
+    note_template_rendered(t, () -> flatten_context(ctx.stack))
     io = IOBuffer()
     try
         run_nodes(io, t.nodes, ctx)
@@ -1025,6 +1062,7 @@ function render(t::MustacheTemplate, context = Dict{String,Any}(); request = not
     merge!(ctx, to_context_dict(context))
     rec = current_debug_record()
     rec === nothing || record_template!(rec, t.name, "render", [ctx])
+    note_template_rendered(t, () -> copy(ctx))
     mustache_render(t.compiled, Dict{String,Any}(k => (v isa SafeString ? v.s : v) for (k, v) in ctx))
 end
 

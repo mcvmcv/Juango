@@ -126,7 +126,14 @@ function request(c::Client, method::AbstractString, target::AbstractString; data
     c.raise_request_exception && (req.meta[:raise_request_exception] = true)
     c.enforce_csrf || (req.meta[:dont_enforce_csrf] = true)
     c.forced_auth === nothing || (req.meta[:force_auth] = c.forced_auth)
-    resp = handle_request(req)
+    # every template rendered while the request is handled, with its context (Django's client listening to
+    # template_rendered): response.templates lists them all; response.context is the one context, or a ContextList (#416)
+    rec = TemplateRecorder()
+    resp = Base.ScopedValues.with(() -> handle_request(req), TEMPLATE_RECORDER => rec)
+    if !isempty(rec.templates)
+        resp.templates = copy(rec.templates)
+        resp.context = length(rec.contexts) == 1 ? rec.contexts[1] : ContextList(copy(rec.contexts))
+    end
     # a stream of known length (FileResponse) is read now, so resp.body has it; endless ones
     # (server-sent events) stay streams until text(r) or consume_stream!(r)
     is_streaming(resp) && getheader(resp, "Content-Length") !== nothing && consume_stream!(resp)
@@ -157,6 +164,55 @@ function request(c::Client, method::AbstractString, target::AbstractString; data
     end
     resp
 end
+"""
+    ContextList
+
+A test client response's `context` when it rendered more than one template (Django's `ContextList`): the contexts in
+the order the templates were rendered (`r.context[1]` is the first, `r.context.contexts` all of them), and as a dict,
+a key's value in the first context that has it (`r.context["form"]`, `get`, `haskey`); `keys` are all the contexts'
+keys. (Unlike Django's, `length` and iterating are the dict's, so code that takes a response's context as a dict
+keeps working.)
+"""
+struct ContextList <: AbstractDict{String,Any}
+    contexts::Vector{Dict{String,Any}}
+end
+Base.getindex(c::ContextList, i::Integer) = c.contexts[i]
+function Base.get(c::ContextList, k, default)
+    for d in c.contexts
+        haskey(d, string(k)) && return d[string(k)]
+    end
+    default
+end
+Base.haskey(c::ContextList, k) = any(d -> haskey(d, string(k)), c.contexts)
+function Base.getindex(c::ContextList, k::Union{AbstractString,Symbol})
+    for d in c.contexts
+        haskey(d, string(k)) && return d[string(k)]
+    end
+    throw(KeyError(string(k)))
+end
+# (setting a key sets it in the first context, so it's the value found)
+Base.setindex!(c::ContextList, v, k::Union{AbstractString,Symbol}) =
+    (isempty(c.contexts) && push!(c.contexts, Dict{String,Any}()); c.contexts[1][string(k)] = v; c)
+"The contexts as one dict, the first context's value for a key several have."
+function context_list_flat(c::ContextList)
+    d = Dict{String,Any}()
+    for ctx in c.contexts, (k, v) in ctx
+        haskey(d, k) || (d[k] = v)
+    end
+    d
+end
+Base.keys(c::ContextList) = keys(context_list_flat(c))
+Base.length(c::ContextList) = length(context_list_flat(c))
+function Base.iterate(c::ContextList)
+    d = context_list_flat(c)
+    r = iterate(d)
+    r === nothing ? nothing : (r[1], (d, r[2]))
+end
+function Base.iterate(::ContextList, st)
+    r = iterate(st[1], st[2])
+    r === nothing ? nothing : (r[1], (st[1], r[2]))
+end
+
 "A relative URL joined to a path, as urljoin does: `join_relative(\"/a/b/c\", \"../d\") == \"/a/d\"`."
 function join_relative(base::AbstractString, rel::AbstractString)
     q = findfirst('?', rel)

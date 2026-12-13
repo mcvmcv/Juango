@@ -226,14 +226,10 @@ function render_workflow_action_form(req, @nospecialize(obj), task, action_name,
                         task_state = ts, submit_url = submit_url, form = form)
     wf_json_with_html(req, tpl, ctx, Dict{String,Any}("step" => "action"))
 end
-"A JSON response with a template's HTML (`html`), the template recorded on it for the test client as a rendered page's."
+"A JSON response with a template's HTML (`html`)."
 function wf_json_with_html(req, tpl, ctx, d)
-    page = render(req, tpl, ctx)
-    d["html"] = String(copy(page.body))
-    r = wf_json(d)
-    append!(r.templates, page.templates)
-    r.context = page.context
-    r
+    d["html"] = String(copy(render(req, tpl, ctx).body))
+    wf_json(d)
 end
 
 """

@@ -165,6 +165,12 @@ const post_migrate = Signal("post_migrate")
 const request_started = Signal("request_started")
 "A response is ready (sender `:handler`; `request`, `response`)."
 const request_finished = Signal("request_finished")
+"""
+Sent for each template rendered, extended or included, with `template` and `context` (the values it sees, as one
+dict): Django's `django.test.signals.template_rendered`, which the test client listens to for `response.templates`
+and `response.context` (it collects them itself, without the signal). Sent only when something is connected.
+"""
+const template_rendered = Signal("template_rendered")
 "A user logged in (sender `User`; `request`, `user`)."
 const user_logged_in = Signal("user_logged_in")
 "A user logged out (sender `User`; `request`, `user`)."

@@ -323,8 +323,8 @@ end
 # --- uploading several (Wagtail's multiple upload views) -----------------------------------------------------------
 
 document_multi_prefix(doc) = "doc-$(doc.id)"
-document_multi_edit_form_html!(fr, req, doc, form) =
-    render_fragment!(fr, req, "documents/multiple/edit_form.html",
+document_multi_edit_form_html(req, doc, form) =
+    render_fragment(req, "documents/multiple/edit_form.html",
                      Dict{String,Any}("doc" => doc, "form" => form, "form_html" => SafeString(image_form_html(form)),
                                       "edit_action" => documents_url("edit_multiple"; doc_id = doc.id),
                                       "delete_action" => documents_url("delete_multiple"; doc_id = doc.id)))
@@ -341,9 +341,8 @@ function documents_add_multiple_view(req::Request)
         if Juango.is_valid(form)
             doc = save_document_form!(form; user = req.user)
             edit_form = document_form(T; instance = doc, user = req.user, prefix = document_multi_prefix(doc), multi = true)
-            fr = Fragments()
-            out = Dict{String,Any}("success" => true, "doc_id" => doc.id, "form" => document_multi_edit_form_html!(fr, req, doc, edit_form))
-            return fragments_json(fr, out)
+            out = Dict{String,Any}("success" => true, "doc_id" => doc.id, "form" => document_multi_edit_form_html(req, doc, edit_form))
+            return Juango.JsonResponse(out)
         end
         msgs = get(form.errors, :file, String[])
         isempty(msgs) && (msgs = String[e for (_, es) in form.errors for e in es])
@@ -371,9 +370,8 @@ function documents_edit_multiple_view(req::Request; doc_id)
         save_document_form!(form; user = req.user)
         return Juango.JsonResponse(Dict{String,Any}("success" => true, "doc_id" => doc.id))
     end
-    fr = Fragments()
-    html = document_multi_edit_form_html!(fr, req, doc, form)
-    fragments_json(fr, Dict{String,Any}("success" => false, "doc_id" => doc.id, "form" => html))
+    html = document_multi_edit_form_html(req, doc, form)
+    Juango.JsonResponse(Dict{String,Any}("success" => false, "doc_id" => doc.id, "form" => html))
 end
 
 function documents_delete_multiple_view(req::Request; doc_id)
@@ -450,9 +448,8 @@ end
 
 "The chooser's creation form again (Wagtail's `reshow_creation_form` step, its HTML as `htmlFragment`)."
 function document_reshow_creation_form(req, form)
-    fr = Fragments()
-    html = render_fragment!(fr, req, "documents/chooser/creation_form.html", document_creation_context(req, form))
-    fragments_json(fr, Dict{String,Any}("step" => "reshow_creation_form", "htmlFragment" => html))
+    html = render_fragment(req, "documents/chooser/creation_form.html", document_creation_context(req, form))
+    Juango.JsonResponse(Dict{String,Any}("step" => "reshow_creation_form", "htmlFragment" => html))
 end
 
 function document_chooser_upload_view(req::Request)

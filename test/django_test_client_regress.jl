@@ -27,6 +27,10 @@ dcr_boom(req) = error("dcr view failed")
 dcr_badtpl(req) = render(req, "dcr_bad.html")
 dcr_method(req) = HttpResponse("request method: $(req.method)|$(String(copy(req.body)))")
 dcr_session(req) = (req.session["tobacconist"] = "hovercraft"; HttpResponse("set"))
+# (#416: every template rendered during the request, as Django's template_rendered)
+cg_dcr_twice(req) = HttpResponse(render_to_string("dcr_base.html") * render_to_string("dcr_base.html"))   # render_template_multiple_times
+cg_dcr_json(req) = JsonResponse(Dict("html" => render_to_string("dcr_inc.html", Dict{String,Any}("data" => "chooser")), "step" => "chosen"))
+cg_dcr_nested(req) = (get(Client(), "/dcr/text/"); render(req, "dcr_base.html", Dict{String,Any}("nested" => "yes")))   # nested_view
 dcr_session_read(req) = HttpResponse(string(get(req.session, "tobacconist", "NO SESSION")))
 
 @testset "django test_client_regress" begin
@@ -35,7 +39,8 @@ dcr_session_read(req) = HttpResponse(string(get(req.session, "tobacconist", "NO 
         path("dcr/templresp/", dcr_templresp), path("dcr/redirect/", dcr_redirect), path("dcr/permanent/", dcr_permanent),
         path("dcr/to_nowhere/", dcr_to_nowhere), path("dcr/double/", dcr_double), path("dcr/absolute/", dcr_absolute),
         path("dcr/get_view/", dcr_get), path("dcr/boom/", dcr_boom), path("dcr/badtpl/", dcr_badtpl),
-        path("dcr/method/", csrf_exempt(dcr_method)), path("dcr/session/", dcr_session), path("dcr/session_read/", dcr_session_read)]))
+        path("dcr/method/", csrf_exempt(dcr_method)), path("dcr/session/", dcr_session), path("dcr/session_read/", dcr_session_read),
+        path("dcr/twice/", cg_dcr_twice), path("dcr/json/", cg_dcr_json), path("dcr/nested/", cg_dcr_nested)]))
     try
         c = Client()
         @testset "AssertContainsTests" begin
@@ -119,6 +124,41 @@ dcr_session_read(req) = HttpResponse(string(get(req.session, "tobacconist", "NO 
             @test r.context["get-foo"] == "whiz" && r.context["data"] == "sausage"
             @test text(r) == "[inc sausage]whiz"
             @test !haskey(r.context, "does-not-exist")                                    # (a missing key)
+            # test_inherited_context: the child, its parent and its include each rendered with a context: a ContextList
+            @test r.context isa ContextList && length(r.context.contexts) == 3 && haskey(r.context, "get-foo") && haskey(r.context, :data)
+            @test r.context[1]["data"] == "sausage" && get(r.context, "nonexistent", "default") == "default"
+            @test (try r.context["does-not-exist"]; false catch e; e isa KeyError && e.key == "does-not-exist" end)
+            @test r.templates == ["dcr_child.html", "dcr_base.html", "dcr_inc.html"]
+            # test_contextlist_keys, test_contextlist_get
+            k = ContextList([Dict{String,Any}("hello" => "dolly", "goodbye" => "john", "dolly" => "parton"),
+                             Dict{String,Any}("goodbye" => "dolly", "python" => "rocks")])
+            @test Set(keys(k)) == Set(["hello", "goodbye", "python", "dolly"])
+            @test get(k, "hello", nothing) == "dolly" && get(k, "goodbye", nothing) == "john" && k["python"] == "rocks"
+            @test get(k, "nonexistent", "default") == "default"
+            # test_single_context: one template, one context (a dict)
+            r = get(c, "/dcr/templresp/")
+            @test r.context isa AbstractDict && r.context["data"] == "deferred" && r.templates == ["dcr_inc.html"]
+            # test_nested_requests: a request made inside the view doesn't take the view's templates or context
+            r = get(c, "/dcr/nested/")
+            @test r.context isa AbstractDict && r.context["nested"] == "yes" && r.templates == ["dcr_base.html"]
+            # test_template_rendered_multiple_times (AssertTemplateUsedTests): templates rendered to strings count too
+            r = get(c, "/dcr/twice/")
+            @test r.templates == ["dcr_base.html", "dcr_base.html"] && assert_template_used(r, "dcr_base.html"; count = 2)
+            # a template rendered into a JSON response (Wagtail's modal steps): in templates and context
+            r = get(c, "/dcr/json/")
+            @test assert_template_used(r, "dcr_inc.html") && r.context["data"] == "chooser"
+            # the template_rendered signal: each template and the values it saw, when something listens
+            seen = Tuple{String,Any}[]
+            cg_rcv = (s; template, context, kw...) -> push!(seen, (template.name, get(context, "data", nothing)))
+            connect!(template_rendered, cg_rcv)
+            try
+                render_to_string("dcr_child.html", Dict{String,Any}("data" => "spam"))
+            finally
+                disconnect!(template_rendered, cg_rcv)
+            end
+            @test seen == [("dcr_child.html", "spam"), ("dcr_base.html", "spam"), ("dcr_inc.html", "spam")]
+            render_to_string("dcr_inc.html", Dict{String,Any}("data" => "x"))
+            @test length(seen) == 3
         end
 
         @testset "SessionTests, RequestMethodTests, QueryStringTests" begin

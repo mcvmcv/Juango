@@ -541,38 +541,15 @@ end
 
 # --- templates rendered into JSON responses ----------------------------------------------------------------------
 
-"""
-The templates rendered for a JSON response (Wagtail's `render_to_string` in a modal step or the multiple uploader):
-their names and contexts go on the response, so the test client sees them as Django's does for every template
-rendered (the first template's value wins, as a ContextList's lookup).
-"""
-struct Fragments
-    context::Dict{String,Any}
-    templates::Vector{String}
-end
-Fragments() = Fragments(Dict{String,Any}(), String[])
-function render_fragment!(fr::Fragments, req, template, ctx)
-    r = render(req, ADMIN_TEMPLATES * template, merge!(admin_context(req, ""), Dict{String,Any}(string(k) => v for (k, v) in ctx)))
-    if r.context isa AbstractDict
-        for (k, v) in r.context
-            haskey(fr.context, k) || (fr.context[string(k)] = v)
-        end
-    end
-    append!(fr.templates, r.templates)
-    String(copy(r.body))
-end
-function fragments_json(fr::Fragments, data)
-    resp = Juango.JsonResponse(data)
-    resp.context = fr.context
-    append!(resp.templates, fr.templates)
-    resp
-end
+"A template's HTML for a JSON response (Wagtail's `render_to_string` in a modal step or the multiple uploader)."
+render_fragment(req, template, ctx) =
+    String(copy(render(req, ADMIN_TEMPLATES * template, merge!(admin_context(req, ""), Dict{String,Any}(string(k) => v for (k, v) in ctx))).body))
 
 # --- uploading several (Wagtail's multiple upload views) -----------------------------------------------------------
 
 multi_prefix(img) = "image-$(img.id)"
-multi_edit_form_html!(fr, req, img, form) =
-    render_fragment!(fr, req, "images/multiple/edit_form.html",
+multi_edit_form_html(req, img, form) =
+    render_fragment(req, "images/multiple/edit_form.html",
                      Dict{String,Any}("image" => img, "form" => form, "form_html" => SafeString(image_form_html(form)),
                                       "edit_action" => images_url("edit_multiple"; image_id = img.id),
                                       "delete_action" => images_url("delete_multiple"; image_id = img.id)))
@@ -589,18 +566,17 @@ function images_add_multiple_view(req::Request)
         if Juango.is_valid(form)
             img = save_image_form!(form; user = req.user)
             edit_form = image_form(T; instance = img, user = req.user, prefix = multi_prefix(img), multi = true)
-            fr = Fragments()
-            out = Dict{String,Any}("success" => true, "image_id" => img.id, "form" => multi_edit_form_html!(fr, req, img, edit_form))
+            out = Dict{String,Any}("success" => true, "image_id" => img.id, "form" => multi_edit_form_html(req, img, edit_form))
             dups = image_duplicates(img, req.user)
             if isempty(dups)
                 out["duplicate"] = false
             else
                 out["duplicate"] = true
-                out["confirm_duplicate_upload"] = render_fragment!(fr, req, "images/confirm_duplicate_upload.html",
+                out["confirm_duplicate_upload"] = render_fragment(req, "images/confirm_duplicate_upload.html",
                     Dict{String,Any}("image" => img, "existing_image" => dups[1], "existing_preview" => preview_rendition(dups[1]),
                                      "delete_action" => images_url("delete_multiple"; image_id = img.id)))
             end
-            return fragments_json(fr, out)
+            return Juango.JsonResponse(out)
         end
         msgs = get(form.errors, :file, String[])
         isempty(msgs) && (msgs = String[e for (_, es) in form.errors for e in es])
@@ -632,9 +608,8 @@ function images_edit_multiple_view(req::Request; image_id)
         save_image_form!(form; user = req.user)
         return Juango.JsonResponse(Dict{String,Any}("success" => true, "image_id" => img.id))
     end
-    fr = Fragments()
-    html = multi_edit_form_html!(fr, req, img, form)
-    fragments_json(fr, Dict{String,Any}("success" => false, "image_id" => img.id, "form" => html))
+    html = multi_edit_form_html(req, img, form)
+    Juango.JsonResponse(Dict{String,Any}("success" => false, "image_id" => img.id, "form" => html))
 end
 
 function images_delete_multiple_view(req::Request; image_id)
@@ -651,9 +626,8 @@ end
 "A modal step's response, as Wagtail's `render_modal_workflow`: `{\"html\": ..., <json_data>...}`."
 function modal_response(req, template, ctx; json_data = Dict{String,Any}())
     out = Dict{String,Any}(json_data)
-    fr = Fragments()
-    template === nothing || (out["html"] = render_fragment!(fr, req, template, ctx))
-    fragments_json(fr, out)
+    template === nothing || (out["html"] = render_fragment(req, template, ctx))
+    Juango.JsonResponse(out)
 end
 
 "The chooser's own parameters, kept on its links (Wagtail's `preserve_url_parameters`)."
@@ -809,14 +783,13 @@ function image_chooser_upload_view(req::Request)
     if !isempty(dups)
         name = get(req.GET, "select_format", "") != "" ? "image_select_format" : "image_chosen"
         choose_existing = with_chooser_params(req, admin_url(name; image_id = dups[1].id))
-        fr = Fragments()
-        html = render_fragment!(fr, req, "images/chooser/confirm_duplicate_upload.html",
+        html = render_fragment(req, "images/chooser/confirm_duplicate_upload.html",
             Dict{String,Any}("new_image" => img, "existing_image" => dups[1], "new_preview" => preview_rendition(img),
                              "existing_preview" => preview_rendition(dups[1]),
                              "confirm_duplicate_upload_action" => with_chooser_params(req, admin_url(name; image_id = img.id)),
                              "cancel_duplicate_upload_action" => images_url("delete"; image_id = img.id) * "?" *
                                                                  Juango.urlencode(["next" => choose_existing])))
-        return fragments_json(fr, Dict{String,Any}("step" => "duplicate_found", "htmlFragment" => html))
+        return Juango.JsonResponse(Dict{String,Any}("step" => "duplicate_found", "htmlFragment" => html))
     end
     if get(req.GET, "select_format", "") != ""
         return select_format_response(req, img, insertion_form(; initial = Dict{Symbol,Any}(:alt_text => default_alt_text(img))))
