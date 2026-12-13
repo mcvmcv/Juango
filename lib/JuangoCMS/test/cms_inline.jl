@@ -445,8 +445,10 @@ end
         @test r.status == 200
         @test occursin("Adverts", text(r))
         @test occursin("id_advert_placements-TOTAL_FORMS", text(r))
-        # (the advert as a select's chosen option: JuangoCMS has no snippet chooser)
-        @test occursin(r"<select name=\"advert_placements-0-advert\" id=\"id_advert_placements-0-advert\"[^>]*>.*?<option value=\"1\" selected>test_advert</option>", text(r))
+        # (the advert chosen: a snippet chooser's hidden input once Advert is registered as a snippet, as in Wagtail's
+        # test app, which cms_snippets*.jl do in this process; else a select's chosen option)
+        @test occursin(r"<select name=\"advert_placements-0-advert\" id=\"id_advert_placements-0-advert\"[^>]*>.*?<option value=\"1\" selected>test_advert</option>", text(r)) ||
+              occursin(r"<input type=\"hidden\" name=\"advert_placements-0-advert\"[^>]*value=\"1\">", text(r))
         @test occursin("Add advert", text(r))
     end
     cms_block() do

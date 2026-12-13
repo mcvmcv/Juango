@@ -30,7 +30,6 @@ Migration(
             Column("status", :string; default = "in_progress", max_length = 50),
             Column("created_at", :datetime),
             Column("requested_by_id", :fk; null = true, index = true, references = "__user_model__"),
-            Column("current_task_state_id", :fk; null = true, unique = true, references = "cms_taskstate"),
         ], indexes = [Index(["base_content_type_id", "object_id"]; name = "workflowstate_base_ct_id_idx"), Index(["content_type_id", "object_id"]; name = "workflowstate_ct_id_idx")], constraints = [
             ConstraintSpec(:unique, "unique_in_progress_workflow"; columns = ["base_content_type_id", "object_id"], condition = Q(:AND, Any[:status__in => Any["in_progress", "needs_changes"]], false)),
         ]),
@@ -45,6 +44,9 @@ Migration(
             Column("comment", :string; default = ""),
             Column("content_type_id", :fk; index = true, references = "juango_content_type"),
         ]),
+        # (added once cms_taskstate exists, as Wagtail's: the two tables point at each other, so the reversal drops
+        # this column before either table)
+        AddField("cms_workflowstate", Column("current_task_state_id", :fk; null = true, unique = true, references = "cms_taskstate")),
         CreateModel("cms_workflowcontenttype"; model = "WorkflowContentType", columns = [
             Column("content_type_id", :fk; unique = true, references = "juango_content_type"),
             Column("workflow_id", :fk; index = true, references = "cms_workflow"),
