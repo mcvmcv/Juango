@@ -199,6 +199,7 @@ include("admin/panels.jl")
 include("admin/comments.jl")
 include("admin/views.jl")
 include("admin/explorer.jl")
+include("admin/choose_parent.jl")                     # (the parent page chooser of a page type: Wagtail's ChooseParentView)
 include("admin/i18n.jl")
 include("admin/privacy.jl")
 include("admin/images.jl")
@@ -278,6 +279,9 @@ include("frontend_cache/app.jl")
 export FrontendCacheBackend, HTTPBackend, CloudflareBackend, CloudfrontBackend, AzureCdnBackend, AzureFrontDoorBackend, get_backends,
     purge_url_from_cache, purge_urls_from_cache, purge_page_from_cache, purge_pages_from_cache, PurgeBatch, add_url!, add_urls!,
     add_page!, add_pages!, purge!, get_cached_paths
+include("sitemaps/sitemaps.jl")
+# the sitemaps app, "cmssitemaps" (sitemaps/sitemaps.jl: Wagtail's wagtail.contrib.sitemaps)
+export get_sitemap_urls, default_sitemap_urls, sitemap_pages, cms_sitemap, cms_sitemap_urls
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 

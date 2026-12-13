@@ -280,7 +280,7 @@ end
         bs = sb(reload_user(u))
         @test length(bs) == 1 && bs[1].kind === :menu && bs[1].label == "Translate"
         @test bs[1].url == JuangoCMS.admin_url("submit_snippet_translation"; app_label = "snippetstests", model_name = "translatablesnippet", pk = snippet.id)
-        @test bs[1].attrs["icon"] == "globe"                    # (Wagtail's icon_name)
+        @test bs[1].icon_name == "globe"
         # TestConstructSyncedPageTreeListHook: test_double_registered_hook
         h = (pages, action) -> nothing
         with_hook("construct_translated_pages_to_cascade_actions", h) do

@@ -509,7 +509,8 @@ function page_copy_for_translation!(@nospecialize(page::Model), locale, copy_par
             set_child_locale = (src, copy_, rel, child) -> (is_translatable(child) && (child.locale = locale); nothing)
             copy_page!(page; to = translated_parent, update_attrs = Dict{Symbol,Any}(:locale => locale, :slug => slug),
                        copy_revisions = false, keep_live = false, reset_translation_key = false,
-                       process_child_object = set_child_locale, exclude_fields = something(exclude_fields, Symbol[]))
+                       process_child_object = set_child_locale, exclude_fields = something(exclude_fields, Symbol[]),
+                       log_action = "wagtail.copy_for_translation")
         end
     end
 end

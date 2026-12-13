@@ -412,7 +412,10 @@ function default_ordering(vs::ModelViewSet)
     isempty(o) ? ["-pk"] : String[string(x) for x in o if x isa AbstractString]
 end
 
-"A listing button (Wagtail's Button, ListingButton and ButtonWithDropdown): `kind` :listing (in the row), :menu (in its More menu) or :dropdown (a menu of `buttons`)."
+"""
+A listing button (Wagtail's Button, ListingButton and ButtonWithDropdown): `kind` :listing (in the row), :menu (in its
+More menu) or :dropdown (a menu of `buttons`); `icon_name` an icon shown before the label ("" for none).
+"""
 struct Button
     label::String
     url::String
@@ -421,20 +424,25 @@ struct Button
     classname::String
     kind::Symbol
     buttons::Vector{Any}
+    icon_name::String
 end
-"`Button(label, url; priority, attrs, classname)`: a button in a row's More menu (Wagtail's Button)."
-Button(label, url; priority::Integer = 1000, attrs = Dict{String,String}(), classname = "") =
-    Button(string(label), string(url), Int(priority), Dict{String,String}(string(k) => string(v) for (k, v) in attrs), string(classname), :menu, Any[])
+button_attrs(attrs) = Dict{String,String}(string(k) => string(v) for (k, v) in attrs)
+"`Button(label, url; priority, attrs, classname, icon_name)`: a button in a row's More menu (Wagtail's Button)."
+Button(label, url; priority::Integer = 1000, attrs = Dict{String,String}(), classname = "", icon_name = "") =
+    Button(string(label), string(url), Int(priority), button_attrs(attrs), string(classname), :menu, Any[], string(icon_name))
 "`ListingButton(label, url; ...)`: a button shown in the row itself (Wagtail's ListingButton)."
-ListingButton(label, url; priority::Integer = 1000, attrs = Dict{String,String}(), classname = "") =
-    Button(string(label), string(url), Int(priority), Dict{String,String}(string(k) => string(v) for (k, v) in attrs), string(classname), :listing, Any[])
-"`ButtonWithDropdown(; label, buttons, attrs)`: a menu of buttons in the row (Wagtail's ButtonWithDropdown)."
-ButtonWithDropdown(; label = "", buttons = Any[], attrs = Dict{String,String}(), priority::Integer = 1000) =
-    Button(string(label), "", Int(priority), Dict{String,String}(string(k) => string(v) for (k, v) in attrs), "", :dropdown, collect(Any, buttons))
+ListingButton(label, url; priority::Integer = 1000, attrs = Dict{String,String}(), classname = "", icon_name = "") =
+    Button(string(label), string(url), Int(priority), button_attrs(attrs), string(classname), :listing, Any[], string(icon_name))
+"`ButtonWithDropdown(; label, buttons, attrs, icon_name)`: a menu of buttons in the row (Wagtail's ButtonWithDropdown)."
+ButtonWithDropdown(; label = "", buttons = Any[], attrs = Dict{String,String}(), priority::Integer = 1000, icon_name = "") =
+    Button(string(label), "", Int(priority), button_attrs(attrs), "", :dropdown, collect(Any, buttons), string(icon_name))
+"A button's icon (Wagtail's `{% icon name=button.icon_name %}`), or nothing."
+button_icon_html(b::Button) = isempty(b.icon_name) ? "" :
+    "<svg class=\"icon icon-" * hesc(b.icon_name) * "\" aria-hidden=\"true\"><use href=\"#icon-" * hesc(b.icon_name) * "\"></use></svg>"
 
 html_attrs_text(d) = join((" " * hesc(k) * "=\"" * hesc(v) * "\"" for (k, v) in sort!(collect(d))))
 function button_link_html(b::Button)
-    "<a href=\"" * hesc(b.url) * "\"" * (isempty(b.classname) ? "" : " class=\"" * hesc(b.classname) * "\"") * html_attrs_text(b.attrs) * ">" * hesc(b.label) * "</a>"
+    "<a href=\"" * hesc(b.url) * "\"" * (isempty(b.classname) ? "" : " class=\"" * hesc(b.classname) * "\"") * html_attrs_text(b.attrs) * ">" * button_icon_html(b) * hesc(b.label) * "</a>"
 end
 function dropdown_html(label, buttons, attrs)
     io = IOBuffer()

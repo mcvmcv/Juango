@@ -521,10 +521,12 @@ function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = 
         copy_.live === true && send(page_published, C; instance = copy_, revision = rev)
         if log_action isa AbstractString                                       # (audit_log.jl)
             dest = to === nothing ? page_parent(src) : to
+            # (Wagtail's: the copy's locale and the source's, for "wagtail.copy_for_translation"'s message)
             JuangoCMS.log_action(copy_, log_action; user = user,
-                                 data = Dict{String,Any}("page" => page_ref(copy_), "source" => page_ref(src),
-                                                         "destination" => to === nothing ? nothing : page_ref(to),
-                                                         "keep_live" => copy_.live === true && keep_live))
+                                 data = Dict{String,Any}("page" => merge(page_ref(copy_), Dict{String,Any}("locale" => locale_ref(copy_.locale_id))),
+                                                         "source" => page_ref(src), "destination" => to === nothing ? nothing : page_ref(to),
+                                                         "keep_live" => copy_.live === true && keep_live,
+                                                         "source_locale" => locale_ref(src.locale_id)))
             copy_.live === true && keep_live && JuangoCMS.log_action(copy_, "wagtail.publish"; user = user, revision = rev)
         end
         # (its own view restrictions, unless the destination has some already: privacy.jl)

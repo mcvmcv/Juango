@@ -185,6 +185,13 @@ end
         @test r.context["page_obj"].number == r.context["paginator"].num_pages
         r = get(c, idx; data = Dict("p" => "2", "locale" => "fr"))
         @test r.status == 200 && r.context["page_obj"].number == 2
+        # (JuangoCMS: the locale filter is a drilldown, its active filter a pill whose remove link reloads the results without it)
+        h = sn_html(r)
+        @test occursin("<div id=\"filters-drilldown\" class=\"w-drilldown\"", h)
+        m = match(r"<span class=\"w-pill\" data-w-active-filter-id=\"id_locale\"><span class=\"w-pill__content\">(.*?)</span>.*?data-w-swap-src-value=\"([^\"]*)\""s, h)
+        @test m !== nothing && m[1] == "Locale: French"
+        @test startswith(m[2], JuangoCMS.forms_url("index_results")) && !occursin("locale=", m[2])
+        @test !occursin("w-active-filters", sn_html(get(c, idx)))
     end
     fp_block(; TR_SETTINGS..., WAGTAIL_I18N_ENABLED = false) do
         # test_switcher_doesnt_show_with_i18n_disabled

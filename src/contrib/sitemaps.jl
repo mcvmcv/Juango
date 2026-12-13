@@ -10,13 +10,17 @@
 
 """
     Sitemap(items; location=get_absolute_url, lastmod=nothing, changefreq=nothing, priority=nothing,
-            protocol=nothing, limit=50_000)
+            protocol=nothing, limit=50_000, urls=nothing)
 
-One section of a sitemap. `items` is a collection, a `QuerySet` or a function returning one.
+One section of a sitemap. `items` is a collection, a `QuerySet` or a function returning one (of the request, when it
+takes one argument).
 `location`, `lastmod`, `changefreq` and `priority` are each a value, a function of the item,
 or a `Symbol` naming the item's field. Without a `location`, items that are strings are used
 as URLs and other items need `get_absolute_url`. `location` gives a path (or absolute URL); paths are
 made absolute with the request's host and `protocol` (default: the request's).
+`urls`: instead of those, a function `(item, request)` giving the item's entries, each a NamedTuple or Dict with
+`location` and optionally `lastmod`, `changefreq`, `priority` and `alternates` (each with `location` and `lang_code`:
+an `<xhtml:link rel="alternate" hreflang=...>`, as Django's sitemap template has them).
 """
 Base.@kwdef struct Sitemap
     items::Any
@@ -26,11 +30,13 @@ Base.@kwdef struct Sitemap
     priority::Any = nothing
     protocol::Union{Nothing,String} = nothing
     limit::Int = 50_000
+    urls::Any = nothing
 end
 Sitemap(items; kw...) = Sitemap(; items = items, kw...)
 
 item_value(f, item) = f === nothing ? nothing : f isa Symbol ? getproperty(item, f) : f isa Function ? f(item) : f
-sitemap_items(s::Sitemap) = (x = s.items isa Function ? s.items() : s.items; x isa QuerySet ? x : collect(x))
+sitemap_items(s::Sitemap, req = nothing) =
+    (x = s.items isa Function ? (req !== nothing && applicable(s.items, req) ? s.items(req) : s.items()) : s.items; x isa QuerySet ? x : collect(x))
 sitemap_count(items) = items isa QuerySet ? count(items) : length(items)
 num_pages(s::Sitemap, items) = max(1, cld(sitemap_count(items), s.limit))
 
@@ -53,16 +59,25 @@ absolute(req::Request, url::AbstractString, protocol) =
     occursin(r"^[a-z][a-z0-9+.-]*://"i, url) ? String(url) :
     something(protocol, is_secure(req) ? "https" : "http") * "://" * site_domain(req) * (startswith(url, "/") ? url : "/" * url)
 
-"The `<url>` entries of one page of a section: (loc, lastmod, changefreq, priority) tuples."
+"The `<url>` entries of one page of a section: (loc, lastmod, changefreq, priority, alternates) tuples."
 function sitemap_entries(req::Request, s::Sitemap, items, page::Int)
     lo = (page - 1) * s.limit + 1
     hi = min(page * s.limit, sitemap_count(items))
     lo > hi && return NamedTuple[]
     slice = items isa QuerySet ? collect(items[lo:hi]) : items[lo:hi]
+    s.urls === nothing || return NamedTuple[url_entry(req, s, u) for item in slice for u in s.urls(item, req)]
     [(loc = absolute(req, string(something(item_value(something(s.location, get_absolute_url_or_error), item), "")), s.protocol),
-      lastmod = item_value(s.lastmod, item), changefreq = item_value(s.changefreq, item), priority = item_value(s.priority, item))
+      lastmod = item_value(s.lastmod, item), changefreq = item_value(s.changefreq, item), priority = item_value(s.priority, item),
+      alternates = Any[])
      for item in slice]
 end
+url_field(u, k) = u isa AbstractDict ? get(u, string(k), get(u, k, nothing)) : (hasproperty(u, k) ? getproperty(u, k) : nothing)
+"An entry of a `urls` function's: its location made absolute, as its alternates'."
+url_entry(req, s::Sitemap, u) =
+    (loc = absolute(req, string(url_field(u, :location)), s.protocol), lastmod = url_field(u, :lastmod),
+     changefreq = url_field(u, :changefreq), priority = url_field(u, :priority),
+     alternates = Any[(location = absolute(req, string(url_field(a, :location)), s.protocol), lang_code = string(url_field(a, :lang_code)))
+                      for a in something(url_field(u, :alternates), Any[])])
 function get_absolute_url_or_error(item)
     item isa AbstractString && return item                   # a list of URLs or paths
     u = absolute_url(item)
@@ -96,7 +111,7 @@ function sitemap_view(sitemaps)
         page = page_param(req)
         entries = NamedTuple[]
         for s in selected
-            items = sitemap_items(s)
+            items = sitemap_items(s, req)
             page > num_pages(s, items) && (length(selected) == 1 ? throw(Http404("Page $page empty")) : continue)
             append!(entries, sitemap_entries(req, s, items, page))
         end
@@ -107,6 +122,9 @@ function sitemap_view(sitemaps)
             e.lastmod === nothing || print(io, "<lastmod>", w3c_day(e.lastmod), "</lastmod>")
             e.changefreq === nothing || print(io, "<changefreq>", xml_escape(e.changefreq), "</changefreq>")
             e.priority === nothing || print(io, "<priority>", string(e.priority), "</priority>")
+            for a in e.alternates
+                print(io, "<xhtml:link rel=\"alternate\" hreflang=\"", xml_escape(a.lang_code), "\" href=\"", xml_escape(a.location), "\"/>")
+            end
             print(io, "</url>\n")
         end
         print(io, "</urlset>\n")
@@ -124,7 +142,7 @@ function sitemap_index_view(sitemaps; section_url = nothing)
         io = IOBuffer()
         print(io, """<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n""")
         for (name, s) in sort(collect(pairs_of_sitemaps(sitemaps)); by = first)
-            items = sitemap_items(s)
+            items = sitemap_items(s, req)
             loc = absolute(req, section_url === nothing ? replace(req.path, r"[^/]*$" => "sitemap-$name.xml") : section_url(name), s.protocol)
             for p in 1:num_pages(s, items)
                 print(io, "<sitemap><loc>", xml_escape(p == 1 ? loc : "$loc?p=$p"), "</loc>")

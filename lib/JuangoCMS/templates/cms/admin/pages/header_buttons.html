@@ -2,4 +2,4 @@
 {% include "cms/admin/includes/privacy_status.html" with privacy_url=privacy_url %}
 {% if page_url and live_page.live %}<a class="button button-small button-secondary" href="{{ page_url }}">View live</a>{% endif %}
 <a class="button button-small button-secondary" href="{% url 'cmsadmin:view_draft' page_id=live_page.id %}">View draft</a>
-{% for b in header_buttons %}<a class="button button-small button-secondary" href="{{ b.url }}"{% if b.attrs.title %} title="{{ b.attrs.title }}"{% endif %}>{{ b.label }}</a>{% endfor %}
+{% for b in header_buttons %}<a class="button button-small button-secondary" href="{{ b.url }}"{% if b.attrs.title %} title="{{ b.attrs.title }}"{% endif %}>{% if b.icon_name %}<svg class="icon icon-{{ b.icon_name }}" aria-hidden="true"><use href="#icon-{{ b.icon_name }}"></use></svg>{% endif %}{{ b.label }}</a>{% endfor %}

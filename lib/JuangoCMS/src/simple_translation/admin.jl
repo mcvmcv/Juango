@@ -185,14 +185,14 @@ end
 function simple_translation_page_listing_buttons(@nospecialize(page), user)
     (simple_translation_installed() && Juango.has_perm(user, SUBMIT_TRANSLATION_PERMISSION) && page.depth > 1) || return Any[]
     exists(untranslated_locales(page)) || return Any[]
-    Any[Button(gettext("Translate"), admin_url("submit_page_translation"; page_id = page.id); priority = 60, attrs = Dict("icon" => "globe"))]
+    Any[Button(gettext("Translate"), admin_url("submit_page_translation"; page_id = page.id); priority = 60, icon_name = "globe")]
 end
 "The edit page's \"Translate\" button (Wagtail's `page_header_buttons`)."
 function simple_translation_page_header_buttons(@nospecialize(page), user)
     (simple_translation_installed() && page.depth > 1 && Juango.has_perm(user, SUBMIT_TRANSLATION_PERMISSION)) || return Any[]
     exists(untranslated_locales(page)) || return Any[]
     Any[Button(gettext("Translate"), admin_url("submit_page_translation"; page_id = page.id); priority = 80,
-               attrs = Dict("icon" => "globe", "title" => gettext("Translate this page")))]
+               icon_name = "globe", attrs = Dict("title" => gettext("Translate this page")))]
 end
 "A translatable snippet's \"Translate\" button in its listing's More menu (Wagtail's `register_snippet_listing_buttons`)."
 function simple_translation_snippet_buttons(@nospecialize(snippet), user, next_url = nothing)
@@ -201,7 +201,7 @@ function simple_translation_snippet_buttons(@nospecialize(snippet), user, next_u
     exists(untranslated_locales(snippet)) || return Any[]
     Any[Button(gettext("Translate"), admin_url("submit_snippet_translation"; app_label = modelmeta(T).app,
                                                model_name = lowercase(string(nameof(T))), pk = Juango.Admin.admin_pk(snippet));
-               priority = 100, attrs = Dict("icon" => "globe"))]
+               priority = 100, icon_name = "globe")]
 end
 
 """

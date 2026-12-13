@@ -132,7 +132,16 @@ function forms_index_view(req::Request; results_only::Bool = false)
                                 "edit_url" => admin_url("edit"; page_id = p.id), "type" => verbose_type_name(typeof(p)),
                                 "content_type" => get_for_model(typeof(p)), "status" => status_string(p)) for p in form_pages]
     cts = Any[Dict{String,Any}("id" => ct.id, "label" => verbose_type_name(model_class(ct)), "checked" => ct.id in chosen) for ct in types]
-    ctx = (; form_pages = form_pages, rows = rows, page_obj = page_obj, paginator = paginator, query_string = q, content_types = cts,
+    # (the locale filter's pill, as Wagtail's drilldown filters have: its remove link reloads the results without it)
+    locale = strip(get(req.GET, "locale", ""))
+    active = Any[]
+    if i18n_enabled() && !isempty(locale)
+        name = something(get(Dict(content_language_list()), locale, nothing), locale)
+        rm = history_query_without(req, "locale", nothing)
+        push!(active, Dict{String,Any}("id" => "id_locale", "label" => gettext("Locale"), "value" => name, "remove_url" => rm,
+                                       "swap_url" => swap_results_url(rm, forms_url("index_results"))))
+    end
+    ctx = (; filters = Dict{String,Any}("active" => active), form_pages = form_pages, rows = rows, page_obj = page_obj, paginator = paginator, query_string = q, content_types = cts,
            ordering = ordering, results_url = forms_url("index_results"), locale = get(req.GET, "locale", ""),
            locale_choices = i18n_enabled() ? locale_filter_choices() : Any[], breadcrumbs = form_breadcrumbs(),
            prev_url = page_obj.has_previous ? images_query_with(req, "p" => page_obj.number - 1) : nothing,

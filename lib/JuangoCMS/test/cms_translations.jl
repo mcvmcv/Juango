@@ -1,8 +1,7 @@
 # Wagtail's tests of translated pages, ported: the locale parts of wagtail/tests/test_page_model.py
 # (TestCopyForTranslation, TestDefaultLocale, TestLocalized, TestGetTranslatableModels, TestRoutingWithI18N),
 # test_page_queryset.py (test_translation_of, test_not_translation_of) and tests.py
-# (test_cache_clears_when_site_root_is_translated_as_alias). Left out: the log entries of copy_for_translation
-# (JuangoCMS's audit log is a separate port).
+# (test_cache_clears_when_site_root_is_translated_as_alias).
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(TR_SETUP_DONE) || include(joinpath(@__DIR__, "cms_i18n_setup.jl"))
 
@@ -18,6 +17,11 @@
         @test en_home.id != fr_home.id && fr_home.locale == fr && fr_home.translation_key == en_home.translation_key
         @test fr_home.slug == "home-fr"                           # (at the top level, the language code is added to the slug)
         @test fr_home.live == false && fr_home.has_unpublished_changes == true
+        # (the log)
+        log_entry = get(objects(PageLogEntry); action = "wagtail.copy_for_translation")
+        @test log_entry.data["source_locale"]["language_code"] == "en"
+        @test log_entry.data["page"]["locale"]["language_code"] == "fr"
+        @test log_entry_message(log_entry) == "Copied for translation from $(JuangoCMS.admin_display_title(en_home)) (English)"
     end
     tr_block() do
         # test_copy_homepage_slug_exists
@@ -33,6 +37,10 @@
         @test en_events.id != fr_events.id && fr_events.locale == fr && fr_events.translation_key == en_events.translation_key
         @test get_parent(fr_events) == fr_home                   # (under the French homepage)
         @test en_events.slug == fr_events.slug                   # (the same slug in another tree)
+        log_entry = get(objects(PageLogEntry); action = "wagtail.copy_for_translation")
+        @test log_entry.data["source_locale"]["language_code"] == "en"
+        @test log_entry.data["page"]["locale"]["language_code"] == "fr"
+        @test log_entry_message(log_entry) == "Copied for translation from Events (English)"
         # test_copy_childpage_without_parent
         @test_throws ParentNotTranslatedError copy_for_translation(en_events, create(Locale; language_code = "de"))
     end

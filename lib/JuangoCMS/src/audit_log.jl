@@ -407,6 +407,11 @@ function register_core_log_actions(reg::LogActionRegistry)
                                                    (; revision_id = need(log_data(e, "revision", "id")),
                                                     created_at = render_timestamp(need(log_data(e, "revision", "created"))))), "Reverted to previous revision"))
     a("wagtail.copy", "Copy", log_msg(e -> fmt("Copied from %(title)s", (; title = need(log_data(e, "source", "title")))), "Copied"))
+    a("wagtail.copy_for_translation", "Copy for translation",
+      log_msg(e -> fmt("Copied for translation from %(title)s (%(locale)s)",
+                       (; title = need(log_data(e, "source", "title")),
+                        locale = something(get(Dict(get_content_languages()), need(log_data(e, "source_locale", "language_code")), nothing), ""))),
+              "Copied for translation"))
     a("wagtail.create_alias", "Create alias",
       log_msg(e -> fmt("Created an alias of %(title)s", (; title = need(log_data(e, "source", "title")))), "Created an alias"))
     a("wagtail.convert_alias", "Convert alias into ordinary page",
@@ -591,6 +596,12 @@ end
 
 "`{id, title}` of a page, as entries' data have it."
 page_ref(@nospecialize(p)) = p === nothing ? nothing : Dict{String,Any}("id" => p.id, "title" => admin_display_title(specific_or_self(p)))
+"A locale in an entry's data (Wagtail's `{\"id\", \"language_code\"}`), by key; nothing without one."
+function locale_ref(locale_id)
+    locale_id === nothing && return nothing
+    l = first(filter(objects(Locale); id = locale_id))
+    l === nothing ? nothing : Dict{String,Any}("id" => l.id, "language_code" => l.language_code)
+end
 
 function connect_audit_log_receivers!()
     Juango.connect!(Juango.post_save, log_page_created; dispatch_uid = "cms_log_page_created")

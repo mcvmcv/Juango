@@ -327,4 +327,5 @@ cms_explorer_admin_urls(v) = Any[
     Juango.path("pages/<int:parent_page_id>/results/", v(explore_results_view); name = "explore_results"),
     Juango.path("pages/search/", v(page_search_view); name = "search"),
     Juango.path("pages/search/results/", v(page_search_results_view); name = "search_results"),
+    cms_choose_parent_admin_urls(v)...,                # (choose_parent.jl)
 ]

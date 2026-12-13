@@ -1,0 +1,13 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<form method="post" action="{{ action_url }}" novalidate>
+  {% csrf_token %}
+  <div class="w-field field field-parent_page{% if errors %} error{% endif %}" data-field>
+    <label class="w-field__label" for="id_parent_page" id="id_parent_page-label">Parent page<span class="w-required-mark">*</span></label>
+    <div class="field-content">{{ field_html }}</div>
+    <p class="help">The new page will be a child of this given parent page.</p>
+    {% for e in errors %}<p class="error-message">{{ e }}</p>{% endfor %}
+  </div>
+  <div class="footer-actions"><button type="submit" class="button">{{ submit_button_label }}</button></div>
+</form>
+{% endblock %}

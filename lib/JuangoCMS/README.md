@@ -479,7 +479,25 @@ snippets' listing: choose the locales (and for a page, its subtree), and copies 
 permission). With `WAGTAILSIMPLETRANSLATION_SYNC_PAGE_TREE = true` the trees stay in step: a new page gets aliases in
 the other locales, and deleting or moving a page does the same to its translations, unpublishing to those that aren't
 aliases. Tests: `test/cms_locales.jl`, `cms_translations.jl`, `cms_translations_admin.jl`,
-`cms_translations_snippets.jl`.
+`cms_translations_snippets.jl`. Copies for translation are logged (`wagtail.copy_for_translation`: "Copied for
+translation from <title> (<language>)"). `cmsadmin:choose_parent` (`/admin/pages/create/<app>/<model>/`, `?locale=` with
+i18n) asks where to create a page of a type, skipping to the add view when there's only one place the user can
+(`test/cms_choose_parent.jl`). The forms index filters by locale in a drilldown with removable filter pills.
+
+## Sitemaps
+
+The `"cmssitemaps"` app (Wagtail's `wagtail.contrib.sitemaps`, no tables) serves a site's live, public pages on
+Juango's sitemaps (`Sitemap`, `sitemap_urls`): with `WAGTAIL_I18N_ENABLED` the other locales' trees too, each page
+linking its live translations as `<xhtml:link rel="alternate" hreflang=...>` (`cms_sitemap(; alternates = false)` to
+leave those out). A page type adds entries with a `get_sitemap_urls(page, req)` method (`default_sitemap_urls` gives the
+page's own). Juango's `Sitemap` gained a `urls = (item, req) -> entries` option for this, and `items` may take the request.
+
+```julia
+urlpatterns = [cms_sitemap_urls()..., cms_urls()...]                             # /sitemap.xml
+urlpatterns = [sitemap_urls(Dict("pages" => cms_sitemap(), "posts" => posts))..., cms_urls()...]
+```
+
+Tests: `test/cms_sitemaps.jl`.
 
 ## Redirects
 
