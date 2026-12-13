@@ -1,5 +1,7 @@
 {% extends "cms/admin/base.html" %}
+{% block header_actions %}<div class="w-slim-header">{% if history_url %}<a href="{{ history_url }}" class="button button-small button-secondary">History</a>{% endif %}</div>{% endblock %}
 {% block content %}
+{% include "cms/admin/shared/model_status_panel.html" %}
 {% include "cms/admin/generic/form.html" %}
 {% if delete_url %}<p><a href="{{ delete_url }}" class="button no">Delete user</a></p>{% endif %}
 {% endblock %}

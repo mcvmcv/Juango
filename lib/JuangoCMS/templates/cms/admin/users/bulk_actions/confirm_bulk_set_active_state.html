@@ -1,0 +1,16 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if items %}<p>Are you sure you want to change the active state for these users?</p>
+<ul>{% for user in items %}<li><a href="{{ user.edit_url }}" target="_blank" rel="noreferrer">{{ user.display_name }}</a></li>{% endfor %}</ul>{% endif %}
+{% if items_with_no_access|length == 1 %}{% include "cms/admin/users/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to edit this user" %}{% else %}{% include "cms/admin/users/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to edit these users" %}{% endif %}
+{% include "cms/admin/users/bulk_actions/list_items_with_no_access.html" with items=mark_self_as_inactive no_access_msg="You cannot change your own active status" %}
+{% if items %}<form action="{{ submit_url }}" method="POST">
+  {% csrf_token %}
+  <fieldset class="field"><legend>Mark as active</legend>
+    <label><input type="radio" name="mark_as_active" value="True"> Active</label>
+    <label><input type="radio" name="mark_as_active" value="False"> Inactive</label>
+    {% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=form_errors.mark_as_active %}</fieldset>
+  <button type="submit" class="button">Yes, change state</button>
+  <a href="{{ next }}" class="button button-secondary">No, don't change state</a>
+</form>{% else %}{% include "cms/admin/bulk_actions/confirmation/go_back.html" %}{% endif %}
+{% endblock %}

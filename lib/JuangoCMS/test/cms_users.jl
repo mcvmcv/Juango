@@ -3,14 +3,13 @@
 # and delete views with their permissions table and permission panels: page permissions, collection-management, image and
 # document permissions per collection), and the admin URL finders for users and groups. Wagtail's test classes are the
 # testsets, their test methods comments. The site settings' panel is tested in cms_settings_admin.jl
-# (TestPermissionConfiguration). Left out, each noted where it would be:
-# - the users' and groups' history views and the edit pages' status side panel (JuangoCMS logs the actions, but has no
-#   history view for users or groups);
-# - the users' usage view and protected deletes (the test models have no protected foreign key to users);
-# - the listing's buttons hooks (register_user_listing_buttons), bulk actions and the search area's filter links;
-# - custom user models (customuser.CustomUser, emailuser.EmailUser), the user copy view, user profiles, and the
-#   GroupViewSet/UserViewSet classes (WAGTAIL_USER_EDIT_FORM...): JuangoCMS's views are functions;
-# - the number of queries (Django's own counts) and Wagtail's static files (page-chooser.js).
+# (TestPermissionConfiguration), the users' bulk actions in cms_users_bulk_actions.jl (#431). Left out, each noted where
+# it would be:
+# - the search area's filter links, and a listing button with a template of its own (Wagtail's Button.template_name);
+# - custom user models (customuser.CustomUser, emailuser.EmailUser) and the GroupViewSet/UserViewSet classes: JuangoCMS's
+#   views are functions, customised with WAGTAIL_USER_CREATION_FORM, WAGTAIL_USER_EDIT_FORM, WAGTAIL_USER_CUSTOM_FIELDS
+#   and WAGTAIL_GROUP_FORM (tested in their place);
+# - the number of queries (Django's own counts) and Wagtail's static files (page-chooser.js, bulk-actions.js).
 # julia --project=test lib/JuangoCMS/test/cms_users.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -26,6 +25,17 @@ us_perm(T, code) = get(objects(Juango.Permission); content_type = get_for_model(
 us_page_perm(code) = us_perm(Page, code)
 us_reload(u) = get(objects(Juango.get_user_model()); id = u.id)
 us_errors(form, k) = get(form.errors, k, String[])
+"The listing's row of a user (from its <tr> to its </tr>)."
+function al_row(html, id)
+    i = findfirst("data-object-id=\"$id\"", html)
+    i === nothing && return ""
+    s = findprev("<tr", html, first(i)); e = findnext("</tr>", html, first(i))
+    html[first(s):last(e)]
+end
+"The links of a row's dropdown menus, in order."
+al_dropdown_links(row) = [m.captures[1] for m in eachmatch(r"<a href=\"([^\"]*)\"", join(m.captures[1] for m in eachmatch(r"<div class=\"w-dropdown__content\">(.*?)</div>"s, row)))]
+"The texts of the cells of the main table's body (Wagtail's soup.select(\"main table td\"))."
+al_tds(html) = [strip(replace(m.captures[1], r"<[^>]+>" => "")) for m in eachmatch(r"<td[^>]*>(.*?)</td>"s, html[something(findfirst("<tbody", html), 1:1)[1]:end])]
 "A user of these tests (named us-...: deleted after each block), with `password`."
 function us_user(name; password = "password", superuser::Bool = false, kw...)
     u = Juango.create_user(name, occursin('@', name) ? name : name * "@email.com", password; kw...)
@@ -138,7 +148,40 @@ end
         Juango.add!(me.groups, songwriters)
         @test Set(u.id for u in get_(Dict("group" => string(musicians.id))).context["object_list"]) == Set([test_user.id])
         @test Set(u.id for u in get_(Dict("group" => [string(musicians.id), string(songwriters.id)])).context["object_list"]) == Set([test_user.id, me.id])
-        # (test_num_queries, test_default_buttons, test_buttons_hook, test_bulk_action_rendered: left out)
+        # (test_num_queries: left out)
+        # test_default_buttons (the dropdown's links in the rows of the two users: no delete link for the current user)
+        h = us_html(get_())
+        @test al_dropdown_links(al_row(h, me.id)) == [us_url("wagtailusers_users:edit"; pk = me.id), us_url("wagtailusers_users:copy"; pk = me.id)]
+        @test al_dropdown_links(al_row(h, test_user.id)) == [us_url("wagtailusers_users:edit"; pk = test_user.id), us_url("wagtailusers_users:copy"; pk = test_user.id),
+                                                            us_url("wagtailusers_users:delete"; pk = test_user.id)]
+        # test_buttons_hook (without its CustomButton, a button with a template of its own)
+        function al_buttons_hook(user, request_user)
+            @test request_user.id == me.id
+            Any[ListingButton("Enhance profile", "/goes/to/a/url/$(user.id)"; priority = 30),       # (a top-level button)
+                JuangoCMS.Button("Show profile", "/goes/to/a/url/$(user.id)"; priority = 20),        # (inside the default dropdown)
+                ButtonWithDropdown(; label = "Moar pls!", buttons = Any[ListingButton("Alrighty", "/cheers"; priority = 10)],
+                                   attrs = Dict("data-foo" => "bar"))]
+        end
+        r = with_hook(() -> get_(), "register_user_listing_buttons", al_buttons_hook)
+        @test r.status == 200
+        row = al_row(us_html(r), test_user.id)
+        profile_url = "/goes/to/a/url/$(test_user.id)"
+        @test count("href=\"$profile_url\"", row) == 2
+        i1 = findfirst("<li><a href=\"$profile_url\">Enhance profile</a></li>", row)
+        i2 = findfirst("<a href=\"$profile_url\">Show profile</a>", row)
+        @test i1 !== nothing && i2 !== nothing && first(i1) < first(i2)
+        @test occursin(r"<li><div data-controller=\"w-dropdown\"[^>]*><button[^>]*>More</button><div class=\"w-dropdown__content\">(<a [^>]*>[^<]*</a>)*<a href=\"/goes/to/a/url/\d+\">Show profile", row)
+        @test count("<li><div data-controller=\"w-dropdown\"", row) == 2         # Default "More" button and the custom "Moar pls!" button
+        @test findfirst(">More</button>", row) !== nothing && first(findfirst(">More</button>", row)) < first(findfirst(">Moar pls!</button>", row))
+        @test occursin("<div data-controller=\"w-dropdown\" data-foo=\"bar\"><button type=\"button\" class=\"button button-small button-secondary\">Moar pls!</button>" *
+                       "<div class=\"w-dropdown__content\"><a href=\"/cheers\">Alrighty</a></div></div>", row)
+        @test !occursin(r"w-dropdown__content\">[^/]*<div data-controller=\"w-dropdown\"", row)       # (no nested dropdown)
+        # test_bulk_action_rendered ('next' is added by the footer's form, not the buttons)
+        r = get_()
+        bulk = [m.match for m in eachmatch(r"<button[^>]*data-bulk-action-button[^>]*>", us_html(r))]
+        @test !isempty(bulk)
+        @test all(b -> !occursin("next=", b), bulk)
+        @test any(b -> occursin(us_url("wagtail_bulk_action"; app_label = "auth", model_name = "user", action = "delete"), b), bulk)
     end
 end
 
@@ -286,8 +329,22 @@ end
         @test us_redirects(r, us_url("wagtailusers_users:index"))
         @test !exists(filter(objects(Juango.User); email = "us-testuser@email.com"))
         @test "User 'us-testuser' deleted." in cms_messages(c, r)
-        # (test_delete_get_with_protected_reference, test_delete_post_with_protected_reference: left out, no protected
-        # foreign key to users among the test models)
+        # test_delete_get_with_protected_reference
+        protected = us_user("us-protected")
+        ri_capture(() -> create(CT.VariousOnDeleteModel; text = "Undeletable", protected_user = protected))
+        r = get(c, del(protected))
+        @test r.status == 200
+        h = us_html(r)
+        usage = us_url("wagtailusers_users:usage"; pk = protected.id) * "?describe_on_delete=1"
+        @test occursin("<a href=\"$usage\">This user is referenced 1 time.</a>", h)
+        @test occursin("One or more references to this user prevent it from being deleted.", h)
+        @test !occursin("type=\"submit\"", h[findfirst("id=\"content\"", h)[1]:end])
+        # test_delete_post_with_protected_reference
+        r = post(c, del(protected))
+        @test us_redirects(r, us_home())
+        @test "Sorry, you do not have permission to access this area." in cms_messages(c, r)
+        @test exists(filter(objects(Juango.User); id = protected.id))
+        delete!(objects(CT.VariousOnDeleteModel))
     end
 end
 
@@ -337,7 +394,8 @@ end
         @test us_breadcrumbs(r) == [("/admin/users/", "Users"), ("", "Original User")]
         @test occursin("action=\"$(edit())\"", us_html(r))
         @test get_edit_url(AdminURLFinder(me), test_user) == edit()
-        # (the header's history link: left out, no history view for users)
+        # (the header's history link)
+        @test occursin(Regex("<div class=\"w-slim-header\"><a href=\"" * us_url("wagtailusers_users:history"; pk = test_user.id) * "\""), us_html(r))
         # test_nonexistent_redirect
         @test get(c, us_url("wagtailusers_users:edit"; pk = 100000)).status == 404
         # test_simple_post
@@ -452,7 +510,124 @@ end
         @test u.is_superuser === false
     end
 end
-# (TestUserCopyView, TestUserProfileCreation, TestUserHistoryView, TestUserUsageView: left out, see the header)
+# --- TestUserCopyView, TestUserProfileCreation, TestUserHistoryView, TestUserUsageView ----------------------------------
+
+@testset "TestUserCopyView" begin
+    us_block() do
+        test_user = us_user("us-testuser"; first_name = "Original", last_name = "User")
+        c = Client(); me = cms_login(c)
+        url = us_url("wagtailusers_users:copy"; pk = test_user.id)
+        me.is_superuser = false; save!(me)
+        Juango.add!(me.user_permissions, get(objects(Juango.Permission); codename = "access_admin"))
+        # test_without_permission
+        r = get(c, url)
+        @test us_redirects(r, us_home())
+        # test_with_minimal_permission (the form filled in, the passwords empty)
+        Juango.add!(me.user_permissions, us_perm(Juango.User, "add_user"), us_perm(Juango.User, "view_user"))
+        r = get(c, url)
+        @test r.status == 200
+        h = us_html(r)
+        @test us_has_input(h, "name=\"first_name\"", "value=\"Original\"")
+        @test us_has_input(h, "name=\"last_name\"", "value=\"User\"")
+        @test us_has_input(h, "name=\"password1\"") && !us_has_input(h, "name=\"password1\"", "value=")
+        @test us_has_input(h, "name=\"password2\"") && !us_has_input(h, "name=\"password2\"", "value=")
+    end
+end
+
+@testset "TestUserProfileCreation" begin
+    us_block() do
+        test_user = us_user("us-testuser")
+        # test_user_created_without_profile
+        @test count(filter(objects(UserProfile); user_id = test_user.id)) == 0
+        # test_user_profile_created_when_method_called
+        @test get_user_profile(test_user) isa UserProfile
+        @test count(filter(objects(UserProfile); user_id = test_user.id)) == 1
+        # (test_avatar_empty_on_profile_creation: cms_account.jl, with the avatar)
+    end
+end
+
+@testset "TestUserHistoryView" begin
+    us_block() do
+        test_user = us_user("us-testuser"; first_name = "Original", last_name = "User")
+        c = Client(); me = cms_login(c)
+        # test_simple
+        log_action(test_user, "wagtail.create"; user = me)
+        log_action(test_user, "wagtail.edit"; user = me)
+        r = get(c, us_url("wagtailusers_users:history"; pk = test_user.id))
+        @test r.status == 200
+        @test occursin("Created", us_html(r)) && occursin("Edited", us_html(r))
+        # (its results view, as the filters reload it)
+        r = get(c, us_url("wagtailusers_users:history_results"; pk = test_user.id))
+        @test r.status == 200 && occursin("Edited", us_html(r)) && !("cms/admin/base.html" in r.templates)
+        # (the edit page's status side panel: the last update and the history and usage links)
+        h = us_html(get(c, us_url("wagtailusers_users:edit"; pk = test_user.id)))
+        @test occursin("Last updated Just now by test@email.com", h)
+        @test occursin("<a href=\"" * us_url("wagtailusers_users:usage"; pk = test_user.id) * "\">Used 0 times</a>", h)
+    end
+end
+
+@testset "TestUserUsageView" begin
+    us_block() do
+        test_user = us_user("us-testuser"; first_name = "Original", last_name = "User")
+        c = Client(); cms_login(c)
+        url = us_url("wagtailusers_users:usage"; pk = test_user.id)
+        referrer = ri_capture(() -> create(CT.VariousOnDeleteModel; text = "Undeletable", protected_user = test_user))
+        try
+            # test_simple
+            r = get(c, url)
+            @test r.status == 200 && "cms/admin/shared/usage.html" in r.templates
+            @test al_tds(us_html(r)) == ["(Private various on delete model)", uppercasefirst(string(Juango.modelmeta(CT.VariousOnDeleteModel).verbose_name)), "Protected user"]
+            # test_describe_on_delete
+            r = get(c, url * "?describe_on_delete=1")
+            @test al_tds(us_html(r)) == ["(Private various on delete model)", uppercasefirst(string(Juango.modelmeta(CT.VariousOnDeleteModel).verbose_name)),
+                                         "Protected user: prevents deletion"]
+            # (the edit page's usage count)
+            @test occursin(">Used 1 time</a>", us_html(get(c, us_url("wagtailusers_users:edit"; pk = test_user.id))))
+        finally
+            delete!(objects(CT.VariousOnDeleteModel))
+        end
+    end
+end
+
+@testset "Custom user forms (WAGTAIL_USER_CREATION_FORM, WAGTAIL_USER_EDIT_FORM, WAGTAIL_USER_CUSTOM_FIELDS)" begin
+    us_block() do
+        c = Client(); cms_login(c)
+        # (a custom field of the user model on the editor's own form)
+        override_settings(; WAGTAIL_USER_CUSTOM_FIELDS = [:is_staff]) do
+            r = get(c, us_url("wagtailusers_users:add"))
+            @test us_has_input(us_html(r), "name=\"is_staff\"")
+            r = post(c, us_url("wagtailusers_users:add"), Dict("username" => "us-staff", "email" => "staff@example.com", "first_name" => "S",
+                                                              "last_name" => "T", "password1" => "password", "password2" => "password", "is_staff" => "on"))
+            @test us_redirects(r, us_url("wagtailusers_users:index"))
+            @test get(objects(Juango.User); username = "us-staff").is_staff === true
+        end
+        # (custom forms: the creation form asks for a nickname it keeps as the first name, the edit form only the email)
+        function al_creation_form(; data = nothing, files = nothing, instance = nothing, editing_self = false)
+            Juango.Form(Pair{Symbol,Any}[:username => CharField(max_length = 150), :email => Juango.EmailField(),
+                                         :nickname => CharField(max_length = 30), :password1 => CharField(required = false),
+                                         :password2 => CharField(required = false)];
+                        data, name = "CustomUserCreationForm", clean = f -> (haskey(f.cleaned_data, :nickname) && (f.cleaned_data[:first_name] = f.cleaned_data[:nickname])))
+        end
+        function al_edit_form(; data = nothing, files = nothing, instance = nothing, editing_self = false)
+            Juango.Form(Pair{Symbol,Any}[:email => Juango.EmailField()]; data, initial = Dict{Symbol,Any}(:email => instance.email), name = "CustomUserEditForm")
+        end
+        override_settings(; WAGTAIL_USER_CREATION_FORM = al_creation_form, WAGTAIL_USER_EDIT_FORM = al_edit_form) do
+            r = get(c, us_url("wagtailusers_users:add"))
+            @test r.status == 200 && us_has_input(us_html(r), "name=\"nickname\"") && !us_has_input(us_html(r), "name=\"last_name\"")
+            r = post(c, us_url("wagtailusers_users:add"), Dict("username" => "us-custom", "email" => "custom@example.com", "nickname" => "Nick",
+                                                              "password1" => "secret", "password2" => "secret"))
+            @test us_redirects(r, us_url("wagtailusers_users:index"))
+            u = get(objects(Juango.User); username = "us-custom")
+            @test u.first_name == "Nick" && Juango.check_password(u, "secret")
+            r = get(c, us_url("wagtailusers_users:edit"; pk = u.id))
+            @test us_has_input(us_html(r), "name=\"email\"", "value=\"custom@example.com\"") && !us_has_input(us_html(r), "name=\"username\"")
+            r = post(c, us_url("wagtailusers_users:edit"; pk = u.id), Dict("email" => "changed@example.com"))
+            @test us_redirects(r, us_url("wagtailusers_users:index"))
+            u = us_reload(u)
+            @test u.email == "changed@example.com" && u.first_name == "Nick" && Juango.check_password(u, "secret")
+        end
+    end
+end
 
 # --- TestGroupIndexView, TestGroupIndexResultsView ---------------------------------------------------------------------
 
@@ -803,7 +978,47 @@ end
         @test "Group 'cmstest doomed' deleted." in cms_messages(c, r)
     end
 end
-# (TestGroupHistoryView, TestGroupViewSet, TestUserViewSet: left out, see the header)
+# --- TestGroupHistoryView, TestGroupViewSet (WAGTAIL_GROUP_FORM), TestUserViewSet ---------------------------------------
+
+@testset "TestGroupHistoryView" begin
+    us_block() do
+        test_group = create(Juango.Group; name = "cmstest test group")
+        c = Client(); me = cms_login(c)
+        # test_simple
+        log_action(test_group, "wagtail.create"; user = me)
+        log_action(test_group, "wagtail.edit"; user = me)
+        r = get(c, us_url("wagtailusers_groups:history"; pk = test_group.id))
+        @test r.status == 200
+        @test occursin("Created", us_html(r)) && occursin("Edited", us_html(r))
+        # (TestGroupEditView.test_simple's header history link, and the status side panel)
+        h = us_html(get(c, us_url("wagtailusers_groups:edit"; pk = test_group.id)))
+        @test occursin(Regex("<div class=\"w-slim-header\"><a href=\"" * us_url("wagtailusers_groups:history"; pk = test_group.id) * "\""), h)
+        @test occursin("Last updated Just now by test@email.com", h)
+        @test get(c, us_url("wagtailusers_groups:usage"; pk = test_group.id)).status == 200
+    end
+end
+
+@testset "TestGroupViewSet" begin
+    us_block() do
+        c = Client(); cms_login(c)
+        # test_get_viewset_cls_with_custom_form (a custom group form: WAGTAIL_GROUP_FORM, a name with a prefix it adds)
+        function al_group_form(; data = nothing, instance = nothing)
+            f = cms_group_form(; data, instance)
+            f.name = "CustomGroupForm"
+            f
+        end
+        override_settings(; WAGTAIL_GROUP_FORM = al_group_form) do
+            r = get(c, us_url("wagtailusers_groups:add"))
+            @test r.status == 200 && r.context["form"].name == "CustomGroupForm"
+            r = us_group_post(c, us_url("wagtailusers_groups:add"), Dict("name" => "cmstest custom"))
+            @test us_redirects(r, us_url("wagtailusers_groups:index"))
+            g = get(objects(Juango.Group); name = "cmstest custom")
+            @test get(c, us_url("wagtailusers_groups:edit"; pk = g.id)).context["form"].name == "CustomGroupForm"
+        end
+    end
+end
+# (TestUserViewSet: get_viewset_cls and the custom user model's forms, left out, see the header; its
+# test_registered_permissions is TestAdminPermissions below)
 
 # --- TestAuthorisation*View: the views for users with only some of the permissions --------------------------------------
 

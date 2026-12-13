@@ -1,0 +1,12 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if items %}<p>Are you sure you want to assign this role to these users?</p>
+<ul>{% for user in items %}<li><a href="{{ user.edit_url }}" target="_blank" rel="noreferrer">{{ user.display_name }}</a></li>{% endfor %}</ul>{% endif %}
+{% if items_with_no_access|length == 1 %}{% include "cms/admin/users/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to edit this user" %}{% else %}{% include "cms/admin/users/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to edit these users" %}{% endif %}
+{% if items %}<form action="{{ submit_url }}" method="POST">
+  {% csrf_token %}
+  <div class="field"><label for="id_role">Role</label><select name="role" id="id_role"><option value="">---------</option>{% for g in roles %}<option value="{{ g.id }}">{{ g.name }}</option>{% endfor %}</select>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=form_errors.role %}</div>
+  <button type="submit" class="button">Yes, assign</button>
+  <a href="{{ next }}" class="button button-secondary">No, don't assign</a>
+</form>{% else %}{% include "cms/admin/bulk_actions/confirmation/go_back.html" %}{% endif %}
+{% endblock %}

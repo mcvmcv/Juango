@@ -1,3 +1,3 @@
 {% extends "cms/admin/base.html" %}
-{% block header_actions %}<a href="{{ users_url }}" class="button button-secondary">View users in this group</a>{% endblock %}
-{% block content %}{% include "cms/admin/users/groups/form.html" %}{% endblock %}
+{% block header_actions %}<div class="w-slim-header">{% if history_url %}<a href="{{ history_url }}" class="button button-small button-secondary">History</a> {% endif %}<a href="{{ users_url }}" class="button button-secondary">View users in this group</a></div>{% endblock %}
+{% block content %}{% include "cms/admin/shared/model_status_panel.html" %}{% include "cms/admin/users/groups/form.html" %}{% endblock %}

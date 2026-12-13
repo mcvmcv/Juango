@@ -515,6 +515,7 @@ function init_bulk_actions!()
     append!(BUILTIN_BULK_ACTIONS, collection_bulk_actions(get_image_model, image_permission_policy, "image", "images", "images"))
     append!(BUILTIN_BULK_ACTIONS, collection_bulk_actions(get_document_model, document_permission_policy, "document", "documents", "documents"))
     push!(BUILTIN_BULK_ACTIONS, snippet_bulk_delete())
+    append!(BUILTIN_BULK_ACTIONS, user_bulk_actions())             # (users.jl)
     nothing
 end
 

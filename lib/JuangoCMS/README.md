@@ -1058,6 +1058,16 @@ and their groups. Users editing themselves can't change the last two, nor delete
 superuser. The users' listing is searched, filtered (`group`, `is_superuser`, `is_active`, `last_login_from`,
 `last_login_to`) and ordered. Hooks: `before_`/`after_` + `create_user`, `edit_user` and `delete_user`.
 
+Each user's and group's edit page has a status panel (last updated, by whom, and "Used N times"), with their history
+(`:history`, `:history_results`: their audit log, filtered by action, user and date) and usage (`:usage`, what refers
+to them; a user that something PROTECTs can't be deleted). `cmsadmin:wagtailusers_users:copy` opens the add form filled
+from a user. The users' listing has a "More" dropdown on each row (Edit, Copy, Delete, and the buttons of the
+`register_user_listing_buttons` hooks, `(user, request_user) -> [ListingButton or Button...]`) and the bulk actions
+"Delete", "Change active state" (not for oneself) and "Assign role" (add to a group). Custom forms, as Wagtail's settings:
+`WAGTAIL_USER_CREATION_FORM` and `WAGTAIL_USER_EDIT_FORM` (functions called with `data`, `files`, `instance` and
+`editing_self`), `WAGTAIL_USER_CUSTOM_FIELDS` (more fields of a custom user model on the built-in forms) and
+`WAGTAIL_GROUP_FORM` (`(; data, instance) -> form`). Tests: `test/cms_users.jl`, `test/cms_users_bulk_actions.jl`.
+
 A group's page has its model permissions, a table of the permissions the `register_permissions` hooks give (each a
 queryset of permissions; the editor's own, the users', groups', workflows', redirects' and each viewset's model's are
 there), by model with columns for add, change and delete and the others as custom permissions;

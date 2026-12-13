@@ -1,0 +1,2 @@
+{% if items %}<p>{{ no_access_msg }}</p>
+<ul>{% for item in items %}<li>{{ item.display_name }}</li>{% endfor %}</ul>{% endif %}

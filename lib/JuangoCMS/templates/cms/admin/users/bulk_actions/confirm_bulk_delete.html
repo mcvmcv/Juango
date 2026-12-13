@@ -1,0 +1,8 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if items %}{% if not is_protected %}<p>Are you sure you want to delete these users?</p>{% endif %}
+<ul>{% for user in items %}<li><a href="{{ user.edit_url }}" target="_blank" rel="noreferrer">{{ user.display_name }}</a>
+  {% include "cms/admin/shared/usage_summary.html" with usage_url=user.usage_url usage_count=user.usage_count usage_model_name=user.usage_model_name is_protected=user.is_protected %}</li>{% endfor %}</ul>{% endif %}
+{% if items_with_no_access|length == 1 %}{% include "cms/admin/users/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to delete this user" %}{% else %}{% include "cms/admin/users/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to delete these users" %}{% endif %}
+{% if items and not is_protected %}{% include "cms/admin/bulk_actions/confirmation/form.html" with action_button_text="Yes, delete" no_action_button_text="No, don't delete" action_button_class="serious" %}{% else %}{% include "cms/admin/bulk_actions/confirmation/go_back.html" %}{% endif %}
+{% endblock %}

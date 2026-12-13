@@ -1,0 +1,6 @@
+{# The status side panel of a model's edit page (Wagtail's StatusSidePanel of a ModelViewSet: users, groups): history_url, usage_url, usage_text, last_updated_info #}
+<div class="side-panel status-panel" data-side-panel="status">
+  {% if last_updated_info %}<p class="last-updated">Last updated {{ last_updated_info.timesince }}{% if last_updated_info.user_display_name %} by {{ last_updated_info.user_display_name }}{% endif %}</p>{% endif %}
+  {% if usage_url %}<p class="usage-status">Usage: <a href="{{ usage_url }}">{{ usage_text }}</a></p>{% endif %}
+  {% if history_url %}<span class="actions"><a href="{{ history_url }}">History</a></span>{% endif %}
+</div>

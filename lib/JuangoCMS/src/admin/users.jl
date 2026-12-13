@@ -417,6 +417,10 @@ function save_group_form!(form, group)
     offered = Set(Int[i for i in Juango.values_list(registered_permissions(), :id; flat = true)])
     keep = group.id === nothing ? Any[] : Any[p for p in group.permissions if !(p.id in offered)]
     group.name = form.cleaned_data[:name]
+    meta = modelmeta(typeof(group))
+    for (k, v) in form.cleaned_data             # (a custom group form's other fields of the group model)
+        (k in (:name, :permissions) || Juango.findfield(meta, k) === nothing) || setproperty!(group, k, v)
+    end
     save!(group)
     Juango.set!(group.permissions, vcat(keep, collect(Any, something(get(form.cleaned_data, :permissions, nothing), Any[]))))
     group
@@ -586,7 +590,7 @@ end
 function groups_add_view(req::Request)
     require_policy_permission(group_permission_policy(), req, "add")
     group = Juango.Group()
-    form = cms_group_form(; data = req.method == "POST" ? req.POST : nothing)
+    form = group_form_for(; data = req.method == "POST" ? req.POST : nothing)
     panels = group_permission_panels(req, group)
     if req.method == "POST"
         if save_group_and_panels!(form, panels, group) !== nothing
@@ -604,7 +608,7 @@ function groups_edit_view(req::Request; pk)
     p = group_permission_policy()
     require_policy_permission(p, req, "change")
     group = users_admin_object(Juango.Group, pk)
-    form = cms_group_form(; data = req.method == "POST" ? req.POST : nothing, instance = group)
+    form = group_form_for(; data = req.method == "POST" ? req.POST : nothing, instance = group)
     panels = group_permission_panels(req, group)
     if req.method == "POST"
         if save_group_and_panels!(form, panels, group) !== nothing
@@ -616,6 +620,7 @@ function groups_edit_view(req::Request; pk)
     end
     render_admin(req, "users/groups/edit.html", group.name; group, object = group, action_url = groups_url("edit"; pk = group.id),
                  header_icon = "group", users_url = users_url("index") * "?group=$(group.id)",
+                 status_panel_context(group, groups_url("history"; pk = group.id), groups_url("usage"; pk = group.id))...,
                  delete_url = user_has_permission(p, req.user, "delete") ? groups_url("delete"; pk = group.id) : nothing,
                  breadcrumbs = groups_breadcrumbs(group.name), group_page_context(form, panels)...)
 end
@@ -679,6 +684,13 @@ function cms_user_form(; data = nothing, instance = nothing, editing_self::Bool 
     end
     push!(fields, :groups => Juango.ModelMultipleChoiceField(order_by(objects(Juango.Group), "name"); required = false, label = gettext("Groups"),
                                                              widget = Juango.CheckboxSelectMultiple()))
+    # (WAGTAIL_USER_CUSTOM_FIELDS: more of the user model's fields, as Wagtail's custom_fields)
+    custom = Symbol[Symbol(x) for x in something(get(settings, :WAGTAIL_USER_CUSTOM_FIELDS, nothing), Symbol[])]
+    if !isempty(custom)
+        for f in Juango.ModelForm(U; fields = custom).fields
+            push!(fields, f.name => f)
+        end
+    end
     initial = Dict{Symbol,Any}()
     if !creating
         for (k, _) in fields
@@ -721,11 +733,13 @@ function cms_user_form(; data = nothing, instance = nothing, editing_self::Bool 
         end
     end)
 end
-"Save a user form: the fields, a new password when one was given, and the groups."
+"Save a user form: the user model's fields it has, a new password when one was given, and the groups."
 function save_user_form!(form, user)
     cd = form.cleaned_data
+    meta = modelmeta(typeof(user))
     for (k, v) in cd
         k in (:password1, :password2, :groups) && continue
+        Juango.findfield(meta, k) === nothing && continue          # (a custom form's own fields)
         setproperty!(user, k, v)
     end
     pw = get(cd, :password1, nothing)
@@ -735,7 +749,7 @@ function save_user_form!(form, user)
         user.password = ""                 # (no password: none can log in with it, as Wagtail's)
     end
     save!(user)
-    Juango.set!(user.groups, collect(Any, something(get(cd, :groups, nothing), Any[])))
+    haskey(cd, :groups) && Juango.set!(user.groups, collect(Any, something(get(cd, :groups, nothing), Any[])))
     user
 end
 
@@ -789,9 +803,9 @@ function users_index_view(req::Request; results_only::Bool = false)
     page_obj = Juango.get_page(paginator, get(req.GET, "p", "1"))
     objs = collect(page_obj.object_list)
     rows = Any[Dict{String,Any}("pk" => u.id, "cells" => Any[
-        SafeString("<a href=\"" * hesc(users_url("edit"; pk = u.id)) * "\">" * hesc(user_display_name_of(u)) * "</a>"),
+        SafeString("<a href=\"" * hesc(users_url("edit"; pk = u.id)) * "\" data-object-id=\"$(u.id)\">" * hesc(user_display_name_of(u)) * "</a>"),
         Juango.get_username(u), is_superuser(u) ? gettext("Admin") : "", u.is_active ? gettext("Active") : gettext("Inactive"),
-        u.last_login === nothing ? "" : string(u.last_login)]) for u in objs]
+        u.last_login === nothing ? "" : string(u.last_login)], "buttons" => SafeString(buttons_html(user_listing_buttons(req, u)))) for u in objs]
     columns = Any[Dict{String,Any}("label" => l, "url" => users_url("index") * users_query_with(req, "ordering" => (ordering == k ? "-" * k : k), "p" => nothing),
                                    "sorted" => ordering == k ? "asc" : ordering == "-" * k ? "desc" : nothing)
                   for (l, k) in ((gettext("Name"), "name"), (gettext("Username"), "username"), (gettext("Access level"), "is_superuser"),
@@ -799,7 +813,8 @@ function users_index_view(req::Request; results_only::Bool = false)
     ctx = (; object_list = objs, users = objs, page_obj, paginator, rows, columns, ordering, order_fields, search_form = users_search_form(req),
            query_string = q, is_searching = !isempty(q), verbose_name_plural = "users", header_icon = "user",
            add_url = user_has_permission(p, req.user, "add") ? users_url("add") : nothing, add_label = gettext("Add a user"),
-           breadcrumbs = users_breadcrumbs(),
+           breadcrumbs = users_breadcrumbs(), bulk_actions = bulk_action_buttons(U), bulk_actions_extra = Any[],
+           bulk_actions_next = req.path * (isempty(req.query_string) ? "" : "?" * req.query_string),
            prev_url = page_obj.has_previous ? users_url("index") * users_query_with(req, "p" => page_obj.number - 1) : nothing,
            next_page_url = page_obj.has_next ? users_url("index") * users_query_with(req, "p" => page_obj.number + 1) : nothing)
     results_only ? render_admin(req, "generic/index_results.html", gettext("Users"); ctx...) :
@@ -812,7 +827,7 @@ function users_add_view(req::Request)
     require_policy_permission(user_permission_policy(), req, "add")
     r = run_hook("before_create_user", req)
     r === nothing || return r
-    form = cms_user_form(; data = req.method == "POST" ? req.POST : nothing)
+    form = user_form_for(; data = req.method == "POST" ? req.POST : nothing, files = req.method == "POST" ? req.FILES : nothing)
     if req.method == "POST"
         if Juango.is_valid(form)
             u = atomic(() -> save_user_form!(form, Juango.get_user_model()()))
@@ -825,7 +840,8 @@ function users_add_view(req::Request)
         Juango.Messages.error!(req, gettext("The user could not be created due to errors."); fail_silently = true)
     end
     render_admin(req, "users/users/create.html", gettext("Add user"); form, action_url = users_url("add"), header_icon = "user",
-                 panels = SafeString(image_form_html(form)), breadcrumbs = users_breadcrumbs(fmt("New: %(model_name)s", (; model_name = "User"))))
+                 panels = SafeString(image_form_html(form)), multipart = form_has_files(form),
+                 breadcrumbs = users_breadcrumbs(fmt("New: %(model_name)s", (; model_name = "User"))))
 end
 
 "Edit a user (Wagtail's users EditView): users editing themselves can't change their status or administrator rights."
@@ -835,7 +851,8 @@ function users_edit_view(req::Request; pk)
     r = run_hook("before_edit_user", req, u)
     r === nothing || return r
     editing_self = req.user.id == u.id
-    form = cms_user_form(; data = req.method == "POST" ? req.POST : nothing, instance = u, editing_self)
+    form = user_form_for(; data = req.method == "POST" ? req.POST : nothing, files = req.method == "POST" ? req.FILES : nothing,
+                         instance = u, editing_self)
     if req.method == "POST"
         if Juango.is_valid(form)
             atomic(() -> save_user_form!(form, u))
@@ -851,6 +868,8 @@ function users_edit_view(req::Request; pk)
     end
     render_admin(req, "users/users/edit.html", string(u); user_object = u, object = u, form, action_url = users_url("edit"; pk = u.id),
                  header_icon = "user", panels = SafeString(image_form_html(form)), can_delete = user_can_delete_user(req.user, u),
+                 multipart = form_has_files(form),
+                 status_panel_context(u, users_url("history"; pk = u.id), users_url("usage"; pk = u.id))...,
                  delete_url = user_can_delete_user(req.user, u) ? users_url("delete"; pk = u.id) : nothing,
                  breadcrumbs = users_breadcrumbs(user_display_name_of(u)))
 end
@@ -861,7 +880,9 @@ function users_delete_view(req::Request; pk)
     user_can_delete_user(req.user, u) || throw(Juango.PermissionDenied())
     r = run_hook("before_delete_user", req, u)
     r === nothing || return r
+    usage = usage_summary(u, users_url("usage"; pk = u.id))      # (usage.jl: a protected reference refuses the delete)
     if req.method == "POST"
+        usage.is_protected && throw(Juango.PermissionDenied())
         name = string(u)
         atomic() do
             log_action(u, "wagtail.delete"; user = req.user, deleted = true)
@@ -873,7 +894,228 @@ function users_delete_view(req::Request; pk)
         return redirect_to(users_url("index"))
     end
     render_admin(req, "users/users/confirm_delete.html", gettext("Delete user"); object = u, model_name = "user", header_icon = "user",
-                 action_url = users_url("delete"; pk = u.id), cancel_url = users_url("edit"; pk = u.id))
+                 action_url = users_url("delete"; pk = u.id), cancel_url = users_url("edit"; pk = u.id), usage...)
+end
+
+# --- custom forms (Wagtail's WAGTAIL_USER_CREATION_FORM, WAGTAIL_USER_EDIT_FORM and a GroupViewSet's form) --------------------
+
+"""
+The user form of a view: `WAGTAIL_USER_CREATION_FORM` (adding) or `WAGTAIL_USER_EDIT_FORM` (editing), functions
+`(; data, files, instance, editing_self) -> Form`, else the editor's own (`cms_user_form`, with `WAGTAIL_USER_CUSTOM_FIELDS`).
+A custom form's fields that are the user model's are saved; `password1` (with `password2`) sets the password and `groups`
+the groups, as the editor's own form's.
+"""
+function user_form_for(; data = nothing, files = nothing, instance = nothing, editing_self::Bool = false)
+    f = get(settings, instance === nothing ? :WAGTAIL_USER_CREATION_FORM : :WAGTAIL_USER_EDIT_FORM, nothing)
+    f === nothing && return cms_user_form(; data, instance, editing_self)
+    f(; data, files, instance, editing_self)
+end
+"""
+The group form: `WAGTAIL_GROUP_FORM` (a function `(; data, instance) -> Form`, JuangoCMS's stand-in for a custom
+GroupViewSet's form class), else `cms_group_form`. It needs the `name` and `permissions` fields; its others that are the
+group model's are saved too.
+"""
+function group_form_for(; data = nothing, instance = nothing)
+    f = get(settings, :WAGTAIL_GROUP_FORM, nothing)
+    f === nothing ? cms_group_form(; data, instance) : f(; data, instance)
+end
+
+# --- the status side panel, history and usage views of users and groups (Wagtail's ModelViewSet views) ------------------------
+
+"""
+The status side panel of a user's or group's edit page (Wagtail's StatusSidePanel of a ModelViewSet's edit view): its
+history and usage links ("Used N times") and the latest log entry (Wagtail's `get_last_updated_info`).
+"""
+function status_panel_context(@nospecialize(obj), history_url, usage_url)
+    last = first(get_logs_for_instance(obj))
+    n = length(get_grouped_references_to(obj))
+    (; history_url, usage_url, usage_text = fmt(Juango.ngettext("Used %(count)s time", "Used %(count)s times", n), (; count = n)),
+       last_updated_info = last === nothing ? nothing :
+           Dict{String,Any}("timestamp" => last.timestamp, "user_display_name" => log_entry_user_display_name(last),
+                            "timesince" => created_display(last.timestamp)))
+end
+
+"A user's or group's history (Wagtail's HistoryView of their viewsets): their log entries, filtered."
+function model_history_page(req, @nospecialize(obj); index_url, results_url, edit_url, crumbs, header_icon, results_only::Bool)
+    urls = (; edit = edit_url === nothing ? nothing : (() -> edit_url), view = nothing, revert = nothing, compare = nothing, unschedule = nothing)
+    ctx = history_context(req, obj, get_logs_for_instance(obj); urls = urls, can_unschedule = false, revisions = false, draftstate = false,
+                          previewable = false, index_url = index_url, results_url = results_url)
+    results_only && return render_admin(req, "shared/history_listing.html", gettext("History"); model = typeof(obj), ctx...)
+    render_admin(req, "snippets/history.html", gettext("History"); model = typeof(obj), header_icon = header_icon, subtitle = string(obj),
+                 edit_url = edit_url, breadcrumbs = crumbs, ctx...)
+end
+function users_history_view(req::Request; pk, results_only::Bool = false)
+    p = user_permission_policy()
+    require_policy_permission(p, req, "add", "change", "delete")
+    u = users_admin_object(Juango.get_user_model(), pk)
+    crumbs = users_breadcrumbs(user_display_name_of(u))
+    crumbs[end]["url"] = users_url("edit"; pk = u.id)
+    push!(crumbs, Dict{String,Any}("url" => "", "title" => gettext("History"), "sublabel" => user_display_name_of(u)))
+    model_history_page(req, u; index_url = users_url("history"; pk = u.id), results_url = users_url("history_results"; pk = u.id),
+                       edit_url = user_has_permission(p, req.user, "change") ? users_url("edit"; pk = u.id) : nothing,
+                       crumbs, header_icon = "user", results_only)
+end
+users_history_results_view(req::Request; pk) = users_history_view(req; pk = pk, results_only = true)
+function groups_history_view(req::Request; pk, results_only::Bool = false)
+    p = group_permission_policy()
+    require_policy_permission(p, req, "add", "change", "delete")
+    g = users_admin_object(Juango.Group, pk)
+    crumbs = groups_breadcrumbs(g.name)
+    crumbs[end]["url"] = groups_url("edit"; pk = g.id)
+    push!(crumbs, Dict{String,Any}("url" => "", "title" => gettext("History"), "sublabel" => g.name))
+    model_history_page(req, g; index_url = groups_url("history"; pk = g.id), results_url = groups_url("history_results"; pk = g.id),
+                       edit_url = user_has_permission(p, req.user, "change") ? groups_url("edit"; pk = g.id) : nothing,
+                       crumbs, header_icon = "group", results_only)
+end
+groups_history_results_view(req::Request; pk) = groups_history_view(req; pk = pk, results_only = true)
+
+"A user's usage (Wagtail's UsageView of the users' viewset): the objects referring to them, for those who may change users."
+function users_usage_view(req::Request; pk)
+    require_policy_permission(user_permission_policy(), req, "change")
+    u = users_admin_object(Juango.get_user_model(), pk)
+    crumbs = users_breadcrumbs(user_display_name_of(u))
+    crumbs[end]["url"] = users_url("edit"; pk = u.id)
+    push!(crumbs, Dict{String,Any}("url" => "", "title" => gettext("Usage"), "sublabel" => user_display_name_of(u)))
+    render_usage_view(req, u; usage_url = users_url("usage"; pk = u.id), title = user_display_name_of(u), header_icon = "user",
+                      edit_url = users_url("edit"; pk = u.id), breadcrumbs = crumbs)
+end
+"A group's usage (Wagtail's UsageView of the groups' viewset)."
+function groups_usage_view(req::Request; pk)
+    require_policy_permission(group_permission_policy(), req, "change")
+    g = users_admin_object(Juango.Group, pk)
+    crumbs = groups_breadcrumbs(g.name)
+    crumbs[end]["url"] = groups_url("edit"; pk = g.id)
+    push!(crumbs, Dict{String,Any}("url" => "", "title" => gettext("Usage"), "sublabel" => g.name))
+    render_usage_view(req, g; usage_url = groups_url("usage"; pk = g.id), title = g.name, header_icon = "group",
+                      edit_url = groups_url("edit"; pk = g.id), breadcrumbs = crumbs)
+end
+
+"""
+Copy a user (Wagtail's users CopyView): the add form filled in with the user's details (not their password), for those
+who may add users; it posts to the add view.
+"""
+function users_copy_view(req::Request; pk)
+    require_policy_permission(user_permission_policy(), req, "add")
+    u = users_admin_object(Juango.get_user_model(), pk)
+    form = user_form_for()
+    meta = modelmeta(typeof(u))
+    for f in form.fields
+        f.name in (:password1, :password2) && continue
+        if f.name === :groups
+            form.initial[:groups] = collect(u.groups)
+        elseif Juango.findfield(meta, f.name) !== nothing
+            form.initial[f.name] = getproperty(u, f.name)
+        end
+    end
+    render_admin(req, "users/users/create.html", gettext("Add user"); form, action_url = users_url("add"), header_icon = "user",
+                 panels = SafeString(image_form_html(form)), multipart = form_has_files(form),
+                 breadcrumbs = users_breadcrumbs(fmt("New: %(model_name)s", (; model_name = "User"))))
+end
+
+# --- the users listing's buttons (Wagtail's register_user_listing_buttons hook) ------------------------------------------------
+
+"""
+A user's buttons in the listing (Wagtail's UserColumn buttons): a "More" menu of Edit, Copy and Delete (as the request's
+user may), with the `register_user_listing_buttons` hooks' buttons, `(user, request_user) -> buttons`: `Button`s go in the
+menu, `ListingButton`s and `ButtonWithDropdown`s in the row.
+"""
+function user_listing_buttons(req, u)
+    p = user_permission_policy()
+    more = Any[]
+    user_has_permission(p, req.user, "change") && push!(more, Button(gettext("Edit"), users_url("edit"; pk = u.id); priority = 10))
+    user_has_permission(p, req.user, "add") && push!(more, Button(gettext("Copy"), users_url("copy"; pk = u.id); priority = 20))
+    user_can_delete_user(req.user, u) && push!(more, Button(gettext("Delete"), users_url("delete"; pk = u.id); priority = 30))
+    top = Any[]
+    for h in get_hooks("register_user_listing_buttons")
+        bs = h(u, req.user)
+        bs === nothing && continue
+        for b in bs
+            b.kind === :menu ? push!(more, b) : push!(top, b)
+        end
+    end
+    isempty(more) || pushfirst!(top, ButtonWithDropdown(; label = gettext("More"), buttons = more, priority = 1000,
+                                                   attrs = Dict("aria-label" => fmt("More options for '%(title)s'", (; title = user_display_name_of(u))))))
+    top
+end
+
+# --- the users' bulk actions (Wagtail's wagtail.users.views.bulk_actions) --------------------------------------------------------
+
+"""
+The users' bulk actions: delete (those the user may delete: not themselves, nor a superuser unless they're one; refused
+when a protected reference holds one), set active state (not one's own) and assign role (add to a group). Each needs one of
+the add, change and delete user permissions (Wagtail's UserBulkAction).
+"""
+function user_bulk_actions()
+    can_change(v) = user_has_permission(user_permission_policy(), v.request.user, "change")
+    # (`id=all`: the listing's users, searched by `q` as the listing is)
+    function all_objects(v, parent_id)
+        qs = objects(v.model)
+        q = strip(get(v.request.GET, "q", ""))
+        isempty(q) || (qs = filter(qs, Q(username__icontains = q) | Q(first_name__icontains = q) | Q(last_name__icontains = q) | Q(email__icontains = q)))
+        collect(values_list(qs, :pk; flat = true))
+    end
+    before(v) = (require_policy_permission(user_permission_policy(), v.request, "add", "change", "delete"); nothing)
+    object_context(v, u) = Dict{String,Any}("item" => u, "display_name" => user_display_name_of(u), "edit_url" => users_url("edit"; pk = u.id))
+    function no_access!(v, ctx)
+        ctx["items_with_no_access"] = Any[object_context(v, u) for u in ctx["items_with_no_access"]]
+        haskey(ctx, "mark_self_as_inactive") && (ctx["mark_self_as_inactive"] = Any[object_context(v, u) for u in ctx["mark_self_as_inactive"]])
+        nothing
+    end
+    base(action_type; context! = (v, ctx) -> nothing, kw...) =
+        BulkAction(action_type; models = () -> Any[Juango.get_user_model()], all_objects, before, object_context,
+                   context! = (v, ctx) -> (no_access!(v, ctx); context!(v, ctx)), kw...)
+    function active_form(v, data)
+        x = get(data, "mark_as_active", "")
+        x in ("True", "False", "true", "false") ||
+            return (Dict{String,Any}(), Dict{String,Vector{String}}("mark_as_active" => [gettext("This field is required.")]))
+        (Dict{String,Any}("mark_as_active" => x in ("True", "true")), Dict{String,Vector{String}}())
+    end
+    function role_form(v, data)
+        gid = tryparse(Int, strip(get(data, "role", "")))
+        g = gid === nothing ? nothing : first(filter(objects(Juango.Group); id = gid))
+        g === nothing && return (Dict{String,Any}(), Dict{String,Vector{String}}("role" => [gid === nothing ? gettext("This field is required.") :
+                                                                                       gettext("Select a valid choice. That choice is not one of the available choices.")]))
+        (Dict{String,Any}("role" => g), Dict{String,Vector{String}}())
+    end
+    BulkAction[
+        base("delete"; display_name = gettext("Delete"), aria_label = gettext("Delete selected users"),
+             template_name = "cms/admin/users/bulk_actions/confirm_bulk_delete.html", action_priority = 10, classes = ["serious"],
+             check_perm = (v, u) -> user_can_delete_user(v.request.user, u),
+             object_context = function (v, u)
+                 s = usage_summary(u, users_url("usage"; pk = u.id))         # (usage.jl: Wagtail's ReferenceIndexMixin)
+                 merge!(object_context(v, u), Dict{String,Any}("usage_url" => s.usage_url, "usage_count" => s.usage_count,
+                                                                "is_protected" => s.is_protected, "usage_model_name" => s.usage_model_name))
+             end,
+             context! = (v, ctx) -> (ctx["is_protected"] = any(i -> i["is_protected"] === true, ctx["items"]);
+                                     v.state[:title] = nplural(length(ctx["items"]), "Delete %(n)s user", "Delete %(n)s users"); nothing),
+             prepare = (v, objs, extras) -> any(u -> get_grouped_references_to(u).is_protected, objs) ? throw(Juango.PermissionDenied()) : nothing,
+             execute = (v, objs) -> (isempty(objs) || Juango.delete!(filter(objects(v.model); pk__in = Any[u.pk for u in objs])); (length(objs), 0)),
+             success_message = (v, np, nc) -> nplural(np, "%(n)s user has been deleted", "%(n)s users have been deleted")),
+        base("set_active_state"; display_name = gettext("Set active state"), aria_label = gettext("Change the active state for selected users"),
+             template_name = "cms/admin/users/bulk_actions/confirm_bulk_set_active_state.html", action_priority = 20,
+             check_perm = (v, u) -> can_change(v), form = active_form,
+             actionable = function (v, objs, extras)
+                 me = v.request.user.pk
+                 others = Any[u for u in objs if u.pk != me]
+                 extras["mark_self_as_inactive"] = length(others) == length(objs) ? Any[] : Any[v.request.user]
+                 others, extras
+             end,
+             context! = (v, ctx) -> (v.state[:title] = nplural(length(ctx["items"]), "Change active state for %(n)s user",
+                                                               "Change active state for %(n)s users"); nothing),
+             execute = (v, objs) -> (isempty(objs) ? 0 : update!(filter(objects(v.model); pk__in = Any[u.pk for u in objs]); is_active = v.cleaned["mark_as_active"]), 0),
+             success_message = (v, np, nc) -> v.cleaned["mark_as_active"] ?
+                 nplural(np, "%(n)s user has been marked as active", "%(n)s users have been marked as active") :
+                 nplural(np, "%(n)s user has been marked as inactive", "%(n)s users have been marked as inactive")),
+        base("assign_role"; display_name = gettext("Assign role"), aria_label = gettext("Assign role to selected users"),
+             template_name = "cms/admin/users/bulk_actions/confirm_bulk_assign_role.html", action_priority = 30,
+             check_perm = (v, u) -> can_change(v), form = role_form,
+             context! = (v, ctx) -> (ctx["roles"] = collect(order_by(objects(Juango.Group), "name"));
+                                     v.state[:title] = nplural(length(ctx["items"]), "Assign role to %(n)s user", "Assign role to %(n)s users"); nothing),
+             execute = (v, objs) -> (g = v.cleaned["role"]; isempty(objs) || Juango.prefetch_related_objects(objs, :groups);
+                                     foreach(u -> Juango.add!(u.groups, g), objs); (length(objs), 0)),
+             success_message = (v, np, nc) -> fmt(np == 1 ? "%(n)s user has been assigned as %(role)s" : "%(n)s users have been assigned as %(role)s",
+                                                 (; n = np, role = v.cleaned["role"].name))),
+    ]
 end
 
 function cms_users_admin_urls(v)
@@ -884,6 +1126,10 @@ function cms_users_admin_urls(v)
             Juango.path("new/", v(users_add_view); name = "add"),
             Juango.path("edit/<str:pk>/", v(users_edit_view); name = "edit"),
             Juango.path("delete/<str:pk>/", v(users_delete_view); name = "delete"),
+            Juango.path("copy/<str:pk>/", v(users_copy_view); name = "copy"),
+            Juango.path("history/<str:pk>/", v(users_history_view); name = "history"),
+            Juango.path("history-results/<str:pk>/", v(users_history_results_view); name = "history_results"),
+            Juango.path("usage/<str:pk>/", v(users_usage_view); name = "usage"),
         ]; namespace = "wagtailusers_users")),
         Juango.path("groups/", Juango.include_urls(Any[
             Juango.path("", v(groups_index_view); name = "index"),
@@ -891,6 +1137,9 @@ function cms_users_admin_urls(v)
             Juango.path("new/", v(groups_add_view); name = "add"),
             Juango.path("edit/<str:pk>/", v(groups_edit_view); name = "edit"),
             Juango.path("delete/<str:pk>/", v(groups_delete_view); name = "delete"),
+            Juango.path("history/<str:pk>/", v(groups_history_view); name = "history"),
+            Juango.path("history-results/<str:pk>/", v(groups_history_results_view); name = "history_results"),
+            Juango.path("usage/<str:pk>/", v(groups_usage_view); name = "usage"),
         ]; namespace = "wagtailusers_groups")),
         cms_account_admin_urls(v)...,                  # (account.jl)
     ]
