@@ -243,6 +243,7 @@
   function closeModal() { if (modal) modal.remove(); modal = null; modalCallback = null; }
   function modalStep(data) {
     if (data.step === "chosen") { var cb = modalCallback; closeModal(); if (cb) cb(data.result); return; }
+    if (data.step === "set_privacy_done") { var pcb = modalCallback; closeModal(); if (pcb) pcb(data); return; }
     if (data.step === "reshow_creation_form") {
       var cf = modal.querySelector("[data-chooser-modal-creation-form]");
       if (cf) { cf.outerHTML = data.html !== undefined ? data.html : data.htmlFragment; return; }
@@ -288,6 +289,24 @@
     modalFetch(url);
   }
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && modal) closeModal(); });
+
+  /* --- the page privacy modal (Wagtail's privacy-switch.js): the indicators open it, and show its result --- */
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest("[data-privacy-url]");
+    if (!b) return;
+    e.preventDefault();
+    openModal(b.dataset.privacyUrl, function (d) {
+      document.querySelectorAll("[data-w-zone-switch-key-value]").forEach(function (el) {
+        var pub = el.dataset.wZoneSwitchKeyValue === "isPublic";
+        el.classList.toggle("w-hidden", pub !== !!d.is_public);
+      });
+    });
+  });
+  document.addEventListener("change", function (e) {
+    if (e.target.name !== "restriction_type") return;
+    var f = e.target.closest("form");
+    f.querySelectorAll("[data-privacy-show]").forEach(function (el) { el.hidden = el.dataset.privacyShow !== e.target.value; });
+  });
 
   document.addEventListener("DOMContentLoaded", function () {
     initRichText(document);

@@ -91,7 +91,8 @@ function page_row(req, p)
                      "url" => page_url(p), "edit_url" => admin_url("edit"; page_id = p.id), "explore_url" => explore_url(p),
                      "can_edit" => can_edit(perms), "can_add" => can_add_subpage(perms), "can_delete" => can_delete(perms),
                      "can_move" => can_move(perms), "can_copy" => can_copy(perms), "can_unpublish" => can_unpublish(perms),
-                     "has_children" => p.numchild > 0, "locked" => p.locked, "live" => p.live)
+                     "has_children" => p.numchild > 0, "locked" => p.locked, "live" => p.live,
+                     "is_private" => exists(get_view_restrictions(p)), "is_alias" => p.alias_of_id !== nothing)
 end
 
 # --- the dashboard ---------------------------------------------------------------------------------------------
@@ -162,7 +163,9 @@ function explore_view(req::Request; parent_page_id = nothing)
                  parent_page = parent, parent_row = page_row(req, parent), page_obj = pg,
                  pages = Any[page_row(req, specific(p)) for p in pg], ordering = ordering, q = q, breadcrumbs = breadcrumbs(req, parent),
                  can_add = can_add_subpage(pp), can_reorder = ordering == "ord" && can_reorder_children(pp),
-                 add_url = admin_url("add_subpage"; parent_page_id = parent.id), is_root = parent.depth == 1)
+                 add_url = admin_url("add_subpage"; parent_page_id = parent.id), is_root = parent.depth == 1,
+                 parent_is_public = !exists(get_view_restrictions(parent)),
+                 privacy_url = can_set_view_restrictions(pp) ? admin_url("set_privacy"; page_id = parent.id) : nothing)
 end
 
 # --- creating a page --------------------------------------------------------------------------------------------
@@ -215,6 +218,7 @@ function create_view(req::Request; app, model, parent_page_id)
             page = save!(form; commit = false)
             if action == "publish"
                 page = add_child!(parent, page)
+                set_default_privacy_setting!(page, req)            # (privacy.jl)
                 rev = save_revision!(page; user = req.user, log_action = true)
                 r = run_hook("before_publish_page", req, page)
                 r === nothing || return r
@@ -235,6 +239,7 @@ function create_view(req::Request; app, model, parent_page_id)
             page = Base.ScopedValues.with(PAGE_SAVE_CLEAN => false) do
                 add_child!(parent, page)
             end
+            set_default_privacy_setting!(page, req)
             save_revision!(page; user = req.user, log_action = true, clean = false)
             Juango.Messages.success!(req, fmt("Page '%(page_title)s' created.", (page_title = admin_display_title(page),)); fail_silently = true)
             r = run_hook("after_create_page", req, page)
@@ -280,6 +285,12 @@ function edit_view(req::Request; page_id, revision = nothing)
     parent = specific(get_parent(real))
     r = run_hook("before_edit_page", req, real)
     r === nothing || return r
+    # (an alias isn't edited: its page says so, and a POST is refused, as Wagtail's edit_alias.html)
+    if real.alias_of_id !== nothing
+        req.method == "POST" && return HttpResponse(""; status = 405)
+        return render_edit_form(req, "pages/edit_alias.html", page_form(T; instance = real, parent_page = parent), T, real, parent;
+                                nxt = next_url(req), locked_for_user = page_locked(perms), edit_extras(req, real, perms)...)
+    end
     page = revision === nothing ? latest_revision_as_object(real) : revision_object(revision)
     locked = page_locked(perms)
     nxt = next_url(req)
@@ -342,7 +353,9 @@ function edit_extras(req, real, perms)
     (; live_page = real, page_status = status_string(real), page_url = page_url(real),
        can_delete = can_delete(perms), can_unpublish = can_unpublish(perms), can_lock = can_lock(perms),
        can_unlock = can_unlock(perms), user_has_lock = user_has_lock(perms), locked_by = lk,
-       can_view_revisions = can_view_revisions(perms), scheduled_revision = scheduled_revision(real))
+       can_view_revisions = can_view_revisions(perms), scheduled_revision = scheduled_revision(real),
+       is_public = !exists(get_view_restrictions(real)),
+       privacy_url = can_set_view_restrictions(perms) ? admin_url("set_privacy"; page_id = real.id) : nothing)
 end
 
 # --- previews ---------------------------------------------------------------------------------------------------
@@ -472,7 +485,7 @@ function unpublish_view(req::Request; page_id)
     r = run_hook("before_unpublish_page", req, page)
     r === nothing || return r
     nxt = next_url(req)
-    live_descendants = count(live(get_descendants(page)))
+    live_descendants = count(live(filter(get_descendants(page); alias_of__isnull = true)))   # (aliases go with their pages)
     if req.method == "POST"
         include = !isempty(get(req.POST, "include_descendants", ""))
         unpublish!(page; user = req.user, include_descendants = include)
@@ -604,7 +617,7 @@ function copy_view(req::Request; page_id)
     show_publish = can_pub_any && live_count > 0
     errors = Dict{String,Vector{String}}()
     vals = Dict{String,Any}("new_title" => page.title, "new_slug" => page.slug, "new_parent_page" => parent,
-                            "copy_subpages" => true, "publish_copies" => false)
+                            "copy_subpages" => true, "publish_copies" => false, "alias" => false)
     nxt = next_url(req)
     if req.method == "POST"
         vals["new_title"] = strip(get(req.POST, "new_title", ""))
@@ -613,6 +626,8 @@ function copy_view(req::Request; page_id)
         vals["new_parent_page"] = dest
         vals["copy_subpages"] = show_subpages && !isempty(get(req.POST, "copy_subpages", ""))
         vals["publish_copies"] = show_publish && !isempty(get(req.POST, "publish_copies", ""))
+        # (an alias, for those who may publish somewhere: it's always as live as its page, as Wagtail's CopyForm)
+        vals["alias"] = can_pub_any && post_bool(get(req.POST, "alias", ""))
         isempty(vals["new_title"]) && (errors["new_title"] = [gettext("This field is required.")])
         if isempty(vals["new_slug"])
             errors["new_slug"] = [gettext("This field is required.")]
@@ -621,7 +636,7 @@ function copy_view(req::Request; page_id)
         end
         dest = something(dest, parent)
         recursive = vals["copy_subpages"]
-        if vals["publish_copies"] && !can_publish_subpage(page_permissions(dest, req.user))
+        if (vals["publish_copies"] || vals["alias"]) && !can_publish_subpage(page_permissions(dest, req.user))
             errors["new_parent_page"] = [fmt("You do not have permission to publish pages at \"%(page_title)s\"", (page_title = admin_display_title(dest),))]
         end
         if !can_copy_to(perms, dest; recursive = recursive)
@@ -635,8 +650,13 @@ function copy_view(req::Request; page_id)
             errors["new_parent_page"] = [gettext("You cannot copy a page into itself when copying subpages")]
         end
         if isempty(errors)
-            new = copy_page!(page; to = dest, recursive = recursive, keep_live = vals["publish_copies"], user = req.user,
-                             update_attrs = Dict{Symbol,Any}(:title => vals["new_title"], :slug => vals["new_slug"]))
+            new = if vals["alias"]
+                create_alias!(page; recursive = recursive, parent = dest, update_slug = vals["new_slug"], user = req.user,
+                              skip_permission_checks = true)
+            else
+                copy_page!(page; to = dest, recursive = recursive, keep_live = vals["publish_copies"], user = req.user,
+                           update_attrs = Dict{Symbol,Any}(:title => vals["new_title"], :slug => vals["new_slug"]))
+            end
             if recursive && subpages > 0
                 Juango.Messages.success!(req, fmt(subpages == 1 ? "Page '%(page_title)s' and %(subpages_count)s subpage copied." :
                                                          "Page '%(page_title)s' and %(subpages_count)s subpages copied.",
@@ -653,9 +673,12 @@ function copy_view(req::Request; page_id)
     dp = vals["new_parent_page"]
     render_admin(req, "pages/copy.html", fmt("Copy %(title)s", (title = admin_display_title(page),));
                  page = page, errors = errors, values = vals, next = nxt, show_copy_subpages = show_subpages, subpage_count = subpages,
-                 show_publish_copies = show_publish, live_count = live_count, breadcrumbs = breadcrumbs(req, page),
+                 show_publish_copies = show_publish, show_alias = can_pub_any, live_count = live_count, breadcrumbs = breadcrumbs(req, page),
                  parent_chooser = SafeString(chooser_html("page", "new_parent_page", dp, gettext("Choose a parent page"); target = targets)))
 end
+
+"A checkbox's value as Django's BooleanField reads it: anything but empty, \"false\", \"False\" or \"0\" is checked."
+post_bool(v) = !(v in ("", "false", "False", "0"))
 
 "A query string of a dict's pairs (sorted)."
 query_string(d) = join((Juango.urlquote(k) * "=" * Juango.urlquote(v) for (k, v) in sort!(collect(d); by = first)), "&")
@@ -725,6 +748,8 @@ function cms_admin_urls()
         Juango.path("pages/<int:page_to_move_id>/move/<int:destination_id>/confirm/", v(move_confirm_view); name = "move_confirm"),
         Juango.path("pages/<int:page_to_move_id>/set_position/", v(set_page_position_view); name = "set_page_position"),
         Juango.path("pages/<int:page_id>/copy/", v(copy_view); name = "copy"),
+        Juango.path("pages/<int:page_id>/convert_alias/", v(convert_alias_view); name = "convert_alias"),
+        Juango.path("pages/<int:page_id>/privacy/", v(set_privacy_view); name = "set_privacy"),
         Juango.path("pages/<int:page_id>/revisions/", v(revisions_index_view); name = "revisions_index"),
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/view/", v(revisions_view_view); name = "revisions_view"),
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/revert/", v(revisions_revert_view); name = "revisions_revert"),

@@ -971,5 +971,73 @@
         "page"
       ]
     }
+  },
+  {
+    "model": "cms.pageviewrestriction",
+    "pk": 1,
+    "fields": {
+      "page": 11,
+      "restriction_type": "password",
+      "password": "swordfish",
+      "groups": []
+    }
+  },
+  {
+    "model": "cms.pageviewrestriction",
+    "pk": 2,
+    "fields": {
+      "page": 18,
+      "restriction_type": "groups",
+      "password": "",
+      "groups": [
+        [
+          "Event editors"
+        ]
+      ]
+    }
+  },
+  {
+    "model": "cms.pageviewrestriction",
+    "pk": 3,
+    "fields": {
+      "page": 19,
+      "restriction_type": "login",
+      "password": "",
+      "groups": []
+    }
+  },
+  {
+    "model": "cms.collectionviewrestriction",
+    "pk": 1,
+    "fields": {
+      "collection": 2,
+      "restriction_type": "password",
+      "password": "swordfish",
+      "groups": []
+    }
+  },
+  {
+    "model": "cms.collectionviewrestriction",
+    "pk": 2,
+    "fields": {
+      "collection": 3,
+      "restriction_type": "login",
+      "password": "",
+      "groups": []
+    }
+  },
+  {
+    "model": "cms.collectionviewrestriction",
+    "pk": 3,
+    "fields": {
+      "collection": 4,
+      "restriction_type": "groups",
+      "password": "",
+      "groups": [
+        [
+          "Event editors"
+        ]
+      ]
+    }
   }
 ]

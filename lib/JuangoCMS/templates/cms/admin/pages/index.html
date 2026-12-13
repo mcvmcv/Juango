@@ -3,6 +3,7 @@
 {% block content %}
 {% if not is_root %}<div class="side-panel">
   <span class="status{% if parent_row.live %} live{% endif %}">{{ parent_row.status }}</span> {{ parent_row.type }}
+  {% include "cms/admin/includes/privacy_status.html" with is_public=parent_is_public privacy_url=privacy_url %}
   <span class="actions" style="display:inline-flex">
   {% if parent_row.can_edit %}<a href="{{ parent_row.edit_url }}">Edit</a>{% endif %}
   {% if parent_row.url and parent_row.live %}<a href="{{ parent_row.url }}">View live</a>{% endif %}
@@ -25,7 +26,7 @@
 </tr></thead>
 <tbody>
 {% for r in pages %}<tr data-page-id="{{ r.id }}">
-  <td class="title">{% if r.can_edit %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}{% if r.locked %} 🔒{% endif %}
+  <td class="title">{% if r.can_edit %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}{% if r.locked %} 🔒{% endif %}{% if r.is_private %} <span class="indicator privacy-indicator" title="This page is protected from public view">private</span>{% endif %}{% if r.is_alias %} <span class="status">alias</span>{% endif %}
     <div class="actions">
       {% if r.can_edit %}<a href="{{ r.edit_url }}">Edit</a>{% endif %}
       {% if r.url and r.live %}<a href="{{ r.url }}">View live</a>{% endif %}

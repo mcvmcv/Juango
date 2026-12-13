@@ -14,6 +14,8 @@
     <p class="help">This will copy {{ subpage_count }} subpage{{ subpage_count|pluralize }}.</p></div>{% endif %}
   {% if show_publish_copies %}<div class="field"><label><input type="checkbox" name="publish_copies"{% if values.publish_copies %} checked{% endif %}> {% if subpage_count %}Publish copies{% else %}Publish copied page{% endif %}</label>
     <p class="help">{% if subpage_count %}{{ live_count }} of the pages being copied {{ live_count|pluralize:"is,are" }} live. Would you like to publish {{ live_count|pluralize:"its copy,their copies" }}?{% else %}This page is live. Would you like to publish its copy as well?{% endif %}</p></div>{% endif %}
+  {% if show_alias %}<div class="field"><label><input type="checkbox" name="alias"{% if values.alias %} checked{% endif %}> Alias</label>
+    <p class="help">Keep the new pages updated with future changes</p></div>{% endif %}
   <button type="submit" class="button">Copy this page</button>
 </form>
 {% endblock %}

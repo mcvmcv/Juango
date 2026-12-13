@@ -72,7 +72,7 @@ end
 # (Wagtail's with_content_json)
 const PAGE_KEPT_FIELDS = (:id, :content_type_id, :path, :depth, :numchild, :draft_title, :live, :has_unpublished_changes,
                           :owner_id, :locked, :locked_by_id, :locked_at, :latest_revision_id, :latest_revision_created_at,
-                          :first_published_at)
+                          :first_published_at, :alias_of_id)
 
 """
     with_content_json(page, content) -> page
@@ -154,6 +154,8 @@ function save_revision!(@nospecialize(page::Model); user = nothing, approved_go_
     is_page(page) || return save_object_revision!(page; user, approved_go_live_at, changed, clean, previous_revision, overwrite_revision)
     typeof(page) === specific_class(page) ||
         throw(ArgumentError("save_revision! must be called on the specific version of the page: save_revision!(specific(page))"))
+    page.alias_of_id === nothing ||
+        throw(ArgumentError("save_revision! was called on an alias page. Revisions are not required for alias pages as they are an exact copy of another page."))
     if clean
         errs = clean_page(page; full = true)
         isempty(errs) || throw(ValidationError(errs))
@@ -208,6 +210,7 @@ function publish!(rev::Revision; user = nothing, changed::Bool = true, log_actio
         save_page!(obj)
         send(page_published, typeof(obj); instance = obj, revision = rev)
         obj.live && send(published, typeof(obj); instance = obj, revision = rev)
+        obj.live && update_aliases!(obj; revision = rev, content = rev.content)      # (aliases.jl)
         obj
     end
 end
@@ -237,6 +240,10 @@ function unpublish!(@nospecialize(page::Model); set_expired::Bool = false, commi
                 update!(page_revisions(p); approved_go_live_at = nothing)
                 send(page_unpublished, typeof(p); instance = p)
                 send(unpublished, typeof(p); instance = p)
+            end
+            # (and its aliases, which follow it: Wagtail's UnpublishPageAction)
+            for a in specific(filter(objects(Page); alias_of_id = p.id))
+                unpublish!(a; user = user)
             end
         end
         if include_descendants

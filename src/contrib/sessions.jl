@@ -99,10 +99,13 @@ parse_expiry(v::AbstractString) = parse_expiry(String(v))
 parse_expiry(v::String) = (z = tryparse(TimeZones.ZonedDateTime, v); z === nothing ? something(tryparse(DateTime, v), nothing) : z)
 parse_expiry(v) = nothing
 
-"Seconds until the session expires (Django's get_expiry_age)."
+"""
+Seconds until the session expires (Django's get_expiry_age). A session that ends when the browser closes
+(`set_expiry!(s, 0)`) is kept in the store for `SESSION_COOKIE_AGE`, as Django's.
+"""
 function get_expiry_age(s::Session; modification = timezone_now())
     e = parse_expiry(get(s, "_session_expiry", nothing))
-    e === nothing && return settings.SESSION_COOKIE_AGE
+    (e === nothing || e == 0) && return settings.SESSION_COOKIE_AGE
     e isa Integer && return e
     m = e isa TimeZones.ZonedDateTime && !(modification isa TimeZones.ZonedDateTime) ? make_aware(modification) :
         !(e isa TimeZones.ZonedDateTime) && modification isa TimeZones.ZonedDateTime ? DateTime(modification) : modification
@@ -112,7 +115,7 @@ end
 function get_expiry_date(s::Session; modification = timezone_now())
     e = parse_expiry(get(s, "_session_expiry", nothing))
     e === nothing || e isa Integer || return e
-    modification + Second(e === nothing ? settings.SESSION_COOKIE_AGE : e)
+    modification + Second(e === nothing || e == 0 ? settings.SESSION_COOKIE_AGE : e)
 end
 "Whether the session's cookie lasts only until the browser closes (Django's get_expire_at_browser_close)."
 function get_expire_at_browser_close(s::Session)

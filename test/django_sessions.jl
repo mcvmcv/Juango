@@ -59,6 +59,9 @@ djs_expiry(req; kw...) = (set_expiry!(req.session, parse(Int, req.GET["s"])); re
             s = Juango.Session()
             age = Juango.settings.SESSION_COOKIE_AGE
             @test get_expiry_age(s) == age && abs(Dates.value(get_expiry_date(s) - (Juango.timezone_now() + Second(age)))) < 2000
+            # (so does a session with an idle expiration time of 0, but it'll expire at browser close)
+            set_expiry!(s, 0)
+            @test get_expiry_age(s) == age && abs(Dates.value(get_expiry_date(s) - (Juango.timezone_now() + Second(age)))) < 2000
             set_expiry!(s, 10)
             @test get_expiry_age(s) == 10
             set_expiry!(s, Dates.Second(10))

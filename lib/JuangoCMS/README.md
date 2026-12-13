@@ -8,7 +8,7 @@ are Wagtail's own, ported (`test/cms_pages.jl`) and run on Wagtail's test fixtur
 Page bodies can be StreamFields made of blocks, or rich text, and there's an image library with
 renditions (`test/cms_blocks.jl` and `test/cms_images.jl` port Wagtail's tests for those). Editors work in
 a web interface of its own (`test/cms_admin.jl` and `test/cms_editor.jl`). Still to come: workflows,
-search, view restrictions (#412) and translations (#410), and the rest of Wagtail's editor (#414).
+search and translations (#410), and the rest of Wagtail's editor (#414).
 
 ```julia
 # Project.toml: JuangoCMS = {url = "https://github.com/mcvmcv/Juango", subdir = "lib/JuangoCMS"} under [sources]
@@ -194,6 +194,56 @@ lock_page!(post, u); unlock_page!(post)
 publishes revisions whose `go_live_at` has passed, and unpublishes expired pages. These signals are
 sent: `page_published`, `page_unpublished`, `page_slug_changed`, `page_moved` and `page_copied`.
 
+## View restrictions
+
+A page can be made private, for itself and every page below it, with a `PageViewRestriction`; a collection, for the
+images and documents in it and the collections below it, with a `CollectionViewRestriction` (Wagtail's models):
+
+```julia
+create(PageViewRestriction; page = p, restriction_type = "password", password = "swordfish")
+r = create(PageViewRestriction; page = p, restriction_type = "groups"); Juango.add!(r.groups, editors)
+create(CollectionViewRestriction; collection = c, restriction_type = "login")
+get_view_restrictions(p)                     # its own and its ancestors' (an alias: its original's)
+public(objects(Page)); private(objects(BlogPage)); not_public(qs); filter(qs, private_q())
+```
+
+`restriction_type` is `"password"` (a shared password: a visitor who gives it passes for the rest of the session, as
+`mark_as_passed!` records), `"login"` (any logged-in user) or `"groups"` (members of its groups, and superusers);
+`accept_request(r, req)` says whether a request passes. Serving a page checks its restrictions before the page's
+`serve` (Wagtail's `before_serve_page` hook): a password page (the page type's `Meta(password_required_template = ...)`,
+`WAGTAIL_PASSWORD_REQUIRED_TEMPLATE`, or `cms/password_required.html`, with `form` and `action_url` and the page's own
+context) posts to `/_util/authenticate_with_password/<restriction>/<page>/`, and the others redirect to
+`WAGTAIL_FRONTEND_LOGIN_URL` (by default the CMS's own login page, `/_util/login/`, whose template is
+`WAGTAIL_FRONTEND_LOGIN_TEMPLATE`, `cms/login.html`). Responses of restricted pages aren't cached. Documents do the
+same with their collections' restrictions (`WAGTAILDOCS_PASSWORD_REQUIRED_TEMPLATE`, `cms/documents/password_required.html`,
+posting to `reverse_url("wagtaildocs_authenticate_with_password"; restriction_id)`).
+
+In the editor, the "Public"/"Private" button in the page header and the explorer opens the privacy dialog
+(`cmsadmin:set_privacy`) for those who may publish the page (`can_set_view_restrictions(perms)`). It offers the page
+type's `Meta(private_page_options = ["password", "groups", "login"])` (none: privacy can't be changed there);
+`WAGTAIL_PRIVATE_PAGE_OPTIONS = Dict("SHARED_PASSWORD" => false)` leaves out passwords. Pages made in the editor start
+with the restriction their type's `get_default_privacy_setting(page, req)` gives (`Dict("type" => "none")`; a method on
+your page type can return `"login"`, `Dict("type" => "password", "password" => ...)` or `Dict("type" => "groups",
+"groups" => [...])`). Copying a page copies its own restriction, unless the new parent is private already. The
+collections admin's privacy dialog waits on a collections admin (#415).
+
+## Aliases
+
+An alias is a page that shows another page's content at a URL of its own, and follows it (Wagtail's aliases):
+
+```julia
+a = create_alias!(page; parent = other_section, update_slug = "our-team", recursive = true, user = u)
+convert_alias!(a; user = u)        # an ordinary page from now on, its first revision the user's
+```
+
+`create_alias!` copies the page (its fields, child objects and many-to-many relations, not its revisions) and sets
+`alias_of`; with `recursive` its subpages become aliases too. Publishing the original (`publish!`) updates its aliases,
+and theirs, keeping their own slugs and URLs and sending `page_published` with `alias = true`; unpublishing it
+unpublishes them. An alias has no revisions (`save_revision!` refuses), its edit page says it's an alias and links to
+the original and to converting it (`cmsadmin:convert_alias`, with the `before_convert_alias_page` and
+`after_convert_alias_page` hooks), and the copy page's "Alias" box makes one (for those who may publish at the
+destination). Deleting a page leaves its aliases as ordinary pages; copying an alias makes an ordinary page.
+
 ## Sites
 
 `JuangoCMS.Site` has a hostname, a port and a root page. A request is matched to a site the way
@@ -375,8 +425,8 @@ When it isn't set, files on a local disk are streamed and other storages are red
 `WAGTAILDOCS_INLINE_CONTENT_TYPES` (default PDF) are served inline, everything else as an attachment.
 `WAGTAILDOCS_CONTENT_TYPES` maps extensions to content types. Served files get `Content-Security-Policy: default-src
 'none'` unless `WAGTAILDOCS_BLOCK_EMBEDDED_CONTENT = false`. The view also sends the `document_served` signal and runs
-the `before_serve_document` hooks, whose response, if they return one, is served instead. Documents in private
-collections, and passwords for them, wait on view restrictions (#412).
+the `before_serve_document` hooks, whose response, if they return one, is served instead. A document in a private
+collection asks for the password or a login first (see [View restrictions](#view-restrictions)).
 
 `WAGTAILDOCS_EXTENSIONS` limits the extensions a document may have (checked by the model's `clean`, so by the admin's
 forms too), and `WAGTAILDOCS_MAX_UPLOAD_SIZE` the size of an upload (default no limit). `WAGTAILDOCS_DOCUMENT_MODEL`

@@ -1,0 +1,10 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>Are you sure you want to convert this alias into an ordinary page?</p>
+<p>This action cannot be undone.</p>
+<form action="{% url 'cmsadmin:convert_alias' page_id=page.id %}" method="post">{% csrf_token %}
+  <input type="hidden" name="next" value="{{ next|default:'' }}">
+  <button type="submit" class="button serious">Yes, convert it</button>
+  <a class="button button-secondary" href="{% if next %}{{ next }}{% else %}{% url 'cmsadmin:explore' parent_page_id=parent_page.id %}{% endif %}">No, leave it as an alias</a>
+</form>
+{% endblock %}

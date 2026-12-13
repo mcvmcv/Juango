@@ -4,7 +4,7 @@
 # their test methods comments. Left out, each noted where it would be: search (JuangoCMS has no search backend:
 # test_search.py and the queryset's search tests), custom document models, django-sendfile's backends, the deprecated
 # permission_policy import, form class overrides (WAGTAILDOCS_DOCUMENT_FORM_BASE: Juango's forms aren't classes),
-# draftail, deconstruct and the reference index. test_collection_privacy.py needs collection view restrictions (#412).
+# draftail, deconstruct and the reference index. test_collection_privacy.py is in cms_privacy.jl.
 # The admin's views and the chooser are in cms_documents_admin.jl.
 # julia --project=test lib/JuangoCMS/test/cms_documents.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))

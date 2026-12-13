@@ -30,7 +30,8 @@ Base.show(io::IO, c::EventCategory) = print(io, c.name)
     signup_link = URLField(blank = true)
     feed_image = ForeignKey(Image; null = true, blank = true, on_delete = :SET_NULL, related_name = "+")
     categories = ParentalManyToManyField(EventCategory; blank = true)
-    Meta(app_label = "cmstests", table = "cmstests_eventpage", template = "tests/event_page.html")
+    Meta(app_label = "cmstests", table = "cmstests_eventpage", template = "tests/event_page.html",
+         password_required_template = "tests/event_page_password_required.html")
 end
 # (Wagtail's LinkFields and CarouselItem, without link_document: JuangoCMS has no documents)
 @model struct EventPageCarouselItem <: Orderable
@@ -221,6 +222,8 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test Juango.table_exists(Juango.backend(), "cms_page") && Juango.table_exists(Juango.backend(), "cms_revision")
         @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_collection", "cms_image", "cms_rendition", "cms_grouppagepermission", "cms_groupcollectionpermission"])
         @test Juango.table_exists(Juango.backend(), "cms_document")
+        @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_pageviewrestriction", "cms_pageviewrestriction_groups",
+                                                                 "cms_collectionviewrestriction", "cms_collectionviewrestriction_groups"])
         rc = get(objects(Collection); depth = 1)
         @test rc.name == "Root" && rc.path == "0001" && get_root_collection_id() == rc.id
         root, home = get(objects(Page); depth = 1), get(objects(Page); depth = 2)
@@ -242,13 +245,15 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test !Juango.table_exists(Juango.backend(), "cms_grouppagepermission")
         @test !Juango.table_exists(Juango.backend(), "cms_groupcollectionpermission")
         @test !Juango.table_exists(Juango.backend(), "cms_document")
+        @test !Juango.table_exists(Juango.backend(), "cms_pageviewrestriction") && !Juango.table_exists(Juango.backend(), "cms_collectionviewrestriction")
         JuangoCMS.clear_site_root_paths_cache!()
     end
 end
 
 redirect_stdout(devnull) do
-    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Document, Revision, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission, CMS_TYPES...,
-             CMS_CHILD_MODELS...]
+    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Document, Revision, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission,
+             PageViewRestriction, Juango.through(PageViewRestriction, :groups), CollectionViewRestriction,
+             Juango.through(CollectionViewRestriction, :groups), CMS_TYPES..., CMS_CHILD_MODELS...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 # (the tables were made from the models: the cms migrations are recorded as applied, so a later migrate() in this
@@ -260,7 +265,8 @@ override_settings(; INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS
 end
 
 # (the page permissions and the editor's: Page's Meta permissions, which the fixture's groups have)
-Juango.update_permissions!(Any[Page, Image, Collection, Rendition, GroupPagePermission, GroupCollectionPermission, Document])
+Juango.update_permissions!(Any[Page, Image, Collection, Rendition, GroupPagePermission, GroupCollectionPermission, Document,
+                                PageViewRestriction, CollectionViewRestriction])
 
 const CMS_URLCONF = Any[Juango.path("admin/", cms_admin_urls()), image_serve_urls()..., document_serve_urls()..., cms_urls()...]
 const CMS_MEDIA = mktempdir()

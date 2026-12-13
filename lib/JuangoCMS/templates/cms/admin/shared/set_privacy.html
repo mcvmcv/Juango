@@ -1,0 +1,18 @@
+<form action="{{ action_url }}" method="POST" novalidate class="privacy-form">
+    {% csrf_token %}
+    <div class="field{% if form.restriction_type.errors %} error{% endif %}"><div id="id_restriction_type">{% for choice in form.restriction_type %}<div><label for="{{ choice.id_for_label }}">{{ choice.tag }} {% if forloop.first and inherited_label %}{{ inherited_label }}{% else %}{{ choice.choice_label }}{% endif %}</label></div>{% endfor %}</div>{{ form.restriction_type.errors }}</div>
+    {% if has_password_field %}
+        <div class="field{% if form.password.errors %} error{% endif %}" {% if form.initial.restriction_type != 'password' %}hidden{% endif %} data-privacy-show="password">
+            <label for="id_password">{{ form.password.label }}</label>
+            <div class="w-field__input" data-field-input>{{ form.password }}</div>
+            {{ form.password.errors }}
+            <p class="help">{{ form.password.help_text }}</p>
+        </div>
+    {% endif %}
+    <div class="field{% if form.groups.errors %} error{% endif %}" {% if form.initial.restriction_type != 'groups' %}hidden{% endif %} data-privacy-show="groups">
+        <div class="field-label">{{ form.groups.label }}</div>
+        {{ form.groups }}
+        {{ form.groups.errors }}
+    </div>
+    <input type="submit" value="Save" class="button" />
+</form>

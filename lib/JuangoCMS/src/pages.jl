@@ -50,6 +50,8 @@
     locked_at = DateTimeField(null = true, editable = false, verbose_name = "locked at")
     locked_by = ForeignKey(:__user_model__; null = true, blank = true, editable = false, on_delete = :SET_NULL,
                            related_name = :locked_pages, verbose_name = "locked by")
+    # (an alias of this page, kept in sync with it when it's published: aliases.jl)
+    alias_of = ForeignKey(:Page; null = true, blank = true, editable = false, on_delete = :SET_NULL, related_name = :aliases)
     Meta(table = "cms_page", app_label = "cms", verbose_name = "page", template = "cms/page.html", is_creatable = false,
          permissions = [("bulk_delete_page", "Delete pages with children"), ("lock_page", "Lock/unlock pages you've locked"),
                         ("publish_page", "Publish any page"), ("unlock_page", "Unlock any page"),
@@ -416,6 +418,9 @@ Its child objects (ParentalKey relations, nested ones too) and ParentalManyToMan
 those whose accessor's name is in `exclude_fields`. `process_child_object(source, copy, relation, child)` is called for
 each copied child before the copy is saved (`relation` a `ChildRelation`). In the copied revisions each child's key
 points to the copy and its `pk` to its copy's (`nothing` for a child that's gone).
+
+A copy is never an alias (copying an alias makes an ordinary page). Each copied page's own view restriction is copied
+with it, unless the new parent is private already.
 """
 function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = false, update_attrs = Dict{Symbol,Any}(),
                     exclude_fields = Symbol[], copy_revisions::Bool = true, keep_live::Bool = true, user = nothing,
@@ -428,31 +433,14 @@ function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = 
     atomic() do
         exclude = Set{Symbol}(vcat(DEFAULT_EXCLUDE_FIELDS_IN_COPY, Symbol.(page_option(C, :exclude_fields_in_copy, Symbol[])),
                                    Symbol.(collect(exclude_fields))))
-        base = Dict{Symbol,Any}()
+        base = Dict{Symbol,Any}(:alias_of => nothing)            # (a copy of an alias is an ordinary page)
         keep_live || merge!(base, Dict{Symbol,Any}(:live => false, :has_unpublished_changes => true, :live_revision => nothing,
                                                    :first_published_at => nothing, :last_published_at => nothing))
         user === nothing || (base[:owner] = user)
         for (k, v) in update_attrs
             base[Symbol(k)] = v
         end
-        kw = Dict{Symbol,Any}()
-        names = Set{Symbol}()
-        for f in all_fields(C)
-            (f.primary_key || f.name in exclude || f.kind === :o2o && f.name === parent_accessor(C)) && continue
-            push!(names, f.name)
-            kw[attname(f)] = Juango.field_data(src, attname(f))
-        end
-        copy_ = C(; kw...)
-        for (k, v) in base
-            k in names && setproperty!(copy_, k, v)            # (as Wagtail's _copy: only fields that are copied)
-        end
-        # (its ParentalManyToManyField values and child objects, in memory: saved with the copy, as Wagtail's _copy)
-        for f in child_m2m_relations(C)
-            f.name in exclude && continue
-            vals = collect(Any, getproperty(src, f.name))
-            isempty(vals) || setproperty!(copy_, f.name, vals)
-        end
-        child_map = copy_all_child_relations(src, copy_; exclude = collect(exclude))
+        copy_, child_map = page_copy_object(src, exclude, base)
         if process_child_object !== nothing
             for ((rel, _), obj) in child_map
                 for o in (obj isa AbstractVector ? obj : Any[obj])
@@ -461,10 +449,7 @@ function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = 
             end
         end
         copy_ = to === nothing ? Juango.add_sibling!(get(objects(Page); id = src.id), "last-sibling", copy_) : add_child!(to, copy_)
-        for f in modelmeta(C).m2m                               # (and its other many-to-many values)
-            (f.name in exclude || is_parental_m2m(f)) && continue
-            Juango.set!(getproperty(copy_, f.name), collect(getproperty(src, f.name)))
-        end
+        copy_m2m_relations!(src, copy_, exclude)
         if copy_revisions
             rels = child_relations(C)
             copy_data = nothing
@@ -508,6 +493,8 @@ function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = 
             save_page!(copy_; clean = false, update_fields = [:live_revision, :last_published_at, :first_published_at])
         end
         copy_.live === true && send(page_published, C; instance = copy_, revision = rev)
+        # (its own view restrictions, unless the destination has some already: privacy.jl)
+        copy_page_view_restrictions!(src, copy_, to === nothing ? page_parent(src) : to)
         if recursive
             for child in get_children(get(objects(Page); id = src.id))
                 copy_page!(child; to = copy_, recursive = true, keep_live = keep_live, user = user, copy_revisions = copy_revisions,
@@ -517,6 +504,42 @@ function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = 
         send(page_copied, C; instance = copy_, source = src)
         copy_
     end
+end
+
+"""
+An unsaved copy of a page (of its own type) with its field values but those in `exclude`, then `attrs` set (only on
+fields that are copied), and its ParentalManyToManyField values and child objects in memory (Wagtail's `_copy`).
+Returns the copy and `copy_all_child_relations`' map of the copied children.
+"""
+function page_copy_object(@nospecialize(src::Model), exclude, attrs)
+    C = typeof(src)
+    kw = Dict{Symbol,Any}()
+    names = Set{Symbol}()
+    for f in all_fields(C)
+        (f.primary_key || f.name in exclude || f.kind === :o2o && f.name === parent_accessor(C)) && continue
+        push!(names, f.name)
+        kw[attname(f)] = Juango.field_data(src, attname(f))
+    end
+    copy_ = C(; kw...)
+    for (k, v) in attrs
+        k in names && setproperty!(copy_, k, v)            # (as Wagtail's _copy: only fields that are copied)
+    end
+    # (its ParentalManyToManyField values and child objects, in memory: saved with the copy, as Wagtail's _copy)
+    for f in child_m2m_relations(C)
+        f.name in exclude && continue
+        vals = collect(Any, getproperty(src, f.name))
+        isempty(vals) || setproperty!(copy_, f.name, vals)
+    end
+    copy_, copy_all_child_relations(src, copy_; exclude = collect(exclude))
+end
+
+"A page's many-to-many values (but ParentalManyToManyFields and those in `exclude`) set on its saved copy (Wagtail's `_copy_m2m_relations`)."
+function copy_m2m_relations!(@nospecialize(src::Model), @nospecialize(target::Model), exclude)
+    for f in modelmeta(typeof(src)).m2m
+        (f.name in exclude || is_parental_m2m(f)) && continue
+        Juango.set!(getproperty(target, f.name), collect(getproperty(src, f.name)))
+    end
+    nothing
 end
 
 
@@ -891,7 +914,7 @@ function serve_view(req::Request, path)
         r = f(page, req, result.args, result.kwargs)
         r === nothing || return r
     end
-    serve(page, req, result.args...; result.kwargs...)
+    serve_with_view_restrictions(page, req, result.args, result.kwargs)      # (privacy.jl)
 end
 
 "Functions `(page, req, args, kwargs) -> response or nothing` run before a page is served (Wagtail's before_serve_page hook): the first response wins."
@@ -903,7 +926,10 @@ const BEFORE_SERVE_PAGE = Function[]
 The URL patterns that serve pages, for the end of a URLconf (Wagtail's `wagtail_urls`):
 `urlpatterns = [path("admin/", ...), cms_urls()...]`.
 """
-cms_urls() = Any[re_path(raw"^(?P<path>(?:[\w\-]+/)*)$", serve_view; name = "cms_serve")]
+cms_urls() = Any[Juango.path("_util/authenticate_with_password/<int:page_view_restriction_id>/<int:page_id>/",
+                             authenticate_with_password_view; name = "cms_authenticate_with_password"),   # (privacy.jl)
+                 Juango.path("_util/login/", frontend_login_view; name = "cms_login"),
+                 re_path(raw"^(?P<path>(?:[\w\-]+/)*)$", serve_view; name = "cms_serve")]
 
 # --- page attributes in templates and in Julia (page.url, page.specific, ...) -----------------------------------
 

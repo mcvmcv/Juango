@@ -1,5 +1,6 @@
 {% extends "cms/admin/base.html" %}
-{% block header_actions %}<span class="status{% if live_page.live %} live{% endif %}">{{ page_status }}</span>
+{% block header_actions %}<span class="status{% if live_page.live %} live{% endif %}"{% if live_page.live %} id="status-sidebar-live"{% endif %}>{{ page_status }}</span>
+{% include "cms/admin/includes/privacy_status.html" with privacy_url=privacy_url %}
 {% if page_url and live_page.live %}<a class="button button-small button-secondary" href="{{ page_url }}">View live</a>{% endif %}
 <a class="button button-small button-secondary" href="{% url 'cmsadmin:view_draft' page_id=live_page.id %}">View draft</a>{% endblock %}
 {% block content %}
@@ -14,5 +15,5 @@
   {% if live_page.locked %}{% if can_unlock %}<form method="post" action="{% url 'cmsadmin:unlock' page_id=live_page.id %}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Unlock</button></form>{% endif %}
   {% elif can_lock %}<form method="post" action="{% url 'cmsadmin:lock' page_id=live_page.id %}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Lock</button></form>{% endif %}
 </div>
-{% include "cms/admin/includes/editor_form.html" %}
+{% block form %}{% include "cms/admin/includes/editor_form.html" %}{% endblock %}
 {% endblock %}

@@ -50,6 +50,10 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     latest_revision_as_object, save_revision!, publish!, unpublish!, scheduled_revision, approved_schedule,
     status_string, publish_scheduled, lock_page!, unlock_page!, page_published, page_unpublished, page_slug_changed,
     page_moved, page_copied,
+    # view restrictions (privacy.jl) and aliases (aliases.jl)
+    BaseViewRestriction, PageViewRestriction, CollectionViewRestriction, accept_request, mark_as_passed!, get_view_restrictions,
+    private_q, public, not_public, private, private_page_options, get_default_privacy_setting, PasswordViewRestrictionForm,
+    serve_password_required_response, create_alias!, update_aliases!, convert_alias!, can_set_view_restrictions,
     # rich text and StreamField (richtext.jl, blocks.jl, streamfield.jl)
     RichText, RichTextField, expand_db_html, text_for_indexing, register_link_handler!, register_embed_handler!,
     Block, BlockMeta, BlockValidationError, CharBlock, TextBlock, BlockQuoteBlock, EmailBlock, URLBlock, IntegerBlock,
@@ -131,6 +135,7 @@ include("cluster/serialize.jl")
 include("cluster/forms.jl")
 include("pages.jl")
 include("revisions.jl")
+include("aliases.jl")
 include("mixins.jl")
 include("richtext.jl")
 include("blocks.jl")
@@ -142,6 +147,7 @@ include("images/models.jl")
 include("images/tags.jl")
 include("images/blocks.jl")
 include("documents/models.jl")
+include("privacy.jl")
 include("admin/editor_html.jl")
 include("admin/block_forms.jl")
 include("admin/permissions.jl")
@@ -149,6 +155,7 @@ include("admin/policies.jl")
 include("admin/hooks.jl")
 include("admin/panels.jl")
 include("admin/views.jl")
+include("admin/privacy.jl")
 include("admin/images.jl")
 include("admin/documents.jl")
 include("redirects/models.jl")

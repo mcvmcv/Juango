@@ -1,6 +1,7 @@
 # JuangoCMS's pages, sites and revisions, with Wagtail's own tests ported (wagtail/tests/test_page_model.py,
 # test_page_queryset.py, test_sites.py, test_management_commands.py) on Wagtail's test fixture (fixtures/test.json,
-# converted: each page as one object of its own type).
+# converted: each page as one object of its own type). Aliases (TestCreateAlias, TestUpdateAliases) are in
+# cms_aliases.jl, serving private pages (test_page_privacy.py) in cms_privacy.jl.
 # julia --project=test lib/JuangoCMS/test/cms_pages.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -463,6 +464,47 @@ end
         @test_throws ArgumentError copy_page!(CT.SimplePage(; slug = "testpurp", title = "testpurpose"))
     end
     cms_block() do
+        # test_copy_alias_page
+        about_us = get(objects(CT.SimplePage); url_path = "/home/about-us/")
+        about_us_alias = create_alias!(about_us; update_slug = "about-us-alias")
+        about_us_alias_copy = copy_page!(about_us_alias; update_attrs = Dict(:slug => "about-us-alias-copy"))
+        @test about_us_alias_copy isa CT.SimplePage
+        @test about_us_alias_copy.slug == "about-us-alias-copy"
+        @test about_us_alias_copy.id != about_us.id
+        @test about_us_alias_copy.url_path == "/home/about-us-alias-copy/"
+        # (the copy should just be a copy of the original page, not an alias)
+        @test about_us_alias_copy.alias_of_id === nothing
+    end
+    cms_block() do
+        # test_copy_page_copies_restriction
+        homepage = page_at("/home/")
+        child_page_1 = add_child!(homepage, CT.SimplePage(; title = "Child Page 1", slug = "child-page-1", content = "hello child page 1"))
+        create(PageViewRestriction; page = child_page_1, password = "hello")
+        child_page_2 = copy_page!(child_page_1; update_attrs = Dict(:title => "Child Page 2", :slug => "child-page-2"))
+        @test exists(filter(objects(PageViewRestriction); page_id = child_page_2.id))
+    end
+    cms_block() do
+        # test_copy_page_does_not_copy_restrictions_from_parent
+        homepage = page_at("/home/")
+        origin_parent = add_child!(homepage, CT.SimplePage(; title = "Parent 1", slug = "parent-1", content = "hello parent 1"))
+        create(PageViewRestriction; page = origin_parent, password = "hello")
+        destination_parent = add_child!(page_at("/home/"), CT.SimplePage(; title = "Parent 2", slug = "parent-2", content = "hello parent 2"))
+        child_page_1 = add_child!(get(objects(Page); id = origin_parent.id), CT.SimplePage(; title = "Child Page 1", slug = "child-page-1", content = "hello child page 1"))
+        child_page_2 = copy_page!(child_page_1; to = destination_parent, update_attrs = Dict(:title => "Child Page 2", :slug => "child-page-2"))
+        @test !exists(filter(objects(PageViewRestriction); page_id = child_page_2.id))
+    end
+    cms_block() do
+        # test_copy_page_does_not_copy_restrictions_when_new_parent_has_one_already
+        homepage = page_at("/home/")
+        origin_parent = add_child!(homepage, CT.SimplePage(; title = "Parent 1", slug = "parent-1", content = "hello parent 1"))
+        destination_parent = add_child!(page_at("/home/"), CT.SimplePage(; title = "Parent 2", slug = "parent-2", content = "hello parent 2"))
+        create(PageViewRestriction; page = destination_parent, password = "hello")
+        child_page_1 = add_child!(get(objects(Page); id = origin_parent.id), CT.SimplePage(; title = "Child Page 1", slug = "child-page-1", content = "hello child page 1"))
+        create(PageViewRestriction; page = child_page_1, password = "hello")
+        child_page_2 = copy_page!(child_page_1; to = destination_parent, update_attrs = Dict(:title => "Child Page 2", :slug => "child-page-2"))
+        @test !exists(filter(objects(PageViewRestriction); page_id = child_page_2.id))
+    end
+    cms_block() do
         # test_copy_published_emits_signal, test_copy_unpublished_not_emits_signal, test_copy_keep_live_false_not_emits_signal
         fired = Any[]
         h(sender; instance, kw...) = push!(fired, instance)
@@ -592,6 +634,17 @@ end
         unpublish!(get(objects(CT.EventPage); id = ev.id))
         @test !get(objects(Page); id = ev.id).live
     end
+    cms_block() do
+        # TestUnpublish.test_unpublish_also_unpublishes_aliases (no log entries: JuangoCMS has none)
+        event_page = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
+        alias = create_alias!(event_page; update_slug = "new-event-page")
+        alias_alias = create_alias!(alias; update_slug = "new-event-page-2")
+        @test event_page.live && alias.live && alias_alias.live
+        unpublish!(event_page)
+        @test !event_page.live
+        @test !get(objects(Page); id = alias.id).live
+        @test !get(objects(Page); id = alias_alias.id).live
+    end
 end
 
 @testset "JuangoCMS revisions: child objects and ParentalManyToManyFields" begin
@@ -697,6 +750,36 @@ end
         # test_delete_queryset
         delete!(objects(Page))
         @test count(objects(Page)) == 0
+    end
+    for (name, f, home_in, events_in) in (("test_public", public, true, false), ("test_not_public", not_public, false, true),
+                                          ("test_private", private, false, true))
+        cms_block() do
+            # test_public, test_not_public, test_private
+            events_index = page_at("/home/events/")
+            event = page_at("/home/events/christmas/")
+            homepage = page_at("/home/")
+            create(PageViewRestriction; page = events_index, password = "hello")
+            n = nq() do
+                pages = f(objects(Page))
+                @test exists(filter(pages; id = homepage.id)) == home_in
+                @test exists(filter(pages; id = events_index.id)) == events_in
+                @test exists(filter(pages; id = event.id)) == events_in
+            end
+            @test n == 4
+        end
+    end
+    cms_block() do
+        # test_private_with_no_private_page
+        delete!(objects(PageViewRestriction))
+        @test count(private(objects(Page))) == 0
+        # (the fixture's restrictions: secret-plans and the pages below it, and the secret event editor and login plans)
+    end
+    cms_block() do
+        # (JuangoCMS: on a page type's queryset, and the fixture's private pages)
+        @test Set(values_list(private(objects(Page)), :url_path; flat = true)) ==
+              Set(["/home/secret-plans/", "/home/secret-plans/steal-underpants/", "/home/secret-event-editor-plans/", "/home/secret-login-plans/"])
+        @test !exists(filter(public(objects(CT.EventPage)); url_path = "/home/secret-plans/steal-underpants/"))
+        @test exists(filter(public(live(objects(Page))); url_path = "/home/events/christmas/"))
     end
     cms_block() do
         # TestPageQueryInSite

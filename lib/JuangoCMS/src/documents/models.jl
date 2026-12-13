@@ -197,7 +197,8 @@ end
 """
     document_serve(req; document_id, document_filename)
 
-Serve a document (Wagtail's `serve`): 404 unless the file name matches the document's; the `before_serve_document`
+Serve a document (Wagtail's `serve`): 404 unless the file name matches the document's; its collection's view
+restrictions may ask for a password or a login (privacy.jl); the `before_serve_document`
 hooks may answer instead; `document_served` is sent. `WAGTAILDOCS_SERVE_METHOD` says how: `"redirect"` (and `"direct"`)
 redirect to the file's URL, `"serve_view"` streams it; by default, a storage with URLs but no local paths redirects.
 Streamed files have an ETag (the file's hash, so conditional requests work), `Content-Security-Policy: default-src
@@ -209,6 +210,8 @@ function document_serve(req::Request; document_id, document_filename)
     doc = id === nothing ? nothing : first(filter(objects(M); id = id))
     doc === nothing && throw(Http404("No document with id $document_id"))
     doc.filename == document_filename || throw(Http404("This document does not match the given filename."))
+    r = check_document_view_restrictions(doc, req)      # (its collection's view restrictions: privacy.jl)
+    r === nothing || return r
     for f in get_hooks("before_serve_document")
         r = f(doc, req)
         r isa HttpResponse && return r
@@ -240,11 +243,14 @@ end
 """
     document_serve_urls(; prefix = "documents/", name = "wagtaildocs_serve")
 
-The serve view's URL pattern, `<prefix><id>/<file name>` (Wagtail's `wagtail.documents.urls`). Put it before
+The serve view's URL pattern, `<prefix><id>/<file name>` (Wagtail's `wagtail.documents.urls`), and the password form's
+for documents in private collections (`<prefix>authenticate_with_password/<restriction id>/`). Put them before
 `cms_urls()...`.
 """
 document_serve_urls(; prefix::AbstractString = "documents/", name = "wagtaildocs_serve") =
-    [re_path("^" * prefix * raw"(?P<document_id>\d+)/(?P<document_filename>.*)$", document_serve; name)]
+    [re_path("^" * prefix * raw"(?P<document_id>\d+)/(?P<document_filename>.*)$", document_serve; name),
+     Juango.path(prefix * "authenticate_with_password/<int:restriction_id>/", document_authenticate_with_password_view;
+                 name = "wagtaildocs_authenticate_with_password")]
 
 # --- the block (Wagtail's wagtail.documents.blocks) ---------------------------------------------------------------
 

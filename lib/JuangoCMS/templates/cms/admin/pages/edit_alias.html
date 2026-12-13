@@ -1,0 +1,11 @@
+{% extends "cms/admin/pages/edit.html" %}
+{% block form %}
+<div class="alias-notice">
+    <p>This page is an alias of another page.</p>
+    <p>
+        <a class="button button-secondary" href="{% url 'cmsadmin:edit' page_id=live_page.alias_of_id %}">Edit original page</a>
+        {% url 'cmsadmin:edit' page_id=live_page.id as this_url %}
+        <a class="button button-secondary" href="{% url 'cmsadmin:convert_alias' page_id=live_page.id %}?next={{ this_url|urlencode }}">Convert this alias into an ordinary page</a>
+    </p>
+</div>
+{% endblock %}
