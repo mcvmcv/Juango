@@ -1,5 +1,5 @@
 {% extends "cms/admin/base.html" %}
-{% block header_actions %}<a class="button button-secondary button-small" href="{{ export_xlsx_url }}">Download XLSX</a> <a class="button button-secondary button-small" href="{{ export_csv_url }}">Download CSV</a>{% endblock %}
+{% block header_actions %}<div id="w-slim-header-buttons">{% include "cms/admin/reports/export_buttons.html" %}</div>{% endblock %}
 {% block content %}
 {% include "cms/admin/shared/history_filters.html" %}
 {% include "cms/admin/reports/site_history_results.html" %}

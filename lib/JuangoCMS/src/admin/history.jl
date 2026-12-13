@@ -2,9 +2,12 @@
 # reports' LogEntriesView), from the audit log (audit_log.jl):
 #
 #     cmsadmin:history (page_id)                 a page's history: its log entries, filtered and paginated
-#     cmsadmin:<snippet viewset>:history (pk)    a snippet's (or any viewset model's)
+#     cmsadmin:<viewset>:history (pk)            a snippet's, or the object's of any ModelViewSet
 #     cmsadmin:site_history                      every entry the user may see (pages they may explore, models they have
 #                                                any permission of), filtered, exported as CSV or XLSX
+#
+# Each has a results view (`cmsadmin:history_results`, `cmsadmin:<viewset>:history_results`,
+# `cmsadmin:site_history_results`): the listing alone, as the filters reload it (Wagtail's partial results views).
 #
 # The entries of one request with the same action show once (`latest_by_uuid_and_action`). An entry with a revision
 # links to its preview, to reviewing it (or editing, for the latest), to comparing it with the one before and with the
@@ -23,7 +26,7 @@ A history's filters (Wagtail's HistoryFilterSet, PageHistoryFilterSet and SiteHi
 for the site history. Returns the filtered queryset (or `f(qs)` applied to each of several) and what the template shows.
 """
 function history_filters(req, base_qs; commenting::Bool = false, site::Bool = false, action_choices = nothing, users = nothing,
-                         content_types = nothing)
+                         content_types = nothing, results_url = nothing)
     g = req.GET
     actions = String[a for a in Juango.getlist(g, "action") if !isempty(a)]
     user_ids = Any[u for u in (tryparse(Int, s) for s in Juango.getlist(g, "user")) if u !== nothing]
@@ -81,6 +84,11 @@ function history_filters(req, base_qs; commenting::Bool = false, site::Bool = fa
         "commenting" => commenting, "is_commenting_action" => commenting_v, "site" => site, "label" => label,
         "object_types" => Any[Dict{String,Any}("value" => string(c.id), "label" => content_type_label(c), "selected" => c.id == object_type) for c in cts],
         "active" => active)
+    # (each pill's remove link, and the results view's URL its swap loads: Wagtail's active filters)
+    for f in active
+        f["swap_url"] = results_url === nothing ? f["remove_url"] : swap_results_url(f["remove_url"], results_url)
+    end
+    filters["results_url"] = something(results_url, "")
     apply, filters
 end
 "The request's query string without one filter value (`nothing`: all of that key's) nor the page."
@@ -94,6 +102,12 @@ function history_query_without(req, key, value)
         end
     end
     req.path * (isempty(parts) ? "" : "?" * join(parts, "&"))
+end
+
+"A listing URL (`path?query`) with the results view's path instead of its own."
+function swap_results_url(url, results_url)
+    i = findfirst('?', url)
+    i === nothing ? results_url : results_url * url[i:end]
 end
 
 "A content type's name in the site history (Wagtail's `get_content_type_label`): its model's verbose name, else its model name."
@@ -165,22 +179,26 @@ function history_rows(@nospecialize(obj), entries; urls, can_unschedule::Bool, r
     rows
 end
 
-"An object's history (Wagtail's HistoryView's listing): its entries filtered and paginated, as the template has them."
-function history_context(req, @nospecialize(obj), base_qs; commenting::Bool = false, kw...)
+"""
+An object's history (Wagtail's HistoryView's listing): its entries filtered and paginated, as the template has them.
+`index_url`: the history's URL (the pagination's links, also from the results view); `results_url`: its results view's.
+"""
+function history_context(req, @nospecialize(obj), base_qs; commenting::Bool = false, index_url = req.path, results_url = nothing, kw...)
     base_qs = latest_by_uuid_and_action(base_qs)
-    apply, filters = history_filters(req, base_qs; commenting = commenting)
+    apply, filters = history_filters(req, base_qs; commenting = commenting, results_url = results_url)
     qs = order_by(apply(base_qs), "-timestamp", "-id")
     paginator = Juango.Paginator(qs, HISTORY_PER_PAGE)
     page_obj = Juango.get_page(paginator, get(req.GET, "p", "1"))
     entries = collect(page_obj.object_list)
     (; object = obj, page_obj = page_obj, object_list = entries, rows = history_rows(obj, entries; kw...), filters = filters,
-     prev_url = page_obj.has_previous ? req.path * images_query_with(req, "p" => page_obj.number - 1) : nothing,
-     next_page_url = page_obj.has_next ? req.path * images_query_with(req, "p" => page_obj.number + 1) : nothing)
+     is_filtering = !isempty(filters["active"]), items_count = paginator.count, index_url = index_url, results_url = something(results_url, ""),
+     prev_url = page_obj.has_previous ? index_url * images_query_with(req, "p" => page_obj.number - 1) : nothing,
+     next_page_url = page_obj.has_next ? index_url * images_query_with(req, "p" => page_obj.number + 1) : nothing)
 end
 
 # --- a page's history (Wagtail's PageHistoryView) -------------------------------------------------------------------------
 
-function page_history_view(req::Request; page_id)
+function page_history_view(req::Request; page_id, results_only::Bool = false)
     page = admin_page(page_id)
     perms = page_permissions(page, req.user)
     (can_publish(perms) || can_edit(perms)) || throw(Juango.PermissionDenied())
@@ -191,18 +209,24 @@ function page_history_view(req::Request; page_id)
             compare = (a, b) -> admin_url("revisions_compare"; page_id = page.id, revision_id_a = string(a), revision_id_b = string(b)),
             unschedule = rid -> admin_url("revisions_unschedule"; page_id = page.id, revision_id = rid))
     ctx = history_context(req, page, filter(objects(PageLogEntry); page_id = page.id); commenting = true, urls = urls,
-                          can_unschedule = can_unschedule(perms), revisions = true, draftstate = true, previewable = is_previewable(page))
+                          can_unschedule = can_unschedule(perms), revisions = true, draftstate = true, previewable = is_previewable(page),
+                          index_url = admin_url("history"; page_id = page.id), results_url = admin_url("history_results"; page_id = page.id))
+    results_only && return render_admin(req, "shared/history_listing.html", gettext("History"); page = page, ctx...)
     crumbs = breadcrumbs(req, page)
     push!(crumbs, Dict{String,Any}("title" => gettext("History"), "url" => "", "sublabel" => title))
     render_admin(req, "pages/history.html", gettext("History"); page = page, subtitle = title, breadcrumbs = crumbs,
                  edit_url = can_edit(perms) ? admin_url("edit"; page_id = page.id) : nothing, ctx...)
 end
 
-# --- a snippet's history (Wagtail's generic HistoryView, as snippets have it) ---------------------------------------------
+page_history_results_view(req::Request; page_id) = page_history_view(req; page_id = page_id, results_only = true)
 
-function snippet_history_view(vs::ModelViewSet, req::Request; pk)
+# --- the history of a ModelViewSet's object, a snippet's too (Wagtail's generic HistoryView) ---------------------------------
+
+function viewset_history_view(vs::ModelViewSet, req::Request; pk, results_only::Bool = false)
     obj = viewset_object(vs, req, pk)
-    require_vs_permission(vs, req, "add", "change", "delete", "view")
+    # (Wagtail's HistoryView: any of add, change, delete; a snippet's view permission too, as its SnippetViewSet's)
+    vs.templates == "snippets" ? require_vs_permission(vs, req, "add", "change", "delete", "view") :
+                                 require_vs_permission(vs, req, "add", "change", "delete")
     T = vs.model
     rev = is_revision_model(T)
     pv = previewable_model(T) && is_previewable(obj)
@@ -212,7 +236,9 @@ function snippet_history_view(vs::ModelViewSet, req::Request; pk)
             compare = rev ? ((a, b) -> viewset_url(vs, "revisions_compare", obj; revision_id_a = string(a), revision_id_b = string(b))) : nothing,
             unschedule = is_draftstate_model(T) ? (rid -> viewset_url(vs, "revisions_unschedule", obj; revision_id = rid)) : nothing)
     ctx = history_context(req, obj, get_logs_for_instance(obj); urls = urls, can_unschedule = vs_can(vs, req, "publish"),
-                          revisions = rev, draftstate = is_draftstate_model(T), previewable = pv)
+                          revisions = rev, draftstate = is_draftstate_model(T), previewable = pv,
+                          index_url = viewset_url(vs, "history", obj), results_url = viewset_url(vs, "history_results", obj))
+    results_only && return render_admin(req, "shared/history_listing.html", gettext("History"); model = T, ctx...)
     title = latest_str(obj)
     crumbs = viewset_breadcrumbs(vs)
     crumbs[end]["url"] = viewset_url(vs, index_view_name(vs))
@@ -221,6 +247,7 @@ function snippet_history_view(vs::ModelViewSet, req::Request; pk)
     render_admin(req, "snippets/history.html", gettext("History"); model = T, header_icon = vs.icon, subtitle = title,
                  edit_url = viewset_url(vs, "edit", obj), breadcrumbs = crumbs, ctx...)
 end
+viewset_history_results_view(vs::ModelViewSet, req::Request; pk) = viewset_history_view(vs, req; pk = pk, results_only = true)
 
 # --- the site history (Wagtail's LogEntriesView report) ---------------------------------------------------------------------
 
@@ -256,7 +283,8 @@ function site_history_view(req::Request; results_only::Bool = false)
     users = isempty(uids) ? Any[] : collect(order_by(filter(user_queryset(); pk__in = uids), "username"))
     cts = isempty(filter(!isnothing, ct_ids)) ? Any[] : collect(order_by(filter(objects(ContentType); id__in = collect(filter(!isnothing, ct_ids))), "model"))
     apply, filters = history_filters(req, nothing; commenting = true, site = true, users = users, content_types = cts,
-                                     action_choices = [c for c in log_action_choices() if c[1] in used_actions])
+                                     action_choices = [c for c in log_action_choices() if c[1] in used_actions],
+                                     results_url = admin_url("site_history_results"))
     models, keys_ = site_history_keys(user, apply)
     export_format = get(req.GET, "export", "")
     if export_format in ("csv", "xlsx")
@@ -276,12 +304,13 @@ function site_history_view(req::Request; results_only::Bool = false)
                                      "timestamp" => render_timestamp(e.timestamp)))
     end
     q = isempty(req.query_string) ? "" : "?" * req.query_string
-    ctx = (; object_list = entries, rows = rows, page_obj = page_obj, filters = filters, header_icon = "history",
-           export_csv_url = admin_url("site_history") * (isempty(q) ? "?" : q * "&") * "export=csv",
-           export_xlsx_url = admin_url("site_history") * (isempty(q) ? "?" : q * "&") * "export=xlsx",
+    ctx = (; results_only = results_only, object_list = entries, rows = rows, page_obj = page_obj, filters = filters, header_icon = "history",
+           export_csv_url = req.path * (isempty(q) ? "?" : q * "&") * "export=csv",
+           export_xlsx_url = req.path * (isempty(q) ? "?" : q * "&") * "export=xlsx",
            results_url = admin_url("site_history_results"),
-           prev_url = page_obj.has_previous ? req.path * images_query_with(req, "p" => page_obj.number - 1) : nothing,
-           next_page_url = page_obj.has_next ? req.path * images_query_with(req, "p" => page_obj.number + 1) : nothing,
+           is_filtering = !isempty(filters["active"]), items_count = paginator.count,
+           prev_url = page_obj.has_previous ? admin_url("site_history") * images_query_with(req, "p" => page_obj.number - 1) : nothing,
+           next_page_url = page_obj.has_next ? admin_url("site_history") * images_query_with(req, "p" => page_obj.number + 1) : nothing,
            breadcrumbs = Any[Dict{String,Any}("url" => "", "title" => gettext("Site history"))])
     render_admin(req, results_only ? "reports/site_history_results.html" : "reports/site_history.html", gettext("Site history"); ctx...)
 end
@@ -398,7 +427,7 @@ function viewset_revisions_compare_view(vs::ModelViewSet, req::Request; pk, revi
     crumbs = viewset_breadcrumbs(vs)
     crumbs[end]["url"] = viewset_url(vs, index_view_name(vs))
     push!(crumbs, Dict{String,Any}("url" => viewset_url(vs, "edit", obj), "title" => title))
-    vs.templates == "snippets" && push!(crumbs, Dict{String,Any}("url" => viewset_url(vs, "history", obj), "title" => gettext("History")))
+    push!(crumbs, Dict{String,Any}("url" => viewset_url(vs, "history", obj), "title" => gettext("History")))
     push!(crumbs, Dict{String,Any}("url" => "", "title" => gettext("Compare"), "sublabel" => title))
     render_admin(req, "shared/revisions/compare.html", gettext("Compare"); object = obj, subtitle = title, breadcrumbs = crumbs,
                  header_icon = vs.icon, edit_url = viewset_url(vs, "edit", obj), revision_a = a, revision_a_heading = ha, revision_b = b,
@@ -424,6 +453,7 @@ end
 
 cms_history_admin_urls(v) = Any[
     Juango.path("pages/<int:page_id>/history/", v(page_history_view); name = "history"),
+    Juango.path("pages/<int:page_id>/history/results/", v(page_history_results_view); name = "history_results"),
     Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/unschedule/", v(page_revisions_unschedule_view); name = "revisions_unschedule"),
     Juango.re_path(raw"^pages/(?P<page_id>\d+)/revisions/compare/(?P<revision_id_a>live|earliest|\d+)\.\.\.(?P<revision_id_b>live|latest|\d+)/$",
                    v(page_revisions_compare_view); name = "revisions_compare"),

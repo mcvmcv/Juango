@@ -4,8 +4,7 @@
 # wagtail/admin/tests/pages/test_revisions.py. Wagtail's test classes are the testsets, their test methods comments; a
 # subclass's inherited tests are run again with its comparison. `functools.partial(compare.X, field)` is a closure
 # `(a, b) -> X(field, a, b)`, and `comparison.val_a.all()` the comparison's `val_a` (already the objects). Left out, each
-# noted where it would be: ListBlock values in the old format (items without ids: JuangoCMS's ListChild always gets an
-# id, so there's no matching by position), the tags of an unsaved object (JuangoCMS has no ClusterTaggableManager:
+# noted where it would be: the tags of an unsaved object (JuangoCMS has no ClusterTaggableManager:
 # TestTagsFieldComparison tags saved objects with a TaggableManager instead), form classes (base_form_class) and
 # Wagtail's markup and static files.
 # julia --project=test lib/JuangoCMS/test/cms_compare.jl   (from Juango's root; see test/setup.jl)
@@ -266,9 +265,41 @@ end
         </div>
     """)
     @test Juango.has_changed(c)
-    # (test_compare_listblock_old_format: items without ids, matched by position. JuangoCMS's ListBlock gives every item
-    # an id when it's read, as Wagtail's does since 2.16, but keeps no record of the old format, so the items of two
-    # old-format values never match.)
+    # test_compare_listblock_old_format (items without ids, matched by position)
+    no_diff = """
+        <div class="comparison__child-object">
+            <div class="comparison__child-object">foo</div>\n
+            <div class="comparison__child-object">bar</div>
+        </div>
+    """
+    edit_and_add_diff = """
+        <div class="comparison__child-object">
+            <div class="comparison__child-object">
+                foo
+            </div>\n
+            <div class="comparison__child-object">
+                <span class="deletion">bar</span>
+                <span class="addition">bap</span>
+            </div>\n
+            <div class="comparison__child-object addition">baz</div>
+        </div>
+    """
+    edit_and_add_diff_reversed = """
+        <div class="comparison__child-object">
+            <div class="comparison__child-object">
+                <span class="deletion">foo</span>
+                <span class="addition">fo</span>
+            </div>\n
+            <div class="comparison__child-object">bar</div>\n
+            <div class="comparison__child-object deletion">baz</div>
+        </div>
+    """
+    for (list_1, list_2, expected_diff) in ((["foo", "bar"], ["foo", "bar"], no_diff), (["foo", "bar"], ["foo", "bap", "baz"], edit_and_add_diff),
+                                            (["foo", "bar", "baz"], ["fo", "bar"], edit_and_add_diff_reversed))
+        c = cmp_stream(ctor, [("title_list", to_python(block, list_1), "1")], [("title_list", to_python(block, list_2), "1")])
+        @test assert_html_equal(cmp_html(c), expected_diff)
+        @test Juango.has_changed(c)
+    end
     # test_compare_nested_streamblock_uses_comparison_class
     books = child_block(cmp_stream_block(), "books")
     c = cmp_stream(ctor, [("books", StreamValue(books, [("title", "The Old Man and the Sea", "10")]), "1")],

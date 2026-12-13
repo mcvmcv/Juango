@@ -835,7 +835,7 @@ function viewset_edit_extras(vs::ModelViewSet, req, @nospecialize(live_obj), rev
      unschedule_url = sr !== nothing && vs_can(vs, req, "publish") ? viewset_url(vs, "revisions_unschedule", live_obj; revision_id = sr.id) : nothing,
      lock_url = is_lockable_model(T) && can_lock_object(vs, req, live_obj) ? viewset_url(vs, "lock", live_obj) : nothing,
      unlock_url = is_lockable_model(T) && can_unlock_object(vs, req, live_obj) ? viewset_url(vs, "unlock", live_obj) : nothing,
-     history_url = vs.templates == "snippets" ? viewset_url(vs, "history", live_obj) : nothing,
+     history_url = viewset_url(vs, "history", live_obj),
      inspect_url = vs.inspect_view_enabled ? viewset_url(vs, "inspect", live_obj) : nothing,
      copy_url = vs.copy_view_enabled && vs_can(vs, req, "add") ? viewset_url(vs, "copy", live_obj) : nothing)
 end
@@ -965,7 +965,7 @@ function viewset_revisions_unschedule_view(vs::ModelViewSet, req::Request; pk, r
         save!(rev; update_fields = [:approved_go_live_at])
         Juango.Messages.success!(req, fmt("Version %(revision_id)s of \"%(object)s\" unscheduled.",
                                           (; revision_id = rev.id, object = latest_str(obj))); fail_silently = true)
-        return redirect_to(something(next_url(req), viewset_url(vs, vs.templates == "snippets" ? "history" : "edit", obj)))
+        return redirect_to(something(next_url(req), viewset_url(vs, "history", obj)))
     end
     render_admin(req, "generic/confirm_unschedule.html", fmt("Unschedule %(model_name)s", (; model_name = viewset_model_name(vs)));
                  object = obj, revision = rev, object_title = latest_str(obj), action_url = req.path, next = next_url(req),
@@ -1070,7 +1070,9 @@ function viewset_patterns(vs::ModelViewSet)
         push!(ps, Juango.path("lock/<str:pk>/", v(viewset_lock_view); name = "lock"),
               Juango.path("unlock/<str:pk>/", v(viewset_unlock_view); name = "unlock"))
     end
-    snippet && push!(ps, Juango.path("history/<str:pk>/", v(snippet_history_view); name = "history"))
+    # (Wagtail's ModelViewSet and SnippetViewSet history views: history.jl)
+    push!(ps, Juango.path("history/<str:pk>/", v(viewset_history_view); name = "history"),
+          Juango.path("history-results/<str:pk>/", v(viewset_history_results_view); name = "history_results"))
     append!(ps, viewset_workflow_patterns(vs, v))       # (workflows.jl)
     ps
 end

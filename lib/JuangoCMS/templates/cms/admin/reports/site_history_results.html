@@ -1,4 +1,7 @@
-<div id="listing-results">
+{% if results_only %}<template data-controller="w-teleport" data-w-teleport-target-value="#w-slim-header-buttons" data-w-teleport-mode-value="innerHTML">{% include "cms/admin/reports/export_buttons.html" %}</template>
+<template data-controller="w-teleport" data-w-teleport-target-value="#filters-drilldown" data-w-teleport-mode-value="innerHTML">{% include "cms/admin/shared/history_filters.html" %}</template>
+{% endif %}<div id="listing-results">
+{% include "cms/admin/shared/active_filters.html" %}
 {% if rows %}<table class="listing"><thead><tr><th>Name</th><th>Action</th><th>Type</th><th>User</th><th>Date / Time</th></tr></thead><tbody>
 {% for r in rows %}<tr><td class="title">{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.label }}</a>{% else %}{{ r.label }}{% endif %}</td>
 <td>{{ r.message }}{% if r.comment %}<p class="comment">Comment: <em>{{ r.comment }}</em></p>{% endif %}</td>

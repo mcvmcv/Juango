@@ -251,8 +251,19 @@ function Juango.has_changed(c::FieldComparison)
         a, b = m2m_items(c)
         return map(item_key, a) != map(item_key, b)
     end
-    !isequal(c.val_a, c.val_b)
+    !cmp_equal(c.val_a, c.val_b)
 end
+
+"""
+Two values the same in a comparison: as `isequal`, but a list's items by their ids too, as Wagtail compares the stored data
+(an old-format list's items get new ids each time they're read, so two such lists always differ, as in Wagtail).
+"""
+cmp_equal(a, b) = isequal(a, b)
+cmp_equal(a::ListValue, b::ListValue) =
+    length(a.children) == length(b.children) && all(((x, y),) -> x.id == y.id && cmp_equal(x.value, y.value), zip(a.children, b.children))
+cmp_equal(a::StreamValue, b::StreamValue) =
+    length(a) == length(b) && all(i -> block_type(a[i]) == block_type(b[i]) && a[i].id == b[i].id && cmp_equal(a[i].value, b[i].value), 1:length(a))
+cmp_equal(a::StructValue, b::StructValue) = a.keys == b.keys && all(k -> cmp_equal(a.vals[k], b.vals[k]), a.keys)
 
 function htmldiff(c::FieldComparison)
     k = c.kind
@@ -412,7 +423,7 @@ end
 
 is_new(c::BlockComparison) = c.exists_b && !c.exists_a
 is_deleted(c::BlockComparison) = c.exists_a && !c.exists_b
-Juango.has_changed(c::BlockComparison) = !isequal(c.val_a, c.val_b)
+Juango.has_changed(c::BlockComparison) = !cmp_equal(c.val_a, c.val_b)
 
 dl_html(pairs) = SafeString("<dl>\n" * join(("    <dt>" * hesc(l) * "</dt>\n    <dd>" * string(v) * "</dd>" for (l, v) in pairs), "\n") * "\n</dl>")
 
@@ -436,9 +447,23 @@ end
 "A sequence block's children (StreamChild or ListChild: `block`, `value`, `id`)."
 sequence_children(c::BlockComparison, val) = val === nothing ? Any[] : c.kind === :list ? collect(Any, bound_blocks(val)) : collect(Any, val)
 
-"A sequence's children's comparisons, matched by id, the deleted ones where they were (Wagtail's `get_block_comparisons_by_id`)."
+"""
+A sequence's children's comparisons, matched by id, the deleted ones where they were (Wagtail's `get_block_comparisons_by_id`).
+A list whose items were read without ids on either side (the old format) is matched by position (Wagtail's ListBlockComparison).
+"""
 function block_comparisons(c::BlockComparison)
     a_blocks, b_blocks = sequence_children(c, c.val_a), sequence_children(c, c.val_b)
+    if c.kind === :list && !(any(x -> x.original_id !== nothing, a_blocks) && any(x -> x.original_id !== nothing, b_blocks))
+        ctor = block_comparison_class(c.block.child_block)
+        comps = BlockComparison[]
+        for (i, x) in enumerate(b_blocks)
+            push!(comps, i <= length(a_blocks) ? ctor(x.block, true, true, a_blocks[i].value, x.value) : ctor(x.block, false, true, nothing, x.value))
+        end
+        for x in a_blocks[length(b_blocks)+1:end]
+            push!(comps, ctor(x.block, true, false, x.value, nothing))
+        end
+        return comps
+    end
     a_by_id = Dict{Any,Any}(x.id => x for x in a_blocks)
     b_ids = Set{Any}(x.id for x in b_blocks)
     comps = BlockComparison[]

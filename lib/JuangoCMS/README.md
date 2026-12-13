@@ -194,7 +194,9 @@ lock_page!(post, u); unlock_page!(post)
 ```
 
 `manage.jl publish_scheduled` (run it from cron; `--dryrun` reports without changing anything)
-publishes revisions whose `go_live_at` has passed, and unpublishes expired pages. These signals are
+publishes revisions whose `go_live_at` has passed, and unpublishes expired pages. `manage.jl purge_revisions`
+(`--days N`, `--pages`, `--non-pages`; `purge_revisions(; days, pages, non_pages)`) deletes the revisions that aren't
+their object's latest, scheduled, or in a workflow in progress (one a protected foreign key refers to stays). These signals are
 sent: `page_published`, `page_unpublished`, `page_slug_changed`, `page_moved` and `page_copied`.
 
 ## The audit log
@@ -219,8 +221,9 @@ their admin's create, edit, delete and import. The editor's views run in a log c
 anything they log is theirs. An action must be registered: `register_hook!(reg -> register_log_action!(reg,
 "myapp.archive", "Archive", "Archived"), "register_log_actions")` (the message may be a function of the entry).
 
-In the editor: a page's history (`cmsadmin:history`, linked from the edit view) and a snippet's (`:history`) list the
-entries, filtered by action, user, date and whether they're about comments; an entry with a revision links to its
+In the editor: a page's history (`cmsadmin:history`, linked from the edit view) and the history of a snippet or of any
+ModelViewSet's object (`:history`) list the entries (each with a results view, `cmsadmin:history_results` and
+`:history_results`, the listing alone as the filters reload it), filtered by action, user, date and whether they're about comments; an entry with a revision links to its
 preview, to reviewing or editing it, to comparing it with the one before and the current one, and to cancelling its
 scheduled publication. Reports > Site history (`cmsadmin:site_history`) lists every entry the user may see (the pages
 they may explore, the models they have a permission of; deleted pages' for superusers and those with permissions on the
@@ -327,7 +330,8 @@ an id, `live` or `latest`) and a snippet's `:revisions_compare` show what change
 (Wagtail's `wagtail.admin.compare`, `src/admin/compare.jl`, `test/cms_compare.jl`): text word by word, rich text by its
 text, StreamFields block by block (moved, added and deleted blocks, StructBlocks child by child), choices by their
 labels, foreign keys and many-to-many fields by their objects, and an InlinePanel's child objects matched by key, then
-by fewest differences (added, deleted, moved). The fields compared are the edit handler's panels' (`panel_comparisons`);
+by fewest differences (added, deleted, moved). A ListBlock's items are matched by id, or by position when either side
+was stored in the old format (a plain list, its items without ids: `ListChild.original_id` is nothing). The fields compared are the edit handler's panels' (`panel_comparisons`);
 `register_comparison_class!(kind_or_predicate, constructor)` and a `block_comparison_class(::MyBlock)` method change how
 a field or a block type is compared.
 

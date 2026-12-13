@@ -48,7 +48,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     RouteResult, route, default_route, default_can_create_at, default_page_url_parts, relative_url, next_siblings, prev_siblings, route_for_request, find_page_for_request, get_context, default_context, serve, serve_view, cms_urls, page_revisions, revision_page,
     revision_object, is_latest_revision, previous_revision, next_revision, page_content, with_content_json,
     latest_revision_as_object, save_revision!, publish!, unpublish!, scheduled_revision, approved_schedule,
-    status_string, publish_scheduled, lock_page!, unlock_page!, page_published, page_unpublished, page_slug_changed,
+    status_string, publish_scheduled, purge_revisions, lock_page!, unlock_page!, page_published, page_unpublished, page_slug_changed,
     page_moved, page_copied,
     # view restrictions (privacy.jl) and aliases (aliases.jl)
     BaseViewRestriction, PageViewRestriction, CollectionViewRestriction, accept_request, mark_as_passed!, get_view_restrictions,
@@ -299,6 +299,7 @@ function cms_ready()
     connect_workflow_receivers!()                     # (workflows.jl)
     connect_reference_index_receivers!()              # (reference_index.jl)
     register_reference_index_commands!()
+    register_revision_commands!()                     # (revisions.jl: purge_revisions)
     register_builtin_menu_items!()                    # (admin/menu.jl: Pages, Images, Documents)
     register_collections_admin!()                     # (admin/collections.jl: its Settings menu item and describe_collection_contents hooks)
     register_users_admin!()                           # (admin/users.jl: the Users and Groups menu items, permissions and group permission panels)

@@ -443,7 +443,7 @@ end
         @test !occursin("Unlocked", h)
         @test !occursin("Page scheduled for publishing", h)
         @test !occursin("Published", h)
-        pills = [strip(Juango.html_unescape(replace(m.captures[1], r"<a .*?</a>"s => ""))) for m in eachmatch(r"<li data-w-active-filter-id=\"id_action\">(.*?)</li>"s, text(r))]
+        pills = [strip(Juango.html_unescape(m.captures[1])) for m in eachmatch(r"<span class=\"w-pill\" data-w-active-filter-id=\"id_action\"><span class=\"w-pill__content\">(.*?)</span>"s, text(r))]
         @test sort(pills) == ["Action: Edit", "Action: Lock"]
     end
     cms_block() do
@@ -509,7 +509,22 @@ end
         @test occursin(expected, text(get(c, al_log_url("history"; page_id = s.hello_page.id))))
         @test occursin(expected, text(get(c, al_log_url("site_history"))))
     end
-    # (test_page_history_after_revision_purge: JuangoCMS has no purge_revisions command)
+    cms_block() do
+        # test_page_history_after_revision_purge
+        s = al_log_admin_setup()
+        al_log_update_page(s.hello_page, s.editor, s.administrator)
+        call_command("purge_revisions"; days = 0, stdout = IOBuffer())
+        c = Client(); force_login!(c, s.editor)
+        r = get(c, al_log_url("history"; page_id = s.hello_page.id))
+        @test r.status == 200
+        h = al_log_listing(r)
+        @test al_log_count(h, "Created") == 1
+        @test al_log_count(h, "Draft saved") == 2
+        @test al_log_count(h, "Locked") == 1
+        @test al_log_count(h, "Unlocked") == 1
+        @test al_log_count(h, "Page scheduled for publishing") == 1
+        @test al_log_count(h, "Published") == 1
+    end
     cms_block() do
         # test_edit_form_has_history_link
         s = al_log_admin_setup()

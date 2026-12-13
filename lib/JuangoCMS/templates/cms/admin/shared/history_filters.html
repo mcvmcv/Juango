@@ -1,7 +1,8 @@
-<form class="history-filters" method="get" action="">
+<div id="filters-drilldown" class="w-drilldown">
+<form class="history-filters" method="get" action=""{% if filters.results_url %} data-results-url="{{ filters.results_url }}"{% endif %}>
   <details class="filters"{% if filters.active %} open{% endif %}><summary>Filter</summary>
-  <fieldset><legend>Action</legend>{% for a in filters.actions %}<label><input type="checkbox" name="action" value="{{ a.value }}"{% if a.checked %} checked{% endif %}> {{ a.label }}</label> {% endfor %}</fieldset>
-  <label for="id_user">User</label><select name="user" id="id_user" multiple>{% for u in filters.users %}<option value="{{ u.value }}"{% if u.checked %} selected{% endif %}>{{ u.label }}</option>{% endfor %}</select>
+  {% if filters.actions %}<fieldset><legend>Action</legend>{% for a in filters.actions %}<label><input type="checkbox" name="action" value="{{ a.value }}"{% if a.checked %} checked{% endif %}> {{ a.label }}</label> {% endfor %}</fieldset>{% endif %}
+  {% if filters.users %}<fieldset><legend>User</legend>{% for u in filters.users %}<label><input type="checkbox" name="user" value="{{ u.value }}"{% if u.checked %} checked{% endif %}> {{ u.label }}</label> {% endfor %}</fieldset>{% endif %}
   <label for="id_timestamp_from">Date from</label><input type="date" name="timestamp_from" id="id_timestamp_from" value="{{ filters.timestamp_from }}">
   <label for="id_timestamp_to">Date to</label><input type="date" name="timestamp_to" id="id_timestamp_to" value="{{ filters.timestamp_to }}">
   {% if filters.commenting %}<label for="id_is_commenting_action">Is commenting action</label><select name="is_commenting_action" id="id_is_commenting_action"><option value="">Unknown</option><option value="true"{% if filters.is_commenting_action == "true" %} selected{% endif %}>Yes</option><option value="false"{% if filters.is_commenting_action == "false" %} selected{% endif %}>No</option></select>{% endif %}
@@ -9,5 +10,5 @@
   <label for="id_object_type">Type</label><select name="object_type" id="id_object_type"><option value=""></option>{% for t in filters.object_types %}<option value="{{ t.value }}"{% if t.selected %} selected{% endif %}>{{ t.label }}</option>{% endfor %}</select>{% endif %}
   <button type="submit" class="button button-small">Apply filters</button>
   </details>
-  {% if filters.active %}<ul class="active-filters">{% for f in filters.active %}<li data-w-active-filter-id="{{ f.id }}">{{ f.label }}: {{ f.value }} <a href="{{ f.remove_url }}" aria-label="Remove filter">×</a></li>{% endfor %}</ul>{% endif %}
 </form>
+</div>

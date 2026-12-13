@@ -378,6 +378,61 @@ save_lock_fields!(@nospecialize(obj::Model)) =
     is_page(obj) ? save_page!(obj; clean = false, update_fields = [:locked, :locked_by, :locked_at]) :
                    save!(obj; update_fields = [:locked, :locked_by, :locked_at])
 
+# --- purging old revisions (Wagtail's purge_revisions command) ----------------------------------------------------------
+
+"""
+    purge_revisions(; days = nothing, pages = true, non_pages = true) -> (deleted, protected)
+
+Delete the revisions that aren't their object's latest, nor scheduled to be published (`approved_go_live_at`), nor in a
+workflow in progress or needing changes (when WAGTAIL_WORKFLOW_ENABLED); with `days`, only those older than that many
+days. `pages` and `non_pages`: only pages' revisions, or only other models' (both or neither: all). A revision a
+protected foreign key refers to stays. Returns the number deleted and the number kept because of such references.
+The `purge_revisions` command (`--days`, `--pages`, `--non-pages`) runs it.
+"""
+function purge_revisions(; days = nothing, pages::Bool = true, non_pages::Bool = true)
+    qs = objects(Revision)
+    if pages != non_pages
+        page_ct = get_for_model(Page)
+        qs = pages ? filter(qs; base_content_type_id = page_ct.id) : exclude(qs; base_content_type_id = page_ct.id)
+    end
+    qs = filter(qs; approved_go_live_at__isnull = true)
+    if workflows_enabled()
+        busy = collect(values_list(filter(objects(TaskState); workflow_state__status__in = [WF_IN_PROGRESS, WF_NEEDS_CHANGES]), :revision_id; flat = true))
+        isempty(busy) || (qs = exclude(qs; id__in = busy))
+    end
+    days === nothing || days == 0 || (qs = filter(qs; created_at__lt = timezone_now() - Dates.Day(days)))
+    deleted = protected = 0
+    for rev in collect(order_by(qs, "id"))
+        is_latest_revision(rev) && continue
+        try
+            Juango.delete!(rev)
+            deleted += 1
+        catch e
+            e isa Juango.ProtectedError || rethrow()
+            protected += 1
+        end
+    end
+    deleted, protected
+end
+
+function register_revision_commands!()
+    Juango.register_command!("purge_revisions";
+                             help = "Delete revisions which are not the latest revision, published or scheduled to be published, or in moderation",
+                             arguments = [Juango.arg("--days"; type = Int, help = "Only delete revisions older than this number of days"),
+                                          Juango.arg("--pages"; action = :store_true, help = "Only delete revisions of page models"),
+                                          Juango.arg("--non-pages"; action = :store_true, help = "Only delete revisions of non-page models")]) do opts
+        deleted, protected = purge_revisions(; days = opts.days, pages = opts.pages, non_pages = opts.non_pages)
+        io = Juango.cmd_stdout()
+        if deleted > 0
+            println(io, "Successfully deleted $deleted revisions")
+            println(io, "Ignored $protected revisions because one or more protected relations exist that prevent deletion.")
+        else
+            println(io, "No revisions deleted")
+        end
+    end
+    nothing
+end
+
 # --- signals (Wagtail's wagtail.signals) ------------------------------------------------------------------------
 
 "Sent after a page is published (or scheduled): `instance` (the page as its own type) and `revision`."

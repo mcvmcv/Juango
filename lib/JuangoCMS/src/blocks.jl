@@ -590,9 +590,14 @@ mutable struct ListChild
     block::Block
     value::Any
     id::Union{Nothing,String}
+    original_id::Union{Nothing,String}     # (the id it was read with: nothing for an item of the old format, a plain list)
 end
-"A list item: one without an id gets a new one (as Wagtail's ListChild)."
-list_child(b::Block, v, id = nothing) = ListChild(b, v, id === nothing || id == "" ? string(uuid4()) : string(id))
+ListChild(b::Block, v, id) = ListChild(b, v, id, id)
+"A list item: one without an id gets a new one, its `original_id` nothing (as Wagtail's ListChild)."
+function list_child(b::Block, v, id = nothing)
+    orig = id === nothing || id == "" ? nothing : string(id)
+    ListChild(b, v, something(orig, string(uuid4())), orig)
+end
 Juango.__html__(c::ListChild) = rendered_html(c.block, c.value, nothing)
 
 """

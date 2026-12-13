@@ -587,18 +587,17 @@ end
         @test assert_contains(r, "<td>Created</td>"; html = true)
         @test occursin(JuangoCMS.render_timestamp(sn_aware(DateTime(2021, 9, 30, 10, 1, 0))), sn_html(r))
 
-        # test_filters (on both non-revisable and revisable snippets; JuangoCMS's filters have no results view: a filter's
-        # remove link is the history's own URL)
+        # test_filters (on both non-revisable and revisable snippets)
         for snippet in (non_revisable_snippet, revisable_snippet)
             r = history(snippet, "?action=wagtail.edit")
             @test r.status == 200
             @test assert_contains(r, "Edited"; count = 1)
             @test !occursin("Created", sn_html(r))
-            m = match(r"<li data-w-active-filter-id=\"id_action\">(.*?) <a href=\"([^\"]*)\"", sn_html(r))
+            m = match(r"<div class=\"w-active-filters\"><span class=\"w-pill\"[^>]*><span class=\"w-pill__content\">(.*?)</span> <a class=\"w-pill__remove\"[^>]* data-w-swap-src-value=\"([^\"]*)\"", sn_html(r))
             @test m !== nothing
             @test strip(m[1]) == "Action: Edit"
             url, params = occursin('?', m[2]) ? split(m[2], '?'; limit = 2) : (m[2], "")
-            @test url == sn_url(typeof(snippet), "history", snippet)
+            @test url == sn_url(typeof(snippet), "history_results", snippet)
             @test !occursin("action=wagtail.edit", params)
         end
 
