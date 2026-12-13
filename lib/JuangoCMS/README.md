@@ -622,16 +622,27 @@ or `?id=`: a redirect to the detail view). Query parameters, as Wagtail's: `fiel
 `feed_image(width,height)`), `type=app.Model`, a field's exact value (`?title=`, `?tags=a,b`), `search=` and
 `search_operator=and|or` (with the `"cmssearch"` app), `order=` (`-title`, `random`), `limit`/`offset`
 (`WAGTAILAPI_LIMIT_MAX`, 20 by default), `child_of`, `ancestor_of`, `descendant_of`, `translation_of`, `locale`, `site`, and
-`rich_text_format=db_html|html` (or `WAGTAILAPI_RICH_TEXT_FORMAT`). Errors are JSON `{"message": ...}` with Wagtail's
+`rich_text_format=db_html|html|db_markdown|markdown` (or `WAGTAILAPI_RICH_TEXT_FORMAT`; the Markdown formats, as
+Wagtail's, are Markdown of the field's features, with `wagtail://page?id=` references or public URLs). Errors are JSON `{"message": ...}` with Wagtail's
 words (400, 404). A page type's `api_fields` are fields, properties, child relations (with all their fields), tags or
 `APIField`s with a serializer field of their own (`APISerializerField`: `api_get_attribute`, `api_to_representation`);
 StreamFields show their blocks' `get_api_representation`. An endpoint of your own is a subtype of one of the viewsets
 (`endpoint_model`, `body_fields`, `meta_fields`, `listing_default_fields`, ... are methods of its type). URLs are made
 absolute with `WAGTAILAPI_BASE_URL` (else the site's root URL); `WAGTAILAPI_SEARCH_ENABLED = false` turns search off.
 With `WAGTAILAPI_USE_FRONTENDCACHE` and the `"cmsfrontendcache"` app, publishing, unpublishing or deleting a page, and
-saving or deleting an image or document, purges its detail URL. The API answers JSON only (there's no browsable API),
-Markdown rich text isn't there, and Wagtail's admin API (`wagtail.admin.api`) isn't ported. Tests:
-`test/cms_api_pages.jl`, `cms_api_pages_detail.jl`, `cms_api_images.jl`, `cms_api_documents.jl` (on Wagtail's demosite).
+saving or deleting an image or document, purges its detail URL. The API answers JSON only (there's no browsable API), and
+there's no Markdown input (`markdown_from_database_format(html; resolved, features)` converts one way).
+
+The editor's own API (Wagtail's `wagtail.admin.api`) is at `/admin/api/main/` (`admin_api_router()`, for logged-in
+editors): the pages endpoint lists every page, drafts and private pages too, with `status`, `children`, `descendants`,
+`ancestors`, `translations` and `latest_revision_created_at` meta fields, `admin_display_title`, `__types` (the types'
+verbose names), `?has_children=` and `?for_explorer=1` (the `construct_explorer_page_queryset` hooks and the user's
+explorable pages); images have a `thumbnail`. `POST /admin/api/main/pages/<id>/action/<name>/` runs a page action
+(`copy`, `delete`, `publish`, `unpublish`, `move`, `convert_alias`, `copy_for_translation`, `create_alias`,
+`revert_to_page_revision`) with Wagtail's fields, permission checks and messages. `/admin/api/explorer/<page_id>/` is
+Wagtail's v3 explorer endpoint (a page, its translations and its children, `limit`/`offset`, 50 at most). The
+`construct_admin_api` hooks change the router. Tests: `test/cms_api_pages.jl`, `cms_api_pages_detail.jl`,
+`cms_api_images.jl`, `cms_api_documents.jl` (on Wagtail's demosite) and `cms_api_admin.jl`.
 
 ## Settings
 

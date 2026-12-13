@@ -926,5 +926,6 @@ function cms_admin_urls()
         cms_workflow_admin_urls(v)...,                 # (workflows.jl)
         cms_locale_admin_urls(v)...,
         cms_simple_translation_admin_urls(v)...,
+        cms_admin_api_urls()...,                       # (api/admin.jl: the admin API)
     ]; namespace = "cmsadmin", app_name = "cmsadmin")
 end

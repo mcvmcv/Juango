@@ -225,7 +225,7 @@ end
 "The editor converter rules of each rich text feature (Wagtail's `features.register_converter_rule(\"editorhtml\", ...)`)."
 const RICHTEXT_FEATURE_RULES = Dict{String,Vector{Any}}()
 "The features a rich text field has when it doesn't name its own (Wagtail's default features)."
-const DEFAULT_RICHTEXT_FEATURES = ["h2", "h3", "h4", "ol", "ul", "bold", "italic", "link", "document-link", "image", "embed"]
+const DEFAULT_RICHTEXT_FEATURES = ["hr", "h2", "h3", "h4", "ol", "ul", "bold", "italic", "link", "document-link", "image", "embed"]
 
 """
     register_richtext_feature!(name, rules)

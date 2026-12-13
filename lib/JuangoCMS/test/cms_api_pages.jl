@@ -1,7 +1,7 @@
 # The REST API's pages endpoint (src/api/, Wagtail's wagtail.api.v2), with Wagtail's wagtail/api/v2/tests/test_pages.py
 # ported: its test classes are the testsets, their test methods the inner ones, on the demosite fixture (cms_api_setup.jl).
 # Tests that don't change the data share one block. Differences, each noted where it is: the image type is "cms.Image"
-# (Wagtail's "wagtailimages.Image"); Markdown rich text formats aren't there (JuangoCMS has no Markdown converter);
+# (Wagtail's "wagtailimages.Image");
 # TestAPIDetailQueryCount isn't ported (Juango's queries aren't Django's: no fixed count to compare).
 # TestPageDetail, TestPageFind, the StreamField and cache tests are in cms_api_pages_detail.jl; the parsers' tests
 # (tests.py) in cms_api_images.jl.

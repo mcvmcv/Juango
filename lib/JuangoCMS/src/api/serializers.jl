@@ -185,7 +185,8 @@ api_to_representation(f::StreamFieldSerializer, @nospecialize(value), view) =
 
 """
 A rich text field (Wagtail's `RichTextFieldSerializer`): its stored HTML (`db_html`), or with `?rich_text_format=html`
-(or `WAGTAILAPI_RICH_TEXT_FORMAT`) the HTML pages show (`expand_db_html`).
+(or `WAGTAILAPI_RICH_TEXT_FORMAT`) the HTML pages show (`expand_db_html`), with `db_markdown` or `markdown` as Markdown
+(api/markdown.jl), by the field's features.
 """
 struct RichTextFieldSerializer <: APISerializerField
     field::Juango.Field
@@ -193,7 +194,15 @@ end
 api_get_attribute(f::RichTextFieldSerializer, @nospecialize(instance), name, view) = getproperty(instance, f.field.name)
 function api_to_representation(f::RichTextFieldSerializer, @nospecialize(value), view)
     fmt = view === nothing ? resolve_rich_text_format(nothing) : view.rich_text_format
-    serialize_rich_text(string(value), fmt)
+    serialize_rich_text(string(value), fmt; features = get(RICHTEXT_FEATURES, f.field, nothing))
+end
+
+# (a RichTextBlock's value in a StreamField, in the request's format: Wagtail's RichTextBlock.get_api_representation)
+function get_api_representation(b::FieldBlock, v; context = nothing)
+    b.kind === :richtext || return get_prep_value(b, v)
+    v === nothing && return nothing
+    fmt = context isa APIView ? context.rich_text_format : resolve_rich_text_format(nothing)
+    serialize_rich_text(string(get_prep_value(b, v)), fmt; features = block_option(b, :features))
 end
 
 "A TaggableManager's tags (Wagtail's `TagsField`): their names, sorted."
@@ -252,8 +261,15 @@ end
 
 # --- rich text formats (Wagtail's APIRichText) ----------------------------------------------------------------------
 
-"The output formats of rich text (`?rich_text_format=`): `db_html` (stored), `html` (as pages show it)."
-const RICH_TEXT_FORMATS = Dict{String,Function}("db_html" => identity, "html" => s -> expand_db_html(s))
+"""
+The output formats of rich text (`?rich_text_format=`, Wagtail's `APIRichText` serializers): `db_html` (stored), `html` (as
+pages show it), `db_markdown` (Markdown keeping `wagtail://` references) and `markdown` (Markdown with public URLs). Each
+takes the stored HTML and the field's features.
+"""
+const RICH_TEXT_FORMATS = Dict{String,Function}(
+    "db_html" => (s, features) -> s, "html" => (s, features) -> expand_db_html(s),
+    "db_markdown" => (s, features) -> markdown_from_database_format(s; resolved = false, features = features),
+    "markdown" => (s, features) -> markdown_from_database_format(s; resolved = true, features = features))
 const RICH_TEXT_FORMAT_NAMES = ["db_html", "db_markdown", "html", "markdown"]      # (Wagtail's, for its messages)
 
 "A bad `?rich_text_format=` or `WAGTAILAPI_RICH_TEXT_FORMAT` (Wagtail's `RichTextFormatError`)."
@@ -275,11 +291,13 @@ function resolve_rich_text_format(raw)
         throw(RichTextFormatError("rich_text_format must be one of " * join(("'$n'" for n in RICH_TEXT_FORMAT_NAMES), ", ") * ", got '$s'"))
     s
 end
-function serialize_rich_text(value::AbstractString, fmt::AbstractString)
+"`serialize_rich_text(value, format; features = nothing)`: stored rich text in an output format (Wagtail's `APIRichText.serialize`)."
+function serialize_rich_text(value::AbstractString, fmt::AbstractString; features = nothing)
     f = get(RICH_TEXT_FORMATS, fmt, nothing)
-    f === nothing && throw(BadRequestError("rich_text_format '$fmt' is not supported (JuangoCMS has no Markdown converter)"))
-    string(f(value))
+    f === nothing && throw(BadRequestError("rich_text_format '$fmt' is not supported"))
+    string(f(value, features))
 end
+serialize_rich_text(::Nothing, fmt::AbstractString; features = nothing) = nothing
 
 # --- serializers ------------------------------------------------------------------------------------------------------
 

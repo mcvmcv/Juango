@@ -296,14 +296,18 @@ export get_sitemap_urls, default_sitemap_urls, sitemap_pages, cms_sitemap, cms_s
 # users' profiles and the account page (user_profile.jl, admin/account.jl)
 export UserProfile, get_user_profile, preferred_language, profile_time_zone, AccountPanel
 include("api/utils.jl")
+include("api/markdown.jl")
 include("api/serializers.jl")
 include("api/filters.jl")
 include("api/views.jl")
+include("api/admin.jl")
 include("api/app.jl")
 # the REST API (api/*.jl, the "cmsapi" app: Wagtail's wagtail.api.v2)
 export WagtailAPIRouter, register_endpoint!, get_model_endpoint, api_router_urls, BaseAPIViewSet, PagesAPIViewSet, ImagesAPIViewSet,
     DocumentsAPIViewSet, APIView, APIField, api_fields, api_meta_fields, APISerializerField, ImageRenditionField, BadRequestError,
-    parse_fields_parameter, parse_boolean, get_base_url, get_full_url
+    parse_fields_parameter, parse_boolean, get_base_url, get_full_url, markdown_from_database_format, serialize_rich_text,
+    # the admin API (api/admin.jl: Wagtail's wagtail.admin.api and its v3 explorer endpoint)
+    PagesAdminAPIViewSet, ImagesAdminAPIViewSet, DocumentsAdminAPIViewSet, AdminPageSerializer, AdminImageSerializer, admin_api_router
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 

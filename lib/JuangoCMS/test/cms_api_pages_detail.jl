@@ -1,9 +1,8 @@
 # The REST API's pages endpoint, its detail and find views (src/api/, Wagtail's wagtail.api.v2), with the rest of Wagtail's
 # wagtail/api/v2/tests/test_pages.py ported (TestPageListing is in cms_api_pages.jl): TestPageDetail, TestPageFind,
 # TestPageDetailWithStreamField (on Wagtail's test.json, with testapp's StreamPage), TestPageCacheInvalidation and
-# TestPageViewSetSubclassing. Differences, each noted where it is: the image type is "cms.Image"; the Markdown rich
-# text formats aren't there (JuangoCMS has no Markdown converter: their names are still in the error message, as
-# Wagtail's, and asking for one is a 400); TestAPIDetailQueryCount isn't ported (Juango's queries aren't Django's).
+# TestPageViewSetSubclassing. Differences, each noted where it is: the image type is "cms.Image" (the Markdown
+# formats' tests are in cms_api_admin.jl); TestAPIDetailQueryCount isn't ported (Juango's queries aren't Django's).
 # julia --project=test lib/JuangoCMS/test/cms_api_pages_detail.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(AP_SETUP_DONE) || include(joinpath(@__DIR__, "cms_api_setup.jl"))
@@ -131,9 +130,8 @@ const AP_DETAIL_BODY_HTML = "<p>Read more on the <a linktype=\"page\" id=\"5\">b
             @test ap_err(ap_page(16; rich_text_format = "invalid")) ==
                   (400, Dict("message" => "rich_text_format must be one of 'db_html', 'db_markdown', 'html', 'markdown', got 'invalid'"))
         end
-        @testset "rich_text_format markdown (not in Wagtail's tests: JuangoCMS has no Markdown converter)" begin
-            s, c = ap_err(ap_page(16; fields = "body", rich_text_format = "markdown"))
-            @test s == 400 && occursin("markdown", c["message"])
+        @testset "rich_text_format markdown (api/markdown.jl: more in cms_api_admin.jl)" begin
+            @test ap_json(ap_page(16; fields = "body", rich_text_format = "markdown"))["body"] isa AbstractString
         end
     end
     @testset "test_null_foreign_key" begin

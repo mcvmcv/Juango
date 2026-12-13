@@ -352,7 +352,9 @@ function paginate_api_queryset(view::APIView, @nospecialize(qs))
 end
 
 "The listing view (Wagtail's `listing_view`): `{\"meta\": {\"total_count\": n}, \"items\": [...]}`."
-function listing_view(view::APIView)
+listing_view(view::APIView) = api_response(listing_data(view))
+"The listing view's data (the admin API adds `__types` to it)."
+function listing_data(view::APIView)
     qs = Juango.get_queryset(view)
     check_query_parameters(view, qs)
     T = qs_model(qs)                    # (before the search: its results may have no model)
@@ -362,13 +364,15 @@ function listing_view(view::APIView)
     data = ODict{String,Any}()
     data["meta"] = ODict{String,Any}("total_count" => total)
     data["items"] = Any[to_representation(s, o, view) for o in items]
-    api_response(data)
+    data
 end
 
 "The detail view (Wagtail's `detail_view`): the object with its detail fields."
-function detail_view(view::APIView)
+detail_view(view::APIView) = api_response(detail_data(view))
+"The detail view's data."
+function detail_data(view::APIView)
     obj = get_object(view)
-    api_response(to_representation(view_serializer(view, typeof(obj)), obj, view))
+    to_representation(view_serializer(view, typeof(obj)), obj, view)
 end
 
 "The find view (Wagtail's `find_view`): a redirect to the found object's detail URL, keeping the other query parameters."
@@ -415,9 +419,9 @@ An endpoint's URLs (Wagtail's `get_urlpatterns`): the listing (`""`, "listing"),
 and the find view (`"find/"`, "find").
 """
 endpoint_urlpatterns(@nospecialize(V::Type), router) = Any[
-    Juango.path("", (req; kw...) -> dispatch_api_view(V, router, :listing_view, req; kw...); name = "listing"),
-    Juango.path("<int:pk>/", (req; kw...) -> dispatch_api_view(V, router, :detail_view, req; kw...); name = "detail"),
-    Juango.path("find/", (req; kw...) -> dispatch_api_view(V, router, :find_view, req; kw...); name = "find")]
+    Juango.path("", router.view_wrapper((req; kw...) -> dispatch_api_view(V, router, :listing_view, req; kw...)); name = "listing"),
+    Juango.path("<int:pk>/", router.view_wrapper((req; kw...) -> dispatch_api_view(V, router, :detail_view, req; kw...)); name = "detail"),
+    Juango.path("find/", router.view_wrapper((req; kw...) -> dispatch_api_view(V, router, :find_view, req; kw...)); name = "find")]
 
 # --- the router -------------------------------------------------------------------------------------------------------
 
@@ -433,10 +437,11 @@ The API's endpoints and the links between them (Wagtail's `WagtailAPIRouter`):
     urlpatterns = [path("api/v2/", api_router_urls(api_router)), ...]
 """
 struct WagtailAPIRouter
-    url_namespace::String
+    url_namespace::String                   # (the full namespace its URLs are reversed in: "cmsadmin:api" when included in another)
     endpoints::Vector{Pair{String,Any}}
+    view_wrapper::Any                       # (each view is wrapped in it: the admin API's need the editor's login)
 end
-WagtailAPIRouter(url_namespace) = WagtailAPIRouter(string(url_namespace), Pair{String,Any}[])
+WagtailAPIRouter(url_namespace; view_wrapper = identity) = WagtailAPIRouter(string(url_namespace), Pair{String,Any}[], view_wrapper)
 Base.show(io::IO, r::WagtailAPIRouter) = print(io, "WagtailAPIRouter(\"", r.url_namespace, "\")")
 
 "`register_endpoint!(router, name, Endpoint)`: serve the endpoint at `<name>/` (Wagtail's `register_endpoint`)."
@@ -484,4 +489,4 @@ get_urlpatterns(router::WagtailAPIRouter) =
 The router's URLs, in its namespace (Wagtail's `router.urls`): `path("api/v2/", api_router_urls(api_router))`, and
 `reverse_url("wagtailapi:pages:detail"; pk = 1)`.
 """
-api_router_urls(router::WagtailAPIRouter) = Juango.include_urls(get_urlpatterns(router); namespace = router.url_namespace)
+api_router_urls(router::WagtailAPIRouter) = Juango.include_urls(get_urlpatterns(router); namespace = String(last(split(router.url_namespace, ':'))))
