@@ -173,7 +173,8 @@ end
     @test perm_name(Article, :change) == "project.change_article"
     @test exists(filter(Permission; codename = "publish_memo")) && exists(filter(Permission; codename = "view_memo"))
     @test count(filter(Permission; codename__endswith = "_user")) == 4
-    perm(code) = get(Permission; codename = code)
+    # (by app too: other test files sharing the process have models of the same name, such as the CMS search tests' Author)
+    perm(code) = get(Permission; codename = code, content_type__app_label = "project")
     fresh(u) = get(User; id = u.id)            # permissions are cached per user object
 
     u = create_user("permy"; password = "pw12345")
