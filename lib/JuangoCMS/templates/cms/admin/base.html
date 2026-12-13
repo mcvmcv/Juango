@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="{% get_current_language as LANG %}{{ LANG }}">
+<html lang="{% get_current_language as LANG %}{{ LANG }}" dir="{% get_current_language_bidi as BIDI %}{% if BIDI %}rtl{% else %}ltr{% endif %}"{% if admin_theme_classes %} class="{{ admin_theme_classes }}"{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -75,6 +75,7 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
     <a href="{{ admin_home_url }}">Dashboard</a>
     {% for item in admin_menu_items %}{% if item.children %}<details class="submenu" data-menu="{{ item.name }}"><summary>{{ item.label }}</summary>{% for c in item.children %}<a href="{{ c.url }}" class="{{ c.classname }}" data-icon="{{ c.icon }}">{{ c.label }}</a>{% endfor %}</details>{% else %}<a href="{{ item.url }}">{{ item.label }}</a>{% endif %}{% endfor %}
   </nav>
+  <a class="sidebar-account" href="{{ account_url }}">Account</a>
   <form method="post" action="{% url 'cmsadmin:logout' %}">{% csrf_token %}<button type="submit">Log out ({{ user.username }})</button></form>
 </aside>
 {% endif %}{% endblock %}

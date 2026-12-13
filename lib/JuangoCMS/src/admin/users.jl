@@ -892,5 +892,6 @@ function cms_users_admin_urls(v)
             Juango.path("edit/<str:pk>/", v(groups_edit_view); name = "edit"),
             Juango.path("delete/<str:pk>/", v(groups_delete_view); name = "delete"),
         ]; namespace = "wagtailusers_groups")),
+        cms_account_admin_urls(v)...,                  # (account.jl)
     ]
 end

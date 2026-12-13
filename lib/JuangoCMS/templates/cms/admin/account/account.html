@@ -1,0 +1,17 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<form method="post" action="{{ action_url }}" enctype="multipart/form-data" novalidate>
+  {% csrf_token %}
+  <div class="w-tabs" data-controller="w-tabs">
+    <div role="tablist" class="w-tabs__list">{% for tab in panels_by_tab %}<a id="tab-label-{{ tab.name }}" href="#tab-{{ tab.name }}" role="tab" class="w-tabs__tab">{{ tab.title }}</a> {% endfor %}</div>
+    {% for tab in panels_by_tab %}<section id="tab-{{ tab.name }}" class="w-tabs__panel" role="tabpanel" aria-labelledby="tab-label-{{ tab.name }}">
+      {% for panel in tab.panels %}<section class="w-panel" id="panel-{{ panel.name }}" aria-labelledby="panel-{{ panel.name }}-heading">
+        <h2 id="panel-{{ panel.name }}-heading">{{ panel.title }}</h2>
+        {% if panel.form.non_field_errors %}<ul class="error-message">{% for e in panel.form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+        {{ panel.form_html }}
+      </section>{% endfor %}
+    </section>{% endfor %}
+  </div>
+  <div class="footer-actions"><button type="submit" class="button">Save</button></div>
+</form>
+{% endblock %}

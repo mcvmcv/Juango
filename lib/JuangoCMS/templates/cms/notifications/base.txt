@@ -1,3 +1,5 @@
 {% block greeting %}Hello {{ user_short_name }},{% endblock %}
 
 {% block content %}{% endblock %}
+
+{% block preferences %}Edit your notification preferences here: {{ base_url }}{% url 'cmsadmin:account' %}#tab-notifications{% endblock %}

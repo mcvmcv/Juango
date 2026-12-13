@@ -2,7 +2,7 @@
 # wagtail/admin/tests/pages/test_edit_page.py's TestCommenting and TestCommentOutput, wagtail/admin/tests/test_edit_handlers.py's
 # TestCommentPanel, and wagtail/tests/test_comments.py's TestRevisionDeletion (test_page_model.py's
 # test_copy_page_does_not_copy_comments is in cms_pages.jl). Wagtail's test classes are the testsets, their test methods comments. Left out, each
-# noted where it would be: user profiles (JuangoCMS has none: the notification preference), custom fields with content
+# noted where it would be: custom fields with content
 # paths of their own (Wagtail's CommentableJSONPage), Wagtail's React comments app (its script: JuangoCMS's panel has a
 # script of its own), freezegun (a time is checked to fall in the call), and the " (simple page)" Wagtail's test SimplePage
 # adds to its admin title. Wagtail's test users' keys are text (its custom user model), as the comments' JSON gives
@@ -265,8 +265,16 @@ cm_reload(o) = get(objects(typeof(o)); id = o.id)
         @test e.data["comment"]["id"] == comment.id && e.data["comment"]["contentpath"] == comment.contentpath && e.data["comment"]["text"] == comment.text
         @test e.data["reply"]["id"] == reply.id && e.data["reply"]["text"] == reply.text
     end
-    # (test_updated_comments_notifications_profile_setting: JuangoCMS has no user profiles, so no preference to turn the
-    # emails off; `notification_enabled(user, "updated_comments")` is where one would go)
+    cms_block() do
+        # test_updated_comments_notifications_profile_setting (the subscriber has turned the emails off in their profile)
+        c = Client(); t = cm_commenting_setup(c)
+        profile = get_user_profile(t.subscriber); profile.updated_comments_notifications = false; save!(profile)
+        edit = cm_url("edit"; page_id = t.child.id)
+        r = post(c, edit, cm_post_data(cm_comment_row()...))
+        @test r.status == 302 && Juango.getheader(r, "Location") == edit
+        @test only(cm_comments(t.child)).text == "A test comment"
+        @test isempty(Juango.outbox)                        # (the only subscriber doesn't want them)
+    end
     cms_block() do
         # test_updated_comments_notifications_active_users_only
         c = Client(); t = cm_commenting_setup(c)

@@ -178,6 +178,7 @@ include("richtext.jl")
 include("blocks.jl")
 include("streamfield.jl")
 include("comments.jl")
+include("user_profile.jl")
 # comments on pages (comments.jl: Wagtail's Comment, CommentReply and PageSubscription; the editor's: admin/comments.jl)
 export Comment, CommentReply, PageSubscription, COMMENTS_RELATION_NAME, log_comment!, get_block_by_content_path,
     has_valid_contentpath, comments_enabled, CommentPanel, comment_formset, serialize_comments, show_comments_toggle
@@ -249,6 +250,7 @@ include("settings/templates.jl")
 include("settings/admin.jl")
 include("settings/app.jl")
 include("admin/users.jl")
+include("admin/account.jl")
 # users and groups in the editor (admin/users.jl)
 export register_users_admin!, register_permission_order, cms_group_form, cms_user_form, GroupPermissionPanel, panel_is_valid, panel_save!, panel_html
 include("forms/models.jl")
@@ -282,6 +284,8 @@ export FrontendCacheBackend, HTTPBackend, CloudflareBackend, CloudfrontBackend, 
 include("sitemaps/sitemaps.jl")
 # the sitemaps app, "cmssitemaps" (sitemaps/sitemaps.jl: Wagtail's wagtail.contrib.sitemaps)
 export get_sitemap_urls, default_sitemap_urls, sitemap_pages, cms_sitemap, cms_sitemap_urls
+# users' profiles and the account page (user_profile.jl, admin/account.jl)
+export UserProfile, get_user_profile, preferred_language, profile_time_zone, AccountPanel
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 

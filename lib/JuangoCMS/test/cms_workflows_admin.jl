@@ -4,9 +4,7 @@
 # each method runs in a block of its own. Left out, each noted where it would be: Wagtail's markup (breadcrumbs, Stimulus
 # controllers and data attributes, the status side panel's exact HTML: JuangoCMS's editor shows the same texts in its own
 # markup), the snippet variants of the classes (BaseSnippetWorkflowTests: cms_snippets_workflows.jl has
-# wagtail/snippets/tests/test_workflows.py's), user profiles' notification
-# preferences (JuangoCMS has none: `notification_enabled` is always true), the admin's account page (the emails' "Edit your
-# notification preferences" link), the task chooser (Wagtail's modal for adding a task to a workflow),
+# wagtail/snippets/tests/test_workflows.py's),
 # ordering, search and pagination of the listings, and mock.patch.
 # julia --project=test lib/JuangoCMS/test/cms_workflows_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -1313,11 +1311,12 @@ end
         end
     end
     for html in (false, true)                         # (and TestPageNotificationPreferencesHTML)
-        # test_vanilla_profile: (no user profiles: every notification is on)
+        # test_vanilla_profile
         block() do t
-            @test notification_enabled(t.submitter, "rejected") && notification_enabled(t.submitter, "approved")
+            submitter_profile = get_user_profile(t.submitter)
+            @test submitter_profile.rejected_notifications === true && submitter_profile.approved_notifications === true
         end
-        # test_submitted_email_notifications_sent ("Edit your notification preferences" link: no account page)
+        # test_submitted_email_notifications_sent
         block(; WAGTAILADMIN_NOTIFICATION_INCLUDE_SUPERUSERS = true, WAGTAILADMIN_NOTIFICATION_USE_HTML = html) do t
             wf_post(t, "submit")
             @test length(Juango.outbox) == 4
@@ -1331,6 +1330,9 @@ end
             @test !(t.moderator.email in workflow_addresses) && !(t.moderator2.email in workflow_addresses)
             @test t.superuser.email in workflow_addresses
             @test !(t.submitter.email in workflow_addresses)
+            # (the link to the notifications tab of the account page)
+            account_notifications_url = JuangoCMS.wf_base_url() * wf_url("account") * "#tab-notifications"
+            @test occursin("Edit your notification preferences here: " * account_notifications_url, workflow_emails[1].body)
         end
         # test_submitted_email_notifications_superuser_settings
         block(; WAGTAILADMIN_NOTIFICATION_INCLUDE_SUPERUSERS = false, WAGTAILADMIN_NOTIFICATION_USE_HTML = html) do t
@@ -1347,7 +1349,20 @@ end
             @test !(t.superuser.email in wf_addresses(wf_mails("task")))
             @test !(t.superuser.email in wf_addresses(wf_mails("workflow")))
         end
-        # test_submit_notification_preferences_respected: (no user profiles)
+        # test_submit_notification_preferences_respected
+        block(; WAGTAILADMIN_NOTIFICATION_INCLUDE_SUPERUSERS = true, WAGTAILADMIN_NOTIFICATION_USE_HTML = html) do t
+            # (moderator2 and the superuser don't want the emails)
+            for u in (t.moderator2, t.superuser)
+                p = get_user_profile(u); p.submitted_notifications = false; save!(p)
+            end
+            wf_post(t, "submit")
+            workflow_addresses = wf_addresses(wf_mails("workflow"))
+            task_addresses = wf_addresses(wf_mails("task"))
+            # (only one moderator got a task submitted email)
+            @test t.moderator.email in task_addresses && !(t.moderator2.email in task_addresses)
+            # (the superuser got neither)
+            @test !(t.superuser.email in task_addresses) && !(t.superuser.email in workflow_addresses)
+        end
         # test_approved_notifications
         block(; WAGTAILADMIN_NOTIFICATION_USE_HTML = html) do t
             wf_post(t, "submit")
@@ -1357,7 +1372,14 @@ end
             @test length(ms) == 1
             @test t.submitter.email in ms[1].to
         end
-        # test_approved_notifications_preferences_respected: (no user profiles)
+        # test_approved_notifications_preferences_respected
+        block(; WAGTAILADMIN_NOTIFICATION_USE_HTML = html) do t
+            p = get_user_profile(t.submitter); p.approved_notifications = false; save!(p)
+            wf_post(t, "submit")
+            wf_login!(t.c, t.moderator)
+            wf_approve(t)
+            @test isempty(wf_mails("workflow", "approved"))
+        end
         # test_rejected_notifications
         block(; WAGTAILADMIN_NOTIFICATION_USE_HTML = html) do t
             wf_post(t, "submit")
@@ -1367,7 +1389,14 @@ end
             @test length(ms) == 1
             @test t.submitter.email in ms[1].to
         end
-        # test_rejected_notification_preferences_respected: (no user profiles)
+        # test_rejected_notification_preferences_respected
+        block(; WAGTAILADMIN_NOTIFICATION_USE_HTML = html) do t
+            p = get_user_profile(t.submitter); p.rejected_notifications = false; save!(p)
+            wf_post(t, "submit")
+            wf_login!(t.c, t.moderator)
+            wf_reject(t)
+            @test isempty(wf_mails("workflow", "rejected"))
+        end
     end
 end
 

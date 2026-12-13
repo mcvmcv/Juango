@@ -28,7 +28,7 @@ function cms_view(view; public::Bool = false)
             end
         end
         try
-            public ? view(req; kw...) : with_log_context(_ -> view(req; kw...); user = req.user)
+            public ? view(req; kw...) : with_admin_preferences(() -> with_log_context(_ -> view(req; kw...); user = req.user), req)
         catch e
             e isa Juango.PermissionDenied || rethrow()
             Juango.Messages.error!(req, gettext("Sorry, you do not have permission to access this area."); fail_silently = true)
@@ -37,12 +37,32 @@ function cms_view(view; public::Bool = false)
     end))
 end
 
+"""
+Run an editor view in the user's admin language and time zone (their profile's: Wagtail's LocaleMiddleware for the admin
+and its time zone activation), keeping the profile for the page's theme.
+"""
+function with_admin_preferences(f, req)
+    Juango.is_authenticated(req.user) || return f()
+    p = get_user_profile(req.user)
+    req.meta[:cms_user_profile] = p
+    tz = Juango.settings.USE_TZ && !isempty(p.current_time_zone) ? p.current_time_zone : nothing
+    Juango.with_language(preferred_language(p)) do
+        tz === nothing ? f() : Juango.with_timezone(f, tz)
+    end
+end
+"The profile's theme classes on the admin's <html> (Wagtail's `w-theme-... w-density-... w-contrast-...`)."
+function admin_theme_classes(req)
+    p = get(req.meta, :cms_user_profile, nothing)
+    p === nothing ? "w-theme-system w-density-default w-contrast-system" : "w-theme-$(p.theme) w-density-$(p.density) w-contrast-$(p.contrast)"
+end
+
 "The context every editor page has."
 admin_context(req, title; kw...) = merge!(Dict{String,Any}("title" => title, "request" => req, "user" => req.user,
                                                           "admin_home_url" => admin_url("home"),
                                                           "explorer_root_url" => admin_url("explore_root"),
                                                           "admin_menu_items" => admin_menu_items(req),
-                                                          "sidebar_collapsed" => get(req.COOKIES, "wagtail_sidebar_collapsed", "0") == "1"),
+                                                          "sidebar_collapsed" => get(req.COOKIES, "wagtail_sidebar_collapsed", "0") == "1",
+                                                          "admin_theme_classes" => admin_theme_classes(req), "account_url" => admin_url("account")),
                                           Dict{String,Any}(string(k) => v for (k, v) in kw))
 "The sidebar's items (admin/menu.jl): the `register_admin_menu_item` hooks' MenuItems or Dicts the user may see, in order."
 admin_menu_items(req) = menu_items_for_request(ADMIN_MENU, req)

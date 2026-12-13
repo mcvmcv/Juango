@@ -271,8 +271,9 @@ send the signals `workflow_submitted`, `workflow_approved`, `workflow_rejected`,
 - superusers, when an object is submitted
 - the requester, when their object is approved or rejected
 
-Override `notification_enabled(user, notification)` for user preferences: there are no user profiles yet, so every
-notification is on. While a task is in progress, its `WorkflowLock` keeps everyone but its reviewers out of the editor.
+Each user's profile says which they want (`submitted_notifications`, `approved_notifications`,
+`rejected_notifications`, `updated_comments_notifications`, on the account page's Notifications tab; see "The account
+page"): `notification_enabled(user, notification)` reads it, and the emails link to it. While a task is in progress, its `WorkflowLock` keeps everyone but its reviewers out of the editor.
 
 In the editor:
 - The page editor has "Submit to <workflow>", "Resubmit to <task>", "Restart workflow" and "Cancel workflow"; the
@@ -993,3 +994,17 @@ unlock), and each `register_group_permission_panel` hook's: collection permissio
 collection, and each site setting's sites. A hook returns a constructor `(; data, instance) -> panel` (or a list of them)
 of a `GroupPermissionPanel` with `panel_is_valid`, `panel_save!(panel, group)` and `panel_html` methods. The admin URL
 finder knows users and groups.
+
+### The account page
+
+Each user has a `UserProfile` (Wagtail's, made when first wanted: `get_user_profile(user)`; migration 0015): their
+notification preferences, `preferred_language` and `current_time_zone` (the admin's, for every editor view:
+`preferred_language(profile)`, `profile_time_zone(profile)`), `theme`, `density` and `contrast` (classes on the admin's
+`<html>`), `keyboard_shortcuts` and `dismissibles`. `cmsadmin:account` (the sidebar's "Account") edits them in panels
+on a Profile and a Notifications tab: "Name and Email" (`WAGTAIL_EMAIL_MANAGEMENT_ENABLED = false`: the name only),
+"Notifications" (what the user can get: "submitted" for those who may publish, the others for editors), "Locale" (the
+languages of `WAGTAILADMIN_PERMITTED_LANGUAGES`, else `LANGUAGES`, and with USE_TZ the time zones of
+`WAGTAIL_USER_TIME_ZONES`, else all; shown when there's a choice), "Theme preferences" and "Password" (unless
+`WAGTAIL_PASSWORD_MANAGEMENT_ENABLED = false` or the user has no usable password; ignored when left empty). More panels
+from `register_account_settings_panel` hooks: `(req, user, profile) -> AccountPanel(name, title, tab, order, form; save)`.
+Tests: `test/cms_account.jl`. Not yet: the profile picture (avatar).

@@ -1531,8 +1531,9 @@ function input_html(bf::BoundField)
         nb = fld.kind === :typedchoice && fld.related isa NamedTuple && haskey(fld.related, :any_value)
         nb && (val = val === true || val in ("True", "true", "2") ? "true" : val === false || val in ("False", "false", "3") ? "false" : "unknown")
         print(io, "<select$attrs>")
-        # (selected when there's no value, as Django's)
-        (fld.blank || fld.kind === :fk) && !nb &&
+        # (selected when there's no value, as Django's; not when the choices have an empty one of their own, as Django's
+        # include_blank)
+        (fld.blank || fld.kind === :fk) && !nb && !any(k -> string(k) == "", firsts) &&
             print(io, "<option value=\"\"", val === nothing || val == "" ? " selected" : "", ">", escape_html(get_blank_choice_label()), "</option>")
         for (glabel, opts) in groups
             glabel === nothing || print(io, "<optgroup label=\"", escape_html(string(glabel)), "\">")

@@ -936,10 +936,12 @@ const task_cancelled = Signal("task_cancelled")
 """
     notification_enabled(user, notification) -> Bool
 
-Whether a user wants a kind of notification ("submitted", "approved", "rejected"): Wagtail's UserProfile preferences.
-JuangoCMS has no user profiles: every user does, unless a method of this says otherwise.
+Whether a user wants a kind of notification ("submitted", "approved", "rejected", "updated_comments"): their profile's
+`<notification>_notifications` (Wagtail's UserProfile preferences; user_profile.jl). Other kinds: yes.
 """
-notification_enabled(user, notification) = true
+notification_enabled(user, notification) =
+    string(notification) in ("submitted", "approved", "rejected", "updated_comments") ?
+        getproperty(get_user_profile(user), Symbol(string(notification) * "_notifications")) === true : true
 
 wf_display_name(u) = u === nothing ? "" : (n = strip(string(something(Juango.get_full_name(u), ""))); isempty(n) ? string(u.username) : n)
 wf_short_name(u) = (n = strip(string(something(u.first_name, ""))); isempty(n) ? string(u.username) : n)
