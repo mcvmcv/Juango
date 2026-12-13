@@ -483,7 +483,7 @@ end
         # (once a page is deleted, its entries are only for superusers and users with permissions on the root page)
         delete_page!(get(objects(Page); id = s.hello_page.id); user = s.administrator)
         @test occursin("No log entries found", text(get(c, url)))
-        # (Wagtail's "Editors" group, as its migrations give it permissions on the root page: the tests' tables are made without 0012_default_groups)
+        # (Wagtail's "Editors" group, as its migrations give it permissions on the root page: the tests' tables are made without 0013_default_groups)
         editors = create(Juango.Group; name = "cmstest Editors")
         for t in ("add", "change", "publish")
             grant_page_permission!(editors, get(objects(Page); id = 1), t)

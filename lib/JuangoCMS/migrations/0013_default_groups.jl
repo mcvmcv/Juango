@@ -7,7 +7,7 @@
 using Juango.Migrations
 
 Migration(
-    dependencies = [("auth", "0001_initial"), ("contenttypes", "0001_initial"), ("cms", "0011_locales")],
+    dependencies = [("auth", "0001_initial"), ("contenttypes", "0001_initial"), ("cms", "0012_reference_index")],
     operations = [
         RunJulia(apps -> begin
                      CT = get_model(apps, "contenttypes", "ContentType")

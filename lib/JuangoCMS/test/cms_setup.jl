@@ -282,7 +282,7 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test [t.name for t in wf_default.tasks] == ["Moderators approval"] && specific(only(wf_default.tasks)) isa GroupApprovalTask
         @test [g.name for g in specific(only(wf_default.tasks)).groups] == ["Moderators"]
         @test get(objects(WorkflowPage); workflow = wf_default).page_id == get(objects(Page); depth = 1).id
-        # (0012_default_groups: Wagtail's Moderators and Editors, their page permissions at the root, the editor's access, and
+        # (0013_default_groups: Wagtail's Moderators and Editors, their page permissions at the root, the editor's access, and
         # the image and document permissions, at the root collection too)
         let gpp(g) = sort!([r.permission.codename for r in filter(objects(GroupPagePermission); group = g, page = get(objects(Page); depth = 1))]),
             mods = get(objects(Juango.Group); name = "Moderators"), eds = get(objects(Juango.Group); name = "Editors")
