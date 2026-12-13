@@ -2,9 +2,7 @@
 # the task actions, restarting and cancelling, the workflow history and the cancellation's confirmation), with Wagtail's
 # own tests ported from wagtail/snippets/tests/test_workflows.py, for FullFeaturedSnippet and (the NotLockable classes)
 # ModeratedModel. Wagtail's test classes are the testsets, their test methods comments. Left out, each noted where it
-# would be: freezegun (the history's timestamps are checked to be there, not to the second), the history detail's tabs and
-# timeline (JuangoCMS's detail is one table of the task states: their revisions, statuses and who finished them),
-# breadcrumbs' markup and assertNumQueries.
+# would be: breadcrumbs' markup and assertNumQueries. freezegun's times are set on the rows afterwards (al_set_times!).
 # julia --project=test lib/JuangoCMS/test/cms_snippets_workflows.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))
@@ -100,6 +98,31 @@ for T in Any[ST.FullFeaturedSnippet, WT.ModeratedModel]
     end
 end
 
+"The cells of the table in a tab of the workflow history's detail, as Wagtail's tests read them (each cell's text)."
+function al_cells(html, tab)
+    sec = match(Regex("<section id=\"$tab\".*?<tbody>(.*?)</tbody>", "s"), html).captures[1]
+    [[strip(replace(Juango.html_unescape(replace(td.captures[1], r"<[^>]*>" => " ")), r"\s+" => " ")) for td in eachmatch(r"<td[^>]*>(.*?)</td>"s, tr.captures[1])]
+     for tr in eachmatch(r"<tr>(.*?)</tr>"s, sec)]
+end
+"""
+freezegun's times for TestWorkflowHistory (Wagtail's `timestamps`): the revisions', the workflow's start and the task states'
+ends set to them in order (the first revision, the start, the first task state's end, the second revision, the second
+task state's end); the times as the page shows them.
+"""
+function al_set_times!(t)
+    times = [DateTime(2020, 1, 1, 10), DateTime(2020, 1, 1, 11), DateTime(2020, 1, 2, 12), DateTime(2020, 1, 3, 13), DateTime(2020, 1, 4, 14)]
+    revs = collect(order_by(filter(objects(Revision); id__in = Any[s.revision_id for s in filter(objects(TaskState); workflow_state_id = t.workflow_state.id)]), "id"))
+    aware = [revs[1].created_at isa Juango.TimeZones.ZonedDateTime ? Juango.TimeZones.ZonedDateTime(x, Juango.UTC_TZ) : x for x in times]
+    update!(filter(objects(Revision); id = revs[1].id); created_at = aware[1])
+    length(revs) > 1 && update!(filter(objects(Revision); id = revs[2].id); created_at = aware[4])
+    update!(filter(objects(WorkflowState); id = t.workflow_state.id); created_at = aware[2])
+    states = collect(order_by(filter(objects(TaskState); workflow_state_id = t.workflow_state.id), "id"))
+    for (s, k) in zip(states, (3, 5))
+        s.finished_at === nothing || update!(filter(objects(TaskState); id = s.id); finished_at = aware[k])
+    end
+    [string(Juango.render(Juango.Template("{{ t|date:\"j M Y H:i\" }}"), Dict{String,Any}("t" => x))) for x in aware]
+end
+
 @testset "TestWorkflowHistory" begin
     # (TestWorkflowHistory's setUp: a moderator, the object edited ("Edited!") and a revision saved, and the workflow started)
     function cm_history_block(f; kw...)
@@ -135,34 +158,43 @@ end
         r = get(t.c, cm_sw_url(t, "workflow_history"))
         @test sn_redirects(r, reverse_url("cmsadmin:home"))
     end
-    # test_get_detail (the task states' table: JuangoCMS's detail has no timeline tab)
+    # test_get_detail
     cm_history_block() do t
         task_state = specific(t.workflow_state.current_task_state)
         on_action!(specific(task_state.task), task_state, t.moderator, "reject")
-        save_revision!(sn_reload(t.object); user = t.user)
+        save_revision!((o = sn_reload(t.object); o.text = "Edited!"; o); user = t.user)   # (Wagtail's self.object, still edited)
         resume_workflow!(wf_reload(t.workflow_state); user = t.user)
+        ts = al_set_times!(t)
         r = get(t.c, cm_detail_url(t))
         @test r.status == 200
         @test "cms/admin/shared/workflow_history_detail.html" in r.templates
         h = text(r)
         @test occursin(cm_sw_url(t, "edit"), h)
         @test occursin(cm_sw_url(t, "workflow_history"), h)
-        @test occursin("Rejected", h) && occursin(string(t.moderator), h)
+        @test occursin("data-controller=\"w-tabs\"", h) && occursin("class=\"tab-content\"", h)
+        mod, usr = JuangoCMS.wf_display_name(t.moderator), JuangoCMS.wf_display_name(t.user)
+        @test al_cells(h, "tab-tasks") == [["Initial Revision", "Rejected by $mod at $(ts[3])"], ["Edited by $usr at $(ts[4])", "In progress"]]
+        @test al_cells(h, "tab-timeline") == [[ts[4], "Edited"], [ts[3], "Moderators approval Rejected by $mod"], [ts[2], "Workflow started"], [ts[1], "Edited"]]
         # Should show the currently in progress workflow with the latest revision
         @test occursin("Edited!", h)
         @test occursin("Moderators approval", h)
         @test occursin("In progress", h)
         @test occursin("test@email.com", h)
     end
-    # test_get_detail_completed ("Workflow completed" is the timeline's: here the workflow's status, Approved)
+    # test_get_detail_completed
     cm_history_block() do t
         task_state = specific(t.workflow_state.current_task_state)
         on_action!(specific(task_state.task), task_state, t.moderator, "reject")
-        save_revision!(sn_reload(t.object); user = t.user)
+        save_revision!((o = sn_reload(t.object); o.text = "Edited!"; o); user = t.user)   # (Wagtail's self.object, still edited)
         resume_workflow!(wf_reload(t.workflow_state); user = t.user)
         task_state = specific(wf_reload(t.workflow_state).current_task_state)
         on_action!(specific(task_state.task), task_state, t.moderator, "approve")
+        ts = al_set_times!(t)
+        mod, usr = JuangoCMS.wf_display_name(t.moderator), JuangoCMS.wf_display_name(t.user)
         r = get(t.c, cm_detail_url(t))
+        @test al_cells(text(r), "tab-tasks") == [["Initial Revision", "Rejected by $mod at $(ts[3])"], ["Edited by $usr at $(ts[4])", "Approved by $mod at $(ts[5])"]]
+        @test al_cells(text(r), "tab-timeline") == [[ts[5], "Workflow completed Approved"], [ts[5], "Moderators approval Approved by $mod"], [ts[4], "Edited"],
+                                                     [ts[3], "Moderators approval Rejected by $mod"], [ts[2], "Workflow started"], [ts[1], "Edited"]]
         @test r.status == 200
         @test "cms/admin/shared/workflow_history_detail.html" in r.templates
         h = text(r)

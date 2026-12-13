@@ -21,8 +21,22 @@ end
 end # module CmCommentTests
 const CM = CmCommentTests
 
+module AlInlineCommentTests
+using Juango, JuangoCMS
+"A page with comments on its fields, its rich text's passages and its stream's blocks, and a field without (`disable_comments`)."
+@model struct AlCommentPage <: Page
+    intro = TextField(blank = true)
+    body = RichTextField(blank = true)
+    secret = TextField(blank = true)
+    stream = StreamField([:heading => CharBlock(), :paragraph => RichTextBlock()]; blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_al_commentpage", verbose_name = "comment page")
+end
+JuangoCMS.content_panels(::Type{AlCommentPage}) = Panel[TitleFieldPanel(:title), FieldPanel(:intro), FieldPanel(:body),
+                                                        FieldPanel(:secret; disable_comments = true), FieldPanel(:stream)]
+end # module AlInlineCommentTests
+
 redirect_stdout(devnull) do
-    ms = Any[CM.CmStreamPage]
+    ms = Any[CM.CmStreamPage, AlInlineCommentTests.AlCommentPage]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms); append!(CMS_EXTRA_TYPES, ms)
 end
 
@@ -54,6 +68,9 @@ cm_comment_row(; id = "", text = "A test comment", resolved = "", delete = "", r
     "comments-0-text" => text, "comments-0-position" => "", "comments-0-replies-TOTAL_FORMS" => "0", "comments-0-replies-INITIAL_FORMS" => "0",
     "comments-0-replies-MIN_NUM_FORMS" => "0", "comments-0-replies-MAX_NUM_FORMS" => "0", replies...]
 
+"A user id from 9000 that no user has (cms_block deletes those users), whatever other test files left in the table."
+al_free_user_id() = max(9000, maximum(collect(values_list(objects(Juango.User), :id; flat = true)); init = 0)) + 1
+
 """
 TestCommenting's setUp: a published SimplePage under the home page, the superuser logged in, four more users, the user's and
 the subscriber's subscriptions, and a comment and reply on another page by a user who's never emailed.
@@ -64,7 +81,7 @@ function cm_commenting_setup(c::Client)
     publish!(save_revision!(child))
     child = get(objects(CT.SimplePage); id = child.id)
     user = cms_login(c)
-    mk(n) = (delete!(filter(objects(Juango.User); username = n)); create(Juango.User; username = n, email = n * "@example.com", password = "!", id = 9100 + length(n)))
+    mk(n) = (delete!(filter(objects(Juango.User); username = n)); create(Juango.User; username = n, email = n * "@example.com", password = "!", id = al_free_user_id()))
     subscriber, non_subscriber, non_subscriber_2, never_emailed = mk("cm-subscriber"), mk("cm-non-subscriber"), mk("cm-non-subscriber-2x"), mk("cm-never-emailed-user")
     create(PageSubscription; page = child, user = user, comment_notifications = true)
     create(PageSubscription; page = child, user = subscriber, comment_notifications = true)
@@ -456,5 +473,85 @@ end
         t = cm_revisions_setup()
         delete!(t.revision_3)
         @test !exists(filter(objects(Comment); id = t.new_comment.id))
+    end
+end
+
+# --- inline comments and FieldPanel(disable_comments = true) (#433; Wagtail's comments app has no server tests of them) ----
+
+"The add comment buttons' content paths in a page (fields' and blocks')."
+al_comment_buttons(html) = [m.captures[1] for m in eachmatch(r"data-comment-add(?: data-contentpath=\"([^\"]*)\")", html)]
+"The new comment template's place choices: `(value, label)` each."
+function al_place_options(html)
+    t = match(r"<template id=\"id_comments-EMPTY_FORM_TEMPLATE\">(.*?)</template>"s, html).captures[1]
+    sel = match(r"<select name=\"comments-__prefix__-contentpath\"[^>]*>(.*?)</select>"s, t)
+    sel === nothing ? Tuple{String,String}[] : [(m.captures[1], m.captures[2]) for m in eachmatch(r"<option value=\"([^\"]*)\"[^>]*>([^<]*)</option>", sel.captures[1])]
+end
+
+@testset "Inline comments" begin
+    cms_block() do
+        c = Client(); user = cms_login(c)
+        home = get(objects(Page); id = 2)
+        sv = Juango.JSON.json([Dict("type" => "heading", "value" => "Big news", "id" => "h1"),
+                               Dict("type" => "paragraph", "value" => "<p>Some words</p>", "id" => "p1")])
+        page = add_child!(home, AlInlineCommentTests.AlCommentPage(; title = "Commentable", slug = "commentable", intro = "Intro",
+                                                                   body = "<p>Hello brave new world</p>", secret = "s", stream = sv))
+        edit = cm_url("edit"; page_id = page.id)
+        h = text(get(c, edit))
+        # (the fields' and the stream's top-level blocks' add comment buttons: not the field with disable_comments, nor the
+        # stream as a whole; the rich text's button takes the selected passage)
+        # (then the promote and settings tabs' fields)
+        @test al_comment_buttons(h)[1:5] == ["title", "intro", "body", "stream.h1", "stream.p1"]
+        @test "slug" in al_comment_buttons(h) && !("secret" in al_comment_buttons(h)) && !("stream" in al_comment_buttons(h))
+        @test occursin("data-comment-add data-contentpath=\"body\" data-comment-richtext", h)
+        @test !occursin("data-contentpath=\"intro\" data-comment-richtext", h)
+        @test occursin("class=\"button button-small button-secondary block-comment-button\" data-comment-add data-contentpath=\"stream.h1\"", h)
+        # (the panel's choices of a place for a new comment: the same)
+        @test al_place_options(h)[1:5] == [("title", "Title"), ("intro", "Intro"), ("body", "Body"), ("stream.h1", "Stream › Heading"), ("stream.p1", "Stream › Paragraph")]
+        @test !any(o -> o[1] in ("secret", "stream"), al_place_options(h))
+
+        # (comments on a block and on a rich text's passage show where they are)
+        create(Comment; page = page, user = user, text = "On the heading", contentpath = "stream.h1")
+        create(Comment; page = page, user = user, text = "On a passage", contentpath = "body", position = "[{\"start\": 6, \"end\": 11}]")
+        create(Comment; page = page, user = user, text = "Passage gone", contentpath = "body", position = "[{\"start\": 60, \"end\": 70}]")
+        create(Comment; page = page, user = user, text = "On a gone block", contentpath = "stream.gone")
+        h = text(get(c, edit))
+        @test occursin("<em>Stream › Heading</em>", h)
+        @test occursin("<blockquote class=\"comment-quote\">brave</blockquote>", h)
+        @test count("comment-quote", h) == 1
+        @test sort([x["text"] for x in cm_comments_data(h)["comments"]]) == ["On a passage", "On the heading", "Passage gone"]
+        # (the helpers)
+        p = get(objects(AlInlineCommentTests.AlCommentPage); id = page.id)
+        @test JuangoCMS.comment_quote(p, "body", "[{\"start\": 0, \"end\": 5}]") == "Hello"
+        @test JuangoCMS.comment_quote(p, "stream.p1", "[{\"start\": 5, \"end\": 10}]") == "words"
+        @test JuangoCMS.comment_quote(p, "body", "") === nothing && JuangoCMS.comment_quote(p, "body", "not json") === nothing
+        @test JuangoCMS.comment_place_label(p, Dict("stream" => "Stream"), "stream.p1") == "Stream › Paragraph"
+
+        # (a new comment on a passage, posted as the editor's button makes it)
+        d = Dict{String,Any}("title" => "Commentable", "slug" => "commentable", "intro" => "Intro", "body" => "<p>Hello brave new world</p>",
+                             "secret" => "s", "stream-count" => "2",
+                             "stream-0-type" => "heading", "stream-0-deleted" => "", "stream-0-order" => "0", "stream-0-id" => "h1", "stream-0-value" => "Big news",
+                             "stream-1-type" => "paragraph", "stream-1-deleted" => "", "stream-1-order" => "1", "stream-1-id" => "p1", "stream-1-value" => "<p>Some words</p>",
+                             "comments-TOTAL_FORMS" => "5", "comments-INITIAL_FORMS" => "4", "comments-MIN_NUM_FORMS" => "0", "comments-MAX_NUM_FORMS" => "")
+        for (i, cm) in enumerate(sort(cm_comments(page); by = x -> x.pk)[1:3])
+            k = "comments-$(i - 1)"
+            merge!(d, Dict(k * "-id" => string(cm.pk), k * "-contentpath" => cm.contentpath, k * "-text" => cm.text, k * "-position" => cm.position,
+                           k * "-replies-TOTAL_FORMS" => "0", k * "-replies-INITIAL_FORMS" => "0", k * "-replies-MIN_NUM_FORMS" => "0", k * "-replies-MAX_NUM_FORMS" => ""))
+        end
+        d["comments-INITIAL_FORMS"] = "3"; d["comments-TOTAL_FORMS"] = "4"
+        merge!(d, Dict("comments-3-id" => "", "comments-3-contentpath" => "body", "comments-3-text" => "Brave?", "comments-3-position" => "[{\"start\":6,\"end\":11}]",
+                       "comments-3-replies-TOTAL_FORMS" => "0", "comments-3-replies-INITIAL_FORMS" => "0", "comments-3-replies-MIN_NUM_FORMS" => "0", "comments-3-replies-MAX_NUM_FORMS" => ""))
+        r = post(c, edit, d)
+        @test r.status == 302
+        new = get(objects(Comment); text = "Brave?")
+        @test new.contentpath == "body" && new.position == "[{\"start\":6,\"end\":11}]"
+    end
+    # (FieldPanel's disable_comments, as Wagtail's comments_enabled: a stream's off unless asked; read-only fields' on)
+    cms_block() do
+        f = JuangoCMS.page_form(AlInlineCommentTests.AlCommentPage)
+        @test JuangoCMS.field_comments_enabled(FieldPanel(:intro), f)
+        @test !JuangoCMS.field_comments_enabled(FieldPanel(:intro; disable_comments = true), f)
+        @test !JuangoCMS.field_comments_enabled(FieldPanel(:stream), f)
+        @test JuangoCMS.field_comments_enabled(FieldPanel(:stream; disable_comments = false), f)
+        @test JuangoCMS.field_comments_enabled(FieldPanel(:intro; read_only = true), f)
     end
 end

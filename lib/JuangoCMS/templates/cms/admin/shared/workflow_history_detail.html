@@ -1,15 +1,44 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
+{% if header_subtitle %}<p class="w-header__subtitle">{{ header_subtitle }}</p>{% endif %}
 {% if edit_url %}<p><a href="{{ edit_url }}">Edit</a> · <a href="{{ workflow_history_url }}">Workflow history</a></p>{% endif %}
-<p>{{ workflow_state.workflow.name }}: <span class="status">{{ workflow_state.status_display }}</span>. Requested by {{ workflow_state.requested_by }}, {{ workflow_state.created_at|date:"j M Y H:i" }}.</p>
-<table class="listing">
-  <thead><tr><th>Task</th><th>Status</th><th>Finished by</th><th>Finished at</th><th>Comment</th><th>Revision</th></tr></thead>
-  <tbody>{% for row in rows %}{% for ts in row.task_states %}<tr>
-    <td>{{ row.task.name }}</td><td><span class="status">{{ ts.status_display }}</span></td>
-    <td>{% if ts.finished_by_id %}{{ ts.finished_by }}{% endif %}</td>
-    <td>{% if ts.finished_at %}{{ ts.finished_at|date:"j M Y H:i" }}{% endif %}</td>
-    <td>{{ ts.comment }}</td>
-    <td>{% if ts.revision_id %}{{ ts.revision.object_str }}{% endif %}</td>
-  </tr>{% empty %}<tr><td>{{ row.task.name }}</td><td colspan="5">Not started</td></tr>{% endfor %}{% endfor %}</tbody>
-</table>
+<h2 class="w-mt-8">{{ workflow_state.workflow.name }}</h2>
+<p>Requested by <b>{{ workflow_state.requested_by }}</b></p>
+<p>Started at <b>{{ workflow_state.created_at|date:"j M Y H:i" }}</b></p>
+<p>Status <span class="w-status w-status--primary">{{ workflow_state.status_display }}</span></p>
+<div class="w-tabs" data-controller="w-tabs">
+  <div class="w-tabs__wrapper"><div role="tablist" class="w-tabs__list">
+    <a id="tab-label-tasks" href="#tab-tasks" class="w-tabs__tab" role="tab" aria-controls="tab-tasks">Tasks</a>
+    <a id="tab-label-timeline" href="#tab-timeline" class="w-tabs__tab" role="tab" aria-controls="tab-timeline">Timeline</a>
+  </div></div>
+  <div class="tab-content">
+    <section id="tab-tasks" role="tabpanel" aria-labelledby="tab-label-tasks">
+      <table class="workflow-progress-table workflow-progress-table--tasks">
+        <thead><tr><th class="workflow-progress-table__left-column"></th>{% for task in tasks %}<th>{{ task.name }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for row in task_states_by_revision %}<tr>
+          <td class="workflow-progress-table__left-column">{% if row.first %}Initial Revision{% elif row.user %}<b>Edited</b> by <b>{{ row.user }}</b> at <b>{{ row.revision.created_at|date:"j M Y H:i" }}</b>{% else %}<b>Edited</b> at <b>{{ row.revision.created_at|date:"j M Y H:i" }}</b>{% endif %}</td>
+          {% for cell in row.cells %}<td>{% if cell %}{% if cell.finished %}<span class="w-status w-status--primary">{{ cell.task_state.status_display }}</span>{% if cell.finished_by %} by <b>{{ cell.finished_by }}</b>{% endif %} at <b>{{ cell.task_state.finished_at|date:"j M Y H:i" }}</b>{% else %}<span class="w-status w-status--primary">{{ cell.task_state.status_display }}</span>{% endif %}{% if cell.comment %}<p>with comment: <b>"{{ cell.comment }}"</b></p>{% endif %}{% endif %}</td>{% endfor %}
+        </tr>{% endfor %}</tbody>
+      </table>
+    </section>
+    <section id="tab-timeline" role="tabpanel" aria-labelledby="tab-label-timeline" hidden>
+      <table class="workflow-progress-table workflow-progress-table--timeline">
+        <tbody>{% for item in timeline %}<tr>
+          <td class="workflow-progress-table__left-column">{{ item.time|date:"j M Y H:i" }}</td>
+          <td>{% if item.action == "workflow_started" %}<b>Workflow started</b>{% elif item.action == "workflow_completed" %}<b>Workflow completed</b> <span class="w-status w-status--primary">{{ item.workflow_state.status_display }}</span>{% elif item.action == "edited" %}<b>Edited</b>{% elif item.action == "task_completed" %}<b>{{ item.task_name }}</b> {% if item.finished_by %}<span class="w-status w-status--primary">{{ item.task_state.status_display }}</span> by <b>{{ item.finished_by }}</b>{% else %}<span class="w-status w-status--primary">{{ item.task_state.status_display }}</span>{% endif %}{% if item.comment %} with comment: <b>"{{ item.comment }}"</b>{% endif %}{% endif %}</td>
+        </tr>{% endfor %}</tbody>
+      </table>
+    </section>
+  </div>
+</div>
+<script>
+document.querySelectorAll("[data-controller='w-tabs']").forEach(function (t) {
+  t.querySelectorAll("[role=tab]").forEach(function (a) {
+    a.addEventListener("click", function (e) {
+      e.preventDefault();
+      t.querySelectorAll("[role=tabpanel]").forEach(function (p) { p.hidden = "#" + p.id !== a.getAttribute("href"); });
+    });
+  });
+});
+</script>
 {% endblock %}

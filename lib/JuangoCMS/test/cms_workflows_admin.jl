@@ -1611,7 +1611,8 @@ end
         @test r.status == 200 && occursin("test_workflow", wf_html(r))
         ws = current_workflow_state(wf_reload(t.object))
         r = get(t.c, wf_url("workflow_history_detail"; page_id = t.object.id, workflow_state_id = ws.id))
-        @test r.status == 200 && occursin("test_task_1", wf_html(r)) && occursin("Not started", wf_html(r))
+        # (the "Tasks" tab: a column for each task, the first one in progress)
+        @test r.status == 200 && occursin("<th>test_task_1</th><th>test_task_2</th>", wf_html(r)) && occursin("In progress", wf_html(r))
     end
     # test_workflow_status_modal_task_comments
     wf_page_workflow_block() do t

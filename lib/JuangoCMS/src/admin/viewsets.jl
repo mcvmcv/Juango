@@ -239,9 +239,9 @@ anyone with WAGTAILADMIN_GLOBAL_EDIT_LOCK), or a lockable draft-state object sch
 function object_lock(@nospecialize(obj), user)
     T = typeof(obj)
     uid = user === nothing ? nothing : getproperty(user, :id)
-    # (only a LockableMixin's objects are locked, by a schedule too: as Wagtail's; else, or when it isn't locked, by its
-    # workflow's task: workflows.jl)
-    is_lockable_model(T) || return obj.pk === nothing ? nothing : workflow_lock(obj, user)
+    # (only a LockableMixin's objects are locked, by a schedule too, or when it isn't locked by its workflow's task
+    # (workflows.jl): as Wagtail's, an object without LockableMixin has no lock, even in a workflow)
+    is_lockable_model(T) || return nothing
     if is_draftstate_model(T) && obj.pk !== nothing && (sr = scheduled_revision(obj)) !== nothing
         msg = uppercasefirst(fmt("%(model_name)s '%(title)s' is locked and has been scheduled to go live at %(datetime)s",
                                  (; model_name = string(modelmeta(T).verbose_name), title = sr.object_str,
@@ -854,6 +854,9 @@ function viewset_edit_extras(vs::ModelViewSet, req, @nospecialize(live_obj), rev
      unschedule_url = sr !== nothing && vs_can(vs, req, "publish") ? viewset_url(vs, "revisions_unschedule", live_obj; revision_id = sr.id) : nothing,
      lock_url = is_lockable_model(T) && can_lock_object(vs, req, live_obj) ? viewset_url(vs, "lock", live_obj) : nothing,
      unlock_url = is_lockable_model(T) && can_unlock_object(vs, req, live_obj) ? viewset_url(vs, "unlock", live_obj) : nothing,
+     # (the status panel's lock: Wagtail's lock `get_locked_by` and `get_description`, workflows.jl)
+     (is_lockable_model(T) ? editor_lock_status(req, live_obj, can_lock_object(vs, req, live_obj)) :
+                             (; lock_locked_by = nothing, lock_description = nothing))...,
      history_url = viewset_url(vs, "history", live_obj),
      inspect_url = vs.inspect_view_enabled ? viewset_url(vs, "inspect", live_obj) : nothing,
      copy_url = vs.copy_view_enabled && vs_can(vs, req, "add") ? viewset_url(vs, "copy", live_obj) : nothing)

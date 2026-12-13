@@ -1,4 +1,7 @@
   {% if lock_message %}<p class="lock-message">{{ lock_message }}</p>{% endif %}
+  {% if lock_locked_by %}<p class="lock-status"><b>{{ lock_locked_by }}</b> <span class="help">{{ lock_description }}</span></p>{% endif %}
+  {% if workflow_state %}<p class="workflow-status">{{ workflow_state.workflow.name }}: {{ workflow_state.status_display }}{% if current_task_state %} ({{ current_task_state.task.name }}){% endif %}</p>
+    <ol class="workflow-tasks">{% for t in workflow_tasks %}<li>{{ t.name }}: {{ t.status_display }}</li>{% endfor %}</ol>{% endif %}
   {% if draftstate_enabled %}{% if scheduled_revision %}<p>Scheduled to go live at {{ scheduled_revision.approved_go_live_at|date:"j M Y H:i" }}.</p>{% elif has_schedule %}<p>No publishing schedule set</p>{% endif %}{% endif %}
   <span class="actions" style="display:inline-flex">
   {% if history_url %}<a href="{{ history_url }}">History</a>{% endif %}

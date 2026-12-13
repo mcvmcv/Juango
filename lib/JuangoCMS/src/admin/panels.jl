@@ -29,14 +29,28 @@ struct FieldPanel <: Panel
     read_only::Bool
     required_on_save::Union{Nothing,Bool}
     permission::Union{Nothing,String}
+    disable_comments::Union{Nothing,Bool}
 end
 FieldPanel(field_name; widget = nothing, heading = nothing, classname = "", help_text = nothing, read_only::Bool = false,
-           required_on_save = nothing, permission = nothing) =
+           required_on_save = nothing, permission = nothing, disable_comments = nothing) =
     FieldPanel(Symbol(field_name), widget, heading === nothing ? nothing : string(heading), string(classname),
                help_text === nothing ? nothing : string(help_text), read_only, required_on_save,
-               permission === nothing ? nothing : string(permission))
+               permission === nothing ? nothing : string(permission), disable_comments === nothing ? nothing : Bool(disable_comments))
 "A page's title, in large type (Wagtail's TitleFieldPanel)."
 TitleFieldPanel(field_name = :title; classname = "title", kw...) = FieldPanel(field_name; classname = classname, kw...)
+
+"""
+    field_comments_enabled(panel, form) -> Bool
+
+Whether editors may comment on a FieldPanel's field (Wagtail's `FieldPanel.BoundPanel.comments_enabled`): as
+`disable_comments` says, else every editable field but a StreamField (whose blocks take comments of their own).
+"""
+function field_comments_enabled(p::FieldPanel, form)
+    (p.disable_comments === nothing && !p.read_only) || return p.disable_comments !== true
+    pf = plain_form(form)
+    i = findfirst(f -> f.name === p.field_name, pf.fields)
+    i === nothing || !(pf.fields[i].widget isa BlockWidget)
+end
 
 """
 Panels grouped under a heading (Wagtail's MultiFieldPanel); `FieldRowPanel` puts them side by side; `ObjectList` is a
@@ -407,6 +421,12 @@ function render_panel(p::FieldPanel, form; instance = nothing)
         print(io, "<label for=\"", hesc(id), "\">", label, required ? " <span class=\"required\">*</span>" : "", "</label>")
     end
     print(io, "<div class=\"field-content\">", Juango.widget_html(bf), "</div>")
+    # (Wagtail's add comment button, on the fields that take comments of a form that has them)
+    if show_comments_toggle(form) && field_comments_enabled(p, form)
+        print(io, "<button type=\"button\" class=\"button button-small button-secondary w-field__comment-button\" data-comment-add data-contentpath=\"",
+              hesc(fld.name), "\"", fld.widget isa RichTextArea ? " data-comment-richtext" : "", " aria-label=\"", hesc(gettext("Add comment")), "\">",
+              "<svg class=\"icon icon-comment-add\" aria-hidden=\"true\"><use href=\"#icon-comment-add\"></use></svg></button>")
+    end
     help = something(p.help_text, fld.help_text, Some(nothing))
     isempty(something(help, "")) || print(io, "<p class=\"help\">", help isa SafeString ? help.s : hesc(help), "</p>")
     (self_errors || isempty(errs)) || print(io, "<ul class=\"error-message\">", join("<li>" * hesc(e) * "</li>" for e in errs), "</ul>")

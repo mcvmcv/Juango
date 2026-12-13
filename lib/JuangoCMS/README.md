@@ -283,7 +283,9 @@ In the editor:
   view (a revision loaded in the editor) has no workflow actions, as Wagtail's.
 - A reviewer gets the task's actions ("Approve", "Approve with comment", "Request changes"). These save the edit and act
   in one go, or go through `cmsadmin:workflow_action` / `:collect_workflow_action_data` (a comment form, JSON for a modal).
-- The side panel shows the lock and the workflow's progress, with `cmsadmin:workflow_history` and `:workflow_history_detail`.
+- The side panel shows the lock and the workflow's progress, with `cmsadmin:workflow_history` and `:workflow_history_detail`
+  (Wagtail's tabs: "Tasks", each revision's task states, and "Timeline", the workflow's events, the latest first;
+  `workflow_history_detail_context(workflow_state)`).
 - `cmsadmin:workflow_preview` shows a task's revision to its reviewers.
 - The dashboard has "Awaiting your review" and "Your pages and snippets in a workflow".
 - The Settings menu's "Workflows" and "Workflow tasks" (`cmsadmin:workflows_index`, `:workflows_task_index`, as Wagtail's)
@@ -324,8 +326,14 @@ and emails the page's subscribers and the authors of the threads that were resol
 field, the text, a "Resolved" box, replies, buttons to add a comment on one of the form's fields, reply and delete, and the
 notifications box; `#comments-data` is Wagtail's JSON of them, as the editor's JSON responses' `comments` are.
 
-Not yet: comments on rich text positions and on StreamField blocks from the panel (it adds comments on whole fields;
-others made in code show), FieldPanel's `disable_comments`, and user profiles' notification preference.
+Comments go on a field (its "Add comment" button, or the panel's, with a choice of place), on a top-level block of a
+StreamField (the block's button: `body.<block id>`) or on a passage of a rich text (the field's button with text selected
+in its editor: the `position` is `[{"start": s, "end": e}]`, character offsets in the rich text's text, where Wagtail's
+Draftail keeps its own block keys). The panel shows each comment's place ("Body › Heading") and its passage
+(`comment_quote(page, contentpath, position)`). Every field takes comments but a StreamField as a whole (its blocks do);
+`FieldPanel(:secret; disable_comments = true)` turns a field's off, `disable_comments = false` turns a stream's on
+(`field_comments_enabled(panel, form)`). Not yet: comments on blocks nested inside a block, and on passages of a rich
+text block (the block takes comments as a whole).
 
 ## Comparing revisions
 

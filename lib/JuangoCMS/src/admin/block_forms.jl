@@ -188,7 +188,9 @@ function Juango.render_form(b::ImageBlock, value, prefix; errors = nothing)
 end
 
 "The hidden inputs and controls of a list's or stream's child at position `i` (from 0)."
-function sequence_child_html(prefix, i, label, type, id, inner)
+# (`comment_path`: a top-level block of a StreamField, which takes comments: Wagtail's block comment button, shown by the
+# editor's script when the form has comments)
+function sequence_child_html(prefix, i, label, type, id, inner; comment_path = nothing)
     "<div class=\"sequence-child\" data-index=\"$i\">" *
         (type === nothing ? "" : "<input type=\"hidden\" name=\"$(hesc(prefix))-$i-type\" value=\"$(hesc(type))\">") *
         "<input type=\"hidden\" name=\"$(hesc(prefix))-$i-deleted\" value=\"\">" *
@@ -197,7 +199,10 @@ function sequence_child_html(prefix, i, label, type, id, inner)
         "<div class=\"sequence-child-header\"><span class=\"sequence-child-label\">$(hesc(label))</span>" *
         "<span class=\"sequence-controls\"><button type=\"button\" class=\"button button-small sequence-up\" title=\"$(hesc(gettext("Move up")))\">↑</button>" *
         "<button type=\"button\" class=\"button button-small sequence-down\" title=\"$(hesc(gettext("Move down")))\">↓</button>" *
-        "<button type=\"button\" class=\"button button-small button-secondary sequence-delete\" title=\"$(hesc(gettext("Delete")))\">✕</button></span></div>" *
+        "<button type=\"button\" class=\"button button-small button-secondary sequence-delete\" title=\"$(hesc(gettext("Delete")))\">✕</button>" *
+        (comment_path === nothing ? "" : "<button type=\"button\" class=\"button button-small button-secondary block-comment-button\" data-comment-add" *
+                                         " data-contentpath=\"$(hesc(comment_path))\" title=\"$(hesc(gettext("Add comment")))\" hidden>💬</button>") *
+        "</span></div>" *
         "<div class=\"sequence-child-body\">" * inner * "</div></div>"
 end
 
@@ -228,7 +233,8 @@ function Juango.render_form(b::StreamBlock, value, prefix; errors = nothing)
     print(io, "<div class=\"sequence-children\">")
     for (i, c) in enumerate(s)
         print(io, sequence_child_html(prefix, i - 1, block_label(c.block), block_type(c), c.id,
-                                      Juango.render_form(c.block, c.value, "$prefix-$(i - 1)-value"; errors = child_error(errors, i))))
+                                      Juango.render_form(c.block, c.value, "$prefix-$(i - 1)-value"; errors = child_error(errors, i));
+                                      comment_path = occursin('-', prefix) || c.id === nothing ? nothing : prefix * "." * c.id))
     end
     print(io, "</div>")
     for (k, c) in b.child_blocks

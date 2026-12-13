@@ -329,17 +329,61 @@ function page_workflow_history_view(req::Request; page_id)
                  page = page, object = page, workflow_states = states,
                  detail_url = ws -> admin_url("workflow_history_detail"; page_id = page.id, workflow_state_id = ws.id))
 end
-"One workflow state's history (Wagtail's WorkflowHistoryDetailView): its tasks and their task states."
+"""
+    workflow_history_detail_context(workflow_state) -> NamedTuple
+
+What a workflow state's history page shows (Wagtail's WorkflowHistoryDetailView): `rows` (each task's task states),
+`tasks`, `task_states_by_revision` (the "Tasks" tab: each revision a task state was for, oldest first, with the task
+state of each task, or nothing) and `timeline` (the "Timeline" tab: the workflow's start and end, the revisions and the
+finished task states, the latest first).
+"""
+function workflow_history_detail_context(ws)
+    tasks = workflow_tasks_list(ws.workflow)
+    task_states = collect(order_by(filter(objects(TaskState); workflow_state_id = ws.id), "started_at", "id"))
+    rows = Any[Dict{String,Any}("task" => t, "task_states" => [s for s in task_states if s.task_id == t.id]) for t in tasks]
+    rev_ids = unique(Any[s.revision_id for s in task_states if s.revision_id !== nothing])
+    revisions = isempty(rev_ids) ? Any[] : collect(order_by(filter(objects(Revision); id__in = rev_ids), "created_at", "id"))
+    user_name(id) = id === nothing ? nothing : (u = first(filter(objects(Juango.get_user_model()); pk = id)); u === nothing ? nothing : wf_display_name(u))
+    by_revision = Any[]
+    for (i, r) in enumerate(revisions)
+        cells = Any[]
+        for t in tasks
+            k = findlast(s -> s.revision_id == r.id && s.task_id == t.id, task_states)
+            ts = k === nothing ? nothing : task_states[k]
+            push!(cells, ts === nothing ? nothing :
+                  Dict{String,Any}("task_state" => ts, "finished" => ts.status in ("approved", "rejected"), "finished_by" => user_name(ts.finished_by_id),
+                                   "comment" => something(ts.comment, "")))
+        end
+        push!(by_revision, Dict{String,Any}("revision" => r, "first" => i == 1, "user" => user_name(r.user_id), "cells" => cells))
+    end
+    timeline = Any[Dict{String,Any}("time" => ws.created_at, "action" => "workflow_started", "workflow_state" => ws)]
+    completed = Any[s for s in task_states if s.finished_at !== nothing && s.status != "cancelled"]
+    if !(ws.status in (WF_IN_PROGRESS, WF_NEEDS_CHANGES)) && !isempty(completed)
+        last_ts = completed[argmax([s.finished_at for s in completed])]
+        push!(timeline, Dict{String,Any}("time" => last_ts.finished_at + Dates.Millisecond(1), "action" => "workflow_completed", "workflow_state" => ws))
+    end
+    for r in revisions
+        # (no "by": Wagtail's template asks the revision's user of a variable that isn't there, and its tests expect that)
+        push!(timeline, Dict{String,Any}("time" => r.created_at, "action" => "edited", "revision" => r))
+    end
+    for s in completed
+        push!(timeline, Dict{String,Any}("time" => s.finished_at, "action" => "task_completed", "task_state" => s, "task_name" => specific(s.task).name,
+                                         "finished_by" => user_name(s.finished_by_id), "comment" => something(s.comment, "")))
+    end
+    sort!(timeline; by = t -> t["time"], rev = true)
+    (; rows, task_states, tasks, task_states_by_revision = by_revision, timeline)
+end
+
+"One workflow state's history (Wagtail's WorkflowHistoryDetailView): its tasks and their task states, by revision and as a timeline."
 function page_workflow_history_detail_view(req::Request; page_id, workflow_state_id)
     page = admin_page(page_id)
     can_edit(page_permissions(page, req.user)) || throw(Juango.PermissionDenied())
     ws = first(filter(workflow_states(page); id = workflow_state_id))
     ws === nothing && throw(Http404("No workflow state $workflow_state_id"))
-    tasks = workflow_tasks_list(ws.workflow)
-    task_states = collect(order_by(filter(objects(TaskState); workflow_state_id = ws.id), "started_at", "id"))
-    rows = Any[Dict{String,Any}("task" => t, "task_states" => [s for s in task_states if s.task_id == t.id]) for t in tasks]
     render_admin(req, "shared/workflow_history_detail.html", fmt("Workflow progress for %(title)s", (; title = admin_display_title(page)));
-                 object = page, workflow_state = ws, rows = rows, task_states = task_states)
+                 object = page, workflow_state = ws, workflow_history_detail_context(ws)...,
+                 edit_url = admin_url("edit"; page_id = page.id), workflow_history_url = admin_url("workflow_history"; page_id = page.id),
+                 header_subtitle = latest_str(page))
 end
 
 # --- the snippet editor's workflows (Wagtail's CreateEditViewOptionalFeaturesMixin and the snippets' workflow views) ------
@@ -442,7 +486,9 @@ function viewset_workflow_preview_view(vs::ModelViewSet, req::Request; pk, task_
         return redirect_to(admin_url("home"))
     end
     isempty(get_actions(task, obj, req.user)) && throw(Juango.PermissionDenied())
-    serve_preview(revision_object(ts.revision), req)
+    # (a snippet's preview: its preview template in its default mode, as Wagtail's PreviewRevision)
+    o = revision_object(ts.revision)
+    serve_object_preview(o, req, get(req.GET, "mode", default_preview_mode(o)))
 end
 "A snippet's workflow history (Wagtail's WorkflowHistoryView): its workflow states, the latest first."
 function viewset_workflow_history_view(vs::ModelViewSet, req::Request; pk)
@@ -460,10 +506,9 @@ function viewset_workflow_history_detail_view(vs::ModelViewSet, req::Request; pk
     require_vs_permission(vs, req, "change")
     ws = first(filter(workflow_states(obj); id = workflow_state_id))
     ws === nothing && throw(Http404("No workflow state $workflow_state_id"))
-    task_states = collect(order_by(filter(objects(TaskState); workflow_state_id = ws.id), "started_at", "id"))
-    rows = Any[Dict{String,Any}("task" => t, "task_states" => [s for s in task_states if s.task_id == t.id]) for t in workflow_tasks_list(ws.workflow)]
-    render_admin(req, "shared/workflow_history_detail.html", gettext("Workflow progress"); object = obj, workflow_state = ws, rows = rows,
-                 task_states = task_states, edit_url = viewset_url(vs, "edit", obj), workflow_history_url = viewset_url(vs, "workflow_history", obj),
+    render_admin(req, "shared/workflow_history_detail.html", gettext("Workflow progress"); object = obj, workflow_state = ws,
+                 workflow_history_detail_context(ws)...,
+                 edit_url = viewset_url(vs, "edit", obj), workflow_history_url = viewset_url(vs, "workflow_history", obj),
                  header_subtitle = latest_str(obj), breadcrumbs = viewset_breadcrumbs(vs, gettext("Workflow progress")))
 end
 "A workflow model's viewset URLs (Wagtail's snippet viewset's, `workflow_enabled`)."
@@ -854,10 +899,12 @@ function workflow_dashboard_panels(req)
         obj === nothing && continue
         rev = ts.revision
         task = specific(ts.task)
+        vs = is_page(obj) ? nothing : get(SNIPPET_VIEWSETS, typeof(obj), nothing)      # (a snippet's viewset: its URLs)
         row = Dict{String,Any}("object" => obj, "title" => latest_str(obj), "edit_url" => admin_edit_url(obj, user), "task" => task,
                                "task_state" => ts, "workflow_state" => ws, "revision" => rev, "is_page" => is_page(obj),
                                "actions" => Any[Dict{String,Any}("name" => n, "label" => l, "modal" => m,
-                                                                 "url" => is_page(obj) ? admin_url("workflow_action"; page_id = obj.id, action_name = n, task_state_id = ts.id) : nothing)
+                                                                 "url" => is_page(obj) ? admin_url("workflow_action"; page_id = obj.id, action_name = n, task_state_id = ts.id) :
+                                                                          vs === nothing ? nothing : viewset_url(vs, "workflow_action", obj; action_name = n, task_state_id = ts.id))
                                                 for (n, l, m) in get_actions(task, obj, user)])
         if is_page(obj) && rev !== nothing
             row["compare_live_url"] = obj.live ? admin_url("revisions_compare"; page_id = obj.id, revision_id_a = "live", revision_id_b = string(rev.id)) : nothing
@@ -866,6 +913,14 @@ function workflow_dashboard_panels(req)
             row["compare_previous_url"] = prev === nothing ? nothing :
                 admin_url("revisions_compare"; page_id = obj.id, revision_id_a = string(prev.id), revision_id_b = string(rev.id))
             row["preview_url"] = admin_url("workflow_preview"; page_id = obj.id, task_id = task.id)
+        elseif vs !== nothing && rev !== nothing
+            # (a snippet's: its viewset's compare and preview views, as Wagtail's panel for any WorkflowMixin model)
+            compare = a -> viewset_url(vs, "revisions_compare", obj; revision_id_a = a, revision_id_b = string(rev.id))
+            row["compare_live_url"] = obj.live === true ? compare("live") : nothing
+            prev = first(order_by(filter(objects(Revision); base_content_type_id = rev.base_content_type_id, object_id = rev.object_id,
+                                         created_at__lte = rev.created_at, id__lt = rev.id), "-created_at", "-id"))
+            row["compare_previous_url"] = prev === nothing ? nothing : compare(string(prev.id))
+            row["preview_url"] = previewable_model(typeof(obj)) ? viewset_url(vs, "workflow_preview", obj; task_id = task.id) : nothing
         end
         push!(to_moderate, row)
     end

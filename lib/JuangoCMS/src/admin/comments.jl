@@ -179,6 +179,68 @@ comments_json_script(data) =
     replace(Juango.JSON.json(data), "<" => "\\u003C", ">" => "\\u003E", "&" => "\\u0026") * "</script>"
 
 # --- the editor's comments panel -------------------------------------------------------------------------------------
+#
+# Comments go on a field (its add comment button, or the panel's "Add comment" with a choice of the fields that take
+# comments: Wagtail's FieldPanel `disable_comments`), on a top-level block of a StreamField (the block's button: the
+# content path `body.<block id>`), or on a passage of a rich text (the field's button with text selected in its editor:
+# the comment's `position` is JuangoCMS's `[{"start": s, "end": e}]`, character offsets in the rich text's text, where
+# Wagtail's Draftail keeps its block keys). The panel shows where each comment is: "Body › Heading", and the passage.
+
+"The value a content path points at: a field's, or a block's below a StreamField; nothing when it's gone."
+function comment_target_value(@nospecialize(page), cp)
+    page === nothing && return nothing
+    parts = split(cp, '.')
+    T = typeof(page)
+    f = Juango.findfield(modelmeta(T), Symbol(parts[1]))
+    f === nothing && return nothing
+    v = getproperty(page, Symbol(parts[1]))
+    length(parts) == 1 && return v
+    f.kind === :streamfield || return nothing
+    bb = get_block_by_content_path(stream_block(T, Symbol(parts[1])), v, parts[2:end])
+    bb === nothing ? nothing : bb.value
+end
+"The label of a comment's place: its field's (`labels`), then each block's down its path (\"Body › Heading\")."
+function comment_place_label(@nospecialize(page), labels, cp)
+    parts = split(cp, '.')
+    l = get(labels, parts[1], parts[1])
+    (length(parts) == 1 || page === nothing) && return l
+    T = typeof(page)
+    f = Juango.findfield(modelmeta(T), Symbol(parts[1]))
+    (f === nothing || f.kind !== :streamfield) && return l
+    sb, v = stream_block(T, Symbol(parts[1])), getproperty(page, Symbol(parts[1]))
+    for k in 2:length(parts)
+        bb = get_block_by_content_path(sb, v, parts[2:k])
+        bb === nothing && break
+        l *= " › " * block_label(bb.block)
+    end
+    l
+end
+"""
+    comment_quote(page, contentpath, position) -> String or nothing
+
+The passage of a rich text a comment's `position` (`[{"start": s, "end": e}]`) marks: characters `s+1:e` of the text of
+the field or block at `contentpath` (as the editor's `textContent`); nothing without a position or when it no longer fits.
+"""
+function comment_quote(@nospecialize(page), cp, position)
+    p = strip(something(position, ""))
+    isempty(p) && return nothing
+    spans = try Juango.JSON.parse(p) catch; nothing end
+    (spans isa AbstractVector && !isempty(spans) && spans[1] isa AbstractDict) || return nothing
+    s, e = get(spans[1], "start", nothing), get(spans[1], "end", nothing)
+    (s isa Integer && e isa Integer && 0 <= s < e) || return nothing
+    v = comment_target_value(page, cp)
+    (v isa RichText || v isa AbstractString) || return nothing
+    chars = collect(Juango.html_unescape(Juango.strip_tags(v isa RichText ? v.source : v)))
+    e <= length(chars) || return nothing
+    String(chars[s+1:e])
+end
+"A StreamField's top-level blocks as places for a comment: `(\"body.<id>\", \"Body › <block label>\")` each."
+function stream_comment_places(@nospecialize(page), name, label)
+    page === nothing && return Tuple{String,String}[]
+    v = getproperty(page, name)
+    v isa AbstractVector || return Tuple{String,String}[]
+    Tuple{String,String}[(string(name) * "." * c.id, label * " › " * block_label(c.block)) for c in v if c isa StreamChild && c.id !== nothing]
+end
 
 function cm_input_value(f::Juango.Form, name::AbstractString)
     if f.data !== nothing
@@ -215,7 +277,7 @@ function cm_render_reply(io, rfs::ChildFormSet, r::ClusterForm, user)
     print(io, "</li>")
 end
 # A comment of the panel (`row`, or a new one in the template: `fields`, the field choices, for its content path).
-function cm_render_comment(io, cfs::ChildFormSet, row::ClusterForm, user, labels, fields)
+function cm_render_comment(io, cfs::ChildFormSet, row::ClusterForm, user, labels, fields; page = nothing)
     f = row.form
     c = row.instance
     new = c.pk === nothing
@@ -236,9 +298,11 @@ function cm_render_comment(io, cfs::ChildFormSet, row::ClusterForm, user, labels
         print(io, "</select></label>")
     else
         cm_hidden(io, f, "contentpath")
-        field = get(labels, split(cp, '.')[1], split(cp, '.')[1])
+        field = comment_place_label(page, labels, cp)
         print(io, "<p class=\"comment-meta\"><strong>", hesc(new ? cm_user_name(user_key(user)) : cm_user_name(c.user_id)), "</strong> ",
               hesc(gettext("on")), " <em>", hesc(field), "</em>", resolved ? " <span class=\"status\">" * hesc(gettext("Resolved")) * "</span>" : "", "</p>")
+        q = comment_quote(page, cp, cm_input_value(f, "position"))
+        q === nothing || print(io, "<blockquote class=\"comment-quote\">", hesc(q), "</blockquote>")
     end
     if own
         print(io, "<textarea name=\"", hesc(f.prefix), "-text\" id=\"id_", hesc(f.prefix), "-text\" rows=\"3\" aria-label=\"", hesc(gettext("Comment")), "\">",
@@ -281,13 +345,21 @@ function render_comments_panel(req, form, @nospecialize(T))
     user = req.user
     cfs = comments_formset(form)
     pf = plain_form(form)
-    fields = Tuple{String,String}[]
+    page = form isa ClusterForm ? form.instance : nothing
+    page !== nothing && page.pk === nothing && (page = nothing)
+    fields = Tuple{String,String}[]                        # (the places a new comment can go)
+    labels = Dict{String,String}()
     for p in field_panels(edit_handler(T))
         i = findfirst(x -> x.name === p.field_name, pf.fields)
         i === nothing && continue
-        push!(fields, (string(p.field_name), something(p.heading, string(Juango.label(pf.fields[i])))))
+        label = something(p.heading, string(Juango.label(pf.fields[i])))
+        labels[string(p.field_name)] = label
+        if pf.fields[i].widget isa BlockWidget
+            p.disable_comments === true || append!(fields, stream_comment_places(page, p.field_name, label))
+        elseif field_comments_enabled(p, form)
+            push!(fields, (string(p.field_name), label))
+        end
     end
-    labels = Dict{String,String}(fields)
     io = IOBuffer()
     print(io, "<section class=\"side-panel comments-panel\" id=\"comments-panel\" data-comments-panel aria-labelledby=\"comments-panel-heading\">")
     print(io, "<h2 id=\"comments-panel-heading\">", hesc(gettext("Comments")), "</h2>")
@@ -296,7 +368,7 @@ function render_comments_panel(req, form, @nospecialize(T))
         print(io, Juango.management_form(cfs).s)
         isempty(Juango.non_form_errors(cfs)) || print(io, "<ul class=\"error-message\">", join("<li>" * hesc(e) * "</li>" for e in Juango.non_form_errors(cfs)), "</ul>")
         print(io, "<div class=\"comments-list\" id=\"id_comments-FORMS\">")
-        foreach(row -> cm_render_comment(io, cfs, row, user, labels, fields), cfs.forms)
+        foreach(row -> cm_render_comment(io, cfs, row, user, labels, fields; page = page), cfs.forms)
         print(io, "</div><template id=\"id_comments-EMPTY_FORM_TEMPLATE\">")
         cm_render_comment(io, cfs, Juango.empty_form(cfs), user, labels, fields)
         print(io, "</template><button type=\"button\" class=\"button button-small\" data-comments-add>", hesc(gettext("Add comment")), "</button>")
@@ -320,7 +392,38 @@ const COMMENTS_SCRIPT = """<script data-comments-script>
     total.value = n + 1;
     var t = box.lastElementChild && box.lastElementChild.querySelector("textarea"); if (t) t.focus();
   }
+  // (a field's or block's add comment button: a new comment there, with the rich text's selected passage as its position)
+  function textOffset(root, node, offset) {
+    var r = document.createRange(); r.selectNodeContents(root); r.setEnd(node, offset); return r.toString().length;
+  }
+  function addCommentAt(b) {
+    var path = b.dataset.contentpath, position = "";
+    if (b.hasAttribute("data-comment-richtext")) {
+      var field = b.closest(".field"), ed = field && field.querySelector(".richtext-editor [contenteditable]");
+      var sel = window.getSelection();
+      if (ed && sel.rangeCount && !sel.isCollapsed && ed.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        var rg = sel.getRangeAt(0);
+        position = JSON.stringify([{ start: textOffset(ed, rg.startContainer, rg.startOffset), end: textOffset(ed, rg.endContainer, rg.endOffset) }]);
+      }
+    }
+    var box = document.getElementById("id_comments-FORMS");
+    addRow("comments", box);
+    var row = box && box.lastElementChild; if (!row) return;
+    var cp = row.querySelector("[name\$='-contentpath']");
+    if (cp && cp.tagName === "SELECT" && !Array.prototype.some.call(cp.options, function (o) { return o.value === path; })) {
+      var o = document.createElement("option"); o.value = path; o.textContent = path; cp.appendChild(o);
+    }
+    if (cp) cp.value = path;
+    var pos = row.querySelector("[name\$='-position']"); if (pos) pos.value = position;
+  }
+  if (document.querySelector("[data-comments-panel]"))
+    document.querySelectorAll(".block-comment-button[hidden]").forEach(function (b) { b.hidden = false; });
+  document.addEventListener("mousedown", function (e) {
+    if (e.target.closest && e.target.closest("[data-comment-richtext]")) e.preventDefault();     // (keep the editor's selection)
+  });
   document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("[data-comment-add]");
+    if (a && document.querySelector("[data-comments-panel]")) { e.preventDefault(); addCommentAt(a); return; }
     var b = e.target.closest && e.target.closest("[data-comments-add], [data-comment-reply-add], [data-comment-delete]");
     if (!b || !b.closest("[data-comments-panel]")) return;
     e.preventDefault();
