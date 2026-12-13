@@ -27,6 +27,29 @@
         end
     end
     @test Juango.get_format("de").decimal == ","                                          # (Juango's: a language's formats at once)
+    # #422: each language's TIME_FORMAT, SHORT_DATETIME_FORMAT, MONTH_DAY_FORMAT and YEAR_MONTH_FORMAT (test_l10n_enabled)
+    cg_t = Dates.Time(10, 15)
+    with_language("en") do
+        @test Juango.get_format("SHORT_DATETIME_FORMAT") == "m/d/Y P" && Juango.get_format("TIME_FORMAT") == "P"
+        @test t("{{ d|date:\"YEAR_MONTH_FORMAT\" }}", Dict("d" => d)) == "December 2009"
+        @test t("{{ dt|date:\"SHORT_DATETIME_FORMAT\" }}", Dict("dt" => dt)) == "12/31/2009 8:50 p.m."
+        @test t("{{ t|time }}", Dict("t" => cg_t)) == "10:15 a.m." && t("{{ t|time:\"TIME_FORMAT\" }}", Dict("t" => cg_t)) == "10:15 a.m."
+    end
+    with_language("de") do
+        @test Juango.get_format("SHORT_DATETIME_FORMAT") == "d.m.Y H:i" && Juango.get_format("TIME_FORMAT") == "H:i"
+        @test Juango.get_format("MONTH_DAY_FORMAT") == "j. F" && Juango.get_format("YEAR_MONTH_FORMAT") == "F Y"
+        @test t("{{ dt|date:\"SHORT_DATETIME_FORMAT\" }}", Dict("dt" => dt)) == "31.12.2009 20:50"
+        @test t("{{ t|time:\"TIME_FORMAT\" }}", Dict("t" => cg_t)) == "10:15" && t("{{ t|time }}", Dict("t" => cg_t)) == "10:15"
+        @test t("{{ d|date:\"MONTH_DAY_FORMAT\" }}", Dict("d" => d)) == "31. Dezember"
+    end
+    with_language("es") do
+        @test Juango.get_format("YEAR_MONTH_FORMAT") == "F \\d\\e Y" && endswith(t("{{ d|date:\"YEAR_MONTH_FORMAT\" }}", Dict("d" => d)), " de 2009")
+        @test t("{{ dt|date:\"SHORT_DATETIME_FORMAT\" }}", Dict("dt" => dt)) == "31/12/2009 20:50"
+    end
+    @test Juango.get_format("TIME_FORMAT", "ru") == "G:i" && Juango.get_format("SHORT_DATETIME_FORMAT", "nl") == "j-n-Y H:i"
+    override_settings(SHORT_DATETIME_FORMAT = "Y m d") do                                 # (a language without formats: the setting)
+        @test Juango.get_format("SHORT_DATETIME_FORMAT", "ja") == "Y m d" && Juango.get_format("TIME_FORMAT", "ja") == "P"
+    end
 
     @test Juango.sanitize_separators(123) == 123                                         # test_sanitize_separators
     with_language("ru") do

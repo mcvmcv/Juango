@@ -319,8 +319,9 @@ let F = register_filter!
     F("truncatechars", (v, a) -> (n = py_int(a); n === nothing ? v : truncate_chars(str(v), n)); is_safe = true)
     F("truncatewords", (v, a) -> (n = py_int(a); n === nothing ? v : truncate_words(str(v), n; truncate = " …")); is_safe = true)
     F("wordwrap", (v, a) -> wrap_text(str(v), something(py_int(a), 0)); is_safe = true)
-    F("date", (v, a) -> v === nothing || v == "" ? "" : format_date(v, a === nothing ? get_format().date : str(a)))
-    F("time", (v, a) -> v === nothing || v == "" ? "" : format_date(v, a === nothing ? "g:i a" : str(a)))
+    # (a format may be named, `date:"SHORT_DATETIME_FORMAT"`: the active language's, as Django's formats.date_format)
+    F("date", (v, a) -> v === nothing || v == "" ? "" : format_date(v, a === nothing ? get_format().date : format_by_name(str(a))))
+    F("time", (v, a) -> v === nothing || v == "" ? "" : format_date(v, format_by_name(a === nothing ? "TIME_FORMAT" : str(a))))
     F("timesince", (v, a) -> !truthy(v) ? "" : (r = try a === nothing ? timesince(v) : timesince(v, a) catch; "" end; something(r, "")))
 end
 

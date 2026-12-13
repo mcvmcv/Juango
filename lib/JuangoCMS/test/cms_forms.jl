@@ -439,8 +439,12 @@ fp_body(i = length(Juango.outbox)) = Juango.outbox[i].body
             post(c, "/contact-us/", Dict("date" => "2017-12-31"))
             @test length(Juango.outbox) == 1 && (occursin("Date: 31.12.2017", fp_body(1)) || fp_body(1))
         end
-        # test_datetime_localization: left out. Juango has no per-language SHORT_DATETIME_FORMAT (Django's de "d.m.Y H:i"),
-        # only the global default "m/d/Y P", so the German email shows "12/21/1910 9:19 p.m."
+        empty!(Juango.outbox)
+        # test_datetime_localization (German's SHORT_DATETIME_FORMAT, #422)
+        override_settings(; USE_I18N = true, LANGUAGE_CODE = "de") do
+            post(c, "/contact-us/", Dict("datetime" => "1910-12-21 21:19:12"))
+            @test length(Juango.outbox) == 1 && (occursin("Datetime: 21.12.1910 21:19", fp_body(1)) || fp_body(1))
+        end
     end
 end
 

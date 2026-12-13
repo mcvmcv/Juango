@@ -485,13 +485,27 @@ const FORMAT_EXTRAS = Dict("de" => (grouping = 3, first_day = 1), "fr" => (group
                            "it" => (grouping = 3, first_day = 1), "nl" => (grouping = 3, first_day = 1), "pt" => (grouping = 3, first_day = 0),
                            "ru" => (grouping = 3, first_day = 1), "pl" => (grouping = 3, first_day = 1), "sv" => (grouping = 3, first_day = 1),
                            "en" => (grouping = 3, first_day = 0))
+# a language's TIME_FORMAT, SHORT_DATETIME_FORMAT, MONTH_DAY_FORMAT and YEAR_MONTH_FORMAT (Django's locale formats, #422)
+const LOCALE_TIME_FORMATS = Dict(
+    "en" => (time = "P", short_datetime = "m/d/Y P", month_day = "F j", year_month = "F Y"),
+    "de" => (time = "H:i", short_datetime = "d.m.Y H:i", month_day = "j. F", year_month = "F Y"),
+    "fr" => (time = "H:i", short_datetime = "d/m/Y H:i", month_day = "j F", year_month = "F Y"),
+    "es" => (time = "H:i", short_datetime = "d/m/Y H:i", month_day = "j \\d\\e F", year_month = "F \\d\\e Y"),
+    "it" => (time = "H:i", short_datetime = "d/m/Y H:i", month_day = "j F", year_month = "F Y"),
+    "nl" => (time = "H:i", short_datetime = "j-n-Y H:i", month_day = "j F", year_month = "F Y"),
+    "pt" => (time = "H:i", short_datetime = "d/m/Y H:i", month_day = "j \\d\\e F", year_month = "F \\d\\e Y"),
+    "ru" => (time = "G:i", short_datetime = "d.m.Y H:i", month_day = "j F", year_month = "F Y г."),
+    "pl" => (time = "H:i", short_datetime = "d-m-Y  H:i", month_day = "j E", year_month = "F Y"),
+    "sv" => (time = "H:i", short_datetime = "Y-m-d H:i", month_day = "j F", year_month = "F Y"),
+)
 """
     get_format(lang = get_language())         -> the language's formats (decimal, thousand, date, datetime, short_date)
     get_format("DECIMAL_SEPARATOR"; lang)     -> one format by Django's name
 
 The active language's formats: Juango's for the languages it has them for, else from the settings
 (`DECIMAL_SEPARATOR`, `THOUSAND_SEPARATOR`, `DATE_FORMAT`...), as Django's `get_format`. The names are
-Django's: `DATE_FORMAT`, `DATETIME_FORMAT`, `SHORT_DATE_FORMAT`, `DECIMAL_SEPARATOR`, `THOUSAND_SEPARATOR`,
+Django's: `DATE_FORMAT`, `DATETIME_FORMAT`, `SHORT_DATE_FORMAT`, `SHORT_DATETIME_FORMAT`, `TIME_FORMAT`,
+`MONTH_DAY_FORMAT`, `YEAR_MONTH_FORMAT`, `DECIMAL_SEPARATOR`, `THOUSAND_SEPARATOR`,
 `NUMBER_GROUPING`, `FIRST_DAY_OF_WEEK`, `DATE_INPUT_FORMATS`, `DATETIME_INPUT_FORMATS`, `TIME_INPUT_FORMATS`;
 any other name comes back as it is.
 """
@@ -550,6 +564,13 @@ function get_format(name::AbstractString, lang)
     name == "DATE_FORMAT" && return f.date
     name == "DATETIME_FORMAT" && return f.datetime
     name == "SHORT_DATE_FORMAT" && return f.short_date
+    tf = get(LOCALE_TIME_FORMATS, base, nothing)
+    if tf !== nothing
+        name == "TIME_FORMAT" && return tf.time
+        name == "SHORT_DATETIME_FORMAT" && return tf.short_datetime
+        name == "MONTH_DAY_FORMAT" && return tf.month_day
+        name == "YEAR_MONTH_FORMAT" && return tf.year_month
+    end
     name == "NUMBER_GROUPING" && return ex === nothing ? get(settings, :NUMBER_GROUPING, 0) : ex.grouping
     name == "FIRST_DAY_OF_WEEK" && return ex === nothing ? get(settings, :FIRST_DAY_OF_WEEK, 0) : ex.first_day
     name == "DATE_INPUT_FORMATS" && return with_language(() -> input_formats(:date), lang)
@@ -557,7 +578,9 @@ function get_format(name::AbstractString, lang)
     name == "TIME_INPUT_FORMATS" && return with_language(() -> input_formats(:time), lang)
     something(get(settings, Symbol(name), nothing), get(FORMAT_DEFAULTS, name, name))
 end
-# Django's global defaults for the format settings Juango has no per-language value for.
+"A date format, or the active language's format of that name (`\"SHORT_DATE_FORMAT\"`), as Django's `date_format`."
+format_by_name(s::AbstractString) = is_format_name(s) ? string(get_format(s, get_language())) : s
+# Django's global defaults for the format settings, for languages without locale formats.
 const FORMAT_DEFAULTS = Dict("TIME_FORMAT" => "P", "MONTH_DAY_FORMAT" => "F j", "YEAR_MONTH_FORMAT" => "F Y",
                              "SHORT_DATETIME_FORMAT" => "m/d/Y P")
 "Django's FORMAT_SETTINGS: the settings `get_format` reads; any other name comes back as it is."
