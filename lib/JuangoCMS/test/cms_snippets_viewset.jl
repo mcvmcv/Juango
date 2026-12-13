@@ -1,8 +1,7 @@
 # Snippets: a SnippetViewSet's options (src/admin/viewsets.jl, snippets.jl), with part of Wagtail's
 # wagtail/snippets/tests/test_viewset.py ported: pagination, ordering, the custom permission policy, the menu item and
-# the custom queryset. Wagtail's test classes are the testsets, their test methods comments. The rest of test_viewset.py
-# is left for later (filtersets, list export, custom templates, the inspect view's configuration, breadcrumbs, custom
-# columns' sorting, the admin base paths, path converters, viewset groups): see the snippets section of the README.
+# the custom queryset. Wagtail's test classes are the testsets, their test methods comments. Filtersets, list export,
+# custom templates, the inspect view's configuration, path converters and viewset groups are in cms_viewset_features.jl.
 # julia --project=test lib/JuangoCMS/test/cms_snippets_viewset.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))

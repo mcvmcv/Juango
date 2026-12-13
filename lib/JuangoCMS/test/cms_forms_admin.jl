@@ -3,7 +3,7 @@
 # TestDeleteFormSubmission, TestDeleteCustomFormSubmission, TestFormsWithCustomSubmissionsList,
 # TestFormsWithCustomFormBuilderSubmissionsList, TestDuplicateFormFieldLabels, TestPreview, TestFormPageCreate and
 # TestFormPageEdit (the start of the file is in cms_forms_views.jl). Wagtail's test classes are the testsets, their test
-# methods comments. Differences, each noted where it is: the preview error's text is JuangoCMS's; Wagtail's fixed ids
+# methods comments. Differences, each noted where it is: Wagtail's fixed ids
 # (page 2, submission 1) are looked up (ids aren't reset between tests here).
 # julia --project=test lib/JuangoCMS/test/cms_forms_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -410,8 +410,8 @@ const FP_PREVIEW_DATA = merge(Dict{String,Any}("title" => "Form page!", "content
         @test r.status == 200
         @test Juango.JSON.parse(text(r)) == Dict("is_valid" => false, "is_available" => false)
         r = get(c, preview_url)
-        # (JuangoCMS's preview error says "Preview not available", where Wagtail's says "Preview cannot display due to validation errors.")
         @test r.status == 200 && "cms/admin/pages/preview_error.html" in r.templates
+        @test occursin("Preview cannot display due to validation errors.", text(r))
     end
 end
 

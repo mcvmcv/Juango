@@ -244,7 +244,7 @@ function viewset_history_view(vs::ModelViewSet, req::Request; pk, results_only::
     crumbs[end]["url"] = viewset_url(vs, index_view_name(vs))
     vs_can(vs, req, "change") && push!(crumbs, Dict{String,Any}("url" => viewset_url(vs, "edit", obj), "title" => title))
     push!(crumbs, Dict{String,Any}("url" => "", "title" => gettext("History"), "sublabel" => title))
-    render_admin(req, "snippets/history.html", gettext("History"); model = T, header_icon = vs.icon, subtitle = title,
+    render_admin(req, viewset_templates(vs, "history"; default = "snippets/history.html"), gettext("History"); model = T, header_icon = vs.icon, subtitle = title,
                  edit_url = viewset_url(vs, "edit", obj), breadcrumbs = crumbs, ctx...)
 end
 viewset_history_results_view(vs::ModelViewSet, req::Request; pk) = viewset_history_view(vs, req; pk = pk, results_only = true)

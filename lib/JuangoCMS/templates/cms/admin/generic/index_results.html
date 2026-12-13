@@ -1,9 +1,11 @@
+{% if active_filters %}<div class="w-active-filters">{% for f in active_filters %}<span class="w-pill"><span class="w-pill__content">{{ f.field_label }}: {{ f.value }}</span><button type="button" class="w-pill__remove" aria-label="Clear" data-w-swap-src-value="{{ f.remove_url }}" data-action="w-swap#replace">&times;</button></span>{% endfor %}</div>{% endif %}
 {% if rows %}
+{% if is_filtering or is_searching %}<h2 role="alert" class="w-sr-only">{% if items_count == 1 %}There is 1 match{% else %}There are {{ items_count }} matches{% endif %}</h2>{% endif %}
 {% if bulk_actions %}<form method="get" action="{{ bulk_actions.0.url }}" class="bulk-actions" data-bulk-actions>{% endif %}
-<table class="listing">
-  <thead><tr>{% if bulk_actions %}<th><span class="visuallyhidden">Select</span></th>{% endif %}{% for c in columns %}<th{% if c.sorted %} class="ordered {{ c.sorted }}"{% endif %}>{% if c.url %}<a href="{{ c.url }}">{{ c.label }}</a>{% else %}{{ c.label }}{% endif %}</th>{% endfor %}</tr></thead>
+<table class="listing"{% if show_ordering_column %} data-controller="w-orderable" data-w-orderable-message-value="&#x27;__LABEL__&#x27; has been moved successfully." data-w-orderable-url-value="{{ reorder_url }}"{% endif %}>
+  <thead><tr>{% if show_ordering_column %}<th>Sort</th>{% endif %}{% if bulk_actions %}<th><span class="visuallyhidden">Select</span></th>{% endif %}{% for c in columns %}<th{% if c.sorted %} class="ordered {{ c.sorted }}"{% endif %}>{% if c.url %}<a href="{{ c.url }}">{{ c.label }}</a>{% else %}{{ c.label }}{% endif %}</th>{% endfor %}</tr></thead>
   <tbody>{% for r in rows %}
-  <tr>{% if bulk_actions %}<td><input type="checkbox" name="id" value="{{ r.pk }}" aria-label="Select" data-bulk-action-checkbox></td>{% endif %}{% for cell in r.cells %}<td{% if forloop.first %} class="title"{% endif %}>{{ cell }}{% if forloop.first %}{{ r.buttons }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  <tr{% if show_ordering_column %} id="item_{{ r.pk }}" data-w-orderable-item-id="{{ r.pk }}" data-w-orderable-item-label="{{ r.label }}" data-w-orderable-target="item"{% endif %}>{% if show_ordering_column %}<td><button type="button" class="button button-small button-secondary" data-w-orderable-target="handle" aria-label="Drag to reorder">&#8597;</button></td>{% endif %}{% if bulk_actions %}<td><input type="checkbox" name="id" value="{{ r.pk }}" aria-label="Select" data-bulk-action-checkbox></td>{% endif %}{% for cell in r.cells %}<td{% if forloop.first %} class="title"{% endif %}>{{ cell }}{% if forloop.first %}{{ r.buttons }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
 </table>
 {% if bulk_actions %}{% include "cms/admin/bulk_actions/footer.html" %}</form>{% endif %}
 {% if page_obj.has_other_pages %}<nav class="pagination" aria-label="Pagination">
@@ -11,6 +13,8 @@
   <span>Page {{ page_obj.number }} of {{ paginator.num_pages }}</span>
   {% if next_page_url %}<a href="{{ next_page_url }}">Next</a>{% endif %}
 </nav>{% endif %}
+{% elif is_filtering %}
+<p role="alert">No {{ verbose_name_plural }} match your query.</p>
 {% elif is_searching %}
 <p role="alert">Sorry, there are no {{ verbose_name_plural }} matching "<em>{{ query_string }}</em>"</p>
 {% else %}

@@ -1,17 +1,21 @@
 {% extends "cms/admin/base.html" %}
-{% block header_actions %}{% if add_url %}<a href="{{ add_url }}" class="button">{{ add_label }}</a>{% endif %}{% endblock %}
+{% block header_actions %}{% if add_url %}<a href="{{ add_url }}" class="button">{{ add_label }}</a>{% endif %}
+{% if reorder_toggle_url or export_csv_url %}<div class="w-dropdown header-more-buttons">{% if reorder_toggle_url %}<a class="button button-secondary" href="{{ reorder_toggle_url }}">Sort item order</a>{% endif %}
+{% if export_csv_url %}{% if export_requires_post %}<form method="post" action="{{ export_xlsx_url }}" class="export-form">{% csrf_token %}<button type="submit" class="button bicolor button--icon">Download XLSX</button></form>
+<form method="post" action="{{ export_csv_url }}" class="export-form">{% csrf_token %}<button type="submit" class="button bicolor button--icon">Download CSV</button></form>{% else %}<a href="{{ export_xlsx_url }}" class="button bicolor button--icon">Download XLSX</a>
+<a class="button bicolor button--icon" href="{{ export_csv_url }}">Download CSV</a>{% endif %}{% endif %}</div>{% endif %}{% endblock %}
 {% block content %}
 {% if search_form %}<form action="{{ request.path }}" method="get" role="search" class="search-form" data-results-target="#listing-results">
   <input type="text" name="q" value="{{ query_string }}" placeholder="Search" aria-label="Search term">
   <button type="submit" class="button button-small">Search</button>
 </form>{% endif %}
-{% if filters %}<form action="{{ request.path }}" method="get" class="filters">{% for f in filters %}{% for l in f.second %}
-  <label>{{ f.first }}{% if l != "exact" %} ({{ l }}){% endif %} <input type="text" name="{% if l == "exact" %}{{ f.first }}{% else %}{{ f.first }}__{{ l }}{% endif %}"></label>{% endfor %}{% endfor %}
+{% if filters %}<form action="{{ request.path }}" method="get" class="filters" data-results-target="#listing-results">{% if query_string %}<input type="hidden" name="q" value="{{ query_string }}">{% endif %}{{ filters }}
   <button type="submit" class="button button-small button-secondary">Filter</button>
 </form>{% endif %}
 {% if locale_choices|length > 1 %}<form action="{{ request.path }}" method="get" class="filters locale-filter"><fieldset><legend>Locale</legend>
   <label><input type="radio" name="locale" value=""{% if not locale %} checked{% endif %}> All</label>{% for c in locale_choices %}
   <label><input type="radio" name="locale" value="{{ c.code }}"{% if locale == c.code %} checked{% endif %}> {{ c.name }}</label>{% endfor %}
   </fieldset><button type="submit" class="button button-small button-secondary">Filter</button></form>{% endif %}
-<div id="listing-results">{% block results %}{% include "cms/admin/generic/index_results.html" %}{% endblock %}</div>
+<div id="listing-results">{% block results %}{% if results_template %}{% include results_template %}{% else %}{% include "cms/admin/generic/index_results.html" %}{% endif %}{% endblock %}</div>
+{% if show_ordering_column %}{% include "cms/admin/generic/orderable_script.html" %}{% endif %}
 {% endblock %}

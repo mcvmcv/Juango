@@ -851,8 +851,29 @@ The mixins (abstract models to subclass with `<:`) add Wagtail's features to a s
 Revisions are one model for pages and other objects (a content type and an object key, as Wagtail's `Revision`).
 The generic model admin snippets are built on is there for other models too: `register_viewset!(ModelViewSet(Model;
 url_prefix = "people", ...))` gives the same views under `/admin/people/` without the snippets' listing, and with a
-usage page (see References and usage). Not there yet: locales, list export, and filters beyond exact choices. A snippet's history is
-its log entries (see The audit log), and its revisions can be compared (see Comparing revisions).
+usage page (see References and usage). A snippet's history is its log entries (see The audit log), and its revisions
+can be compared (see Comparing revisions).
+
+A viewset's other options (Wagtail's): `list_filter` (fields, or a Dict of field => lookups) is a FilterSet's filters,
+labelled as django-filter labels them, and `filterset_class` filters of your own (`name => Filter` pairs, or
+`(data, queryset, request) -> FilterSet`); the listing shows the filters in use (pills, each removing its filter).
+`list_export` (field paths, or `label => obj -> value`) adds Download CSV and Download XLSX (`?export=csv`; a POST for
+snippets), headed by `export_headings`, named `export_filename`. `sort_order_field` (an `Orderable`'s `sort_order` by
+default) lets users who may change the objects (publish them, for a draft-state model) sort the listing by it
+("Sort item order") and drag rows (`reorder/<pk>/?position=`); new objects go last. `form_class` makes the create and edit
+views' form (`(model; for_update, data, files, instance, deferred, handler) -> form`); a `FieldPanel`'s `widget` overrides
+a field's widget. `<view>_template_name` (`index`, `index_results`, `create`, `edit`, `delete`, `inspect`, `history`) and
+`template_prefix` give a view its template, and `cms/admin/snippets/<app>/<model>/<view>.html` (or `.../<app>/<view>.html`;
+`generic/` for other viewsets) is looked for first. `inspect_view_fields` may name methods (called with the object) and
+relations (joined); images show their rendition, documents a link with their type and size. The views' keys use
+Wagtail's path converters (`int`, `uuid`, else `str`), and the inspect URL is there only with `inspect_view_enabled`.
+`register_viewset_group!(ModelViewSetGroup([vs1, vs2]; menu_label, menu_icon, add_to_settings_menu))` puts viewsets
+under one menu item (in the Settings menu with `add_to_settings_menu`, as a viewset's own `add_to_settings_menu`).
+A viewset's permission policy is its model's (`register_permission_policy(Model, policy)`, `permission_policy_for(Model)`:
+Wagtail's `policy_registry`). The snippet editor's action menu takes `register_snippet_action_menu_item` hooks
+(`model -> ActionMenuItem(label, name; icon_name, classname, order, url, js, css)` or nothing) and
+`construct_snippet_action_menu` hooks (`(items, request, context)`, changing the items, the save and publish buttons
+among them). There's no snippets REST API (Wagtail's v3 `test_api_v3`). Tests: `test/cms_viewset_features.jl`.
 
 ## Search
 

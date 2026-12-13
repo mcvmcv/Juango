@@ -154,7 +154,10 @@ function filter_form_fields(fs::FilterSet, name::Symbol, f::Filter)
     if k === :char
         return [name => CharField(max_length = nothing, blank = true, verbose_name = lbl)]
     elseif k === :number
-        return [name => (mf !== nothing && mf.kind in INT_KINDS ? BigIntegerField(blank = true, null = true, verbose_name = lbl) :
+        # (an integer for an integer field, or a part of a date: `release_date__year__lte`, as the database compares it)
+        date_part = first(split(f.lookup, "__")) in ("year", "iso_year", "quarter", "month", "week", "day", "week_day",
+                                                     "iso_week_day", "hour", "minute", "second")
+        return [name => (mf !== nothing && (mf.kind in INT_KINDS || date_part) ? BigIntegerField(blank = true, null = true, verbose_name = lbl) :
                          FloatField(blank = true, null = true, verbose_name = lbl))]
     elseif k === :boolean
         return [name => TypedChoiceField(["" => "Unknown", "true" => "Yes", "false" => "No"]; blank = true, empty_value = nothing,

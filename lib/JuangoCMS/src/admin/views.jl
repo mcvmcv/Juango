@@ -77,6 +77,8 @@ admin_context(req, title; kw...) = merge!(Dict{String,Any}("title" => title, "re
 "The sidebar's items (admin/menu.jl): the `register_admin_menu_item` hooks' MenuItems or Dicts the user may see, in order."
 admin_menu_items(req) = menu_items_for_request(ADMIN_MENU, req)
 render_admin(req, template, title; status = 200, kw...) = render(req, ADMIN_TEMPLATES * template, admin_context(req, title; kw...); status = status)
+# (several names, the first found: full names, as a viewset's template lookup gives them, viewset_features.jl)
+render_admin(req, templates::AbstractVector, title; status = 200, kw...) = render(req, templates, admin_context(req, title; kw...); status = status)
 
 "A page by id, as its own type (404 when there's none)."
 function admin_page(id)

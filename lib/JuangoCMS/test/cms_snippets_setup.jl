@@ -212,7 +212,7 @@ register_snippet(ST.RevisableCluster)
 # (TestSnippetOrdering's setUp: registered once here, a second registration is an error)
 register_snippet(ST.ZuluSnippet)
 register_snippet(ST.AlphaSnippet)
-# FullFeaturedSnippetViewSet (without its filterset, list_export and custom index template: see the test files)
+# FullFeaturedSnippetViewSet (without its filterset, list_export and custom index template: cms_viewset_features.jl's SaSnippet has them)
 register_snippet(SnippetViewSet(ST.FullFeaturedSnippet; icon = "cog", name = "some_namespace", url_prefix = "deep/within/the/admin",
                                 chooser_name = "my_chooser_namespace", chooser_url_prefix = "choose/wisely", list_per_page = 5,
                                 chooser_per_page = 15,
@@ -226,7 +226,7 @@ register_snippet(SnippetViewSet(ST.FullFeaturedSnippet; icon = "cog", name = "so
 register_snippet(SnippetViewSet(ST.DraftStateModel; list_filter = ["text", "first_published_at"], search_fields = [:text],
                                 add_to_admin_menu = true, menu_label = "Publishables", menu_order = -999999,
                                 panels = Any[FieldPanel(:text), PublishingPanel()]))
-# RevisableViewSetGroup's viewsets (JuangoCMS has no viewset groups: each on its own)
+# RevisableViewSetGroup's viewsets (each on its own here: viewset groups are tested in cms_viewset_features.jl)
 register_snippet(SnippetViewSet(ST.RevisableModel))
 register_snippet(SnippetViewSet(ST.RevisableChildModel;
                                 edit_handler = TabbedInterface([ObjectList([FieldPanel(:text)]; heading = "Main"),

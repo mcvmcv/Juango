@@ -34,8 +34,27 @@ function cms_precompile_workload()
     nothing
 end
 
+"""
+The form builder's workload (forms/builder.jl): a form page's form of each field type, made from fields not saved (any
+object with a form field's properties will do), filled in, validated and turned into a submission's JSON.
+"""
+function cms_forms_precompile_workload()
+    types = ["singleline", "multiline", "email", "number", "url", "checkbox", "checkboxes", "dropdown", "multiselect", "radio",
+             "date", "datetime", "hidden"]
+    fields = Any[(clean_name = "f$i", label = "Field $i", field_type = t, required = false, choices = "a,b", default_value = "",
+                  help_text = "Help") for (i, t) in enumerate(types)]
+    fc = get_form_class(FormBuilder(fields))
+    data = Dict{String,Any}("f1" => "x", "f2" => "y", "f3" => "a@example.com", "f4" => "1.5", "f5" => "https://example.com/", "f6" => "on",
+                            "f8" => "a", "f10" => "b", "f11" => "2024-01-02", "f12" => "2024-01-02 03:04", "f13" => "h")
+    form = fc(data)
+    Juango.is_valid(form) && form_data_json(form.cleaned_data)
+    split_by_newline_or_comma("a\nb")
+    nothing
+end
+
 @setup_workload begin
     @compile_workload begin
         cms_precompile_workload()
+        cms_forms_precompile_workload()
     end
 end

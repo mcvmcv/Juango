@@ -1,0 +1,23 @@
+<script>
+(function () {
+  // (Wagtail's w-orderable controller, in short: drag a row by its handle; the reorder view gets its new position)
+  var table = document.querySelector("table[data-controller~='w-orderable']");
+  if (!table) return;
+  var url = table.getAttribute("data-w-orderable-url-value"), dragged = null;
+  var csrf = (document.cookie.match(/csrftoken=([^;]+)/) || [])[1] || "";
+  table.querySelectorAll("tr[data-w-orderable-target='item']").forEach(function (row) {
+    row.setAttribute("draggable", "true");
+    row.addEventListener("dragstart", function () { dragged = row; });
+    row.addEventListener("dragover", function (e) { e.preventDefault(); });
+    row.addEventListener("drop", function (e) {
+      e.preventDefault();
+      if (!dragged || dragged === row) return;
+      row.parentNode.insertBefore(dragged, row.nextSibling);
+      var rows = Array.prototype.slice.call(table.querySelectorAll("tr[data-w-orderable-target='item']"));
+      var id = dragged.getAttribute("data-w-orderable-item-id");
+      fetch(url.replace("999999", encodeURIComponent(id)) + "?position=" + rows.indexOf(dragged),
+            {method: "POST", headers: {"X-CSRFToken": csrf}, credentials: "same-origin"});
+    });
+  });
+})();
+</script>

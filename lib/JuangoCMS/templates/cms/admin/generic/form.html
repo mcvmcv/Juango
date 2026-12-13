@@ -6,9 +6,10 @@
   {{ panels }}
   <div class="footer-actions">
     {% if locked_for_user %}<span class="help">{{ lock_message }}</span>{% else %}
+    {% if action_menu %}{{ action_menu }}{% else %}{# (the snippet action menu's items, with its hooks: viewset_features.jl) #}
     {% if draftstate_enabled %}<button type="submit" class="button">{% if revision %}Replace current draft{% else %}Save draft{% endif %}</button>
     {% if can_publish %}<button type="submit" class="button" name="action-publish" value="action-publish">{% if revision %}Publish this version{% else %}Publish{% endif %}</button>{% endif %}
-    {% else %}<button type="submit" class="button">{% if revision %}Replace current revision{% else %}Save{% endif %}</button>{% endif %}
+    {% else %}<button type="submit" class="button">{% if revision %}Replace current revision{% else %}Save{% endif %}</button>{% endif %}{% endif %}
     {% if not revision %}{# (the revert view has no workflow actions: Wagtail's action menu for revisions_revert) #}
     {% for a in workflow_actions %}<button type="submit" class="button workflow-action" name="action-workflow-action" value="{{ a.name }}" data-workflow-action-name="{{ a.name }}" data-workflow-task-state-id="{{ a.task_state_id }}" data-workflow-action-url="{{ a.url }}" data-workflow-action-modal="{% if a.modal %}true{% endif %}">{{ a.label }}</button>{% endfor %}
     {% if workflow_actions %}<input type="hidden" name="workflow-action-name" value=""><input type="hidden" name="workflow-task-state-id" value="{{ current_task_state.id }}">{% endif %}
@@ -27,3 +28,4 @@ document.querySelectorAll("button.workflow-action").forEach(function (b) {
 });
 </script>{% endif %}
 {% include "cms/admin/includes/autosave.html" %}
+{% for c in action_menu_css %}<link rel="stylesheet" href="{{ c }}">{% endfor %}{% for j in action_menu_js %}<script src="{{ j }}"></script>{% endfor %}

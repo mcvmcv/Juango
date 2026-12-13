@@ -1,2 +1,2 @@
 {% extends "cms/admin/generic/index.html" %}
-{% block results %}{% include "cms/admin/snippets/index_results.html" %}{% endblock %}
+{% block results %}{% if results_template %}{% include results_template %}{% else %}{% include "cms/admin/snippets/index_results.html" %}{% endif %}{% endblock %}

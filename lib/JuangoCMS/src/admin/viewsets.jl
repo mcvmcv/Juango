@@ -21,7 +21,9 @@ const VIEWSETS = Any[]
     ModelViewSet(model; name, url_prefix, icon, menu_label, menu_name, menu_icon, menu_order, add_to_admin_menu,
                  list_display, list_filter, search_fields, ordering, list_per_page, form_fields, exclude_form_fields,
                  panels, edit_handler, copy_view_enabled, inspect_view_enabled, inspect_view_fields,
-                 inspect_view_fields_exclude, permission_policy, queryset)
+                 inspect_view_fields_exclude, permission_policy, queryset, list_export, export_headings, export_filename,
+                 export_requires_post, filterset_class, sort_order_field, form_class, <view>_template_name, template_prefix,
+                 add_to_settings_menu)
 
 The admin of a model (Wagtail's ModelViewSet). `list_display`: the listing's columns, field names (a related field as
 `"author__name"`), `"__str__"` (the object, the default with an "Updated" column), or `label => obj -> value`; the first
@@ -29,7 +31,18 @@ links to the edit view. `list_filter`: fields to filter by (a value of each: `?f
 lookups (`?field__contains=...`). `search_fields`: fields searched (`icontains`) by `?q=`. `ordering`: the listing's
 order (default: the model's, else `-pk`). The form: `edit_handler` (a Panel), else `panels`, else `form_fields`, else
 every editable field but `exclude_form_fields` (the model's `model_panels` before those two). `queryset`: `req -> qs`,
-the objects the views see.
+the objects the views see. `permission_policy`: the model's registered one by default (`permission_policy_for`).
+
+The rest (viewset_features.jl): `list_filter`'s filters are a FilterSet's (labelled as django-filter labels them),
+`filterset_class` filters of your own (`name => Filter` pairs, or `(data, queryset, request) -> FilterSet`).
+`list_export`: the columns of the listing's CSV and XLSX downloads (`?export=csv`; a POST for snippets, with
+`export_requires_post`), headed by `export_headings` or the fields' names, named `export_filename` (the table's name by
+default). `sort_order_field`: a field keeping a custom order (an `Orderable`'s by default; `nothing` for none): the
+listing sorted by it lets users who may change (publish, for a draft-state model) the objects drag them, and new objects go
+last. `form_class`: `(model; for_update, data, files, instance, deferred, handler) -> form`, the form of the create
+(`for_update = false`) and edit views. `index_template_name`, `index_results_template_name`, `create_template_name`,
+`edit_template_name`, `delete_template_name`, `inspect_template_name`, `history_template_name` and `template_prefix`:
+the views' templates (`viewset_templates`). `add_to_settings_menu`: its item in the Settings menu.
 """
 mutable struct ModelViewSet
     model::Any
@@ -61,6 +74,16 @@ mutable struct ModelViewSet
     chooser_name::String
     chooser_url_prefix::String
     chooser_per_page::Int
+    list_export::Vector{Any}     # the exported columns: field paths, `label => obj -> value`
+    export_headings::Dict{String,String}
+    export_filename::String
+    export_requires_post::Union{Nothing,Bool}   # (nothing: snippets' exports need a POST, as Wagtail's snippets IndexView)
+    filterset_class::Any         # nothing, `name => Filter` pairs, or `(data, queryset, request) -> FilterSet`
+    sort_order_field::Union{Nothing,Symbol}
+    form_class::Any              # nothing, or `(model; for_update, data, files, instance, deferred, handler) -> form`
+    template_names::Dict{String,Any}    # a view's template (or names, the first found): "index", "index_results", "create", ...
+    template_prefix::String
+    add_to_settings_menu::Bool
 end
 function ModelViewSet(@nospecialize(model); name = nothing, url_prefix = nothing, icon = "", menu_label = nothing, menu_name = nothing,
                       menu_icon = nothing, menu_order::Integer = 0, add_to_admin_menu::Bool = false, list_display = nothing,
@@ -68,8 +91,23 @@ function ModelViewSet(@nospecialize(model); name = nothing, url_prefix = nothing
                       exclude_form_fields = nothing, panels = nothing, edit_handler = nothing, copy_view_enabled::Bool = true,
                       inspect_view_enabled::Bool = false, inspect_view_fields = nothing, inspect_view_fields_exclude = Symbol[],
                       permission_policy = nothing, queryset = nothing, templates = "generic", hook_name = "", chooser_name = nothing,
-                      chooser_url_prefix = nothing, chooser_per_page::Integer = 10)
+                      chooser_url_prefix = nothing, chooser_per_page::Integer = 10, options...)
     m = modelmeta(model)
+    # (the other options, viewset_features.jl's, as keywords of their own: `@nospecialize` takes 32 arguments at most)
+    o = Dict{Symbol,Any}(options)
+    known = (:list_export, :export_headings, :export_filename, :export_requires_post, :filterset_class, :sort_order_field, :form_class,
+             :template_prefix, :add_to_settings_menu)
+    tnames = Dict{String,Any}()
+    for k in collect(keys(o))
+        ks = string(k)
+        if endswith(ks, "_template_name") && chopsuffix(ks, "_template_name") in ("index", "index_results", "create", "edit", "delete", "inspect", "history")
+            tnames[chopsuffix(ks, "_template_name")] = o[k]
+        elseif !(k in known)
+            throw(ArgumentError("ModelViewSet: unknown option $k"))
+        end
+    end
+    list_export = get(o, :list_export, Any[]); export_headings = get(o, :export_headings, Dict{String,String}())
+    export_filename = get(o, :export_filename, nothing); sort_order_field = get(o, :sort_order_field, :auto)
     nm = name === nothing ? lowercase(string(nameof(model))) : string(name)
     ModelViewSet(model, nm, url_prefix === nothing ? nm : strip(string(url_prefix), '/'), string(icon),
                  menu_label === nothing ? uppercasefirst(string(m.verbose_name_plural)) : string(menu_label),
@@ -79,9 +117,14 @@ function ModelViewSet(@nospecialize(model); name = nothing, url_prefix = nothing
                  ordering === nothing ? nothing : String[string(o) for o in (ordering isa AbstractVector ? ordering : [ordering])],
                  Int(list_per_page), form_fields, exclude_form_fields, panels, edit_handler, copy_view_enabled, inspect_view_enabled,
                  inspect_view_fields, Symbol[Symbol(x) for x in inspect_view_fields_exclude],
-                 permission_policy === nothing ? ModelPermissionPolicy(model) : permission_policy, queryset, string(templates),
+                 permission_policy === nothing ? permission_policy_for(model) : permission_policy, queryset, string(templates),
                  string(hook_name), chooser_name === nothing ? nm * "_chooser" : string(chooser_name),
-                 chooser_url_prefix === nothing ? nm * "/chooser" : strip(string(chooser_url_prefix), '/'), Int(chooser_per_page))
+                 chooser_url_prefix === nothing ? nm * "/chooser" : strip(string(chooser_url_prefix), '/'), Int(chooser_per_page),
+                 collect(Any, list_export), Dict{String,String}(string(k) => string(v) for (k, v) in export_headings),
+                 export_filename === nothing ? string(m.table) : string(export_filename), get(o, :export_requires_post, nothing),
+                 get(o, :filterset_class, nothing),
+                 sort_order_field === :auto ? JuangoCMS.sort_order_field(model) : sort_order_field === nothing ? nothing : Symbol(sort_order_field),
+                 get(o, :form_class, nothing), tnames, string(get(o, :template_prefix, "")), get(o, :add_to_settings_menu, false) === true)
 end
 Base.show(io::IO, vs::ModelViewSet) = print(io, "ModelViewSet(", nameof(vs.model), ", \"", vs.name, "\")")
 
@@ -107,7 +150,11 @@ function register_viewset!(vs::ModelViewSet)
         empty!(Juango.REVERSE_CACHE)
         empty!(Juango.NAMESPACE_CACHE)
     end
+    # (a policy of the viewset's own is the model's, as Wagtail's `register_permissions` registers it: viewset_features.jl)
+    T = vs.model
+    (fallback_permission_policy(T) === vs.permission_policy || haskey(POLICY_REGISTRY, T)) || register_permission_policy(T, vs.permission_policy)
     vs.add_to_admin_menu && register_hook!(ViewSetMenuItem(vs), "register_admin_menu_item"; order = vs.menu_order)
+    vs.add_to_settings_menu && register_hook!(ViewSetMenuItem(vs), "register_settings_menu_item"; order = vs.menu_order)
     register_reference_index_model!(vs.model)         # (Wagtail's add_to_reference_index: reference_index.jl)
     vs
 end
@@ -201,8 +248,12 @@ function viewset_edit_handler(vs::ModelViewSet)
 end
 
 "A viewset's form for an object (deferred: a draft's, its fields that allow it may be empty)."
-viewset_form(vs::ModelViewSet; data = nothing, files = nothing, instance = nothing, deferred::Bool = false) =
-    page_form(vs.model; data, files, instance, deferred, handler = viewset_edit_handler(vs))
+function viewset_form(vs::ModelViewSet; data = nothing, files = nothing, instance = nothing, deferred::Bool = false)
+    vs.form_class === nothing && return page_form(vs.model; data, files, instance, deferred, handler = viewset_edit_handler(vs))
+    # (a form class of the viewset's: Wagtail's `get_form_class(for_update)`, for an object being edited or added)
+    for_update = instance !== nothing && instance.pk !== nothing
+    vs.form_class(vs.model; for_update, data, files, instance, deferred, handler = viewset_edit_handler(vs))
+end
 
 "Save a form's object (commit: the row too) with its many-to-many values and child objects."
 function save_viewset_form!(form; commit::Bool = true)
@@ -349,8 +400,8 @@ end
 
 # --- the listing (Wagtail's IndexView) -----------------------------------------------------------------------------------
 
-"Search and filter a viewset's objects by the request (`q`, the list filters)."
-function filter_viewset_queryset(vs::ModelViewSet, req, qs)
+"Search a viewset's objects by the request's `q` (its `search_fields`, else the search backend)."
+function search_viewset_queryset(vs::ModelViewSet, req, qs)
     q = strip(get(req.GET, "q", ""))
     if !isempty(q) && vs.search_fields !== nothing && !isempty(vs.search_fields)
         cond = nothing
@@ -361,14 +412,6 @@ function filter_viewset_queryset(vs::ModelViewSet, req, qs)
         qs = filter(qs, cond)
     elseif !isempty(q) && class_is_indexed(vs.model)
         qs = admin_listing_search(qs, q)   # (an indexed model without search_fields: the search backend's, as Wagtail's)
-    end
-    for (k, lookups) in list_filter_lookups(vs)
-        for l in lookups
-            key = l == "exact" ? k : k * "__" * l
-            v = get(req.GET, key, "")
-            isempty(v) && continue
-            qs = filter(qs; Dict(Symbol(key) => v)...)
-        end
     end
     qs, String(q)
 end
@@ -381,6 +424,12 @@ Base.@nospecializeinfer function admin_listing_search(@nospecialize(qs::QuerySet
     isempty(get_autocomplete_search_fields(T)) || return search_filter(qs, q; autocomplete = true)
     @warn "$T is defined as Indexable but does not specify any AutocompleteFields. Searches within the admin will only respond to complete words."
     search_filter(qs, q)
+end
+"Search and filter a viewset's objects by the request (`q`, the list filters)."
+function filter_viewset_queryset(vs::ModelViewSet, req, qs)
+    qs, q = search_viewset_queryset(vs, req, qs)
+    fs = viewset_filterset(vs, req, qs)
+    (fs === nothing ? qs : fs.qs), q
 end
 list_filter_lookups(vs::ModelViewSet) =
     vs.list_filter isa AbstractDict ? Pair{String,Vector{String}}[string(k) => String[string(x) for x in v] for (k, v) in vs.list_filter] :
@@ -526,7 +575,7 @@ function list_row(vs::ModelViewSet, req, @nospecialize(o), cols, can_change)
                 push!(cells, v isa SafeString ? v : listing_value_text(v))
             end
         end
-        Dict{String,Any}("object" => o, "pk" => Juango.Admin.admin_pk(o), "cells" => cells,
+        Dict{String,Any}("object" => o, "pk" => Juango.Admin.admin_pk(o), "cells" => cells, "label" => latest_str(o),
                          "buttons" => SafeString(buttons_html(list_buttons(vs, req, o))))
 end
 
@@ -534,13 +583,24 @@ viewset_template(vs::ModelViewSet, name) = (vs.templates == "snippets" ? "snippe
 
 function viewset_index_view(vs::ModelViewSet, req::Request; results_only::Bool = false)
     require_vs_permission(vs, req, "add", "change", "delete", "view")
+    # (an export is a GET, or for snippets a POST; another POST goes back to the listing, as Wagtail's IndexView)
+    export_format = get(req.GET, "export", "")
+    is_export = export_format in ("csv", "xlsx") && (req.method == "POST" || !export_requires_post(vs))
+    req.method == "POST" && !is_export && return redirect_to(req.path * viewset_query_without(req, "export"))
+    is_export && isempty(vs.list_export) && return viewset_export_response(vs, Any[], export_format)
     qs = viewset_queryset(vs, req)
-    qs, q = filter_viewset_queryset(vs, req, qs)
+    qs, q = search_viewset_queryset(vs, req, qs)
+    fs = viewset_filterset(vs, req, qs)                  # (viewset_features.jl: the list filters)
+    fs === nothing || (qs = fs.qs)
+    is_filtering = fs !== nothing && !isempty(active_filters(vs, req, fs))
     qs = viewset_locale_filter(vs, req, qs; with_locale = true)    # (i18n.jl: with WAGTAIL_I18N_ENABLED, ?locale=)
     cols = list_columns(vs)
     ordering = get(req.GET, "ordering", "")
     sortable = Set(c.sort_key for c in cols if c.sort_key !== nothing)
-    current = lstrip(ordering, '-') in sortable ? [String(ordering)] : default_ordering(vs)
+    # (the custom order: only when not searching or filtering, as Wagtail's `get_valid_orderings`)
+    sort_field = vs.sort_order_field === nothing ? nothing : string(vs.sort_order_field)
+    by_sort_order = sort_field !== nothing && ordering == sort_field && isempty(q) && !is_filtering
+    current = by_sort_order ? [sort_field] : lstrip(ordering, '-') in sortable ? [String(ordering)] : default_ordering(vs)
     revisions = is_revision_model(vs.model)
     has_updated = any(c -> c.accessor === :updated, cols)
     has_updated && !revisions && (qs = updated_at_annotated(qs))
@@ -549,7 +609,11 @@ function viewset_index_view(vs::ModelViewSet, req::Request; results_only::Bool =
     # the order they were made in, by key, as Wagtail's do by time)
     any(o -> lstrip(o, '-') == "_updated_at", current) && push!(terms, startswith(current[end], "-") ? "-pk" : "pk")
     qs = order_by(qs, terms...)
-    paginator = Juango.Paginator(qs, vs.list_per_page)
+    is_export && return viewset_export_response(vs, collect(qs), export_format)
+    reorder_url = viewset_reorder_url(vs, req)
+    show_ordering_column = by_sort_order && reorder_url !== nothing
+    # (sorted by the custom order: every object on one page, for dragging, as Wagtail's)
+    paginator = Juango.Paginator(qs, show_ordering_column ? max(1, count(qs)) : vs.list_per_page)
     page_obj = Juango.get_page(paginator, get(req.GET, "p", "1"))
     index = viewset_url(vs, index_view_name(vs))
     columns = Any[Dict{String,Any}("label" => c.label, "name" => c.name,
@@ -564,20 +628,27 @@ function viewset_index_view(vs::ModelViewSet, req::Request; results_only::Bool =
         end
     end
     can_add = vs_can(vs, req, "add")
+    results_url = viewset_url(vs, index_view_name(vs) * "_results")
     ctx = (; model = vs.model, viewset = vs, object_list = qs, page_obj = page_obj, paginator = paginator, columns = columns,
            rows = list_rows(vs, req, objs, cols), query_string = q, is_searching = !isempty(q), ordering = ordering,
            search_form = is_searchable(vs) ? search_form(vs, req) : nothing, is_searchable = is_searchable(vs),
            header_icon = vs.icon, icon = vs.icon, model_name = viewset_model_name(vs), verbose_name_plural = viewset_plural(vs),
            add_url = can_add ? viewset_url(vs, "add") * viewset_add_locale_query(vs, req) : nothing, add_label = fmt("Add %(model_name)s", (; model_name = viewset_model_name(vs))),
-           results_url = viewset_url(vs, index_view_name(vs) * "_results"), filters = list_filter_lookups(vs),
-           bulk_actions = vs.templates == "snippets" ? bulk_action_buttons(vs.model) : Any[],        # (bulk_actions.jl)
+           results_url = results_url, filters = fs === nothing ? nothing : SafeString(filters_html(fs)), is_filtering = is_filtering,
+           active_filters = fs === nothing ? Any[] : active_filters(vs, req, fs, results_url), items_count = paginator.count,
+           bulk_actions = vs.templates == "snippets" && !show_ordering_column ? bulk_action_buttons(vs.model) : Any[],        # (bulk_actions.jl)
            bulk_actions_next = req.path * (isempty(req.query_string) ? "" : "?" * req.query_string), bulk_actions_extra = Any[],
            prev_url = page_obj.has_previous ? viewset_url(vs, index_view_name(vs)) * images_query_with(req, "p" => page_obj.number - 1) : nothing,
            next_page_url = page_obj.has_next ? viewset_url(vs, index_view_name(vs)) * images_query_with(req, "p" => page_obj.number + 1) : nothing,
-           breadcrumbs = viewset_breadcrumbs(vs), locale_choices = viewset_locale_choices(vs), locale = get(req.GET, "locale", ""))
+           breadcrumbs = viewset_breadcrumbs(vs), locale_choices = viewset_locale_choices(vs), locale = get(req.GET, "locale", ""),
+           export_xlsx_url = isempty(vs.list_export) ? nothing : req.path * images_query_with(req, "export" => "xlsx"),
+           export_csv_url = isempty(vs.list_export) ? nothing : req.path * images_query_with(req, "export" => "csv"),
+           export_requires_post = export_requires_post(vs), show_ordering_column = show_ordering_column, reorder_url = reorder_url,
+           reorder_toggle_url = reorder_url === nothing ? nothing : index * "?ordering=" * something(sort_field, ""),
+           results_template = first_viewset_template(vs, "index_results"))
     title = uppercasefirst(viewset_plural(vs))
-    results_only ? render_admin(req, viewset_template(vs, "index_results.html"), title; ctx...) :
-                   render_admin(req, viewset_template(vs, "index.html"), title; ctx...)
+    results_only ? render_admin(req, viewset_templates(vs, "index_results"), title; ctx...) :
+                   render_admin(req, viewset_templates(vs, "index"), title; ctx...)
 end
 viewset_index_results_view(vs::ModelViewSet, req::Request) = viewset_index_view(vs, req; results_only = true)
 
@@ -667,7 +738,7 @@ function viewset_form_context(vs::ModelViewSet, req, form, obj; creating::Bool, 
     live_obj = creating ? nothing : get(Dict{Symbol,Any}(kw), :live_object, obj)
     preview = previewable_model(T) && is_previewable(obj)
     latest = creating || !is_revision_model(T) ? nothing : latest_revision_of(something(live_obj, obj))     # (autosave.jl)
-    (; model = T, viewset = vs, autosave_enabled = is_revision_model(T) && autosave_enabled(), autosave_interval = autosave_interval(),
+    ctx = (; model = T, viewset = vs, autosave_enabled = is_revision_model(T) && autosave_enabled(), autosave_interval = autosave_interval(),
      loaded_revision_id = latest === nothing ? nothing : latest.id, loaded_revision_created_at = revision_created_at_iso(latest), object = obj, form = form, panels = SafeString(render_panel(bound_panels(viewset_edit_handler(vs), req.user), form; instance = obj)),
      multipart = form_has_files(form), model_name = viewset_model_name(vs), header_icon = vs.icon, icon = vs.icon,
      draftstate_enabled = is_draftstate_model(T), revision_enabled = is_revision_model(T), locking_enabled = is_lockable_model(T),
@@ -682,6 +753,7 @@ function viewset_form_context(vs::ModelViewSet, req, form, obj; creating::Bool, 
      has_schedule = show_schedule_publishing_toggle(plain_form(form)),
      viewset_workflow_context(vs, req, obj, creating, lock_ !== nothing && lock_.locked)...,       # (workflows.jl)
      kw...)
+    merge(ctx, snippet_action_menu_context(vs, req, obj, creating, ctx))      # (viewset_features.jl)
 end
 
 function viewset_create_view(vs::ModelViewSet, req::Request; copy_from = nothing)
@@ -702,6 +774,7 @@ function viewset_create_view(vs::ModelViewSet, req::Request; copy_from = nothing
         if page_form_valid(form)
             obj, rev = atomic(() -> save_viewset_object!(vs, req, form, nothing; publish = publish, clean = publish || !draft || wf.name !== nothing))
             obj = first(filter(objects(T); pk = obj.pk))
+            set_max_order!(vs, obj)                          # (viewset_features.jl: the custom order's last place)
             if wf.name !== nothing
                 viewset_workflow_action!(vs, req, obj, wf; creating = true)
                 r = run_vs_hook(vs, "after_create", req, obj)
@@ -728,11 +801,11 @@ function viewset_create_view(vs::ModelViewSet, req::Request; copy_from = nothing
         end
         wants_json(req) && return json_error("validation_error", gettext("There are validation errors, click save to highlight them."))
         Juango.Messages.error!(req, fmt("The %(model_name)s could not be created due to errors.", (; model_name = viewset_model_name(vs))); fail_silently = true)
-        return render_admin(req, viewset_template(vs, "create.html"), title;
+        return render_admin(req, viewset_templates(vs, "create"), title;
                             viewset_form_context(vs, req, form, instance; creating = true, has_unsaved_changes = true)...)
     end
     form = viewset_form(vs; instance = instance)
-    render_admin(req, viewset_template(vs, "create.html"), title; viewset_form_context(vs, req, form, instance; creating = true)...)
+    render_admin(req, viewset_templates(vs, "create"), title; viewset_form_context(vs, req, form, instance; creating = true)...)
 end
 
 function viewset_copy_view(vs::ModelViewSet, req::Request; pk)
@@ -763,7 +836,7 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
             viewset_workflow_action!(vs, req, live_obj, wf)
             form = viewset_form(vs; data = req.POST, files = req.FILES, instance = obj)
             page_form_valid(form)
-            return render_admin(req, viewset_template(vs, "edit.html"), title;
+            return render_admin(req, viewset_templates(vs, "edit"), title;
                                 viewset_form_context(vs, req, form, obj; creating = false, has_unsaved_changes = true,
                                                      viewset_edit_extras(vs, req, live_obj, revision)...)...)
         end
@@ -773,7 +846,7 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
             Juango.Messages.error!(req, msg; fail_silently = true)
             form = viewset_form(vs; data = req.POST, files = req.FILES, instance = obj)
             page_form_valid(form)
-            return render_admin(req, viewset_template(vs, "edit.html"), title;
+            return render_admin(req, viewset_templates(vs, "edit"), title;
                                 viewset_form_context(vs, req, form, obj; creating = false, has_unsaved_changes = true, extras...)...)
         end
         if locked_for_user(live_obj, req.user)
@@ -781,7 +854,7 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
             Juango.Messages.error!(req, fmt("The %(model_name)s could not be saved as it is locked", (; model_name = viewset_model_name(vs))); fail_silently = true)
             form = viewset_form(vs; data = req.POST, files = req.FILES, instance = obj)
             page_form_valid(form)
-            return render_admin(req, viewset_template(vs, "edit.html"), title;
+            return render_admin(req, viewset_templates(vs, "edit"), title;
                                 viewset_form_context(vs, req, form, obj; creating = false, has_unsaved_changes = true, extras...)...)
         end
         publish = draft && publishing_action(req) && vs_can(vs, req, "publish")
@@ -799,7 +872,7 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
                 e isa Juango.PermissionDenied || rethrow()
                 wants_json(req) && return json_error("invalid_revision", e.msg)
                 Juango.Messages.error!(req, e.msg; fail_silently = true)
-                return render_admin(req, viewset_template(vs, "edit.html"), title;
+                return render_admin(req, viewset_templates(vs, "edit"), title;
                                     viewset_form_context(vs, req, form, obj; creating = false, has_unsaved_changes = true, extras...)...)
             end
             saved, rev = saved
@@ -833,13 +906,13 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
         end
         wants_json(req) && return json_error("validation_error", gettext("There are validation errors, click save to highlight them."))
         Juango.Messages.error!(req, fmt("The %(model_name)s could not be saved due to errors.", (; model_name = viewset_model_name(vs))); fail_silently = true)
-        return render_admin(req, viewset_template(vs, "edit.html"), title;
+        return render_admin(req, viewset_templates(vs, "edit"), title;
                             viewset_form_context(vs, req, form, obj; creating = false, has_unsaved_changes = true, extras...)...)
     end
     revision === nothing && hydrating(req) && return render_viewset_partials(vs, req, live_obj)    # (a create view that autosaved: autosave.jl)
     form = viewset_form(vs; instance = obj)
     sessions = editing_sessions_module(req, live_obj; revision = is_revision_model(T) ? latest_revision_of(live_obj) : nothing)   # (editing_sessions.jl)
-    render_admin(req, viewset_template(vs, "edit.html"), title; viewset_form_context(vs, req, form, obj; creating = false, editing_sessions = sessions, extras...)...)
+    render_admin(req, viewset_templates(vs, "edit"), title; viewset_form_context(vs, req, form, obj; creating = false, editing_sessions = sessions, extras...)...)
 end
 
 "What the edit view shows of an object besides its form: its status, schedule, lock, and the views it links to."
@@ -882,7 +955,7 @@ function viewset_delete_view(vs::ModelViewSet, req::Request; pk)
         r === nothing || return r
         return redirect_to(something(next_url(req), viewset_url(vs, index_view_name(vs))))
     end
-    render_admin(req, "generic/confirm_delete.html", fmt("Delete %(model_name)s", (; model_name = viewset_model_name(vs)));
+    render_admin(req, viewset_templates(vs, "delete"; default = "generic/confirm_delete.html"), fmt("Delete %(model_name)s", (; model_name = viewset_model_name(vs)));
                  model = vs.model, object = obj, object_title = latest_str(obj), model_name = viewset_model_name(vs), header_icon = vs.icon,
                  action_url = viewset_url(vs, "delete", obj), next = next_url(req), cancel_url = viewset_url(vs, "edit", obj),
                  breadcrumbs = viewset_breadcrumbs(vs, latest_str(obj)), usage...)
@@ -909,8 +982,28 @@ function inspect_fields(vs::ModelViewSet)
 end
 function inspect_field_row(vs::ModelViewSet, @nospecialize(obj), n)
     f = Juango.findfield(modelmeta(vs.model), n)
-    Dict{String,Any}("label" => f === nothing ? uppercasefirst(replace(string(n), "_" => " ")) : uppercasefirst(string(f.verbose_name)),
-                     "value" => listing_value_text(column_value(vs, list_column(vs, n), obj)))
+    Dict{String,Any}("label" => f === nothing ? uppercasefirst(replace(string(n), "_" => " ")) : uppercasefirst(Juango.label(f)),
+                     "value" => inspect_value(vs, obj, n))
+end
+"""
+A value as the inspect view shows it (Wagtail's InspectView `get_field_display_value`): an image as its rendition, a
+document as a link with its type and size, related objects (a manager, a queryset) joined, a method of the object called,
+a choice's label, `None` for nothing.
+"""
+function inspect_value(vs::ModelViewSet, @nospecialize(obj), n)
+    v = column_value(vs, list_column(vs, n), obj)
+    v isa Function && (v = v(obj))
+    v === nothing && return "None"
+    if v isa AbstractImage
+        return SafeString(img_tag(get_rendition_or_not_found(v, "max-400x400")))
+    elseif v isa AbstractDocument
+        size = try v.file.size catch; nothing end
+        return SafeString("<a href=\"" * hesc(document_url(v)) * "\">" * hesc(string(v.title)) * "</a> <span class=\"meta\">" *
+                          hesc(uppercase(document_file_extension(v))) * (size === nothing ? "" : ", " * string(size) * "\u00a0bytes") * "</span>")
+    elseif v isa Juango.QuerySet || v isa AbstractVector
+        return join((v2 isa Juango.Model ? latest_str(v2) : string(v2) for v2 in collect(v)), ", ")
+    end
+    listing_value_text(v)
 end
 function viewset_inspect_view(vs::ModelViewSet, req::Request; pk)
     vs.inspect_view_enabled || throw(Http404("No inspect view"))
@@ -918,7 +1011,7 @@ function viewset_inspect_view(vs::ModelViewSet, req::Request; pk)
     require_vs_permission(vs, req, "add", "change", "delete", "view")
     T = vs.model
     fields = Any[inspect_field_row(vs, obj, n) for n in inspect_fields(vs)]
-    render_admin(req, "generic/inspect.html", latest_str(obj); model = T, object = obj, fields = fields, header_icon = vs.icon,
+    render_admin(req, viewset_templates(vs, "inspect"; default = "generic/inspect.html"), latest_str(obj); model = T, object = obj, fields = fields, header_icon = vs.icon,
                  edit_url = vs_can(vs, req, "change") ? viewset_url(vs, "edit", obj) : nothing,
                  delete_url = vs_can(vs, req, "delete") ? viewset_url(vs, "delete", obj) : nothing,
                  breadcrumbs = viewset_breadcrumbs(vs, latest_str(obj)))
@@ -1059,19 +1152,33 @@ struct ViewSetView
 end
 (v::ViewSetView)(req; kw...) = v.f(v.vs, req; kw...)
 
+"""
+The path converter of a viewset's keys (Wagtail's `pk_path_converter`): `int` for an integer key, `uuid` for a UUID one,
+else `str` (a key that doesn't match is a 404, and doesn't reverse).
+"""
+function viewset_pk_converter(vs::ModelViewSet)
+    k = Juango.pk_kind(vs.model)
+    k === :uuid && return "uuid"
+    (Juango.is_auto_pk(k) || k in Juango.INT_KINDS) && return "int"
+    "str"
+end
+
 function viewset_patterns(vs::ModelViewSet)
     v(f) = cms_view(ViewSetView(f, vs))
     snippet = vs.templates == "snippets"
+    pk = "<" * viewset_pk_converter(vs) * ":pk>"
     ps = Any[
         Juango.path("", v(viewset_index_view); name = index_view_name(vs)),
         Juango.path("results/", v(viewset_index_results_view); name = index_view_name(vs) * "_results"),
         Juango.path(snippet ? "add/" : "new/", v(viewset_create_view); name = "add"),
-        Juango.path("edit/<str:pk>/", v(viewset_edit_view); name = "edit"),
-        Juango.path("delete/<str:pk>/", v(viewset_delete_view); name = "delete"),
-        Juango.path("copy/<str:pk>/", v(viewset_copy_view); name = "copy"),
-        Juango.path("inspect/<str:pk>/", v(viewset_inspect_view); name = "inspect"),
-        Juango.path("usage/<str:pk>/", v(viewset_usage_view); name = "usage"),
+        Juango.path("edit/$pk/", v(viewset_edit_view); name = "edit"),
+        Juango.path("delete/$pk/", v(viewset_delete_view); name = "delete"),
+        Juango.path("copy/$pk/", v(viewset_copy_view); name = "copy"),
+        Juango.path("usage/$pk/", v(viewset_usage_view); name = "usage"),
     ]
+    # (the inspect view only when it's enabled, the reorder view with a custom order, as Wagtail's)
+    vs.inspect_view_enabled && push!(ps, Juango.path("inspect/$pk/", v(viewset_inspect_view); name = "inspect"))
+    vs.sort_order_field === nothing || push!(ps, Juango.path("reorder/<str:pk>/", v(viewset_reorder_view); name = "reorder"))
     T = vs.model
     if previewable_model(T)
         push!(ps, Juango.path("preview/", v(viewset_preview_view); name = "preview_on_add"),

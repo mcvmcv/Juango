@@ -2,7 +2,7 @@
 # own tests ported: wagtail/snippets/tests/test_create_view.py, test_edit_view.py, test_copy_view.py,
 # test_delete_view.py and test_bulk_actions/test_bulk_delete.py. Wagtail's test classes are the testsets, their test
 # methods comments. Left out, each noted where it would be: Wagtail's markup (Stimulus controllers, side panels, dialogs), autosave (`_w_hydrate_create_view`, outdated and overwritten revisions over JSON: in cms_autosave.jl), tags, locales (in cms_translations_snippets.jl),
-# the action menu hooks. (test_usage.py is in cms_references.jl.) JuangoCMS has no freeze_time: timestamps are checked to fall in the request.
+# the action menu hooks (in cms_viewset_features.jl). (test_usage.py is in cms_references.jl.) JuangoCMS has no freeze_time: timestamps are checked to fall in the request.
 # julia --project=test lib/JuangoCMS/test/cms_snippets_views.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))
@@ -322,7 +322,7 @@ end
         @test r.status == 200 && sn_json(r)["success"] == true
         r = with_hook(() -> post(c, edit, data; headers = SN_JSON), "after_edit_snippet", (req, inst) -> Juango.JsonResponse(Dict("status" => "purple")))
         @test sn_json(r) == Dict("status" => "purple")
-        # (test_register_snippet_action_menu_item, test_construct_snippet_action_menu: no action menu hooks)
+        # (test_register_snippet_action_menu_item, test_construct_snippet_action_menu: in cms_viewset_features.jl)
         # test_previewable_snippet
         item = create(ST.PreviewableModel; text = "Preview-enabled snippet")
         r = get(c, sn_url(ST.PreviewableModel, "edit", item))

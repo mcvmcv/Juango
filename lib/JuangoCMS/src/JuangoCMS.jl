@@ -126,6 +126,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     preview_context, object_revisions, latest_str, register_viewset!, viewset_url, viewset_url_name, register_snippet,
     snippet_models, is_snippet_model, snippet_viewset, SnippetViewSet, create_snippet_permissions!, AdminSnippetChooser,
     SnippetChooserBlock, ListingButton, ButtonWithDropdown, BulkAction, BulkActionView, bulk_actions_for_model, page_filter_search,
+    ModelViewSetGroup, register_viewset_group!, register_permission_policy, permission_policy_for, ActionMenuItem,
     # form pages (forms/*.jl, the "cmsforms" app: Wagtail's wagtail.contrib.forms)
     AbstractFormField, AbstractFormSubmission, FormSubmission, AbstractForm, AbstractEmailForm, FORM_FIELD_CHOICES,
     cautious_slugify, safe_snake_case, get_field_clean_name, get_data, default_get_data, get_form_fields, get_data_fields,
@@ -221,6 +222,7 @@ include("redirects/imports.jl")
 include("redirects/admin.jl")
 include("redirects/app.jl")
 include("admin/viewsets.jl")
+include("admin/viewset_features.jl")
 include("admin/snippets.jl")
 include("reference_index.jl")
 # the reference index (reference_index.jl: Wagtail's wagtail.models.reference_index)
