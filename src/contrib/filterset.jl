@@ -163,7 +163,7 @@ function filter_form_fields(fs::FilterSet, name::Symbol, f::Filter)
         ch = f.choices !== nothing ? f.choices : mf !== nothing && mf.choices !== nothing ? field_choices(mf) :
              throw(ArgumentError("FilterSet: filter $name needs choices (its model field has none)"))
         pairs_ = Pair{Any,Any}[string(c.first) => c.second for c in normchoices(ch)]
-        return [name => (k === :choice ? TypedChoiceField(pairs_; blank = true, empty_value = nothing, verbose_name = lbl) :
+        return [name => (k === :choice ? TypedChoiceField(pairs_; blank = true, include_blank = true, empty_value = nothing, verbose_name = lbl) :
                          MultipleChoiceField(pairs_; blank = true, verbose_name = lbl))]
     elseif k in (:modelchoice, :modelmultichoice)
         qs = f.queryset isa Function ? f.queryset(fs.request) : f.queryset

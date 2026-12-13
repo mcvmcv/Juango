@@ -229,7 +229,9 @@ A choice from `choices` (`"value" => "label"` pairs or tuples, groups as `"Group
 them); the value is the chosen value.
 """
 function ChoiceBlock(choices = Any[]; required = true, help_text = nothing, validators = (), widget = nothing, kw...)
-    f = Juango.ChoiceField(choice_pairs(choices); form_kw(required, help_text, validators)...)
+    # (an empty first choice unless it's required with a default, as Wagtail's ChoiceBlock._get_callable_choices)
+    f = Juango.ChoiceField(choice_pairs(choices); include_blank = !(required && get(kw, :default, nothing) !== nothing),
+                           form_kw(required, help_text, validators)...)
     widget === nothing || (f.widget = widget)
     field_block(:choice, f, (; required, help_text, choices, kw...))
 end

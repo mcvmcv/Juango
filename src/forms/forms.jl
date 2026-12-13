@@ -105,16 +105,32 @@ Base.@nospecializeinfer ModelMultipleChoiceField(@nospecialize(qs); to_field_nam
                                                        label_from_instance), kw...)
 
 """
-    TypedChoiceField(choices; coerce = identity, empty_value = "", kw...)
+    TypedChoiceField(choices; coerce = identity, empty_value = "", include_blank = false, kw...)
     TypedMultipleChoiceField(choices; coerce = identity, kw...)
     MultipleChoiceField(choices; kw...)
 
 Choices whose cleaned value is converted with `coerce` (`TypedChoiceField(["1" => "One"]; coerce = x -> parse(Int, x))`),
-and the multiple-select versions.
+and the multiple-select versions. As Django's, a choice field shows only its `choices`, required or not (#434);
+`include_blank = true` puts `"" => get_blank_choice_label()` first unless the choices have an empty one (what Django's
+model fields do with `get_choices(include_blank = true)`).
 """
-TypedChoiceField(choices; coerce = identity, empty_value = "", any_value::Bool = false, kw...) =
-    Field(:typedchoice; choices = choices, related = any_value ? (coerce = coerce, empty_value = empty_value, any_value = true) :
-                                                                 (coerce = coerce, empty_value = empty_value), kw...)
+TypedChoiceField(choices; coerce = identity, empty_value = "", any_value::Bool = false, include_blank::Bool = false, kw...) =
+    Field(:typedchoice; choices = choices,
+          related = any_value ? (coerce = coerce, empty_value = empty_value, any_value = true) :
+                    include_blank ? (coerce = coerce, empty_value = empty_value, include_blank = true) :
+                                    (coerce = coerce, empty_value = empty_value), kw...)
+"""
+Whether a single select gets an empty first choice of its own: a foreign key's, a ModelChoiceField's with an
+`empty_label`, a choice field's with `include_blank`, a model field's with `blank = true` (Django's `include_blank`).
+A plain ChoiceField has none (#434); NullBooleanField's "unknown" is its empty choice.
+"""
+function auto_blank_choice(fld::Field)
+    k = fld.kind
+    k === :fk && return true
+    k === :modelchoice && return fld.related.empty_label !== nothing
+    k === :typedchoice && return fld.related isa NamedTuple && get(fld.related, :include_blank, false) === true
+    !(k in MULTI_KINDS) && fld.blank
+end
 TypedMultipleChoiceField(choices; coerce = identity, kw...) = Field(:multichoice; choices = choices, related = (coerce = coerce,), kw...)
 MultipleChoiceField(choices; kw...) = TypedMultipleChoiceField(choices; kw...)
 """
@@ -1526,14 +1542,14 @@ function input_html(bf::BoundField)
         # a required select without an empty first choice has no `required` (Django's Select.use_required_attribute):
         # its first choice is always selected
         firsts = [k for (_, opts) in groups for (k, _) in opts]
-        !(fld.blank || fld.kind === :fk) && (isempty(firsts) || string(firsts[1]) != "") && (attrs = replace(attrs, " required" => ""; count = 1))
+        !auto_blank_choice(fld) && (isempty(firsts) || string(firsts[1]) != "") && (attrs = replace(attrs, " required" => ""; count = 1))
         # NullBooleanField: unknown is its empty choice, and yes and no are read as Django's NullBooleanSelect reads them
         nb = fld.kind === :typedchoice && fld.related isa NamedTuple && haskey(fld.related, :any_value)
         nb && (val = val === true || val in ("True", "true", "2") ? "true" : val === false || val in ("False", "false", "3") ? "false" : "unknown")
         print(io, "<select$attrs>")
         # (selected when there's no value, as Django's; not when the choices have an empty one of their own, as Django's
         # include_blank)
-        (fld.blank || fld.kind === :fk) && !nb && !any(k -> string(k) == "", firsts) &&
+        auto_blank_choice(fld) && !nb && !any(k -> string(k) == "", firsts) &&
             print(io, "<option value=\"\"", val === nothing || val == "" ? " selected" : "", ">", escape_html(get_blank_choice_label()), "</option>")
         for (glabel, opts) in groups
             glabel === nothing || print(io, "<optgroup label=\"", escape_html(string(glabel)), "\">")
@@ -1676,7 +1692,7 @@ end
 function subwidgets(bf::BoundField)
     fld = bf.field
     opts = choice_options(fld)
-    if !is_multiple_choice(fld) && fld.blank && fld.kind !== :bool && !any(o -> isempty(o.first), opts)
+    if !is_multiple_choice(fld) && fld.blank && fld.kind !== :bool && auto_blank_choice(fld) && !any(o -> isempty(o.first), opts)
         el = fld.kind === :modelchoice ? empty_choice_label(fld.related) : get_blank_choice_label()
         opts = vcat(Pair{String,Any}["" => el], opts)
     end

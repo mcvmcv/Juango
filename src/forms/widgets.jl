@@ -670,8 +670,7 @@ function field_widget_choices(fld::Field)
         g === nothing ? append!(cs, ps) : push!(cs, g => Any[p for p in ps])
     end
     has_blank = any(c -> c.first == "" || c.first === nothing, cs)
-    fld.blank && !(k in MULTI_KINDS) && !has_blank && !(fld.kind === :typedchoice && fld.related isa NamedTuple && haskey(fld.related, :any_value)) &&
-        pushfirst!(cs, "" => get_blank_choice_label())
+    auto_blank_choice(fld) && !has_blank && pushfirst!(cs, "" => get_blank_choice_label())
     cs
 end
 

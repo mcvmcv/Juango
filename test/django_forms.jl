@@ -817,6 +817,12 @@ end
     @test html_eq(w(f[:language]), "<select class=\"foo\" name=\"language\"><option value=\"P\">Python</option><option value=\"J\">Java</option></select>")
     f = fw(; lang = ChoiceField(), auto_id = false)
     @test html_eq(w(f[:language]), "<select name=\"language\"></select>")
+    # #434: a ChoiceField that isn't required has no empty choice of its own either (only its choices); include_blank adds one
+    f = fw(; lang = ChoiceField([("P", "Python"), ("J", "Java")]; required = false), auto_id = false)
+    @test html_eq(w(f[:language]), "<select name=\"language\"><option value=\"P\">Python</option><option value=\"J\">Java</option></select>")
+    @test length(collect(f[:language])) == 2
+    f = fw(; lang = TypedChoiceField([("P", "Python"), ("J", "Java")]; required = false, include_blank = true), auto_id = false)
+    @test html_eq(w(f[:language]), "<select name=\"language\"><option value=\"\" selected>$(Juango.get_blank_choice_label())</option><option value=\"P\">Python</option><option value=\"J\">Java</option></select>")
 
     # radios: a div of labelled inputs; the group's label points at none of them, and as_div makes it a fieldset
     radio_lang = ChoiceField([("P", "Python"), ("J", "Java")]; widget = :radio)
