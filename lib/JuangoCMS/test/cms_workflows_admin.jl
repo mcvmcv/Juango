@@ -1528,7 +1528,12 @@ end
         @test "tests/simple_page.html" in r.templates || any(n -> endswith(n, "simple_page.html"), r.templates)
         @test occursin("Not-so-simple object", wf_html(r))
     end
-    # test_preview_workflow_show_edit_link_in_userbar: (no userbar in the preview yet)
+    # test_preview_workflow_show_edit_link_in_userbar
+    block() do t
+        r = get(t.c, preview_url(t, current_workflow_task(wf_reload(t.object)).id))
+        @test occursin("Edit this page", text(r))
+        @test occursin(wf_url("edit"; page_id = t.object.id), text(r))
+    end
     # test_preview_workflow_by_submitter
     block() do t
         wf_login!(t.c, t.submitter)

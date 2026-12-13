@@ -880,7 +880,13 @@ end
         @test "tests/previewable_model.html" in r.templates
         @test occursin("Not-so-simple object (Default Preview)", text(r))
     end
-    # test_preview_workflow_show_edit_link_in_userbar: (an expected failure in Wagtail: no edit link on snippet previews)
+    # test_preview_workflow_show_edit_link_in_userbar (an expected failure in Wagtail, which has no edit link on snippet
+    # previews yet: JuangoCMS's userbar has one, "Edit this <model>")
+    block() do t
+        r = get(t.c, preview_url(t, current_workflow_task(wf_reload(t.object)).id))
+        @test occursin("Edit this $(t.model_name)", text(r))
+        @test occursin(al_sw_obj_url(t, "edit"), text(r))
+    end
     # test_preview_workflow_by_submitter
     block() do t
         al_sw_login!(t.c, t.submitter)

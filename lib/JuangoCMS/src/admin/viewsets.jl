@@ -1066,6 +1066,7 @@ function viewset_revisions_view(vs::ModelViewSet, req::Request; pk, revision_id)
     obj = viewset_object(vs, req, pk)
     require_vs_permission(vs, req, "change", "publish")
     o = revision_object(object_revision(obj, revision_id))
+    userbar_preview_object!(req, obj)                     # (userbar.jl: the userbar's edit link)
     serve_object_preview(o, req, preview_mode_of(req, o))
 end
 

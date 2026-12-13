@@ -488,6 +488,7 @@ function viewset_workflow_preview_view(vs::ModelViewSet, req::Request; pk, task_
     isempty(get_actions(task, obj, req.user)) && throw(Juango.PermissionDenied())
     # (a snippet's preview: its preview template in its default mode, as Wagtail's PreviewRevision)
     o = revision_object(ts.revision)
+    userbar_preview_object!(req, obj)                     # (userbar.jl: the userbar's edit link)
     serve_object_preview(o, req, get(req.GET, "mode", default_preview_mode(o)))
 end
 "A snippet's workflow history (Wagtail's WorkflowHistoryView): its workflow states, the latest first."

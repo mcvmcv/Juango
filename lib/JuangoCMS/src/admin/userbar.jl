@@ -27,6 +27,21 @@ struct UserbarAddPageItem <: UserbarItem
     page::Any
 end
 
+"""
+The link to edit the object a snippet's preview shows (a revision's, a workflow task's): Wagtail's EditPageItem for an
+object that isn't a page (Wagtail has none yet: its test_preview_workflow_show_edit_link_in_userbar is an expected failure).
+"""
+struct UserbarEditObjectItem <: UserbarItem
+    object::Any
+    url::String
+end
+"Mark a request as a preview of `obj` for the userbar (its edit link, when the user may edit it)."
+function userbar_preview_object!(req, @nospecialize(obj))
+    url = admin_edit_url(obj, req.user)
+    url === nothing || (req.meta[:cms_preview_object] = UserbarEditObjectItem(obj, url))
+    nothing
+end
+
 "The userbar's links' origin (Wagtail's): `//host` of the request, else `WAGTAILADMIN_BASE_URL`, else nothing (relative links)."
 function userbar_origin(req)
     if req !== nothing
@@ -64,6 +79,10 @@ function render_userbar_item(item::UserbarEditPageItem, req)
     can_edit(page_permissions(item.page, userbar_user(req))) || return ""
     userbar_link(req, admin_url("edit"; page_id = item.page.id), gettext("Edit this page"))
 end
+function render_userbar_item(item::UserbarEditObjectItem, req)
+    is_preview(req) && userbar_is_editing(req) && return ""
+    userbar_link(req, item.url, fmt("Edit this %(model_name)s", (; model_name = string(modelmeta(typeof(item.object)).verbose_name))))
+end
 function render_userbar_item(item::UserbarAddPageItem, req)
     item.page.id === nothing && return ""
     can_add_subpage(page_permissions(specific(item.page), userbar_user(req))) || return ""
@@ -90,7 +109,8 @@ function userbar_items(req, @nospecialize(page))
             append!(items, Any[UserbarAdminItem(), UserbarExplorePageItem(page), UserbarEditPageItem(page), UserbarAddPageItem(page), ContentCheckerItem()])
         end
     else
-        append!(items, Any[UserbarAdminItem(), ContentCheckerItem()])
+        edit = req === nothing ? nothing : get(req.meta, :cms_preview_object, nothing)        # (a snippet's preview)
+        append!(items, edit === nothing ? Any[UserbarAdminItem(), ContentCheckerItem()] : Any[UserbarAdminItem(), edit, ContentCheckerItem()])
     end
     for f in get_hooks("construct_wagtail_userbar")
         f(req, items, page)

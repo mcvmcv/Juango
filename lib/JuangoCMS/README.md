@@ -1068,7 +1068,8 @@ revision, and releases the session (`cmsadmin:editing_sessions_release`) on leav
 deleted when an editor opens. (The pinging script isn't shipped: the server side and the module's markup are.)
 
 `{% wagtailuserbar %}` (in `cms_tags` or `wagtailuserbar`) in a page's template gives editors (`cms.access_admin`) a menu
-of links to the editor, and on a page to it in the explorer, to edit it and to add a child page, as each may; the hook
+of links to the editor, and on a page to it in the explorer, to edit it and to add a child page, as each may (on a
+snippet's revision or workflow preview, "Edit this <model>": Wagtail has none yet); the hook
 `construct_wagtail_userbar` gets `(request, items, page)` (items are `UserbarItem`s with a `render_userbar_item(item,
 request)` method, or HTML). Its last item is the content checker's "Checks" (Wagtail's `ContentCheckerItem`, the only
 item in the preview panel): its Axe configuration as JSON in `<script id="checker-axe-configuration">`; change it with
