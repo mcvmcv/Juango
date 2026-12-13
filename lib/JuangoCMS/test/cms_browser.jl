@@ -34,7 +34,8 @@ redirect_stdout(devnull) do
 end
 
 @testset "cms editor in a browser" begin
-    cms_block(; DEBUG = true) do
+    # (autosave off: the checks below are of what the Save button saved, not of the edits after it)
+    cms_block(; DEBUG = true, WAGTAIL_AUTOSAVE_INTERVAL = 0) do
         c = Client()
         cms_login(c)
         key = getfield(c, :cookies)[settings.SESSION_COOKIE_NAME]
