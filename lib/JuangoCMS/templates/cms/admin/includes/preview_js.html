@@ -1,0 +1,80 @@
+{# The preview panel's script (Wagtail's w-preview controller): the form's data sent to the preview URL as it changes (after WAGTAIL_AUTO_UPDATE_PREVIEW_INTERVAL ms; 0: the refresh button), the iframe reloaded, its mode and size chosen #}
+<script>
+(function () {
+  if (window.cmsPreviewReady) return;
+  window.cmsPreviewReady = true;
+  function panel() { return document.querySelector("[data-controller~='w-preview']"); }
+  function form() { return document.querySelector("form[data-edit-form]"); }
+  function isOpen() { var p = document.querySelector("[data-side-panel='preview']"); return p && !p.hidden; }
+  function mode(ctl) {
+    var s = ctl.querySelector("[data-w-preview-target='mode']");
+    return s ? s.value : new URL(ctl.querySelector("[data-w-preview-target='newTab']").href, location.href).searchParams.get("mode") || "";
+  }
+  function previewPage(ctl) { return ctl.dataset.wPreviewUrlValue + "?mode=" + encodeURIComponent(mode(ctl)) + "&in_preview_panel=true"; }
+  function send(ctl) {
+    var f = form();
+    if (!f || !ctl) return Promise.resolve(null);
+    f.querySelectorAll(".richtext-editor").forEach(function (ed) { ed.querySelector(".rt-source").value = ed.querySelector(".rt-content").innerHTML; });
+    var sp = ctl.querySelector("[data-w-preview-target='spinner']");
+    if (sp) sp.hidden = false;
+    return fetch(ctl.dataset.wPreviewUrlValue, {method: "POST", body: new FormData(f), credentials: "same-origin"})
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (sp) sp.hidden = true;
+        var banner = ctl.querySelector("#w-preview-error-banner");
+        if (banner) banner.hidden = d.is_valid;
+        return d;
+      });
+  }
+  function refresh() {
+    var ctl = panel();
+    send(ctl).then(function (d) { if (d && d.is_available) ctl.querySelector("#w-preview-iframe").src = previewPage(ctl); });
+  }
+  function size(ctl) {
+    if (!ctl) return;
+    var r = ctl.querySelector("[data-w-preview-target='size']:checked"), fr = ctl.querySelector("#w-preview-iframe");
+    if (r && fr) fr.style.width = r.dataset.deviceWidth + "px";
+  }
+  var timer = null;
+  function schedule() {
+    var ctl = panel();
+    if (!ctl || !isOpen()) return;
+    var interval = parseInt(ctl.dataset.wPreviewAutoUpdateIntervalValue || "0", 10);
+    if (!(interval > 0)) return;
+    clearTimeout(timer);
+    timer = setTimeout(refresh, interval);
+  }
+  document.addEventListener("click", function (e) {
+    if (!e.target.closest) return;
+    var t = e.target.closest("[data-side-panel-toggle='preview']");
+    if (t) {
+      var p = document.querySelector("[data-side-panel='preview']");
+      p.hidden = !p.hidden;
+      t.setAttribute("aria-expanded", p.hidden ? "false" : "true");
+      if (!p.hidden) { size(panel()); refresh(); }
+      return;
+    }
+    if (e.target.closest("[data-w-preview-target='refresh']")) { refresh(); return; }
+    var a = e.target.closest("[data-w-preview-target='newTab']");
+    if (a) {
+      e.preventDefault();
+      var ctl = panel(), w = window.open("", "_blank");
+      send(ctl).then(function (d) {
+        if (d && d.is_available) w.location = ctl.dataset.wPreviewUrlValue + "?mode=" + encodeURIComponent(mode(ctl)); else w.close();
+      });
+    }
+  });
+  document.addEventListener("change", function (e) {
+    var ctl = panel();
+    if (ctl && ctl.contains(e.target)) {
+      if (e.target.matches("[data-w-preview-target='mode']")) {
+        ctl.querySelector("[data-w-preview-target='newTab']").href = ctl.dataset.wPreviewUrlValue + "?mode=" + encodeURIComponent(e.target.value);
+        ctl.querySelector("#w-preview-iframe").src = previewPage(ctl);
+      } else if (e.target.matches("[data-w-preview-target='size']")) size(ctl);
+      return;
+    }
+    if (form() && form().contains(e.target)) schedule();
+  });
+  document.addEventListener("input", function (e) { if (form() && form().contains(e.target)) schedule(); });
+})();
+</script>

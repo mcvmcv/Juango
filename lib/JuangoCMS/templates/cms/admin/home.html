@@ -1,5 +1,6 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
+{{ site_summary }}
 <p>Welcome to the JuangoCMS editor, {% firstof user.first_name user.username %}.</p>
 {% if root_page %}<p><a class="button" href="{{ explorer_root_url }}">Browse pages</a> ({{ pages_count }} page{{ pages_count|pluralize }} you can edit)</p>{% endif %}
 {% if locked_pages %}

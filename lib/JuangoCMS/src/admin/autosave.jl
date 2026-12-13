@@ -107,7 +107,7 @@ function render_page_partials(req, real; nxt = nothing)
     page = latest_revision_as_object(real)
     form = page_form(T; instance = page, parent_page = parent)
     panels = Any[Dict{String,Any}("name" => "status", "template" => "cms/admin/pages/side_panel_status.html")]
-    hydrating(req) && push!(panels, Dict{String,Any}("name" => "preview", "template" => "cms/admin/includes/preview_panel.html"))
+    hydrating(req) && is_previewable(real) && push!(panels, Dict{String,Any}("name" => "preview", "template" => "cms/admin/includes/preview_panel.html"))
     render_edit_form(req, "includes/edit_partials.html", form, T, page, parent; nxt, locked_for_user = page_locked(perms),
                      side_panels = panels, header_buttons_template = "cms/admin/pages/header_buttons.html",
                      history_url = admin_url("history"; page_id = real.id), hydrate_create_view = hydrating(req),

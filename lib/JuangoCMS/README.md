@@ -791,6 +791,20 @@ instead of adding one; a save whose `loaded_revision_id`/`loaded_revision_create
 is refused ("Saving will overwrite a newer version."). A create view that autosaved gets the new object's edit URL and
 a `hydrate_url` (`?_w_hydrate_create_view=1`), the edit view's parts it doesn't have yet.
 
+The editors' preview panel (the "Preview" toggle, `mod+p`) shows the page or snippet as the site would, in an iframe
+updated a moment after each change (`WAGTAIL_AUTO_UPDATE_PREVIEW_INTERVAL` milliseconds, 500 by default; 0: a refresh
+button instead), in each of its `preview_modes(obj)` (a page type's `page_preview_template(page, req, mode)` picks the
+template; `default_preview_mode`) and `preview_sizes(obj)` (Wagtail's mobile, tablet and desktop; `default_preview_size`).
+A type whose `preview_modes` is empty has no preview. The preview views take the form's data by POST
+(`{"is_valid", "is_available"}`; a page without a title or slug previews with placeholders), show it by GET (`?mode=`)
+and forget it by DELETE; the data is kept in the session.
+
+`{% wagtailuserbar %}` (in `cms_tags` or `wagtailuserbar`) in a page's template gives editors (`cms.access_admin`) a menu
+of links to the editor, and on a page to it in the explorer, to edit it and to add a child page, as each may; the hook
+`construct_wagtail_userbar` gets `(request, items, page)` (items are `UserbarItem`s with a `render_userbar_item(item,
+request)` method, or HTML). The dashboard starts with a summary of the pages, images and documents the user may work
+with; `construct_homepage_summary_items` gets `(request, items)` (`SummaryItem`s with `render_summary_item(item)`, or HTML).
+
 ### Images in the editor
 
 The editor's "Images" page (`reverse_url("cmsadmin:images_index")`) lists the image library as a grid or a list,

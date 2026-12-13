@@ -653,9 +653,9 @@ function viewset_form_context(vs::ModelViewSet, req, form, obj; creating::Bool, 
      multipart = form_has_files(form), model_name = viewset_model_name(vs), header_icon = vs.icon, icon = vs.icon,
      draftstate_enabled = is_draftstate_model(T), revision_enabled = is_revision_model(T), locking_enabled = is_lockable_model(T),
      can_publish = is_draftstate_model(T) && vs_can(vs, req, "publish"), lock = lock_, locked_for_user = lock_ !== nothing && lock_.locked,
-     lock_message = lock_ === nothing || lock_.message === nothing ? nothing : SafeString(lock_.message), preview_enabled = preview,
-     preview_url = preview ? (creating ? viewset_url(vs, "preview_on_add") : viewset_url(vs, "preview_on_edit", obj)) : nothing,
-     preview_modes = preview ? [Dict("name" => n, "label" => l) for (n, l) in preview_modes(obj)] : Any[],
+     lock_message = lock_ === nothing || lock_.message === nothing ? nothing : SafeString(lock_.message),
+     (preview ? preview_panel_context(obj, creating ? viewset_url(vs, "preview_on_add") : viewset_url(vs, "preview_on_edit", obj)) :
+                (; preview_enabled = false, preview_url = nothing, preview_modes = Any[]))...,                     # (previews.jl)
      locale_selector = viewset_locale_selector(vs, obj; creating = creating),          # (i18n.jl)
      action_url = creating ? viewset_url(vs, "add") * viewset_locale_query(vs, obj) : get(Dict{Symbol,Any}(kw), :revision, nothing) !== nothing ? req.path :   # (a revert posts to itself)
                   viewset_url(vs, "edit", obj), breadcrumbs = viewset_breadcrumbs(vs, creating ?
@@ -973,6 +973,7 @@ function viewset_preview_view(vs::ModelViewSet, req::Request; pk = nothing)
     live_obj = pk === nothing ? nothing : viewset_object(vs, req, pk)
     require_vs_permission(vs, req, pk === nothing ? "add" : "change")
     key = preview_session_key(vs, live_obj === nothing ? nothing : Juango.Admin.admin_pk(live_obj))
+    req.method == "DELETE" && return clear_preview_data(req, key)                  # (previews.jl)
     base() = live_obj === nothing ? T() : is_revision_model(T) ? latest_revision_as_object(live_obj) : live_obj
     if req.method == "POST"
         form = viewset_form(vs; data = req.POST, files = req.FILES, instance = base(), deferred = true)

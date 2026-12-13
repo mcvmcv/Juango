@@ -78,6 +78,19 @@ previewable_model(@nospecialize(T)) = T isa Type && T <: Model && any(is_preview
 preview_modes(@nospecialize(obj)) = Tuple{String,String}[("", gettext("Default"))]
 "`default_preview_mode(obj)`: the mode a preview starts in (the first)."
 default_preview_mode(@nospecialize(obj)) = (ms = preview_modes(obj); isempty(ms) ? "" : first(first(ms)))
+"The preview sizes an object offers by default (Wagtail's DEFAULT_PREVIEW_SIZES): mobile, tablet and desktop."
+default_preview_sizes() = [Dict{String,Any}("name" => "mobile", "icon" => "mobile-alt", "device_width" => 375, "label" => gettext("Preview in mobile size")),
+                           Dict{String,Any}("name" => "tablet", "icon" => "tablet-alt", "device_width" => 768, "label" => gettext("Preview in tablet size")),
+                           Dict{String,Any}("name" => "desktop", "icon" => "desktop", "device_width" => 1280, "label" => gettext("Preview in desktop size"))]
+"`preview_sizes(obj)`: the preview panel's sizes, dicts of `name`, `icon`, `device_width` and `label` (Wagtail's)."
+preview_sizes(@nospecialize(obj)) = default_preview_sizes()
+"`default_preview_size(obj)`: the size the preview panel starts with (the first's name)."
+default_preview_size(@nospecialize(obj)) = (ss = preview_sizes(obj); isempty(ss) ? "" : string(first(ss)["name"]))
+"""
+`page_preview_template(page, req, mode)`: the template a page's preview in `mode` renders with its context (Wagtail's
+`get_preview_template`); `nothing` (the default) serves the page as the site would (`serve`).
+"""
+page_preview_template(@nospecialize(page), req, mode) = nothing
 "`is_previewable(obj)`: the object has preview modes (Wagtail's `is_previewable`)."
 is_previewable(@nospecialize(obj)) = !isempty(preview_modes(obj))
 "`preview_template(obj, req, mode)`: the template its preview renders (define it for a previewable model)."

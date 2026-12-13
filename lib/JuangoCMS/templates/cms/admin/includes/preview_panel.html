@@ -1,1 +1,17 @@
-<button type="button" class="button button-secondary" id="preview-button" data-w-preview-url-value="{{ preview_url }}">Preview</button>
+{# The preview side panel (Wagtail's shared/side_panels/preview.html): the object as the site would show it, in an iframe, updated as the form changes (includes/preview_js.html) #}
+<div class="w-preview" data-controller="w-preview" data-w-preview-auto-update-interval-value="{{ auto_update_interval }}" data-w-preview-url-value="{{ preview_url }}">
+  <div class="w-preview__sizes">
+    {% for size in preview_sizes %}<label class="w-preview__size-button"><input type="radio" class="w-preview__proxy" name="preview-size" value="{{ size.name }}" data-w-preview-target="size" aria-label="{{ size.label }}" data-device-width="{{ size.device_width }}"{% if size.name == default_preview_size %} checked{% endif %}>{{ size.name }}</label>
+    {% endfor %}<a href="{{ preview_url }}?mode={{ default_preview_mode|urlencode }}" target="_blank" rel="noreferrer" class="w-preview__size-button" data-w-preview-target="newTab" aria-label="Preview in new tab">New tab</a>
+  </div>
+  {% if auto_update_interval %}<div class="w-preview__spinner" data-w-preview-target="spinner" hidden><svg class="icon icon-spinner default" aria-hidden="true"></svg><span class="w-sr-only">Loading</span></div>
+  {% else %}<button type="button" class="button button-small button-secondary w-preview__refresh-button" data-controller="w-progress" data-w-preview-target="refresh"><em class="w-sr-only" data-w-progress-target="label">Refresh</em></button>{% endif %}
+  <div class="w-preview__area">
+    <div class="w-preview__controls{% if has_multiple_modes %} w-preview__controls--multiple{% endif %}">
+      <div id="w-preview-error-banner" class="w-preview__error-banner" hidden><h3 class="w-preview__error-title">Preview is out of date</h3><p class="w-preview__error-details">Correct the validation errors to resume preview (saving will highlight errors)</p></div>
+      {% if has_multiple_modes %}<label for="id_preview_mode">Preview mode</label>
+      <select id="id_preview_mode" name="preview_mode" class="w-preview__mode-select" data-w-preview-target="mode">{% for m in preview_modes %}<option value="{{ m.name }}"{% if m.name == default_preview_mode %} selected{% endif %}>{{ m.label }}</option>{% endfor %}</select>{% endif %}
+    </div>
+    <div class="w-preview__wrapper"><iframe id="w-preview-iframe" title="Preview" class="w-preview__iframe" data-w-preview-target="iframe" aria-describedby="w-preview-error-banner"></iframe></div>
+  </div>
+</div><!-- /w-preview -->

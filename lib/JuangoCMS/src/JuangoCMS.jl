@@ -121,7 +121,8 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     sites_user_has_any_permission_for, SettingMenuItem, setting_edit_handler, cp_cms_settings, panel_for_user,
     # revisions, drafts, locking and previews for any model (mixins.jl); snippets and the generic model admin (admin/viewsets.jl, admin/snippets.jl)
     RevisionMixin, DraftStateMixin, LockableMixin, LockableRevisionMixin, LockableDraftStateMixin, is_revision_model,
-    is_draftstate_model, is_lockable_model, is_previewable_model, preview_modes, default_preview_mode, preview_template,
+    is_draftstate_model, is_lockable_model, UserbarItem, render_userbar_item, SummaryItem, render_summary_item, summary_item_order,
+    is_previewable_model, preview_modes, default_preview_mode, preview_template, preview_sizes, default_preview_size, page_preview_template,
     preview_context, object_revisions, latest_str, register_viewset!, viewset_url, viewset_url_name, register_snippet,
     snippet_models, is_snippet_model, snippet_viewset, SnippetViewSet, create_snippet_permissions!, AdminSnippetChooser,
     SnippetChooserBlock, ListingButton, ButtonWithDropdown, BulkAction, BulkActionView, bulk_actions_for_model, page_filter_search,
@@ -225,6 +226,9 @@ export AdminURLFinder, ModelAdminURLFinder, PageAdminURLFinder, NullAdminURLFind
 export Menu, MenuItem, SubmenuMenuItem, AdminOnlyMenuItem, menu_items_for_request
 include("admin/bulk_actions.jl")
 include("admin/autosave.jl")
+include("admin/previews.jl")
+include("admin/userbar.jl")
+include("admin/site_summary.jl")
 include("admin/compare.jl")
 include("admin/history.jl")
 include("admin/workflows.jl")
@@ -353,6 +357,7 @@ function cms_tag_library()
     Juango.simple_tag!(pageurl_tag, lib, "pageurl"; takes_context = true)
     Juango.simple_tag!(fullpageurl_tag, lib, "fullpageurl"; takes_context = true)
     Juango.simple_tag!(slugurl_tag, lib, "slugurl"; takes_context = true)
+    Juango.simple_tag!(wagtailuserbar_tag, lib, "wagtailuserbar"; takes_context = true)     # (admin/userbar.jl)
     Juango.tag!(lib, "include_block", parse_include_block)
     filter!(lib, "richtext", richtext_filter; is_safe = true)
     lib
@@ -380,6 +385,7 @@ function __init__()
     init_simple_translation!()
     init_bulk_actions!()                                                  # (admin/bulk_actions.jl)
     cms_tag_library()
+    cms_userbar_tag_library()
     cms_image_tag_library()
     cms_settings_tag_library()
     nothing

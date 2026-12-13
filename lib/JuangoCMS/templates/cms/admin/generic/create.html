@@ -1,8 +1,9 @@
 {% extends "cms/admin/base.html" %}
 {# (the side panel toggle and the status panel an autosave's hydration fills in, as the edit view's) #}
-{% block header_actions %}<span data-side-panel-toggle></span>{% endblock %}
+{% block header_actions %}<span data-side-panel-toggle></span>{% include "cms/admin/includes/preview_toggle.html" %}{% endblock %}
 {% block content %}
 <div class="side-panel status-panel" data-side-panel="status">{% if draftstate_enabled %}{% if has_schedule %}<p>No publishing schedule set</p>{% endif %}{% endif %}</div>
 {% if locale_selector %}<div class="side-panel">{% include "cms/admin/includes/locale_selector.html" %}</div>{% endif %}
 {% include "cms/admin/generic/form.html" %}
+{% include "cms/admin/includes/preview_side_panel.html" %}
 {% endblock %}

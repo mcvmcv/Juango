@@ -405,6 +405,7 @@ const FP_PREVIEW_DATA = merge(Dict{String,Any}("title" => "Form page!", "content
             @test template in r.templates
         end
         # test_empty_field_type_does_not_crash_preview
+        delete(c, preview_url)          # (a test of its own in Wagtail: no earlier preview data to show)
         r = post(c, preview_url, merge(FP_PREVIEW_DATA, Dict("form_fields-0-field_type" => "")))
         @test r.status == 200
         @test Juango.JSON.parse(text(r)) == Dict("is_valid" => false, "is_available" => false)

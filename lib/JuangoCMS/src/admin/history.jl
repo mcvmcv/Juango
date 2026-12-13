@@ -191,7 +191,7 @@ function page_history_view(req::Request; page_id)
             compare = (a, b) -> admin_url("revisions_compare"; page_id = page.id, revision_id_a = string(a), revision_id_b = string(b)),
             unschedule = rid -> admin_url("revisions_unschedule"; page_id = page.id, revision_id = rid))
     ctx = history_context(req, page, filter(objects(PageLogEntry); page_id = page.id); commenting = true, urls = urls,
-                          can_unschedule = can_unschedule(perms), revisions = true, draftstate = true, previewable = true)
+                          can_unschedule = can_unschedule(perms), revisions = true, draftstate = true, previewable = is_previewable(page))
     crumbs = breadcrumbs(req, page)
     push!(crumbs, Dict{String,Any}("title" => gettext("History"), "url" => "", "sublabel" => title))
     render_admin(req, "pages/history.html", gettext("History"); page = page, subtitle = title, breadcrumbs = crumbs,

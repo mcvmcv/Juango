@@ -111,6 +111,7 @@ function home_view(req::Request)
                                                                                        "unlock_url" => admin_url("unlock"; page_id = p.id)))
                                     for p in locked],
                  root_page = root, pages_count = count(pages_user_has_any_permission_for(req.user, ["change", "add"])),
+                 site_summary = render_site_summary(req),                                  # (site_summary.jl)
                  workflow_dashboard_panels(req)...)      # (workflows.jl: "Awaiting your review", "Your pages and snippets in a workflow")
 end
 
@@ -256,10 +257,11 @@ function render_edit_form(req, template, form, T, page, parent; nxt = nothing, h
                              admin_url("preview_on_edit"; page_id = page.id)
     latest = creating ? nothing : latest_revision_of(get(objects(Page); id = page.id))      # (autosave.jl: the form's loaded revision)
     render_admin(req, template, title; form = form, page = page, parent_page = parent,
+                 preview_panel_context(page, preview_url)...,                               # (previews.jl)
                  autosave_enabled = autosave_enabled(), autosave_interval = autosave_interval(),
                  loaded_revision_id = latest === nothing ? nothing : latest.id, loaded_revision_created_at = revision_created_at_iso(latest),
                  page_class = T, page_type = verbose_type_name(T), next = nxt, can_publish = can_pub,
-                 panels = SafeString(render_panel(edit_handler(T), form; instance = page)), preview_url = preview_url,
+                 panels = SafeString(render_panel(edit_handler(T), form; instance = page)),
                  has_unsaved_changes = has_unsaved_changes, breadcrumbs = breadcrumbs(req, parent),
                  multipart = form_has_files(form), kw...)
 end
@@ -410,19 +412,34 @@ function pairs_post(ps)
     q
 end
 
-"The editor's preview (Wagtail's PreviewOnCreate/PreviewOnEdit): a POST keeps the form's data and says whether it's valid (JSON); a GET shows the page as it would be."
-function preview_view(req, T, page, parent, key)
-    if req.method == "POST"
-        form = page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent, deferred = true)
-        valid = page_form_valid(form)
-        valid ? (req.session[key] = post_pairs(req.POST)) : delete!(req.session, key)
-        return Juango.JsonResponse(Dict("is_valid" => valid, "is_available" => valid))
+"""
+The editor's preview (Wagtail's PreviewOnCreate/PreviewOnEdit): a POST keeps the form's data when it's valid and says
+whether it is, and whether the last valid data is there to show (JSON; a page without a title or slug gets a placeholder
+one); a GET shows the page as it would be, in `?mode=`; a DELETE forgets the data.
+"""
+function preview_view(req, T, page, parent, key; editing::Bool = false)
+    req.method == "DELETE" && return clear_preview_data(req, key)                  # (previews.jl)
+    function preview_form(q)
+        q = pairs_post(post_pairs(q))
+        isempty(strip(string(get(q, "title", "")))) && (q["title"] = gettext("Placeholder title"))
+        isempty(strip(string(get(q, "slug", "")))) && (q["slug"] = string(uuid4()))
+        page_form(T; data = q, files = req.FILES, instance = page, parent_page = parent, deferred = true)
     end
+    if req.method == "POST"
+        valid = page_form_valid(preview_form(req.POST))
+        valid && (req.session[key] = post_pairs(req.POST))
+        stored = get(req.session, key, nothing)
+        available = valid || (stored !== nothing && page_form_valid(preview_form(pairs_post(stored))))
+        return Juango.JsonResponse(Dict("is_valid" => valid, "is_available" => available))
+    end
+    unavailable() = render(req, ADMIN_TEMPLATES * "pages/preview_error.html", admin_context(req, gettext("Preview not available")))
     data = get(req.session, key, nothing)
-    data === nothing && return render_admin(req, "pages/preview_error.html", gettext("Preview not available"))
-    form = page_form(T; data = pairs_post(data), instance = page, parent_page = parent, deferred = true)
-    page_form_valid(form) || return render_admin(req, "pages/preview_error.html", gettext("Preview not available"))
+    data === nothing && return unavailable()
+    form = preview_form(pairs_post(data))
+    page_form_valid(form) || return unavailable()
     obj = save!(form; commit = false)
+    editing && (req.meta[:cms_is_editing] = true)                                  # (the userbar leaves out "Edit this page")
+    get(req.GET, "in_preview_panel", "") == "true" && (req.meta[:cms_in_preview_panel] = true)
     obj.id === nothing && (obj.path = parent.path * "ZZZZ"; obj.depth = parent.depth + 1; set_url_path!(obj, parent))   # (Wagtail sets url_path too)
     serve_preview(obj, req)
 end
@@ -430,21 +447,22 @@ function preview_on_add_view(req::Request; app, model, parent_page_id)
     parent = admin_page(parent_page_id)
     can_add_subpage(page_permissions(parent, req.user)) || throw(Juango.PermissionDenied())
     T = page_type_of(app, model)
-    preview_view(req, T, T(; owner = req.user), parent, preview_key("add-$app-$model-$(parent.id)"))
+    preview_view(req, T, T(; owner = req.user), parent, preview_key("add-$app-$model-$(parent.id)"); editing = true)
 end
 function preview_on_edit_view(req::Request; page_id)
     real = admin_page(page_id)
     can_edit(page_permissions(real, req.user)) || throw(Juango.PermissionDenied())
-    preview_view(req, typeof(real), latest_revision_as_object(real), specific(get_parent(real)), preview_key(real.id))
+    preview_view(req, typeof(real), latest_revision_as_object(real), specific(get_parent(real)), preview_key(real.id); editing = true)
 end
 
 """
 A page as the site would show it, for the editor (Wagtail's `serve_preview`): its template with its context. `mode` is
 one of the page's `preview_modes` (the request's `?mode=`; a form page's "landing" shows its landing page).
 """
-function serve_preview(page, req, mode = get(req.GET, "mode", ""))
+function serve_preview(page, req, mode = get(req.GET, "mode", default_preview_mode(page)))
     req.meta[:cms_is_preview] = true
-    serve(page, req)
+    t = page_preview_template(page, req, string(mode))
+    t === nothing ? serve(page, req) : TemplateResponse(req, t, get_context(page, req))
 end
 "Whether the request is the editor's preview (Wagtail's `request.is_preview`)."
 is_preview(req) = get(req.meta, :cms_is_preview, false) === true
@@ -481,7 +499,9 @@ function revisions_view_view(req::Request; page_id, revision_id)
     page = admin_page(page_id)
     perms = page_permissions(page, req.user)
     (can_edit(perms) || can_publish(perms)) || throw(Juango.PermissionDenied())
-    serve_preview(revision_object(page_revision(page, revision_id)), req)
+    rev = page_revision(page, revision_id)
+    req.meta[:cms_revision_id] = rev.id                                            # (the userbar: the page's links)
+    serve_preview(revision_object(rev), req)
 end
 revisions_revert_view(req::Request; page_id, revision_id) =
     edit_view(req; page_id = page_id, revision = page_revision(admin_page(page_id), revision_id))

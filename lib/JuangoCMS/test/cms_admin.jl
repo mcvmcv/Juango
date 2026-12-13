@@ -413,9 +413,7 @@ end
         @test r.status == 200 && "tests/simple_page.html" in r.templates
         @test occursin("I&#x27;ve been edited!", body_of(r)) || occursin("I&#39;ve been edited!", body_of(r))
         @test reloaded(child).title == "Hello world!"              # (a preview saves nothing)
-        r = post(c, url, Dict("title" => "", "content" => "Some content", "slug" => "hello-world"))   # test_preview_on_edit_with_valid_then_invalid_data
-        @test Juango.JSON.parse(body_of(r)) == Dict("is_valid" => false, "is_available" => false)
-        @test occursin("Preview not available", body_of(get(c, url)))
+        # (test_preview_on_edit_with_valid_then_invalid_data and the rest of test_preview.py: cms_previews.jl)
         url = aurl("preview_on_add"; app = "cmstests", model = "simplepage", parent_page_id = root.id)   # TestPreview.test_preview_on_create_with_deferred_required_fields
         r = post(c, url, Dict("title" => "New page", "slug" => "new-page", "content" => ""))
         @test Juango.JSON.parse(body_of(r))["is_valid"] === true

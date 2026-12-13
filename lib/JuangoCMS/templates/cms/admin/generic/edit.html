@@ -1,8 +1,9 @@
 {% extends "cms/admin/base.html" %}
-{% block header_actions %}{% include "cms/admin/generic/header_buttons.html" %}{% endblock %}
+{% block header_actions %}{% include "cms/admin/generic/header_buttons.html" %}{% include "cms/admin/includes/preview_toggle.html" %}{% endblock %}
 {% block page_title %}{% if header_subtitle %}{{ header_title_prefix }}<span>{{ header_subtitle }}</span>{% else %}{{ title }}{% endif %}{% endblock %}
 {% block content %}
 <div class="side-panel status-panel" data-side-panel="status">
 {% include "cms/admin/generic/side_panel_status.html" %}</div>
 {% include "cms/admin/generic/form.html" %}
+{% include "cms/admin/includes/preview_side_panel.html" %}
 {% endblock %}
