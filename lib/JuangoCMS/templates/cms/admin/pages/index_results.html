@@ -5,7 +5,8 @@
 <table class="listing{% if can_reorder %} reorderable{% endif %}">
 <thead><tr>
   {% if bulk_actions %}<th class="bulk-actions-filter-checkbox"><span class="visuallyhidden">Select</span></th>{% endif %}
-  <th class="title"><a href="{{ sort_urls.title }}">Title</a>{% if is_searching or is_filtering %}
+  <th class="title"><a href="{{ sort_urls.title }}">Title</a>{% if type_use %}{% if is_searching or is_filtering %}
+    <span class="w-listing-count">{{ result_range }} of {{ result_count }} page{{ result_count|pluralize }}.</span>{% endif %}{% elif is_searching or is_filtering %}
     <span class="w-listing-count">{{ result_range }} of {{ result_count }} page{{ result_count|pluralize }}{% if is_searching_whole_tree %} across entire site.{% else %} in '<span class="w-title-ellipsis">{{ parent_row.title }}</span>'.{% endif %}</span>
     {% if is_searching_whole_tree %}<a href="{{ search_in_parent_url }}">Search in '<span class="w-title-ellipsis">{{ parent_row.title }}</span>'</a>{% else %}<a href="{{ search_all_url }}">Search the whole site</a>{% endif %}{% endif %}</th>
   <th><a href="{{ sort_urls.latest_revision_created_at }}">Updated</a></th>
@@ -24,7 +25,7 @@
       {% if r.can_add %}<a href="{% url 'cmsadmin:add_subpage' parent_page_id=r.id %}">Add child page</a>{% endif %}
       {% if r.can_move %}<a href="{% url 'cmsadmin:move' page_id=r.id %}">Move</a>{% endif %}
       {% if r.can_copy %}<a href="{% if r.copy_url %}{{ r.copy_url }}{% else %}{% url 'cmsadmin:copy' page_id=r.id %}{% endif %}">Copy</a>{% endif %}
-      {% if r.can_delete %}<a href="{% url 'cmsadmin:delete' page_id=r.id %}">Delete</a>{% endif %}
+      {% if r.can_delete %}<a href="{% url 'cmsadmin:delete' page_id=r.id %}{% if listing_next %}?next={{ listing_next|urlencode }}{% endif %}">Delete</a>{% endif %}
       {% if r.can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=r.id %}">Unpublish</a>{% endif %}
       {% for b in r.more_buttons %}<a href="{{ b.url }}"{% if b.classname %} class="{{ b.classname }}"{% endif %}>{% if b.icon_name %}<svg class="icon icon-{{ b.icon_name }}" aria-hidden="true"><use href="#icon-{{ b.icon_name }}"></use></svg>{% endif %}{{ b.label }}</a>{% endfor %}
     </div></td>

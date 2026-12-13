@@ -291,6 +291,7 @@ In the editor:
   model). Its permissions are the models' (`add_workflow`, `change_cmstask`, ...). The task chooser (Wagtail's modal:
   `cmsadmin:workflows_task_chooser`, `_results`, `_create` with `?create_model=app.Model`, and `workflows_task_chosen`)
   searches the active tasks by name and type, 10 a page, and creates one of a chosen type, answering with JSON steps.
+  The workflow form's tasks are chooser widgets that open it (Wagtail's AdminTaskChooser: `task_chooser_html(name, task)`).
 - Reports > Workflows and Workflow tasks list the states the user may see, filtered (`reviewable` "Awaiting my review",
   `workflow`, `task`, `status`, `requested_by`, `created_at_after`/`_before`, `started_at_...`, `finished_at_...`, with
   removable pills), with `_results` views for the listing alone, and download as CSV or XLSX (`?export=csv`).
@@ -484,7 +485,9 @@ the other locales, and deleting or moving a page does the same to its translatio
 aliases. Tests: `test/cms_locales.jl`, `cms_translations.jl`, `cms_translations_admin.jl`,
 `cms_translations_snippets.jl`. Copies for translation are logged (`wagtail.copy_for_translation`: "Copied for
 translation from <title> (<language>)"). `cmsadmin:choose_parent` (`/admin/pages/create/<app>/<model>/`, `?locale=` with
-i18n) asks where to create a page of a type, skipping to the add view when there's only one place the user can
+i18n) asks where to create a page of a type, skipping to the add view when there's only one place the user can; it
+sits under `cmsadmin:type_use` (`/admin/pages/usage/<app>/<model>/`, and `_results`: Wagtail's ContentTypeUseView), which
+lists the pages of the type across the tree, searched, filtered and ordered as the explorer's, with an "Add <type>" button
 (`test/cms_choose_parent.jl`). The forms index filters by locale in a drilldown with removable filter pills.
 
 ## Sitemaps
@@ -912,6 +915,13 @@ bring it back), and pages to delete, unpublish, move, copy, lock and unlock page
 them in the explorer when it's sorted by "ord". StreamFields are edited as blocks you can add, move and delete, and
 rich text in a small editor whose HTML is cleaned by Wagtail's whitelister rules. Page choosers open a page browser.
 
+The editor has its own sign-in page (`cmsadmin:login`, with "Forgotten password?"), `cmsadmin:logout` (a POST, then to
+`WAGTAILADMIN_LOGIN_URL` when set) and Wagtail's password reset pages (`cmsadmin:password_reset`, `_done`,
+`_confirm` with `uidb64` and `token`, `_complete`; the email's link on `WAGTAILADMIN_BASE_URL`, else the request's host;
+off, as 404s, with `WAGTAIL_PASSWORD_RESET_ENABLED = false` or `WAGTAIL_PASSWORD_MANAGEMENT_ENABLED = false`). A visitor
+who isn't signed in goes to `WAGTAILADMIN_LOGIN_URL` (else `cmsadmin:login`) with `?next=`; an AJAX request
+(`X-Requested-With: XMLHttpRequest`) gets a 403 instead. Tests: `test/cms_admin_auth.jl`.
+
 Signing in to it needs the `cms.access_admin` permission (or a superuser), and what someone may do to a page comes
 from their groups' page permissions, as Wagtail's: "add", "change", "publish", "bulk_delete", "lock" and "unlock",
 each given at a page for that page and everything below it.
@@ -1093,6 +1103,8 @@ on a Profile and a Notifications tab: "Name and Email" (`WAGTAIL_EMAIL_MANAGEMEN
 "Notifications" (what the user can get: "submitted" for those who may publish, the others for editors), "Locale" (the
 languages of `WAGTAILADMIN_PERMITTED_LANGUAGES`, else `LANGUAGES`, and with USE_TZ the time zones of
 `WAGTAIL_USER_TIME_ZONES`, else all; shown when there's a choice), "Theme preferences" and "Password" (unless
-`WAGTAIL_PASSWORD_MANAGEMENT_ENABLED = false` or the user has no usable password; ignored when left empty). More panels
+`WAGTAIL_PASSWORD_MANAGEMENT_ENABLED = false` or the user has no usable password; ignored when left empty), and "Profile
+picture": `UserProfile.avatar` (migration 0018), an upload scaled down to fit 400×400 (`resized_avatar`, turned upright
+by its EXIF orientation), replacing the old file; `user_avatar_url(user)` gives its URL (the comments show it). More panels
 from `register_account_settings_panel` hooks: `(req, user, profile) -> AccountPanel(name, title, tab, order, form; save)`.
-Tests: `test/cms_account.jl`. Not yet: the profile picture (avatar).
+Tests: `test/cms_account.jl`.

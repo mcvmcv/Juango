@@ -584,6 +584,24 @@ end
 "The snippet models a workflow can be assigned to (Wagtail's `get_workflow_enabled_models`)."
 workflow_enabled_models() = Any[T for T in snippet_models() if uses_workflows(T)]
 
+"""
+    task_chooser_html(name, task) -> String
+
+The workflow form's task input (Wagtail's AdminTaskChooser, without its clear link): the chosen task's id in a hidden input,
+its name, a link to edit it and a button that opens the task chooser ("Choose a task", "Choose another task").
+"""
+function task_chooser_html(name, task)
+    choose, another = gettext("Choose a task"), gettext("Choose another task")
+    "<div class=\"chooser task-chooser" * (task === nothing ? " blank" : "") * "\" data-chooser=\"task\" data-chooser-url=\"" *
+        hesc(admin_url("workflows_task_chooser")) * "\" data-choose-label=\"" * hesc(choose) * "\" data-change-label=\"" * hesc(another) * "\">" *
+        "<svg class=\"icon icon-thumbtack icon\" aria-hidden=\"true\"><use href=\"#icon-thumbtack\"></use></svg>" *
+        "<input type=\"hidden\" name=\"" * hesc(name) * "\" id=\"id_" * hesc(name) * "\" value=\"" * hesc(task === nothing ? "" : task.id) * "\">" *
+        "<span class=\"chooser-title\">" * hesc(task === nothing ? "" : task.name) * "</span> " *
+        (task === nothing ? "" : "<a class=\"edit-link\" href=\"" * hesc(admin_url("workflows_edit_task"; pk = task.id)) * "\" target=\"_blank\">" *
+                                 hesc(gettext("Edit this task")) * "</a> ") *
+        "<button type=\"button\" class=\"button button-small chooser-choose\">" * hesc(task === nothing ? choose : another) * "</button></div>"
+end
+
 function workflow_form_context(req, w, d, errs)
     tasks = d === nothing ? (w === nothing ? Any[] : workflow_tasks_list(w)) : wf_tasks_in_order(d.task_ids)
     page_ids = d === nothing ? (w === nothing ? Int[] : collect(Int, values_list(filter(objects(WorkflowPage); workflow_id = w.id), :page_id; flat = true))) : d.page_ids
@@ -591,8 +609,11 @@ function workflow_form_context(req, w, d, errs)
     pages = Any[p for p in (first(filter(objects(Page); id = i)) for i in page_ids) if p !== nothing]
     models = Any[Dict{String,Any}("id" => get_for_model(T).id, "label" => uppercasefirst(string(modelmeta(T).verbose_name)),
                                   "checked" => get_for_model(T).id in ct_ids) for T in workflow_enabled_models()]
-    (; workflow = w, name = d === nothing ? (w === nothing ? "" : w.name) : d.name, tasks = tasks, pages = pages, snippet_models = models,
-       available_tasks = collect(order_by(filter(objects(CMSTask); active = true), "name")), errors = errs)
+    task_rows = Any[Dict{String,Any}("chooser" => SafeString(task_chooser_html("workflow_tasks-$(i - 1)-task", t)), "index" => i - 1, "order" => i)
+                    for (i, t) in enumerate(tasks)]
+    (; workflow = w, name = d === nothing ? (w === nothing ? "" : w.name) : d.name, tasks = tasks, task_rows = task_rows,
+       new_task_chooser = SafeString(task_chooser_html("workflow_tasks-$(length(tasks))-task", nothing)), pages = pages, snippet_models = models,
+       errors = errs)
 end
 
 function workflows_create_view(req::Request)

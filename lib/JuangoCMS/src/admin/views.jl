@@ -21,10 +21,10 @@ function cms_view(view; public::Bool = false)
     Juango.login_not_required(Juango.never_cache(function (req; kw...)
         if !public
             u = req.user
-            Juango.is_authenticated(u) || return Juango.redirect_to_login(req, admin_url("login"))
+            Juango.is_authenticated(u) || return reject_admin_request(req)
             if !user_has_admin_access(u)
-                Juango.Messages.error!(req, gettext("You do not have permission to access the admin"); fail_silently = true)
-                return Juango.redirect_to_login(req, admin_url("login"))
+                ajax_request(req) || Juango.Messages.error!(req, gettext("You do not have permission to access the admin"); fail_silently = true)
+                return reject_admin_request(req)
             end
         end
         try
@@ -36,6 +36,14 @@ function cms_view(view; public::Bool = false)
         end
     end))
 end
+
+ajax_request(req) = something(Juango.header(req, "X-Requested-With"), "") == "XMLHttpRequest"
+"The editor's login URL: `WAGTAILADMIN_LOGIN_URL` (a path or a URL name), else its own login page."
+admin_login_url() = Juango.resolve_login_url(something(get(settings, :WAGTAILADMIN_LOGIN_URL, nothing), admin_url("login")))
+"""
+A request the editor turns away (Wagtail's `reject_request`): a 403 for an AJAX request, else the login page with `next`.
+"""
+reject_admin_request(req) = ajax_request(req) ? Juango.HttpResponseForbidden() : Juango.redirect_to_login(req, admin_login_url())
 
 """
 Run an editor view in the user's admin language and time zone (their profile's: Wagtail's LocaleMiddleware for the admin
@@ -144,13 +152,15 @@ function login_view(req::Request)
         return redirect_to(something(next_url(req), admin_url("home")))
     end
     Juango.LoginView(template = ADMIN_TEMPLATES * "login.html", redirect_url = admin_url("home"),
-                     extra_context = r -> admin_context(r, gettext("Sign in")))(req)
+                     extra_context = r -> merge!(admin_context(r, gettext("Sign in")),
+                                                 Dict{String,Any}("password_reset_url" => password_reset_enabled() ? admin_url("password_reset") : nothing)))(req)
 end
+"Log out (Wagtail's LogoutView): a POST, then to the login page (`WAGTAILADMIN_LOGIN_URL`'s, when set)."
 function logout_view(req::Request)
     req.method == "POST" || return HttpResponseNotAllowed(["POST"])
     Juango.logout!(req)
     Juango.Messages.success!(req, gettext("You have been successfully logged out."); fail_silently = true)
-    redirect_to(admin_url("login"))
+    redirect_to(admin_login_url())
 end
 
 # --- the explorer -------------------------------------------------------------------------------------------------
@@ -876,6 +886,7 @@ function cms_admin_urls()
         Juango.path("", v(home_view); name = "home"),
         Juango.path("login/", cms_view(login_view; public = true); name = "login"),
         Juango.path("logout/", cms_view(logout_view; public = true); name = "logout"),
+        cms_password_reset_urls()...,                   # (account.jl)
         Juango.path("pages/", v(explore_root_view); name = "explore_root"),
         Juango.path("pages/<int:parent_page_id>/", v(explore_view); name = "explore"),
         cms_explorer_admin_urls(v)...,                 # (explorer.jl: the explorer's results, the page search)

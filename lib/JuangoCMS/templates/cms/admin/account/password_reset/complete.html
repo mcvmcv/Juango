@@ -1,0 +1,9 @@
+{% extends "cms/admin/base.html" %}
+{% block sidebar %}{% endblock %}
+{% block header %}{% endblock %}
+{% block content %}
+<main class="content-wrapper" id="main" style="max-width:420px;margin:64px auto">
+  <h1>Password change successful</h1>
+  <footer class="form-actions"><a href="{% url 'cmsadmin:login' %}" class="button button-primary">Login</a></footer>
+</main>
+{% endblock %}

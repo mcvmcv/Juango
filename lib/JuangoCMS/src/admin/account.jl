@@ -55,6 +55,43 @@ function notifications_panel(req, user, profile)
     f = Juango.ModelForm(UserProfile; data = account_data(req), instance = profile, prefix = "notifications", fields = fields)
     AccountPanel("notifications", gettext("Notifications"), "notifications", 100, f)
 end
+"""
+The profile picture panel (Wagtail's AvatarSettingsPanel and AvatarPreferencesForm): an upload, resized to fit 400×400
+(`resized_avatar`), which replaces the current picture (its file deleted). No upload keeps the current one.
+"""
+function avatar_panel(req, user, profile)
+    f = Juango.ModelForm(UserProfile; data = account_data(req), files = req.method == "POST" ? req.FILES : nothing,
+                         instance = profile, prefix = "avatar", fields = [:avatar])
+    f.fields[1].verbose_name = gettext("Upload a profile picture")
+    AccountPanel("avatar", gettext("Profile picture"), "profile", 300, f; save = function (f)
+        up = get(f.cleaned_data, :avatar, nothing)
+        up isa Juango.UploadedFile || return        # (as Wagtail's clean_avatar: no upload keeps the current picture)
+        old = profile.avatar
+        profile.avatar = resized_avatar(up)
+        save!(profile)
+        isempty(old) || old == profile.avatar || Juango.delete_file(old.storage, old.name)
+    end)
+end
+
+"""
+    resized_avatar(upload) -> UploadedFile
+
+A profile picture as Wagtail's AvatarPreferencesForm.clean_avatar keeps it: one that fits in 400×400 as it is, else turned
+upright (its EXIF orientation) and scaled down to 400 on its longer side, in its own format (a `.jpg` for a JPEG).
+"""
+function resized_avatar(up::Juango.UploadedFile)
+    bytes = read(up)
+    fmt = Imaging.image_format(bytes)
+    fmt in (:png, :gif, :jpeg) || return up
+    img = Imaging.auto_orient(Imaging.open_image(bytes))
+    w, h = Imaging.get_size(img)
+    (w <= 400 && h <= 400) && return up
+    nw, nh = w > h ? (400, trunc(Int, h * (400 / w))) : (trunc(Int, w * (400 / h)), 400)
+    out = Imaging.save_as(Imaging.resize(img, (nw, nh)), string(fmt))
+    ext = fmt === :jpeg ? "jpg" : string(fmt)
+    Juango.UploadedFile(first(splitext(up.name)) * "." * ext, out; content_type = "image/" * string(fmt))
+end
+
 "The locale panel (Wagtail's LocaleSettingsPanel and LocalePreferencesForm): shown when there's a choice of language or time zone."
 function locale_panel(req, user, profile)
     langs = available_admin_languages()
@@ -111,7 +148,7 @@ end
 
 "The account page's panels: the built-in ones and the hooks', those active, by tab and order (Wagtail's `get_panels`)."
 function account_panels(req, user, profile)
-    ps = Any[name_email_panel(req, user, profile), notifications_panel(req, user, profile), locale_panel(req, user, profile),
+    ps = Any[name_email_panel(req, user, profile), notifications_panel(req, user, profile), avatar_panel(req, user, profile), locale_panel(req, user, profile),
              theme_panel(req, user, profile), password_panel(req, user, profile)]
     for fn in get_hooks("register_account_settings_panel")
         push!(ps, fn(req, user, profile))
@@ -156,6 +193,62 @@ function account_view(req::Request)
     render_admin(req, "account/account.html", gettext("Account"); panels = panels, panels_by_tab = account_panels_by_tab(panels),
                  breadcrumbs = Any[Dict{String,Any}("url" => "", "title" => gettext("Account"))], action_url = admin_url("account"))
 end
+
+# --- resetting a forgotten password (Wagtail's wagtailadmin_password_reset views) ---------------------------------------------
+#
+#     cmsadmin:password_reset            password_reset/
+#     cmsadmin:password_reset_done       password_reset/done/
+#     cmsadmin:password_reset_confirm    password_reset/confirm/<uidb64>/<token>/
+#     cmsadmin:password_reset_complete   password_reset/complete/
+
+"Whether editors may reset a forgotten password (Wagtail's): `WAGTAIL_PASSWORD_RESET_ENABLED`, else WAGTAIL_PASSWORD_MANAGEMENT_ENABLED."
+password_reset_enabled() = get(Juango.settings, :WAGTAIL_PASSWORD_RESET_ENABLED, password_management_enabled()) === true
+require_password_reset() = password_reset_enabled() || throw(Http404("Password reset is disabled"))
+
+"""
+Ask for an email address and mail its active users with a usable password a link to choose a new one (Wagtail's
+PasswordResetView, with its email templates: the link on `WAGTAILADMIN_BASE_URL`, else the request's host, and the
+username unless it's the email); then the done page, whether or not the address is known.
+"""
+function password_reset_view(req::Request)
+    require_password_reset()
+    form = Juango.PasswordResetForm(req.method == "POST" ? req.POST : nothing)
+    if req.method == "POST" && Juango.is_valid(form)
+        U = Juango.get_user_model()
+        base = get(Juango.settings, :WAGTAILADMIN_BASE_URL, nothing)
+        for u in filter(objects(U); email__iexact = form.cleaned_data[:email], is_active = true)
+            Juango.has_usable_password(u) || continue
+            uid, token = Juango.uid_encode(u.id), Juango.make_reset_token(u)
+            origin = base === nothing || isempty(string(base)) ? (Juango.is_secure(req) ? "https" : "http") * "://" * Juango.get_host(req) :
+                                                                 rstrip(string(base), '/')
+            ctx = Dict{String,Any}("user" => u, "uid" => uid, "token" => token,
+                                   "reset_url" => origin * admin_url("password_reset_confirm"; uidb64 = uid, token = token),
+                                   "username" => Juango.username_field(U) === :email ? nothing : Juango.get_username(u))
+            subject = replace(strip(Juango.render_to_string(ADMIN_TEMPLATES * "account/password_reset/email_subject.txt", ctx)), r"\s+" => " ")
+            Juango.send_mail(subject, Juango.render_to_string(ADMIN_TEMPLATES * "account/password_reset/email.txt", ctx), nothing, [u.email])
+        end
+        return redirect_to(admin_url("password_reset_done"))
+    end
+    render_admin(req, "account/password_reset/form.html", gettext("Reset password"); form)
+end
+password_reset_done_view(req::Request) = (require_password_reset(); render_admin(req, "account/password_reset/done.html", gettext("Reset password")))
+password_reset_complete_view(req::Request) = (require_password_reset(); render_admin(req, "account/password_reset/complete.html", gettext("Reset password")))
+"""
+The emailed link's page (Wagtail's PasswordResetConfirmView, Juango's: the token kept in the session, the browser sent on to
+`.../set-password/`): a new password twice, or `validlink` false.
+"""
+function password_reset_confirm_view(req::Request; uidb64, token)
+    require_password_reset()
+    v = Juango.PasswordResetConfirmView(template = ADMIN_TEMPLATES * "account/password_reset/confirm.html",
+                                        success_url = admin_url("password_reset_complete"))
+    v(req; uidb64 = uidb64, token = token)
+end
+cms_password_reset_urls() = Any[
+    Juango.path("password_reset/", cms_view(password_reset_view; public = true); name = "password_reset"),
+    Juango.path("password_reset/done/", cms_view(password_reset_done_view; public = true); name = "password_reset_done"),
+    Juango.path("password_reset/confirm/<str:uidb64>/<str:token>/", cms_view(password_reset_confirm_view; public = true); name = "password_reset_confirm"),
+    Juango.path("password_reset/complete/", cms_view(password_reset_complete_view; public = true); name = "password_reset_complete"),
+]
 
 cms_account_admin_urls(v) = Any[Juango.path("account/", v(account_view); name = "account"),
                                 Juango.path("dismissibles/", v(dismissibles_view); name = "dismissibles")]     # (menu.jl)

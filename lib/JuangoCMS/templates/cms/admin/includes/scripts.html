@@ -219,6 +219,13 @@
     e.preventDefault();
     var ch = b.closest(".chooser"), input = ch.querySelector("input[type=hidden]"), title = ch.querySelector(".chooser-title");
     if (b.classList.contains("chooser-clear")) { input.value = ""; title.textContent = ""; ch.classList.add("blank"); return; }
+    if (ch.dataset.chooser === "task") {
+      openModal(ch.dataset.chooserUrl, function (o) {
+        input.value = o.id; title.textContent = o.name; ch.classList.remove("blank");
+        b.textContent = ch.dataset.changeLabel;
+      });
+      return;
+    }
     if (ch.dataset.chooser === "snippet") {
       openModal(ch.dataset.chooserUrl, function (o) {
         input.value = o.id; title.textContent = o.string; ch.classList.remove("blank");
@@ -242,7 +249,7 @@
   var modal = null, modalCallback = null;
   function closeModal() { if (modal) modal.remove(); modal = null; modalCallback = null; }
   function modalStep(data) {
-    if (data.step === "chosen") { var cb = modalCallback; closeModal(); if (cb) cb(data.result); return; }
+    if (data.step === "chosen" || data.step === "task_chosen") { var cb = modalCallback; closeModal(); if (cb) cb(data.result); return; }
     if (data.step === "set_privacy_done") { var pcb = modalCallback; closeModal(); if (pcb) pcb(data); return; }
     if (data.step === "reshow_creation_form") {
       var cf = modal.querySelector("[data-chooser-modal-creation-form]");

@@ -1,10 +1,10 @@
 # Users' profiles (src/user_profile.jl) and the account page (src/admin/account.jl), with Wagtail's tests ported:
 # wagtail/admin/tests/test_account_management.py's TestAccountSection, TestAccountManagementForNonModerator and
-# TestAccountManagementForAdminOnlyUser. Wagtail's test classes are the testsets, their test methods comments. Left out,
-# each where it would be: the avatar (TestAccountUploadAvatar: JuangoCMS's profiles have no picture), the form media
-# (Wagtail's colorpicker.js), Wagtail's own language list and time zone widget's Stimulus attributes, sensitive_post_parameters
-# (a Django view decorator), and TestAuthentication and TestPasswordReset (the login and password reset views: JuangoCMS's
-# login is tested in cms_admin.jl, and it has no password reset views). Helpers are named ac_.
+# TestAccountManagementForAdminOnlyUser and TestAccountUploadAvatar (at the end; its image tests call resized_avatar, Wagtail's
+# AvatarPreferencesForm.clean_avatar). Wagtail's test classes are the testsets, their test methods comments. Left out, each
+# where it would be: the form media (Wagtail's colorpicker.js), Wagtail's own language list and time zone widget's Stimulus
+# attributes and sensitive_post_parameters (a Django view decorator). TestAuthentication and TestPasswordReset are in
+# cms_admin_auth.jl. Helpers are named ac_ (and al_ for the avatar's).
 # julia --project=test lib/JuangoCMS/test/cms_account.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -270,4 +270,83 @@ end
         p.approved_notifications = false; save!(p)
         @test !notification_enabled(u, "approved") && notification_enabled(u, "rejected")
     end
+end
+
+# --- TestAccountUploadAvatar --------------------------------------------------------------------------------------------
+
+const AL_RED = (255, 0, 0)
+"Wagtail's create_image_file: a red image of `size` in the format its name's extension names."
+function al_avatar_file(; size = (800, 800), name = "test.png")
+    r = JuangoCMS.Imaging.Raster(size[1], size[2], AL_RED)
+    jpg = lowercase(splitext(name)[2]) in (".jpg", ".jpeg")
+    UploadedFile(name, jpg ? JuangoCMS.Imaging.save_as_jpeg(r) : JuangoCMS.Imaging.save_as_png(r); content_type = jpg ? "image/jpeg" : "image/png")
+end
+"A JPEG with an EXIF orientation (an APP1 segment after its SOI, as Pillow writes `exif=`)."
+function al_exif_jpeg(size, orientation)
+    b = JuangoCMS.Imaging.save_as_jpeg(JuangoCMS.Imaging.Raster(size[1], size[2], AL_RED))
+    tiff = UInt8[0x4d, 0x4d, 0x00, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, UInt8(orientation), 0, 0, 0, 0, 0, 0]
+    payload = vcat(Vector{UInt8}(b"Exif\0\0"), tiff)
+    n = length(payload) + 2
+    vcat(b[1:2], UInt8[0xff, 0xe1, UInt8(n >> 8), UInt8(n & 0xff)], payload, b[3:end])
+end
+al_image_size(up) = JuangoCMS.Imaging.get_size(JuangoCMS.Imaging.open_image(read(up)))
+"Wagtail's post_form with files: every panel's data, with `extra` (uploads too)."
+function al_avatar_post(c, user, extra = Dict{String,Any}())
+    d = Dict{String,Any}("name_email-first_name" => "Test", "name_email-last_name" => "User", "name_email-email" => user.email,
+                         "notifications-rejected_notifications" => "true", "notifications-updated_comments_notifications" => "true",
+                         "locale-preferred_language" => "es", "locale-current_time_zone" => "Europe/London",
+                         "theme-theme" => "dark", "theme-density" => "default", "theme-contrast" => "system", "keyboard-shortcuts" => "true")
+    post(c, ac_url(), merge!(d, extra))
+end
+al_reload_profile(p) = get(objects(UserProfile); id = p.id)
+
+@testset "TestAccountUploadAvatar" begin
+    ac_block() do
+        c = Client(); user = ac_login(c)
+        # test_account_view
+        r = get(c, ac_url())
+        @test r.status == 200 && occursin("Upload a profile picture", text(r))
+        @test "avatar" in ac_panels(r)
+        # test_set_custom_avatar_stores_and_get_custom_avatar
+        @test ac_redirects(al_avatar_post(c, user, Dict("avatar-avatar" => al_avatar_file(; size = (100, 100), name = "other.png"))))
+        profile = al_reload_profile(get_user_profile(user))
+        @test occursin("other.png", profile.avatar.url) && startswith(profile.avatar.name, "avatar_images/avatar_")
+        # (the comments' authors show it: Wagtail's avatar_url)
+        @test JuangoCMS.user_avatar_url(user) == profile.avatar.url
+        # test_user_upload_another_image_removes_previous_one
+        old_avatar_path = profile.avatar.path
+        @test isfile(old_avatar_path)
+        @test ac_redirects(al_avatar_post(c, user, Dict("avatar-avatar" => al_avatar_file(; size = (100, 100), name = "another.png"))))
+        profile = al_reload_profile(profile)
+        @test occursin("another.png", profile.avatar.url)
+        @test !isfile(old_avatar_path)
+        # test_no_value_preserves_current_avatar
+        old_url = profile.avatar.url
+        @test ac_redirects(al_avatar_post(c, user))
+        profile = al_reload_profile(profile)
+        @test profile.avatar.url == old_url && endswith(profile.avatar.url, ".png")
+        # test_clear_removes_current_avatar (as Wagtail's: "avatar-clear" isn't the field's clear box, and no upload keeps the picture)
+        @test ac_redirects(al_avatar_post(c, user, Dict("avatar-clear" => "on")))
+        @test !isempty(al_reload_profile(profile).avatar)
+        # (not an image: the form's error)
+        r = al_avatar_post(c, user, Dict("avatar-avatar" => UploadedFile("bad.png", b"not an image"; content_type = "image/png")))
+        @test r.status == 200 && occursin("Upload a valid image", text(r))
+    end
+    # test_avatar_resize_large_image
+    @test all(<=(400), al_image_size(JuangoCMS.resized_avatar(al_avatar_file(; size = (800, 800), name = "large_image.jpg"))))
+    # test_avatar_no_resize_small_image
+    @test al_image_size(JuangoCMS.resized_avatar(al_avatar_file(; size = (300, 300), name = "small_image.jpg"))) == (300, 300)
+    # test_avatar_resize_width_greater_than_height
+    @test al_image_size(JuangoCMS.resized_avatar(al_avatar_file(; size = (500, 300), name = "wide_image.jpg"))) == (400, 240)
+    # test_avatar_resize_height_greater_than_width
+    @test al_image_size(JuangoCMS.resized_avatar(al_avatar_file(; size = (300, 500), name = "tall_image.jpg"))) == (240, 400)
+    # test_avatar_resize_applies_exif_orientation
+    up = JuangoCMS.resized_avatar(UploadedFile("rotated_image.jpg", al_exif_jpeg((800, 450), 6); content_type = "image/jpeg"))
+    img = JuangoCMS.Imaging.open_image(read(up))
+    @test JuangoCMS.Imaging.get_size(img) == (225, 400) && img.orientation == 1
+    # test_avatar_preserves_original_format
+    up = JuangoCMS.resized_avatar(al_avatar_file(; size = (500, 500), name = "test.jpg"))
+    @test endswith(up.name, ".jpg") && JuangoCMS.Imaging.image_format(read(up)) === :jpeg
+    up = JuangoCMS.resized_avatar(al_avatar_file(; size = (500, 500), name = "test.png"))
+    @test endswith(up.name, ".png") && JuangoCMS.Imaging.image_format(read(up)) === :png
 end

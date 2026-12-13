@@ -1,0 +1,5 @@
+Please follow the link below to reset your password:
+{{ reset_url }}
+{% if username %}
+Your username (in case you've forgotten): {{ username }}
+{% endif %}

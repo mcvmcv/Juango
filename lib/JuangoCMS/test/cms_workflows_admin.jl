@@ -313,8 +313,15 @@ end
         r = t.get()
         @test r.status == 200 && "cms/admin/workflows/form.html" in r.templates
         h = wf_html(r)
-        # (the active tasks are the choices: an inactive task isn't one)
-        @test occursin("first_task", h) && occursin("second_task", h) && !occursin("inactive_task", h)
+        # (the tasks are Wagtail's AdminTaskChooser: the chosen task's id in a hidden input, its name, an edit link and the
+        # chooser's button, with no clear link; then a blank one for a new task)
+        @test occursin("<div class=\"chooser task-chooser\" data-chooser=\"task\" data-chooser-url=\"" * wf_url("workflows_task_chooser") * "\"", h)
+        @test occursin("<input type=\"hidden\" name=\"workflow_tasks-0-task\" id=\"id_workflow_tasks-0-task\" value=\"$(t.task_1.id)\">", h)
+        @test occursin("<span class=\"chooser-title\">first_task</span>", h)
+        @test occursin("href=\"" * wf_url("workflows_edit_task"; pk = t.task_1.id) * "\" target=\"_blank\">Edit this task</a>", h)
+        @test occursin(">Choose another task</button>", h) && occursin(">Choose a task</button>", h)
+        @test occursin("<div class=\"chooser task-chooser blank\"", h) && occursin("name=\"workflow_tasks-1-task\" id=\"id_workflow_tasks-1-task\" value=\"\"", h)
+        @test !occursin("button-secondary chooser-clear", h) && !occursin("second_task", h) && !occursin("inactive_task", h)
     end
     # test_post
     setup() do t

@@ -11,5 +11,6 @@
     <div class="field"><label for="id_password">Password</label>{{ form.password }}</div>
     <button type="submit" class="button">Sign in</button>
   </form>
+  {% if password_reset_url %}<p><a href="{{ password_reset_url }}">Forgotten password?</a></p>{% endif %}
 </div>
 {% endblock %}

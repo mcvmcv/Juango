@@ -1,0 +1,13 @@
+{% extends "cms/admin/base.html" %}
+{% block sidebar %}{% endblock %}
+{% block header %}{% endblock %}
+{% block content %}
+<main class="content-wrapper" id="main" style="max-width:420px;margin:64px auto">
+  <h1>Reset your password</h1>
+  {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  <form method="post" novalidate>{% csrf_token %}
+    <div class="field"><label for="id_email">Email address</label>{{ form.email }}{% for e in form.errors.email %}<p class="error-message">{{ e }}</p>{% endfor %}</div>
+    <footer class="form-actions"><button type="submit" class="button">Reset password</button></footer>
+  </form>
+</main>
+{% endblock %}

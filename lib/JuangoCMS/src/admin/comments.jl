@@ -169,7 +169,7 @@ function serialize_comments(form, user)
         c.user_id === nothing || push!(pks, c.user_id)
         push!(comments, d)
     end
-    authors = Dict{String,Any}(string(u.pk) => Dict{String,Any}("name" => wf_display_name(u), "avatar_url" => "")
+    authors = Dict{String,Any}(string(u.pk) => Dict{String,Any}("name" => wf_display_name(u), "avatar_url" => something(user_avatar_url(u), ""))
                                for u in filter(objects(Juango.get_user_model()); pk__in = collect(pks)))
     Dict{String,Any}("comments" => comments, "user" => uid, "authors" => authors)
 end

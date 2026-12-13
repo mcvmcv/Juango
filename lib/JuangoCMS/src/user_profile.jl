@@ -7,6 +7,12 @@ const PROFILE_THEME_CHOICES = ["system" => "System default", "light" => "Light",
 const PROFILE_CONTRAST_CHOICES = ["system" => "System default", "more_contrast" => "More contrast"]
 const PROFILE_DENSITY_CHOICES = ["default" => "Default", "snug" => "Snug"]
 
+"Where a profile picture goes (Wagtail's upload_avatar_to): `avatar_images/avatar_<uuid>_<name><ext>`."
+function avatar_upload_to(obj, filename)
+    base, ext = splitext(basename(filename))
+    "avatar_images/avatar_" * string(uuid4()) * "_" * base * ext
+end
+
 "A user's admin preferences (Wagtail's UserProfile)."
 @model struct UserProfile
     user = Juango.OneToOneField(:__user_model__; on_delete = :CASCADE, related_name = :cms_userprofile)
@@ -28,6 +34,7 @@ const PROFILE_DENSITY_CHOICES = ["default" => "Default", "snug" => "Snug"]
     density = CharField(max_length = 40, default = "default", choices = PROFILE_DENSITY_CHOICES, verbose_name = "density")
     keyboard_shortcuts = BooleanField(default = true, verbose_name = "Keyboard shortcuts",
                                       help_text = "Enable custom keyboard shortcuts specific to Wagtail.")
+    avatar = Juango.ImageField(verbose_name = "profile picture", upload_to = avatar_upload_to, blank = true)
     Meta(table = "cms_userprofile", app_label = "cms", verbose_name = "user profile", verbose_name_plural = "user profiles")
 end
 Base.show(io::IO, p::UserProfile) = print(io, p.user)
@@ -36,6 +43,15 @@ Base.show(io::IO, p::UserProfile) = print(io, p.user)
 function get_user_profile(user)
     p = first(filter(objects(UserProfile); user_id = user.pk))
     p === nothing ? create(UserProfile; user_id = user.pk) : p
+end
+
+"""
+The URL of a user's profile picture (Wagtail's `avatar_url`, without Gravatar): their profile's avatar, else nothing.
+"""
+function user_avatar_url(user)
+    user === nothing && return nothing
+    p = first(filter(objects(UserProfile); user_id = user.pk))
+    (p === nothing || isempty(p.avatar)) ? nothing : p.avatar.url
 end
 
 """

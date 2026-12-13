@@ -257,7 +257,8 @@ function PasswordResetView(; template = "registration/password_reset_form.html",
                 subject = replace(strip(render_to_string(subject_template, ctx)), r"\s+" => " ")
                 send_mail(subject, render_to_string(email_template, ctx), from_email, [u.email])
             end
-            return HttpResponseRedirect(something(success_url === nothing ? nothing : resolve_login_url(success_url), reverse_url("password_reset_done")))
+            # (the default URL only without a success_url: a site may not have it)
+            return HttpResponseRedirect(success_url === nothing ? reverse_url("password_reset_done") : resolve_login_url(success_url))
         end
         render(req, template, Dict("form" => form))
     end, "PasswordResetView")
@@ -297,7 +298,7 @@ function PasswordResetConfirmView(; template = "registration/password_reset_conf
             save!(u)
             s === nothing || delete!(s, "_password_reset_token")
             post_reset_login && login!(req, u; backend = post_reset_login_backend)
-            return HttpResponseRedirect(something(success_url === nothing ? nothing : resolve_login_url(success_url), reverse_url("password_reset_complete")))
+            return HttpResponseRedirect(success_url === nothing ? reverse_url("password_reset_complete") : resolve_login_url(success_url))
         end
         render(req, template, Dict("validlink" => true, "form" => form))
     end, "PasswordResetConfirmView")

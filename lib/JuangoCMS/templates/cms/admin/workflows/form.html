@@ -8,10 +8,10 @@
   <fieldset><legend>Add tasks to your workflow</legend>
     {% for e in errors.tasks %}<p class="error-message">{{ e }}</p>{% endfor %}
     <input type="hidden" name="workflow_tasks-TOTAL_FORMS" value="{{ tasks|length|add:1 }}">
-    {% for t in tasks %}<div class="task-row"><select name="workflow_tasks-{{ forloop.counter0 }}-task">{% for a in available_tasks %}<option value="{{ a.id }}"{% if a.id == t.id %} selected{% endif %}>{{ a.name }}</option>{% endfor %}{% if not t.active %}<option value="{{ t.id }}" selected>{{ t.name }}</option>{% endif %}</select>
-      <input type="hidden" name="workflow_tasks-{{ forloop.counter0 }}-ORDER" value="{{ forloop.counter }}">
-      <label><input type="checkbox" name="workflow_tasks-{{ forloop.counter0 }}-DELETE"> Remove</label></div>{% endfor %}
-    <div class="task-row"><select name="workflow_tasks-{{ tasks|length }}-task"><option value="">---------</option>{% for a in available_tasks %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}</select>
+    {% for row in task_rows %}<div class="task-row">{{ row.chooser }}
+      <input type="hidden" name="workflow_tasks-{{ row.index }}-ORDER" value="{{ row.order }}">
+      <label><input type="checkbox" name="workflow_tasks-{{ row.index }}-DELETE"> Remove</label></div>{% endfor %}
+    <div class="task-row">{{ new_task_chooser }}
       <input type="hidden" name="workflow_tasks-{{ tasks|length }}-ORDER" value="{{ tasks|length|add:1 }}"></div>
   </fieldset>
   <fieldset><legend>Assign your workflow to pages</legend>
