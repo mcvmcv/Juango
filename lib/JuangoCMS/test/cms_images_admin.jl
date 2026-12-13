@@ -396,6 +396,9 @@ end
         r = ia_index(s.c, Dict("q" => "kit"))
         @test r.status == 200 && r.context["query_string"] == "kit"
         @test occursin("a cute kitten", text(r)) && !occursin("a cute puppy", text(r))
+        # (autocompleted, as Wagtail's generic index views: the beginning of a later word too)
+        r = ia_index(s.c, Dict("q" => "cute kitt"))
+        @test occursin("a cute kitten", text(r)) && !occursin("a cute puppy", text(r))
         # test_image_search_when_layout_is_list
         soup = ia_soup(ia_index(s.c, Dict("q" => "A", "layout" => "list")))
         @test ia_select_one(soup, "table.listing") !== nothing && ia_select_one(soup, "ul.listing.horiz.images") === nothing

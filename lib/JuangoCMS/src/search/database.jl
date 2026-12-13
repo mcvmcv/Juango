@@ -15,7 +15,7 @@
 # A search is a filter on the queryset searched (its key among the entries of its model and its multi-table children
 # that match), and its relevance an annotation the results are ordered by. `fields` narrows it to those fields: on
 # PostgreSQL the fields' own text is searched (Wagtail's), on SQLite and MySQL the index's matches whose fields have
-# the words (`icontains`, when the fields are all columns).
+# the words (`icontains` when the fields are all columns, else the fields' text, methods' too, read from the matches).
 
 "The database backends that keep an index (the `cmssearch` app's IndexEntry)."
 abstract type IndexedSearchBackend <: SearchBackend end
@@ -371,11 +371,14 @@ Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::Sea
         m, mps, score_sql, score_ps = compile_search(b, c, q, search_columns(c))
         qs = filter(qs, RawSQL("$key IN (SELECT ie.object_id FROM $t ie WHERE ie.content_type_id IN ($cts) AND ($m))", mps; output = :bool))
         if c.fields !== nothing
-            # (SQLite, MySQL: the matches whose fields have the words, when the fields are all columns)
+            # (SQLite, MySQL: the matches whose fields have the words: by `icontains` when the fields are all columns,
+            # else by the fields' text, methods' too, read from the matching objects)
             names = fallback_field_names(c)
             if length(names) == length(c.fields)
                 f = fallback_filter(names, q; warn = false)
                 f isa Q && (qs = filter(qs, f))
+            else
+                qs = narrow_by_field_text(qs, c.fields, q)
             end
         end
     end
@@ -392,6 +395,35 @@ Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::Sea
         qs = default_search_order(qs)
     end
     slice_queryset(qs, start, stop)
+end
+
+# --- field narrowing on SQLite and MySQL, with methods among the fields ---------------------------------------------
+
+"""
+The search's matches narrowed to those whose `fields` have the query's words (as `icontains`: a field's text holds the
+word), the fields' text being each one's indexed value (`field_value`: a column's, or a method's result). It reads the
+matching objects, so it's only for a narrowing with methods, which SQL can't look in.
+"""
+Base.@nospecializeinfer function narrow_by_field_text(@nospecialize(qs::QuerySet), fields, q)
+    defs = IndexDef[SearchField(n) for n in fields]
+    keep = Any[]
+    for o in qs
+        texts = String[lowercase(prepare_search_value(field_value(d, o))) for d in defs]
+        query_matches_text(q, texts) && push!(keep, o.pk)
+    end
+    filter(qs; pk__in = keep)
+end
+"Whether the fields' texts (lowercased) match a search query as the fallback's `icontains` lookups would."
+function query_matches_text(q, texts::Vector{String})
+    has(term) = (t = lowercase(term); any(x -> occursin(t, x), texts))
+    q isa PlainText && (terms = split(q.query_string); return isempty(terms) || (q.operator == "or" ? any(has, terms) : all(has, terms)))
+    q isa Phrase && return has(q.query_string)
+    q isa Boost && return query_matches_text(q.subquery, texts)
+    q isa MatchAll && return true
+    q isa Not && return !query_matches_text(q.subquery, texts)
+    q isa And && return all(s -> query_matches_text(s, texts), q.subqueries)
+    q isa Or && return any(s -> query_matches_text(s, texts), q.subqueries)
+    true                    # (others, as the fallback's: not narrowed)
 end
 
 # --- field narrowing on PostgreSQL --------------------------------------------------------------------------------

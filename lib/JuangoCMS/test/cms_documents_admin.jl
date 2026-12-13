@@ -312,6 +312,9 @@ end
         r = doc_index(c, Dict("q" => "bonj"))
         @test r.status == 200 && r.context["query_string"] == "bonj"
         @test !occursin("Hello document", text(r)) && occursin("Bonjour document", text(r))
+        # (autocompleted, as Wagtail's generic index views: a word's beginning, on every database)
+        r = doc_index(c, Dict("q" => "docu"))
+        @test occursin("Hello document", text(r)) && occursin("Bonjour document", text(r))
         # test_empty_q
         r = doc_index(c, Dict("q" => ""))
         @test r.status == 200 && !occursin("This field is required.", text(r))

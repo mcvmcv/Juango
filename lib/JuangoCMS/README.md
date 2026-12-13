@@ -933,7 +933,7 @@ Backends come from `WAGTAILSEARCH_BACKENDS` (`get_search_backend(name)`), by def
   the fields' boosts. MySQL: FULLTEXT indexes in boolean mode (stopwords and words under 3 letters aren't indexed,
   and only committed rows are). `fields` narrows the search to those fields: on PostgreSQL their own text (a column's
   value, or a method's in the index), on SQLite and MySQL the index's match and then the fields' text containing the
-  query's words (`icontains`).
+  query's words (`icontains`; a method's text is read from the matching objects).
 - `"database.fallback"`: no index; the model's own text fields among its `SearchField`s, matched with `icontains`
   (no ranking, related fields, boosts or callables).
 - `"database.sqlite"`, `"database.postgres"`, `"database.mysql"`, or a function of the params that makes a backend
@@ -944,8 +944,9 @@ similarity, `julia manage.jl enable_trigram` first (the pg_trgm extension and it
 with `FUZZY_ALGORITHM = "levenshtein"` in the backend's params (`enable_fuzzystrmatch`). `FUZZY_SIMILARITY_THRESHOLD`
 (0.3) and `FUZZY_PREFIX_BOOST` tune it, `Fuzzy(q; unaccent = true)` ignores accents (`enable_unaccent`).
 
-The editor's image, document, page and snippet listings and choosers search with the default backend (snippets and
-other viewsets autocomplete, with a warning for an indexed model that has no `AutocompleteField`). Not ported:
+The editor's image, document, page and snippet listings and choosers search with the default backend (the image,
+document and snippet listings and other viewsets autocomplete, as Wagtail's generic index views, with a warning for an
+indexed model that has no `AutocompleteField`). Not ported:
 Elasticsearch/OpenSearch.
 
 ### Search promotions

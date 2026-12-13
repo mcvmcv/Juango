@@ -50,6 +50,12 @@ sp_fz_order(rs) = [string(r.title) for r in rs]
             # (get_programming_language_display isn't a column: its text is the index's)
             @test srch_titles(search(b, "Python", SrchTests.ProgrammingGuide; fields = ["get_programming_language_display"])) ==
                   sort(["Learning Python", "Two Scoops of Django 1.11"])
+            # (narrowed to it: a word of the title isn't found in it, on every database; with a column, either's words are)
+            @test srch_titles(search(b, "Learning", SrchTests.ProgrammingGuide; fields = ["get_programming_language_display"])) == String[]
+            @test srch_titles(search(b, "Learning", SrchTests.ProgrammingGuide; fields = ["title", "get_programming_language_display"])) ==
+                  ["Learning Python"]
+            @test srch_titles(search(b, PlainText("Python") & ~PlainText("Learning"), SrchTests.ProgrammingGuide;
+                                     fields = ["title", "get_programming_language_display"])) == ["Two Scoops of Django 1.11"]
         end
         @testset "ranking within fields" begin
             rs = collect(search(b, "Westeros", SrchTests.Novel; fields = ["setting"]))

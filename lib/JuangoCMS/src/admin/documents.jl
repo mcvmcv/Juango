@@ -204,7 +204,7 @@ function documents_index_view(req::Request; results_only::Bool = false)
     user_has_any_permission(documents_policy(), req.user, ["add", "change", "delete"]) || throw(Juango.PermissionDenied())
     qs = select_related(instances_user_has_any_permission_for(documents_policy(), req.user, ["change", "delete"]), :collection)
     q = strip(get(req.GET, "q", ""))
-    isempty(q) || (qs = search_filter(qs, q))          # (the search backend's, as Wagtail's)
+    isempty(q) || (qs = admin_listing_search(qs, q))   # (autocompleted, as Wagtail's generic index views)
     collections = Any[c for c in order_by(collections_user_has_any_permission_for(documents_policy(), req.user, ["add", "change"]), "path")]
     cid = tryparse(Int, get(req.GET, "collection_id", ""))
     current = cid === nothing ? nothing : findfirst(c -> c.id == cid, collections)
