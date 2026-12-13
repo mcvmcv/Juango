@@ -1631,7 +1631,7 @@ end
 "`(value, label)` pairs of a choice field's options (groups flattened)."
 function choice_options(fld::Field)
     k = fld.kind
-    k === :multichoice && return Pair{String,String}[string(c.first) => string(c.second) for c in field_choices(fld)]
+    k === :multichoice && return Pair{String,Any}[string(c.first) => choice_label_value(c.second) for c in field_choices(fld)]
     if k in (:modelchoice, :modelmultichoice)
         sp = fld.related
         return Pair{String,String}[string(choice_key(sp, o)) => instance_label(sp, o) for o in choice_queryset(sp)]
@@ -1640,8 +1640,13 @@ function choice_options(fld::Field)
     k === :m2m && return Pair{String,String}[string(o.id) => string(o) for o in choices_queryset(fld)]
     k === :filepath && return Pair{String,String}[string(c.first) => string(c.second) for c in filepath_choices(fld)]
     fld.choices === nothing && return Pair{String,String}[]
-    Pair{String,String}[string(c.first) => string(c.second) for (_, opts) in choice_groups(fld) for c in opts]
+    # (a safe label stays safe, rendered as given: Django's conditional_escape)
+    Pair{String,Any}[string(c.first) => choice_label_value(c.second) for (_, opts) in choice_groups(fld) for c in opts]
 end
+"A choice's label as the options keep it: a SafeString as is, anything else as text."
+choice_label_value(l) = l isa SafeString ? l : string(l)
+"A choice label in HTML: a SafeString as given, other text escaped (Django's conditional_escape)."
+choice_label_html(l) = l isa SafeString ? l.s : escape_html(string(l))
 
 "The values of a field that are currently chosen, as strings."
 function chosen_values(bf::BoundField)
@@ -1662,7 +1667,7 @@ struct BoundWidget
     bf::BoundField
     index::Int                 # 0-based, as in the ids
     value::String
-    label::String
+    label::Union{String,SafeString}
     selected::Bool
 end
 
@@ -1672,10 +1677,10 @@ function subwidgets(bf::BoundField)
     opts = choice_options(fld)
     if !is_multiple_choice(fld) && fld.blank && fld.kind !== :bool && !any(o -> isempty(o.first), opts)
         el = fld.kind === :modelchoice ? empty_choice_label(fld.related) : get_blank_choice_label()
-        opts = vcat(Pair{String,String}["" => el], opts)
+        opts = vcat(Pair{String,Any}["" => el], opts)
     end
     chosen = chosen_values(bf)
-    BoundWidget[BoundWidget(bf, i - 1, v, l, v in chosen) for (i, (v, l)) in enumerate(opts)]
+    BoundWidget[BoundWidget(bf, i - 1, v, choice_label_value(l), v in chosen) for (i, (v, l)) in enumerate(opts)]
 end
 Base.iterate(bf::BoundField, st = (subwidgets(bf), 1)) = st[2] > length(st[1]) ? nothing : (st[1][st[2]], (st[1], st[2] + 1))
 Base.IteratorSize(::Type{BoundField}) = Base.SizeUnknown()
@@ -1687,16 +1692,16 @@ function subwidget_tag(w::BoundWidget)
     wt = widget_type(fld)
     if wt in ("select", "selectmultiple")
         return "<option value=\"" * escape_html(w.value) * "\"" * (w.selected ? " selected" : "") *
-               option_attrs_html(fld.widget, w.value, w.label) * ">" * escape_html(w.label) * "</option>"
+               option_attrs_html(fld.widget, w.value, string(w.label)) * ">" * choice_label_html(w.label) * "</option>"
     end
     t = (wt == "radioselect" || !is_multiple_choice(fld)) ? "radio" : "checkbox"
     req = t == "radio" && !fld.blank && w.bf.form.use_required_attribute ? " required" : ""
     "<input type=\"$t\" name=\"" * escape_html(html_name(w.bf.form, fld)) * "\" value=\"" * escape_html(w.value) *
         "\"" * (isempty(html_id(w.bf.form, fld)) ? "" : id_attr(subwidget_id(w))) * req * widget_attrs(fld.widget) *
-        option_attrs_html(fld.widget, w.value, w.label) * (w.selected ? " checked" : "") * ">"
+        option_attrs_html(fld.widget, w.value, string(w.label)) * (w.selected ? " checked" : "") * ">"
 end
 subwidget_html(w::BoundWidget) = "<label" * (isempty(html_id(w.bf.form, w.bf.field)) ? "" : " for=\"" * escape_html(subwidget_id(w)) * "\"") * ">" *
-                                 subwidget_tag(w) * " " * escape_html(w.label) * "</label>"
+                                 subwidget_tag(w) * " " * choice_label_html(w.label) * "</label>"
 function tattr(w::BoundWidget, ::Val{S}) where {S}
     S === :tag && return SafeString(subwidget_tag(w))
     S === :id_for_label && return subwidget_id(w)

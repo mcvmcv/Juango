@@ -2340,6 +2340,8 @@ end
         cs = [create(RvCountry; iso = "NZ", name = "nz"), create(RvCountry; iso = "AU", name = "au")]
         cs[1].name = "New Zealand"; cs[2].name = "Australia"
         @test bulk_update(cs, [:name]) == 2 && get(RvCountry; pk = "NZ").name == "New Zealand" && get(RvCountry; pk = "AU").name == "Australia"
+        # (#427) an unsaved object's pk is its key field's value, as Django's (a CharField key's default "" while unset)
+        @test RvCountry(; iso = "FJ", name = "fiji").pk == "FJ" && RvCountry(; name = "x").pk == ""
         # (#328) bulk_create's batches all or none: a duplicate in the third leaves none of them
         @test_throws IntegrityError bulk_create([Author(; name = "rv-a1"), Author(; name = "rv-a2"), Author(; name = "rv-a1")]; batch_size = 1)
         @test !exists(filter(Author; name__startswith = "rv-a"))

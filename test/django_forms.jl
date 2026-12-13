@@ -847,6 +847,11 @@ end
     @test html_eq(join(string.(opts)), join(["<label><input type=\"radio\" name=\"name\" value=\"$(lowercase(n))\" required> $n</label>" for n in ("John", "Paul", "George", "Ringo")]))
     opts = collect(Form([:name => ChoiceField([("john", "John"), ("paul", "Paul")])]; auto_id = false)[:name])
     @test length(opts) == 2 && opts[1].choice_label == "John" && html_eq(opts[1].tag, "<option value=\"john\">John</option>")
+    # (#423) a safe label is rendered as given, other labels escaped (Django's conditional_escape)
+    opts = collect(Form([:name => ChoiceField([("a", mark_safe("<b>A</b>")), ("b", "<i>B</i>")]; widget = :radio)]; auto_id = false)[:name])
+    @test occursin("> <b>A</b></label>", string(opts[1])) && occursin("&lt;i&gt;B&lt;/i&gt;", string(opts[2]))
+    opts = collect(Form([:name => ChoiceField([("a", mark_safe("<b>A</b>"))])]; auto_id = false)[:name])
+    @test html_eq(opts[1].tag, "<option value=\"a\"><b>A</b></option>")
 
     # multiple choices
     song(data = nothing; comp = MultipleChoiceField([("J", "John Lennon"), ("P", "Paul McCartney")]), kw...) =

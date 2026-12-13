@@ -779,7 +779,13 @@ function Base.getproperty(m::Model, s::Symbol)        # small: compiled per mode
 end
 Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symbol)
     data = (getfield(m, :_data)::Dict{Symbol,Any})
-    s === :pk && return multi_pk(typeof(m)) ? live_pk(m) : data[:id]
+    if s === :pk
+        T0 = typeof(m)
+        multi_pk(T0) && return live_pk(m)
+        # (a key field of its own: its value now, as Django's pk, set or not; else the stored id)
+        natural_pk(T0) && (v = get(data, attname(pk_fields(T0)[1]), nothing); v !== nothing) && return v
+        return data[:id]
+    end
     s in (:_data, :_cache) && return getfield(m, s)
     T = typeof(m)
     if any(f -> attname(f) === s, all_fields(T))
