@@ -1,0 +1,15 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if rows %}
+<table class="listing">
+  <thead><tr><th>Task</th><th>Title</th><th>Status</th><th>Started at</th><th>Completed at</th></tr></thead>
+  <tbody>{% for r in rows %}<tr>
+    <td>{{ r.task_state.task.name }}</td>
+    <td>{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</td>
+    <td><span class="status">{{ r.task_state.status_display }}</span></td>
+    <td>{{ r.task_state.started_at|date:"j M Y H:i" }}</td>
+    <td>{% if r.task_state.finished_at %}{{ r.task_state.finished_at|date:"j M Y H:i" }}{% endif %}</td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>No pages/snippets have been submitted for moderation yet</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,9 @@
+<div id="listing-results">
+{% if rows %}<table class="listing"><thead><tr><th>Action</th><th>User</th><th>Date</th></tr></thead><tbody>
+{% for r in rows %}<tr>
+<td>{{ r.message }}{% if r.status %} <span class="status{% if r.status == "Live version" %} live{% endif %}">{{ r.status }}</span>{% endif %}{% if r.comment %}<p class="comment">Comment: <em>{{ r.comment }}</em></p>{% endif %}
+{% if r.actions %}<div data-controller="w-dropdown" class="actions">{% for a in r.actions %}<a href="{{ a.url }}">{{ a.label }}</a>{% endfor %}</div>{% endif %}</td>
+<td>{{ r.user }}</td><td>{{ r.timestamp }}</td></tr>{% endfor %}</tbody></table>
+{% if prev_url or next_page_url %}<nav class="pagination">{% if prev_url %}<a href="{{ prev_url }}">Previous</a>{% endif %} Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }} {% if next_page_url %}<a href="{{ next_page_url }}">Next</a>{% endif %}</nav>{% endif %}
+{% else %}<p>There is no history for this {% if page %}page{% else %}item{% endif %}{% if filters.active %} matching these filters{% endif %}.</p>{% endif %}
+</div>

@@ -1,0 +1,7 @@
+{% extends "cms/notifications/base.txt" %}
+{% block content %}{% if page %}The page "{{ title|safe }}" has been submitted for approval to moderation stage "{{ task.name|safe }}".
+{% if preview_url %}
+You can preview the page here: {{ preview_url|safe }}{% endif %}
+You can edit the page here: {{ edit_url|safe }}{% else %}The {{ model_name|safe }} "{{ title|safe }}" has been submitted for approval to moderation stage "{{ task.name|safe }}".
+{% if edit_url %}
+You can edit the {{ model_name|safe }} here: {{ edit_url|safe }}{% endif %}{% endif %}{% endblock %}

@@ -1,0 +1,20 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}{% if edit_url %}<a class="button button-small" href="{{ edit_url }}">Edit</a>{% endif %}{% endblock %}
+{% block extrahead %}<style>.comparison .addition{background:#d5f5e3;text-decoration:none}.comparison .deletion{background:#fbe8e8;text-decoration:line-through}.comparison__child-object{border-left:3px solid var(--border);padding:4px 10px;margin:4px 0}.comparison__child-object.addition{border-color:var(--ok)}.comparison__child-object.deletion{border-color:var(--err)}</style>{% endblock %}
+{% block content %}
+<p>Comparing {{ revision_a_heading }} with {{ revision_b_heading }}.</p>
+<table class="listing"><col width="15%"><col>
+<thead><tr><th>Fields</th><th>Changes</th></tr></thead>
+<tbody>
+{% for comp in comparison %}<tr>
+<td class="title" valign="top"><div class="title-wrapper">{{ comp.field_label }}:</div></td>
+<td class="comparison{% if not comp.is_field %} no-padding{% endif %}">
+{% if comp.is_field %}{{ comp.htmldiff }}{% elif comp.is_child_relation %}{% for child_comp in comp.get_child_comparisons %}
+<div class="comparison__child-object {% if child_comp.is_addition %}addition{% elif child_comp.is_deletion %}deletion{% endif %}">
+{% with move=child_comp.get_position_change %}{% if move %}<div class="help-block help-info"><p>{% if move > 0 %}Moved down {{ move }} place{{ move|pluralize }}.{% elif move < 0 %}Moved up {{ move|stringformat:"d"|slice:"1:" }} place{{ move|pluralize }}.{% endif %}</p></div>{% endif %}{% endwith %}
+<dl class="comparison__list">{% for field_comp in child_comp.get_field_comparisons %}<dt>{{ field_comp.field_label }}</dt><dd>{{ field_comp.htmldiff }}</dd>{% endfor %}</dl>
+</div>{% endfor %}{% endif %}
+</td></tr>
+{% empty %}<tr><td colspan="2" class="no-results-message"><p>There are no differences between these two versions</p></td></tr>{% endfor %}
+</tbody></table>
+{% endblock %}

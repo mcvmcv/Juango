@@ -220,9 +220,11 @@ function object_status_string(@nospecialize(obj))
     if obj.live !== true
         obj.expired === true && return gettext("expired")
         scheduled_revision(obj) === nothing || return gettext("scheduled")
+        in_moderation(obj) && return gettext("in moderation")                    # (workflows.jl)
         return gettext("draft")
     end
     scheduled_revision(obj) === nothing || return gettext("live + scheduled")
+    in_moderation(obj) && return gettext("live + in moderation")
     obj.has_unpublished_changes === true ? gettext("live + draft") : gettext("live")
 end
 status_tag_html(@nospecialize(obj)) =
@@ -230,20 +232,22 @@ status_tag_html(@nospecialize(obj)) =
 
 """
 The lock on an object for a user, or nothing (Wagtail's `get_lock`): a lockable object locked (by someone else, or by
-anyone with WAGTAILADMIN_GLOBAL_EDIT_LOCK), or a lockable draft-state object scheduled to go live. A NamedTuple: `locked` (for
-this user), `message`, `kind` (:basic or :scheduled).
+anyone with WAGTAILADMIN_GLOBAL_EDIT_LOCK), or a lockable draft-state object scheduled to go live, else its workflow's lock
+(`workflow_lock`). A NamedTuple: `locked` (for this user), `message`, `kind` (:basic, :scheduled or :workflow).
 """
 function object_lock(@nospecialize(obj), user)
     T = typeof(obj)
     uid = user === nothing ? nothing : getproperty(user, :id)
-    is_lockable_model(T) || return nothing                # (only a LockableMixin's objects are locked, by a schedule too: as Wagtail's)
+    # (only a LockableMixin's objects are locked, by a schedule too: as Wagtail's; else, or when it isn't locked, by its
+    # workflow's task: workflows.jl)
+    is_lockable_model(T) || return obj.pk === nothing ? nothing : workflow_lock(obj, user)
     if is_draftstate_model(T) && obj.pk !== nothing && (sr = scheduled_revision(obj)) !== nothing
         msg = uppercasefirst(fmt("%(model_name)s '%(title)s' is locked and has been scheduled to go live at %(datetime)s",
                                  (; model_name = string(modelmeta(T).verbose_name), title = sr.object_str,
                                   datetime = Juango.Dates.format(sr.approved_go_live_at, "yyyy-mm-dd HH:MM"))))
         return (; locked = true, message = msg, kind = :scheduled)
     end
-    obj.locked === true || return nothing
+    obj.locked === true || return obj.pk === nothing ? nothing : workflow_lock(obj, user)
     global_lock = get(settings, :WAGTAILADMIN_GLOBAL_EDIT_LOCK, false) === true
     title = latest_str(obj)
     stamp(t) = Juango.Dates.format(t isa Juango.TimeZones.ZonedDateTime ? Juango.TimeZones.DateTime(t, Juango.TimeZones.Local) : t, "d u Y H:MM")
@@ -278,7 +282,7 @@ function list_column(vs::ModelViewSet, c)
     if c isa Pair
         return ListColumn(string(c.first), string(c.first), nothing, c.second)
     elseif c === :_updated_at
-        return ListColumn("_updated_at", gettext("Updated"), is_revision_model(T) ? "_updated_at" : nothing, :updated)
+        return ListColumn("_updated_at", gettext("Updated"), "_updated_at", :updated)
     elseif c === :_status
         return ListColumn("status", gettext("Status"), "live", :status)
     end
@@ -324,7 +328,8 @@ function column_value(vs::ModelViewSet, col::ListColumn, @nospecialize(obj))
     a = col.accessor
     a === :str && return latest_str(obj)
     if a === :updated
-        is_revision_model(typeof(obj)) || return nothing
+        # (a model without revisions: its latest log entry's time, annotated by the listing, as Wagtail's)
+        is_revision_model(typeof(obj)) || return get(instance_cache(obj), :_cms_updated_at, nothing)
         r = obj.latest_revision
         return r === nothing ? nothing : r.created_at
     end
@@ -373,14 +378,29 @@ search_form(vs::ModelViewSet, req) =
     Juango.Form([:q => Juango.CharField(required = false, label = gettext("Search term"))]; data = req.GET, name = "SearchForm")
 
 """
-A listing's order term: `_updated_at` is the latest revision's time (Wagtail's annotation), the objects without one
-first (last in descending order), as Wagtail's.
+A listing's order term: `_updated_at` is the latest revision's time (Wagtail's annotation), or for a model without
+revisions its latest log entry's (`updated_at_annotated`), the objects without one first (last in descending order), as Wagtail's.
 """
-function ordering_term(o::AbstractString)
+function ordering_term(o::AbstractString; revisions::Bool = true)
     k = lstrip(o, '-')
     k == "_updated_at" || return o
-    startswith(o, "-") ? Juango.Desc(F(:latest_revision__created_at); nulls_last = true) :
-                         Juango.Asc(F(:latest_revision__created_at); nulls_first = true)
+    f = revisions ? F(:latest_revision__created_at) : F(:_updated_at)
+    startswith(o, "-") ? Juango.Desc(f; nulls_last = true) : Juango.Asc(f; nulls_first = true)
+end
+"""
+A queryset of a model without revisions with `_updated_at`: its objects' latest log entries' times (Wagtail's
+`_annotate_queryset_updated_at`, a subquery on the log model's entries for the object).
+"""
+function updated_at_annotated(qs)
+    T = Juango.model_of(qs)
+    L = log_model_for_model(T)
+    L === nothing && return qs
+    sub = if L === PageLogEntry
+        filter(objects(L); page_id = Juango.OuterRef(:pk))
+    else
+        filter(objects(L); content_type_id = get_for_model(T).id, object_id = Juango.Cast(Juango.OuterRef(:pk), Juango.CharField()))
+    end
+    annotate(qs; _updated_at = Juango.Subquery(values(order_by(sub, "-timestamp", "-id"), "timestamp")[1:1]))
 end
 
 "The listing's default order (Wagtail's `get_ordering`): the viewset's, the model's, else the newest first."
@@ -500,7 +520,10 @@ function viewset_index_view(vs::ModelViewSet, req::Request; results_only::Bool =
     ordering = get(req.GET, "ordering", "")
     sortable = Set(c.sort_key for c in cols if c.sort_key !== nothing)
     current = lstrip(ordering, '-') in sortable ? [String(ordering)] : default_ordering(vs)
-    terms = Any[ordering_term(o) for o in current]
+    revisions = is_revision_model(vs.model)
+    has_updated = any(c -> c.accessor === :updated, cols)
+    has_updated && !revisions && (qs = updated_at_annotated(qs))
+    terms = Any[ordering_term(o; revisions = revisions) for o in current]
     # (revisions' times are milliseconds here, Django's microseconds: revisions saved in the same millisecond keep
     # the order they were made in, by key, as Wagtail's do by time)
     any(o -> lstrip(o, '-') == "_updated_at", current) && push!(terms, startswith(current[end], "-") ? "-pk" : "pk")
@@ -514,6 +537,11 @@ function viewset_index_view(vs::ModelViewSet, req::Request; results_only::Bool =
                                    "sorted" => ordering == c.sort_key ? "asc" : ordering == "-" * something(c.sort_key, "") ? "desc" : nothing)
                   for c in cols]
     objs = collect(page_obj.object_list)
+    if has_updated && !revisions
+        for o in objs     # (the annotation, for the column)
+            instance_cache(o)[:_cms_updated_at] = try getproperty(o, :_updated_at) catch; nothing end
+        end
+    end
     can_add = vs_can(vs, req, "add")
     ctx = (; model = vs.model, viewset = vs, object_list = qs, page_obj = page_obj, paginator = paginator, columns = columns,
            rows = list_rows(vs, req, objs, cols), query_string = q, is_searching = !isempty(q), ordering = ordering,
@@ -599,7 +627,7 @@ Save a new or edited object as the editor does (Wagtail's CreateAction/EditActio
 draft-state object that's live keeps its row until it's published (a draft is a revision), a new one isn't live; an
 object with revisions gets one. Returns the object and the revision (or nothing).
 """
-function save_viewset_object!(vs::ModelViewSet, req, form, live_obj; publish::Bool)
+function save_viewset_object!(vs::ModelViewSet, req, form, live_obj; publish::Bool, previous_revision = nothing)
     T = vs.model
     draft = is_draftstate_model(T)
     obj = if draft && live_obj !== nothing && live_obj.live === true
@@ -612,12 +640,17 @@ function save_viewset_object!(vs::ModelViewSet, req, form, live_obj; publish::Bo
         o
     end
     rev = nothing
-    if is_revision_model(T)
-        changed = live_obj === nothing ? true : Juango.has_changed(form)
-        rev = save_revision!(obj; user = req.user, clean = publish || !draft, changed = changed || live_obj === nothing)
-        if publish && draft
-            publish_object_revision!(rev; user = req.user, base = obj)
-        end
+    changed = live_obj === nothing ? true : Juango.has_changed(form)
+    is_revision_model(T) && (rev = save_revision!(obj; user = req.user, clean = publish || !draft, changed = changed,
+                                                  previous_revision = previous_revision))
+    # (Wagtail's CreateAction/EditAction: the entry, then the publication's own; a revert logs itself, as save_revision's)
+    if previous_revision === nothing
+        log_action(obj, live_obj === nothing ? "wagtail.create" : "wagtail.edit"; user = req.user, revision = rev, content_changed = changed)
+    else
+        log_revision_saved!(obj, rev, req.user, changed, true, previous_revision, nothing)
+    end
+    if rev !== nothing && publish && draft
+        publish_object_revision!(rev; user = req.user, base = obj, previous_revision = previous_revision)
     end
     obj, rev
 end
@@ -631,7 +664,7 @@ function viewset_form_context(vs::ModelViewSet, req, form, obj; creating::Bool, 
      multipart = form_has_files(form), model_name = viewset_model_name(vs), header_icon = vs.icon, icon = vs.icon,
      draftstate_enabled = is_draftstate_model(T), revision_enabled = is_revision_model(T), locking_enabled = is_lockable_model(T),
      can_publish = is_draftstate_model(T) && vs_can(vs, req, "publish"), lock = lock_, locked_for_user = lock_ !== nothing && lock_.locked,
-     lock_message = lock_ === nothing ? nothing : SafeString(lock_.message), preview_enabled = preview,
+     lock_message = lock_ === nothing || lock_.message === nothing ? nothing : SafeString(lock_.message), preview_enabled = preview,
      preview_url = preview ? (creating ? viewset_url(vs, "preview_on_add") : viewset_url(vs, "preview_on_edit", obj)) : nothing,
      preview_modes = preview ? [Dict("name" => n, "label" => l) for (n, l) in preview_modes(obj)] : Any[],
      action_url = creating ? viewset_url(vs, "add") : get(Dict{Symbol,Any}(kw), :revision, nothing) !== nothing ? req.path :   # (a revert posts to itself)
@@ -713,7 +746,7 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
         publish = draft && publishing_action(req) && vs_can(vs, req, "publish")
         form = viewset_form(vs; data = req.POST, files = req.FILES, instance = obj, deferred = draft && !publish)
         if page_form_valid(form)
-            saved, rev = atomic(() -> save_viewset_object!(vs, req, form, live_obj; publish = publish))
+            saved, rev = atomic(() -> save_viewset_object!(vs, req, form, live_obj; publish = publish, previous_revision = revision))
             fresh = first(filter(objects(T); pk = saved.pk))
             r = run_vs_hook(vs, "after_edit", req, fresh)
             if wants_json(req)
@@ -769,7 +802,10 @@ function viewset_delete_view(vs::ModelViewSet, req::Request; pk)
     r === nothing || return r
     if req.method == "POST"
         name = (; model_name = viewset_title_name(vs), object = latest_str(obj))
-        atomic(() -> Juango.delete!(obj))
+        atomic() do
+            log_action(obj, "wagtail.delete"; user = req.user, deleted = true)     # (before: while it exists)
+            Juango.delete!(obj)
+        end
         Juango.Messages.success!(req, fmt("%(model_name)s '%(object)s' deleted.", name); fail_silently = true)
         r = run_vs_hook(vs, "after_delete", req, Any[obj])
         r === nothing || return r
@@ -885,12 +921,14 @@ function viewset_lock_view(vs::ModelViewSet, req::Request; pk, unlock::Bool = fa
         obj.locked === true && !can_unlock_object(vs, req, obj) && throw(Juango.PermissionDenied())
         if obj.locked === true
             unlock_page!(obj)
+            log_action(obj, "wagtail.unlock"; user = req.user)
             Juango.Messages.success!(req, fmt("%(model_name)s '%(object)s' is now unlocked.", name); fail_silently = true)
         end
     else
         vs_can(vs, req, "lock") || throw(Juango.PermissionDenied())
         if obj.locked !== true
             lock_page!(obj, req.user)
+            log_action(obj, "wagtail.lock"; user = req.user)
             Juango.Messages.success!(req, fmt("%(model_name)s '%(object)s' is now locked.", name); fail_silently = true)
         end
     end
@@ -957,7 +995,9 @@ function viewset_patterns(vs::ModelViewSet)
     end
     if is_revision_model(T)
         push!(ps, Juango.path("history/<str:pk>/revisions/<int:revision_id>/revert/", v(viewset_revisions_revert_view); name = "revisions_revert"),
-              Juango.path("history/<str:pk>/revisions/<int:revision_id>/view/", v(viewset_revisions_view); name = "revisions_view"))
+              Juango.path("history/<str:pk>/revisions/<int:revision_id>/view/", v(viewset_revisions_view); name = "revisions_view"),
+              Juango.re_path(raw"^history/(?P<pk>.+)/revisions/compare/(?P<revision_id_a>live|earliest|\d+)\.\.\.(?P<revision_id_b>live|latest|\d+)/$",
+                             v(viewset_revisions_compare_view); name = "revisions_compare"))
     end
     if is_draftstate_model(T)
         push!(ps, Juango.path("unpublish/<str:pk>/", v(viewset_unpublish_view); name = "unpublish"),

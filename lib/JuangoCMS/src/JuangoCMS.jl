@@ -129,7 +129,15 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     # search (search/*.jl, the "cmssearch" app for the database's own full-text search: Wagtail's wagtail.search)
     search, PlainText, Phrase, Fuzzy, Boost, MatchAll, MATCH_ALL, MATCH_NONE, SearchField, AutocompleteField, FilterField,
     RelatedFields, search_fields, get_search_backend, parse_query_string, annotate_score, SearchResults, class_is_indexed,
-    get_indexed_objects, update_index
+    get_indexed_objects, update_index,
+    # the audit log (audit_log.jl: Wagtail's ModelLogEntry, PageLogEntry and wagtail.log_actions)
+    BaseLogEntry, ModelLogEntry, PageLogEntry, LogActionRegistry, LogFormatter, LogContext, log_action, log_entry!, with_log_context,
+    active_log_context, register_log_action!, register_log_model!, log_action_choices, log_action_exists, log_action_label,
+    log_formatter, format_log_message, format_log_comment, log_model_for_model, log_entry_models, get_logs_for_instance,
+    log_entries_for_instance, log_entries_for_model, log_entries_for_user, log_entries_viewable_by_user, log_entry_actions,
+    log_entry_users, log_entry_user_ids, log_entry_content_type_ids, filter_log_entries_on_content_type, log_entries_with_instances,
+    latest_by_uuid_and_action, latest_uuid_for_user_revision_action, log_entry_message, log_entry_comment,
+    log_entry_user_display_name, log_entry_object_verbose_name, log_entry_object_id, render_timestamp
 
 include("imaging/Imaging.jl")
 include("images/odict.jl")
@@ -141,6 +149,21 @@ include("pages.jl")
 include("revisions.jl")
 include("aliases.jl")
 include("mixins.jl")
+include("audit_log.jl")
+include("workflows.jl")
+# moderation workflows (workflows.jl: Wagtail's wagtail.models.workflows)
+export Workflow, CMSTask, GroupApprovalTask, WorkflowTask, WorkflowPage, WorkflowContentType, WorkflowState, TaskState,
+    is_workflow_model, get_default_workflow, get_workflow, has_workflow, workflow_states, active_workflow_states, task_states_for,
+    workflow_in_progress, current_workflow_state, current_workflow_task_state, current_workflow_task, workflow_lock,
+    workflow_tasks_list, task_workflows, task_active_workflows, start_workflow!, deactivate_workflow!, workflow_page_pages,
+    all_workflow_pages, resume_workflow!, user_can_cancel, update_workflow!, successful_task_states, get_next_task,
+    is_at_final_task, cancel_workflow!, finish_workflow!, publish_workflow_state, copy_approved_task_states_to_revision!,
+    workflow_state_revisions, all_tasks_with_status, all_tasks_with_state, task_state_model, task_description, task_models,
+    start_task!, default_start_task!, on_action!, user_can_access_editor, locked_for_user, user_can_lock, user_can_unlock,
+    get_actions, get_template_for_action, get_task_states_user_can_moderate, task_states_reviewable_by, deactivate_task!,
+    approve_task!, reject_task!, cancel_task!, task_type_started_at, copy_task_state, get_comment, workflow_approved,
+    workflow_rejected, workflow_cancelled, workflow_submitted, task_approved, task_rejected, task_submitted, task_cancelled,
+    notification_enabled
 include("richtext.jl")
 include("blocks.jl")
 include("streamfield.jl")
@@ -170,6 +193,9 @@ include("redirects/admin.jl")
 include("redirects/app.jl")
 include("admin/viewsets.jl")
 include("admin/snippets.jl")
+include("admin/compare.jl")
+include("admin/history.jl")
+include("admin/workflows.jl")
 include("settings/models.jl")
 include("settings/templates.jl")
 include("settings/admin.jl")
@@ -200,7 +226,11 @@ function cms_ready()
     # (snippets: their revisions go with them, their extra permissions after migrating, the sidebar's Snippets item)
     Juango.connect!(Juango.post_delete, delete_object_revisions; dispatch_uid = "cms_object_revisions_deleted")
     Juango.connect!(Juango.post_migrate, snippet_permissions_post_migrate; dispatch_uid = "cms_snippet_permissions")
+    connect_audit_log_receivers!()                    # (audit_log.jl)
+    connect_workflow_receivers!()                     # (workflows.jl)
+    any(f -> f === reports_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(reports_menu_item, "register_admin_menu_item"; order = 9000)
     any(f -> f === snippets_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(snippets_menu_item, "register_admin_menu_item"; order = 500)
+    any(f -> f === workflows_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(workflows_menu_item, "register_admin_menu_item"; order = 8000)  # (admin/workflows.jl)
     Juango.register_command!("publish_scheduled"; help = "Publish and unpublish the pages scheduled to go live or expire",
                              arguments = [Juango.arg("--dryrun"; action = :store_true, help = "Show what would be done, without doing it")]) do opts
         publish_scheduled(; dryrun = opts.dryrun, io = Juango.cmd_stdout())
@@ -298,6 +328,7 @@ function __init__()
     register_embed_handler!("image", image_embed_handler)
     register_default_image_formats!()
     register_default_richtext_features!()
+    register_hook!(register_core_log_actions, "register_log_actions")      # (audit_log.jl)
     init_redirects!()
     init_settings!()
     init_forms!()

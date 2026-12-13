@@ -1,0 +1,8 @@
+{% extends "cms/notifications/base.html" %}
+{% block content %}
+    <p>{% if page %}The page{% else %}The {{ model_name }}{% endif %} "{{ title }}" has been submitted for approval in moderation stage "{{ task.name }}".</p>
+    <p>
+        {% if preview_url %}You can preview the {% if page %}page{% else %}{{ model_name }}{% endif %} here: <a href="{{ preview_url }}">{{ preview_url }}</a><br/>{% endif %}
+        {% if edit_url %}You can edit the {% if page %}page{% else %}{{ model_name }}{% endif %} here: <a href="{{ edit_url }}">{{ edit_url }}</a>{% endif %}
+    </p>
+{% endblock %}

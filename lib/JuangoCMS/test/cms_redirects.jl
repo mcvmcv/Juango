@@ -2,7 +2,7 @@
 # TestRedirects (normalising paths, the middleware, add_redirect), test_signal_handlers.py (redirects made when pages
 # move or change their slug) and test_permissions.py. The admin's tests are in cms_redirects_admin.jl. Wagtail's test
 # classes are the testsets, their test methods comments. Left out, each noted where it would be: the frontend cache
-# (PURGED_URLS: JuangoCMS has no frontend cache), the log entries (no action log yet), and the deprecated
+# (PURGED_URLS: JuangoCMS has no frontend cache), and the deprecated
 # `wagtail.contrib.redirects.permissions` module.
 # julia --project=test lib/JuangoCMS/test/cms_redirects.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -178,10 +178,10 @@ end
 
 # --- test_signal_handlers.py --------------------------------------------------------------------------------------
 
-"Wagtail's trigger_page_slug_changed_signal: the slug gets \"-extra\", saved without cleaning."
+"Wagtail's trigger_page_slug_changed_signal: the slug gets \"-extra\", saved without cleaning (logged as a publication; Wagtail's by its test user)."
 function rd_change_slug!(page)
     page.slug *= "-extra"
-    JuangoCMS.save_page!(page; clean = false)
+    JuangoCMS.save_page!(page; clean = false, log_action = "wagtail.publish")
 end
 "Wagtail's new_page: an EventIndex below the home page."
 rd_new_page(home; live = false) = add_child!(home, CT.EventIndex(; title = "Test Page", slug = "test-page", live = live))

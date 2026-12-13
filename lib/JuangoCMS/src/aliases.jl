@@ -52,6 +52,9 @@ function create_alias_of!(@nospecialize(page::Model), recursive::Bool, parent, u
     alias, _ = page_copy_object(src, excl, attrs)
     alias = parent === nothing ? Juango.add_sibling!(get(objects(Page); id = src.id), "last-sibling", alias) : add_child!(parent, alias)
     copy_m2m_relations!(src, alias, excl)
+    log_action(alias, "wagtail.create_alias"; user = user,                     # (audit_log.jl)
+               data = Dict{String,Any}("page" => page_ref(alias), "source" => page_ref(src),
+                                       "destination" => parent === nothing ? nothing : page_ref(parent)))
     if recursive
         for child in specific(order_by(get_children(get(objects(Page); id = src.id)), "path"))
             create_alias_of!(child, true, alias, nothing, user)
@@ -113,6 +116,7 @@ function convert_alias!(@nospecialize(page::Model); user = nothing, skip_permiss
             p.live_revision = rev
             save_page!(p; clean = false, update_fields = [:live_revision])
         end
+        log_action(p, "wagtail.convert_alias"; revision = rev, user = user, data = Dict{String,Any}("page" => page_ref(p)))   # (audit_log.jl)
         p
     end
 end

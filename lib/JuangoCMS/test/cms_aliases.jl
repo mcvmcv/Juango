@@ -1,7 +1,6 @@
 # JuangoCMS's page aliases (#412), with Wagtail's own tests ported: wagtail/tests/test_page_model.py (TestCreateAlias,
 # TestUpdateAliases), wagtail/admin/tests/pages/test_convert_alias.py, and the alias tests of test_edit_page.py and
-# test_copy_page.py, on Wagtail's test fixture. Left out: log entries (JuangoCMS has none; the tests' checks that no
-# log entry was made for an alias), tagged pages, ManyToManyBlogPage, GenericSnippetPage and OneToOnePage (test
+# test_copy_page.py, on Wagtail's test fixture. Left out: tagged pages, ManyToManyBlogPage, GenericSnippetPage and OneToOnePage (test
 # models JuangoCMS's tests don't have; test_create_alias_copies_tags, _with_m2m_relations, _with_generic_foreign_key,
 # _with_o2o_relation), and translations: aliases made for locales, and deleting or moving a page's aliases with it
 # (Wagtail does those only with WAGTAIL_I18N_ENABLED). test_copy_alias_page and TestUnpublish's
@@ -231,6 +230,7 @@ end
         @test alias_alias.title == "Christmas"
         @test count(alias.speakers) == 1
         @test count(alias_alias.speakers) == 1
+        delete!(objects(PageLogEntry))
         update_aliases!(event_page)
         alias, alias_alias = al_reload(alias), al_reload(alias_alias)
         @test alias.title == "Updated title"
@@ -242,6 +242,9 @@ end
         @test alias_alias.draft_title == "Updated title"
         # (and they keep their own slugs and URLs)
         @test alias.url_path == "/home/events/new-event-page/" && alias_alias.url_path == "/home/events/new-event-page-2/"
+        # (no log entries for the aliases)
+        @test !exists(filter(objects(PageLogEntry); page_id = alias.id, action = "wagtail.publish"))
+        @test !exists(filter(objects(PageLogEntry); page_id = alias_alias.id, action = "wagtail.publish"))
     end
     cms_block() do
         # test_update_aliases_publishes_drafts
@@ -261,9 +264,13 @@ end
         # (nothing should've happened yet)
         @test !al_reload(alias).live
         @test !al_reload(alias_alias).live
+        delete!(objects(PageLogEntry))
         update_aliases!(event_page)
         @test al_reload(alias).live
         @test al_reload(alias_alias).live
+        # (no log entries for the aliases)
+        @test !exists(filter(objects(PageLogEntry); page_id = alias.id, action = "wagtail.publish"))
+        @test !exists(filter(objects(PageLogEntry); page_id = alias_alias.id, action = "wagtail.publish"))
     end
     cms_block() do
         # test_update_aliases_sets_last_published_at
@@ -363,7 +370,11 @@ end
         revision = only(collect(page_revisions(alias_page)))
         @test revision.user_id == user.id
         @test alias_page.live_revision_id == revision.id
-        # (the audit log: JuangoCMS has no log entries)
+        # (the audit log)
+        e = get(objects(PageLogEntry); action = "wagtail.convert_alias")
+        @test !e.content_changed
+        @test e.data == Dict("page" => Dict("id" => alias_page.id, "title" => JuangoCMS.admin_display_title(alias_page)))
+        @test e.page_id == alias_page.id && e.revision_id == revision.id && e.user_id == user.id
         # (JuangoCMS: the message, and the convert_alias hooks)
         @test cms_messages(c, r) == ["Page 'Hello world!' has been converted into an ordinary page."]
         a2 = create_alias!(child_page; update_slug = "alias-page-2")

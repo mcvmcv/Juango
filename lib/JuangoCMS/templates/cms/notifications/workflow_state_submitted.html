@@ -1,0 +1,10 @@
+{% extends "cms/notifications/base.html" %}
+{% block content %}
+    {% if page %}
+        <p>The page "{{ title }}" has been submitted for moderation to workflow "{{ workflow.name }}"{% if requested_by %} by {{ requester }}{% endif %}.</p>
+        <p>You can edit the page here: <a href="{{ edit_url }}">{{ edit_url }}</a></p>
+    {% else %}
+        <p>The {{ model_name }} "{{ title }}" has been submitted for moderation to workflow "{{ workflow.name }}"{% if requested_by %} by {{ requester }}{% endif %}.</p>
+        {% if edit_url %}<p>You can edit the {{ model_name }} here: <a href="{{ edit_url }}">{{ edit_url }}</a></p>{% endif %}
+    {% endif %}
+{% endblock %}

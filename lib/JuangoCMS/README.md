@@ -8,7 +8,7 @@ are Wagtail's own, ported (`test/cms_pages.jl`) and run on Wagtail's test fixtur
 Page bodies can be StreamFields made of blocks, or rich text, and there's an image library with
 renditions (`test/cms_blocks.jl` and `test/cms_images.jl` port Wagtail's tests for those). Editors work in
 a web interface of its own (`test/cms_admin.jl` and `test/cms_editor.jl`). Search is Wagtail's (see
-Search). Still to come: workflows and translations (#410), and the rest of Wagtail's editor (#414).
+Search) and moderation workflows (see Workflows). Still to come: translations (#410), and the rest of Wagtail's editor (#414).
 
 ```julia
 # Project.toml: JuangoCMS = {url = "https://github.com/mcvmcv/Juango", subdir = "lib/JuangoCMS"} under [sources]
@@ -193,6 +193,106 @@ lock_page!(post, u); unlock_page!(post)
 `manage.jl publish_scheduled` (run it from cron; `--dryrun` reports without changing anything)
 publishes revisions whose `go_live_at` has passed, and unpublishes expired pages. These signals are
 sent: `page_published`, `page_unpublished`, `page_slug_changed`, `page_moved` and `page_copied`.
+
+## The audit log
+
+What's done to pages and other objects is logged, as Wagtail's audit log (`src/audit_log.jl`, `test/cms_audit_log.jl`):
+a page's entries are `PageLogEntry`s, any other model's `ModelLogEntry`s (a content type and the object's key), each
+with its action (`"wagtail.publish"`), the user, the time, a label (the object's title then), the revision, JSON
+`data`, `content_changed`, `deleted` and a `uuid` grouping the entries of one request.
+
+```julia
+log_action(obj, "wagtail.edit"; user = u, revision = rev, data = Dict(...), content_changed = true)   # Wagtail's log()
+with_log_context(; user = u) do ctx ... end        # Wagtail's LogContext: the user and one uuid for what's logged inside
+get_logs_for_instance(obj)                         # its entries, the latest first; log_entries_for_model(L, T), _for_user
+log_entry_message(e); log_entry_comment(e); log_entry_user_display_name(e)   # "Draft saved", "system", "user 3 (deleted)"
+```
+
+Pages log their creation, edits and reverts (`save_revision!(page; log_action = true)`, as the editor does),
+publishing, renaming, scheduling and cancelling a schedule, unpublishing, locking, moving and reordering, copying,
+deleting (each descendant too, `deleted = true`; the entries stay), privacy changes, and making and converting aliases;
+snippets and the generic model admin log create, edit, revert, publish, unpublish, lock, unlock and delete; redirects
+their admin's create, edit, delete and import. The editor's views run in a log context of the request's user, so
+anything they log is theirs. An action must be registered: `register_hook!(reg -> register_log_action!(reg,
+"myapp.archive", "Archive", "Archived"), "register_log_actions")` (the message may be a function of the entry).
+
+In the editor: a page's history (`cmsadmin:history`, linked from the edit view) and a snippet's (`:history`) list the
+entries, filtered by action, user, date and whether they're about comments; an entry with a revision links to its
+preview, to reviewing or editing it, to comparing it with the one before and the current one, and to cancelling its
+scheduled publication. Reports > Site history (`cmsadmin:site_history`) lists every entry the user may see (the pages
+they may explore, the models they have a permission of; deleted pages' for superusers and those with permissions on the
+root), filtered by name, type, action, user and date, and downloads as CSV or XLSX. The generic model admin's
+"Updated" column of a model without revisions is its latest log entry's time (sortable, as Wagtail's).
+
+## Workflows
+
+Pages and snippets can go through moderation before they're published, as with Wagtail's workflows (`src/workflows.jl`,
+`src/admin/workflows.jl`, `test/cms_workflows.jl`, `test/cms_workflows_admin.jl`). A `Workflow` is an ordered list of
+tasks (`WorkflowTask`). A task is a `CMSTask` (Wagtail's Task; `specific(task)` gives its own type), such as
+`GroupApprovalTask`, which members of its `groups` (or superusers) approve. Assign a workflow to a page and its
+descendants (`WorkflowPage`; the nearest ancestor's wins) or to a snippet model (`WorkflowContentType`). Migration 0010
+makes Wagtail's default: the "Moderators approval" workflow on the root page, with one task for the "Moderators" group
+(the group is made if it's missing). Every page takes part. A snippet model takes part when it's a `DraftStateMixin` (so
+it has revisions) with `JuangoCMS.is_workflow_model(::Type{MySnippet}) = true` (Wagtail's WorkflowMixin).
+
+```julia
+w = create(Workflow; name = "Two-step")
+t = create(GroupApprovalTask; name = "Legal"); Juango.add!(t.groups, legal)
+create(WorkflowTask; workflow = w, task_id = t.id, sort_order = 0)
+create(WorkflowPage; workflow = w, page = section)
+
+ws = start_workflow!(get_workflow(page), page, user)  # submit: a WorkflowState, its first TaskState in progress
+approve_task!(current_workflow_task_state(page); user = mod, comment = "ok")   # next task, or finished: published
+reject_task!(current_workflow_task_state(page); user = mod)   # "needs changes": resume_workflow!(ws; user) resubmits
+cancel_workflow!(ws; user = u); deactivate_workflow!(w; user = u); deactivate_task!(t; user = u)
+workflow_in_progress(page); current_workflow_task(page); workflow_lock(page, user); status_string(page)  # "in moderation"
+```
+
+A custom task is a model `<: CMSTask` (and, if you like, its own `<: TaskState`). It adds methods to `user_can_access_editor`,
+`locked_for_user`, `user_can_lock`, `user_can_unlock`, `get_actions` (`(name, label, needs_a_form)` tuples), `on_action!`,
+`start_task!`, `task_state_model`, `task_description`, `get_task_states_user_can_moderate` and
+`get_template_for_action`. Settings:
+- `WAGTAIL_WORKFLOW_ENABLED` (true)
+- `WAGTAIL_WORKFLOW_REQUIRE_REAPPROVAL_ON_EDIT` (false)
+- `WAGTAIL_WORKFLOW_CANCEL_ON_PUBLISH` (true: publishing directly cancels the workflow)
+- `WAGTAIL_FINISH_WORKFLOW_ACTION` (a function, or `"Module.func"`; publishing by default)
+- `WAGTAILADMIN_NOTIFICATION_USE_HTML`, `WAGTAILADMIN_NOTIFICATION_INCLUDE_SUPERUSERS` (true), `WAGTAILADMIN_NOTIFICATION_FROM_EMAIL`, `WAGTAILADMIN_BASE_URL`
+
+Actions are logged (`wagtail.workflow.start`, `.approve`, `.reject`, `.resume`, `.cancel`, with Wagtail's data). They also
+send the signals `workflow_submitted`, `workflow_approved`, `workflow_rejected`, `workflow_cancelled`, `task_submitted`,
+`task_approved`, `task_rejected` and `task_cancelled`, and email the people concerned:
+- the task's reviewers, when a task starts
+- superusers, when an object is submitted
+- the requester, when their object is approved or rejected
+
+Override `notification_enabled(user, notification)` for user preferences: there are no user profiles yet, so every
+notification is on. While a task is in progress, its `WorkflowLock` keeps everyone but its reviewers out of the editor.
+
+In the editor:
+- The page editor has "Submit to <workflow>", "Resubmit to <task>", "Restart workflow" and "Cancel workflow".
+- A reviewer gets the task's actions ("Approve", "Approve with comment", "Request changes"). These save the edit and act
+  in one go, or go through `cmsadmin:workflow_action` / `:collect_workflow_action_data` (a comment form, JSON for a modal).
+- The side panel shows the lock and the workflow's progress, with `cmsadmin:workflow_history` and `:workflow_history_detail`.
+- `cmsadmin:workflow_preview` shows a task's revision to its reviewers.
+- The dashboard has "Awaiting your review" and "Your pages and snippets in a workflow".
+- The sidebar's Workflows menu (`cmsadmin:workflows_index`, `:workflows_task_index`) lists, creates, edits, disables and
+  enables workflows (their tasks, pages and snippet models) and tasks (of every task model). Its permissions are the
+  models' (`add_workflow`, `change_cmstask`, ...).
+- Reports > Workflows and Workflow tasks list the states the user may see.
+
+Not yet: the snippet editor's workflow actions (snippets in a workflow show its lock and status, but submitting is done in
+code), filters and exports on the workflow reports, the task chooser modal, and user notification preferences.
+
+## Comparing revisions
+
+`cmsadmin:revisions_compare` (`pages/<id>/revisions/compare/<a>...<b>/`, `a` a revision's id, `live` or `earliest`, `b`
+an id, `live` or `latest`) and a snippet's `:revisions_compare` show what changed between two versions, field by field
+(Wagtail's `wagtail.admin.compare`, `src/admin/compare.jl`, `test/cms_compare.jl`): text word by word, rich text by its
+text, StreamFields block by block (moved, added and deleted blocks, StructBlocks child by child), choices by their
+labels, foreign keys and many-to-many fields by their objects, and an InlinePanel's child objects matched by key, then
+by fewest differences (added, deleted, moved). The fields compared are the edit handler's panels' (`panel_comparisons`);
+`register_comparison_class!(kind_or_predicate, constructor)` and a `block_comparison_class(::MyBlock)` method change how
+a field or a block type is compared.
 
 ## View restrictions
 
@@ -490,8 +590,8 @@ The mixins (abstract models to subclass with `<:`) add Wagtail's features to a s
 Revisions are one model for pages and other objects (a content type and an object key, as Wagtail's `Revision`).
 The generic model admin snippets are built on is there for other models too: `register_viewset!(ModelViewSet(Model;
 url_prefix = "people", ...))` gives the same views under `/admin/people/` without the snippets' listing. Not there yet:
-usage counts and the reference index, log entries (the history is the revisions), the revisions compare view,
-workflows (#414), locales, list export, and filters beyond exact choices.
+usage counts and the reference index, locales, list export, and filters beyond exact choices. A snippet's history is
+its log entries (see The audit log), and its revisions can be compared (see Comparing revisions).
 
 ## Search
 

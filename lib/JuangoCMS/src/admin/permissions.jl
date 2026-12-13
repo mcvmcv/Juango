@@ -69,12 +69,21 @@ superuser(t::PagePermissionTester) = is_superuser(t.user)
 
 "Whether the user holds the page's lock."
 user_has_lock(t::PagePermissionTester) = t.page.locked && t.page.locked_by_id !== nothing && t.page.locked_by_id == user_pk(t)
-"Whether the page is locked against the user (locked by someone else; with `WAGTAILADMIN_GLOBAL_EDIT_LOCK`, by anyone)."
+"""
+Whether the page is locked against the user (Wagtail's `get_lock().for_user`): locked by someone else (with
+`WAGTAILADMIN_GLOBAL_EDIT_LOCK`, by anyone), else by its workflow's task (only its reviewers may edit it: workflows.jl).
+"""
 function page_locked(t::PagePermissionTester)
-    t.page.locked || return false
+    if !t.page.locked
+        wl = page_workflow_lock(t)
+        return wl !== nothing && wl.locked
+    end
     global_lock = get(settings, :WAGTAILADMIN_GLOBAL_EDIT_LOCK, false) === true
     global_lock || t.page.locked_by_id === nothing || t.page.locked_by_id != user_pk(t)
 end
+page_workflow_lock(t::PagePermissionTester) = page_is_root(t) || t.page.id === nothing ? nothing : workflow_lock(t.page, t.user)
+"The task the page's workflow in progress is at (Wagtail's `current_workflow_task`)."
+page_workflow_task(t::PagePermissionTester) = page_is_root(t) || t.page.id === nothing ? nothing : current_workflow_task(t.page)
 
 function can_add_subpage(t::PagePermissionTester)
     active(t) || return false
@@ -88,7 +97,10 @@ function can_edit(t::PagePermissionTester)
     page_is_root(t) && return false               # (the root isn't a page: nobody edits it)
     superuser(t) && return true
     "change" in t.permissions && return true
-    "add" in t.permissions && t.page.owner_id !== nothing && t.page.owner_id == user_pk(t)
+    "add" in t.permissions && t.page.owner_id !== nothing && t.page.owner_id == user_pk(t) && return true
+    # (a reviewer of the task its workflow is at: workflows.jl)
+    task = page_workflow_task(t)
+    task !== nothing && user_can_access_editor(task, t.page, t.user) === true
 end
 function can_delete(t::PagePermissionTester; ignore_bulk::Bool = false)
     active(t) || return false
@@ -117,8 +129,18 @@ function can_publish(t::PagePermissionTester)
     superuser(t) || "publish" in t.permissions
 end
 can_unschedule(t::PagePermissionTester) = can_publish(t)
-can_lock(t::PagePermissionTester) = superuser(t) || "lock" in t.permissions
-can_unlock(t::PagePermissionTester) = superuser(t) || user_has_lock(t) || "unlock" in t.permissions
+function can_lock(t::PagePermissionTester)
+    superuser(t) && return true
+    task = page_workflow_task(t)                    # (the task of its workflow decides: workflows.jl)
+    task === nothing ? "lock" in t.permissions : user_can_lock(task, t.page, t.user) === true
+end
+function can_unlock(t::PagePermissionTester)
+    (superuser(t) || user_has_lock(t)) && return true
+    task = page_workflow_task(t)
+    task === nothing ? "unlock" in t.permissions : user_can_unlock(task, t.page, t.user) === true
+end
+"Whether the user may submit the page to its workflow: not locked against them, with a workflow, none in progress (Wagtail's)."
+can_submit_for_moderation(t::PagePermissionTester) = !page_locked(t) && has_workflow(t.page) && !workflow_in_progress(t.page)
 "Whether the user may publish a new page under this one (the root's children too, unlike `can_publish`)."
 function can_publish_subpage(t::PagePermissionTester)
     active(t) || return false

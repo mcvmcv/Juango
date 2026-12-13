@@ -1,0 +1,6 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% include "cms/admin/shared/history_filters.html" %}
+{% include "cms/admin/shared/history_listing.html" %}
+{% if edit_url %}<p><a href="{{ edit_url }}">Back to editing</a></p>{% endif %}
+{% endblock %}

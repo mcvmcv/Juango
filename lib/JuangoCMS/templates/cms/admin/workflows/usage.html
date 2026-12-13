@@ -1,0 +1,7 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>{{ workflow.name }}</p>
+<table class="listing"><thead><tr><th>Title</th></tr></thead>
+  <tbody>{% for p in pages %}<tr><td><a href="{% url 'cmsadmin:edit' page_id=p.id %}">{{ p.title }}</a></td></tr>{% empty %}<tr><td>No pages use this workflow.</td></tr>{% endfor %}</tbody>
+</table>
+{% endblock %}

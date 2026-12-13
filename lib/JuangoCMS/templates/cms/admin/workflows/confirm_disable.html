@@ -1,0 +1,6 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>Disable workflow '{{ object.name }}'?</p>
+{% if warning_message %}<p class="help-warning">{{ warning_message }}</p>{% endif %}
+<form method="post" action="{{ action_url }}">{% csrf_token %}<button type="submit" class="button no">Disable</button></form>
+{% endblock %}

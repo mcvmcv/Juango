@@ -199,7 +199,9 @@ function redirects_add_view(req::Request)
     if req.method == "POST"
         form = redirect_form(; data = req.POST)
         if Juango.is_valid(form)
-            r = save!(form)
+            r = atomic() do            # (logged as Wagtail's generic CreateView does)
+                o = save!(form); log_action(o, "wagtail.create"; user = req.user, content_changed = true); o
+            end
             Juango.Messages.success!(req, fmt("Redirect '%(redirect_title)s' added.", (; redirect_title = r.old_path)); fail_silently = true)
             return redirect_to(redirects_url("index"))
         end
@@ -218,7 +220,10 @@ function redirects_edit_view(req::Request; redirect_id)
     if req.method == "POST"
         form = redirect_form(; data = req.POST, instance = r)
         if Juango.is_valid(form)
-            r = save!(form)
+            changed = Juango.has_changed(form)
+            r = atomic() do            # (logged as Wagtail's generic EditView does)
+                o = save!(form); log_action(o, "wagtail.edit"; user = req.user, content_changed = changed); o
+            end
             Juango.Messages.success!(req, fmt("Redirect '%(redirect_title)s' updated.", (; redirect_title = r.old_path)); fail_silently = true)
             return redirect_to(redirects_url("index"))
         end
@@ -237,7 +242,10 @@ function redirects_delete_view(req::Request; redirect_id)
     require_redirect_permission(req, "delete")
     if req.method == "POST"
         title = r.old_path
-        Juango.delete!(r)
+        atomic() do                    # (logged before it goes, as Wagtail's generic DeleteView)
+            log_action(r, "wagtail.delete"; user = req.user, deleted = true)
+            Juango.delete!(r)
+        end
         Juango.Messages.success!(req, fmt("Redirect '%(redirect_title)s' deleted.", (; redirect_title = title)); fail_silently = true)
         return redirect_to(redirects_url("index"))
     end

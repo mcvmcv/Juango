@@ -114,7 +114,7 @@ end
     text = TextField()
     Meta(app_label = "cmstests", table = "cmstests_lockablemodel")
 end
-# Snippet with all mixins enabled (but WorkflowMixin and TranslatableMixin: JuangoCMS has neither)
+# Snippet with all mixins enabled (but TranslatableMixin: JuangoCMS has none; WorkflowMixin is `is_workflow_model` below)
 @model struct FullFeaturedSnippet <: LockableDraftStateMixin
     text = TextField()
     country_code = CharField(max_length = 2, choices = ["ID" => "Indonesia", "PH" => "Philippines", "UK" => "United Kingdom"],
@@ -163,6 +163,8 @@ JuangoCMS.is_previewable_model(::Type{PreviewableModel}) = true
 JuangoCMS.is_previewable_model(::Type{MultiPreviewModesModel}) = true
 JuangoCMS.is_previewable_model(::Type{NonPreviewableModel}) = true
 JuangoCMS.is_previewable_model(::Type{FullFeaturedSnippet}) = true
+# (Wagtail's WorkflowMixin)
+JuangoCMS.is_workflow_model(::Type{FullFeaturedSnippet}) = true
 JuangoCMS.preview_template(::Union{AdvertWithCustomUUIDPrimaryKey,PreviewableModel,FullFeaturedSnippet}, req, mode) = "tests/previewable_model.html"
 JuangoCMS.preview_modes(::MultiPreviewModesModel) = [("", "Normal"), ("alt#1", "Alternate")]
 JuangoCMS.default_preview_mode(::MultiPreviewModesModel) = "alt#1"
@@ -228,7 +230,7 @@ register_snippet(SnippetViewSet(ST.DraftStateModel; list_filter = ["text", "firs
 register_snippet(SnippetViewSet(ST.RevisableModel))
 register_snippet(SnippetViewSet(ST.RevisableChildModel;
                                 edit_handler = TabbedInterface([ObjectList([FieldPanel(:text)]; heading = "Main"),
-                                                                ObjectList([FieldPanel(:secret_text)]; heading = "Other", help_text = "Other panels help text")];
+                                                                ObjectList([FieldPanel(:secret_text; permission = "superuser")]; heading = "Other", help_text = "Other panels help text")];
                                                                help_text = "Top-level help text")))
 register_snippet(SnippetViewSet(ST.SnippetChooserModel; list_display = Any["__str__", "full_featured__text", "full_featured__country_code",
                                                                            "full_featured__latest_revision__created_at"]))

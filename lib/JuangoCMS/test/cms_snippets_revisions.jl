@@ -1,13 +1,17 @@
 # Snippets: the chooser's views, unpublishing, reverting to a revision, unscheduling, locking, previews and the history
 # (src/admin/viewsets.jl, snippets.jl, src/mixins.jl), with Wagtail's own tests ported:
 # wagtail/snippets/tests/test_chooser_views.py, test_unpublish_view.py, test_revert_view.py, test_unschedule_view.py,
-# test_locking.py, test_preview.py and test_history_view.py. Wagtail's test classes are the testsets, their test
-# methods comments. Left out, each noted where it would be: log entries (Wagtail's history is its log; JuangoCMS's is
-# the object's revisions), FormState (JuangoCMS keeps a preview's data in the session), Wagtail's markup (Stimulus
-# controllers, side panels, the userbar, versioned static files), workflows (#414) and locales.
+# test_locking.py, test_preview.py and test_history_view.py (the history: the audit log's entries, src/admin/history.jl).
+# Wagtail's test classes are the testsets, their test methods comments. Left out, each noted where it would be:
+# FormState (JuangoCMS keeps a preview's data in the session), Wagtail's markup (Stimulus controllers, side panels, the
+# userbar, versioned static files, its dates' format), the history's results view (JuangoCMS's filters reload the page),
+# workflows (#414) and locales.
 # julia --project=test lib/JuangoCMS/test/cms_snippets_revisions.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))
+
+"The latest ModelLogEntry with these fields (Wagtail's `ModelLogEntry.objects.filter(...).first()`: the latest first)."
+sn_first_log(; kw...) = first(order_by(filter(objects(ModelLogEntry); kw...), "-timestamp", "-id"))
 
 # --- test_chooser_views.py --------------------------------------------------------------------------------------------------
 
@@ -199,6 +203,8 @@ end
         s = sn_reload(snippet)
         @test s.text == "The original text reverted" && count(object_revisions(s)) == 3
         @test first(collect(sn_revisions(s))).content["text"] == "The original text reverted"
+        log_entry = sn_first_log(revision_id = s.latest_revision_id)
+        @test log_entry !== nothing && log_entry.action == "wagtail.revert"     # (a new "wagtail.revert" entry)
         # test_get_with_limited_permissions, test_replace_with_limited_permissions
         u = sn_demote!(u)
         @test get(c, url).status == 302
@@ -238,6 +244,10 @@ end
         s = sn_reload(snippet)
         @test s.text == "Draft-enabled Foo reverted" && count(object_revisions(s)) == 3
         @test first(collect(sn_revisions(s))).content["text"] == "Draft-enabled Foo reverted"
+        log_entry = sn_first_log(revision_id = s.latest_revision_id)
+        @test log_entry !== nothing && log_entry.action == "wagtail.revert"
+        @test count(filter(objects(ModelLogEntry); content_type_id = get_for_model(ST.DraftStateModel).id, action = "wagtail.publish",
+                           object_id = string(s.pk))) == 0                     # (no entries of publishing)
         @test s.live == false && s.has_unpublished_changes == true
         @test s.first_published_at === nothing && s.last_published_at === nothing && s.live_revision_id === nothing
         # test_replace_publish
@@ -253,6 +263,11 @@ end
         @test sn_redirects(r, sn_url(ST.DraftStateModel, "list"))
         s = sn_reload(snippet)
         @test s.text == "Draft-enabled Foo reverted" && count(object_revisions(s)) == 3
+        @test first(collect(sn_revisions(s))).content["text"] == "Draft-enabled Foo reverted"
+        log_entry = sn_first_log(revision_id = s.latest_revision_id)
+        @test log_entry !== nothing && log_entry.action == "wagtail.publish"    # (the latest entry is the publication's)
+        @test count(filter(objects(ModelLogEntry); content_type_id = get_for_model(ST.DraftStateModel).id, action = "wagtail.revert",
+                           object_id = string(s.pk))) == 1                     # (and one of reverting)
         @test s.live == true && s.has_unpublished_changes == false
         @test sn_during(s.first_published_at, t0, t1) && sn_during(s.last_published_at, t0, t1)
         @test s.live_revision_id == s.latest_revision_id
@@ -291,6 +306,10 @@ end
         r = post(c, url)
         @test sn_redirects(r, sn_rev("wagtailsnippets_tests_draftstatecustomprimarykeymodel:history"; pk = sn_quote(snippet)))
         @test get(objects(JuangoCMS.Revision); id = latest_revision.id).approved_go_live_at === nothing && !scheduled()
+        log_entry = first(order_by(filter(get_logs_for_instance(sn_reload(snippet)); action = "wagtail.schedule.cancel"), "-timestamp", "-id"))
+        @test log_entry !== nothing
+        @test log_entry_message(log_entry) ==
+              "Draft state custom primary key model unscheduled for publishing at $(JuangoCMS.render_timestamp(go_live_at))"
     end
 end
 
@@ -428,7 +447,7 @@ for T in (ST.LockableModel, ST.DraftStateModel)       # (TestEditLockedSnippet, 
         end
     end
 end
-# (TestWorkflowLock: workflows are #414)
+# (TestWorkflowLock: in cms_workflows.jl, which has the workflows' test setup)
 
 # --- test_preview.py ------------------------------------------------------------------------------------------------------------
 
@@ -536,42 +555,154 @@ end
     end
 end
 
-# --- test_history_view.py (JuangoCMS's history is the object's revisions, not log entries) ----------------------------------------
+# --- test_history_view.py -----------------------------------------------------------------------------------------------------
+
+"A time of Wagtail's tests' entries (`make_aware(datetime(...))`)."
+sn_aware(t) = Juango.settings.USE_TZ ? Juango.make_aware(t) : t
+"TestSnippetHistory's setUp: the fixture's Advert with two entries, and a FullFeaturedSnippet with a created and an edited one."
+function sn_history_setup(u)
+    non_revisable_snippet = get(objects(CT.Advert); pk = 1)
+    create(ModelLogEntry; content_type_id = get_for_model(CT.Advert).id, label = "Test Advert", action = "wagtail.create",
+           timestamp = sn_aware(DateTime(2021, 9, 30, 10, 1, 0)), object_id = "1")
+    create(ModelLogEntry; content_type_id = get_for_model(CT.Advert).id, label = "Test Advert Updated", action = "wagtail.edit",
+           timestamp = sn_aware(DateTime(2022, 5, 10, 12, 34, 0)), object_id = "1")
+    revisable_snippet = create(ST.FullFeaturedSnippet; text = "Foo")
+    initial_revision = save_revision!(revisable_snippet; user = u)
+    create(ModelLogEntry; content_type_id = get_for_model(ST.FullFeaturedSnippet).id, label = "Foo", action = "wagtail.create",
+           timestamp = sn_aware(DateTime(2022, 5, 10, 20, 22, 0)), object_id = string(revisable_snippet.pk),
+           revision_id = initial_revision.id, content_changed = true)
+    revisable_snippet.text = "Bar"
+    edit_revision = save_revision!(revisable_snippet; user = u, log_action = true)
+    (; non_revisable_snippet, revisable_snippet, initial_revision, edit_revision)
+end
 
 @testset "TestSnippetHistory" begin
+    sn_block(; fixture = true) do
+        c, u = sn_login()
+        (; non_revisable_snippet, revisable_snippet, initial_revision) = sn_history_setup(u)
+        history(s, params = "") = get(c, sn_url(typeof(s), "history", s) * params)
+        # test_simple (the time as JuangoCMS shows it: Wagtail's tooltip has "Sept. 30, 2021, 10:01 a.m.")
+        r = history(non_revisable_snippet)
+        @test r.status == 200
+        @test assert_contains(r, "<td>Created</td>"; html = true)
+        @test occursin(JuangoCMS.render_timestamp(sn_aware(DateTime(2021, 9, 30, 10, 1, 0))), sn_html(r))
+
+        # test_filters (on both non-revisable and revisable snippets; JuangoCMS's filters have no results view: a filter's
+        # remove link is the history's own URL)
+        for snippet in (non_revisable_snippet, revisable_snippet)
+            r = history(snippet, "?action=wagtail.edit")
+            @test r.status == 200
+            @test assert_contains(r, "Edited"; count = 1)
+            @test !occursin("Created", sn_html(r))
+            m = match(r"<li data-w-active-filter-id=\"id_action\">(.*?) <a href=\"([^\"]*)\"", sn_html(r))
+            @test m !== nothing
+            @test strip(m[1]) == "Action: Edit"
+            url, params = occursin('?', m[2]) ? split(m[2], '?'; limit = 2) : (m[2], "")
+            @test url == sn_url(typeof(snippet), "history", snippet)
+            @test !occursin("action=wagtail.edit", params)
+        end
+
+        # test_should_not_show_actions_on_non_revisable_snippet
+        r = history(non_revisable_snippet)
+        @test !occursin("<a href=\"$(sn_url(CT.Advert, "edit", non_revisable_snippet))\">Edit</a>", sn_html(r))
+
+        # test_should_show_actions_on_revisable_snippet (Wagtail's assertNotContains of "Current draft" never matches its
+        # markup, which lays the tag out over lines: its get_status, as JuangoCMS's, shows it on the latest edit of this
+        # draft-state snippet; there's no publication, so no "Live version")
+        h = sn_html(history(revisable_snippet))
+        edit_url = sn_url(ST.FullFeaturedSnippet, "edit", revisable_snippet)
+        revert_url = sn_url(ST.FullFeaturedSnippet, "revisions_revert", revisable_snippet; revision_id = string(initial_revision.id))
+        @test !occursin("Live version", h)
+        @test count("<a href=\"$edit_url\">Edit</a>", h) == 1                       # (the latest revision: Edit)
+        @test count("<a href=\"$revert_url\">Review this version</a>", h) == 1      # (any other: Review)
+
+        # test_with_live_and_draft_status
+        snippet = create(ST.DraftStateModel; text = "Draft-enabled Foo, Published")
+        publish!(save_revision!(snippet))
+        snippet = sn_reload(snippet)
+        snippet.text = "Draft-enabled Bar, In Draft"
+        save_revision!(snippet; log_action = true)
+        r = history(snippet)
+        @test assert_contains(r, "<span class=\"status live\">Live version</span>"; count = 1, html = true)
+        @test assert_contains(r, "<span class=\"status\">Current draft</span>"; count = 1, html = true)
+        @test r.context["breadcrumbs"][end]["sublabel"] == "Draft-enabled Bar, In Draft"   # (the latest draft's title)
+
+        # test_history_group_by_uuid_and_action
+        snippet = create(ST.DraftStateModel; text = "Draft-enabled Foo, Published")
+        for _ in 1:3                                                 # (edits without a uuid)
+            save_revision!(snippet; user = u, log_action = true)
+        end
+        context_1 = with_log_context(; user = u) do ctx
+            for _ in 1:3                                             # (new revisions sharing the context's uuid)
+                save_revision!(snippet; user = u, log_action = true)
+            end
+            log_action(snippet, "wagtail.publish"; user = u)         # (another action with the same uuid)
+            ctx
+        end
+        revision = nothing
+        context_2 = with_log_context(; user = u) do ctx              # (a new revision in a context of its own)
+            revision = save_revision!(snippet; user = u, log_action = true)
+            ctx
+        end
+        loop_contexts = Any[]
+        for _ in 1:3                                                 # (a context each: several requests)
+            with_log_context(; user = u) do loop_context
+                push!(loop_contexts, loop_context)
+                # (overwriting a revision logs with the last uuid of that user, revision and action, not the context's)
+                save_revision!(snippet; overwrite_revision = revision, user = u, log_action = true)
+                for _ in 1:2                                         # (another action, logged twice, with the context's)
+                    log_action(snippet, "wagtail.reorder"; user = u, revision = revision)
+                end
+            end
+        end
+        edit_logs = filter(log_entries_for_instance(ModelLogEntry, snippet); action = "wagtail.edit")
+        @test count(edit_logs) == 10
+        uuids = values_list(filter(edit_logs; uuid__isnull = false), :uuid; flat = true)
+        @test length(Set(uuids)) == 2
+        actions = collect(values_list(order_by(log_entries_for_instance(ModelLogEntry, snippet), "timestamp", "id"), :action, :uuid))
+        @test [(a, u_) for (a, u_) in actions] ==
+              vcat(fill(("wagtail.edit", nothing), 3),                                  # (3 edits without a uuid)
+                   fill(("wagtail.edit", context_1.uuid), 3), [("wagtail.publish", context_1.uuid)],
+                   [("wagtail.edit", context_2.uuid)],
+                   reduce(vcat, [[("wagtail.edit", context_2.uuid), ("wagtail.reorder", loop_contexts[i].uuid),
+                                  ("wagtail.reorder", loop_contexts[i].uuid)] for i in 1:3]))
+        r = history(snippet)
+        @test r.status == 200
+        # (each row's first cell: its message and status, Wagtail's text without the dropdowns)
+        @test [row["status"] === nothing ? row["message"] : row["message"] * " | " * row["status"] for row in r.context["rows"]] == [
+            "Reordered",                    # (two reorders as one, iteration 3)
+            "Edited | Current draft",       # (the edits of one revision and user share a uuid, across contexts: the last here)
+            "Reordered",                    # (iteration 2)
+            "Reordered",                    # (iteration 1)
+            "Published | Live version",     # (the publication in the first context)
+            "Edited",                       # (the 3 edits of the first context, as one)
+            "Edited", "Edited", "Edited"]   # (the 3 edits without a uuid, each)
+
+        # (test_get_with_i18n_enabled: JuangoCMS has no locales)
+
+        # test_num_queries (the same number of queries with many more entries, no N+1: Wagtail's 14 is its own)
+        get(c, sn_url(ST.FullFeaturedSnippet, "history", revisable_snippet))           # (warm up the cache)
+        n = nq(() -> get(c, sn_url(ST.FullFeaturedSnippet, "history", revisable_snippet)))
+        for i in 0:19
+            rev = save_revision!(revisable_snippet; user = u, log_action = true)
+            i % 5 == 0 && publish!(rev; user = u, log_action = true)
+        end
+        @test nq(() -> get(c, sn_url(ST.FullFeaturedSnippet, "history", revisable_snippet))) == n
+    end
     sn_block() do
         c, u = sn_login()
-        # (test_simple, test_filters, test_history_group_by_uuid_and_action, test_num_queries: log entries)
-        # test_should_not_show_actions_on_non_revisable_snippet
-        a = create(CT.Advert; text = "Non-revisable")
-        r = get(c, sn_url(CT.Advert, "history", a))
-        @test r.status == 200 && !occursin("<a href=\"$(sn_url(CT.Advert, "edit", a))\">Edit</a>", sn_html(r))
-        # test_should_show_actions_on_revisable_snippet
-        s = create(ST.RevisableModel; text = "Foo")
-        initial = save_revision!(s; user = u)
-        s.text = "Bar"
-        save_revision!(s; user = u)
-        h = sn_html(get(c, sn_url(ST.RevisableModel, "history", s)))
-        @test !occursin("Live version", h) && !occursin("Current draft", h)
-        @test count("<a href=\"$(sn_url(ST.RevisableModel, "edit", s))\">Edit</a>", h) == 1
-        @test count("<a href=\"$(sn_url(ST.RevisableModel, "revisions_revert", s; revision_id = string(initial.id)))\">Review this version</a>", h) == 1
-        # test_with_live_and_draft_status
-        d = create(ST.DraftStateModel; text = "Draft-enabled Foo, Published")
-        publish!(save_revision!(d))
-        d = sn_reload(d)
-        d.text = "Draft-enabled Bar, In Draft"
-        save_revision!(d)
-        h = sn_html(get(c, sn_url(ST.DraftStateModel, "history", d)))
-        @test count("Live version", h) == 1 && count("Current draft", h) == 1
         # test_show_preview_on_revisions_list (TestEnablePreview)
         m = create(ST.MultiPreviewModesModel; text = "Multiple preview modes")
-        rev = save_revision!(m)
-        h = sn_html(get(c, sn_url(ST.MultiPreviewModesModel, "history", m)))
-        @test occursin(sn_url(ST.MultiPreviewModesModel, "revisions_view", m; revision_id = string(rev.id)), h)
-        # test_disable_preview_on_revisions_list (TestDisablePreviewWithEmptyModes)
-        np = create(ST.NonPreviewableModel; text = "Preview-disabled snippet")
-        rev = save_revision!(np)
-        h = sn_html(get(c, sn_url(ST.NonPreviewableModel, "history", np)))
-        @test !occursin("/revisions/$(rev.id)/view/", h)
+        rev = save_revision!(m; log_action = true)
+        r = get(c, sn_url(ST.MultiPreviewModesModel, "history", m))
+        @test assert_contains(r, "Preview")
+        @test occursin(sn_url(ST.MultiPreviewModesModel, "revisions_view", m; revision_id = string(rev.id)), sn_html(r))
+        # test_disable_preview_on_revisions_list (TestDisablePreviewWithEmptyModes, TestDisablePreviewWithoutMixin)
+        for T in (ST.NonPreviewableModel, ST.RevisableModel)
+            s = create(T; text = "Preview-disabled snippet")
+            rev = save_revision!(s; log_action = true)
+            h = sn_html(get(c, sn_url(T, "history", s)))
+            @test !occursin("/revisions/$(rev.id)/view/", h)
+        end
     end
 end

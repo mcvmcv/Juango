@@ -1,0 +1,14 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if workflow_states %}
+<table class="listing">
+  <thead><tr><th>Workflow</th><th>Status</th><th>Requested by</th><th>Started at</th></tr></thead>
+  <tbody>{% for ws in workflow_states %}<tr>
+    <td><a href="{% url 'cmsadmin:workflow_history_detail' page_id=page.id workflow_state_id=ws.id %}">{{ ws.workflow.name }}</a></td>
+    <td><span class="status">{{ ws.status_display }}</span></td>
+    <td>{{ ws.requested_by }}</td>
+    <td>{{ ws.created_at|date:"j M Y H:i" }}</td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>This page hasn't been submitted for moderation yet</p>{% endif %}
+{% endblock %}

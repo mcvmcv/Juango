@@ -2,7 +2,7 @@
 # wagtail/contrib/redirects/tests/test_redirects.py's TestRedirectsIndexView, TestRedirectsAddView,
 # TestRedirectsEditView and TestRedirectsDeleteView, and test_import_admin_views.py, test_import_command.py,
 # test_import_forms.py, test_import_utils.py and test_tmp_storages.py. Wagtail's test classes are the testsets, their
-# test methods comments. Left out, each noted where it would be: the frontend cache (PURGED_URLS), the log entries,
+# test methods comments. Left out, each noted where it would be: the frontend cache (PURGED_URLS),
 # exact query counts (Juango's session and user queries aren't Django's: the export is checked to make the same number
 # of queries however many redirects it has), the AdminURLFinder and breadcrumbs markup (the breadcrumbs are checked in
 # the context).
@@ -130,13 +130,14 @@ end
         r = get(c, add)
         @test r.status == 200
         @test "cms/admin/redirects/add.html" in r.templates
-        # test_add (the action log's "wagtail.create" and the frontend cache's purge left out)
+        # test_add (the frontend cache's purge left out)
         r = post(c, add, Dict("old_path" => "/test", "site" => "", "is_permanent" => "on", "redirect_link" => "http://www.test.com/"))
         @test rd_redirects(r, rd_url("index"))
         rs = collect(filter(objects(RdRedirect); old_path = "/test"))
         @test length(rs) == 1
         @test rs[1].redirect_link == "http://www.test.com/"
         @test rs[1].site_id === nothing
+        @test first(get_logs_for_instance(rs[1])).action == "wagtail.create"
         delete!(objects(RdRedirect))
         # test_add_with_site
         localhost = get(objects(RdSite); hostname = "localhost")

@@ -635,15 +635,19 @@ end
         @test !get(objects(Page); id = ev.id).live
     end
     cms_block() do
-        # TestUnpublish.test_unpublish_also_unpublishes_aliases (no log entries: JuangoCMS has none)
+        # TestUnpublish.test_unpublish_also_unpublishes_aliases
         event_page = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
         alias = create_alias!(event_page; update_slug = "new-event-page")
         alias_alias = create_alias!(alias; update_slug = "new-event-page-2")
         @test event_page.live && alias.live && alias_alias.live
+        delete!(objects(PageLogEntry))
         unpublish!(event_page)
         @test !event_page.live
         @test !get(objects(Page); id = alias.id).live
         @test !get(objects(Page); id = alias_alias.id).live
+        # (no log entries for the aliases)
+        @test !exists(filter(objects(PageLogEntry); page_id = alias.id, action = "wagtail.unpublish"))
+        @test !exists(filter(objects(PageLogEntry); page_id = alias_alias.id, action = "wagtail.unpublish"))
     end
 end
 

@@ -241,15 +241,19 @@ end
 const PAGE_SAVE_CLEAN = Base.ScopedValues.ScopedValue(true)
 
 """
-    save_page!(page; clean = true, update_fields = nothing)
+    save_page!(page; clean = true, update_fields = nothing, user = nothing, log_action = false)
 
 `save!` for a page, as Wagtail's `page.save(clean=...)`: a live page is validated in full (`full_clean`) and a draft
-only in its title and slug; `clean = false` skips that. (A plain `save!` cleans too.)
+only in its title and slug; `clean = false` skips that. (A plain `save!` cleans too.) A new page logs "wagtail.create";
+`log_action = "wagtail.lock"` (an action) logs it for a page that was saved already, by `user` (Wagtail's `log_action`).
 """
-function save_page!(@nospecialize(page::Model); clean::Bool = true, update_fields = nothing)
-    Base.ScopedValues.with(PAGE_SAVE_CLEAN => clean) do
+function save_page!(@nospecialize(page::Model); clean::Bool = true, update_fields = nothing, user = nothing, log_action = false)
+    is_new = page.id === nothing
+    r = Base.ScopedValues.with(PAGE_SAVE_CLEAN => clean, LOG_PAGE_CREATE => log_action !== nothing) do
         update_fields === nothing ? save!(page) : save!(page; update_fields = update_fields)
     end
+    !is_new && log_action isa AbstractString && JuangoCMS.log_action(page, log_action; user = user)    # (audit_log.jl)
+    r
 end
 
 "Wagtail's `_slug_is_available`: no other child of `parent` has this slug."
@@ -363,14 +367,16 @@ end
 # --- moving, copying and deleting ----------------------------------------------------------------------------------
 
 """
-    move_page!(page, target, pos = "last-child")
+    move_page!(page, target, pos = "last-child"; user = nothing)
 
 Move the page (with its subtree) as treebeard's `move_node!` does, then fix the `url_path`s under its new parent
-(Wagtail's `page.move`). Raises if its slug is taken there.
+(Wagtail's `page.move`). Raises if its slug is taken there. Logs "wagtail.move", or "wagtail.reorder" when its URL
+stays the same (a move among its siblings), by `user`.
 """
-function move_page!(@nospecialize(page::Model), @nospecialize(target::Model), pos::AbstractString = "last-child")
+function move_page!(@nospecialize(page::Model), @nospecialize(target::Model), pos::AbstractString = "last-child"; user = nothing)
     atomic() do
         newparent = pos in ("first-child", "last-child", "sorted-child") ? target : page_parent(target)
+        parent_before = page_parent(page)
         if newparent !== nothing && !slug_is_available(page.slug, newparent, page)
             throw(ValidationError(Dict(:slug => ["The slug '$(page.slug)' is already in use at the selected parent page. Make sure the slug is unique and try again"])))
         end
@@ -385,13 +391,20 @@ function move_page!(@nospecialize(page::Model), @nospecialize(target::Model), po
         page.path, page.depth, page.url_path = moved.path, moved.depth, new
         clear_site_root_paths_cache!()
         send(page_moved, specific_class(page); instance = page, url_path_before = old, url_path_after = new)
+        log_action(specific_or_self(page), new != old ? "wagtail.move" : "wagtail.reorder"; user = user,      # (audit_log.jl)
+                   data = Dict{String,Any}("source" => page_ref(parent_before), "destination" => page_ref(newparent)))
         page
     end
 end
 
-"`delete_page!(page)`: delete the page and its subtree (Wagtail's `page.delete()`)."
-function delete_page!(@nospecialize(page::Model))
+"`delete_page!(page; user = nothing)`: delete the page and its subtree (Wagtail's `page.delete()`), logging \"wagtail.delete\" for each."
+function delete_page!(@nospecialize(page::Model); user = nothing)
     atomic() do
+        # (each page's deletion is logged, its descendants' first: Wagtail's DeletePageAction)
+        for d in specific(order_by(get_descendants(page), "path"))
+            log_action(d, "wagtail.delete"; user = user, deleted = true)
+        end
+        log_action(specific_or_self(page), "wagtail.delete"; user = user, deleted = true)
         # (live pages are unpublished first, as Wagtail's pre_delete handler: page_unpublished is sent for each)
         for p in specific(live(descendant_of(objects(Page), page; inclusive = true)))
             p.live = false
@@ -424,7 +437,7 @@ with it, unless the new parent is private already.
 """
 function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = false, update_attrs = Dict{Symbol,Any}(),
                     exclude_fields = Symbol[], copy_revisions::Bool = true, keep_live::Bool = true, user = nothing,
-                    process_child_object = nothing, _place = nothing)
+                    process_child_object = nothing, _place = nothing, log_action = "wagtail.copy")
     page.id === nothing && throw(ArgumentError("copy_page! called on an unsaved page"))
     recursive && to !== nothing && (to.id == page.id || is_descendant_of(to, page)) &&
         throw(ArgumentError("You cannot copy a tree branch recursively into itself"))
@@ -493,12 +506,20 @@ function copy_page!(@nospecialize(page::Model); to = nothing, recursive::Bool = 
             save_page!(copy_; clean = false, update_fields = [:live_revision, :last_published_at, :first_published_at])
         end
         copy_.live === true && send(page_published, C; instance = copy_, revision = rev)
+        if log_action isa AbstractString                                       # (audit_log.jl)
+            dest = to === nothing ? page_parent(src) : to
+            JuangoCMS.log_action(copy_, log_action; user = user,
+                                 data = Dict{String,Any}("page" => page_ref(copy_), "source" => page_ref(src),
+                                                         "destination" => to === nothing ? nothing : page_ref(to),
+                                                         "keep_live" => copy_.live === true && keep_live))
+            copy_.live === true && keep_live && JuangoCMS.log_action(copy_, "wagtail.publish"; user = user, revision = rev)
+        end
         # (its own view restrictions, unless the destination has some already: privacy.jl)
         copy_page_view_restrictions!(src, copy_, to === nothing ? page_parent(src) : to)
         if recursive
             for child in get_children(get(objects(Page); id = src.id))
                 copy_page!(child; to = copy_, recursive = true, keep_live = keep_live, user = user, copy_revisions = copy_revisions,
-                           process_child_object = process_child_object)
+                           process_child_object = process_child_object, log_action = log_action)
             end
         end
         send(page_copied, C; instance = copy_, source = src)

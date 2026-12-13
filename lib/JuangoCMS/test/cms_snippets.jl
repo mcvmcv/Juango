@@ -209,17 +209,20 @@ end
 @testset "TestListViewOrdering" begin
     sn_block() do
         for i in 1:9
-            create(CT.Advert; text = "$("a"^i)dvert $i")
+            advert = create(CT.Advert; text = "$("a"^i)dvert $i")
             draft = create(ST.DraftStateModel; text = "$("d"^i)raft $i", live = false)
-            # (Wagtail's log entry for the even adverts: JuangoCMS has no log entries)
-            i % 2 == 0 && publish!(save_revision!(draft))
+            if i % 2 == 0
+                create(ModelLogEntry; content_type = get_for_model(CT.Advert), label = "Test Advert", action = "wagtail.create",
+                       timestamp = timezone_now(), object_id = string(advert.pk))
+                publish!(save_revision!(draft))
+            end
         end
         c, _ = sn_login()
-        # test_listing_orderable_columns_with_no_mixin (the Updated column of a model without revisions comes from
-        # log entries in Wagtail: JuangoCMS has none, so it isn't sortable; no Status column)
+        # test_listing_orderable_columns_with_no_mixin (the Updated column of a model without revisions: its log entries')
         list = sn_rev("wagtailsnippets_tests_advert:list")
         r = get(c, list)
         @test r.status == 200
+        @test occursin("<th><a href=\"$list?ordering=_updated_at\">Updated</a></th>", sn_html(r))
         @test !occursin("<a href=\"$list?ordering=live\">Status</a>", sn_html(r))
         # test_listing_orderable_columns_with_draft_state_mixin
         list = sn_rev("wagtailsnippets_tests_draftstatemodel:list")
@@ -227,7 +230,20 @@ end
         @test r.status == 200
         @test occursin("<th><a href=\"$list?ordering=_updated_at\">Updated</a></th>", sn_html(r))
         @test occursin("<th><a href=\"$list?ordering=live\">Status</a></th>", sn_html(r))
-        # (test_order_by_updated_at_with_no_mixin: log entries)
+        # test_order_by_updated_at_with_no_mixin
+        alist = sn_rev("wagtailsnippets_tests_advert:list")
+        aupdated(o) = (try getproperty(o, :_updated_at) catch; nothing end)       # (the annotation)
+        r = get(c, alist * "?ordering=_updated_at")
+        @test r.status == 200
+        objs = collect(r.context["page_obj"].object_list)
+        @test aupdated(objs[1]) === nothing
+        @test objs[end].text == "aaaaaaaadvert 8" && aupdated(objs[end]) !== nothing
+        @test occursin(alist * "?ordering=-_updated_at", sn_html(r))
+        r = get(c, alist * "?ordering=-_updated_at")
+        @test r.status == 200
+        objs = collect(r.context["page_obj"].object_list)
+        @test objs[1].text == "aaaaaaaadvert 8" && aupdated(objs[1]) !== nothing
+        @test occursin(alist * "?ordering=_updated_at", sn_html(r))
         # test_order_by_updated_at_with_draft_state_mixin
         updated(o) = o.latest_revision_id === nothing ? nothing : o.latest_revision.created_at
         r = get(c, list * "?ordering=_updated_at")

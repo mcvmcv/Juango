@@ -1,0 +1,8 @@
+<div id="listing-results">
+{% if rows %}<table class="listing"><thead><tr><th>Name</th><th>Action</th><th>Type</th><th>User</th><th>Date / Time</th></tr></thead><tbody>
+{% for r in rows %}<tr><td class="title">{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.label }}</a>{% else %}{{ r.label }}{% endif %}</td>
+<td>{{ r.message }}{% if r.comment %}<p class="comment">Comment: <em>{{ r.comment }}</em></p>{% endif %}</td>
+<td>{{ r.content_type }}</td><td>{{ r.user }}</td><td>{{ r.timestamp }}</td></tr>{% endfor %}</tbody></table>
+{% if prev_url or next_page_url %}<nav class="pagination">{% if prev_url %}<a href="{{ prev_url }}">Previous</a>{% endif %} Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }} {% if next_page_url %}<a href="{{ next_page_url }}">Next</a>{% endif %}</nav>{% endif %}
+{% else %}<p>No log entries found.</p>{% endif %}
+</div>

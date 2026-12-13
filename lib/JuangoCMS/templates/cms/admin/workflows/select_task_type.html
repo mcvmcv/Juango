@@ -1,0 +1,4 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<ul class="task-types">{% for t in task_types %}<li><a href="{{ t.url }}">{{ t.label }}</a>{% if t.description %} <span class="help">{{ t.description }}</span>{% endif %}</li>{% endfor %}</ul>
+{% endblock %}

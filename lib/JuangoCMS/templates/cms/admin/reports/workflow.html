@@ -1,0 +1,15 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if rows %}
+<table class="listing">
+  <thead><tr><th>Title</th><th>Workflow</th><th>Status</th><th>Requested by</th><th>Started at</th></tr></thead>
+  <tbody>{% for r in rows %}<tr>
+    <td>{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</td>
+    <td>{% if r.history_url %}<a href="{{ r.history_url }}">{{ r.state.workflow.name }}</a>{% else %}{{ r.state.workflow.name }}{% endif %}</td>
+    <td><span class="status">{{ r.state.status_display }}</span></td>
+    <td>{{ r.state.requested_by }}</td>
+    <td>{{ r.state.created_at|date:"j M Y H:i" }}</td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>No pages/snippets have been submitted for moderation yet</p>{% endif %}
+{% endblock %}

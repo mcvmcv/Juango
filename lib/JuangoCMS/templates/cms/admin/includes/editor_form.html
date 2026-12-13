@@ -6,12 +6,20 @@
   <div class="footer-actions">
     {% if locked_for_user %}<span class="help">This page is locked{% if locked_by %} by {{ locked_by }}{% endif %}: it can't be saved.</span>{% else %}
     <button type="submit" class="button" name="action-save" value="save">{% if revision %}Replace current draft{% else %}Save draft{% endif %}</button>
-    {% if can_publish %}<button type="submit" class="button" name="action-publish" value="action-publish">{% if revision %}Publish this version{% else %}Publish{% endif %}</button>{% endif %}
+    {% if can_publish %}<button type="submit" class="button" name="action-publish" value="action-publish"{% if publishing_will_cancel_workflow %} data-workflow-cancel-confirm{% endif %}>{% if revision %}Publish this version{% else %}Publish{% endif %}</button>{% endif %}
+    {% for a in workflow_actions %}<button type="submit" class="button workflow-action" name="action-workflow-action" value="{{ a.name }}" data-workflow-action-name="{{ a.name }}" data-workflow-task-state-id="{{ a.task_state_id }}" data-workflow-action-url="{{ a.url }}" data-workflow-action-modal="{% if a.modal %}true{% endif %}">{{ a.label }}</button>{% endfor %}
+    {% if workflow_actions %}<input type="hidden" name="workflow-action-name" value=""><input type="hidden" name="workflow-task-state-id" value="{{ current_task_state.id }}">{% endif %}
+    {% if can_submit_for_moderation %}<button type="submit" class="button" name="action-submit" value="True">{{ submit_label }}</button>{% endif %}
+    {% if can_restart_workflow %}<button type="submit" class="button button-secondary" name="action-restart-workflow" value="True">Restart workflow</button>{% endif %}
     {% endif %}
+    {% if can_cancel_workflow %}<button type="submit" class="button button-secondary" name="action-cancel-workflow" value="True">Cancel workflow</button>{% endif %}
     <button type="button" class="button button-secondary" id="preview-button">Preview</button>
   </div>
 </form>
 <script>
+document.querySelectorAll("button.workflow-action").forEach(function (b) {
+  b.addEventListener("click", function () { b.form.querySelector("input[name=workflow-action-name]").value = b.value; });
+});
 document.getElementById("preview-button").addEventListener("click", function () {
   var form = document.getElementById("page-edit-form");
   form.querySelectorAll(".richtext-editor").forEach(function (ed) { ed.querySelector(".rt-source").value = ed.querySelector(".rt-content").innerHTML; });

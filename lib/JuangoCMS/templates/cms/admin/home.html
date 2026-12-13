@@ -9,6 +9,22 @@
 <td><form method="post" action="{{ r.unlock_url }}">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button type="submit" class="button button-small button-secondary">Unlock</button></form></td></tr>{% endfor %}
 </tbody></table>
 {% endif %}
+{% if objects_to_moderate %}
+<h2>Awaiting your review</h2>
+<table class="listing workflow-objects-to-moderate"><thead><tr><th>Title</th><th>Task</th><th>Actions</th></tr></thead><tbody>
+{% for r in objects_to_moderate %}<tr><td class="title">{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}
+  {% if r.compare_live_url %}<a href="{{ r.compare_live_url }}">Compare with live version</a>{% endif %}
+  {% if r.compare_previous_url %}<a href="{{ r.compare_previous_url }}">Compare with previous version</a>{% endif %}</td>
+  <td>{{ r.task.name }}</td>
+  <td>{% for a in r.actions %}{% if a.url %}<a class="button button-small" href="{{ a.url }}" data-workflow-action-url="{{ a.url }}">{{ a.label }}</a> {% endif %}{% endfor %}{% if r.preview_url %}<a href="{{ r.preview_url }}">Preview</a>{% endif %}</td></tr>{% endfor %}
+</tbody></table>
+{% endif %}
+{% if objects_in_workflow %}
+<h2>Your pages and snippets in a workflow</h2>
+<table class="listing workflow-objects-in-moderation"><thead><tr><th>Title</th><th>Task</th><th>Status</th></tr></thead><tbody>
+{% for r in objects_in_workflow %}<tr><td class="title">{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</td><td>{{ r.task.name }}</td><td><span class="status">{{ r.status }}</span></td></tr>{% endfor %}
+</tbody></table>
+{% endif %}
 {% if recent_pages %}
 <h2>Your most recent edits</h2>
 <table class="listing"><thead><tr><th>Title</th><th>Updated</th><th>Status</th></tr></thead><tbody>

@@ -123,7 +123,7 @@ function latest_str(@nospecialize(obj))
 end
 
 function save_object_revision!(@nospecialize(obj::Model); user = nothing, approved_go_live_at = nothing, changed::Bool = true,
-                               clean::Bool = true, previous_revision = nothing, overwrite_revision = nothing)
+                               clean::Bool = true, previous_revision = nothing, overwrite_revision = nothing, log_action = false)
     T = typeof(obj)
     is_revision_model(T) || throw(ArgumentError("$(nameof(T)) has no revisions: make it a RevisionMixin (or DraftStateMixin)"))
     clean && full_clean(obj)
@@ -152,6 +152,7 @@ function save_object_revision!(@nospecialize(obj::Model); user = nothing, approv
             push!(fields, :has_unpublished_changes)
         end
         save!(obj; update_fields = fields)
+        log_revision_saved!(obj, rev, user, changed, log_action, previous_revision, overwrite_revision)     # (audit_log.jl)
         rev
     end
 end
@@ -210,7 +211,8 @@ function latest_object_revision_as_object(@nospecialize(obj::Model))
 end
 
 "Publish a revision of an object that isn't a page (Wagtail's PublishRevisionAction)."
-function publish_object_revision!(rev::Revision; user = nothing, changed::Bool = true, previous_revision = nothing, base = nothing)
+function publish_object_revision!(rev::Revision; user = nothing, changed::Bool = true, previous_revision = nothing, base = nothing,
+                                  log_action = true)
     # (`base`: the object the revision was saved from, whose whole-object values (first publication) it keeps, as
     # Wagtail's revision's cached content object does)
     obj = base === nothing ? revision_object(rev) : with_object_content_json(base, rev.content)
@@ -222,7 +224,10 @@ function publish_object_revision!(rev::Revision; user = nothing, changed::Bool =
             rev.approved_go_live_at = obj.go_live_at
             save!(rev; update_fields = [:approved_go_live_at])
             update!(exclude(object_revisions(obj); id = rev.id); approved_go_live_at = nothing)
-            obj.live_revision_id === nothing || return obj        # (live already: it stays as it is until then)
+            if obj.live_revision_id !== nothing                   # (live already: it stays as it is until then)
+                (log_action === false || log_action === nothing) || log_schedule!(obj, rev, user, changed)
+                return obj
+            end
             obj.live = false
         else
             obj.live = true
@@ -230,21 +235,28 @@ function publish_object_revision!(rev::Revision; user = nothing, changed::Bool =
             update!(object_revisions(obj); approved_go_live_at = nothing)
         end
         obj.expired = false
+        old_title = nothing
         if obj.live
             obj.last_published_at = now_
             obj.live_revision = rev
             obj.first_published_at === nothing && (obj.first_published_at = now_)
+            old_title = title_before_publish(obj, rev, previous_revision)
         else
             obj.live_revision = nothing
         end
         save!(obj)
         obj.live && send(published, typeof(obj); instance = obj, revision = rev)
+        after_publish_workflow!(obj, user)                                            # (workflows.jl)
+        if !(log_action === false || log_action === nothing)                          # (audit_log.jl)
+            obj.live ? log_publish!(obj, rev, user, changed, log_action, previous_revision, old_title) :
+                       obj.go_live_at !== nothing && log_schedule!(obj, rev, user, changed)
+        end
         obj
     end
 end
 
 "Unpublish an object that isn't a page (Wagtail's UnpublishAction)."
-function unpublish_object!(@nospecialize(obj::Model); set_expired::Bool = false, commit::Bool = true, user = nothing)
+function unpublish_object!(@nospecialize(obj::Model); set_expired::Bool = false, commit::Bool = true, user = nothing, log_action = true)
     is_draftstate_model(typeof(obj)) || throw(ArgumentError("$(nameof(typeof(obj))) has no live version: make it a DraftStateMixin"))
     obj.live === true || return obj
     obj.live = false
@@ -256,8 +268,10 @@ function unpublish_object!(@nospecialize(obj::Model); set_expired::Bool = false,
             save!(obj)
             update!(object_revisions(obj); approved_go_live_at = nothing)
         end
-        send(unpublished, typeof(obj); instance = obj)
     end
+    (log_action === false || log_action === nothing) ||
+        JuangoCMS.log_action(obj, log_action isa AbstractString ? log_action : "wagtail.unpublish"; user = user)    # (audit_log.jl)
+    commit && send(unpublished, typeof(obj); instance = obj)
     obj
 end
 

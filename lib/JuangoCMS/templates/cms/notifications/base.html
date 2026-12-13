@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+        <title></title>
+    </head>
+    <body>
+        {% block title %}<div style="font-size:18px; line-height:24px; color: #43B1B0; font-weight:bold; margin-bottom:10px;">{% block title_content %}{% endblock %}</div>{% endblock %}
+        {% block greeting %}<p>Hello {{ user_short_name }},</p>{% endblock %}
+        {% block content %}{% endblock %}
+    </body>
+</html>

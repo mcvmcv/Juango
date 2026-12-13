@@ -1,13 +1,15 @@
 # Snippets: the create, edit, copy, delete and bulk delete views (src/admin/viewsets.jl, snippets.jl), with Wagtail's
 # own tests ported: wagtail/snippets/tests/test_create_view.py, test_edit_view.py, test_copy_view.py,
 # test_delete_view.py and test_bulk_actions/test_bulk_delete.py. Wagtail's test classes are the testsets, their test
-# methods comments. Left out, each noted where it would be: log entries (JuangoCMS has no ModelLogEntry), the reference
-# index (no usage counts or protected-reference checks before deleting), Wagtail's markup (Stimulus controllers, side
-# panels, dialogs), autosave (`_w_hydrate_create_view`, outdated and overwritten revisions over JSON), tags, locales,
+# methods comments. Left out, each noted where it would be: the reference index (no usage counts or protected-reference
+# checks before deleting), Wagtail's markup (Stimulus controllers, side panels, dialogs), autosave (`_w_hydrate_create_view`, outdated and overwritten revisions over JSON), tags, locales,
 # the action menu hooks, and AdminURLFinder. JuangoCMS has no freeze_time: timestamps are checked to fall in the request.
 # julia --project=test lib/JuangoCMS/test/cms_snippets_views.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))
+
+"An object's ModelLogEntries with these fields (Wagtail's `ModelLogEntry.objects.for_instance(obj).filter(...)`)."
+sn_logs(@nospecialize(obj); kw...) = filter(log_entries_for_instance(ModelLogEntry, obj); kw...)
 
 # --- test_create_view.py --------------------------------------------------------------------------------------------------
 
@@ -79,6 +81,8 @@
         @test count(snippets) == 1
         revs = collect(sn_revisions(first(snippets)))
         @test length(revs) == 1 && revs[1].content["text"] == "create_revisable"
+        log_entries = sn_logs(first(snippets); action = "wagtail.create")           # (the entry has the revision)
+        @test count(log_entries) == 1 && first(log_entries).revision_id == revs[1].id
         # test_before_create_snippet_hook_get
         hook = (req, model) -> (@test(req isa Juango.Request); @test(model === CT.Advert); HttpResponse("Overridden!"))
         r = with_hook(() -> get(c, add), "before_create_snippet", hook)
@@ -135,12 +139,16 @@ end
         @test snippet.live == false && snippet.has_unpublished_changes == true
         @test snippet.first_published_at === nothing && snippet.last_published_at === nothing && snippet.live_revision_id === nothing
         @test snippet.latest_revision_id !== nothing && snippet.latest_revision.content["text"] == "Draft-enabled Foo"
+        log_entry = get(sn_logs(snippet; action = "wagtail.create"))
+        @test log_entry.revision_id == snippet.latest_revision_id && log_entry.label == "Draft-enabled Foo"
         # test_create_skips_validation_when_saving_draft
         r = post(c, add, Dict("text" => ""))
         snippet = get(objects(ST.DraftStateModel); text = "")
         @test sn_redirects(r, sn_rev("wagtailsnippets_tests_draftstatemodel:edit"; pk = sn_quote(snippet)))
         @test snippet.live == false
         @test latest_str(snippet) == "DraftStateModel object ($(snippet.pk))"
+        log_entry = get(sn_logs(snippet; action = "wagtail.create"))                 # (with a fallback label)
+        @test log_entry.revision_id == snippet.latest_revision_id && log_entry.label == "DraftStateModel object ($(snippet.pk))"
         delete!(objects(ST.DraftStateModel))
         # test_required_asterisk_on_reshowing_form
         r = post(c, reverse_url("cmsadmin:some_namespace:add"), Dict("text" => "", "country_code" => "UK", "some_number" => "meef"))
@@ -350,6 +358,8 @@ end
         @test count(filter(objects(ST.RevisableModel); text = "bar")) == 1
         revs = collect(sn_revisions(snippet))
         @test length(revs) == 1 && revs[1].content["text"] == "bar"
+        log_entries = sn_logs(snippet; action = "wagtail.edit")                       # (the entry has the revision)
+        @test count(log_entries) == 1 && first(log_entries).revision_id == revs[1].id
         # test_edit_snippet_with_revision_and_json_response
         r = post(c, edit, Dict("text" => "baz"); headers = SN_JSON)
         @test r.status == 200 && sn_is_json(r)
@@ -358,6 +368,9 @@ end
         j = sn_json(r)
         @test j["success"] == true && j["pk"] == snippet.pk && j["field_updates"] == Dict()
         @test j["revision_id"] == revs[1].id
+        # (the entry has the revision: one more edit's, after the test before's)
+        @test count(sn_logs(snippet; action = "wagtail.edit")) == 2
+        @test count(sn_logs(snippet; action = "wagtail.edit", revision_id = revs[1].id)) == 1
         # test_edit_with_inline_models_and_json_response
         cl = create(ST.RevisableCluster; text = "With children")
         r = post(c, sn_url(ST.RevisableCluster, "edit", cl),
@@ -394,10 +407,14 @@ end
         @test s.text == "Draft-enabled Bar" && s.live == false && s.has_unpublished_changes == true
         @test s.first_published_at === nothing && s.last_published_at === nothing && s.live_revision_id === nothing
         @test length(revs()) == 1 && s.latest_revision_id == revs()[1].id && revs()[1].content["text"] == "Draft-enabled Bar"
+        log_entry = first(order_by(sn_logs(s; action = "wagtail.edit"), "-timestamp", "-id"))
+        @test log_entry.revision_id == s.latest_revision_id && log_entry.label == "Draft-enabled Bar"
         # test_skip_validation_on_save_draft
         r = post(c, edit, Dict("text" => ""))
         s = sn_reload(snippet)
         @test sn_redirects(r, edit) && s.text == "" && length(revs()) == 2 && revs()[end].content["text"] == ""
+        log_entry = first(order_by(sn_logs(s; action = "wagtail.edit"), "-timestamp", "-id"))     # (with a fallback label)
+        @test log_entry.revision_id == s.latest_revision_id && log_entry.label == "DraftStateCustomPrimaryKeyModel object (custom/1)"
         # test_required_asterisk_on_reshowing_form
         r = post(c, edit, Dict("text" => "", "first_published_at" => "meef"))
         @test r.status == 200 && !occursin("This field is required.", sn_html(r))
@@ -422,6 +439,9 @@ end
         @test sn_during(s.first_published_at, t0, t1) && sn_during(s.last_published_at, t0, t1)
         @test s.live_revision_id == s.latest_revision_id && length(revs()) == 1
         @test revs()[1].content["text"] == "Draft-enabled Bar, Published"
+        log_entries = filter(objects(ModelLogEntry); content_type_id = get_for_model(ST.DraftStateCustomPrimaryKeyModel).id,
+                             action = "wagtail.publish", object_id = string(s.pk))
+        @test count(log_entries) == 1 && sn_during(first(log_entries).timestamp, t0, t1)   # (a "wagtail.publish" entry)
         @test length(calls) == 1 && calls[1][1] === ST.DraftStateCustomPrimaryKeyModel && calls[1][2] == s
         # test_get_after_publish
         r = get(c, edit)
@@ -496,10 +516,36 @@ end
         @test s.text == "Published now" && s.has_unpublished_changes == true
         # test_publish_with_publish_permission
         Juango.add!(u.user_permissions, sn_perm(ST.DraftStateCustomPrimaryKeyModel, "publish_draftstatecustomprimarykeymodel"))
+        n_published = count(sn_logs(snippet; action = "wagtail.publish"))
+        t0 = timezone_now()
         calls = sn_signal_calls(JuangoCMS.published) do
             r = post(c, edit, Dict("text" => "Edited and published", "action-publish" => "action-publish"))
         end
+        t1 = timezone_now()
         @test sn_redirects(r, list) && length(calls) == 1 && sn_reload(snippet).text == "Edited and published"
+        # (a "wagtail.publish" entry: one more than the tests before made)
+        @test count(sn_logs(snippet; action = "wagtail.publish")) == n_published + 1
+        @test sn_during(first(order_by(sn_logs(snippet; action = "wagtail.publish"), "-timestamp", "-id")).timestamp, t0, t1)
+    end
+    sn_block() do
+        c, _ = sn_login()
+        # test_edit_post_publish_scheduled_unpublished (without Wagtail's markup of the schedule)
+        snippet = create(ST.DraftStateCustomPrimaryKeyModel; custom_id = "custom/1", text = "Draft-enabled Foo", live = false)
+        # (Wagtail's submittable_timestamp: the local time)
+        fmt_dt(d) = Dates.format(d isa Juango.TimeZones.ZonedDateTime ? Juango.localtime(d) : d, "yyyy-mm-dd HH:MM")
+        go_live_at, expire_at = timezone_now() + Dates.Day(1), timezone_now() + Dates.Day(2)
+        r = post(c, sn_url(ST.DraftStateCustomPrimaryKeyModel, "edit", snippet),
+                 Dict("text" => "Some content", "action-publish" => "Publish", "go_live_at" => fmt_dt(go_live_at), "expire_at" => fmt_dt(expire_at)))
+        @test sn_redirects(r, sn_rev("wagtailsnippets_tests_draftstatecustomprimarykeymodel:list"))
+        s = sn_reload(snippet)
+        @test s.live == false
+        @test exists(exclude(object_revisions(s); approved_go_live_at__isnull = true))
+        log_entry = first(order_by(filter(get_logs_for_instance(s); action = "wagtail.publish.schedule"), "-timestamp", "-id"))
+        @test log_entry !== nothing
+        @test log_entry_message(log_entry) ==
+              "Draft state custom primary key model scheduled for publishing at $(JuangoCMS.render_timestamp(go_live_at))"
+        @test s.has_unpublished_changes == true
+        @test JuangoCMS.object_status_string(s) == "scheduled"
     end
     sn_block() do
         c, _ = sn_login()

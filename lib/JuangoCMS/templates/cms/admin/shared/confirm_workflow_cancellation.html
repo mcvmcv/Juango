@@ -1,0 +1,6 @@
+<div class="workflow-cancellation">
+  <p>{% if needs_changes %}Publishing this {{ model_name|default:"page" }} will cancel the current workflow, which has had changes requested.{% else %}Publishing this {{ model_name|default:"page" }} will cancel the current workflow.{% endif %}</p>
+  <p>Workflow: {{ workflow }}. Current task: {{ task }}.</p>
+  <p>Would you still like to publish?</p>
+  <button type="button" class="button" data-confirm-cancellation>Publish</button>
+</div>

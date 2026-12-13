@@ -1,0 +1,6 @@
+{% extends "cms/notifications/base.txt" %}
+{% block content %}{% if page %}{% if requested_by %}The page "{{ title|safe }}" has been submitted for moderation to workflow "{{ workflow.name|safe }}" by {{ requester|safe }}.{% else %}The page "{{ title|safe }}" has been submitted for moderation to workflow "{{ workflow.name|safe }}".{% endif %}
+
+You can edit the page here: {{ edit_url|safe }}{% else %}{% if requested_by %}The {{ model_name|safe }} "{{ title|safe }}" has been submitted for moderation to workflow "{{ workflow.name|safe }}" by {{ requester|safe }}.{% else %}The {{ model_name|safe }} "{{ title|safe }}" has been submitted for moderation to workflow "{{ workflow.name|safe }}".{% endif %}
+{% if edit_url %}
+You can edit the {{ model_name|safe }} here: {{ edit_url|safe }}{% endif %}{% endif %}{% endblock %}

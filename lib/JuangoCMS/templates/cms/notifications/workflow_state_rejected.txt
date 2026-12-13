@@ -1,0 +1,7 @@
+{% extends "cms/notifications/base.txt" %}
+{% block content %}{% if page %}The page "{{ title|safe }}" has been rejected during "{{ task.name|safe }}" in workflow "{{ workflow.name|safe }}"{% if rejector %} by {{ rejector|safe }}{% endif %}.{% else %}The {{ model_name|safe }} "{{ title|safe }}" has been rejected during "{{ task.name|safe }}" in workflow "{{ workflow.name|safe }}"{% if rejector %} by {{ rejector|safe }}{% endif %}.{% endif %}
+{% if comment %}
+The following comment was left: "{{ comment|safe }}"
+{% endif %}{% if page %}
+You can edit the page here: {{ edit_url|safe }}{% elif edit_url %}
+You can edit the {{ model_name|safe }} here: {{ edit_url|safe }}{% endif %}{% endblock %}

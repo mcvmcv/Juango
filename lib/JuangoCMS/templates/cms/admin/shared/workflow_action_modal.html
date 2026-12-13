@@ -1,0 +1,9 @@
+<div class="workflow-action-modal">
+<h2>{{ action_verbose|default:action }}</h2>
+<form action="{{ submit_url }}" method="POST" novalidate>
+  {% csrf_token %}
+  {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  <div class="field"><label for="id_comment">Comment</label><textarea name="comment" id="id_comment" cols="40" rows="5">{{ form.data.comment }}</textarea></div>
+  <button type="submit" class="button">{{ action_verbose|default:action }}</button>
+</form>
+</div>

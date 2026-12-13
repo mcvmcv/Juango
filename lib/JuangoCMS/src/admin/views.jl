@@ -14,7 +14,8 @@ user_has_admin_access(u) = is_active_user(u) && (is_superuser(u) || Juango.has_p
 
 """
 An editor view: a user who isn't logged in goes to the login page; one without access is told so; a view's
-PermissionDenied sends the user to the dashboard with a message (as Wagtail's admin does).
+PermissionDenied sends the user to the dashboard with a message (as Wagtail's admin does). It runs in a log context of
+the request's user (audit_log.jl: Wagtail's `require_admin_access`).
 """
 function cms_view(view; public::Bool = false)
     Juango.login_not_required(Juango.never_cache(function (req; kw...)
@@ -27,7 +28,7 @@ function cms_view(view; public::Bool = false)
             end
         end
         try
-            view(req; kw...)
+            public ? view(req; kw...) : with_log_context(_ -> view(req; kw...); user = req.user)
         catch e
             e isa Juango.PermissionDenied || rethrow()
             Juango.Messages.error!(req, gettext("Sorry, you do not have permission to access this area."); fail_silently = true)
@@ -107,7 +108,8 @@ function home_view(req::Request)
                  locked_pages = Any[merge!(page_row(req, specific(p)), Dict{String,Any}("locked_at" => p.locked_at,
                                                                                        "unlock_url" => admin_url("unlock"; page_id = p.id)))
                                     for p in locked],
-                 root_page = root, pages_count = count(pages_user_has_any_permission_for(req.user, ["change", "add"])))
+                 root_page = root, pages_count = count(pages_user_has_any_permission_for(req.user, ["change", "add"])),
+                 workflow_dashboard_panels(req)...)      # (workflows.jl: "Awaiting your review", "Your pages and snippets in a workflow")
 end
 
 # --- logging in -------------------------------------------------------------------------------------------------
@@ -295,6 +297,24 @@ function edit_view(req::Request; page_id, revision = nothing)
     locked = page_locked(perms)
     nxt = next_url(req)
     if req.method == "POST"
+        wf = editor_workflow_post(req, real, perms)        # (a workflow action: workflows.jl)
+        if wf.name == "cancel_workflow" && (locked || !page_form_valid(page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent)))
+            # (the submitter may cancel even when the page is locked for them, or the form invalid: Wagtail's form_invalid)
+            cancel_workflow!(wf.state; user = req.user)
+            Juango.Messages.success!(req, fmt("Workflow on page '%(page_title)s' has been cancelled.", (; page_title = admin_display_title(real))); fail_silently = true)
+            perms = page_permissions(real, req.user)
+            form = page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent)
+            page_form_valid(form)
+            return render_edit_form(req, "pages/edit.html", form, T, page, parent; nxt, locked_for_user = page_locked(perms), has_unsaved_changes = true,
+                                    edit_extras(req, real, perms)...)
+        end
+        if wf.unavailable && !locked
+            Juango.Messages.error!(req, gettext("The workflow action could not be performed as the workflow state has changed."); fail_silently = true)
+            form = page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent)
+            page_form_valid(form)
+            return render_edit_form(req, "pages/edit.html", form, T, page, parent; nxt, locked_for_user = locked, has_unsaved_changes = true,
+                                    edit_extras(req, real, perms)...)
+        end
         if locked
             Juango.Messages.error!(req, gettext("The page could not be saved as it is locked"); fail_silently = true)
             form = page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent)
@@ -303,8 +323,12 @@ function edit_view(req::Request; page_id, revision = nothing)
                                     edit_extras(req, real, perms)...)
         end
         action = action_of(req, can_publish(perms))
-        form = page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent, deferred = action == "save")
-        if page_form_valid(form)
+        form = page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent, deferred = action == "save" && wf.name === nothing)
+        valid = page_form_valid(form)
+        if valid && wf.name !== nothing
+            page = save!(form; commit = !real.live)
+            return page_workflow_action!(req, real, page, form, wf, revision, nxt)
+        elseif valid
             # (a page that isn't live is saved itself too, as Wagtail's: the live one only by publishing)
             page = save!(form; commit = !real.live)
             prev = revision
@@ -355,7 +379,8 @@ function edit_extras(req, real, perms)
        can_unlock = can_unlock(perms), user_has_lock = user_has_lock(perms), locked_by = lk,
        can_view_revisions = can_view_revisions(perms), scheduled_revision = scheduled_revision(real),
        is_public = !exists(get_view_restrictions(real)),
-       privacy_url = can_set_view_restrictions(perms) ? admin_url("set_privacy"; page_id = real.id) : nothing)
+       privacy_url = can_set_view_restrictions(perms) ? admin_url("set_privacy"; page_id = real.id) : nothing,
+       page_workflow_extras(req, real, perms)...)     # (workflows.jl: the workflow's state and actions)
 end
 
 # --- previews ---------------------------------------------------------------------------------------------------
@@ -506,6 +531,7 @@ function lock_view(req::Request; page_id)
     req.method == "POST" || return HttpResponseNotAllowed(["POST"])
     if !page.locked
         lock_page!(page, req.user)
+        log_action(page, "wagtail.lock"; user = req.user)
         Juango.Messages.success!(req, fmt("Page '%(page_title)s' is now locked.", (page_title = admin_display_title(page),)); fail_silently = true)
     end
     redirect_to(something(next_url(req), explore_url_of_parent(page)))
@@ -516,6 +542,7 @@ function unlock_view(req::Request; page_id)
     req.method == "POST" || return HttpResponseNotAllowed(["POST"])
     if page.locked
         unlock_page!(page)
+        log_action(page, "wagtail.unlock"; user = req.user)
         Juango.Messages.success!(req, fmt("Page '%(page_title)s' is now unlocked.", (page_title = admin_display_title(page),)); fail_silently = true)
     end
     redirect_to(something(next_url(req), explore_url_of_parent(page)))
@@ -753,6 +780,7 @@ function cms_admin_urls()
         Juango.path("pages/<int:page_id>/revisions/", v(revisions_index_view); name = "revisions_index"),
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/view/", v(revisions_view_view); name = "revisions_view"),
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/revert/", v(revisions_revert_view); name = "revisions_revert"),
+        cms_history_admin_urls(v)...,                  # (history.jl: history, compare, unschedule, the site history)
         Juango.path("choose-page/", v(choose_page_view); name = "choose_page"),
         cms_image_admin_urls(v)...,
         cms_document_admin_urls(v)...,
@@ -760,5 +788,6 @@ function cms_admin_urls()
         cms_settings_admin_urls(v)...,
         cms_snippet_admin_urls(v)...,
         cms_forms_admin_urls(v)...,
+        cms_workflow_admin_urls(v)...,                 # (workflows.jl)
     ]; namespace = "cmsadmin", app_name = "cmsadmin")
 end

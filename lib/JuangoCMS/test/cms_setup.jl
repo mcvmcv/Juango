@@ -25,7 +25,7 @@ Base.show(io::IO, c::EventCategory) = print(io, c.name)
     time_to = TimeField(null = true, blank = true, verbose_name = "End time")
     audience = CharField(max_length = 255, choices = [("public", "Public"), ("private", "Private")])
     location = CharField(max_length = 255)
-    body = TextField(blank = true)
+    body = RichTextField(blank = true)                     # (Wagtail's: rich text)
     cost = CharField(max_length = 255)
     signup_link = URLField(blank = true)
     feed_image = ForeignKey(Image; null = true, blank = true, on_delete = :SET_NULL, related_name = "+")
@@ -228,6 +228,15 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test Juango.table_exists(Juango.backend(), "cms_document")
         @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_pageviewrestriction", "cms_pageviewrestriction_groups",
                                                                  "cms_collectionviewrestriction", "cms_collectionviewrestriction_groups"])
+        @test Juango.table_exists(Juango.backend(), "cms_pagelogentry") && Juango.table_exists(Juango.backend(), "cms_modellogentry")
+        # (the workflows' tables, and the default workflow on the root, with the Moderators group if it wasn't there)
+        @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_workflow", "cms_task", "cms_groupapprovaltask", "cms_workflowtask",
+                                                                 "cms_workflowpage", "cms_workflowcontenttype", "cms_workflowstate", "cms_taskstate"])
+        wf_default = only(collect(objects(Workflow)))
+        @test wf_default.name == "Moderators approval" && wf_default.active
+        @test [t.name for t in wf_default.tasks] == ["Moderators approval"] && specific(only(wf_default.tasks)) isa GroupApprovalTask
+        @test [g.name for g in specific(only(wf_default.tasks)).groups] == ["Moderators"]
+        @test get(objects(WorkflowPage); workflow = wf_default).page_id == get(objects(Page); depth = 1).id
         rc = get(objects(Collection); depth = 1)
         @test rc.name == "Root" && rc.path == "0001" && get_root_collection_id() == rc.id
         root, home = get(objects(Page); depth = 1), get(objects(Page); depth = 2)
@@ -250,6 +259,10 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test !Juango.table_exists(Juango.backend(), "cms_groupcollectionpermission")
         @test !Juango.table_exists(Juango.backend(), "cms_document")
         @test !Juango.table_exists(Juango.backend(), "cms_pageviewrestriction") && !Juango.table_exists(Juango.backend(), "cms_collectionviewrestriction")
+        @test !Juango.table_exists(Juango.backend(), "cms_pagelogentry") && !Juango.table_exists(Juango.backend(), "cms_modellogentry")
+        @test !Juango.table_exists(Juango.backend(), "cms_workflow") && !Juango.table_exists(Juango.backend(), "cms_taskstate")
+        # (the migration's group, which its reversal keeps: in SQL, its relations' tables are gone)
+        Juango.execute("DELETE FROM " * Juango.qname("auth_group") * " WHERE " * Juango.qname("name") * " = ?", Any["Moderators"])
         JuangoCMS.clear_site_root_paths_cache!()
     end
 end
@@ -257,7 +270,8 @@ end
 redirect_stdout(devnull) do
     ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Document, Revision, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission,
              PageViewRestriction, Juango.through(PageViewRestriction, :groups), CollectionViewRestriction,
-             Juango.through(CollectionViewRestriction, :groups), CMS_TYPES..., CMS_CHILD_MODELS...]
+             Juango.through(CollectionViewRestriction, :groups), ModelLogEntry, PageLogEntry, Workflow, CMSTask, GroupApprovalTask, Juango.through(GroupApprovalTask, :groups), WorkflowTask,
+             WorkflowPage, WorkflowContentType, WorkflowState, TaskState, CMS_TYPES..., CMS_CHILD_MODELS...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 # (the tables were made from the models: the cms migrations are recorded as applied, so a later migrate() in this

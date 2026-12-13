@@ -1,0 +1,20 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}{% if can_add %}<a href="{{ add_url }}" class="button">New workflow task</a>{% endif %}{% endblock %}
+{% block content %}
+<form action="{{ request.path }}" method="get" role="search" class="search-form">
+  <input type="text" name="q" value="{{ query_string }}" placeholder="Search tasks" aria-label="Search tasks">
+  {% if show_type_filter %}<select name="content_type" aria-label="Type"><option value="">All types</option>{% for t in task_types %}<option value="{{ t.id }}">{{ t.label }}</option>{% endfor %}</select>{% endif %}
+  <label><input type="checkbox" name="show_disabled" value="true"{% if show_disabled %} checked{% endif %}> Show disabled</label>
+  <button type="submit" class="button button-small">Search</button>
+</form>
+{% if rows %}
+<table class="listing">
+  <thead><tr><th>Name</th><th>Type</th><th>Used on</th></tr></thead>
+  <tbody>{% for row in rows %}<tr>
+    <td><a href="{{ row.edit_url }}">{{ row.task.name }}</a>{% if not row.task.active %} <span class="status">Disabled</span>{% endif %}</td>
+    <td>{{ row.type }}</td>
+    <td>{% for w in row.workflows %}{{ w.name }}{% if not forloop.last %}, {% endif %}{% empty %}Not used{% endfor %}</td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>There are no enabled tasks.</p>{% endif %}
+{% endblock %}

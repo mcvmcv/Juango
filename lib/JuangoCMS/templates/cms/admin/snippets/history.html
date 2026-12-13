@@ -1,8 +1,6 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
-{% if rows %}<table class="listing"><thead><tr><th>Date</th><th>User</th><th>Status</th><th></th></tr></thead><tbody>
-{% for r in rows %}<tr><td>{{ r.created_at }}</td><td>{{ r.user }}</td><td>{% if r.is_live %}<span class="status live">Live version</span>{% elif r.is_latest %}<span class="status">Current draft</span>{% endif %}</td>
-<td class="actions">{% if r.edit_url %}<a href="{{ r.edit_url }}">Edit</a>{% elif r.revert_url %}<a href="{{ r.revert_url }}">Review this version</a>{% endif %} {% if r.preview_url %}<a href="{{ r.preview_url }}" target="_blank">Preview</a>{% endif %}</td></tr>{% endfor %}</tbody></table>
-{% else %}<p>There is no history for this item.</p>{% endif %}
-<p><a href="{{ edit_url }}">Back to editing</a></p>
+{% include "cms/admin/shared/history_filters.html" %}
+{% include "cms/admin/shared/history_listing.html" %}
+{% if edit_url %}<p><a href="{{ edit_url }}">Back to editing</a></p>{% endif %}
 {% endblock %}

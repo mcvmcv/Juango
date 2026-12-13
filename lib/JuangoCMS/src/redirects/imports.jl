@@ -167,7 +167,7 @@ function create_redirects_from_dataset(dataset, from_index::Integer, to_index::I
             push!(errors, Any[from_link, to_link, form_errors_text(form)])
             continue
         end
-        atomic(() -> save!(form))
+        atomic(() -> log_action(save!(form), "wagtail.create"))     # (as Wagtail's import)
         successes += 1
     end
     (; errors, errors_count = length(errors), successes, total)

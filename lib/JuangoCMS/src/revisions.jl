@@ -151,7 +151,7 @@ user's, instead of adding one (Wagtail's autosave).
 """
 function save_revision!(@nospecialize(page::Model); user = nothing, approved_go_live_at = nothing, changed::Bool = true,
                         clean::Bool = true, log_action = false, previous_revision = nothing, overwrite_revision = nothing)
-    is_page(page) || return save_object_revision!(page; user, approved_go_live_at, changed, clean, previous_revision, overwrite_revision)
+    is_page(page) || return save_object_revision!(page; user, approved_go_live_at, changed, clean, previous_revision, overwrite_revision, log_action)
     typeof(page) === specific_class(page) ||
         throw(ArgumentError("save_revision! must be called on the specific version of the page: save_revision!(specific(page))"))
     page.alias_of_id === nothing ||
@@ -170,6 +170,7 @@ function save_revision!(@nospecialize(page::Model); user = nothing, approved_go_
         fields = [:latest_revision_created_at, :draft_title, :latest_revision]
         changed && (page.has_unpublished_changes = true; push!(fields, :has_unpublished_changes))
         save_page!(page; clean = false, update_fields = fields)
+        log_revision_saved!(page, rev, user, changed, log_action, previous_revision, overwrite_revision)     # (audit_log.jl)
         rev
     end
 end
@@ -183,16 +184,23 @@ live, with `live_revision`, `last_published_at` and (the first time) `first_publ
 `publish_scheduled` publishes it then; a live page stays as it is until then. Sends `page_published`.
 """
 function publish!(rev::Revision; user = nothing, changed::Bool = true, log_action = true, previous_revision = nothing)
-    is_page_revision(rev) || return publish_object_revision!(rev; user, changed, previous_revision)
+    is_page_revision(rev) || return publish_object_revision!(rev; user, changed, previous_revision, log_action)
     obj = revision_object(rev)
+    # (whether the page was live, as the revision remembers its page: Wagtail's cached `content_object`, which an
+    # unscheduling's log entry reads)
+    get!(instance_cache(rev), :_cms_was_live, obj.live === true)
     atomic() do
         now_ = timezone_now()
+        old_title = nothing
         if obj.go_live_at !== nothing && obj.go_live_at > now_
             obj.has_unpublished_changes = true
             rev.approved_go_live_at = obj.go_live_at
             save!(rev; update_fields = [:approved_go_live_at])
             update!(exclude(page_revisions(obj); id = rev.id); approved_go_live_at = nothing)
-            obj.live_revision_id === nothing || return obj        # (live already: it stays as it is until then)
+            if obj.live_revision_id !== nothing                   # (live already: it stays as it is until then)
+                log_action === false || log_schedule!(obj, rev, user, changed)
+                return obj
+            end
             obj.live = false
         else
             obj.live = true
@@ -204,6 +212,7 @@ function publish!(rev::Revision; user = nothing, changed::Bool = true, log_actio
             obj.last_published_at = now_
             obj.live_revision = rev
             obj.first_published_at === nothing && (obj.first_published_at = now_)
+            old_title = title_before_publish(obj, rev, previous_revision)
         else
             obj.live_revision = nothing
         end
@@ -211,6 +220,11 @@ function publish!(rev::Revision; user = nothing, changed::Bool = true, log_actio
         send(page_published, typeof(obj); instance = obj, revision = rev)
         obj.live && send(published, typeof(obj); instance = obj, revision = rev)
         obj.live && update_aliases!(obj; revision = rev, content = rev.content)      # (aliases.jl)
+        after_publish_workflow!(obj, user)                                            # (workflows.jl)
+        if log_action !== false && log_action !== nothing       # (audit_log.jl)
+            obj.live ? log_publish!(obj, rev, user, changed, log_action, previous_revision, old_title) :
+                       obj.go_live_at !== nothing && log_schedule!(obj, rev, user, changed)
+        end
         obj
     end
 end
@@ -227,7 +241,7 @@ Take the page off the site (Wagtail's `unpublish`): not live, no live revision, 
 """
 function unpublish!(@nospecialize(page::Model); set_expired::Bool = false, commit::Bool = true, user = nothing,
                     log_action = true, include_descendants::Bool = false)
-    is_page(page) || return unpublish_object!(page; set_expired, commit, user)
+    is_page(page) || return unpublish_object!(page; set_expired, commit, user, log_action)
     p = specific(page)
     atomic() do
         if p.live === true
@@ -241,9 +255,11 @@ function unpublish!(@nospecialize(page::Model); set_expired::Bool = false, commi
                 send(page_unpublished, typeof(p); instance = p)
                 send(unpublished, typeof(p); instance = p)
             end
-            # (and its aliases, which follow it: Wagtail's UnpublishPageAction)
+            (log_action === false || log_action === nothing) ||
+                JuangoCMS.log_action(p, log_action isa AbstractString ? log_action : "wagtail.unpublish"; user = user)
+            # (and its aliases, which follow it, without entries of their own: Wagtail's UnpublishPageAction)
             for a in specific(filter(objects(Page); alias_of_id = p.id))
-                unpublish!(a; user = user)
+                unpublish!(a; user = user, log_action = false)
             end
         end
         if include_descendants
@@ -265,14 +281,16 @@ scheduled_revision(@nospecialize(page)) =
 "`approved_schedule(page)`: a revision of the page is scheduled to go live."
 approved_schedule(@nospecialize(page)) = scheduled_revision(page) !== nothing
 
-"`status_string(page)`: \"live\", \"draft\", \"live + draft\", \"scheduled\", \"live + scheduled\" or \"expired\" (Wagtail's)."
+"`status_string(page)`: \"live\", \"draft\", \"live + draft\", \"scheduled\", \"live + scheduled\", \"expired\", \"in moderation\" or \"live + in moderation\" (Wagtail's)."
 function status_string(@nospecialize(page))
     if page.live !== true
-        page.expired === true ? "expired" : approved_schedule(page) ? "scheduled" : "draft"
+        page.expired === true ? "expired" : approved_schedule(page) ? "scheduled" : in_moderation(page) ? "in moderation" : "draft"
     else
-        approved_schedule(page) ? "live + scheduled" : page.has_unpublished_changes === true ? "live + draft" : "live"
+        approved_schedule(page) ? "live + scheduled" : in_moderation(page) ? "live + in moderation" :
+            page.has_unpublished_changes === true ? "live + draft" : "live"
     end
 end
+in_moderation(@nospecialize(obj)) = uses_workflows(typeof(obj)) && workflow_in_progress(obj)          # (workflows.jl)
 
 """
     publish_scheduled(; dryrun = false, io = stdout) -> (unpublished, published)
@@ -306,7 +324,7 @@ function publish_scheduled(; dryrun::Bool = false, io::IO = stdout)
         return (length(expired), length(revs))
     end
     for p in expired
-        unpublish!(p; set_expired = true)
+        unpublish!(p; set_expired = true, log_action = "wagtail.unpublish.scheduled")
     end
     published = 0
     for r in revs
@@ -315,7 +333,7 @@ function publish_scheduled(; dryrun::Bool = false, io::IO = stdout)
             r.approved_go_live_at = nothing
             save!(r; update_fields = [:approved_go_live_at])
         else
-            publish!(r)
+            publish!(r; log_action = "wagtail.publish.scheduled")
             published += 1
         end
     end

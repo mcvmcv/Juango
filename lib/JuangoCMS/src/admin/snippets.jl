@@ -113,28 +113,7 @@ function snippets_menu_item(req)
     Dict{String,Any}("label" => gettext("Snippets"), "url" => admin_url("wagtailsnippets:index"), "name" => "snippets", "icon_name" => "snippet")
 end
 
-# --- history (Wagtail's HistoryView, from the revisions: JuangoCMS has no log entries) --------------------------------------
-
-function snippet_history_view(vs::ModelViewSet, req::Request; pk)
-    obj = viewset_object(vs, req, pk)
-    require_vs_permission(vs, req, "add", "change", "delete", "view")
-    T = vs.model
-    revs = is_revision_model(T) ? collect(order_by(object_revisions(obj), "-created_at", "-id")) : Any[]
-    # (the revisions' users in one query)
-    uids = unique(Any[r.user_id for r in revs if r.user_id !== nothing])
-    users = isempty(uids) ? Dict{Any,Any}() : Dict{Any,Any}(u.id => u for u in filter(user_queryset(); id__in = uids))
-    rows = Any[Dict{String,Any}("revision" => r, "created_at" => listing_value_text(r.created_at),
-                                "user" => r.user_id === nothing ? "" : user_display_name(get(users, r.user_id, nothing)),
-                                # (the status tags are a draft-state model's; the latest revision is edited, the others reviewed)
-                                "is_live" => is_draftstate_model(T) && obj.live_revision_id == r.id,
-                                "is_latest" => is_draftstate_model(T) && obj.latest_revision_id == r.id,
-                                "edit_url" => obj.latest_revision_id == r.id && vs_can(vs, req, "change") ? viewset_url(vs, "edit", obj) : nothing,
-                                "revert_url" => vs_can(vs, req, "change") ? viewset_url(vs, "revisions_revert", obj; revision_id = r.id) : nothing,
-                                "preview_url" => previewable_model(T) && is_previewable(obj) ? viewset_url(vs, "revisions_view", obj; revision_id = r.id) : nothing)
-               for r in revs]
-    render_admin(req, "snippets/history.html", fmt("History: %(object)s", (; object = latest_str(obj))); object = obj, rows = rows,
-                 model = T, header_icon = vs.icon, edit_url = viewset_url(vs, "edit", obj), breadcrumbs = viewset_breadcrumbs(vs, latest_str(obj)))
-end
+# (the history: history.jl, from the audit log)
 
 # --- bulk deletion (Wagtail's snippets DeleteBulkAction) ------------------------------------------------------------------
 
@@ -161,7 +140,10 @@ function snippet_bulk_action_view(req::Request; app_label, model_name, action)
         r === nothing || return r
         n = length(allowed)
         atomic() do
-            foreach(Juango.delete!, allowed)
+            for o in allowed     # (each logged before it goes, as Wagtail's DeleteBulkAction)
+                log_action(o, "wagtail.delete"; user = req.user, deleted = true)
+                Juango.delete!(o)
+            end
         end
         msg = n == 1 ? fmt("%(model_name)s '%(object)s' deleted.", (; model_name = viewset_title_name(vs), object = latest_str(allowed[1]))) :
                        fmt("%(count)s %(model_name)s deleted.", (; count = n, model_name = viewset_plural(vs)))

@@ -2,7 +2,7 @@
 # test_views.py (TestLoginView), wagtail/admin/tests/test_privacy.py, the default privacy tests of
 # admin/tests/pages/test_create_page.py, and wagtail/documents/tests/test_collection_privacy.py, on Wagtail's test
 # fixture (its view restrictions included). Left out: the collections admin's privacy view (there's no collections admin
-# yet, #415), the page history's log messages (JuangoCMS has no log entries), Wagtail's privacy-switch.js script tag
+# yet, #415), Wagtail's privacy-switch.js script tag
 # (the editor's script does the same inline) and the " (simple page)" Wagtail's test SimplePage adds to its admin title.
 # The queryset filters (public, not_public, private), copying restrictions with a page and test_page_queryset's tests
 # are in cms_pages.jl; aliases' restrictions are in cms_aliases.jl too.
@@ -323,7 +323,8 @@ end
         j = pv_json(r)
         @test j["step"] == "set_privacy_done" && j["is_public"] == true
         @test !exists(filter(objects(PageViewRestriction); page_id = s.private_page.id))
-        # (the history's log message: JuangoCMS has no log entries)
+        r = get(c, pv_aurl("history"; page_id = s.private_page.id))
+        @test occursin("Removed the $(JuangoCMS.hesc("'"))Private, accessible with a shared password$(JuangoCMS.hesc("'")) view restriction. The page is public.", text(r))
     end
     pv_bare_block(; WAGTAIL_PRIVATE_PAGE_OPTIONS = Dict("SHARED_PASSWORD" => false)) do
         c = Client(); cms_login(c)
