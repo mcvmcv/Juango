@@ -759,9 +759,25 @@ end
 const SITE_ROOT_PATHS_CACHE_KEY = "cms_site_root_paths"
 """
 `(site_id, root_path, root_url, language_code)` of every site, the deepest root first (Wagtail's
-`Site.get_site_root_paths`); with `WAGTAIL_I18N_ENABLED`, one for each translation of each site's root page. Cached.
+`Site.get_site_root_paths`); with `WAGTAIL_I18N_ENABLED`, one for each translation of each site's root page. Cached
+(and kept in the store of `with_site_root_paths_store`, while it runs).
 """
 function site_root_paths()
+    store = SITE_ROOT_PATHS_STORE[]
+    store === nothing && return load_site_root_paths()
+    r = get(store, :cms_site_root_paths, nothing)
+    r === nothing || return r
+    store[:cms_site_root_paths] = load_site_root_paths()
+end
+"""
+    with_site_root_paths_store(f, store::AbstractDict)
+
+Run `f()` with `site_root_paths` read once and kept in `store` (Wagtail's `cache_object`, whose attribute keeps them):
+a page's `instance_cache`, say, so URLs of many pages cost one query even without a cache.
+"""
+with_site_root_paths_store(f, store::AbstractDict) = Base.ScopedValues.with(f, SITE_ROOT_PATHS_STORE => store)
+const SITE_ROOT_PATHS_STORE = Base.ScopedValues.ScopedValue{Any}(nothing)
+function load_site_root_paths()
     r = cache_get(SITE_ROOT_PATHS_CACHE_KEY, nothing)
     r === nothing || return r
     rows = Tuple{Int,String,String,String}[]

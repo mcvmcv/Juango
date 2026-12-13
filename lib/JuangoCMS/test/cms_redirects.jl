@@ -1,12 +1,12 @@
 # Redirects (src/redirects/), with Wagtail's own tests ported: wagtail/contrib/redirects/tests/test_redirects.py's
 # TestRedirects (normalising paths, the middleware, add_redirect), test_signal_handlers.py (redirects made when pages
 # move or change their slug) and test_permissions.py. The admin's tests are in cms_redirects_admin.jl. Wagtail's test
-# classes are the testsets, their test methods comments. Left out, each noted where it would be: the frontend cache
-# (PURGED_URLS: JuangoCMS has no frontend cache), and the deprecated
-# `wagtail.contrib.redirects.permissions` module.
+# classes are the testsets, their test methods comments (what the frontend cache purges: cms_frontend_cache_setup.jl's
+# MockBackend). Left out: the deprecated `wagtail.contrib.redirects.permissions` module.
 # julia --project=test lib/JuangoCMS/test/cms_redirects.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(RD_SETUP_DONE) || include(joinpath(@__DIR__, "cms_redirects_setup.jl"))
+@isdefined(FC_SETUP_DONE) || include(joinpath(@__DIR__, "cms_frontend_cache_setup.jl"))
 
 const rd_normalise = JuangoCMS.normalise_path
 
@@ -193,14 +193,20 @@ function rd_auto_redirect_exists(old_path; page = nothing)
     page === nothing || (qs = filter(qs; redirect_page = page.id))
     exists(qs)
 end
-"Wagtail's TestAutocreateRedirects setUp: the default site's root, the event index and another page."
+"""
+Wagtail's TestAutocreateRedirects setUp: the default site's root, the event index and another page; the frontend cache
+installed with MockBackend (its PURGED_URLS emptied).
+"""
 function rd_signal_block(f; kw...)
-    rd_block(; WAGTAILREDIRECTS_AUTO_CREATE = true, kw...) do
-        site = get(objects(RdSite); is_default_site = true)
-        home = site.root_page
-        event_index = get(objects(CT.EventIndex))
-        other = page_at("/home/about-us/")
-        f(site, home, event_index, other)
+    rd_block(; WAGTAILREDIRECTS_AUTO_CREATE = true, WAGTAILFRONTENDCACHE = FC_MOCK_SETTINGS, kw...) do
+        fc_installed() do
+            site = get(objects(RdSite); is_default_site = true)
+            home = site.root_page
+            event_index = get(objects(CT.EventIndex))
+            other = page_at("/home/about-us/")
+            empty!(FcTests.PURGED_URLS)
+            f(site, home, event_index, other)
+        end
     end
 end
 
@@ -210,8 +216,8 @@ end
         drafts = collect(not_live(descendant_of(objects(Page), event_index)))
         @test length(drafts) == 4
         req = cms_request()
-        # (Wagtail's get_cached_paths is ["/"]: the main URL only)
-        branch_urls = String[rstrip(page_url(p, req), '/') for p in specific(live(descendant_of(objects(Page), event_index; inclusive = true)))]
+        branch_urls = String[rstrip(page_url(p, req), '/') * rstrip(path, '/')
+                             for p in specific(live(descendant_of(objects(Page), event_index; inclusive = true))) for path in get_cached_paths(p)]
         rd_change_slug!(event_index)
         redirects = collect(objects(RdRedirect))
         ids = Set(r.redirect_page_id for r in redirects)
@@ -220,7 +226,9 @@ end
         @test all(d -> !(d.id in ids), drafts)
         @test all(r -> r.old_path in branch_urls, redirects)
         @test all(r -> r.automatically_created, redirects)
-        # (PURGED_URLS: no frontend cache)
+        @test FcTests.PURGED_URLS == Set(["http://localhost/events/saint-patrick/pointless-suffix", "http://localhost/events/final-event",
+                                          "http://localhost/events/christmas", "http://localhost/events", "http://localhost/events/",
+                                          "http://localhost/events-extra/", "http://localhost/events-extra/past/", "http://localhost/events/past/"])
     end
     # test_no_redirects_created_when_page_is_root_for_all_sites_it_belongs_to
     rd_signal_block() do site, home, event_index, other
@@ -240,6 +248,9 @@ end
               (from_db.old_path, from_db.site_id, from_db.is_permanent, from_db.redirect_link, from_db.redirect_page_id)
         @test !exists(filter(objects(RdRedirect); id = r2.id))
         @test exists(filter(objects(RdRedirect); old_path = r2.old_path, site = r2.site_id))
+        @test FcTests.PURGED_URLS == Set(["http://localhost/events/saint-patrick/pointless-suffix", "http://localhost/events/final-event",
+                                          "http://localhost/events/christmas", "http://localhost/events", "http://localhost/events/",
+                                          "http://localhost/events-extra/", "http://localhost/events/past/", "http://localhost/events-extra/past/"])
     end
     # test_redirect_creation_for_custom_route_paths
     rd_signal_block() do site, home, event_index, other
@@ -248,6 +259,8 @@ end
         @test collect(values_list(order_by(objects(RdRedirect), "redirect_page_route_path"), :old_path, :redirect_page, :redirect_page_route_path)) ==
               [("/routable-page", routable.id, ""), ("/routable-page/not-a-valid-route", routable.id, "/not-a-valid-route"),
                ("/routable-page/render-method-test", routable.id, "/render-method-test/")]
+        @test FcTests.PURGED_URLS == Set(["http://localhost/routable-page", "http://localhost/routable-page/", "http://localhost/events/routable-page/",
+                                          "http://localhost/routable-page/not-a-valid-route", "http://localhost/routable-page/render-method-test"])
     end
     # test_no_redirects_created_when_pages_are_moved_to_a_different_site
     rd_signal_block() do site, home, event_index, other

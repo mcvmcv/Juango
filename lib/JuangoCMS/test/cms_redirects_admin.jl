@@ -2,13 +2,14 @@
 # wagtail/contrib/redirects/tests/test_redirects.py's TestRedirectsIndexView, TestRedirectsAddView,
 # TestRedirectsEditView and TestRedirectsDeleteView, and test_import_admin_views.py, test_import_command.py,
 # test_import_forms.py, test_import_utils.py and test_tmp_storages.py. Wagtail's test classes are the testsets, their
-# test methods comments. Left out, each noted where it would be: the frontend cache (PURGED_URLS),
-# exact query counts (Juango's session and user queries aren't Django's: the export is checked to make the same number
+# test methods comments (what the frontend cache purges: cms_frontend_cache_setup.jl's MockBackend). Left out, each
+# noted where it would be: exact query counts (Juango's session and user queries aren't Django's: the export is checked to make the same number
 # of queries however many redirects it has) and breadcrumbs markup (the breadcrumbs are checked in
 # the context).
 # julia --project=test lib/JuangoCMS/test/cms_redirects_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(RD_SETUP_DONE) || include(joinpath(@__DIR__, "cms_redirects_setup.jl"))
+@isdefined(FC_SETUP_DONE) || include(joinpath(@__DIR__, "cms_frontend_cache_setup.jl"))
 
 "Wagtail's `self.login()`: a client with a superuser."
 rd_login() = (c = Client(); u = cms_login(c); (c, u))
@@ -122,15 +123,18 @@ end
 
 # --- TestRedirectsAddView ----------------------------------------------------------------------------------------
 
+const RD_PURGED = FcTests.PURGED_URLS
+
 @testset "TestRedirectsAddView" begin
-    rd_block() do
+    rd_block(; WAGTAILFRONTENDCACHE = FC_MOCK_SETTINGS) do
+        empty!(RD_PURGED)
         c, _ = rd_login()
         add = rd_url("add")
         # test_simple
         r = get(c, add)
         @test r.status == 200
         @test "cms/admin/redirects/add.html" in r.templates
-        # test_add (the frontend cache's purge left out)
+        # test_add
         r = post(c, add, Dict("old_path" => "/test", "site" => "", "is_permanent" => "on", "redirect_link" => "http://www.test.com/"))
         @test rd_redirects(r, rd_url("index"))
         rs = collect(filter(objects(RdRedirect); old_path = "/test"))
@@ -138,7 +142,8 @@ end
         @test rs[1].redirect_link == "http://www.test.com/"
         @test rs[1].site_id === nothing
         @test first(get_logs_for_instance(rs[1])).action == "wagtail.create"
-        delete!(objects(RdRedirect))
+        @test RD_PURGED == Set(["http://localhost/test"])
+        delete!(objects(RdRedirect)); empty!(RD_PURGED)
         # test_add_with_site
         localhost = get(objects(RdSite); hostname = "localhost")
         r = post(c, add, Dict("old_path" => "/test", "site" => string(localhost.id), "is_permanent" => "on", "redirect_link" => "http://www.test.com/"))
@@ -147,25 +152,30 @@ end
         @test length(rs) == 1
         @test rs[1].redirect_link == "http://www.test.com/"
         @test rs[1].site_id == localhost.id
-        delete!(objects(RdRedirect))
+        @test RD_PURGED == Set(["http://localhost/test"])
+        delete!(objects(RdRedirect)); empty!(RD_PURGED)
         # test_add_validation_error
         r = post(c, add, Dict("old_path" => "", "site" => "", "is_permanent" => "on", "redirect_link" => "http://www.test.com/"))
         @test r.status == 200
+        @test isempty(RD_PURGED)
         # test_cannot_add_duplicate_with_no_site
         create(RdRedirect; old_path = "/test", site = nothing, redirect_link = "http://elsewhere.com/")
         r = post(c, add, Dict("old_path" => "/test", "site" => "", "is_permanent" => "on", "redirect_link" => "http://www.test.com/"))
         @test r.status == 200
+        @test isempty(RD_PURGED)
         delete!(objects(RdRedirect))
         # test_cannot_add_duplicate_on_same_site
         create(RdRedirect; old_path = "/test", site = localhost, redirect_link = "http://elsewhere.com/")
         r = post(c, add, Dict("old_path" => "/test", "site" => string(localhost.id), "is_permanent" => "on", "redirect_link" => "http://www.test.com/"))
         @test r.status == 200
+        @test isempty(RD_PURGED)
         # test_can_reuse_path_on_other_site
         other = create(RdSite; hostname = "other.example.com", port = 80, root_page = page_at("/home/contact-us/"))
         r = post(c, add, Dict("old_path" => "/test", "site" => string(other.id), "is_permanent" => "on", "redirect_link" => "http://www.test.com/"))
         @test rd_redirects(r, rd_url("index"))
         @test count(filter(objects(RdRedirect); redirect_link = "http://www.test.com/")) == 1
-        delete!(objects(RdRedirect))
+        @test RD_PURGED == JuangoCMS.redirect_old_links(get(objects(RdRedirect); redirect_link = "http://www.test.com/"))
+        delete!(objects(RdRedirect)); empty!(RD_PURGED)
         # test_add_long_redirect
         long = "https://www.google.com/search?q=this+is+a+very+long+url+because+it+has+a+huge+search+term+appended+to+the+end+of+it+even+though+someone+should+really+not+be+doing+something+so+crazy+without+first+seeing+a+psychiatrist"
         r = post(c, add, Dict("old_path" => "/test", "site" => "", "is_permanent" => "on", "redirect_link" => long))
@@ -174,14 +184,16 @@ end
         @test length(rs) == 1
         @test rs[1].redirect_link == long
         @test rs[1].site_id === nothing
+        @test RD_PURGED == JuangoCMS.redirect_old_links(rs[1])
     end
 end
 
 # --- TestRedirectsEditView and TestRedirectsDeleteView (without a fixture) -----------------------------------------
 
 @testset "TestRedirectsEditView" begin
-    rd_block(; fixture = false) do
+    rd_block(; fixture = false, WAGTAILFRONTENDCACHE = FC_MOCK_SETTINGS) do
         redirect = create(RdRedirect; old_path = "/test", redirect_link = "http://www.test.com/")
+        empty!(RD_PURGED)
         c, user = rd_login()
         edit = rd_url("edit"; redirect_id = redirect.id)
         # test_simple
@@ -200,6 +212,8 @@ end
         @test length(rs) == 1
         @test rs[1].redirect_link == "http://www.test.com/ive-been-edited"
         @test rs[1].site_id === nothing
+        @test RD_PURGED == Set(["http://localhost/test"])
+        empty!(RD_PURGED)
         # test_edit_with_site
         localhost = get(objects(RdSite); hostname = "localhost")
         r = post(c, edit, Dict("old_path" => "/test", "is_permanent" => "on", "site" => string(localhost.id), "redirect_link" => "http://www.test.com/ive-been-edited"))
@@ -207,13 +221,17 @@ end
         rs = collect(filter(objects(RdRedirect); old_path = "/test"))
         @test length(rs) == 1
         @test rs[1].site_id == localhost.id
+        @test RD_PURGED == Set(["http://localhost/test"])
+        empty!(RD_PURGED)
         # test_edit_validation_error
         r = post(c, edit, Dict("old_path" => "", "is_permanent" => "on", "site" => "", "redirect_link" => "http://www.test.com/ive-been-edited"))
         @test r.status == 200
+        @test isempty(RD_PURGED)
         # test_edit_duplicate
         create(RdRedirect; old_path = "/othertest", site = nothing, redirect_link = "http://elsewhere.com/")
         r = post(c, edit, Dict("old_path" => "/othertest", "is_permanent" => "on", "site" => "", "redirect_link" => "http://www.test.com/ive-been-edited"))
         @test r.status == 200
+        @test isempty(RD_PURGED)
         # test_get_with_no_permission
         rd_demote!(user, ["access_admin"])
         r = get(c, edit)
@@ -227,8 +245,9 @@ end
 end
 
 @testset "TestRedirectsDeleteView" begin
-    rd_block(; fixture = false) do
+    rd_block(; fixture = false, WAGTAILFRONTENDCACHE = FC_MOCK_SETTINGS) do
         redirect = create(RdRedirect; old_path = "/test", redirect_link = "http://www.test.com/")
+        empty!(RD_PURGED)
         c, _ = rd_login()
         del = rd_url("delete"; redirect_id = redirect.id)
         # test_simple
@@ -241,6 +260,7 @@ end
         r = post(c, del)
         @test rd_redirects(r, rd_url("index"))
         @test count(filter(objects(RdRedirect); old_path = "/test")) == 0
+        @test RD_PURGED == Set(["http://localhost/test"])
     end
 end
 

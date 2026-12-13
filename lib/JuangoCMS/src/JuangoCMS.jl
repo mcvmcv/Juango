@@ -271,6 +271,13 @@ include("routable_page/app.jl")
 # routable pages (routable_page/*.jl, the "cmsroutablepage" app: Wagtail's wagtail.contrib.routable_page)
 export routable_routes, is_routable_page, is_routable_page_model, routable_render, get_subpage_urls, SubpageMatch,
     resolve_subpage, reverse_subpage, routable_route, routable_resolver_match
+include("frontend_cache/backends.jl")
+include("frontend_cache/utils.jl")
+include("frontend_cache/app.jl")
+# the frontend cache (frontend_cache/*.jl, the "cmsfrontendcache" app: Wagtail's wagtail.contrib.frontend_cache)
+export FrontendCacheBackend, HTTPBackend, CloudflareBackend, CloudfrontBackend, AzureCdnBackend, AzureFrontDoorBackend, get_backends,
+    purge_url_from_cache, purge_urls_from_cache, purge_page_from_cache, purge_pages_from_cache, PurgeBatch, add_url!, add_urls!,
+    add_page!, add_pages!, purge!, get_cached_paths
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
@@ -405,6 +412,7 @@ function __init__()
     init_search!()
     init_simple_translation!()
     init_routable_page!()                                                 # (routable_page/app.jl)
+    init_frontend_cache!()                                                # (frontend_cache/app.jl)
     init_bulk_actions!()                                                  # (admin/bulk_actions.jl)
     cms_tag_library()
     cms_userbar_tag_library()

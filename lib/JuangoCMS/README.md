@@ -535,6 +535,36 @@ relative to the request's site, and `routablefullpageurl` the full URL. Install 
 Wagtail's app; the routes work without it. The system checks warn (wagtailroutablepage.W001) of a `path()` route that
 looks like a regular expression. Tests: `test/cms_routable.jl`.
 
+## Frontend cache
+
+The `"cmsfrontendcache"` app (Wagtail's `wagtail.contrib.frontend_cache`) purges a page's URLs from a cache in front
+of the site (Varnish, Cloudflare, CloudFront, Azure CDN or Front Door) when it's published, unpublished (or deleted),
+moved, or its slug changes; redirects purge their old URLs when they're added, edited, deleted or made automatically:
+
+```julia
+configure!(INSTALLED_APPS = [..., "cms", "cmsfrontendcache"], WAGTAILFRONTENDCACHE = Dict(
+    "varnish" => Dict("BACKEND" => HTTPBackend, "LOCATION" => "http://localhost:8000"),
+    "cloudflare" => Dict("BACKEND" => "CloudflareBackend", "ZONEID" => "...", "BEARER_TOKEN" => "...", "HOSTNAMES" => ["www.example.com"]),
+    "cloudfront" => Dict("BACKEND" => CloudfrontBackend, "DISTRIBUTION_ID" => "...", "AWS_ACCESS_KEY_ID" => "...", "AWS_SECRET_ACCESS_KEY" => "..."),
+    "azure" => Dict("BACKEND" => AzureCdnBackend, "RESOURCE_GROUP_NAME" => "...", "CDN_PROFILE_NAME" => "...", "CDN_ENDPOINT_NAME" => "...",
+                    "SUBSCRIPTION_ID" => "...", "CREDENTIALS" => () -> access_token())))
+JuangoCMS.get_cached_paths(p::BlogIndex) = ["/", "/archive/"]      # what's purged below its URL (["/"] by default)
+
+purge_page_from_cache(page); purge_pages_from_cache(pages; backends = ["varnish"])
+purge_url_from_cache("https://www.example.com/feed/"); purge_urls_from_cache(urls; backend_settings = Dict(...))
+batch = PurgeBatch(); add_page!(batch, page); add_url!(batch, url); purge!(batch)
+```
+
+A `"BACKEND"` is a backend type, or its name (Wagtail's dotted path works too); a backend of your own is a
+`FrontendCacheBackend` subtype with a `hostnames` field, made from its settings Dict, with `JuangoCMS.purge(b, url)`
+(and `purge_batch(b, urls)`). Each backend purges the URLs of its `"HOSTNAMES"` (every host by default); a host none
+purges is logged (logger `wagtail.frontendcache`), as are failed purges. Purges run when the current transaction
+commits. `cache_object` (a page or a PurgeBatch) keeps the site root paths, so many pages' URLs cost one query. With
+`WAGTAILFRONTENDCACHE_LANGUAGES` (or `WAGTAIL_I18N_ENABLED` and the content languages) and pages under
+`i18n_patterns`, each URL is purged in each language. `WAGTAILFRONTENDCACHE_LOCATION` is an HTTPBackend at that
+location. CloudFront and Azure are called through their REST APIs (requests signed with AWS Signature Version 4; an
+Azure access token from `"CREDENTIALS"` or `AZURE_ACCESS_TOKEN`), not their SDKs. Tests: `test/cms_frontend_cache.jl`.
+
 ## Settings
 
 The `"cmssettings"` app (Wagtail's `wagtail.contrib.settings`) gives a site settings that editors change in the editor.

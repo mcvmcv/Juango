@@ -202,6 +202,7 @@ function redirects_add_view(req::Request)
             r = atomic() do            # (logged as Wagtail's generic CreateView does)
                 o = save!(form); log_action(o, "wagtail.create"; user = req.user, content_changed = true); o
             end
+            purge_urls_from_cache(redirect_old_links(r))             # (the frontend cache: frontend_cache/utils.jl)
             Juango.Messages.success!(req, fmt("Redirect '%(redirect_title)s' added.", (; redirect_title = r.old_path)); fail_silently = true)
             return redirect_to(redirects_url("index"))
         end
@@ -221,9 +222,12 @@ function redirects_edit_view(req::Request; redirect_id)
         form = redirect_form(; data = req.POST, instance = r)
         if Juango.is_valid(form)
             changed = Juango.has_changed(form)
+            root_paths = site_root_paths()
+            old_links = redirect_old_links(r, root_paths)                 # (purged with the new ones, as Wagtail's)
             r = atomic() do            # (logged as Wagtail's generic EditView does)
                 o = save!(form); log_action(o, "wagtail.edit"; user = req.user, content_changed = changed); o
             end
+            purge_urls_from_cache(union(old_links, redirect_old_links(r, root_paths)))
             Juango.Messages.success!(req, fmt("Redirect '%(redirect_title)s' updated.", (; redirect_title = r.old_path)); fail_silently = true)
             return redirect_to(redirects_url("index"))
         end
@@ -246,6 +250,7 @@ function redirects_delete_view(req::Request; redirect_id)
             log_action(r, "wagtail.delete"; user = req.user, deleted = true)
             Juango.delete!(r)
         end
+        purge_urls_from_cache(redirect_old_links(r))
         Juango.Messages.success!(req, fmt("Redirect '%(redirect_title)s' deleted.", (; redirect_title = title)); fail_silently = true)
         return redirect_to(redirects_url("index"))
     end

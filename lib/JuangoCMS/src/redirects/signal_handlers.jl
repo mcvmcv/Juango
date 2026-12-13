@@ -24,6 +24,10 @@ function batch_process!(b::BatchRedirectCreator)
     clashes = reduce(|, (Q(old_path = r.old_path, site_id = r.site_id) for r in b.items))
     delete!(filter(filter(objects(Redirect); automatically_created = true), clashes))
     Juango.bulk_create(b.items; ignore_conflicts = b.ignore_conflicts)
+    if Juango.is_installed("cmsfrontendcache")            # (Wagtail's post_process: the frontend cache purges their old URLs)
+        root_paths = site_root_paths()
+        purge_urls_from_cache(reduce(union, (redirect_old_links(r, root_paths) for r in b.items); init = Set{String}()))
+    end
     b.created += length(b.items)
     empty!(b.items)
     b
