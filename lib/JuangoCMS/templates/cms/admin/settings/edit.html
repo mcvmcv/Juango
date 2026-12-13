@@ -1,4 +1,5 @@
 {% extends "cms/admin/base.html" %}
+{% block header_actions %}{% include "cms/admin/includes/preview_toggle.html" %}{% endblock %}
 {% block page_title %}{% if header_icon %}<svg class="icon icon-{{ header_icon }}" aria-hidden="true"><use href="#icon-{{ header_icon }}"></use></svg> {% endif %}{{ title }}{% endblock %}
 {% block content %}
 {% if site_switcher %}
@@ -9,10 +10,11 @@
 {% elif site_for_header %}
 <div class="site-for-header">Site: {{ site_for_header.hostname }}{% if site_for_header.is_default_site %} [default]{% endif %}</div>
 {% endif %}
-<form method="post" action="{{ request.path }}" novalidate{% if multipart %} enctype="multipart/form-data"{% endif %} id="setting-edit-form">
+<form method="post" action="{{ request.path }}" novalidate{% if multipart %} enctype="multipart/form-data"{% endif %} id="setting-edit-form"{% if preview_enabled %} data-preview-url="{{ preview_url }}" data-edit-form{% endif %}>
   {% csrf_token %}
   {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
   {{ panels }}
   <div class="footer-actions"><button type="submit" class="button">Save</button></div>
 </form>
+{% include "cms/admin/includes/preview_side_panel.html" %}
 {% endblock %}

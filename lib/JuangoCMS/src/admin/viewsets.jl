@@ -668,7 +668,7 @@ function viewset_form_context(vs::ModelViewSet, req, form, obj; creating::Bool, 
     preview = previewable_model(T) && is_previewable(obj)
     latest = creating || !is_revision_model(T) ? nothing : latest_revision_of(something(live_obj, obj))     # (autosave.jl)
     (; model = T, viewset = vs, autosave_enabled = is_revision_model(T) && autosave_enabled(), autosave_interval = autosave_interval(),
-     loaded_revision_id = latest === nothing ? nothing : latest.id, loaded_revision_created_at = revision_created_at_iso(latest), object = obj, form = form, panels = SafeString(render_panel(viewset_edit_handler(vs), form; instance = obj)),
+     loaded_revision_id = latest === nothing ? nothing : latest.id, loaded_revision_created_at = revision_created_at_iso(latest), object = obj, form = form, panels = SafeString(render_panel(bound_panels(viewset_edit_handler(vs), req.user), form; instance = obj)),
      multipart = form_has_files(form), model_name = viewset_model_name(vs), header_icon = vs.icon, icon = vs.icon,
      draftstate_enabled = is_draftstate_model(T), revision_enabled = is_revision_model(T), locking_enabled = is_lockable_model(T),
      can_publish = is_draftstate_model(T) && vs_can(vs, req, "publish"), lock = lock_, locked_for_user = lock_ !== nothing && lock_.locked,

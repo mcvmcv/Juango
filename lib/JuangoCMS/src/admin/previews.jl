@@ -27,3 +27,8 @@ function clear_preview_data(req, key)
     haskey(req.session, key) && delete!(req.session, key)
     Juango.JsonResponse(Dict("success" => true))
 end
+
+"Keep an editor's preview data (the form's data as pairs) under `key`."
+store_preview_data!(req, key, data) = (req.session[key] = data; nothing)
+"An editor's preview data under `key`, or nothing."
+preview_data(req, key) = get(req.session, key, nothing)

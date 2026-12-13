@@ -2,8 +2,7 @@
 # site_specific/test_admin.py and generic/test_admin.py. Wagtail's test classes are the testsets, their test methods
 # comments. Left out, each noted where it would be: Wagtail's markup for
 # errors (the "Go to the first error" button, `panel-child-*-errors` ids: the messages and errors are checked).
-# shared/test_preview.py is left out too: JuangoCMS previews pages only (no
-# PreviewableMixin for other models).
+# shared/test_preview.py is in cms_settings_previews.jl.
 # julia --project=test lib/JuangoCMS/test/cms_settings_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(ST_SETUP_DONE) || include(joinpath(@__DIR__, "cms_settings_setup.jl"))

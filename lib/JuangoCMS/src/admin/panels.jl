@@ -17,7 +17,8 @@ abstract type Panel end
 
 A model field in the form. `read_only` shows its value without an input. A draft may be saved with the field empty
 unless `required_on_save` (by default: the title and slug, and a field that can't be NULL and isn't text or JSON).
-`permission` ("app.codename") limits the field to the users who have it (`panel_for_user`; the settings' forms use it).
+`permission` ("app.codename", or "superuser") limits the field to the users who have it (`panel_for_user`: every editor
+form is made for its user's panels, the page editor's, the snippets' and the settings' alike).
 """
 struct FieldPanel <: Panel
     field_name::Symbol
@@ -37,22 +38,27 @@ FieldPanel(field_name; widget = nothing, heading = nothing, classname = "", help
 "A page's title, in large type (Wagtail's TitleFieldPanel)."
 TitleFieldPanel(field_name = :title; classname = "title", kw...) = FieldPanel(field_name; classname = classname, kw...)
 
-"Panels grouped under a heading (Wagtail's MultiFieldPanel); `FieldRowPanel` puts them side by side; `ObjectList` is a tab's."
+"""
+Panels grouped under a heading (Wagtail's MultiFieldPanel); `FieldRowPanel` puts them side by side; `ObjectList` is a
+tab's. `permission` ("app.codename", or "superuser"), as a FieldPanel's, leaves the whole group out for users without it.
+"""
 struct PanelGroup <: Panel
     kind::Symbol                       # :multifield, :fieldrow, :objectlist, :tabbed
     children::Vector{Panel}
     heading::Union{Nothing,String}
     classname::String
     help_text::Union{Nothing,String}
+    permission::Union{Nothing,String}
 end
-group(kind, children, heading, classname, help_text) =
+PanelGroup(kind, children, heading, classname, help_text) = PanelGroup(kind, children, heading, classname, help_text, nothing)
+group(kind, children, heading, classname, help_text, permission = nothing) =
     PanelGroup(kind, Panel[as_panel(c) for c in children], heading === nothing ? nothing : string(heading), string(classname),
-               help_text === nothing ? nothing : string(help_text))
-MultiFieldPanel(children; heading = nothing, classname = "", help_text = nothing) = group(:multifield, children, heading, classname, help_text)
-FieldRowPanel(children; heading = nothing, classname = "", help_text = nothing) = group(:fieldrow, children, heading, classname, help_text)
-ObjectList(children; heading = nothing, classname = "", help_text = nothing) = group(:objectlist, children, heading, classname, help_text)
+               help_text === nothing ? nothing : string(help_text), permission === nothing ? nothing : string(permission))
+MultiFieldPanel(children; heading = nothing, classname = "", help_text = nothing, permission = nothing) = group(:multifield, children, heading, classname, help_text, permission)
+FieldRowPanel(children; heading = nothing, classname = "", help_text = nothing, permission = nothing) = group(:fieldrow, children, heading, classname, help_text, permission)
+ObjectList(children; heading = nothing, classname = "", help_text = nothing, permission = nothing) = group(:objectlist, children, heading, classname, help_text, permission)
 "Tabs, one for each of `children` (`ObjectList`s), as Wagtail's TabbedInterface."
-TabbedInterface(children; heading = nothing, classname = "", help_text = nothing) = group(:tabbed, children, heading, classname, help_text)
+TabbedInterface(children; heading = nothing, classname = "", help_text = nothing, permission = nothing) = group(:tabbed, children, heading, classname, help_text, permission)
 "The go-live and expiry dates (Wagtail's PublishingPanel)."
 PublishingPanel(; heading = "Scheduled publishing", classname = "publishing", kw...) =
     MultiFieldPanel([FieldPanel(:go_live_at), FieldPanel(:expire_at)]; heading = heading, classname = classname, kw...)
@@ -143,15 +149,27 @@ function edit_handler(@nospecialize(T))
 end
 
 """
-    panel_for_user(panel, user) -> Panel
+    panel_for_user(panel, user) -> Panel or nothing
 
-The panel as `user` sees it (Wagtail's FieldPanel `permission`, applied when a panel is bound to a request): without the
-FieldPanels whose `permission` the user lacks.
+The panel as `user` sees it (Wagtail's panel `permission`, applied when a panel is bound to a request): without the
+panels whose `permission` the user lacks, nor the groups none of whose panels are left (nothing: none is left).
 """
-panel_for_user(p::FieldPanel, user) = p.permission === nothing || (user !== nothing && Juango.has_perm(user, p.permission)) ? p : nothing
-panel_for_user(p::PanelGroup, user) =
-    PanelGroup(p.kind, Panel[c for c in (panel_for_user(c, user) for c in p.children) if c !== nothing], p.heading, p.classname, p.help_text)
+panel_for_user(p::FieldPanel, user) = panel_permitted(p.permission, user) ? p : nothing
+function panel_for_user(p::PanelGroup, user)
+    panel_permitted(p.permission, user) || return nothing
+    children = Panel[c for c in (panel_for_user(c, user) for c in p.children) if c !== nothing]
+    # (a group none of whose panels are shown isn't shown either: Wagtail's PanelGroup.is_shown)
+    isempty(children) && !isempty(p.children) && return nothing
+    PanelGroup(p.kind, children, p.heading, p.classname, p.help_text, p.permission)
+end
+panel_for_user(p::InlinePanel, user) = p.panels === nothing ? p :
+    InlinePanel(p.relation_name, Panel[c for c in (panel_for_user(c, user) for c in p.panels) if c !== nothing], p.heading, p.label,
+                p.min_num, p.max_num, p.classname, p.help_text)
 panel_for_user(p::Panel, user) = p
+"Whether a panel's `permission` lets the user see it (Wagtail's Panel.BoundPanel.is_shown): none, or a user who has it (\"superuser\": a superuser)."
+panel_permitted(permission, user) = permission === nothing || (user !== nothing && Juango.has_perm(user, permission))
+"The panels of a form as `user` sees them (`panel_for_user`), an empty ObjectList when none is shown: what every editor form is made from."
+bound_panels(p::Panel, user) = something(panel_for_user(p, user), ObjectList(Panel[]))
 
 "The field panels in a panel, in order (not those of its InlinePanels' children)."
 field_panels(p::FieldPanel) = FieldPanel[p]
@@ -234,6 +252,7 @@ context the editor's views run in) and the `comment_notifications` box (admin/co
 function page_form(@nospecialize(T); data = nothing, files = nothing, instance = nothing, parent_page = nothing, deferred::Bool = false,
                    handler = nothing, for_user = active_log_context().user)
     h = handler === nothing ? edit_handler(T) : handler
+    for_user === nothing || (h = bound_panels(h, for_user))      # (the panels bound to the editor's user: Wagtail's FieldPanel `permission`)
     cmt = is_page_model(T) && has_comment_panel(h)            # (the comments: admin/comments.jl)
     fps = [p for p in field_panels(h) if !p.read_only]
     widgets = Dict{Symbol,Any}(p.field_name => p.widget for p in fps if p.widget !== nothing)

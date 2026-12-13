@@ -69,14 +69,15 @@ require_settings_app() = Juango.is_installed("cmssettings") || throw(Http404("Th
 setting_policy(@nospecialize(T)) = something(registered_setting_policy(T), setting_permission_policy(T))
 settings_edit_url(@nospecialize(T), pk) = admin_url("settings_edit"; app_name = modelmeta(T).app, model_name = lowercase(modelmeta(T).name), pk = pk)
 
+settings_preview_url(@nospecialize(T), pk) =
+    admin_url("settings_preview_on_edit"; app_name = modelmeta(T).app, model_name = lowercase(modelmeta(T).name), pk = pk)
+
 """
-The edit view's site switcher (Wagtail's SiteSwitchForm): the sites as options whose values are their edit URLs,
-ordered by name (else hostname), then hostname, as Wagtail's sites are.
+The edit view's site switcher (Wagtail's SiteSwitchForm): the sites as options whose values are their edit URLs, in the
+sites' order (by name, else hostname, then hostname: `Site`'s Meta ordering).
 """
-function site_switch_options(current_site, @nospecialize(T), sites)
-    ss = sort(collect(sites); by = s -> (lowercase(isempty(s.site_name) ? s.hostname : s.site_name), lowercase(s.hostname)))
-    Any[Dict{String,Any}("value" => settings_edit_url(T, s.id), "label" => string(s), "selected" => s.id == current_site.id) for s in ss]
-end
+site_switch_options(current_site, @nospecialize(T), sites) =
+    Any[Dict{String,Any}("value" => settings_edit_url(T, s.id), "label" => string(s), "selected" => s.id == current_site.id) for s in sites]
 
 "Wagtail's redirect_to_relevant_instance: a site setting's URL for the request's site (or the first the user may edit), a generic one's for its object."
 function settings_edit_redirect_view(req::Request; app_name, model_name)
@@ -103,10 +104,11 @@ or a ClusterForm when the panels have InlinePanels.
 setting_form(@nospecialize(T), handler; data = nothing, files = nothing, instance) =
     page_form(T; data = data, files = files, instance = instance, handler = handler)
 
-"Wagtail's settings EditView: the setting's form, saved; the hooks `before_edit_setting` and `after_edit_setting` (req, setting)."
-function settings_edit_view(req::Request; app_name, model_name, pk)
-    require_settings_app()
-    T = setting_model_from_url(app_name, model_name)
+"""
+The setting a settings URL's `pk` names, for a user who may change it (Wagtail's EditView/PreviewOnEdit `get_object`): a
+site setting's object for the site with that id, a generic setting's object with that id. Returns `(setting, site)`.
+"""
+function setting_object_for_edit(req, @nospecialize(T), pk)
     p = setting_policy(T)
     site = nothing
     if is_site_setting(T)
@@ -119,9 +121,18 @@ function settings_edit_view(req::Request; app_name, model_name, pk)
         obj === nothing && throw(Http404("No $(nameof(T)) with id $pk"))
     end
     user_has_permission(p, req.user, "change") || throw(Juango.PermissionDenied())
+    obj, site
+end
+
+"Wagtail's settings EditView: the setting's form, saved; the hooks `before_edit_setting` and `after_edit_setting` (req, setting)."
+function settings_edit_view(req::Request; app_name, model_name, pk)
+    require_settings_app()
+    T = setting_model_from_url(app_name, model_name)
+    p = setting_policy(T)
+    obj, site = setting_object_for_edit(req, T, pk)
     r = run_hook("before_edit_setting", req, obj)
     r === nothing || return r
-    handler = panel_for_user(setting_edit_handler(T), req.user)
+    handler = bound_panels(setting_edit_handler(T), req.user)
     vname = uppercasefirst(string(modelmeta(T).verbose_name))
     if req.method == "POST"
         form = setting_form(T, handler; data = req.POST, files = req.FILES, instance = obj)
@@ -147,14 +158,50 @@ function settings_edit_view(req::Request; app_name, model_name, pk)
         end
     end
     e = get(SETTING_ENTRIES, T, nothing)
-    render_admin(req, "settings/edit.html", vname; form = form, setting = obj, instance = obj, setting_type = vname,
+    preview = previewable_model(T) && is_previewable(obj) ? preview_panel_context(obj, settings_preview_url(T, pk)) :
+              (; preview_enabled = false, preview_url = nothing, preview_modes = Any[])            # (previews.jl)
+    render_admin(req, "settings/edit.html", vname; preview..., form = form, setting = obj, instance = obj, setting_type = vname,
                  panels = SafeString(render_panel(handler, form; instance = obj)), multipart = form_has_files(form),
                  site_switcher = switcher, site_for_header = site_for_header, header_icon = e === nothing ? nothing : e.icon,
                  breadcrumbs = Any[Dict("url" => "", "title" => gettext("Settings")), Dict("url" => "", "title" => vname)])
 end
 
+"The key a setting's preview data is kept under (Wagtail's FormState of the setting)."
+settings_preview_key(@nospecialize(T), pk) = "cms-preview-settings-" * modelmeta(T).app * "." * lowercase(modelmeta(T).name) * "-" * string(pk)
+
+"""
+`settings/<app>/<model>/<pk>/preview/` (Wagtail's settings PreviewOnEdit): a previewable setting's preview, as the
+other editors' (a POST keeps valid form data, a GET shows the setting with it, a DELETE forgets it). While the preview
+renders, the setting with that data is the request's own (Wagtail's `get_extra_request_attrs`), so `{{ settings... }}`
+shows it.
+"""
+function settings_preview_view(req::Request; app_name, model_name, pk)
+    require_settings_app()
+    T = setting_model_from_url(app_name, model_name)
+    previewable_model(T) || throw(Http404("Not previewable"))
+    obj, _ = setting_object_for_edit(req, T, pk)
+    key = settings_preview_key(T, pk)
+    req.method == "DELETE" && return clear_preview_data(req, key)                  # (previews.jl)
+    handler = bound_panels(setting_edit_handler(T), req.user)
+    if req.method == "POST"
+        valid = page_form_valid(setting_form(T, handler; data = req.POST, files = req.FILES, instance = obj))
+        valid && store_preview_data!(req, key, post_pairs(req.POST))
+        return Juango.JsonResponse(Dict("is_valid" => valid, "is_available" => preview_data(req, key) !== nothing))
+    end
+    unavailable() = render(req, ADMIN_TEMPLATES * "generic/preview_error.html", admin_context(req, gettext("Preview not available")))
+    data = preview_data(req, key)
+    data === nothing && return unavailable()
+    form = setting_form(T, handler; data = pairs_post(data), instance = obj)
+    page_form_valid(form) || return unavailable()
+    previewed = save!(form; commit = false)
+    req.meta[setting_cache_key(T)] = previewed
+    is_site_setting(T) && (instance_cache(previewed)[:__cms_request] = req)
+    serve_object_preview(previewed, req, preview_mode_of(req, previewed))
+end
+
 function cms_settings_admin_urls(v)
     Any[
+        Juango.path("settings/<str:app_name>/<str:model_name>/<int:pk>/preview/", v(settings_preview_view); name = "settings_preview_on_edit"),
         Juango.path("settings/<str:app_name>/<str:model_name>/", v(settings_edit_redirect_view); name = "settings_edit"),
         Juango.path("settings/<str:app_name>/<str:model_name>/<int:pk>/", v(settings_edit_view); name = "settings_edit"),
     ]

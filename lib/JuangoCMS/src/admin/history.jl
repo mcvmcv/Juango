@@ -400,7 +400,7 @@ function compare_version(@nospecialize(obj), revs, revision_id)
 end
 "The changed comparisons of two versions by an edit handler as `user` sees it (Wagtail's `_get_comparison`, of the panel bound to the request)."
 changed_comparisons(handler, @nospecialize(T), a, b, user) =
-    Any[c for c in object_comparisons(panel_for_user(handler, user), T, a, b) if Juango.has_changed(c)]
+    Any[c for c in object_comparisons(bound_panels(handler, user), T, a, b) if Juango.has_changed(c)]
 
 function page_revisions_compare_view(req::Request; page_id, revision_id_a, revision_id_b)
     page = admin_page(page_id)

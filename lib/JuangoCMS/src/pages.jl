@@ -673,7 +673,9 @@ end
     root_page = ForeignKey(Page; on_delete = :CASCADE, related_name = :sites_rooted_here, verbose_name = "root page")
     is_default_site = BooleanField(default = false, verbose_name = "is default site",
                                    help_text = "If true, this site will handle requests for all other hostnames that do not have a site entry of their own")
-    Meta(table = "cms_site", app_label = "cms", unique_together = [(:hostname, :port)], ordering = [Lower(:hostname)],
+    # (by name, else hostname, then hostname, case-insensitively: Wagtail's SiteManager)
+    Meta(table = "cms_site", app_label = "cms", unique_together = [(:hostname, :port)],
+         ordering = [Juango.Case(Juango.When(; site_name = "", then = Lower(:hostname)); default = Lower(:site_name)), Lower(:hostname)],
          verbose_name = "site")
 end
 function Base.show(io::IO, s::Site)

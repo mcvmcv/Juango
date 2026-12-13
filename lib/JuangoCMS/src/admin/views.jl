@@ -299,7 +299,7 @@ function render_edit_form(req, template, form, T, page, parent; nxt = nothing, h
                  autosave_enabled = autosave_enabled(), autosave_interval = autosave_interval(),
                  loaded_revision_id = latest === nothing ? nothing : latest.id, loaded_revision_created_at = revision_created_at_iso(latest),
                  page_class = T, page_type = verbose_type_name(T), next = nxt, can_publish = can_pub,
-                 panels = SafeString(render_panel(edit_handler(T), form; instance = page)),
+                 panels = SafeString(render_panel(bound_panels(edit_handler(T), req.user), form; instance = page)),
                  has_unsaved_changes = has_unsaved_changes, breadcrumbs = breadcrumbs(req, parent),
                  multipart = form_has_files(form), page_usage_context(page)..., comments_context(req, form, T)..., kw...)     # (comments: admin/comments.jl)
 end

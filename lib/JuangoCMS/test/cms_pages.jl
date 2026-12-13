@@ -843,14 +843,24 @@ end
         @test string(S(; hostname = "example.com", port = 8080)) == "example.com:8080"
         @test string(S(; hostname = "example.com", port = 8080, is_default_site = true)) == "example.com:8080 [default]"
     end
-    cms_block() do
-        # TestSiteOrdering: by hostname, case-insensitively
-        root = get(objects(Page); id = 2)
-        delete!(objects(S))
-        s1 = create(S; hostname = "charly.com", site_name = "X-ray", root_page = root)
-        s2 = create(S; hostname = "Bravo.com", site_name = "Yankee", root_page = root)
-        s3 = create(S; hostname = "alfa.com", site_name = "Zulu", root_page = root)
-        @test collect(values_list(objects(S), :id; flat = true)) == [s3.id, s2.id, s1.id]
+    # TestSiteOrdering: by name, else hostname, then hostname, case-insensitively (Wagtail's SiteManager)
+    for (name, sites, order) in (
+            ("test_site_order_by_hostname", [("charly.com", ""), ("bravo.com", ""), ("alfa.com", "")], [3, 2, 1]),
+            ("test_site_order_by_hostname_upper", [("charly.com", ""), ("Bravo.com", ""), ("alfa.com", "")], [3, 2, 1]),
+            ("test_site_order_by_site_name", [("zulu.com", "Alpha"), ("alfa.com", "Zulu")], [1, 2]),
+            ("test_site_order_by_site_name_falls_back_to_hostname", [("charly.com", "X-ray"), ("bravo.com", "Yankee"), ("alfa.com", "Zulu")], [1, 2, 3]),
+            ("test_site_order_by_site_name_case_insensitive", [("c.com", "alpha"), ("b.com", "Bravo"), ("a.com", "CHARLIE")], [1, 2, 3]),
+            ("test_site_order_named_and_nameless_interleaved", [("zulu.com", "Alfa"), ("bravo.com", ""), ("alfa.com", "Charlie")], [1, 2, 3]),
+            ("test_site_order_site_name_hostname_tiebreaker", [("alpha.com", "Shared Name"), ("zulu.com", "Shared Name")], [1, 2]),
+            ("test_site_order_site_name_prefix_collision_with_hostname", [("ar.com", "be"), ("bear.com", "")], [1, 2]))
+        @testset "$name" begin
+            cms_block() do
+                root = get(objects(Page); id = 2)
+                delete!(objects(S))                  # (drop the initial site)
+                made = [create(S; hostname = h, site_name = n, root_page = root) for (h, n) in sites]
+                @test collect(values_list(objects(S), :id; flat = true)) == [made[i].id for i in order]
+            end
+        end
     end
     cms_block() do
         # TestFindSiteForRequest
