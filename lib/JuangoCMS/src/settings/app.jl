@@ -2,7 +2,7 @@
 # (settings/migrations/), and the editor's Settings menu.
 
 function cms_settings_ready()
-    any(f -> f === settings_menu, get_hooks("register_admin_menu_item")) || register_hook!(settings_menu, "register_admin_menu_item")
+    # (the settings' items are in the editor's Settings menu, admin/menu.jl, through register_settings_menu_item hooks)
     nothing
 end
 

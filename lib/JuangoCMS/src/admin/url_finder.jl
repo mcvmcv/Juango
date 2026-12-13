@@ -6,7 +6,7 @@
 #     get_edit_url(finder, image)         # "/admin/images/7/", or nothing when the user may not change it
 #     register_admin_url_finder(Sprocket, ModelAdminURLFinder(s -> reverse_url("sprockets:edit"; pk = s.pk)))
 #
-# Pages, images, documents, the models of registered viewsets (snippets included), settings, redirects, locales,
+# Pages, images, documents, collections, the models of registered viewsets (snippets included), settings, redirects, locales,
 # workflows and tasks have finders of their own.
 
 """
@@ -57,6 +57,8 @@ function builtin_admin_url_finder(@nospecialize(T::Type))
         return ModelAdminURLFinder(o -> admin_url("images_edit"; image_id = o.id); policy = image_permission_policy())
     T === get_document_model() &&
         return ModelAdminURLFinder(o -> admin_url("documents_edit"; document_id = o.id); policy = document_permission_policy())
+    T === Collection &&
+        return ModelAdminURLFinder(o -> admin_url("collections_edit"; pk = o.id); policy = collection_permission_policy())
     T === Locale && Juango.is_installed("cmslocales") &&
         return ModelAdminURLFinder(o -> admin_url("locales_edit"; locale_id = o.id); policy = locales_policy())
     T === Redirect && Juango.is_installed("cmsredirects") && return ModelAdminURLFinder(o -> admin_url("redirects_edit"; redirect_id = o.id); policy = redirect_permission_policy())

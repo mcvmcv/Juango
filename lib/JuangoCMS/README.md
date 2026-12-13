@@ -327,8 +327,10 @@ type's `Meta(private_page_options = ["password", "groups", "login"])` (none: pri
 `WAGTAIL_PRIVATE_PAGE_OPTIONS = Dict("SHARED_PASSWORD" => false)` leaves out passwords. Pages made in the editor start
 with the restriction their type's `get_default_privacy_setting(page, req)` gives (`Dict("type" => "none")`; a method on
 your page type can return `"login"`, `Dict("type" => "password", "password" => ...)` or `Dict("type" => "groups",
-"groups" => [...])`). Copying a page copies its own restriction, unless the new parent is private already. The
-collections admin's privacy dialog waits on a collections admin (#415).
+"groups" => [...])`). Copying a page copies its own restriction, unless the new parent is private already. A
+collection's edit page in the collections admin has the same dialog (`cmsadmin:collections_set_privacy`), for those who
+may change the collection; `WAGTAILDOCS_PRIVATE_COLLECTION_OPTIONS = Dict("SHARED_PASSWORD" => false)` leaves out
+passwords, and a collection below a private one links to it instead.
 
 ## Aliases
 
@@ -763,8 +765,10 @@ that returns a response replaces the view's. The hooks are `before_`/`after_` + 
 The sidebar is a menu (Wagtail's `wagtail.admin.menu`): the `register_admin_menu_item` hook's items, each a
 `MenuItem(label, url; name, icon_name, order, is_shown = req -> ...)`, an `AdminOnlyMenuItem`, a `SubmenuMenuItem(label,
 Menu("my_submenu_hook"))` or a Dict, shown in order to the users they're for, then changed by `construct_main_menu`
-hooks (`(req, items) -> ...`). Pages, Images, Documents, Snippets, Reports, Workflows, Settings, Redirects, Locales and
-Forms are hidden from users without a permission they need.
+hooks (`(req, items) -> ...`). The Settings submenu is the `register_settings_menu_item` hook's items (Collections, the
+settings' items...), changed by `construct_settings_menu` hooks. Pages, Images, Documents, Snippets, Reports, Workflows,
+Settings (and each of its items), Redirects, Locales and Forms are hidden from users without a permission they need.
+
 The explorer searches below the page it shows (or the whole site), and filters, as Wagtail's PageFilterSet, by page type,
 date updated, owner, editor, site, locale and whether a page has children; `cmsadmin:search` is the admin's page search,
 with a count of the results by page type (`WAGTAILADMIN_PAGE_SEARCH_FILTER_BY_PERMISSIONS = false` shows every page
@@ -835,5 +839,17 @@ users_with_permission(policy, "change")
 ```
 
 The other policies are `BlanketPermissionPolicy`, `AuthenticationOnlyPermissionPolicy`, `ModelPermissionPolicy`,
-`OwnershipPermissionPolicy`, `CollectionPermissionPolicy` and `CollectionManagementPermissionPolicy`. There's no
-collections admin yet, and collection permissions can only be given in code (#415).
+`OwnershipPermissionPolicy`, `CollectionPermissionPolicy` and `CollectionManagementPermissionPolicy`.
+
+### Collections in the editor
+
+The Settings menu's "Collections" (`reverse_url("cmsadmin:collections_index")`, Wagtail's collections admin) lists the
+collection tree below the root, siblings sorted by name (`node_order_by(::Type{Collection}) = [:name]`), and adds,
+renames, moves and deletes collections. What a user may do comes from the collection-management permissions
+(`add_collection`, `change_collection`, `delete_collection`) given to their groups at a collection,
+`collection_permission_policy()` (a `CollectionManagementPermissionPolicy`): "add" there and below, "change" and "delete"
+only below it. A collection can be moved by those who may add collections, under one they may add to (not under itself
+or a collection below it), except the collection their own permissions were given at; the root can't be edited or
+deleted. A collection that holds anything can't be deleted: the `describe_collection_contents` hooks (`collection ->
+Dict("count", "count_text", "url")` or nothing) say what it holds (its images, documents and descendant collections by
+default). Each collection's edit page has its privacy dialog (see [View restrictions](#view-restrictions)).

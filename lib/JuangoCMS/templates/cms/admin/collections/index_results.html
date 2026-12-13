@@ -1,0 +1,9 @@
+{% if rows %}
+<table class="listing">
+  <thead><tr>{% for c in columns %}<th>{{ c.label }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for r in rows %}
+  <tr>{% for cell in r.cells %}<td class="title">{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table>
+{% else %}
+<p>No collections have been created.{% if add_url %} Why not <a href="{{ add_url }}">add one</a>?{% endif %}</p>
+{% endif %}

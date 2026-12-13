@@ -124,9 +124,16 @@ images_menu_item(req) = MenuItem(gettext("Images"), () -> admin_url("images_inde
 documents_menu_item(req) = MenuItem(gettext("Documents"), () -> admin_url("documents_index"); name = "documents", icon_name = "doc-full-inverse",
                                     order = 400, is_shown = r -> user_has_any_permission(document_permission_policy(), r.user, ["add", "change", "delete"]))
 
+"""
+The sidebar's Settings menu (Wagtail's `settings_menu`): the `register_settings_menu_item` hooks' items (Collections,
+Users, Groups, the settings' SettingMenuItems...), changed by `construct_settings_menu` hooks; shown when it has items.
+"""
+const SETTINGS_MENU = Menu("register_settings_menu_item"; construct_hook_name = "construct_settings_menu")
+settings_menu_item(req) = SubmenuMenuItem(gettext("Settings"), SETTINGS_MENU; name = "settings", icon_name = "cogs", order = 10000)
+
 "Register the built-in menu items (once)."
 function register_builtin_menu_items!()
-    for (f, order) in ((explorer_menu_item, 100), (images_menu_item, 300), (documents_menu_item, 400))
+    for (f, order) in ((explorer_menu_item, 100), (images_menu_item, 300), (documents_menu_item, 400), (settings_menu_item, 10000))
         any(g -> g === f, get_hooks("register_admin_menu_item")) || register_hook!(f, "register_admin_menu_item"; order = order)
     end
 end

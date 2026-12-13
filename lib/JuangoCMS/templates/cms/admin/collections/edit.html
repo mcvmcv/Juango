@@ -1,0 +1,9 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<div class="privacy-indicator {% if is_public %}public{% else %}private{% endif %}">
+  Privacy {% include "cms/admin/includes/privacy_status.html" %}
+  <p class="help">Privacy settings determine who is able to view documents in this collection.</p>
+</div>
+<div class="side-panel status-panel"><span class="actions" style="display:inline-flex">{% if delete_url %}<a href="{{ delete_url }}">Delete</a>{% endif %}</span></div>
+{% include "cms/admin/generic/form.html" %}
+{% endblock %}

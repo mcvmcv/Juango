@@ -31,23 +31,12 @@ function is_shown(item::SettingMenuItem, req)
     user_has_permission(p, req.user, "change")
 end
 
-"""
-The Settings menu of the sidebar (a `register_admin_menu_item` hook): the `register_settings_menu_item` hooks' items
-(`SettingMenuItem`s, or anything with a `label`, `url` and `is_shown`) the user may see, in order; none, no menu.
-"""
-function settings_menu(req)
-    Juango.is_installed("cmssettings") || return nothing
-    items = Any[]
-    for f in get_hooks("register_settings_menu_item")
-        it = f()
-        (it isa SettingMenuItem ? is_shown(it, req) : true) && push!(items, it)
-    end
-    isempty(items) && return nothing
-    sort!(items; by = it -> it isa SettingMenuItem ? it.order : 1000, alg = MergeSort)
-    children = Any[it isa SettingMenuItem ?
-                   Dict{String,Any}("label" => it.label, "url" => it.url, "name" => it.name, "icon" => something(it.icon_name, ""),
-                                    "classname" => it.classname) : it for it in items]
-    Dict{String,Any}("label" => gettext("Settings"), "url" => children[1]["url"], "name" => "settings", "children" => children)
+# (a setting's item in the editor's Settings menu, admin/menu.jl: shown while the app is installed, to those who may change it)
+menu_item_order(it::SettingMenuItem, hook_order) = it.order
+function render_menu_item(it::SettingMenuItem, req)
+    (Juango.is_installed("cmssettings") && is_shown(it, req)) || return nothing
+    Dict{String,Any}("label" => it.label, "url" => it.url, "name" => it.name, "icon" => something(it.icon_name, ""),
+                     "icon_name" => something(it.icon_name, ""), "classname" => it.classname, "order" => it.order)
 end
 
 # --- the edit view ----------------------------------------------------------------------------------------------------

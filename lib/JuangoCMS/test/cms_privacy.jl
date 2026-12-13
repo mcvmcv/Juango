@@ -1,8 +1,7 @@
 # JuangoCMS's view restrictions (#412), with Wagtail's own tests ported: wagtail/tests/test_page_privacy.py,
 # test_views.py (TestLoginView), wagtail/admin/tests/test_privacy.py, the default privacy tests of
 # admin/tests/pages/test_create_page.py, and wagtail/documents/tests/test_collection_privacy.py, on Wagtail's test
-# fixture (its view restrictions included). Left out: the collections admin's privacy view (there's no collections admin
-# yet, #415), Wagtail's privacy-switch.js script tag
+# fixture (its view restrictions included). Left out: Wagtail's privacy-switch.js script tag
 # (the editor's script does the same inline) and the " (simple page)" Wagtail's test SimplePage adds to its admin title.
 # The queryset filters (public, not_public, private), copying restrictions with a page and test_page_queryset's tests
 # are in cms_pages.jl; aliases' restrictions are in cms_aliases.jl too.
@@ -540,12 +539,32 @@ end
         # test_login_restriction_with_logged_in_user
         c = Client(); cms_login(c; username = "eventmoderator")
         @test pv_get_document(c, login_collection)[1].status == 200
-        # (test_set_shared_password_with_logged_in_user, test_unset_shared_password_with_logged_in_user: the collections
-        # admin's privacy view; there's no collections admin yet, #415)
+        # test_set_shared_password_with_logged_in_user (the fixture's collection 2)
+        collection = get(objects(Collection); id = 2)
+        c = Client(); cms_login(c)
+        url = reverse_url("cmsadmin:collections_set_privacy"; pk = collection.id)
+        r = get(c, url)
+        @test r.status == 200
+        @test pv_has_field(r.context["form"], :password)
+        @test occursin("data-field-input", pv_json(r)["html"])
+        @test assert_template_used(r, "cms/admin/shared/set_privacy.html")
+        @test r.context["object"] == collection && r.context["action_url"] == url
         # (JuangoCMS: a restriction on a collection holds for the collections below it, as Wagtail's get_view_restrictions)
         sub = Juango.add_child!(login_collection, Collection(; name = "Below login"))
         @test collect(values_list(get_view_restrictions(sub), :id; flat = true)) ==
               collect(values_list(filter(objects(CollectionViewRestriction); collection_id = login_collection.id), :id; flat = true))
+    end
+    cms_block(; WAGTAILDOCS_PRIVATE_COLLECTION_OPTIONS = Dict("SHARED_PASSWORD" => false)) do
+        # test_unset_shared_password_with_logged_in_user
+        collection = get(objects(Collection); id = 2)
+        c = Client(); cms_login(c)
+        url = reverse_url("cmsadmin:collections_set_privacy"; pk = collection.id)
+        r = get(c, url)
+        @test r.status == 200
+        @test !pv_has_field(r.context["form"], :password)
+        @test !("password" in pv_choice_values(r.context["form"], :restriction_type))
+        @test assert_template_used(r, "cms/admin/shared/set_privacy.html")
+        @test r.context["object"] == collection && r.context["action_url"] == url
     end
     cms_block(; WAGTAILDOCS_PASSWORD_REQUIRED_TEMPLATE = "tests/custom_docs_password_required.html") do
         # test_anonymous_user_must_authenticate_with_custom_password_required_template

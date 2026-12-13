@@ -847,6 +847,7 @@ function cms_admin_urls()
         Juango.path("choose-page/", v(choose_page_view); name = "choose_page"),
         cms_image_admin_urls(v)...,
         cms_document_admin_urls(v)...,
+        cms_collection_admin_urls(v)...,              # (collections.jl)
         cms_redirect_admin_urls(v)...,
         cms_settings_admin_urls(v)...,
         cms_snippet_admin_urls(v)...,
