@@ -178,7 +178,11 @@ function explorer_listing(req, @nospecialize(parent); results_only::Bool = false
     q = strip(get(req.GET, "q", ""))
     searching = !isempty(q)
     apply_filters, filter_form, active = explorer_filters(req)
-    pages_base = objects(Page)
+    # (the viewset of the parent's type, page_viewsets.jl: its type's pages, columns, filters, order, page size and exports)
+    vs = page_viewset_for_parent(something(specific_class(parent), typeof(parent)))
+    vs_apply, vs_filters, vs_active = page_vs_filters(vs, req)
+    append!(active, vs_active)
+    pages_base = objects(vs.model)
     pages_base, locale_filter = explorer_locale_filter(req, pages_base)          # (i18n.jl: with WAGTAIL_I18N_ENABLED)
     locale_filter === nothing || pushfirst!(active, merge(locale_filter, Dict{String,Any}("param" => "locale")))
     filtering = !isempty(active)
@@ -187,12 +191,13 @@ function explorer_listing(req, @nospecialize(parent); results_only::Bool = false
     if !is_superuser(req.user) && (!searching || get(settings, :WAGTAILADMIN_PAGE_SEARCH_FILTER_BY_PERMISSIONS, true))
         pages = filter(pages; pk__in = collect(values_list(explorable_pages(req.user), :pk; flat = true)))
     end
-    pages = apply_filters(pages)
+    pages = vs_apply(apply_filters(pages))
     # (the orderings: not by type while searching, not the menu order while searching or filtering; the default is
-    # relevance while searching, else the latest update)
+    # relevance while searching, else the viewset's, else the latest update)
     explicit = haskey(req.GET, "ordering")
-    valid = String[o for o in EXPLORER_ORDERINGS if !(searching && o in ("content_type", "-content_type")) && !((searching || filtering) && o == "ord")]
-    default = searching && !explicit ? nothing : "-latest_revision_created_at"
+    valid = String[String[o for o in EXPLORER_ORDERINGS if !(searching && o in ("content_type", "-content_type")) && !((searching || filtering) && o == "ord")];
+                   page_vs_orderings(vs)]
+    default = searching && !explicit ? nothing : vs.ordering === nothing ? "-latest_revision_created_at" : nothing
     ordering = get(req.GET, "ordering", default)
     ordering in valid || (ordering = default)
     for h in get_hooks("construct_explorer_page_queryset")
@@ -209,15 +214,23 @@ function explorer_listing(req, @nospecialize(parent); results_only::Bool = false
                     order_by(pages, startswith(ordering, "-") ? Juango.Desc(:latest_revision_created_at; nulls_first = true) :
                                                                 Juango.Asc(:latest_revision_created_at; nulls_first = true), "path") :
                 order_by(pages, ordering, "path")
+    elseif vs.ordering !== nothing && !searching
+        pages = order_by(pages, vs.ordering..., "path")
     end
     listing = in_ranked_order(pages, ranked)
-    paginator = Juango.Paginator(listing, 50)
+    format = get(req.GET, "export", "")
+    format in ("csv", "xlsx") && !isempty(vs.list_export) && return page_vs_export(vs, listing, format)
+    paginator = Juango.Paginator(listing, vs.list_per_page)
     pg = Juango.get_page(paginator, get(req.GET, "p", "1"))
     pp = page_permissions(parent, req.user)
     base_url = explore_url(parent)
     rows = Any[]
+    objs = Any[]
     for p in pg
-        row = page_row(req, specific(p))
+        sp = specific(p)
+        push!(objs, sp)
+        row = page_row(req, sp)
+        row["cells"] = page_vs_cells(vs, p)
         if searching || filtering
             pa = p.depth > 1 ? get_parent(p) : nothing
             (pa !== nothing && pa.id != parent.id) && (row["parent"] = Dict{String,Any}("title" => admin_display_title(specific(pa)), "url" => explore_url(pa)))
@@ -225,21 +238,25 @@ function explorer_listing(req, @nospecialize(parent); results_only::Bool = false
         push!(rows, row)
     end
     n = paginator.count
-    ctx = (; parent_page = parent, parent_row = page_row(req, parent), page_obj = pg, pages = rows, ordering = ordering, q = q,
+    results_url = admin_url("explore_results"; parent_page_id = parent.id)
+    ctx = (; parent_page = parent, parent_row = page_row(req, parent), page_obj = pg, paginator = paginator, pages = rows, object_list = objs,
+           ordering = ordering, q = q,
            query_string = q, is_searching = searching, is_filtering = filtering, is_searching_whole_tree = search_all,
            breadcrumbs = breadcrumbs(req, parent), can_add = can_add_subpage(pp), can_reorder = ordering == "ord" && can_reorder_children(pp),
            add_url = admin_url("add_subpage"; parent_page_id = parent.id), is_root = parent.depth == 1,
            parent_is_public = !exists(get_view_restrictions(parent)),
            privacy_url = can_set_view_restrictions(pp) ? admin_url("set_privacy"; page_id = parent.id) : nothing,
            locale_selector = explorer_locale_selector(req, parent), active_filter = locale_filter, active_filters = active,
-           filters = filter_form, index_url = base_url, results_url = admin_url("explore_results"; parent_page_id = parent.id),
-           search_all_url = base_url * "?" * query_string(Dict("q" => q, "search_all" => "1")),
-           search_in_parent_url = base_url * "?" * query_string(Dict("q" => q)),
+           filters = filter_form, index_url = base_url, results_url = results_url,
+           # (the links between this page's descendants and the whole tree keep the search and filters)
+           search_all_url = page_vs_url(req, base_url, ("search_all", "export"), ("search_all" => "1",)),
+           search_in_parent_url = page_vs_url(req, base_url, ("search_all", "export")),
            result_count = n, result_range = n == 0 ? "0" : string(pg.start_index) * "-" * string(pg.end_index),
            show_type_ordering = !searching,
            bulk_actions = bulk_action_buttons(Page), bulk_actions_next = req.path * (isempty(req.query_string) ? "" : "?" * req.query_string),
            bulk_actions_extra = Any[bulk_extra("childOf", parent.id), (searching ? Any[bulk_extra("q", q)] : Any[])...],
-           sort_urls = sort_urls(req, ordering))
+           sort_urls = sort_urls(req, ordering), export_links = page_vs_export_links(vs, req, results_only ? results_url : base_url), results_only = results_only,
+           page_vs_context(vs, req, ordering, vs_filters, n)...)
     results_only ? render_admin(req, "pages/index_results.html", admin_display_title(parent); ctx...) :
                    render_admin(req, "pages/index.html", admin_display_title(parent); ctx...)
 end

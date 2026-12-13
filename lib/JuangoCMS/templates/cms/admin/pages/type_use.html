@@ -1,5 +1,5 @@
 {% extends "cms/admin/base.html" %}
-{% block header_actions %}<div id="w-slim-header-buttons"><a class="button bicolor button--icon" href="{{ add_url }}"><svg class="icon icon-plus icon" aria-hidden="true"><use href="#icon-plus"></use></svg>{{ add_label }}</a></div>{% endblock %}
+{% block header_actions %}<div id="w-slim-header-buttons"><a class="button bicolor button--icon" href="{{ add_url }}"><svg class="icon icon-plus icon" aria-hidden="true"><use href="#icon-plus"></use></svg>{{ add_label }}</a>{% include "cms/admin/pages/export_dropdown.html" %}</div>{% endblock %}
 {% block content %}
 <form method="get" class="explorer-filters" style="margin-bottom:16px">
   <div style="display:flex;gap:8px;max-width:500px"><input type="text" name="q" value="{{ q }}" placeholder="Search pages"><button class="button button-secondary" type="submit">Search</button></div>
@@ -10,7 +10,7 @@
   <fieldset><legend>Edited by</legend><div id="id_edited_by">{% for c in filters.editors %}<label><input type="checkbox" name="edited_by" value="{{ c.value }}"{% if c.checked %} checked{% endif %}> {{ c.label }}</label>{% endfor %}</div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.edited_by %}</fieldset>
   <fieldset><legend>Site</legend><div id="id_site">{% for c in filters.sites %}<label><input type="checkbox" name="site" value="{{ c.value }}"{% if c.checked %} checked{% endif %}> {{ c.label }}</label>{% endfor %}</div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.site %}</fieldset>
   <fieldset><legend>Has child pages</legend><div id="id_has_child_pages"><label><input type="radio" name="has_child_pages" value=""{% if not filters.has_child_pages %} checked{% endif %}> Any</label><label><input type="radio" name="has_child_pages" value="true"{% if filters.has_child_pages == "true" %} checked{% endif %}> Yes</label><label><input type="radio" name="has_child_pages" value="false"{% if filters.has_child_pages == "false" %} checked{% endif %}> No</label></div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.has_child_pages %}</fieldset>
-  <button type="submit" class="button button-small">Apply filters</button>
+  {% include "cms/admin/pages/extra_filters.html" %}<button type="submit" class="button button-small">Apply filters</button>
   </details>
 </form>
 <div id="listing-results">{% include "cms/admin/pages/index_results.html" %}</div>

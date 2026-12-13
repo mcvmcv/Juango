@@ -1,5 +1,5 @@
 {% extends "cms/admin/base.html" %}
-{% block header_actions %}{% if can_add %}<a class="button" href="{{ add_url }}">Add child page</a>{% endif %}{% endblock %}
+{% block header_actions %}{% if can_add %}<a class="button" href="{{ add_url }}">Add child page</a>{% endif %}{% if export_links %}<nav id="w-slim-header-buttons">{% include "cms/admin/pages/export_dropdown.html" %}</nav>{% endif %}{% endblock %}
 {% block content %}
 {% if not is_root %}<div class="side-panel">
   <span class="status{% if parent_row.live %} live{% endif %}">{{ parent_row.status }}</span> {{ parent_row.type }}
@@ -24,7 +24,7 @@
   <fieldset><legend>Edited by</legend><div id="id_edited_by">{% for c in filters.editors %}<label><input type="checkbox" name="edited_by" value="{{ c.value }}"{% if c.checked %} checked{% endif %}> {{ c.label }}</label>{% endfor %}</div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.edited_by %}</fieldset>
   <fieldset><legend>Site</legend><div id="id_site">{% for c in filters.sites %}<label><input type="checkbox" name="site" value="{{ c.value }}"{% if c.checked %} checked{% endif %}> {{ c.label }}</label>{% endfor %}</div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.site %}</fieldset>
   <fieldset><legend>Has child pages</legend><div id="id_has_child_pages"><label><input type="radio" name="has_child_pages" value=""{% if not filters.has_child_pages %} checked{% endif %}> Any</label><label><input type="radio" name="has_child_pages" value="true"{% if filters.has_child_pages == "true" %} checked{% endif %}> Yes</label><label><input type="radio" name="has_child_pages" value="false"{% if filters.has_child_pages == "false" %} checked{% endif %}> No</label></div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.has_child_pages %}</fieldset>
-  <button type="submit" class="button button-small">Apply filters</button>
+  {% include "cms/admin/pages/extra_filters.html" %}<button type="submit" class="button button-small">Apply filters</button>
   </details>
 </form>
 <div id="listing-results">{% include "cms/admin/pages/index_results.html" %}</div>

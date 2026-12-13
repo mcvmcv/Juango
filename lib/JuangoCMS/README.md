@@ -498,6 +498,23 @@ sits under `cmsadmin:type_use` (`/admin/pages/usage/<app>/<model>/`, and `_resul
 lists the pages of the type across the tree, searched, filtered and ordered as the explorer's, with an "Add <type>" button
 (`test/cms_choose_parent.jl`). The forms index filters by locale in a drilldown with removable filter pills.
 
+A page type's own listings are a `PageViewSet` (Wagtail's, `src/admin/page_viewsets.jl`, `test/cms_page_viewsets.jl`):
+registered with `register_page_viewset!`, it gives the explorer of a page whose children are of its type (its
+`parent_models`, by default the type's parent page types), the type's usage listing and its pages' editor views its
+columns, filters, exports and ordering, and may replace any of its views (`vs.views["edit"] = (req; page_id) -> ...`):
+
+```julia
+register_page_viewset!(PageViewSet(; model = EventPage, parent_models = [EventIndex], icon = "calendar",
+    list_display = [page_listing_columns()..., "audience"],     # title, updated, type, status, then the model's fields
+    list_filter = ["audience"], list_export = ["pk", "title", "audience", "date_from"],   # ?export=csv / xlsx
+    list_per_page = 10, ordering = ("date_from", "title")))
+register_page_viewset!(PageListingViewSet("event_pages"; model = EventPage, menu_label = "Event pages",
+    add_to_admin_menu = true, list_filter = ["audience"]))      # cmsadmin:event_pages:index, :index_results, :choose_parent
+```
+
+A `PageViewSet()` of `Page` replaces the default viewset (the views of every other page). Its `get_view_by_name`,
+`(viewset, name, view) -> view`, wraps each view it serves.
+
 ## Sitemaps
 
 The `"cmssitemaps"` app (Wagtail's `wagtail.contrib.sitemaps`, no tables) serves a site's live, public pages on

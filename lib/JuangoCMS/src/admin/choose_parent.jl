@@ -54,8 +54,12 @@ function parent_chooser_form(@nospecialize(T), user, data = nothing)
         end)
 end
 
-function choose_parent_view(req::Request; app, model)
-    T = page_type_of(app, model)
+choose_parent_view(req::Request; app, model) = choose_parent_for(req, page_type_of(app, model), app, model)
+"""
+The parent chooser of page type `T` (Wagtail's ChooseParentView); `index_crumb`: the breadcrumb before its own (the type's
+usage view by default, a PageListingViewSet's listing for its own chooser).
+"""
+function choose_parent_for(req, @nospecialize(T), app, model; index_crumb = nothing)
     locale = view_locale(req, T)
     add_url(p) = admin_url("add"; app = app, model = model, parent_page_id = p)
     if req.method == "POST"
@@ -69,7 +73,7 @@ function choose_parent_view(req::Request; app, model)
     end
     sub = verbose_type_name(T)
     # (Wagtail's GenericChooseParentView's breadcrumbs: the type's usage view, then this)
-    crumbs = Any[Dict{String,Any}("url" => type_use_url(app, model), "title" => uppercasefirst(string(modelmeta(T).verbose_name_plural))),
+    crumbs = Any[something(index_crumb, Dict{String,Any}("url" => type_use_url(app, model), "title" => uppercasefirst(string(modelmeta(T).verbose_name_plural)))),
                  Dict{String,Any}("url" => "", "title" => gettext("Choose parent"), "sublabel" => sub)]
     render_admin(req, "pages/choose_parent.html", gettext("Choose parent"); form = form, breadcrumbs = crumbs, subtitle = sub, locale = locale,
                  action_url = req.path * (isempty(req.query_string) ? "" : "?" * req.query_string),
@@ -91,20 +95,33 @@ type_use_url(app, model) = admin_url("type_use"; app = app, model = model)
 
 function type_use_listing(req, app, model; results_only::Bool = false)
     T = page_type_of(app, model)
+    index_url = type_use_url(app, model)
+    flat_page_listing(req, T, page_viewset_for_type(T); results_only = results_only, index_url = index_url,
+                      results_url = admin_url("type_use_results"; app = app, model = model), add_url = admin_url("choose_parent"; app = app, model = model),
+                      breadcrumbs = Any[Dict{String,Any}("url" => index_url, "title" => uppercasefirst(string(modelmeta(T).verbose_name_plural)))],
+                      title = gettext("Pages using"))
+end
+"""
+The pages of type `T` in the whole tree (Wagtail's ContentTypeUseView, and a PageListingViewSet's IndexView), with the
+viewset's columns, filters, order, page size and exports (page_viewsets.jl).
+"""
+function flat_page_listing(req, @nospecialize(T), vs; results_only::Bool, index_url, results_url, add_url, breadcrumbs, title)
     user_has_any_page_permission(req.user, ["add", "change", "publish", "bulk_delete", "lock", "unlock"]) || throw(Juango.PermissionDenied())
     q = strip(get(req.GET, "q", ""))
     searching = !isempty(q)
     apply_filters, filter_form, active = explorer_filters(req)
-    pages = filter(objects(Page); pk__in = collect(values_list(objects(T), :pk; flat = true)))      # (the type's subtypes' pages too)
+    vs_apply, vs_filters, vs_active = page_vs_filters(vs, req)
+    append!(active, vs_active)
+    pages = objects(T)                         # (the type's subtypes' pages too)
     pages, locale_filter = explorer_locale_filter(req, pages)
     locale_filter === nothing || pushfirst!(active, merge(locale_filter, Dict{String,Any}("param" => "locale")))
     filtering = !isempty(active)
     if !is_superuser(req.user) && (!searching || get(settings, :WAGTAILADMIN_PAGE_SEARCH_FILTER_BY_PERMISSIONS, true))
         pages = filter(pages; pk__in = collect(values_list(explorable_pages(req.user), :pk; flat = true)))
     end
-    pages = apply_filters(pages)
-    valid = String[o for o in EXPLORER_ORDERINGS if o != "ord" && !(o in ("content_type", "-content_type"))]
-    default = searching && !haskey(req.GET, "ordering") ? nothing : "-latest_revision_created_at"
+    pages = vs_apply(apply_filters(pages))
+    valid = String[String[o for o in EXPLORER_ORDERINGS if o != "ord" && !(o in ("content_type", "-content_type"))]; page_vs_orderings(vs)]
+    default = searching && !haskey(req.GET, "ordering") ? nothing : vs.ordering === nothing ? "-latest_revision_created_at" : nothing
     ordering = get(req.GET, "ordering", default)
     ordering in valid || (ordering = default)
     ranked = nothing
@@ -114,31 +131,38 @@ function type_use_listing(req, app, model; results_only::Bool = false)
                     order_by(pages, startswith(ordering, "-") ? Juango.Desc(:latest_revision_created_at; nulls_first = true) :
                                                                 Juango.Asc(:latest_revision_created_at; nulls_first = true), "path") :
                     order_by(pages, ordering, "path")
+    elseif vs.ordering !== nothing && !searching
+        pages = order_by(pages, vs.ordering..., "path")         # (the viewset's default order)
     end
-    paginator = Juango.Paginator(in_ranked_order(pages, ranked), 50)
+    listing = in_ranked_order(pages, ranked)
+    format = get(req.GET, "export", "")
+    format in ("csv", "xlsx") && !isempty(vs.list_export) && return page_vs_export(vs, listing, format)
+    paginator = Juango.Paginator(listing, vs.list_per_page)
     pg = Juango.get_page(paginator, get(req.GET, "p", "1"))
-    index_url = type_use_url(app, model)
     rows = Any[]
+    objs = Any[]
     for p in pg
-        row = page_row(req, specific(p))
+        sp = specific(p)
+        push!(objs, sp)
+        row = page_row(req, sp)
+        row["cells"] = page_vs_cells(vs, p)
         pa = p.depth > 1 ? get_parent(p) : nothing
         pa === nothing || (row["parent"] = Dict{String,Any}("title" => admin_display_title(specific(pa)), "url" => explore_url(pa)))
         push!(rows, row)
     end
-    plural = uppercasefirst(string(modelmeta(T).verbose_name_plural))
     n = paginator.count
-    ctx = (; type_use = true, is_root = true, page_obj = pg, pages = rows, object_list = Any[specific(p) for p in pg], ordering = ordering,
+    url = results_only ? results_url : index_url
+    ctx = (; type_use = true, is_root = true, page_obj = pg, paginator = paginator, pages = rows, object_list = objs, ordering = ordering,
            q = q, query_string = q, is_searching = searching, is_filtering = filtering, active_filter = locale_filter, active_filters = active,
-           filters = filter_form, index_url = index_url, results_url = admin_url("type_use_results"; app = app, model = model),
+           filters = filter_form, index_url = index_url, results_url = results_url,
            result_count = n, result_range = n == 0 ? "0" : string(pg.start_index) * "-" * string(pg.end_index), show_type_ordering = false,
-           listing_next = index_url, subtitle = verbose_type_name(T),
-           add_url = admin_url("choose_parent"; app = app, model = model),
-           add_label = fmt("Add %(model_name)s", (; model_name = string(modelmeta(T).verbose_name))),
-           breadcrumbs = Any[Dict{String,Any}("url" => index_url, "title" => plural)],
+           listing_next = index_url, subtitle = verbose_type_name(T), add_url = add_url,
+           add_label = fmt("Add %(model_name)s", (; model_name = string(modelmeta(T).verbose_name))), breadcrumbs = breadcrumbs,
            bulk_actions = bulk_action_buttons(Page), bulk_actions_next = index_url,
-           bulk_actions_extra = searching ? Any[bulk_extra("q", q)] : Any[], sort_urls = sort_urls(req, ordering))
-    results_only ? render_admin(req, "pages/index_results.html", gettext("Pages using"); ctx...) :
-                   render_admin(req, "pages/type_use.html", gettext("Pages using"); ctx...)
+           bulk_actions_extra = searching ? Any[bulk_extra("q", q)] : Any[], sort_urls = sort_urls(req, ordering),
+           export_links = page_vs_export_links(vs, req, url), results_only = results_only, page_vs_context(vs, req, ordering, vs_filters, n)...)
+    results_only ? render_admin(req, "pages/index_results.html", title; ctx...) :
+                   render_admin(req, "pages/type_use.html", title; ctx...)
 end
 "`pages/usage/<app>/<model>/` (Wagtail's ContentTypeUseView): the pages of a type."
 type_use_view(req::Request; app, model) = type_use_listing(req, app, model)

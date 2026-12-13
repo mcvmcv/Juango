@@ -223,6 +223,8 @@ include("redirects/admin.jl")
 include("redirects/app.jl")
 include("admin/viewsets.jl")
 include("admin/viewset_features.jl")
+include("admin/page_viewsets.jl")                     # (PageListingViewSet and PageViewSet: page listings of a type)
+export PageViewSet, PageListingViewSet, register_page_viewset!, unregister_page_viewset!, page_listing_columns, page_viewset_for_type
 include("admin/snippets.jl")
 include("reference_index.jl")
 # the reference index (reference_index.jl: Wagtail's wagtail.models.reference_index)

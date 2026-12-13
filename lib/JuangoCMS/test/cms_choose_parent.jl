@@ -1,7 +1,7 @@
 # Choosing where to create a page of a type (src/admin/choose_parent.jl), with Wagtail's tests ported:
 # wagtail/admin/tests/pages/test_parent_page_chooser_view.py's TestGenericParentPageChooserView and
 # TestGenericParentPageChooserViewWithLocale (with their parents' tests: JuangoCMS has the generic view,
-# cmsadmin:choose_parent, and no PageListingViewSet, so the "event_pages" variants are the same tests). Wagtail's tests
+# cmsadmin:choose_parent; the "event_pages" PageListingViewSet's own are in cms_page_viewsets.jl). Wagtail's tests
 # that mock EventPage.allowed_parent_page_models() to [EventIndex] use a page type of their own here whose parent types are
 # [EventIndex] (Julia can't patch a method without redefining it). Helpers are named hl_.
 # julia --project=test lib/JuangoCMS/test/cms_choose_parent.jl   (from Juango's root; see test/setup.jl)
@@ -142,10 +142,9 @@ end
 end
 
 # --- wagtail/admin/tests/pages/test_content_type_use_view.py's TestContentTypeUse ----------------------------------------
-# Left out: the tests of Wagtail's test app's EventPage PageViewSet (its audience column, ordering and filter, date_from
-# default ordering, list_per_page, CSV/XLSX exports: test_order_by_audience, test_filter, test_filter_results,
-# test_search_filter, test_default_order_by_date_from, test_render_export_buttons, test_csv_export, test_xlsx_export,
-# test_list_per_page), as JuangoCMS has no PageViewSet, and the query count.
+# The tests of Wagtail's test app's EventPage PageViewSet (its audience column, ordering and filter, date_from default
+# ordering, list_per_page, CSV/XLSX exports) are in cms_page_viewsets.jl, which registers that viewset. Left out: the
+# query count.
 
 hl_type_use_url(; results = false) = reverse_url(results ? "cmsadmin:type_use_results" : "cmsadmin:type_use"; app = "cmstests", model = "eventpage")
 hl_titles(r) = Set(row["title"] for row in r.context["pages"])

@@ -1,3 +1,4 @@
+{% if results_only and export_links %}<template data-controller="w-teleport" data-w-teleport-target-value="#w-slim-header-buttons" data-w-teleport-mode-value="innerHTML">{% if type_use %}<a class="button bicolor button--icon" href="{{ add_url }}"><svg class="icon icon-plus icon" aria-hidden="true"><use href="#icon-plus"></use></svg>{{ add_label }}</a>{% endif %}{% include "cms/admin/pages/export_dropdown.html" %}</template>{% endif %}
 {% if active_filters %}<div class="w-active-filters">{% for f in active_filters %}<span class="w-pill" data-w-active-filter-id="id_{{ f.param }}"><span class="w-pill__content">{{ f.label }}</span>
   <a class="w-pill__remove" href="{{ f.clear_url }}" data-w-swap-src-value="{{ f.clear_url }}" data-w-swap-reflect-value="true" aria-label="Clear filter">×</a></span> {% endfor %}</div>{% endif %}
 {% if pages %}
@@ -6,12 +7,13 @@
 <thead><tr>
   {% if bulk_actions %}<th class="bulk-actions-filter-checkbox"><span class="visuallyhidden">Select</span></th>{% endif %}
   <th class="title"><a href="{{ sort_urls.title }}">Title</a>{% if type_use %}{% if is_searching or is_filtering %}
-    <span class="w-listing-count">{{ result_range }} of {{ result_count }} page{{ result_count|pluralize }}.</span>{% endif %}{% elif is_searching or is_filtering %}
-    <span class="w-listing-count">{{ result_range }} of {{ result_count }} page{{ result_count|pluralize }}{% if is_searching_whole_tree %} across entire site.{% else %} in '<span class="w-title-ellipsis">{{ parent_row.title }}</span>'.{% endif %}</span>
+    <span class="w-listing-count">{{ result_range }} of {{ result_count }} {% if result_noun %}{{ result_noun }}{% else %}page{{ result_count|pluralize }}{% endif %}.</span>{% endif %}{% elif is_searching or is_filtering %}
+    <span class="w-listing-count">{{ result_range }} of {{ result_count }} {% if result_noun %}{{ result_noun }}{% else %}page{{ result_count|pluralize }}{% endif %}{% if is_searching_whole_tree %} across entire site.{% else %} in '<span class="w-title-ellipsis">{{ parent_row.title }}</span>'.{% endif %}</span>
     {% if is_searching_whole_tree %}<a href="{{ search_in_parent_url }}">Search in '<span class="w-title-ellipsis">{{ parent_row.title }}</span>'</a>{% else %}<a href="{{ search_all_url }}">Search the whole site</a>{% endif %}{% endif %}</th>
-  <th><a href="{{ sort_urls.latest_revision_created_at }}">Updated</a></th>
-  <th>{% if show_type_ordering %}<a href="{{ sort_urls.content_type }}">Type</a>{% else %}Type{% endif %}</th>
-  <th><a href="{{ sort_urls.live }}">Status</a></th>
+  {% if not hidden_columns.updated %}<th><a href="{{ sort_urls.latest_revision_created_at }}">Updated</a></th>{% endif %}
+  {% if not hidden_columns.type %}<th>{% if show_type_ordering %}<a href="{{ sort_urls.content_type }}">Type</a>{% else %}Type{% endif %}</th>{% endif %}
+  {% if not hidden_columns.status %}<th><a href="{{ sort_urls.live }}">Status</a></th>{% endif %}
+  {% for c in extra_columns %}<th class="{{ c.name }}">{% if c.url %}<a href="{{ c.url }}">{{ c.label }}</a>{% else %}{{ c.label }}{% endif %}</th>{% endfor %}
   <th></th>
 </tr></thead>
 <tbody>
@@ -29,9 +31,10 @@
       {% if r.can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=r.id %}">Unpublish</a>{% endif %}
       {% for b in r.more_buttons %}<a href="{{ b.url }}"{% if b.classname %} class="{{ b.classname }}"{% endif %}>{% if b.icon_name %}<svg class="icon icon-{{ b.icon_name }}" aria-hidden="true"><use href="#icon-{{ b.icon_name }}"></use></svg>{% endif %}{{ b.label }}</a>{% endfor %}
     </div></td>
-  <td>{{ r.updated|date:"j M Y H:i" }}</td>
-  <td>{{ r.type }}</td>
-  <td><span class="status{% if r.live %} live{% endif %}">{{ r.status }}</span></td>
+  {% if not hidden_columns.updated %}<td>{{ r.updated|date:"j M Y H:i" }}</td>{% endif %}
+  {% if not hidden_columns.type %}<td>{{ r.type }}</td>{% endif %}
+  {% if not hidden_columns.status %}<td><span class="status{% if r.live %} live{% endif %}">{{ r.status }}</span></td>{% endif %}
+  {% for cell in r.cells %}<td>{{ cell }}</td>{% endfor %}
   <td>{% if r.has_children %}<a href="{{ r.explore_url }}">Child pages ›</a>{% elif r.can_add %}<a href="{% url 'cmsadmin:add_subpage' parent_page_id=r.id %}">Add child page</a>{% endif %}</td>
 </tr>{% endfor %}
 </tbody></table>
@@ -39,7 +42,7 @@
 </form>
 {% if page_obj.has_other_pages %}<div class="pagination">
 {% if page_obj.has_previous %}<a href="?p={{ page_obj.previous_page_number }}&amp;ordering={{ ordering }}">‹ Previous</a>{% endif %}
-<span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+<span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>{% if result_noun %} <span class="w-pagination__count">{{ page_obj.paginator.count }} {{ result_noun }}</span>{% endif %}
 {% if page_obj.has_next %}<a href="?p={{ page_obj.next_page_number }}&amp;ordering={{ ordering }}">Next ›</a>{% endif %}
 </div>{% endif %}
 {% else %}

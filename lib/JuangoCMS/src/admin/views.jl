@@ -883,7 +883,7 @@ The editor's URLs, in the "cmsadmin" namespace (`reverse_url("cmsadmin:edit"; pa
 prefix of your choice, e.g. `path("cms-admin/", include_urls(cms_admin_urls()))`.
 """
 function cms_admin_urls()
-    v(f) = cms_view(f)
+    v(f) = cms_view(page_routed(f))                # (a page view: routed by its page type's viewset, page_viewsets.jl)
     Juango.include_urls(Any[
         Juango.path("", v(home_view); name = "home"),
         Juango.path("login/", cms_view(login_view; public = true); name = "login"),
