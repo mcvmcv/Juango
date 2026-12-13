@@ -366,6 +366,9 @@ function apply_settings!(kwargs, enter::Bool)
     enter && warn_misspelled_settings(kwargs)
     foreach(h -> h(), SETTINGS_CHANGED_HOOKS)
     haskey(kwargs, :INSTALLED_APPS) && installed_apps()       # fail early, and run the apps' ready hooks
+    # (which models are in use depends on the apps, so the relations cached from them go too, as Django's
+    # set_installed_apps clears its caches)
+    haskey(kwargs, :INSTALLED_APPS) && invalidate_relations!()
     if any_receivers(setting_changed)
         for (k, v) in kwargs
             send(setting_changed, :settings; setting = k, value = v, enter = enter)

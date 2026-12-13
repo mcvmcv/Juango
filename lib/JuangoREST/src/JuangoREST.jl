@@ -33,7 +33,11 @@ include("typedapi.jl")
 include("restframework.jl")
 include("precompile.jl")
 
-# (its App and the AuthToken model, registered again at load: see Juango.register_package!)
-__init__() = Juango.register_package!(@__MODULE__)
+# (its App and the AuthToken model, registered again at load: see Juango.register_package!; AuthToken is in use,
+# with a table and a cascade from users, only while "authtoken" is installed, as Django's)
+function __init__()
+    Juango.register_package!(@__MODULE__)
+    push!(Juango.INSTALL_GATED_LABELS, "authtoken")
+end
 
 end # module
