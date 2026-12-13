@@ -163,11 +163,13 @@ end
         @test al_dropdown_links(al_row(h, me.id)) == [us_url("wagtailusers_users:edit"; pk = me.id), us_url("wagtailusers_users:copy"; pk = me.id)]
         @test al_dropdown_links(al_row(h, test_user.id)) == [us_url("wagtailusers_users:edit"; pk = test_user.id), us_url("wagtailusers_users:copy"; pk = test_user.id),
                                                             us_url("wagtailusers_users:delete"; pk = test_user.id)]
-        # test_buttons_hook (without its CustomButton, a button with a template of its own)
+        # test_buttons_hook (its CustomButton: a Button with a template of its own and the context it adds)
         function al_buttons_hook(user, request_user)
             @test request_user.id == me.id
             Any[ListingButton("Enhance profile", "/goes/to/a/url/$(user.id)"; priority = 30),       # (a top-level button)
                 JuangoCMS.Button("Show profile", "/goes/to/a/url/$(user.id)"; priority = 20),        # (inside the default dropdown)
+                JuangoCMS.Button("Impersonate", "/impersonate/$(user.id)"; priority = 30, icon_name = "user",
+                                 template_name = "tests/custom_button.html", context = Dict("user_pk" => user.id)),
                 ButtonWithDropdown(; label = "Moar pls!", buttons = Any[ListingButton("Alrighty", "/cheers"; priority = 10)],
                                    attrs = Dict("data-foo" => "bar"))]
         end
@@ -176,7 +178,7 @@ end
         row = al_row(us_html(r), test_user.id)
         profile_url = "/goes/to/a/url/$(test_user.id)"
         @test count("href=\"$profile_url\"", row) == 2
-        i1 = findfirst("<li><a href=\"$profile_url\">Enhance profile</a></li>", row)
+        i1 = findfirst("<li><a href=\"$profile_url\" class=\"button button-small button-secondary\">Enhance profile</a></li>", row)
         i2 = findfirst("<a href=\"$profile_url\">Show profile</a>", row)
         @test i1 !== nothing && i2 !== nothing && first(i1) < first(i2)
         @test occursin(r"<li><div data-controller=\"w-dropdown\"[^>]*><button[^>]*>More</button><div class=\"w-dropdown__content\">(<a [^>]*>[^<]*</a>)*<a href=\"/goes/to/a/url/\d+\">Show profile", row)
@@ -185,6 +187,15 @@ end
         @test occursin("<div data-controller=\"w-dropdown\" data-foo=\"bar\"><button type=\"button\" class=\"button button-small button-secondary\">Moar pls!</button>" *
                        "<div class=\"w-dropdown__content\"><a href=\"/cheers\">Alrighty</a></div></div>", row)
         @test !occursin(r"w-dropdown__content\">[^/]*<div data-controller=\"w-dropdown\"", row)       # (no nested dropdown)
+        # (the dropdown's buttons have no classes; the custom button's template: a form in the default dropdown)
+        @test occursin("<a href=\"$profile_url\">Show profile</a>", row)
+        m = match(r"<form action=\"/impersonate/(\d+)\" method=\"post\">(.*?)</form>"s, row)
+        @test m !== nothing && m.captures[1] == string(test_user.id)
+        @test occursin("<input type=\"hidden\" name=\"user_pk\" value=\"$(test_user.id)\">", m.captures[2])
+        @test occursin("name=\"csrfmiddlewaretoken\"", m.captures[2])
+        @test occursin(r"<button type=\"submit\"[^>]*><svg class=\"icon icon-user\"[^>]*><use href=\"#icon-user\"></use></svg>Impersonate</button>", m.captures[2])
+        more = first(findfirst(">More</button>", row))
+        @test more < first(findfirst("<form action=\"/impersonate/", row)) < first(findfirst(">Moar pls!</button>", row))
         # test_bulk_action_rendered ('next' is added by the footer's form, not the buttons)
         r = get_()
         bulk = [m.match for m in eachmatch(r"<button[^>]*data-bulk-action-button[^>]*>", us_html(r))]

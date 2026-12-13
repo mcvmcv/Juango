@@ -134,7 +134,7 @@ JuangoCMS.register_hook!(sn_dummy_button_hook, "construct_snippet_listing_button
         @test r.status == 200
         h = sn_html(r)
         # (the top-level button, then the one in the More menu, Wagtail's soup selections)
-        i1 = findfirst("<li><a href=\"/custom-url\">A useless top-level snippet listing button</a></li>", h)
+        i1 = findfirst("<li><a href=\"/custom-url\" class=\"button button-small button-secondary\">A useless top-level snippet listing button</a></li>", h)
         i2 = findfirst("<a href=\"/custom-url\">A useless snippet listing button inside the ", h)
         @test i1 !== nothing && i2 !== nothing && first(i1) < first(i2)
         @test occursin(r"data-controller=\"w-dropdown\"[^>]*><button[^>]*>More</button><div class=\"w-dropdown__content\">(<a [^>]*>[^<]*</a>)*<a href=\"/custom-url\">A useless snippet", h)

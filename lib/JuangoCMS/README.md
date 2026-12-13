@@ -851,7 +851,9 @@ the namespace `cmsadmin:wagtailsnippets_<app>_<model>` (or `name`), and its choo
 viewset's `permission_policy`. The hooks are Wagtail's: `before_`/`after_create_snippet`, `before_`/`after_edit_snippet`,
 `before_`/`after_delete_snippet` (whose response, if they return one, is the view's), `before_`/`after_unpublish`, and
 `register_snippet_listing_buttons` / `construct_snippet_listing_buttons` (`ListingButton`, `ButtonWithDropdown`) for the
-listing's buttons. The create and edit views answer JSON when asked to (`Accept: application/json`).
+listing's buttons. A `ListingButton` has the classes `button button-small button-secondary` after its own (a button in a
+dropdown has none), and a button with `template_name` (and `context`) is rendered by that template, with `button`,
+`request` (`{% csrf_token %}` works), `base_attrs_string` and `icon_html`: a form posting somewhere, say. The create and edit views answer JSON when asked to (`Accept: application/json`).
 
 `SnippetChooserBlock(Advert)` (or `"app.Advert"`) chooses one in a StreamField, and a ForeignKey to a snippet model is a
 chooser in the editor's forms (`AdminSnippetChooser`, which `FieldPanel` uses for them): both open the model's chooser

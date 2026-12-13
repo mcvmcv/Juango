@@ -805,7 +805,7 @@ function users_index_view(req::Request; results_only::Bool = false)
     rows = Any[Dict{String,Any}("pk" => u.id, "cells" => Any[
         SafeString("<a href=\"" * hesc(users_url("edit"; pk = u.id)) * "\" data-object-id=\"$(u.id)\">" * hesc(user_display_name_of(u)) * "</a>"),
         Juango.get_username(u), is_superuser(u) ? gettext("Admin") : "", u.is_active ? gettext("Active") : gettext("Inactive"),
-        u.last_login === nothing ? "" : string(u.last_login)], "buttons" => SafeString(buttons_html(user_listing_buttons(req, u)))) for u in objs]
+        u.last_login === nothing ? "" : string(u.last_login)], "buttons" => SafeString(buttons_html(user_listing_buttons(req, u), req))) for u in objs]
     columns = Any[Dict{String,Any}("label" => l, "url" => users_url("index") * users_query_with(req, "ordering" => (ordering == k ? "-" * k : k), "p" => nothing),
                                    "sorted" => ordering == k ? "asc" : ordering == "-" * k ? "desc" : nothing)
                   for (l, k) in ((gettext("Name"), "name"), (gettext("Username"), "username"), (gettext("Access level"), "is_superuser"),

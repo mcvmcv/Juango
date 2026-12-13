@@ -1,0 +1,5 @@
+<form action="{{ button.url }}" method="post">
+    <input type="hidden" name="user_pk" value="{{ user_pk }}">
+    {% csrf_token %}
+    <button type="submit" class="{{ button.classname }}"{{ base_attrs_string }}>{{ icon_html }}{{ button.label }}</button>
+</form>

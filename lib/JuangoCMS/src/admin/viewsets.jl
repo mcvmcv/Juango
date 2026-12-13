@@ -473,7 +473,8 @@ end
 
 """
 A listing button (Wagtail's Button, ListingButton and ButtonWithDropdown): `kind` :listing (in the row), :menu (in its
-More menu) or :dropdown (a menu of `buttons`); `icon_name` an icon shown before the label ("" for none).
+More menu) or :dropdown (a menu of `buttons`); `icon_name` an icon shown before the label ("" for none). `template_name`: a
+template of its own (Wagtail's `BaseButton.template_name`), rendered with `button`, `request` and `context`'s variables.
 """
 struct Button
     label::String
@@ -484,43 +485,64 @@ struct Button
     kind::Symbol
     buttons::Vector{Any}
     icon_name::String
+    template_name::String
+    context::Dict{String,Any}
 end
 button_attrs(attrs) = Dict{String,String}(string(k) => string(v) for (k, v) in attrs)
-"`Button(label, url; priority, attrs, classname, icon_name)`: a button in a row's More menu (Wagtail's Button)."
-Button(label, url; priority::Integer = 1000, attrs = Dict{String,String}(), classname = "", icon_name = "") =
-    Button(string(label), string(url), Int(priority), button_attrs(attrs), string(classname), :menu, Any[], string(icon_name))
-"`ListingButton(label, url; ...)`: a button shown in the row itself (Wagtail's ListingButton)."
-ListingButton(label, url; priority::Integer = 1000, attrs = Dict{String,String}(), classname = "", icon_name = "") =
-    Button(string(label), string(url), Int(priority), button_attrs(attrs), string(classname), :listing, Any[], string(icon_name))
+button_context(c) = Dict{String,Any}(string(k) => v for (k, v) in c)
+"""
+`Button(label, url; priority, attrs, classname, icon_name, template_name, context)`: a button in a row's More menu (Wagtail's
+Button); with `template_name`, its own template (Wagtail's custom button classes), e.g. a `<form>` posting to `url`.
+"""
+Button(label, url; priority::Integer = 1000, attrs = Dict{String,String}(), classname = "", icon_name = "", template_name = "", context = Dict{String,Any}()) =
+    Button(string(label), string(url), Int(priority), button_attrs(attrs), string(classname), :menu, Any[], string(icon_name), string(template_name),
+           button_context(context))
+"""
+`ListingButton(label, url; ...)`: a button shown in the row itself (Wagtail's ListingButton), with the classes
+`button button-small button-secondary` after its own.
+"""
+ListingButton(label, url; priority::Integer = 1000, attrs = Dict{String,String}(), classname = "", icon_name = "", template_name = "", context = Dict{String,Any}()) =
+    Button(string(label), string(url), Int(priority), button_attrs(attrs), strip(string(classname) * " button button-small button-secondary"), :listing,
+           Any[], string(icon_name), string(template_name), button_context(context))
 "`ButtonWithDropdown(; label, buttons, attrs, icon_name)`: a menu of buttons in the row (Wagtail's ButtonWithDropdown)."
 ButtonWithDropdown(; label = "", buttons = Any[], attrs = Dict{String,String}(), priority::Integer = 1000, icon_name = "") =
-    Button(string(label), "", Int(priority), button_attrs(attrs), "", :dropdown, collect(Any, buttons), string(icon_name))
+    Button(string(label), "", Int(priority), button_attrs(attrs), "", :dropdown, collect(Any, buttons), string(icon_name), "", Dict{String,Any}())
 "A button's icon (Wagtail's `{% icon name=button.icon_name %}`), or nothing."
 button_icon_html(b::Button) = isempty(b.icon_name) ? "" :
     "<svg class=\"icon icon-" * hesc(b.icon_name) * "\" aria-hidden=\"true\"><use href=\"#icon-" * hesc(b.icon_name) * "\"></use></svg>"
 
 html_attrs_text(d) = join((" " * hesc(k) * "=\"" * hesc(v) * "\"" for (k, v) in sort!(collect(d))))
-function button_link_html(b::Button)
-    "<a href=\"" * hesc(b.url) * "\"" * (isempty(b.classname) ? "" : " class=\"" * hesc(b.classname) * "\"") * html_attrs_text(b.attrs) * ">" * button_icon_html(b) * hesc(b.label) * "</a>"
+"""
+A button as HTML: its template's (`template_name`), else a link; in a dropdown (`in_dropdown`) without its classes, which
+style a button standing on its own (as Wagtail's).
+"""
+function button_link_html(b::Button, req = nothing; in_dropdown::Bool = false)
+    if !isempty(b.template_name)
+        ctx = merge(Dict{String,Any}("button" => b, "request" => req, "base_attrs_string" => SafeString(html_attrs_text(b.attrs)),
+                                     "icon_html" => SafeString(button_icon_html(b))), b.context)
+        return string(req === nothing ? Juango.render_to_string(b.template_name, ctx) : Juango.render_to_string(b.template_name, ctx; request = req))
+    end
+    cls = in_dropdown ? "" : b.classname
+    "<a href=\"" * hesc(b.url) * "\"" * (isempty(cls) ? "" : " class=\"" * hesc(cls) * "\"") * html_attrs_text(b.attrs) * ">" * button_icon_html(b) * hesc(b.label) * "</a>"
 end
-function dropdown_html(label, buttons, attrs)
+function dropdown_html(label, buttons, attrs, req = nothing)
     io = IOBuffer()
     print(io, "<div data-controller=\"w-dropdown\"", html_attrs_text(attrs), "><button type=\"button\" class=\"button button-small button-secondary\">",
           hesc(label), "</button><div class=\"w-dropdown__content\">")
     for b in sort(buttons; by = b -> b.priority)
         b.kind === :dropdown && continue          # (no menus in a menu)
-        print(io, button_link_html(b))
+        print(io, button_link_html(b, req; in_dropdown = true))
     end
     print(io, "</div></div>")
     String(take!(io))
 end
 "A row's buttons as HTML (Wagtail's shared/buttons.html): nothing at all without buttons."
-function buttons_html(buttons)
+function buttons_html(buttons, req = nothing)
     isempty(buttons) && return ""
     io = IOBuffer()
     print(io, "<ul class=\"actions\">")
     for b in sort(buttons; by = b -> b.priority)
-        print(io, "<li>", b.kind === :dropdown ? dropdown_html(b.label, b.buttons, b.attrs) : button_link_html(b), "</li>")
+        print(io, "<li>", b.kind === :dropdown ? dropdown_html(b.label, b.buttons, b.attrs, req) : button_link_html(b, req), "</li>")
     end
     print(io, "</ul>")
     String(take!(io))
@@ -576,7 +598,7 @@ function list_row(vs::ModelViewSet, req, @nospecialize(o), cols, can_change)
             end
         end
         Dict{String,Any}("object" => o, "pk" => Juango.Admin.admin_pk(o), "cells" => cells, "label" => latest_str(o),
-                         "buttons" => SafeString(buttons_html(list_buttons(vs, req, o))))
+                         "buttons" => SafeString(buttons_html(list_buttons(vs, req, o), req)))
 end
 
 viewset_template(vs::ModelViewSet, name) = (vs.templates == "snippets" ? "snippets/" : "generic/") * name
