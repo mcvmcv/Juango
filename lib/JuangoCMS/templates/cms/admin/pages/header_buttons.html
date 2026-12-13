@@ -1,0 +1,5 @@
+<span class="status{% if live_page.live %} live{% endif %}"{% if live_page.live %} id="status-sidebar-live"{% endif %}>{{ page_status }}</span>
+{% include "cms/admin/includes/privacy_status.html" with privacy_url=privacy_url %}
+{% if page_url and live_page.live %}<a class="button button-small button-secondary" href="{{ page_url }}">View live</a>{% endif %}
+<a class="button button-small button-secondary" href="{% url 'cmsadmin:view_draft' page_id=live_page.id %}">View draft</a>
+{% for b in header_buttons %}<a class="button button-small button-secondary" href="{{ b.url }}"{% if b.attrs.title %} title="{{ b.attrs.title }}"{% endif %}>{{ b.label }}</a>{% endfor %}

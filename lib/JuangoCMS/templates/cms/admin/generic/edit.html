@@ -1,20 +1,8 @@
 {% extends "cms/admin/base.html" %}
-{% block header_actions %}{% if object_status %}<span class="status{% if live_object.live %} live{% endif %}">{{ object_status }}</span>{% endif %}{% endblock %}
+{% block header_actions %}{% include "cms/admin/generic/header_buttons.html" %}{% endblock %}
+{% block page_title %}{% if header_subtitle %}{{ header_title_prefix }}<span>{{ header_subtitle }}</span>{% else %}{{ title }}{% endif %}{% endblock %}
 {% block content %}
-<div class="side-panel status-panel">
-  {% if lock_message %}<p class="lock-message">{{ lock_message }}</p>{% endif %}
-  {% if draftstate_enabled %}{% if scheduled_revision %}<p>Scheduled to go live at {{ scheduled_revision.approved_go_live_at|date:"j M Y H:i" }}.</p>{% elif has_schedule %}<p>No publishing schedule set</p>{% endif %}{% endif %}
-  <span class="actions" style="display:inline-flex">
-  {% if history_url %}<a href="{{ history_url }}">History</a>{% endif %}
-  {% if inspect_url %}<a href="{{ inspect_url }}">Inspect</a>{% endif %}
-  {% if copy_url %}<a href="{{ copy_url }}">Copy</a>{% endif %}
-  {% if unpublish_url %}<a href="{{ unpublish_url }}">Unpublish</a>{% endif %}
-  {% if delete_url %}<a href="{{ delete_url }}">Delete</a>{% endif %}
-  </span>
-  {% if unschedule_url %}<form method="post" action="{{ unschedule_url }}" style="display:inline">{% csrf_token %}<button class="button button-small button-secondary" type="submit">Cancel scheduled publish</button></form>{% endif %}
-  {% if unlock_url %}<form method="post" action="{{ unlock_url }}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Unlock</button></form>{% endif %}
-  {% if lock_url %}<form method="post" action="{{ lock_url }}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Lock</button></form>{% endif %}
-  {% include "cms/admin/includes/locale_selector.html" %}
-</div>
+<div class="side-panel status-panel" data-side-panel="status">
+{% include "cms/admin/generic/side_panel_status.html" %}</div>
 {% include "cms/admin/generic/form.html" %}
 {% endblock %}

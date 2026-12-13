@@ -781,6 +781,16 @@ register_hook!(BulkAction("disable"; display_name = "Disable", aria_label = "Dis
                           success_message = (v, n, _) -> "$n adverts disabled"), "register_bulk_action")
 ```
 
+The page and snippet editors autosave, as Wagtail's: a moment after a change (`WAGTAIL_AUTOSAVE_INTERVAL`
+milliseconds, 500 by default; 0 turns it off) the form is posted with `Accept: application/json`, and the view answers
+`{"success": true, "pk", "revision_id", "revision_created_at", "field_updates", "html"}` (the new ids of child objects
+in `field_updates`; in `html`, `<template data-controller="w-teleport">`s of the parts of the page that changed) or
+`{"success": false, "error_code", "error_message"}` (`validation_error`, `locked`, `invalid_revision`, `blocked_by_hook`).
+The next save sends the revision back as `overwrite_revision_id`, and replaces that revision (the user's latest)
+instead of adding one; a save whose `loaded_revision_id`/`loaded_revision_created_at` isn't the latest revision any more
+is refused ("Saving will overwrite a newer version."). A create view that autosaved gets the new object's edit URL and
+a `hydrate_url` (`?_w_hydrate_create_view=1`), the edit view's parts it doesn't have yet.
+
 ### Images in the editor
 
 The editor's "Images" page (`reverse_url("cmsadmin:images_index")`) lists the image library as a grid or a list,

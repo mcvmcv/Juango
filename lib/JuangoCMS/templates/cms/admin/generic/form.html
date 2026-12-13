@@ -1,5 +1,7 @@
-<form method="post" action="{{ action_url }}{% if request.query_string %}?{{ request.query_string }}{% endif %}" novalidate{% if multipart %} enctype="multipart/form-data"{% endif %} id="w-editor-form"{% if preview_url %} data-preview-url="{{ preview_url }}"{% endif %}>
+<form method="post" action="{{ action_url }}{% if request.query_string %}?{{ request.query_string }}{% endif %}" novalidate{% if multipart %} enctype="multipart/form-data"{% endif %} id="w-editor-form"{% if preview_url %} data-preview-url="{{ preview_url }}"{% endif %} data-edit-form data-controller="w-unsaved{% if autosave_enabled %} w-autosave{% endif %}" data-action="w-unsaved#submit{% if autosave_enabled %} w-unsaved:add->w-autosave#save:prevent w-autosave:success->w-unsaved#clear{% endif %}"{% if autosave_enabled %} data-w-autosave-interval-value="{{ autosave_interval }}"{% endif %}>
   {% csrf_token %}
+  {% if loaded_revision_id %}{% include "cms/admin/includes/loaded_revision_inputs.html" %}{% endif %}
+  {% if autosave_enabled %}<input type="hidden" name="overwrite_revision_id" value="">{% endif %}
   {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
   {{ panels }}
   <div class="footer-actions">
@@ -8,16 +10,20 @@
     {% if can_publish %}<button type="submit" class="button" name="action-publish" value="action-publish">{% if revision %}Publish this version{% else %}Publish{% endif %}</button>{% endif %}
     {% else %}<button type="submit" class="button">{% if revision %}Replace current revision{% else %}Save{% endif %}</button>{% endif %}
     {% endif %}
-    {% if preview_enabled %}<button type="button" class="button button-secondary" id="preview-button">Preview</button>{% endif %}
+    {% if preview_enabled %}<span data-side-panel="preview">{% include "cms/admin/includes/preview_panel.html" %}</span>{% endif %}
+    {% if autosave_enabled %}<span id="w-autosave-indicator" class="help" aria-live="polite"></span>{% endif %}
   </div>
 </form>
 {% if preview_enabled %}<script>
-document.getElementById("preview-button").addEventListener("click", function () {
-  var form = document.getElementById("w-editor-form");
+document.addEventListener("click", function (e) {
+  var b = e.target.closest && e.target.closest("#preview-button");
+  if (!b) return;
+  var form = document.querySelector("form[data-edit-form]");
   form.querySelectorAll(".richtext-editor").forEach(function (ed) { ed.querySelector(".rt-source").value = ed.querySelector(".rt-content").innerHTML; });
-  var w = window.open("", "cms_preview");
-  fetch(form.dataset.previewUrl, {method: "POST", body: new FormData(form)}).then(function (r) { return r.json(); }).then(function (d) {
-    if (d.is_available) w.location = form.dataset.previewUrl; else { w.close(); alert("The form has errors: save it to see them."); }
+  var url = b.dataset.wPreviewUrlValue, w = window.open("", "cms_preview");
+  fetch(url, {method: "POST", body: new FormData(form)}).then(function (r) { return r.json(); }).then(function (d) {
+    if (d.is_available) w.location = url; else { w.close(); alert("The form has errors: save it to see them."); }
   });
 });
 </script>{% endif %}
+{% include "cms/admin/includes/autosave.html" %}

@@ -80,8 +80,8 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
 {% endif %}{% endblock %}
 <main id="main">
 {% block header %}<header class="page-header">
-  <div>{% if breadcrumbs %}<ul class="breadcrumbs">{% for b in breadcrumbs %}<li><a href="{{ b.url }}">{{ b.title }}</a>{% if b.sublabel %} <span class="w-breadcrumbs__sublabel">{{ b.sublabel }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
-  <h1>{% block page_title %}{{ title }}{% endblock %}</h1></div>
+  <div><div data-w-breadcrumbs>{% if breadcrumbs %}<ul class="breadcrumbs">{% for b in breadcrumbs %}<li><a href="{{ b.url }}">{{ b.title }}</a>{% if b.sublabel %} <span class="w-breadcrumbs__sublabel">{{ b.sublabel }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}</div>
+  <h1 id="header-title">{% block page_title %}{{ title }}{% endblock %}</h1></div>
   <div>{% block header_actions %}{% endblock %}</div>
 </header>{% endblock %}
 {% if messages %}<ul class="messages">{% for message in messages %}<li class="{{ message.tags }}">{{ message }}</li>{% endfor %}</ul>{% endif %}

@@ -146,8 +146,8 @@ end
 Save the page's current values as a new revision (Wagtail's `save_revision`). The live page keeps its content:
 only `draft_title`, `latest_revision`, `latest_revision_created_at` and (with `changed`) `has_unpublished_changes`
 are written. Call it on the page as its own type (`specific(page)`). For another object with revisions (a `RevisionMixin`)
-it writes `latest_revision` (and `has_unpublished_changes`); `overwrite_revision` replaces that latest revision, the
-user's, instead of adding one (Wagtail's autosave).
+it writes `latest_revision` (and `has_unpublished_changes`). `overwrite_revision` replaces the latest revision, the
+user's, instead of adding one (Wagtail's autosave): another is a PermissionDenied.
 """
 function save_revision!(@nospecialize(page::Model); user = nothing, approved_go_live_at = nothing, changed::Bool = true,
                         clean::Bool = true, log_action = false, previous_revision = nothing, overwrite_revision = nothing)
@@ -161,9 +161,24 @@ function save_revision!(@nospecialize(page::Model); user = nothing, approved_go_
         isempty(errs) || throw(ValidationError(errs))
     end
     atomic() do
-        rev = create(Revision; content_type = get_for_model(typeof(page)), base_content_type = get_for_model(Page),
-                     object_id = string(page.id), created_at = timezone_now(), user = user,
-                     approved_go_live_at = approved_go_live_at, content = page_content(page), object_str = string(page))
+        rev = if overwrite_revision !== nothing
+            # (the revision overwritten must be the page's latest, and the user's: Wagtail's autosave)
+            latest = first(values_list(filter(objects(Page); id = page.id), :latest_revision_id; flat = true))
+            overwrite_revision.id == latest || throw(Juango.PermissionDenied(
+                fmt("Cannot overwrite a revision that is not the latest for this %(model_name)s.", (; model_name = modelmeta(Page).verbose_name))))
+            overwrite_revision.user_id == (user === nothing ? nothing : user.id) ||
+                throw(Juango.PermissionDenied(gettext("Cannot overwrite a revision that was not created by the current user.")))
+            overwrite_revision.created_at = timezone_now()
+            overwrite_revision.content = page_content(page)
+            overwrite_revision.approved_go_live_at = approved_go_live_at
+            overwrite_revision.object_str = string(page)
+            save!(overwrite_revision)
+            overwrite_revision
+        else
+            create(Revision; content_type = get_for_model(typeof(page)), base_content_type = get_for_model(Page),
+                   object_id = string(page.id), created_at = timezone_now(), user = user,
+                   approved_go_live_at = approved_go_live_at, content = page_content(page), object_str = string(page))
+        end
         page.latest_revision_created_at = rev.created_at
         page.draft_title = page.title
         page.latest_revision = rev

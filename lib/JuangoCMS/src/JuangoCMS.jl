@@ -224,6 +224,7 @@ export AdminURLFinder, ModelAdminURLFinder, PageAdminURLFinder, NullAdminURLFind
 # the sidebar's menus (admin/menu.jl)
 export Menu, MenuItem, SubmenuMenuItem, AdminOnlyMenuItem, menu_items_for_request
 include("admin/bulk_actions.jl")
+include("admin/autosave.jl")
 include("admin/compare.jl")
 include("admin/history.jl")
 include("admin/workflows.jl")

@@ -1,0 +1,62 @@
+{# The editor's partial updates and autosave (Wagtail's w-teleport and w-autosave controllers): the form saved by itself a moment after a change #}
+<script>
+(function () {
+  var form = document.querySelector("form[data-edit-form]");
+  if (!form) return;
+  function teleport(html) {
+    var box = document.createElement("div");
+    box.innerHTML = html;
+    box.querySelectorAll("template[data-controller~='w-teleport']").forEach(function (t) {
+      var target = document.querySelector(t.dataset.wTeleportTargetValue);
+      if (!target) return;
+      var mode = t.dataset.wTeleportModeValue || "append";
+      if (mode === "textContent") target.textContent = t.content.textContent.trim();
+      else if (mode === "innerHTML") { target.innerHTML = ""; target.appendChild(t.content.cloneNode(true)); }
+      else if (mode === "outerHTML") target.replaceWith(t.content.cloneNode(true));
+      else if (mode === "append") target.appendChild(t.content.cloneNode(true));
+      else target.insertAdjacentHTML(mode, t.innerHTML);
+    });
+  }
+  window.cmsTeleport = teleport;
+  var interval = parseInt(form.dataset.wAutosaveIntervalValue || "0", 10);
+  if (!(interval > 0)) return;
+  var indicator = document.getElementById("w-autosave-indicator"), timer = null, saving = false, again = false, pending = null;
+  function say(s) { if (indicator) indicator.textContent = s; }
+  function save() {
+    if (saving) { again = true; return; }
+    saving = true;
+    form.querySelectorAll(".richtext-editor").forEach(function (ed) { ed.querySelector(".rt-source").value = ed.querySelector(".rt-content").innerHTML; });
+    say("Saving…");
+    fetch(form.action, {method: "POST", body: new FormData(form), headers: {"Accept": "application/json"}, credentials: "same-origin"})
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d.success) {
+          var ow = form.querySelector("input[name='overwrite_revision_id']");
+          if (ow && d.revision_id) ow.value = d.revision_id;
+          Object.keys(d.field_updates || {}).forEach(function (k) { var el = form.elements[k]; if (el) el.value = d.field_updates[k]; });
+          if (d.html) teleport(d.html);
+          if (d.url) {
+            form.action = d.url;
+            history.replaceState(null, "", d.url);
+            if (d.hydrate_url) fetch(d.hydrate_url, {credentials: "same-origin"}).then(function (r) { return r.text(); }).then(teleport);
+          }
+          say("Saved");
+        } else say(d.error_message || "Not saved");
+      })
+      .catch(function () { say("Not saved"); })
+      .then(function () {
+        saving = false;
+        // (a submit while saving waits for the save: a create view's then goes to the new object's edit URL)
+        if (pending) { var s = pending.submitter; pending = null; again = false; form.requestSubmit(s || undefined); }
+        else if (again) { again = false; schedule(); }
+      });
+  }
+  function schedule() { clearTimeout(timer); timer = setTimeout(save, interval); }
+  form.addEventListener("input", schedule);
+  form.addEventListener("change", schedule);
+  form.addEventListener("submit", function (e) {
+    clearTimeout(timer);
+    if (saving) { e.preventDefault(); pending = {submitter: e.submitter}; }
+  });
+})();
+</script>

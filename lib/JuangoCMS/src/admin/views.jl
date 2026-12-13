@@ -188,7 +188,7 @@ function create_view(req::Request; app, model, parent_page_id)
     T = page_type_of(app, model)
     T in creatable_subpage_models(specific_class(parent)) || throw(Juango.PermissionDenied())
     can_create_at(T, parent) || throw(Juango.PermissionDenied())
-    r = run_hook("before_create_page", req, parent, T)
+    r = hook_response(req, run_hook("before_create_page", req, parent, T), gettext("Request to create page was blocked by hook."))
     r === nothing || return r
     page = T(; owner = req.user)
     page.locale = create_locale(req, parent)                          # (i18n.jl)
@@ -222,12 +222,18 @@ function create_view(req::Request; app, model, parent_page_id)
                 add_child!(parent, page)
             end
             set_default_privacy_setting!(page, req)
-            save_revision!(page; user = req.user, log_action = true, clean = false)
+            rev = save_revision!(page; user = req.user, log_action = true, clean = false)
+            if wants_json(req)              # (autosave: autosave.jl)
+                r = run_hook("after_create_page", req, page)
+                is_json_response(r) && return r
+                return page_json_success(req, page, form, rev; creating = true)
+            end
             Juango.Messages.success!(req, fmt("Page '%(page_title)s' created.", (page_title = admin_display_title(page),)); fail_silently = true)
             r = run_hook("after_create_page", req, page)
             r === nothing || return r
             return redirect_to(admin_url("edit"; page_id = page.id) * (nxt === nothing ? "" : "?next=" * next_quote(nxt)))
         end
+        wants_json(req) && return json_error("validation_error", gettext("There are validation errors, click save to highlight them."))
         Juango.Messages.error!(req, gettext("The page could not be created due to validation errors."); fail_silently = true)
         return render_edit_form(req, "pages/create.html", form, T, page, parent; nxt, has_unsaved_changes = true,
                                 create_locale_extras(req, parent, T, page)...)
@@ -248,7 +254,10 @@ function render_edit_form(req, template, form, T, page, parent; nxt = nothing, h
                        fmt("Editing %(page_type)s: %(title)s", (page_type = verbose_type_name(T), title = admin_display_title(page)))
     preview_url = creating ? admin_url("preview_on_add"; app = modelmeta(T).app, model = lowercase(string(nameof(T))), parent_page_id = parent.id) :
                              admin_url("preview_on_edit"; page_id = page.id)
+    latest = creating ? nothing : latest_revision_of(get(objects(Page); id = page.id))      # (autosave.jl: the form's loaded revision)
     render_admin(req, template, title; form = form, page = page, parent_page = parent,
+                 autosave_enabled = autosave_enabled(), autosave_interval = autosave_interval(),
+                 loaded_revision_id = latest === nothing ? nothing : latest.id, loaded_revision_created_at = revision_created_at_iso(latest),
                  page_class = T, page_type = verbose_type_name(T), next = nxt, can_publish = can_pub,
                  panels = SafeString(render_panel(edit_handler(T), form; instance = page)), preview_url = preview_url,
                  has_unsaved_changes = has_unsaved_changes, breadcrumbs = breadcrumbs(req, parent),
@@ -266,7 +275,7 @@ function edit_view(req::Request; page_id, revision = nothing)
     can_edit(perms) || throw(Juango.PermissionDenied())
     T = typeof(real)
     parent = specific(get_parent(real))
-    r = run_hook("before_edit_page", req, real)
+    r = hook_response(req, run_hook("before_edit_page", req, real), gettext("Request to edit page was blocked by hook."))
     r === nothing || return r
     # (an alias isn't edited: its page says so, and a POST is refused, as Wagtail's edit_alias.html)
     if real.alias_of_id !== nothing
@@ -278,6 +287,8 @@ function edit_view(req::Request; page_id, revision = nothing)
     locked = page_locked(perms)
     nxt = next_url(req)
     if req.method == "POST"
+        # (an autosave that would replace a newer revision: autosave.jl)
+        wants_json(req) && revision_out_of_date(req, latest_revision_of(real)) && return outdated_revision_error()
         wf = editor_workflow_post(req, real, perms)        # (a workflow action: workflows.jl)
         if wf.name == "cancel_workflow" && (locked || !page_form_valid(page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent)))
             # (the submitter may cancel even when the page is locked for them, or the form invalid: Wagtail's form_invalid)
@@ -297,6 +308,7 @@ function edit_view(req::Request; page_id, revision = nothing)
                                     edit_extras(req, real, perms)...)
         end
         if locked
+            wants_json(req) && return json_error("locked", gettext("The page could not be saved as it is locked."))
             Juango.Messages.error!(req, gettext("The page could not be saved as it is locked"); fail_silently = true)
             form = page_form(T; data = req.POST, files = req.FILES, instance = page, parent_page = parent)
             page_form_valid(form)
@@ -311,9 +323,23 @@ function edit_view(req::Request; page_id, revision = nothing)
             return page_workflow_action!(req, real, page, form, wf, revision, nxt)
         elseif valid
             # (a page that isn't live is saved itself too, as Wagtail's: the live one only by publishing)
-            page = save!(form; commit = !real.live)
+            # (overwriting the revision an earlier autosave made, if the form says so: autosave.jl)
+            saved = try
+                atomic() do
+                    ow = overwrite_revision_of(req, real)
+                    p = save!(form; commit = !real.live)
+                    (p, save_revision!(p; user = req.user, log_action = true, clean = action == "publish", previous_revision = revision,
+                                       overwrite_revision = ow))
+                end
+            catch e
+                e isa Juango.PermissionDenied || rethrow()
+                wants_json(req) && return json_error("invalid_revision", e.msg)
+                Juango.Messages.error!(req, e.msg; fail_silently = true)
+                return render_edit_form(req, "pages/edit.html", form, T, page, parent; nxt, locked_for_user = locked, has_unsaved_changes = true,
+                                        revision = revision, edit_extras(req, real, perms)...)
+            end
+            page, rev = saved
             prev = revision
-            rev = save_revision!(page; user = req.user, log_action = true, clean = action == "publish", previous_revision = prev)
             if action == "publish"
                 r = run_hook("before_publish_page", req, page)
                 r === nothing || return r
@@ -333,6 +359,11 @@ function edit_view(req::Request; page_id, revision = nothing)
                 r === nothing || return r
                 return redirect_to(something(nxt, explore_url_of_parent(page)))
             end
+            if wants_json(req)
+                r = run_hook("after_edit_page", req, page)
+                is_json_response(r) && return r
+                return page_json_success(req, page, form, rev; creating = false, nxt)
+            end
             msg = prev === nothing ? "Page '%(page_title)s' has been updated." :
                                      "Page '%(page_title)s' has been replaced with version from %(timestamp)s."
             Juango.Messages.success!(req, fmt(msg, (page_title = admin_display_title(page), timestamp = prev === nothing ? "" : revision_timestamp(prev))); fail_silently = true)
@@ -340,10 +371,12 @@ function edit_view(req::Request; page_id, revision = nothing)
             r === nothing || return r
             return redirect_to(admin_url("edit"; page_id = page.id) * (nxt === nothing ? "" : "?next=" * next_quote(nxt)))
         end
+        wants_json(req) && return json_error("validation_error", gettext("There are validation errors, click save to highlight them."))
         Juango.Messages.error!(req, gettext("The page could not be saved due to validation errors."); fail_silently = true)
         return render_edit_form(req, "pages/edit.html", form, T, page, parent; nxt, locked_for_user = locked, has_unsaved_changes = true,
                                 revision = revision, edit_extras(req, real, perms)...)
     end
+    revision === nothing && hydrating(req) && return render_page_partials(req, real; nxt)     # (a create view that autosaved: autosave.jl)
     form = page_form(T; instance = page, parent_page = parent)
     revision === nothing || Juango.Messages.warning!(req, fmt("You are viewing a previous version of this page from <b>%(created_at)s</b> by %(user)s",
                                                       (created_at = revision_timestamp(revision), user = revision_user(revision))); fail_silently = true)

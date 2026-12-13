@@ -1,5 +1,7 @@
 {% extends "cms/admin/base.html" %}
+{# (the side panel toggle and the status panel an autosave's hydration fills in, as the edit view's) #}
+{% block header_actions %}<span data-side-panel-toggle></span>{% endblock %}
 {% block content %}
-{% if locale_selector %}<div class="side-panel">{% include "cms/admin/includes/locale_selector.html" %}</div>{% endif %}
+<div class="side-panel" data-side-panel="status">{% if locale_selector %}{% include "cms/admin/includes/locale_selector.html" %}{% endif %}</div>
 {% include "cms/admin/includes/editor_form.html" %}
 {% endblock %}

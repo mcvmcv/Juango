@@ -1,7 +1,7 @@
 # Snippets: the create, edit, copy, delete and bulk delete views (src/admin/viewsets.jl, snippets.jl), with Wagtail's
 # own tests ported: wagtail/snippets/tests/test_create_view.py, test_edit_view.py, test_copy_view.py,
 # test_delete_view.py and test_bulk_actions/test_bulk_delete.py. Wagtail's test classes are the testsets, their test
-# methods comments. Left out, each noted where it would be: Wagtail's markup (Stimulus controllers, side panels, dialogs), autosave (`_w_hydrate_create_view`, outdated and overwritten revisions over JSON), tags, locales (in cms_translations_snippets.jl),
+# methods comments. Left out, each noted where it would be: Wagtail's markup (Stimulus controllers, side panels, dialogs), autosave (`_w_hydrate_create_view`, outdated and overwritten revisions over JSON: in cms_autosave.jl), tags, locales (in cms_translations_snippets.jl),
 # the action menu hooks. (test_usage.py is in cms_references.jl.) JuangoCMS has no freeze_time: timestamps are checked to fall in the request.
 # julia --project=test lib/JuangoCMS/test/cms_snippets_views.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -389,7 +389,7 @@ end
         child = only(collect(objects(ST.RevisableClusterChild)))
         @test child.text == "Child 1" && sn_reload(cl).text == "Edited with one child"
         @test sn_json(r)["field_updates"] == Dict("children-INITIAL_FORMS" => "1", "children-0-id" => string(child.pk))
-        # (test_get_hydrate_create_view, test_save_outdated_revision*, test_overwrite_*: autosave)
+        # (test_get_hydrate_create_view, test_save_outdated_revision*, test_overwrite_*: in cms_autosave.jl)
     end
 end
 

@@ -590,35 +590,20 @@ function copy_for_form(@nospecialize(obj))
     o
 end
 
-"The JSON of a saved form (Wagtail's `json_success_response`): the key, the new values the page should take (a new child's id)."
-function viewset_json_success(vs::ModelViewSet, @nospecialize(obj), form; revision = nothing, creating::Bool = false)
-    updates = Dict{String,Any}()
-    if form isa ClusterForm
-        for (name, cfs) in cf_formsets_pairs(form)
-            n = 0
-            for row in cfs.forms
-                c = row.form.instance
-                (c === nothing || c.pk === nothing) && continue
-                n += 1
-                if !(string(get(row.form.initial, :id, "")) == string(c.pk))
-                    updates[row.form.prefix * "-id"] = string(c.pk)
-                end
-            end
-            init = cfs.formset.prefix * "-INITIAL_FORMS"
-            string(n) == string(get(form.form.data === nothing ? Dict() : form.form.data, init, "")) || (updates[init] = string(n))
-        end
-    end
-    d = Dict{String,Any}("success" => true, "pk" => obj.pk isa Juango.UUID ? string(obj.pk) : obj.pk, "field_updates" => updates)
-    edit = viewset_url(vs, "edit", obj)
+"""
+The JSON of a saved form (Wagtail's `json_success_response`): the key, the new values the page should take (a new child's
+id: autosave.jl's `form_field_updates`), the revision; a new object's edit and hydrate URLs; an edited one's partials.
+"""
+function viewset_json_success(vs::ModelViewSet, req, @nospecialize(obj), form; revision = nothing, creating::Bool = false)
+    d = Dict{String,Any}("success" => true, "pk" => obj.pk isa Juango.UUID ? string(obj.pk) : obj.pk, "field_updates" => form_field_updates(form))
+    autosave_revision_json!(d, revision)
     if creating
+        edit = viewset_url(vs, "edit", obj)
         d["url"] = edit
         d["hydrate_url"] = edit * "?_w_hydrate_create_view=1"
+        return Juango.JsonResponse(d)
     end
-    if revision !== nothing
-        d["revision_id"] = revision.id
-        d["revision_created_at"] = string(revision.created_at)
-    end
-    Juango.JsonResponse(d)
+    json_with_partials(d, render_viewset_partials(vs, req, obj))
 end
 cf_formsets_pairs(cf::ClusterForm) = collect(pairs(cf.formsets))
 
@@ -629,7 +614,7 @@ Save a new or edited object as the editor does (Wagtail's CreateAction/EditActio
 draft-state object that's live keeps its row until it's published (a draft is a revision), a new one isn't live; an
 object with revisions gets one. Returns the object and the revision (or nothing).
 """
-function save_viewset_object!(vs::ModelViewSet, req, form, live_obj; publish::Bool, previous_revision = nothing)
+function save_viewset_object!(vs::ModelViewSet, req, form, live_obj; publish::Bool, previous_revision = nothing, overwrite_revision = nothing)
     T = vs.model
     draft = is_draftstate_model(T)
     obj = if draft && live_obj !== nothing && live_obj.live === true
@@ -644,7 +629,7 @@ function save_viewset_object!(vs::ModelViewSet, req, form, live_obj; publish::Bo
     rev = nothing
     changed = live_obj === nothing ? true : Juango.has_changed(form)
     is_revision_model(T) && (rev = save_revision!(obj; user = req.user, clean = publish || !draft, changed = changed,
-                                                  previous_revision = previous_revision))
+                                                  previous_revision = previous_revision, overwrite_revision = overwrite_revision))
     # (Wagtail's CreateAction/EditAction: the entry, then the publication's own; a revert logs itself, as save_revision's)
     if previous_revision === nothing
         log_action(obj, live_obj === nothing ? "wagtail.create" : "wagtail.edit"; user = req.user, revision = rev, content_changed = changed)
@@ -662,7 +647,9 @@ function viewset_form_context(vs::ModelViewSet, req, form, obj; creating::Bool, 
     lock_ = creating ? nothing : object_lock(obj, req.user)
     live_obj = creating ? nothing : get(Dict{Symbol,Any}(kw), :live_object, obj)
     preview = previewable_model(T) && is_previewable(obj)
-    (; model = T, viewset = vs, object = obj, form = form, panels = SafeString(render_panel(viewset_edit_handler(vs), form; instance = obj)),
+    latest = creating || !is_revision_model(T) ? nothing : latest_revision_of(something(live_obj, obj))     # (autosave.jl)
+    (; model = T, viewset = vs, autosave_enabled = is_revision_model(T) && autosave_enabled(), autosave_interval = autosave_interval(),
+     loaded_revision_id = latest === nothing ? nothing : latest.id, loaded_revision_created_at = revision_created_at_iso(latest), object = obj, form = form, panels = SafeString(render_panel(viewset_edit_handler(vs), form; instance = obj)),
      multipart = form_has_files(form), model_name = viewset_model_name(vs), header_icon = vs.icon, icon = vs.icon,
      draftstate_enabled = is_draftstate_model(T), revision_enabled = is_revision_model(T), locking_enabled = is_lockable_model(T),
      can_publish = is_draftstate_model(T) && vs_can(vs, req, "publish"), lock = lock_, locked_for_user = lock_ !== nothing && lock_.locked,
@@ -695,7 +682,7 @@ function viewset_create_view(vs::ModelViewSet, req::Request; copy_from = nothing
             r = run_vs_hook(vs, "after_create", req, obj)
             if wants_json(req)
                 is_json_response(r) && return r
-                return viewset_json_success(vs, obj, form; revision = rev, creating = true)
+                return viewset_json_success(vs, req, obj, form; revision = rev, creating = true)
             end
             r === nothing || return r
             name = (; model_name = viewset_title_name(vs), object = latest_str(obj))
@@ -739,6 +726,8 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
     extras = viewset_edit_extras(vs, req, live_obj, revision)
     if req.method == "POST"
         draft = is_draftstate_model(T)
+        # (an autosave that would replace a newer revision: autosave.jl)
+        wants_json(req) && is_revision_model(T) && revision_out_of_date(req, latest_revision_of(live_obj)) && return outdated_revision_error()
         if locked_for_user(live_obj, req.user)
             wants_json(req) && return json_error("locked", fmt("The %(model_name)s could not be saved as it is locked", (; model_name = viewset_model_name(vs))))
             Juango.Messages.error!(req, fmt("The %(model_name)s could not be saved as it is locked", (; model_name = viewset_model_name(vs))); fail_silently = true)
@@ -750,12 +739,25 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
         publish = draft && publishing_action(req) && vs_can(vs, req, "publish")
         form = viewset_form(vs; data = req.POST, files = req.FILES, instance = obj, deferred = draft && !publish)
         if page_form_valid(form)
-            saved, rev = atomic(() -> save_viewset_object!(vs, req, form, live_obj; publish = publish, previous_revision = revision))
+            # (overwriting the revision an earlier autosave made, if the form says so: autosave.jl)
+            saved = try
+                atomic() do
+                    ow = is_revision_model(T) ? overwrite_revision_of(req, live_obj) : nothing
+                    save_viewset_object!(vs, req, form, live_obj; publish = publish, previous_revision = revision, overwrite_revision = ow)
+                end
+            catch e
+                e isa Juango.PermissionDenied || rethrow()
+                wants_json(req) && return json_error("invalid_revision", e.msg)
+                Juango.Messages.error!(req, e.msg; fail_silently = true)
+                return render_admin(req, viewset_template(vs, "edit.html"), title;
+                                    viewset_form_context(vs, req, form, obj; creating = false, has_unsaved_changes = true, extras...)...)
+            end
+            saved, rev = saved
             fresh = first(filter(objects(T); pk = saved.pk))
             r = run_vs_hook(vs, "after_edit", req, fresh)
             if wants_json(req)
                 is_json_response(r) && return r
-                return viewset_json_success(vs, fresh, form; revision = rev)
+                return viewset_json_success(vs, req, fresh, form; revision = rev)
             end
             r === nothing || return r
             name = (; model_name = viewset_title_name(vs), object = latest_str(fresh))
@@ -777,6 +779,7 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
         return render_admin(req, viewset_template(vs, "edit.html"), title;
                             viewset_form_context(vs, req, form, obj; creating = false, has_unsaved_changes = true, extras...)...)
     end
+    revision === nothing && hydrating(req) && return render_viewset_partials(vs, req, live_obj)    # (a create view that autosaved: autosave.jl)
     form = viewset_form(vs; instance = obj)
     render_admin(req, viewset_template(vs, "edit.html"), title; viewset_form_context(vs, req, form, obj; creating = false, extras...)...)
 end
@@ -787,6 +790,7 @@ function viewset_edit_extras(vs::ModelViewSet, req, @nospecialize(live_obj), rev
     draft = is_draftstate_model(T)
     sr = draft ? scheduled_revision(live_obj) : nothing
     (; live_object = live_obj, revision = revision, object_status = draft ? object_status_string(live_obj) : nothing,
+     header_title_prefix = fmt("Editing %(model_name)s: ", (; model_name = viewset_model_name(vs))), header_subtitle = latest_str(live_obj),
      scheduled_revision = sr, delete_url = vs_can(vs, req, "delete") ? viewset_url(vs, "delete", live_obj) : nothing,
      unpublish_url = draft && revision === nothing && live_obj.live === true && vs_can(vs, req, "publish") ? viewset_url(vs, "unpublish", live_obj) : nothing,
      unschedule_url = sr !== nothing && vs_can(vs, req, "publish") ? viewset_url(vs, "revisions_unschedule", live_obj; revision_id = sr.id) : nothing,

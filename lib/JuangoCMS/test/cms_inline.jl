@@ -3,8 +3,8 @@
 # test_create_page.py, test_edit_page.py and test_preview.py: their InlinePanel and ParentalManyToManyField tests).
 # Wagtail's markup (w-field classes, Stimulus controllers, its InlinePanel JS class), its comparisons
 # (TestInlinePanelGetComparison: JuangoCMS has no revision comparison yet), its panel checks
-# (TestInlinePanelRelatedModelPanelConfigChecks: panels are functions here, not class attributes), its autosave JSON
-# responses (test_post_edit_with_json_response, test_forms.py's get_field_updates_for_resave), tags on child models
+# (TestInlinePanelRelatedModelPanelConfigChecks: panels are functions here, not class attributes), test_forms.py's
+# get_field_updates_for_resave (its autosave JSON is tested by test_post_edit_with_json_response), tags on child models
 # (TestInlinePanelWithTags: no ClusterTaggableManager) and documents (no document chooser) are left out.
 # julia --project=test lib/JuangoCMS/test/cms_inline.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -579,7 +579,29 @@ end
         @test length(awards) == 2
         @test awards[1].name == "Beard Of The Century"
         @test awards[2].name == "Bobsleigh Olympic gold medallist"
-        # (test_post_edit_with_json_response: JuangoCMS's editor has no JSON responses)
+    end
+    cms_block() do
+        christmas_page, speaker = il_nested_setup()
+        c = il_login()
+        # test_post_edit_with_json_response
+        unpublish!(christmas_page)          # (so that draft changes are applied to the database record)
+        data = il_form_data(Dict(
+            "title" => "Christmas", "date_from" => "2017-12-25", "date_to" => "2017-12-25", "slug" => "christmas", "audience" => "public",
+            "location" => "The North Pole", "cost" => "Free", "carousel_items" => il_formset([]),
+            "speakers" => il_formset([Dict("id" => speaker.id, "first_name" => "Jeff", "last_name" => "Christmas",
+                                           "awards" => il_formset([Dict("id" => first(speaker.awards).id, "name" => "Beard Of The Century",
+                                                                        "date_awarded" => "1997-12-25"),
+                                                                   Dict("name" => "Bobsleigh Olympic gold medallist", "date_awarded" => "2018-02-01")];
+                                                                  initial = 1))]; initial = 1),
+            "related_links" => il_formset([]), "head_counts" => il_formset([])))
+        r = post(c, il_url("edit"; page_id = christmas_page.id), data; headers = Dict("Accept" => "application/json"))
+        @test r.status == 200
+        j = Juango.JSON.parse(text(r))
+        @test j["success"] == true && j["pk"] == christmas_page.id
+        christmas_page = get(objects(CT.EventPage); id = christmas_page.id)
+        @test j["revision_id"] == christmas_page.latest_revision_id
+        new_award = only(filter(a -> a.name == "Bobsleigh Olympic gold medallist", collect(first(christmas_page.speakers).awards)))
+        @test j["field_updates"] == Dict("speakers-0-awards-INITIAL_FORMS" => "2", "speakers-0-awards-1-id" => string(new_award.id))
     end
     cms_block() do
         # TestPublishUnpublishPublish.test_publish_unpublish_republish_with_inlines

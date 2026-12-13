@@ -1,26 +1,7 @@
 {% extends "cms/admin/base.html" %}
-{% block header_actions %}<span class="status{% if live_page.live %} live{% endif %}"{% if live_page.live %} id="status-sidebar-live"{% endif %}>{{ page_status }}</span>
-{% include "cms/admin/includes/privacy_status.html" with privacy_url=privacy_url %}
-{% if page_url and live_page.live %}<a class="button button-small button-secondary" href="{{ page_url }}">View live</a>{% endif %}
-<a class="button button-small button-secondary" href="{% url 'cmsadmin:view_draft' page_id=live_page.id %}">View draft</a>
-{% for b in header_buttons %}<a class="button button-small button-secondary" href="{{ b.url }}"{% if b.attrs.title %} title="{{ b.attrs.title }}"{% endif %}>{{ b.label }}</a>{% endfor %}{% endblock %}
+{% block header_actions %}{% include "cms/admin/pages/header_buttons.html" %}{% endblock %}
 {% block content %}
-<div class="side-panel">
-  {% if live_page.locked %}<p>🔒 Locked{% if locked_by %} by {% if user_has_lock %}you{% else %}{{ locked_by }}{% endif %}{% endif %}.</p>{% endif %}
-  {% if lock_locked_by %}<p class="lock-status"><b>{{ lock_locked_by }}</b> <span class="help">{{ lock_description }}</span></p>{% endif %}
-  {% if workflow_lock_message %}<p class="workflow-lock">🔒 {{ workflow_lock_message }}</p>{% endif %}
-  {% if workflow_state %}<p class="workflow-status">{{ workflow_state.workflow.name }}: {{ workflow_state.status_display }}{% if current_task_state %} ({{ current_task_state.task.name }}){% endif %}
-    <a href="{% url 'cmsadmin:workflow_history' page_id=live_page.id %}">Workflow history</a></p>
-    <ol class="workflow-tasks">{% for t in workflow_tasks %}<li>{{ t.name }}: {{ t.status_display }}</li>{% endfor %}</ol>{% endif %}
-  {% if scheduled_revision %}<p>Scheduled to go live at {{ scheduled_revision.approved_go_live_at|date:"j M Y H:i" }}.</p>{% endif %}
-  <span class="actions" style="display:inline-flex">
-  {% if can_view_revisions %}<a href="{% url 'cmsadmin:history' page_id=live_page.id %}">History</a> <a href="{% url 'cmsadmin:revisions_index' page_id=live_page.id %}">Revisions</a>{% endif %}
-  {% if can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=live_page.id %}">Unpublish</a>{% endif %}
-  {% if can_delete %}<a href="{% url 'cmsadmin:delete' page_id=live_page.id %}">Delete</a>{% endif %}
-  </span>
-  {% if live_page.locked %}{% if can_unlock %}<form method="post" action="{% url 'cmsadmin:unlock' page_id=live_page.id %}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Unlock</button></form>{% endif %}
-  {% elif can_lock %}<form method="post" action="{% url 'cmsadmin:lock' page_id=live_page.id %}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Lock</button></form>{% endif %}
-  {% include "cms/admin/includes/locale_selector.html" %}
-</div>
+<div class="side-panel" data-side-panel="status">
+{% include "cms/admin/pages/side_panel_status.html" %}</div>
 {% block form %}{% include "cms/admin/includes/editor_form.html" %}{% endblock %}
 {% endblock %}
