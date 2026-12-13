@@ -283,13 +283,15 @@ end
 
 Move a node and its subtree: `pos` is "first-child", "last-child" or "sorted-child" of `target`, or
 "first-sibling", "left", "right", "last-sibling" or "sorted-sibling" beside it (treebeard's `move`). The
-parents' child counts follow. Reload nodes you hold afterwards (`refresh!`).
+parents' child counts follow. The node and the target given get their new path, depth and child count (as
+treebeard's); reload other nodes you hold (`refresh!`). Returns the node.
 """
 function move_node!(@nospecialize(n::Model), @nospecialize(target::Model), pos::AbstractString = "first-child")
     pos in MP_SIBLING_POS || pos in MP_CHILD_POS || throw(InvalidPosition("invalid position $(repr(pos))"))
     T = mp_tree(typeof(n))
     !isempty(node_order_by(T)) && !(pos in ("sorted-child", "sorted-sibling")) &&
         throw(InvalidPosition("with node_order_by, nodes move to their sorted place: \"sorted-child\" or \"sorted-sibling\""))
+    n0, t0 = n, target
     atomic() do
         n, target = refresh_node(n), refresh_node(target)
         (is_descendant_of(target, n) || (target.path == n.path && pos in MP_CHILD_POS)) &&
@@ -307,7 +309,7 @@ function move_node!(@nospecialize(n::Model), @nospecialize(target::Model), pos::
         end
         if oldpath == target.path && (pos == "left" || (pos in ("right", "last-sibling") && target.path == get_last_sibling(target).path) ||
                                       (pos == "first-sibling" && target.path == get_first_sibling(target).path))
-            return n                                         # (it's there already)
+            return n0                                        # (it's there already)
         end
         if pos == "sorted-sibling"
             after = exclude(mp_sorted_after(get_siblings(target), n); id = n.id)
@@ -320,9 +322,18 @@ function move_node!(@nospecialize(n::Model), @nospecialize(target::Model), pos::
             mp_numchild!(T, op, -1)
             mp_numchild!(T, np, 1)
         end
-        refresh!(n)
-        n
+        # the node and the target given have their new tree fields (the target its numchild), as treebeard's
+        mp_refresh_tree_fields!(n0)
+        mp_refresh_tree_fields!(t0)
+        n0
     end
+end
+"Reload a node's tree fields (path, depth, numchild) from the database, keeping its other values (treebeard's _refresh_tree_fields)."
+function mp_refresh_tree_fields!(@nospecialize(n::Model))
+    f = refresh_node(n)
+    f === n && return n
+    n.path, n.depth, n.numchild = f.path, f.depth, f.numchild
+    n
 end
 
 "`delete_node!(node)`: delete it with its subtree, and update its parent's child count."

@@ -4,10 +4,6 @@
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SRCH_BT) || include(joinpath(@__DIR__, "cms_search_setup.jl"))
 
-# (Juango's TaggableManager filters a model's tags by its own content type, taggit's by its subclasses' too, so a
-# Book queryset doesn't see its novels' tags)
-const SRCH_FACET_TAGS_SKIP = "Juango's tags of a multi-table child aren't its parent's (taggit's get_extra_restriction takes subclasses)"
-
 # test_db_backend.py: TestDBBackend (the fallback). Its expectedFailure tests, left out:
 const SRCH_FALLBACK_SKIPS = Dict(
     "test_ranking" => "doesn't support ranking", "test_annotate_score" => "doesn't support ranking",
@@ -19,13 +15,11 @@ const SRCH_FALLBACK_SKIPS = Dict(
     "test_search_on_nested_related_fields" => "doesn't support searching nested related fields",
     "test_search_callable_field" => "doesn't support searching callable fields",
     "test_incomplete_plain_text" => "always icontains, so always autocomplete",
-    "test_boost" => "doesn't support Boost()",
-    "test_facet_tags" => SRCH_FACET_TAGS_SKIP)
+    "test_boost" => "doesn't support Boost()")
 srch_run_backend_tests("TestDBBackend", "database.fallback"; skips = SRCH_FALLBACK_SKIPS)
 
 # test_sqlite_backend.py / test_postgres_backend.py / test_mysql_backend.py: BackendTests against the database's own
-const SRCH_VENDOR_SKIPS = IS_POSTGRES ? Dict("test_facet_tags" => SRCH_FACET_TAGS_SKIP) : IS_MYSQL ? Dict("test_facet_tags" => SRCH_FACET_TAGS_SKIP) : Dict(
-    "test_facet_tags" => SRCH_FACET_TAGS_SKIP,
+const SRCH_VENDOR_SKIPS = IS_POSTGRES || IS_MYSQL ? Dict{String,String}() : Dict(
     # (TestSQLiteSearchBackend's skips)
     "test_search_boosting_on_related_fields" => "the SQLite backend doesn't support boosting",
     "test_boost" => "the SQLite backend doesn't support boosting")

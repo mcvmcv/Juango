@@ -40,7 +40,13 @@ A model's tags (django-taggit's field): a GenericRelation to TaggitItem. `post.t
 `filter(Post; tags__tag__name = "julia")` works, and deleting a post deletes its items. The tags themselves:
 `tags_for(post)`, `tag_names(post)`, `add_tags!`, `remove_tags!`, `set_tags!`, `clear_tags!`.
 """
-TaggableManager(; related_query_name = nothing) = GenericRelation(TaggitItem; related_query_name = related_query_name)
+function TaggableManager(; related_query_name = nothing)
+    f = GenericRelation(TaggitItem; related_query_name = related_query_name)
+    # (joins match the tags of the model's multi-table subclasses too, as taggit's get_extra_restriction: a Book's tags
+    # include those its novels were given, #425)
+    f.form = Dict{Symbol,Any}(:ct_subclasses => true)
+    f
+end
 
 # --- the string form: `julia, "web frameworks"` (taggit.utils) ------------------------------------------------
 

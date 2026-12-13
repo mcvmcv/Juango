@@ -371,7 +371,6 @@ srch_bt("test_get_descendants_filter_after_move"; mutates = true) do b, bname
     dog = get(objects(SrchTests.MPAnimal); name = "Dog")
     Juango.move_node!(labradoodle, dog, "first-child")
     JuangoCMS.refresh_index!(index)
-    dog = get(objects(SrchTests.MPAnimal); name = "Dog")      # (Juango's move_node! doesn't update the target's numchild in memory, treebeard's move does)
     @test srch_names(search(b, "labradoodle", Juango.get_descendants(dog))) == ["Labradoodle"]
 end
 srch_bt("test_get_descendants_filter_after_move_nonleaf"; mutates = true) do b, bname
@@ -382,7 +381,6 @@ srch_bt("test_get_descendants_filter_after_move_nonleaf"; mutates = true) do b, 
     dog = get(objects(SrchTests.MPAnimal); name = "Dog")
     Juango.move_node!(get(objects(SrchTests.MPAnimal); pk = labradoodle.pk), dog, "first-child")
     JuangoCMS.refresh_index!(index)
-    dog = get(objects(SrchTests.MPAnimal); name = "Dog")      # (as above)
     @test srch_names(search(b, "labradoodle", Juango.get_descendants(dog))) == ["Labradoodle", "Mini Labradoodle"]
 end
 srch_bt("test_get_descendants_filter_after_move_to_root"; mutates = true) do b, bname

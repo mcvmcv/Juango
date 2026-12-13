@@ -161,6 +161,30 @@ const TB_UNCHANGED = [("1", 1, 0), ("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23
     @test_throws Juango.InvalidMoveToDescendant move_node!(node("2"), node("2"), "last-child")
     @test_throws Juango.InvalidPosition move_node!(node("21"), node("3"), "up")
     @test tree() == TB_UNCHANGED
+    # #425: the node and the target given have their tree fields as the database has them after a move (treebeard's
+    # test_move_refreshes_node_and_target, test_move_within_parent_refreshes_target, test_move_to_stale_target_with_new_children,
+    # test_move_with_stale_siblings)
+    cg_current(n) = (f = node(n.desc); (n.path, n.depth, n.numchild) == (f.path, f.depth, f.numchild))
+    reset!()
+    cg_n, cg_t = node("4"), node("1")
+    move_node!(cg_n, cg_t, "left")
+    @test cg_current(cg_n) && cg_current(cg_t) && ok()
+    reset!()
+    cg_n, cg_t = node("24"), node("2")
+    move_node!(cg_n, cg_t, "first-child")
+    @test [x.desc for x in get_children(node("2"))] == ["24", "21", "22", "23"] && cg_current(cg_n) && cg_current(cg_t) && cg_t.numchild == 4
+    reset!()
+    cg_t = node("1")
+    add_child!(node("1"); desc = "11")                                  # (cg_t is still a leaf)
+    cg_n = node("3")
+    move_node!(cg_n, cg_t, "first-child")
+    @test [x.desc for x in get_children(node("1"))] == ["3", "11"] && cg_current(cg_n) && cg_current(cg_t) && cg_t.numchild == 2 && ok()
+    reset!()
+    cg_1, cg_2, cg_3, cg_4 = node("1"), node("2"), node("3"), node("4")
+    move_node!(cg_4, cg_1, "left")                                     # (cg_2 and cg_3 are stale now)
+    move_node!(cg_2, cg_3, "right")
+    @test [x[1] for x in tree() if x[2] == 1] == ["4", "1", "3", "2"] && ok()
+    reset!()
 
     # deleting a subtree
     delete_node!(node("23"))

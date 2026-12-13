@@ -190,43 +190,17 @@ end
 
 # --- helpers --------------------------------------------------------------------------------------------------------
 
-# (Django's loaddata saves a multi-table child's row alone, raw; Juango's saves its parents' too and can't take a
-# child's row alone: the novels' and programming guides' rows are put in with SQL after the rest, and the characters,
-# which refer to the novels, after them)
 const SRCH_FIXTURE_ITEMS = Juango.JSON.parse(read(joinpath(@__DIR__, "fixtures", "search.json"), String))
 function srch_fixture_file(models)
     path = joinpath(mktempdir(), "search.json")
     write(path, Juango.JSON.json([x for x in SRCH_FIXTURE_ITEMS if x["model"] in models]))
     path
 end
-const SRCH_CHILD_LABELS = Dict("searchtests.novel" => SrchTests.Novel, "searchtests.programmingguide" => SrchTests.ProgrammingGuide)
-# (no nested set trees in Juango: NSAnimal isn't ported)
-const SRCH_FIXTURE = srch_fixture_file(Set(x["model"] for x in SRCH_FIXTURE_ITEMS
-                                           if !(x["model"] in ("searchtests.character", "searchtests.nsanimal")) && !haskey(SRCH_CHILD_LABELS, x["model"])))
-const SRCH_FIXTURE_CHARACTERS = srch_fixture_file(Set(["searchtests.character"]))
+# (no nested set trees in Juango: NSAnimal isn't ported. The novels' and programming guides' rows are multi-table
+# children's rows alone, as Django's dumpdata writes them: loaddata writes their own tables, #425)
+const SRCH_FIXTURE = srch_fixture_file(Set(x["model"] for x in SRCH_FIXTURE_ITEMS if x["model"] != "searchtests.nsanimal"))
 "Load the search fixture (search.json)."
-function srch_loaddata()
-    redirect_stdout(devnull) do
-        Juango.loaddata(SRCH_FIXTURE)
-    end
-    protagonists = Tuple{Any,Any}[]
-    for x in SRCH_FIXTURE_ITEMS
-        T = get(SRCH_CHILD_LABELS, x["model"], nothing)
-        T === nothing && continue
-        fields = copy(x["fields"])
-        p = pop!(fields, "protagonist", nothing)
-        p === nothing || push!(protagonists, (x["pk"], p))
-        cols = vcat([Juango.pk_colname(T)], collect(keys(fields)))
-        Juango.execute("INSERT INTO $(Juango.qname(Juango.modelmeta(T).table)) (" * join(Juango.qname.(cols), ", ") * ") VALUES (" *
-                       join(fill("?", length(cols)), ", ") * ")", Any[x["pk"], values(fields)...])
-    end
-    redirect_stdout(devnull) do
-        Juango.loaddata(SRCH_FIXTURE_CHARACTERS)
-    end
-    for (pk, p) in protagonists
-        Juango.execute("UPDATE searchtests_novel SET protagonist_id = ? WHERE $(Juango.qname(Juango.pk_colname(SrchTests.Novel))) = ?", Any[p, pk])
-    end
-end
+srch_loaddata() = redirect_stdout(() -> Juango.loaddata(SRCH_FIXTURE), devnull)
 "The vendor's database backend's name in `get_search_backend` (the fallback is \"database.fallback\")."
 const SRCH_VENDOR_BACKEND = IS_POSTGRES ? "database.postgres" : IS_MYSQL ? "database.mysql" : "database.sqlite"
 

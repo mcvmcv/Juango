@@ -163,7 +163,9 @@ end
 struct DeserializedObject
     object::Model
     m2m::Dict{Symbol,Vector{Any}}
+    given::Union{Nothing,Set{Symbol}}    # the fields the fixture gave (attnames), or nothing for all of them
 end
+DeserializedObject(obj::Model, m2m::Dict{Symbol,Vector{Any}}) = DeserializedObject(obj, m2m, nothing)
 Base.show(io::IO, d::DeserializedObject) = print(io, "<DeserializedObject: ", typeof(d.object), " ", repr(d.object.pk), ">")
 
 resolve_ref(R::Type, v) = v isa AbstractVector && has_natural_key(R) ? get_by_natural_key(R, v...).id : v
@@ -266,7 +268,7 @@ function deserialize_one(d::AbstractDict; ignorenonexistent::Union{Nothing,Bool}
         existing === nothing || (pk = existing.id)
     end
     is_composite(T) || (od[:id] = pk === nothing ? nothing : pk_value(T, pk))
-    DeserializedObject(obj, m2m)
+    DeserializedObject(obj, m2m, Set{Symbol}(keys(data)))
 end
 
 """
@@ -320,7 +322,13 @@ function save!(d::DeserializedObject)
         created = heard && !is_composite(T) && !exists(filter(base_objects(T); id = data[:id]))
         heard && send(pre_save, T; instance = obj, created = created, update_fields = nothing, raw = true, database = current_alias())
         chain_ = reverse(vcat([concrete_model(T)], ancestors(T)))
-        foreach(M -> save_table!(M, data, M === chain_[1], false), chain_)
+        # a multi-table child's row alone, as Django's fixtures have it (its parents' rows are objects of their own): its
+        # own table only, as Django's raw save (#425); a parent table is written when the fixture gives its fields
+        own(M) = any(f -> f.name !== :id && !f.primary_key && attname(f) in d.given, modelmeta(M).fields)
+        for M in chain_
+            M === concrete_model(T) || d.given === nothing || own(M) || continue
+            save_table!(M, data, M === chain_[1], false)
+        end
         heard && send(post_save, T; instance = obj, created = created, update_fields = nothing, raw = true, database = current_alias())
     end
     for (name, refs) in d.m2m

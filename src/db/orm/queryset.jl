@@ -204,6 +204,8 @@ function select_related(@nospecialize(qs::QuerySet), paths...)
             end
             C = mti_child(M, s)                   # a multi-table child's link (place.restaurant)
             C === nothing || (M = C; continue)
+            P = parent_link_model(M, s)           # a multi-table parent link (restaurant.place_ptr, #425)
+            P === nothing || (M = P; continue)
             g = find_generic(foreign_objects(M), s)          # a ForeignObject
             g === nothing || (M = related_model(g); continue)
             r = reverse_one_to_one(M, s)          # the other side of a OneToOneField: at most one row
@@ -251,6 +253,7 @@ Base.@nospecializeinfer function select_related_error(@nospecialize(M::Type), s:
     choices = String[string(f.name) for f in all_fields(M) if f.kind === :fk]
     append!(choices, [string(g.name) for g in foreign_objects(M)])
     append!(choices, [string(child_accessor(C)) for C in child_models(M)])
+    table_parent(concrete_model(M)) === nothing || push!(choices, string(parent_accessor(concrete_model(M))))
     append!(choices, [string(rn) for (rn, _, rf) in reverse_relations(M) if rf.one_to_one])
     qs === nothing || append!(choices, [string(k) for (k, v) in qs.annotations if is_filtered_relation(v)])
     ch = isempty(choices) ? "(none)" : join(unique(choices), ", ")
@@ -650,6 +653,7 @@ function related_columns!(c::SQLCompiler, paths, deferred = Symbol[]; required =
         for (i, s) in enumerate(path)
             f = findfield(modelmeta(M), s)
             C = f === nothing ? mti_child(M, s) : nothing
+            P = f === nothing && C === nothing ? parent_link_model(M, s) : nothing
             if i == 1 && is_filtered_relation(get(c.annotations, s, nothing))
                 left = true                       # a FilteredRelation: its (LEFT) join
                 alias, M = filtered_join!(c, alias, M, s)
@@ -657,6 +661,9 @@ function related_columns!(c::SQLCompiler, paths, deferred = Symbol[]; required =
                 left = true
                 alias = join!(c, alias, (alias, s, :child), modelmeta(C).table, "id", "id"; left = true)
                 M = C
+            elseif P !== nothing                      # a multi-table parent link: JOIN parent.id = this.id (#425)
+                alias = join!(c, alias, (alias, s, :ptr), modelmeta(P).table, "id", "id"; left = left)
+                M = P
             elseif f === nothing && (g = find_generic(foreign_objects(M), s)) !== nothing
                 # a ForeignObject: LEFT JOIN on every part (any part may be NULL)
                 left = true
@@ -1181,6 +1188,8 @@ Base.@nospecializeinfer function fetch_here(@nospecialize(qs::QuerySet))
                     end
                 elseif pf === nothing && find_generic(foreign_objects(typeof(parent)), path[end]) !== nothing
                     r === nothing || ((getfield(parent, :_cache)::Dict{Symbol,Any})[path[end]] = r)      # a ForeignObject's target
+                elseif pf === nothing && parent_link_model(typeof(parent), path[end]) !== nothing
+                    r === nothing || ((getfield(parent, :_cache)::Dict{Symbol,Any})[path[end]] = r)      # a parent link's parent
                 elseif pf === nothing
                     # a reverse one-to-one: remember that there's no row too, so the accessor doesn't query
                     (getfield(parent, :_cache)::Dict{Symbol,Any})[path[end]] = PrefetchedList(r === nothing ? Any[] : Any[r])
@@ -2065,6 +2074,12 @@ Base.@nospecializeinfer function mti_child(@nospecialize(T::Type), name)
         string(child_accessor(C)) == string(name) && return C
     end
     nothing
+end
+"The parent a multi-table child's link `name` leads to (`restaurant.place_ptr`: Place), or nothing."
+Base.@nospecializeinfer function parent_link_model(@nospecialize(T::Type), name)
+    M = concrete_model(T)
+    P = table_parent(M)
+    P !== nothing && string(parent_accessor(M)) == string(name) && findfield(modelmeta(M), Symbol(name)) === nothing ? P : nothing
 end
 
 """

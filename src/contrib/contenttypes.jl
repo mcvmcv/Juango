@@ -54,6 +54,24 @@ The content type a generic key or relation `f` uses for `T`: the concrete model'
 `for_concrete_model = false` the proxy's own (kept in the field's `symmetrical` flag, unused otherwise).
 """
 Base.@nospecializeinfer generic_ct(@nospecialize(T::Type), f::Field) = get_for_model(T; for_concrete_model = !f.symmetrical)
+"""
+A join's condition on a generic relation's content type column (SQL `colsql`): the owner's content type, and with the
+relation's `:ct_subclasses` option (taggit's TaggableManager, its get_extra_restriction) its multi-table subclasses'
+too, so a Book's tags include its novels' (#425).
+"""
+Base.@nospecializeinfer function generic_ct_cond(colsql::AbstractString, @nospecialize(T::Type), f::Field)
+    ctid = generic_ct(T, f).id::Integer
+    form_option(f, :ct_subclasses) || return "$colsql = $ctid"
+    ids = Int[ctid]
+    pending = Any[concrete_model(T)]
+    while !isempty(pending)
+        for C in child_models(pop!(pending))
+            push!(ids, generic_ct(C, f).id::Integer)
+            push!(pending, C)
+        end
+    end
+    length(ids) == 1 ? "$colsql = $ctid" : "$colsql IN ($(join(ids, ", ")))"
+end
 
 "A prefetched generic key whose row is gone (for the key it was prefetched with)."
 struct GenericGone

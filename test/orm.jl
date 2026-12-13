@@ -652,6 +652,14 @@ end
     @test n == 1 && ds[1].note == "fast" && ds[2].pizzeria === nothing
     @test last(count_queries(() -> (ds[1].pizzeria.oven, ds[1].pizzeria.name, ds[1].pizzeria.city, ds[1].pizzeria.serves_pizza))) == 0
     @test (ds[1].pizzeria.oven, ds[1].pizzeria.name, ds[1].pizzeria.city, ds[1].pizzeria.serves_pizza) == ("coal", "Napoli", "Auckland", true)
+    # #425: select_related over a parent link (restaurant.place_ptr, pizzeria.restaurant_ptr.place_ptr), as Django's join to the parent
+    ps, n = count_queries(() -> collect(select_related(filter(Pizzeria; id = nap.id), :restaurant_ptr__place_ptr)))
+    @test n == 1 && last(count_queries(() -> (ps[1].restaurant_ptr.serves_pizza, ps[1].restaurant_ptr.place_ptr.name))) == 0
+    @test ps[1].restaurant_ptr isa Restaurant && ps[1].restaurant_ptr.place_ptr isa Place && ps[1].restaurant_ptr.place_ptr.city == "Auckland"
+    rs, n = count_queries(() -> collect(select_related(filter(Restaurant; id = nap.id), :place_ptr)))
+    @test n == 1 && last(count_queries(() -> rs[1].place_ptr.name)) == 0 && rs[1].place_ptr.name == "Napoli"
+    @test_throws "Choices are: " select_related(objects(Restaurant), :nope)
+    @test occursin("place_ptr", try collect(select_related(objects(Restaurant), :nope)); "" catch e; e.msg end)
 
     # reverse relations of the parent work from the child
     create(Review; place = get(Place; id = r.id), stars = 5)
@@ -664,6 +672,20 @@ end
     @test is_valid(f)
     fr = save!(f)
     @test get(Place; id = fr.id).city == "Nelson" && get(Restaurant; id = fr.id).serves_pizza
+    # #425: a fixture's multi-table child row alone (Django's dumpdata writes the parent's row as its own object): the
+    # child's table only, the parent's row as it is
+    cg_lib = create(Place; name = "Raw Library", city = "Dunedin")
+    for o in deserialize(:json, "[{\"model\": \"$(Juango.serial_label(Restaurant))\", \"pk\": $(cg_lib.id), \"fields\": {\"serves_pizza\": true}}]")
+        save!(o)
+    end
+    @test get(Restaurant; id = cg_lib.id).serves_pizza && get(Restaurant; id = cg_lib.id).name == "Raw Library" &&
+          get(Place; id = cg_lib.id).city == "Dunedin"
+    # (with the parent's fields too, as Juango's dumpdata writes a child: its parents' rows as well)
+    for o in deserialize(:json, "[{\"model\": \"$(Juango.serial_label(Restaurant))\", \"pk\": $(cg_lib.id), \"fields\": {\"serves_pizza\": false, \"name\": \"Cooked\", \"city\": \"Dunedin\"}}]")
+        save!(o)
+    end
+    @test !get(Restaurant; id = cg_lib.id).serves_pizza && get(Place; id = cg_lib.id).name == "Cooked"
+    delete!(get(Place; id = cg_lib.id))
 
     # deletes remove the child and parent rows (and cascade)
     delete!(get(Restaurant; id = r.id))

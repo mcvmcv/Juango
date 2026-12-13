@@ -788,9 +788,9 @@ Base.@nospecializeinfer function resolve_path(c::SQLCompiler, alias, @nospeciali
         if g !== nothing
             M = related_model(g)
             ctf, fkf = g.through
-            ctcol, ctid = column(getfield_meta(M, ctf)), generic_ct(T, g).id::Integer
+            ctcol, gowner = column(getfield_meta(M, ctf)), T
             alias = join!(c, alias, expr_key(c, alias, g.name), modelmeta(M).table, column(getfield_meta(M, fkf)), owner_pk_column(T);
-                          left = true, extra_on = a -> "$(qcol(a, ctcol)) = $ctid")
+                          left = true, extra_on = a -> generic_ct_cond(qcol(a, ctcol), gowner, g))
             T = M
             last_ && return resolve_path(c, alias, T, "id")      # (its key: a natural one too, #327)
             continue
@@ -799,11 +799,11 @@ Base.@nospecializeinfer function resolve_path(c::SQLCompiler, alias, @nospeciali
         if rg !== nothing                      # tag.animal (a GenericRelation's related_query_name): LEFT JOIN the owner
             O, g = rg
             ctf, fkf = g.through
-            ctcol, ctid = column(getfield_meta(T, ctf)), generic_ct(O, g).id::Integer
+            ctcol = column(getfield_meta(T, ctf))
             prev = alias
             alias = join!(c, alias, expr_key(c, alias, Symbol(s)), modelmeta(O).table,
                           natural_pk(O) ? column(pk_fields(O)[1]) : "id", column(getfield_meta(T, fkf));
-                          left = true, extra_on = a -> "$(qcol(prev, ctcol)) = $ctid")
+                          left = true, extra_on = a -> generic_ct_cond(qcol(prev, ctcol), O, g))
             T = O
             last_ && return resolve_path(c, alias, T, "id")
             continue

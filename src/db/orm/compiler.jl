@@ -94,9 +94,9 @@ Base.@nospecializeinfer function fr_step!(c::SQLCompiler, alias, @nospecialize(M
     if g !== nothing
         R = related_model(g)
         ctf, fkf = g.through
-        ctcol, ctid = column(getfield_meta(R, ctf)), generic_ct(M, g).id::Integer
+        ctcol = column(getfield_meta(R, ctf))
         return join!(c, alias, key, modelmeta(R).table, column(getfield_meta(R, fkf)), owner_pk_column(M); left = true,
-                     as_text = getfield_meta(R, fkf).kind in STRING_KINDS, extra_on = x -> "$(qcol(x, ctcol)) = $ctid" * (on === nothing ? "" : " AND " * on(x, R))), R, true
+                     as_text = getfield_meta(R, fkf).kind in STRING_KINDS, extra_on = x -> generic_ct_cond(qcol(x, ctcol), M, g) * (on === nothing ? "" : " AND " * on(x, R))), R, true
     end
     r = f === nothing ? find_reverse(M, seg) : nothing
     r === nothing && throw(lookup_error(M, seg))
@@ -606,13 +606,12 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
             M = related_model(g)
             ctf, fkf = g.through
             ctcol, fkcol = column(getfield_meta(M, ctf)), column(getfield_meta(M, fkf))
-            ctid = generic_ct(T, g).id::Integer
             mt = qname(modelmeta(getfield_meta(M, fkf).model).table)      # (the table holding the key: a child's parent's)
             opk = owner_pk_column(T)          # (an owner with its own key: Person.account)
             # an object id kept as text is compared as text (PostgreSQL has no varchar = bigint; Django's #16055)
             as_text = getfield_meta(M, fkf).kind in STRING_KINDS
             opkref = as_text ? "CAST($(qcol(alias, opk)) AS $(cast_type(backend(), :text)))" : qcol(alias, opk)
-            cond(a) = "$(qcol(a, fkcol)) = $opkref AND $(qcol(a, ctcol)) = $ctid"
+            cond(a) = "$(qcol(a, fkcol)) = $opkref AND " * generic_ct_cond(qcol(a, ctcol), T, g)
             if isempty(rest) && lookup == "isnull"
                 a = new_alias!(c)
                 ex = "EXISTS (SELECT 1 FROM $mt $(qname(a)) WHERE $(cond(a)))"
@@ -635,11 +634,11 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
             if modelmeta(Mf).table != modelmeta(M).table
                 # the related model is a multi-table child: its key columns are in the parent's table
                 ap = join!(c, alias, scope_key(c, alias, g.name), modelmeta(Mf).table, fkcol, opk; left = true, as_text,
-                           extra_on = a -> "$(qcol(a, ctcol)) = $ctid")
+                           extra_on = a -> generic_ct_cond(qcol(a, ctcol), T, g))
                 a = join!(c, ap, (ap, :__child, M), modelmeta(M).table, "id", "id"; left = true)
             else
                 a = join!(c, alias, scope_key(c, alias, g.name), modelmeta(M).table, fkcol, opk; left = true, as_text,
-                          extra_on = a -> "$(qcol(a, ctcol)) = $ctid")
+                          extra_on = a -> generic_ct_cond(qcol(a, ctcol), T, g))
             end
             c.distinct = true
             return compile_lookup(c, a, M, subkey, value, negated)
@@ -649,12 +648,11 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
             O, g = rg
             ctf, fkf = g.through
             ctcol, fkcol = column(getfield_meta(T, ctf)), column(getfield_meta(T, fkf))
-            ctid = generic_ct(O, g).id::Integer
             ot = qname(modelmeta(O).table)
             # (an object id kept as text is compared as text)
             opk = natural_pk(O) ? column(pk_fields(O)[1]) : "id"
             rgidref(a) = getfield_meta(T, fkf).kind in STRING_KINDS ? "CAST($(qcol(a, opk)) AS $(cast_type(backend(), :text)))" : qcol(a, opk)
-            rgcond(a) = "$(rgidref(a)) = $(qcol(alias, fkcol)) AND $(qcol(alias, ctcol)) = $ctid"
+            rgcond(a) = "$(rgidref(a)) = $(qcol(alias, fkcol)) AND " * generic_ct_cond(qcol(alias, ctcol), O, g)
             if isempty(rest) && lookup == "isnull"
                 a = new_alias!(c)
                 ex = "EXISTS (SELECT 1 FROM $ot $(qname(a)) WHERE $(rgcond(a)))"
