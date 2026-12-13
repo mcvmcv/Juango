@@ -197,19 +197,21 @@ Juango.allow_migrate(::TopicsElsewhere, db, app; model = nothing) = app == "auth
         IS_POSTGRES || IS_MYSQL || quiet(() -> Juango.sync_models!(PORT_MODELS))
         quiet(() -> migrate(database = "other", verbose = false))
         @test count(using_db(objects(Author), "other")) == 0
+        # (a name no other test file gives an author: on PostgreSQL and MySQL the default database keeps their rows, and
+        # forms.jl makes an "Elsewhere", #417)
         a = using_db("other") do
-            create(Author; name = "Elsewhere")
+            create(Author; name = "Db Elsewhere")
         end
         @test Juango.instance_db(a) == "other"
-        @test !exists(filter(Author; name = "Elsewhere")) && exists(using_db(filter(Author; name = "Elsewhere"), "other"))
+        @test !exists(filter(Author; name = "Db Elsewhere")) && exists(using_db(filter(Author; name = "Db Elsewhere"), "other"))
         # objects remember where they came from
-        o = first(using_db(filter(Author; name = "Elsewhere"), "other"))
+        o = first(using_db(filter(Author; name = "Db Elsewhere"), "other"))
         o.email = "e@x.io"; save!(o)
-        @test get(using_db(Author, "other"); name = "Elsewhere").email == "e@x.io"
+        @test get(using_db(Author, "other"); name = "Db Elsewhere").email == "e@x.io"
         @test refresh!(o).email == "e@x.io" && Juango.instance_db(o) == "other"
         # and their relations follow
         art = using_db(() -> create(Article; title = "far", author = o), "other")
-        @test get(using_db(Article, "other"); id = art.id).author.name == "Elsewhere"
+        @test get(using_db(Article, "other"); id = art.id).author.name == "Db Elsewhere"
         @test count(o.articles) == 1 && first(o.articles).title == "far"
         # an explicit database for one save
         save!(Author(; name = "Copied"); db = "other")
