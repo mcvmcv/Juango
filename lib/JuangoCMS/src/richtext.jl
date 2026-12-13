@@ -152,11 +152,13 @@ richtext_filter(v, _ = nothing) = v === nothing ? SafeString("") : v isa RichTex
 A model field of rich text (Wagtail's `RichTextField`): a text column holding the stored HTML. Show it with
 `{{ page.body|richtext }}`. `features` names the editor's features (kept for the editor).
 """
-function RichTextField(; features = nothing, kw...)
-    f = Juango.TextField(; kw...)
+function RichTextField(; features = nothing, get_prep_value = richtext_prep_value, kw...)
+    f = Juango.TextField(; get_prep_value, kw...)
     f.widget === nothing && (f.widget = RichTextArea(features))  # (admin/block_forms.jl: the editor)
     features === nothing || (RICHTEXT_FEATURES[f] = String[string(x) for x in features])
     f
 end
+"A `RichText` value saved or looked up in a `RichTextField`: its stored HTML (every backend binds it as text)."
+richtext_prep_value(v) = v isa RichText ? v.source : v
 "The `features` of each `RichTextField` given them."
 const RICHTEXT_FEATURES = IdDict{Any,Vector{String}}()
