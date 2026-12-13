@@ -1,9 +1,12 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
+{% include "cms/admin/shared/usage_summary.html" %}
+{% if not is_protected %}
 <p>Are you sure you want to delete this document?</p>
 <form action="{{ delete_url }}" method="POST">
   {% csrf_token %}{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
   <button type="submit" class="button serious">Yes, delete</button>
   <a class="button button-secondary" href="{% url 'cmsadmin:documents_edit' document_id=document.id %}">No, don't delete</a>
 </form>
+{% endif %}
 {% endblock %}

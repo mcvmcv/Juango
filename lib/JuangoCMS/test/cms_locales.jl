@@ -326,7 +326,7 @@ end
 
 @testset "wagtail locales test_admin_views: TestLocaleEditView" begin
     tr_locales_block() do
-        c = Client(); cms_login(c)
+        c = Client(); user = cms_login(c)
         english = get(objects(Locale))
         edit(l) = tr_locales_url("edit"; locale_id = l.id)
         # test_simple
@@ -334,7 +334,7 @@ end
         @test r.status == 200 && "cms/admin/locales/edit.html" in r.templates
         @test [(d["url"], d["title"]) for d in r.context["breadcrumbs"]] == [("/admin/locales/", "Locales"), ("", string(english))]
         @test tr_choices(r) == [("en", "English"), ("fr", "French")]        # (the current value, though it's in use)
-        @test edit(english) == "/admin/locales/edit/$(english.id)/"
+        @test get_edit_url(AdminURLFinder(user), english) == "/admin/locales/edit/$(english.id)/"
         # test_invalid_language
         invalid = create(Locale; language_code = "foo")
         r = get(c, edit(invalid))

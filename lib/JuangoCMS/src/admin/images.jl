@@ -292,10 +292,38 @@ end
 
 # --- the listing (Wagtail's images IndexView) -------------------------------------------------------------------
 
-"The orderings of the image listing (Wagtail's, without its usage counts: #413)."
+"The orderings of the image listing (Wagtail's; not by usage count when searching)."
 const IMAGE_ORDERINGS = ["-created_at" => "Newest", "created_at" => "Oldest", "title" => "Title: (A -> Z)",
                          "-title" => "Title: (Z -> A)", "file_size" => "File size: (low to high)",
-                         "-file_size" => "File size: (high to low)"]
+                         "-file_size" => "File size: (high to low)", "usage_count" => "Usage count: (low to high)",
+                         "-usage_count" => "Usage count: (high to low)"]
+
+"""
+The listing's usage count filter (Wagtail's BaseMediaFilterSet.usage_count, a RangeFilter): `?usage_count_min=` and
+`?usage_count_max=`, the bounds given (non-negative integers), else nothing.
+"""
+function usage_count_range(req)
+    lo, hi = tryparse(Int, strip(get(req.GET, "usage_count_min", ""))), tryparse(Int, strip(get(req.GET, "usage_count_max", "")))
+    (lo === nothing && hi === nothing) ? nothing : (lo, hi)
+end
+"""
+A media listing's queryset ordered and filtered by usage count (Wagtail's `needs_usage_count_subquery`): annotated with
+`usage_count` when the ordering or the filter needs it. Returns the queryset and whether it's annotated.
+"""
+function usage_count_queryset(@nospecialize(M), qs, ordering, range)
+    (ordering in ("usage_count", "-usage_count") || range !== nothing) || return qs, false
+    qs = annotate(qs; usage_count = usage_count_annotation(M))
+    if range !== nothing
+        range[1] === nothing || (qs = filter(qs; usage_count__gte = range[1]))
+        range[2] === nothing || (qs = filter(qs; usage_count__lte = range[2]))
+    end
+    qs, true
+end
+"Each object's usage count: from the annotation, else counted for the page's objects in one query (Wagtail's `decorate_paginated_queryset`)."
+function usage_counts(objs, annotated::Bool)
+    annotated && return Dict{Any,Int}(o => Int(something(getproperty(o, :usage_count), 0)) for o in objs)
+    get_count_references_to_in_bulk(objs)
+end
 
 function images_index_view(req::Request; results_only::Bool = false)
     user_has_any_permission(images_policy(), req.user, ["add", "change", "delete"]) || throw(Juango.PermissionDenied())
@@ -310,19 +338,24 @@ function images_index_view(req::Request; results_only::Bool = false)
     tags = String[t for t in Juango.getlist(req.GET, "tag") if !isempty(t)]
     isempty(tags) || (qs = Juango.distinct(filter(qs; tags__tag__name__in = tags)))
     ordering = get(req.GET, "ordering", "-created_at")
-    any(p -> first(p) == ordering, IMAGE_ORDERINGS) || (ordering = "-created_at")
+    orderings = isempty(q) ? IMAGE_ORDERINGS : filter(p -> !(first(p) in ("usage_count", "-usage_count")), IMAGE_ORDERINGS)
+    any(p -> first(p) == ordering, orderings) || (ordering = "-created_at")
+    qs, annotated = usage_count_queryset(get_image_model(), qs, ordering, usage_count_range(req))
     qs = order_by(qs, ordering, "-id")
     layout = get(req.GET, "layout", "grid") == "list" ? "list" : "grid"
     paginator = Juango.Paginator(qs, Int(get(settings, :WAGTAILIMAGES_INDEX_PAGE_SIZE, 30)))
     page_obj = Juango.get_page(paginator, get(req.GET, "p", "1"))
     index = images_url("index")
     nxt = index * (isempty(req.query_string) ? "" : "?" * req.query_string)
+    counts = usage_counts(page_obj.object_list, annotated)
     rows = Any[Dict{String,Any}("image" => img, "id" => img.id, "title" => img.title, "filename" => basename(string(img.file.name)),
                                 "collection" => img.collection.name, "created_at" => img.created_at,
                                 "edit_url" => images_url("edit"; image_id = img.id) * "?next=" * next_quote(nxt),
+                                "usage_count" => counts[img], "usage_url" => images_url("usage"; image_id = img.id),
                                 "preview" => preview_rendition(img)) for img in page_obj.object_list]
     ctx = (; images = rows, page_obj = page_obj, paginator = paginator, query_string = q, layout = layout,
-           current_ordering = ordering, orderings = Any[Dict("value" => k, "label" => gettext(v), "selected" => k == ordering) for (k, v) in IMAGE_ORDERINGS],
+           current_ordering = ordering, orderings = Any[Dict("value" => k, "label" => gettext(v), "selected" => k == ordering) for (k, v) in orderings],
+           usage_count_min = get(req.GET, "usage_count_min", ""), usage_count_max = get(req.GET, "usage_count_max", ""),
            collections = length(collections) > 1 ? Any[Dict("id" => c.id, "label" => SafeString(indented_collection_name(c; html = true)),
                                                             "selected" => current_collection !== nothing && c.id == current_collection.id) for c in collections] : nothing,
            current_collection = current_collection,
@@ -394,20 +427,34 @@ function images_edit_view(req::Request; image_id)
                  next = nxt, filesize = filesize === nothing ? nothing : cms_filesizeformat(filesize), url_generator_url = url_generator,
                  delete_url = images_url("delete"; image_id = img.id), preview = preview_rendition(img, "max-800x600"),
                  can_delete = user_has_permission_for_instance(images_policy(), req.user, "delete", img),
+                 usage_count_val = usage_count(img), usage_url = images_url("usage"; image_id = img.id),
                  breadcrumbs = image_breadcrumbs(img.title))
 end
 
 function images_delete_view(req::Request; image_id)
     img = admin_image(image_id)
     require_image_permission(req, "delete", img)
+    usage = usage_summary(img, images_url("usage"; image_id = img.id))
     if req.method == "POST"
+        usage.is_protected && throw(Juango.PermissionDenied())
         title = img.title
         Juango.delete!(img)
         Juango.Messages.success!(req, fmt("Image '%(image_title)s' deleted.", (; image_title = title)); fail_silently = true)
         return redirect_to(something(next_url(req), images_url("index")))
     end
     render_admin(req, "images/confirm_delete.html", gettext("Delete image"); image = img, next = next_url(req),
-                 preview = preview_rendition(img), breadcrumbs = image_breadcrumbs(img.title))
+                 preview = preview_rendition(img), breadcrumbs = image_breadcrumbs(img.title), usage...)
+end
+
+"An image's usage (Wagtail's images UsageView): for users who may change images."
+function images_usage_view(req::Request; image_id)
+    img = admin_image(image_id)
+    require_image_permission(req, "change", img)
+    render_usage_view(req, img; usage_url = images_url("usage"; image_id = img.id), title = img.title, header_icon = "image",
+                      edit_url = images_url("edit"; image_id = img.id),
+                      breadcrumbs = Any[Dict("url" => images_url("index"), "title" => gettext("Images")),
+                                        Dict("url" => images_url("edit"; image_id = img.id), "title" => img.title),
+                                        Dict("url" => "", "title" => gettext("Usage"), "sublabel" => img.title)])
 end
 
 # --- the URL generator (Wagtail's URLGeneratorView and preview) -------------------------------------------------
@@ -655,11 +702,13 @@ function image_chooser_context(req)
     end
     chosen_name = get(req.GET, "select_format", "") != "" ? "image_select_format" : "image_chosen"
     colls = Any[c for c in order_by(collections_user_has_permission_for(images_policy(), req.user, "choose"), "path")]
+    counts = get(req.GET, "layout", "grid") == "list" ? usage_counts(page_obj.object_list, false) : nothing   # (the list's usage column)
     merge!(Dict{String,Any}(
         "results" => Any[img for img in page_obj.object_list],
         "rows" => Any[Dict{String,Any}("image" => img, "id" => img.id, "title" => img.title, "collection" => img.collection.name,
                                        "created_at" => img.created_at, "created" => created_display(img.created_at),
                                        "filename" => basename(string(img.file.name)),
+                                       "usage_count" => counts === nothing ? nothing : counts[img],
                                        "chosen_url" => with_chooser_params(req, admin_url(chosen_name; image_id = img.id)),
                                        "preview" => preview_rendition(img)) for img in page_obj.object_list],
         "page_obj" => page_obj, "query_string" => q, "search_query" => q, "is_searching" => !isempty(q), "current_tag" => tag,
@@ -781,6 +830,7 @@ function cms_image_admin_urls(v)
         Juango.path("images/results/", v(images_index_results_view); name = "images_index_results"),
         Juango.path("images/<int:image_id>/", v(images_edit_view); name = "images_edit"),
         Juango.path("images/<int:image_id>/delete/", v(images_delete_view); name = "images_delete"),
+        Juango.path("images/usage/<int:image_id>/", v(images_usage_view); name = "images_usage"),
         Juango.path("images/<int:image_id>/generate_url/", v(images_url_generator_view); name = "images_url_generator"),
         Juango.path("images/<int:image_id>/generate_url/output/", v(images_url_generator_output_view); name = "images_url_generator_output"),
         Juango.path("images/<int:image_id>/preview/<str:filter_spec>/", v(images_preview_view); name = "images_preview"),

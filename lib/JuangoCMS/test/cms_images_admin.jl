@@ -1,8 +1,7 @@
 # The image library's admin (src/admin/images.jl), with Wagtail's own tests ported: wagtail/images/tests/
 # test_admin_views.py (the listing, adding, editing and deleting images, the chooser and its upload, the multiple
 # uploader, the URL generator and its preview, and what limited permissions allow). Wagtail's test classes are the
-# testsets, their test methods comments. Left out, each noted where it would be: usage counts and the usage view (the
-# ReferenceIndex), bulk actions, external storages, AVIF/HEIC/WebP uploads (Juango's default formats are GIF, JPG, JPEG
+# testsets, their test methods comments. Left out, each noted where it would be: bulk actions, external storages, AVIF/HEIC/WebP uploads (Juango's default formats are GIF, JPG, JPEG
 # and PNG: the expected "Supported formats" and `accept` values are Juango's), custom image models, the UploadedFile
 # flow of the multiple uploader, exact query counts, breadcrumbs, draftail.js and the escapejs render_to_string tests.
 # julia --project=test lib/JuangoCMS/test/cms_images_admin.jl   (from Juango's root; see test/setup.jl)
@@ -204,8 +203,8 @@ ia_index(c, params = Dict{String,Any}()) = get(c, ia_url("images_index"); data =
         # test_order_by_title
         r = ia_index(s.c, Dict("ordering" => "title"))
         @test r.status == 200 && r.context["page_obj"].object_list[1] == s.kitten && r.context["page_obj"].object_list[2] == s.puppy
-        # test_valid_orderings (without usage_count and -usage_count: usage counts aren't kept)
-        for o in ["title", "-title", "created_at", "-created_at", "file_size", "-file_size"]
+        # test_valid_orderings
+        for o in ["title", "-title", "created_at", "-created_at", "file_size", "-file_size", "usage_count", "-usage_count"]
             r = ia_index(s.c, Dict("ordering" => o))
             @test r.status == 200 && r.context["current_ordering"] == o
         end
@@ -243,8 +242,39 @@ ia_index(c, params = Dict{String,Any}()) = get(c, ia_url("images_index"); data =
         @test ia_select_one(ia_soup(ia_index(s.c, Dict("layout" => "grid"))), "label.w-layout-toggle-button") !== nothing
         # test_num_queries: exact query counts aren't ported
         # test_empty_tag_filter_does_not_perform_id_filtering: ImagesFilterSet's query internals aren't ported
-        # test_usage_count_column, test_order_by_usage_count, test_filter_by_usage_count: no usage counts (ReferenceIndex)
         # test_bulk_action_rendered: no bulk actions
+    end
+    ia_block() do
+        # test_usage_count_column
+        s = ia_index_setup()
+        ri_capture(() -> create(CT.VariousOnDeleteModel; protected_image = s.kitten))
+        soup = ia_soup(ia_index(s.c, Dict("layout" => "list")))
+        link = ia_select_one(soup, "a[href=\"$(ia_url("images_usage"; image_id = s.kitten.id))\"]")
+        @test link !== nothing && ia_text(link) == "Used 1 time"
+        link = ia_select_one(soup, "a[href=\"$(ia_url("images_usage"; image_id = s.puppy.id))\"]")
+        @test link !== nothing && ia_text(link) == "Used 0 times"
+    end
+    ia_block() do
+        # test_order_by_usage_count (without its query count)
+        s = ia_index_setup()
+        ri_capture() do
+            create(CT.VariousOnDeleteModel; protected_image = s.kitten)
+            create(CT.VariousOnDeleteModel; protected_image = s.kitten)
+            create(CT.VariousOnDeleteModel; protected_image = s.puppy)
+        end
+        for layout in ["list", "grid"], (ordering, expected) in ["usage_count" => [s.puppy, s.kitten], "-usage_count" => [s.kitten, s.puppy]]
+            r = ia_index(s.c, Dict("ordering" => ordering, "layout" => layout))
+            @test r.status == 200
+            @test (layout, ordering, collect(r.context["page_obj"].object_list)) == (layout, ordering, expected)
+        end
+        # test_filter_by_usage_count
+        unused = ia_image(; title = "an abandoned toy", size = (1, 1))
+        r = ia_index(s.c, Dict("usage_count_min" => "1"))
+        @test r.status == 200 && Set(r.context["page_obj"].object_list) == Set([s.kitten, s.puppy])
+        r = ia_index(s.c, Dict("usage_count_min" => "1", "usage_count_max" => "1"))
+        @test r.status == 200 && collect(r.context["page_obj"].object_list) == [s.puppy]
+        r = ia_index(s.c, Dict("usage_count_max" => "0"))
+        @test r.status == 200 && collect(r.context["page_obj"].object_list) == [unused]
     end
     ia_block() do
         # test_pagination_preserves_other_params
@@ -381,7 +411,15 @@ end
         @test collect(r.context["page_obj"].object_list) == [old, s.kitten, s.puppy]
         option = ia_select_one(ia_soup(r), "select[name=\"ordering\"] option[selected]")
         @test option !== nothing && ia_attr(option, "value") == "created_at" && ia_text(option) == "Oldest"
-        # test_order_by_usage_count_disabled_when_searching: no usage counts
+        # test_order_by_usage_count_disabled_when_searching
+        create(CT.VariousOnDeleteModel; protected_image = s.kitten)
+        create(CT.VariousOnDeleteModel; protected_image = s.kitten)
+        create(CT.VariousOnDeleteModel; protected_image = s.puppy)
+        r = ia_index(s.c, Dict("q" => "cute", "ordering" => "-usage_count", "layout" => "list"))
+        @test r.status == 200
+        @test collect(r.context["page_obj"].object_list)[1:2] == [s.puppy, s.kitten]     # (by -created_at: the tortoise is oldest)
+        ths = ia_select(ia_soup(r), "table th")
+        @test !isempty(ths) && ia_text(ths[end]) == "Usage" && ia_select_one(ths[end], "a") === nothing
     end
     ia_block() do
         # test_collection_query_search
@@ -563,13 +601,16 @@ ia_content(f) = read(f)
         @test r.status == 200 && "cms/admin/images/edit.html" in r.templates
         @test occursin("enctype=\"multipart/form-data\"", text(r))
         # (draftail.js and the breadcrumbs aren't ported)
-        # test_with_usage_count: no usage counts
+        # test_with_usage_count
+        r = get(c, ia_edit_url(image))
+        @test r.status == 200 && "cms/admin/images/edit.html" in r.templates
+        @test occursin("Used 0 times", text(r)) && occursin("/admin/images/usage/$(image.id)/", text(r))
         # test_simple_with_external_storage: no external storage
         # test_edit
         r = post(c, ia_edit_url(image), Dict("title" => "Edited"))
         @test ia_redirects(r, ia_url("images_index"))
         @test ia_reload(image).title == "Edited"
-        # (AdminURLFinder(self.user).get_edit_url: JuangoCMS has no admin URL finder)
+        @test get_edit_url(AdminURLFinder(user), image) == "/admin/images/$(image.id)/"
         # test_edit_with_new_image_file
         image = ia_reload(image)
         image.file_size = 100000
@@ -616,7 +657,7 @@ ia_content(f) = read(f)
         ia_demote!(user)
         r = post(c, ia_edit_url(image), Dict("title" => "Edited"))
         @test r.status == 302
-        # (AdminURLFinder: none in JuangoCMS)
+        @test get_edit_url(AdminURLFinder(user), image) === nothing
     end
     ia_block() do
         c, _ = ia_login()
@@ -677,13 +718,15 @@ end
         c, user = ia_login()
         image = ia_image()
         delete_url = ia_url("images_delete"; image_id = image.id)
-        # test_simple (usage_summary.html: no usage counts)
+        # test_simple
         r = get(c, delete_url)
         @test r.status == 200 && "cms/admin/images/confirm_delete.html" in r.templates
+        @test "cms/admin/shared/usage_summary.html" in r.templates
         @test !occursin("One or more references to this image prevent it from being deleted.", text(r))
         @test occursin("Yes, delete", text(r)) && occursin("No, don't delete", text(r))
         @test occursin("<form action=\"$delete_url\" method=\"POST\">", text(r))
-        # test_usage_link: no usage counts
+        # test_usage_link
+        @test occursin("This image is referenced 0 times", text(r)) && occursin("/admin/images/usage/$(image.id)/", text(r))
         # test_delete
         r = post(c, delete_url; follow = true)
         @test r.context["__redirect_chain__"] == [(ia_url("images_index"), 302)] && r.status == 200
@@ -695,11 +738,66 @@ end
         ia_demote!(user)
         r = post(c, ia_url("images_delete"; image_id = image.id))
         @test r.status == 302
-        # test_delete_get_with_protected_reference, test_delete_post_with_protected_reference: no ReferenceIndex
+    end
+    ia_block() do
+        c, user = ia_login()
+        image = ia_image()
+        delete_url = ia_url("images_delete"; image_id = image.id)
+        ri_capture(() -> create(CT.VariousOnDeleteModel; protected_image = image))
+        # test_delete_get_with_protected_reference
+        r = get(c, delete_url)
+        @test r.status == 200 && "cms/admin/images/confirm_delete.html" in r.templates
+        @test "cms/admin/shared/usage_summary.html" in r.templates
+        @test occursin(ia_url("images_usage"; image_id = image.id) * "?describe_on_delete=1", text(r))
+        @test occursin("One or more references to this image prevent it from being deleted.", text(r))
+        @test !occursin("Are you sure you want to delete this image?", text(r))
+        @test !occursin("Yes, delete", text(r)) && !occursin("No, don't delete", text(r))
+        @test !occursin("<form action=\"$delete_url\" method=\"POST\">", text(r))
+        # test_delete_post_with_protected_reference
+        @test ia_redirects(post(c, delete_url), ia_url("home"))
+        @test exists(filter(objects(Image); id = image.id))
     end
 end
 
-# TestUsage: no usage view (ReferenceIndex)
+# --- TestUsage -------------------------------------------------------------------------------------------------------
+
+"TestUsage's Christmas: an event page under the home page with `image` as its feed image."
+ia_christmas(image) = ri_capture(() -> add_child!(get(objects(Page); slug = "home"),
+    CT.EventPage(; title = "Christmas", slug = "christmas", feed_image = image, date_from = today(), audience = "private",
+                 location = "Test", cost = "Test")))
+
+@testset "wagtail test_admin_views: TestUsage" begin
+    ia_block() do
+        c, user = ia_login()
+        image = ia_image()
+        usage_url = ia_url("images_usage"; image_id = image.id)
+        # test_usage_page_no_usage
+        @test !occursin("<table class=\"listing\">", text(get(c, usage_url)))
+        # test_usage_no_tags
+        ri_capture() do
+            Juango.add_tags!(image, "illustration")
+            save!(image)
+        end
+        @test !occursin("<table class=\"listing\">", text(get(c, usage_url)))
+        # test_usage_page
+        ia_christmas(image)
+        r = get(c, usage_url)
+        @test occursin("Christmas", text(r)) && occursin("<table class=\"listing\">", text(r))
+        @test occursin("<td>Event page</td>", text(r))
+        # test_usage_page_with_only_change_permission
+        changers = ia_group("Image changers")
+        create(GroupCollectionPermission; group = changers, collection = ia_root_collection(), permission = ia_perm("change_image"))
+        u = ia_user("changeonly"; groups = (changers,), perms = ("access_admin",))
+        r = get(ia_client(u), usage_url)
+        @test r.status == 200
+        @test !occursin("Christmas", text(r)) && occursin("(Private page)", text(r)) && occursin("<td>Event page</td>", text(r))
+        # test_usage_page_without_change_permission
+        adders = ia_group("Image adders")
+        create(GroupCollectionPermission; group = adders, collection = ia_root_collection(), permission = ia_perm("add_image"))
+        u = ia_user("addonly"; groups = (adders,), perms = ("access_admin",))
+        @test get(ia_client(u), usage_url).status == 302
+    end
+end
 
 # --- TestImageChooserView --------------------------------------------------------------------------------------------
 
@@ -809,17 +907,18 @@ ia_chooser(c, params = Dict{String,Any}()) = get(c, ia_url("image_chooser"); dat
         @test length(r.context["results"]) == 1 && r.context["results"][1] == image
     end
     ia_block() do
-        # test_list_mode (without its usage column: no usage counts; nor its query count)
+        # test_list_mode (without its query count)
         c, user = ia_login()
         image = ia_image(; title = "Test image", uploaded_by_user = user)
+        ri_capture(() -> create(CT.VariousOnDeleteModel; protected_image = image))
         r = ia_chooser(c, Dict("layout" => "list"))
         @test r.status == 200
         j = ia_json(r)
         @test j["step"] == "choose" && "cms/admin/images/chooser/chooser.html" in r.templates
         table = ia_select_one(ia_soup(j["html"]), "table")
         @test table !== nothing
-        @test [ia_text(th) for th in ia_select(table, "th")] == ["Preview", "Title", "Collection", "Created"]
-        @test [ia_text(td; sep = "\n") for td in ia_select(table, "td")] == ["", "Test image\n$(JuangoCMS.image_filename(image))", "Root", "Just now"]
+        @test [ia_text(th) for th in ia_select(table, "th")] == ["Preview", "Title", "Collection", "Created", "Usage"]
+        @test [ia_text(td; sep = "\n") for td in ia_select(table, "td")] == ["", "Test image\n$(JuangoCMS.image_filename(image))", "Root", "Just now", "Used 1 time"]
     end
 end
 

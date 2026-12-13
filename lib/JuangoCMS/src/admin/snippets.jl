@@ -134,8 +134,10 @@ function snippet_bulk_action_view(req::Request; app_label, model_name, action)
     allowed = can_delete ? objs : Any[]
     denied = can_delete ? Any[] : objs
     nxt = something(next_url(req), viewset_url(vs, "list"))
+    usages = Any[usage_summary(o, viewset_url(vs, "usage", o)) for o in allowed]   # (usage.jl, as Wagtail's ReferenceIndexMixin)
+    is_protected = any(u -> u.is_protected, usages)
     if req.method == "POST"
-        can_delete || throw(Juango.PermissionDenied())
+        (can_delete && !is_protected) || throw(Juango.PermissionDenied())
         r = run_vs_hook(vs, "before_delete", req, allowed)
         r === nothing || return r
         n = length(allowed)
@@ -155,7 +157,10 @@ function snippet_bulk_action_view(req::Request; app_label, model_name, action)
     title = length(objs) == 1 ? fmt("Delete %(model_name)s - %(object)s", (; model_name = viewset_model_name(vs), object = latest_str(objs[1]))) :
                                 fmt("Delete %(model_name)s", (; model_name = viewset_plural(vs)))
     render_admin(req, "snippets/bulk_actions/confirm_bulk_delete.html", title; header_icon = vs.icon,
-                 model = T, items = Any[Dict("object" => o, "title" => latest_str(o), "edit_url" => viewset_url(vs, "edit", o)) for o in allowed],
+                 model = T, is_protected = is_protected,
+                 items = Any[Dict("object" => o, "title" => latest_str(o), "edit_url" => viewset_url(vs, "edit", o), "usage_url" => u.usage_url,
+                                  "usage_count" => u.usage_count, "is_protected" => u.is_protected, "usage_model_name" => u.usage_model_name)
+                             for (o, u) in zip(allowed, usages)],
                  items_with_no_access = Any[Dict("object" => o, "title" => latest_str(o)) for o in denied], model_name = viewset_model_name(vs),
                  model_name_plural = viewset_plural(vs), next = nxt, action_url = req.path * (isempty(req.query_string) ? "" : "?" * req.query_string),
                  breadcrumbs = viewset_breadcrumbs(vs, gettext("Delete")))

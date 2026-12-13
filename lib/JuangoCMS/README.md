@@ -353,6 +353,35 @@ site, then the hostname on another port. `find_site(req)` returns the match and
 `route_for_request(req, path)` the page. In templates, `{% load cms_tags %}` gives you
 `{% pageurl page %}`, `{% fullpageurl page %}` and `{% slugurl "slug" %}`.
 
+## References and usage
+
+The reference index (Wagtail's `ReferenceIndex`) records which objects refer to which: ForeignKeys, generic foreign keys,
+the chooser blocks of StreamFields, rich text links and embeds (`register_rich_text_reference_extractor!(:link, "mytype",
+f)` adds your own), and the child objects of a modelcluster. It indexes pages, images, documents, snippets and the models
+of other viewsets (`register_reference_index_model!(Model)` for more), and is kept up to date when they're saved or
+deleted (`disable_reference_index_auto_update(f)` pauses that). `reference_index_ignore(::Type{T}) = true` leaves a model
+out, and `reference_index_ignore!(field)` a field. The `rebuild_references_index` command rebuilds it (and
+`show_references_index` counts it).
+
+```julia
+get_references_to(image)                        # ReferenceIndex rows pointing at it
+refs = get_grouped_references_to(image)         # ReferenceGroups: (source object, references) for each object
+count(refs), refs.is_protected                  # protected: an on_delete = :PROTECT reference
+describe_source_field(ref), describe_on_delete(ref)   # "Feed image", "will unset the reference"
+usage_count(image), get_count_references_to_in_bulk(images)
+```
+
+The editor shows it as Wagtail does: a usage page for images (`cmsadmin:images_usage`), documents (`documents_usage`),
+pages (`usage`) and each viewset's objects (`<viewset>:usage`), with "(Private page)" for objects the user may not edit
+and `?describe_on_delete=1` saying what deleting does to each. Image and document listings have a "Used N times" column,
+order by usage count (not while searching) and filter by `usage_count_min`/`usage_count_max`; their edit views link to
+the usage page. Delete views say how many times the object is referenced, and refuse when a reference protects it.
+
+`AdminURLFinder(user)` finds an object's edit URL in the editor for a user (Wagtail's): `get_edit_url(finder, obj)` is
+the URL, or `nothing` when the user may not edit it. Pages, images, documents, snippets and other viewsets, settings,
+redirects, workflows and tasks have finders; `register_admin_url_finder(Model, ModelAdminURLFinder(o -> url; policy =
+my_policy))` (or a function `(user, obj) -> url`) adds one.
+
 ## Translations
 
 Pages, and any model of yours that wants them, have a `locale` and a `translation_key` (a UUID that an object
@@ -647,8 +676,8 @@ The mixins (abstract models to subclass with `<:`) add Wagtail's features to a s
 
 Revisions are one model for pages and other objects (a content type and an object key, as Wagtail's `Revision`).
 The generic model admin snippets are built on is there for other models too: `register_viewset!(ModelViewSet(Model;
-url_prefix = "people", ...))` gives the same views under `/admin/people/` without the snippets' listing. Not there yet:
-usage counts and the reference index, locales, list export, and filters beyond exact choices. A snippet's history is
+url_prefix = "people", ...))` gives the same views under `/admin/people/` without the snippets' listing, and with a
+usage page (see References and usage). Not there yet: locales, list export, and filters beyond exact choices. A snippet's history is
 its log entries (see The audit log), and its revisions can be compared (see Comparing revisions).
 
 ## Search

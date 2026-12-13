@@ -3,7 +3,7 @@
 # test_permissions.py, test_document_field.py and test_form_overrides.py. Wagtail's test classes are the testsets,
 # their test methods comments. Left out, each noted where it would be: test_search.py (Elasticsearch's), custom document models, django-sendfile's backends, the deprecated
 # permission_policy import, form class overrides (WAGTAILDOCS_DOCUMENT_FORM_BASE: Juango's forms aren't classes),
-# draftail, deconstruct and the reference index. test_collection_privacy.py is in cms_privacy.jl.
+# draftail and deconstruct. test_collection_privacy.py is in cms_privacy.jl.
 # The admin's views and the chooser are in cms_documents_admin.jl.
 # julia --project=test lib/JuangoCMS/test/cms_documents.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -344,7 +344,9 @@ end
         @test document_link_handler([Dict("id" => "0")]) == ["<a>"]
         # test_expand_db_attributes_with_missing_id
         @test document_link_handler([Dict{String,String}()]) == ["<a>"]
-        # test_extract_references: no reference index
+        # test_extract_references (RichTextField().extract_references: the reference index's rich text extraction)
+        @test collect(extract_references_from_rich_text("<a linktype=\"document\" id=\"1\">Link to a document</a>")) ==
+              [(get_document_model(), "1", "", "")]
         # (the stored link expanded, and converted to and from the editor's HTML)
         @test expand_db_html("<p><a linktype=\"document\" id=\"2\">Report</a></p>") == "<p><a href=\"/documents/2/another_test.pdf\">Report</a></p>"
         conv = EditorHTMLConverter(nothing)

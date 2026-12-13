@@ -7,6 +7,7 @@
     {% if collections %}<select name="collection_id" aria-label="Collection"><option value="">All collections</option>{% for c in collections %}<option value="{{ c.id }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select>{% endif %}
     <select name="ordering" aria-label="Sort by">{% for o in orderings %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
     <input type="hidden" name="layout" value="{{ layout }}">
+    <fieldset class="usage-count-filter"><legend>Usage count</legend><input type="number" name="usage_count_min" value="{{ usage_count_min }}" placeholder="Minimum" min="0" aria-label="Minimum usage count"> <input type="number" name="usage_count_max" value="{{ usage_count_max }}" placeholder="Maximum" min="0" aria-label="Maximum usage count"></fieldset>
     {% if tags %}<fieldset id="id_tag" class="tag-filter"><legend>Tags</legend>{% for t in tags %}<label><input type="checkbox" name="tag" value="{{ t.name }}"{% if t.checked %} checked{% endif %}> {{ t.name }}</label> {% endfor %}</fieldset>{% endif %}
     <button type="submit" class="button button-small">Search</button>
   </form>

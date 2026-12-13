@@ -2,9 +2,8 @@
 # test_admin_views.py (the listing, adding, editing and deleting documents, the multiple uploader, the chooser and its
 # upload, and what limited permissions allow) and test_document_chooser.py, plus the editor's document choosers (a
 # DocumentChooserBlock, a ForeignKey to a document, the rich text editor's document tool). Wagtail's test classes are the
-# testsets, their test methods comments. Left out, each noted where it would be (as for images): usage counts and the
-# usage view (the ReferenceIndex), protected references, bulk actions, custom document models, the UploadedFile flow of
-# the multiple uploader, exact query counts, AdminURLFinder and draftail.js.
+# testsets, their test methods comments. Left out, each noted where it would be (as for images): bulk actions, custom
+# document models, the UploadedFile flow of the multiple uploader, exact query counts and draftail.js.
 # julia --project=test lib/JuangoCMS/test/cms_documents_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -262,7 +261,41 @@ doc_breadcrumbs(r) = [(b["url"], b["title"]) for b in r.context["breadcrumbs"]]
         @test occursin("?p=1&amp;tag=even", text(r)) || occursin("?tag=even&amp;p=1", text(r))
         @test occursin("?p=3&amp;tag=even", text(r)) || occursin("?tag=even&amp;p=3", text(r))
     end
-    # test_usage_count_column, test_order_by_usage_count, test_filter_by_usage_count: no usage counts (ReferenceIndex)
+    doc_admin_block() do
+        # test_usage_count_column
+        c, _ = doc_login()
+        used = create(Document; title = "Used document")
+        unused = create(Document; title = "Unused document")
+        ri_capture(() -> create(CT.VariousOnDeleteModel; protected_document = used))
+        soup = doc_soup(doc_index(c))
+        link = doc_select_one(soup, "a[href=\"$(doc_url("documents_usage"; document_id = used.id))\"]")
+        @test link !== nothing && doc_text(link) == "Used 1 time"
+        link = doc_select_one(soup, "a[href=\"$(doc_url("documents_usage"; document_id = unused.id))\"]")
+        @test link !== nothing && doc_text(link) == "Used 0 times"
+    end
+    doc_admin_block() do
+        # test_order_by_usage_count (without its query count)
+        c, _ = doc_login()
+        doc1 = create(Document; title = "Used twice document")
+        doc2 = create(Document; title = "Used once document")
+        ri_capture() do
+            create(CT.VariousOnDeleteModel; protected_document = doc1)
+            create(CT.VariousOnDeleteModel; protected_document = doc1)
+            create(CT.VariousOnDeleteModel; protected_document = doc2)
+        end
+        for (ordering, expected) in ["usage_count" => [doc2, doc1], "-usage_count" => [doc1, doc2]]
+            r = doc_index(c, Dict("ordering" => ordering))
+            @test r.status == 200 && (ordering, collect(r.context["page_obj"].object_list)) == (ordering, expected)
+        end
+        # test_filter_by_usage_count
+        doc3 = create(Document; title = "Unused document")
+        r = doc_index(c, Dict("usage_count_min" => "1"))
+        @test r.status == 200 && Set(r.context["page_obj"].object_list) == Set([doc1, doc2])
+        r = doc_index(c, Dict("usage_count_min" => "1", "usage_count_max" => "1"))
+        @test r.status == 200 && collect(r.context["page_obj"].object_list) == [doc2]
+        r = doc_index(c, Dict("usage_count_max" => "0"))
+        @test r.status == 200 && collect(r.context["page_obj"].object_list) == [doc3]
+    end
     # test_bulk_action_rendered: no bulk actions
 end
 
@@ -319,7 +352,19 @@ end
             @test collect(r.context["page_obj"].object_list) == expected
             @test r.context["ordering"] == ordering
         end
-        # test_order_by_usage_count_disabled_when_searching: no usage counts
+    end
+    doc_admin_block() do
+        # test_order_by_usage_count_disabled_when_searching
+        c, _ = doc_login()
+        doc1 = create(Document; title = "Used twice document")
+        doc2 = create(Document; title = "Used once document")
+        create(CT.VariousOnDeleteModel; protected_document = doc1)
+        create(CT.VariousOnDeleteModel; protected_document = doc1)
+        create(CT.VariousOnDeleteModel; protected_document = doc2)
+        r = doc_index(c, Dict("q" => "used", "ordering" => "-usage_count"))
+        @test r.status == 200 && collect(r.context["page_obj"].object_list) == [doc2, doc1]     # (by title)
+        ths = doc_select(doc_soup(r), "table th")
+        @test !isempty(ths) && doc_text(ths[end]) == "Usage" && doc_select_one(ths[end], "a") === nothing
     end
 end
 
@@ -450,13 +495,16 @@ end
         @test r.status == 200 && "cms/admin/documents/edit.html" in r.templates
         @test occursin("enctype=\"multipart/form-data\"", text(r))
         @test doc_breadcrumbs(r) == [(doc_url("documents_index"), "Documents"), ("", "Test document")]
-        @test occursin("/admin/documents/edit/$(document.id)/", edit)          # (AdminURLFinder: not ported)
+        @test get_edit_url(AdminURLFinder(user), document) == "/admin/documents/edit/$(document.id)/"
         # test_post
         r = post(c, edit, Dict("title" => "Test document changed!", "file" => doc_test_file()))
         @test doc_redirects(r, doc_url("documents_index"))
         @test get(objects(Document); id = document.id).title == "Test document changed!"
         @test "Document 'Test document changed!' updated" in cms_messages(c, r)
-        # test_usage_link: no usage counts
+        # test_usage_link
+        r = get(c, edit)
+        @test r.status == 200 && "cms/admin/documents/edit.html" in r.templates
+        @test occursin(doc_url("documents_usage"; document_id = document.id), text(r)) && occursin("Used 0 times", text(r))
         # test_get_with_limited_permissions, test_post_with_limited_permissions
         doc_demote!(user)
         @test get(c, edit).status == 302
@@ -539,8 +587,10 @@ end
         @test !occursin("One or more references to this document prevent it from being deleted.", text(r))
         @test occursin("Yes, delete", text(r)) && occursin("No, don't delete", text(r))
         @test occursin("<form action=\"$delete_url\" method=\"POST\">", text(r))
-        # test_usage_link, test_delete_get_with_protected_reference, test_delete_post_with_protected_reference: no
-        # reference index
+        @test "cms/admin/shared/usage_summary.html" in r.templates
+        # test_usage_link
+        @test occursin(doc_url("documents_usage"; document_id = document.id), text(r))
+        @test occursin("This document is referenced 0 times", text(r))
         # test_delete (the message isn't escaped in Juango's messages: Wagtail's admin messages are HTML)
         r = post(c, delete_url; follow = true)
         @test "cms/admin/documents/index.html" in r.templates
@@ -774,7 +824,79 @@ end
     end
 end
 
-# TestUsageCount, TestGetUsage: no usage counts (ReferenceIndex)
+@testset "TestDocumentDeleteView (protected references)" begin
+    doc_admin_block() do
+        c, user = doc_login()
+        document = create(Document; title = "Test document")
+        delete_url = doc_url("documents_delete"; document_id = document.id)
+        ri_capture(() -> create(CT.VariousOnDeleteModel; protected_document = document))
+        # test_delete_get_with_protected_reference
+        r = get(c, delete_url)
+        @test r.status == 200 && "cms/admin/shared/usage_summary.html" in r.templates
+        @test occursin(doc_url("documents_usage"; document_id = document.id) * "?describe_on_delete=1", text(r))
+        @test occursin("One or more references to this document prevent it from being deleted.", text(r))
+        @test !occursin("Yes, delete", text(r)) && !occursin("No, don't delete", text(r))
+        @test !occursin("<form action=\"$delete_url\" method=\"POST\">", text(r))
+        # test_delete_post_with_protected_reference
+        @test doc_redirects(post(c, delete_url), doc_url("home"))
+        @test exists(filter(objects(Document); id = document.id))
+    end
+end
+
+# (TestUsageCount and TestGetUsage use Wagtail's fixture, whose document 1 "test document" is made here)
+"The fixture's Christmas event page with a related link to `doc` (saved in ri_capture, so the reference index has it)."
+doc_link_christmas(doc) = ri_capture(() -> save!(CT.EventPageRelatedLink(; page = get(objects(CT.EventPage); title = "Christmas"),
+                                                                         link_document = doc, title = "")))
+
+@testset "TestUsageCount" begin
+    cms_block() do
+        c = Client(); cms_login(c)
+        doc = create(Document; title = "test document")
+        # test_unused_document_usage_count, test_usage_count_zero_appears
+        @test count(get_grouped_references_to(doc)) == 0
+        @test occursin("Used 0 times", text(get(c, doc_url("documents_edit"; document_id = doc.id))))
+        # test_used_document_usage_count, test_usage_count_appears
+        doc_link_christmas(doc)
+        @test count(get_grouped_references_to(doc)) == 1
+        @test occursin("Used 1 time", text(get(c, doc_url("documents_edit"; document_id = doc.id))))
+    end
+end
+
+@testset "TestGetUsage" begin
+    cms_block() do
+        c = Client(); cms_login(c)
+        doc = create(Document; title = "test document")
+        usage_url = doc_url("documents_usage"; document_id = doc.id)
+        # test_unused_document_get_usage
+        @test isempty(collect(get_grouped_references_to(doc)))
+        # test_usage_page_no_usage
+        @test !occursin("<table class=\"listing\">", text(get(c, usage_url)))
+        # test_used_document_get_usage
+        doc_link_christmas(doc)
+        usage = get_grouped_references_to(doc)
+        @test usage[1] isa Tuple && usage[1][1] isa Page && usage[1][2] isa Vector && usage[1][2][1] isa ReferenceIndex
+        # test_usage_page
+        r = get(c, usage_url)
+        @test occursin("Christmas", text(r)) && occursin("<table class=\"listing\">", text(r)) && occursin("<td>Event page</td>", text(r))
+        @test doc_breadcrumbs(r) == [(doc_url("documents_index"), "Documents"), (doc_url("documents_edit"; document_id = doc.id), "test document"),
+                                     ("", "Usage")]
+        @test r.context["breadcrumbs"][end]["sublabel"] == "test document"
+        @test occursin("<span class=\"w-breadcrumbs__sublabel\">test document</span>", text(r))
+        # test_usage_page_with_only_change_permission
+        root = get(objects(Collection); depth = 1)
+        try
+            changers = doc_admin_group("Document changers"; collection_perms = ((root, "change_document"),))
+            r = get(doc_admin_client(doc_admin_user("changeonly"; groups = (changers,), perms = ("access_admin",))), usage_url)
+            @test r.status == 200
+            @test !occursin("Christmas", text(r)) && occursin("(Private page)", text(r)) && occursin("<td>Event page</td>", text(r))
+            # test_usage_page_without_change_permission
+            adders = doc_admin_group("Document adders"; collection_perms = ((root, "add_document"),))
+            @test get(doc_admin_client(doc_admin_user("addonly"; groups = (adders,), perms = ("access_admin",))), usage_url).status == 302
+        finally
+            delete!(filter(objects(Juango.User); username__startswith = "doca-"))
+        end
+    end
+end
 
 @testset "TestEditOnlyPermissions" begin
     doc_admin_block() do

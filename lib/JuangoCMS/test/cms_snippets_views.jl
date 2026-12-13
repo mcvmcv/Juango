@@ -1,9 +1,8 @@
 # Snippets: the create, edit, copy, delete and bulk delete views (src/admin/viewsets.jl, snippets.jl), with Wagtail's
 # own tests ported: wagtail/snippets/tests/test_create_view.py, test_edit_view.py, test_copy_view.py,
 # test_delete_view.py and test_bulk_actions/test_bulk_delete.py. Wagtail's test classes are the testsets, their test
-# methods comments. Left out, each noted where it would be: the reference index (no usage counts or protected-reference
-# checks before deleting), Wagtail's markup (Stimulus controllers, side panels, dialogs), autosave (`_w_hydrate_create_view`, outdated and overwritten revisions over JSON), tags, locales (in cms_translations_snippets.jl),
-# the action menu hooks, and AdminURLFinder. JuangoCMS has no freeze_time: timestamps are checked to fall in the request.
+# methods comments. Left out, each noted where it would be: Wagtail's markup (Stimulus controllers, side panels, dialogs), autosave (`_w_hydrate_create_view`, outdated and overwritten revisions over JSON), tags, locales (in cms_translations_snippets.jl),
+# the action menu hooks. (test_usage.py is in cms_references.jl.) JuangoCMS has no freeze_time: timestamps are checked to fall in the request.
 # julia --project=test lib/JuangoCMS/test/cms_snippets_views.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))
@@ -238,7 +237,14 @@ end
             r = get(c, sn_rev("wagtailsnippets_snippetstests_standardsnippetwithcustomprimarykey:delete"; pk = sn_quote(s)))
             @test r.status == 200 && "cms/admin/generic/confirm_delete.html" in r.templates
         end
-        # (test_usage_link: no reference index)
+        # test_usage_link
+        for s in (a, b)
+            r = get(c, sn_rev("wagtailsnippets_snippetstests_standardsnippetwithcustomprimarykey:delete"; pk = sn_quote(s)))
+            @test r.status == 200 && "cms/admin/generic/confirm_delete.html" in r.templates
+            @test occursin("This standard snippet with custom primary key is referenced 0 times", sn_html(r))
+            @test occursin(sn_rev("wagtailsnippets_snippetstests_standardsnippetwithcustomprimarykey:usage"; pk = sn_quote(s)) *
+                           "?describe_on_delete=1", sn_html(r))
+        end
         # test_edit
         r = post(c, sn_url(T, "edit", a), Dict("text" => "Edited snippet", "snippet_id" => "snippet_id_edited"))
         @test sn_redirects(r, list)
@@ -265,6 +271,7 @@ end
         @test r.status == 200 && "cms/admin/snippets/edit.html" in r.templates
         @test !occursin("role=\"tablist\"", sn_html(r))
         @test occursin(sn_url(CT.Advert, "delete", snippet), sn_html(r))
+        @test get_edit_url(AdminURLFinder(u), snippet) == "/admin/snippets/cmstests/advert/edit/$(snippet.pk)/"
         # test_non_existent_model
         @test get(c, "/admin/snippets/cmstests/foo/edit/$(sn_quote(snippet))/").status == 404
         # test_nonexistent_id
@@ -325,6 +332,7 @@ end
         u = sn_demote!(u)
         @test get(c, edit).status == 302
         @test post(c, edit, Dict("text" => "test text", "url" => "http://www.example.com/")).status == 302
+        @test get_edit_url(AdminURLFinder(u), snippet) === nothing
     end
 end
 
@@ -631,8 +639,13 @@ end
         r = get(c, delete_url)
         @test r.status == 200 && occursin("Yes, delete", sn_html(r)) && occursin(delete_url, sn_html(r))
         @test "cms/admin/generic/confirm_delete.html" in r.templates
-        # (test_delete_get_with_i18n_enabled: in cms_translations_snippets.jl. test_delete_get_with_protected_reference,
-        # test_delete_post_with_protected_reference, test_usage_link: no reference index)
+        # (test_delete_get_with_i18n_enabled: in cms_translations_snippets.jl)
+        # test_usage_link (its rebuild_references_index: the fixture's two advert placements)
+        call_command("rebuild_references_index"; stdout = IOBuffer())
+        r = get(c, delete_url)
+        @test r.status == 200 && "cms/admin/generic/confirm_delete.html" in r.templates
+        @test occursin("This advert is referenced 2 times", sn_html(r))
+        @test occursin(sn_url(CT.Advert, "usage", snippet) * "?describe_on_delete=1", sn_html(r))
         # test_before_delete_snippet_hook_get
         advert = create(CT.Advert; url = "http://www.example.com/", text = "Test hook")
         hook = (req, instances) -> (@test(req isa Juango.Request); @test(map(string, collect(instances)) == ["Test hook"]); HttpResponse("Overridden!"))
@@ -648,6 +661,23 @@ end
         r = post(c, delete_url)
         @test sn_redirects(r, sn_rev("wagtailsnippets_tests_advert:list"))
         @test count(filter(objects(CT.Advert); text = "test_advert")) == 0
+    end
+    sn_block(; fixture = true) do
+        c, u = sn_login()
+        snippet = get(objects(CT.Advert); pk = 1)
+        delete_url = sn_url(CT.Advert, "delete", snippet)
+        ri_capture(() -> create(CT.VariousOnDeleteModel; text = "Undeletable", on_delete_protect = snippet))
+        # test_delete_get_with_protected_reference
+        r = get(c, delete_url)
+        @test r.status == 200
+        @test occursin("This advert is referenced 1 time.", sn_html(r))
+        @test occursin("One or more references to this advert prevent it from being deleted.", sn_html(r))
+        @test occursin(sn_url(CT.Advert, "usage", snippet) * "?describe_on_delete=1", sn_html(r))
+        @test !occursin("Yes, delete", sn_html(r)) && !occursin(delete_url, sn_html(r))
+        # test_delete_post_with_protected_reference
+        r = post(c, delete_url)
+        @test sn_redirects(r, sn_rev("home"))
+        @test exists(filter(objects(CT.Advert); pk = snippet.pk))
     end
     sn_block(; fixture = true) do
         c, u = sn_login()
@@ -673,9 +703,11 @@ end
         @test r.status == 200 && "cms/admin/snippets/bulk_actions/confirm_bulk_delete.html" in r.templates
         @test r.context["header_icon"] == "cog"
         @test count("icon icon-cog", sn_html(r)) == 1
-        # test_get_single_delete (no usage counts: no reference index)
+        # test_get_single_delete
         r = get(c, get_url(snippets[1:1]))
         @test r.status == 200 && occursin("<title>Delete full-featured snippet - Title-1 - JuangoCMS</title>", sn_html(r))
+        @test occursin(sn_url(ST.FullFeaturedSnippet, "usage", snippets[1]), sn_html(r))
+        @test occursin("This full-featured snippet is referenced 0 times.", sn_html(r))
         # test_delete_with_limited_permissions
         u = sn_demote!(u)
         r = get(c, get_url())
@@ -710,5 +742,30 @@ end
         r = with_hook(() -> post(c, url), "after_delete_snippet", hook)
         @test r.status == 200 && sn_html(r) == "Overridden!"
         @test !any(s -> exists(filter(objects(ST.FullFeaturedSnippet); pk = s.pk)), snippets)
+    end
+end
+
+@testset "TestProtectedBulkDeleteView" begin
+    sn_block(; fixture = true) do          # (the dashboard the denied POST goes to needs the pages)
+        c, _ = sn_login()
+        snippets = [create(CT.Advert; text = "Title-$i") for i in 1:5]
+        list = sn_rev("wagtailsnippets_tests_advert:list")
+        url = JuangoCMS.admin_url("wagtail_bulk_action"; app_label = "cmstests", model_name = "advert", action = "delete") * "?" *
+              Juango.urlencode(vcat(["next" => list], ["id" => string(s.pk) for s in snippets]))
+        protected = snippets[1]
+        ri_capture(() -> create(CT.VariousOnDeleteModel; text = "Undeletable", on_delete_protect = protected))
+        # test_delete_get_with_protected_reference
+        r = get(c, url)
+        @test r.status == 200
+        usage_href = sn_url(CT.Advert, "usage", protected) * "?describe_on_delete=1"
+        @test occursin("<a href=\"$usage_href\">This advert is referenced 1 time.</a>", sn_html(r))
+        @test occursin("One or more references to this advert prevent it from being deleted.", sn_html(r))
+        @test !occursin("Yes, delete", sn_html(r))           # (no submit button in the form)
+        @test occursin("<a class=\"button button-secondary\" href=\"$list\">Go back</a>", sn_html(r))
+        # test_delete_post_with_protected_reference
+        r = post(c, url)
+        @test sn_redirects(r, sn_rev("home"))
+        @test "Sorry, you do not have permission to access this area." in cms_messages(c, r)
+        @test exists(filter(objects(CT.Advert); pk = protected.pk))
     end
 end

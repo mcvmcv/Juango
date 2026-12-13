@@ -4,7 +4,7 @@
 # test_import_forms.py, test_import_utils.py and test_tmp_storages.py. Wagtail's test classes are the testsets, their
 # test methods comments. Left out, each noted where it would be: the frontend cache (PURGED_URLS),
 # exact query counts (Juango's session and user queries aren't Django's: the export is checked to make the same number
-# of queries however many redirects it has), the AdminURLFinder and breadcrumbs markup (the breadcrumbs are checked in
+# of queries however many redirects it has) and breadcrumbs markup (the breadcrumbs are checked in
 # the context).
 # julia --project=test lib/JuangoCMS/test/cms_redirects_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -184,9 +184,10 @@ end
         redirect = create(RdRedirect; old_path = "/test", redirect_link = "http://www.test.com/")
         c, user = rd_login()
         edit = rd_url("edit"; redirect_id = redirect.id)
-        # test_simple (Wagtail's AdminURLFinder: the edit URL is the one reversed here)
+        # test_simple
         r = get(c, edit)
         @test r.status == 200
+        @test get_edit_url(AdminURLFinder(user), redirect) == "/admin/redirects/$(redirect.id)/"
         @test "cms/admin/redirects/edit.html" in r.templates
         @test r.context["breadcrumbs"] == Any[Dict("url" => rd_url("index"), "title" => "Redirects"), Dict("url" => "", "title" => "/test")]
         @test edit == "/admin/redirects/$(redirect.id)/"

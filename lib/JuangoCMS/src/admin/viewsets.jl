@@ -108,6 +108,7 @@ function register_viewset!(vs::ModelViewSet)
         empty!(Juango.NAMESPACE_CACHE)
     end
     vs.add_to_admin_menu && register_hook!(ViewSetMenuItem(vs), "register_admin_menu_item"; order = vs.menu_order)
+    register_reference_index_model!(vs.model)         # (Wagtail's add_to_reference_index: reference_index.jl)
     vs
 end
 
@@ -804,7 +805,9 @@ function viewset_delete_view(vs::ModelViewSet, req::Request; pk)
     require_vs_permission(vs, req, "delete")
     r = run_vs_hook(vs, "before_delete", req, Any[obj])
     r === nothing || return r
+    usage = usage_summary(obj, viewset_url(vs, "usage", obj))     # (usage.jl: a protected reference refuses the delete)
     if req.method == "POST"
+        usage.is_protected && throw(Juango.PermissionDenied())
         name = (; model_name = viewset_title_name(vs), object = latest_str(obj))
         atomic() do
             log_action(obj, "wagtail.delete"; user = req.user, deleted = true)     # (before: while it exists)
@@ -818,7 +821,19 @@ function viewset_delete_view(vs::ModelViewSet, req::Request; pk)
     render_admin(req, "generic/confirm_delete.html", fmt("Delete %(model_name)s", (; model_name = viewset_model_name(vs)));
                  model = vs.model, object = obj, object_title = latest_str(obj), model_name = viewset_model_name(vs), header_icon = vs.icon,
                  action_url = viewset_url(vs, "delete", obj), next = next_url(req), cancel_url = viewset_url(vs, "edit", obj),
-                 breadcrumbs = viewset_breadcrumbs(vs, latest_str(obj)))
+                 breadcrumbs = viewset_breadcrumbs(vs, latest_str(obj)), usage...)
+end
+
+"An object's usage (Wagtail's ModelViewSet usage view, the snippets' with the latest draft's title): for users who may change the model."
+function viewset_usage_view(vs::ModelViewSet, req::Request; pk)
+    obj = viewset_object(vs, req, pk)
+    require_vs_permission(vs, req, "change")
+    title = latest_str(obj)
+    bs = viewset_breadcrumbs(vs, title)
+    bs[end]["url"] = viewset_url(vs, "edit", obj)
+    push!(bs, Dict{String,Any}("url" => "", "title" => gettext("Usage"), "sublabel" => title))
+    render_usage_view(req, obj; usage_url = viewset_url(vs, "usage", obj), title = title, header_icon = vs.icon,
+                      edit_url = viewset_url(vs, "edit", obj), breadcrumbs = bs)
 end
 
 "The inspect view's fields (Wagtail's `inspect_view_fields`): the viewset's, else every field but the key and the excluded ones."
@@ -991,6 +1006,7 @@ function viewset_patterns(vs::ModelViewSet)
         Juango.path("delete/<str:pk>/", v(viewset_delete_view); name = "delete"),
         Juango.path("copy/<str:pk>/", v(viewset_copy_view); name = "copy"),
         Juango.path("inspect/<str:pk>/", v(viewset_inspect_view); name = "inspect"),
+        Juango.path("usage/<str:pk>/", v(viewset_usage_view); name = "usage"),
     ]
     T = vs.model
     if previewable_model(T)

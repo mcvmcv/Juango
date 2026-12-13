@@ -1,8 +1,8 @@
 {% if rows %}
-{% if layout == "list" %}<table class="listing"><thead><tr><th>Preview</th><th>Title</th><th>Collection</th><th>Created</th></tr></thead><tbody>
+{% if layout == "list" %}<table class="listing"><thead><tr><th>Preview</th><th>Title</th><th>Collection</th><th>Created</th><th>Usage</th></tr></thead><tbody>
 {% for r in rows %}<tr><td class="image-preview"><img src="{{ r.preview.url }}" width="{{ r.preview.width }}" height="{{ r.preview.height }}" alt=""></td>
 <td class="title title-with-filename"><div class="title-wrapper"><a class="image-choice" href="{{ r.chosen_url }}">{{ r.title }}</a></div><div class="filename-wrapper">{{ r.filename }}</div></td>
-<td>{{ r.collection }}</td><td>{{ r.created }}</td></tr>{% endfor %}</tbody></table>
+<td>{{ r.collection }}</td><td>{{ r.created }}</td><td>Used {{ r.usage_count }} time{{ r.usage_count|pluralize }}</td></tr>{% endfor %}</tbody></table>
 {% else %}<ul class="listing horiz images chooser">{% for r in rows %}
   <li><a class="image-choice" href="{{ r.chosen_url }}" title="{{ r.title }}"><img src="{{ r.preview.url }}" width="{{ r.preview.width }}" height="{{ r.preview.height }}" alt=""><h3>{{ r.title }}</h3></a></li>{% endfor %}
 </ul>{% endif %}

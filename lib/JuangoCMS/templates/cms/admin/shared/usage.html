@@ -1,0 +1,26 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if edit_url %}<div class="header-buttons"><a class="button button-secondary w-header-button" href="{{ edit_url }}">Edit</a></div>{% endif %}
+{% if rows %}
+<table class="listing">
+  <thead><tr><th>Name</th><th>Type</th><th>{% if describe_on_delete %}If you confirm deletion{% else %}Field{% endif %}</th></tr></thead>
+  <tbody>{% for row in rows %}
+    <tr>
+      <td class="title"><div class="title-wrapper">{% if row.edit_url %}<a href="{{ row.edit_url }}" title="{{ row.edit_link_title }}">{{ row.label }}</a>{% else %}{{ row.label }}{% endif %}</div></td>
+      <td>{{ row.type }}</td>
+      <td><ul>{% for reference in row.references %}
+        <li>{% if row.edit_url %}<a href="{{ row.edit_url }}#:w:contentpath={{ reference.content_path }}">{% endif %}{{ reference.describe_source_field }}{% if row.edit_url %}</a>{% endif %}{% if describe_on_delete %}: {{ reference.describe_on_delete }}{% endif %}</li>{% endfor %}
+      </ul></td>
+    </tr>{% endfor %}
+  </tbody>
+</table>
+{% if page_obj.has_other_pages %}<nav class="pagination" aria-label="Pagination">
+  {% if prev_url %}<a href="{{ prev_url }}">Previous</a>{% endif %}
+  <span>Page {{ page_obj.number }} of {{ paginator.num_pages }}</span>
+  {% for l in page_links %}<a href="{{ l.url }}"{% if l.current %} aria-current="page"{% endif %}>{{ l.number }}</a> {% endfor %}
+  {% if next_page_url %}<a href="{{ next_page_url }}">Next</a>{% endif %}
+</nav>{% endif %}
+{% else %}
+<p>There are no results.</p>
+{% endif %}
+{% endblock %}

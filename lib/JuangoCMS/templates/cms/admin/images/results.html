@@ -1,13 +1,14 @@
 {% if images %}
 {% if layout == "list" %}
 <table class="listing">
-  <thead><tr><th>Preview</th><th>Title</th><th>Collection</th><th>Created</th></tr></thead>
+  <thead><tr><th>Preview</th><th>Title</th><th>Collection</th><th>Created</th><th>Usage</th></tr></thead>
   <tbody>{% for r in images %}
   <tr>
     <td class="image-preview"><img src="{{ r.preview.url }}" width="{{ r.preview.width }}" height="{{ r.preview.height }}" alt=""></td>
     <td class="title title-with-filename"><div class="title-wrapper"><a href="{{ r.edit_url }}">{{ r.title }}</a></div><div class="filename-wrapper">{{ r.filename }}</div></td>
     <td>{{ r.collection }}</td>
     <td>{{ r.created_at|date:"Y-m-d H:i" }}</td>
+    <td><a href="{{ r.usage_url }}">Used {{ r.usage_count }} time{{ r.usage_count|pluralize }}</a></td>
   </tr>{% endfor %}</tbody>
 </table>
 {% else %}

@@ -3,6 +3,19 @@
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoCMS
 using Dates
+# (saving doesn't update the reference index unless a test asks, as in Wagtail's TestCase, where on-commit callbacks only
+# run in captureOnCommitCallbacks(execute=True), as ri_capture: see cms_references.jl)
+JuangoCMS.REFERENCE_INDEX_UPDATE_ON_SAVE[] = false
+"Wagtail's `captureOnCommitCallbacks(execute=True)`: saves in `f` update the reference index, when it ends."
+function ri_capture(f)
+    old = JuangoCMS.REFERENCE_INDEX_UPDATE_ON_SAVE[]
+    JuangoCMS.REFERENCE_INDEX_UPDATE_ON_SAVE[] = true
+    try
+        atomic(f)
+    finally
+        JuangoCMS.REFERENCE_INDEX_UPDATE_ON_SAVE[] = old
+    end
+end
 
 # --- Wagtail's test page types (wagtail/test/testapp/models.py) -----------------------------------------------
 
@@ -33,11 +46,12 @@ Base.show(io::IO, c::EventCategory) = print(io, c.name)
     Meta(app_label = "cmstests", table = "cmstests_eventpage", template = "tests/event_page.html",
          password_required_template = "tests/event_page_password_required.html")
 end
-# (Wagtail's LinkFields and CarouselItem, without link_document: JuangoCMS has no documents)
+# (Wagtail's LinkFields and CarouselItem; link_document isn't in the panels)
 @model struct EventPageCarouselItem <: Orderable
     page = ParentalKey(EventPage; related_name = :carousel_items, on_delete = :CASCADE)
     link_external = URLField(blank = true, verbose_name = "External link")
     link_page = ForeignKey(Page; null = true, blank = true, related_name = "+", on_delete = :CASCADE)
+    link_document = ForeignKey(Document; null = true, blank = true, related_name = "+", on_delete = :CASCADE)
     image = ForeignKey(Image; null = true, blank = true, on_delete = :SET_NULL, related_name = "+")
     embed_url = URLField(blank = true, verbose_name = "Embed URL")
     caption = CharField(max_length = 255, blank = true)
@@ -47,6 +61,7 @@ end
     page = ParentalKey(EventPage; related_name = :related_links, on_delete = :CASCADE)
     link_external = URLField(blank = true, verbose_name = "External link")
     link_page = ForeignKey(Page; null = true, blank = true, related_name = "+", on_delete = :CASCADE)
+    link_document = ForeignKey(Document; null = true, blank = true, related_name = "+", on_delete = :CASCADE)
     title = CharField(max_length = 255, help_text = "Link title")
     Meta(app_label = "cmstests", table = "cmstests_eventpagerelatedlink")
 end
@@ -54,17 +69,19 @@ end
     page = ParentalKey(EventPage; related_name = :speakers, on_delete = :CASCADE)
     link_external = URLField(blank = true, verbose_name = "External link")
     link_page = ForeignKey(Page; null = true, blank = true, related_name = "+", on_delete = :CASCADE)
+    link_document = ForeignKey(Document; null = true, blank = true, related_name = "+", on_delete = :CASCADE)
     first_name = CharField(max_length = 255, blank = true, verbose_name = "Name")
     last_name = CharField(max_length = 255, blank = true, verbose_name = "Surname")
     image = ForeignKey(Image; null = true, blank = true, on_delete = :SET_NULL, related_name = "+")
     Meta(app_label = "cmstests", table = "cmstests_eventpagespeaker")
 end
 name_display(s::EventPageSpeaker) = s.first_name * " " * s.last_name
-# (without its `certificate`, a document: JuangoCMS has no documents)
+# (its `certificate` isn't in the panels)
 @model struct EventPageSpeakerAward <: Orderable
     speaker = ParentalKey(EventPageSpeaker; related_name = :awards, on_delete = :CASCADE)
     name = CharField(max_length = 255, verbose_name = "Award name")
     date_awarded = DateField(null = true, blank = true)
+    certificate = ForeignKey(Document; on_delete = :SET_NULL, null = true, blank = true, related_name = :event_speaker_awards)
     Meta(app_label = "cmstests", table = "cmstests_eventpagespeakeraward")
 end
 const LINK_PANELS = [FieldPanel(:link_external), FieldPanel(:link_page)]
@@ -204,6 +221,33 @@ Base.show(io::IO, a::Advert) = print(io, a.text)
     colour = CharField(max_length = 255)
     Meta(app_label = "cmstests", table = "cmstests_advertplacement")
 end
+cms_default_advert() = first(objects(Advert))
+# (Wagtail's VariousOnDeleteModel, for the reference index and protected deletes; without its cascading_toy)
+@model struct VariousOnDeleteModel
+    text = TextField()
+    on_delete_cascade = ForeignKey(Advert; on_delete = :CASCADE, null = true, blank = true, related_name = "+")
+    on_delete_protect = ForeignKey(Advert; on_delete = :PROTECT, null = true, blank = true, related_name = "+")
+    on_delete_restrict = ForeignKey(Advert; on_delete = :RESTRICT, null = true, blank = true, related_name = "+")
+    on_delete_set_null = ForeignKey(Advert; on_delete = :SET_NULL, null = true, blank = true, related_name = "+")
+    on_delete_set_default = ForeignKey(Advert; on_delete = :SET_DEFAULT, null = true, blank = true, default = cms_default_advert, related_name = "+")
+    on_delete_set = ForeignKey(Advert; on_delete = Juango.SET(cms_default_advert), null = true, blank = true, related_name = "+")
+    on_delete_do_nothing = ForeignKey(Advert; on_delete = :DO_NOTHING, null = true, blank = true, related_name = "+")
+    protected_image = ForeignKey(Image; on_delete = :PROTECT, null = true, blank = true, related_name = "+")
+    protected_document = ForeignKey(Document; on_delete = :PROTECT, null = true, blank = true, related_name = "+")
+    protected_page = ForeignKey(Page; on_delete = :PROTECT, null = true, blank = true, related_name = "+")
+    protected_user = ForeignKey(:__user_model__; on_delete = :PROTECT, null = true, blank = true, related_name = "+")
+    content_type = ForeignKey(Juango.ContentType; on_delete = :CASCADE, null = true, blank = true)
+    object_id = UUIDField(null = true, blank = true)
+    content_object = GenericForeignKey(:content_type, :object_id)
+    stream_field = StreamField([
+        :advertisement_content => StreamBlock([
+            :captioned_advert => StructBlock([:advert => SnippetChooserBlock(Advert), :caption => CharBlock()]),
+            :rich_text => RichTextBlock()]),
+        :image => ImageChooserBlock(),
+        :document => DocumentChooserBlock()]; blank = true)
+    rich_text = RichTextField(blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_variousondeletemodel")
+end
 end # module CmsTests
 
 const CT = CmsTests
@@ -213,7 +257,7 @@ const CMS_TYPES = [CT.SimplePage, CT.EventPage, CT.SingleEventPage, CT.EventInde
                    CT.SingletonPageViaMaxCount, CT.SimpleParentPage, CT.SimpleChildPage, CT.MTIBasePage, CT.MTIChildPage]
 "The test models that aren't pages: categories, child objects and adverts (made with the page types' tables)."
 const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.EventPageRelatedLink, CT.EventPageSpeaker,
-                             CT.EventPageSpeakerAward, Juango.through(CT.EventPage, :categories), CT.Advert, CT.AdvertPlacement,
+                             CT.EventPageSpeakerAward, Juango.through(CT.EventPage, :categories), CT.Advert, CT.AdvertPlacement, CT.VariousOnDeleteModel,
                              CT.FormField, CT.FormFieldWithCustomSubmission, CT.CustomFormPageSubmission]
 # --- the migrations: the cms tables, the root and home pages and the default site (Wagtail's 0002_initial_data) -----
 
@@ -229,6 +273,7 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_pageviewrestriction", "cms_pageviewrestriction_groups",
                                                                  "cms_collectionviewrestriction", "cms_collectionviewrestriction_groups"])
         @test Juango.table_exists(Juango.backend(), "cms_pagelogentry") && Juango.table_exists(Juango.backend(), "cms_modellogentry")
+        @test Juango.table_exists(Juango.backend(), "cms_referenceindex")
         # (the workflows' tables, and the default workflow on the root, with the Moderators group if it wasn't there)
         @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_workflow", "cms_task", "cms_groupapprovaltask", "cms_workflowtask",
                                                                  "cms_workflowpage", "cms_workflowcontenttype", "cms_workflowstate", "cms_taskstate"])
@@ -263,7 +308,7 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test !Juango.table_exists(Juango.backend(), "cms_groupcollectionpermission")
         @test !Juango.table_exists(Juango.backend(), "cms_document")
         @test !Juango.table_exists(Juango.backend(), "cms_pageviewrestriction") && !Juango.table_exists(Juango.backend(), "cms_collectionviewrestriction")
-        @test !Juango.table_exists(Juango.backend(), "cms_locale")
+        @test !Juango.table_exists(Juango.backend(), "cms_locale") && !Juango.table_exists(Juango.backend(), "cms_referenceindex")
         @test !Juango.table_exists(Juango.backend(), "cms_pagelogentry") && !Juango.table_exists(Juango.backend(), "cms_modellogentry")
         @test !Juango.table_exists(Juango.backend(), "cms_workflow") && !Juango.table_exists(Juango.backend(), "cms_taskstate")
         # (the migration's group, which its reversal keeps: in SQL, its relations' tables are gone)
@@ -276,7 +321,7 @@ redirect_stdout(devnull) do
     ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Document, Revision, Locale, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission,
              PageViewRestriction, Juango.through(PageViewRestriction, :groups), CollectionViewRestriction,
              Juango.through(CollectionViewRestriction, :groups), ModelLogEntry, PageLogEntry, Workflow, CMSTask, GroupApprovalTask, Juango.through(GroupApprovalTask, :groups), WorkflowTask,
-             WorkflowPage, WorkflowContentType, WorkflowState, TaskState, CMS_TYPES..., CMS_CHILD_MODELS...]
+             WorkflowPage, WorkflowContentType, WorkflowState, TaskState, ReferenceIndex, CMS_TYPES..., CMS_CHILD_MODELS...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 # (the tables were made from the models: the cms migrations are recorded as applied, so a later migrate() in this
@@ -290,6 +335,9 @@ end
 # (the page permissions and the editor's: Page's Meta permissions, which the fixture's groups have)
 Juango.update_permissions!(Any[Page, Image, Collection, Rendition, GroupPagePermission, GroupCollectionPermission, Document, Locale,
                                 PageViewRestriction, CollectionViewRestriction])
+
+# (Wagtail's tests register VariousOnDeleteModel as a snippet, which indexes it: here only indexed)
+register_reference_index_model!(CT.VariousOnDeleteModel)
 
 const CMS_URLCONF = Any[Juango.path("admin/", cms_admin_urls()), image_serve_urls()..., document_serve_urls()..., cms_urls()...]
 const CMS_MEDIA = mktempdir()

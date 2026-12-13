@@ -1,11 +1,12 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
 {% if header_icon %}<svg class="icon icon-{{ header_icon }}" aria-hidden="true"><use href="#icon-{{ header_icon }}"></use></svg>{% endif %}
-{% if items %}<p>Are you sure you want to delete {% if items|length == 1 %}this {{ model_name }}{% else %}these {{ items|length }} {{ model_name_plural }}{% endif %}?</p>
-<ul>{% for i in items %}<li><a href="{{ i.edit_url }}" target="_blank" rel="noreferrer">{{ i.title }}</a></li>{% endfor %}</ul>{% endif %}
+{% if items %}{% if items|length == 1 %}{% with i=items.0 %}{% include "cms/admin/shared/usage_summary.html" with usage_url=i.usage_url usage_count=i.usage_count usage_model_name=i.usage_model_name is_protected=is_protected %}{% endwith %}{% endif %}
+{% if not is_protected %}<p>Are you sure you want to delete {% if items|length == 1 %}this {{ model_name }}{% else %}these {{ items|length }} {{ model_name_plural }}{% endif %}?</p>{% endif %}
+<ul>{% for i in items %}<li><a href="{{ i.edit_url }}" target="_blank" rel="noreferrer">{{ i.title }}</a>{% if items|length > 1 %}{% include "cms/admin/shared/usage_summary.html" with usage_url=i.usage_url usage_count=i.usage_count usage_model_name=i.usage_model_name is_protected=i.is_protected %}{% endif %}</li>{% endfor %}</ul>{% endif %}
 {% if items_with_no_access %}<p>You don't have permission to delete {% if items_with_no_access|length == 1 %}this {{ model_name }}{% else %}these {{ model_name_plural }}{% endif %}</p>
 <ul>{% for i in items_with_no_access %}<li>{{ i.title }}</li>{% endfor %}</ul>{% endif %}
-{% if items %}<form action="{{ action_url }}" method="POST">
+{% if items and not is_protected %}<form action="{{ action_url }}" method="POST">
   {% csrf_token %}
   <input type="hidden" name="next" value="{{ next }}">
   <button type="submit" class="button serious">Yes, delete</button>

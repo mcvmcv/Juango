@@ -1,6 +1,6 @@
 # The settings' admin (src/settings/admin.jl), with Wagtail's own tests ported: wagtail/contrib/settings/tests/
 # site_specific/test_admin.py and generic/test_admin.py. Wagtail's test classes are the testsets, their test methods
-# comments. Left out, each noted where it would be: the AdminURLFinder (JuangoCMS has none), Wagtail's markup for
+# comments. Left out, each noted where it would be: Wagtail's markup for
 # errors (the "Go to the first error" button, `panel-child-*-errors` ids: the messages and errors are checked), and
 # TestPermissionConfiguration (JuangoCMS has no group editing views yet, #415: site permissions are given in code,
 # `grant_site_permission!`). shared/test_preview.py is left out too: JuangoCMS previews pages only (no
@@ -72,8 +72,8 @@ end
         setting = get(objects(STG.TestSiteSetting); site = site)
         @test setting.title == "Edited site title"
         @test setting.email == "test@example.com"
-        # (the AdminURLFinder's edit URL: JuangoCMS has none; the redirect goes to the edit URL, as Wagtail's success URL)
-        @test st_redirects(r, "/admin/settings/cmstests/testsitesetting/$(site.id)/")
+        @test get_edit_url(AdminURLFinder(user), setting) == "/admin/settings/cmstests/testsitesetting/$(site.id)/"
+        @test st_redirects(r, "/admin/settings/cmstests/testsitesetting/$(site.id)/")     # (the edit URL, as Wagtail's success URL)
         # test_file_upload_multipart
         @test occursin("enctype=\"multipart/form-data\"", st_html(get(c, st_edit_url(STG.FileSiteSetting, site.id))))
         # test_before_edit_setting_hook_get
@@ -448,7 +448,7 @@ st_generic_url(T) = st_edit_url(T, JuangoCMS.first_or_create_setting(T).id)
 
 @testset "TestGenericSettingCreateView" begin
     st_block() do
-        c = Client(); cms_login(c)
+        c = Client(); user = cms_login(c)
         # test_get_edit
         @test get(c, st_generic_url(STG.TestGenericSetting)).status == 200
         # test_edit_invalid
@@ -460,7 +460,7 @@ st_generic_url(T) = st_edit_url(T, JuangoCMS.first_or_create_setting(T).id)
         @test r.status == 302
         setting = first(objects(STG.TestGenericSetting))
         @test setting.title == "Edited setting title"
-        # (the AdminURLFinder's edit URL: JuangoCMS has none; the redirect goes to the edit URL)
+        @test get_edit_url(AdminURLFinder(user), setting) == "/admin/settings/cmstests/testgenericsetting/$(setting.id)/"
         @test st_redirects(r, "/admin/settings/cmstests/testgenericsetting/$(setting.id)/")
         # test_file_upload_multipart
         @test occursin("enctype=\"multipart/form-data\"", st_html(get(c, st_generic_url(STG.FileGenericSetting))))

@@ -1,5 +1,7 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
+{% if usage_url %}{% include "cms/admin/shared/usage_summary.html" %}{% endif %}
+{% if not is_protected %}
 <p>Are you sure you want to delete this {{ model_name }}?</p>
 <form action="{{ action_url }}" method="POST">
   {% csrf_token %}
@@ -7,4 +9,5 @@
   <button type="submit" class="button serious">Yes, delete</button>
   <a class="button button-secondary" href="{% if next %}{{ next }}{% else %}{{ cancel_url }}{% endif %}">No, don't delete</a>
 </form>
+{% endif %}
 {% endblock %}

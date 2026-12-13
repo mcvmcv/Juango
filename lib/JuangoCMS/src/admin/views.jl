@@ -491,7 +491,10 @@ function delete_view(req::Request; page_id)
     confirm_site_name = site_name !== nothing && n + 1 >= get(settings, :WAGTAILADMIN_UNSAFE_PAGE_DELETION_LIMIT, 10)
     cascade = pages_to_cascade(page, "delete")                        # (i18n.jl: with WAGTAIL_I18N_ENABLED)
     tr = cascade_delete_context(page, cascade, n)
+    usage = usage_summary(page, admin_url("usage"; page_id = page.id))  # (usage.jl: a protected reference refuses the delete)
+    tr = merge(tr, usage)
     if req.method == "POST"
+        usage.is_protected && throw(Juango.PermissionDenied())
         typed = get(req.POST, "confirm_site_name", "")
         if !isempty(typed) && typed != string(site_name)
             Juango.Messages.error!(req, fmt("Please type '%(site_name)s' to confirm.", (site_name = site_name,)); fail_silently = true)
@@ -511,6 +514,18 @@ function delete_view(req::Request; page_id)
     render_admin(req, "pages/confirm_delete.html", fmt("Delete %(title)s", (title = admin_display_title(page),));
                  page = page, descendant_count = n, total_count = n + 1, confirm_site_name = confirm_site_name,
                  site_name = site_name, next = nxt, breadcrumbs = breadcrumbs(req, page), tr...)
+end
+
+"A page's usage (Wagtail's pages UsageView): for users who may edit the page."
+function page_usage_view(req::Request; page_id)
+    page = admin_page(page_id)
+    can_edit(page_permissions(page, req.user)) || throw(Juango.PermissionDenied())
+    title = admin_display_title(page) * " (" * string(modelmeta(typeof(page)).verbose_name) * ")"
+    bs = breadcrumbs(req, page)
+    isempty(bs) || (bs[end]["title"] = title)
+    push!(bs, Dict{String,Any}("url" => "", "title" => gettext("Usage"), "sublabel" => title))
+    render_usage_view(req, page; usage_url = admin_url("usage"; page_id = page.id), title = title, header_icon = "doc-empty-inverse",
+                      edit_url = admin_url("edit"; page_id = page.id), breadcrumbs = bs)
 end
 
 function unpublish_view(req::Request; page_id)
@@ -785,6 +800,7 @@ function cms_admin_urls()
         Juango.path("pages/<int:page_id>/edit/preview/", v(preview_on_edit_view); name = "preview_on_edit"),
         Juango.path("pages/<int:page_id>/view_draft/", v(view_draft_view); name = "view_draft"),
         Juango.path("pages/<int:page_id>/delete/", v(delete_view); name = "delete"),
+        Juango.path("pages/<int:page_id>/usage/", v(page_usage_view); name = "usage"),
         Juango.path("pages/<int:page_id>/unpublish/", v(unpublish_view); name = "unpublish"),
         Juango.path("pages/<int:page_id>/lock/", v(lock_view); name = "lock"),
         Juango.path("pages/<int:page_id>/unlock/", v(unlock_view); name = "unlock"),

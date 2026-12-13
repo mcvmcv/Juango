@@ -1,13 +1,14 @@
 {% if is_searching %}<p class="search-results-count">{% if paginator.count == 1 %}There is 1 match{% else %}There are {{ paginator.count }} matches{% endif %}</p>{% endif %}
 {% if documents %}
 <table class="listing">
-  <thead><tr><th>Title</th><th>File</th>{% if show_collections %}<th>Collection</th>{% endif %}<th>Created</th></tr></thead>
+  <thead><tr><th>Title</th><th>File</th>{% if show_collections %}<th>Collection</th>{% endif %}<th>Created</th><th>Usage</th></tr></thead>
   <tbody>{% for r in documents %}
   <tr>
     <td class="title"><a href="{{ r.edit_url }}" id="document_{{ r.id }}_title">{{ r.title }}</a></td>
     <td><a href="{{ r.url }}" download>{{ r.filename }}</a></td>
     {% if show_collections %}<td>{{ r.collection }}</td>{% endif %}
     <td>{{ r.created_at|date:"Y-m-d H:i" }}</td>
+    <td><a href="{{ r.usage_url }}">Used {{ r.usage_count }} time{{ r.usage_count|pluralize }}</a></td>
   </tr>{% endfor %}</tbody>
 </table>
 {% if page_obj.has_other_pages %}<nav class="pagination" aria-label="Pagination">

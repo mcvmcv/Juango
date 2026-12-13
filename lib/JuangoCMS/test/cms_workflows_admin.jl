@@ -5,7 +5,7 @@
 # controllers and data attributes, the status side panel's exact HTML: JuangoCMS's editor shows the same texts in its own
 # markup), the snippet editor's workflow actions (the snippets' classes: not built yet), user profiles' notification
 # preferences (JuangoCMS has none: `notification_enabled` is always true), the admin's account page (the emails' "Edit your
-# notification preferences" link), AdminURLFinder, the task chooser (Wagtail's modal for adding a task to a workflow),
+# notification preferences" link), the task chooser (Wagtail's modal for adding a task to a workflow),
 # ordering, search and pagination of the listings, and mock.patch.
 # julia --project=test lib/JuangoCMS/test/cms_workflows_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -339,7 +339,11 @@ end
         wf_login!(t.c, t.moderator)
         @test t.get().status == 200
     end
-    # test_admin_url_finder: (no AdminURLFinder)
+    # test_admin_url_finder
+    setup() do t
+        @test get_edit_url(AdminURLFinder(t.editor), t.workflow) === nothing
+        @test get_edit_url(AdminURLFinder(t.moderator), t.workflow) == "/admin/workflows/edit/$(t.workflow.pk)/"
+    end
     # test_duplicate_page_check
     setup() do t
         d = wf_workflow_post_data("Edited workflow", [t.task_1.id], [t.page.id, t.page.id])
@@ -558,7 +562,11 @@ end
         t.task.active = false; save!(t.task)
         @test !occursin("action=\"$(wf_url("workflows_enable_task"; pk = t.task.id))\"", wf_html(t.get()))
     end
-    # test_admin_url_finder: (no AdminURLFinder)
+    # test_admin_url_finder
+    setup() do t
+        @test get_edit_url(AdminURLFinder(t.editor), t.task) === nothing
+        @test get_edit_url(AdminURLFinder(t.moderator), t.task) == "/admin/workflows/tasks/edit/$(t.task.pk)/"
+    end
 end
 
 # --- the page editor's workflow actions -----------------------------------------------------------------------------------

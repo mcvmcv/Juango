@@ -195,9 +195,10 @@ end
 
 # --- the listing (Wagtail's documents IndexView) --------------------------------------------------------------------
 
-"The orderings of the document listing (Wagtail's, without its usage counts)."
+"The orderings of the document listing (Wagtail's; not by usage count when searching)."
 const DOCUMENT_ORDERINGS = ["title" => "Title: (A -> Z)", "-title" => "Title: (Z -> A)", "created_at" => "Created: (oldest first)",
-                            "-created_at" => "Created: (newest first)"]
+                            "-created_at" => "Created: (newest first)", "usage_count" => "Usage count: (low to high)",
+                            "-usage_count" => "Usage count: (high to low)"]
 
 function documents_index_view(req::Request; results_only::Bool = false)
     user_has_any_permission(documents_policy(), req.user, ["add", "change", "delete"]) || throw(Juango.PermissionDenied())
@@ -212,18 +213,23 @@ function documents_index_view(req::Request; results_only::Bool = false)
     tags = String[t for t in Juango.getlist(req.GET, "tag") if !isempty(t)]
     isempty(tags) || (qs = Juango.distinct(filter(qs; tags__tag__name__in = tags)))
     ordering = get(req.GET, "ordering", "title")
-    any(p -> first(p) == ordering, DOCUMENT_ORDERINGS) || (ordering = "title")
+    orderings = isempty(q) ? DOCUMENT_ORDERINGS : filter(p -> !(first(p) in ("usage_count", "-usage_count")), DOCUMENT_ORDERINGS)
+    any(p -> first(p) == ordering, orderings) || (ordering = "title")
+    qs, annotated = usage_count_queryset(get_document_model(), qs, ordering, usage_count_range(req))
     qs = order_by(qs, ordering, "id")
     paginator = Juango.Paginator(qs, 20)
     page_obj = Juango.get_page(paginator, get(req.GET, "p", "1"))
     index = documents_url("index")
     nxt = index * (isempty(req.query_string) ? "" : "?" * req.query_string)
+    counts = usage_counts(page_obj.object_list, annotated)
     rows = Any[Dict{String,Any}("document" => d, "id" => d.id, "title" => d.title, "filename" => d.filename, "url" => d.url,
-                                "collection" => d.collection.name, "created_at" => d.created_at,
+                                "collection" => d.collection.name, "created_at" => d.created_at, "usage_count" => counts[d],
+                                "usage_url" => documents_url("usage"; document_id = d.id),
                                 "edit_url" => documents_url("edit"; document_id = d.id) * "?" * Juango.urlencode(["next" => nxt]))
                 for d in page_obj.object_list]
     ctx = (; documents = rows, page_obj = page_obj, paginator = paginator, query_string = q, is_searching = !isempty(q),
-           ordering = ordering, orderings = Any[Dict("value" => k, "label" => gettext(v), "selected" => k == ordering) for (k, v) in DOCUMENT_ORDERINGS],
+           ordering = ordering, orderings = Any[Dict("value" => k, "label" => gettext(v), "selected" => k == ordering) for (k, v) in orderings],
+           usage_count_min = get(req.GET, "usage_count_min", ""), usage_count_max = get(req.GET, "usage_count_max", ""),
            show_collections = length(collections) > 1,
            collections = length(collections) > 1 ? Any[Dict("id" => c.id, "label" => SafeString(indented_collection_name(c; html = true)),
                                                             "selected" => current_collection !== nothing && c.id == current_collection.id) for c in collections] : nothing,
@@ -282,20 +288,34 @@ function documents_edit_view(req::Request; document_id)
     render_admin(req, "documents/edit.html", doc.title; document = doc, form = form, form_html = SafeString(image_form_html(form)),
                  next = nxt, filesize = filesize === nothing ? nothing : cms_filesizeformat(filesize), delete_url = delete_url,
                  can_delete = user_has_permission_for_instance(documents_policy(), req.user, "delete", doc),
+                 usage_count_val = usage_count(doc), usage_url = documents_url("usage"; document_id = doc.id),
                  breadcrumbs = document_breadcrumbs(doc.title))
 end
 
 function documents_delete_view(req::Request; document_id)
     doc = admin_document(document_id)
     require_document_permission(req, "delete", doc)
+    usage = usage_summary(doc, documents_url("usage"; document_id = doc.id))
     if req.method == "POST"
+        usage.is_protected && throw(Juango.PermissionDenied())
         title = doc.title
         Juango.delete!(doc)
         Juango.Messages.success!(req, fmt("Document '%(document_title)s' deleted.", (; document_title = title)); fail_silently = true)
         return redirect_to(something(next_url(req), documents_url("index")))
     end
     render_admin(req, "documents/confirm_delete.html", gettext("Delete document"); document = doc, next = next_url(req),
-                 delete_url = documents_url("delete"; document_id = doc.id), breadcrumbs = document_breadcrumbs(doc.title))
+                 delete_url = documents_url("delete"; document_id = doc.id), breadcrumbs = document_breadcrumbs(doc.title), usage...)
+end
+
+"A document's usage (Wagtail's documents UsageView): for users who may change documents."
+function documents_usage_view(req::Request; document_id)
+    doc = admin_document(document_id)
+    require_document_permission(req, "change", doc)
+    edit = documents_url("edit"; document_id = doc.id)
+    render_usage_view(req, doc; usage_url = documents_url("usage"; document_id = doc.id), title = doc.title, header_icon = "doc-full-inverse",
+                      edit_url = edit, breadcrumbs = Any[Dict("url" => documents_url("index"), "title" => gettext("Documents")),
+                                                         Dict("url" => edit, "title" => doc.title),
+                                                         Dict("url" => "", "title" => gettext("Usage"), "sublabel" => doc.title)])
 end
 
 # --- uploading several (Wagtail's multiple upload views) -----------------------------------------------------------
@@ -477,6 +497,7 @@ function cms_document_admin_urls(v)
         Juango.path("documents/add/", v(documents_add_view); name = "documents_add"),
         Juango.path("documents/edit/<int:document_id>/", v(documents_edit_view); name = "documents_edit"),
         Juango.path("documents/delete/<int:document_id>/", v(documents_delete_view); name = "documents_delete"),
+        Juango.path("documents/usage/<int:document_id>/", v(documents_usage_view); name = "documents_usage"),
         Juango.path("documents/multiple/add/", v(documents_add_multiple_view); name = "documents_add_multiple"),
         Juango.path("documents/multiple/<int:doc_id>/", v(documents_edit_multiple_view); name = "documents_edit_multiple"),
         Juango.path("documents/multiple/<int:doc_id>/delete/", v(documents_delete_multiple_view); name = "documents_delete_multiple"),

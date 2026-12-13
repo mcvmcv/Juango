@@ -9,7 +9,8 @@
 </form>
 <aside class="side-panel">
   <dl><dt>Filesize</dt><dd>{% if filesize %}{{ filesize }}{% else %}File not found{% endif %}</dd>
-  <dt>File</dt><dd><a href="{{ document.url }}">{{ document.filename }}</a></dd></dl>
+  <dt>File</dt><dd><a href="{{ document.url }}">{{ document.filename }}</a></dd>
+  <dt>Usage</dt><dd><a href="{{ usage_url }}">Used {{ usage_count_val }} time{{ usage_count_val|pluralize }}</a></dd></dl>
 </aside>
 </div>
 {% endblock %}

@@ -203,6 +203,22 @@ include("redirects/admin.jl")
 include("redirects/app.jl")
 include("admin/viewsets.jl")
 include("admin/snippets.jl")
+include("reference_index.jl")
+# the reference index (reference_index.jl: Wagtail's wagtail.models.reference_index)
+export ReferenceIndex, ReferenceGroups, reference_index_ignore, reference_index_ignore!, model_is_indexable, is_indexed,
+    register_reference_index_model!,
+    is_reference_tracked, extract_references_from_object, extract_references_from_rich_text, register_rich_text_reference_extractor!,
+    content_path_hash, create_or_update_for_object, remove_for_object, remove_references_to, get_references_for_object,
+    get_references_to, get_references_to_in_bulk, get_count_references_to_in_bulk, group_by_source_object,
+    group_by_source_object_in_bulk, get_grouped_references_to, get_grouped_references_to_in_bulk, usage_count,
+    usage_count_annotation, describe_source_field, describe_on_delete, reference_model_name, reference_source_field,
+    reference_related_field, reference_on_delete, disable_reference_index_auto_update, rebuild_references_index,
+    show_references_index
+include("admin/url_finder.jl")
+include("admin/usage.jl")
+# the admin URL finder (admin/url_finder.jl) and usage views (admin/usage.jl)
+export AdminURLFinder, ModelAdminURLFinder, PageAdminURLFinder, NullAdminURLFinder, register_admin_url_finder, get_edit_url,
+    usage_rows, render_usage_view, usage_summary
 include("admin/compare.jl")
 include("admin/history.jl")
 include("admin/workflows.jl")
@@ -245,6 +261,8 @@ function cms_ready()
     Juango.connect!(Juango.post_migrate, snippet_permissions_post_migrate; dispatch_uid = "cms_snippet_permissions")
     connect_audit_log_receivers!()                    # (audit_log.jl)
     connect_workflow_receivers!()                     # (workflows.jl)
+    connect_reference_index_receivers!()              # (reference_index.jl)
+    register_reference_index_commands!()
     any(f -> f === reports_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(reports_menu_item, "register_admin_menu_item"; order = 9000)
     any(f -> f === snippets_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(snippets_menu_item, "register_admin_menu_item"; order = 500)
     any(f -> f === workflows_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(workflows_menu_item, "register_admin_menu_item"; order = 8000)  # (admin/workflows.jl)
@@ -346,6 +364,7 @@ function __init__()
     register_embed_handler!("image", image_embed_handler)
     register_default_image_formats!()
     register_default_richtext_features!()
+    register_default_reference_extractors!()          # (reference_index.jl)
     register_hook!(register_core_log_actions, "register_log_actions")      # (audit_log.jl)
     init_redirects!()
     init_settings!()

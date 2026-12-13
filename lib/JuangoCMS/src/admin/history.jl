@@ -224,19 +224,8 @@ end
 
 # --- the site history (Wagtail's LogEntriesView report) ---------------------------------------------------------------------
 
-"The edit URL of an object in the editor (Wagtail's AdminURLFinder), for a user: a page's, a viewset model's, or nothing."
-function admin_edit_url(@nospecialize(obj), user)
-    obj === nothing && return nothing
-    if is_page(obj)
-        return can_edit(page_permissions(specific_or_self(obj), user)) ? admin_url("edit"; page_id = obj.id) : nothing
-    end
-    for vs in VIEWSETS
-        vs.model === typeof(obj) || continue
-        user_has_permission(vs.permission_policy, user, "change") || return nothing
-        return viewset_url(vs, "edit", obj)
-    end
-    nothing
-end
+"The edit URL of an object in the editor for a user, or nothing (the admin URL finder's: admin/url_finder.jl)."
+admin_edit_url(@nospecialize(obj), user) = obj === nothing ? nothing : get_edit_url(AdminURLFinder(user), obj)
 
 "The log models' entries the user may see, each filtered (`apply`), merged by time, the latest first: `(model index, id)`s."
 function site_history_keys(user, apply)

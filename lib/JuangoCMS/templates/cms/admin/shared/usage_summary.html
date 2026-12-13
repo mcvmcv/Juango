@@ -1,0 +1,5 @@
+{# An object's usage, linking to its usage page (Wagtail's wagtailadmin/shared/usage_summary.html): usage_url, usage_count, usage_model_name and is_protected #}
+<p>
+    <a href="{{ usage_url }}">This {{ usage_model_name }} is referenced {{ usage_count }} time{{ usage_count|pluralize }}.</a>
+    {% if is_protected %}One or more references to this {{ usage_model_name }} prevent it from being deleted.{% endif %}
+</p>
