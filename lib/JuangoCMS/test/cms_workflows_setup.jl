@@ -76,6 +76,9 @@ const WF_USER_ID = Ref(9500)
 "Wagtail's `create_user(username)` / `create_superuser`: a user with a key from 9500 (deleted after the block)."
 function wf_user(username; superuser::Bool = false, email = username * "@example.com", password = "password", kw...)
     WF_USER_ID[] += 1
+    # (Wagtail's test database has no users yet: a same-named one another file left, setup.jl's "root", goes first;
+    # root_user() makes it again when wanted)
+    delete!(filter(objects(Juango.User); username = username))
     u = create(Juango.User; id = WF_USER_ID[], username = username, email = email, is_superuser = superuser, is_staff = superuser,
                is_active = true, kw...)
     Juango.set_password!(u, password); save!(u)

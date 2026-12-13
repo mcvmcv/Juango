@@ -32,8 +32,9 @@
         d = create(TOTPDevice; user = al, name = "phone")
         @test length(d.key) == 40 && d.step == 30 && d.digits == 6 && d.last_t == -1
         tok(off = 0) = totp(hex2bytes(d.key); t = time() + 30 * off)        # (d's key now: it changes below)
-        @test verify_token!(d, tok())
-        @test !verify_token!(d, tok())                              # (a replay)
+        t_now = tok()                                               # (one token: computed twice, a 30 s step can pass between)
+        @test verify_token!(d, t_now)
+        @test !verify_token!(d, t_now)                              # (a replay)
         d.throttling_failure_count = 0; d.throttling_failure_timestamp = nothing; save!(d)
         t0 = time()
         @test verify_token!(d, Juango.format_token(tok(1)))         # (a string; the app's clock a step ahead)
