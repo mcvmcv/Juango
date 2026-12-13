@@ -306,6 +306,11 @@ end
             @test "http://api.example.com/api/main/images/5/" in purged
         end
     end
+    @testset "unregister_signal_handlers (not in Wagtail's tests): nothing is left connected" begin
+        @test !any(r -> r[1] in ("cmsapi_image_saved", "cmsapi_document_saved"), Juango.post_save.receivers)
+        @test !any(r -> r[1] in ("cmsapi_image_deleted", "cmsapi_document_deleted"), Juango.post_delete.receivers)
+        @test !any(r -> r[1] == "cmsapi_page_published", JuangoCMS.page_published.receivers)
+    end
 end
 
 # --- wagtail/api/v2/tests/test_renderer_classes.py ---------------------------------------------------------------------

@@ -174,17 +174,18 @@ const AP_DETAIL_BODY_HTML = "<p>Read more on the <a linktype=\"page\" id=\"5\">b
         end
     end
     @testset "test_form_fields_on_form_page" begin
-        # (form_fields, declared in the page type's api_fields, show its form fields)
+        # (form_fields, declared in the page type's api_fields, show its form fields; the form page type is cms_setup.jl's,
+        # so the type is "cmstests.FormField", not Wagtail's "demosite.FormField")
         ap_block() do
-            form_page = add_child!(ap_homepage(), AP.ApFormPage(; title = "Contact us"))
-            field_1 = create(AP.ApFormField; page_id = form_page.id, sort_order = 1, label = "email", field_type = "email")
-            field_2 = create(AP.ApFormField; page_id = form_page.id, sort_order = 2, label = "message", field_type = "multiline", required = true,
+            form_page = add_child!(ap_homepage(), CT.FormPage(; title = "Contact us"))
+            field_1 = create(CT.FormField; page_id = form_page.id, sort_order = 1, label = "email", field_type = "email")
+            field_2 = create(CT.FormField; page_id = form_page.id, sort_order = 2, label = "message", field_type = "multiline", required = true,
                              help_text = "<em>please</em> be polite")
             content = ap_json(ap_page(form_page.id; fields = "form_fields"))
             @test content["form_fields"] == [
-                Dict("id" => field_1.id, "clean_name" => "email", "meta" => Dict("type" => "demosite.FormField"), "label" => "email",
+                Dict("id" => field_1.id, "clean_name" => "email", "meta" => Dict("type" => "cmstests.FormField"), "label" => "email",
                      "help_text" => "", "required" => true, "field_type" => "email", "choices" => "", "default_value" => ""),
-                Dict("id" => field_2.id, "clean_name" => "message", "meta" => Dict("type" => "demosite.FormField"), "label" => "message",
+                Dict("id" => field_2.id, "clean_name" => "message", "meta" => Dict("type" => "cmstests.FormField"), "label" => "message",
                      "help_text" => "<em>please</em> be polite", "required" => true, "field_type" => "multiline", "choices" => "",
                      "default_value" => "")]
         end

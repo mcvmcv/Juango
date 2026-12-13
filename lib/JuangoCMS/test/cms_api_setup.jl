@@ -217,15 +217,6 @@ end
     Meta(name = "ContactPage", app_label = "demosite", table = "demosite_contactpage")
 end
 
-# (FormMixin's page: AbstractForm, without email)
-@model struct ApFormPage <: AbstractForm
-    Meta(name = "FormPage", app_label = "demosite", table = "demosite_formpage")
-end
-@model struct ApFormField <: AbstractFormField
-    page = ParentalKey(ApFormPage; related_name = :form_fields, on_delete = :CASCADE)
-    Meta(name = "FormField", app_label = "demosite", table = "demosite_formfield")
-end
-
 const AP_CAROUSEL_MODELS = Union{ApHomePageCarouselItem,ApStandardPageCarouselItem,ApBlogEntryPageCarouselItem,ApEventPageCarouselItem}
 const AP_RELATED_LINK_MODELS = Union{ApHomePageRelatedLink,ApStandardPageRelatedLink,ApStandardIndexPageRelatedLink,ApBlogEntryPageRelatedLink,
                                      ApBlogIndexPageRelatedLink,ApEventPageRelatedLink,ApEventIndexPageRelatedLink,ApPersonPageRelatedLink}
@@ -263,7 +254,6 @@ JuangoCMS.api_fields(::Type{ApEventIndexPage}) = Any["intro", "related_links"]
 JuangoCMS.api_fields(::Type{ApPersonPage}) = vcat(Any["first_name", "last_name", "intro", "biography", "image", "feed_image", "related_links"],
                                                  AP_CONTACT_API_FIELDS)
 JuangoCMS.api_fields(::Type{ApContactPage}) = vcat(Any["body", "feed_image"], AP_CONTACT_API_FIELDS)
-JuangoCMS.api_fields(::Type{ApFormPage}) = Any[APIField("form_fields")]
 
 # (their search_fields)
 JuangoCMS.search_fields(::Type{ApHomePage}) = vcat(JuangoCMS.search_fields(Page), [JuangoCMS.SearchField(:body)])
@@ -317,11 +307,11 @@ end # module ApTests
 
 const AP = ApTests
 const AP_PAGE_TYPES = Any[AP.ApHomePage, AP.ApStandardPage, AP.ApStandardIndexPage, AP.ApBlogEntryPage, AP.ApBlogIndexPage, AP.ApEventPage,
-                          AP.ApEventIndexPage, AP.ApPersonPage, AP.ApContactPage, AP.ApFormPage, AP.ApStreamPage]
+                          AP.ApEventIndexPage, AP.ApPersonPage, AP.ApContactPage, AP.ApStreamPage]
 const AP_CHILD_MODELS = Any[AP.ApHomePageCarouselItem, AP.ApHomePageRelatedLink, AP.ApStandardPageCarouselItem, AP.ApStandardPageRelatedLink,
                             AP.ApStandardIndexPageRelatedLink, AP.ApBlogEntryPageCarouselItem, AP.ApBlogEntryPageRelatedLink,
                             AP.ApBlogIndexPageRelatedLink, AP.ApEventPageCarouselItem, AP.ApEventPageRelatedLink, AP.ApEventPageSpeaker,
-                            AP.ApEventIndexPageRelatedLink, AP.ApPersonPageRelatedLink, AP.ApFormField]
+                            AP.ApEventIndexPageRelatedLink, AP.ApPersonPageRelatedLink]
 redirect_stdout(devnull) do
     ms = Any[AP_PAGE_TYPES..., AP_CHILD_MODELS...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
@@ -431,5 +421,9 @@ const AP_CAROUSEL_KEYS = Set(["id", "meta", "image", "embed_url", "caption", "li
 
 "Wagtail's CollectionFactory.create(parent = ...): a collection under the root (or `parent`)."
 ap_collection(name; parent = get(objects(Collection); depth = 1)) = add_child!(parent, Collection(; name = name))
+
+# (the demosite's FormPage is cms_setup.jl's, Wagtail's testapp one: a form page type of its own here would be listed in
+# the forms index cms_forms_views.jl checks)
+JuangoCMS.api_fields(::Type{CT.FormPage}) = Any[APIField("form_fields")]
 
 const AP_SETUP_DONE = true

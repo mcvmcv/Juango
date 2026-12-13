@@ -37,11 +37,13 @@ function register_api_signal_handlers()
 end
 "Disconnect them (Wagtail's `unregister_signal_handlers`)."
 function unregister_api_signal_handlers()
-    for (sig, uid) in ((page_published, "cmsapi_page_published"), (page_unpublished, "cmsapi_page_unpublished"),
-                       (Juango.post_save, "cmsapi_image_saved"), (Juango.post_delete, "cmsapi_image_deleted"),
-                       (Juango.post_save, "cmsapi_document_saved"), (Juango.post_delete, "cmsapi_document_deleted"))
-        Juango.disconnect!(sig; dispatch_uid = uid)
-    end
+    Juango.disconnect!(page_published; dispatch_uid = "cmsapi_page_published")
+    Juango.disconnect!(page_unpublished; dispatch_uid = "cmsapi_page_unpublished")
+    # (a receiver connected for one sender is disconnected with it)
+    Juango.disconnect!(Juango.post_save; sender = get_image_model(), dispatch_uid = "cmsapi_image_saved")
+    Juango.disconnect!(Juango.post_delete; sender = get_image_model(), dispatch_uid = "cmsapi_image_deleted")
+    Juango.disconnect!(Juango.post_save; sender = get_document_model(), dispatch_uid = "cmsapi_document_saved")
+    Juango.disconnect!(Juango.post_delete; sender = get_document_model(), dispatch_uid = "cmsapi_document_deleted")
     nothing
 end
 
