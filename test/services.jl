@@ -570,7 +570,7 @@ end
     # Juango's own German catalogue
     with_language("de") do
         @test gettext("This field is required.") == "Dieses Feld ist zwingend erforderlich."
-        @test pgettext("abbrev. month", "Oct") == "Okt" && J.format_date(Date(2024, 10, 3), "l, j. F Y") == "Donnerstag, 3. Oktober 2024"
+        @test gettext("oct") == "Okt" && pgettext("abbrev. month", "Oct.") == "Okt." && J.format_date(Date(2024, 10, 3), "l, j. F Y") == "Donnerstag, 3. Oktober 2024"
         @test tr("{{ d|date }}", Dict("d" => Date(2024, 3, 5))) == "5. März 2024"
         f = ModelForm(Author; data = Dict("name" => ""))
         @test !is_valid(f) && f.errors[:name] == ["Dieses Feld ist zwingend erforderlich."]

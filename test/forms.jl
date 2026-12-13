@@ -404,7 +404,7 @@ end
     end
     @test D(Dict("d" => "15|11|2026"); input_formats = ["%d|%m|%Y"]) == Date(2026, 11, 15)
     override_settings(DATE_INPUT_FORMATS = ["%d %m %Y"]) do
-        with_language("sv") do                                       # a language without formats of its own
+        with_language("ja") do                                       # a language without formats of its own
             @test D(Dict("d" => "15 11 2026")) == Date(2026, 11, 15)
         end
     end

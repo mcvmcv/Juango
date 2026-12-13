@@ -1,0 +1,304 @@
+# Juango's own pl translations: the names format_date uses, from Django's django.po (#436).
+msgid ""
+msgstr ""
+"Language: pl\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=4; plural=(n==1 ? 0 : (n%10>=2 && n%10<=4) && (n%100<12 || n%100>14) ? 1 : n!=1 && (n%10>=0 && n%10<=1) || (n%10>=5 && n%10<=9) || (n%100>=12 && n%100<=14) ? 2 : 3);\n"
+
+#. dates (format_date)
+msgid "Monday"
+msgstr "Poniedziałek"
+
+#. dates (format_date)
+msgid "Tuesday"
+msgstr "Wtorek"
+
+#. dates (format_date)
+msgid "Wednesday"
+msgstr "Środa"
+
+#. dates (format_date)
+msgid "Thursday"
+msgstr "Czwartek"
+
+#. dates (format_date)
+msgid "Friday"
+msgstr "Piątek"
+
+#. dates (format_date)
+msgid "Saturday"
+msgstr "Sobota"
+
+#. dates (format_date)
+msgid "Sunday"
+msgstr "Niedziela"
+
+#. dates (format_date)
+msgid "Mon"
+msgstr "Pon"
+
+#. dates (format_date)
+msgid "Tue"
+msgstr "Wt"
+
+#. dates (format_date)
+msgid "Wed"
+msgstr "Śr"
+
+#. dates (format_date)
+msgid "Thu"
+msgstr "Czw"
+
+#. dates (format_date)
+msgid "Fri"
+msgstr "Pt"
+
+#. dates (format_date)
+msgid "Sat"
+msgstr "So"
+
+#. dates (format_date)
+msgid "Sun"
+msgstr "Nd"
+
+#. dates (format_date)
+msgid "January"
+msgstr "Styczeń"
+
+#. dates (format_date)
+msgid "February"
+msgstr "Luty"
+
+#. dates (format_date)
+msgid "March"
+msgstr "Marzec"
+
+#. dates (format_date)
+msgid "April"
+msgstr "Kwiecień"
+
+#. dates (format_date)
+msgid "May"
+msgstr "Maj"
+
+#. dates (format_date)
+msgid "June"
+msgstr "Czerwiec"
+
+#. dates (format_date)
+msgid "July"
+msgstr "Lipiec"
+
+#. dates (format_date)
+msgid "August"
+msgstr "Sierpień"
+
+#. dates (format_date)
+msgid "September"
+msgstr "Wrzesień"
+
+#. dates (format_date)
+msgid "October"
+msgstr "Październik"
+
+#. dates (format_date)
+msgid "November"
+msgstr "Listopad"
+
+#. dates (format_date)
+msgid "December"
+msgstr "Grudzień"
+
+#. dates (format_date)
+msgid "jan"
+msgstr "sty"
+
+#. dates (format_date)
+msgid "feb"
+msgstr "lut"
+
+#. dates (format_date)
+msgid "mar"
+msgstr "mar"
+
+#. dates (format_date)
+msgid "apr"
+msgstr "kwi"
+
+#. dates (format_date)
+msgid "may"
+msgstr "maj"
+
+#. dates (format_date)
+msgid "jun"
+msgstr "cze"
+
+#. dates (format_date)
+msgid "jul"
+msgstr "lip"
+
+#. dates (format_date)
+msgid "aug"
+msgstr "sie"
+
+#. dates (format_date)
+msgid "sep"
+msgstr "wrz"
+
+#. dates (format_date)
+msgid "oct"
+msgstr "paź"
+
+#. dates (format_date)
+msgid "nov"
+msgstr "lis"
+
+#. dates (format_date)
+msgid "dec"
+msgstr "gru"
+
+#. dates (format_date)
+msgid "a.m."
+msgstr "rano"
+
+#. dates (format_date)
+msgid "p.m."
+msgstr "po południu"
+
+#. dates (format_date)
+msgid "AM"
+msgstr "rano"
+
+#. dates (format_date)
+msgid "PM"
+msgstr "po południu"
+
+#. dates (format_date)
+msgid "midnight"
+msgstr "północ"
+
+#. dates (format_date)
+msgid "noon"
+msgstr "południe"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Jan."
+msgstr "Sty."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Feb."
+msgstr "Lut."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "March"
+msgstr "Mar."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "April"
+msgstr "Kwi."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "May"
+msgstr "Maj"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "June"
+msgstr "Cze."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "July"
+msgstr "Lip."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Aug."
+msgstr "Sie."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Sept."
+msgstr "Wrz."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Oct."
+msgstr "Paź."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Nov."
+msgstr "Lis."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Dec."
+msgstr "Gru"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "January"
+msgstr "stycznia"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "February"
+msgstr "lutego"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "March"
+msgstr "marca"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "April"
+msgstr "kwietnia"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "May"
+msgstr "maja"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "June"
+msgstr "czerwca"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "July"
+msgstr "lipca"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "August"
+msgstr "sierpnia"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "September"
+msgstr "września"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "October"
+msgstr "października"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "November"
+msgstr "listopada"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "December"
+msgstr "grudnia"

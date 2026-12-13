@@ -469,15 +469,15 @@ interpolate(s::AbstractString, vars) =
 # --- formats -------------------------------------------------------------------------------------------------------
 
 const FORMATS = Dict(
-    "en" => (decimal = ".", thousand = ",", date = "N j, Y", datetime = "N j, Y, g:i a", short_date = "m/d/Y"),
+    "en" => (decimal = ".", thousand = ",", date = "N j, Y", datetime = "N j, Y, P", short_date = "m/d/Y"),
     "de" => (decimal = ",", thousand = ".", date = "j. F Y", datetime = "j. F Y H:i", short_date = "d.m.Y"),
-    "fr" => (decimal = ",", thousand = "\u202f", date = "j F Y", datetime = "j F Y H:i", short_date = "d/m/Y"),
-    "es" => (decimal = ",", thousand = ".", date = "j \\d\\e F \\d\\e Y", datetime = "j \\d\\e F \\d\\e Y \\a \\l\\a\\s H:i", short_date = "d/m/Y"),
-    "it" => (decimal = ",", thousand = ".", date = "j F Y", datetime = "l d F Y H:i", short_date = "d/m/Y"),
+    "fr" => (decimal = ",", thousand = "\u00a0", date = "j F Y", datetime = "j F Y H:i", short_date = "d/m/Y"),
+    "es" => (decimal = ",", thousand = "\u00a0", date = "j \\d\\e F \\d\\e Y", datetime = "j \\d\\e F \\d\\e Y \\a \\l\\a\\s H:i", short_date = "d/m/Y"),
+    "it" => (decimal = ",", thousand = ".", date = "d F Y", datetime = "l d F Y H:i", short_date = "d/m/Y"),
     "nl" => (decimal = ",", thousand = ".", date = "j F Y", datetime = "j F Y H:i", short_date = "j-n-Y"),
     "pt" => (decimal = ",", thousand = ".", date = "j \\d\\e F \\d\\e Y", datetime = "j \\d\\e F \\d\\e Y à\\s H:i", short_date = "d/m/Y"),
     "ru" => (decimal = ",", thousand = "\u00a0", date = "j E Y г.", datetime = "j E Y г. G:i", short_date = "d.m.Y"),
-    "pl" => (decimal = ",", thousand = " ", date = "j E Y", datetime = "j E Y H:i", short_date = "d-m-Y"),
+    "pl" => (decimal = ",", thousand = "\u00a0", date = "j E Y", datetime = "j E Y H:i", short_date = "d-m-Y"),
     "sv" => (decimal = ",", thousand = "\u00a0", date = "j F Y", datetime = "j F Y H:i", short_date = "Y-m-d"),
 )
 # a language's NUMBER_GROUPING and FIRST_DAY_OF_WEEK where they differ from the settings (Django's locale formats)
@@ -574,7 +574,7 @@ function get_format(name::AbstractString, lang)
     name == "NUMBER_GROUPING" && return ex === nothing ? get(settings, :NUMBER_GROUPING, 0) : ex.grouping
     name == "FIRST_DAY_OF_WEEK" && return ex === nothing ? get(settings, :FIRST_DAY_OF_WEEK, 0) : ex.first_day
     name == "DATE_INPUT_FORMATS" && return with_language(() -> input_formats(:date), lang)
-    name == "DATETIME_INPUT_FORMATS" && return with_language(() -> input_formats(:datetime), lang)
+    name == "DATETIME_INPUT_FORMATS" && return with_language(() -> input_formats(:datetime; parsing = false), lang)
     name == "TIME_INPUT_FORMATS" && return with_language(() -> input_formats(:time), lang)
     something(get(settings, Symbol(name), nothing), get(FORMAT_DEFAULTS, name, name))
 end
@@ -588,31 +588,64 @@ const FORMAT_SETTINGS = Set(["DECIMAL_SEPARATOR", "THOUSAND_SEPARATOR", "NUMBER_
     "TIME_FORMAT", "DATE_FORMAT", "DATETIME_FORMAT", "SHORT_DATE_FORMAT", "SHORT_DATETIME_FORMAT", "YEAR_MONTH_FORMAT",
     "DATE_INPUT_FORMATS", "TIME_INPUT_FORMATS", "DATETIME_INPUT_FORMATS"])
 
-# The date formats forms accept, per language, as Django's locale formats (strftime directives);
+# The date formats forms accept, per language, as Django's locale formats (strftime directives, the same lists, #436);
 # ISO 8601 is always accepted too. DATE_INPUT_FORMATS & co. are used for languages not listed here.
 const EN_DATE_INPUT = ["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%b %d %Y", "%b %d, %Y", "%d %b %Y", "%d %b, %Y",
                        "%B %d %Y", "%B %d, %Y", "%d %B %Y", "%d %B, %Y"]
 const LOCALE_DATE_INPUT = Dict(
     "en" => EN_DATE_INPUT,
     "de" => ["%d.%m.%Y", "%d.%m.%y"],
-    "fr" => ["%d/%m/%Y", "%d/%m/%y", "%d.%m.%Y", "%d.%m.%y"],
+    "fr" => ["%d/%m/%Y", "%d/%m/%y"],
     "es" => ["%d/%m/%Y", "%d/%m/%y"],
-    "it" => ["%d/%m/%Y", "%Y/%m/%d", "%d-%m-%Y", "%d-%m-%y", "%d/%m/%y"],
-    "nl" => ["%d-%m-%Y", "%d-%m-%y", "%d/%m/%Y", "%d/%m/%y"],
-    "pt" => ["%d/%m/%Y", "%d/%m/%y"],
+    "it" => ["%d/%m/%Y", "%Y/%m/%d", "%d-%m-%Y", "%Y-%m-%d", "%d-%m-%y", "%d/%m/%y"],
+    "nl" => ["%d-%m-%Y", "%d-%m-%y", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d"],
+    "pt" => ["%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"],
+    "ru" => ["%d.%m.%Y", "%d.%m.%y"],
+    "pl" => ["%d.%m.%Y", "%d.%m.%y", "%y-%m-%d"],
+    "sv" => ["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"],
 )
+# a language's DATETIME_INPUT_FORMATS (Django's lists: the date formats with "%H:%M:%S", "%H:%M:%S.%f" and "%H:%M")
+const LOCALE_DATETIME_INPUT = let hms(ds) = [d * " " * t for d in ds for t in ("%H:%M:%S", "%H:%M:%S.%f", "%H:%M")]
+    Dict("en" => hms(["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"]),
+         "de" => hms(["%d.%m.%Y"]),
+         "fr" => hms(["%d/%m/%Y"]),
+         "es" => hms(["%d/%m/%Y", "%d/%m/%y"]),
+         "it" => hms(["%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d", "%d-%m-%Y", "%d-%m-%y"]),
+         "nl" => vcat([d * " %H:%M:%S" for d in ("%d-%m-%Y", "%d-%m-%y", "%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d")],
+                      [d * " %H:%M:%S.%f" for d in ("%d-%m-%Y", "%d-%m-%y", "%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d")],
+                      [d * " %H.%M:%S" for d in ("%d-%m-%Y", "%d-%m-%y", "%d/%m/%Y", "%d/%m/%y")],
+                      [d * " %H.%M:%S.%f" for d in ("%d-%m-%Y", "%d-%m-%y", "%d/%m/%Y", "%d/%m/%y")],
+                      [d * " %H:%M" for d in ("%d-%m-%Y", "%d-%m-%y", "%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d")],
+                      [d * " %H.%M" for d in ("%d-%m-%Y", "%d-%m-%y", "%d/%m/%Y", "%d/%m/%y")]),
+         "pt" => hms(["%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"]),
+         "ru" => hms(["%d.%m.%Y", "%d.%m.%y"]),
+         "pl" => hms(["%d.%m.%Y"]),
+         "sv" => hms(["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"]))
+end
+# a language's TIME_INPUT_FORMATS, where it has its own (Django's nl)
+const LOCALE_TIME_INPUT = Dict("nl" => ["%H:%M:%S", "%H:%M:%S.%f", "%H.%M:%S", "%H.%M:%S.%f", "%H.%M", "%H:%M"])
 const TIME_INPUT = ["%H:%M:%S", "%H:%M:%S.%f", "%H:%M"]
 
-"The strftime input formats for `kind` (:date, :datetime, :time) in the active language."
-function input_formats(kind::Symbol)
+"""
+The strftime input formats for `kind` (:date, :datetime, :time) in the active language: Django's
+`get_format("DATE_INPUT_FORMATS")` & co. (the language's list, else the setting, with ISO 8601's), and for parsing
+(`parsing = true`) a datetime also in the date formats and with a `T`, as Django's DateTimeField reads it.
+"""
+function input_formats(kind::Symbol; parsing::Bool = true)
     lang = String(split(lowercase(get_language()), r"[-_]")[1])
     dates = get(() -> String.(something(get(settings, :DATE_INPUT_FORMATS, nothing), EN_DATE_INPUT)), LOCALE_DATE_INPUT, lang)
-    times = String.(something(get(settings, :TIME_INPUT_FORMATS, nothing), TIME_INPUT))
-    kind === :date && return vcat(dates, ["%Y-%m-%d"])
-    kind === :time && return vcat(times, ["%H:%M:%S", "%H:%M"])
+    times = get(() -> String.(something(get(settings, :TIME_INPUT_FORMATS, nothing), TIME_INPUT)), LOCALE_TIME_INPUT, lang)
+    # (ISO 8601's added where the list hasn't them, as Django's get_format adds ISO_INPUT_FORMATS)
+    kind === :date && return union(dates, ["%Y-%m-%d"])
+    kind === :time && return union(times, ["%H:%M:%S", "%H:%M:%S.%f", "%H:%M"])
     custom = get(settings, :DATETIME_INPUT_FORMATS, nothing)
-    dts = custom !== nothing ? String.(custom) : vcat([d * " " * t for d in dates for t in times], dates)
-    vcat(dts, ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d"])
+    # (the setting's default is Django's global one, which is English's list)
+    dts = haskey(LOCALE_DATETIME_INPUT, lang) ? LOCALE_DATETIME_INPUT[lang] :
+          custom !== nothing ? String.(custom) : LOCALE_DATETIME_INPUT["en"]
+    iso = union(dts, ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M", "%Y-%m-%d"])
+    parsing || return iso
+    # (then the date formats, as Django's DateTimeField tries DATE_INPUT_FORMATS after DATETIME_INPUT_FORMATS)
+    union(iso, dates, ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S.%f"])
 end
 
 const STRFTIME_CODES = Dict('Y' => "yyyy", 'm' => "mm", 'd' => "dd", 'y' => "yy", 'H' => "HH", 'M' => "MM", 'S' => "SS",

@@ -4,7 +4,10 @@ str(x) = display_string(x)
 tonum(x::Number) = x
 tonum(x) = (s = str(x); something(tryparse(Int, s), tryparse(Float64, s), 0))
 
+# (the names are translated with Django's msgids, so Django's django.po translations fit: "jan" for M and b,
+# "abbrev. month" for N, "alt. month" for E; #436)
 const MONTH_ABBR_AP = ["Jan.", "Feb.", "March", "April", "May", "June", "July", "Aug.", "Sept.", "Oct.", "Nov.", "Dec."]
+const MONTH_ABBR_3 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
 # A date's parts in templates, as Django's attribute lookup on Python's date and datetime:
 # {{ d.year }}, {% url 'day' d.year d.month d.day %}. weekday counts Monday as 0, isoweekday as 1.
@@ -114,10 +117,10 @@ function format_date(d, fmt::AbstractString)
         elseif c == 'l'; print(io, gettext(dayname(dt)))
         elseif c == 'm'; write_padded(io, month(dt), 2)
         elseif c == 'n'; write_int(io, month(dt))
-        elseif c == 'M'; print(io, pgettext("abbrev. month", monthabbr(dt)))
-        elseif c == 'b'; print(io, lowercase(pgettext("abbrev. month", monthabbr(dt))))
+        elseif c == 'M'; print(io, uppercasefirst(gettext(MONTH_ABBR_3[month(dt)])))
+        elseif c == 'b'; print(io, gettext(MONTH_ABBR_3[month(dt)]))
         elseif c == 'F'; print(io, gettext(monthname(dt)))
-        elseif c == 'N'; print(io, pgettext("alt. month", MONTH_ABBR_AP[month(dt)]))
+        elseif c == 'N'; print(io, pgettext("abbrev. month", MONTH_ABBR_AP[month(dt)]))
         elseif c == 'y'; print(io, lpad(year(dt) % 100, 2, '0'))
         elseif c == 'Y'; write_padded(io, year(dt), 4)
         elseif c == 'H'; write_padded(io, h, 2)
@@ -126,8 +129,8 @@ function format_date(d, fmt::AbstractString)
         elseif c == 'g'; write_int(io, h12)
         elseif c == 'i'; write_padded(io, minute(dt), 2)
         elseif c == 's'; write_padded(io, second(dt), 2)
-        elseif c == 'A'; print(io, h < 12 ? "AM" : "PM")
-        elseif c == 'a'; print(io, h < 12 ? "a.m." : "p.m.")
+        elseif c == 'A'; print(io, h < 12 ? gettext("AM") : gettext("PM"))
+        elseif c == 'a'; print(io, h < 12 ? gettext("a.m.") : gettext("p.m."))
         elseif c == 'U'; print(io, z === nothing ? naive_epoch(dt) : round(Int, datetime2unix(DateTime(TimeZones.astimezone(z, UTC_TZ)))))
         elseif c == 'e'; z === nothing || print(io, (tz = TimeZones.timezone(z); tz isa TimeZones.FixedTimeZone ? tz.name : tz))
         elseif c == 'T'; tzz === nothing || print(io, string(tzz.zone.name))
@@ -147,7 +150,7 @@ function format_date(d, fmt::AbstractString)
         elseif c == 'f'; print(io, h12, minute(dt) == 0 ? "" : ":" * lpad(minute(dt), 2, '0'))
         elseif c == 'P'      # 1 a.m., 1:30 p.m., noon, midnight
             print(io, minute(dt) == 0 && h == 0 ? gettext("midnight") : minute(dt) == 0 && h == 12 ? gettext("noon") :
-                      string(h12, minute(dt) == 0 ? "" : ":" * lpad(minute(dt), 2, '0'), " ", h < 12 ? "a.m." : "p.m."))
+                      string(h12, minute(dt) == 0 ? "" : ":" * lpad(minute(dt), 2, '0'), " ", h < 12 ? gettext("a.m.") : gettext("p.m.")))
         elseif c == 'Z'
             tzz === nothing || print(io, zone_offset(tzz))
         elseif c == 'I'

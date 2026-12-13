@@ -310,54 +310,6 @@ msgid "This object doesn’t have a change history. It probably wasn’t added v
 msgstr "Dieses Objekt hat keine Änderungsgeschichte. Es wurde möglicherweise nicht über diese Verwaltungsseiten angelegt."
 
 #. dates (format_date)
-msgid "January"
-msgstr "Januar"
-
-#. dates (format_date)
-msgid "February"
-msgstr "Februar"
-
-#. dates (format_date)
-msgid "March"
-msgstr "März"
-
-#. dates (format_date)
-msgid "April"
-msgstr "April"
-
-#. dates (format_date)
-msgid "May"
-msgstr "Mai"
-
-#. dates (format_date)
-msgid "June"
-msgstr "Juni"
-
-#. dates (format_date)
-msgid "July"
-msgstr "Juli"
-
-#. dates (format_date)
-msgid "August"
-msgstr "August"
-
-#. dates (format_date)
-msgid "September"
-msgstr "September"
-
-#. dates (format_date)
-msgid "October"
-msgstr "Oktober"
-
-#. dates (format_date)
-msgid "November"
-msgstr "November"
-
-#. dates (format_date)
-msgid "December"
-msgstr "Dezember"
-
-#. dates (format_date)
 msgid "Monday"
 msgstr "Montag"
 
@@ -414,24 +366,144 @@ msgid "Sun"
 msgstr "So"
 
 #. dates (format_date)
-msgctxt "abbrev. month"
-msgid "Jan"
+msgid "January"
+msgstr "Januar"
+
+#. dates (format_date)
+msgid "February"
+msgstr "Februar"
+
+#. dates (format_date)
+msgid "March"
+msgstr "März"
+
+#. dates (format_date)
+msgid "April"
+msgstr "April"
+
+#. dates (format_date)
+msgid "May"
+msgstr "Mai"
+
+#. dates (format_date)
+msgid "June"
+msgstr "Juni"
+
+#. dates (format_date)
+msgid "July"
+msgstr "Juli"
+
+#. dates (format_date)
+msgid "August"
+msgstr "August"
+
+#. dates (format_date)
+msgid "September"
+msgstr "September"
+
+#. dates (format_date)
+msgid "October"
+msgstr "Oktober"
+
+#. dates (format_date)
+msgid "November"
+msgstr "November"
+
+#. dates (format_date)
+msgid "December"
+msgstr "Dezember"
+
+#. dates (format_date)
+msgid "jan"
 msgstr "Jan"
 
 #. dates (format_date)
-msgctxt "abbrev. month"
-msgid "Feb"
+msgid "feb"
 msgstr "Feb"
 
 #. dates (format_date)
-msgctxt "abbrev. month"
-msgid "Mar"
+msgid "mar"
 msgstr "Mär"
 
 #. dates (format_date)
-msgctxt "abbrev. month"
-msgid "Apr"
+msgid "apr"
 msgstr "Apr"
+
+#. dates (format_date)
+msgid "may"
+msgstr "Mai"
+
+#. dates (format_date)
+msgid "jun"
+msgstr "Jun"
+
+#. dates (format_date)
+msgid "jul"
+msgstr "Jul"
+
+#. dates (format_date)
+msgid "aug"
+msgstr "Aug"
+
+#. dates (format_date)
+msgid "sep"
+msgstr "Sep"
+
+#. dates (format_date)
+msgid "oct"
+msgstr "Okt"
+
+#. dates (format_date)
+msgid "nov"
+msgstr "Nov"
+
+#. dates (format_date)
+msgid "dec"
+msgstr "Dez"
+
+#. dates (format_date)
+msgid "a.m."
+msgstr "vorm."
+
+#. dates (format_date)
+msgid "p.m."
+msgstr "nachm."
+
+#. dates (format_date)
+msgid "AM"
+msgstr "vorm."
+
+#. dates (format_date)
+msgid "PM"
+msgstr "nachm."
+
+#. dates (format_date)
+msgid "midnight"
+msgstr "Mitternacht"
+
+#. dates (format_date)
+msgid "noon"
+msgstr "Mittag"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Jan."
+msgstr "Jan."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Feb."
+msgstr "Feb."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "March"
+msgstr "März"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "April"
+msgstr "April"
 
 #. dates (format_date)
 msgctxt "abbrev. month"
@@ -440,48 +512,48 @@ msgstr "Mai"
 
 #. dates (format_date)
 msgctxt "abbrev. month"
-msgid "Jun"
-msgstr "Jun"
+msgid "June"
+msgstr "Juni"
 
 #. dates (format_date)
 msgctxt "abbrev. month"
-msgid "Jul"
-msgstr "Jul"
+msgid "July"
+msgstr "Juli"
 
 #. dates (format_date)
 msgctxt "abbrev. month"
-msgid "Aug"
-msgstr "Aug"
+msgid "Aug."
+msgstr "Aug."
 
 #. dates (format_date)
 msgctxt "abbrev. month"
-msgid "Sep"
-msgstr "Sep"
+msgid "Sept."
+msgstr "Sept."
 
 #. dates (format_date)
 msgctxt "abbrev. month"
-msgid "Oct"
-msgstr "Okt"
+msgid "Oct."
+msgstr "Okt."
 
 #. dates (format_date)
 msgctxt "abbrev. month"
-msgid "Nov"
-msgstr "Nov"
+msgid "Nov."
+msgstr "Nov."
 
 #. dates (format_date)
 msgctxt "abbrev. month"
-msgid "Dec"
-msgstr "Dez"
+msgid "Dec."
+msgstr "Dez."
 
 #. dates (format_date)
 msgctxt "alt. month"
-msgid "Jan."
-msgstr "Jan."
+msgid "January"
+msgstr "Januar"
 
 #. dates (format_date)
 msgctxt "alt. month"
-msgid "Feb."
-msgstr "Feb."
+msgid "February"
+msgstr "Februar"
 
 #. dates (format_date)
 msgctxt "alt. month"
@@ -510,28 +582,28 @@ msgstr "Juli"
 
 #. dates (format_date)
 msgctxt "alt. month"
-msgid "Aug."
-msgstr "Aug."
+msgid "August"
+msgstr "August"
 
 #. dates (format_date)
 msgctxt "alt. month"
-msgid "Sept."
-msgstr "Sept."
+msgid "September"
+msgstr "September"
 
 #. dates (format_date)
 msgctxt "alt. month"
-msgid "Oct."
-msgstr "Okt."
+msgid "October"
+msgstr "Oktober"
 
 #. dates (format_date)
 msgctxt "alt. month"
-msgid "Nov."
-msgstr "Nov."
+msgid "November"
+msgstr "November"
 
 #. dates (format_date)
 msgctxt "alt. month"
-msgid "Dec."
-msgstr "Dez."
+msgid "December"
+msgstr "Dezember"
 
 
 #: db/orm/instances.jl

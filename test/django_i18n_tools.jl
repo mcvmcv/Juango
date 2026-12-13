@@ -135,11 +135,11 @@ esc() = gettext("Quote \\"inside\\"")
     end
     @testset "plural forms" begin
         tpl = read(mm("pl"), String)                                                     # test_copy_plural_forms (gettext's rule)
-        @test occursin("Language: pl", tpl) && occursin("Plural-Forms: nplurals=3;", tpl)
-        @test length(dxt_po(joinpath(loc, "pl", "LC_MESSAGES", "juango.po"))[("", "%(n)s apple")].msgstr) == 3
+        @test occursin("Language: pl", tpl) && occursin("Plural-Forms: nplurals=4;", tpl)      # (Django's pl header, #436)
+        @test length(dxt_po(joinpath(loc, "pl", "LC_MESSAGES", "juango.po"))[("", "%(n)s apple")].msgstr) == 4
         @test occursin("Plural-Forms: nplurals=1; plural=0;", read(mm("ja"), String))
         @test occursin("Language: pt_BR", read(mm("pt-br"), String))                     # (a language code: its locale)
-        tpl2 = replace(tpl, "Plural-Forms: nplurals=3;" => "X-Custom: kept\\n\"\n\"Plural-Forms: nplurals=3;")
+        tpl2 = replace(tpl, "Plural-Forms: nplurals=4;" => "X-Custom: kept\\n\"\n\"Plural-Forms: nplurals=4;")
         write(joinpath(loc, "pl", "LC_MESSAGES", "juango.po"), tpl2)
         @test occursin("X-Custom: kept", read(mm("pl"), String))                         # (an existing header is kept)
     end

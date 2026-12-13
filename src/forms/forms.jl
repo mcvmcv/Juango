@@ -121,7 +121,8 @@ TypedChoiceField(choices; coerce = identity, empty_value = "", any_value::Bool =
                                     (coerce = coerce, empty_value = empty_value), kw...)
 """
 Whether a single select gets an empty first choice of its own: a foreign key's, a ModelChoiceField's with an
-`empty_label`, a choice field's with `include_blank`, a model field's with `blank = true` (Django's `include_blank`).
+`empty_label`, a choice field's with `include_blank`, a ModelForm's model field with choices when it may be blank or
+has no default (Django's `include_blank`, #436), another field's with `blank = true`.
 A plain ChoiceField has none (#434); NullBooleanField's "unknown" is its empty choice.
 """
 function auto_blank_choice(fld::Field)
@@ -129,8 +130,12 @@ function auto_blank_choice(fld::Field)
     k === :fk && return true
     k === :modelchoice && return fld.related.empty_label !== nothing
     k === :typedchoice && return fld.related isa NamedTuple && get(fld.related, :include_blank, false) === true
-    !(k in MULTI_KINDS) && fld.blank
+    k in MULTI_KINDS && return false
+    (ib = form_include_blank(fld)) === nothing || return ib
+    fld.blank
 end
+"A ModelForm field's `include_blank` (set from its model field), or `nothing` for a field without one."
+form_include_blank(fld::Field) = fld.form === nothing ? nothing : (v = get(fld.form, :include_blank, nothing); v isa Bool ? v : nothing)
 TypedMultipleChoiceField(choices; coerce = identity, kw...) = Field(:multichoice; choices = choices, related = (coerce = coerce,), kw...)
 MultipleChoiceField(choices; kw...) = TypedMultipleChoiceField(choices; kw...)
 """
@@ -336,6 +341,12 @@ Base.@nospecializeinfer function fields_for_model(@nospecialize(T::Type{<:Model}
         f = deepcopy(mf === nothing ? getfield_meta(T, n) : mf)
         # (a model field's own verbose_name labels it capitalised, as Django's formfield(label = capfirst(verbose_name)))
         isempty(f.verbose_name) || (f.verbose_name = uppercasefirst(String(f.verbose_name)))
+        # a model field with choices: an empty first choice when it may be blank or has no default (Django's formfield:
+        # include_blank = blank or not (has_default or initial); a BooleanField's only without a default, #436)
+        if f.choices !== nothing && !(f.kind in (:fk, :m2m))
+            f.form = something(f.form, Dict{Symbol,Any}())
+            f.form[:include_blank] = (f.kind !== :bool && f.blank) || f.default === NO_DEFAULT
+        end
         f.kind === :bool && (f.blank = true)        # (a model's checkbox needn't be checked, as Django's BooleanField.formfield())
         # a default that's a function: its value is sent back in a hidden input, so has_changed compares
         # with the value the form was shown with (Django's show_hidden_initial for callable defaults)
@@ -663,7 +674,9 @@ function to_julia(fld::Field, raw)
             return nothing, coded("invalid_choice", gettext("Select a valid choice. %(value)s is not one of the available choices."), Dict("value" => s))
         return String(s), nothing
     elseif k === :time
-        v = opts !== nothing && opts.input_formats !== nothing ? parse_input_datetime(s, :time; formats = opts.input_formats) : tryparse_time(s)
+        # (the language's TIME_INPUT_FORMATS too: Dutch "20.50", #436)
+        v = opts !== nothing && opts.input_formats !== nothing ? parse_input_datetime(s, :time; formats = opts.input_formats) :
+            something(tryparse_time(s), Some(parse_input_datetime(s, :time)))
         return v, v === nothing ? gettext("Enter a valid time.") : nothing
     elseif k === :duration
         us = try parse_duration_us(s) catch; nothing end
@@ -1692,8 +1705,10 @@ end
 function subwidgets(bf::BoundField)
     fld = bf.field
     opts = choice_options(fld)
-    if !is_multiple_choice(fld) && fld.blank && fld.kind !== :bool && auto_blank_choice(fld) && !any(o -> isempty(o.first), opts)
-        el = fld.kind === :modelchoice ? empty_choice_label(fld.related) : get_blank_choice_label()
+    if !is_multiple_choice(fld) && (form_include_blank(fld) === true || fld.blank && fld.kind !== :bool) && auto_blank_choice(fld) &&
+       !any(o -> isempty(o.first), opts)
+        el = fld.kind === :modelchoice ? empty_choice_label(fld.related) :
+             something(fld.form === nothing ? nothing : get(fld.form, :blank_choice_label, nothing), get_blank_choice_label())
         opts = vcat(Pair{String,Any}["" => el], opts)
     end
     chosen = chosen_values(bf)

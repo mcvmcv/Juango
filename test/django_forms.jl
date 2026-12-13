@@ -3934,3 +3934,30 @@ end
     @test (is_valid(formset), Juango.errors(formset)) == (false, [Dict(:__all__ => ["Constraint “ifs_unique_parents” is violated."])])
   end
 end
+
+# --- #436: a model field's choices on a ModelForm: Field.formfield()'s include_blank = blank or not (has_default or initial)
+@model struct IgChoiceThing
+    size = CharField(max_length = 1, choices = ["S" => "Small", "L" => "Large"])
+    sized = CharField(max_length = 1, choices = ["S" => "Small", "L" => "Large"], default = "S")
+    sizeb = CharField(max_length = 1, choices = ["S" => "Small", "L" => "Large"], default = "S", blank = true)
+    yes = BooleanField(choices = [true => "Si", false => "No"])
+    yesd = BooleanField(choices = [true => "Si", false => "No"], default = true)
+    Meta(table = "ig_choice_thing")
+end
+@testset "django model_fields/model_forms: include_blank for a model field's choices (#436)" begin
+    f = ModelForm(IgChoiceThing; fields = "__all__")
+    bl = Juango.get_blank_choice_label()
+    ig_opts(name) = [(bw.value, string(bw.label)) for bw in f[name]]
+    # (a required field with no default: the empty choice first, and the select is required)
+    @test ig_opts(:size) == [("", bl), ("S", "Small"), ("L", "Large")]
+    @test html_eq(Juango.widget_html(f[:size]), "<select name=\"size\" id=\"id_size\" required><option value=\"\" selected>$bl</option>" *
+                                                "<option value=\"S\">Small</option><option value=\"L\">Large</option></select>")
+    @test !is_valid(ModelForm(IgChoiceThing; fields = [:size], data = Dict("size" => "")))
+    # (with a default: none, unless the field may be blank)
+    @test ig_opts(:sized) == [("S", "Small"), ("L", "Large")]
+    @test ig_opts(:sizeb) == [("", bl), ("S", "Small"), ("L", "Large")]
+    # (not test_booleanfield_choices_blank_desired: Juango's BooleanField has a default, false, unless it's null)
+    @test ig_opts(:yes) == [("true", "Si"), ("false", "No")]
+    # test_booleanfield_choices_blank: with a default it hasn't (#9640, #10549)
+    @test ig_opts(:yesd) == [("true", "Si"), ("false", "No")]
+end

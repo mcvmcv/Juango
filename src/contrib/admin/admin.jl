@@ -1988,7 +1988,15 @@ function configure_widgets!(ma::ModelAdmin, form, req = nothing)
         end
         # (a widget formfield_overrides gives wins over radio_fields, filter_*, raw_id_fields and autocomplete_fields, as Django's)
         if !any(k -> Symbol(k) === :widget, keys(ov))
-            f.name in radios && (f.widget = :radio)
+            if f.name in radios
+                f.widget = :radio
+                # (an empty choice "None" only when the field may be blank, as Django's formfield_for_choice_field; #436)
+                if f.choices !== nothing
+                    f.form = something(f.form, Dict{Symbol,Any}())
+                    f.form[:include_blank] = f.blank
+                    f.form[:blank_choice_label] = Juango.gettext("None")
+                end
+            end
             for (opt, dir) in ((:filter_horizontal, "horizontal"), (:filter_vertical, "vertical"))
                 f.kind === :m2m && f.name in option(ma, opt, Symbol[]) &&
                     (f.widget = Juango.Widget(; attrs = Dict("data-filter-box" => dir, "data-filter-label" => string(label(f)))))
