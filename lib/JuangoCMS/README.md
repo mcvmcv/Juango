@@ -257,7 +257,10 @@ workflow_in_progress(page); current_workflow_task(page); workflow_lock(page, use
 A custom task is a model `<: CMSTask` (and, if you like, its own `<: TaskState`). It adds methods to `user_can_access_editor`,
 `locked_for_user`, `user_can_lock`, `user_can_unlock`, `get_actions` (`(name, label, needs_a_form)` tuples), `on_action!`,
 `start_task!`, `task_state_model`, `task_description`, `get_task_states_user_can_moderate` and
-`get_template_for_action`. Settings:
+`get_template_for_action`. A task's own lock (Wagtail's `lock_class`): `JuangoCMS.lock_class(::MyTask) = MyLock`, with
+`struct MyLock <: AbstractWorkflowLock; object; task; end` and `JuangoCMS.lock_message(::MyLock, user)` (the editor's
+message; `lock_for_user` says whether it holds, the task's `locked_for_user` by default); anything else is a TypeError.
+Settings:
 - `WAGTAIL_WORKFLOW_ENABLED` (true)
 - `WAGTAIL_WORKFLOW_REQUIRE_REAPPROVAL_ON_EDIT` (false)
 - `WAGTAIL_WORKFLOW_CANCEL_ON_PUBLISH` (true: publishing directly cancels the workflow)

@@ -7,8 +7,8 @@
 # TestDashboardWithSnippets (+NonLockable).
 # Left out, each noted where it would be: what cms_workflows_admin.jl leaves out of the page classes (Wagtail's markup:
 # the status side panel's and the status modal's exact HTML, the disabled save button, the reports' header buttons and
-# filter drilldown, which don't depend on the object's model and are tested there; mock.patch; the userbar), and
-# TestCustomWorkflowLockOnTaskWithSnippets (a task's custom `lock_class`: JuangoCMS has no such hook, for pages either).
+# filter drilldown, which don't depend on the object's model and are tested there; mock.patch). Also
+# TestCustomWorkflowLockOnTaskWithSnippets (a task's own `lock_class`).
 # julia --project=test lib/JuangoCMS/test/cms_workflows_snippets.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))
@@ -1021,4 +1021,35 @@ for T in AL_SW_MODELS
     end
 end
 
-# --- TestCustomWorkflowLockOnTaskWithSnippets: left out (a task's `lock_class`: JuangoCMS has no custom workflow lock) -----
+# --- TestCustomWorkflowLockOnTaskWithSnippets ------------------------------------------------------------------------------
+
+for T in AL_SW_MODELS
+    T === ST.FullFeaturedSnippet || continue        # (only a lockable model's objects have a lock: Wagtail's get_lock)
+    @testset "TestCustomWorkflowLockOnTaskWithSnippets$(al_sw_suffix(T))" begin
+        block(f) = al_sw_block(T) do t
+            delete!(filter(objects(WorkflowTask); workflow_id = t.workflow.id))
+            task_1 = create(WT.PvCustomLockTask; name = "test_task_1")
+            create(WorkflowTask; workflow = t.workflow, task_id = task_1.id, sort_order = 1)
+            f(t)
+        end
+        # test_custom_lock_class
+        block() do t
+            al_sw_post(t, "submit")
+            r = get(t.c, al_sw_obj_url(t, "edit"))
+            @test occursin("If there is a door, there must be a key", text(r))
+            @test workflow_lock(wf_reload(t.object), t.submitter).lock isa WT.PvCustomWorkflowLock
+        end
+        # test_typeerror_if_custom_lock_class_inherits_basic_locks (a type that isn't an AbstractWorkflowLock)
+        block() do t
+            al_sw_post(t, "submit")
+            WT.PV_LOCK_CLASS[] = Dict{String,Any}
+            try
+                # (the view's error: a 500, the test client not raising it; the lock itself raises)
+                @test_throws TypeError workflow_lock(wf_reload(t.object), t.submitter)
+                @test get(t.c, al_sw_obj_url(t, "edit")).status == 500
+            finally
+                WT.PV_LOCK_CLASS[] = nothing
+            end
+        end
+    end
+end

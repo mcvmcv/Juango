@@ -1634,3 +1634,35 @@ end
     end
     # test_status_through_workflow_cycle, test_status_after_cancel, test_status_after_restart: (Wagtail's status markup)
 end
+
+# --- TestCustomWorkflowLockOnTask ------------------------------------------------------------------------------------------
+
+@testset "TestCustomWorkflowLockOnTask" begin
+    # (Wagtail's setup_workflow_and_tasks: the workflow's one task is a CustomLockTask)
+    block(f) = wf_page_workflow_block() do t
+        delete!(filter(objects(WorkflowTask); workflow_id = t.workflow.id))
+        task_1 = create(WT.PvCustomLockTask; name = "test_task_1")
+        create(WorkflowTask; workflow = t.workflow, task_id = task_1.id, sort_order = 1)
+        f(t)
+    end
+    # test_custom_lock_class
+    block() do t
+        wf_post(t, "submit")
+        r = get(t.c, wf_page_edit_url(t))
+        @test occursin("If there is a door, there must be a key", text(r))
+        @test workflow_lock(wf_reload(t.object), t.submitter).lock isa WT.PvCustomWorkflowLock
+    end
+    # test_typeerror_if_custom_lock_class_inherits_basic_locks (JuangoCMS has no BasicLock class: a type that isn't an
+    # AbstractWorkflowLock; set after the submission, which Wagtail's mock didn't reach)
+    block() do t
+        wf_post(t, "submit")
+        WT.PV_LOCK_CLASS[] = Dict{String,Any}
+        try
+            # (the view's error: a 500, the test client not raising it; the lock itself raises)
+            @test_throws TypeError workflow_lock(wf_reload(t.object), t.submitter)
+            @test get(t.c, wf_page_edit_url(t)).status == 500
+        finally
+            WT.PV_LOCK_CLASS[] = nothing
+        end
+    end
+end

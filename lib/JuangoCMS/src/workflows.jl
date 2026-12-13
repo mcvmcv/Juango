@@ -241,29 +241,58 @@ function current_workflow_task(@nospecialize(obj))
 end
 
 """
+    AbstractWorkflowLock
+
+A workflow lock's type (Wagtail's WorkflowLock, and a task's `lock_class`): made as `L(object, task)`; `lock_for_user(lock,
+user)` says whether it locks the object against the user (the task's `locked_for_user`) and `lock_message(lock, user)`
+what the editor shows. Give a task type its own: `JuangoCMS.lock_class(::MyTask) = MyLock`, with
+`struct MyLock <: JuangoCMS.AbstractWorkflowLock; object; task; end` and its own `lock_message`.
+"""
+abstract type AbstractWorkflowLock end
+"The default workflow lock (Wagtail's WorkflowLock)."
+struct WorkflowLock <: AbstractWorkflowLock
+    object::Any
+    task::Any
+end
+"`lock_class(task)`: the type of the workflow lock an object at this task has (Wagtail's `Task.lock_class`): WorkflowLock by default."
+lock_class(@nospecialize(task)) = WorkflowLock
+"`lock_for_user(lock, user)`: the lock holds the object against the user's edits (its task's `locked_for_user`)."
+lock_for_user(l::AbstractWorkflowLock, user) = locked_for_user(l.task, l.object, user) === true
+"""
+`lock_message(lock, user)`: the message the editor shows of a workflow lock that holds for the user (Wagtail's
+`WorkflowLock.get_message`): the object awaits moderation (at which task of which workflow), and only the task's reviewers
+may edit it.
+"""
+function lock_message(l::AbstractWorkflowLock, user)
+    obj, task = l.object, l.task
+    ws = current_workflow_state(obj)
+    model_name = string(modelmeta(is_page(obj) ? Page : typeof(obj)).verbose_name)
+    info = if ws !== nothing && length(wf_ordered_task_ids(ws.workflow_id; active_only = false)) == 1
+        uppercasefirst(fmt("This %(model_name)s is currently awaiting moderation.", (; model_name)))
+    else
+        uppercasefirst(fmt("This %(model_name)s is awaiting <b>'%(task_name)s'</b> in the <b>'%(workflow_name)s'</b> workflow.",
+                           (; model_name, task_name = hesc(task.name), workflow_name = hesc(ws === nothing ? "" : ws.workflow.name))))
+    end
+    info * " " * uppercasefirst(fmt("Only reviewers for this task can edit the %(model_name)s.", (; model_name)))
+end
+
+"""
     workflow_lock(obj, user) -> NamedTuple or nothing
 
-The workflow lock on an object (Wagtail's WorkflowLock): its workflow in progress is at a task, which says whether the
-object is locked for the user (`locked_for_user(task, obj, user)`). `(; locked, message, kind = :workflow, task)`.
+The workflow lock on an object (Wagtail's `get_lock` with a workflow in progress): its task's `lock_class` (a subtype of
+AbstractWorkflowLock, else a TypeError, as Wagtail's) made for the object, which says whether it's locked for the user and
+the message. `(; locked, message, kind = :workflow, task, lock)`.
 """
 function workflow_lock(@nospecialize(obj), user)
     uses_workflows(typeof(obj)) || return nothing
     task = current_workflow_task(obj)
     task === nothing && return nothing
-    locked = locked_for_user(task, obj, user) === true
-    msg = nothing
-    if locked
-        ws = current_workflow_state(obj)
-        model_name = string(modelmeta(is_page(obj) ? Page : typeof(obj)).verbose_name)
-        info = if ws !== nothing && length(wf_ordered_task_ids(ws.workflow_id; active_only = false)) == 1
-            uppercasefirst(fmt("This %(model_name)s is currently awaiting moderation.", (; model_name)))
-        else
-            uppercasefirst(fmt("This %(model_name)s is awaiting <b>'%(task_name)s'</b> in the <b>'%(workflow_name)s'</b> workflow.",
-                               (; model_name, task_name = hesc(task.name), workflow_name = hesc(ws === nothing ? "" : ws.workflow.name))))
-        end
-        msg = info * " " * uppercasefirst(fmt("Only reviewers for this task can edit the %(model_name)s.", (; model_name)))
-    end
-    (; locked = locked, message = msg, kind = :workflow, task = task)
+    L = lock_class(task)
+    (L isa Type && L <: AbstractWorkflowLock) ||
+        throw(TypeError(:workflow_lock, "the lock class of a task", Type{<:AbstractWorkflowLock}, L))
+    l = L(obj, task)
+    locked = lock_for_user(l, user)
+    (; locked = locked, message = locked ? lock_message(l, user) : nothing, kind = :workflow, task = task, lock = l)
 end
 
 # --- workflows ---------------------------------------------------------------------------------------------------------

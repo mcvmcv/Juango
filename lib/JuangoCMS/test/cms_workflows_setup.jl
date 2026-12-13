@@ -35,10 +35,24 @@ JuangoCMS.task_description(::Type{UserApprovalTask}) = "Only a specific user can
 end
 Base.show(io::IO, m::ModeratedModel) = print(io, m.text)
 JuangoCMS.is_workflow_model(::Type{ModeratedModel}) = true
+"Wagtail's CustomWorkflowLock: a workflow lock with its own message."
+struct PvCustomWorkflowLock <: JuangoCMS.AbstractWorkflowLock
+    object::Any
+    task::Any
+end
+JuangoCMS.lock_message(::PvCustomWorkflowLock, user) = "If there is a door, there must be a key"
+"Wagtail's CustomLockTask: its lock_class is PvCustomWorkflowLock, and it locks the object for everyone."
+@model struct PvCustomLockTask <: CMSTask
+    Meta(app_label = "cmstests", table = "cmstests_pv_customlocktask")
+end
+"The class a test sets as `lock_class` (test_typeerror_if_custom_lock_class_inherits_basic_locks' mock), nothing for PvCustomWorkflowLock."
+const PV_LOCK_CLASS = Ref{Any}(nothing)
+JuangoCMS.lock_class(::PvCustomLockTask) = something(PV_LOCK_CLASS[], PvCustomWorkflowLock)
+JuangoCMS.locked_for_user(::PvCustomLockTask, obj, user) = true
 end # module WfTests
 
 const WT = WfTests
-const WF_MODELS = Any[WT.SimpleTask, WT.UserApprovalTaskState, WT.UserApprovalTask, WT.ModeratedModel]
+const WF_MODELS = Any[WT.SimpleTask, WT.UserApprovalTaskState, WT.UserApprovalTask, WT.ModeratedModel, WT.PvCustomLockTask]
 redirect_stdout(devnull) do
     Juango.sync_models!(WF_MODELS); append!(PORT_MODELS, WF_MODELS)
 end

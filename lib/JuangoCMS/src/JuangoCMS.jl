@@ -168,7 +168,7 @@ include("workflows.jl")
 # moderation workflows (workflows.jl: Wagtail's wagtail.models.workflows)
 export Workflow, CMSTask, GroupApprovalTask, WorkflowTask, WorkflowPage, WorkflowContentType, WorkflowState, TaskState,
     is_workflow_model, get_default_workflow, get_workflow, has_workflow, workflow_states, active_workflow_states, task_states_for,
-    workflow_in_progress, current_workflow_state, current_workflow_task_state, current_workflow_task, workflow_lock,
+    workflow_in_progress, current_workflow_state, current_workflow_task_state, current_workflow_task, workflow_lock, AbstractWorkflowLock, WorkflowLock, lock_class, lock_message, lock_for_user,
     workflow_tasks_list, task_workflows, task_active_workflows, start_workflow!, deactivate_workflow!, workflow_page_pages,
     all_workflow_pages, resume_workflow!, user_can_cancel, update_workflow!, successful_task_states, get_next_task,
     is_at_final_task, cancel_workflow!, finish_workflow!, publish_workflow_state, copy_approved_task_states_to_revision!,
