@@ -1,0 +1,12 @@
+<div id="inline_child_{{ pick.prefix }}" data-pick{% if pick.deleted %} hidden{% endif %}>
+  <section class="w-panel" id="inline_child_{{ pick.prefix }}-panel"><h3 class="w-panel__heading">Recommended search result
+    <span class="w-panel__controls"><button type="button" class="button button-small button-secondary" data-pick-up>Move up</button>
+    <button type="button" class="button button-small button-secondary" data-pick-down>Move down</button>
+    <button type="button" class="button button-small button-secondary" id="id_{{ pick.prefix }}-DELETE-button" data-pick-delete>Delete</button></span></h3>
+    {% if pick.errors %}<ul>{% for e in pick.errors %}<li class="error-message"><span>{{ e }}</span></li>{% endfor %}</ul>{% endif %}
+    {{ pick.fields_html }}
+  </section>
+  <input type="hidden" name="{{ pick.prefix }}-id" id="id_{{ pick.prefix }}-id" value="{{ pick.id }}">
+  <input type="hidden" name="{{ pick.prefix }}-ORDER" id="id_{{ pick.prefix }}-ORDER" value="{{ pick.order }}">
+  <input type="hidden" name="{{ pick.prefix }}-DELETE" id="id_{{ pick.prefix }}-DELETE" value="{% if pick.deleted %}1{% endif %}">
+</div>

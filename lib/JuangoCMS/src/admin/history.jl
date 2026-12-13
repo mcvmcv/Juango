@@ -379,8 +379,8 @@ function reports_menu_item(req)
     isempty(children) && return nothing
     Dict{String,Any}("label" => gettext("Reports"), "name" => "reports", "children" => children, "icon_name" => "site")
 end
-"More reports' items (workflows.jl adds its own)."
-reports_menu_children(req) = workflow_report_menu_items(req)
+"More reports' items (workflows.jl and search_promotions/admin.jl add their own)."
+reports_menu_children(req) = vcat(workflow_report_menu_items(req), search_terms_report_menu_items(req))
 
 # --- comparing revisions (Wagtail's RevisionsCompareView, compare.jl) and unscheduling a page's ------------------------------
 

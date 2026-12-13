@@ -866,14 +866,42 @@ Backends come from `WAGTAILSEARCH_BACKENDS` (`get_search_backend(name)`), by def
   `julia manage.jl update_index [--backend name] [--chunk_size n] [--schema-only]`. SQLite: FTS5, ranked by bm25, no
   boosts. PostgreSQL: weighted tsvectors (`SEARCH_CONFIG` names the text search configuration), ranked by ts_rank with
   the fields' boosts. MySQL: FULLTEXT indexes in boolean mode (stopwords and words under 3 letters aren't indexed,
-  and only committed rows are). `fields` other than `"title"` search the whole body, not the field alone.
+  and only committed rows are). `fields` narrows the search to those fields: on PostgreSQL their own text (a column's
+  value, or a method's in the index), on SQLite and MySQL the index's match and then the fields' text containing the
+  query's words (`icontains`).
 - `"database.fallback"`: no index; the model's own text fields among its `SearchField`s, matched with `icontains`
   (no ranking, related fields, boosts or callables).
 - `"database.sqlite"`, `"database.postgres"`, `"database.mysql"`, or a function of the params that makes a backend
   of your own (a `JuangoCMS.SearchBackend` subtype). Wagtail's dotted names work too.
 
-The editor's image, document, page and snippet listings and choosers search with the default backend. Not ported:
-`Fuzzy` queries, Elasticsearch/OpenSearch, and search promotions (wagtail.contrib.search_promotions).
+`Fuzzy("ponnies")` (django-modelsearch's) is PostgreSQL's only (elsewhere an `ArgumentError`): words alike by trigram
+similarity, `julia manage.jl enable_trigram` first (the pg_trgm extension and its indexes), or by Levenshtein distance
+with `FUZZY_ALGORITHM = "levenshtein"` in the backend's params (`enable_fuzzystrmatch`). `FUZZY_SIMILARITY_THRESHOLD`
+(0.3) and `FUZZY_PREFIX_BOOST` tune it, `Fuzzy(q; unaccent = true)` ignores accents (`enable_unaccent`).
+
+The editor's image, document, page and snippet listings and choosers search with the default backend (snippets and
+other viewsets autocomplete, with a warning for an indexed model that has no `AutocompleteField`). Not ported:
+Elasticsearch/OpenSearch.
+
+### Search promotions
+
+The `"cmssearchpromotions"` app (Wagtail's `wagtail.contrib.search_promotions`) keeps the search terms people used and
+how often (`Query`, `QueryDailyHits`), and the pages or links editors recommend for a term (`SearchPromotion`):
+
+```julia
+configure!(INSTALLED_APPS = [..., "cms", "cmssearchpromotions"])
+q = JuangoCMS.get_promotion_query("Moon Ponies")      # normalised: "moon ponies"
+add_query_hit!(q)                                     # count today's search
+get_search_promotions("moon ponies")                  # its recommendations, in order
+most_popular_queries(; date_since = today() - Day(7)) # each with `_hits`
+```
+
+In a template: `{% load cms_search_promotions_tags %}{% get_search_promotions search_query as picks %}` (each pick's
+`title`, `link` and `description`). The editor's Settings menu has "Promoted search results" (listed by term, searched,
+ordered by term or views; add and edit a term's recommendations, a page or an external link each, in order; choose
+from popular terms), and superusers' Reports menu has "Search terms" (filtered by date, exported as CSV or XLSX).
+`julia manage.jl searchpromotions_garbage_collect` deletes daily hits older than `WAGTAILSEARCH_HITS_MAX_AGE` days (7)
+and the terms with neither hits nor recommendations.
 
 ## The editor
 

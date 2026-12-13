@@ -5,12 +5,17 @@
 #   - SQLite: FTS5 (an fts5 table over the entries, triggers keep it in step), ranked by bm25. No stemming.
 #   - PostgreSQL: tsvectors weighted by the fields' boosts (A to D), tsqueries, ranked by ts_rank (the title's times
 #     its title_norm). `SEARCH_CONFIG` names the text search configuration (else the database's default);
-#     autocomplete uses "simple".
+#     autocomplete uses "simple". `Fuzzy` queries compare the title and body as plain text by pg_trgm's word similarity
+#     (or, with `FUZZY_ALGORITHM = "levenshtein"`, fuzzystrmatch's Levenshtein distance per word), over
+#     `FUZZY_SIMILARITY_THRESHOLD` (0.3), titles starting with the query boosted by `FUZZY_PREFIX_BOOST` (0):
+#     `julia manage.jl enable_trigram` (and `enable_fuzzystrmatch`, `enable_unaccent`) installs the extensions.
 #   - MySQL: FULLTEXT indexes searched IN BOOLEAN MODE, ranked by MATCH's relevance. InnoDB's full-text indexes see only
 #     committed rows, and leave out stopwords and words shorter than innodb_ft_min_token_size (3).
 #
 # A search is a filter on the queryset searched (its key among the entries of its model and its multi-table children
-# that match), and its relevance an annotation the results are ordered by.
+# that match), and its relevance an annotation the results are ordered by. `fields` narrows it to those fields: on
+# PostgreSQL the fields' own text is searched (Wagtail's), on SQLite and MySQL the index's matches whose fields have
+# the words (`icontains`, when the fields are all columns).
 
 "The database backends that keep an index (the `cmssearch` app's IndexEntry)."
 abstract type IndexedSearchBackend <: SearchBackend end
@@ -132,6 +137,9 @@ function entry_value_sql(b::IndexedSearchBackend, parts::Vector{Tuple{String,Any
     "?", Any[join((t for (t, _) in texts), " ")]
 end
 
+"An entry's title or body as plain text (django-modelsearch's `title_text` and `body_text`)."
+entry_plain_text(parts) = join((strip(t) for (t, _) in parts if !isempty(strip(t))), " ")
+
 function entry_parts(vals, part::Symbol)
     out = Tuple{String,Any}[]
     for (d, v) in vals
@@ -155,6 +163,13 @@ function index_add_items!(b::IndexedSearchBackend, @nospecialize(T), objs)
         tsql, tps = entry_value_sql(b, entry_parts(vals, :title), false)
         bsql, bps = entry_value_sql(b, entry_parts(vals, :body), false)
         asql, aps = entry_value_sql(b, entry_parts(vals, :autocomplete), true)
+        if b isa PostgresSearchBackend          # (and the plain text Fuzzy compares)
+            Juango.execute("INSERT INTO $t (content_type_id, object_id, title_norm, title, body, autocomplete, title_text, body_text) VALUES (?, ?, 1.0, $tsql, $bsql, $asql, ?, ?)" *
+                           " ON CONFLICT (content_type_id, object_id) DO UPDATE SET title = excluded.title, body = excluded.body, autocomplete = excluded.autocomplete," *
+                           " title_text = excluded.title_text, body_text = excluded.body_text",
+                           Any[ct, id, tps..., bps..., aps..., entry_plain_text(entry_parts(vals, :title)), entry_plain_text(entry_parts(vals, :body))])
+            continue
+        end
         conflict = b isa MySQLSearchBackend ?
             " ON DUPLICATE KEY UPDATE title = VALUES(title), body = VALUES(body), autocomplete = VALUES(autocomplete)" :
             " ON CONFLICT (content_type_id, object_id) DO UPDATE SET title = excluded.title, body = excluded.body, autocomplete = excluded.autocomplete"
@@ -275,6 +290,13 @@ function compile_leaf(b::SQLiteSearchBackend, c, terms, operator, phrase::Bool, 
     "COALESCE((SELECT -bm25($fts, 1.0, 1.0, 2.0) FROM $fts WHERE $fts MATCH ? AND rowid = ie.id), 0) * $(repr(Float64(boost)))", Any[match]
 end
 
+"""
+The vectors a PostgreSQL search looks in, with what each one's rank is multiplied by: the index's columns (`"title"`,
+its rank times the entry's title_norm, `"body"`, `"autocomplete"`), or a field's (`(sql, mult)`, from `pg_field_vectors`).
+"""
+pg_vectors(cols) = Tuple{String,String}[c isa AbstractString ? ("COALESCE(ie.$c, ''::tsvector)", c == "title" ? " * ie.title_norm" : "") : c
+                                        for c in cols]
+
 pg_lexeme(t, prefix::Bool) = "'" * replace(t, "'" => "''", "\\" => "\\\\") * "'" * (prefix ? ":*" : "")
 
 function compile_leaf(b::PostgresSearchBackend, c, terms, operator, phrase::Bool, cols, boost)
@@ -287,9 +309,10 @@ function compile_leaf(b::PostgresSearchBackend, c, terms, operator, phrase::Bool
         isempty(words) && return "1=0", Any[], "0", Any[]
         "to_tsquery($cfg?)", Any[join((pg_lexeme(w, c.autocomplete) for w in words), operator == "or" ? " | " : " & ")]
     end
-    vec = join(("COALESCE(ie.$col, ''::tsvector)" for col in cols), " || ")
-    score = join(("ts_rank(CAST(? AS float4[]), COALESCE(ie.$col, ''::tsvector), $tsq)" * (col == "title" ? " * ie.title_norm" : "") for col in cols), " + ")
-    sps = reduce(vcat, (Any[get_sql_weights(), tps...] for _ in cols))
+    vecs = pg_vectors(cols)
+    vec = join((v for (v, _) in vecs), " || ")
+    score = join(("ts_rank(CAST(? AS float4[]), $v, $tsq)$mult" for (v, mult) in vecs), " + ")
+    sps = reduce(vcat, (Any[get_sql_weights(), tps...] for _ in vecs))
     "($vec) @@ $tsq", tps, "($score) * $(repr(Float64(boost)))", Any[sps...]
 end
 
@@ -332,13 +355,34 @@ Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::Sea
     key = indexed_key_sql(b, T)
     t = Juango.qname(INDEX_TABLE)
     score_sql, score_ps = "0", Any[]
-    if !match_all
+    direct = false          # (the match and score are of the row itself, not of its index entry)
+    if match_all
+    elseif q isa Fuzzy
+        b isa PostgresSearchBackend || throw(ArgumentError("`Fuzzy` is not supported by the $(nameof(typeof(b)))."))
+        raw, raw_ps, score_sql, score_ps = pg_fuzzy_sql(b, q)
+        qs = filter(qs, RawSQL("$key IN (SELECT ie.object_id FROM $t ie WHERE ie.content_type_id IN ($cts) AND ($raw) >= $(repr(fuzzy_threshold(b))))",
+                               raw_ps; output = :bool))
+    elseif b isa PostgresSearchBackend && c.fields !== nothing
+        # (the fields' own text, as Wagtail's get_fields_vectors)
+        m, mps, score_sql, score_ps = compile_search(b, c, q, pg_field_vectors(b, c, T, key, cts))
+        qs = filter(qs, RawSQL(m, mps; output = :bool))
+        direct = true
+    else
         m, mps, score_sql, score_ps = compile_search(b, c, q, search_columns(c))
         qs = filter(qs, RawSQL("$key IN (SELECT ie.object_id FROM $t ie WHERE ie.content_type_id IN ($cts) AND ($m))", mps; output = :bool))
+        if c.fields !== nothing
+            # (SQLite, MySQL: the matches whose fields have the words, when the fields are all columns)
+            names = fallback_field_names(c)
+            if length(names) == length(c.fields)
+                f = fallback_filter(names, q; warn = false)
+                f isa Q && (qs = filter(qs, f))
+            end
+        end
     end
     score_name = something(score_field, SEARCH_SCORE)
     if c.order_by_relevance || score_field !== nothing
         expr = match_all ? RawSQL("0.0"; output = :float) :
+            direct ? RawSQL("COALESCE($score_sql, 0)", score_ps; output = :float) :
             RawSQL("COALESCE((SELECT $score_sql FROM $t ie WHERE ie.content_type_id IN ($cts) AND ie.object_id = $key), 0)", score_ps; output = :float)
         qs = annotate(qs; score_name => expr)
     end
@@ -348,4 +392,209 @@ Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::Sea
         qs = default_search_order(qs)
     end
     slice_queryset(qs, start, stop)
+end
+
+# --- field narrowing on PostgreSQL --------------------------------------------------------------------------------
+
+"The model of `T`'s multi-table lineage whose table has the field's column."
+Base.@nospecializeinfer function search_field_owner(@nospecialize(T::Type), f)
+    for M in vcat(Any[Juango.concrete_model(T)], Juango.ancestors(T))
+        any(g -> g === f, Juango.modelmeta(M).fields) && return M
+    end
+    Juango.concrete_model(T)
+end
+"The field's column in the searched queryset's row (through its multi-table parent's row when it's the parent's)."
+Base.@nospecializeinfer function search_column_sql(@nospecialize(T::Type), f)
+    M = search_field_owner(T, f)
+    C = Juango.concrete_model(T)
+    col = Juango.qname(Juango.column(f))
+    M === C && return Juango.qname(Juango.modelmeta(C).table) * "." * col
+    own = Juango.qname(Juango.modelmeta(C).table) * "." * Juango.qname(Juango.pk_colname(C))
+    "(SELECT x.$col FROM $(Juango.qname(Juango.modelmeta(M).table)) x WHERE x.$(Juango.qname(Juango.pk_colname(M))) = $own)"
+end
+
+"""
+The vectors of the fields a PostgreSQL search is narrowed to (django-modelsearch's `get_fields_vectors`): each column's
+text (in the search's configuration, ranked times its boost), and the index's body (or autocomplete) text for those
+that aren't columns (methods).
+"""
+Base.@nospecializeinfer function pg_field_vectors(b::PostgresSearchBackend, c::SearchQueryCompiler, @nospecialize(T::Type), key, cts)
+    cfg = pg_config_arg(b, c.autocomplete)
+    defs = c.autocomplete ? get_autocomplete_search_fields(T) : get_searchable_search_fields(T)
+    out = Tuple{String,String}[]
+    for name in something(c.fields, String[])
+        r = search_relation(T, name)
+        d = findfirst(x -> x.field_name == name, defs)
+        boost = d === nothing || c.autocomplete ? nothing : defs[d].boost
+        mult = boost === nothing || boost == 1 ? "" : " * $(repr(Float64(boost)))"
+        if r !== nothing && r[1] === :field
+            push!(out, ("to_tsvector($(cfg)COALESCE(CAST($(search_column_sql(T, r[2])) AS TEXT), ''))", mult))
+        else
+            col = c.autocomplete ? "autocomplete" : "body"
+            push!(out, ("COALESCE((SELECT ie.$col FROM $(Juango.qname(INDEX_TABLE)) ie WHERE ie.content_type_id IN ($cts) AND ie.object_id = $key), ''::tsvector)", mult))
+        end
+    end
+    out
+end
+
+# --- fuzzy search on PostgreSQL (django-modelsearch's _build_fuzzy_queryset) -----------------------------------------
+
+const DEFAULT_FUZZY_SIMILARITY_THRESHOLD = 0.3
+const DEFAULT_FUZZY_PREFIX_BOOST = 0.0
+const DEFAULT_FUZZY_ALGORITHM = "trigram"
+
+"`FUZZY_SIMILARITY_THRESHOLD`: how similar (0 to 1) a Fuzzy match must be (0.3)."
+fuzzy_threshold(b::PostgresSearchBackend) = Float64(get(b.params, "FUZZY_SIMILARITY_THRESHOLD", DEFAULT_FUZZY_SIMILARITY_THRESHOLD))
+"`FUZZY_PREFIX_BOOST`: how much more (`1 + boost` times) a title starting with the query ranks (0)."
+fuzzy_prefix_boost(b::PostgresSearchBackend) = Float64(get(b.params, "FUZZY_PREFIX_BOOST", DEFAULT_FUZZY_PREFIX_BOOST))
+"`FUZZY_ALGORITHM`: \"trigram\" (pg_trgm's word similarity) or \"levenshtein\" (fuzzystrmatch's distance per word)."
+fuzzy_algorithm(b::PostgresSearchBackend) = string(get(b.params, "FUZZY_ALGORITHM", DEFAULT_FUZZY_ALGORITHM))
+
+# (the words of a text: split at whitespace and hyphens, so "lave-vaisselle" is two)
+const FUZZY_WORD_SPLIT = raw"E'[\\s\\-]+'"
+
+"""
+The similarity of the query to the closest word of a text column (django-modelsearch's WordLevenshteinSimilarity): one
+less the words' least Levenshtein distance over the longer of that word's and the query's lengths. It takes the query
+twice as parameters.
+"""
+function pg_word_levenshtein_sql(field, q, qlen)
+    words = "unnest(regexp_split_to_array($field::text, $FUZZY_WORD_SPLIT)) AS word"
+    dist = "levenshtein(SUBSTR(LOWER(word)::varchar(255), 1, 255), $q)"
+    "(1.0 - (SELECT MIN($dist)::double precision FROM $words WHERE LENGTH(word) > 0) / " *
+    "GREATEST((SELECT LENGTH(word) FROM $words WHERE LENGTH(word) > 0 ORDER BY $dist ASC LIMIT 1)::double precision, $(repr(Float64(qlen))), 1.0))"
+end
+
+"""
+A Fuzzy query as SQL over an index entry (`ie`): `(similarity, its parameters, rank, its parameters)`. The similarity
+(the title's or the body's, the greater) is what the threshold is compared with; the rank weights the title's by the
+entry's title_norm and boosts titles starting with the query.
+"""
+function pg_fuzzy_sql(b::PostgresSearchBackend, q::Fuzzy)
+    s = q.query_string
+    title, body = q.unaccent ? ("f_unaccent(ie.title_text)", "f_unaccent(ie.body_text)") : ("ie.title_text", "ie.body_text")
+    if fuzzy_algorithm(b) == "levenshtein"
+        qv = q.unaccent ? "LOWER(f_unaccent(CAST(? AS TEXT)))" : "CAST(? AS TEXT)"
+        qp = q.unaccent ? s : lowercase(s)
+        tsim, bsim = pg_word_levenshtein_sql(title, qv, length(s)), pg_word_levenshtein_sql(body, qv, length(s))
+        tps, bps = Any[qp, qp], Any[qp, qp]
+    else
+        qv = q.unaccent ? "f_unaccent(CAST(? AS TEXT))" : "CAST(? AS TEXT)"
+        tsim, bsim = "word_similarity($qv, $title)", "word_similarity($qv, $body)"
+        tps, bps = Any[s], Any[s]
+    end
+    raw = "GREATEST($tsim, $bsim)"
+    rank = "GREATEST(($tsim) * ie.title_norm, $bsim)"
+    rank_ps = Any[tps..., bps...]
+    pb = fuzzy_prefix_boost(b)
+    if pb > 0
+        rank = "($rank) * (CASE WHEN ie.title_text ILIKE ? THEN $(repr(1.0 + pb)) ELSE 1.0 END)"
+        push!(rank_ps, Juango.escape_like(s) * "%")
+    end
+    raw, Any[tps..., bps...], rank, rank_ps
+end
+
+"""
+A PostgreSQL error from a Fuzzy search as a NotSupportedError saying which extension is missing (django-modelsearch's
+`_handle_missing_postgres_extension`); anything else rethrown.
+"""
+function pg_missing_extension_error(e)
+    msg = lowercase(sprint(showerror, e))
+    if occursin("does not exist", msg)
+        occursin("similarity", msg) &&
+            throw(Juango.NotSupportedError("Fuzzy search requires the PostgreSQL pg_trgm extension. Enable it by running: julia manage.jl enable_trigram"))
+        occursin("levenshtein", msg) &&
+            throw(Juango.NotSupportedError("Levenshtein fuzzy search requires the PostgreSQL fuzzystrmatch extension. Enable it by running: julia manage.jl enable_fuzzystrmatch"))
+        occursin("unaccent", msg) &&
+            throw(Juango.NotSupportedError("Accent-insensitive fuzzy search requires the unaccent extension and f_unaccent() function. Run: julia manage.jl enable_unaccent"))
+    end
+    throw(e)
+end
+function do_search(b::PostgresSearchBackend, r::SearchResults)
+    try
+        collect(search_queryset(b, r.compiler, r.start, r.stop, r.score_field))
+    catch e
+        e isa InterruptException && rethrow()
+        pg_missing_extension_error(e)
+    end
+end
+function do_count(b::PostgresSearchBackend, r::SearchResults)
+    try
+        count(search_queryset(b, r.compiler, r.start, r.stop, nothing))
+    catch e
+        e isa InterruptException && rethrow()
+        pg_missing_extension_error(e)
+    end
+end
+
+# --- the extensions' commands (django-modelsearch's enable_trigram, enable_fuzzystrmatch, enable_unaccent) -----------
+
+function require_postgres_for_extension()
+    b = Juango.backend()
+    b isa Juango.PostgresBackend ||
+        throw(Juango.CommandError("This command only works with PostgreSQL databases. Current database vendor: $(Juango.vendor(b))"))
+    nothing
+end
+function create_pg_extension!(name, io)
+    if !isempty(Juango.execute("SELECT 1 AS x FROM pg_extension WHERE extname = ?", Any[name]))
+        println(io, "$name extension is already enabled.")
+        return nothing
+    end
+    try
+        Juango.execute("CREATE EXTENSION IF NOT EXISTS $name")
+    catch e
+        e isa InterruptException && rethrow()
+        throw(Juango.CommandError("Failed to enable $name extension: $(sprint(showerror, e))\nYou may need superuser privileges to create " *
+                                  "extensions. Try running as a database superuser or ask your DBA to run:\n  CREATE EXTENSION IF NOT EXISTS $name;"))
+    end
+    println(io, "Enabled $name extension.")
+    nothing
+end
+
+"""
+    enable_trigram!(; io = stdout)
+
+Install PostgreSQL's pg_trgm extension and the index's GIN trigram indexes, for `Fuzzy` searches (django-modelsearch's
+`enable_trigram` command; the indexes of the unaccented text too, when `f_unaccent` is there).
+"""
+function enable_trigram!(; io::IO = stdout)
+    require_postgres_for_extension()
+    create_pg_extension!("pg_trgm", io)
+    t = Juango.qname(INDEX_TABLE)
+    Juango.execute("CREATE INDEX IF NOT EXISTS cmssearch_title_text_trgm ON $t USING gin (title_text gin_trgm_ops)")
+    Juango.execute("CREATE INDEX IF NOT EXISTS cmssearch_body_text_trgm ON $t USING gin (body_text gin_trgm_ops)")
+    println(io, "Created accent-sensitive GIN trigram indexes.")
+    if !isempty(Juango.execute("SELECT 1 AS x FROM pg_proc WHERE proname = 'f_unaccent'"))
+        Juango.execute("CREATE INDEX IF NOT EXISTS cmssearch_title_text_unaccent_trgm ON $t USING gin (f_unaccent(title_text) gin_trgm_ops)")
+        Juango.execute("CREATE INDEX IF NOT EXISTS cmssearch_body_text_unaccent_trgm ON $t USING gin (f_unaccent(body_text) gin_trgm_ops)")
+        println(io, "Created accent-insensitive GIN trigram indexes.")
+    end
+    println(io, "\nSetup complete. Fuzzy search is ready.")
+    nothing
+end
+"Install PostgreSQL's fuzzystrmatch extension, for `FUZZY_ALGORITHM = \"levenshtein\"` (django-modelsearch's `enable_fuzzystrmatch`)."
+function enable_fuzzystrmatch!(; io::IO = stdout)
+    require_postgres_for_extension()
+    create_pg_extension!("fuzzystrmatch", io)
+    nothing
+end
+"""
+Install PostgreSQL's unaccent extension and the immutable `f_unaccent()` function, for `Fuzzy(q; unaccent = true)`
+(django-modelsearch's `enable_unaccent`).
+"""
+function enable_unaccent!(; io::IO = stdout)
+    require_postgres_for_extension()
+    create_pg_extension!("unaccent", io)
+    Juango.execute(raw"""CREATE OR REPLACE FUNCTION f_unaccent(text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS
+                         $func$ SELECT public.unaccent('public.unaccent', $1) $func$""")
+    println(io, "Created f_unaccent() immutable wrapper function.")
+    nothing
+end
+"The trigram indexes `enable_trigram!` made, dropped (the text fields' migration's reverse)."
+function drop_trigram_indexes!()
+    Juango.backend() isa Juango.PostgresBackend || return nothing
+    for n in ("title_text_trgm", "body_text_trgm", "title_text_unaccent_trgm", "body_text_unaccent_trgm")
+        Juango.execute("DROP INDEX IF EXISTS cmssearch_$n")
+    end
+    nothing
 end

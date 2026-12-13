@@ -1,0 +1,9 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>Are you sure you want to delete all promoted results for this search term?</p>
+<form action="{{ request.path }}" method="POST">
+  {% csrf_token %}
+  <button type="submit" class="button serious">Yes, delete</button>
+  <a class="button button-secondary" href="{% url 'cmsadmin:searchpromotions_edit' query_id=query.id %}">No, don't delete</a>
+</form>
+{% endblock %}

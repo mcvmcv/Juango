@@ -1,0 +1,10 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}{% if add_url %}<a href="{{ add_url }}" class="button">Add new promoted result</a>{% endif %}{% endblock %}
+{% block content %}
+<form action="{{ request.path }}" method="get" role="search" class="search-form" data-results-target="#searchpromotions-results">
+  <input type="text" name="q" value="{{ query_string }}" placeholder="Search promoted results" aria-label="Search promoted results">
+  <input type="hidden" name="ordering" value="{{ ordering }}">
+  <button type="submit" class="button button-small">Search</button>
+</form>
+<div id="searchpromotions-results">{% include "cms/admin/search_promotions/index_results.html" %}</div>
+{% endblock %}

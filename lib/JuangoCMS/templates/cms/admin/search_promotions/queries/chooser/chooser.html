@@ -1,0 +1,8 @@
+<header class="w-header"><h1 class="w-header__title">Popular search terms</h1></header>
+<div class="nice-padding">
+  <form class="query-search full-width" action="{{ results_url }}" method="GET" autocomplete="off" novalidate>
+    <label for="id_q">Search term</label> <input type="text" name="q" id="id_q" value="{{ query_string }}" placeholder="Search">
+    <input type="submit" value="Search" class="button">
+  </form>
+  <div id="query-results">{% include "cms/admin/search_promotions/queries/chooser/results.html" %}</div>
+</div>

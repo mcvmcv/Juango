@@ -8,7 +8,7 @@
 
 """
 An indexed object's entry in the search index (Wagtail's IndexEntry): its content type and key, its title, body and
-autocomplete text, and `title_norm` (the average title's length over this one's, which ranks short titles up).
+autocomplete text (and on PostgreSQL the title and body as plain text too, for `Fuzzy`), and `title_norm` (the average title's length over this one's, which ranks short titles up).
 """
 @model struct IndexEntry
     content_type = ForeignKey(Juango.ContentType; on_delete = :CASCADE)
@@ -17,6 +17,8 @@ autocomplete text, and `title_norm` (the average title's length over this one's,
     autocomplete = Juango.SearchVectorField(null = true, blank = true)
     title = Juango.SearchVectorField(null = true, blank = true)
     body = Juango.SearchVectorField(null = true, blank = true)
+    title_text = TextField(blank = true, default = "")       # (the title and body as plain text: PostgreSQL's Fuzzy searches them)
+    body_text = TextField(blank = true, default = "")
     Meta(table = "cmssearch_indexentry", app_label = "cmssearch", unique_together = [(:content_type, :object_id)],
          verbose_name = "index entry", verbose_name_plural = "index entries")
 end

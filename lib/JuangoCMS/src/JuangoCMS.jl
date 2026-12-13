@@ -139,6 +139,9 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     search, PlainText, Phrase, Fuzzy, Boost, MatchAll, MATCH_ALL, MATCH_NONE, SearchField, AutocompleteField, FilterField,
     RelatedFields, search_fields, get_search_backend, parse_query_string, annotate_score, SearchResults, class_is_indexed,
     get_indexed_objects, update_index,
+    # search promotions (search_promotions/*.jl, the "cmssearchpromotions" app: Wagtail's wagtail.contrib.search_promotions)
+    SearchPromotion, QueryDailyHits, get_promotion_query, query_hits, add_query_hit!, most_popular_queries, get_search_promotions,
+    searchpromotions_garbage_collect,
     # the audit log (audit_log.jl: Wagtail's ModelLogEntry, PageLogEntry and wagtail.log_actions)
     BaseLogEntry, ModelLogEntry, PageLogEntry, LogActionRegistry, LogFormatter, LogContext, log_action, log_entry!, with_log_context,
     active_log_context, register_log_action!, register_log_model!, log_action_choices, log_action_exists, log_action_label,
@@ -264,6 +267,9 @@ include("search/models.jl")
 include("search/database.jl")
 include("search/cms.jl")
 include("search/app.jl")
+include("search_promotions/models.jl")
+include("search_promotions/admin.jl")
+include("search_promotions/app.jl")
 include("locales/admin.jl")
 include("locales/app.jl")
 include("simple_translation/models.jl")
@@ -430,6 +436,7 @@ function __init__()
     init_settings!()
     init_forms!()
     init_search!()
+    init_search_promotions!()                                             # (search_promotions/app.jl)
     init_simple_translation!()
     init_routable_page!()                                                 # (routable_page/app.jl)
     init_frontend_cache!()                                                # (frontend_cache/app.jl)

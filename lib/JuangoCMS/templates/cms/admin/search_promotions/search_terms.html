@@ -1,0 +1,17 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}<div id="w-slim-header-buttons"><form method="post" action="{{ export_url }}" class="export">{% csrf_token %}
+  <button type="submit" name="export" value="xlsx" class="button button-small button-secondary" formaction="{{ export_url }}{% if '?' in export_url %}&amp;{% else %}?{% endif %}export=xlsx">Download XLSX</button>
+  <button type="submit" name="export" value="csv" class="button button-small button-secondary" formaction="{{ export_url }}{% if '?' in export_url %}&amp;{% else %}?{% endif %}export=csv">Download CSV</button></form></div>{% endblock %}
+{% block content %}
+<div id="filters-drilldown" class="w-drilldown">
+<form class="filters" method="get" action="" data-w-swap-src-value="{{ filters.results_url }}">
+  <input type="text" name="q" value="{{ query_string }}" placeholder="Search" aria-label="Search">
+  <details class="w-drilldown__submenu" id="drilldown-hit_date"><summary>Date</summary>
+    <input type="date" name="hit_date_from" id="id_hit_date_from" value="{{ filters.hit_date_from }}" aria-label="Date from">
+    <input type="date" name="hit_date_to" id="id_hit_date_to" value="{{ filters.hit_date_to }}" aria-label="Date to"></details>
+  <input type="hidden" name="ordering" value="{{ ordering }}">
+  <button type="submit" class="button button-small">Apply filters</button>
+</form>
+</div>
+<div id="listing-results">{% include "cms/admin/search_promotions/search_terms_results.html" %}</div>
+{% endblock %}

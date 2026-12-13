@@ -360,7 +360,7 @@ function filter_viewset_queryset(vs::ModelViewSet, req, qs)
         end
         qs = filter(qs, cond)
     elseif !isempty(q) && class_is_indexed(vs.model)
-        qs = search_filter(qs, q)          # (an indexed model without search_fields: the search backend's, as Wagtail's)
+        qs = admin_listing_search(qs, q)   # (an indexed model without search_fields: the search backend's, as Wagtail's)
     end
     for (k, lookups) in list_filter_lookups(vs)
         for l in lookups
@@ -371,6 +371,16 @@ function filter_viewset_queryset(vs::ModelViewSet, req, qs)
         end
     end
     qs, String(q)
+end
+"""
+An indexed model's listing searched (Wagtail's generic `search_queryset`): autocompleted, so a word's beginning finds
+it; a model with no AutocompleteFields is searched for whole words, with a warning that says so.
+"""
+Base.@nospecializeinfer function admin_listing_search(@nospecialize(qs::QuerySet), q::AbstractString)
+    T = Juango.model_of(qs)
+    isempty(get_autocomplete_search_fields(T)) || return search_filter(qs, q; autocomplete = true)
+    @warn "$T is defined as Indexable but does not specify any AutocompleteFields. Searches within the admin will only respond to complete words."
+    search_filter(qs, q)
 end
 list_filter_lookups(vs::ModelViewSet) =
     vs.list_filter isa AbstractDict ? Pair{String,Vector{String}}[string(k) => String[string(x) for x in v] for (k, v) in vs.list_filter] :

@@ -543,10 +543,10 @@ function fallback_term_q(names, term)
     q
 end
 
-"The query as a Q of `icontains` lookups (or `:match_all` / `:match_none`)."
-function fallback_filter(names, q::BaseSearchQuery, boost = 1.0)
+"The query as a Q of `icontains` lookups (or `:match_all` / `:match_none`); `warn`: about boosts it leaves out."
+function fallback_filter(names, q::BaseSearchQuery, boost = 1.0; warn::Bool = true)
     if q isa PlainText
-        q.boost * boost == 1.0 || @warn "Database search backend does not support term boosting." _group = :search
+        !warn || q.boost * boost == 1.0 || @warn "Database search backend does not support term boosting." _group = :search
         terms = split(q.query_string)
         isempty(terms) && return Q()
         qs = [fallback_term_q(names, t) for t in terms]
@@ -554,19 +554,19 @@ function fallback_filter(names, q::BaseSearchQuery, boost = 1.0)
     elseif q isa Phrase
         return fallback_term_q(names, q.query_string)
     elseif q isa Boost
-        return fallback_filter(names, q.subquery, boost * q.boost)
+        return fallback_filter(names, q.subquery, boost * q.boost; warn)
     elseif q isa MatchAll
         return FALLBACK_MATCH_ALL
     elseif q isa Not
-        s = fallback_filter(names, q.subquery, boost)
+        s = fallback_filter(names, q.subquery, boost; warn)
         return s === FALLBACK_MATCH_ALL ? FALLBACK_MATCH_NONE : s === FALLBACK_MATCH_NONE ? FALLBACK_MATCH_ALL : !s
     elseif q isa And
-        subs = [fallback_filter(names, s, boost) for s in q.subqueries]
+        subs = [fallback_filter(names, s, boost; warn) for s in q.subqueries]
         any(s -> s === FALLBACK_MATCH_NONE, subs) && return FALLBACK_MATCH_NONE
         subs = [s for s in subs if s !== FALLBACK_MATCH_ALL]
         return isempty(subs) ? FALLBACK_MATCH_ALL : search_and(subs)
     elseif q isa Or
-        subs = [fallback_filter(names, s, boost) for s in q.subqueries]
+        subs = [fallback_filter(names, s, boost; warn) for s in q.subqueries]
         any(s -> s === FALLBACK_MATCH_ALL, subs) && return FALLBACK_MATCH_ALL
         subs = [s for s in subs if s !== FALLBACK_MATCH_NONE]
         return isempty(subs) ? FALLBACK_MATCH_NONE : search_or(subs)

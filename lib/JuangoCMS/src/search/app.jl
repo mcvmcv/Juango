@@ -97,6 +97,13 @@ function cms_search_ready()
     Juango.connect!(Juango.post_save, search_post_save; dispatch_uid = "cmssearch_post_save")
     Juango.connect!(Juango.post_delete, search_post_delete; dispatch_uid = "cmssearch_post_delete")
     register_update_index_command!()
+    # (PostgreSQL's extensions for Fuzzy searches: database.jl)
+    Juango.register_command!(opts -> enable_trigram!(; io = Juango.cmd_stdout()), "enable_trigram";
+                             help = "Enable pg_trgm and create GIN trigram indexes for fuzzy search.")
+    Juango.register_command!(opts -> enable_fuzzystrmatch!(; io = Juango.cmd_stdout()), "enable_fuzzystrmatch";
+                             help = "Enable the PostgreSQL fuzzystrmatch extension, for Levenshtein fuzzy search.")
+    Juango.register_command!(opts -> enable_unaccent!(; io = Juango.cmd_stdout()), "enable_unaccent";
+                             help = "Enable the PostgreSQL unaccent extension and create the f_unaccent() immutable wrapper function.")
     nothing
 end
 

@@ -1,0 +1,14 @@
+<table class="listing chooser">
+  <thead><tr><th class="title">Terms</th><th>Views</th></tr></thead>
+  <tbody>
+  {% for q in queries %}<tr>
+    <td class="title"><div class="title-wrapper"><a class="choose-query" href="#{{ q.id }}" data-id="{{ q.id }}" data-querystring="{{ q.query_string }}">{{ q.query_string }}</a></div></td>
+    <td>{{ q.hits }}</td>
+  </tr>{% empty %}<tr><td colspan="100%" class="no-results-message"><p>No results found</p></td></tr>{% endfor %}
+  </tbody>
+</table>
+{% if page_obj.has_other_pages %}<nav class="pagination" aria-label="Pagination">
+  {% if page_obj.has_previous %}<a href="{{ results_url }}?p={{ page_obj.previous_page_number }}{% if query_string %}&amp;q={{ query_string|urlencode }}{% endif %}">Previous</a>{% endif %}
+  <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+  {% if page_obj.has_next %}<a href="{{ results_url }}?p={{ page_obj.next_page_number }}{% if query_string %}&amp;q={{ query_string|urlencode }}{% endif %}">Next</a>{% endif %}
+</nav>{% endif %}

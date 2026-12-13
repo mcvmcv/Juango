@@ -902,6 +902,7 @@ function cms_admin_urls()
         cms_collection_admin_urls(v)...,              # (collections.jl)
         cms_users_admin_urls(v)...,                   # (users.jl)
         cms_redirect_admin_urls(v)...,
+        cms_search_promotions_admin_urls(v)...,       # (search_promotions/admin.jl)
         cms_settings_admin_urls(v)...,
         cms_snippet_admin_urls(v)...,
         cms_bulk_action_urls(v)...,                    # (bulk_actions.jl)

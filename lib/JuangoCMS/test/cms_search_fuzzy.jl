@@ -1,0 +1,302 @@
+# Searching some fields only, and fuzzy searches: django-modelsearch's test_postgres_backend.py fuzzy tests
+# (test_fuzzy_*, TestPostgresFuzzyThreshold, TestPostgresFuzzyPrefixBoost, TestPostgresFuzzyLevenshtein,
+# TestPostgresFuzzyLevenshteinRanking, TestPostgresFuzzyUnaccent) and TestPostgresLanguageTextSearch on PostgreSQL,
+# and the narrowing of `fields` (test_backends.py's test_search_on_individual_field and its neighbours, extended) on
+# every database's backend. Helpers are named sp_fz_ (test files share one process).
+@isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
+@isdefined(SRCH_BT) || include(joinpath(@__DIR__, "cms_search_setup.jl"))
+
+"A book made and indexed (the tests' `_create_and_index`)."
+sp_fz_book(title; pages = 100) = create(SrchTests.Book; title = title, publication_date = Date(2020, 1, 1), number_of_pages = pages)
+"The titles of the results, in their order."
+sp_fz_order(rs) = [string(r.title) for r in rs]
+
+# --- fields: the search narrowed to some fields ----------------------------------------------------------------------
+
+@testset "fields narrowing ($(SRCH_VENDOR_BACKEND))" begin
+    srch_block(; backends = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND))) do
+        srch_rebuild("default")
+        b = get_search_backend("default")
+        WESTEROS = sort(["A Game of Thrones", "A Clash of Kings", "A Storm of Swords"])
+        @testset "test_search_on_individual_field" begin
+            @test srch_titles(search(b, "Westeros Hobbit", SrchTests.Book; fields = ["title"], operator = "or")) == ["The Hobbit"]
+        end
+        @testset "a field of the model's own table" begin
+            @test srch_titles(search(b, "Westeros", SrchTests.Novel; fields = ["setting"])) == WESTEROS
+            @test srch_titles(search(b, "Westeros", SrchTests.Novel; fields = ["title"])) == String[]
+            @test srch_titles(search(b, "Westeros", SrchTests.Novel; fields = ["title", "setting"])) == WESTEROS
+            @test srch_titles(search(b, "Middle Earth", SrchTests.Novel; fields = ["setting"])) ==
+                  sort(["The Fellowship of the Ring", "The Two Towers", "The Return of the King", "The Hobbit"])
+        end
+        @testset "a field of the multi-table parent's table" begin
+            @test srch_titles(search(b, "Hobbit", SrchTests.Novel; fields = ["title"])) == ["The Hobbit"]
+            @test srch_titles(search(b, "Hobbit", SrchTests.Novel; fields = ["setting"])) == String[]
+        end
+        @testset "related fields aren't searched" begin
+            # (Bilbo Baggins is the hobbit's protagonist, in its index entry's body, but not its setting)
+            @test !isempty(collect(search(b, "Bilbo", SrchTests.Novel)))
+            @test srch_titles(search(b, "Bilbo", SrchTests.Novel; fields = ["setting"])) == String[]
+            @test srch_titles(search(b, "Bilbo", SrchTests.Novel; fields = ["title"])) == String[]
+        end
+        @testset "or, and, phrase and not in fields" begin
+            @test srch_titles(search(b, "Westeros Hobbit", SrchTests.Novel; fields = ["setting"], operator = "or")) == WESTEROS
+            @test srch_titles(search(b, "Westeros Hobbit", SrchTests.Novel; fields = ["setting"], operator = "and")) == String[]
+            @test srch_titles(search(b, Phrase("middle earth"), SrchTests.Novel; fields = ["setting"])) ==
+                  sort(["The Fellowship of the Ring", "The Two Towers", "The Return of the King", "The Hobbit"])
+            @test srch_titles(search(b, PlainText("Middle") & ~PlainText("Hobbit"), SrchTests.Novel; fields = ["setting", "title"])) ==
+                  sort(["The Fellowship of the Ring", "The Two Towers", "The Return of the King"])
+        end
+        @testset "a method's field" begin
+            # (get_programming_language_display isn't a column: its text is the index's)
+            @test srch_titles(search(b, "Python", SrchTests.ProgrammingGuide; fields = ["get_programming_language_display"])) ==
+                  sort(["Learning Python", "Two Scoops of Django 1.11"])
+        end
+        @testset "ranking within fields" begin
+            rs = collect(search(b, "Westeros", SrchTests.Novel; fields = ["setting"]))
+            @test length(rs) == 3
+            scored = collect(annotate_score(search(b, "Westeros", SrchTests.Novel; fields = ["setting"]), :_score))
+            @test all(r -> r._score isa Real, scored)
+            @test srch_titles(search(b, "Westeros", SrchTests.Novel; fields = ["setting"], order_by_relevance = false)) == WESTEROS
+        end
+        @testset "autocomplete in fields" begin
+            @test srch_names(Juango.autocomplete(b, "Georg", SrchTests.Author; fields = ["name"])) == ["George R.R. Martin"]
+            @test srch_titles(Juango.autocomplete(b, "Wester", SrchTests.Novel; fields = ["setting"])) == WESTEROS
+            @test srch_titles(Juango.autocomplete(b, "Wester", SrchTests.Novel; fields = ["title"])) == String[]
+        end
+    end
+end
+
+# --- Fuzzy: PostgreSQL only -------------------------------------------------------------------------------------------
+
+if IS_POSTGRES
+    "A block with the PostgreSQL backend (these params), its extensions enabled, the fixture loaded and indexed or not."
+    function sp_fz_block(f; params = Dict{String,Any}(), fixture::Bool = true)
+        srch_block(; fixture, backends = Dict("default" => merge(Dict{String,Any}("BACKEND" => "database.postgres"), params))) do
+            redirect_stdout(devnull) do
+                call_command("enable_unaccent")
+                call_command("enable_trigram")
+                call_command("enable_fuzzystrmatch")
+            end
+            fixture && srch_rebuild("default")
+            f(get_search_backend("default"))
+        end
+    end
+
+    @testset "TestPostgresSearchBackend fuzzy" begin
+        sp_fz_block() do b
+            @testset "test_fuzzy_search" begin
+                # ("Javascrip" is a typo for "JavaScript")
+                @test srch_titles(search(b, Fuzzy("Javascrip"), SrchTests.Book)) == SRCH_JS
+            end
+            @testset "test_fuzzy_search_single_word" begin
+                # ("Pythn": the body's "Python", get_programming_language_display's, matches too)
+                titles = srch_titles(search(b, Fuzzy("Pythn"), SrchTests.Book))
+                @test "Learning Python" in titles
+                @test "Two Scoops of Django 1.11" in titles
+            end
+            @testset "test_fuzzy_search_no_match" begin
+                @test srch_titles(search(b, Fuzzy("xyznonexistent"), SrchTests.Book)) == String[]
+            end
+            @testset "test_fuzzy_search_exact_match" begin
+                @test srch_titles(search(b, Fuzzy("JavaScript"), SrchTests.Book)) == SRCH_JS
+            end
+            @testset "test_fuzzy_search_with_operator" begin
+                @test length(collect(search(b, Fuzzy("Rust Programming"), SrchTests.Book))) > 0
+            end
+            @testset "test_fuzzy_autocomplete" begin
+                @test srch_titles(Juango.autocomplete(b, Fuzzy("Learnin"), SrchTests.Book)) == ["Learning Python"]
+            end
+            @testset "test_fuzzy_search_without_trigram_extension" begin
+                # (Wagtail mocks the error; JuangoCMS's translation of it is tested directly)
+                err = ErrorException("function similarity(character varying, unknown) does not exist")
+                e = try JuangoCMS.pg_missing_extension_error(err) catch x x end
+                @test e isa Juango.NotSupportedError
+                @test occursin("pg_trgm", sprint(showerror, e)) && occursin("enable_trigram", sprint(showerror, e))
+                other = ErrorException("syntax error")
+                @test (try JuangoCMS.pg_missing_extension_error(other) catch x x end) === other
+            end
+            @testset "the score of a fuzzy match, and its count" begin
+                rs = search(b, Fuzzy("Javascrip"), SrchTests.Book)
+                @test count(rs) == 2
+                @test all(r -> r._score > 0, collect(annotate_score(rs, :_score)))
+            end
+        end
+    end
+
+    @testset "TestPostgresFuzzyThreshold" begin
+        sp_fz_block(; params = Dict{String,Any}("FUZZY_SIMILARITY_THRESHOLD" => 0.5)) do b
+            @testset "test_fuzzy_threshold_from_settings" begin
+                # ("Javsrip" is about 0.375 like "JavaScript": under 0.5)
+                @test collect(search(b, Fuzzy("Javsrip"), SrchTests.Book)) == Any[]
+            end
+            @testset "test_backend_has_threshold_attribute" begin
+                @test JuangoCMS.fuzzy_threshold(b) == 0.5
+            end
+        end
+    end
+
+    @testset "TestPostgresFuzzyPrefixBoost" begin
+        sp_fz_block(; params = Dict{String,Any}("FUZZY_PREFIX_BOOST" => 0.5)) do b
+            @testset "test_backend_has_prefix_boost_attribute" begin
+                @test JuangoCMS.fuzzy_prefix_boost(b) == 0.5
+            end
+            @testset "test_fuzzy_prefix_boost_ranking" begin
+                Juango.delete!(filter(objects(SrchTests.Book); title__icontains = "Python"))
+                sp_fz_book("Python Programming Guide"; pages = 300)
+                sp_fz_book("Learning Python Today"; pages = 300)
+                titles = sp_fz_order(search(b, Fuzzy("Python"), SrchTests.Book))
+                @test "Python Programming Guide" in titles
+                @test "Learning Python Today" in titles
+                @test titles[1] == "Python Programming Guide"
+            end
+        end
+    end
+
+    @testset "TestPostgresFuzzyLevenshtein" begin
+        sp_fz_block(; params = Dict{String,Any}("FUZZY_ALGORITHM" => "levenshtein")) do b
+            @testset "test_backend_has_algorithm_attribute" begin
+                @test JuangoCMS.fuzzy_algorithm(b) == "levenshtein"
+            end
+            @testset "test_levenshtein_fuzzy_search" begin
+                @test "Learning Python" in sp_fz_order(search(b, Fuzzy("Pythn"), SrchTests.Book))
+            end
+            @testset "test_levenshtein_fuzzy_search_no_match" begin
+                @test srch_titles(search(b, Fuzzy("xyznonexistent"), SrchTests.Book)) == String[]
+            end
+            @testset "test_levenshtein_fuzzy_search_exact_match" begin
+                @test "Learning Python" in sp_fz_order(search(b, Fuzzy("Python"), SrchTests.Book))
+            end
+            @testset "test_levenshtein_without_extension" begin
+                e = try JuangoCMS.pg_missing_extension_error(ErrorException("function levenshtein(character varying, unknown) does not exist")) catch x x end
+                @test e isa Juango.NotSupportedError
+                @test occursin("fuzzystrmatch", sprint(showerror, e)) && occursin("enable_fuzzystrmatch", sprint(showerror, e))
+            end
+        end
+    end
+
+    @testset "TestPostgresFuzzyLevenshteinRanking" begin
+        params = Dict{String,Any}("FUZZY_ALGORITHM" => "levenshtein", "FUZZY_SIMILARITY_THRESHOLD" => 0.2, "FUZZY_PREFIX_BOOST" => 0.5)
+        for (name, run) in [
+            "test_verre_prefix_match_ranks_first" => b -> begin
+                foreach(sp_fz_book, ["Ampoule de médicament en verre (vide)", "Cloison en verre", "Verre à boire", "Saladier en verre",
+                                     "Verre plat (Bâtiment / BTP)"])
+                titles = sp_fz_order(search(b, Fuzzy("verre"), SrchTests.Book))
+                @test length(titles) == 5
+                @test titles[1] in ["Verre à boire", "Verre plat (Bâtiment / BTP)"]
+            end,
+            "test_hyphenated_word_splitting" => b -> begin
+                foreach(sp_fz_book, ["Façade de lave-vaisselle", "Lave-vaisselle", "Lave-linge"])
+                titles = sp_fz_order(search(b, Fuzzy("lave"), SrchTests.Book))
+                @test length(titles) == 3
+                @test titles[1] in ["Lave-vaisselle", "Lave-linge"]
+                @test titles[2] in ["Lave-vaisselle", "Lave-linge"]
+                @test titles[3] == "Façade de lave-vaisselle"
+            end,
+            "test_case_insensitive_matching" => b -> begin
+                foreach(sp_fz_book, ["Verre à boire", "Foundation"])
+                titles = sp_fz_order(search(b, Fuzzy("verre"), SrchTests.Book))
+                @test "Verre à boire" in titles
+                @test !("Foundation" in titles)
+            end]
+            @testset "$name" begin
+                sp_fz_block(; params, fixture = false) do b
+                    run(b)
+                end
+            end
+        end
+    end
+
+    @testset "TestPostgresFuzzyUnaccent" begin
+        for (name, run) in [
+            "test_unaccented_query_matches_accented_title" => b -> begin
+                foreach(sp_fz_book, ["École de musique", "Foundation"])
+                titles = sp_fz_order(search(b, Fuzzy("ecole"; unaccent = true), SrchTests.Book))
+                @test "École de musique" in titles
+                @test !("Foundation" in titles)
+            end,
+            "test_accented_query_matches_accented_title" => b -> begin
+                foreach(sp_fz_book, ["École de musique", "Foundation"])
+                @test "École de musique" in sp_fz_order(search(b, Fuzzy("école"; unaccent = true), SrchTests.Book))
+            end]
+            @testset "$name" begin
+                sp_fz_block(; fixture = false) do b
+                    run(b)
+                end
+            end
+        end
+        @testset "test_unaccent_without_extension_raises_helpful_error" begin
+            e = try JuangoCMS.pg_missing_extension_error(ErrorException("function f_unaccent(text) does not exist")) catch x x end
+            @test e isa Juango.NotSupportedError
+            @test occursin("unaccent", sprint(showerror, e)) && occursin("enable_unaccent", sprint(showerror, e))
+        end
+    end
+
+    @testset "TestPostgresLanguageTextSearch" begin
+        sp_fz_block(; params = Dict{String,Any}("SEARCH_CONFIG" => "dutch"), fixture = false) do b
+            book = sp_fz_book("Nu is beter dan nooit"; pages = 333)
+            @testset "test_search_language_plain_text" begin
+                for q in ["Nu is beter dan nooit", "is beter", "zijn beter", "zij beter dan"]
+                    @test [r.pk for r in search(b, q, SrchTests.Book)] == [book.pk]
+                end
+            end
+            @testset "test_search_language_phrase_text" begin
+                @test [r.pk for r in search(b, Phrase("Nu is beter"), SrchTests.Book)] == [book.pk]
+                @test [r.pk for r in search(b, Phrase("Nu zijn beter"), SrchTests.Book)] == [book.pk]
+            end
+        end
+    end
+
+    @testset "the extension commands" begin
+        srch_block(; fixture = false) do
+            out = sprint(io -> JuangoCMS.enable_trigram!(; io))
+            @test occursin("pg_trgm extension is already enabled.", out)
+            @test occursin("Setup complete.", out)
+        end
+    end
+else
+    @testset "Fuzzy isn't supported by $(SRCH_VENDOR_BACKEND)" begin
+        srch_block(; backends = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND))) do
+            srch_rebuild("default")
+            b = get_search_backend("default")
+            @test_throws ArgumentError collect(search(b, Fuzzy("Javascrip"), SrchTests.Book))
+            # (the commands are PostgreSQL's)
+            @test_throws Juango.CommandError JuangoCMS.enable_trigram!(; io = devnull)
+        end
+    end
+end
+
+# --- the admin listings' autocomplete warning (Wagtail's TestSnippetListViewWithNonAutocompleteSearchableSnippet and
+# TestSnippetChooseWithNonAutocompleteSearchableSnippet) ----------------------------------------------------------------
+
+module SpNacTests
+using Juango, JuangoCMS
+"(Wagtail's NonAutocompleteSearchableSnippet: indexed, with no AutocompleteField)"
+@model struct NonAutocompleteSearchableSnippet
+    text = CharField(max_length = 255)
+    Meta(app_label = "snippetstests", table = "snippetstests_nonautocompletesearchablesnippet")
+end
+JuangoCMS.search_fields(::Type{NonAutocompleteSearchableSnippet}) = [JuangoCMS.SearchField(:text)]
+Base.show(io::IO, s::NonAutocompleteSearchableSnippet) = print(io, s.text)
+end
+redirect_stdout(devnull) do
+    Juango.sync_models!(Any[SpNacTests.NonAutocompleteSearchableSnippet]); push!(PORT_MODELS, SpNacTests.NonAutocompleteSearchableSnippet)
+end
+register_snippet(SpNacTests.NonAutocompleteSearchableSnippet)
+
+@testset "the autocomplete warning on admin listings" begin
+    cms_block(; fixture = false) do
+        c = Client(); cms_login(c)
+        a = create(SpNacTests.NonAutocompleteSearchableSnippet; text = "Hello")
+        b = create(SpNacTests.NonAutocompleteSearchableSnippet; text = "World")
+        cc = create(SpNacTests.NonAutocompleteSearchableSnippet; text = "Hello World")
+        warning = (:warn, r"does not specify any AutocompleteFields")
+        # TestSnippetListViewWithNonAutocompleteSearchableSnippet: test_search_hello
+        r = @test_logs warning match_mode = :any get(c, reverse_url("cmsadmin:wagtailsnippets_snippetstests_nonautocompletesearchablesnippet:list"); data = Dict("q" => "Hello"))
+        items = collect(r.context["page_obj"].object_list)
+        @test a in items && !(b in items) && cc in items
+        # TestSnippetChooseWithNonAutocompleteSearchableSnippet: test_search_hello
+        r = @test_logs warning match_mode = :any get(c, reverse_url("cmsadmin:wagtailsnippetchoosers_snippetstests_nonautocompletesearchablesnippet:choose"); data = Dict("q" => "Hello"))
+        items = collect(r.context["results"].object_list)
+        @test a in items && !(b in items) && cc in items
+    end
+end
