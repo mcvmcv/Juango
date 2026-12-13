@@ -337,11 +337,17 @@ function site_history_export(models, keys_, format)
     r
 end
 
-"The sidebar's Reports menu (Wagtail's, order 9000): the site history, for everyone with access to the editor."
+"""
+The sidebar's Reports menu (Wagtail's, order 9000): the site history, for those with pages to explore (Wagtail's
+SiteHistoryReportMenuItem.is_shown), and the workflow reports; none of them, no menu.
+"""
 function reports_menu_item(req)
-    children = Any[Dict{String,Any}("label" => gettext("Site history"), "url" => admin_url("site_history"), "name" => "site-history",
-                                    "icon" => "history", "classname" => "")]
+    children = Any[]
+    (exists(filter(objects(Page); depth = 1)) && explorable_root_page(req.user) !== nothing) &&   # (no page tree: nothing to explore)
+        push!(children, Dict{String,Any}("label" => gettext("Site history"), "url" => admin_url("site_history"), "name" => "site-history",
+                                         "icon" => "history", "classname" => ""))
     append!(children, reports_menu_children(req))
+    isempty(children) && return nothing
     Dict{String,Any}("label" => gettext("Reports"), "name" => "reports", "children" => children, "icon_name" => "site")
 end
 "More reports' items (workflows.jl adds its own)."

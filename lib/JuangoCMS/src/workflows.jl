@@ -1076,9 +1076,10 @@ end
 
 """
 The Reports menu's workflow reports (Wagtail's "Workflows" and "Workflow tasks" report menu items, admin/workflows.jl's
-views): for everyone with access to the editor, when WAGTAIL_WORKFLOW_ENABLED.
+views): for those who may add, change or publish pages (Wagtail's WorkflowReportMenuItem.is_shown), when
+WAGTAIL_WORKFLOW_ENABLED.
 """
-workflow_report_menu_items(req) = workflows_enabled() ? Any[
+workflow_report_menu_items(req) = workflows_enabled() && user_has_any_page_permission(req.user, ["add", "change", "publish"]) ? Any[
     Dict{String,Any}("label" => gettext("Workflows"), "url" => reverse_url("cmsadmin:workflows_report"), "name" => "workflows",
                      "icon" => "tasks", "classname" => ""),
     Dict{String,Any}("label" => gettext("Workflow tasks"), "url" => reverse_url("cmsadmin:workflow_tasks_report"), "name" => "workflow-tasks",

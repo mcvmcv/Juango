@@ -758,6 +758,12 @@ that returns a response replaces the view's. The hooks are `before_`/`after_` + 
 `register_richtext_feature!` adds features to the rich text editor's cleaning (the defaults are Wagtail's:
 `h2 h3 h4 ol ul bold italic link document-link image embed`), and `RichTextField(features = [...])` limits a field.
 
+The sidebar is a menu (Wagtail's `wagtail.admin.menu`): the `register_admin_menu_item` hook's items, each a
+`MenuItem(label, url; name, icon_name, order, is_shown = req -> ...)`, an `AdminOnlyMenuItem`, a `SubmenuMenuItem(label,
+Menu("my_submenu_hook"))` or a Dict, shown in order to the users they're for, then changed by `construct_main_menu`
+hooks (`(req, items) -> ...`). Pages, Images, Documents, Snippets, Reports, Workflows, Settings, Redirects, Locales and
+Forms are hidden from users without a permission they need.
+
 ### Images in the editor
 
 The editor's "Images" page (`reverse_url("cmsadmin:images_index")`) lists the image library as a grid or a list,

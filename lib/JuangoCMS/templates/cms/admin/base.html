@@ -66,16 +66,13 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
 </style>
 {% block extrahead %}{% endblock %}
 </head>
-<body class="no-js">
+<body class="no-js{% if sidebar_collapsed %} sidebar-collapsed{% endif %}">
 <script>document.body.classList.remove("no-js");document.body.classList.add("js");</script>
 {% block sidebar %}{% if user.is_authenticated %}
 <aside id="sidebar">
   <a class="brand" href="{{ admin_home_url }}">JuangoCMS</a>
   <nav>
     <a href="{{ admin_home_url }}">Dashboard</a>
-    <a href="{{ explorer_root_url }}">Pages</a>
-    <a href="{% url 'cmsadmin:images_index' %}">Images</a>
-    <a href="{% url 'cmsadmin:documents_index' %}">Documents</a>
     {% for item in admin_menu_items %}{% if item.children %}<details class="submenu" data-menu="{{ item.name }}"><summary>{{ item.label }}</summary>{% for c in item.children %}<a href="{{ c.url }}" class="{{ c.classname }}" data-icon="{{ c.icon }}">{{ c.label }}</a>{% endfor %}</details>{% else %}<a href="{{ item.url }}">{{ item.label }}</a>{% endif %}{% endfor %}
   </nav>
   <form method="post" action="{% url 'cmsadmin:logout' %}">{% csrf_token %}<button type="submit">Log out ({{ user.username }})</button></form>

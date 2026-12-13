@@ -41,10 +41,11 @@ end
 admin_context(req, title; kw...) = merge!(Dict{String,Any}("title" => title, "request" => req, "user" => req.user,
                                                           "admin_home_url" => admin_url("home"),
                                                           "explorer_root_url" => admin_url("explore_root"),
-                                                          "admin_menu_items" => admin_menu_items(req)),
+                                                          "admin_menu_items" => admin_menu_items(req),
+                                                          "sidebar_collapsed" => get(req.COOKIES, "wagtail_sidebar_collapsed", "0") == "1"),
                                           Dict{String,Any}(string(k) => v for (k, v) in kw))
-"The sidebar's items from the `register_admin_menu_item` hooks (`req -> Dict(\"label\" => ..., \"url\" => ...)` or nothing)."
-admin_menu_items(req) = Any[it for it in (f(req) for f in get_hooks("register_admin_menu_item")) if it !== nothing]
+"The sidebar's items (admin/menu.jl): the `register_admin_menu_item` hooks' MenuItems or Dicts the user may see, in order."
+admin_menu_items(req) = menu_items_for_request(ADMIN_MENU, req)
 render_admin(req, template, title; status = 200, kw...) = render(req, ADMIN_TEMPLATES * template, admin_context(req, title; kw...); status = status)
 
 "A page by id, as its own type (404 when there's none)."
