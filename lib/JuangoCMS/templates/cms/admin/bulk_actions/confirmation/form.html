@@ -1,0 +1,5 @@
+<form action="{{ submit_url }}" method="POST">
+  {% csrf_token %}
+  <button type="submit" class="button {{ action_button_class }}">{{ action_button_text }}</button>
+  <a href="{{ next }}" class="button button-secondary">{{ no_action_button_text }}</a>
+</form>

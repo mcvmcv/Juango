@@ -1,0 +1,2 @@
+{% if items %}<p>{{ no_access_msg }}</p>
+<ul>{% for item in items %}<li>{% if item.can_edit %}<a href="{{ item.edit_url }}" target="_blank" rel="noreferrer">{{ item.item.title }}</a>{% else %}{{ item.item.title }}{% endif %}</li>{% endfor %}</ul>{% endif %}

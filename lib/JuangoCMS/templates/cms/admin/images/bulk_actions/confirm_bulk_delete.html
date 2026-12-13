@@ -1,0 +1,12 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if items %}<p>{% if items|length == 1 %}Are you sure you want to delete this image?{% else %}Are you sure you want to delete these images?{% endif %}</p>
+<ul>{% for i in items %}<li><a href="{{ i.edit_url }}" target="_blank" rel="noreferrer">{{ i.item.title }}</a></li>{% endfor %}</ul>{% endif %}
+{% if items_with_no_access|length == 1 %}{% include "cms/admin/images/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to delete this image" %}{% else %}{% include "cms/admin/images/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to delete these images" %}{% endif %}
+{% if items %}<form action="{{ submit_url }}" method="POST">
+  {% csrf_token %}
+  
+  <button type="submit" class="button serious">Yes, delete</button>
+  <a href="{{ next }}" class="button button-secondary">No, don't delete</a>
+</form>{% else %}{% include "cms/admin/bulk_actions/confirmation/go_back.html" %}{% endif %}
+{% endblock %}

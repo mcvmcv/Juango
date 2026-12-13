@@ -1,0 +1,14 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if items %}<p>Are you sure you want to publish these pages?</p>
+<ul>{% for page in items %}<li><a href="{{ page.edit_url }}" target="_blank" rel="noreferrer">{{ page.title }}</a>
+  {% if page.draft_descendant_count %}<p>{% if page.draft_descendant_count == 1 %}This page has one unpublished subpage{% else %}This page has {{ page.draft_descendant_count }} unpublished subpages{% endif %}</p>{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if items_with_no_access|length == 1 %}{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to publish this page" %}{% else %}{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to publish these pages" %}{% endif %}
+
+{% if items %}<form action="{{ submit_url }}" method="POST">
+  {% csrf_token %}
+  {% if has_draft_descendants %}<div class="field"><label for="id_include_descendants"><input type="checkbox" name="include_descendants" id="id_include_descendants"> Include descendants</label></div>{% endif %}
+  <button type="submit" class="button">Yes, publish</button>
+  <a href="{{ next }}" class="button button-secondary">No, don't publish</a>
+</form>{% else %}{% include "cms/admin/bulk_actions/confirmation/go_back.html" %}{% endif %}
+{% endblock %}

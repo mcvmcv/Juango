@@ -15,45 +15,19 @@
   </span>
   {% include "cms/admin/includes/locale_selector.html" %}
 </div>{% endif %}
-{% if active_filter %}<div class="w-active-filters"><span class="w-pill"><span class="w-pill__content">{{ active_filter.label }}</span>
-  <a class="w-pill__remove" href="{{ active_filter.clear_url }}" data-w-swap-src-value="{{ active_filter.clear_url }}" data-w-swap-reflect-value="true" aria-label="Clear filter">×</a></span></div>{% endif %}
-<form method="get" style="margin-bottom:16px;display:flex;gap:8px;max-width:500px"><input type="text" name="q" value="{{ q }}" placeholder="Search child pages"><button class="button button-secondary" type="submit">Search</button></form>
-{% if pages %}
-<table class="listing{% if can_reorder %} reorderable{% endif %}">
-<thead><tr>
-  <th><a href="?ordering={% if ordering == 'title' %}-title{% else %}title{% endif %}">Title</a></th>
-  <th><a href="?ordering={% if ordering == '-latest_revision_created_at' %}latest_revision_created_at{% else %}-latest_revision_created_at{% endif %}">Updated</a></th>
-  <th><a href="?ordering={% if ordering == 'content_type' %}-content_type{% else %}content_type{% endif %}">Type</a></th>
-  <th><a href="?ordering={% if ordering == 'live' %}-live{% else %}live{% endif %}">Status</a></th>
-  <th></th>
-</tr></thead>
-<tbody>
-{% for r in pages %}<tr data-page-id="{{ r.id }}">
-  <td class="title">{% if r.can_edit %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}{% if r.locked %} 🔒{% endif %}{% if r.is_private %} <span class="indicator privacy-indicator" title="This page is protected from public view">private</span>{% endif %}{% if r.is_alias %} <span class="status">alias</span>{% endif %}
-    <div class="actions">
-      {% if r.can_edit %}<a href="{{ r.edit_url }}">Edit</a>{% endif %}
-      {% if r.url and r.live %}<a href="{{ r.url }}">View live</a>{% endif %}
-      {% if r.can_add %}<a href="{% url 'cmsadmin:add_subpage' parent_page_id=r.id %}">Add child page</a>{% endif %}
-      {% if r.can_move %}<a href="{% url 'cmsadmin:move' page_id=r.id %}">Move</a>{% endif %}
-      {% if r.can_copy %}<a href="{% url 'cmsadmin:copy' page_id=r.id %}">Copy</a>{% endif %}
-      {% if r.can_delete %}<a href="{% url 'cmsadmin:delete' page_id=r.id %}">Delete</a>{% endif %}
-      {% if r.can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=r.id %}">Unpublish</a>{% endif %}
-      {% for b in r.more_buttons %}<a href="{{ b.url }}"{% if b.classname %} class="{{ b.classname }}"{% endif %}>{% if b.attrs.icon %}<svg class="icon icon-{{ b.attrs.icon }}" aria-hidden="true"></svg>{% endif %}{{ b.label }}</a>{% endfor %}
-    </div></td>
-  <td>{{ r.updated|date:"j M Y H:i" }}</td>
-  <td>{{ r.type }}</td>
-  <td><span class="status{% if r.live %} live{% endif %}">{{ r.status }}</span></td>
-  <td>{% if r.has_children %}<a href="{{ r.explore_url }}">Child pages ›</a>{% elif r.can_add %}<a href="{% url 'cmsadmin:add_subpage' parent_page_id=r.id %}">Add child page</a>{% endif %}</td>
-</tr>{% endfor %}
-</tbody></table>
-{% if page_obj.has_other_pages %}<div class="pagination">
-{% if page_obj.has_previous %}<a href="?p={{ page_obj.previous_page_number }}&amp;ordering={{ ordering }}">‹ Previous</a>{% endif %}
-<span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
-{% if page_obj.has_next %}<a href="?p={{ page_obj.next_page_number }}&amp;ordering={{ ordering }}">Next ›</a>{% endif %}
-</div>{% endif %}
-{% else %}
-<p>{% if q %}No pages match “{{ q }}”.{% else %}No pages have been created at this location.{% if can_add %} Why not <a href="{{ add_url }}">create one</a>?{% endif %}{% endif %}</p>
-{% endif %}
+<form method="get" class="explorer-filters" style="margin-bottom:16px">
+  <div style="display:flex;gap:8px;max-width:500px"><input type="text" name="q" value="{{ q }}" placeholder="Search child pages"><button class="button button-secondary" type="submit">Search</button></div>
+  <details class="filters"{% if active_filters or filters.errors %} open{% endif %}><summary>Filter</summary>
+  <fieldset><legend>Page type</legend><div id="id_content_type">{% for c in filters.content_types %}<label><input type="checkbox" name="content_type" value="{{ c.value }}"{% if c.checked %} checked{% endif %}> {{ c.label }}</label>{% endfor %}</div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.content_type %}</fieldset>
+  <fieldset><legend>Date updated</legend><input type="date" name="latest_revision_created_at_from" id="id_latest_revision_created_at_from" value="{{ filters.latest_revision_created_at_from }}" aria-label="From"> <input type="date" name="latest_revision_created_at_to" id="id_latest_revision_created_at_to" value="{{ filters.latest_revision_created_at_to }}" aria-label="To">{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.latest_revision_created_at %}</fieldset>
+  <fieldset><legend>Owner</legend><div id="id_owner">{% for c in filters.owners %}<label><input type="checkbox" name="owner" value="{{ c.value }}"{% if c.checked %} checked{% endif %}> {{ c.label }}</label>{% endfor %}</div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.owner %}</fieldset>
+  <fieldset><legend>Edited by</legend><div id="id_edited_by">{% for c in filters.editors %}<label><input type="checkbox" name="edited_by" value="{{ c.value }}"{% if c.checked %} checked{% endif %}> {{ c.label }}</label>{% endfor %}</div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.edited_by %}</fieldset>
+  <fieldset><legend>Site</legend><div id="id_site">{% for c in filters.sites %}<label><input type="checkbox" name="site" value="{{ c.value }}"{% if c.checked %} checked{% endif %}> {{ c.label }}</label>{% endfor %}</div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.site %}</fieldset>
+  <fieldset><legend>Has child pages</legend><div id="id_has_child_pages"><label><input type="radio" name="has_child_pages" value=""{% if not filters.has_child_pages %} checked{% endif %}> Any</label><label><input type="radio" name="has_child_pages" value="true"{% if filters.has_child_pages == "true" %} checked{% endif %}> Yes</label><label><input type="radio" name="has_child_pages" value="false"{% if filters.has_child_pages == "false" %} checked{% endif %}> No</label></div>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=filters.errors.has_child_pages %}</fieldset>
+  <button type="submit" class="button button-small">Apply filters</button>
+  </details>
+</form>
+<div id="listing-results">{% include "cms/admin/pages/index_results.html" %}</div>
 {% if can_reorder %}<script>
 document.querySelectorAll("table.reorderable tbody tr").forEach(function (tr) {
   tr.draggable = true;

@@ -1,0 +1,15 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if items %}{% if not is_protected %}<p>Are you sure you want to delete these pages?</p>{% endif %}
+<ul>{% for page in items %}<li><a href="{{ page.edit_url }}" target="_blank" rel="noreferrer">{{ page.title }}</a>
+  {% if page.descendant_count %}<p>{% if page.descendant_count == 1 %}This will also delete one more subpage.{% else %}This will also delete {{ page.descendant_count }} more subpages.{% endif %}</p>{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if items_with_no_access|length == 1 %}{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to delete this page" %}{% else %}{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to delete these pages" %}{% endif %}
+{% if items and not is_protected %}<form action="{{ submit_url }}" method="POST">
+  {% csrf_token %}
+  {% if type_to_confirm_before_delete %}<p>This action will delete <b>{{ total_page_count }}</b> pages in total.</p>
+  <div class="field"><label for="id_confirm_site_name">Please type <b>{{ wagtail_site_name }}</b> to confirm.</label>
+    <input type="text" name="confirm_site_name" id="id_confirm_site_name" required></div>{% endif %}
+  <button type="submit" class="button serious">Yes, delete</button>
+  <a href="{{ next }}" class="button button-secondary">No, don't delete</a>
+</form>{% else %}{% include "cms/admin/bulk_actions/confirmation/go_back.html" %}{% endif %}
+{% endblock %}

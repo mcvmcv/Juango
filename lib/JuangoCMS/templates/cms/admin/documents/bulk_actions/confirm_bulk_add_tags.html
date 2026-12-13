@@ -1,0 +1,12 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if items %}<p>{% if items|length == 1 %}Are you sure you want to tag the following document?{% else %}Are you sure you want to tag the following documents?{% endif %}</p>
+<ul>{% for i in items %}<li><a href="{{ i.edit_url }}" target="_blank" rel="noreferrer">{{ i.item.title }}</a></li>{% endfor %}</ul>{% endif %}
+{% if items_with_no_access|length == 1 %}{% include "cms/admin/documents/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to add tags to this document" %}{% else %}{% include "cms/admin/documents/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to add tags to these documents" %}{% endif %}
+{% if items %}<form action="{{ submit_url }}" method="POST">
+  {% csrf_token %}
+  <div class="field"><label for="id_tags">Tags</label><input type="text" name="tags" id="id_tags" value="">{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=form_errors.tags %}</div>
+  <button type="submit" class="button">Save</button>
+  <a href="{{ next }}" class="button button-secondary">No, don't tag</a>
+</form>{% else %}{% include "cms/admin/bulk_actions/confirmation/go_back.html" %}{% endif %}
+{% endblock %}

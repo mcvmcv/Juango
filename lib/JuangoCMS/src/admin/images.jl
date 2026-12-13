@@ -353,7 +353,9 @@ function images_index_view(req::Request; results_only::Bool = false)
                                 "edit_url" => images_url("edit"; image_id = img.id) * "?next=" * next_quote(nxt),
                                 "usage_count" => counts[img], "usage_url" => images_url("usage"; image_id = img.id),
                                 "preview" => preview_rendition(img)) for img in page_obj.object_list]
-    ctx = (; images = rows, page_obj = page_obj, paginator = paginator, query_string = q, layout = layout,
+    ctx = (; images = rows, page_obj = page_obj, paginator = paginator, query_string = q,
+           bulk_actions = bulk_action_buttons(get_image_model()), bulk_actions_next = req.path * (isempty(req.query_string) ? "" : "?" * req.query_string),
+           bulk_actions_extra = Any[(current_collection === nothing ? Any[] : Any[bulk_extra("childOf", current_collection.id)])..., (isempty(q) ? Any[] : Any[bulk_extra("q", q)])...], layout = layout,
            current_ordering = ordering, orderings = Any[Dict("value" => k, "label" => gettext(v), "selected" => k == ordering) for (k, v) in orderings],
            usage_count_min = get(req.GET, "usage_count_min", ""), usage_count_max = get(req.GET, "usage_count_max", ""),
            collections = length(collections) > 1 ? Any[Dict("id" => c.id, "label" => SafeString(indented_collection_name(c; html = true)),

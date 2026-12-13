@@ -1,9 +1,11 @@
 {% if images %}
 {% if layout == "list" %}
+<form method="get" action="{{ bulk_actions.0.url }}" class="bulk-actions" data-bulk-actions>
 <table class="listing">
-  <thead><tr><th>Preview</th><th>Title</th><th>Collection</th><th>Created</th><th>Usage</th></tr></thead>
+  <thead><tr><th><span class="visuallyhidden">Select</span></th><th>Preview</th><th>Title</th><th>Collection</th><th>Created</th><th>Usage</th></tr></thead>
   <tbody>{% for r in images %}
   <tr>
+    <td><input type="checkbox" name="id" value="{{ r.id }}" aria-label="Select image" data-bulk-action-checkbox data-object-id="{{ r.id }}"></td>
     <td class="image-preview"><img src="{{ r.preview.url }}" width="{{ r.preview.width }}" height="{{ r.preview.height }}" alt=""></td>
     <td class="title title-with-filename"><div class="title-wrapper"><a href="{{ r.edit_url }}">{{ r.title }}</a></div><div class="filename-wrapper">{{ r.filename }}</div></td>
     <td>{{ r.collection }}</td>
@@ -11,10 +13,15 @@
     <td><a href="{{ r.usage_url }}">Used {{ r.usage_count }} time{{ r.usage_count|pluralize }}</a></td>
   </tr>{% endfor %}</tbody>
 </table>
+{% include "cms/admin/bulk_actions/footer.html" %}
+</form>
 {% else %}
+<form method="get" action="{{ bulk_actions.0.url }}" class="bulk-actions" data-bulk-actions>
 <ul class="listing horiz images">{% for r in images %}
-  <li><a class="image-choice" href="{{ r.edit_url }}"><img src="{{ r.preview.url }}" width="{{ r.preview.width }}" height="{{ r.preview.height }}" alt=""><h3>{{ r.title }}</h3></a></li>{% endfor %}
+  <li><input type="checkbox" name="id" value="{{ r.id }}" aria-label="Select image" data-bulk-action-checkbox data-object-id="{{ r.id }}"><a class="image-choice" href="{{ r.edit_url }}"><img src="{{ r.preview.url }}" width="{{ r.preview.width }}" height="{{ r.preview.height }}" alt=""><h3>{{ r.title }}</h3></a></li>{% endfor %}
 </ul>
+{% include "cms/admin/bulk_actions/footer.html" %}
+</form>
 {% endif %}
 {% if page_obj.has_other_pages %}<nav class="pagination" aria-label="Pagination">
   {% if prev_url %}<a href="{{ prev_url }}">Previous</a>{% endif %}

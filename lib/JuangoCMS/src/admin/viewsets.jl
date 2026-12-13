@@ -552,7 +552,8 @@ function viewset_index_view(vs::ModelViewSet, req::Request; results_only::Bool =
            header_icon = vs.icon, icon = vs.icon, model_name = viewset_model_name(vs), verbose_name_plural = viewset_plural(vs),
            add_url = can_add ? viewset_url(vs, "add") * viewset_add_locale_query(vs, req) : nothing, add_label = fmt("Add %(model_name)s", (; model_name = viewset_model_name(vs))),
            results_url = viewset_url(vs, index_view_name(vs) * "_results"), filters = list_filter_lookups(vs),
-           bulk_delete_url = vs.templates == "snippets" && vs_can(vs, req, "delete") ? bulk_action_url(vs, "delete") : nothing,
+           bulk_actions = vs.templates == "snippets" ? bulk_action_buttons(vs.model) : Any[],        # (bulk_actions.jl)
+           bulk_actions_next = req.path * (isempty(req.query_string) ? "" : "?" * req.query_string), bulk_actions_extra = Any[],
            prev_url = page_obj.has_previous ? viewset_url(vs, index_view_name(vs)) * images_query_with(req, "p" => page_obj.number - 1) : nothing,
            next_page_url = page_obj.has_next ? viewset_url(vs, index_view_name(vs)) * images_query_with(req, "p" => page_obj.number + 1) : nothing,
            breadcrumbs = viewset_breadcrumbs(vs), locale_choices = viewset_locale_choices(vs), locale = get(req.GET, "locale", ""))
@@ -570,8 +571,6 @@ function viewset_breadcrumbs(vs::ModelViewSet, label = nothing)
     label === nothing || push!(out, Dict{String,Any}("url" => "", "title" => label))
     out
 end
-bulk_action_url(vs::ModelViewSet, action) =
-    admin_url("wagtail_bulk_action"; app_label = modelmeta(vs.model).app, model_name = lowercase(string(nameof(vs.model))), action = action)
 
 # --- adding, editing, copying ---------------------------------------------------------------------------------------------
 

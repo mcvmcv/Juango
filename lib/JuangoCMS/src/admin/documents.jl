@@ -227,7 +227,9 @@ function documents_index_view(req::Request; results_only::Bool = false)
                                 "usage_url" => documents_url("usage"; document_id = d.id),
                                 "edit_url" => documents_url("edit"; document_id = d.id) * "?" * Juango.urlencode(["next" => nxt]))
                 for d in page_obj.object_list]
-    ctx = (; documents = rows, page_obj = page_obj, paginator = paginator, query_string = q, is_searching = !isempty(q),
+    ctx = (; documents = rows, page_obj = page_obj, paginator = paginator, query_string = q,
+           bulk_actions = bulk_action_buttons(get_document_model()), bulk_actions_next = req.path * (isempty(req.query_string) ? "" : "?" * req.query_string),
+           bulk_actions_extra = Any[(current_collection === nothing ? Any[] : Any[bulk_extra("childOf", current_collection.id)])..., (isempty(q) ? Any[] : Any[bulk_extra("q", q)])...], is_searching = !isempty(q),
            ordering = ordering, orderings = Any[Dict("value" => k, "label" => gettext(v), "selected" => k == ordering) for (k, v) in orderings],
            usage_count_min = get(req.GET, "usage_count_min", ""), usage_count_max = get(req.GET, "usage_count_max", ""),
            show_collections = length(collections) > 1,

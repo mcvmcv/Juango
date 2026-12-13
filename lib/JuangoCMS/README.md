@@ -765,6 +765,21 @@ The sidebar is a menu (Wagtail's `wagtail.admin.menu`): the `register_admin_menu
 Menu("my_submenu_hook"))` or a Dict, shown in order to the users they're for, then changed by `construct_main_menu`
 hooks (`(req, items) -> ...`). Pages, Images, Documents, Snippets, Reports, Workflows, Settings, Redirects, Locales and
 Forms are hidden from users without a permission they need.
+The explorer searches below the page it shows (or the whole site), and filters, as Wagtail's PageFilterSet, by page type,
+date updated, owner, editor, site, locale and whether a page has children; `cmsadmin:search` is the admin's page search,
+with a count of the results by page type (`WAGTAILADMIN_PAGE_SEARCH_FILTER_BY_PERMISSIONS = false` shows every page
+in both). Listings of pages, snippets, images and documents have bulk actions at `cmsadmin:wagtail_bulk_action`
+(`bulk/<app_label>/<model_name>/<action>/?id=...`, or `id=all`): pages' move, delete, publish and unpublish (with their
+descendants), images' and documents' add tags, add to collection and delete, snippets' delete. Your own are
+`BulkAction`s registered with the hook `register_bulk_action` (one with the same `action_type` for a model replaces
+the built-in), and the `before_bulk_action`/`after_bulk_action` hooks (`(request, action_type, objects, view)`) can
+return a response to replace the view's:
+
+```julia
+register_hook!(BulkAction("disable"; display_name = "Disable", aria_label = "Disable selected adverts", models = [Advert],
+                          execute = (v, objs) -> (foreach(disable!, objs); (length(objs), 0)),
+                          success_message = (v, n, _) -> "$n adverts disabled"), "register_bulk_action")
+```
 
 ### Images in the editor
 

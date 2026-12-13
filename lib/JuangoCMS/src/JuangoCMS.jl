@@ -124,7 +124,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     is_draftstate_model, is_lockable_model, is_previewable_model, preview_modes, default_preview_mode, preview_template,
     preview_context, object_revisions, latest_str, register_viewset!, viewset_url, viewset_url_name, register_snippet,
     snippet_models, is_snippet_model, snippet_viewset, SnippetViewSet, create_snippet_permissions!, AdminSnippetChooser,
-    SnippetChooserBlock, ListingButton, ButtonWithDropdown,
+    SnippetChooserBlock, ListingButton, ButtonWithDropdown, BulkAction, BulkActionView, bulk_actions_for_model, page_filter_search,
     # form pages (forms/*.jl, the "cmsforms" app: Wagtail's wagtail.contrib.forms)
     AbstractFormField, AbstractFormSubmission, FormSubmission, AbstractForm, AbstractEmailForm, FORM_FIELD_CHOICES,
     cautious_slugify, safe_snake_case, get_field_clean_name, get_data, default_get_data, get_form_fields, get_data_fields,
@@ -192,6 +192,7 @@ include("admin/hooks.jl")
 include("admin/menu.jl")
 include("admin/panels.jl")
 include("admin/views.jl")
+include("admin/explorer.jl")
 include("admin/i18n.jl")
 include("admin/privacy.jl")
 include("admin/images.jl")
@@ -222,6 +223,7 @@ export AdminURLFinder, ModelAdminURLFinder, PageAdminURLFinder, NullAdminURLFind
     usage_rows, render_usage_view, usage_summary
 # the sidebar's menus (admin/menu.jl)
 export Menu, MenuItem, SubmenuMenuItem, AdminOnlyMenuItem, menu_items_for_request
+include("admin/bulk_actions.jl")
 include("admin/compare.jl")
 include("admin/history.jl")
 include("admin/workflows.jl")
@@ -375,6 +377,7 @@ function __init__()
     init_forms!()
     init_search!()
     init_simple_translation!()
+    init_bulk_actions!()                                                  # (admin/bulk_actions.jl)
     cms_tag_library()
     cms_image_tag_library()
     cms_settings_tag_library()

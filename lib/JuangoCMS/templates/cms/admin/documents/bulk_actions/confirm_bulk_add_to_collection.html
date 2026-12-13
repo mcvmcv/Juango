@@ -1,0 +1,12 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if items %}<p>{% if items|length == 1 %}Are you sure you want to add the following document to the selected collection?{% else %}Are you sure you want to add the following documents to the selected collection?{% endif %}</p>
+<ul>{% for i in items %}<li><a href="{{ i.edit_url }}" target="_blank" rel="noreferrer">{{ i.item.title }}</a></li>{% endfor %}</ul>{% endif %}
+{% if items_with_no_access|length == 1 %}{% include "cms/admin/documents/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to add this document to a collection" %}{% else %}{% include "cms/admin/documents/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to add these documents to a collection" %}{% endif %}
+{% if items %}<form action="{{ submit_url }}" method="POST">
+  {% csrf_token %}
+  <div class="field"><label for="id_collection">Collection</label><select name="collection" id="id_collection"><option value="">---------</option>{% for c in collections %}<option value="{{ c.id }}">{{ c.label }}</option>{% endfor %}</select>{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=form_errors.collection %}</div>
+  <button type="submit" class="button">Yes, add</button>
+  <a href="{{ next }}" class="button button-secondary">No, don't add</a>
+</form>{% else %}{% include "cms/admin/bulk_actions/confirmation/go_back.html" %}{% endif %}
+{% endblock %}

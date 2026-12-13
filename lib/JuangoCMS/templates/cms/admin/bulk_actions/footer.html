@@ -1,0 +1,5 @@
+{% if bulk_actions %}<div class="bulk-actions-footer" data-bulk-actions-footer>
+  <label><input type="checkbox" name="id" value="all" data-bulk-action-select-all-checkbox> Select all in listing</label>
+  <input type="hidden" name="next" value="{{ bulk_actions_next }}">{% for e in bulk_actions_extra %}<input type="hidden" name="{{ e.name }}" value="{{ e.value }}">{% endfor %}
+  {% for a in bulk_actions %}<button type="submit" formaction="{{ a.url }}" class="button button-small bulk-action-btn {{ a.classes }}" aria-label="{{ a.aria_label }}" data-bulk-action-button>{{ a.display_name }}</button> {% endfor %}
+</div>{% endif %}

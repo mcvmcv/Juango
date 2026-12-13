@@ -1,0 +1,47 @@
+{% if content_types %}<nav class="w-filter-button-group" aria-label="Page types"><h2>Page types</h2><ul>
+  <li><a href="{{ all_url }}"{% if not selected_content_type %} class="active"{% endif %}>All ({{ all_pages_count }})</a></li>
+  {% for ct in content_types %}<li><a href="{{ ct.url }}"{% if ct.selected %} class="active"{% endif %}>{{ ct.label }} ({{ ct.count }})</a></li>{% endfor %}
+</ul></nav>{% endif %}
+{% if pages %}
+<p class="search-results-count">{% if result_count == 1 %}There is one matching page{% else %}There are {{ result_count }} matching pages{% endif %}</p>
+<form method="get" action="{{ bulk_actions.0.url }}" class="bulk-actions" data-bulk-actions>
+<table class="listing">
+<thead><tr>
+  {% if bulk_actions %}<th class="bulk-actions-filter-checkbox"><span class="visuallyhidden">Select</span></th>{% endif %}
+  <th class="title"><a href="{{ sort_urls.title }}">Title</a></th>
+  <th>Parent</th>
+  <th><a href="{{ sort_urls.latest_revision_created_at }}">Updated</a></th>
+  <th>Type</th>
+  <th><a href="{{ sort_urls.live }}">Status</a></th>
+  <th></th>
+</tr></thead>
+<tbody>
+{% for r in pages %}<tr data-page-id="{{ r.id }}">
+  {% if bulk_actions %}<td class="bulk-action-checkbox-cell"><input type="checkbox" name="id" value="{{ r.id }}" aria-label="Select page" data-bulk-action-checkbox data-object-id="{{ r.id }}"></td>{% endif %}
+  <td class="title">{% if r.can_edit %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}
+    <div class="actions">
+      {% if r.can_edit %}<a href="{{ r.edit_url }}">Edit</a>{% endif %}
+      {% if r.url and r.live %}<a href="{{ r.url }}">View live</a>{% endif %}
+      {% if r.can_add %}<a href="{% url 'cmsadmin:add_subpage' parent_page_id=r.id %}">Add child page</a>{% endif %}
+      {% if r.can_move %}<a href="{% url 'cmsadmin:move' page_id=r.id %}">Move</a>{% endif %}
+      {% if r.can_copy %}<a href="{{ r.copy_url }}">Copy</a>{% endif %}
+      {% if r.can_delete %}<a href="{% url 'cmsadmin:delete' page_id=r.id %}">Delete</a>{% endif %}
+      {% if r.can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=r.id %}">Unpublish</a>{% endif %}
+    </div></td>
+  <td>{% if r.parent %}<a href="{{ r.parent.url }}">{{ r.parent.title }}</a>{% endif %}</td>
+  <td>{{ r.updated|date:"j M Y H:i" }}</td>
+  <td>{{ r.type }}</td>
+  <td><span class="status{% if r.live %} live{% endif %}">{{ r.status }}</span></td>
+  <td>{% if r.has_children %}<a href="{{ r.explore_url }}">Child pages ›</a>{% endif %}</td>
+</tr>{% endfor %}
+</tbody></table>
+{% include "cms/admin/bulk_actions/footer.html" %}
+</form>
+{% if page_obj.has_other_pages %}<div class="pagination">
+{% if page_obj.has_previous %}<a href="?q={{ query_string|urlencode }}&amp;p={{ page_obj.previous_page_number }}">‹ Previous</a>{% endif %}
+<span>Page {{ page_obj.number }} of {{ paginator.num_pages }}</span>
+{% if page_obj.has_next %}<a href="?q={{ query_string|urlencode }}&amp;p={{ page_obj.next_page_number }}">Next ›</a>{% endif %}
+</div>{% endif %}
+{% elif query_string %}<p>Sorry, no pages match "<em>{{ query_string }}</em>"</p>
+{% else %}<p>Enter a search term above</p>
+{% endif %}

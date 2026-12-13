@@ -1,0 +1,46 @@
+{% if active_filters %}<div class="w-active-filters">{% for f in active_filters %}<span class="w-pill" data-w-active-filter-id="id_{{ f.param }}"><span class="w-pill__content">{{ f.label }}</span>
+  <a class="w-pill__remove" href="{{ f.clear_url }}" data-w-swap-src-value="{{ f.clear_url }}" data-w-swap-reflect-value="true" aria-label="Clear filter">×</a></span> {% endfor %}</div>{% endif %}
+{% if pages %}
+<form method="get" action="{{ bulk_actions.0.url }}" class="bulk-actions" data-bulk-actions>
+<table class="listing{% if can_reorder %} reorderable{% endif %}">
+<thead><tr>
+  {% if bulk_actions %}<th class="bulk-actions-filter-checkbox"><span class="visuallyhidden">Select</span></th>{% endif %}
+  <th class="title"><a href="{{ sort_urls.title }}">Title</a>{% if is_searching or is_filtering %}
+    <span class="w-listing-count">{{ result_range }} of {{ result_count }} page{{ result_count|pluralize }}{% if is_searching_whole_tree %} across entire site.{% else %} in '<span class="w-title-ellipsis">{{ parent_row.title }}</span>'.{% endif %}</span>
+    {% if is_searching_whole_tree %}<a href="{{ search_in_parent_url }}">Search in '<span class="w-title-ellipsis">{{ parent_row.title }}</span>'</a>{% else %}<a href="{{ search_all_url }}">Search the whole site</a>{% endif %}{% endif %}</th>
+  <th><a href="{{ sort_urls.latest_revision_created_at }}">Updated</a></th>
+  <th>{% if show_type_ordering %}<a href="{{ sort_urls.content_type }}">Type</a>{% else %}Type{% endif %}</th>
+  <th><a href="{{ sort_urls.live }}">Status</a></th>
+  <th></th>
+</tr></thead>
+<tbody>
+{% for r in pages %}<tr data-page-id="{{ r.id }}">
+  {% if bulk_actions %}<td class="bulk-action-checkbox-cell"><input type="checkbox" name="id" value="{{ r.id }}" aria-label="Select page" data-bulk-action-checkbox data-object-id="{{ r.id }}"></td>{% endif %}
+  <td class="title">{% if r.can_edit %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}{% if r.locked %} 🔒{% endif %}{% if r.is_private %} <span class="indicator privacy-indicator" title="This page is protected from public view">private</span>{% endif %}{% if r.is_alias %} <span class="status">alias</span>{% endif %}
+    {% if r.parent %}<div class="w-parent-page"><a href="{{ r.parent.url }}"><svg class="icon icon-arrow-right default" aria-hidden="true"><use href="#icon-arrow-right"></use></svg>{{ r.parent.title }}</a></div>{% endif %}
+    <div class="actions">
+      {% if r.can_edit %}<a href="{{ r.edit_url }}">Edit</a>{% endif %}
+      {% if r.url and r.live %}<a href="{{ r.url }}">View live</a>{% endif %}
+      {% if r.can_add %}<a href="{% url 'cmsadmin:add_subpage' parent_page_id=r.id %}">Add child page</a>{% endif %}
+      {% if r.can_move %}<a href="{% url 'cmsadmin:move' page_id=r.id %}">Move</a>{% endif %}
+      {% if r.can_copy %}<a href="{% if r.copy_url %}{{ r.copy_url }}{% else %}{% url 'cmsadmin:copy' page_id=r.id %}{% endif %}">Copy</a>{% endif %}
+      {% if r.can_delete %}<a href="{% url 'cmsadmin:delete' page_id=r.id %}">Delete</a>{% endif %}
+      {% if r.can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=r.id %}">Unpublish</a>{% endif %}
+      {% for b in r.more_buttons %}<a href="{{ b.url }}"{% if b.classname %} class="{{ b.classname }}"{% endif %}>{% if b.attrs.icon %}<svg class="icon icon-{{ b.attrs.icon }}" aria-hidden="true"></svg>{% endif %}{{ b.label }}</a>{% endfor %}
+    </div></td>
+  <td>{{ r.updated|date:"j M Y H:i" }}</td>
+  <td>{{ r.type }}</td>
+  <td><span class="status{% if r.live %} live{% endif %}">{{ r.status }}</span></td>
+  <td>{% if r.has_children %}<a href="{{ r.explore_url }}">Child pages ›</a>{% elif r.can_add %}<a href="{% url 'cmsadmin:add_subpage' parent_page_id=r.id %}">Add child page</a>{% endif %}</td>
+</tr>{% endfor %}
+</tbody></table>
+{% include "cms/admin/bulk_actions/footer.html" %}
+</form>
+{% if page_obj.has_other_pages %}<div class="pagination">
+{% if page_obj.has_previous %}<a href="?p={{ page_obj.previous_page_number }}&amp;ordering={{ ordering }}">‹ Previous</a>{% endif %}
+<span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+{% if page_obj.has_next %}<a href="?p={{ page_obj.next_page_number }}&amp;ordering={{ ordering }}">Next ›</a>{% endif %}
+</div>{% endif %}
+{% else %}
+<p>{% if q %}No pages match “{{ q }}”.{% elif is_filtering %}No pages match these filters.{% else %}No pages have been created at this location.{% if can_add %} Why not <a href="{{ add_url }}">create one</a>?{% endif %}{% endif %}</p>
+{% endif %}

@@ -2,7 +2,7 @@
 # test_admin_views.py (the listing, adding, editing and deleting documents, the multiple uploader, the chooser and its
 # upload, and what limited permissions allow) and test_document_chooser.py, plus the editor's document choosers (a
 # DocumentChooserBlock, a ForeignKey to a document, the rich text editor's document tool). Wagtail's test classes are the
-# testsets, their test methods comments. Left out, each noted where it would be (as for images): bulk actions, custom
+# testsets, their test methods comments. Left out, each noted where it would be (as for images): bulk actions (in cms_bulk_actions.jl), custom
 # document models, the UploadedFile flow of the multiple uploader, exact query counts and draftail.js.
 # julia --project=test lib/JuangoCMS/test/cms_documents_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -201,7 +201,7 @@ doc_breadcrumbs(r) = [(b["url"], b["title"]) for b in r.context["breadcrumbs"]]
         r = doc_index(c, Dict("collection_id" => travel.id))
         @test occursin("<a href=\"$(doc_url("documents_add_multiple"))?collection_id=$(travel.id)\"", text(r))
         @test length(r.context["page_obj"]) == 1 && occursin("Itinerary", text(r)) && !occursin("Test 42", text(r))
-        # (the bulk actions' "Select all": no bulk actions)
+        # (the bulk actions' "Select all": in cms_bulk_actions.jl)
     end
     doc_admin_block() do
         # test_collection_nesting
@@ -296,7 +296,7 @@ doc_breadcrumbs(r) = [(b["url"], b["title"]) for b in r.context["breadcrumbs"]]
         r = doc_index(c, Dict("usage_count_max" => "0"))
         @test r.status == 200 && collect(r.context["page_obj"].object_list) == [doc3]
     end
-    # test_bulk_action_rendered: no bulk actions
+    # test_bulk_action_rendered: in cms_bulk_actions.jl
 end
 
 @testset "TestDocumentIndexViewSearch" begin

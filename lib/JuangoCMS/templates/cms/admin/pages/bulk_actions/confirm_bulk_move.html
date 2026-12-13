@@ -1,0 +1,16 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+{% if items %}<p>Are you sure you want to move these pages?</p>
+<ul>{% for page in items %}<li><a href="{{ page.edit_url }}" target="_blank" rel="noreferrer">{{ page.title }}</a>
+  {% if page.child_pages %}<p>{% if page.child_pages == 1 %}This page has one child page{% else %}This page has {{ page.child_pages }} child pages{% endif %}</p>{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if items_with_no_access|length == 1 %}{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to move this page" %}{% else %}{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=items_with_no_access no_access_msg="You don't have permission to move these pages" %}{% endif %}
+{% if pages_without_destination_access|length == 1 %}{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=pages_without_destination_access no_access_msg=no_dest_one %}{% else %}{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=pages_without_destination_access no_access_msg=no_dest_many %}{% endif %}
+{% if pages_with_duplicate_slugs|length == 1 %}{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=pages_with_duplicate_slugs no_access_msg="The following page cannot be moved due to duplicate slug" %}{% else %}{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=pages_with_duplicate_slugs no_access_msg="The following pages cannot be moved due to duplicate slugs" %}{% endif %}
+{% include "cms/admin/pages/bulk_actions/list_items_with_no_access.html" with items=pages_without_common_parent_page no_access_msg="There is no valid destination page for these pages" %}
+{% if items %}<form action="{{ submit_url }}" method="POST">
+  {% csrf_token %}
+  <div class="field"><label for="id_chooser">Select a new parent page</label>{{ chooser }}{% include "cms/admin/bulk_actions/confirmation/field_errors.html" with errors=form_errors.chooser %}</div>
+  <button type="submit" class="button">Yes, move these pages</button>
+  <a href="{{ next }}" class="button button-secondary">No, don't move</a>
+</form>{% else %}{% include "cms/admin/bulk_actions/confirmation/go_back.html" %}{% endif %}
+{% endblock %}

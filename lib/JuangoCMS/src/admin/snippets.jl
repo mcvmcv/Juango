@@ -115,56 +115,7 @@ end
 
 # (the history: history.jl, from the audit log)
 
-# --- bulk deletion (Wagtail's snippets DeleteBulkAction) ------------------------------------------------------------------
-
-"""
-`bulk/<app>/<model>/delete/?id=1&id=2`: delete several snippets (Wagtail's bulk delete action): a GET asks to confirm,
-listing those the user may delete; a POST deletes them (the before_/after_delete_snippet hooks get them all).
-"""
-function snippet_bulk_action_view(req::Request; app_label, model_name, action)
-    T = nothing
-    for M in SNIPPET_MODELS
-        modelmeta(M).app == app_label && lowercase(string(nameof(M))) == lowercase(model_name) && (T = M)
-    end
-    (T === nothing || action != "delete") && throw(Http404("No bulk action $action for $app_label.$model_name"))
-    vs = SNIPPET_VIEWSETS[T]
-    keys_ = Any[k for k in (Juango.parse_pk(T, s) for s in Juango.getlist(req.method == "POST" && haskey(req.POST, "id") ? req.POST : req.GET, "id")) if k !== nothing]
-    objs = isempty(keys_) ? Any[] : collect(filter(viewset_queryset(vs, req); pk__in = keys_))
-    can_delete = vs_can(vs, req, "delete")
-    allowed = can_delete ? objs : Any[]
-    denied = can_delete ? Any[] : objs
-    nxt = something(next_url(req), viewset_url(vs, "list"))
-    usages = Any[usage_summary(o, viewset_url(vs, "usage", o)) for o in allowed]   # (usage.jl, as Wagtail's ReferenceIndexMixin)
-    is_protected = any(u -> u.is_protected, usages)
-    if req.method == "POST"
-        (can_delete && !is_protected) || throw(Juango.PermissionDenied())
-        r = run_vs_hook(vs, "before_delete", req, allowed)
-        r === nothing || return r
-        n = length(allowed)
-        atomic() do
-            for o in allowed     # (each logged before it goes, as Wagtail's DeleteBulkAction)
-                log_action(o, "wagtail.delete"; user = req.user, deleted = true)
-                Juango.delete!(o)
-            end
-        end
-        msg = n == 1 ? fmt("%(model_name)s '%(object)s' deleted.", (; model_name = viewset_title_name(vs), object = latest_str(allowed[1]))) :
-                       fmt("%(count)s %(model_name)s deleted.", (; count = n, model_name = viewset_plural(vs)))
-        n > 0 && Juango.Messages.success!(req, msg; fail_silently = true)
-        r = run_vs_hook(vs, "after_delete", req, allowed)
-        r === nothing || return r
-        return redirect_to(nxt)
-    end
-    title = length(objs) == 1 ? fmt("Delete %(model_name)s - %(object)s", (; model_name = viewset_model_name(vs), object = latest_str(objs[1]))) :
-                                fmt("Delete %(model_name)s", (; model_name = viewset_plural(vs)))
-    render_admin(req, "snippets/bulk_actions/confirm_bulk_delete.html", title; header_icon = vs.icon,
-                 model = T, is_protected = is_protected,
-                 items = Any[Dict("object" => o, "title" => latest_str(o), "edit_url" => viewset_url(vs, "edit", o), "usage_url" => u.usage_url,
-                                  "usage_count" => u.usage_count, "is_protected" => u.is_protected, "usage_model_name" => u.usage_model_name)
-                             for (o, u) in zip(allowed, usages)],
-                 items_with_no_access = Any[Dict("object" => o, "title" => latest_str(o)) for o in denied], model_name = viewset_model_name(vs),
-                 model_name_plural = viewset_plural(vs), next = nxt, action_url = req.path * (isempty(req.query_string) ? "" : "?" * req.query_string),
-                 breadcrumbs = viewset_breadcrumbs(vs, gettext("Delete")))
-end
+# (bulk deletion: bulk_actions.jl's snippet_bulk_delete, at `cmsadmin:wagtail_bulk_action`)
 
 # --- the chooser (Wagtail's SnippetChooserViewSet), as modal steps -----------------------------------------------------------
 
@@ -309,6 +260,5 @@ end
 
 function cms_snippet_admin_urls(v)
     Any[Juango.path("snippets/", Juango.include_urls(Any[Juango.path("", v(snippets_index_view); name = "index")]; namespace = "wagtailsnippets")),
-        Juango.path("bulk/<str:app_label>/<str:model_name>/<str:action>/", v(snippet_bulk_action_view); name = "wagtail_bulk_action"),
         Juango.path("", Juango.Include(VIEWSET_PATTERNS, nothing, nothing))]       # (the viewsets', shared: not copied)
 end

@@ -1,7 +1,7 @@
 # The image library's admin (src/admin/images.jl), with Wagtail's own tests ported: wagtail/images/tests/
 # test_admin_views.py (the listing, adding, editing and deleting images, the chooser and its upload, the multiple
 # uploader, the URL generator and its preview, and what limited permissions allow). Wagtail's test classes are the
-# testsets, their test methods comments. Left out, each noted where it would be: bulk actions, external storages, AVIF/HEIC/WebP uploads (Juango's default formats are GIF, JPG, JPEG
+# testsets, their test methods comments. Left out, each noted where it would be: bulk actions (in cms_bulk_actions.jl), external storages, AVIF/HEIC/WebP uploads (Juango's default formats are GIF, JPG, JPEG
 # and PNG: the expected "Supported formats" and `accept` values are Juango's), custom image models, the UploadedFile
 # flow of the multiple uploader, exact query counts, breadcrumbs, draftail.js and the escapejs render_to_string tests.
 # julia --project=test lib/JuangoCMS/test/cms_images_admin.jl   (from Juango's root; see test/setup.jl)
@@ -242,7 +242,7 @@ ia_index(c, params = Dict{String,Any}()) = get(c, ia_url("images_index"); data =
         @test ia_select_one(ia_soup(ia_index(s.c, Dict("layout" => "grid"))), "label.w-layout-toggle-button") !== nothing
         # test_num_queries: exact query counts aren't ported
         # test_empty_tag_filter_does_not_perform_id_filtering: ImagesFilterSet's query internals aren't ported
-        # test_bulk_action_rendered: no bulk actions
+        # test_bulk_action_rendered: in cms_bulk_actions.jl
     end
     ia_block() do
         # test_usage_count_column
@@ -371,7 +371,7 @@ ia_index(c, params = Dict{String,Any}()) = get(c, ia_url("images_index"); data =
     end
 end
 
-# TestBulkActionsColumn: no bulk actions
+# TestBulkActionsColumn: in cms_bulk_actions.jl
 
 # --- TestImageIndexViewSearch ------------------------------------------------------------------------------------------
 

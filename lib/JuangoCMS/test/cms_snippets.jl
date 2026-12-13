@@ -183,11 +183,12 @@ JuangoCMS.register_hook!(sn_dummy_button_hook, "construct_snippet_listing_button
         r = get(c, reverse_url("cmsadmin:some_namespace:list"))
         edit_url = reverse_url("cmsadmin:some_namespace:edit"; pk = sn_quote(snippet))
         @test assert_contains(r, "<a href=\"$edit_url\"><span id=\"snippet_$(sn_quote(snippet))_title\">(blank)</span></a>"; html = true)
-        # test_bulk_action_rendered (JuangoCMS's bulk deletion: a form of the selected rows to the bulk action's URL)
+        # test_bulk_action_rendered (the footer's buttons: `next` is the form's, not in their URLs)
         h = sn_html(get(c, list))
-        @test occursin("data-bulk-action-button", h)
-        @test occursin("action=\"$(JuangoCMS.admin_url("wagtail_bulk_action"; app_label = "cmstests", model_name = "advert", action = "delete"))\"", h)
-        @test !occursin("next=", match(r"<form method=\"get\" action=\"[^\"]*\" class=\"bulk-actions\"", h).match)
+        buttons = collect(eachmatch(r"<button[^>]*formaction=\"([^\"]*)\"[^>]*data-bulk-action-button", h))
+        @test !isempty(buttons)
+        @test JuangoCMS.admin_url("wagtail_bulk_action"; app_label = "cmstests", model_name = "advert", action = "delete") in [m.captures[1] for m in buttons]
+        @test all(m -> !occursin("next=", m.captures[1]), buttons)
     end
     sn_block() do
         c, u = sn_login()

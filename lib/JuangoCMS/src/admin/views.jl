@@ -146,32 +146,7 @@ function explore_view(req::Request; parent_page_id = nothing)
     # (a page outside what the user may explore: the explorer starts at their root instead)
     root === nothing && throw(Juango.PermissionDenied())
     startswith(parent.path, root.path) || return redirect_to(admin_url("explore"; parent_page_id = root.id))
-    ordering = get(req.GET, "ordering", "-latest_revision_created_at")
-    ordering in EXPLORER_ORDERINGS || (ordering = "-latest_revision_created_at")
-    pages = filter(child_of(explorable_pages(req.user), parent))
-    pages = ordering == "ord" ? order_by(pages, "path") :
-            ordering in ("content_type", "-content_type") ? order_by(pages, ordering, "path") :
-            ordering in ("latest_revision_created_at", "-latest_revision_created_at") ?
-                order_by(pages, startswith(ordering, "-") ? Juango.Desc(:latest_revision_created_at; nulls_first = true) :
-                                                            Juango.Asc(:latest_revision_created_at; nulls_first = true), "path") :
-            order_by(pages, ordering, "path")
-    for h in get_hooks("construct_explorer_page_queryset")
-        pages = h(parent, pages, req)
-    end
-    pages, locale_filter = explorer_locale_filter(req, pages)        # (i18n.jl: with WAGTAIL_I18N_ENABLED)
-    q = strip(get(req.GET, "q", ""))
-    isempty(q) || (pages = search_filter(pages, q))   # (the search backend's, as Wagtail's)
-    paginator = Juango.Paginator(collect(pages), 50)
-    pg = Juango.get_page(paginator, get(req.GET, "p", "1"))
-    pp = page_permissions(parent, req.user)
-    render_admin(req, "pages/index.html", admin_display_title(parent);
-                 parent_page = parent, parent_row = page_row(req, parent), page_obj = pg,
-                 pages = Any[page_row(req, specific(p)) for p in pg], ordering = ordering, q = q, breadcrumbs = breadcrumbs(req, parent),
-                 can_add = can_add_subpage(pp), can_reorder = ordering == "ord" && can_reorder_children(pp),
-                 add_url = admin_url("add_subpage"; parent_page_id = parent.id), is_root = parent.depth == 1,
-                 parent_is_public = !exists(get_view_restrictions(parent)),
-                 privacy_url = can_set_view_restrictions(pp) ? admin_url("set_privacy"; page_id = parent.id) : nothing,
-                 locale_selector = explorer_locale_selector(req, parent), active_filter = locale_filter)
+    explorer_listing(req, parent)            # (explorer.jl: searching, filtering, ordering and bulk actions)
 end
 
 # --- creating a page --------------------------------------------------------------------------------------------
@@ -794,6 +769,7 @@ function cms_admin_urls()
         Juango.path("logout/", cms_view(logout_view; public = true); name = "logout"),
         Juango.path("pages/", v(explore_root_view); name = "explore_root"),
         Juango.path("pages/<int:parent_page_id>/", v(explore_view); name = "explore"),
+        cms_explorer_admin_urls(v)...,                 # (explorer.jl: the explorer's results, the page search)
         Juango.path("pages/add/<str:app>/<str:model>/<int:parent_page_id>/", v(create_view); name = "add"),
         Juango.path("pages/add/<str:app>/<str:model>/<int:parent_page_id>/preview/", v(preview_on_add_view); name = "preview_on_add"),
         Juango.path("pages/<int:parent_page_id>/add_subpage/", v(add_subpage_view); name = "add_subpage"),
@@ -821,6 +797,7 @@ function cms_admin_urls()
         cms_redirect_admin_urls(v)...,
         cms_settings_admin_urls(v)...,
         cms_snippet_admin_urls(v)...,
+        cms_bulk_action_urls(v)...,                    # (bulk_actions.jl)
         cms_forms_admin_urls(v)...,
         cms_workflow_admin_urls(v)...,                 # (workflows.jl)
         cms_locale_admin_urls(v)...,
