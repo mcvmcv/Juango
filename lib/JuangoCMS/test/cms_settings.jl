@@ -10,7 +10,7 @@
 # --- site_specific/test_model.py: SettingModelTestCase ---------------------------------------------------------------
 
 "Wagtail's `_create_importantpagessitesetting_object`."
-st_important_pages_site(m) = create(ST.ImportantPagesSiteSetting; site = m.default_site, sign_up_page = m.default_site.root_page,
+st_important_pages_site(m) = create(STG.ImportantPagesSiteSetting; site = m.default_site, sign_up_page = m.default_site.root_page,
                                     general_terms_page = m.default_site.root_page, privacy_policy_page = m.other_site.root_page)
 "Wagtail's `cache_encode` round trip (pickle.loads(pickle.dumps(obj)))."
 st_pickle(o) = Juango.cache_decode(Juango.cache_encode(o))
@@ -19,20 +19,20 @@ st_pickle(o) = Juango.cache_decode(Juango.cache_encode(o))
     st_block() do
         m = st_mixin(; site = true)
         # test_for_site_returns_expected_settings
-        @test for_site(ST.TestSiteSetting, m.default_site) == m.default_settings
-        @test for_site(ST.TestSiteSetting, m.other_site) == m.other_settings
+        @test for_site(STG.TestSiteSetting, m.default_site) == m.default_settings
+        @test for_site(STG.TestSiteSetting, m.other_site) == m.other_settings
         # test_for_site_raises_does_not_exist_when_site_is_none
-        @test_throws Juango.DoesNotExist for_site(ST.TestSiteSetting, nothing)
+        @test_throws Juango.DoesNotExist for_site(STG.TestSiteSetting, nothing)
         # test_for_request_returns_expected_settings
-        @test for_request(ST.TestSiteSetting, st_request(m.default_site)) == m.default_settings
-        @test for_request(ST.TestSiteSetting, st_request(m.other_site)) == m.other_settings
+        @test for_request(STG.TestSiteSetting, st_request(m.default_site)) == m.default_settings
+        @test for_request(STG.TestSiteSetting, st_request(m.other_site)) == m.other_settings
         # test_for_request_result_caching: one query per request (each request has its own)
         for req in (st_request(m.default_site), st_request(m.default_site))
             find_site(req)                                     # (force the site query beforehand)
-            @test nq(() -> foreach(_ -> for_request(ST.TestSiteSetting, req), 1:4)) == 1
+            @test nq(() -> foreach(_ -> for_request(STG.TestSiteSetting, req), 1:4)) == 1
         end
         # test_pickle_after_lookup_via_for_request
-        s = for_request(ST.TestSiteSetting, st_request(m.default_site))
+        s = for_request(STG.TestSiteSetting, st_request(m.default_site))
         @test st_pickle(s).title == "Site title"
         # test_importantpages_object_is_pickleable
         obj = st_important_pages_site(m)
@@ -46,7 +46,7 @@ st_pickle(o) = Juango.cache_decode(Juango.cache_encode(o))
             req = st_request(m.default_site)
             find_site(req)
             n = nq() do
-                s = for_request(ST.ImportantPagesSiteSetting, req)
+                s = for_request(STG.ImportantPagesSiteSetting, req)
                 s.sign_up_page; s.general_terms_page; s.privacy_policy_page
             end
             delete!(o)
@@ -54,7 +54,7 @@ st_pickle(o) = Juango.cache_decode(Juango.cache_encode(o))
         end
         @test st_select_related_queries() == 4
         # test_select_related_use_reduces_total_queries (Wagtail sets the class's select_related: here Meta's, for a while)
-        extra = Juango.modelmeta(ST.ImportantPagesSiteSetting).extra
+        extra = Juango.modelmeta(STG.ImportantPagesSiteSetting).extra
         try
             extra[:select_related] = [:sign_up_page, :general_terms_page, :privacy_policy_page]
             @test st_select_related_queries() == 1
@@ -64,7 +64,7 @@ st_pickle(o) = Juango.cache_decode(Juango.cache_encode(o))
         # test_get_page_url_when_settings_fetched_via_for_request: relative to the request's site, each URL once
         st_important_pages_site(m)
         req = st_request(m.default_site)
-        s = for_request(ST.ImportantPagesSiteSetting, req)
+        s = for_request(STG.ImportantPagesSiteSetting, req)
         JuangoCMS.site_root_paths()                      # (force the site root paths query beforehand)
         for (field, expected) in (("sign_up_page", "/"), ("general_terms_page", "/"), ("privacy_policy_page", "http://other/"))
             n = nq() do
@@ -75,7 +75,7 @@ st_pickle(o) = Juango.cache_decode(Juango.cache_encode(o))
             @test n == 1          # (only the first fetches the page)
         end
         # test_get_page_url_when_for_settings_fetched_via_for_site: no request, so full URLs (two sites)
-        s = for_site(ST.ImportantPagesSiteSetting, m.default_site)
+        s = for_site(STG.ImportantPagesSiteSetting, m.default_site)
         JuangoCMS.site_root_paths()
         for (field, expected) in (("sign_up_page", "http://localhost/"), ("general_terms_page", "http://localhost/"),
                                   ("privacy_policy_page", "http://other/"))
@@ -88,21 +88,21 @@ st_pickle(o) = Juango.cache_decode(Juango.cache_encode(o))
             @test n == 1
         end
         # test_get_page_url_raises_attributeerror_if_attribute_name_invalid (Juango's AttributeError is an ArgumentError)
-        s = get(objects(ST.ImportantPagesSiteSetting); site = m.default_site)
+        s = get(objects(STG.ImportantPagesSiteSetting); site = m.default_site)
         @test_throws ArgumentError get_page_url(s, "not_an_attribute")
         @test_throws ArgumentError Juango.getattr(s.page_url, "not_an_attribute")
         # test_get_page_url_returns_empty_string_if_attribute_value_not_a_page
         for value in (nothing, m.default_site)
-            s = get(objects(ST.ImportantPagesSiteSetting); site = m.default_site)
+            s = get(objects(STG.ImportantPagesSiteSetting); site = m.default_site)
             Juango.instance_cache(s)[:test_attribute] = value       # (Wagtail's `settings.test_attribute = value`)
             @test get_page_url(s, "test_attribute") == ""
             @test Juango.getattr(s.page_url, "test_attribute") == ""
         end
         # test_permission_policy_registered
-        @test JuangoCMS.setting_permission_policy(ST.ImportantPagesSiteSetting) isa SitePermissionPolicy
-        registered = JuangoCMS.registered_setting_policy(ST.ImportantPagesSiteSetting)
+        @test JuangoCMS.setting_permission_policy(STG.ImportantPagesSiteSetting) isa SitePermissionPolicy
+        registered = JuangoCMS.registered_setting_policy(STG.ImportantPagesSiteSetting)
         @test registered isa SitePermissionPolicy
-        @test registered.model === ST.ImportantPagesSiteSetting
+        @test registered.model === STG.ImportantPagesSiteSetting
         # (JuangoCMS: a site setting shows as Wagtail's __str__)
         @test string(m.default_settings) == "test site setting for localhost [default]"
     end
@@ -111,35 +111,35 @@ st_pickle(o) = Juango.cache_decode(Juango.cache_encode(o))
         st_mixin(; site = true)
         update!(objects(StSite); is_default_site = false)
         req = cms_request("/"; host = "no-site-match.example")
-        @test_throws Juango.DoesNotExist for_request(ST.TestSiteSetting, req)
+        @test_throws Juango.DoesNotExist for_request(STG.TestSiteSetting, req)
     end
 end
 
 # --- generic/test_model.py: GenericSettingModelTestCase ----------------------------------------------------------------
 
-st_important_pages_generic(m) = create(ST.ImportantPagesGenericSetting; sign_up_page = m.default_site.root_page,
+st_important_pages_generic(m) = create(STG.ImportantPagesGenericSetting; sign_up_page = m.default_site.root_page,
                                        general_terms_page = m.default_site.root_page, privacy_policy_page = m.other_site.root_page)
 
 @testset "GenericSettingModelTestCase" begin
     st_block() do
         m = st_mixin(; site = false)
         # test_request_or_site_with_site_returns_expected_settings
-        @test load_setting(ST.TestGenericSetting, m.default_site) == m.default_settings
-        @test load_setting(ST.TestGenericSetting, m.other_site) == m.default_settings
+        @test load_setting(STG.TestGenericSetting, m.default_site) == m.default_settings
+        @test load_setting(STG.TestGenericSetting, m.other_site) == m.default_settings
         # test_request_or_site_with_request_returns_expected_settings
-        @test load_setting(ST.TestGenericSetting, st_request(m.default_site)) == m.default_settings
-        @test load_setting(ST.TestGenericSetting, st_request(m.other_site)) == m.default_settings
+        @test load_setting(STG.TestGenericSetting, st_request(m.default_site)) == m.default_settings
+        @test load_setting(STG.TestGenericSetting, st_request(m.other_site)) == m.default_settings
         # test_request_or_site_with_request_result_caching
         for req in (st_request(m.default_site), st_request(m.default_site))
             find_site(req)
-            @test nq(() -> foreach(_ -> load_setting(ST.TestGenericSetting, req), 1:4)) == 1
+            @test nq(() -> foreach(_ -> load_setting(STG.TestGenericSetting, req), 1:4)) == 1
         end
         # test_select_related
         st_important_pages_generic(m)
-        q(f) = nq(() -> (s = load_setting(ST.ImportantPagesGenericSetting); s.sign_up_page; s.general_terms_page; s.privacy_policy_page))
+        q(f) = nq(() -> (s = load_setting(STG.ImportantPagesGenericSetting); s.sign_up_page; s.general_terms_page; s.privacy_policy_page))
         @test q(nothing) == 4
         # test_select_related_use_reduces_total_queries
-        extra = Juango.modelmeta(ST.ImportantPagesGenericSetting).extra
+        extra = Juango.modelmeta(STG.ImportantPagesGenericSetting).extra
         try
             extra[:select_related] = [:sign_up_page, :general_terms_page, :privacy_policy_page]
             @test q(nothing) == 1
@@ -147,7 +147,7 @@ st_important_pages_generic(m) = create(ST.ImportantPagesGenericSetting; sign_up_
             delete!(extra, :select_related)
         end
         # test_get_page_url_returns_page_urls (a generic setting has no request: full URLs)
-        s = load_setting(ST.ImportantPagesGenericSetting)
+        s = load_setting(STG.ImportantPagesGenericSetting)
         for (field, expected) in (("sign_up_page", "http://localhost/"), ("general_terms_page", "http://localhost/"),
                                   ("privacy_policy_page", "http://other/"))
             @test get_page_url(s, field) == expected
@@ -158,22 +158,22 @@ st_important_pages_generic(m) = create(ST.ImportantPagesGenericSetting; sign_up_
         @test_throws ArgumentError Juango.getattr(s.page_url, "not_an_attribute")
         # test_get_page_url_returns_empty_string_if_attribute_value_not_a_page
         for value in (nothing, m.default_site)
-            s = load_setting(ST.ImportantPagesGenericSetting)
+            s = load_setting(STG.ImportantPagesGenericSetting)
             Juango.instance_cache(s)[:test_attribute] = value
             @test get_page_url(s, "test_attribute") == ""
             @test Juango.getattr(s.page_url, "test_attribute") == ""
         end
         # test_display_as_string
-        @test string(load_setting(ST.ImportantPagesGenericSetting)) == "important pages settings"
+        @test string(load_setting(STG.ImportantPagesGenericSetting)) == "important pages settings"
         # test_permission_policy_registered
-        @test JuangoCMS.setting_permission_policy(ST.ImportantPagesGenericSetting) isa ModelPermissionPolicy
-        registered = JuangoCMS.registered_setting_policy(ST.ImportantPagesGenericSetting)
+        @test JuangoCMS.setting_permission_policy(STG.ImportantPagesGenericSetting) isa ModelPermissionPolicy
+        registered = JuangoCMS.registered_setting_policy(STG.ImportantPagesGenericSetting)
         @test registered isa ModelPermissionPolicy
-        @test registered.model === ST.ImportantPagesGenericSetting
+        @test registered.model === STG.ImportantPagesGenericSetting
         # (JuangoCMS: load_setting makes the object when there's none, as Wagtail's _get_or_create)
-        delete!(objects(ST.IconGenericSetting))
-        o = load_setting(ST.IconGenericSetting)
-        @test o.id !== nothing && load_setting(ST.IconGenericSetting) == o
+        delete!(objects(STG.IconGenericSetting))
+        o = load_setting(STG.IconGenericSetting)
+        @test o.id !== nothing && load_setting(STG.IconGenericSetting) == o
     end
 end
 
@@ -292,7 +292,7 @@ end
         site_3 = create(StSite; hostname = "alfa.com", site_name = "AAA Website", root_page = root_page)
         site_4 = create(StSite; hostname = "alfa.com", port = 5678, root_page = root_page)
         # test_site_order_by_site_name_and_hostname
-        choices = [(o["value"], o["label"]) for o in JuangoCMS.site_switch_options(site_1, ST.TestSiteSetting, objects(StSite))]
+        choices = [(o["value"], o["label"]) for o in JuangoCMS.site_switch_options(site_1, STG.TestSiteSetting, objects(StSite))]
         @test choices == [("/admin/settings/cmstests/testsitesetting/$(site_3.id)/", "AAA Website"),
                           ("/admin/settings/cmstests/testsitesetting/$(site_4.id)/", "alfa.com:5678"),
                           ("/admin/settings/cmstests/testsitesetting/$(site_2.id)/", "bravo.com [default]"),

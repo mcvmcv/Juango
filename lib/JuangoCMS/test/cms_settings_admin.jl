@@ -28,7 +28,7 @@ end
 
 @testset "TestSiteSettingMenu" begin
     st_block() do
-        edit = st_start_url(ST.TestSiteSetting)
+        edit = st_start_url(STG.TestSiteSetting)
         # test_menu_item_in_admin
         c = Client(); cms_login(c)
         r = get(c, ST_HOME)
@@ -46,7 +46,7 @@ end
         @test occursin("Test site setting", st_html(r))
         @test occursin(edit, st_html(r))
         # test_menu_item_icon
-        item = SettingMenuItem(ST.IconSiteSetting; icon = "tag", classname = "test-class")
+        item = SettingMenuItem(STG.IconSiteSetting; icon = "tag", classname = "test-class")
         @test item.icon_name == "tag"
         @test item.classname == "test-class"
     end
@@ -57,7 +57,7 @@ end
 @testset "TestSiteSettingCreateView" begin
     st_block() do
         site = st_default_site()
-        url = st_edit_url(ST.TestSiteSetting, site.id)
+        url = st_edit_url(STG.TestSiteSetting, site.id)
         c = Client(); user = cms_login(c)
         # test_get_edit
         @test get(c, url).status == 200
@@ -69,42 +69,42 @@ end
         # test_edit
         r = post(c, url, Dict("title" => "Edited site title", "email" => "test@example.com"))
         @test r.status == 302
-        setting = get(objects(ST.TestSiteSetting); site = site)
+        setting = get(objects(STG.TestSiteSetting); site = site)
         @test setting.title == "Edited site title"
         @test setting.email == "test@example.com"
         # (the AdminURLFinder's edit URL: JuangoCMS has none; the redirect goes to the edit URL, as Wagtail's success URL)
         @test st_redirects(r, "/admin/settings/cmstests/testsitesetting/$(site.id)/")
         # test_file_upload_multipart
-        @test occursin("enctype=\"multipart/form-data\"", st_html(get(c, st_edit_url(ST.FileSiteSetting, site.id))))
+        @test occursin("enctype=\"multipart/form-data\"", st_html(get(c, st_edit_url(STG.FileSiteSetting, site.id))))
         # test_before_edit_setting_hook_get
-        delete!(objects(ST.TestSiteSetting))
+        delete!(objects(STG.TestSiteSetting))
         h = StHook((req, inst) -> (@test req isa Juango.Request; @test inst.title == ""; @test inst.email == ""))
         r = with_hook("before_edit_setting", h) do
             get(c, url)
         end
         @test r.status == 200 && String(r.body) == "Overridden!"
         # test_before_edit_setting_hook_post
-        delete!(objects(ST.TestSiteSetting))
+        delete!(objects(STG.TestSiteSetting))
         r = with_hook("before_edit_setting", h) do
             post(c, url, Dict("title" => "Setting title", "email" => "email@example.com"))
         end
         @test r.status == 200 && String(r.body) == "Overridden!"
-        @test for_site(ST.TestSiteSetting, site).title == ""
-        @test for_site(ST.TestSiteSetting, site).email == ""
+        @test for_site(STG.TestSiteSetting, site).title == ""
+        @test for_site(STG.TestSiteSetting, site).email == ""
         # test_after_edit_setting_hook
-        delete!(objects(ST.TestSiteSetting))
+        delete!(objects(STG.TestSiteSetting))
         h = StHook((req, inst) -> (@test req isa Juango.Request; @test inst.id !== nothing; @test inst.title == "Setting title";
                                    @test inst.email == "email@example.com"))
         r = with_hook("after_edit_setting", h) do
             post(c, url, Dict("title" => "Setting title", "email" => "email@example.com"))
         end
         @test r.status == 200 && String(r.body) == "Overridden!"
-        @test for_site(ST.TestSiteSetting, site).title == "Setting title"
-        @test for_site(ST.TestSiteSetting, site).email == "email@example.com"
+        @test for_site(STG.TestSiteSetting, site).title == "Setting title"
+        @test for_site(STG.TestSiteSetting, site).email == "email@example.com"
     end
     st_block() do
         site = st_default_site()
-        url = st_edit_url(ST.TestSiteSetting, site.id)
+        url = st_edit_url(STG.TestSiteSetting, site.id)
         c = Client(); cms_login(c)
         # test_get_edit_without_permission
         c2 = Client(); st_login_only_admin(c2)
@@ -112,22 +112,22 @@ end
         # test_edit_without_permission
         r = post(c2, url, Dict("title" => "Edited site title", "email" => "test@example.com"))
         @test st_redirects(r, ST_HOME)
-        @test !exists(objects(ST.TestSiteSetting))
+        @test !exists(objects(STG.TestSiteSetting))
         # test_get_edit_with_site_specific_permission
         st_grant_default_site_permission(reload_user(cms_user("cmstest-admin")))
         @test get(c2, url).status == 200
         # test_get_edit_without_site_specific_permission
         other_site = create(StSite; hostname = "example.com", root_page = st_home())
-        delete!(objects(ST.TestSiteSetting))
-        @test st_redirects(get(c2, st_edit_url(ST.TestSiteSetting, other_site.id)), ST_HOME)
+        delete!(objects(STG.TestSiteSetting))
+        @test st_redirects(get(c2, st_edit_url(STG.TestSiteSetting, other_site.id)), ST_HOME)
         # test_edit_without_site_specific_permission
-        r = post(c2, st_edit_url(ST.TestSiteSetting, other_site.id), Dict("title" => "Edited site title", "email" => "test@example.com"))
+        r = post(c2, st_edit_url(STG.TestSiteSetting, other_site.id), Dict("title" => "Edited site title", "email" => "test@example.com"))
         @test st_redirects(r, ST_HOME)
-        @test !exists(objects(ST.TestSiteSetting))
+        @test !exists(objects(STG.TestSiteSetting))
         # test_edit_with_site_specific_permission
         r = post(c2, url, Dict("title" => "Edited site title", "email" => "test@example.com"))
         @test r.status == 302
-        setting = get(objects(ST.TestSiteSetting); site = site)
+        setting = get(objects(STG.TestSiteSetting); site = site)
         @test setting.title == "Edited site title"
         @test setting.email == "test@example.com"
     end
@@ -136,11 +136,11 @@ end
         site = st_default_site()
         c = Client(); user = cms_login(c)
         st_demote!(user, [st_perm("access_admin")])
-        url = st_edit_url(ST.TestPermissionedSiteSetting, site.id)
-        @test !exists(objects(ST.TestPermissionedSiteSetting))
+        url = st_edit_url(STG.TestPermissionedSiteSetting, site.id)
+        @test !exists(objects(STG.TestPermissionedSiteSetting))
         @test st_redirects(get(c, url), ST_HOME)
         @test st_redirects(post(c, url, Dict("sensitive_email" => "test@example.com", "title" => "test")), ST_HOME)
-        s = for_site(ST.TestPermissionedSiteSetting, site)
+        s = for_site(STG.TestPermissionedSiteSetting, site)
         @test s.title == ""
         @test s.sensitive_email == ""
     end
@@ -148,17 +148,17 @@ end
     st_block() do
         site = st_default_site()
         c = Client(); user = cms_login(c)
-        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedsitesetting", ST.TestPermissionedSiteSetting)])
-        url = st_edit_url(ST.TestPermissionedSiteSetting, site.id)
-        @test !exists(objects(ST.TestPermissionedSiteSetting))
+        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedsitesetting", STG.TestPermissionedSiteSetting)])
+        url = st_edit_url(STG.TestPermissionedSiteSetting, site.id)
+        @test !exists(objects(STG.TestPermissionedSiteSetting))
         r = get(c, url)
         @test r.status == 200
         @test :title in st_field_names(r)
         @test !(:sensitive_email in st_field_names(r))
-        delete!(objects(ST.TestPermissionedSiteSetting))
+        delete!(objects(STG.TestPermissionedSiteSetting))
         r = post(c, url, Dict("sensitive_email" => "test@example.com", "title" => "test"))
         @test r.status == 302
-        s = get(objects(ST.TestPermissionedSiteSetting))
+        s = get(objects(STG.TestPermissionedSiteSetting))
         @test s.title == "test"
         @test s.sensitive_email == ""
     end
@@ -166,18 +166,18 @@ end
     st_block() do
         site = st_default_site()
         c = Client(); user = cms_login(c)
-        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedsitesetting", ST.TestPermissionedSiteSetting),
-                          st_perm("can_edit_sensitive_email_site_setting", ST.TestPermissionedSiteSetting)])
-        url = st_edit_url(ST.TestPermissionedSiteSetting, site.id)
-        @test !exists(objects(ST.TestPermissionedSiteSetting))
+        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedsitesetting", STG.TestPermissionedSiteSetting),
+                          st_perm("can_edit_sensitive_email_site_setting", STG.TestPermissionedSiteSetting)])
+        url = st_edit_url(STG.TestPermissionedSiteSetting, site.id)
+        @test !exists(objects(STG.TestPermissionedSiteSetting))
         r = get(c, url)
         @test r.status == 200
         @test :title in st_field_names(r)
         @test :sensitive_email in st_field_names(r)
-        delete!(objects(ST.TestPermissionedSiteSetting))
+        delete!(objects(STG.TestPermissionedSiteSetting))
         r = post(c, url, Dict("sensitive_email" => "test@example.com", "title" => "test"))
         @test r.status == 302
-        s = get(objects(ST.TestPermissionedSiteSetting))
+        s = get(objects(STG.TestPermissionedSiteSetting))
         @test s.title == "test"
         @test s.sensitive_email == "test@example.com"
     end
@@ -186,13 +186,13 @@ end
 # --- TestSiteSettingEditView --------------------------------------------------------------------------------------------
 
 "Wagtail's TestSiteSettingEditView.setUp: the default site's TestSiteSetting."
-st_edit_setup() = create(ST.TestSiteSetting; title = "Site title", email = "initial@example.com", site = st_default_site())
+st_edit_setup() = create(STG.TestSiteSetting; title = "Site title", email = "initial@example.com", site = st_default_site())
 
 @testset "TestSiteSettingEditView" begin
     st_block() do
         test_setting = st_edit_setup()
         site = st_default_site()
-        url = st_edit_url(ST.TestSiteSetting, site.id)
+        url = st_edit_url(STG.TestSiteSetting, site.id)
         c = Client(); cms_login(c)
         # test_get_edit
         @test get(c, url).status == 200
@@ -209,17 +209,17 @@ st_edit_setup() = create(ST.TestSiteSetting; title = "Site title", email = "init
         # test_edit
         r = post(c, url, Dict("title" => "Edited site title", "email" => "test@example.com"))
         @test r.status == 302
-        setting = get(objects(ST.TestSiteSetting); site = site)
+        setting = get(objects(STG.TestSiteSetting); site = site)
         @test setting.title == "Edited site title"
         @test setting.email == "test@example.com"
         # test_get_redirect_to_relevant_instance
-        start = st_start_url(ST.TestSiteSetting)
+        start = st_start_url(STG.TestSiteSetting)
         @test st_redirects(get(c, start), "$(start)$(site.id)/")
     end
     st_block() do
         test_setting = st_edit_setup()
         site = st_default_site()
-        url = st_edit_url(ST.TestSiteSetting, site.id)
+        url = st_edit_url(STG.TestSiteSetting, site.id)
         c = Client(); st_login_only_admin(c)
         # test_get_edit_without_permission
         @test st_redirects(get(c, url), ST_HOME)
@@ -234,9 +234,9 @@ st_edit_setup() = create(ST.TestSiteSetting; title = "Site title", email = "init
         @test get(c, url).status == 200
         # test_get_edit_without_site_specific_permission
         other_site = create(StSite; hostname = "example.com", root_page = st_home())
-        @test st_redirects(get(c, st_edit_url(ST.TestSiteSetting, other_site.id)), ST_HOME)
+        @test st_redirects(get(c, st_edit_url(STG.TestSiteSetting, other_site.id)), ST_HOME)
         # test_edit_without_site_specific_permission
-        r = post(c, st_edit_url(ST.TestSiteSetting, other_site.id), Dict("title" => "Edited site title", "email" => "test@example.com"))
+        r = post(c, st_edit_url(STG.TestSiteSetting, other_site.id), Dict("title" => "Edited site title", "email" => "test@example.com"))
         @test st_redirects(r, ST_HOME)
         test_setting = st_reload(test_setting)
         @test test_setting.title == "Site title"
@@ -253,7 +253,7 @@ st_edit_setup() = create(ST.TestSiteSetting; title = "Site title", email = "init
         st_edit_setup()
         c = Client(); cms_login(c)
         delete!(objects(StSite))
-        r = get(c, st_start_url(ST.TestSiteSetting))
+        r = get(c, st_start_url(STG.TestSiteSetting))
         @test st_redirects(r, ST_HOME)
         @test "This setting could not be opened because there is no site defined." in cms_messages(c, r)
     end
@@ -263,20 +263,20 @@ st_edit_setup() = create(ST.TestSiteSetting; title = "Site title", email = "init
         c = Client(); user = st_login_only_admin(c)
         other_site = create(StSite; hostname = "example.com", root_page = st_home())
         g = create(Juango.Group; name = "cmstest Site Owners")
-        grant_site_permission!(g, other_site, "change_testsitesetting"; model = ST.TestSiteSetting)
+        grant_site_permission!(g, other_site, "change_testsitesetting"; model = STG.TestSiteSetting)
         Juango.add!(user.groups, g)
-        start = st_start_url(ST.TestSiteSetting)
+        start = st_start_url(STG.TestSiteSetting)
         @test st_redirects(get(c, start), "$(start)$(other_site.id)/")
     end
     # test_edit_restricted_field
     st_block() do
         st_edit_setup()
         site = st_default_site()
-        test_setting = create(ST.TestPermissionedSiteSetting; title = "Old title", sensitive_email = "test@example.com", site = site)
+        test_setting = create(STG.TestPermissionedSiteSetting; title = "Old title", sensitive_email = "test@example.com", site = site)
         c = Client(); user = cms_login(c)
-        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedsitesetting", ST.TestPermissionedSiteSetting),
-                          st_perm("can_edit_sensitive_email_site_setting", ST.TestPermissionedSiteSetting)])
-        url = st_edit_url(ST.TestPermissionedSiteSetting, site.id)
+        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedsitesetting", STG.TestPermissionedSiteSetting),
+                          st_perm("can_edit_sensitive_email_site_setting", STG.TestPermissionedSiteSetting)])
+        url = st_edit_url(STG.TestPermissionedSiteSetting, site.id)
         r = get(c, url)
         @test r.status == 200
         @test :title in st_field_names(r)
@@ -291,10 +291,10 @@ st_edit_setup() = create(ST.TestSiteSetting; title = "Site title", email = "init
     st_block() do
         st_edit_setup()
         site = st_default_site()
-        test_setting = create(ST.TestPermissionedSiteSetting; title = "Old title", sensitive_email = "test@example.com", site = site)
+        test_setting = create(STG.TestPermissionedSiteSetting; title = "Old title", sensitive_email = "test@example.com", site = site)
         c = Client(); user = cms_login(c)
-        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedsitesetting", ST.TestPermissionedSiteSetting)])
-        url = st_edit_url(ST.TestPermissionedSiteSetting, site.id)
+        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedsitesetting", STG.TestPermissionedSiteSetting)])
+        url = st_edit_url(STG.TestPermissionedSiteSetting, site.id)
         r = get(c, url)
         @test r.status == 200
         @test :title in st_field_names(r)
@@ -309,10 +309,10 @@ st_edit_setup() = create(ST.TestSiteSetting; title = "Site title", email = "init
     st_block() do
         st_edit_setup()
         site = st_default_site()
-        test_setting = create(ST.TestPermissionedSiteSetting; title = "Old title", sensitive_email = "test@example.com", site = site)
+        test_setting = create(STG.TestPermissionedSiteSetting; title = "Old title", sensitive_email = "test@example.com", site = site)
         c = Client(); user = cms_login(c)
         st_demote!(user, [st_perm("access_admin")])
-        url = st_edit_url(ST.TestPermissionedSiteSetting, site.id)
+        url = st_edit_url(STG.TestPermissionedSiteSetting, site.id)
         @test st_redirects(get(c, url), ST_HOME)
         @test st_redirects(post(c, url, Dict("sensitive_email" => "test-updated@example.com", "title" => "New title")), ST_HOME)
         test_setting = st_reload(test_setting)
@@ -328,27 +328,27 @@ end
         default_site = st_default_site()
         other_site = create(StSite; hostname = "example.com", root_page = st_home())
         c = Client(); cms_login(c)
-        start = st_start_url(ST.TestSiteSetting)
+        start = st_start_url(STG.TestSiteSetting)
         # test_redirect_to_default
-        @test st_redirects(get(c, start), st_edit_url(ST.TestSiteSetting, default_site.id))
+        @test st_redirects(get(c, start), st_edit_url(STG.TestSiteSetting, default_site.id))
         # test_redirect_to_current: the site of the request's host
-        @test st_redirects(get(c, start; host = other_site.hostname), st_edit_url(ST.TestSiteSetting, other_site.id))
+        @test st_redirects(get(c, start; host = other_site.hostname), st_edit_url(STG.TestSiteSetting, other_site.id))
         # test_switcher
-        r = get(c, st_edit_url(ST.TestSiteSetting, default_site.id))
+        r = get(c, st_edit_url(STG.TestSiteSetting, default_site.id))
         @test r.status == 200
         @test st_switcher_options(st_html(r)) == ["example.com", "localhost [default]"]
         # test_unknown_site (Wagtail's pk 3: here an id no site has)
-        @test get(c, st_edit_url(ST.TestSiteSetting, maximum(s.id for s in objects(StSite)) + 1000)).status == 404
+        @test get(c, st_edit_url(STG.TestSiteSetting, maximum(s.id for s in objects(StSite)) + 1000)).status == 404
         # test_edit: the setting of the site edited, the other left alone
-        delete!(objects(ST.TestSiteSetting))                 # (the switcher's GET made one: a test of its own in Wagtail's)
-        create(ST.TestSiteSetting; title = "default", email = "default@example.com", site = default_site)
-        create(ST.TestSiteSetting; title = "other", email = "other@example.com", site = other_site)
-        r = post(c, st_edit_url(ST.TestSiteSetting, other_site.id), Dict("title" => "other-new", "email" => "other-other@example.com"))
+        delete!(objects(STG.TestSiteSetting))                 # (the switcher's GET made one: a test of its own in Wagtail's)
+        create(STG.TestSiteSetting; title = "default", email = "default@example.com", site = default_site)
+        create(STG.TestSiteSetting; title = "other", email = "other@example.com", site = other_site)
+        r = post(c, st_edit_url(STG.TestSiteSetting, other_site.id), Dict("title" => "other-new", "email" => "other-other@example.com"))
         @test r.status == 302
-        other_setting = for_site(ST.TestSiteSetting, other_site)
+        other_setting = for_site(STG.TestSiteSetting, other_site)
         @test other_setting.title == "other-new"
         @test other_setting.email == "other-other@example.com"
-        default_setting = for_site(ST.TestSiteSetting, default_site)
+        default_setting = for_site(STG.TestSiteSetting, default_site)
         @test default_setting.title == "default"
         @test default_setting.email == "default@example.com"
         # test_with_no_current_site: the redirect still works
@@ -362,7 +362,7 @@ end
         other_site = create(StSite; hostname = "example.com", root_page = st_home())
         c = Client(); user = st_login_only_admin(c)
         g = st_grant_default_site_permission(user)
-        url = st_edit_url(ST.TestSiteSetting, default_site.id)
+        url = st_edit_url(STG.TestSiteSetting, default_site.id)
         # test_no_switcher_when_only_permission_for_one_site: the site's name instead
         r = get(c, url)
         @test r.status == 200
@@ -370,7 +370,7 @@ end
         @test occursin("Site: localhost [default]", st_html(r))
         # test_switcher_when_permission_for_individual_sites: only the sites the user may edit
         third_site = create(StSite; hostname = "third.example.com", root_page = st_home())
-        grant_site_permission!(g, third_site, "change_testsitesetting"; model = ST.TestSiteSetting)
+        grant_site_permission!(g, third_site, "change_testsitesetting"; model = STG.TestSiteSetting)
         r = get(c, url)
         @test r.status == 200
         @test st_switcher_options(st_html(r)) == ["localhost [default]", "third.example.com"]
@@ -389,7 +389,7 @@ end
 @testset "TestAdminPermission" begin
     st_block() do
         # test_registered_permission (site_specific, then generic)
-        for (T, code) in ((ST.TestSiteSetting, "change_testsitesetting"), (ST.TestGenericSetting, "change_testgenericsetting"))
+        for (T, code) in ((STG.TestSiteSetting, "change_testsitesetting"), (STG.TestGenericSetting, "change_testgenericsetting"))
             permission = st_perm(code, T)
             @test any(f -> permission in collect(f()), JuangoCMS.get_hooks("register_permissions"))
         end
@@ -397,8 +397,8 @@ end
 end
 
 @testset "TestEditHandlers" begin
-    for (T, P, Tb) in ((ST.TestSiteSetting, ST.PanelSiteSettings, ST.TabbedSiteSettings),
-                       (ST.TestGenericSetting, ST.PanelGenericSettings, ST.TabbedGenericSettings))
+    for (T, P, Tb) in ((STG.TestSiteSetting, STG.PanelSiteSettings, STG.TabbedSiteSettings),
+                       (STG.TestGenericSetting, STG.PanelGenericSettings, STG.TabbedGenericSettings))
         # test_default_model_introspection
         handler = setting_edit_handler(T)
         @test handler.kind === :objectlist                  # (an ObjectList)
@@ -422,7 +422,7 @@ end
 
 @testset "TestGenericSettingMenu" begin
     st_block() do
-        edit = st_start_url(ST.TestGenericSetting)
+        edit = st_start_url(STG.TestGenericSetting)
         # test_menu_item_in_admin
         c = Client(); cms_login(c)
         r = get(c, ST_HOME)
@@ -434,7 +434,7 @@ end
         @test !occursin("test generic setting", st_html(r))
         @test !occursin(edit, st_html(r))
         # test_menu_item_icon
-        item = SettingMenuItem(ST.IconGenericSetting; icon = "tag", classname = "test-class")
+        item = SettingMenuItem(STG.IconGenericSetting; icon = "tag", classname = "test-class")
         @test item.icon_name == "tag"
         @test item.classname == "test-class"
         # (JuangoCMS: no Settings menu at all for a user who may change none of them)
@@ -450,88 +450,88 @@ st_generic_url(T) = st_edit_url(T, JuangoCMS.first_or_create_setting(T).id)
     st_block() do
         c = Client(); cms_login(c)
         # test_get_edit
-        @test get(c, st_generic_url(ST.TestGenericSetting)).status == 200
+        @test get(c, st_generic_url(STG.TestGenericSetting)).status == 200
         # test_edit_invalid
-        r = post(c, st_generic_url(ST.TestGenericSetting), Dict("foo" => "bar"))
+        r = post(c, st_generic_url(STG.TestGenericSetting), Dict("foo" => "bar"))
         @test occursin("The setting could not be saved due to errors.", st_html(r))
         @test st_count(st_html(r), "This field is required") == 2
         # test_edit
-        r = post(c, st_generic_url(ST.TestGenericSetting), Dict("title" => "Edited setting title", "email" => "edited.email@example.com"))
+        r = post(c, st_generic_url(STG.TestGenericSetting), Dict("title" => "Edited setting title", "email" => "edited.email@example.com"))
         @test r.status == 302
-        setting = first(objects(ST.TestGenericSetting))
+        setting = first(objects(STG.TestGenericSetting))
         @test setting.title == "Edited setting title"
         # (the AdminURLFinder's edit URL: JuangoCMS has none; the redirect goes to the edit URL)
         @test st_redirects(r, "/admin/settings/cmstests/testgenericsetting/$(setting.id)/")
         # test_file_upload_multipart
-        @test occursin("enctype=\"multipart/form-data\"", st_html(get(c, st_generic_url(ST.FileGenericSetting))))
+        @test occursin("enctype=\"multipart/form-data\"", st_html(get(c, st_generic_url(STG.FileGenericSetting))))
         # test_before_edit_setting_hook_get
-        delete!(objects(ST.TestGenericSetting))
+        delete!(objects(STG.TestGenericSetting))
         h = StHook((req, inst) -> (@test req isa Juango.Request; @test inst.title == ""; @test inst.email == ""))
         r = with_hook("before_edit_setting", h) do
-            get(c, st_generic_url(ST.TestGenericSetting))
+            get(c, st_generic_url(STG.TestGenericSetting))
         end
         @test r.status == 200 && String(r.body) == "Overridden!"
         # test_before_edit_setting_hook_post
         r = with_hook("before_edit_setting", h) do
-            post(c, st_generic_url(ST.TestGenericSetting), Dict("title" => "Setting title", "email" => "email@example.com"))
+            post(c, st_generic_url(STG.TestGenericSetting), Dict("title" => "Setting title", "email" => "email@example.com"))
         end
         @test r.status == 200 && String(r.body) == "Overridden!"
-        @test load_setting(ST.TestGenericSetting).title == ""
-        @test load_setting(ST.TestGenericSetting).email == ""
+        @test load_setting(STG.TestGenericSetting).title == ""
+        @test load_setting(STG.TestGenericSetting).email == ""
         # test_after_edit_setting_hook
         h = StHook((req, inst) -> (@test req isa Juango.Request; @test inst.id !== nothing; @test inst.title == "Setting title";
                                    @test inst.email == "email@example.com"))
         r = with_hook("after_edit_setting", h) do
-            post(c, st_generic_url(ST.TestGenericSetting), Dict("title" => "Setting title", "email" => "email@example.com"))
+            post(c, st_generic_url(STG.TestGenericSetting), Dict("title" => "Setting title", "email" => "email@example.com"))
         end
         @test r.status == 200 && String(r.body) == "Overridden!"
-        @test load_setting(ST.TestGenericSetting).title == "Setting title"
-        @test load_setting(ST.TestGenericSetting).email == "email@example.com"
+        @test load_setting(STG.TestGenericSetting).title == "Setting title"
+        @test load_setting(STG.TestGenericSetting).email == "email@example.com"
     end
     # test_create_restricted_field_without_any_permission
     st_block() do
         c = Client(); user = cms_login(c)
         st_demote!(user, [st_perm("access_admin")])
-        @test !exists(objects(ST.TestPermissionedGenericSetting))
-        @test st_redirects(get(c, st_generic_url(ST.TestPermissionedGenericSetting)), ST_HOME)
-        delete!(objects(ST.TestPermissionedGenericSetting))
-        r = post(c, st_generic_url(ST.TestPermissionedGenericSetting), Dict("sensitive_email" => "test@example.com", "title" => "test"))
+        @test !exists(objects(STG.TestPermissionedGenericSetting))
+        @test st_redirects(get(c, st_generic_url(STG.TestPermissionedGenericSetting)), ST_HOME)
+        delete!(objects(STG.TestPermissionedGenericSetting))
+        r = post(c, st_generic_url(STG.TestPermissionedGenericSetting), Dict("sensitive_email" => "test@example.com", "title" => "test"))
         @test st_redirects(r, ST_HOME)
-        s = load_setting(ST.TestPermissionedGenericSetting)
+        s = load_setting(STG.TestPermissionedGenericSetting)
         @test s.title == ""
         @test s.sensitive_email == ""
     end
     # test_create_restricted_field_without_field_permission
     st_block() do
         c = Client(); user = cms_login(c)
-        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedgenericsetting", ST.TestPermissionedGenericSetting)])
-        @test !exists(objects(ST.TestPermissionedGenericSetting))
-        r = get(c, st_generic_url(ST.TestPermissionedGenericSetting))
+        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedgenericsetting", STG.TestPermissionedGenericSetting)])
+        @test !exists(objects(STG.TestPermissionedGenericSetting))
+        r = get(c, st_generic_url(STG.TestPermissionedGenericSetting))
         @test r.status == 200
         @test :title in st_field_names(r)
         @test !(:sensitive_email in st_field_names(r))
-        delete!(objects(ST.TestPermissionedGenericSetting))
-        r = post(c, st_generic_url(ST.TestPermissionedGenericSetting), Dict("sensitive_email" => "test@example.com", "title" => "test"))
+        delete!(objects(STG.TestPermissionedGenericSetting))
+        r = post(c, st_generic_url(STG.TestPermissionedGenericSetting), Dict("sensitive_email" => "test@example.com", "title" => "test"))
         @test r.status == 302
-        s = get(objects(ST.TestPermissionedGenericSetting))
+        s = get(objects(STG.TestPermissionedGenericSetting))
         @test s.title == "test"
         @test s.sensitive_email == ""
     end
     # test_create_restricted_field
     st_block() do
         c = Client(); user = cms_login(c)
-        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedgenericsetting", ST.TestPermissionedGenericSetting),
-                          st_perm("can_edit_sensitive_email_generic_setting", ST.TestPermissionedGenericSetting)])
-        @test !exists(objects(ST.TestPermissionedGenericSetting))
-        r = get(c, st_generic_url(ST.TestPermissionedGenericSetting))
+        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedgenericsetting", STG.TestPermissionedGenericSetting),
+                          st_perm("can_edit_sensitive_email_generic_setting", STG.TestPermissionedGenericSetting)])
+        @test !exists(objects(STG.TestPermissionedGenericSetting))
+        r = get(c, st_generic_url(STG.TestPermissionedGenericSetting))
         @test r.status == 200
         @test :title in st_field_names(r)
         @test :sensitive_email in st_field_names(r)
-        delete!(objects(ST.TestPermissionedGenericSetting))
-        @test !exists(objects(ST.TestPermissionedGenericSetting))
-        r = post(c, st_generic_url(ST.TestPermissionedGenericSetting), Dict("sensitive_email" => "test@example.com", "title" => "test"))
+        delete!(objects(STG.TestPermissionedGenericSetting))
+        @test !exists(objects(STG.TestPermissionedGenericSetting))
+        r = post(c, st_generic_url(STG.TestPermissionedGenericSetting), Dict("sensitive_email" => "test@example.com", "title" => "test"))
         @test r.status == 302
-        s = get(objects(ST.TestPermissionedGenericSetting))
+        s = get(objects(STG.TestPermissionedGenericSetting))
         @test s.title == "test"
         @test s.sensitive_email == "test@example.com"
     end
@@ -539,13 +539,13 @@ end
 
 # --- TestGenericSettingEditView -------------------------------------------------------------------------------------------
 
-st_generic_edit_setup() = create(ST.TestGenericSetting; title = "Setting title")
+st_generic_edit_setup() = create(STG.TestGenericSetting; title = "Setting title")
 
 @testset "TestGenericSettingEditView" begin
     st_block() do
         st_generic_edit_setup()
         c = Client(); cms_login(c)
-        url = st_generic_url(ST.TestGenericSetting)
+        url = st_generic_url(STG.TestGenericSetting)
         # test_get_edit
         @test get(c, url).status == 200
         # test_non_existent_model
@@ -564,15 +564,15 @@ st_generic_edit_setup() = create(ST.TestGenericSetting; title = "Setting title")
             post(c, url, Dict("title" => "Edited setting title", "email" => "different.email@example.com"))
         end
         @test r.status == 200 && String(r.body) == "Overridden!"
-        @test load_setting(ST.TestGenericSetting).title == "Setting title"
-        @test load_setting(ST.TestGenericSetting).email == ""
+        @test load_setting(STG.TestGenericSetting).title == "Setting title"
+        @test load_setting(STG.TestGenericSetting).email == ""
         # test_edit_invalid
         r = post(c, url, Dict("foo" => "bar"))
         @test occursin("The setting could not be saved due to errors.", st_html(r))
         @test st_count(st_html(r), "This field is required") == 2
         # test_for_request: the start URL redirects to the object's
-        start = st_start_url(ST.TestGenericSetting)
-        @test st_redirects(get(c, start), "$(start)$(first(objects(ST.TestGenericSetting)).id)/")
+        start = st_start_url(STG.TestGenericSetting)
+        @test st_redirects(get(c, start), "$(start)$(first(objects(STG.TestGenericSetting)).id)/")
         # test_after_edit_setting_hook
         h = StHook((req, inst) -> (@test req isa Juango.Request; @test inst.title == "Edited setting title";
                                    @test inst.email == "different.email@example.com"))
@@ -580,21 +580,21 @@ st_generic_edit_setup() = create(ST.TestGenericSetting; title = "Setting title")
             post(c, url, Dict("title" => "Edited setting title", "email" => "different.email@example.com"))
         end
         @test r.status == 200 && String(r.body) == "Overridden!"
-        @test load_setting(ST.TestGenericSetting).title == "Edited setting title"
-        @test load_setting(ST.TestGenericSetting).email == "different.email@example.com"
+        @test load_setting(STG.TestGenericSetting).title == "Edited setting title"
+        @test load_setting(STG.TestGenericSetting).email == "different.email@example.com"
         # test_edit
         r = post(c, url, Dict("title" => "Edited setting title", "email" => "different.email@example.com"))
         @test r.status == 302
-        @test first(objects(ST.TestGenericSetting)).title == "Edited setting title"
+        @test first(objects(STG.TestGenericSetting)).title == "Edited setting title"
     end
     # test_edit_restricted_field
     st_block() do
         st_generic_edit_setup()
-        test_setting = create(ST.TestPermissionedGenericSetting; sensitive_email = "test@example.com", title = "Old title")
+        test_setting = create(STG.TestPermissionedGenericSetting; sensitive_email = "test@example.com", title = "Old title")
         c = Client(); user = cms_login(c)
-        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedgenericsetting", ST.TestPermissionedGenericSetting),
-                          st_perm("can_edit_sensitive_email_generic_setting", ST.TestPermissionedGenericSetting)])
-        url = st_generic_url(ST.TestPermissionedGenericSetting)
+        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedgenericsetting", STG.TestPermissionedGenericSetting),
+                          st_perm("can_edit_sensitive_email_generic_setting", STG.TestPermissionedGenericSetting)])
+        url = st_generic_url(STG.TestPermissionedGenericSetting)
         r = get(c, url)
         @test r.status == 200
         @test :title in st_field_names(r)
@@ -608,10 +608,10 @@ st_generic_edit_setup() = create(ST.TestGenericSetting; title = "Setting title")
     # test_edit_restricted_field_without_field_permission
     st_block() do
         st_generic_edit_setup()
-        test_setting = create(ST.TestPermissionedGenericSetting; sensitive_email = "test@example.com", title = "Old title")
+        test_setting = create(STG.TestPermissionedGenericSetting; sensitive_email = "test@example.com", title = "Old title")
         c = Client(); user = cms_login(c)
-        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedgenericsetting", ST.TestPermissionedGenericSetting)])
-        url = st_generic_url(ST.TestPermissionedGenericSetting)
+        st_demote!(user, [st_perm("access_admin"), st_perm("change_testpermissionedgenericsetting", STG.TestPermissionedGenericSetting)])
+        url = st_generic_url(STG.TestPermissionedGenericSetting)
         r = get(c, url)
         @test r.status == 200
         @test :title in st_field_names(r)
@@ -625,10 +625,10 @@ st_generic_edit_setup() = create(ST.TestGenericSetting; title = "Setting title")
     # test_edit_restricted_field_without_any_permission
     st_block() do
         st_generic_edit_setup()
-        test_setting = create(ST.TestPermissionedGenericSetting; sensitive_email = "test@example.com", title = "Old title")
+        test_setting = create(STG.TestPermissionedGenericSetting; sensitive_email = "test@example.com", title = "Old title")
         c = Client(); user = cms_login(c)
         st_demote!(user, [st_perm("access_admin")])
-        url = st_generic_url(ST.TestPermissionedGenericSetting)
+        url = st_generic_url(STG.TestPermissionedGenericSetting)
         @test st_redirects(get(c, url), ST_HOME)
         @test st_redirects(post(c, url, Dict("sensitive_email" => "test-updated@example.com", "title" => "new title")), ST_HOME)
         test_setting = st_reload(test_setting)
@@ -643,7 +643,7 @@ end
     st_block() do
         site = st_default_site()
         c = Client(); cms_login(c)
-        url = st_edit_url(ST.ClusterSiteSetting, site.id)
+        url = st_edit_url(STG.ClusterSiteSetting, site.id)
         r = get(c, url)
         @test r.status == 200
         @test occursin("Add link", st_html(r)) && occursin("name=\"links-TOTAL_FORMS\"", st_html(r))
@@ -652,7 +652,7 @@ end
                               "links-0-id" => "", "links-0-url" => "https://a.example.com/", "links-0-ORDER" => "2", "links-0-DELETE" => "",
                               "links-1-id" => "", "links-1-url" => "https://b.example.com/", "links-1-ORDER" => "1", "links-1-DELETE" => ""))
         @test st_redirects(r, url)
-        s = for_site(ST.ClusterSiteSetting, site)
+        s = for_site(STG.ClusterSiteSetting, site)
         @test s.title == "Links"
         @test [l.url for l in s.links] == ["https://b.example.com/", "https://a.example.com/"]
         # (an invalid child: the form again, with its error)

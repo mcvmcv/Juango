@@ -101,18 +101,18 @@ end
 JuangoCMS.model_panels(::Type{ClusterSiteSetting}) = Any[FieldPanel(:title), InlinePanel(:links; label = "link")]
 end # module StTests
 
-const ST = StTests
-const ST_MODELS = Any[ST.TestSiteSetting, ST.TestGenericSetting, ST.TestPermissionedGenericSetting, ST.TestPermissionedSiteSetting,
-                      ST.ImportantPagesSiteSetting, ST.ImportantPagesGenericSetting, ST.IconSiteSetting, ST.IconGenericSetting,
-                      ST.FileSiteSetting, ST.FileGenericSetting, ST.PanelSiteSettings, ST.PanelGenericSettings,
-                      ST.TabbedSiteSettings, ST.TabbedGenericSettings, ST.ClusterSiteSetting, ST.ClusterSiteSettingLink]
+const STG = StTests
+const ST_MODELS = Any[STG.TestSiteSetting, STG.TestGenericSetting, STG.TestPermissionedGenericSetting, STG.TestPermissionedSiteSetting,
+                      STG.ImportantPagesSiteSetting, STG.ImportantPagesGenericSetting, STG.IconSiteSetting, STG.IconGenericSetting,
+                      STG.FileSiteSetting, STG.FileGenericSetting, STG.PanelSiteSettings, STG.PanelGenericSettings,
+                      STG.TabbedSiteSettings, STG.TabbedGenericSettings, STG.ClusterSiteSetting, STG.ClusterSiteSettingLink]
 # (Wagtail's @register_setting decorators)
-foreach(register_setting, Any[ST.TestSiteSetting, ST.TestGenericSetting, ST.TestPermissionedGenericSetting,
-                               ST.TestPermissionedSiteSetting, ST.ImportantPagesSiteSetting, ST.FileSiteSetting, ST.FileGenericSetting])
-register_setting(ST.ImportantPagesGenericSetting; name = "important-pages-generic-setting")
-register_setting(ST.IconSiteSetting; icon = "tag")
-register_setting(ST.IconGenericSetting; icon = "tag")
-register_setting(ST.ClusterSiteSetting)
+foreach(register_setting, Any[STG.TestSiteSetting, STG.TestGenericSetting, STG.TestPermissionedGenericSetting,
+                               STG.TestPermissionedSiteSetting, STG.ImportantPagesSiteSetting, STG.FileSiteSetting, STG.FileGenericSetting])
+register_setting(STG.ImportantPagesGenericSetting; name = "important-pages-generic-setting")
+register_setting(STG.IconSiteSetting; icon = "tag")
+register_setting(STG.IconGenericSetting; icon = "tag")
+register_setting(STG.ClusterSiteSetting)
 
 # --- the migration, then the tables made from the models ------------------------------------------------------------
 
@@ -187,12 +187,12 @@ function st_mixin(; site::Bool)
     other_home = add_child!(root, Page(; title = "Other Root"))
     default_site = st_default_site()
     if site
-        default_settings = create(ST.TestSiteSetting; title = "Site title", email = "initial@example.com", site = default_site)
+        default_settings = create(STG.TestSiteSetting; title = "Site title", email = "initial@example.com", site = default_site)
         other_site = create(StSite; hostname = "other", root_page = other_home)
-        other_settings = create(ST.TestSiteSetting; title = "Other title", email = "other@other.com", site = other_site)
+        other_settings = create(STG.TestSiteSetting; title = "Other title", email = "other@other.com", site = other_site)
     else
         other_site = create(StSite; hostname = "other", root_page = other_home)
-        default_settings = create(ST.TestGenericSetting; title = "Default GenericSettings title", email = "email@example.com")
+        default_settings = create(STG.TestGenericSetting; title = "Default GenericSettings title", email = "email@example.com")
         other_settings = nothing
     end
     JuangoCMS.clear_site_root_paths_cache!()
@@ -214,7 +214,7 @@ st_perm(code, model = nothing) = model === nothing ? get(objects(Juango.Permissi
 "Wagtail's grant_default_site_permission: a group \"Site Owners\" that may change TestSiteSetting on the default site."
 function st_grant_default_site_permission(u)
     g = create(Juango.Group; name = "cmstest Site Owners")
-    grant_site_permission!(g, st_default_site(), "change_testsitesetting"; model = ST.TestSiteSetting)
+    grant_site_permission!(g, st_default_site(), "change_testsitesetting"; model = STG.TestSiteSetting)
     Juango.add!(u.groups, g)
     g
 end
