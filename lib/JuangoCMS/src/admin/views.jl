@@ -43,7 +43,8 @@ and its time zone activation), keeping the profile for the page's theme.
 """
 function with_admin_preferences(f, req)
     Juango.is_authenticated(req.user) || return f()
-    p = get_user_profile(req.user)
+    # (the profile's preferences, or the defaults without making one: Wagtail's `getattr(user, "wagtail_userprofile", None)`)
+    p = something(first(filter(objects(UserProfile); user_id = req.user.pk)), UserProfile(; user_id = req.user.pk))
     req.meta[:cms_user_profile] = p
     tz = Juango.settings.USE_TZ && !isempty(p.current_time_zone) ? p.current_time_zone : nothing
     Juango.with_language(preferred_language(p)) do
@@ -62,7 +63,8 @@ admin_context(req, title; kw...) = merge!(Dict{String,Any}("title" => title, "re
                                                           "explorer_root_url" => admin_url("explore_root"),
                                                           "admin_menu_items" => admin_menu_items(req),
                                                           "sidebar_collapsed" => get(req.COOKIES, "wagtail_sidebar_collapsed", "0") == "1",
-                                                          "admin_theme_classes" => admin_theme_classes(req), "account_url" => admin_url("account")),
+                                                          "admin_theme_classes" => admin_theme_classes(req), "account_url" => admin_url("account"),
+                                                          "dismissibles_url" => admin_url("dismissibles")),
                                           Dict{String,Any}(string(k) => v for (k, v) in kw))
 "The sidebar's items (admin/menu.jl): the `register_admin_menu_item` hooks' MenuItems or Dicts the user may see, in order."
 admin_menu_items(req) = menu_items_for_request(ADMIN_MENU, req)

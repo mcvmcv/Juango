@@ -946,8 +946,13 @@ The sidebar is a menu (Wagtail's `wagtail.admin.menu`): the `register_admin_menu
 `MenuItem(label, url; name, icon_name, order, is_shown = req -> ...)`, an `AdminOnlyMenuItem`, a `SubmenuMenuItem(label,
 Menu("my_submenu_hook"))` or a Dict, shown in order to the users they're for, then changed by `construct_main_menu`
 hooks (`(req, items) -> ...`). The Settings submenu is the `register_settings_menu_item` hook's items (Collections, the
-settings' items...), changed by `construct_settings_menu` hooks. Pages, Images, Documents, Snippets, Reports, Workflows,
-Settings (and each of its items), Redirects, Locales and Forms are hidden from users without a permission they need.
+settings' items...), changed by `construct_settings_menu` hooks; the Reports submenu (Workflows, Workflow tasks, Site
+history) the `register_reports_menu_item` hook's, changed by `construct_reports_menu`; the Help submenu (the Editor Guide)
+the `register_help_menu_item` hook's, changed by `construct_help_menu`. Pages, Images, Documents, Snippets, Reports,
+Workflows, Settings (and each of its items), Redirects, Locales and Forms are hidden from users without a permission they
+need. `DismissibleMenuItem` and `DismissibleSubmenuMenuItem` (Help and the Editor Guide) are marked until the user opens
+them: the sidebar then PATCHes `cmsadmin:dismissibles` (`{"editor-guide": true}`), which keeps them in their profile's
+`dismissibles` (a GET gives them back).
 
 The explorer searches below the page it shows (or the whole site), and filters, as Wagtail's PageFilterSet, by page type,
 date updated, owner, editor, site, locale and whether a page has children; `cmsadmin:search` is the admin's page search,

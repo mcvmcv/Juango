@@ -1,8 +1,9 @@
-# The sidebar's menus (src/admin/menu.jl), with Wagtail's own tests ported: wagtail/admin/tests/test_menu.py, and the
-# menu items' permissions (Wagtail's ExplorerMenuItem, ImagesMenuItem and DocumentsMenuItem `is_shown`, #419). Wagtail's
-# test classes are the testsets, their test methods comments. Left out, each noted where it would be: the dismissible
-# menu items (they need UserProfile's dismissibles), the help menu (JuangoCMS has none), and the submenu items Wagtail's
-# test app adds (users, groups, sites, the styleguide, search promotions: JuangoCMS has none of them yet).
+# The sidebar's menus (src/admin/menu.jl), with Wagtail's own tests ported: wagtail/admin/tests/test_menu.py,
+# test_dismissibles.py (#429), and the menu items' permissions (Wagtail's ExplorerMenuItem, ImagesMenuItem and
+# DocumentsMenuItem `is_shown`, #419). Wagtail's test classes are the testsets, their test methods comments. Left out,
+# each noted where it would be: the Help menu's "What's new" and "Shortcuts" items (JuangoCMS has no release notes nor
+# keyboard shortcuts dialog), and the submenu items Wagtail's test app adds (sites, the styleguide, search promotions,
+# aging pages, locked pages: JuangoCMS has none of them yet).
 # julia --project=test lib/JuangoCMS/test/cms_menu.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))      # (the snippets and settings menus' models)
@@ -54,7 +55,37 @@ mn_sidebar(r) = (h = String(copy(r.body)); m = match(r"<nav>(.*?)</nav>"s, h); m
         @test haskey(rendered[1], "children")
         @test rendered[1]["name"] == "my-lovely-submenu" && rendered[1]["label"] == "My lovely submenu"
         @test map(mn_link, rendered[1]["children"]) == [("pages", "Pages", "/pages/")]
-        # test_dismissible_initial, test_dismissible_dismissed, test_dismissible_no_userprofile: no dismissible menu items
+        # test_dismissible_initial
+        al_dismissible_menu() = with_hook("register_menu_item", mn_hook("My dismissible submenu", submenu; cls = DismissibleSubmenuMenuItem,
+                                                                         name = "dismissible-submenu-menu-item")) do
+            with_hook(() -> menu_items_for_request(menu, req), "register_submenu_item",
+                      mn_hook("Pages", "/pages/"; cls = DismissibleMenuItem, name = "dismissible-menu-item"))
+        end
+        al_attrs(name) = Dict{String,Any}("data-controller" => "w-dismissible", "data-w-dismissible-dismissed-class" => "w-dismissible--dismissed",
+                                          "data-w-dismissible-id-value" => name)
+        profile = get_user_profile(admin)
+        rendered = al_dismissible_menu()
+        @test length(rendered) == 1 && haskey(rendered[1], "children")
+        @test rendered[1]["name"] == "dismissible-submenu-menu-item" && rendered[1]["label"] == "My dismissible submenu"
+        @test rendered[1]["attrs"] == al_attrs("dismissible-submenu-menu-item")            # (not dismissed)
+        @test map(mn_link, rendered[1]["children"]) == [("dismissible-menu-item", "Pages", "/pages/")]
+        @test rendered[1]["children"][1]["attrs"] == al_attrs("dismissible-menu-item")
+        # test_dismissible_dismissed
+        profile.dismissibles = Dict{String,Any}("dismissible-submenu-menu-item" => true, "dismissible-menu-item" => true)
+        save!(profile)
+        rendered = al_dismissible_menu()
+        @test rendered[1]["attrs"] == merge(al_attrs("dismissible-submenu-menu-item"), Dict{String,Any}("data-w-dismissible-dismissed-value" => "true"))
+        @test rendered[1]["children"][1]["attrs"] == merge(al_attrs("dismissible-menu-item"), Dict{String,Any}("data-w-dismissible-dismissed-value" => "true"))
+        # (the sidebar's markup: the dismissed submenu)
+        @test occursin("data-w-dismissible-dismissed-value=\"true\"", with_hook("register_admin_menu_item", mn_hook("My dismissible submenu", submenu; cls = DismissibleSubmenuMenuItem,
+                                                                                    name = "dismissible-submenu-menu-item")) do
+            with_hook(() -> mn_sidebar(get(c, reverse_url("cmsadmin:home"))), "register_submenu_item", mn_hook("Pages", "/pages/"))
+        end)
+        # test_dismissible_no_userprofile
+        delete!(profile)
+        rendered = al_dismissible_menu()
+        @test rendered[1]["attrs"] == al_attrs("dismissible-submenu-menu-item")
+        @test rendered[1]["children"][1]["attrs"] == al_attrs("dismissible-menu-item")
         # test_admin_only_menuitem
         menu = Menu("register_menu_item")
         non_admin = cms_user("cmstest-other")
@@ -65,14 +96,14 @@ mn_sidebar(r) = (h = String(copy(r.body)); m = match(r"<nav>(.*?)</nav>"s, h); m
         end
         @test map(mn_link, rendered) == [("pages", "Pages", "/pages/"), ("secret-pages", "Secret pages", "/pages/secret/")]
         @test map(mn_link, rendered_non_admin) == [("pages", "Pages", "/pages/")]
-        # test_menu_items_have_names (the names don't follow the labels' language; without "help": JuangoCMS has no help menu)
+        # test_menu_items_have_names (the names don't follow the labels' language)
         names = override_settings(; LANGUAGE_CODE = "fr", INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS), ["cmssettings"])) do
             Set(d["name"] for d in menu_items_for_request(JuangoCMS.ADMIN_MENU, req))
         end
-        @test isempty(setdiff(Set(["explorer", "images", "documents", "snippets", "reports", "settings"]), names))
+        @test isempty(setdiff(Set(["explorer", "images", "documents", "snippets", "reports", "settings", "help"]), names))
         # test_submenu_items_have_names (those of JuangoCMS's submenus)
         subnames = Set(c["name"] for d in menu_items_for_request(JuangoCMS.ADMIN_MENU, req) if haskey(d, "children") for c in d["children"])
-        @test isempty(setdiff(Set(["site-history", "workflows", "workflow-tasks"]), subnames))
+        @test isempty(setdiff(Set(["site-history", "workflows", "workflow-tasks", "users", "groups", "collections", "editor-guide"]), subnames))
     end
 end
 
@@ -103,5 +134,71 @@ end
         Juango.add!(u.groups, get(objects(Juango.Group); name = "Event editors"))
         nav = mn_sidebar(get(c2, reverse_url("cmsadmin:home")))
         @test occursin(">Pages<", nav) && occursin(">Reports<", nav)
+    end
+end
+
+# --- the submenus' construct hooks (Wagtail's construct_reports_menu, construct_help_menu; #429) ----------------------------
+
+@testset "construct_*_menu hooks" begin
+    cms_block() do
+        c = Client(); admin = cms_login(c)
+        req = mn_request(admin)
+        sub(name) = (i = findfirst(d -> d["name"] == name, menu_items_for_request(JuangoCMS.ADMIN_MENU, req)); i === nothing ? nothing :
+                     [x["name"] for x in menu_items_for_request(JuangoCMS.ADMIN_MENU, req)[i]["children"]])
+        # (the Reports menu, in Wagtail's order: the workflow reports, then the site history)
+        @test sub("reports") == ["workflows", "workflow-tasks", "site-history"]
+        # construct_reports_menu removes or reorders the Reports menu's items
+        no_history = (request, items) -> filter!(i -> i["name"] != "site-history", items)
+        @test with_hook(() -> sub("reports"), "construct_reports_menu", no_history) == ["workflows", "workflow-tasks"]
+        @test with_hook(() -> sub("reports"), "construct_reports_menu", (request, items) -> reverse!(items)) == ["site-history", "workflow-tasks", "workflows"]
+        # (a report of a project's own, from register_reports_menu_item)
+        @test with_hook(() -> sub("reports"), "register_reports_menu_item", mn_hook("My report", "/my-report/"; order = 1)) ==
+              ["my-report", "workflows", "workflow-tasks", "site-history"]
+        # construct_help_menu changes the Help menu; without items it's gone
+        @test sub("help") == ["editor-guide"]
+        @test with_hook(() -> sub("help"), "register_help_menu_item", mn_hook("Our guide", "/our-guide/")) == ["our-guide", "editor-guide"]
+        @test with_hook(() -> sub("help"), "construct_help_menu", (request, items) -> empty!(items)) === nothing
+        # (the Editor Guide is dismissible and opens in a new tab)
+        h = mn_sidebar(get(c, reverse_url("cmsadmin:home")))
+        @test occursin(r"<details class=\"submenu\" data-menu=\"help\"[^>]*data-controller=\"w-dismissible\"", h)
+        @test occursin(r"<a href=\"https://guide.wagtail.org/\"[^>]*data-w-dismissible-id-value=\"editor-guide\"[^>]*target=\"_blank\"", h)
+    end
+end
+
+# --- test_dismissibles.py: TestDismissiblesView ------------------------------------------------------------------------------
+
+@testset "test_dismissibles: TestDismissiblesView" begin
+    cms_block() do
+        c = Client(); user = cms_login(c)
+        url = reverse_url("cmsadmin:dismissibles")
+        reload(p) = get(objects(UserProfile); id = p.id)
+        rjson(r) = Juango.JSON.parse(text(r))
+        # test_get_initial
+        profile = get_user_profile(user)
+        r = get(c, url)
+        @test r.status == 200 && rjson(r) == Dict()
+        @test reload(profile).dismissibles == Dict()
+        # test_patch_valid
+        r = patch(c, url, "{\"foo\": \"bar\"}"; content_type = "application/json")
+        @test r.status == 200 && rjson(r) == Dict("foo" => "bar")
+        @test reload(profile).dismissibles == Dict("foo" => "bar")
+        # test_patch_invalid
+        profile.dismissibles = Dict{String,Any}(); save!(profile)
+        r = patch(c, url, "invalid"; content_type = "application/json")
+        @test r.status == 400
+        @test reload(profile).dismissibles == Dict()
+        # test_post (only GET and PATCH)
+        r = post(c, url, Dict("foo" => "bar"))
+        @test r.status == 405
+        @test reload(profile).dismissibles == Dict()
+        # test_get_without_userprofile (no profile made)
+        delete!(profile)
+        r = get(c, url)
+        @test r.status == 200 && rjson(r) == Dict()
+        @test !exists(filter(objects(UserProfile); user_id = user.id))
+        # test_patch_without_userprofile (one is made)
+        r = patch(c, url, "{\"foo\": \"bar\"}"; content_type = "application/json")
+        @test r.status == 200 && rjson(r) == Dict("foo" => "bar")
+        @test get(objects(UserProfile); user_id = user.id).dismissibles == Dict("foo" => "bar")
     end
 end

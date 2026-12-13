@@ -103,12 +103,10 @@ function search_promotions_menu_item(req)
     user_has_any_permission(search_promotion_permission_policy(), req.user, ["add", "change", "delete"]) || return nothing
     MenuItem(gettext("Promoted search results"), searchpromotions_url("index"); name = "promoted-search-results", icon_name = "pick", order = 900)
 end
-"The Reports menu's \"Search terms\" item (Wagtail's, an AdminOnlyMenuItem, order 1300)."
-function search_terms_report_menu_items(req)
-    (Juango.is_installed("cmssearchpromotions") && is_superuser(req.user)) || return Any[]
-    Any[Dict{String,Any}("label" => gettext("Search terms"), "url" => searchpromotions_url("search_terms"), "name" => "search-terms",
-                         "icon" => "search", "classname" => "", "order" => 1300)]
-end
+"The Reports menu's \"Search terms\" item (Wagtail's, an AdminOnlyMenuItem, order 1300), when cmssearchpromotions is installed."
+search_terms_report_menu_item(req) =
+    MenuItem(gettext("Search terms"), () -> searchpromotions_url("search_terms"); name = "search-terms", icon_name = "search", order = 1300,
+             is_shown = r -> Juango.is_installed("cmssearchpromotions") && is_superuser(r.user))
 
 # --- the listing (Wagtail's IndexView) ------------------------------------------------------------------------------
 

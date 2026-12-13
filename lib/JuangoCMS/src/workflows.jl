@@ -1081,8 +1081,8 @@ The Reports menu's workflow reports (Wagtail's "Workflows" and "Workflow tasks" 
 views): for those who may add, change or publish pages (Wagtail's WorkflowReportMenuItem.is_shown), when
 WAGTAIL_WORKFLOW_ENABLED.
 """
-workflow_report_menu_items(req) = workflows_enabled() && user_has_any_page_permission(req.user, ["add", "change", "publish"]) ? Any[
-    Dict{String,Any}("label" => gettext("Workflows"), "url" => reverse_url("cmsadmin:workflows_report"), "name" => "workflows",
-                     "icon" => "tasks", "classname" => ""),
-    Dict{String,Any}("label" => gettext("Workflow tasks"), "url" => reverse_url("cmsadmin:workflow_tasks_report"), "name" => "workflow-tasks",
-                     "icon" => "thumbtack", "classname" => "")] : Any[]
+workflow_report_shown(req) = workflows_enabled() && user_has_any_page_permission(req.user, ["add", "change", "publish"])
+workflows_report_menu_item(req) = MenuItem(gettext("Workflows"), () -> reverse_url("cmsadmin:workflows_report"); name = "workflows",
+                                           icon_name = "tasks", order = 800, is_shown = workflow_report_shown)
+workflow_tasks_report_menu_item(req) = MenuItem(gettext("Workflow tasks"), () -> reverse_url("cmsadmin:workflow_tasks_report"); name = "workflow-tasks",
+                                                icon_name = "thumbtack", order = 900, is_shown = workflow_report_shown)

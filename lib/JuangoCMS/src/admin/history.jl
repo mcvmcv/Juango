@@ -366,21 +366,7 @@ function site_history_export(models, keys_, format)
     r
 end
 
-"""
-The sidebar's Reports menu (Wagtail's, order 9000): the site history, for those with pages to explore (Wagtail's
-SiteHistoryReportMenuItem.is_shown), and the workflow reports; none of them, no menu.
-"""
-function reports_menu_item(req)
-    children = Any[]
-    (exists(filter(objects(Page); depth = 1)) && explorable_root_page(req.user) !== nothing) &&   # (no page tree: nothing to explore)
-        push!(children, Dict{String,Any}("label" => gettext("Site history"), "url" => admin_url("site_history"), "name" => "site-history",
-                                         "icon" => "history", "classname" => ""))
-    append!(children, reports_menu_children(req))
-    isempty(children) && return nothing
-    Dict{String,Any}("label" => gettext("Reports"), "name" => "reports", "children" => children, "icon_name" => "site")
-end
-"More reports' items (workflows.jl and search_promotions/admin.jl add their own)."
-reports_menu_children(req) = vcat(workflow_report_menu_items(req), search_terms_report_menu_items(req))
+# (the sidebar's Reports menu, with its site history item: menu.jl)
 
 # --- comparing revisions (Wagtail's RevisionsCompareView, compare.jl) and unscheduling a page's ------------------------------
 

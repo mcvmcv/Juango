@@ -157,4 +157,5 @@ function account_view(req::Request)
                  breadcrumbs = Any[Dict{String,Any}("url" => "", "title" => gettext("Account"))], action_url = admin_url("account"))
 end
 
-cms_account_admin_urls(v) = Any[Juango.path("account/", v(account_view); name = "account")]
+cms_account_admin_urls(v) = Any[Juango.path("account/", v(account_view); name = "account"),
+                                Juango.path("dismissibles/", v(dismissibles_view); name = "dismissibles")]     # (menu.jl)

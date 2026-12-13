@@ -73,8 +73,20 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
   <a class="brand" href="{{ admin_home_url }}">JuangoCMS</a>
   <nav>
     <a href="{{ admin_home_url }}">Dashboard</a>
-    {% for item in admin_menu_items %}{% if item.children %}<details class="submenu" data-menu="{{ item.name }}"><summary>{{ item.label }}</summary>{% for c in item.children %}<a href="{{ c.url }}" class="{{ c.classname }}" data-icon="{{ c.icon }}">{{ c.label }}</a>{% endfor %}</details>{% else %}<a href="{{ item.url }}">{{ item.label }}</a>{% endif %}{% endfor %}
+    {% for item in admin_menu_items %}{% if item.children %}<details class="submenu" data-menu="{{ item.name }}"{{ item.attrs_html }}><summary>{{ item.label }}</summary>{% for c in item.children %}<a href="{{ c.url }}" class="{{ c.classname }}" data-icon="{{ c.icon }}"{{ c.attrs_html }}>{{ c.label }}</a>{% endfor %}</details>{% else %}<a href="{{ item.url }}"{{ item.attrs_html }}>{{ item.label }}</a>{% endif %}{% endfor %}
   </nav>
+  <script>
+  /* Wagtail's w-dismissible controller: a dismissible item clicked (or a submenu opened) is recorded in the profile */
+  document.querySelectorAll("#sidebar [data-controller~='w-dismissible']").forEach(function (el) {
+    el.addEventListener(el.tagName === "DETAILS" ? "toggle" : "click", function () {
+      if (el.dataset.wDismissibleDismissedValue === "true") return;
+      var id = el.dataset.wDismissibleIdValue, body = {}; body[id] = true;
+      var csrf = document.cookie.match(/(?:^|; )csrftoken=([^;]*)/);
+      fetch("{{ dismissibles_url }}", {method: "PATCH", headers: {"Content-Type": "application/json", "X-CSRFToken": csrf ? csrf[1] : ""}, body: JSON.stringify(body)});
+      el.dataset.wDismissibleDismissedValue = "true"; el.classList.add(el.dataset.wDismissibleDismissedClass);
+    });
+  });
+  </script>
   <a class="sidebar-account" href="{{ account_url }}">Account</a>
   <form method="post" action="{% url 'cmsadmin:logout' %}">{% csrf_token %}<button type="submit">Log out ({{ user.username }})</button></form>
 </aside>
