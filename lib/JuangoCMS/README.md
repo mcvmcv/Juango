@@ -21,7 +21,9 @@ configure!(INSTALLED_APPS = [..., "juango.contenttypes", "juango.auth", "taggit"
 ```
 
 `manage.jl migrate` creates the tables, a root page, a home page under it at `/home/`, a
-default site (`localhost`, port 80) whose root is the home page, and the root image collection.
+default site (`localhost`, port 80) whose root is the home page, the root image collection, and Wagtail's default groups:
+"Moderators" (add, change, publish, lock and unlock pages at the root) and "Editors" (add and change pages at the root),
+both with the editor's access and the image and document permissions (add, change and choose at the root collection).
 
 ## Page types
 

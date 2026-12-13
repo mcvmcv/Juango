@@ -282,6 +282,21 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test [t.name for t in wf_default.tasks] == ["Moderators approval"] && specific(only(wf_default.tasks)) isa GroupApprovalTask
         @test [g.name for g in specific(only(wf_default.tasks)).groups] == ["Moderators"]
         @test get(objects(WorkflowPage); workflow = wf_default).page_id == get(objects(Page); depth = 1).id
+        # (0012_default_groups: Wagtail's Moderators and Editors, their page permissions at the root, the editor's access, and
+        # the image and document permissions, at the root collection too)
+        let gpp(g) = sort!([r.permission.codename for r in filter(objects(GroupPagePermission); group = g, page = get(objects(Page); depth = 1))]),
+            mods = get(objects(Juango.Group); name = "Moderators"), eds = get(objects(Juango.Group); name = "Editors")
+            @test gpp(mods) == ["add_page", "change_page", "lock_page", "publish_page", "unlock_page"]
+            @test gpp(eds) == ["add_page", "change_page"]
+            for g in (mods, eds)
+                @test sort!(collect(values_list(g.permissions, :codename; flat = true))) ==
+                      ["access_admin", "add_document", "add_image", "change_document", "change_image", "choose_document", "choose_image",
+                       "delete_document", "delete_image"]
+                gcp = collect(filter(objects(GroupCollectionPermission); group = g))
+                @test all(r -> r.collection_id == get(objects(Collection); depth = 1).id, gcp)
+                @test sort!([r.permission.codename for r in gcp]) == ["add_document", "add_image", "change_document", "change_image", "choose_document", "choose_image"]
+            end
+        end
         rc = get(objects(Collection); depth = 1)
         @test rc.name == "Root" && rc.path == "0001" && get_root_collection_id() == rc.id
         root, home = get(objects(Page); depth = 1), get(objects(Page); depth = 2)
@@ -311,8 +326,12 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test !Juango.table_exists(Juango.backend(), "cms_locale") && !Juango.table_exists(Juango.backend(), "cms_referenceindex")
         @test !Juango.table_exists(Juango.backend(), "cms_pagelogentry") && !Juango.table_exists(Juango.backend(), "cms_modellogentry")
         @test !Juango.table_exists(Juango.backend(), "cms_workflow") && !Juango.table_exists(Juango.backend(), "cms_taskstate")
-        # (the migration's group, which its reversal keeps: in SQL, its relations' tables are gone)
-        Juango.execute("DELETE FROM " * Juango.qname("auth_group") * " WHERE " * Juango.qname("name") * " = ?", Any["Moderators"])
+        # (the migrations' groups, which their reversal keeps: in SQL, their page and collection permissions' tables are gone)
+        for g in ("Moderators", "Editors")
+            Juango.execute("DELETE FROM " * Juango.qname("auth_group_permissions") * " WHERE " * Juango.qname("group_id") * " IN (SELECT " *
+                           Juango.qname("id") * " FROM " * Juango.qname("auth_group") * " WHERE " * Juango.qname("name") * " = ?)", Any[g])
+            Juango.execute("DELETE FROM " * Juango.qname("auth_group") * " WHERE " * Juango.qname("name") * " = ?", Any[g])
+        end
         JuangoCMS.clear_site_root_paths_cache!()
     end
 end
