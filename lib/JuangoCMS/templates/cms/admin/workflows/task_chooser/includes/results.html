@@ -1,0 +1,9 @@
+{% if rows %}{% if search_form.is_searching %}<h2 role="alert">{% if tasks.paginator.count == 1 %}There is 1 match{% else %}There are {{ tasks.paginator.count }} matches{% endif %}</h2>{% else %}<h2>Tasks</h2>{% endif %}
+<table class="listing"><thead><tr class="table-headers"><th>Name</th>{% if not search_form.specific_task_model_selected %}<th>Task type</th>{% endif %}<th>Used on</th></tr></thead><tbody>
+{% for r in rows %}<tr><td class="title"><div class="title-wrapper"><a href="{{ r.chosen_url }}" class="task-choice">{{ r.name }}</a></div></td>
+{% if not search_form.specific_task_model_selected %}<td>{{ r.type }}</td>{% endif %}
+<td>{% for w in r.workflows %}{{ w.name }}{% if not forloop.last %}, {% endif %}{% empty %}Not used{% endfor %}{% if r.more %} +{{ r.more }} more{% endif %}</td></tr>{% endfor %}</tbody></table>
+{% if tasks.has_other_pages %}<nav class="pagination">{% if prev_url %}<a class="page-link" href="{{ prev_url }}">Previous</a>{% endif %}
+<span>Page {{ tasks.number }} of {{ tasks.paginator.num_pages }}</span>{% if next_page_url %}<a class="page-link" href="{{ next_page_url }}">Next</a>{% endif %}</nav>{% endif %}
+{% elif all_tasks_exist %}<p role="alert">Sorry, no tasks match "<em>{{ query_string }}</em>"</p>
+{% else %}<p>You haven't created any tasks.{% if can_create %} Why not <a class="create-one-now" href="#tab-new">create one now</a>?{% endif %}</p>{% endif %}

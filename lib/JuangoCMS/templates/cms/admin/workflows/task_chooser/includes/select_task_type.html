@@ -1,0 +1,2 @@
+<p>Choose which type of task you'd like to create.</p>
+{% if task_types %}<ul class="listing">{% for t in task_types %}<li><div class="row row-flush"><div class="col6"><a href="{{ t.url }}" class="task-type-choice">{{ t.label }}</a></div><div class="col6">{{ t.description }}</div></div></li>{% endfor %}</ul>{% endif %}

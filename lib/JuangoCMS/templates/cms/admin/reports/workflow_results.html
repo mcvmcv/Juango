@@ -1,0 +1,17 @@
+{% if results_only %}<template data-controller="w-teleport" data-w-teleport-target-value="#w-slim-header-buttons" data-w-teleport-mode-value="innerHTML">{% include "cms/admin/reports/workflow_header_buttons.html" %}</template>
+<template data-controller="w-teleport" data-w-teleport-target-value="#filters-drilldown" data-w-teleport-mode-value="innerHTML">{% include "cms/admin/reports/workflow_filters.html" %}</template>
+{% endif %}<div id="listing-results">
+{% include "cms/admin/shared/active_filters.html" %}
+{% if rows %}
+<table class="listing">
+  <thead><tr><th>Title</th><th>Workflow</th><th>Status</th><th>Requested by</th><th>Started at</th></tr></thead>
+  <tbody>{% for r in rows %}<tr>
+    <td>{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</td>
+    <td>{% if r.history_url %}<a href="{{ r.history_url }}">{{ r.state.workflow.name }}</a>{% else %}{{ r.state.workflow.name }}{% endif %}</td>
+    <td><span class="status">{{ r.state.status_display }}</span></td>
+    <td>{{ r.requested_by }}</td>
+    <td><time datetime="{{ r.state.created_at|date:"c" }}">{{ r.state.created_at|date:"F j, Y H:i" }}</time></td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>No pages/snippets have been submitted for moderation yet</p>{% endif %}
+</div>

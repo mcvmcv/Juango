@@ -1,0 +1,17 @@
+{% if results_only %}<template data-controller="w-teleport" data-w-teleport-target-value="#w-slim-header-buttons" data-w-teleport-mode-value="innerHTML">{% include "cms/admin/reports/workflow_header_buttons.html" %}</template>
+<template data-controller="w-teleport" data-w-teleport-target-value="#filters-drilldown" data-w-teleport-mode-value="innerHTML">{% include "cms/admin/reports/workflow_filters.html" %}</template>
+{% endif %}<div id="listing-results">
+{% include "cms/admin/shared/active_filters.html" %}
+{% if rows %}
+<table class="listing">
+  <thead><tr><th>Task</th><th>Title</th><th>Status</th><th>Started at</th><th>Completed at</th></tr></thead>
+  <tbody>{% for r in rows %}<tr>
+    <td>{{ r.task_state.task.name }}</td>
+    <td>{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</td>
+    <td><span class="status">{{ r.task_state.status_display }}</span></td>
+    <td>{{ r.task_state.started_at|date:"F j, Y H:i" }}</td>
+    <td>{% if r.task_state.finished_at %}{{ r.task_state.finished_at|date:"F j, Y H:i" }}{% endif %}</td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>No pages/snippets have been submitted for moderation yet</p>{% endif %}
+</div>

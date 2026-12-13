@@ -508,6 +508,94 @@ end
     # test_get_single_task_type: (mock.patch of get_task_types: left out)
 end
 
+@testset "TestTaskChooserView" begin
+    tc_templates = "cms/admin/workflows/task_chooser/"
+    function setup(f)
+        wf_block() do
+            c = Client(); wf_login!(c, wf_user("hl-tc-admin"; superuser = true))
+            create(GroupApprovalTask; name = "Enabled foo")
+            create(GroupApprovalTask; name = "Disabled foo", active = false)
+            f(c)
+        end
+    end
+    post_data() = Dict("create-task-name" => "Editor approval task", "create-task-groups" => string(wf_group("Editors").id))
+    setup() do c
+        # test_get
+        r = get(c, wf_url("workflows_task_chooser"))
+        @test r.status == 200
+        @test tc_templates * "chooser.html" in r.templates
+        # (the "select task type" view in the "new" tab)
+        @test tc_templates * "includes/select_task_type.html" in r.templates
+        @test tc_templates * "includes/results.html" in r.templates
+        @test !(tc_templates * "includes/create_form.html" in r.templates)
+        @test !r.context["search_form"]["is_searching"]
+        # (only the active tasks)
+        @test [t.name for t in r.context["tasks"].object_list] == ["Enabled foo", "Moderators approval"]
+
+        # test_search
+        r = get(c, wf_url("workflows_task_chooser_results") * "?q=foo")
+        @test r.status == 200
+        @test tc_templates * "includes/results.html" in r.templates && !(tc_templates * "chooser.html" in r.templates)
+        @test r.context["search_form"]["is_searching"]
+        @test r.context["query_string"] == "foo"
+        @test [t.name for t in r.context["tasks"].object_list] == ["Enabled foo"]
+
+        # test_pagination (only the results template)
+        r = get(c, wf_url("workflows_task_chooser_results") * "?p=2")
+        @test r.status == 200
+        @test tc_templates * "includes/results.html" in r.templates && !(tc_templates * "chooser.html" in r.templates)
+        @test !r.context["search_form"]["is_searching"]
+
+        # test_get_with_create_model_selected
+        r = get(c, wf_url("workflows_task_chooser_create") * "?create_model=cms.GroupApprovalTask")
+        @test r.status == 200
+        @test tc_templates * "includes/create_form.html" in r.templates
+        @test !(tc_templates * "includes/select_task_type.html" in r.templates)
+        # test_get_with_non_task_create_model_selected
+        @test get(c, wf_url("workflows_task_chooser_create") * "?create_model=cms.Page").status == 404
+        # test_get_with_base_task_create_model_selected (CMSTask is a subclass of itself)
+        @test get(c, wf_url("workflows_task_chooser_create") * "?create_model=cms.CMSTask").status == 404
+        # test_get_with_single_task_model, test_post_with_single_task_model: (mock.patch of get_task_types: the test app
+        # has three task types)
+    end
+    setup() do c
+        # test_post_with_create_model_selected
+        r = post(c, wf_url("workflows_task_chooser_create") * "?create_model=cms.GroupApprovalTask", post_data())
+        @test r.status == 200
+        task = get(objects(CMSTask); name = "Editor approval task", active = true)
+        @test wf_rjson(r) == Dict("step" => "task_chosen",
+                                  "result" => Dict("id" => task.id, "name" => "Editor approval task", "edit_url" => wf_url("workflows_edit_task"; pk = task.id)))
+    end
+    setup() do c
+        # test_post_without_create_model_selected
+        r = post(c, wf_url("workflows_task_chooser_create"), post_data())
+        @test r.status == 400
+        @test !Juango.exists(filter(objects(CMSTask); name = "Editor approval task", active = true))
+        # test_post_with_non_task_create_model_selected
+        r = post(c, wf_url("workflows_task_chooser_create") * "?create_model=cms.Page", post_data())
+        @test r.status == 404
+        @test !Juango.exists(filter(objects(CMSTask); name = "Editor approval task", active = true))
+        # test_post_with_base_task_create_model_selected
+        r = post(c, wf_url("workflows_task_chooser_create") * "?create_model=cms.CMSTask", post_data())
+        @test r.status == 404
+        @test !Juango.exists(filter(objects(CMSTask); name = "Editor approval task", active = true))
+    end
+end
+
+@testset "TestTaskChooserChosenView" begin
+    wf_block() do
+        wf_delete_existing_workflows()
+        c = Client(); wf_login!(c, wf_user("hl-tc-admin"; superuser = true))
+        task = create(WT.SimpleTask; name = "test_task")
+        # test_get
+        r = get(c, wf_url("workflows_task_chosen"; task_id = task.id))
+        @test r.status == 200
+        @test startswith(Juango.getheader(r, "Content-Type"), "application/json")
+        @test wf_rjson(r) == Dict("result" => Dict("edit_url" => wf_url("workflows_edit_task"; pk = task.id), "id" => task.id, "name" => "test_task"),
+                                  "step" => "task_chosen")
+    end
+end
+
 @testset "TestEditTaskView" begin
     function setup(f)
         wf_views_block(; perms = ["change_cmstask"]) do t
@@ -1065,35 +1153,155 @@ end
 end
 
 @testset "TestPageWorkflowReport" begin
-    block(f) = wf_page_workflow_block() do t
-        wf_post(t, "submit")
-        f(t)
+    # (and TestPageWorkflowReportResults: the results views, with the header buttons and filters as w-teleport templates)
+    function block(f)
+        wf_page_workflow_block() do t
+            t.submitter.first_name = "Sebastian"; t.submitter.last_name = "Mitter"; save!(t.submitter)
+            wf_post(t, "submit")
+            wf_login!(t.c, t.moderator)
+            ws = get(objects(WorkflowState); object_id = string(t.object.id))
+            # (Wagtail freezes the time at 2020-03-31: here the state's own date, as the listing and the files show it)
+            local_day = Date(ws.created_at isa Juango.TimeZones.ZonedDateTime ? Juango.localtime(ws.created_at) : ws.created_at)
+            f((; t..., listing_date = Dates.format(local_day, "U d, yyyy"), file_date = string(local_day)))
+        end
     end
-    # test_workflow_report (the listing: Wagtail's filters, columns and export left out)
+    results_variant(name, results) = results ? name * "_results" : name
+    "The header buttons (the page's #w-slim-header-buttons, or the results' teleport template)."
+    function header_buttons(h, results)
+        sel = results ? "<template data-controller=\"w-teleport\" data-w-teleport-target-value=\"#w-slim-header-buttons\" data-w-teleport-mode-value=\"innerHTML\">" :
+                        "<div id=\"w-slim-header-buttons\">"
+        i = findfirst(sel, h)
+        i === nothing ? "" : h[last(i):something(findnext(results ? "</template>" : "</div>\n", h, last(i)), (length(h):length(h)))[1]]
+    end
+    function drilldown(h, results)
+        sel = results ? "<template data-controller=\"w-teleport\" data-w-teleport-target-value=\"#filters-drilldown\" data-w-teleport-mode-value=\"innerHTML\">" :
+                      "class=\"w-drilldown\""
+        i = findfirst(sel, h)
+        i === nothing ? "" : h[last(i):end]
+    end
+    export_links(hb) = [replace(m[1], "&amp;" => "&") for m in eachmatch(r"\.w-dropdown|data-w-action-url-value=\"([^\"]*)\"", hb) if m[1] !== nothing]
+    params(results, ps...) = (q = [string(k) * "=" * string(v) for (k, v) in vcat(collect(ps), results ? ["_w_filter_fragment" => "true"] : [])];
+                              isempty(q) ? "" : "?" * join(q, "&"))
+    for results in (false, true)
+        # test_workflow_report
+        block() do t
+            r = get(t.c, wf_url(results_variant("workflows_report", results)) * params(results))
+            @test r.status == 200
+            h = wf_html(r)
+            @test occursin("Hello world!", h) && occursin("test_workflow", h)
+            @test occursin("Sebastian Mitter", h)
+            @test occursin(t.listing_date, h)
+            # (the breadcrumbs: the page's; Wagtail's results view renders none)
+            @test [(b["url"], b["title"]) for b in r.context["breadcrumbs"]] == [("", "Workflows")]
+            @test occursin("data-w-breadcrumbs", h) == !results
+            hb = header_buttons(h, results)
+            m = match(r"<a class=\"[^\"]*w-header-button[^\"]*\" href=\"([^\"]*)\">(?:<svg.*?</svg>)?([^<]*)</a>", hb)
+            @test m !== nothing && m[1] == wf_url("workflow_tasks_report") && strip(m[2]) == "By task"
+            @test !occursin("w-active-filters", h)
+            # (assertPageTitle: Wagtail's "Workflows - Wagtail" title: JuangoCMS's own branding)
+
+            r = get(t.c, wf_url(results_variant("workflow_tasks_report", results)) * params(results))
+            @test r.status == 200
+            h = wf_html(r)
+            @test occursin("Hello world!", h)
+            @test [(b["url"], b["title"]) for b in r.context["breadcrumbs"]] == [("", "Workflow tasks")]
+            hb = header_buttons(h, results)
+            m = match(r"<a class=\"[^\"]*w-header-button[^\"]*\" href=\"([^\"]*)\">(?:<svg.*?</svg>)?([^<]*)</a>", hb)
+            @test m !== nothing && m[1] == wf_url("workflows_report") && strip(m[2]) == "By workflow"
+            @test !occursin("w-active-filters", h)
+        end
+        # test_workflow_report_filtered
+        block() do t
+            for (name, by_other) in (("workflows_report", true), ("workflow_tasks_report", false))
+                url = wf_url(results_variant(name, results))
+                r = get(t.c, url * params(results, "reviewable" => "true"))
+                @test r.status == 200
+                h = wf_html(r)
+                @test occursin("Hello world!", h)
+                if by_other
+                    @test occursin("test_workflow", h) && occursin("Sebastian Mitter", h) && occursin(t.listing_date, h)
+                end
+                # (the export links in the header's dropdown, with the filtered URL)
+                filtered_url = url * "?reviewable=true" * (results ? "&_w_filter_fragment=true" : "")
+                @test export_links(header_buttons(h, results)) == [filtered_url * "&export=xlsx", filtered_url * "&export=csv"]
+                # (the active filter's pill)
+                @test occursin(r"<div class=\"w-active-filters\">.*class=\"w-pill__content\""s, h)
+                rm = match(r"class=\"w-pill__remove\"[^>]*data-w-swap-src-value=\"([^\"]*)\" data-w-swap-reflect-value=\"([^\"]*)\"", h)
+                @test rm !== nothing && !occursin("reviewable", rm[1]) && rm[2] == "true"
+                # (the filter in the drilldown)
+                dd = drilldown(h, results)
+                inputs = [(m[1], m[2] !== nothing) for m in eachmatch(r"<input type=\"radio\" name=\"reviewable\" value=\"([^\"]*)\"( checked)?", dd)]
+                @test inputs == [("", false), ("true", true)]
+            end
+            # (the submitter can't review the task: filtered by reviewable, the state isn't there)
+            wf_login!(t.c, t.submitter)
+            h = wf_html(get(t.c, wf_url(results_variant("workflows_report", results)) * params(results, "reviewable" => "true")))
+            @test !occursin("Hello world!", h) && !occursin("Sebastian Mitter", h) && !occursin(t.listing_date, h)
+            h = wf_html(get(t.c, wf_url(results_variant("workflow_tasks_report", results)) * params(results, "reviewable" => "true")))
+            @test !occursin("Hello world!", h)
+        end
+        # test_workflow_report_deleted
+        block() do t
+            delete!(wf_reload(t.object))
+            r = get(t.c, wf_url(results_variant("workflows_report", results)) * params(results))
+            @test r.status == 200
+            h = wf_html(r)
+            @test !occursin("Hello world!", h)
+            # (test_workflow is only in the filter, not the results)
+            @test count("test_workflow", h) == 1
+            @test !occursin("Sebastian Mitter", h) && !occursin(t.listing_date, h)
+            r = get(t.c, wf_url(results_variant("workflow_tasks_report", results)) * params(results))
+            @test r.status == 200 && !occursin("Hello world!", wf_html(r))
+        end
+    end
+    "A report file's text: the XLSX's cells column by column (as Wagtail's get_file_content), or the CSV."
+    file_content(r, format) = format == "xlsx" ?
+        (cells = Juango.read_xlsx(Vector{UInt8}(r.body)); join(string(row[j]) for j in 1:maximum(length, cells) for row in cells if j <= length(row))) :
+        String(copy(r.body))
+    xlsx_dates(r, format) = format == "xlsx" ? join(string(Date(Juango.excel_date(v))) for row in Juango.read_xlsx(Vector{UInt8}(r.body))[2:end] for v in row if v isa Number) : ""
+    # test_workflow_report_export
     block() do t
-        r = get(t.c, wf_url("workflows_report"))
-        @test r.status == 200
-        @test occursin("Hello world!", wf_html(r)) && occursin("test_workflow", wf_html(r))
-        r = get(t.c, wf_url("workflow_tasks_report"))
-        @test r.status == 200
-        @test occursin("Hello world!", wf_html(r)) && occursin("test_task_1", wf_html(r))
-        # (a user who may not edit the page doesn't see it)
+        for format in ("xlsx", "csv")
+            r = post(t.c, wf_url("workflows_report") * "?export=$format")
+            content = file_content(r, format)
+            @test r.status == 200
+            @test occursin("Hello world!", content) && occursin("test_workflow", content) && occursin("submitter", content)
+            # (the time: an XLSX date number, a CSV time)
+            @test occursin(t.file_date, content * xlsx_dates(r, format))
+            r = post(t.c, wf_url("workflow_tasks_report") * "?export=$format")
+            @test r.status == 200 && occursin("Hello world!", file_content(r, format))
+        end
+    end
+    # test_workflow_report_filtered_export
+    block() do t
+        for format in ("xlsx", "csv")
+            wf_login!(t.c, t.moderator)
+            r = post(t.c, wf_url("workflows_report") * "?reviewable=true&export=$format")
+            content = file_content(r, format)
+            @test r.status == 200
+            @test occursin("Hello world!", content) && occursin("test_workflow", content) && occursin("submitter", content)
+            @test occursin(t.file_date, content * xlsx_dates(r, format))
+            r = post(t.c, wf_url("workflow_tasks_report") * "?reviewable=true&export=$format")
+            @test r.status == 200 && occursin("Hello world!", file_content(r, format))
+            # (the submitter can't review the task)
+            wf_login!(t.c, t.submitter)
+            r = post(t.c, wf_url("workflows_report") * "?reviewable=true&export=$format")
+            content = file_content(r, format)
+            @test r.status == 200
+            @test !occursin("Hello world!", content) && !occursin("submitter", content) && !occursin(t.file_date, content * xlsx_dates(r, format))
+            r = post(t.c, wf_url("workflow_tasks_report") * "?reviewable=true&export=$format")
+            @test r.status == 200 && !occursin("Hello world!", file_content(r, format))
+        end
+    end
+    # (TestSnippetWorkflowReport and the non-lockable variants: cms_snippets_workflows.jl's snippet workflow tests)
+    # (a user who may not edit the page doesn't see it: JuangoCMS's own check)
+    block() do t
         other = wf_user("other"); Juango.add!(other.user_permissions, get(objects(Juango.Permission); codename = "access_admin"))
         wf_login!(t.c, other)
         r = get(t.c, wf_url("workflows_report"))
         @test !occursin("Hello world!", wf_html(r))
         @test occursin("No pages/snippets have been submitted for moderation yet", wf_html(r))
     end
-    # test_workflow_report_deleted
-    block() do t
-        get(t.c, wf_url("home"))                    # (the submission's message shown)
-        delete!(wf_reload(t.object))
-        r = get(t.c, wf_url("workflows_report"))
-        @test r.status == 200 && !occursin("Hello world!", wf_html(r))
-        r = get(t.c, wf_url("workflow_tasks_report"))
-        @test r.status == 200 && !occursin("Hello world!", wf_html(r))
-    end
-    # test_workflow_report_filtered, test_workflow_report_export, test_workflow_report_filtered_export: (left out)
 end
 
 @testset "TestPageNotificationPreferences" begin

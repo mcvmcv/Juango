@@ -1,0 +1,10 @@
+<div class="task-chooser" data-chooser-modal>
+  <h2>Choose a task</h2>
+  {% if can_create %}<div class="w-tabs" data-controller="w-tabs">
+    <div role="tablist" class="w-tabs__list"><a id="tab-label-new" href="#tab-new" role="tab" class="w-tabs__tab">New</a> <a id="tab-label-existing" href="#tab-existing" role="tab" class="w-tabs__tab">Existing</a></div>
+    <section id="tab-new" class="w-tabs__panel" role="tabpanel" aria-labelledby="tab-label-new">{% include "cms/admin/workflows/task_chooser/includes/create_tab.html" %}</section>
+    <section id="tab-existing" class="w-tabs__panel" role="tabpanel" aria-labelledby="tab-label-existing">{% include "cms/admin/workflows/task_chooser/includes/search_form.html" %}
+      <div id="search-results" class="listing tasks">{% include "cms/admin/workflows/task_chooser/includes/results.html" %}</div></section>
+  </div>{% else %}<div class="nice-padding">{% include "cms/admin/workflows/task_chooser/includes/search_form.html" %}
+    <div id="search-results" class="listing tasks">{% include "cms/admin/workflows/task_chooser/includes/results.html" %}</div></div>{% endif %}
+</div>

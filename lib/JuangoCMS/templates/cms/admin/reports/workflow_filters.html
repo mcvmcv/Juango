@@ -1,0 +1,18 @@
+<div id="filters-drilldown" class="w-drilldown" data-controller="w-drilldown">
+<form class="filters" method="get" action="" data-w-swap-src-value="{{ filters.results_url }}">
+  <details class="w-drilldown__submenu" id="drilldown-reviewable"><summary>Show</summary>
+    <label><input type="radio" name="reviewable" value=""{% if not filters.reviewable %} checked{% endif %}> All</label>
+    <label><input type="radio" name="reviewable" value="true"{% if filters.reviewable %} checked{% endif %}> Awaiting my review</label></details>
+  <details class="w-drilldown__submenu" id="drilldown-workflow"><summary>Workflow</summary>
+    <select name="workflow" id="id_workflow"><option value="">---------</option>{% for o in filters.workflows %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></details>
+  {% if filters.show_tasks %}<details class="w-drilldown__submenu" id="drilldown-task"><summary>Task</summary>
+    <select name="task" id="id_task"><option value="">---------</option>{% for o in filters.tasks %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></details>{% endif %}
+  <details class="w-drilldown__submenu" id="drilldown-status"><summary>Status</summary>
+    <select name="status" id="id_status"><option value="">---------</option>{% for o in filters.statuses %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></details>
+  {% if filters.show_requesters %}<details class="w-drilldown__submenu" id="drilldown-requested_by"><summary>Requested by</summary>
+    <select name="requested_by" id="id_requested_by"><option value="">---------</option>{% for o in filters.requesters %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></details>{% endif %}
+  {% for r in filters.ranges %}<details class="w-drilldown__submenu" id="drilldown-{{ r.name }}"><summary>{{ r.label }}</summary>
+    <input type="date" name="{{ r.name }}_after" value="{{ r.after }}" aria-label="{{ r.label }} from"> <input type="date" name="{{ r.name }}_before" value="{{ r.before }}" aria-label="{{ r.label }} to"></details>{% endfor %}
+  <button type="submit" class="button button-small">Apply filters</button>
+</form>
+</div>

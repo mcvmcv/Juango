@@ -745,12 +745,12 @@ task_admin_form_fields(@nospecialize(T)) = any(L -> L === GroupApprovalTask, Jua
 "The fields a task's edit form shows but doesn't change (Wagtail's `admin_form_readonly_on_edit_fields`)."
 task_readonly_on_edit_fields(@nospecialize(T)) = [:name]
 
-function task_form(@nospecialize(T); data = nothing, instance = nothing, editing::Bool = false)
+function task_form(@nospecialize(T); data = nothing, instance = nothing, editing::Bool = false, prefix = "")
     fields = task_admin_form_fields(T)
     editing && (fields = Symbol[f for f in fields if !(f in task_readonly_on_edit_fields(T))])   # (shown, not changed)
     widgets = Dict{Symbol,Any}()
     :groups in fields && (widgets[:groups] = Juango.CheckboxSelectMultiple())
-    Juango.ModelForm(T; data = data, instance = something(instance, T()), fields = fields, widgets = widgets)
+    Juango.ModelForm(T; data = data, instance = something(instance, T()), fields = fields, widgets = widgets, prefix = prefix)
 end
 
 function workflows_add_task_view(req::Request; app_label, model_name)
@@ -874,48 +874,284 @@ function wf_report_visible(user, @nospecialize(obj))
     is_page(obj) ? (p = page_permissions(obj, user); can_edit(p) || can_publish(p)) : admin_edit_url(obj, user) !== nothing
 end
 
-"The workflows report (Wagtail's WorkflowView): every workflow state the user may see, the latest first."
-function workflows_report_view(req::Request)
+"The `<key>_after` / `<key>_before` dates of a report's range filter (django-filter's DateFromToRangeFilter)."
+wf_report_date(g, key) = history_date(get(g, key, nothing))
+"""
+A workflow report's filters (Wagtail's WorkflowReportFilterSet and WorkflowTasksReportFilterSet): `reviewable` ("Awaiting
+my review"), `workflow`, `task` (the tasks report's), `status`, `requested_by` (the workflows report's) and the date ranges
+(`created_at`, or `started_at` and `finished_at`). Returns the filtered queryset and the template's filters (with pills).
+"""
+function wf_report_filters(req, qs; tasks::Bool, results_url)
+    g = req.GET
+    pills = Any[]
+    pill(id, label, value, key) = push!(pills, Dict{String,Any}("id" => id, "label" => label, "value" => value, "remove_url" => history_query_without(req, key, nothing)))
+    reviewable = get(g, "reviewable", "") == "true"
+    if reviewable
+        ids = collect(values_list(task_states_reviewable_by(req.user), :id; flat = true))
+        qs = tasks ? filter(qs; id__in = ids) : filter(qs; current_task_state_id__in = ids)
+        pill("id_reviewable", gettext("Show"), gettext("Awaiting my review"), "reviewable")
+    end
+    prefix = tasks ? "workflow_state__" : ""
+    workflows = collect(order_by(objects(Workflow), "name", "id"))
+    wid = tryparse(Int, get(g, "workflow", ""))
+    if wid !== nothing
+        qs = filter(qs; Symbol(prefix * "workflow_id") => wid)
+        w = findfirst(x -> x.id == wid, workflows)
+        pill("id_workflow", gettext("Workflow"), w === nothing ? string(wid) : workflows[w].name, "workflow")
+    end
+    task_choices = Any[]
+    if tasks
+        # (with a workflow chosen, its tasks: Wagtail's FilteredModelChoiceFilter)
+        task_qs = order_by(objects(CMSTask), "name", "id")
+        task_choices = collect(task_qs)
+        tid = tryparse(Int, get(g, "task", ""))
+        if tid !== nothing
+            qs = filter(qs; task_id = tid)
+            t = findfirst(x -> x.id == tid, task_choices)
+            pill("id_task", gettext("Task"), t === nothing ? string(tid) : task_choices[t].name, "task")
+        end
+    end
+    choices = tasks ? TASK_STATUS_CHOICES : WORKFLOW_STATUS_CHOICES
+    status = get(g, "status", "")
+    if !isempty(status)
+        qs = filter(qs; status = status)
+        pill("id_status", gettext("Status"), wf_choice_label(choices, status), "status")
+    end
+    requesters = Any[]
+    if !tasks
+        ids = unique(Any[i for i in values_list(objects(WorkflowState), :requested_by_id; flat = true) if i !== nothing])
+        requesters = isempty(ids) ? Any[] : sort!(collect(filter(user_queryset(); pk__in = ids)); by = string)
+        rid = tryparse(Int, get(g, "requested_by", ""))
+        if rid !== nothing
+            qs = filter(qs; requested_by_id = rid)
+            u = findfirst(x -> x.pk == rid, requesters)
+            pill("id_requested_by", gettext("Requested by"), u === nothing ? string(rid) : string(requesters[u]), "requested_by")
+        end
+    end
+    ranges = Any[]
+    for (field, label) in (tasks ? (("started_at", gettext("Started at")), ("finished_at", gettext("Completed at"))) : (("created_at", gettext("Started at")),))
+        from, to = wf_report_date(g, field * "_after"), wf_report_date(g, field * "_before")
+        from === nothing || (qs = filter(qs; Symbol(field * "__gte") => day_start(from)))
+        to === nothing || (qs = filter(qs; Symbol(field * "__lt") => day_start(to + Day(1))))
+        from === nothing || pill("id_" * field, label, string(from), field * "_after")
+        to === nothing || pill("id_" * field, label, string(to), field * "_before")
+        push!(ranges, Dict{String,Any}("name" => field, "label" => label, "after" => from === nothing ? "" : string(from),
+                                       "before" => to === nothing ? "" : string(to)))
+    end
+    for f in pills
+        f["swap_url"] = swap_results_url(f["remove_url"], results_url)
+    end
+    filters = Dict{String,Any}(
+        "active" => pills, "results_url" => results_url, "reviewable" => reviewable,
+        "workflows" => Any[Dict{String,Any}("value" => string(w.id), "label" => w.name, "selected" => w.id == wid) for w in workflows],
+        "tasks" => Any[Dict{String,Any}("value" => string(t.id), "label" => t.name, "selected" => string(t.id) == get(g, "task", "")) for t in task_choices],
+        "show_tasks" => tasks,
+        "statuses" => Any[Dict{String,Any}("value" => k, "label" => v, "selected" => k == status) for (k, v) in choices],
+        # (the requesters by username, as Django's ModelChoiceFilter)
+        "requesters" => Any[Dict{String,Any}("value" => string(u.pk), "label" => string(u), "selected" => string(u.pk) == get(g, "requested_by", ""))
+                            for u in requesters],
+        "show_requesters" => !tasks, "ranges" => ranges)
+    qs, filters
+end
+
+"A report's export URL: the listing's URL (filters kept) with `export=<format>`."
+function wf_export_url(req, format)
+    q = String[Juango.urlquote(k) * "=" * Juango.urlquote(v) for (k, vs) in req.GET.data for v in vs if !(k in ("export", "p"))]
+    req.path * "?" * join(vcat(q, ["export=" * format]), "&")
+end
+"A report's rows as a CSV or XLSX download (Wagtail's ReportView export)."
+function wf_report_export(headings, rows, format, filename)
+    format == "xlsx" && return Juango.XlsxResponse(vcat(Any[headings], rows); filename = filename * ".xlsx")
+    io = IOBuffer()
+    for row in vcat(Any[headings], rows)
+        print(io, join((Juango.csv_field(v === nothing ? "" : string(v)) for v in row), ","), "\r\n")
+    end
+    r = HttpResponse(take!(io); content_type = "text/csv; charset=utf-8")
+    Juango.setheader!(r, "Content-Disposition", Juango.content_disposition(filename * ".csv"; attachment = true))
+    r
+end
+"A time as an export cell: the local time (XLSX), or its text (CSV)."
+wf_export_time(t, format) = t === nothing ? nothing : format == "xlsx" ? DateTime(t isa Juango.TimeZones.ZonedDateTime ? Juango.localtime(t) : t) :
+                            Dates.format(DateTime(t isa Juango.TimeZones.ZonedDateTime ? Juango.localtime(t) : t), "yyyy-mm-dd HH:MM:SS")
+wf_user_str(u) = u === nothing ? "" : string(u)   # (the username)
+
+"The context of both reports' pages and results: the header button, the export links and the filters."
+function wf_report_page(req, title, template, results_only, filters, rows, other_label, other_url, other_icon)
+    render_admin(req, results_only ? replace(template, ".html" => "_results.html") : template, title;
+                 rows = rows, filters = filters, results_only = results_only, breadcrumbs = Any[Dict{String,Any}("url" => "", "title" => title)],
+                 export_csv_url = wf_export_url(req, "csv"), export_xlsx_url = wf_export_url(req, "xlsx"),
+                 header_button = Dict{String,Any}("label" => other_label, "url" => other_url, "icon_name" => other_icon))
+end
+
+"The workflows report (Wagtail's WorkflowView): every workflow state the user may see, the latest first, filtered, exported."
+function workflows_report_view(req::Request; results_only::Bool = false)
     workflows_enabled() || throw(Http404("Workflows are disabled"))
+    qs, filters = wf_report_filters(req, objects(WorkflowState); tasks = false, results_url = admin_url("workflows_report_results"))
+    format = get(req.GET, "export", "")
     rows = Any[]
-    for ws in order_by(objects(WorkflowState), "-created_at", "-id")
+    for ws in order_by(qs, "-created_at", "-id")
         obj = wf_specific_object(ws)
         wf_report_visible(req.user, obj) || continue
         push!(rows, Dict{String,Any}("state" => ws, "object" => obj, "title" => latest_str(obj), "edit_url" => admin_edit_url(obj, req.user),
+                                     "requested_by" => ws.requested_by_id === nothing ? "" : user_display_name(ws.requested_by),
                                      "history_url" => is_page(obj) ? admin_url("workflow_history_detail"; page_id = obj.id, workflow_state_id = ws.id) : nothing))
     end
-    render_admin(req, "reports/workflow.html", gettext("Workflows"); rows = rows)
+    if format in ("csv", "xlsx")
+        # (Wagtail's list_export: workflow, Page/Snippet ID, Type, Title, Status, requested by, Started at)
+        headings = Any[gettext("Workflow"), gettext("Page/Snippet ID"), gettext("Page/Snippet Type"), gettext("Page/Snippet Title"), gettext("Status"),
+                       gettext("Requested by"), gettext("Started at")]
+        data = Any[Any[r["state"].workflow.name, string(r["object"].pk), content_type_label(get_for_model(typeof(r["object"]))), r["title"],
+                       wf_choice_label(WORKFLOW_STATUS_CHOICES, r["state"].status), wf_user_str(r["state"].requested_by_id === nothing ? nothing : r["state"].requested_by),
+                       wf_export_time(r["state"].created_at, format)] for r in rows]
+        return wf_report_export(headings, data, format, "workflow-report-" * Dates.format(Dates.today(), "yyyy-mm-dd"))
+    end
+    wf_report_page(req, gettext("Workflows"), "reports/workflow.html", results_only, filters, rows,
+                   gettext("By task"), admin_url("workflow_tasks_report"), "thumbtack")
 end
-"The workflow tasks report (Wagtail's WorkflowTasksView): every task state the user may see, the latest first."
-function workflow_tasks_report_view(req::Request)
+workflows_report_results_view(req::Request) = workflows_report_view(req; results_only = true)
+
+"The workflow tasks report (Wagtail's WorkflowTasksView): every task state the user may see, the latest first, filtered, exported."
+function workflow_tasks_report_view(req::Request; results_only::Bool = false)
     workflows_enabled() || throw(Http404("Workflows are disabled"))
+    qs, filters = wf_report_filters(req, objects(TaskState); tasks = true, results_url = admin_url("workflow_tasks_report_results"))
+    format = get(req.GET, "export", "")
     rows = Any[]
-    for ts in order_by(objects(TaskState), "-started_at", "-id")
+    for ts in order_by(qs, "-started_at", "-id")
         obj = wf_specific_object(ts.workflow_state)
         wf_report_visible(req.user, obj) || continue
         push!(rows, Dict{String,Any}("task_state" => ts, "object" => obj, "title" => latest_str(obj), "edit_url" => admin_edit_url(obj, req.user)))
     end
-    render_admin(req, "reports/workflow_tasks.html", gettext("Workflow tasks"); rows = rows)
+    if format in ("csv", "xlsx")
+        # (Wagtail's list_export: task, Page/Snippet ID, Type, Title, Status, Requested By, started, finished, finished by)
+        headings = Any[gettext("Task"), gettext("Page/Snippet ID"), gettext("Page/Snippet Type"), gettext("Page/Snippet Title"), gettext("Status"),
+                       gettext("Requested By"), gettext("Started at"), gettext("Finished at"), gettext("Finished by")]
+        data = Any[]
+        for r in rows
+            ts = r["task_state"]; ws = ts.workflow_state
+            push!(data, Any[ts.task.name, string(r["object"].pk), content_type_label(get_for_model(typeof(r["object"]))), string(r["object"]),
+                            wf_choice_label(TASK_STATUS_CHOICES, ts.status), wf_user_str(ws.requested_by_id === nothing ? nothing : ws.requested_by),
+                            wf_export_time(ts.started_at, format), wf_export_time(ts.finished_at, format),
+                            wf_user_str(ts.finished_by_id === nothing ? nothing : ts.finished_by)])
+        end
+        return wf_report_export(headings, data, format, "workflow-tasks-" * Dates.format(Dates.today(), "yyyy-mm-dd"))
+    end
+    wf_report_page(req, gettext("Workflow tasks"), "reports/workflow_tasks.html", results_only, filters, rows,
+                   gettext("By workflow"), admin_url("workflows_report"), "tasks")
 end
+workflow_tasks_report_results_view(req::Request) = workflow_tasks_report_view(req; results_only = true)
 
 # --- the menu and the URLs ----------------------------------------------------------------------------------------------
 
 """
-The sidebar's Workflows menu (Wagtail's settings menu items "Workflows" and "Workflow tasks"): for users who may manage
-workflows or tasks, when WAGTAIL_WORKFLOW_ENABLED.
+The Settings menu's "Workflows" and "Workflow tasks" items (Wagtail's WorkflowsMenuItem and WorkflowTasksMenuItem): for
+users who may manage workflows, or tasks, when WAGTAIL_WORKFLOW_ENABLED.
 """
-function workflows_menu_item(req)
-    workflows_enabled() || return nothing
-    children = Any[]
-    wf_can(workflow_permission_policy(), req, "add", "change", "delete") &&
-        push!(children, Dict{String,Any}("label" => gettext("Workflows"), "url" => admin_url("workflows_index"), "name" => "workflows",
-                                         "icon" => "tasks", "classname" => ""))
-    wf_can(task_permission_policy(), req, "add", "change", "delete") &&
-        push!(children, Dict{String,Any}("label" => gettext("Workflow tasks"), "url" => admin_url("workflows_task_index"),
-                                         "name" => "workflow-tasks", "icon" => "thumbtack", "classname" => ""))
-    isempty(children) && return nothing
-    Dict{String,Any}("label" => gettext("Workflows"), "url" => children[1]["url"], "name" => "workflows-menu", "children" => children)
+workflows_menu_item(req) =
+    MenuItem(gettext("Workflows"), () -> admin_url("workflows_index"); name = "workflows", icon_name = "tasks", order = 100,
+             is_shown = r -> workflows_enabled() && wf_can(workflow_permission_policy(), r, "add", "change", "delete"))
+workflow_tasks_menu_item(req) =
+    MenuItem(gettext("Workflow tasks"), () -> admin_url("workflows_task_index"); name = "workflow-tasks", icon_name = "thumbtack", order = 150,
+             is_shown = r -> workflows_enabled() && wf_can(task_permission_policy(), r, "add", "change", "delete"))
+
+# --- the task chooser (Wagtail's TaskChooserView, TaskChooserCreateView, TaskChooserResultsView and task_chosen) ---------
+
+const TASK_CHOOSER_TEMPLATES = "workflows/task_chooser/"
+"Whether the user may create tasks from the chooser (Wagtail's BaseTaskChooserView.can_create)."
+task_chooser_can_create(req) = wf_can(task_permission_policy(), req, "add") && !isempty(task_models())
+task_model_string(@nospecialize(T)) = modelmeta(T).app * "." * lowercase(string(nameof(T)))
+"The task model a new task is made of: the only one, or `?create_model=app.Model` (a 404 for one that isn't a task model)."
+function task_chooser_create_model(req)
+    task_chooser_can_create(req) || return nothing
+    types = task_models()
+    length(types) == 1 && return only(types)
+    haskey(req.GET, "create_model") || return nothing
+    want = lowercase(string(req.GET["create_model"]))
+    for T in types
+        task_model_string(T) == want && return T
+    end
+    throw(Http404("No task model $(req.GET["create_model"])"))
 end
+"The chooser's task type options (verbose name, app label, model name, description), by name."
+task_chooser_type_options() =
+    sort(Any[(task_verbose_name(T), modelmeta(T).app, lowercase(string(nameof(T))), task_description(T)) for T in task_models()];
+         by = t -> lowercase(t[1]))
+"""
+The chooser's search form (Wagtail's TaskChooserSearchForm): `q`, and with several task types `task_type` ("All types"
+or `app.model`); `is_searching`, and the model to list (`task_model`).
+"""
+function task_chooser_search_form(req)
+    types = sort(Any[T for T in task_models()]; by = T -> lowercase(task_verbose_name(T)))
+    q = strip(string(get(req.GET, "q", "")))
+    tt = lowercase(string(get(req.GET, "task_type", "")))
+    model = length(types) == 1 ? only(types) : CMSTask
+    for T in types
+        tt == task_model_string(T) && (model = T)
+    end
+    Dict{String,Any}("q" => q, "is_searching" => !isempty(q), "task_model" => model, "specific_task_model_selected" => model !== CMSTask,
+                     "task_type_choices" => length(types) > 1 ?
+                         Any[Dict{String,Any}("value" => task_model_string(T), "label" => task_verbose_name(T), "selected" => tt == task_model_string(T))
+                             for T in types] : nothing)
+end
+"The chooser's listing: the active tasks of the chosen type by name, filtered by `q`, 10 a page."
+function task_chooser_listing_context(req)
+    sf = task_chooser_search_form(req)
+    all_tasks = order_by(filter(objects(sf["task_model"]); active = true), Juango.Lower("name"))
+    tasks = sf["is_searching"] ? filter(all_tasks; name__icontains = sf["q"]) : all_tasks
+    page = Juango.get_page(Juango.Paginator(tasks, 10), get(req.GET, "p", "1"))   # (Django's get_page: out of range, the last)
+    rows = Any[]
+    for t in page.object_list
+        ws = collect(task_active_workflows(t))
+        push!(rows, Dict{String,Any}("task" => t, "name" => t.name, "type" => task_verbose_name(typeof(specific(t))),
+                                     "chosen_url" => admin_url("workflows_task_chosen"; task_id = t.id),
+                                     "workflows" => ws[1:min(5, end)], "more" => max(0, length(ws) - 5)))
+    end
+    base = admin_url("workflows_task_chooser_results")
+    keep = Pair{String,String}[string(k) => string(v) for (k, v) in pairs(req.GET) if k in ("q", "task_type")]
+    page_url(n) = base * "?" * join([Juango.urlquote(k) * "=" * Juango.urlquote(v) for (k, v) in vcat(keep, ["p" => string(n)])], "&")
+    Dict{String,Any}("search_form" => sf, "tasks" => page, "rows" => rows, "all_tasks_exist" => Juango.exists(all_tasks),
+                     "query_string" => sf["q"], "can_create" => task_chooser_can_create(req), "results_url" => base,
+                     "prev_url" => page.has_previous ? page_url(page.number - 1) : nothing,
+                     "next_page_url" => page.has_next ? page_url(page.number + 1) : nothing)
+end
+"The chooser's create tab: a blank or bound form for the chosen task model, or the task types to choose from."
+function task_chooser_create_context(req; form = nothing)
+    T = task_chooser_create_model(req)
+    form === nothing && T !== nothing && (form = task_form(T; prefix = "create-task"))
+    qs = join([Juango.urlquote(string(k)) * "=" * Juango.urlquote(string(v)) for (k, v) in pairs(req.GET)], "&")
+    Dict{String,Any}("create_form" => form, "create_form_html" => form === nothing ? nothing : SafeString(image_form_html(form)),
+                     "add_url" => T === nothing ? nothing : admin_url("workflows_task_chooser_create") * (isempty(qs) ? "" : "?" * qs),
+                     "create_url" => admin_url("workflows_task_chooser_create"),
+                     "task_types" => Any[Dict{String,Any}("label" => l, "description" => d,
+                                                          "url" => admin_url("workflows_task_chooser_create") * "?create_model=" * Juango.urlquote(a * "." * m))
+                                         for (l, a, m, d) in task_chooser_type_options()])
+end
+"The chosen step (Wagtail's get_task_chosen_response): the task's id, name and edit URL."
+task_chosen_response(t) =
+    Juango.JsonResponse(Dict{String,Any}("step" => "task_chosen",
+                                         "result" => Dict{String,Any}("id" => t.id, "name" => t.name, "edit_url" => admin_url("workflows_edit_task"; pk = t.id))))
+
+function task_chooser_view(req::Request)
+    workflows_enabled() || throw(Http404("Workflows are disabled"))
+    ctx = merge(Dict{String,Any}("can_create" => task_chooser_can_create(req)), task_chooser_listing_context(req), task_chooser_create_context(req))
+    modal_response(req, TASK_CHOOSER_TEMPLATES * "chooser.html", ctx; json_data = Dict{String,Any}("step" => "chooser"))
+end
+function task_chooser_results_view(req::Request)
+    workflows_enabled() || throw(Http404("Workflows are disabled"))
+    render_admin(req, TASK_CHOOSER_TEMPLATES * "includes/results.html", ""; (Symbol(k) => v for (k, v) in task_chooser_listing_context(req))...)
+end
+function task_chooser_create_view(req::Request)
+    workflows_enabled() || throw(Http404("Workflows are disabled"))
+    form = nothing
+    if req.method == "POST"
+        T = task_chooser_create_model(req)
+        T === nothing && return Juango.HttpResponseBadRequest()
+        form = task_form(T; data = req.POST, prefix = "create-task")
+        Juango.is_valid(form) && return task_chosen_response(save!(form))
+    end
+    modal_response(req, TASK_CHOOSER_TEMPLATES * "includes/create_tab.html", task_chooser_create_context(req; form = form);
+                   json_data = Dict{String,Any}("step" => "reshow_create_tab"))
+end
+task_chosen_view(req::Request; task_id) = task_chosen_response(task_or_404(task_id))
 
 "The workflows' URLs in the editor's (Wagtail's wagtailadmin_workflows and the page workflow views)."
 cms_workflow_admin_urls(v) = Any[
@@ -929,6 +1165,8 @@ cms_workflow_admin_urls(v) = Any[
                 name = "workflow_history_detail"),
     Juango.path("reports/workflow/", v(workflows_report_view); name = "workflows_report"),
     Juango.path("reports/workflow_tasks/", v(workflow_tasks_report_view); name = "workflow_tasks_report"),
+    Juango.path("reports/workflow/results/", v(workflows_report_results_view); name = "workflows_report_results"),
+    Juango.path("reports/workflow_tasks/results/", v(workflow_tasks_report_results_view); name = "workflow_tasks_report_results"),
     Juango.path("workflows/list/", v(workflows_index_view); name = "workflows_index"),
     Juango.path("workflows/add/", v(workflows_create_view); name = "workflows_add"),
     Juango.path("workflows/edit/<str:pk>/", v(workflows_edit_view); name = "workflows_edit"),
@@ -943,4 +1181,8 @@ cms_workflow_admin_urls(v) = Any[
     Juango.path("workflows/tasks/edit/<str:pk>/", v(workflows_edit_task_view); name = "workflows_edit_task"),
     Juango.path("workflows/tasks/disable/<str:pk>/", v(workflows_disable_task_view); name = "workflows_disable_task"),
     Juango.path("workflows/tasks/enable/<str:pk>/", v(workflows_enable_task_view); name = "workflows_enable_task"),
+    Juango.path("workflows/task_chooser/", v(task_chooser_view); name = "workflows_task_chooser"),
+    Juango.path("workflows/task_chooser/results/", v(task_chooser_results_view); name = "workflows_task_chooser_results"),
+    Juango.path("workflows/task_chooser/create/", v(task_chooser_create_view); name = "workflows_task_chooser_create"),
+    Juango.path("workflows/task_chooser/<int:task_id>/", v(task_chosen_view); name = "workflows_task_chosen"),
 ]

@@ -1,0 +1,4 @@
+<form class="task-search" action="{{ results_url }}" method="get" novalidate role="search">
+  <ul class="fields"><li><label for="id_q">Search term</label> <input type="text" name="q" id="id_q" value="{{ query_string }}" placeholder="Search…"></li>
+  {% if search_form.task_type_choices %}<li><label for="id_task_type">Task type</label> <select name="task_type" id="id_task_type"><option value="">All types</option>{% for c in search_form.task_type_choices %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></li>{% endif %}</ul>
+</form>

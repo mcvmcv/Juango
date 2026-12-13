@@ -309,7 +309,9 @@ function cms_ready()
     register_users_admin!()                           # (admin/users.jl: the Users and Groups menu items, permissions and group permission panels)
     any(f -> f === reports_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(reports_menu_item, "register_admin_menu_item"; order = 9000)
     any(f -> f === snippets_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(snippets_menu_item, "register_admin_menu_item"; order = 500)
-    any(f -> f === workflows_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(workflows_menu_item, "register_admin_menu_item"; order = 8000)  # (admin/workflows.jl)
+    for (f, order) in ((workflows_menu_item, 100), (workflow_tasks_menu_item, 150))   # (admin/workflows.jl: under Settings, as Wagtail's)
+        any(g -> g === f, get_hooks("register_settings_menu_item")) || register_hook!(f, "register_settings_menu_item"; order = order)
+    end
     Juango.register_command!("publish_scheduled"; help = "Publish and unpublish the pages scheduled to go live or expire",
                              arguments = [Juango.arg("--dryrun"; action = :store_true, help = "Show what would be done, without doing it")]) do opts
         publish_scheduled(; dryrun = opts.dryrun, io = Juango.cmd_stdout())

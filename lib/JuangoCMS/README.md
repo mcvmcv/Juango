@@ -285,12 +285,14 @@ In the editor:
 - The side panel shows the lock and the workflow's progress, with `cmsadmin:workflow_history` and `:workflow_history_detail`.
 - `cmsadmin:workflow_preview` shows a task's revision to its reviewers.
 - The dashboard has "Awaiting your review" and "Your pages and snippets in a workflow".
-- The sidebar's Workflows menu (`cmsadmin:workflows_index`, `:workflows_task_index`) lists, creates, edits, disables and
-  enables workflows (their tasks, pages and snippet models) and tasks (of every task model). Its permissions are the
-  models' (`add_workflow`, `change_cmstask`, ...).
-- Reports > Workflows and Workflow tasks list the states the user may see.
-
-Not yet: filters and exports on the workflow reports, the task chooser modal, and user notification preferences.
+- The Settings menu's "Workflows" and "Workflow tasks" (`cmsadmin:workflows_index`, `:workflows_task_index`, as Wagtail's)
+  list, create, edit, disable and enable workflows (their tasks, pages and snippet models) and tasks (of every task
+  model). Its permissions are the models' (`add_workflow`, `change_cmstask`, ...). The task chooser (Wagtail's modal:
+  `cmsadmin:workflows_task_chooser`, `_results`, `_create` with `?create_model=app.Model`, and `workflows_task_chosen`)
+  searches the active tasks by name and type, 10 a page, and creates one of a chosen type, answering with JSON steps.
+- Reports > Workflows and Workflow tasks list the states the user may see, filtered (`reviewable` "Awaiting my review",
+  `workflow`, `task`, `status`, `requested_by`, `created_at_after`/`_before`, `started_at_...`, `finished_at_...`, with
+  removable pills), with `_results` views for the listing alone, and download as CSV or XLSX (`?export=csv`).
 
 ## Comments
 

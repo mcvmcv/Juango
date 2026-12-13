@@ -1,0 +1,5 @@
+{% if task_types|length > 1 %}<a href="{{ create_url }}" class="choose-different-task-type">Choose a different task type</a>{% endif %}
+<form class="task-create" action="{{ add_url }}" enctype="multipart/form-data" method="post" novalidate>{% csrf_token %}
+  {{ create_form_html }}
+  <button type="submit" class="button button-longrunning"><em>Create</em></button>
+</form>
