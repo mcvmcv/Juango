@@ -1,7 +1,7 @@
 # Django's validation tests (tests/validation), translated (#227).
 #
-# Juango's full_clean returns the errors (a Dict, empty when valid) where Django's raises ValidationError with
-# them, so Django's assertFailsValidation(clean, fields) is `dva_fails(obj) == fields`.
+# Juango's full_clean raises ValidationError as Django's; these tests read the same errors from model_errors (a
+# Dict, empty when valid), so Django's assertFailsValidation(clean, fields) is `dva_fails(obj) == fields`.
 #
 # Not translated: GetUniqueCheckTests (Model._get_unique_checks, an internal API), the "_adding" query-count
 # tests of PerformUniqueChecksTest (Django's ModelState), test_picklable
@@ -133,8 +133,8 @@ redirect_stdout(devnull) do
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 
-dva_fails(obj; kw...) = sort(string.(collect(keys(full_clean(obj; kw...)))))
-dva_msgs(obj, field; kw...) = get(full_clean(obj; kw...), field, String[])
+dva_fails(obj; kw...) = sort(string.(collect(keys(model_errors(obj; kw...)))))
+dva_msgs(obj, field; kw...) = get(model_errors(obj; kw...), field, String[])
 
 @testset "django validation: BaseModelValidationTests, TestModelsWithValidators, CustomMessagesTests" begin
   port_block() do
@@ -142,7 +142,7 @@ dva_msgs(obj, field; kw...) = get(full_clean(obj; kw...), field, String[])
     # test_missing_required_field_raises_error
     @test dva_fails(M(; f_with_custom_validator = 42)) == ["name", "number"]
     # test_with_correct_value_model_validates
-    @test isempty(full_clean(M(; number = 10, name = "Some Name")))
+    @test isempty(model_errors(M(; number = 10, name = "Some Name")))
     # test_custom_validate_method
     @test dva_fails(M(; number = 11)) == ["__all__", "name"]
     # test_wrong_FK_value_raises_error
@@ -152,16 +152,16 @@ dva_msgs(obj, field; kw...) = get(full_clean(obj; kw...), field, String[])
     @test dva_msgs(mtv, :ufm) == ["dva unique fields model instance with unique_charfield \"Some Name\" is not a valid choice."]
     # test_correct_FK_value_validates
     parent = create(M; number = 10, name = "Some Name")
-    @test isempty(full_clean(M(; number = 10, name = "Some Name", parent_id = parent.pk)))
+    @test isempty(model_errors(M(; number = 10, name = "Some Name", parent_id = parent.pk)))
     # test_limited_FK_raises_error
     parent = create(M; number = 11, name = "Other Name")
     @test dva_fails(M(; number = 10, name = "Some Name", parent_id = parent.pk)) == ["parent"]
     # test_FK_validates_using_base_manager
     author = create(DvaAuthor; name = "Randy", archived = true)
-    @test isempty(full_clean(DvaArticle(; title = "My Article", author = author)))
+    @test isempty(model_errors(DvaArticle(; title = "My Article", author = author)))
     # test_wrong_email_value_raises_error / test_correct_email_value_passes
     @test dva_fails(M(; number = 10, name = "Some Name", email = "not-an-email")) == ["email"]
-    @test isempty(full_clean(M(; number = 10, name = "Some Name", email = "valid@email.com")))
+    @test isempty(model_errors(M(; number = 10, name = "Some Name", email = "valid@email.com")))
     # test_wrong_url_value_raises_error
     @test dva_msgs(M(; number = 10, name = "Some Name", url = "not a url"), :url) == ["Enter a valid URL."]
     # test_text_greater_that_charfields_max_length_raises_errors / test_malformed_slug_raises_error
@@ -172,7 +172,7 @@ dva_msgs(obj, field; kw...) = get(full_clean(obj; kw...), field, String[])
     @test dva_fails(M(; f_with_custom_validator = 42); exclude = ex) == ["name"]
     @test ex == [:number]
     # TestModelsWithValidators
-    @test isempty(full_clean(M(; number = 10, name = "Some Name", f_with_custom_validator = 42, f_with_iterable_of_validators = 42)))
+    @test isempty(model_errors(M(; number = 10, name = "Some Name", f_with_custom_validator = 42, f_with_iterable_of_validators = 42)))
     m = M(; number = 10, name = "Some Name", f_with_custom_validator = 12, f_with_iterable_of_validators = 42)
     @test dva_fails(m) == ["f_with_custom_validator"]
     @test dva_msgs(m, :f_with_custom_validator) == ["This is not the answer to life, universe and everything!"]
@@ -212,28 +212,28 @@ end
     G = DvaGenericIPAddressTestModel
     # test_correct_generic_ip_passes
     for ip in ("1.2.3.4", " 1.2.3.4 ", "1.2.3.4\n", "2001::2")
-        @test isempty(full_clean(G(; generic_ip = ip)))
+        @test isempty(model_errors(G(; generic_ip = ip)))
     end
     # test_invalid_generic_ip_raises_error
     for ip in ("294.4.2.1", "1:2", 1)
         @test dva_fails(G(; generic_ip = ip)) == ["generic_ip"]
     end
     # test_correct_v4_ip_passes / test_invalid_v4_ip_raises_error
-    @test isempty(full_clean(G(; v4_ip = "1.2.3.4")))
+    @test isempty(model_errors(G(; v4_ip = "1.2.3.4")))
     @test dva_fails(G(; v4_ip = "294.4.2.1")) == ["v4_ip"] && dva_fails(G(; v4_ip = "2001::2")) == ["v4_ip"]
     # test_correct_v6_ip_passes / test_invalid_v6_ip_raises_error
-    @test isempty(full_clean(G(; v6_ip = "2001::2")))
+    @test isempty(model_errors(G(; v6_ip = "2001::2")))
     @test dva_fails(G(; v6_ip = "1.2.3.4")) == ["v6_ip"] && dva_fails(G(; v6_ip = "1:2")) == ["v6_ip"]
     # test_v6_uniqueness_detection: the same address written two ways
     save!(G(; generic_ip = "2001::1:0:0:0:0:2"))
     @test dva_fails(G(; generic_ip = "2001:0:1:2")) == ["generic_ip"]
     # test_v4_unpack_uniqueness_detection
     save!(G(; generic_ip = "::ffff:10.10.10.10"))
-    @test isempty(full_clean(G(; generic_ip = "10.10.10.10")))
+    @test isempty(model_errors(G(; generic_ip = "10.10.10.10")))
     save!(DvaGenericIPAddrUnpackUniqueTest(; generic_v4unpack_ip = "::ffff:18.52.18.52"))
     @test dva_fails(DvaGenericIPAddrUnpackUniqueTest(; generic_v4unpack_ip = "18.52.18.52")) == ["generic_v4unpack_ip"]
     # test_empty_generic_ip_passes
-    @test isempty(full_clean(G(; generic_ip = ""))) && isempty(full_clean(G(; generic_ip = nothing)))
+    @test isempty(model_errors(G(; generic_ip = ""))) && isempty(model_errors(G(; generic_ip = nothing)))
     # test_multiple_invalid_ip_raises_error
     g = G(; v6_ip = "1.2.3.4", v4_ip = "::ffff:10.10.10.10", generic_ip = "fsad")
     @test dva_msgs(g, :v6_ip) == ["Enter a valid IPv6 address."]
@@ -246,43 +246,43 @@ end
   port_block() do
     # test_unique_db_default
     create(DvaUniqueFieldsModel; unique_charfield = "foo", non_unique_field = 42)
-    @test full_clean(DvaUniqueFieldsModel(; unique_charfield = "bar", non_unique_field = 42)) ==
+    @test model_errors(DvaUniqueFieldsModel(; unique_charfield = "bar", non_unique_field = 42)) ==
           Dict(:unique_integerfield => ["Dva unique fields model with this Unique integerfield already exists."])
     # test_unique_db_default_expression: a non-constant db_default can't be checked before the INSERT makes it (the
     # database's constraint does), so the check is skipped: no query
     create(DvaUniqueDbDefaultExpressionModel)
-    errs, n = count_queries(() -> full_clean(DvaUniqueDbDefaultExpressionModel()))
+    errs, n = count_queries(() -> model_errors(DvaUniqueDbDefaultExpressionModel()))
     @test isempty(errs) && n == 0
     # test_unique_together_db_default_expression: a unique check with such a field is skipped entirely
     create(DvaUniqueTogetherDbDefaultExpressionModel; number = 1)
-    errs, n = count_queries(() -> full_clean(DvaUniqueTogetherDbDefaultExpressionModel(; number = 1)))
+    errs, n = count_queries(() -> model_errors(DvaUniqueTogetherDbDefaultExpressionModel(; number = 1)))
     @test isempty(errs) && n == 0
     # test_unique_for_date
     create(DvaPost; title = "Django 1.0 is released", slug = "Django 1.0", subtitle = "Finally", posted = Date(2008, 9, 3))
-    @test full_clean(DvaPost(; title = "Django 1.0 is released", posted = Date(2008, 9, 3))) ==
+    @test model_errors(DvaPost(; title = "Django 1.0 is released", posted = Date(2008, 9, 3))) ==
           Dict(:title => ["Title must be unique for Posted date."])
-    @test isempty(full_clean(DvaPost(; title = "Work on Django 1.1 begins", posted = Date(2008, 9, 3))))
-    @test isempty(full_clean(DvaPost(; title = "Django 1.0 is released", posted = Date(2008, 9, 4))))
-    @test full_clean(DvaPost(; slug = "Django 1.0", posted = Date(2008, 1, 1))) == Dict(:slug => ["Slug must be unique for Posted year."])
-    @test full_clean(DvaPost(; subtitle = "Finally", posted = Date(2008, 9, 30))) ==
+    @test isempty(model_errors(DvaPost(; title = "Work on Django 1.1 begins", posted = Date(2008, 9, 3))))
+    @test isempty(model_errors(DvaPost(; title = "Django 1.0 is released", posted = Date(2008, 9, 4))))
+    @test model_errors(DvaPost(; slug = "Django 1.0", posted = Date(2008, 1, 1))) == Dict(:slug => ["Slug must be unique for Posted year."])
+    @test model_errors(DvaPost(; subtitle = "Finally", posted = Date(2008, 9, 30))) ==
           Dict(:subtitle => ["Subtitle must be unique for Posted month."])
-    @test full_clean(DvaPost(; title = "Django 1.0 is released")) == Dict(:posted => ["This field cannot be null."])
+    @test model_errors(DvaPost(; title = "Django 1.0 is released")) == Dict(:posted => ["This field cannot be null."])
     # test_unique_for_date_with_nullable_date
     create(DvaFlexibleDatePost; title = "Django 1.0 is released", slug = "Django 1.0", subtitle = "Finally", posted = Date(2008, 9, 3))
-    @test isempty(full_clean(DvaFlexibleDatePost(; title = "Django 1.0 is released")))
-    @test isempty(full_clean(DvaFlexibleDatePost(; slug = "Django 1.0")))
-    @test isempty(full_clean(DvaFlexibleDatePost(; subtitle = "Finally")))
+    @test isempty(model_errors(DvaFlexibleDatePost(; title = "Django 1.0 is released")))
+    @test isempty(model_errors(DvaFlexibleDatePost(; slug = "Django 1.0")))
+    @test isempty(model_errors(DvaFlexibleDatePost(; subtitle = "Finally")))
     # test_unique_errors
     create(DvaUniqueErrorsModel; name = "Some Name", no = 10)
-    @test full_clean(DvaUniqueErrorsModel(; name = "Some Name", no = 11)) == Dict(:name => ["Custom unique name message."])
-    @test full_clean(DvaUniqueErrorsModel(; name = "Some Other Name", no = 10)) == Dict(:no => ["Custom unique number message."])
+    @test model_errors(DvaUniqueErrorsModel(; name = "Some Name", no = 11)) == Dict(:name => ["Custom unique name message."])
+    @test model_errors(DvaUniqueErrorsModel(; name = "Some Other Name", no = 10)) == Dict(:no => ["Custom unique number message."])
     # (a primary key given by hand is unique too)
     create(DvaCustomPKModel; my_pk_field = "a")
     @test dva_fails(DvaCustomPKModel(; my_pk_field = "a")) == ["my_pk_field"]
     # unique_together
     create(DvaUniqueTogetherModel; cfield = "c", ifield = 1, efield = "a@b.cd")
     @test dva_fails(DvaUniqueTogetherModel(; cfield = "c", ifield = 1, efield = "x@y.zz")) == ["__all__"]
-    @test isempty(full_clean(DvaUniqueTogetherModel(; cfield = "d", ifield = 1, efield = "x@y.zz")))
+    @test isempty(model_errors(DvaUniqueTogetherModel(; cfield = "d", ifield = 1, efield = "x@y.zz")))
   end
 end
 
@@ -290,23 +290,23 @@ end
   port_block() do
     # test_full_clean_with_check_constraints (and on the child model) / ..._disabled
     for P in (DvaProduct, DvaChildProduct)
-        @test full_clean(P(; price = 10, discounted_price = 15)) ==
+        @test model_errors(P(; price = 10, discounted_price = 15)) ==
               Dict(:__all__ => ["Constraint “price_gt_discounted_price_validation” is violated."])
     end
-    @test isempty(full_clean(DvaProduct(; price = 10, discounted_price = 15); validate_constraints = false))
+    @test isempty(model_errors(DvaProduct(; price = 10, discounted_price = 15); validate_constraints = false))
     # test_full_clean_with_unique_constraints (and on the child model) / ..._disabled
     create(DvaUniqueConstraintProduct; name = "product", color = "yellow", rank = 1)
     for P in (DvaUniqueConstraintProduct, DvaChildUniqueConstraintProduct)
-        @test full_clean(P(; name = "product", color = "yellow", rank = 1)) ==
+        @test model_errors(P(; name = "product", color = "yellow", rank = 1)) ==
               Dict(:__all__ => ["Dva unique constraint product with this Name and Color already exists."],
                    :rank => ["Dva unique constraint product with this Rank already exists."])   # (the verbose name of DvaUniqueConstraintProduct)
     end
-    @test isempty(full_clean(DvaUniqueConstraintProduct(; name = "product", color = "yellow", rank = 1); validate_constraints = false))
+    @test isempty(model_errors(DvaUniqueConstraintProduct(; name = "product", color = "yellow", rank = 1); validate_constraints = false))
     # test_full_clean_with_partial_unique_constraints / ..._disabled
     create(DvaUniqueConstraintConditionProduct; name = "product")
-    @test full_clean(DvaUniqueConstraintConditionProduct(; name = "product")) ==
+    @test model_errors(DvaUniqueConstraintConditionProduct(; name = "product")) ==
           Dict(:__all__ => ["Constraint “name_without_color_uniq_validation” is violated."])
-    @test isempty(full_clean(DvaUniqueConstraintConditionProduct(; name = "product"); validate_constraints = false))
+    @test isempty(model_errors(DvaUniqueConstraintConditionProduct(; name = "product"); validate_constraints = false))
   end
 end
 

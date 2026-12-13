@@ -66,10 +66,10 @@
 
     # validation
     bad = Article(title = "x"^60, author = ann, status = "z")
-    errs = full_clean(bad)
+    errs = model_errors(bad)
     @test haskey(errs, :title) && haskey(errs, :status)
-    @test haskey(full_clean(Author(name = "Ann")), :name)              # unique
-    @test haskey(full_clean(Author(name = "Zed", email = "nope")), :email)
+    @test haskey(model_errors(Author(name = "Ann")), :name)              # unique
+    @test haskey(model_errors(Author(name = "Zed", email = "nope")), :email)
     @test_throws ArgumentError Article(nosuchfield = 1)
 
     # on_delete behaviours
@@ -902,7 +902,7 @@ end
     clash = Reservation(room = 2, during = ValueRange(Date(2025, 1, 3), Date(2025, 1, 4)))
     if pg
         @test_throws IntegrityError save!(clash)
-        @test full_clean(clash)[:__all__] == ["Constraint “reservation_no_overlap” is violated."]
+        @test model_errors(clash)[:__all__] == ["Constraint “reservation_no_overlap” is violated."]
         @test !isempty(Juango.Migrations.forwards(Juango.Migrations.HStoreExtension(), Juango.backend(), nothing, nothing, []))
         Juango.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
         Juango.execute("CREATE EXTENSION IF NOT EXISTS unaccent")
@@ -1462,12 +1462,12 @@ end
     @test get(Ledger; label = "a").amount == dec"20.00"
 
     # validation (Django's DecimalValidator)
-    @test isempty(full_clean(Ledger(label = "ok", amount = dec"123456.78")))
-    @test full_clean(Ledger(label = "x", amount = dec"1234567.8"))[:amount] == ["Ensure that there are no more than 6 digits before the decimal point."]
-    @test full_clean(Ledger(label = "x", amount = dec"1.234"))[:amount] == ["Ensure that there are no more than 2 decimal places."]
-    @test full_clean(Ledger(label = "x", amount = dec"123456789"))[:amount] == ["Ensure that there are no more than 8 digits in total."]
+    @test isempty(model_errors(Ledger(label = "ok", amount = dec"123456.78")))
+    @test model_errors(Ledger(label = "x", amount = dec"1234567.8"))[:amount] == ["Ensure that there are no more than 6 digits before the decimal point."]
+    @test model_errors(Ledger(label = "x", amount = dec"1.234"))[:amount] == ["Ensure that there are no more than 2 decimal places."]
+    @test model_errors(Ledger(label = "x", amount = dec"123456789"))[:amount] == ["Ensure that there are no more than 8 digits in total."]
     with_language("de") do
-        @test full_clean(Ledger(label = "x", amount = dec"1.234"))[:amount] == ["Bitte geben Sie nicht mehr als 2 Dezimalstellen ein."]
+        @test model_errors(Ledger(label = "x", amount = dec"1.234"))[:amount] == ["Bitte geben Sie nicht mehr als 2 Dezimalstellen ein."]
     end
 
     # forms
@@ -1554,14 +1554,14 @@ end
     t = create(Tally; small = -32768, big = typemax(Int64), count = 2147483647, tiny = 32767, huge = typemax(Int64))
     refresh!(t)
     @test t.big == typemax(Int64) && t.small == -32768 && t.count == 2147483647
-    @test isempty(full_clean(Tally(small = 5, count = 0)))
-    errs = full_clean(Tally(small = 40000, count = -1, tiny = 32768, huge = -5))
+    @test isempty(model_errors(Tally(small = 5, count = 0)))
+    errs = model_errors(Tally(small = 40000, count = -1, tiny = 32768, huge = -5))
     @test errs[:small] == ["Ensure this value is less than or equal to 32767."]
     @test errs[:count] == ["Ensure this value is greater than or equal to 0."] && haskey(errs, :tiny) && haskey(errs, :huge)
-    @test full_clean(Article(title = "x", author = create(Author; name = "Range author"), views = 2^31))[:views] ==
+    @test model_errors(Article(title = "x", author = create(Author; name = "Range author"), views = 2^31))[:views] ==
           ["Ensure this value is less than or equal to 2147483647."]
     with_language("de") do
-        @test full_clean(Tally(count = -1))[:count] == ["Dieser Wert muss größer oder gleich 0 sein."]
+        @test model_errors(Tally(count = -1))[:count] == ["Dieser Wert muss größer oder gleich 0 sein."]
     end
     # the database refuses negative values in positive fields too (CHECK, or UNSIGNED on MySQL)
     @test_throws Exception Juango.execute("INSERT INTO " * Juango.qname(Juango.modelmeta(Tally).table) * " (" *
@@ -1586,11 +1586,11 @@ end
     @test d.blob == bytes && d.blob isa Vector{UInt8}
     @test get(Device; ip = "192.168.0.7").name == "r2" && get(Device; ip = "2001:db8::0:1").name == "r1"
     @test get(Device; name = "r2").ip6 === nothing && get(Device; name = "r2").blob === nothing
-    @test full_clean(Device(name = "x", ip = "nope"))[:ip] == ["Enter a valid IPv4 or IPv6 address."]
-    @test full_clean(Device(name = "x", ip6 = "1.2.3.4"))[:ip6] == ["Enter a valid IPv6 address."]
+    @test model_errors(Device(name = "x", ip = "nope"))[:ip] == ["Enter a valid IPv4 or IPv6 address."]
+    @test model_errors(Device(name = "x", ip6 = "1.2.3.4"))[:ip6] == ["Enter a valid IPv6 address."]
     @test Juango.validate_field(Juango.getfield_meta(Device, :blob), zeros(UInt8, 17)) == ["Ensure this value has at most 16 bytes (it has 17)."]
     @test Juango.clean_ip("1.2.3") == ("Enter a valid IPv4 or IPv6 address.",) && Juango.clean_ip("01.2.3.4") isa Tuple
-    @test isempty(full_clean(Device(name = "x", ip = "::1")))
+    @test isempty(model_errors(Device(name = "x", ip = "::1")))
 
     # forms: the binary field isn't editable; file paths are a select of the matching files
     f = ModelForm(Device)
@@ -1667,12 +1667,12 @@ end
     end
     @test render(Template("{{ c.get_phase_display }} / {{ c.get_priority_display }}"), Dict("c" => c)) == "In review / High!"
 
-    @test isempty(full_clean(c))
+    @test isempty(model_errors(c))
     c.medium = "tape"; c.shelf = "z"
-    errs = full_clean(c)
+    errs = model_errors(c)
     @test haskey(errs, :medium) && haskey(errs, :shelf)
     push!(SHELVES, "z")                                                # callable choices are read each time
-    @test !haskey(full_clean(c), :shelf)
+    @test !haskey(model_errors(c), :shelf)
 
     html = Juango.widget_html(ModelForm(Chapter; fields = [:medium])[:medium])
     @test occursin("<optgroup label=\"Audio\"><option value=\"vinyl\">Vinyl</option><option value=\"cd\">CD</option></optgroup>", html)
@@ -1776,7 +1776,7 @@ end
           ["Title must be unique for Day year."]
     @test isempty(validate_unique(b1))                                  # itself doesn't count
     @test isempty(validate_unique(same_day; exclude = [:slug]))
-    @test full_clean(same_day)[:slug] == ["Slug must be unique for Pub date date."] && isempty(full_clean(same_day; validate_unique = false))
+    @test model_errors(same_day)[:slug] == ["Slug must be unique for Pub date date."] && isempty(model_errors(same_day; validate_unique = false))
     bad = Bulletin(slug = "neg", pub_date = DateTime(2026, 6, 1), title = "Neg", day = Date(2026, 6, 1), score = -1)
     @test validate_constraints(bad) == Dict(:__all__ => ["Constraint “bulletin_score_positive” is violated."])
     @test isempty(validate_constraints(bad; exclude = [:score])) && isempty(clean_fields(bad))
@@ -1856,11 +1856,15 @@ Juango.tattr!(b::EcBlock, ::Val{:well}, v) = (b.position = (findfirst(v[1], EC_R
     try
         # #105: Juango.clean in full_clean and ModelForms
         b = EcBlock(first = 5, last = 1, container = "box")
-        @test full_clean(b)[:__all__] == ["The first number comes after the last."]
-        @test haskey(full_clean(EcBlock(first = 5, last = 1)), :__all__)          # runs with field errors too
+        @test model_errors(b)[:__all__] == ["The first number comes after the last."]
+        @test haskey(model_errors(EcBlock(first = 5, last = 1)), :__all__)          # runs with field errors too
         create(EcBlock; first = 1, last = 10, container = "box")
-        @test full_clean(EcBlock(first = 5, last = 20, container = "box"))[:last] == ["The numbers overlap another block."]
-        @test isempty(full_clean(EcBlock(first = 11, last = 20, container = "box")))
+        @test model_errors(EcBlock(first = 5, last = 20, container = "box"))[:last] == ["The numbers overlap another block."]
+        @test isempty(model_errors(EcBlock(first = 11, last = 20, container = "box")))
+        # full_clean raises them, as Django's (#426), and returns nothing for a valid object
+        err = try full_clean(EcBlock(first = 5, last = 20, container = "box")); nothing catch e; e end
+        @test err isa ValidationError && err.errors[:last] == ["The numbers overlap another block."]
+        @test full_clean(EcBlock(first = 11, last = 20, container = "box")) === nothing
         F = ModelForm(EcBlock; fields = [:first, :last, :container], data = Dict("first" => "30", "last" => "25", "container" => "x"))
         @test !is_valid(F) && F.errors[:__all__] == ["The first number comes after the last."]
         F = ModelForm(EcBlock; fields = [:first, :last, :container], data = Dict("first" => "5", "last" => "25", "container" => "x"))
@@ -1940,7 +1944,7 @@ Juango.tattr!(b::EcBlock, ::Val{:well}, v) = (b.position = (findfirst(v[1], EC_R
         @test count(filter(EcBlock, xor(Q(first = 1), Q(last = 2), Q(container = "box")))) == 1   # odd count
         @test count(exclude(EcBlock, Q(container = "box") ⊻ Q(first = 3))) == 0
         @test count(filter(EcBlock, !(Q(container = "box") ⊻ Q(first = 3)))) == 0
-        @test haskey(full_clean(EcBlock(first = 7, last = 8, container = "a", material = "b")), :__all__)
+        @test haskey(model_errors(EcBlock(first = 7, last = 8, container = "a", material = "b")), :__all__)
         @test isempty(Juango.validate_constraints(EcBlock(first = 7, last = 8, material = "b")))
         @test_throws IntegrityError create(EcBlock; first = 9, last = 10)                         # neither: the CHECK
         @test_throws IntegrityError create(EcBlock; first = 9, last = 10, container = "a", material = "b")

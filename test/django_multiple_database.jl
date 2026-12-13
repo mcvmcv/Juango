@@ -189,7 +189,7 @@ dmd_titles(qs) = collect(values_list(qs, :title; flat = true))
     # test_foreign_key_validation: the key's row is looked for on the object's database
     mickey = using_db(() -> create(P; name = "Mickey"), "other")
     pluto = using_db(() -> create(DmdPet; name = "Pluto", owner = mickey), "other")
-    @test isempty(full_clean(pluto))
+    @test isempty(model_errors(pluto))
     # test_ordering: get_next_by_* stays on the object's database
     create(B; title = "Pro Django", published = Date(2008, 12, 16))
     dive = using_db(() -> create(B; title = "Dive into Python", published = Date(2009, 5, 4)), "other")

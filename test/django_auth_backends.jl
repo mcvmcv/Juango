@@ -250,7 +250,7 @@ end
 
         # AbstractBaseUserTests, AbstractUserTestCase
         nu = User(username = "dab_iamtheΩ", email = "foo@BAR.com")                           # test_clean_normalize_username
-        full_clean(nu)
+        model_errors(nu)
         @test nu.username == "dab_iamtheΩ" && nu.email == "foo@bar.com"                        # (and test_user_clean_normalize_email)
         @test Juango.normalize_username(1) == 1                                                   # (only strings)
         @test u.last_login === nothing                                                           # test_last_login_default

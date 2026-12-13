@@ -12,7 +12,7 @@ import Juango: @model, AbstractUser, Admin, App, CharField, CommandError, CsrfFa
                Http404, HttpResponse, INT_KINDS, JsonResponse, NO_DEFAULT, OneToOneField, PermissionDenied, Q, QueryDict, QuerySet,
                Request, STRING_KINDS, USER_MODEL, ValidationError, all_fields, arg, atomic, attname, authenticate, base_objects,
                build_absolute_uri, cache_get, cache_set, check_csrf, client_ip, cmd_stdout, concrete_fields, concrete_model, create,
-               csrf_exempt, delete, distinct, escape_html, exclude, exists, extra, fetch, field_data, findfield, full_clean,
+               csrf_exempt, delete, distinct, escape_html, exclude, exists, extra, fetch, field_data, findfield, full_clean, model_errors,
                get_csrf_token, get_user_model, getheader, getlist, has_perm, header, include_urls, is_authenticated, is_installed,
                is_valid, lookup, model_of, modelmeta, ms, natural_pk, num, objects, order_by, page, patch, patch_vary!, path, pk_kind,
                pk_value, post, prefix, put, query_param, raw, register_command!, related_model, render, request, require_app,

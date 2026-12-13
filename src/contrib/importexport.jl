@@ -332,7 +332,7 @@ function import_row(r::ModelResource, cols, row, number, delcol)
         return RowResult(number, :skip, string(obj), diff, errors)
     end
     r.before_save === nothing || r.before_save(obj, vals)
-    for (k, msgs) in full_clean(obj; exclude = [n for n in keys(vals) if n !== :id && resource_field(r, n).kind === :m2m])
+    for (k, msgs) in model_errors(obj; exclude = [n for n in keys(vals) if n !== :id && resource_field(r, n).kind === :m2m])
         errors[string(k)] = msgs
     end
     isempty(errors) || return RowResult(number, :invalid, new ? "" : string(obj), diff, errors)

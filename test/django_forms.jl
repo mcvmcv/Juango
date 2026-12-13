@@ -2167,7 +2167,7 @@ unknown_fields(f) = try f(); "" catch e; e isa Juango.LookupError ? e.msg : reth
     form = ModelForm(MfPrice; data = Dict("price" => "6.00"), exclude = (:quantity,))
     @test is_valid(form)
     price = save!(form; commit = false)
-    @test get(full_clean(price), :quantity, String[]) == ["This field cannot be null."]
+    @test get(model_errors(price), :quantity, String[]) == ["This field cannot be null."]
     form = ModelForm(MfPrice; data = Dict("price" => "6.00"), fields = (:price,))
     @test is_valid(form)
     # (Django's form.instance is made by is_valid; Juango's by save!(form; commit = false))

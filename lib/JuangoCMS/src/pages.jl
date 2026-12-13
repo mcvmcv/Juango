@@ -313,7 +313,7 @@ the slug unique among its siblings) for a live page, or the title and slug only 
 """
 function clean_page(@nospecialize(page::Model); full::Bool = page.live === true)
     set_core_field_defaults!(page)
-    errs = full ? full_clean(page) : Dict{Symbol,Vector{String}}()
+    errs = full ? model_errors(page) : Dict{Symbol,Vector{String}}()
     if !full
         isempty(something(page.title, "")) && (errs[:title] = ["This field cannot be blank."])
     end

@@ -896,9 +896,7 @@ function wf_pre_save(sender; instance = nothing, raw = false, kw...)
     if any(L -> L === CMSTask || L === TaskState, Juango.lineage(T))
         instance.content_type_id === nothing && (instance.content_type = get_for_model(T))
     elseif T === WorkflowState
-        # (Wagtail's WorkflowState.save: full_clean, which raises; Juango's returns the errors)
-        errs = full_clean(instance)
-        isempty(errs) || throw(ValidationError(errs))
+        full_clean(instance)          # (Wagtail's WorkflowState.save)
     end
     nothing
 end

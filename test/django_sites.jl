@@ -94,8 +94,8 @@ Juango.manager(::Type{DsfCustomArticle}, ::Val{:on_site}) = CurrentSiteManager(D
             end
             # test_domain_name_with_whitespaces
             for d in ("test test", "test\ttest", "test\ntest")
-                @test get(full_clean(Site(; name = "test name", domain = d); validate_unique = false), :domain, String[]) ==
-                      ["The domain name cannot contain any spaces or tabs."]          # (Juango's full_clean returns the errors)
+                @test get(model_errors(Site(; name = "test name", domain = d); validate_unique = false), :domain, String[]) ==
+                      ["The domain name cannot contain any spaces or tabs."]          # (model_errors: full_clean's errors without raising)
             end
             # test_clear_site_cache / test_clear_site_cache_domain (what the cache gives, not its contents)
             reset()

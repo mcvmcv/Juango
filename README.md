@@ -212,7 +212,8 @@ union(filter(Post; featured = true), filter(Post; views__gt = 1000))     # inter
 #### Validation and neighbours
 
 ```julia
-errors = full_clean(post)                     # Dict(:field => messages, :__all__ => row-wide messages); empty when valid
+full_clean(post)                              # raises ValidationError (e.errors: field => messages) if invalid, as Django's
+errors = model_errors(post)                   # the same errors as a Dict, without raising; empty when valid
 clean_fields(post); validate_unique(post); validate_constraints(post; exclude = [:slug])
 full_clean(post; validate_unique = false)
 
@@ -225,7 +226,7 @@ get_next_by(post, :created)                   # also get_previous_by, with filte
 post.get_next_by_created                      # Django's get_next_by_FOO, for non-null date fields
 ```
 
-- **`full_clean`** runs `clean_fields` (each field on its own), then the model's own `Juango.clean`, then `validate_unique` (`unique`, `unique_together`, `unique_for_*`), then `validate_constraints` (`Meta(constraints = ...)`). It skips fields that already have errors, as Django does.
+- **`full_clean`** raises a `ValidationError` with every error, as Django's (`model_errors` returns them instead). It runs `clean_fields` (each field on its own), then the model's own `Juango.clean`, then `validate_unique` (`unique`, `unique_together`, `unique_for_*`), then `validate_constraints` (`Meta(constraints = ...)`). It skips fields that already have errors, as Django does.
 - **`Juango.clean(obj)`** is Django's `Model.clean`, for rules across fields or rows. Throw `ValidationError("message")` for the whole object or `ValidationError(Dict(:field => ["message"]))` for fields. ModelForms call it too (on the instance with the form's data applied), so the admin and the generic edit views apply it. A form's own `clean` function may throw `ValidationError` as well.
 
   ```julia

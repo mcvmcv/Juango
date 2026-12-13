@@ -91,9 +91,9 @@ dpa_ids(qs) = sort([o.id for o in qs])
         n = create(DpaNullableIntegerArrayModel; field_nested = [[nothing, nothing], [nothing, nothing]])   # test_nested_nullable_base_field
         @test get(DpaNullableIntegerArrayModel; id = n.id).field_nested == [[nothing, nothing], [nothing, nothing]]
         # TestValidation.test_with_size
-        @test get(full_clean(DpaWithSizeArrayModel(; field = [1, 2, 3, 4])), :field, String[]) ==
+        @test get(model_errors(DpaWithSizeArrayModel(; field = [1, 2, 3, 4])), :field, String[]) ==
               ["List contains 4 items, it should contain no more than 3."]
-        @test isempty(full_clean(DpaWithSizeArrayModel(; field = [1, 2, 3])))
+        @test isempty(model_errors(DpaWithSizeArrayModel(; field = [1, 2, 3])))
     end
 end
 

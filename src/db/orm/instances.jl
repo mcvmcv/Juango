@@ -923,12 +923,26 @@ Base.@nospecializeinfer function model_clean_errors(@nospecialize(obj::Model))
 end
 
 """
-    full_clean(obj; exclude=Symbol[]) -> Dict{Symbol,Vector{String}}
+    full_clean(obj; exclude = Symbol[], validate_unique = true, validate_constraints = true) -> nothing
 
-Validate an instance against its field definitions (required, max_length,
-choices, email/slug/url format, custom validators, uniqueness). Empty dict = valid.
+Validate an instance as Django's `Model.full_clean()`: each field (required, max_length, choices, email/slug/url
+format, custom validators), then the model's `clean`, then uniqueness and constraints. Raises a `ValidationError`
+holding every error (`e.errors`, field => messages) if anything fails; returns `nothing` when the object is valid.
+`model_errors` gives the same errors as a dict without raising.
 """
 Base.@nospecializeinfer function full_clean(@nospecialize(obj::Model); exclude = Symbol[], validate_unique::Bool = true, validate_constraints::Bool = true)
+    errors = model_errors(obj; exclude = exclude, validate_unique = validate_unique, validate_constraints = validate_constraints)
+    isempty(errors) || throw(ValidationError(errors))
+    nothing
+end
+
+"""
+    model_errors(obj; exclude = Symbol[], validate_unique = true, validate_constraints = true) -> Dict{Symbol,Vector{String}}
+
+The errors `full_clean` would raise, as a dict of field => messages (`:__all__` for the model's own), without
+raising. An empty dict means the object is valid.
+"""
+Base.@nospecializeinfer function model_errors(@nospecialize(obj::Model); exclude = Symbol[], validate_unique::Bool = true, validate_constraints::Bool = true)
     T = typeof(obj)
     errors = clean_fields(obj; exclude = exclude)
     merge_errors!(errors, model_clean_errors(obj))

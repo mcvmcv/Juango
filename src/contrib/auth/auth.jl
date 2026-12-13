@@ -202,7 +202,7 @@ function create_user(username::AbstractString, email = nothing, password = nothi
     username = normalize_username(username)
     u = T(; uf => username, (uf === :username ? () : (:username => username,))..., kw...)
     password === nothing ? set_unusable_password!(u) : set_password!(u, password)
-    errs = full_clean(u)
+    errs = model_errors(u)
     isempty(errs) || throw(ArgumentError("invalid user: $(errs)"))
     save!(u)
 end

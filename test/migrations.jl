@@ -660,7 +660,7 @@ end
         functional && @test_throws IntegrityError create(CnBooking; room = "D", start = d(1), stop = d(2), code = "AB1")
 
         # full_clean reports them before saving
-        allerrs(o) = get(full_clean(o), :__all__, String[])
+        allerrs(o) = get(model_errors(o), :__all__, String[])
         @test isempty(allerrs(CnBooking(; room = "E", start = d(1), stop = d(1))))
         @test allerrs(CnBooking(; room = "E", start = d(2), stop = d(1))) == ["Constraint “cn_stop_after_start” is violated."]
         @test allerrs(CnBooking(; room = "x2", start = d(1), stop = d(1))) == ["Bad room."]
@@ -669,7 +669,7 @@ end
         @test isempty(allerrs(b1))                                                   # itself doesn't clash
         @test allerrs(CnBooking(; room = "F", start = d(1), stop = d(2), code = "aB1")) == ["Constraint “cn_code_ci” is violated."]
         @test isempty(allerrs(CnBooking(; room = "F", start = d(1), stop = d(2))))   # code "" is outside the condition
-        @test !haskey(full_clean(CnBooking(; room = "E", start = d(2), stop = d(1)); exclude = [:stop]), :__all__)
+        @test !haskey(model_errors(CnBooking(; room = "E", start = d(2), stop = d(1)); exclude = [:stop]), :__all__)
 
         # model forms too
         mf = ModelForm(CnBooking; data = Dict("room" => "A", "start" => "2024-05-01", "stop" => "2024-05-04", "code" => "q1"))
@@ -746,7 +746,7 @@ end
 
         o = GfItem(; price = 2.5, qty = 4)
         @test o.label === DB_DEFAULT && o.total === nothing
-        @test !haskey(full_clean(o), :label)
+        @test !haskey(model_errors(o), :label)
         save!(o)
         @test o.total == 10.0 && o.label == "none" && o.shout == "NONE" && o.stamp !== nothing
         o.qty = 2; o.label = "big"; save!(o)

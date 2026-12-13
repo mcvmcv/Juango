@@ -7222,12 +7222,12 @@ end
                         (DmfPositiveIntegerModel, 0, 2147483647), (DmfPositiveBigIntegerModel, 0, typemax(Int64)))
         # the documented range saves and loads as it was
         for v in (lo, hi)
-            o = M(value = v); @test isempty(full_clean(o)); save!(o)
+            o = M(value = v); @test isempty(model_errors(o)); save!(o)
             q = filter(M; value = v); @test count(q) == 1 && first(q).value == v && first(q).value isa Int
         end
         # one past either end is refused by validation
-        lo == typemin(Int64) || @test !isempty(full_clean(M(value = lo - 1)))
-        hi == typemax(Int64) || @test !isempty(full_clean(M(value = hi + 1)))
+        lo == typemin(Int64) || @test !isempty(model_errors(M(value = lo - 1)))
+        hi == typemax(Int64) || @test !isempty(model_errors(M(value = hi + 1)))
         # a value out of the column's range matches nothing, without a query (no database error)
         if lo != typemin(Int64) && hi != typemax(Int64)
             r, n = nq(() -> tr(() -> get(M; value = lo - 1))); @test r isa Juango.DoesNotExist && n == 0
@@ -7412,7 +7412,7 @@ end
     dm = save!(DmfDataModel(data = bin)); dm = get(DmfDataModel; pk = dm.pk); @test Vector{UInt8}(dm.data) == bin && Vector{UInt8}(dm.short_data) == [0x08]
     save!(dm); @test Vector{UInt8}(get(DmfDataModel; pk = dm.pk).data) == bin
     create(DmfDataModel; data = UInt8[0xef, 0xbb, 0xbf]); @test [x.pk for x in filter(DmfDataModel; data = bin)] == [dm.pk]
-    @test !isempty(full_clean(DmfDataModel(short_data = repeat(bin, 4))))
+    @test !isempty(model_errors(DmfDataModel(short_data = repeat(bin, 4))))
     # IP addresses: NULL, blank as NULL, normalised, whitespace stripped, a bad one refused
     create(DmfGenericIPAddressAny); @test get(objects(DmfGenericIPAddressAny)).ip === nothing
     delete!(objects(DmfGenericIPAddressAny))
@@ -7935,7 +7935,7 @@ end
     # the database enforces it; model validation reports it as a unique field would (code "unique")
     p1 = create(DconUniqueConstraintProduct; name = "p1", color = "red"); create(DconUniqueConstraintProduct; name = "p2")
     @test tr(() -> create(DconUniqueConstraintProduct; name = "p1", color = "red")) isa Juango.IntegrityError
-    errs = full_clean(DconUniqueConstraintProduct(name = "p1", color = "red"))
+    errs = model_errors(DconUniqueConstraintProduct(name = "p1", color = "red"))
     @test errs[:__all__] == ["Unique constraint product with this Name and Color already exists."]
     nc = Juango.model_constraints(DconUniqueConstraintProduct)[1]
     e = tr(() -> Juango.validate(nc, DconUniqueConstraintProduct, DconUniqueConstraintProduct(name = "p1", color = "red")))

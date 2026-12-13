@@ -884,11 +884,11 @@ end
         create(S; hostname = "test.com", is_default_site = true, root_page = get(objects(Page); id = 2))   # test_change_default_site
         @test exists(filter(objects(S); is_default_site = true))
         # test_there_can_only_be_one
-        errs = full_clean(S(; hostname = "test2.com", is_default_site = true, root_page = get(objects(Page); id = 2)))
+        errs = model_errors(S(; hostname = "test2.com", is_default_site = true, root_page = get(objects(Page); id = 2)))
         @test haskey(errs, :is_default_site) && occursin("is already configured as the default site", only(errs[:is_default_site]))
         # test_oops_there_is_more_than_one
         update!(filter(objects(S); hostname = "localhost"); is_default_site = true)
-        @test_throws Juango.MultipleObjectsReturned full_clean(S(; hostname = "test3.com", is_default_site = true, root_page = get(objects(Page); id = 2)))
+        @test_throws Juango.MultipleObjectsReturned model_errors(S(; hostname = "test3.com", is_default_site = true, root_page = get(objects(Page); id = 2)))
     end
     cms_block() do
         # TestGetSiteRootPaths: sites sharing a root page, the default first, then by hostname

@@ -1126,11 +1126,11 @@ end
     @test sort(collect(values_list(objects(DfdDBArticle), :headline; flat = true))) == ["Default headline", "Something else"]
   end
   port_block() do
-    obj = DfdDBArticle(); full_clean(obj); save!(obj); refresh!(obj)                      # test_full_clean
+    obj = DfdDBArticle(); model_errors(obj); save!(obj); refresh!(obj)                      # test_full_clean
     @test obj.headline == "Default headline"
-    obj = DfdDBArticle(headline = "Other title"); full_clean(obj); save!(obj); refresh!(obj)
+    obj = DfdDBArticle(headline = "Other title"); model_errors(obj); save!(obj); refresh!(obj)
     @test obj.headline == "Other title"
-    @test haskey(full_clean(DfdDBArticle(headline = "")), :headline)        # (Juango returns the errors)
+    @test haskey(model_errors(DfdDBArticle(headline = "")), :headline)        # (Juango returns the errors)
   end
   # db_default expressions (#272)
   port_block() do

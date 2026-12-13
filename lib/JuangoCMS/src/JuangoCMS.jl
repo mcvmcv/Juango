@@ -26,7 +26,7 @@ import Juango:
     add_child!, delete_node!, get_children, get_descendants, MP_STEPLEN, mp_parent_path, MPNode, NoReverseMatch,
     objects, order_by, parent_accessor, Q, QuerySet, re_path, Request, reverse_url, save!, select_related, send,
     serialize_object, settings, Signal, slugify, Substr, TemplateResponse, timezone_now, update!, ValidationError,
-    Value, values_list, full_clean, Lower, is_descendant_of, gettext, SafeString, render_to_string, uuid4, clean,
+    Value, values_list, full_clean, model_errors, Lower, is_descendant_of, gettext, SafeString, render_to_string, uuid4, clean,
     @abstract_model, get_queryset, CharField, ImageField, IntegerField, PositiveIntegerField, DateTimeField, ForeignKey, value_from_datadict,
     value_omitted_from_data
 

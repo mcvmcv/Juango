@@ -74,7 +74,7 @@
 
         @testset "FlatpageAdminFormTests (URL rules)" begin
             configure!(MIDDLEWARE = old_mw, APPEND_SLASH = true)
-            errs(url) = get(Juango.full_clean(FlatPage(url = url, title = "A test page", content = "content"); validate_unique = false), :url, String[])
+            errs(url) = get(Juango.model_errors(FlatPage(url = url, title = "A test page", content = "content"); validate_unique = false), :url, String[])
             for url in ("/new_flatpage/", "/some.special~chars/", "/some.very_special~chars-here/")   # test_flatpage_admin_form_url_validation
                 @test isempty(errs(url))
             end

@@ -633,7 +633,7 @@ end
     for (kw, excl) in (((tenant = t1, num = 1234), []), ((tenant_id = t1.id, num = 1234), []), ((pk = (t1.id, 1234),), []),
                        ((tenant = t1, num = 1), [:num]), ((tenant_id = t1.id, num = 1), [:num]), ((pk = (t1.id, 1),), [:num]),
                        ((tenant = t1, num = 1), [:tenant, :num]), ((tenant_id = t1.id, num = 1), [:tenant, :num]), ((pk = (t1.id, 1),), [:tenant, :num]))
-        @test isempty(full_clean(U(; kw..., email = "user0004@example.com"); exclude = excl))
+        @test isempty(model_errors(U(; kw..., email = "user0004@example.com"); exclude = excl))
     end
     # test_full_clean_failure: the key together, and num's own uniqueness
     both = "Cpk user with this Tenant and Num already exists."
@@ -642,11 +642,11 @@ end
                              ((pk = (t1.id, 1),), [], [both, one]), ((tenant = t2, num = 1), [], [one]), ((tenant_id = t2.id, num = 1), [], [one]),
                              ((pk = (t2.id, 1),), [], [one]), ((tenant = t1, num = 1), [:tenant], [one]),
                              ((tenant_id = t1.id, num = 1), [:tenant], [one]), ((pk = (t1.id, 1),), [:tenant], [one]))
-        errs = full_clean(U(; kw..., email = "user0004@example.com"); exclude = excl)
+        errs = model_errors(U(; kw..., email = "user0004@example.com"); exclude = excl)
         @test sort(vcat(String[], values(errs)...)) == sort(msgs)
     end
     # test_full_clean_update
-    @test isempty(full_clean(c1))
+    @test isempty(model_errors(c1))
     # test_field_conflicts: pk wins over its fields, given before or after
     for (kw, pk) in (((pk = (1, 1), num = 2), (1, 1)), ((num = 2, pk = (1, 1)), (1, 1)), ((pk = (1, 1), tenant_id = 2), (1, 1)),
                      ((tenant_id = 2, pk = (1, 1)), (1, 1)), ((pk = (2, 2), tenant_id = 3, num = 4), (2, 2)), ((tenant_id = 3, num = 4, pk = (2, 2)), (2, 2)))

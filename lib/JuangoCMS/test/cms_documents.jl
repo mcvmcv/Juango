@@ -123,10 +123,10 @@ end
         document_invalid = create(Document; title = "Test document", file = "test.doc")
         document_valid = create(Document; title = "Test document", file = "test.pdf")
         # test_create_doc_invalid_extension
-        errors = full_clean(document_invalid)
+        errors = model_errors(document_invalid)
         @test errors[:file][1] == "File extension “doc” is not allowed. Allowed extensions are: pdf."
         # test_create_doc_valid_extension
-        @test isempty(full_clean(document_valid))
+        @test isempty(model_errors(document_valid))
     end
 end
 
