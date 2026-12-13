@@ -1,8 +1,7 @@
 # JuangoCMS's document library (src/documents/models.jl, src/admin/documents.jl), with Wagtail's own tests ported:
 # wagtail/documents/tests test_models.py, test_views.py (serving), test_blocks.py, test_rich_text.py,
 # test_permissions.py, test_document_field.py and test_form_overrides.py. Wagtail's test classes are the testsets,
-# their test methods comments. Left out, each noted where it would be: search (JuangoCMS has no search backend:
-# test_search.py and the queryset's search tests), custom document models, django-sendfile's backends, the deprecated
+# their test methods comments. Left out, each noted where it would be: test_search.py (Elasticsearch's), custom document models, django-sendfile's backends, the deprecated
 # permission_policy import, form class overrides (WAGTAILDOCS_DOCUMENT_FORM_BASE: Juango's forms aren't classes),
 # draftail, deconstruct and the reference index. test_collection_privacy.py is in cms_privacy.jl.
 # The admin's views and the chooser are in cms_documents_admin.jl.
@@ -33,7 +32,23 @@ doc_header(r, k) = Juango.getheader(r, k)
 
 @testset "JuangoCMS: documents (#410)" begin
 
-# TestDocumentQuerySet (test_search_method, test_operators, test_custom_ordering): no search backend
+@testset "test_models: TestDocumentQuerySet" begin
+    # (on the default search backend: the fallback, as the cmssearch app isn't installed here)
+    doc_block() do
+        # test_search_method
+        document = create(Document; title = "Test document")
+        @test [d.id for d in search(objects(Document), "Test")] == [document.id]
+        delete!(document)
+        # test_operators
+        aaa = create(Document; title = "AAA Test document")
+        zzz = create(Document; title = "ZZZ Test document")
+        @test [d.id for d in search(objects(Document), "aaa test"; operator = "and")] == [aaa.id]
+        @test sort([d.title for d in search(objects(Document), "aaa test"; operator = "or")]) == [aaa.title, zzz.title]
+        # test_custom_ordering
+        @test [d.id for d in search(order_by(objects(Document), "title"), "Test"; order_by_relevance = false)] == [aaa.id, zzz.id]
+        @test [d.id for d in search(order_by(objects(Document), "-title"), "Test"; order_by_relevance = false)] == [zzz.id, aaa.id]
+    end
+end
 
 @testset "test_models: TestDocumentPermissions" begin
     doc_block() do

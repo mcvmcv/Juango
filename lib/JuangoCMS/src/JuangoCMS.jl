@@ -125,7 +125,11 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     default_render_landing_page, form_serve, admin_send_mail, send_form_mail, render_email, get_form_types,
     get_forms_for_user, is_form_page_model, AbstractFormBuilder, FormBuilder, FormPageFormClass, create_field, formfields,
     get_field_options, get_formatted_field_choices, get_formatted_field_initial, form_page, form_user, FormSubmissionsPanel,
-    form_page_form_clean, page_form_clean, SubmissionsListView, get_submissions_list_view_class, validate_to_address
+    form_page_form_clean, page_form_clean, SubmissionsListView, get_submissions_list_view_class, validate_to_address,
+    # search (search/*.jl, the "cmssearch" app for the database's own full-text search: Wagtail's wagtail.search)
+    search, PlainText, Phrase, Fuzzy, Boost, MatchAll, MATCH_ALL, MATCH_NONE, SearchField, AutocompleteField, FilterField,
+    RelatedFields, search_fields, get_search_backend, parse_query_string, annotate_score, SearchResults, class_is_indexed,
+    get_indexed_objects, update_index
 
 include("imaging/Imaging.jl")
 include("images/odict.jl")
@@ -174,6 +178,13 @@ include("forms/models.jl")
 include("forms/builder.jl")
 include("forms/admin.jl")
 include("forms/app.jl")
+include("search/query.jl")
+include("search/index.jl")
+include("search/backends.jl")
+include("search/models.jl")
+include("search/database.jl")
+include("search/cms.jl")
+include("search/app.jl")
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
@@ -290,6 +301,7 @@ function __init__()
     init_redirects!()
     init_settings!()
     init_forms!()
+    init_search!()
     cms_tag_library()
     cms_image_tag_library()
     cms_settings_tag_library()

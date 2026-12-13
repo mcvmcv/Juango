@@ -101,6 +101,10 @@ JuangoCMS.route(p::SingleEventPage, req, parts) = parts == ["pointless-suffix"] 
          ajax_template = "tests/includes/event_listing.html", allowed_http_methods = ["GET", "OPTIONS"])
 end
 events_of(p::EventIndex) = of_type(live(child_of(objects(Page), p)), EventPage)
+# (Wagtail's EventPage.search_fields)
+JuangoCMS.search_fields(::Type{EventPage}) = vcat(JuangoCMS.search_fields(Page), [
+    JuangoCMS.SearchField(:get_audience_display), JuangoCMS.SearchField(:location), JuangoCMS.SearchField(:body),
+    JuangoCMS.FilterField(:url_path), JuangoCMS.FilterField(:audience)])
 function JuangoCMS.get_context(p::EventIndex, req, args...; page = 1, kw...)
     ctx = default_context(p, req)
     ctx["events"] = Juango.get_page(Paginator(collect(events_of(p)), 4), page)

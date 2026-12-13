@@ -352,6 +352,8 @@ function filter_viewset_queryset(vs::ModelViewSet, req, qs)
             cond = cond === nothing ? c : cond | c
         end
         qs = filter(qs, cond)
+    elseif !isempty(q) && class_is_indexed(vs.model)
+        qs = search_filter(qs, q)          # (an indexed model without search_fields: the search backend's, as Wagtail's)
     end
     for (k, lookups) in list_filter_lookups(vs)
         for l in lookups
@@ -366,7 +368,7 @@ end
 list_filter_lookups(vs::ModelViewSet) =
     vs.list_filter isa AbstractDict ? Pair{String,Vector{String}}[string(k) => String[string(x) for x in v] for (k, v) in vs.list_filter] :
                                       Pair{String,Vector{String}}[string(k) => ["exact"] for k in vs.list_filter]
-is_searchable(vs::ModelViewSet) = vs.search_fields !== nothing && !isempty(vs.search_fields)
+is_searchable(vs::ModelViewSet) = (vs.search_fields !== nothing && !isempty(vs.search_fields)) || class_is_indexed(vs.model)
 search_form(vs::ModelViewSet, req) =
     Juango.Form([:q => Juango.CharField(required = false, label = gettext("Search term"))]; data = req.GET, name = "SearchForm")
 

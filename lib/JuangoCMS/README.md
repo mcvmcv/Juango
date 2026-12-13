@@ -7,8 +7,8 @@ are Wagtail's own, ported (`test/cms_pages.jl`) and run on Wagtail's test fixtur
 
 Page bodies can be StreamFields made of blocks, or rich text, and there's an image library with
 renditions (`test/cms_blocks.jl` and `test/cms_images.jl` port Wagtail's tests for those). Editors work in
-a web interface of its own (`test/cms_admin.jl` and `test/cms_editor.jl`). Still to come: workflows,
-search and translations (#410), and the rest of Wagtail's editor (#414).
+a web interface of its own (`test/cms_admin.jl` and `test/cms_editor.jl`). Search is Wagtail's (see
+Search). Still to come: workflows and translations (#410), and the rest of Wagtail's editor (#414).
 
 ```julia
 # Project.toml: JuangoCMS = {url = "https://github.com/mcvmcv/Juango", subdir = "lib/JuangoCMS"} under [sources]
@@ -492,6 +492,49 @@ The generic model admin snippets are built on is there for other models too: `re
 url_prefix = "people", ...))` gives the same views under `/admin/people/` without the snippets' listing. Not there yet:
 usage counts and the reference index, log entries (the history is the revisions), the revisions compare view,
 workflows (#414), locales, list export, and filters beyond exact choices.
+
+## Search
+
+Search (wagtail.search, now django-modelsearch) finds a model's objects by the text of its search fields. A model
+declares them (`JuangoCMS.search_fields(::Type{T})`); pages index their title and filter on Page's fields, page types
+index Page's fields unless they declare their own, images and documents index their titles, descriptions and tags.
+
+```julia
+JuangoCMS.search_fields(::Type{BlogPage}) = vcat(search_fields(Page), [
+    SearchField(:body), SearchField(:intro; boost = 2), AutocompleteField(:intro), FilterField(:date),
+    RelatedFields(:authors, [SearchField(:name), FilterField(:name)])])
+
+search(objects(BlogPage), "moon ponies")                          # SearchResults, by relevance (every word)
+search(filter(live(objects(BlogPage)), date__year = 2026), "moon ponies"; operator = "or", fields = ["title"])
+search(order_by(objects(BlogPage), "-date"), "moon"; order_by_relevance = false)
+search(objects(BlogPage), PlainText("moon") & ~Phrase("blue moon") | Boost(PlainText("ponies"), 2.0))
+Juango.autocomplete(objects(BlogPage), "moo")                      # words starting with it, over AutocompleteFields
+annotate_score(search(objects(BlogPage), "moon"), :_score)         # r._score
+filters, query = parse_query_string("moon \"blue moon\" author:fred")   # what a user typed
+JuangoCMS.facet(search(objects(BlogPage), MATCH_ALL), :category)  # count per value
+JuangoCMS.specific(search(objects(Page), "moon"))                 # the specific pages
+```
+
+The results are a lazy, sliceable (`r[1:10]`), countable list. The queryset searched may filter and be ordered only on
+`FilterField`s (else `FilterFieldError` / `OrderByFieldError`); `fields` must name `SearchField`s (`SearchFieldError`).
+
+Backends come from `WAGTAILSEARCH_BACKENDS` (`get_search_backend(name)`), by default
+`Dict("default" => Dict("BACKEND" => "database"))`:
+
+- `"database"`: the database's own full-text search when the "cmssearch" app is installed
+  (`INSTALLED_APPS = [..., "cms", "cmssearch"]`), else the fallback. It keeps an index table (`cmssearch_indexentry`)
+  that saves and deletes of indexed objects update (`AUTO_UPDATE`, default true), rebuilt with
+  `julia manage.jl update_index [--backend name] [--chunk_size n] [--schema-only]`. SQLite: FTS5, ranked by bm25, no
+  boosts. PostgreSQL: weighted tsvectors (`SEARCH_CONFIG` names the text search configuration), ranked by ts_rank with
+  the fields' boosts. MySQL: FULLTEXT indexes in boolean mode (stopwords and words under 3 letters aren't indexed,
+  and only committed rows are). `fields` other than `"title"` search the whole body, not the field alone.
+- `"database.fallback"`: no index; the model's own text fields among its `SearchField`s, matched with `icontains`
+  (no ranking, related fields, boosts or callables).
+- `"database.sqlite"`, `"database.postgres"`, `"database.mysql"`, or a function of the params that makes a backend
+  of your own (a `JuangoCMS.SearchBackend` subtype). Wagtail's dotted names work too.
+
+The editor's image, document, page and snippet listings and choosers search with the default backend. Not ported:
+`Fuzzy` queries, Elasticsearch/OpenSearch, and search promotions (wagtail.contrib.search_promotions).
 
 ## The editor
 

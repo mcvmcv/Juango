@@ -155,7 +155,7 @@ function explore_view(req::Request; parent_page_id = nothing)
         pages = h(parent, pages, req)
     end
     q = strip(get(req.GET, "q", ""))
-    isempty(q) || (pages = filter(pages, Q(title__icontains = q)))
+    isempty(q) || (pages = search_filter(pages, q))   # (the search backend's, as Wagtail's)
     paginator = Juango.Paginator(collect(pages), 50)
     pg = Juango.get_page(paginator, get(req.GET, "p", "1"))
     pp = page_permissions(parent, req.user)
@@ -704,7 +704,7 @@ function choose_page_view(req::Request)
     parent = chosen_page(get(req.GET, "parent", nothing))
     parent === nothing && (parent = specific(get(objects(Page); depth = 1)))
     pages = isempty(q) ? collect(order_by(child_of(objects(Page), parent), "path")) :
-                         collect(Iterators.take(order_by(filter(objects(Page); title__icontains = q), "path"), 50))
+                         collect(Iterators.take(order_by(search_filter(objects(Page), q; autocomplete = true), "path"), 50))
     row(p) = Dict{String,Any}("id" => p.id, "title" => admin_display_title(p), "url" => something(page_url(p), ""),
                               "type" => page_type_display_name(p), "status" => status_string(p),
                               "choosable" => choosable(p), "has_children" => p.numchild > 0, "parent_id" => p.depth > 1 ? get_parent(p).id : nothing,
