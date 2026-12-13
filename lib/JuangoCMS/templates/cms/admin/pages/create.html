@@ -1,4 +1,5 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
+{% if locale_selector %}<div class="side-panel">{% include "cms/admin/includes/locale_selector.html" %}</div>{% endif %}
 {% include "cms/admin/includes/editor_form.html" %}
 {% endblock %}

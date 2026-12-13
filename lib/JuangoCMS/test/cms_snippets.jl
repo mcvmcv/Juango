@@ -2,7 +2,7 @@
 # viewsets.jl), with Wagtail's own tests ported: wagtail/snippets/tests/test_snippet_models.py, test_index_view.py,
 # test_list_view.py, test_chooser_block.py, test_chooser_widget.py and test_chooser_panel.py. Wagtail's test classes
 # are the testsets, their test methods comments. Left out, each noted where it would be: translations and locales
-# (JuangoCMS has none), Wagtail's markup (Stimulus controllers, the side panels, versioned static files), log entries,
+# (in cms_translations_snippets.jl), Wagtail's markup (Stimulus controllers, the side panels, versioned static files), log entries,
 # search backends (search is `icontains` over a viewset's `search_fields`), telepath adapters (JuangoCMS's editor has
 # no telepath), system checks of panels, and block deconstruction (blocks aren't in migrations).
 # julia --project=test lib/JuangoCMS/test/cms_snippets.jl   (from Juango's root; see test/setup.jl)
@@ -204,7 +204,7 @@ JuangoCMS.register_hook!(sn_dummy_button_hook, "construct_snippet_listing_button
     end
 end
 
-# (TestLocaleFeaturesOnList: no locales in JuangoCMS)
+# (TestLocaleFeaturesOnList: in cms_translations_snippets.jl)
 
 @testset "TestListViewOrdering" begin
     sn_block() do

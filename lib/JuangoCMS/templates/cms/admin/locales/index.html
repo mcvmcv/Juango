@@ -1,0 +1,9 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}{% if add_url %}<a href="{{ add_url }}" class="button">Add a locale</a>{% endif %}{% endblock %}
+{% block content %}
+<table class="listing">
+  <thead><tr><th>Language</th><th>Usage</th></tr></thead>
+  <tbody>{% for r in locales %}
+  <tr><td class="title"><a href="{{ r.edit_url }}">{{ r.name }}</a></td><td>{{ r.usage }}</td></tr>{% endfor %}</tbody>
+</table>
+{% endblock %}

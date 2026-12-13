@@ -14,6 +14,7 @@
   {% if unschedule_url %}<form method="post" action="{{ unschedule_url }}" style="display:inline">{% csrf_token %}<button class="button button-small button-secondary" type="submit">Cancel scheduled publish</button></form>{% endif %}
   {% if unlock_url %}<form method="post" action="{{ unlock_url }}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Unlock</button></form>{% endif %}
   {% if lock_url %}<form method="post" action="{{ lock_url }}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Lock</button></form>{% endif %}
+  {% include "cms/admin/includes/locale_selector.html" %}
 </div>
 {% include "cms/admin/generic/form.html" %}
 {% endblock %}

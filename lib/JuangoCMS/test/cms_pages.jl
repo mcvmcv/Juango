@@ -388,7 +388,7 @@ end
         end
     end
     cms_block() do
-        # test_copy_page_with_unique_uuids_in_orderables (JuangoCMS has no translation keys: the copy's children are its own rows)
+        # test_copy_page_with_unique_uuids_in_orderables (its translation keys: in cms_translations.jl; here, the copy's children are its own rows)
         christmas = get(objects(CT.EventPage); url_path = "/home/events/christmas/")
         add!(christmas.speakers, CT.EventPageSpeaker(; first_name = "Santa", last_name = "Claus"))
         save!(christmas)

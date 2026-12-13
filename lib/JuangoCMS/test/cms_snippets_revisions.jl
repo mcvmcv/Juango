@@ -5,7 +5,7 @@
 # Wagtail's test classes are the testsets, their test methods comments. Left out, each noted where it would be:
 # FormState (JuangoCMS keeps a preview's data in the session), Wagtail's markup (Stimulus controllers, side panels, the
 # userbar, versioned static files, its dates' format), the history's results view (JuangoCMS's filters reload the page),
-# workflows (#414) and locales.
+# and locales (in cms_translations_snippets.jl).
 # julia --project=test lib/JuangoCMS/test/cms_snippets_revisions.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))
@@ -37,7 +37,7 @@ sn_first_log(; kw...) = first(order_by(filter(objects(ModelLogEntry); kw...), "-
         @test get(c, choose; data = Dict("p" => "9999")).status == 404
         # test_not_searchable
         @test !any(f -> f.name === :q, get(c, choose).context["filter_form"].fields)
-        # (test_locale_filter_requires_i18n_enabled, test_filter_by_locale: no locales)
+        # (test_locale_filter_requires_i18n_enabled, test_filter_by_locale: in cms_translations_snippets.jl)
     end
 end
 

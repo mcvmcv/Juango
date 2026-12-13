@@ -54,6 +54,14 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     BaseViewRestriction, PageViewRestriction, CollectionViewRestriction, accept_request, mark_as_passed!, get_view_restrictions,
     private_q, public, not_public, private, private_page_options, get_default_privacy_setting, PasswordViewRestrictionForm,
     serve_password_required_response, create_alias!, update_aliases!, convert_alias!, can_set_view_restrictions,
+    # locales and translations (i18n.jl; the editor's: admin/i18n.jl; the locales admin: locales/; simple translation: simple_translation/)
+    Locale, TranslatableMixin, BootstrapTranslatableMixin, get_content_languages, get_supported_content_language_variant,
+    i18n_enabled, get_dummy_request, get_locale_for_language, default_locale, active_locale, locale_display_name,
+    is_translatable_model, get_translation_model, get_translatable_models, get_translations, get_translation,
+    get_translation_or_none, has_translation, localized, localized_draft, get_default_locale, bootstrap_translatable_model,
+    copy_for_translation, copy_for_translation_done, ParentNotTranslatedError, find_available_slug, translation_of,
+    not_translation_of, translation_of_q, pre_validate_delete, SimpleTranslation, get_locale_usage, SubmitTranslationForm,
+    submit_translation_form,
     # rich text and StreamField (richtext.jl, blocks.jl, streamfield.jl)
     RichText, RichTextField, expand_db_html, text_for_indexing, register_link_handler!, register_embed_handler!,
     Block, BlockMeta, BlockValidationError, CharBlock, TextBlock, BlockQuoteBlock, EmailBlock, URLBlock, IntegerBlock,
@@ -148,6 +156,7 @@ include("cluster/forms.jl")
 include("pages.jl")
 include("revisions.jl")
 include("aliases.jl")
+include("i18n.jl")
 include("mixins.jl")
 include("audit_log.jl")
 include("workflows.jl")
@@ -182,6 +191,7 @@ include("admin/policies.jl")
 include("admin/hooks.jl")
 include("admin/panels.jl")
 include("admin/views.jl")
+include("admin/i18n.jl")
 include("admin/privacy.jl")
 include("admin/images.jl")
 include("admin/documents.jl")
@@ -211,11 +221,18 @@ include("search/models.jl")
 include("search/database.jl")
 include("search/cms.jl")
 include("search/app.jl")
+include("locales/admin.jl")
+include("locales/app.jl")
+include("simple_translation/models.jl")
+include("simple_translation/admin.jl")
+include("simple_translation/app.jl")
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
 function cms_ready()
     connect_cluster_receiver!()
+    Juango.connect!(Juango.pre_save, set_locale_on_new_instance; dispatch_uid = "cms_set_locale_on_new_instance")
+    Juango.connect!(pre_validate_delete, reassign_root_page_locale_on_delete; sender = Locale, dispatch_uid = "cms_reassign_root_page_locale")
     Juango.connect!(Juango.pre_save, page_pre_save; dispatch_uid = "cms_page_pre_save")
     Juango.connect!(Juango.post_save, page_post_save; dispatch_uid = "cms_page_post_save")
     clear_cache(sender; kw...) = clear_site_root_paths_cache!()
@@ -322,6 +339,7 @@ function __init__()
     Juango.register_package!(@__MODULE__)
     connect_cluster_receiver!()
     register_cluster_checks!()
+    register_translatable_checks!()
     Juango.register_field_kind!(:streamfield)
     register_link_handler!("page", page_link_handler)
     register_link_handler!("document", document_link_handler)
@@ -333,6 +351,7 @@ function __init__()
     init_settings!()
     init_forms!()
     init_search!()
+    init_simple_translation!()
     cms_tag_library()
     cms_image_tag_library()
     cms_settings_tag_library()

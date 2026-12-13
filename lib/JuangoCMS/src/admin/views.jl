@@ -93,7 +93,8 @@ function page_row(req, p)
                      "can_edit" => can_edit(perms), "can_add" => can_add_subpage(perms), "can_delete" => can_delete(perms),
                      "can_move" => can_move(perms), "can_copy" => can_copy(perms), "can_unpublish" => can_unpublish(perms),
                      "has_children" => p.numchild > 0, "locked" => p.locked, "live" => p.live,
-                     "is_private" => exists(get_view_restrictions(p)), "is_alias" => p.alias_of_id !== nothing)
+                     "is_private" => exists(get_view_restrictions(p)), "is_alias" => p.alias_of_id !== nothing,
+                     "more_buttons" => page_listing_more_buttons(req, p))         # (i18n.jl)
 end
 
 # --- the dashboard ---------------------------------------------------------------------------------------------
@@ -156,6 +157,7 @@ function explore_view(req::Request; parent_page_id = nothing)
     for h in get_hooks("construct_explorer_page_queryset")
         pages = h(parent, pages, req)
     end
+    pages, locale_filter = explorer_locale_filter(req, pages)        # (i18n.jl: with WAGTAIL_I18N_ENABLED)
     q = strip(get(req.GET, "q", ""))
     isempty(q) || (pages = search_filter(pages, q))   # (the search backend's, as Wagtail's)
     paginator = Juango.Paginator(collect(pages), 50)
@@ -167,7 +169,8 @@ function explore_view(req::Request; parent_page_id = nothing)
                  can_add = can_add_subpage(pp), can_reorder = ordering == "ord" && can_reorder_children(pp),
                  add_url = admin_url("add_subpage"; parent_page_id = parent.id), is_root = parent.depth == 1,
                  parent_is_public = !exists(get_view_restrictions(parent)),
-                 privacy_url = can_set_view_restrictions(pp) ? admin_url("set_privacy"; page_id = parent.id) : nothing)
+                 privacy_url = can_set_view_restrictions(pp) ? admin_url("set_privacy"; page_id = parent.id) : nothing,
+                 locale_selector = explorer_locale_selector(req, parent), active_filter = locale_filter)
 end
 
 # --- creating a page --------------------------------------------------------------------------------------------
@@ -212,6 +215,7 @@ function create_view(req::Request; app, model, parent_page_id)
     r = run_hook("before_create_page", req, parent, T)
     r === nothing || return r
     page = T(; owner = req.user)
+    page.locale = create_locale(req, parent)                          # (i18n.jl)
     nxt = next_url(req)
     if req.method == "POST"
         action = action_of(req, can_publish_subpage(pp))
@@ -249,11 +253,12 @@ function create_view(req::Request; app, model, parent_page_id)
             return redirect_to(admin_url("edit"; page_id = page.id) * (nxt === nothing ? "" : "?next=" * next_quote(nxt)))
         end
         Juango.Messages.error!(req, gettext("The page could not be created due to validation errors."); fail_silently = true)
-        return render_edit_form(req, "pages/create.html", form, T, page, parent; nxt, has_unsaved_changes = true)
+        return render_edit_form(req, "pages/create.html", form, T, page, parent; nxt, has_unsaved_changes = true,
+                                create_locale_extras(req, parent, T, page)...)
     end
     send(init_new_page, T; page = page, parent = parent)
     form = page_form(T; instance = page, parent_page = parent)
-    render_edit_form(req, "pages/create.html", form, T, page, parent; nxt)
+    render_edit_form(req, "pages/create.html", form, T, page, parent; nxt, create_locale_extras(req, parent, T, page)...)
 end
 
 "Sent when the editor starts a new page (Wagtail's `init_new_page`): `page` (not saved yet) and `parent`."
@@ -380,6 +385,7 @@ function edit_extras(req, real, perms)
        can_view_revisions = can_view_revisions(perms), scheduled_revision = scheduled_revision(real),
        is_public = !exists(get_view_restrictions(real)),
        privacy_url = can_set_view_restrictions(perms) ? admin_url("set_privacy"; page_id = real.id) : nothing,
+       locale_selector = edit_locale_selector(req, real), header_buttons = page_header_buttons(req, real),     # (i18n.jl)
        page_workflow_extras(req, real, perms)...)     # (workflows.jl: the workflow's state and actions)
 end
 
@@ -483,17 +489,20 @@ function delete_view(req::Request; page_id)
     # (deleting many pages at once asks for the site's name, as Wagtail's WAGTAILADMIN_UNSAFE_PAGE_DELETION_LIMIT)
     site_name = get(settings, :WAGTAIL_SITE_NAME, nothing)
     confirm_site_name = site_name !== nothing && n + 1 >= get(settings, :WAGTAILADMIN_UNSAFE_PAGE_DELETION_LIMIT, 10)
+    cascade = pages_to_cascade(page, "delete")                        # (i18n.jl: with WAGTAIL_I18N_ENABLED)
+    tr = cascade_delete_context(page, cascade, n)
     if req.method == "POST"
         typed = get(req.POST, "confirm_site_name", "")
         if !isempty(typed) && typed != string(site_name)
             Juango.Messages.error!(req, fmt("Please type '%(site_name)s' to confirm.", (site_name = site_name,)); fail_silently = true)
             return render_admin(req, "pages/confirm_delete.html", fmt("Delete %(title)s", (title = admin_display_title(page),));
                                 page = page, descendant_count = n, total_count = n + 1, confirm_site_name = confirm_site_name,
-                                site_name = site_name, next = nxt, breadcrumbs = breadcrumbs(req, page))
+                                site_name = site_name, next = nxt, breadcrumbs = breadcrumbs(req, page), tr...)
         end
         parent = get_parent(page)
         title = admin_display_title(page)
         delete_page!(page)
+        delete_cascade!(parent, cascade)
         Juango.Messages.success!(req, fmt("Page '%(page_title)s' deleted.", (page_title = title,)); fail_silently = true)
         r = run_hook("after_delete_page", req, page)
         r === nothing || return r
@@ -501,7 +510,7 @@ function delete_view(req::Request; page_id)
     end
     render_admin(req, "pages/confirm_delete.html", fmt("Delete %(title)s", (title = admin_display_title(page),));
                  page = page, descendant_count = n, total_count = n + 1, confirm_site_name = confirm_site_name,
-                 site_name = site_name, next = nxt, breadcrumbs = breadcrumbs(req, page))
+                 site_name = site_name, next = nxt, breadcrumbs = breadcrumbs(req, page), tr...)
 end
 
 function unpublish_view(req::Request; page_id)
@@ -511,16 +520,20 @@ function unpublish_view(req::Request; page_id)
     r === nothing || return r
     nxt = next_url(req)
     live_descendants = count(live(filter(get_descendants(page); alias_of__isnull = true)))   # (aliases go with their pages)
+    cascade = pages_to_cascade(page, "unpublish")                     # (i18n.jl: with WAGTAIL_I18N_ENABLED)
     if req.method == "POST"
         include = !isempty(get(req.POST, "include_descendants", ""))
         unpublish!(page; user = req.user, include_descendants = include)
+        foreach(p -> p.live === true && unpublish!(p; user = req.user, include_descendants = include), cascade)
         Juango.Messages.success!(req, fmt("Page '%(page_title)s' unpublished.", (page_title = admin_display_title(page),)); fail_silently = true)
         r = run_hook("after_unpublish_page", req, page)
         r === nothing || return r
         return redirect_to(something(nxt, explore_url_of_parent(page)))
     end
     render_admin(req, "pages/confirm_unpublish.html", fmt("Unpublish %(title)s", (title = admin_display_title(page),));
-                 page = page, live_descendant_count = live_descendants, next = nxt, breadcrumbs = breadcrumbs(req, page))
+                 page = page, live_descendant_count = live_descendants, next = nxt, breadcrumbs = breadcrumbs(req, page),
+                 translation_count = length(cascade),
+                 translation_descendant_count = sum((count(live(filter(get_descendants(p); alias_of__isnull = true))) for p in cascade); init = 0))
 end
 
 # --- locking ------------------------------------------------------------------------------------------------------
@@ -586,17 +599,21 @@ function move_confirm_view(req::Request; page_to_move_id, destination_id)
     end
     r = run_hook("before_move_page", req, page, dest)
     r === nothing || return r
+    cascade = pages_to_cascade(page, "move")                          # (i18n.jl: with WAGTAIL_I18N_ENABLED)
     if req.method == "POST"
         # (the move itself is checked, as Wagtail's MovePageAction: a refusal is a PermissionDenied)
         can_move_to(perms, dest) || throw(Juango.PermissionDenied())
+        old_parent = get_parent(page)
         move_page!(page, dest, "last-child")
+        move_cascade!(old_parent, dest, cascade)
         Juango.Messages.success!(req, fmt("Page '%(page_title)s' moved.", (page_title = admin_display_title(page),)); fail_silently = true)
         r = run_hook("after_move_page", req, admin_page(page.id))
         r === nothing || return r
         return redirect_to(admin_url("explore"; parent_page_id = dest.id))
     end
     render_admin(req, "pages/confirm_move.html", fmt("Move %(title)s", (title = admin_display_title(page),));
-                 page = page, destination = dest, descendant_count = count(get_descendants(page)), breadcrumbs = breadcrumbs(req, page))
+                 page = page, destination = dest, descendant_count = count(get_descendants(page)), breadcrumbs = breadcrumbs(req, page),
+                 translations_to_move_count = count(p -> p.alias_of_id === nothing, cascade))
 end
 
 # --- reordering ---------------------------------------------------------------------------------------------------
@@ -789,5 +806,7 @@ function cms_admin_urls()
         cms_snippet_admin_urls(v)...,
         cms_forms_admin_urls(v)...,
         cms_workflow_admin_urls(v)...,                 # (workflows.jl)
+        cms_locale_admin_urls(v)...,
+        cms_simple_translation_admin_urls(v)...,
     ]; namespace = "cmsadmin", app_name = "cmsadmin")
 end

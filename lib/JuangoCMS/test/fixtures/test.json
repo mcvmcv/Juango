@@ -1,5 +1,12 @@
 [
   {
+    "model": "cms.locale",
+    "pk": 1,
+    "fields": {
+      "language_code": "en"
+    }
+  },
+  {
     "model": "auth.group",
     "pk": 9003,
     "fields": {
@@ -340,6 +347,7 @@
     "model": "cms.page",
     "pk": 1,
     "fields": {
+      "locale": 1,
       "title": "Root",
       "draft_title": "Root",
       "numchild": 2,
@@ -359,6 +367,7 @@
     "model": "cms.page",
     "pk": 2,
     "fields": {
+      "locale": 1,
       "title": "Welcome to the Wagtail test site!",
       "draft_title": "Welcome to the Wagtail test site!",
       "numchild": 10,
@@ -379,6 +388,7 @@
     "model": "cmstests.eventindex",
     "pk": 3,
     "fields": {
+      "locale": 1,
       "title": "Events",
       "draft_title": "Events",
       "numchild": 6,
@@ -399,6 +409,7 @@
     "model": "cmstests.eventpage",
     "pk": 4,
     "fields": {
+      "locale": 1,
       "title": "Christmas",
       "draft_title": "Christmas",
       "numchild": 0,
@@ -425,6 +436,7 @@
     "model": "cmstests.eventpage",
     "pk": 5,
     "fields": {
+      "locale": 1,
       "title": "Tentative Unpublished Event",
       "draft_title": "Tentative Unpublished Event",
       "numchild": 0,
@@ -450,6 +462,7 @@
     "model": "cmstests.eventpage",
     "pk": 6,
     "fields": {
+      "locale": 1,
       "title": "Someone Else's Event",
       "draft_title": "Someone Else's Event",
       "numchild": 0,
@@ -475,6 +488,7 @@
     "model": "cmstests.eventpage",
     "pk": 9,
     "fields": {
+      "locale": 1,
       "title": "Ameristralia Day",
       "draft_title": "Ameristralia Day",
       "numchild": 0,
@@ -500,6 +514,7 @@
     "model": "cmstests.singleeventpage",
     "pk": 13,
     "fields": {
+      "locale": 1,
       "title": "Saint Patrick",
       "draft_title": "Saint Patrick",
       "numchild": 0,
@@ -526,6 +541,7 @@
     "model": "cmstests.businessindex",
     "pk": 15,
     "fields": {
+      "locale": 1,
       "title": "Businessy events",
       "draft_title": "Businessy events",
       "numchild": 1,
@@ -546,6 +562,7 @@
     "model": "cmstests.businesssubindex",
     "pk": 16,
     "fields": {
+      "locale": 1,
       "title": "Board meetings",
       "draft_title": "Board meetings",
       "numchild": 0,
@@ -566,6 +583,7 @@
     "model": "cmstests.simplepage",
     "pk": 7,
     "fields": {
+      "locale": 1,
       "title": "About us",
       "draft_title": "About us",
       "numchild": 0,
@@ -587,6 +605,7 @@
     "model": "cmstests.formpage",
     "pk": 8,
     "fields": {
+      "locale": 1,
       "title": "Contact us",
       "draft_title": "Contact us",
       "numchild": 0,
@@ -609,6 +628,7 @@
     "model": "cmstests.pagewitholdstyleroutemethod",
     "pk": 10,
     "fields": {
+      "locale": 1,
       "title": "Old style route method",
       "draft_title": "Old style route method",
       "numchild": 0,
@@ -629,6 +649,7 @@
     "model": "cmstests.simplepage",
     "pk": 11,
     "fields": {
+      "locale": 1,
       "title": "Secret plans",
       "draft_title": "Secret plans",
       "numchild": 1,
@@ -649,6 +670,7 @@
     "model": "cmstests.eventpage",
     "pk": 12,
     "fields": {
+      "locale": 1,
       "title": "Steal underpants",
       "draft_title": "Steal underpants",
       "numchild": 0,
@@ -673,6 +695,7 @@
     "model": "cms.page",
     "pk": 14,
     "fields": {
+      "locale": 1,
       "title": "My locked page",
       "draft_title": "My locked page",
       "numchild": 0,
@@ -693,6 +716,7 @@
     "model": "cmstests.formpagewithcustomsubmission",
     "pk": 17,
     "fields": {
+      "locale": 1,
       "title": "Contact us one more time",
       "draft_title": "Contact us one more time",
       "numchild": 0,
@@ -715,6 +739,7 @@
     "model": "cmstests.simplepage",
     "pk": 18,
     "fields": {
+      "locale": 1,
       "title": "Secret event editor plans",
       "draft_title": "Secret event editor plans",
       "numchild": 0,
@@ -735,6 +760,7 @@
     "model": "cmstests.simplepage",
     "pk": 19,
     "fields": {
+      "locale": 1,
       "title": "Secret login plans",
       "draft_title": "Secret login plans",
       "numchild": 0,
@@ -755,6 +781,7 @@
     "model": "cmstests.pagewithexcludedcopyfield",
     "pk": 21,
     "fields": {
+      "locale": 1,
       "title": "This page has a field that shouldn't be copied",
       "draft_title": "This page has a field that shouldn't be copied",
       "numchild": 0,
@@ -776,6 +803,7 @@
     "model": "cms.page",
     "pk": 20,
     "fields": {
+      "locale": 1,
       "title": "This page doesn't get served",
       "draft_title": "This page doesn't get served",
       "numchild": 0,

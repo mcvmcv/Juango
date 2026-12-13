@@ -1,6 +1,6 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
-<p>Are you sure you want to move this page{% if descendant_count %} and its {{ descendant_count }} subpage{{ descendant_count|pluralize }}{% endif %} into '{{ destination.title }}'?</p>
+<p>Are you sure you want to move this page{% if descendant_count %} and its {{ descendant_count }} subpage{{ descendant_count|pluralize }}{% endif %} into '{{ destination.title }}'?{% if translations_to_move_count == 1 %} This will also move one translation of this page and its child pages{% elif translations_to_move_count %} This will also move {{ translations_to_move_count }} translations of this page and their child pages{% endif %}</p>
 <form method="post">{% csrf_token %}
   <button type="submit" class="button">Yes, move this page</button>
   <a class="button button-secondary" href="{% url 'cmsadmin:move' page_id=page.id %}">No, don't move it</a>

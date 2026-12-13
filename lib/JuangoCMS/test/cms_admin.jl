@@ -2,7 +2,7 @@
 # test_explorer_view.py, test_delete_page.py, test_unpublish_page.py, test_page_locking.py, test_move_page.py,
 # test_reorder_page.py, test_copy_page.py, test_revisions.py, test_view_draft.py, test_preview.py), on Wagtail's test
 # fixture. Wagtail's tests of its own markup (CSS classes, Stimulus attributes) and of what isn't in the editor yet
-# (workflows, comments, autosave's JSON responses, locales, file fields, InlinePanel) are left out. The alias tests
+# (workflows, comments, autosave's JSON responses, file fields, InlinePanel) are left out; the locale ones are in cms_translations_admin.jl. The alias tests
 # (test_convert_alias.py, and those of test_edit_page.py and test_copy_page.py) are in cms_aliases.jl, the privacy ones
 # (test_privacy.py, and test_create_page.py's default privacy) in cms_privacy.jl.
 # julia --project=test lib/JuangoCMS/test/cms_admin.jl   (from Juango's root; see test/setup.jl)

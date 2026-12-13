@@ -1,7 +1,7 @@
 # The forms' admin views (src/forms/admin.jl), with Wagtail's own tests ported: wagtail/contrib/forms/tests/test_views.py's
 # TestFormResponsesPanel*, TestFormsIndex, TestFormsSubmissionsList and TestFormsSubmissionsExport (the rest of the file is
 # in cms_forms_admin.jl). Wagtail's test classes are the testsets, their test methods comments. Left out, each noted where
-# it would be: TestFormsIndexWithLocalisationEnabled (JuangoCMS has no locales). BeautifulSoup lookups are regexes on the
+# it would be: TestFormsIndexWithLocalisationEnabled (in cms_translations_snippets.jl). BeautifulSoup lookups are regexes on the
 # HTML; Wagtail's fixed page ids (2: the home page) are looked up by path (ids aren't reset between tests here).
 # julia --project=test lib/JuangoCMS/test/cms_forms_views.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -129,8 +129,8 @@ fp_in(page, pages) = any(p -> p.id == page.id, pages)
     end
 end
 
-# TestFormsIndexWithLocalisationEnabled: left out (test_forms_index, test_forms_index_pagination,
-# test_switcher_doesnt_show_with_i18n_disabled): JuangoCMS has no locales (WAGTAIL_I18N_ENABLED, copy_for_translation).
+# TestFormsIndexWithLocalisationEnabled (test_forms_index, test_forms_index_pagination,
+# test_switcher_doesnt_show_with_i18n_disabled): in cms_translations_snippets.jl.
 
 # --- TestFormsSubmissionsList ---------------------------------------------------------------------------------------
 

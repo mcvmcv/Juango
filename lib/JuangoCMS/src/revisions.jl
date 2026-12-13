@@ -72,7 +72,7 @@ end
 # (Wagtail's with_content_json)
 const PAGE_KEPT_FIELDS = (:id, :content_type_id, :path, :depth, :numchild, :draft_title, :live, :has_unpublished_changes,
                           :owner_id, :locked, :locked_by_id, :locked_at, :latest_revision_id, :latest_revision_created_at,
-                          :first_published_at, :alias_of_id)
+                          :first_published_at, :alias_of_id, :translation_key, :locale_id)
 
 """
     with_content_json(page, content) -> page

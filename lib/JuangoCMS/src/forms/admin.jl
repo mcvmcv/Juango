@@ -118,6 +118,7 @@ function forms_index_view(req::Request; results_only::Bool = false)
     types = sort!(get_form_types(); by = ct -> ct.model)
     chosen = Int[i for i in (tryparse(Int, v) for v in Juango.getlist(req.GET, "content_type")) if i !== nothing]
     isempty(chosen) || (qs = filter(qs; content_type_id__in = chosen))
+    i18n_enabled() && (qs = locale_filtered(req, qs))      # (with WAGTAIL_I18N_ENABLED, ?locale=)
     ordering = get(req.GET, "ordering", "-latest_revision_created_at")
     ordering in FORM_PAGE_ORDERINGS || (ordering = "-latest_revision_created_at")
     qs = ordering in ("latest_revision_created_at", "-latest_revision_created_at") ?
@@ -129,10 +130,11 @@ function forms_index_view(req::Request; results_only::Bool = false)
     form_pages = Any[specific(p) for p in page_obj.object_list]
     rows = Any[Dict{String,Any}("page" => p, "title" => admin_display_title(p), "url" => forms_url("list_submissions"; page_id = p.id),
                                 "edit_url" => admin_url("edit"; page_id = p.id), "type" => verbose_type_name(typeof(p)),
-                                "content_type" => p.content_type, "status" => status_string(p)) for p in form_pages]
+                                "content_type" => get_for_model(typeof(p)), "status" => status_string(p)) for p in form_pages]
     cts = Any[Dict{String,Any}("id" => ct.id, "label" => verbose_type_name(model_class(ct)), "checked" => ct.id in chosen) for ct in types]
     ctx = (; form_pages = form_pages, rows = rows, page_obj = page_obj, paginator = paginator, query_string = q, content_types = cts,
-           ordering = ordering, results_url = forms_url("index_results"), breadcrumbs = form_breadcrumbs(),
+           ordering = ordering, results_url = forms_url("index_results"), locale = get(req.GET, "locale", ""),
+           locale_choices = i18n_enabled() ? locale_filter_choices() : Any[], breadcrumbs = form_breadcrumbs(),
            prev_url = page_obj.has_previous ? images_query_with(req, "p" => page_obj.number - 1) : nothing,
            next_page_url = page_obj.has_next ? images_query_with(req, "p" => page_obj.number + 1) : nothing)
     render_admin(req, results_only ? "forms/index_results.html" : "forms/index.html", gettext("Forms"); ctx...)

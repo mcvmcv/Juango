@@ -8,7 +8,8 @@ are Wagtail's own, ported (`test/cms_pages.jl`) and run on Wagtail's test fixtur
 Page bodies can be StreamFields made of blocks, or rich text, and there's an image library with
 renditions (`test/cms_blocks.jl` and `test/cms_images.jl` port Wagtail's tests for those). Editors work in
 a web interface of its own (`test/cms_admin.jl` and `test/cms_editor.jl`). Search is Wagtail's (see
-Search) and moderation workflows (see Workflows). Still to come: translations (#410), and the rest of Wagtail's editor (#414).
+Search), and so are moderation workflows (see Workflows) and translations (see Translations). Still to come:
+the rest of Wagtail's editor (#414).
 
 ```julia
 # Project.toml: JuangoCMS = {url = "https://github.com/mcvmcv/Juango", subdir = "lib/JuangoCMS"} under [sources]
@@ -351,6 +352,63 @@ Wagtail matches it: by hostname and port, then by the hostname of the default si
 site, then the hostname on another port. `find_site(req)` returns the match and
 `route_for_request(req, path)` the page. In templates, `{% load cms_tags %}` gives you
 `{% pageurl page %}`, `{% fullpageurl page %}` and `{% slugurl "slug" %}`.
+
+## Translations
+
+Pages, and any model of yours that wants them, have a `locale` and a `translation_key` (a UUID that an object
+shares with its translations), as in Wagtail's internationalisation. `manage.jl migrate` makes the locale of
+`LANGUAGE_CODE` and puts every page in it. Set `WAGTAIL_I18N_ENABLED = true` to get the rest:
+
+```julia
+configure!(LANGUAGES = [("en", "English"), ("fr", "French")], LANGUAGE_CODE = "en",
+           WAGTAIL_I18N_ENABLED = true,
+           WAGTAIL_CONTENT_LANGUAGES = [("en", "English"), ("fr", "French")],   # a subset of LANGUAGES; by default LANGUAGE_CODE's
+           INSTALLED_APPS = [..., "cms", "cmslocales", "cmssimpletranslation"],
+           MIDDLEWARE = [..., SessionMiddleware, LocaleMiddleware, ...],   # LocaleMiddleware: the URL prefix's language
+           ROOT_URLCONF = [path("cms-admin/", cms_admin_urls()), i18n_patterns(cms_urls()...)])
+
+@model struct BlogCategory <: TranslatableMixin          # locale, translation_key, unique (translation_key, locale)
+    name = CharField(max_length = 100)
+end
+
+fr = create(Locale; language_code = "fr")
+fr_home = copy_for_translation(home, fr)                  # a page: a copy in the French tree, under the root
+fr_page = copy_for_translation(page, fr; copy_parents = true)   # its untranslated parents too; alias = true for an alias
+fr_cat = copy_for_translation(cat, fr); save!(fr_cat)     # another model: an unsaved copy
+get_translations(page); get_translation(page, fr); has_translation(page, fr); localized(page)
+translation_of(objects(Page), page); not_translation_of(objects(Page), page)
+```
+
+`Locale` has `display_name` (`locale_display_name(l)`), `language_name`, `language_info`, `is_bidi`, `is_default`
+and `is_active`; `default_locale()` and `active_locale()` are Wagtail's `Locale.get_default` and `get_active`, and
+`get_content_languages`, `get_supported_content_language_variant` and `get_dummy_request` its coreutils. A new page
+gets its parent's locale, a new translatable object the default one. A page is translated into a locale once its
+parent is (`ParentNotTranslatedError`), with a free slug; `copy_for_translation_done` is sent after each copy, and
+child objects of a translatable model (a `ParentalKey`'s) keep their translation keys in the translation and get new
+ones in a copy. `BootstrapTranslatableMixin` and `bootstrap_translatable_model(T, locale)` add translations to a
+model that has rows already; the system checks want the unique constraint (`wagtailcore.E003`). Deleting a locale
+moves the root page to another one.
+
+With `WAGTAIL_I18N_ENABLED` each translation of a site's root page is a root of its own: pages are served under
+`i18n_patterns` (`/en/…`, `/fr/…`), `page.url` and `{% pageurl %}` give the URL in the page's language, a site's root
+URL is served in the active language, and `localized` is the page in the active locale. In the editor, the explorer,
+the edit and create pages have a locale switcher (to the page's translations the user may edit, or to the new page's
+parent in another locale), the explorer filters by `?locale=`, and pages added under the root take `?locale=`.
+Snippets and other models of the generic admin get a locale column and filter, `?locale=` on their add view, the
+switcher on their forms, and the chooser a locale filter; the forms listing filters by locale too. Deleting, moving
+or unpublishing a page tells you about its translations, and with `construct_translated_pages_to_cascade_actions`
+hooks the action is done to them too.
+
+**`cmslocales`** (Wagtail's wagtail.locales) is the locales' admin (`cmsadmin:locales_index`, `_add`, `_edit`,
+`_delete`, with a menu item): a locale for each content language, which can be deleted once nothing uses it
+(`get_locale_usage(locale)` counts the pages and other objects). **`cmssimpletranslation`** (Wagtail's
+wagtail.contrib.simple_translation) adds "Translate" to the explorer's and the edit page's buttons and to translatable
+snippets' listing: choose the locales (and for a page, its subtree), and copies are made for translators to edit
+(`cmsadmin:submit_page_translation`, `submit_snippet_translation`, with the `cmssimpletranslation.submit_translation`
+permission). With `WAGTAILSIMPLETRANSLATION_SYNC_PAGE_TREE = true` the trees stay in step: a new page gets aliases in
+the other locales, and deleting or moving a page does the same to its translations, unpublishing to those that aren't
+aliases. Tests: `test/cms_locales.jl`, `cms_translations.jl`, `cms_translations_admin.jl`,
+`cms_translations_snippets.jl`.
 
 ## Redirects
 

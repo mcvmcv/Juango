@@ -3,7 +3,7 @@
 # test_copy_page.py, on Wagtail's test fixture. Left out: tagged pages, ManyToManyBlogPage, GenericSnippetPage and OneToOnePage (test
 # models JuangoCMS's tests don't have; test_create_alias_copies_tags, _with_m2m_relations, _with_generic_foreign_key,
 # _with_o2o_relation), and translations: aliases made for locales, and deleting or moving a page's aliases with it
-# (Wagtail does those only with WAGTAIL_I18N_ENABLED). test_copy_alias_page and TestUnpublish's
+# (Wagtail does those only with WAGTAIL_I18N_ENABLED: in cms_translations.jl and cms_translations_admin.jl). test_copy_alias_page and TestUnpublish's
 # test_unpublish_also_unpublishes_aliases are in cms_pages.jl; serving aliases of private pages in cms_privacy.jl.
 # julia --project=test lib/JuangoCMS/test/cms_aliases.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))

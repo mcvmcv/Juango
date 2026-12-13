@@ -1,0 +1,9 @@
+{% extends "cms/admin/base.html" %}
+{% block page_title %}{{ title }} <span class="subtitle">{{ subtitle }}</span>{% endblock %}
+{% block content %}
+<form method="post" action="{{ request.path }}" novalidate data-controller="w-bulk">
+  {% csrf_token %}
+  {{ form_html }}
+  {% if show_submit %}<div class="footer-actions"><button type="submit" class="button">Submit</button></div>{% endif %}
+</form>
+{% endblock %}

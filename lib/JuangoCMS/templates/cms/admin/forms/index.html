@@ -5,6 +5,10 @@
   <fieldset><legend>Page type</legend>
     {% for ct in content_types %}<label><input type="checkbox" name="content_type" value="{{ ct.id }}"{% if ct.checked %} checked{% endif %}> {{ ct.label }}</label>{% endfor %}
   </fieldset>
+  {% if locale_choices %}<fieldset><legend>Locale</legend>
+    <label><input type="radio" name="locale" value=""{% if not locale %} checked{% endif %}> All</label>{% for c in locale_choices %}
+    <label><input type="radio" name="locale" value="{{ c.code }}"{% if locale == c.code %} checked{% endif %}> {{ c.name }}</label>{% endfor %}
+  </fieldset>{% endif %}
   <button type="submit" class="button button-small">Search</button>
 </form>
 <div id="form-pages-results">{% include "cms/admin/forms/index_results.html" %}</div>

@@ -13,7 +13,10 @@
   {% if parent_row.can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=parent_page.id %}">Unpublish</a>{% endif %}
   <a href="{% url 'cmsadmin:revisions_index' page_id=parent_page.id %}">History</a>
   </span>
+  {% include "cms/admin/includes/locale_selector.html" %}
 </div>{% endif %}
+{% if active_filter %}<div class="w-active-filters"><span class="w-pill"><span class="w-pill__content">{{ active_filter.label }}</span>
+  <a class="w-pill__remove" href="{{ active_filter.clear_url }}" data-w-swap-src-value="{{ active_filter.clear_url }}" data-w-swap-reflect-value="true" aria-label="Clear filter">×</a></span></div>{% endif %}
 <form method="get" style="margin-bottom:16px;display:flex;gap:8px;max-width:500px"><input type="text" name="q" value="{{ q }}" placeholder="Search child pages"><button class="button button-secondary" type="submit">Search</button></form>
 {% if pages %}
 <table class="listing{% if can_reorder %} reorderable{% endif %}">
@@ -35,6 +38,7 @@
       {% if r.can_copy %}<a href="{% url 'cmsadmin:copy' page_id=r.id %}">Copy</a>{% endif %}
       {% if r.can_delete %}<a href="{% url 'cmsadmin:delete' page_id=r.id %}">Delete</a>{% endif %}
       {% if r.can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=r.id %}">Unpublish</a>{% endif %}
+      {% for b in r.more_buttons %}<a href="{{ b.url }}"{% if b.classname %} class="{{ b.classname }}"{% endif %}>{% if b.attrs.icon %}<svg class="icon icon-{{ b.attrs.icon }}" aria-hidden="true"></svg>{% endif %}{{ b.label }}</a>{% endfor %}
     </div></td>
   <td>{{ r.updated|date:"j M Y H:i" }}</td>
   <td>{{ r.type }}</td>

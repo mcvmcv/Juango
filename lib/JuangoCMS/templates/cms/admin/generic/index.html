@@ -9,5 +9,9 @@
   <label>{{ f.first }}{% if l != "exact" %} ({{ l }}){% endif %} <input type="text" name="{% if l == "exact" %}{{ f.first }}{% else %}{{ f.first }}__{{ l }}{% endif %}"></label>{% endfor %}{% endfor %}
   <button type="submit" class="button button-small button-secondary">Filter</button>
 </form>{% endif %}
+{% if locale_choices|length > 1 %}<form action="{{ request.path }}" method="get" class="filters locale-filter"><fieldset><legend>Locale</legend>
+  <label><input type="radio" name="locale" value=""{% if not locale %} checked{% endif %}> All</label>{% for c in locale_choices %}
+  <label><input type="radio" name="locale" value="{{ c.code }}"{% if locale == c.code %} checked{% endif %}> {{ c.name }}</label>{% endfor %}
+  </fieldset><button type="submit" class="button button-small button-secondary">Filter</button></form>{% endif %}
 <div id="listing-results">{% block results %}{% include "cms/admin/generic/index_results.html" %}{% endblock %}</div>
 {% endblock %}

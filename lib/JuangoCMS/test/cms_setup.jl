@@ -242,6 +242,10 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         root, home = get(objects(Page); depth = 1), get(objects(Page); depth = 2)
         @test root.title == "Root" && root.url_path == "/" && root.numchild == 1 && specific_class(root) === Page
         @test home.slug == "home" && home.url_path == "/home/" && get_parent(home) == root
+        # (0011_locales: the default locale, every page in it with a translation key of its own)
+        @test Juango.table_exists(Juango.backend(), "cms_locale")
+        @test get(objects(Locale)).language_code == "en" && root.locale_id == home.locale_id == get(objects(Locale)).id
+        @test root.translation_key !== nothing && root.translation_key != home.translation_key
         site = get(objects(JuangoCMS.Site))
         @test site.hostname == "localhost" && site.port == 80 && site.is_default_site && site.root_page_id == home.id
         JuangoCMS.clear_site_root_paths_cache!()
@@ -249,7 +253,7 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test r.status == 200 && occursin("<h1>Welcome to your new JuangoCMS site!</h1>", text(r)) && "cms/page.html" in r.templates
         @test home.url == "/" && home.full_url == "http://localhost/"
         p = add_child!(home, Page(; title = "About"))
-        @test p.url == "/about/" && get(Client(), "/about/").status == 200
+        @test p.url == "/about/" && get(Client(), "/about/").status == 200 && p.locale_id == home.locale_id
         redirect_stdout(devnull) do
             call_command("migrate", "cms", "zero")
         end
@@ -259,6 +263,7 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test !Juango.table_exists(Juango.backend(), "cms_groupcollectionpermission")
         @test !Juango.table_exists(Juango.backend(), "cms_document")
         @test !Juango.table_exists(Juango.backend(), "cms_pageviewrestriction") && !Juango.table_exists(Juango.backend(), "cms_collectionviewrestriction")
+        @test !Juango.table_exists(Juango.backend(), "cms_locale")
         @test !Juango.table_exists(Juango.backend(), "cms_pagelogentry") && !Juango.table_exists(Juango.backend(), "cms_modellogentry")
         @test !Juango.table_exists(Juango.backend(), "cms_workflow") && !Juango.table_exists(Juango.backend(), "cms_taskstate")
         # (the migration's group, which its reversal keeps: in SQL, its relations' tables are gone)
@@ -268,7 +273,7 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
 end
 
 redirect_stdout(devnull) do
-    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Document, Revision, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission,
+    ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Document, Revision, Locale, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission,
              PageViewRestriction, Juango.through(PageViewRestriction, :groups), CollectionViewRestriction,
              Juango.through(CollectionViewRestriction, :groups), ModelLogEntry, PageLogEntry, Workflow, CMSTask, GroupApprovalTask, Juango.through(GroupApprovalTask, :groups), WorkflowTask,
              WorkflowPage, WorkflowContentType, WorkflowState, TaskState, CMS_TYPES..., CMS_CHILD_MODELS...]
@@ -283,7 +288,7 @@ override_settings(; INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS
 end
 
 # (the page permissions and the editor's: Page's Meta permissions, which the fixture's groups have)
-Juango.update_permissions!(Any[Page, Image, Collection, Rendition, GroupPagePermission, GroupCollectionPermission, Document,
+Juango.update_permissions!(Any[Page, Image, Collection, Rendition, GroupPagePermission, GroupCollectionPermission, Document, Locale,
                                 PageViewRestriction, CollectionViewRestriction])
 
 const CMS_URLCONF = Any[Juango.path("admin/", cms_admin_urls()), image_serve_urls()..., document_serve_urls()..., cms_urls()...]
@@ -301,6 +306,8 @@ function cms_block(f; fixture::Bool = true, settings_kw...)
         override_settings(; INSTALLED_APPS = vcat(old_apps, ["taggit", "cms"]), ROOT_URLCONF = CMS_URLCONF,
                           MEDIA_ROOT = CMS_MEDIA, MEDIA_URL = "/media/", TEMPLATE_DIRS = vcat(collect(Juango.settings.TEMPLATE_DIRS), [CMS_TEMPLATES]), settings_kw...) do
             foreach(get_for_model, Any[Page, Image, Document, CMS_TYPES..., CMS_EXTRA_TYPES...])
+            # (the default locale, which the cms migrations make: the fixture has it, as Wagtail's)
+            fixture || create(Locale; language_code = "en")
             if fixture
                 # (each saved before the next is read, as loaddata: the page permissions name the groups by natural key)
                 for d in Juango.serial_items(:json, CMS_FIXTURE; ignorenonexistent = true)

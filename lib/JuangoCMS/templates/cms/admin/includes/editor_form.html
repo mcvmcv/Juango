@@ -1,5 +1,6 @@
 <form method="post" action="{{ request.path }}{% if next %}?next={{ next|urlencode }}{% endif %}" novalidate{% if multipart %} enctype="multipart/form-data"{% endif %} id="page-edit-form" data-preview-url="{{ preview_url }}">
   {% csrf_token %}
+  {% if locale_input %}<input type="hidden" name="locale" value="{{ locale_input }}">{% endif %}
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
   {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
   {{ panels }}

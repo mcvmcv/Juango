@@ -1,0 +1,6 @@
+{% if locale_selector %}<div class="locale-selector" data-locale-selector>
+  <h3 id="{{ locale_selector.id }}">{{ locale_selector.name }}</h3>
+  {% if locale_selector.links %}<details><summary>Switch locales</summary><ul>{% for l in locale_selector.links %}
+    <li><a href="{{ l.url }}" lang="{{ l.code }}">{{ l.name }}</a></li>{% endfor %}
+  </ul></details>{% else %}<p>No other translations</p>{% endif %}
+</div>{% endif %}

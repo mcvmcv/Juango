@@ -2,7 +2,7 @@
 # own tests ported: wagtail/snippets/tests/test_create_view.py, test_edit_view.py, test_copy_view.py,
 # test_delete_view.py and test_bulk_actions/test_bulk_delete.py. Wagtail's test classes are the testsets, their test
 # methods comments. Left out, each noted where it would be: the reference index (no usage counts or protected-reference
-# checks before deleting), Wagtail's markup (Stimulus controllers, side panels, dialogs), autosave (`_w_hydrate_create_view`, outdated and overwritten revisions over JSON), tags, locales,
+# checks before deleting), Wagtail's markup (Stimulus controllers, side panels, dialogs), autosave (`_w_hydrate_create_view`, outdated and overwritten revisions over JSON), tags, locales (in cms_translations_snippets.jl),
 # the action menu hooks, and AdminURLFinder. JuangoCMS has no freeze_time: timestamps are checked to fall in the request.
 # julia --project=test lib/JuangoCMS/test/cms_snippets_views.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -631,7 +631,7 @@ end
         r = get(c, delete_url)
         @test r.status == 200 && occursin("Yes, delete", sn_html(r)) && occursin(delete_url, sn_html(r))
         @test "cms/admin/generic/confirm_delete.html" in r.templates
-        # (test_delete_get_with_i18n_enabled: no locales. test_delete_get_with_protected_reference,
+        # (test_delete_get_with_i18n_enabled: in cms_translations_snippets.jl. test_delete_get_with_protected_reference,
         # test_delete_post_with_protected_reference, test_usage_link: no reference index)
         # test_before_delete_snippet_hook_get
         advert = create(CT.Advert; url = "http://www.example.com/", text = "Test hook")

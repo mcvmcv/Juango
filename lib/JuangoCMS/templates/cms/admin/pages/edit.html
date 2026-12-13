@@ -2,7 +2,8 @@
 {% block header_actions %}<span class="status{% if live_page.live %} live{% endif %}"{% if live_page.live %} id="status-sidebar-live"{% endif %}>{{ page_status }}</span>
 {% include "cms/admin/includes/privacy_status.html" with privacy_url=privacy_url %}
 {% if page_url and live_page.live %}<a class="button button-small button-secondary" href="{{ page_url }}">View live</a>{% endif %}
-<a class="button button-small button-secondary" href="{% url 'cmsadmin:view_draft' page_id=live_page.id %}">View draft</a>{% endblock %}
+<a class="button button-small button-secondary" href="{% url 'cmsadmin:view_draft' page_id=live_page.id %}">View draft</a>
+{% for b in header_buttons %}<a class="button button-small button-secondary" href="{{ b.url }}"{% if b.attrs.title %} title="{{ b.attrs.title }}"{% endif %}>{{ b.label }}</a>{% endfor %}{% endblock %}
 {% block content %}
 <div class="side-panel">
   {% if live_page.locked %}<p>🔒 Locked{% if locked_by %} by {% if user_has_lock %}you{% else %}{{ locked_by }}{% endif %}{% endif %}.</p>{% endif %}
@@ -19,6 +20,7 @@
   </span>
   {% if live_page.locked %}{% if can_unlock %}<form method="post" action="{% url 'cmsadmin:unlock' page_id=live_page.id %}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Unlock</button></form>{% endif %}
   {% elif can_lock %}<form method="post" action="{% url 'cmsadmin:lock' page_id=live_page.id %}" style="display:inline">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="button button-small button-secondary" type="submit">Lock</button></form>{% endif %}
+  {% include "cms/admin/includes/locale_selector.html" %}
 </div>
 {% block form %}{% include "cms/admin/includes/editor_form.html" %}{% endblock %}
 {% endblock %}

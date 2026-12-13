@@ -15,17 +15,19 @@
 const ALIAS_EXCLUDE_FIELDS = [:id, :path, :depth, :numchild, :url_path]
 
 """
-    create_alias!(page; recursive = false, parent = nothing, update_slug = nothing, user = nothing,
-                  skip_permission_checks = false) -> alias
+    create_alias!(page; recursive = false, parent = nothing, update_slug = nothing, update_locale = nothing, user = nothing,
+                  reset_translation_key = true, skip_permission_checks = false) -> alias
 
 An alias of the page, of its own type (Wagtail's `create_alias`): a copy beside it (or under `parent`) with `alias_of`
 set, the page's title as its draft title, no revisions, live when the page is, its child objects and many-to-many
 values. `update_slug` gives it another slug; `user` becomes its owner; `recursive` makes aliases of the subtree too.
 The page's own view restrictions are copied, unless the destination has some already. With a `user`, they must be
-allowed to copy the page there and publish under the destination (else `PermissionDenied`).
+allowed to copy the page there and publish under the destination (else `PermissionDenied`). `update_locale` puts the
+alias (and its translatable child objects) in another locale; it gets a new `translation_key` unless
+`reset_translation_key = false` (an alias that is a translation: `copy_for_translation(page, locale; alias = true)`).
 """
 function create_alias!(@nospecialize(page::Model); recursive::Bool = false, parent = nothing, update_slug = nothing, user = nothing,
-                       skip_permission_checks::Bool = false)
+                       skip_permission_checks::Bool = false, update_locale = nothing, reset_translation_key::Bool = true)
     page.id === nothing && throw(ArgumentError("create_alias! called on an unsaved page"))
     dest = parent === nothing ? page_parent(page) : parent
     recursive && dest !== nothing && (dest.id == page.id || is_descendant_of(dest, page)) &&
@@ -37,11 +39,12 @@ function create_alias!(@nospecialize(page::Model); recursive::Bool = false, pare
             throw(Juango.PermissionDenied("You do not have permission to publish a page at the destination."))
     end
     atomic() do
-        create_alias_of!(page, recursive, parent, update_slug, user)
+        create_alias_of!(page, recursive, parent, update_slug, user, update_locale, reset_translation_key)
     end
 end
 
-function create_alias_of!(@nospecialize(page::Model), recursive::Bool, parent, update_slug, user)
+function create_alias_of!(@nospecialize(page::Model), recursive::Bool, parent, update_slug, user, update_locale = nothing,
+                          reset_translation_key::Bool = true)
     src = specific(page)
     excl = Set{Symbol}(vcat(ALIAS_EXCLUDE_FIELDS, [:latest_revision]))         # (aliases have no revisions)
     attrs = Dict{Symbol,Any}(:alias_of => get(objects(Page); id = src.id),
@@ -49,7 +52,14 @@ function create_alias_of!(@nospecialize(page::Model), recursive::Bool, parent, u
                              :has_unpublished_changes => src.live !== true)
     update_slug === nothing || (attrs[:slug] = update_slug)
     user === nothing || (attrs[:owner] = user)
-    alias, _ = page_copy_object(src, excl, attrs)
+    update_locale === nothing || (attrs[:locale] = update_locale)                    # (translations: i18n.jl)
+    reset_translation_key && (attrs[:translation_key] = uuid4())
+    alias, child_map = page_copy_object(src, excl, attrs)
+    for (_, children) in child_map, c in (children isa AbstractVector ? children : Any[children])
+        is_translatable(c) || continue
+        update_locale === nothing || (c.locale = update_locale)
+        reset_translation_key && (c.translation_key = uuid4())
+    end
     alias = parent === nothing ? Juango.add_sibling!(get(objects(Page); id = src.id), "last-sibling", alias) : add_child!(parent, alias)
     copy_m2m_relations!(src, alias, excl)
     log_action(alias, "wagtail.create_alias"; user = user,                     # (audit_log.jl)
@@ -57,7 +67,7 @@ function create_alias_of!(@nospecialize(page::Model), recursive::Bool, parent, u
                                        "destination" => parent === nothing ? nothing : page_ref(parent)))
     if recursive
         for child in specific(order_by(get_children(get(objects(Page); id = src.id)), "path"))
-            create_alias_of!(child, true, alias, nothing, user)
+            create_alias_of!(child, true, alias, nothing, user, update_locale, reset_translation_key)
         end
     end
     copy_page_view_restrictions!(src, alias, parent === nothing ? page_parent(src) : parent)
@@ -81,7 +91,14 @@ function update_aliases!(@nospecialize(page::Model); revision = nothing, content
         updated = with_content_json(alias, content)
         updated.live = true                   # (an alias in draft is published)
         updated.has_unpublished_changes = false
-        copy_all_child_relations(src, updated; exclude = excl)
+        child_map = copy_all_child_relations(src, updated; exclude = excl)
+        # (translatable children take the alias's locale, and new keys unless it's a translation of the page: Wagtail's)
+        is_translation = alias.translation_key == src.translation_key
+        for (_, children) in child_map, c in (children isa AbstractVector ? children : Any[children])
+            is_translatable(c) || continue
+            c.locale_id = updated.locale_id
+            is_translation || (c.translation_key = uuid4())
+        end
         updated.slug = alias.slug             # (an alias may have its own slug, so it can be its original's sibling)
         set_url_path!(updated, page_parent(alias))
         # (no revisions: what saving one would set)

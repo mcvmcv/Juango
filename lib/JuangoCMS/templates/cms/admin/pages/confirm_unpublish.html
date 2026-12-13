@@ -1,6 +1,6 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
-<p>Are you sure you want to unpublish this page?</p>
+<p>Are you sure you want to unpublish this page?{% if translation_count == 1 %} This will also unpublish one translation of the page.{% elif translation_count %} This will also unpublish all {{ translation_count }} translations of the page.{% endif %}</p>
 <form method="post">{% csrf_token %}{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
   {% if live_descendant_count %}<p><label><input type="checkbox" name="include_descendants" checked> Unpublish its {{ live_descendant_count }} live subpage{{ live_descendant_count|pluralize }} too</label></p>{% endif %}
   <button type="submit" class="button serious">Yes, unpublish it</button>

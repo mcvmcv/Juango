@@ -167,6 +167,7 @@ end
 function snippet_chooser_context(vs::ModelViewSet, req)
     T = vs.model
     qs, q = filter_viewset_queryset(vs, req, viewset_queryset(vs, req))
+    qs = viewset_locale_filter(vs, req, qs)                # (i18n.jl: with translations, ?locale=)
     o = modelmeta(T).ordering
     qs = order_by(qs, (isempty(o) ? ["pk"] : String[string(x) for x in o if x isa AbstractString])...)
     paginator = Juango.Paginator(qs, vs.chooser_per_page)
@@ -180,6 +181,7 @@ function snippet_chooser_context(vs::ModelViewSet, req)
                      "snippet_type_name" => viewset_model_name(vs), "title" => gettext("Choose"), "subtitle" => viewset_model_name(vs),
                      "add_url" => vs_can(vs, req, "add") ? viewset_url(vs, "add") : nothing,
                      "results_url" => chooser_url(vs, "choose_results"),
+                     "locale_choices" => viewset_locale_choices(vs), "locale" => get(req.GET, "locale", ""),
                      "prev_url" => page_obj.has_previous ? chooser_url(vs, "choose_results") * images_query_with(req, "p" => page_obj.number - 1) : nothing,
                      "next_page_url" => page_obj.has_next ? chooser_url(vs, "choose_results") * images_query_with(req, "p" => page_obj.number + 1) : nothing)
 end

@@ -305,6 +305,7 @@ end
 function list_columns(vs::ModelViewSet)
     cols = ListColumn[list_column(vs, c) for c in vs.list_display]
     is_draftstate_model(vs.model) && push!(cols, list_column(vs, :_status))
+    append!(cols, viewset_locale_column(vs))                 # (i18n.jl)
     cols
 end
 function field_path_value(@nospecialize(obj), path::AbstractString)
@@ -503,7 +504,7 @@ function list_row(vs::ModelViewSet, req, @nospecialize(o), cols, can_change)
                                         "<span id=\"snippet_" * hesc(Juango.Admin.admin_pk(o)) * "_title\">" * hesc(t) * "</span>" *
                                         (can_change ? "</a>" : "")))
             else
-                push!(cells, listing_value_text(v))
+                push!(cells, v isa SafeString ? v : listing_value_text(v))
             end
         end
         Dict{String,Any}("object" => o, "pk" => Juango.Admin.admin_pk(o), "cells" => cells,
@@ -516,6 +517,7 @@ function viewset_index_view(vs::ModelViewSet, req::Request; results_only::Bool =
     require_vs_permission(vs, req, "add", "change", "delete", "view")
     qs = viewset_queryset(vs, req)
     qs, q = filter_viewset_queryset(vs, req, qs)
+    qs = viewset_locale_filter(vs, req, qs; with_locale = true)    # (i18n.jl: with WAGTAIL_I18N_ENABLED, ?locale=)
     cols = list_columns(vs)
     ordering = get(req.GET, "ordering", "")
     sortable = Set(c.sort_key for c in cols if c.sort_key !== nothing)
@@ -547,12 +549,12 @@ function viewset_index_view(vs::ModelViewSet, req::Request; results_only::Bool =
            rows = list_rows(vs, req, objs, cols), query_string = q, is_searching = !isempty(q), ordering = ordering,
            search_form = is_searchable(vs) ? search_form(vs, req) : nothing, is_searchable = is_searchable(vs),
            header_icon = vs.icon, icon = vs.icon, model_name = viewset_model_name(vs), verbose_name_plural = viewset_plural(vs),
-           add_url = can_add ? viewset_url(vs, "add") : nothing, add_label = fmt("Add %(model_name)s", (; model_name = viewset_model_name(vs))),
+           add_url = can_add ? viewset_url(vs, "add") * viewset_add_locale_query(vs, req) : nothing, add_label = fmt("Add %(model_name)s", (; model_name = viewset_model_name(vs))),
            results_url = viewset_url(vs, index_view_name(vs) * "_results"), filters = list_filter_lookups(vs),
            bulk_delete_url = vs.templates == "snippets" && vs_can(vs, req, "delete") ? bulk_action_url(vs, "delete") : nothing,
            prev_url = page_obj.has_previous ? viewset_url(vs, index_view_name(vs)) * images_query_with(req, "p" => page_obj.number - 1) : nothing,
            next_page_url = page_obj.has_next ? viewset_url(vs, index_view_name(vs)) * images_query_with(req, "p" => page_obj.number + 1) : nothing,
-           breadcrumbs = viewset_breadcrumbs(vs))
+           breadcrumbs = viewset_breadcrumbs(vs), locale_choices = viewset_locale_choices(vs), locale = get(req.GET, "locale", ""))
     title = uppercasefirst(viewset_plural(vs))
     results_only ? render_admin(req, viewset_template(vs, "index_results.html"), title; ctx...) :
                    render_admin(req, viewset_template(vs, "index.html"), title; ctx...)
@@ -667,7 +669,8 @@ function viewset_form_context(vs::ModelViewSet, req, form, obj; creating::Bool, 
      lock_message = lock_ === nothing || lock_.message === nothing ? nothing : SafeString(lock_.message), preview_enabled = preview,
      preview_url = preview ? (creating ? viewset_url(vs, "preview_on_add") : viewset_url(vs, "preview_on_edit", obj)) : nothing,
      preview_modes = preview ? [Dict("name" => n, "label" => l) for (n, l) in preview_modes(obj)] : Any[],
-     action_url = creating ? viewset_url(vs, "add") : get(Dict{Symbol,Any}(kw), :revision, nothing) !== nothing ? req.path :   # (a revert posts to itself)
+     locale_selector = viewset_locale_selector(vs, obj; creating = creating),          # (i18n.jl)
+     action_url = creating ? viewset_url(vs, "add") * viewset_locale_query(vs, obj) : get(Dict{Symbol,Any}(kw), :revision, nothing) !== nothing ? req.path :   # (a revert posts to itself)
                   viewset_url(vs, "edit", obj), breadcrumbs = viewset_breadcrumbs(vs, creating ?
                   fmt("New: %(model_name)s", (; model_name = viewset_title_name(vs))) : latest_str(obj)),
      has_schedule = show_schedule_publishing_toggle(plain_form(form)), kw...)
@@ -680,6 +683,7 @@ function viewset_create_view(vs::ModelViewSet, req::Request; copy_from = nothing
     r = hook_response(req, run_vs_hook(vs, "before_create", req, T), blocked)
     r === nothing || return r
     instance = copy_from === nothing ? T() : copy_for_form(copy_from)
+    viewset_i18n(vs) && copy_from === nothing && (instance.locale = viewset_locale(vs, req))     # (i18n.jl: ?locale=)
     title = fmt("New: %(model_name)s", (; model_name = viewset_title_name(vs)))
     if req.method == "POST"
         draft = is_draftstate_model(T)
