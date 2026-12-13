@@ -1265,7 +1265,11 @@ end
         joins = [T for T in Juango.all_models() if T <: Juango.AutoThrough &&
                  any(f -> f.kind === :fk && Juango.related_model(f) === SwapMember, Juango.modelmeta(T).fields)]
         Juango.sync_models!(vcat([SwapMember], joins); verbose = false)        # (and its groups/permissions join tables)
-        delete!(filter(Juango.Permission; content_type__app_label = "auth", content_type__model = "user"))
+        uperms = filter(Juango.Permission; content_type__app_label = "auth", content_type__model = "user")
+        # (users and groups other files left holding these, e.g. django_admin_views' view_user, let go of them first)
+        delete!(filter(through(User, :user_permissions); permission__in = uperms))
+        delete!(filter(through(Group, :permissions); permission__in = uperms))
+        delete!(uperms)
         delete!(cts("auth", "user")); Juango.clear_contenttype_cache!()
         Juango.update_contenttypes!(); Juango.update_permissions!()
         @test !exists(cts("auth", "user")) && exists(cts("project", "swapmember"))
