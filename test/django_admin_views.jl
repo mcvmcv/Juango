@@ -1429,3 +1429,11 @@ end
     # not translated: custom login forms and password change views of a custom site (Juango's admin has no own
     # password change pages), custom site views (tested with `urls` in admin.jl)
 end
+
+# (the users this file made, and their permission links, go: other files in the same process list users, such as the
+# CMS users admin's paginated index, or delete the permissions they hold)
+let us = filter(User; username__startswith = "dav_")
+    delete!(filter(through(User, :user_permissions); user__in = us))
+    delete!(filter(through(User, :groups); user__in = us))
+    delete!(us)
+end

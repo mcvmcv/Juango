@@ -4,15 +4,16 @@ A Django-style web framework in Julia. Roadmap: GitHub issues on mcvmcv/Juango.
 
 ## Running tests: this machine has 30 GB of RAM and 24 cores
 
-- **Test runs share three slots** of about 6 GB each, so the Julia runs on the machine stay under about
-  20 GB together (the rest is the desktop, the database servers and other sessions). Take slots with
+- **Test runs share three slots** of about 8 GB each, so the Julia runs on the machine stay under about
+  24 GB together (the rest is the desktop, the database servers and other sessions; the user raised the caps
+  on 2026-12-14, when the suite outgrew 6G per database while the machine still had room). Take slots with
   `~/.local/share/juango-testdb/slot.sh <n> <command>`, which waits until they're free:
   - 1 slot: a focused run (one or a few test files), one database's full suite at `JUANGO_TEST_JOBS=3`
-    under a 6G cap, a benchmark or a debug script.
+    under a 9G cap (6G was OOM-killed once the CMS tests grew), a benchmark or a debug script (6G cap).
   - 3 slots (the whole budget): one full suite at `JUANGO_TEST_JOBS=8` under a 16G cap, about 5 minutes on
     SQLite. More jobs don't help: `django_orm.jl` alone takes about 4 minutes.
   - The three databases at once: three 1-slot suites (SQLite, PostgreSQL, MySQL), each at 3 jobs under
-    6G. Each run makes its own throwaway database, so they don't interfere.
+    9G. Each run makes its own throwaway database, so they don't interfere.
   `test/runtests.jl` splits the files into `JUANGO_TEST_JOBS` groups balanced by `test/file_times.txt`
   (default 3 jobs, for smaller machines and CI); after adding long tests, refresh that file with a full
   SQLite run under `JUANGO_TEST_UPDATE_TIMES=1`. Don't go past these numbers without asking.
