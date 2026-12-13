@@ -37,14 +37,6 @@ Juango.tattr(r::Redirect, ::Val{:get_is_permanent_display}) = is_permanent_displ
 is_permanent_display(r::Redirect) = r.is_permanent ? gettext("permanent") : gettext("temporary")
 
 """
-    resolve_subpage(page, route_path) -> Bool
-
-Whether the page answers `route_path` below its URL ("/archive/2024/"): Wagtail's routable pages' `resolve_subpage`.
-A page type that routes paths of its own (`route`) can say so with a method; the default is false.
-"""
-resolve_subpage(@nospecialize(page), route_path::AbstractString) = false
-
-"""
     page_route_paths(page) -> Vector{String}
 
 The paths below its URL a page answers at (Wagtail's `get_route_paths`, default `["/"]`): moving the page adds a
@@ -64,7 +56,7 @@ function redirect_link_url(r::Redirect)
         page = specific(p)
         base_url = page_url(page)
         (isempty(r.redirect_page_route_path) || base_url === nothing) && return base_url
-        resolve_subpage(page, r.redirect_page_route_path) || return base_url
+        subpage_resolves(page, r.redirect_page_route_path) || return base_url      # (a routable page's route: routable_page/models.jl)
         return rstrip(base_url, '/') * r.redirect_page_route_path
     end
     isempty(something(r.redirect_link, "")) ? nothing : r.redirect_link

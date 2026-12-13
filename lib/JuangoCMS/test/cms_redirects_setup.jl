@@ -7,13 +7,17 @@
 
 module RdTests
 using Juango, JuangoCMS
-"Wagtail's RoutablePageTest, as far as redirects use it: the paths it answers below its URL, and its route paths."
+"Wagtail's RoutablePageTest, as far as redirects use it: its routes (cmsroutablepage), and its route paths."
 @model struct RdRoutablePage <: Page
     Meta(app_label = "cmstests", table = "cmstests_rdroutablepage")
 end
-const RD_ROUTES = [r"^/archive/year/1984/$", r"^/archive/year/(\d+)/$", r"^/render-method-test/$",
-                   r"^/render-method-test-custom-template/$", r"^/override-name-test/$", r"^/$"]
-JuangoCMS.resolve_subpage(p::RdRoutablePage, path::AbstractString) = any(rx -> occursin(rx, path), RD_ROUTES)
+rd_route_view(page, req, args...; kwargs...) = HttpResponse("ROUTE")
+JuangoCMS.routable_routes(::Type{RdRoutablePage}) =
+    Any[re_path(raw"^archive/year/1984/$", rd_route_view; name = "archive_for_1984"),
+        re_path(raw"^archive/year/(\d+)/$", rd_route_view; name = "archive_by_year"),
+        re_path(raw"^render-method-test/$", rd_route_view; name = "render_method_test"),
+        re_path(raw"^render-method-test-custom-template/$", rd_route_view; name = "render_method_test_custom_template"),
+        re_path(raw"^override-name-test/$", rd_route_view; name = "name_overridden")]
 JuangoCMS.page_route_paths(p::RdRoutablePage) = ["/", "/render-method-test/", "not-a-valid-route"]
 "A page whose URL doesn't use its slug: its parent's URL and its id (Wagtail's test patches SingleEventPage so)."
 @model struct RdSlugIndependentPage <: Page

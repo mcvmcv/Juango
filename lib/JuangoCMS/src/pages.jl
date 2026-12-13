@@ -878,9 +878,11 @@ RouteResult(page; args = Any[], kwargs = Dict{Symbol,Any}()) = RouteResult(page,
 
 Find the page for the rest of the URL (Wagtail's `Page.route`): the child with the first component as its slug
 routes the rest; no components left means this page, if it's live. Raise `Http404` otherwise. Override it for a
-page type to answer URLs below its pages (`JuangoCMS.route(p::EventIndex, req, parts) = ...`).
+page type to answer URLs below its pages (`JuangoCMS.route(p::EventIndex, req, parts) = ...`); a routable page type's
+routes (`routable_routes`, routable_page/models.jl) answer them first.
 """
-route(@nospecialize(page), req, path_components) = default_route(page, req, path_components)
+route(@nospecialize(page), req, path_components) =
+    is_routable_page(page) ? routable_route(page, req, path_components) : default_route(page, req, path_components)
 "`default_route(page, req, path_components)`: `route`'s default, for a page type's own `route` to fall back on (Wagtail's `super().route(...)`)."
 function default_route(@nospecialize(page), req, path_components)
     if !isempty(path_components)
@@ -916,9 +918,11 @@ allowed_http_methods(@nospecialize(T)) =
     serve(page, req, args...; kwargs...) -> response
 
 Respond with the page (Wagtail's `serve`): its template (`page_template`) rendered with `get_context`. Override it
-for a page type that answers forms or other requests itself.
+for a page type that answers forms or other requests itself. A routable page's route (a `SubpageMatch`, the first
+argument) calls the route's handler (`serve_subpage`).
 """
 function serve(@nospecialize(page), req, args...; kwargs...)
+    !isempty(args) && args[1] isa SubpageMatch && return serve_subpage(page, req, args[1])
     TemplateResponse(req, page_template(page, req), get_context(page, req, args...; kwargs...))
 end
 

@@ -493,8 +493,7 @@ r.link; JuangoCMS.get_for_site(site); JuangoCMS.normalise_path("http://x.com/Hel
 When a page answers 404, the middleware looks for a redirect from its path, normalised (no host or trailing slash, the
 query string sorted, percent-encoded UTF-8 decoded), with its query string and then without; a redirect for the
 request's site wins over one for every site. Permanent redirects answer 301, temporary ones 302. A redirect to a page
-can name a route below it (`page_route_path`), followed when the page type says it answers it
-(`JuangoCMS.resolve_subpage(p::MyPage, path) = ...`).
+can name a route below it (`page_route_path`), followed when it's one of a routable page's routes (below).
 
 Moving a page or changing its slug adds redirects from its old URLs, and its live descendants', on the sites it stays
 on (`WAGTAILREDIRECTS_AUTO_CREATE`: `true` for live pages, `"always"`, or `false`). A page type that answers more paths
@@ -507,6 +506,34 @@ CSV, TSV or XLSX file: you choose the file, then its "from" and "to" columns, th
 between the two steps in the temporary directory, or the cache with `WAGTAIL_REDIRECTS_FILE_STORAGE = "cache"`. From
 the command line: `manage.jl import_redirects --src redirects.csv [--from 0 --to 1 --site 2 --permanent false
 --format csv --offset 10 --limit 100 --dry-run --ask]`.
+
+## Routable pages
+
+A page type answers URLs below its own with handlers of its own when it declares routes (Wagtail's
+`wagtail.contrib.routable_page`): Juango's `path()` and `re_path()` patterns, tried in order, then `index_route` at the
+page's own URL (a route at `""` or `r"^$"` overrides it). Handlers get the page, the request and the route's arguments
+(`re_path`'s unnamed groups positionally, named groups and `path` parameters as keywords); a pattern without a `name`
+is named after its handler:
+
+```julia
+archive_by_year(page, req, year) = HttpResponse("ARCHIVE BY YEAR: $year")
+by_title(page, req; title) = routable_render(page, req; context_overrides = Dict("title" => title), template = "blog/by_title.html")
+JuangoCMS.routable_routes(::Type{BlogIndex}) = Any[
+    re_path(raw"^archive/year/(\d+)/$", archive_by_year),
+    Juango.path("archive/title/<slug:title>/", by_title; name = "archive_by_title"),
+]
+
+reverse_subpage(blog, "archive_by_year"; args = ("2014",))     # "archive/year/2014/"
+view, args, kwargs = resolve_subpage(blog, "/archive/year/2014/")   # Http404 if no route answers
+```
+
+`routable_render` is what serving the page does (its template, or `template`, with `get_context`), with
+`context_overrides`. The page's route answers before its child pages do; a page that isn't live answers none.
+`routable_resolver_match(req)` is the route a request was served by. The editor's preview shows the route at `"/"`. In
+templates, `{% load cms_routablepage_tags %}{% routablepageurl page "archive_by_year" "2014" %}` gives a route's URL,
+relative to the request's site, and `routablefullpageurl` the full URL. Install `"cmsroutablepage"` with them, as
+Wagtail's app; the routes work without it. The system checks warn (wagtailroutablepage.W001) of a `path()` route that
+looks like a regular expression. Tests: `test/cms_routable.jl`.
 
 ## Settings
 

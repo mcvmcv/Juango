@@ -266,6 +266,11 @@ include("locales/app.jl")
 include("simple_translation/models.jl")
 include("simple_translation/admin.jl")
 include("simple_translation/app.jl")
+include("routable_page/models.jl")
+include("routable_page/app.jl")
+# routable pages (routable_page/*.jl, the "cmsroutablepage" app: Wagtail's wagtail.contrib.routable_page)
+export routable_routes, is_routable_page, is_routable_page_model, routable_render, get_subpage_urls, SubpageMatch,
+    resolve_subpage, reverse_subpage, routable_route, routable_resolver_match
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
@@ -399,6 +404,7 @@ function __init__()
     init_forms!()
     init_search!()
     init_simple_translation!()
+    init_routable_page!()                                                 # (routable_page/app.jl)
     init_bulk_actions!()                                                  # (admin/bulk_actions.jl)
     cms_tag_library()
     cms_userbar_tag_library()

@@ -492,6 +492,7 @@ one of the page's `preview_modes` (the request's `?mode=`; a form page's "landin
 """
 function serve_preview(page, req, mode = get(req.GET, "mode", default_preview_mode(page)))
     req.meta[:cms_is_preview] = true
+    is_routable_page(page) && return serve_routable_preview(page, req, mode)      # (routable_page/models.jl)
     t = page_preview_template(page, req, string(mode))
     t === nothing ? serve(page, req) : TemplateResponse(req, t, get_context(page, req))
 end
