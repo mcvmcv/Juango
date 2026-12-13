@@ -171,14 +171,33 @@ Juango.render_form(b::DocumentChooserBlock, value, prefix; errors = nothing) =
 Juango.render_form(b::StaticBlock, value, prefix; errors = nothing) =
     "<div class=\"block-static\">" * hesc(something(block_option(b, :admin_text), block_label(b))) * "</div>"
 
-function Juango.render_form(b::StructBlock, value, prefix; errors = nothing)
+# Comments on blocks: each block of a StreamField (`contentpath`, Wagtail's content path: `body.<id>`, then a struct's
+# children by name and a list's or stream's by id, `body.<id>.price`) has an add comment button, shown by the editor's
+# script when the form has comments; a rich-text block's button comments on the passage selected in it.
+"Whether a block is a rich text block (its comments may mark a passage)."
+is_richtext_block(b) = b isa FieldBlock && b.kind === :richtext
+"A block's add comment button (`path` its content path), hidden until the editor's script shows it."
+block_comment_button(path, richtext::Bool) =
+    "<button type=\"button\" class=\"button button-small button-secondary block-comment-button\" data-comment-add" *
+    " data-contentpath=\"$(hesc(path))\"" * (richtext ? " data-comment-richtext" : "") * " title=\"$(hesc(gettext("Add comment")))\" hidden>💬</button>"
+"""
+A block's form with its content path (`cp`, nothing for none: no comment buttons), for the blocks holding others; any
+other block's is its render_form.
+"""
+block_form_html(b::Block, value, prefix, cp; errors = nothing) = Juango.render_form(b, value, prefix; errors = errors)
+child_path(cp, k) = cp === nothing || k === nothing ? nothing : cp * "." * string(k)
+
+Juango.render_form(b::StructBlock, value, prefix; errors = nothing) = block_form_html(b, value, prefix, nothing; errors = errors)
+function block_form_html(b::StructBlock, value, prefix, cp; errors = nothing)
     io = IOBuffer()
     print(io, "<div class=\"block-struct\">", errors_html(errors))
     for (k, c) in b.child_blocks
         v = value === nothing ? get_default(c) : get(value, k, get_default(c))
+        ccp = child_path(cp, k)
+        button = ccp === nothing || c isa Union{StructBlock,ListBlock,StreamBlock} ? "" : block_comment_button(ccp, is_richtext_block(c))
         print(io, "<div class=\"block-struct-field\"><label for=\"", hesc("$prefix-$k"), "\">", hesc(block_label(c)),
-              block_required(c) ? " <span class=\"required\">*</span>" : "", "</label>",
-              Juango.render_form(c, v, "$prefix-$k"; errors = child_error(errors, k)), "</div>")
+              block_required(c) ? " <span class=\"required\">*</span>" : "", "</label>", button,
+              block_form_html(c, v, "$prefix-$k", ccp; errors = child_error(errors, k)), "</div>")
     end
     print(io, "</div>")
     String(take!(io))
@@ -188,9 +207,9 @@ function Juango.render_form(b::ImageBlock, value, prefix; errors = nothing)
 end
 
 "The hidden inputs and controls of a list's or stream's child at position `i` (from 0)."
-# (`comment_path`: a top-level block of a StreamField, which takes comments: Wagtail's block comment button, shown by the
-# editor's script when the form has comments)
-function sequence_child_html(prefix, i, label, type, id, inner; comment_path = nothing)
+# (`comment_path`: the child's content path, which takes comments: Wagtail's block comment button, shown by the editor's
+# script when the form has comments; `richtext`: a rich text block's, commenting on its selected passage)
+function sequence_child_html(prefix, i, label, type, id, inner; comment_path = nothing, richtext::Bool = false)
     "<div class=\"sequence-child\" data-index=\"$i\">" *
         (type === nothing ? "" : "<input type=\"hidden\" name=\"$(hesc(prefix))-$i-type\" value=\"$(hesc(type))\">") *
         "<input type=\"hidden\" name=\"$(hesc(prefix))-$i-deleted\" value=\"\">" *
@@ -200,21 +219,23 @@ function sequence_child_html(prefix, i, label, type, id, inner; comment_path = n
         "<span class=\"sequence-controls\"><button type=\"button\" class=\"button button-small sequence-up\" title=\"$(hesc(gettext("Move up")))\">↑</button>" *
         "<button type=\"button\" class=\"button button-small sequence-down\" title=\"$(hesc(gettext("Move down")))\">↓</button>" *
         "<button type=\"button\" class=\"button button-small button-secondary sequence-delete\" title=\"$(hesc(gettext("Delete")))\">✕</button>" *
-        (comment_path === nothing ? "" : "<button type=\"button\" class=\"button button-small button-secondary block-comment-button\" data-comment-add" *
-                                         " data-contentpath=\"$(hesc(comment_path))\" title=\"$(hesc(gettext("Add comment")))\" hidden>💬</button>") *
+        (comment_path === nothing ? "" : block_comment_button(comment_path, richtext)) *
         "</span></div>" *
         "<div class=\"sequence-child-body\">" * inner * "</div></div>"
 end
 
-function Juango.render_form(b::ListBlock, value, prefix; errors = nothing)
+Juango.render_form(b::ListBlock, value, prefix; errors = nothing) = block_form_html(b, value, prefix, nothing; errors = errors)
+function block_form_html(b::ListBlock, value, prefix, cp; errors = nothing)
     l = value === nothing ? ListValue(b) : value isa ListValue ? value : normalize(b, value)
     io = IOBuffer()
     print(io, "<div class=\"block-list sequence\" data-prefix=\"", hesc(prefix), "\">")
     print(io, "<input type=\"hidden\" name=\"", hesc(prefix), "-count\" value=\"", length(l.children), "\" data-count>", errors_html(errors))
     print(io, "<div class=\"sequence-children\">")
     for (i, c) in enumerate(l.children)
+        ccp = child_path(cp, c.id)
         print(io, sequence_child_html(prefix, i - 1, block_label(b.child_block), nothing, c.id,
-                                      Juango.render_form(b.child_block, c.value, "$prefix-$(i - 1)-value"; errors = child_error(errors, i))))
+                                      block_form_html(b.child_block, c.value, "$prefix-$(i - 1)-value", ccp; errors = child_error(errors, i));
+                                      comment_path = ccp, richtext = is_richtext_block(b.child_block)))
     end
     print(io, "</div>")
     print(io, "<template data-child-template=\"item\">",
@@ -225,16 +246,20 @@ function Juango.render_form(b::ListBlock, value, prefix; errors = nothing)
     String(take!(io))
 end
 
-function Juango.render_form(b::StreamBlock, value, prefix; errors = nothing)
+# (a StreamField's own stream, named by its field: its content path is the field's name)
+Juango.render_form(b::StreamBlock, value, prefix; errors = nothing) =
+    block_form_html(b, value, prefix, occursin('-', prefix) ? nothing : prefix; errors = errors)
+function block_form_html(b::StreamBlock, value, prefix, cp; errors = nothing)
     s = value === nothing ? StreamValue(b) : value isa StreamValue ? value : normalize(b, value)
     io = IOBuffer()
     print(io, "<div class=\"block-stream sequence\" data-prefix=\"", hesc(prefix), "\">")
     print(io, "<input type=\"hidden\" name=\"", hesc(prefix), "-count\" value=\"", length(s), "\" data-count>", errors_html(errors))
     print(io, "<div class=\"sequence-children\">")
     for (i, c) in enumerate(s)
+        ccp = child_path(cp, c.id)
         print(io, sequence_child_html(prefix, i - 1, block_label(c.block), block_type(c), c.id,
-                                      Juango.render_form(c.block, c.value, "$prefix-$(i - 1)-value"; errors = child_error(errors, i));
-                                      comment_path = occursin('-', prefix) || c.id === nothing ? nothing : prefix * "." * c.id))
+                                      block_form_html(c.block, c.value, "$prefix-$(i - 1)-value", ccp; errors = child_error(errors, i));
+                                      comment_path = ccp, richtext = is_richtext_block(c.block)))
     end
     print(io, "</div>")
     for (k, c) in b.child_blocks

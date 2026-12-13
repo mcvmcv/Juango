@@ -326,14 +326,14 @@ and emails the page's subscribers and the authors of the threads that were resol
 field, the text, a "Resolved" box, replies, buttons to add a comment on one of the form's fields, reply and delete, and the
 notifications box; `#comments-data` is Wagtail's JSON of them, as the editor's JSON responses' `comments` are.
 
-Comments go on a field (its "Add comment" button, or the panel's, with a choice of place), on a top-level block of a
-StreamField (the block's button: `body.<block id>`) or on a passage of a rich text (the field's button with text selected
-in its editor: the `position` is `[{"start": s, "end": e}]`, character offsets in the rich text's text, where Wagtail's
-Draftail keeps its own block keys). The panel shows each comment's place ("Body › Heading") and its passage
+Comments go on a field (its "Add comment" button, or the panel's, with a choice of place), on a block of a StreamField,
+down to the nested ones (the block's button: `body.<block id>`, then a struct's child by name and a list's or stream's by
+id, `body.<id>.price`), or on a passage of a rich text or a rich text block (its button with text selected in its editor:
+the `position` is `[{"start": s, "end": e}]`, character offsets in the rich text's text, where Wagtail's Draftail keeps
+its own block keys). The panel shows each comment's place ("Body › Product › Price") and its passage
 (`comment_quote(page, contentpath, position)`). Every field takes comments but a StreamField as a whole (its blocks do);
 `FieldPanel(:secret; disable_comments = true)` turns a field's off, `disable_comments = false` turns a stream's on
-(`field_comments_enabled(panel, form)`). Not yet: comments on blocks nested inside a block, and on passages of a rich
-text block (the block takes comments as a whole).
+(`field_comments_enabled(panel, form)`).
 
 ## Comparing revisions
 

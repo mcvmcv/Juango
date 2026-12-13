@@ -234,12 +234,38 @@ function comment_quote(@nospecialize(page), cp, position)
     e <= length(chars) || return nothing
     String(chars[s+1:e])
 end
-"A StreamField's top-level blocks as places for a comment: `(\"body.<id>\", \"Body › <block label>\")` each."
+"""
+A StreamField's blocks as places for a comment, down to the nested ones: `(\"body.<id>\", \"Body › <block label>\")`, then
+`(\"body.<id>.price\", \"Body › Product › Price\")` for a struct's child, and a list's or stream's children by id.
+"""
 function stream_comment_places(@nospecialize(page), name, label)
-    page === nothing && return Tuple{String,String}[]
+    out = Tuple{String,String}[]
+    page === nothing && return out
     v = getproperty(page, name)
-    v isa AbstractVector || return Tuple{String,String}[]
-    Tuple{String,String}[(string(name) * "." * c.id, label * " › " * block_label(c.block)) for c in v if c isa StreamChild && c.id !== nothing]
+    v isa AbstractVector || return out
+    for c in v
+        (c isa StreamChild && c.id !== nothing) || continue
+        block_comment_places!(out, c.block, c.value, string(name) * "." * c.id, label * " › " * block_label(c.block))
+    end
+    out
+end
+function block_comment_places!(out, b, value, path, label)
+    push!(out, (path, label))
+    if b isa StructBlock
+        for (k, c) in b.child_blocks
+            v = value isa AbstractDict ? get(value, k, get_default(c)) : get_default(c)
+            block_comment_places!(out, c, v, path * "." * string(k), label * " › " * block_label(c))
+        end
+    elseif b isa ListBlock && value isa ListValue
+        for c in value.children
+            c.id === nothing || block_comment_places!(out, c.block, c.value, path * "." * c.id, label * " › " * block_label(c.block))
+        end
+    elseif b isa StreamBlock && value isa AbstractVector
+        for c in value
+            (c isa StreamChild && c.id !== nothing) && block_comment_places!(out, c.block, c.value, path * "." * c.id, label * " › " * block_label(c.block))
+        end
+    end
+    out
 end
 
 function cm_input_value(f::Juango.Form, name::AbstractString)
@@ -399,7 +425,7 @@ const COMMENTS_SCRIPT = """<script data-comments-script>
   function addCommentAt(b) {
     var path = b.dataset.contentpath, position = "";
     if (b.hasAttribute("data-comment-richtext")) {
-      var field = b.closest(".field"), ed = field && field.querySelector(".richtext-editor [contenteditable]");
+      var field = b.closest(".block-struct-field, .sequence-child, .field"), ed = field && field.querySelector(".richtext-editor [contenteditable]");
       var sel = window.getSelection();
       if (ed && sel.rangeCount && !sel.isCollapsed && ed.contains(sel.getRangeAt(0).commonAncestorContainer)) {
         var rg = sel.getRangeAt(0);

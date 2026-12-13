@@ -1,4 +1,5 @@
-# Leftovers of the editor (#439): a RichText value saved in a RichTextField (it failed on MySQL). Helpers are named pv_.
+# Leftovers of the editor (#439): a RichText value saved in a RichTextField (it failed on MySQL), and comments on nested
+# blocks and on passages of rich-text blocks. Helpers are named pv_.
 # julia --project=test lib/JuangoCMS/test/cms_editor_extras.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -9,12 +10,21 @@ using Juango, JuangoCMS
     body = RichTextField(blank = true)
     Meta(app_label = "cmstests", table = "cmstests_pv_richnote")
 end
+"A page with blocks in blocks: a struct with a rich text, a list, and a stream in the stream."
+@model struct PvNestedCommentPage <: Page
+    stream = StreamField([:product => StructBlock([:name => CharBlock(), :description => RichTextBlock()]),
+                          :tags => ListBlock(CharBlock()),
+                          :section => StreamBlock([:heading => CharBlock(), :paragraph => RichTextBlock()])]; blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_pv_nestedcommentpage", verbose_name = "nested comment page")
+end
+JuangoCMS.content_panels(::Type{PvNestedCommentPage}) = Panel[TitleFieldPanel(:title), FieldPanel(:stream; disable_comments = false)]
 end # module PvEditorTests
 
 redirect_stdout(devnull) do
-    ms = Any[PvEditorTests.PvRichNote]
+    ms = Any[PvEditorTests.PvRichNote, PvEditorTests.PvNestedCommentPage]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
+push!(CMS_EXTRA_TYPES, PvEditorTests.PvNestedCommentPage)
 
 @testset "RichTextField takes a RichText value" begin
     cms_block(; fixture = false) do
@@ -32,5 +42,56 @@ end
         n.body = "<p>Plain</p>"
         save!(n)
         @test get(objects(T); pk = n.pk).body == "<p>Plain</p>"
+    end
+end
+
+"The add comment buttons' content paths, with whether each takes a rich text's passage."
+pv_comment_buttons(html) = [(m.captures[1], m.captures[2] !== nothing) for m in eachmatch(r"data-comment-add data-contentpath=\"([^\"]*)\"( data-comment-richtext)?", html)]
+"The editor's `#comments-data`."
+pv_comments_data(html) = Juango.JSON.parse(match(r"<script id=\"comments-data\" type=\"application/json\">(.*?)</script>"s, html).captures[1])
+"The new comment template's place choices: `(value, label)` each."
+function pv_place_options(html)
+    t = match(r"<template id=\"id_comments-EMPTY_FORM_TEMPLATE\">(.*?)</template>"s, html).captures[1]
+    sel = match(r"<select name=\"comments-__prefix__-contentpath\"[^>]*>(.*?)</select>"s, t)
+    sel === nothing ? Tuple{String,String}[] : [(m.captures[1], m.captures[2]) for m in eachmatch(r"<option value=\"([^\"]*)\"[^>]*>([^<]*)</option>", sel.captures[1])]
+end
+
+@testset "Comments on nested blocks" begin
+    cms_block() do
+        c = Client(); user = cms_login(c)
+        sv = Juango.JSON.json([
+            Dict("type" => "product", "id" => "pr", "value" => Dict("name" => "Cuddly toy", "description" => "<p>Soft and warm</p>")),
+            Dict("type" => "tags", "id" => "tg", "value" => [Dict("type" => "item", "value" => "red", "id" => "t1"), Dict("type" => "item", "value" => "blue", "id" => "t2")]),
+            Dict("type" => "section", "id" => "sc", "value" => [Dict("type" => "heading", "value" => "Intro", "id" => "s1"),
+                                                                Dict("type" => "paragraph", "value" => "<p>Some long words</p>", "id" => "s2")])])
+        page = add_child!(page_at("/home/"), PvEditorTests.PvNestedCommentPage(; title = "Nested", slug = "nested", stream = sv))
+        edit = reverse_url("cmsadmin:edit"; page_id = page.id)
+        h = text(get(c, edit))
+        # (a button on every block, down to the nested ones; the rich text blocks' take a passage)
+        bs = pv_comment_buttons(h)
+        for b in [("stream.pr", false), ("stream.pr.name", false), ("stream.pr.description", true), ("stream.tg", false), ("stream.tg.t1", false),
+                  ("stream.tg.t2", false), ("stream.sc", false), ("stream.sc.s1", false), ("stream.sc.s2", true)]
+            @test b in bs
+        end
+        # (none in the templates of new blocks: they have no ids yet)
+        @test !any(b -> occursin("__", b[1]), bs)
+        # (the panel's places)
+        opts = pv_place_options(h)
+        for o in [("stream.pr", "Stream › Product"), ("stream.pr.description", "Stream › Product › Description"),
+                  ("stream.sc.s2", "Stream › Section › Paragraph")]
+            @test o in opts
+        end
+        @test any(o -> o[1] == "stream.tg.t2" && startswith(o[2], "Stream › Tags"), opts)
+        # (comments on nested blocks and a rich text block's passage show where they are, and the passage)
+        create(Comment; page = page, user = user, text = "Too soft", contentpath = "stream.pr.description", position = "[{\"start\": 0, \"end\": 4}]")
+        create(Comment; page = page, user = user, text = "Long?", contentpath = "stream.sc.s2", position = "[{\"start\": 5, \"end\": 9}]")
+        create(Comment; page = page, user = user, text = "Blue?", contentpath = "stream.tg.t2")
+        create(Comment; page = page, user = user, text = "Gone", contentpath = "stream.tg.t9")
+        h = text(get(c, edit))
+        @test occursin("<em>Stream › Product › Description</em>", h)
+        @test occursin("<blockquote class=\"comment-quote\">Soft</blockquote>", h)
+        @test occursin("<blockquote class=\"comment-quote\">long</blockquote>", h)
+        @test occursin("<em>Stream › Tags", h)
+        @test sort([x["text"] for x in pv_comments_data(h)["comments"]]) == ["Blue?", "Long?", "Too soft"]
     end
 end
