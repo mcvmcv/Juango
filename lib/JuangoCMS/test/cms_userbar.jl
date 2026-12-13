@@ -1,9 +1,8 @@
 # The userbar (src/admin/userbar.jl, `{% wagtailuserbar %}`) and the dashboard's site summary (src/admin/site_summary.jl),
 # with Wagtail's own tests ported: wagtail/admin/tests/test_userbar.py (TestUserbarTag, TestUserbarInPageServe,
 # TestUserbarAddLink, TestUserbarComponent), test_site_summary.py, wagtail/images/tests/test_site_summary.py and
-# wagtail/documents/tests/test_site_summary.py, and the userbar parts of test_preview.py. Left out: Wagtail's
-# accessibility checker (ContentCheckerItem: TestContentCheckerConfig, TestUserbarHooksForChecksPanel and the "Checks"
-# item of each list, so the lists here have one item fewer), its static files (JuangoCMS's userbar has its styles and
+# wagtail/documents/tests/test_site_summary.py, and the userbar parts of test_preview.py (the content checker's tests,
+# TestContentCheckerConfig and TestUserbarHooksForChecksPanel, are in cms_editing_sessions.jl). Left out: its static files (JuangoCMS's userbar has its styles and
 # script inline: the CSS and JS links' assertions), items' Media, its icons, the query counts, and the userbar in the
 # user's preferred admin language (JuangoCMS has no translations of its own).
 # julia --project=test lib/JuangoCMS/test/cms_userbar.jl   (from Juango's root; see test/setup.jl)
@@ -114,17 +113,17 @@ end
         admin_url = "//localhost" * ed_ub_url("home")
         # test_render_anonymous_user (the admin item, without the checker)
         rendered = JuangoCMS.render_userbar(ed_ub_request(), nothing)
-        @test ed_ub_items(rendered) == 1 && ed_ub_links(ed_ub_template(rendered)) == [(admin_url, "Go to JuangoCMS admin")]
+        @test ed_ub_items(rendered) == 2 && ed_ub_links(ed_ub_template(rendered)) == [(admin_url, "Go to JuangoCMS admin")]
         # test_render_no_request: WAGTAILADMIN_BASE_URL
         override_settings(; WAGTAILADMIN_BASE_URL = "http://testserver") do
             rendered = JuangoCMS.render_userbar(nothing, nothing)
             @test occursin("data-wagtail-userbar-origin=\"http://testserver\"", rendered)
-            @test ed_ub_items(rendered) == 1 && ed_ub_links(ed_ub_template(rendered)) == [("http://testserver" * ed_ub_url("home"), "Go to JuangoCMS admin")]
+            @test ed_ub_items(rendered) == 2 && ed_ub_links(ed_ub_template(rendered)) == [("http://testserver" * ed_ub_url("home"), "Go to JuangoCMS admin")]
         end
         # test_render_minimal
         rendered = JuangoCMS.render_userbar(ed_ub_request(user), nothing)
         @test occursin("data-wagtail-userbar-origin=\"//localhost\"", rendered)
-        @test ed_ub_items(rendered) == 1 && ed_ub_links(ed_ub_template(rendered)) == [(admin_url, "Go to JuangoCMS admin")]
+        @test ed_ub_items(rendered) == 2 && ed_ub_links(ed_ub_template(rendered)) == [(admin_url, "Go to JuangoCMS admin")]
         # test_render_with_page
         rendered = JuangoCMS.render_userbar(ed_ub_request(user), homepage)
         @test [l[1] for l in ed_ub_links(ed_ub_template(rendered))] ==

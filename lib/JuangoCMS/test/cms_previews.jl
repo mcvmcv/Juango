@@ -1,10 +1,9 @@
 # Previews in the editor (src/admin/previews.jl): preview modes and sizes, the auto-updating preview panel, clearing the
 # preview data, with Wagtail's own tests ported: wagtail/admin/tests/pages/test_preview.py (TestPreview's tests that
 # cms_admin.jl and cms_inline.jl don't have, TestEnablePreview, TestDisablePreviewButton) and the snippets' panel tests
-# of wagtail/snippets/tests/test_preview.py (TestEnablePreview's panel, TestPreview's clear_preview_data). JuangoCMS keeps
-# the preview data in the session, not in Wagtail's FormState rows: the tests that look those rows up check the preview
-# instead, and test_preview_on_edit_expiry (FormState.STALE_TIMEOUT) and test_big_preview_with_signed_cookies (the
-# rows keep a signed-cookie session small) are left out.
+# of wagtail/snippets/tests/test_preview.py (TestEnablePreview's panel, TestPreview's clear_preview_data), with the preview
+# data in FormState rows (test_preview_on_edit_expiry and test_big_preview_with_signed_cookies included; there's no
+# freeze_time: the expiry test makes the row old).
 # julia --project=test lib/JuangoCMS/test/cms_previews.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))
@@ -180,7 +179,30 @@ end
             @test assert_redirects(post(nc, url, post_data), home)
             @test assert_redirects(get(nc, url), home)
         end
-        # (test_preview_on_edit_expiry, test_big_preview_with_signed_cookies: Wagtail's FormState rows, see the top)
+        # (the preview data is a FormState row for the user and the page, the parent's id for a page being added)
+        rows(page_or_type, oid, parent = "") = filter(objects(FormState); user_id = user.pk, content_type_id = get_for_model(page_or_type).id,
+                                                        object_id = string(oid), parent_object_id = string(parent))
+        @test post(c, edit_url, post_data).status == 200 && count(rows(CT.EventPage, event_page.id)) == 1
+        @test post(c, add_url, post_data).status == 200 && count(rows(CT.EventPage, "", home_page.id)) == 1
+        @test post(c, edit_url, post_data).status == 200 && count(rows(CT.EventPage, event_page.id)) == 1     # (updated, not added)
+        # test_preview_on_edit_expiry: a row not updated for FormState.STALE_TIMEOUT is deleted when the next data is kept
+        update!(rows(CT.EventPage, event_page.id); last_updated_at = Juango.timezone_now() - JuangoCMS.FORM_STATE_STALE_TIMEOUT - Dates.Second(1))
+        @test get(c, edit_url).status == 200
+        home_url = ed_pv_url("preview_on_edit"; page_id = home_page.id)
+        @test post(c, home_url, post_data).status == 200
+        @test get(c, home_url).status == 200
+        @test count(rows(CT.EventPage, event_page.id)) == 0 && count(rows(CT.EventPage, "", home_page.id)) == 1
+        @test ed_pv_not_available(get(c, edit_url))
+        # test_big_preview_with_signed_cookies: the data isn't in the session, so a signed-cookie session stays small
+        Juango.override_settings(; SESSION_ENGINE = :signed_cookies) do
+            sc = Client(); force_login!(sc, user)
+            big = merge(post_data, Dict("body" => join(("<p>" * "block number $i " ^ (i * 64) * "</p>" for i in 1:64))))
+            r = post(sc, edit_url, big)
+            @test r.status == 200 && ed_pv_json(r) == Dict("is_valid" => true, "is_available" => true)
+            @test sum(length(k) + length(v) for (k, v) in sc.cookies) <= 4096
+            @test count(rows(CT.EventPage, event_page.id)) == 1
+            @test get(sc, edit_url).status == 200
+        end
     end
 end
 

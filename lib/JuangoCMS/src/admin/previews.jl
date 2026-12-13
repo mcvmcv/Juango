@@ -22,13 +22,4 @@ function preview_panel_context(@nospecialize(obj), preview_url)
      auto_update_interval = auto_update_preview_interval())
 end
 
-"Clearing an editor's preview data (Wagtail's PreviewOnEdit.delete, when the editor is left): `{\"success\": true}`."
-function clear_preview_data(req, key)
-    haskey(req.session, key) && delete!(req.session, key)
-    Juango.JsonResponse(Dict("success" => true))
-end
-
-"Keep an editor's preview data (the form's data as pairs) under `key`."
-store_preview_data!(req, key, data) = (req.session[key] = data; nothing)
-"An editor's preview data under `key`, or nothing."
-preview_data(req, key) = get(req.session, key, nothing)
+# (the preview data is kept in FormState rows: form_state.jl)

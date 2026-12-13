@@ -49,7 +49,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     revision_object, is_latest_revision, previous_revision, next_revision, page_content, with_content_json,
     latest_revision_as_object, save_revision!, publish!, unpublish!, scheduled_revision, approved_schedule,
     status_string, publish_scheduled, purge_revisions, lock_page!, unlock_page!, page_published, page_unpublished, page_slug_changed,
-    page_moved, page_copied,
+    page_moved, pre_page_move, page_copied,
     # view restrictions (privacy.jl) and aliases (aliases.jl)
     BaseViewRestriction, PageViewRestriction, CollectionViewRestriction, accept_request, mark_as_passed!, get_view_restrictions,
     private_q, public, not_public, private, private_page_options, get_default_privacy_setting, PasswordViewRestrictionForm,
@@ -121,7 +121,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     sites_user_has_any_permission_for, SettingMenuItem, setting_edit_handler, cp_cms_settings, panel_for_user,
     # revisions, drafts, locking and previews for any model (mixins.jl); snippets and the generic model admin (admin/viewsets.jl, admin/snippets.jl)
     RevisionMixin, DraftStateMixin, LockableMixin, LockableRevisionMixin, LockableDraftStateMixin, is_revision_model,
-    is_draftstate_model, is_lockable_model, UserbarItem, render_userbar_item, SummaryItem, render_summary_item, summary_item_order,
+    is_draftstate_model, is_lockable_model, UserbarItem, render_userbar_item, ContentCheckerItem, AbstractContentCheckerItem, axe_configuration, FormState, EditingSession, SummaryItem, render_summary_item, summary_item_order,
     is_previewable_model, preview_modes, default_preview_mode, preview_template, preview_sizes, default_preview_size, page_preview_template,
     preview_context, object_revisions, latest_str, register_viewset!, viewset_url, viewset_url_name, register_snippet,
     snippet_models, is_snippet_model, snippet_viewset, SnippetViewSet, create_snippet_permissions!, AdminSnippetChooser,
@@ -242,12 +242,15 @@ export AdminURLFinder, ModelAdminURLFinder, PageAdminURLFinder, NullAdminURLFind
 export Menu, MenuItem, SubmenuMenuItem, AdminOnlyMenuItem, menu_items_for_request
 include("admin/bulk_actions.jl")
 include("admin/autosave.jl")
+include("admin/form_state.jl")                        # (the editors' preview data: Wagtail's FormState)
 include("admin/previews.jl")
 include("admin/userbar.jl")
+include("admin/content_checker.jl")                   # (the userbar's "Checks" and the checks side panel)
 include("admin/site_summary.jl")
 include("admin/compare.jl")
 include("admin/history.jl")
 include("admin/workflows.jl")
+include("admin/editing_sessions.jl")                  # (who else has an editor open: Wagtail's EditingSession)
 include("settings/models.jl")
 include("settings/templates.jl")
 include("settings/admin.jl")

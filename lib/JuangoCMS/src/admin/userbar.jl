@@ -8,7 +8,7 @@
 # that. In a preview from the editor's form the edit link is left out (it would lose the form's changes), and in the
 # preview panel the userbar is hidden. The hook `construct_wagtail_userbar` gets `(request, items, page)` and may change
 # `items`: `UserbarItem`s (`render_userbar_item(item, request)` returning HTML, "" for nothing) or HTML strings.
-# Wagtail's accessibility checker (ContentCheckerItem) isn't there.
+# The last item is the content checker's "Checks" (content_checker.jl; the only one in the preview panel).
 
 "A userbar item (Wagtail's userbar BaseItem): give your own type a `render_userbar_item(item, request)` method."
 abstract type UserbarItem end
@@ -74,21 +74,23 @@ end
     userbar_items(request, page) -> Vector{Any}
 
 The userbar's items (Wagtail's Userbar): the editor's link, and for a saved page its explorer, edit and add links (a
-revision's preview: the page's, without the add link; the preview panel: none), then `construct_wagtail_userbar`'s changes.
+revision's preview: the page's, without the add link), then the content checker (the preview panel: only that), then
+`construct_wagtail_userbar`'s changes.
 """
 function userbar_items(req, @nospecialize(page))
     items = Any[]
     rev_id = req === nothing ? nothing : get(req.meta, :cms_revision_id, nothing)
     if req !== nothing && get(req.meta, :cms_in_preview_panel, false) === true
+        push!(items, ContentCheckerItem())                                         # (content_checker.jl)
     elseif page isa Model && is_page(page) && page.id !== nothing
         if rev_id !== nothing
             p = specific(get(objects(Page); id = page.id))
-            append!(items, Any[UserbarAdminItem(), UserbarExplorePageItem(p), UserbarEditPageItem(p)])
+            append!(items, Any[UserbarAdminItem(), UserbarExplorePageItem(p), UserbarEditPageItem(p), ContentCheckerItem()])
         else
-            append!(items, Any[UserbarAdminItem(), UserbarExplorePageItem(page), UserbarEditPageItem(page), UserbarAddPageItem(page)])
+            append!(items, Any[UserbarAdminItem(), UserbarExplorePageItem(page), UserbarEditPageItem(page), UserbarAddPageItem(page), ContentCheckerItem()])
         end
     else
-        push!(items, UserbarAdminItem())
+        append!(items, Any[UserbarAdminItem(), ContentCheckerItem()])
     end
     for f in get_hooks("construct_wagtail_userbar")
         f(req, items, page)

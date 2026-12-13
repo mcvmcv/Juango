@@ -1,5 +1,5 @@
 {% extends "cms/admin/base.html" %}
-{% block header_actions %}{% include "cms/admin/generic/header_buttons.html" %}{% include "cms/admin/includes/preview_toggle.html" %}{% endblock %}
+{% block header_actions %}{% if editing_sessions %}{{ editing_sessions }}{% endif %}{% include "cms/admin/generic/header_buttons.html" %}{% include "cms/admin/includes/preview_toggle.html" %}{% endblock %}
 {% block page_title %}{% if header_subtitle %}{{ header_title_prefix }}<span>{{ header_subtitle }}</span>{% else %}{{ title }}{% endif %}{% endblock %}
 {% block content %}
 <div class="side-panel status-panel" data-side-panel="status">

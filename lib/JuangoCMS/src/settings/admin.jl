@@ -166,9 +166,6 @@ function settings_edit_view(req::Request; app_name, model_name, pk)
                  breadcrumbs = Any[Dict("url" => "", "title" => gettext("Settings")), Dict("url" => "", "title" => vname)])
 end
 
-"The key a setting's preview data is kept under (Wagtail's FormState of the setting)."
-settings_preview_key(@nospecialize(T), pk) = "cms-preview-settings-" * modelmeta(T).app * "." * lowercase(modelmeta(T).name) * "-" * string(pk)
-
 """
 `settings/<app>/<model>/<pk>/preview/` (Wagtail's settings PreviewOnEdit): a previewable setting's preview, as the
 other editors' (a POST keeps valid form data, a GET shows the setting with it, a DELETE forgets it). While the preview
@@ -180,8 +177,8 @@ function settings_preview_view(req::Request; app_name, model_name, pk)
     T = setting_model_from_url(app_name, model_name)
     previewable_model(T) || throw(Http404("Not previewable"))
     obj, _ = setting_object_for_edit(req, T, pk)
-    key = settings_preview_key(T, pk)
-    req.method == "DELETE" && return clear_preview_data(req, key)                  # (previews.jl)
+    key = PreviewTarget(T, obj.pk)                                                 # (form_state.jl)
+    req.method == "DELETE" && return clear_preview_data(req, key)
     handler = bound_panels(setting_edit_handler(T), req.user)
     if req.method == "POST"
         valid = page_form_valid(setting_form(T, handler; data = req.POST, files = req.FILES, instance = obj))

@@ -838,7 +838,8 @@ function viewset_edit_view(vs::ModelViewSet, req::Request; pk, revision = nothin
     end
     revision === nothing && hydrating(req) && return render_viewset_partials(vs, req, live_obj)    # (a create view that autosaved: autosave.jl)
     form = viewset_form(vs; instance = obj)
-    render_admin(req, viewset_template(vs, "edit.html"), title; viewset_form_context(vs, req, form, obj; creating = false, extras...)...)
+    sessions = editing_sessions_module(req, live_obj; revision = is_revision_model(T) ? latest_revision_of(live_obj) : nothing)   # (editing_sessions.jl)
+    render_admin(req, viewset_template(vs, "edit.html"), title; viewset_form_context(vs, req, form, obj; creating = false, editing_sessions = sessions, extras...)...)
 end
 
 "What the edit view shows of an object besides its form: its status, schedule, lock, and the views it links to."
@@ -1017,7 +1018,6 @@ viewset_unlock_view(vs::ModelViewSet, req::Request; pk) = viewset_lock_view(vs, 
 
 "The preview mode a request asks for (`?mode=`), else the object's default."
 preview_mode_of(req, @nospecialize(obj)) = (m = get(req.GET, "mode", nothing); m === nothing ? default_preview_mode(obj) : String(m))
-preview_session_key(vs::ModelViewSet, pk) = "cms-preview-" * vs.name * "-" * string(something(pk, "add"))
 
 """
 The editor's preview of an object (Wagtail's PreviewOnCreate/PreviewOnEdit): a POST keeps the form's data when it's
@@ -1029,16 +1029,16 @@ function viewset_preview_view(vs::ModelViewSet, req::Request; pk = nothing)
     previewable_model(T) || throw(Http404("Not previewable"))
     live_obj = pk === nothing ? nothing : viewset_object(vs, req, pk)
     require_vs_permission(vs, req, pk === nothing ? "add" : "change")
-    key = preview_session_key(vs, live_obj === nothing ? nothing : Juango.Admin.admin_pk(live_obj))
-    req.method == "DELETE" && return clear_preview_data(req, key)                  # (previews.jl)
+    key = PreviewTarget(T, live_obj === nothing ? nothing : Juango.pk_string(live_obj))   # (form_state.jl)
+    req.method == "DELETE" && return clear_preview_data(req, key)
     base() = live_obj === nothing ? T() : is_revision_model(T) ? latest_revision_as_object(live_obj) : live_obj
     if req.method == "POST"
         form = viewset_form(vs; data = req.POST, files = req.FILES, instance = base(), deferred = true)
         valid = page_form_valid(form)
-        valid && (req.session[key] = post_pairs(req.POST))
-        return Juango.JsonResponse(Dict("is_valid" => valid, "is_available" => haskey(req.session, key)))
+        valid && store_preview_data!(req, key, post_pairs(req.POST))
+        return Juango.JsonResponse(Dict("is_valid" => valid, "is_available" => preview_data(req, key) !== nothing))
     end
-    data = get(req.session, key, nothing)
+    data = preview_data(req, key)
     unavailable() = render(req, ADMIN_TEMPLATES * "generic/preview_error.html", admin_context(req, gettext("Preview not available")))
     data === nothing && return unavailable()
     form = viewset_form(vs; data = pairs_post(data), instance = base(), deferred = true)

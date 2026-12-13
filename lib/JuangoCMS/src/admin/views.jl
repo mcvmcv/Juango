@@ -301,6 +301,7 @@ function render_edit_form(req, template, form, T, page, parent; nxt = nothing, h
                  page_class = T, page_type = verbose_type_name(T), next = nxt, can_publish = can_pub,
                  panels = SafeString(render_panel(bound_panels(edit_handler(T), req.user), form; instance = page)),
                  has_unsaved_changes = has_unsaved_changes, breadcrumbs = breadcrumbs(req, parent),
+                 checks_panel = isempty(preview_modes(page)) ? nothing : SafeString(checks_side_panel_html(req, page)),     # (content_checker.jl)
                  multipart = form_has_files(form), page_usage_context(page)..., comments_context(req, form, T)..., kw...)     # (comments: admin/comments.jl)
 end
 "The status side panel's usage (Wagtail's): \"Referenced N times\", linking to the page's usage view (nothing for a new page)."
@@ -433,7 +434,9 @@ function edit_view(req::Request; page_id, revision = nothing)
     form = page_form(T; instance = page, parent_page = parent)
     revision === nothing || Juango.Messages.warning!(req, fmt("You are viewing a previous version of this page from <b>%(created_at)s</b> by %(user)s",
                                                       (created_at = revision_timestamp(revision), user = revision_user(revision))); fail_silently = true)
-    render_edit_form(req, "pages/edit.html", form, T, page, parent; nxt, locked_for_user = locked, revision = revision, edit_extras(req, real, perms)...)
+    render_edit_form(req, "pages/edit.html", form, T, page, parent; nxt, locked_for_user = locked, revision = revision,
+                     editing_sessions = editing_sessions_module(req, real; revision = latest_revision_of(real)),     # (editing_sessions.jl)
+                     edit_extras(req, real, perms)...)
 end
 revision_timestamp(r) = Dates.format(r.created_at isa DateTime ? r.created_at : DateTime(r.created_at), "d u yyyy HH:MM")
 revision_user(r) = r.user_id === nothing ? gettext("system") : string(r.user)
@@ -453,7 +456,6 @@ end
 
 # --- previews ---------------------------------------------------------------------------------------------------
 
-preview_key(id) = "cms-preview-" * string(id)
 post_pairs(post) = Any[Any[k, v] for k in keys(post) for v in Juango.getlist(post, k)]
 function pairs_post(ps)
     q = Juango.QueryDict()
@@ -469,7 +471,7 @@ whether it is, and whether the last valid data is there to show (JSON; a page wi
 one); a GET shows the page as it would be, in `?mode=`; a DELETE forgets the data.
 """
 function preview_view(req, T, page, parent, key; editing::Bool = false)
-    req.method == "DELETE" && return clear_preview_data(req, key)                  # (previews.jl)
+    req.method == "DELETE" && return clear_preview_data(req, key)                  # (form_state.jl)
     function preview_form(q)
         q = pairs_post(post_pairs(q))
         isempty(strip(string(get(q, "title", "")))) && (q["title"] = gettext("Placeholder title"))
@@ -478,13 +480,13 @@ function preview_view(req, T, page, parent, key; editing::Bool = false)
     end
     if req.method == "POST"
         valid = page_form_valid(preview_form(req.POST))
-        valid && (req.session[key] = post_pairs(req.POST))
-        stored = get(req.session, key, nothing)
+        valid && store_preview_data!(req, key, post_pairs(req.POST))
+        stored = valid ? nothing : preview_data(req, key)
         available = valid || (stored !== nothing && page_form_valid(preview_form(pairs_post(stored))))
         return Juango.JsonResponse(Dict("is_valid" => valid, "is_available" => available))
     end
     unavailable() = render(req, ADMIN_TEMPLATES * "pages/preview_error.html", admin_context(req, gettext("Preview not available")))
-    data = get(req.session, key, nothing)
+    data = preview_data(req, key)
     data === nothing && return unavailable()
     form = preview_form(pairs_post(data))
     page_form_valid(form) || return unavailable()
@@ -498,12 +500,12 @@ function preview_on_add_view(req::Request; app, model, parent_page_id)
     parent = admin_page(parent_page_id)
     can_add_subpage(page_permissions(parent, req.user)) || throw(Juango.PermissionDenied())
     T = page_type_of(app, model)
-    preview_view(req, T, T(; owner = req.user), parent, preview_key("add-$app-$model-$(parent.id)"); editing = true)
+    preview_view(req, T, T(; owner = req.user), parent, PreviewTarget(T, nothing, parent.id); editing = true)
 end
 function preview_on_edit_view(req::Request; page_id)
     real = admin_page(page_id)
     can_edit(page_permissions(real, req.user)) || throw(Juango.PermissionDenied())
-    preview_view(req, typeof(real), latest_revision_as_object(real), specific(get_parent(real)), preview_key(real.id); editing = true)
+    preview_view(req, typeof(real), latest_revision_as_object(real), specific(get_parent(real)), PreviewTarget(typeof(real), real.id); editing = true)
 end
 
 """
@@ -875,6 +877,7 @@ function cms_admin_urls()
         Juango.path("pages/", v(explore_root_view); name = "explore_root"),
         Juango.path("pages/<int:parent_page_id>/", v(explore_view); name = "explore"),
         cms_explorer_admin_urls(v)...,                 # (explorer.jl: the explorer's results, the page search)
+        cms_editing_sessions_urls(v)...,               # (editing_sessions.jl: the ping and the release)
         Juango.path("pages/add/<str:app>/<str:model>/<int:parent_page_id>/", v(create_view); name = "add"),
         Juango.path("pages/add/<str:app>/<str:model>/<int:parent_page_id>/preview/", v(preview_on_add_view); name = "preview_on_add"),
         Juango.path("pages/<int:parent_page_id>/add_subpage/", v(add_subpage_view); name = "add_subpage"),

@@ -1,2 +1,3 @@
 {% if preview_enabled %}<div class="side-panel preview-panel" data-side-panel="preview" hidden>{% include "cms/admin/includes/preview_panel.html" %}</div>
+{% if checks_panel %}{{ checks_panel }}{% endif %}
 {% include "cms/admin/includes/preview_js.html" %}{% endif %}

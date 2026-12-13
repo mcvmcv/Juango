@@ -388,16 +388,20 @@ function move_page!(@nospecialize(page::Model), @nospecialize(target::Model), po
             throw(ValidationError(Dict(:slug => ["The slug '$(page.slug)' is already in use at the selected parent page. Make sure the slug is unique and try again"])))
         end
         old = page.url_path
+        new = newparent === nothing ? "/" : get(objects(Page); id = newparent.id).url_path * page.slug * "/"
+        send(pre_page_move, specific_class(page); instance = page, parent_page_before = parent_before, parent_page_after = newparent,
+             url_path_before = old, url_path_after = new)
+        instance_before = specific(get(objects(Page); id = page.id))
         move_node!(page, target, pos)
         moved = get(objects(Page); id = page.id)
-        new = newparent === nothing ? "/" : get(objects(Page); id = newparent.id).url_path * page.slug * "/"
         if new != old
             update!(filter(objects(Page); path__startswith = moved.path);
                     url_path = Concat(Value(new), Substr(F(:url_path), length(old) + 1)))
         end
         page.path, page.depth, page.url_path = moved.path, moved.depth, new
         clear_site_root_paths_cache!()
-        send(page_moved, specific_class(page); instance = page, url_path_before = old, url_path_after = new)
+        send(page_moved, specific_class(page); instance = page, parent_page_before = parent_before, parent_page_after = newparent,
+             url_path_before = old, url_path_after = new, instance_before = instance_before)
         log_action(specific_or_self(page), new != old ? "wagtail.move" : "wagtail.reorder"; user = user,      # (audit_log.jl)
                    data = Dict{String,Any}("source" => page_ref(parent_before), "destination" => page_ref(newparent)))
         page

@@ -197,7 +197,7 @@ lock_page!(post, u); unlock_page!(post)
 publishes revisions whose `go_live_at` has passed, and unpublishes expired pages. `manage.jl purge_revisions`
 (`--days N`, `--pages`, `--non-pages`; `purge_revisions(; days, pages, non_pages)`) deletes the revisions that aren't
 their object's latest, scheduled, or in a workflow in progress (one a protected foreign key refers to stays). These signals are
-sent: `page_published`, `page_unpublished`, `page_slug_changed`, `page_moved` and `page_copied`.
+sent: `page_published`, `page_unpublished`, `page_slug_changed`, `pre_page_move` (before a move), `page_moved` (after it) and `page_copied`.
 
 ## The audit log
 
@@ -981,12 +981,25 @@ button instead), in each of its `preview_modes(obj)` (a page type's `page_previe
 template; `default_preview_mode`) and `preview_sizes(obj)` (Wagtail's mobile, tablet and desktop; `default_preview_size`).
 A type whose `preview_modes` is empty has no preview. The preview views take the form's data by POST
 (`{"is_valid", "is_available"}`; a page without a title or slug previews with placeholders), show it by GET (`?mode=`)
-and forget it by DELETE; the data is kept in the session.
+and forget it by DELETE; the data is kept in a `FormState` row per user and object (Wagtail's), so a signed-cookie
+session stays small; rows not updated for 24 hours are deleted when the next data is kept. A page editor also has a
+"Checks" side panel: the content checker's configuration (below) and slots for its metrics, for a project that adds
+axe-core.
+
+The page and snippet edit views record who has them open (`EditingSession`, Wagtail's): the page's sessions module pings
+`cmsadmin:editing_sessions_ping` every `WAGTAIL_EDITING_SESSION_PING_INTERVAL` milliseconds (10000), answering with the
+other users there (idle after 10 minutes, gone after 25), whether they have unsaved changes and whether one saved a newer
+revision, and releases the session (`cmsadmin:editing_sessions_release`) on leaving. Sessions not seen for an hour are
+deleted when an editor opens. (The pinging script isn't shipped: the server side and the module's markup are.)
 
 `{% wagtailuserbar %}` (in `cms_tags` or `wagtailuserbar`) in a page's template gives editors (`cms.access_admin`) a menu
 of links to the editor, and on a page to it in the explorer, to edit it and to add a child page, as each may; the hook
 `construct_wagtail_userbar` gets `(request, items, page)` (items are `UserbarItem`s with a `render_userbar_item(item,
-request)` method, or HTML). The dashboard starts with a summary of the pages, images and documents the user may work
+request)` method, or HTML). Its last item is the content checker's "Checks" (Wagtail's `ContentCheckerItem`, the only
+item in the preview panel): its Axe configuration as JSON in `<script id="checker-axe-configuration">`; change it with
+`ContentCheckerItem(; axe_include, axe_exclude, axe_run_only, axe_rules, axe_custom_rules, axe_custom_checks,
+axe_messages)` or a type `<: AbstractContentCheckerItem` with methods of `axe_include(item, request)` etc., put in place
+by `construct_wagtail_userbar`. The dashboard starts with a summary of the pages, images and documents the user may work
 with; `construct_homepage_summary_items` gets `(request, items)` (`SummaryItem`s with `render_summary_item(item)`, or HTML).
 
 ### Images in the editor

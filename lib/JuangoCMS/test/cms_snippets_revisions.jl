@@ -3,7 +3,7 @@
 # wagtail/snippets/tests/test_chooser_views.py, test_unpublish_view.py, test_revert_view.py, test_unschedule_view.py,
 # test_locking.py, test_preview.py and test_history_view.py (the history: the audit log's entries, src/admin/history.jl).
 # Wagtail's test classes are the testsets, their test methods comments. Left out, each noted where it would be:
-# FormState (JuangoCMS keeps a preview's data in the session), Wagtail's markup (Stimulus controllers, side panels, the
+# FormState's own tests (in cms_previews.jl: the snippets' preview data is kept the same way), Wagtail's markup (Stimulus controllers, side panels, the
 # userbar, versioned static files, its dates' format), the history's results view (JuangoCMS's filters reload the page),
 # and locales (in cms_translations_snippets.jl).
 # julia --project=test lib/JuangoCMS/test/cms_snippets_revisions.jl   (from Juango's root; see test/setup.jl)
@@ -512,7 +512,7 @@ end
         @test r.status == 200 && "tests/previewable_model_alt.html" in r.templates
         @test occursin("<title>Multiple modes with alternate mode (Alternate Preview)</title>", sn_html(r))
         @test occursin("<h1>Multiple modes with alternate mode</h1>", sn_html(r))
-        # (test_preview_on_edit_expiry, test_big_preview_with_signed_cookies, test_preview_on_*_clear_preview_data: FormState;
+        # (test_preview_on_edit_expiry, test_big_preview_with_signed_cookies, test_preview_on_*_clear_preview_data: FormState, see cms_previews.jl;
         # test_userbar_in_preview: no userbar)
         # test_preview_revision
         rs = create(ST.MultiPreviewModesModel; text = "Revision 1")

@@ -2,9 +2,8 @@
 # (src/admin/panels.jl's panel_for_user), with Wagtail's own tests ported: wagtail/contrib/settings/tests/shared/
 # test_preview.py (TestGenericSiteSettingPreview, TestSiteSettingPreview, TestEnablePreviewGenericSetting,
 # TestEnablePreviewSiteSetting), and wagtail/admin/tests/test_edit_handlers.py's TestTabbedInterface.test_tabs_permissions
-# with a page editor of Wagtail's SecretPage (its FieldPanel(permission = "superuser")). The preview data is kept in the
-# session: the tests that look up Wagtail's FormState rows check the preview instead, and test_big_preview_with_signed_cookies
-# (the rows keep a signed-cookie session small) waits for FormState. The checks side panel is left out (no content checker).
+# with a page editor of Wagtail's SecretPage (its FieldPanel(permission = "superuser")). The preview data is in FormState
+# rows (cms_previews.jl has the signed-cookie test). Wagtail's checks side panel is a page editor's only.
 # julia --project=test lib/JuangoCMS/test/cms_settings_previews.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(ST_SETUP_DONE) || include(joinpath(@__DIR__, "cms_settings_setup.jl"))
@@ -101,7 +100,7 @@ for (label, T, other) in (("TestGenericSiteSettingPreview", SP20.PreviewableGene
             st_demote!(u, [st_perm("access_admin")])
             @test assert_redirects(post(c, preview_url, post_data), reverse_url("cmsadmin:home"))
             @test assert_redirects(get(c, preview_url), reverse_url("cmsadmin:home"))
-            # (test_big_preview_with_signed_cookies: Wagtail's FormState rows, see the top)
+            # (test_big_preview_with_signed_cookies: the same FormState rows as pages', in cms_previews.jl)
         end
     end
 end

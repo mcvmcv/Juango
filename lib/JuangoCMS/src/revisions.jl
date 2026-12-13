@@ -441,7 +441,9 @@ const page_published = Signal("page_published")
 const page_unpublished = Signal("page_unpublished")
 "Sent after a page's slug changes (its `url_path` and its descendants' have changed): `instance`, and `instance_before` (the page as it was in the database, as its own type)."
 const page_slug_changed = Signal("page_slug_changed")
-"Sent after `move_page!`: `instance`, `url_path_before`, `url_path_after`."
+"Sent before `move_page!` moves the page (Wagtail's pre_page_move): `instance`, `parent_page_before`, `parent_page_after`, `url_path_before`, `url_path_after`."
+const pre_page_move = Signal("pre_page_move")
+"Sent after `move_page!` (Wagtail's post_page_move): `instance`, `parent_page_before`, `parent_page_after`, `url_path_before`, `url_path_after`, `instance_before` (the page before the move, as its own type)."
 const page_moved = Signal("page_moved")
 "Sent after `copy_page!`: `instance` (the copy) and `source`."
 const page_copied = Signal("page_copied")

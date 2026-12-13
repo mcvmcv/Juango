@@ -704,8 +704,29 @@ end
         r = post(c, aurl("move"; page_id = page_a.id), Dict("new_parent_page" => string(section_b.id)))   # (the move form goes to the confirmation)
         @test assert_redirects(r, aurl("move_confirm"; page_to_move_id = page_a.id, destination_id = section_b.id); fetch_redirect_response = false)
 
-        moved = signal_calls(Juango.pre_save) do                                           # test_move_triggers_signals (the move saves the page)
-            r = post(c, aurl("move_confirm"; page_to_move_id = page_a.id, destination_id = section_b.id))
+        # test_move_triggers_signals: pre_page_move before the move, page_moved (Wagtail's post_page_move) after it
+        sp20_pre, sp20_post = Any[], Any[]
+        sp20_pre_rec = (sender; kw...) -> (push!(sp20_pre, (sender, Dict(kw))); nothing)
+        sp20_post_rec = (sender; kw...) -> (push!(sp20_post, (sender, Dict(kw), get_parent(reloaded(page_a)).id)); nothing)
+        connect!(JuangoCMS.pre_page_move, sp20_pre_rec); connect!(page_moved, sp20_post_rec)
+        moved = try
+            signal_calls(Juango.pre_save) do                                               # (the move saves the page)
+                r = post(c, aurl("move_confirm"; page_to_move_id = page_a.id, destination_id = section_b.id))
+            end
+        finally
+            disconnect!(JuangoCMS.pre_page_move, sp20_pre_rec); disconnect!(page_moved, sp20_post_rec)
+        end
+        @test length(sp20_pre) == 1 && length(sp20_post) == 1
+        let (sender, kw) = sp20_pre[1]
+            @test sender === CT.SimplePage && kw[:instance].id == page_a.id
+            @test kw[:parent_page_before].id == section_a.id && kw[:parent_page_after].id == section_b.id
+            @test kw[:url_path_before] == "/home/section-a/hello-world/" && kw[:url_path_after] == "/home/section-b/hello-world/"
+        end
+        let (sender, kw, parent_then) = sp20_post[1]
+            @test sender === CT.SimplePage && kw[:instance].id == page_a.id && parent_then == section_b.id
+            @test kw[:parent_page_before].id == section_a.id && kw[:parent_page_after].id == section_b.id
+            @test kw[:url_path_before] == "/home/section-a/hello-world/" && kw[:url_path_after] == "/home/section-b/hello-world/"
+            @test kw[:instance_before] isa CT.SimplePage && kw[:instance_before].id == page_a.id
         end
         @test assert_redirects(r, aurl("explore"; parent_page_id = section_b.id))
         @test get_parent(reloaded(page_a)).id == section_b.id && reloaded(page_a).url_path == "/home/section-b/hello-world/" && tree_ok()

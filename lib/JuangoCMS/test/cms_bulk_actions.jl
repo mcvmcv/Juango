@@ -282,15 +282,18 @@ bk_edit_link(p, title = p.title) = "<li><a href=\"$(JuangoCMS.admin_url("edit"; 
     cms_block() do
         s = bk_move_setup()
         # test_bulk_move_triggers_signals (Wagtail's mock `called_with` assertions are always true: they check the handlers ran;
-        # JuangoCMS has page_moved, after the move, and no pre_page_move)
-        calls = Any[]
+        # page_moved is Wagtail's post_page_move)
+        calls, pre_calls = Any[], Any[]
         rec = (sender; instance, url_path_before, url_path_after, kw...) -> (push!(calls, (sender, instance.id, url_path_before, url_path_after)); nothing)
-        connect!(page_moved, rec)
+        pre_rec = (sender; instance, url_path_before, url_path_after, kw...) -> (push!(pre_calls, (sender, instance.id, url_path_before, url_path_after)); nothing)
+        connect!(page_moved, rec); connect!(JuangoCMS.pre_page_move, pre_rec)
         try
             post(s.c, s.url, Dict("chooser" => string(s.section_b.id)))
         finally
-            disconnect!(page_moved, rec)
+            disconnect!(page_moved, rec); disconnect!(JuangoCMS.pre_page_move, pre_rec)
         end
+        @test (CT.SimplePage, s.test_page_b.id, "/home/section-c/hello-world-b/", "/home/section-b/hello-world-b/") in pre_calls
+        @test (CT.SimplePage, s.test_page_b_1.id, "/home/section-c/hello-world-b-1/", "/home/section-b/hello-world-b-1/") in pre_calls
         @test (CT.SimplePage, s.test_page_b.id, "/home/section-c/hello-world-b/", "/home/section-b/hello-world-b/") in calls
         @test (CT.SimplePage, s.test_page_b_1.id, "/home/section-c/hello-world-b-1/", "/home/section-b/hello-world-b-1/") in calls
     end
