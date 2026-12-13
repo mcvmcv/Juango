@@ -2,8 +2,7 @@
 #
 # The encoder applies the subtract-green transform and a predictor transform (one predictor for the whole image,
 # whichever of left, top or gradient leaves the smallest residuals), then codes the residuals with Huffman codes and
-# backward references for runs (copies of the pixel to the left or above). Lossy WebP (VP8) isn't written: a
-# quality is ignored and the result is always lossless.
+# backward references for runs (copies of the pixel to the left or above). Lossy WebP is vp8_encode.jl's.
 
 mutable struct BitWriterLSB
     out::Vector{UInt8}
@@ -284,11 +283,16 @@ function residual_cost(res::Vector{UInt32})
 end
 
 """
-    save_as_webp(img; quality=80, lossless=true) -> Vector{UInt8}
+    save_as_webp(img; quality=80, lossless=false) -> Vector{UInt8}
 
-Encode as a lossless WebP (VP8L). Lossy WebP isn't supported: `quality` is accepted and ignored.
+Encode as WebP: lossy (VP8, with `quality` from 0 to 100, and an ALPH chunk for transparency; vp8_encode.jl), or
+lossless (VP8L) with `lossless = true`, as Willow's `save_as_webp`.
 """
-function save_as_webp(r::Raster; quality::Integer = 80, lossless::Bool = true)
+save_as_webp(r::Raster; quality::Integer = 80, lossless::Bool = false) =
+    lossless ? save_as_webp_lossless(r) : save_as_webp_lossy(r; quality)
+
+"A lossless WebP (VP8L) of the image."
+function save_as_webp_lossless(r::Raster)
     (r.width <= 16384 && r.height <= 16384) || throw(ArgumentError("WebP images are at most 16384×16384"))
     rgba = convert_channels(r, 4)
     W, H = r.width, r.height

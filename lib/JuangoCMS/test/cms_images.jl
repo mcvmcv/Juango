@@ -116,14 +116,81 @@ const OTHER_RUN_TESTS = [
     end
     grey = IMG.convert_channels(grad, 1)
     @test IMG.open_image(IMG.save_as_jpeg(grey)).channels == 1
-    # WebP: lossless, so only the signature and the header's size can be checked here (ImageMagick checked the rest)
-    w = IMG.save_as_webp(grad)
+    # WebP lossless: the signature and the header's size, and exactly the pixels back
+    w = IMG.save_as_webp(grad; lossless = true)
     @test IMG.image_format(w) === :webp && String(w[13:16]) == "VP8L"
     @test 1 + (Int(w[22]) | (Int(w[23]) & 0x3f) << 8) == 64
+    @test IMG.open_image(w) == grad
+    # WebP lossy (#413): a VP8 chunk, close to the original, smaller at a lower quality; transparency in an ALPH chunk
+    w = IMG.save_as_webp(grad; quality = 80)
+    @test String(w[13:16]) == "VP8 " && IMG.get_size(IMG.open_image(w)) == (64, 48)
+    @test maximum(abs.(Int.(IMG.open_image(w).data) .- Int.(grad.data))) < 24
+    @test length(IMG.save_as_webp(grad; quality = 20)) < length(IMG.save_as_webp(grad; quality = 95))
+    ga = IMG.Raster(64, 48, 4, UInt8[c == 4 ? UInt8(4x) : grad.data[3(64y + x)+c] for y in 0:47 for x in 0:63 for c in 1:4])
+    wa = IMG.save_as_webp(ga)
+    @test String(wa[13:16]) == "VP8X" && occursin("ALPH", String(copy(wa)))
+    @test IMG.open_image(wa).data[4:4:end] == ga.data[4:4:end]
+    @test IMG.open_image(IMG.save_as_webp(IMG.Raster(17, 9, (200, 10, 10, 255)); quality = 90)).data[1:3] |> d -> all(abs.(Int.(d) .- [200, 10, 10]) .<= 4)
+end
+
+"A codec fixture (fixtures/images/codecs), and its ImageMagick-decoded reference as RGBA."
+ig_codec_file(name) = read(joinpath(IMG_FILES, "codecs", name))
+ig_codec_ref(name) = IMG.convert_channels(IMG.open_image(ig_codec_file(name)), 4)
+ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(IMG.convert_channels(b, 4).data)))
+
+@testset "reading WebP, BMP and TIFF, against ImageMagick's decodes (#413)" begin
+    # WebP: lossless exactly; lossy as libwebp decodes it (ImageMagick's), within a step of rounding
+    @test ig_max_diff(IMG.open_image(ig_codec_file("lossless_alpha.webp")), ig_codec_ref("lossless_alpha.ref.png")) == 0
+    for f in ("lossy", "lossy_alpha")
+        img = IMG.open_image(ig_codec_file("$f.webp"))
+        @test (f, img.format, IMG.get_size(img), ig_max_diff(img, ig_codec_ref("$f.ref.png")) <= 2) == (f, :webp, (45, 30), true)
+    end
+    @test IMG.has_alpha(IMG.open_image(ig_codec_file("lossy_alpha.webp"))) && !IMG.has_alpha(IMG.open_image(ig_codec_file("lossy.webp")))
+    # BMP: 1, 4, 24 and 32 bits (with alpha), 16 bits as 5-6-5 (rounded differently: within a step)
+    for f in ("mono", "pal4", "rgb24", "rgba32")
+        img = IMG.open_image(ig_codec_file("$f.bmp"))
+        @test (f, img.format, ig_max_diff(img, ig_codec_ref("$f.ref.png"))) == (f, :bmp, 0)
+    end
+    @test ig_max_diff(IMG.open_image(ig_codec_file("rgb565.bmp")), ig_codec_ref("rgb565.ref.png")) <= 4
+    # TIFF: LZW, PackBits, Deflate, alpha, 16-bit grey, a palette, tiles
+    for f in ("rgb_lzw", "rgb_packbits", "rgb_deflate", "rgba_lzw", "grey16", "palette", "tiled")
+        img = IMG.open_image(ig_codec_file("$f.tif"))
+        @test (f, img.format, IMG.get_size(img), ig_max_diff(img, ig_codec_ref("$f.ref.png")) <= 1) == (f, :tiff, (45, 30), true)
+    end
+    @test IMG.image_dimensions(ig_codec_file("tiled.tif")) == (45, 30) && Juango.image_size(ig_codec_file("rgb24.bmp")) == (45, 30)
+    @test Juango.image_size(ig_codec_file("palette.tif")) == (45, 30)
+    # AVIF: its size from the 'ispe' box, though it can't be decoded
+    avif = vcat(UInt8[0, 0, 0, 0x1c], Vector{UInt8}("ftypavif"), zeros(UInt8, 16), UInt8[0, 0, 0, 0x14], Vector{UInt8}("ispe"),
+                zeros(UInt8, 4), UInt8[0, 0, 0x01, 0x40, 0, 0, 0, 0xf0])
+    @test IMG.image_format(avif) === :avif && IMG.image_dimensions(avif) == (320, 240) && Juango.image_size(avif) == (320, 240)
+    @test_throws IMG.UnsupportedImageFormat IMG.open_image(avif)
+    @test_throws IMG.ImageDecodeError IMG.open_image(vcat(Vector{UInt8}("RIFF"), zeros(UInt8, 4), Vector{UInt8}("WEBPVP8L"), UInt8[5, 0, 0, 0, 0x2f, 0xff]))
+    # animated GIFs: every frame, as ImageMagick's -coalesce gives them, and written back animated
+    frames, delays, loop = IMG.decode_gif_frames(ig_codec_file("animated.gif"))
+    @test length(frames) == 3 && delays == [20, 20, 20] && loop == 0
+    @test all(ig_max_diff(frames[k], ig_codec_ref("animated_$(k-1).ref.png")) == 0 for k in 1:3)
+    g = IMG.save_as_gif_animated(frames, delays; loop = 0)
+    f2, d2, l2 = IMG.decode_gif_frames(g)
+    @test [f.data for f in f2] == [f.data for f in frames] && d2 == delays && l2 == 0 && IMG.get_frame_count(IMG.open_image(g)) == 3
+    # ImageMagick, when it's installed, reads what Juango writes: lossy WebP as Juango decodes it, the animation's frames
+    magick = Sys.which("magick")
+    if magick !== nothing
+        mktempdir() do dir
+            src = IMG.open_image(ig_codec_file("src.png"))
+            p = joinpath(dir, "out.webp"); write(p, IMG.save_as_webp(src; quality = 75))
+            theirs = read(`$magick $p -depth 8 rgb:-`)
+            @test maximum(abs.(Int.(theirs) .- Int.(IMG.open_image(read(p)).data))) <= 2
+            p = joinpath(dir, "out.gif"); write(p, g)
+            @test length(split(strip(read(`$magick identify $p`, String)), '\n')) == 3
+            theirs = read(`$magick $p -coalesce -depth 8 rgba:-`)
+            @test theirs == vcat([f.data for f in frames]...)
+        end
+    end
     # resizing (Lanczos): a flat colour stays flat; a size of its own
     flat = IMG.resize(IMG.Raster(640, 480, (10, 20, 30, 255)), (321, 17))
     @test IMG.get_size(flat) == (321, 17) && all(==(0x0a), flat.data[1:4:end]) && all(==(0x1e), flat.data[3:4:end])
-    @test_throws IMG.UnsupportedImageFormat IMG.open_image(vcat(Vector{UInt8}("II*\0"), zeros(UInt8, 20)))
+    @test_throws IMG.ImageDecodeError IMG.open_image(vcat(Vector{UInt8}("II*\0"), zeros(UInt8, 20)))   # (TIFF is read since #413)
+    @test_throws IMG.UnsupportedImageFormat IMG.open_image(UInt8[0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
     @test_throws IMG.ImageDecodeError IMG.open_image(UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0])
     @test IMG.image_format(Vector{UInt8}("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")) === :svg
 end
@@ -461,6 +528,33 @@ end
         gif = create(Image; title = "g", file = UploadedFile("g.gif", IMG.save_as_gif(IMG.Raster(10, 10, (1, 2, 3, 255)))))
         @test IMG.image_format(read(get_rendition(gif, "width-5").file)) === :png
         @test override_settings(() -> IMG.image_format(read(get_rendition(gif, "width-6").file)); WAGTAILIMAGES_FORMAT_CONVERSIONS = Dict("gif" => "gif")) === :gif
+        # WebP (#413, TestFormatFilter.test_webp_lossless, TestWebpQualityFilter): lossy by default, with webpquality
+        # or WAGTAILIMAGES_WEBP_QUALITY; format-webp-lossless writes VP8L
+        chunk(spec) = String(read(get_rendition(image, spec).file)[13:16])
+        @test chunk("width-100|format-webp") == "VP8 " && chunk("width-100|format-webp-lossless") == "VP8L"
+        wsize(spec) = length(read(get_rendition(image, spec).file))
+        @test wsize("width-100|webpquality-10|format-webp") < wsize("width-100|webpquality-95|format-webp")
+        q50 = override_settings(() -> read(get_rendition(image, "width-101|format-webp").file); WAGTAILIMAGES_WEBP_QUALITY = 50)
+        @test q50 == read(get_rendition(image, "width-101|webpquality-50|format-webp").file)
+        @test q50 != read(get_rendition(image, "width-101|webpquality-90|format-webp").file)
+        for bad in ("width-400|webpquality-abc|format-webp", "width-400|webpquality", "width-400|webpquality-101|format-webp")
+            @test_throws InvalidFilterSpecError JuangoCMS.filter_operations(ImageFilter(bad))
+        end
+        # TestWebpFormatConversion: an uploaded WebP stays WebP, unless WAGTAILIMAGES_FORMAT_CONVERSIONS says otherwise
+        webp = create(Image; title = "w", file = UploadedFile("w.webp", ig_codec_file("lossy.webp")))
+        @test (webp.width, webp.height) == (45, 30)
+        @test IMG.image_format(read(get_rendition(webp, "width-20").file)) === :webp
+        @test override_settings(() -> IMG.image_format(read(get_rendition(webp, "width-21").file)); WAGTAILIMAGES_FORMAT_CONVERSIONS = Dict("webp" => "png")) === :png
+        # BMP and TIFF uploads are read; a BMP becomes a PNG (Wagtail's default conversion)
+        bmp = create(Image; title = "b", file = UploadedFile("b.bmp", ig_codec_file("rgb24.bmp")))
+        @test (bmp.width, bmp.height) == (45, 30) && IMG.image_format(read(get_rendition(bmp, "width-20").file)) === :png
+        # an animated GIF's rendition is animated: every frame resized (Wagtail's Wand backend)
+        anim = create(Image; title = "a", file = UploadedFile("a.gif", ig_codec_file("animated.gif")))
+        out = read(get_rendition(anim, "width-10").file)
+        frames, delays, _ = IMG.decode_gif_frames(out)
+        @test IMG.image_format(out) === :gif && length(frames) == 3 && delays == [20, 20, 20]
+        @test IMG.get_size(frames[1])[1] == 10 && all(IMG.get_size(f) == IMG.get_size(frames[1]) for f in frames) && frames[2].data != frames[1].data
+        @test IMG.image_format(read(get_rendition(anim, "width-10|format-png").file)) === :png
     end
 end
 

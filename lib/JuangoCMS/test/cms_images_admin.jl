@@ -465,7 +465,7 @@ end
 # --- TestImageAddView ------------------------------------------------------------------------------------------------
 
 ia_add(c, data) = post(c, ia_url("images_add"), data)
-const IA_BAD_FORMAT = "Not a supported image format. Supported formats: GIF, JPG, JPEG, PNG."   # (Wagtail's has AVIF and WEBP too)
+const IA_BAD_FORMAT = "Not a supported image format. Supported formats: GIF, JPG, JPEG, PNG, WEBP."   # (Wagtail's has AVIF too: Juango can't decode it)
 
 @testset "wagtail test_admin_views: TestImageAddView" begin
     ia_block() do

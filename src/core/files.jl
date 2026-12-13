@@ -477,7 +477,7 @@ le16(b, i) = Int(b[i]) | (Int(b[i+1]) << 8)
 be32(b, i) = (Int(b[i]) << 24) | (Int(b[i+1]) << 16) | (Int(b[i+2]) << 8) | Int(b[i+3])
 le24(b, i) = Int(b[i]) | (Int(b[i+1]) << 8) | (Int(b[i+2]) << 16)
 
-"Width and height of a PNG, GIF, JPEG or WebP image, or `nothing` if the bytes aren't one."
+"Width and height of a PNG, GIF, JPEG, WebP, BMP, TIFF, AVIF or HEIC image, or `nothing` if the bytes aren't one."
 function image_size(b::AbstractVector{UInt8})
     n = length(b)
     if n >= 24 && b[1:8] == UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
@@ -501,8 +501,41 @@ function image_size(b::AbstractVector{UInt8})
         chunk == "VP8L" && (bits = Int(b[22]) | Int(b[23]) << 8 | Int(b[24]) << 16 | Int(b[25]) << 24;
                             return ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
         chunk == "VP8X" && return (le24(b, 25) + 1, le24(b, 28) + 1)
+    elseif n >= 26 && b[1] == UInt8('B') && b[2] == UInt8('M')                 # BMP: the DIB header (#413)
+        hs = le16(b, 15) | le16(b, 17) << 16
+        hs == 12 && return (le16(b, 19), le16(b, 21))
+        w = le16(b, 19) | le16(b, 21) << 16; h = le16(b, 23) | le16(b, 25) << 16
+        h >= 1 << 31 && (h = (1 << 32) - h)                                     # (top-down: a negative height)
+        return w > 0 && h > 0 ? (w, h) : nothing
+    elseif n >= 8 && (b[1:4] == UInt8[0x49, 0x49, 0x2a, 0x00] || b[1:4] == UInt8[0x4d, 0x4d, 0x00, 0x2a])   # TIFF
+        return tiff_size(b)
+    elseif n >= 12 && b[5:8] == UInt8['f', 't', 'y', 'p']                         # AVIF, HEIC: the 'ispe' property
+        for i in 1:(n - 15)
+            if b[i] == UInt8('i') && b[i+1] == UInt8('s') && b[i+2] == UInt8('p') && b[i+3] == UInt8('e')
+                w = be32(b, i + 8); h = be32(b, i + 12)
+                return w > 0 && h > 0 ? (w, h) : nothing
+            end
+        end
     end
     nothing
+end
+"A TIFF's first page's width and height (tags 256 and 257), or `nothing`."
+function tiff_size(b::AbstractVector{UInt8})
+    le = b[1] == 0x49
+    u16(i) = le ? le16(b, i) : be16(b, i)
+    u32(i) = le ? le16(b, i) | le16(b, i + 2) << 16 : be32(b, i)
+    ifd = u32(5) + 1
+    ifd + 1 <= length(b) || return nothing
+    w = h = nothing
+    for k in 0:(u16(ifd) - 1)
+        o = ifd + 2 + 12k
+        o + 11 <= length(b) || break
+        tag = u16(o); typ = u16(o + 2)
+        v = typ == 3 ? u16(o + 8) : u32(o + 8)
+        tag == 256 && (w = v)
+        tag == 257 && (h = v)
+    end
+    w === nothing || h === nothing ? nothing : (w, h)
 end
 
 """

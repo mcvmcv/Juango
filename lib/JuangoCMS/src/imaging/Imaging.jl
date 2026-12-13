@@ -2,8 +2,9 @@
     JuangoCMS.Imaging
 
 Image decoding, encoding and processing in pure Julia, the part of Willow and Pillow that Wagtail's
-image library uses: PNG, GIF and JPEG (baseline and progressive) in and out, lossless WebP out, Lanczos resizing,
-cropping, compositing onto a background colour and EXIF auto-orientation.
+image library uses: PNG, GIF (with its animation) and JPEG (baseline and progressive) in and out, WebP (lossy and
+lossless) in and out, BMP and baseline TIFF in, Lanczos resizing, cropping, compositing onto a background colour and EXIF
+auto-orientation.
 
     img = Imaging.open_image(read("photo.jpg"))
     Imaging.get_size(img)                       # (width, height)
@@ -17,9 +18,9 @@ const CodecZlib = Juango.CodecZlib
 
 export Raster, open_image, get_size, get_frame_count, has_alpha, has_animation, image_format,
     crop, resize, auto_orient, set_background_color_rgb, save_as_png, save_as_jpeg, save_as_gif,
-    save_as_webp, save_as, UnsupportedImageFormat, ImageDecodeError
+    save_as_webp, save_as, UnsupportedImageFormat, ImageDecodeError, decode_gif_frames, save_as_gif_animated, image_dimensions
 
-"An image whose format Juango's imaging can't read or write (WebP, AVIF, HEIC, TIFF and the rest)."
+"An image whose format Juango's imaging can't read or write (AVIF, HEIC, ICO and the rest)."
 struct UnsupportedImageFormat <: Exception
     format::String
 end
@@ -39,6 +40,11 @@ include("jpeg.jl")
 include("jpeg_encode.jl")
 include("resample.jl")
 include("webp.jl")
+include("webp_decode.jl")
+include("vp8_decode.jl")
+include("vp8_encode.jl")
+include("bmp.jl")
+include("tiff.jl")
 
 """
     image_format(bytes) -> Symbol
@@ -68,8 +74,8 @@ end
 """
     open_image(bytes) -> Raster
 
-Decode a PNG, GIF (its first frame; the frame count is kept) or JPEG. Other formats throw
-`UnsupportedImageFormat`, and broken files `ImageDecodeError`.
+Decode a PNG, GIF (its first frame; the frame count is kept), JPEG, WebP (lossy or lossless; an animation's first
+frame), BMP or TIFF (its first page). Other formats throw `UnsupportedImageFormat`, and broken files `ImageDecodeError`.
 """
 function open_image(b::AbstractVector{UInt8})
     fmt = image_format(b)
@@ -78,11 +84,14 @@ function open_image(b::AbstractVector{UInt8})
         fmt === :png && return decode_png(bytes)
         fmt === :gif && return decode_gif(bytes)
         fmt === :jpeg && return decode_jpeg(bytes)
+        fmt === :webp && return decode_webp(bytes)
+        fmt === :bmp && return decode_bmp(bytes)
+        fmt === :tiff && return decode_tiff(bytes)
     catch e
         e isa ImageDecodeError && rethrow()
         e isa UnsupportedImageFormat && rethrow()
         (e isa BoundsError || e isa ArgumentError || e isa ErrorException || e isa EOFError ||
-         e isa CodecZlib.TranscodingStreams.Codecs.Error || e isa InexactError) &&
+         e isa CodecZlib.TranscodingStreams.Codecs.Error || e isa InexactError || e isa DimensionMismatch) &&
             throw(ImageDecodeError("corrupt $(fmt) image: " * sprint(showerror, e)))
         rethrow()
     end
@@ -91,16 +100,46 @@ end
 open_image(io::IO) = open_image(read(io))
 
 """
+    image_dimensions(bytes) -> (width, height) or nothing
+
+An image's size from its header, without decoding it: for the formats `open_image` reads, and AVIF and HEIC (their
+`ispe` property), which it can't.
+"""
+function image_dimensions(b::AbstractVector{UInt8})
+    fmt = image_format(b)
+    if fmt in (:avif, :heic)
+        # the ISO base media file's 'ispe' (image spatial extents) box: version/flags, then width and height
+        n = length(b)
+        for i in 1:(n - 15)
+            if b[i] == UInt8('i') && b[i+1] == UInt8('s') && b[i+2] == UInt8('p') && b[i+3] == UInt8('e')
+                w = Int(b[i+8]) << 24 | Int(b[i+9]) << 16 | Int(b[i+10]) << 8 | Int(b[i+11])
+                h = Int(b[i+12]) << 24 | Int(b[i+13]) << 16 | Int(b[i+14]) << 8 | Int(b[i+15])
+                return w > 0 && h > 0 ? (w, h) : nothing
+            end
+        end
+        return nothing
+    end
+    fmt in (:png, :gif, :jpeg, :webp, :bmp, :tiff) || return nothing
+    try
+        get_size(open_image(b))
+    catch e
+        (e isa ImageDecodeError || e isa UnsupportedImageFormat) || rethrow()
+        nothing
+    end
+end
+
+"""
     save_as(img, format; quality=85, progressive=true, optimize=true) -> Vector{UInt8}
 
-Encode as `"png"`, `"jpeg"`, `"gif"` or `"webp"` (lossless); any other format throws `UnsupportedImageFormat`.
+Encode as `"png"`, `"jpeg"`, `"gif"` or `"webp"` (lossy, or lossless with `lossless = true`); any other format throws
+`UnsupportedImageFormat`.
 """
 function save_as(img::Raster, format::AbstractString; quality::Integer = 85, progressive::Bool = true,
-                 optimize::Bool = true)
+                 optimize::Bool = true, lossless::Bool = false)
     format == "png" && return save_as_png(img; optimize)
     format in ("jpeg", "jpg") && return save_as_jpeg(img; quality, progressive, optimize)
     format == "gif" && return save_as_gif(img)
-    format == "webp" && return save_as_webp(img; quality)
+    format == "webp" && return save_as_webp(img; quality, lossless)
     throw(UnsupportedImageFormat(String(format)))
 end
 
