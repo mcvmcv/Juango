@@ -298,7 +298,7 @@ include("sitemaps/sitemaps.jl")
 # the sitemaps app, "cmssitemaps" (sitemaps/sitemaps.jl: Wagtail's wagtail.contrib.sitemaps)
 export get_sitemap_urls, default_sitemap_urls, sitemap_pages, cms_sitemap, cms_sitemap_urls
 # users' profiles and the account page (user_profile.jl, admin/account.jl)
-export UserProfile, get_user_profile, preferred_language, profile_time_zone, AccountPanel
+export UserProfile, get_user_profile, user_avatar_url, get_gravatar_url, preferred_language, profile_time_zone, AccountPanel
 include("api/utils.jl")
 include("api/markdown.jl")
 include("api/serializers.jl")

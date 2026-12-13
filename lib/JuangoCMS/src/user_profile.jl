@@ -46,12 +46,55 @@ function get_user_profile(user)
 end
 
 """
-The URL of a user's profile picture (Wagtail's `avatar_url`, without Gravatar): their profile's avatar, else nothing.
+    user_avatar_url(user; size = 50, gravatar_only = false)
+
+The URL of a user's profile picture (Wagtail's `avatar_url`): the first URL of the `get_avatar_url` hooks (`(user, size) ->
+url or nothing`), else their profile's avatar (unless `gravatar_only`), else their Gravatar (`get_gravatar_url`), else nothing.
 """
-function user_avatar_url(user)
+function user_avatar_url(user; size::Integer = 50, gravatar_only::Bool = false)
     user === nothing && return nothing
-    p = first(filter(objects(UserProfile); user_id = user.pk))
-    (p === nothing || isempty(p.avatar)) ? nothing : p.avatar.url
+    for h in get_hooks("get_avatar_url")
+        url = h(user, size)
+        url === nothing || isempty(url) || return url
+    end
+    if !gravatar_only
+        p = first(filter(objects(UserProfile); user_id = user.pk))
+        (p === nothing || isempty(p.avatar)) || return p.avatar.url
+    end
+    email = hasproperty(user, :email) ? user.email : nothing
+    get_gravatar_url(email; size = size)
+end
+
+"""
+    get_gravatar_url(email; size = 50, default_params = ["d" => "mp"])
+
+A Gravatar URL for an email (Wagtail's `get_gravatar_url`; only the URL: nothing is fetched): the provider
+(WAGTAIL_GRAVATAR_PROVIDER_URL, `//www.gravatar.com/avatar` by default; `nothing` for none) with the email's MD5, the
+`default_params` (overridden by the provider URL's own query parameters) and `s`, twice `size` (for retina screens). Nothing
+without an email or a provider.
+"""
+function get_gravatar_url(email; size::Integer = 50, default_params = ["d" => "mp"])
+    provider = get(Juango.settings, :WAGTAIL_GRAVATAR_PROVIDER_URL, "//www.gravatar.com/avatar")
+    (email === nothing || isempty(email) || provider === nothing) && return nothing
+    base, query = occursin('?', provider) ? split(provider, '?'; limit = 2) : (provider, "")
+    params = Pair{String,Vector{String}}[string(k) => [string(v)] for (k, v) in default_params]
+    qparams = Pair{String,Vector{String}}[]          # (the provider's: Python's parse_qs, which drops blank values)
+    for part in split(query, '&'; keepempty = false)
+        occursin('=', part) || continue
+        k, v = (Juango.URIs.unescapeuri(replace(x, '+' => ' ')) for x in split(part, '='; limit = 2))
+        isempty(v) && continue
+        i = findfirst(p -> p.first == k, qparams)
+        i === nothing ? push!(qparams, k => [v]) : push!(qparams[i].second, v)
+    end
+    for (k, vs) in qparams                          # (a dict's update: an existing key keeps its place)
+        i = findfirst(p -> p.first == k, params)
+        i === nothing ? push!(params, k => vs) : (params[i] = k => vs)
+    end
+    filter!(p -> p.first != "s", params)
+    push!(params, "s" => [string(2 * Int(size))])
+    hash = Juango.md5_hex(Vector{UInt8}(codeunits(lowercase(email))))
+    q = join((Juango.URIs.escapeuri(k) * "=" * Juango.URIs.escapeuri(v) for (k, vs) in params for v in vs), "&")
+    rstrip(base, '/') * "/" * hash * "?" * q
 end
 
 """

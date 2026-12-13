@@ -1168,6 +1168,9 @@ languages of `WAGTAILADMIN_PERMITTED_LANGUAGES`, else `LANGUAGES`, and with USE_
 `WAGTAIL_USER_TIME_ZONES`, else all; shown when there's a choice), "Theme preferences" and "Password" (unless
 `WAGTAIL_PASSWORD_MANAGEMENT_ENABLED = false` or the user has no usable password; ignored when left empty), and "Profile
 picture": `UserProfile.avatar` (migration 0018), an upload scaled down to fit 400×400 (`resized_avatar`, turned upright
-by its EXIF orientation), replacing the old file; `user_avatar_url(user)` gives its URL (the comments show it). More panels
+by its EXIF orientation), replacing the old file; `user_avatar_url(user; size = 50)` gives its URL (the comments show
+it): a `get_avatar_url` hook's (`(user, size) -> url or nothing`), else the profile picture, else the user's Gravatar
+(`get_gravatar_url(email; size, default_params)`, from `WAGTAIL_GRAVATAR_PROVIDER_URL`, `//www.gravatar.com/avatar` by
+default, `nothing` for none: only a URL, nothing is fetched). More panels
 from `register_account_settings_panel` hooks: `(req, user, profile) -> AccountPanel(name, title, tab, order, form; save)`.
 Tests: `test/cms_account.jl`.

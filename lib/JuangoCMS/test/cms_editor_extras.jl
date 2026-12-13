@@ -1,5 +1,9 @@
-# Leftovers of the editor (#439): a RichText value saved in a RichTextField (it failed on MySQL), and comments on nested
-# blocks and on passages of rich-text blocks. Helpers are named pv_.
+# Leftovers of the editor (#439): a RichText value saved in a RichTextField (it failed on MySQL), comments on nested
+# blocks and on passages of rich-text blocks, and Gravatar (wagtail/users/tests/test_utils.py's TestGravatar,
+# wagtail/admin/tests/test_templatetags.py's TestAvatarTemplateTag). The rest of #439's are tested with their kind:
+# a task's own workflow lock (TestCustomWorkflowLockOnTask) in cms_workflows_admin.jl and cms_workflows_snippets.jl, the
+# userbar's edit link on previews there too, and the listing buttons' classes and CustomButton in cms_users.jl.
+# Helpers are named pv_.
 # julia --project=test lib/JuangoCMS/test/cms_editor_extras.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -93,5 +97,71 @@ end
         @test occursin("<blockquote class=\"comment-quote\">long</blockquote>", h)
         @test occursin("<em>Stream › Tags", h)
         @test sort([x["text"] for x in pv_comments_data(h)["comments"]]) == ["Blue?", "Long?", "Too soft"]
+    end
+end
+
+# --- Gravatar (TestGravatar, TestAvatarTemplateTag) -------------------------------------------------------------------------
+
+@testset "TestGravatar" begin
+    h = "76ebd6fecabc982c205dd056e8f0415a"
+    e = "something@example.com"
+    # test_gravatar_default
+    @test get_gravatar_url(e) == "//www.gravatar.com/avatar/$h?d=mp&s=100"
+    # test_gravatar_custom_size (the size doubled)
+    @test get_gravatar_url(e; size = 100) == "//www.gravatar.com/avatar/$h?d=mp&s=200"
+    # (the email's case doesn't matter)
+    @test get_gravatar_url("Something@Example.com") == get_gravatar_url(e)
+    # test_gravatar_params_that_overlap
+    override_settings(; WAGTAIL_GRAVATAR_PROVIDER_URL = "https://robohash.org/avatar?d=robohash&s=200") do
+        @test get_gravatar_url(e; size = 80) == "https://robohash.org/avatar/$h?d=robohash&s=160"
+    end
+    # test_gravatar_params_that_dont_overlap
+    override_settings(; WAGTAIL_GRAVATAR_PROVIDER_URL = "https://robohash.org/avatar?f=y") do
+        @test get_gravatar_url(e) == "https://robohash.org/avatar/$h?d=mp&f=y&s=100"
+    end
+    # test_gravatar_query_params_override_default_params
+    override_settings(; WAGTAIL_GRAVATAR_PROVIDER_URL = "https://robohash.org/avatar?d=robohash&f=y") do
+        @test get_gravatar_url(e; default_params = ["d" => "monsterid"]) == "https://robohash.org/avatar/$h?d=robohash&f=y&s=100"
+    end
+    # test_gravatar_trailing_slash, test_gravatar_no_trailing_slash, test_gravatar_trailing_question_mark
+    for url in ("https://robohash.org/avatar/", "https://robohash.org/avatar", "https://robohash.org/avatar?")
+        override_settings(; WAGTAIL_GRAVATAR_PROVIDER_URL = url) do
+            @test get_gravatar_url(e) == "https://robohash.org/avatar/$h?d=mp&s=100"
+        end
+    end
+    # (no email, no provider: none)
+    @test get_gravatar_url("") === nothing && get_gravatar_url(nothing) === nothing
+    override_settings(; WAGTAIL_GRAVATAR_PROVIDER_URL = nothing) do
+        @test get_gravatar_url(e) === nothing
+    end
+end
+
+@testset "TestAvatarTemplateTag" begin
+    cms_block(; fixture = false) do
+        test_user = create(Juango.User; username = "pv_testuser", email = "testuser@email.com", is_active = true)
+        # test_use_gravatar_by_default
+        @test occursin("www.gravatar.com", user_avatar_url(test_user))
+        @test endswith(user_avatar_url(test_user; size = 25), "s=50")
+        # test_skip_gravatar_if_no_email (no default picture: nothing, which the editor shows as its initials)
+        test_user.email = ""
+        @test user_avatar_url(test_user) === nothing
+        test_user.email = "testuser@email.com"
+        # test_custom_gravatar_provider
+        override_settings(; WAGTAIL_GRAVATAR_PROVIDER_URL = "https://robohash.org") do
+            @test occursin("robohash.org", user_avatar_url(test_user))
+        end
+        # test_disable_gravatar
+        override_settings(; WAGTAIL_GRAVATAR_PROVIDER_URL = nothing) do
+            @test user_avatar_url(test_user) === nothing
+        end
+        # (test_uploaded_avatar: cms_account.jl's profile picture test)
+        # (the get_avatar_url hook goes first, with the size; a hook returning nothing is passed over)
+        with_hook("get_avatar_url", (u, size) -> nothing) do
+            with_hook("get_avatar_url", (u, size) -> "/avatars/$(u.username)-$size.png") do
+                @test user_avatar_url(test_user; size = 30) == "/avatars/pv_testuser-30.png"
+            end
+        end
+        # (gravatar_only: not the hook's? Wagtail's hooks still go first)
+        @test occursin("gravatar", user_avatar_url(test_user; gravatar_only = true))
     end
 end
