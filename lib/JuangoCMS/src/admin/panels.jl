@@ -46,7 +46,7 @@ struct PanelGroup <: Panel
     help_text::Union{Nothing,String}
 end
 group(kind, children, heading, classname, help_text) =
-    PanelGroup(kind, collect(Panel, children), heading === nothing ? nothing : string(heading), string(classname),
+    PanelGroup(kind, Panel[as_panel(c) for c in children], heading === nothing ? nothing : string(heading), string(classname),
                help_text === nothing ? nothing : string(help_text))
 MultiFieldPanel(children; heading = nothing, classname = "", help_text = nothing) = group(:multifield, children, heading, classname, help_text)
 FieldRowPanel(children; heading = nothing, classname = "", help_text = nothing) = group(:fieldrow, children, heading, classname, help_text)
@@ -129,13 +129,15 @@ model_panels(@nospecialize(T)) = nothing
     edit_handler(T) -> Panel
 
 A page type's form layout (Wagtail's `get_edit_handler`): its content, promote and settings panels in tabs (an empty one
-left out). Define it for a page type to lay its form out otherwise.
+left out). In a panel list, a field's name stands for its FieldPanel and a child relation's for its InlinePanel
+(`content_panels(::Type{BlogPage}) = [:title, :body, :related_links]`). Define it for a page type to lay its form out otherwise.
 """
 function edit_handler(@nospecialize(T))
     tabs = Panel[]
     for (ps, heading, cls) in ((content_panels(T), gettext("Content"), ""), (promote_panels(T), gettext("Promote"), ""),
                                (settings_panels(T), gettext("Settings"), "settings"))
-        isempty(ps) || push!(tabs, ObjectList(ps; heading = heading, classname = cls))
+        # (a child relation's name in the list is its InlinePanel, a field's its FieldPanel, as Wagtail's panel lists)
+        isempty(ps) || push!(tabs, ObjectList(Panel[model_as_panel(T, x) for x in ps]; heading = heading, classname = cls))
     end
     TabbedInterface(tabs)
 end
@@ -173,7 +175,7 @@ end
 function inline_child_panels(p::InlinePanel, r::ChildRelation)
     p.panels === nothing || return p.panels
     mp = model_panels(r.model)
-    mp === nothing || return Panel[as_panel(x) for x in mp]
+    mp === nothing || return Panel[model_as_panel(r.model, x) for x in mp]
     C = r.model
     names = Symbol[f.name for f in all_fields(C) if f.editable && !f.primary_key && f.name !== r.field.name &&
                                                    !(f.kind === :o2o && f.name === parent_accessor(C))]
@@ -202,6 +204,11 @@ function cms_formfield(f)
     f.name === :slug && (f.blank = true)
     # (a ForeignKey to the document model: the document chooser, Wagtail's AdminDocumentChooser)
     f.kind === :fk && f.widget === nothing && Juango.related_model(f) <: AbstractDocument && (f.widget = AdminDocumentChooser())
+    # (a ForeignKey to the image model or to a page: their choosers, Wagtail's AdminImageChooser and AdminPageChooser
+    # with the page type as its target, WagtailAdminModelForm's formfield overrides)
+    f.kind === :fk && f.widget === nothing && Juango.related_model(f) === get_image_model() && (f.widget = AdminImageChooser())
+    f.kind === :fk && f.widget === nothing && is_page_model(Juango.related_model(f)) &&
+        (f.widget = AdminPageChooser(; target_models = Any[Juango.related_model(f)]))
     # (a ForeignKey to a snippet model: its chooser, Wagtail's AdminSnippetChooser)
     f.kind === :fk && f.widget === nothing && is_snippet_model(Juango.related_model(f)) && (f.widget = AdminSnippetChooser(Juango.related_model(f)))
     f

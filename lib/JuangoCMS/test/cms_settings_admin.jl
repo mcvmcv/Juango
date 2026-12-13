@@ -1,9 +1,8 @@
 # The settings' admin (src/settings/admin.jl), with Wagtail's own tests ported: wagtail/contrib/settings/tests/
 # site_specific/test_admin.py and generic/test_admin.py. Wagtail's test classes are the testsets, their test methods
 # comments. Left out, each noted where it would be: Wagtail's markup for
-# errors (the "Go to the first error" button, `panel-child-*-errors` ids: the messages and errors are checked), and
-# TestPermissionConfiguration (JuangoCMS has no group editing views yet, #415: site permissions are given in code,
-# `grant_site_permission!`). shared/test_preview.py is left out too: JuangoCMS previews pages only (no
+# errors (the "Go to the first error" button, `panel-child-*-errors` ids: the messages and errors are checked).
+# shared/test_preview.py is left out too: JuangoCMS previews pages only (no
 # PreviewableMixin for other models).
 # julia --project=test lib/JuangoCMS/test/cms_settings_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -416,7 +415,38 @@ end
         @test length(handler.children) == 2
     end
 end
-# (TestPermissionConfiguration, site_specific and generic: left out, JuangoCMS has no group editing views yet, #415)
+# --- site_specific/test_admin.py and generic/test_admin.py: TestPermissionConfiguration (the group editor's panels) -----
+
+@testset "TestPermissionConfiguration" begin
+    st_block() do
+        c = Client(); cms_login(c)
+        group = create(Juango.Group; name = "cmstest Editors")
+        default_site = st_default_site()
+        other_site = create(StSite; hostname = "example.com", root_page = st_home())
+        perm = get(objects(Juango.Permission); content_type = get_for_model(STG.TestSiteSetting), codename = "change_testsitesetting")
+        create(GroupSitePermission; group = group, site = default_site, permission = perm)
+        edit = reverse_url("cmsadmin:wagtailusers_groups:edit"; pk = group.id)
+        checkbox(html, site) = match(Regex("<input[^>]*name=\"cmstests_testsitesetting_site_permissions-sites\"[^>]*value=\"$(site.id)\"[^>]*>"), html)
+        # site_specific: test_get_permissions
+        r = get(c, edit)
+        @test r.status == 200
+        @test occursin("Test site setting permissions", st_html(r))
+        @test occursin(" checked", checkbox(st_html(r), default_site).match)
+        @test !occursin(" checked", checkbox(st_html(r), other_site).match)
+        # generic: test_get_permissions (generic settings get no section of their own)
+        @test !occursin("Test generic setting permissions", st_html(r))
+        # site_specific: test_set_permissions
+        data = Dict{String,Any}("name" => "cmstest test group", "permissions" => String[],
+                                "cmstests_testsitesetting_site_permissions-sites" => [string(other_site.id)])
+        for p in ("page", "document", "image", "collection")
+            data["$(p)_permissions-TOTAL_FORMS"] = "0"; data["$(p)_permissions-MAX_NUM_FORMS"] = "1000"; data["$(p)_permissions-INITIAL_FORMS"] = "0"
+        end
+        r = post(c, edit, data)
+        @test r.status == 302 && Juango.getheader(r, "Location") == reverse_url("cmsadmin:wagtailusers_groups:index")
+        @test exists(filter(objects(GroupSitePermission); group_id = group.id, site_id = other_site.id, permission_id = perm.id))
+        @test !exists(filter(objects(GroupSitePermission); group_id = group.id, site_id = default_site.id, permission_id = perm.id))
+    end
+end
 
 # --- generic/test_admin.py: TestGenericSettingMenu ---------------------------------------------------------------------
 

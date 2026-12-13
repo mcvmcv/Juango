@@ -1,0 +1,145 @@
+# The editor's chooser widgets for model fields (Wagtail's wagtail.admin.widgets.chooser AdminPageChooser and
+# wagtail.images.widgets AdminImageChooser; AdminDocumentChooser is in documents.jl, AdminSnippetChooser in snippets.jl):
+# the chosen object's id in a hidden input, its title, and buttons to choose another (in the chooser) and to clear it.
+# `chooser_js_options(widget, value)` is what Wagtail's widgets give their JavaScript (`modelNames`, `canChooseRoot`,
+# `userPerms`, `modalUrl`, `parentId`); here the editor's script reads it from the chooser's data attributes.
+
+"A page type given as itself or as \"app_label.ModelName\" (Wagtail's `resolve_model_string`)."
+function resolve_page_model(m)
+    m isa Type && return m
+    s = string(m)
+    a = split(s, '.')
+    length(a) == 2 || throw(ImproperlyConfigured("Could not resolve $(repr(s)) into a model. Model names should be in the form app_label.model_name"))
+    try
+        Juango.get_model(s)
+    catch e
+        e isa ImproperlyConfigured || rethrow()
+        throw(ImproperlyConfigured("Could not resolve $(repr(s)) into a model. Model names should be in the form app_label.model_name"))
+    end
+end
+
+"""
+    AdminPageChooser(; target_models = nothing, can_choose_root = false, user_perms = nothing, show_edit_link = true)
+
+The editor's widget for a ForeignKey to a page (Wagtail's AdminPageChooser): `target_models` (page types, or their
+\"app.Model\" names; one, or a list) are the types it offers, `can_choose_root` lets the root be chosen, `user_perms`
+(\"copy_to\", \"move_to\", ...) limits the pages offered to those the user may do that to.
+"""
+struct AdminPageChooser <: Juango.AbstractWidget
+    base::Juango.TextInput
+    target_models::Vector{Any}
+    can_choose_root::Bool
+    user_perms::Union{Nothing,String}
+    show_edit_link::Bool
+end
+function AdminPageChooser(; target_models = nothing, can_choose_root::Bool = false, user_perms = nothing, show_edit_link::Bool = true)
+    ts = target_models === nothing ? Any[] : target_models isa Union{AbstractVector,Tuple,AbstractSet} ? collect(Any, target_models) : Any[target_models]
+    ts = Any[resolve_page_model(t) for t in ts]
+    isempty(ts) && push!(ts, Page)
+    AdminPageChooser(Juango.TextInput(), ts, can_choose_root, user_perms === nothing ? nothing : string(user_perms), show_edit_link)
+end
+Juango.is_hidden(::AdminPageChooser) = false
+"The page types' names, as Wagtail's `model_names`: [\"cmstests.simplepage\"]."
+chooser_model_names(w::AdminPageChooser) = String[modelmeta(T).app * "." * lowercase(string(nameof(T))) for T in w.target_models]
+"The chooser's button label (Wagtail's `choose_one_text`): \"Choose a page\", with the page type for one that isn't Page."
+function choose_one_text(w::AdminPageChooser)
+    t = gettext("Choose a page")
+    length(w.target_models) == 1 && w.target_models[1] !== Page && (t *= " (" * uppercasefirst(string(modelmeta(w.target_models[1]).verbose_name)) * ")")
+    t
+end
+"The page a widget's value is (a page, its id, or nothing), as its own type."
+function chooser_page_of(value)
+    value isa Model && return specific(value)
+    (value === nothing || value == "") && return nothing
+    i = tryparse(Int, string(value isa AbstractVector ? first(value) : value))
+    p = i === nothing ? nothing : first(filter(objects(Page); id = i))
+    p === nothing ? nothing : specific(p)
+end
+"What Wagtail's AdminPageChooser gives its JavaScript (`PageChooserAdapter.js_args` options), for a value."
+function chooser_js_options(w::AdminPageChooser, value = nothing)
+    d = Dict{String,Any}("modelNames" => chooser_model_names(w), "canChooseRoot" => w.can_choose_root, "userPerms" => w.user_perms,
+                         "modalUrl" => admin_url("choose_page"))
+    p = chooser_page_of(value)
+    if p !== nothing
+        par = get_parent(p)
+        par === nothing || (d["parentId"] = par.id)
+    end
+    d
+end
+function Juango.render(w::AdminPageChooser, name::AbstractString, value = nothing; attrs = nothing, renderer = nothing)
+    p = chooser_page_of(value)
+    targets = w.target_models == Any[Page] ? nothing : join(chooser_model_names(w), ",")
+    id = attrs === nothing ? nothing : get(attrs, "id", get(attrs, :id, nothing))
+    html = chooser_html("page", name, p, p === nothing ? choose_one_text(w) : gettext("Choose another page"); target = targets)
+    # (the title is the page's admin display title; the input's id the field's)
+    p === nothing || (html = replace(html, "<span class=\"chooser-title\">" * hesc(string(p)) * "</span>" =>
+                                     "<span class=\"chooser-title\">" * hesc(admin_display_title(p)) * "</span>"; count = 1))
+    id === nothing || (html = replace(html, "id=\"" * hesc(name) * "\"" => "id=\"" * hesc(string(id)) * "\""; count = 1))
+    opts = chooser_js_options(w, p)
+    extra = " data-chooser-url=\"" * hesc(opts["modalUrl"]) * "\"" * (w.user_perms === nothing ? "" : " data-user-perms=\"" * hesc(w.user_perms) * "\"") *
+            (haskey(opts, "parentId") ? " data-parent-id=\"$(opts["parentId"])\"" : "")
+    html = replace(html, "<div class=\"chooser" => "<div class=\"page-chooser chooser"; count = 1)
+    html = replace(html, "data-chooser=\"page\"" => "data-chooser=\"page\"" * extra; count = 1)
+    edit = w.show_edit_link && p !== nothing ? " <a class=\"button button-small button-secondary chooser-edit\" href=\"" *
+                                                  hesc(admin_url("edit"; page_id = p.id)) * "\">" * hesc(gettext("Edit this page")) * "</a>" : ""
+    # (the label of the button for an empty chooser is there for the script, as Wagtail's chooser's markup)
+    SafeString("<div class=\"page-chooser-widget\">" * html * edit * (w.can_choose_root ? "<span data-can-choose-root hidden></span>" : "") *
+               "<span class=\"chooser-choose-one-text\" hidden>" * hesc(choose_one_text(w)) * "</span></div>")
+end
+"""
+    chooser_instance(widget, value) -> page or nothing
+
+The page a value names (a page or its id) when it's one of the widget's page types, as its own type (Wagtail's
+`AdminPageChooser.get_instance`).
+"""
+function chooser_instance(w::AdminPageChooser, value)
+    p = chooser_page_of(value)
+    p === nothing && return nothing
+    any(T -> T === Page || p isa T, w.target_models) ? p : nothing
+end
+
+"""
+    AdminImageChooser()
+
+The editor's widget for a ForeignKey to the image model (Wagtail's AdminImageChooser): the chosen image (its title and
+a preview), a button to choose another in the image chooser, and one to clear it.
+"""
+struct AdminImageChooser <: Juango.AbstractWidget
+    base::Juango.TextInput
+end
+AdminImageChooser() = AdminImageChooser(Juango.TextInput())
+Juango.is_hidden(::AdminImageChooser) = false
+function chooser_image_of(value)
+    value isa Model && return value
+    (value === nothing || value == "") && return nothing
+    i = tryparse(Int, string(value isa AbstractVector ? first(value) : value))
+    i === nothing ? nothing : first(filter(objects(get_image_model()); id = i))
+end
+"What Wagtail's AdminImageChooser gives its JavaScript (the image chooser's URL)."
+chooser_js_options(w::AdminImageChooser, value = nothing) = Dict{String,Any}("modalUrl" => admin_url("image_chooser"))
+function Juango.render(w::AdminImageChooser, name::AbstractString, value = nothing; attrs = nothing, renderer = nothing)
+    img = chooser_image_of(value)
+    html = chooser_html("image", name, img, img === nothing ? gettext("Choose an image") : gettext("Change image"))
+    id = attrs === nothing ? nothing : get(attrs, "id", get(attrs, :id, nothing))
+    id === nothing || (html = replace(html, "id=\"" * hesc(name) * "\"" => "id=\"" * hesc(string(id)) * "\""; count = 1))
+    html = replace(html, "<div class=\"chooser" => "<div class=\"image-chooser chooser"; count = 1)
+    html = replace(html, "data-chooser=\"image\"" => "data-chooser=\"image\" data-chooser-url=\"" * hesc(admin_url("image_chooser")) * "\""; count = 1)
+    if img !== nothing
+        p = preview_rendition(img, "max-165x165")
+        html = replace(html, "<span class=\"chooser-title\">" => "<img class=\"chooser-preview\" src=\"" * hesc(p["url"]) * "\" width=\"" *
+                       string(p["width"]) * "\" height=\"" * string(p["height"]) * "\" alt=\"\"><span class=\"chooser-title\">"; count = 1)
+    end
+    SafeString(html)
+end
+
+"""
+    PageChooserPanel(field_name, page_type = nothing; can_choose_root = false, kw...) -> FieldPanel
+
+A ForeignKey to a page in the page chooser (Wagtail's PageChooserPanel): `page_type` (a page type or its "app.Model"
+name, or a list) limits the pages offered, else the ForeignKey's own page type does; `can_choose_root` lets the root be
+chosen. The other keywords are FieldPanel's.
+"""
+function PageChooserPanel(field_name, page_type = nothing; can_choose_root::Bool = false, kw...)
+    page_type === nothing && !can_choose_root && return FieldPanel(field_name; kw...)    # (the form builder's AdminPageChooser)
+    FieldPanel(field_name; widget = AdminPageChooser(; target_models = page_type, can_choose_root = can_choose_root), kw...)
+end

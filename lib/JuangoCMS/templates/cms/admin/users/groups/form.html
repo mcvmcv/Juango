@@ -1,0 +1,44 @@
+<form method="post" action="{{ action_url }}" novalidate id="w-editor-form">
+  {% csrf_token %}
+  {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {{ name_html }}
+  {{ permissions_html }}
+  {{ panels_html }}
+  <div class="footer-actions">
+    <button type="submit" class="button">Save</button>
+    {% if delete_url %}<a href="{{ delete_url }}" class="button no">Delete group</a>{% endif %}
+  </div>
+</form>
+<script>
+/* Wagtail's w-formset and w-bulk controllers, for the permission panels and the permissions table */
+(function () {
+  document.querySelectorAll("[data-controller~='w-formset']").forEach(function (panel) {
+    var total = panel.querySelector("[data-w-formset-target='totalFormsInput']"),
+        forms = panel.querySelector("[data-w-formset-target='forms']"),
+        tpl = panel.querySelector("[data-w-formset-target='template']");
+    panel.addEventListener("click", function (e) {
+      var add = e.target.closest("[data-action='w-formset#add']"), del = e.target.closest("[data-action='w-formset#delete']");
+      if (add) {
+        var n = parseInt(total.value, 10);
+        forms.insertAdjacentHTML("beforeend", tpl.innerHTML.replace(/__prefix__/g, n));
+        total.value = n + 1;
+      } else if (del) {
+        var row = del.closest("[data-w-formset-target='child']");
+        var box = row.querySelector("[data-w-formset-target='deleteInput']");
+        if (box) box.checked = true;
+        row.hidden = true;
+      }
+    });
+  });
+  document.querySelectorAll("[data-controller~='w-bulk']").forEach(function (table) {
+    table.addEventListener("change", function (e) {
+      var all = e.target.closest("[data-w-bulk-target='all']");
+      if (!all) return;
+      var group = all.dataset.wBulkGroupParam;
+      table.querySelectorAll("[data-w-bulk-target='item']").forEach(function (box) {
+        if (!group || box.dataset.wBulkGroupParam === group) box.checked = all.checked;
+      });
+    });
+  });
+})();
+</script>

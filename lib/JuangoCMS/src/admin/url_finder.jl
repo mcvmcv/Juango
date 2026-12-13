@@ -59,6 +59,8 @@ function builtin_admin_url_finder(@nospecialize(T::Type))
         return ModelAdminURLFinder(o -> admin_url("documents_edit"; document_id = o.id); policy = document_permission_policy())
     T === Collection &&
         return ModelAdminURLFinder(o -> admin_url("collections_edit"; pk = o.id); policy = collection_permission_policy())
+    T === Juango.Group && return ModelAdminURLFinder(o -> groups_url("edit"; pk = string(o.id)); policy = group_permission_policy())
+    T === Juango.get_user_model() && return ModelAdminURLFinder(o -> users_url("edit"; pk = string(o.id)); policy = user_permission_policy())
     T === Locale && Juango.is_installed("cmslocales") &&
         return ModelAdminURLFinder(o -> admin_url("locales_edit"; locale_id = o.id); policy = locales_policy())
     T === Redirect && Juango.is_installed("cmsredirects") && return ModelAdminURLFinder(o -> admin_url("redirects_edit"; redirect_id = o.id); policy = redirect_permission_policy())

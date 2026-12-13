@@ -296,6 +296,8 @@ end
         @test occursin("Editing Event page: Event page", body_of(r)) && "cms/admin/pages/edit.html" in r.templates
         @test occursin("name=\"location\"", body_of(r)) && occursin("value=\"the moon\"", body_of(r))
         @test get_edit_url(AdminURLFinder(user), event) == "/admin/pages/$(event.id)/edit/"   # (test_page_edit: AdminURLFinder)
+        # (test_page_edit: the usage info in the status side panel)
+        @test occursin("Referenced 0 times", body_of(r)) && occursin(aurl("usage"; page_id = event.id), body_of(r))
         @test get(c, aurl("edit"; page_id = unpub.id)).status == 200                       # test_edit_draft_page_with_no_revisions
         @test get(no_perms_client(), aurl("edit"; page_id = child.id)).status == 302       # test_page_edit_bad_permissions
 

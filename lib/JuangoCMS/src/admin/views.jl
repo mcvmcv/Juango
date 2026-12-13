@@ -263,7 +263,14 @@ function render_edit_form(req, template, form, T, page, parent; nxt = nothing, h
                  page_class = T, page_type = verbose_type_name(T), next = nxt, can_publish = can_pub,
                  panels = SafeString(render_panel(edit_handler(T), form; instance = page)),
                  has_unsaved_changes = has_unsaved_changes, breadcrumbs = breadcrumbs(req, parent),
-                 multipart = form_has_files(form), kw...)
+                 multipart = form_has_files(form), page_usage_context(page)..., kw...)
+end
+"The status side panel's usage (Wagtail's): \"Referenced N times\", linking to the page's usage view (nothing for a new page)."
+function page_usage_context(page)
+    page.id === nothing && return (; usage_url = nothing, usage_text = nothing)
+    n = length(get_grouped_references_to(page))
+    (; usage_url = admin_url("usage"; page_id = page.id),
+       usage_text = fmt(Juango.ngettext("Referenced %(count)s time", "Referenced %(count)s times", n), (; count = n)))
 end
 "Whether a page form has a file input (its InlinePanels' children too, those the editor may add included)."
 form_has_files(form::Juango.Form) = any(f -> f.kind in (:file, :image), form.fields)
@@ -848,6 +855,7 @@ function cms_admin_urls()
         cms_image_admin_urls(v)...,
         cms_document_admin_urls(v)...,
         cms_collection_admin_urls(v)...,              # (collections.jl)
+        cms_users_admin_urls(v)...,                   # (users.jl)
         cms_redirect_admin_urls(v)...,
         cms_settings_admin_urls(v)...,
         cms_snippet_admin_urls(v)...,

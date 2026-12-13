@@ -752,7 +752,11 @@ explorable_pages(user), pages_user_has_any_permission_for(user, ["change"])
 A page type's form comes from its panels: `content_panels`, `promote_panels` and `settings_panels`, functions of the
 type you can give your own methods (`JuangoCMS.content_panels(::Type{BlogPage}) = [TitleFieldPanel(:title),
 FieldPanel(:intro; heading = "Introduction"), MultiFieldPanel([FieldPanel(:date), FieldPanel(:author)]; heading = "About")]`),
-or replace them all with `edit_handler(::Type{BlogPage}) = TabbedInterface([...])`. Saving a draft doesn't require the
+or replace them all with `edit_handler(::Type{BlogPage}) = TabbedInterface([...])`. In a panel list, a field's name
+stands for its FieldPanel and a child relation's for its InlinePanel (`[:title, :body, :related_links]`). A ForeignKey to
+a page gets the page chooser (`AdminPageChooser(; target_models, can_choose_root, user_perms)`, limited to the
+ForeignKey's page type; `PageChooserPanel(:page, "blog.BlogPage"; can_choose_root = true)` chooses otherwise), one to the
+image model the image chooser (`AdminImageChooser`), as documents and snippets get theirs. Saving a draft doesn't require the
 fields that can be left empty in the database for now (text, and fields with `null = true`), nor the blocks in a
 StreamField; publishing requires everything.
 
@@ -853,3 +857,24 @@ or a collection below it), except the collection their own permissions were give
 deleted. A collection that holds anything can't be deleted: the `describe_collection_contents` hooks (`collection ->
 Dict("count", "count_text", "url")` or nothing) say what it holds (its images, documents and descendant collections by
 default). Each collection's edit page has its privacy dialog (see [View restrictions](#view-restrictions)).
+
+### Users and groups in the editor
+
+The Settings menu's "Users" and "Groups" (Wagtail's `wagtail.users`, at `cmsadmin:wagtailusers_users:index` and
+`cmsadmin:wagtailusers_groups:index`, with `:add`, `:edit`, `:delete` and `:index_results`) list, add, edit and delete
+them, for those with the model permissions (`add_user`, `change_group`...). A user's form has their username, email,
+names, password (twice; `WAGTAILUSERS_PASSWORD_REQUIRED = false` makes it optional for a new user, who then has none,
+and `WAGTAILUSERS_PASSWORD_ENABLED = false` leaves it out), whether they're an administrator (a superuser) and active,
+and their groups. Users editing themselves can't change the last two, nor delete themselves; only a superuser deletes a
+superuser. The users' listing is searched, filtered (`group`, `is_superuser`, `is_active`, `last_login_from`,
+`last_login_to`) and ordered. Hooks: `before_`/`after_` + `create_user`, `edit_user` and `delete_user`.
+
+A group's page has its model permissions, a table of the permissions the `register_permissions` hooks give (each a
+queryset of permissions; the editor's own, the users', groups', workflows', redirects' and each viewset's model's are
+there), by model with columns for add, change and delete and the others as custom permissions;
+`register_permission_order("app.model"; order)` puts a model first. Saving keeps the permissions the table doesn't show.
+Then its permission panels: the pages the group has permissions at (and which: add, edit, publish, bulk delete, lock,
+unlock), and each `register_group_permission_panel` hook's: collection permissions, image and document permissions per
+collection, and each site setting's sites. A hook returns a constructor `(; data, instance) -> panel` (or a list of them)
+of a `GroupPermissionPanel` with `panel_is_valid`, `panel_save!(panel, group)` and `panel_html` methods. The admin URL
+finder knows users and groups.
