@@ -286,6 +286,15 @@ include("sitemaps/sitemaps.jl")
 export get_sitemap_urls, default_sitemap_urls, sitemap_pages, cms_sitemap, cms_sitemap_urls
 # users' profiles and the account page (user_profile.jl, admin/account.jl)
 export UserProfile, get_user_profile, preferred_language, profile_time_zone, AccountPanel
+include("api/utils.jl")
+include("api/serializers.jl")
+include("api/filters.jl")
+include("api/views.jl")
+include("api/app.jl")
+# the REST API (api/*.jl, the "cmsapi" app: Wagtail's wagtail.api.v2)
+export WagtailAPIRouter, register_endpoint!, get_model_endpoint, api_router_urls, BaseAPIViewSet, PagesAPIViewSet, ImagesAPIViewSet,
+    DocumentsAPIViewSet, APIView, APIField, api_fields, api_meta_fields, APISerializerField, ImageRenditionField, BadRequestError,
+    parse_fields_parameter, parse_boolean, get_base_url, get_full_url
 
 # --- the app ---------------------------------------------------------------------------------------------------------
 
@@ -424,6 +433,7 @@ function __init__()
     init_simple_translation!()
     init_routable_page!()                                                 # (routable_page/app.jl)
     init_frontend_cache!()                                                # (frontend_cache/app.jl)
+    init_api!()                                                           # (api/app.jl)
     init_bulk_actions!()                                                  # (admin/bulk_actions.jl)
     cms_tag_library()
     cms_userbar_tag_library()

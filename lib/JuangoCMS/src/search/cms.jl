@@ -9,7 +9,7 @@ search_fields(::Type{Page}) = IndexDef[
     SearchField(:title; boost = 2), AutocompleteField(:title), FilterField(:title), FilterField(:id), FilterField(:live),
     FilterField(:owner), FilterField(:content_type), FilterField(:path), FilterField(:depth), FilterField(:locked),
     FilterField(:first_published_at), FilterField(:last_published_at), FilterField(:latest_revision_created_at),
-    FilterField(:show_in_menus)]
+    FilterField(:show_in_menus), FilterField(:locale), FilterField(:translation_key)]
 
 "A page type's indexed pages are its own, not its subtypes' (each indexed as its specific page): Wagtail's `Page.get_indexed_objects`."
 page_indexed_objects(@nospecialize(T::Type)) = filter(default_indexed_objects(T); content_type = Juango.get_for_model(T))

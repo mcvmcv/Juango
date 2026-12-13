@@ -590,6 +590,38 @@ commits. `cache_object` (a page or a PurgeBatch) keeps the site root paths, so m
 location. CloudFront and Azure are called through their REST APIs (requests signed with AWS Signature Version 4; an
 Azure access token from `"CREDENTIALS"` or `AZURE_ACCESS_TOKEN`), not their SDKs. Tests: `test/cms_frontend_cache.jl`.
 
+## The REST API
+
+The `"cmsapi"` app (Wagtail's `wagtail.api.v2`) is a read-only JSON API of the live, public pages, the images and the
+documents. Register endpoints on a router and include its URLs:
+
+```julia
+configure!(INSTALLED_APPS = [..., "cms", "cmsapi"])
+const API = WagtailAPIRouter("wagtailapi")
+register_endpoint!(API, "pages", PagesAPIViewSet); register_endpoint!(API, "images", ImagesAPIViewSet)
+register_endpoint!(API, "documents", DocumentsAPIViewSet)
+urlpatterns = [path("api/v2/", api_router_urls(API)), ...]
+
+JuangoCMS.api_fields(::Type{BlogPage}) = Any["date", "body", "tags", "feed_image", "related_links",
+    APIField("feed_image_thumbnail"; serializer = ImageRenditionField("fill-300x300"; source = "feed_image"))]
+```
+
+Each endpoint has a listing (`/api/v2/pages/`), a detail view (`/pages/<id>/`) and `find` (`/pages/find/?html_path=/blog/`,
+or `?id=`: a redirect to the detail view). Query parameters, as Wagtail's: `fields=` (`*`, `_`, `-title`,
+`feed_image(width,height)`), `type=app.Model`, a field's exact value (`?title=`, `?tags=a,b`), `search=` and
+`search_operator=and|or` (with the `"cmssearch"` app), `order=` (`-title`, `random`), `limit`/`offset`
+(`WAGTAILAPI_LIMIT_MAX`, 20 by default), `child_of`, `ancestor_of`, `descendant_of`, `translation_of`, `locale`, `site`, and
+`rich_text_format=db_html|html` (or `WAGTAILAPI_RICH_TEXT_FORMAT`). Errors are JSON `{"message": ...}` with Wagtail's
+words (400, 404). A page type's `api_fields` are fields, properties, child relations (with all their fields), tags or
+`APIField`s with a serializer field of their own (`APISerializerField`: `api_get_attribute`, `api_to_representation`);
+StreamFields show their blocks' `get_api_representation`. An endpoint of your own is a subtype of one of the viewsets
+(`endpoint_model`, `body_fields`, `meta_fields`, `listing_default_fields`, ... are methods of its type). URLs are made
+absolute with `WAGTAILAPI_BASE_URL` (else the site's root URL); `WAGTAILAPI_SEARCH_ENABLED = false` turns search off.
+With `WAGTAILAPI_USE_FRONTENDCACHE` and the `"cmsfrontendcache"` app, publishing, unpublishing or deleting a page, and
+saving or deleting an image or document, purges its detail URL. The API answers JSON only (there's no browsable API),
+Markdown rich text isn't there, and Wagtail's admin API (`wagtail.admin.api`) isn't ported. Tests:
+`test/cms_api_pages.jl`, `cms_api_pages_detail.jl`, `cms_api_images.jl`, `cms_api_documents.jl` (on Wagtail's demosite).
+
 ## Settings
 
 The `"cmssettings"` app (Wagtail's `wagtail.contrib.settings`) gives a site settings that editors change in the editor.
