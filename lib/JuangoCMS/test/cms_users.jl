@@ -44,6 +44,9 @@ function us_user(name; password = "password", superuser::Bool = false, kw...)
 end
 "Wagtail's TestCase with the fixture (or without: `fixture = false`); no password validators, as Wagtail's test settings."
 function us_block(f; kw...)
+    # (Wagtail's tests start with an empty users table; other test files sharing the process leave theirs, which
+    # would fill the paginated index's first page, so they go first)
+    us_clear_other_users()
     cms_block(; AUTH_PASSWORD_VALIDATORS = Any[], kw...) do
         try
             f()
@@ -51,6 +54,12 @@ function us_block(f; kw...)
             delete!(filter(objects(Juango.User); username__startswith = "us-"))
         end
     end
+end
+function us_clear_other_users()
+    us = objects(Juango.User)
+    delete!(filter(through(Juango.User, :user_permissions); user__in = us))
+    delete!(filter(through(Juango.User, :groups); user__in = us))
+    delete!(us)
 end
 "Wagtail's register_hook: answers \"Overridden!\" after checking its arguments."
 struct UsHook
