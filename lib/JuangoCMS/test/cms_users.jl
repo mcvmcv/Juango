@@ -472,7 +472,8 @@ end
         # test_default_ordering (the fixture's groups, and one that would sort after them)
         create(Juango.Group; name = "cmstest Photographers")
         names = [g.name for g in get(c, index).context["object_list"]]
-        @test "cmstest Photographers" in names && names == sort(names)
+        # (ordered by name in the database's collation)
+        @test "cmstest Photographers" in names && names == [g.name for g in order_by(objects(Juango.Group), "name")]
     end
 end
 
