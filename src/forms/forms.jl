@@ -342,12 +342,15 @@ Base.@nospecializeinfer function fields_for_model(@nospecialize(T::Type{<:Model}
         # (a model field's own verbose_name labels it capitalised, as Django's formfield(label = capfirst(verbose_name)))
         isempty(f.verbose_name) || (f.verbose_name = uppercasefirst(String(f.verbose_name)))
         # a model field with choices: an empty first choice when it may be blank or has no default (Django's formfield:
-        # include_blank = blank or not (has_default or initial); a BooleanField's only without a default, #436)
+        # include_blank = blank or not (has_default or initial); a BooleanField's only without a default, #436, #440)
         if f.choices !== nothing && !(f.kind in (:fk, :m2m))
+            ib = (f.kind !== :bool && f.blank) || f.default === NO_DEFAULT || form_option(f, :implicit_default)
             f.form = something(f.form, Dict{Symbol,Any}())
-            f.form[:include_blank] = (f.kind !== :bool && f.blank) || f.default === NO_DEFAULT
+            f.form[:include_blank] = ib
         end
-        f.kind === :bool && (f.blank = true)        # (a model's checkbox needn't be checked, as Django's BooleanField.formfield())
+        # (a model's checkbox needn't be checked, as Django's BooleanField.formfield(); one with choices is a
+        # required select unless blank, as Django's TypedChoiceField for it, #440)
+        f.kind === :bool && f.choices === nothing && (f.blank = true)
         # a default that's a function: its value is sent back in a hidden input, so has_changed compares
         # with the value the form was shown with (Django's show_hidden_initial for callable defaults)
         f.default isa Function && (f.form = something(f.form, Dict{Symbol,Any}()); f.form[:show_hidden_initial] = true)
@@ -546,7 +549,8 @@ function raw_value(f::Form, fld::Field)
     end
     v = get(f.data, html_name(f, fld), nothing)
     # a checkbox as Django's CheckboxInput reads it: "false" and "" are unchecked, any other value sent is checked ("0" too, #16820)
-    fld.kind === :bool && widget_kind(fld.widget) === nothing && v isa AbstractString && return !isempty(v) && lowercase(v) != "false"
+    # (a model field with choices is a select: its value is cleaned as a choice, #440)
+    fld.kind === :bool && fld.choices === nothing && widget_kind(fld.widget) === nothing && v isa AbstractString && return !isempty(v) && lowercase(v) != "false"
     v
 end
 "All submitted values for a multi-valued field."
@@ -631,6 +635,8 @@ function to_julia(fld::Field, raw)
         return objs, nothing
     end
     if k === :bool          # as Django: "false", "0" and empty are false, any other value true
+        # (a select of a model field's choices: its empty choice is no value, as Django's TypedChoiceField, #440)
+        fld.choices !== nothing && (raw === nothing || raw == "") && (fld.null || !fld.blank) && return nothing, nothing
         return !(raw === nothing || raw === false) && checkbox_checked(raw), nothing
     end
     s = raw === nothing ? "" : (widget_kind(fld.widget) === :password || !form_option(fld, :strip) ? string(raw) : strip(string(raw)))
@@ -800,7 +806,7 @@ checkbox must be checked, as Django's), then the field's own checks and validato
 function form_value_errors(fld::Field, v)
     required() = [field_message(fld, "required", fld.kind === :geometry ? gettext("No geometry value provided.") : gettext("This field is required."))]
     fld.kind in MULTI_KINDS && return isempty(v) && !fld.blank ? required() : validator_errors(fld, v)
-    fld.kind === :bool && v === false && !fld.blank && return required()
+    fld.kind === :bool && v === (fld.choices === nothing ? false : nothing) && !fld.blank && return required()
     fld.kind === :tags && isempty(v) && !fld.blank && return required()               # (taggit's TagField: no names)
     fld.kind === :geometry && v === nothing && !fld.blank && return required()      # ("No geometry value provided.")
     validate_field(fld, v isa Model ? v.id : v)

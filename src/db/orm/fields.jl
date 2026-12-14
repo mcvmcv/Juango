@@ -508,10 +508,17 @@ function DecimalField(; max_digits::Union{Nothing,Integer} = nothing, decimal_pl
         throw(ArgumentError("DecimalField: decimal_places ($decimal_places) can't exceed max_digits ($max_digits)"))
     Field(:decimal; max_digits = max_digits, decimal_places = decimal_places, kw...)
 end
-# a nullable one starts as NULL, as Django's (a non-nullable one as false, which Django leaves to the form)
+# a nullable one starts as NULL, as Django's. A non-nullable one without a default starts as false (and its
+# column defaults to false), where Django's starts as None and can't be saved so; for forms it has no default,
+# as Django's: with choices, a ModelForm offers the empty choice first (test_booleanfield_choices_blank_desired, #440).
 # (in a form it must be checked unless required = false, as Django's forms.BooleanField; a model's
-# BooleanField in a ModelForm is optional, as Django's formfield())
-BooleanField(; null::Bool = false, default = null ? nothing : false, kw...) = Field(:bool; default = default, null = null, kw...)
+# BooleanField in a ModelForm is optional, as Django's formfield(), unless it has choices)
+function BooleanField(; null::Bool = false, default = NO_DEFAULT, kw...)
+    implicit = default === NO_DEFAULT && !null && !haskey(kw, :initial)
+    f = Field(:bool; default = implicit ? false : default === NO_DEFAULT ? nothing : default, null = null, kw...)
+    implicit && (f.form = something(f.form, Dict{Symbol,Any}()); f.form[:implicit_default] = true)
+    f
+end
 DateTimeField(; kw...) = Field(:datetime; kw...)
 DateField(; kw...) = Field(:date; kw...)
 """
