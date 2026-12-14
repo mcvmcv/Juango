@@ -6,7 +6,7 @@
 # the database kept. Left out: test_ping_with_multiple_revisions_since_own_revision, test_ping_with_new_revision_that_has_no_user,
 # test_ping_new_session_with_revision (their parts are in test_ping_with_revision and test_ping_session_ordering), the
 # userbar's icon sprite (JuangoCMS's userbar has no icons), test_deprecated_accessibility_item (no AccessibilityItem
-# alias), and the checker's browser side (axe-core isn't shipped).
+# alias), and the checker's browser side (axe-core isn't shipped). The sessions' script runs in cms_browser.jl.
 # julia --project=test lib/JuangoCMS/test/cms_editing_sessions.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))
@@ -296,6 +296,8 @@ sp20_hidden(html, name) = (m = match(Regex("<input type=\"hidden\" name=\"" * na
             @test new.user_id == bob.id
             tag = sp20_module(html)
             @test tag !== nothing
+            # (the script that pings follows the form: cms_browser.jl runs it)
+            @test occursin(r"</form>\s*(\{#[^#]*#\}\s*)?<script>\s*\(function \(\) \{\s*var form = document.currentScript", html)
             @test sp20_form_attr(tag, "data-w-session-interval-value") == string(something(interval, 10000))
             @test Juango.html_unescape(sp20_form_attr(tag, "data-w-swap-src-value")) ==
                   sp20_ping_url(app, model, Juango.Admin.admin_quote(oid), new.id)

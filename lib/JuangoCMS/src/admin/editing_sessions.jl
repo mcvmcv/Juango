@@ -5,7 +5,7 @@
 # WAGTAIL_EDITING_SESSION_PING_INTERVAL milliseconds (10000) with `is_editing` (unsaved changes) and the revision being
 # edited, and releases the session (`cmsadmin:editing_sessions_release`) when the editor is left. The ping answers with the
 # other users' sessions seen in the last 25 minutes (idle after 10), a newer revision someone saved, and the list's HTML.
-# The script that pings (Wagtail's w-session controller) isn't shipped.
+# The script that pings (Wagtail's w-session controller) follows the form (cms/admin/includes/editing_sessions.html).
 
 "A user's visit to an object's editor (Wagtail's EditingSession)."
 @model struct EditingSession
@@ -256,6 +256,8 @@ function editing_sessions_module(req, @nospecialize(obj); revision = nothing)
               "\" data-w-session-target=\"revisionCreatedAt\" />\n")
     end
     print(io, "<div id=\"w-editing-sessions\">", editing_sessions_list_html(req.user, Dict{Symbol,Any}[]), "</div>\n</form>")
+    # (the script that pings, Wagtail's w-session controller)
+    print(io, "\n", render_to_string("cms/admin/includes/editing_sessions.html", Dict{String,Any}()))
     SafeString(String(take!(io)))
 end
 

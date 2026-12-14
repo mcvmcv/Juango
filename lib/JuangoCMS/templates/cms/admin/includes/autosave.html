@@ -41,6 +41,7 @@
             if (d.hydrate_url) fetch(d.hydrate_url, {credentials: "same-origin"}).then(function (r) { return r.text(); }).then(teleport);
           }
           say("Saved");
+          document.dispatchEvent(new CustomEvent("w-autosave:success", {detail: d}));
         } else say(d.error_message || "Not saved");
       })
       .catch(function () { say("Not saved"); })

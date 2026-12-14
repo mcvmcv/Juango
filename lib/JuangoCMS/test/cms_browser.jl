@@ -1,5 +1,5 @@
 # The CMS editor's script in a browser (blocks added, moved and deleted, rich text, nested streams, tabs, the image
-# and document choosers, a snippet chooser): headless
+# and document choosers, a snippet chooser) and the editing sessions' script (browser/sessions.mjs): headless
 # Chromium driven over the DevTools protocol by browser/editor.mjs. Opt-in (it needs chromium and node): JUANGO_BROWSER_TESTS=1.
 # julia --project=test lib/JuangoCMS/test/cms_browser.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -84,6 +84,42 @@ end
             items = collect(ipage.items)
             @test [i.caption for i in items] == ["B", "A"] && [i.sort_order for i in items] == [0, 1]
             @test items[1].body == "<p>Bee <b>body</b></p>"
+        finally
+            close(server)
+        end
+    end
+end
+
+@testset "editing sessions in a browser" begin
+    # (the script after the editing sessions' form: it pings, shows the other sessions, says when there are unsaved
+    # changes, and releases the session when the page is left; Wagtail's w-session controller)
+    cms_block(; DEBUG = true, WAGTAIL_AUTOSAVE_INTERVAL = 0, WAGTAIL_EDITING_SESSION_PING_INTERVAL = 500) do
+        c = Client()
+        me = cms_login(c)
+        key = getfield(c, :cookies)[settings.SESSION_COOKIE_NAME]
+        advert = create(CT.Advert; text = "Session advert")
+        other = cms_user("sx-es-other"; superuser = true)
+        other.first_name = "Other"; other.last_name = "Editor"; save!(other)
+        create(EditingSession; user_id = other.pk, content_type_id = get_for_model(CT.Advert).id, object_id = Juango.pk_string(advert),
+               last_seen_at = timezone_now(), is_editing = true)
+        port = let s = Juango.Sockets.listen(Juango.Sockets.localhost, 0)
+            p = Int(Juango.Sockets.getsockname(s)[2]); close(s); p
+        end
+        server = runserver("127.0.0.1", port; block = false, quiet = true)
+        try
+            edit = sn_url(CT.Advert, "edit", advert)
+            out = read(`node --experimental-websocket $(joinpath(@__DIR__, "browser", "sessions.mjs")) http://127.0.0.1:$port $(settings.SESSION_COOKIE_NAME) $key $edit "Other Editor"`, String)
+            r = Juango.JSON.parse(strip(split(strip(out), '\n')[end]))
+            (haskey(r, "error") || get(ENV, "SHOWBROWSER", "") != "") && @info "browser test" r
+            @test get(r, "loaded", false) === true
+            @test get(r, "other_shown", false) === true
+            @test get(r, "repeated", false) === true
+            @test get(r, "marked", false) === true && get(r, "pinged_on_change", false) === true
+            @test isempty(get(r, "errors", ["(no results)"]))
+            # (the user's session released; the other user's kept)
+            ct = get_for_model(CT.Advert).id
+            @test !exists(filter(objects(EditingSession); user_id = me.pk, content_type_id = ct))
+            @test exists(filter(objects(EditingSession); user_id = other.pk, content_type_id = ct))
         finally
             close(server)
         end

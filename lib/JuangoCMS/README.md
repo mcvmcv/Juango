@@ -1101,7 +1101,10 @@ The page and snippet edit views record who has them open (`EditingSession`, Wagt
 `cmsadmin:editing_sessions_ping` every `WAGTAIL_EDITING_SESSION_PING_INTERVAL` milliseconds (10000), answering with the
 other users there (idle after 10 minutes, gone after 25), whether they have unsaved changes and whether one saved a newer
 revision, and releases the session (`cmsadmin:editing_sessions_release`) on leaving. Sessions not seen for an hour are
-deleted when an editor opens. (The pinging script isn't shipped: the server side and the module's markup are.)
+deleted when an editor opens. The module's script (`cms/admin/includes/editing_sessions.html`, Wagtail's w-session
+controller) pings while the page is visible (and at once when it's shown again), marks the session as editing at the
+edit form's first change, follows autosaves' new revisions (the `w-autosave:success` event) and releases the session with
+a beacon as the page goes away.
 
 `{% wagtailuserbar %}` (in `cms_tags` or `wagtailuserbar`) in a page's template gives editors (`cms.access_admin`) a menu
 of links to the editor, and on a page to it in the explorer, to edit it and to add a child page, as each may (on a

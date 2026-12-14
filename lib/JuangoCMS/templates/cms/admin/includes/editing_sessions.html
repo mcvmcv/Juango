@@ -1,0 +1,68 @@
+{# The editing sessions' script (Wagtail's w-session controller, with the w-swap and w-action parts it uses): the form before it pings every interval while the page is visible (and at once when it's shown again), says whether the user has unsaved changes, shows the other sessions it answers with, keeps the revision being edited in step with autosaves, and releases the session as the page goes away #}
+<script>
+(function () {
+  var form = document.currentScript && document.currentScript.previousElementSibling;
+  if (!form || !form.classList.contains("w-editing-sessions") || !window.fetch) return;
+  var box = form.querySelector("#w-editing-sessions");
+  var pingUrl = form.dataset.wSwapSrcValue, releaseUrl = form.dataset.wActionUrlValue;
+  var interval = parseInt(form.dataset.wSessionIntervalValue || "10000", 10);
+  var unsaved = form.querySelector("[data-w-session-target='unsavedChanges']");
+  var revisionId = form.querySelector("[data-w-session-target='revisionId']");
+  var revisionCreatedAt = form.querySelector("[data-w-session-target='revisionCreatedAt']");
+  var timer = null, paused = false, busy = false;
+  function csrfToken() {
+    var input = document.querySelector("input[name='csrfmiddlewaretoken']");
+    if (input) return input.value;
+    var m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]*)/);
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+  function formData() {
+    var data = new FormData(form);
+    data.set("is_editing", unsaved && unsaved.checked ? "1" : "0");
+    var token = csrfToken();
+    if (token) data.set("csrfmiddlewaretoken", token);
+    return data;
+  }
+  function ping() {
+    if (paused || busy || document.visibilityState === "hidden") return;
+    busy = true;
+    fetch(pingUrl, {method: "POST", body: formData(), credentials: "same-origin",
+                    headers: {"Accept": "application/json", "X-CSRFToken": csrfToken()}})
+      .then(function (r) { if (!r.ok) throw r; return r.json(); })
+      .then(function (d) {
+        if (typeof d.html === "string" && box) box.innerHTML = d.html;
+        if (d.ping_url) pingUrl = d.ping_url;
+        if (d.release_url) releaseUrl = d.release_url;
+        form.dispatchEvent(new CustomEvent("w-session:updated", {bubbles: true, detail: d}));
+      })
+      .catch(function () {})
+      .then(function () { busy = false; });
+  }
+  function stop() { if (timer) clearInterval(timer); timer = null; }
+  function start() { stop(); if (interval > 0) timer = setInterval(ping, interval); }
+  function markUnsaved() { if (unsaved && !unsaved.checked) { unsaved.checked = true; ping(); } }
+  // (the edit form comes after this script in the page: its changes are heard on the document)
+  function onEdit(e) { if (e.target && e.target.closest && e.target.closest("form[data-edit-form]")) markUnsaved(); }
+  document.addEventListener("input", onEdit);
+  document.addEventListener("change", onEdit);
+  document.addEventListener("w-autosave:success", function (e) {
+    var d = e.detail || {};
+    if (revisionId && d.revision_id) revisionId.value = d.revision_id;
+    if (revisionCreatedAt && d.revision_created_at) revisionCreatedAt.value = d.revision_created_at;
+    if (unsaved) unsaved.checked = false;
+    ping();
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") stop(); else { ping(); start(); }
+  });
+  window.addEventListener("beforeunload", function () { paused = true; });
+  window.addEventListener("pageshow", function () { paused = false; });
+  window.addEventListener("pagehide", function () {
+    stop();
+    if (navigator.sendBeacon) navigator.sendBeacon(releaseUrl, formData());
+  });
+  function begin() { ping(); start(); }
+  // (once the page is read: the edit form's CSRF token is in it)
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", begin); else begin();
+})();
+</script>
