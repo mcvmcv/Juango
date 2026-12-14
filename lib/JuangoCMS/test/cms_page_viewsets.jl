@@ -152,9 +152,9 @@ end
             h = pv_html(r)
             @test occursin("<svg class=\"icon icon-calendar w-breadcrumbs__icon\" aria-hidden=\"true\"><use href=\"#icon-calendar\"></use></svg>", h)
             @test occursin("<th class=\"audience\"><a href=\"?ordering=audience\">Audience</a></th>", h)
-            # (JuangoCMS's type column is the verbose name; Saint Patrick has no admin display title of its own here)
+            # (JuangoCMS's type column is the verbose name; Saint Patrick's title is its type's admin display title, as Wagtail's)
             @test [(row["title"], row["type"], row["status"], row["cells"]) for row in r.context["pages"]] == [
-                ("Christmas", "event page", "live", ["Public"]), ("Saint Patrick", "single event page", "live", ["Private"]),
+                ("Christmas", "event page", "live", ["Public"]), ("Saint Patrick (single event)", "single event page", "live", ["Private"]),
                 ("Ameristralia Day", "event page", "live", ["Public"]), ("Someone Else's Event", "event page", "draft", ["Private"]),
                 ("Tentative Unpublished Event", "event page", "draft", ["Public"])]
             # test_order_by_audience
