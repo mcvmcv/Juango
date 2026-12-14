@@ -479,12 +479,17 @@ const FORMATS = Dict(
     "ru" => (decimal = ",", thousand = "\u00a0", date = "j E Y г.", datetime = "j E Y г. G:i", short_date = "d.m.Y"),
     "pl" => (decimal = ",", thousand = "\u00a0", date = "j E Y", datetime = "j E Y H:i", short_date = "d-m-Y"),
     "sv" => (decimal = ",", thousand = "\u00a0", date = "j F Y", datetime = "j F Y H:i", short_date = "Y-m-d"),
+    "ja" => (decimal = ".", thousand = ",", date = "Y年n月j日", datetime = "Y年n月j日G:i", short_date = "Y/m/d"),
+    "zh" => (decimal = ".", thousand = "", date = "Y年n月j日", datetime = "Y年n月j日 H:i", short_date = "Y年n月j日"),
+    # (Django's ar has no DATETIME_FORMAT: the global default; its SHORT_DATE_FORMAT has right-to-left marks)
+    "ar" => (decimal = ",", thousand = ".", date = "j F، Y", datetime = "N j, Y, P", short_date = "d\u200f/m\u200f/Y"),
 )
 # a language's NUMBER_GROUPING and FIRST_DAY_OF_WEEK where they differ from the settings (Django's locale formats)
 const FORMAT_EXTRAS = Dict("de" => (grouping = 3, first_day = 1), "fr" => (grouping = 3, first_day = 1), "es" => (grouping = 3, first_day = 1),
                            "it" => (grouping = 3, first_day = 1), "nl" => (grouping = 3, first_day = 1), "pt" => (grouping = 3, first_day = 0),
                            "ru" => (grouping = 3, first_day = 1), "pl" => (grouping = 3, first_day = 1), "sv" => (grouping = 3, first_day = 1),
-                           "en" => (grouping = 3, first_day = 0))
+                           "en" => (grouping = 3, first_day = 0), "ja" => (grouping = 3, first_day = 0),
+                           "zh" => (grouping = 4, first_day = 1))
 # a language's TIME_FORMAT, SHORT_DATETIME_FORMAT, MONTH_DAY_FORMAT and YEAR_MONTH_FORMAT (Django's locale formats, #422)
 const LOCALE_TIME_FORMATS = Dict(
     "en" => (time = "P", short_datetime = "m/d/Y P", month_day = "F j", year_month = "F Y"),
@@ -497,6 +502,9 @@ const LOCALE_TIME_FORMATS = Dict(
     "ru" => (time = "G:i", short_datetime = "d.m.Y H:i", month_day = "j F", year_month = "F Y г."),
     "pl" => (time = "H:i", short_datetime = "d-m-Y  H:i", month_day = "j E", year_month = "F Y"),
     "sv" => (time = "H:i", short_datetime = "Y-m-d H:i", month_day = "j F", year_month = "F Y"),
+    "ja" => (time = "G:i", short_datetime = "Y/m/d G:i", month_day = "n月j日", year_month = "Y年n月"),
+    "zh" => (time = "H:i", short_datetime = "Y年n月j日 H:i", month_day = "m月j日", year_month = "Y年n月"),
+    "ar" => (time = "g:i A", short_datetime = "m/d/Y P", month_day = "j F", year_month = "F Y"),     # (short_datetime: the global default)
 )
 """
     get_format(lang = get_language())         -> the language's formats (decimal, thousand, date, datetime, short_date)
@@ -603,6 +611,9 @@ const LOCALE_DATE_INPUT = Dict(
     "ru" => ["%d.%m.%Y", "%d.%m.%y"],
     "pl" => ["%d.%m.%Y", "%d.%m.%y", "%y-%m-%d"],
     "sv" => ["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"],
+    "pt-br" => ["%d/%m/%Y", "%d/%m/%y"],
+    # (Django's zh_Hans also lists "%Y年%n月%j日", whose %n and %j strptime can't read it with)
+    "zh" => ["%Y/%m/%d", "%Y-%m-%d", "%Y年%n月%j日"],
 )
 # a language's DATETIME_INPUT_FORMATS (Django's lists: the date formats with "%H:%M:%S", "%H:%M:%S.%f" and "%H:%M")
 const LOCALE_DATETIME_INPUT = let hms(ds) = [d * " " * t for d in ds for t in ("%H:%M:%S", "%H:%M:%S.%f", "%H:%M")]
@@ -620,10 +631,13 @@ const LOCALE_DATETIME_INPUT = let hms(ds) = [d * " " * t for d in ds for t in ("
          "pt" => hms(["%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"]),
          "ru" => hms(["%d.%m.%Y", "%d.%m.%y"]),
          "pl" => hms(["%d.%m.%Y"]),
-         "sv" => hms(["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"]))
+         "sv" => hms(["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"]),
+         "pt-br" => hms(["%d/%m/%Y", "%d/%m/%y"]),
+         "zh" => [d * " " * t for t in ("%H:%M", "%H:%M:%S", "%H:%M:%S.%f") for d in ("%Y/%m/%d", "%Y-%m-%d", "%Y年%n月%j日")])
 end
 # a language's TIME_INPUT_FORMATS, where it has its own (Django's nl)
-const LOCALE_TIME_INPUT = Dict("nl" => ["%H:%M:%S", "%H:%M:%S.%f", "%H.%M:%S", "%H.%M:%S.%f", "%H.%M", "%H:%M"])
+const LOCALE_TIME_INPUT = Dict("nl" => ["%H:%M:%S", "%H:%M:%S.%f", "%H.%M:%S", "%H.%M:%S.%f", "%H.%M", "%H:%M"],
+                               "zh" => ["%H:%M", "%H:%M:%S", "%H:%M:%S.%f"])
 const TIME_INPUT = ["%H:%M:%S", "%H:%M:%S.%f", "%H:%M"]
 
 """
@@ -632,7 +646,9 @@ The strftime input formats for `kind` (:date, :datetime, :time) in the active la
 (`parsing = true`) a datetime also in the date formats and with a `T`, as Django's DateTimeField reads it.
 """
 function input_formats(kind::Symbol; parsing::Bool = true)
-    lang = String(split(lowercase(get_language()), r"[-_]")[1])
+    code = replace(lowercase(get_language()), '_' => '-')
+    # (a country's own lists where Juango has them, pt-br's, else its language's)
+    lang = haskey(LOCALE_DATE_INPUT, code) ? code : String(split(code, '-')[1])
     dates = get(() -> String.(something(get(settings, :DATE_INPUT_FORMATS, nothing), EN_DATE_INPUT)), LOCALE_DATE_INPUT, lang)
     times = get(() -> String.(something(get(settings, :TIME_INPUT_FORMATS, nothing), TIME_INPUT)), LOCALE_TIME_INPUT, lang)
     # (ISO 8601's added where the list hasn't them, as Django's get_format adds ISO_INPUT_FORMATS)

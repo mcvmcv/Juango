@@ -20,7 +20,7 @@
     end
     @test Juango.get_format("DECIMAL_SEPARATOR", "fr") == "," && Juango.get_format("THOUSAND_SEPARATOR", "fr") == "\u00a0"
     override_settings(DECIMAL_SEPARATOR = "!", THOUSAND_SEPARATOR = "#", NUMBER_GROUPING = 2, FIRST_DAY_OF_WEEK = 5) do   # (a language without formats: the settings)
-        with_language("ja") do
+        with_language("ko") do
             @test Juango.get_format("DECIMAL_SEPARATOR") == "!" && Juango.get_format("THOUSAND_SEPARATOR") == "#"
             @test Juango.get_format("NUMBER_GROUPING") == 2 && Juango.get_format("FIRST_DAY_OF_WEEK") == 5
             @test Juango.get_format("DATE_FORMAT") == "N j, Y"
@@ -48,7 +48,7 @@
     end
     @test Juango.get_format("TIME_FORMAT", "ru") == "G:i" && Juango.get_format("SHORT_DATETIME_FORMAT", "nl") == "j-n-Y H:i"
     override_settings(SHORT_DATETIME_FORMAT = "Y m d") do                                 # (a language without formats: the setting)
-        @test Juango.get_format("SHORT_DATETIME_FORMAT", "ja") == "Y m d" && Juango.get_format("TIME_FORMAT", "ja") == "P"
+        @test Juango.get_format("SHORT_DATETIME_FORMAT", "ko") == "Y m d" && Juango.get_format("TIME_FORMAT", "ko") == "P"
     end
 
     @test Juango.sanitize_separators(123) == 123                                         # test_sanitize_separators
@@ -69,7 +69,7 @@
         @test Juango.sanitize_separators("1001,10") == "1001.10"                          # (no USE_THOUSAND_SEPARATOR: dots stay)
     end
     override_settings(DECIMAL_SEPARATOR = ",", THOUSAND_SEPARATOR = ".", USE_THOUSAND_SEPARATOR = true) do
-        with_language("ja") do
+        with_language("ko") do
             @test Juango.sanitize_separators("1.001,10") == "1001.10" && Juango.sanitize_separators("1001,10") == "1001.10"
             @test Juango.sanitize_separators("1001.10") == "1001.10"
             @test Juango.sanitize_separators("1,001.10") == "1.001.10"                    # (invalid output, as Django's)
@@ -151,6 +151,31 @@
     with_language("sv") do
         @test Juango.localize(d) == "31 december 2009"
     end
+    # #440: the other languages of LANGUAGES: Japanese, Simplified Chinese, Arabic and Brazilian Portuguese
+    with_language("ja") do
+        @test Juango.localize(d) == "2009年12月31日" && Juango.localize(dt) == "2009年12月31日20:50"
+        @test t("{{ d|date:\"l D F\" }}", Dict("d" => d)) == "木曜日 木 12月"
+    end
+    with_language("zh-hans") do
+        @test Juango.localize(d) == "2009年12月31日" && Juango.localize(dt) == "2009年12月31日 20:50"
+        @test t("{{ d|date:\"l F\" }}", Dict("d" => d)) == "星期四 十二月"
+        override_settings(USE_THOUSAND_SEPARATOR = true) do                              # (groups of four, no separator)
+            @test Juango.get_format("NUMBER_GROUPING") == 4 && Juango.get_format("THOUSAND_SEPARATOR") == ""
+        end
+        f = Form([:d => DateField(), :dt => DateTimeField()]; data = Dict("d" => "2009/12/31", "dt" => "2009/12/31 20:50"))
+        @test is_valid(f) && cleaned_data(f)[:d] == d && cleaned_data(f)[:dt] == dt
+    end
+    with_language("ar") do
+        @test Juango.localize(d) == "31 ديسمبر، 2009" && t("{{ dt|time:\"TIME_FORMAT\" }}", Dict("dt" => dt)) == "8:50 م"
+        @test t("{{ d|date:\"l\" }}", Dict("d" => d)) == "الخميس"
+    end
+    with_language("pt-br") do                                                             # (pt_BR's names over pt's)
+        @test Juango.localize(d) == "31 de Dezembro de 2009"
+        @test t("{{ d|date:\"N D\" }}", Dict("d" => Date(2009, 6, 6))) == "Junho Sab"
+    end
+    with_language("pt") do
+        @test t("{{ d|date:\"N D\" }}", Dict("d" => Date(2009, 6, 6))) == "Jun. Sáb"
+    end
     with_language("de") do                                                                # (Django's names: nachm., Mitternacht)
         @test t("{{ dt|date:\"a A\" }}", Dict("dt" => dt)) == "nachm. nachm."
         @test t("{{ dt|date:\"P\" }}", Dict("dt" => DateTime(2009, 12, 31))) == "Mitternacht"
@@ -169,7 +194,13 @@
                  "F \\d\\e Y", ",", ".", 3, 0),
         "ru" => ("j E Y г.", "j E Y г. G:i", "d.m.Y", "d.m.Y H:i", "G:i", "j F", "F Y г.", ",", " ", 3, 1),
         "pl" => ("j E Y", "j E Y H:i", "d-m-Y", "d-m-Y  H:i", "H:i", "j E", "F Y", ",", " ", 3, 1),
-        "sv" => ("j F Y", "j F Y H:i", "Y-m-d", "Y-m-d H:i", "H:i", "j F", "F Y", ",", " ", 3, 1))
+        "sv" => ("j F Y", "j F Y H:i", "Y-m-d", "Y-m-d H:i", "H:i", "j F", "F Y", ",", " ", 3, 1),
+        "ja" => ("Y年n月j日", "Y年n月j日G:i", "Y/m/d", "Y/m/d G:i", "G:i", "n月j日", "Y年n月", ".", ",", 3, 0),
+        "zh-hans" => ("Y年n月j日", "Y年n月j日 H:i", "Y年n月j日", "Y年n月j日 H:i", "H:i", "m月j日", "Y年n月", ".", "", 4, 1),
+        # (Django's ar has no DATETIME_FORMAT, SHORT_DATETIME_FORMAT, NUMBER_GROUPING or FIRST_DAY_OF_WEEK: the global ones)
+        "ar" => ("j F، Y", "N j, Y, P", "d\u200f/m\u200f/Y", "m/d/Y P", "g:i A", "j F", "F Y", ",", ".", 0, 0),
+        "pt-br" => ("j \\d\\e F \\d\\e Y", "j \\d\\e F \\d\\e Y à\\s H:i", "d/m/Y", "d/m/Y H:i", "H:i", "j \\d\\e F",
+                    "F \\d\\e Y", ",", ".", 3, 0))
     ig_format_names = ("DATE_FORMAT", "DATETIME_FORMAT", "SHORT_DATE_FORMAT", "SHORT_DATETIME_FORMAT", "TIME_FORMAT", "MONTH_DAY_FORMAT",
                        "YEAR_MONTH_FORMAT", "DECIMAL_SEPARATOR", "THOUSAND_SEPARATOR", "NUMBER_GROUPING", "FIRST_DAY_OF_WEEK")
     for (lang, vals) in ig_django_formats, (name, v) in zip(ig_format_names, vals)
@@ -179,7 +210,9 @@
                                    "%B %d, %Y", "%d %B %Y", "%d %B, %Y"],
                           "de" => ["%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d"], "fr" => ["%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d"],
                           "it" => ["%d/%m/%Y", "%Y/%m/%d", "%d-%m-%Y", "%Y-%m-%d", "%d-%m-%y", "%d/%m/%y"],
-                          "pl" => ["%d.%m.%Y", "%d.%m.%y", "%y-%m-%d", "%Y-%m-%d"], "sv" => ["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"])
+                          "pl" => ["%d.%m.%Y", "%d.%m.%y", "%y-%m-%d", "%Y-%m-%d"], "sv" => ["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"],
+                          "pt-br" => ["%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d"], "pt" => ["%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"],
+                          "zh-hans" => ["%Y/%m/%d", "%Y-%m-%d", "%Y年%n月%j日"])
     for (lang, v) in ig_date_inputs                                                     # (with ISO 8601's, as Django's get_format)
         @test (lang, Juango.get_format("DATE_INPUT_FORMATS", lang)) == (lang, v)
     end
