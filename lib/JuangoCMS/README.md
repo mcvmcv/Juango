@@ -675,6 +675,23 @@ Wagtail's v3 explorer endpoint (a page, its translations and its children, `limi
 `construct_admin_api` hooks change the router. Tests: `test/cms_api_pages.jl`, `cms_api_pages_detail.jl`,
 `cms_api_images.jl`, `cms_api_documents.jl` (on Wagtail's demosite) and `cms_api_admin.jl`.
 
+The v3 snippets API (Wagtail's `wagtail.snippets.api.v3`) reads and writes the snippet models that have `api_fields`, for
+clients with a bearer token: mount `path("api/v3/", cms_api_v3_urls())` (namespace `"cmsapi_v3"`) and give each client a
+token (`token, plaintext = create_api_token!(; user, name = "CI")`: only an HMAC of it is stored, in `APIToken`;
+`revoke_api_token!(token)`; tokens made under a key in `SECRET_KEY_FALLBACKS` still work). Requests send
+`Authorization: Bearer <plaintext>`; a session never authenticates. `snippets/<app.Model>/` lists (`{"count", "items"}`, with
+`limit`/`offset`, a field's exact value, `order=`, `search=`) and creates (201); `snippets/<app.Model>/<pk>/` shows
+(`?version=draft`: the latest revision), updates (PATCH: only the fields given) and deletes; `revisions/` and
+`revisions/<id>/`, `actions/{publish,unpublish,revert,delete}/`, `workflow/` (the workflow, its state with each task's,
+and the transitions the user may make), `workflow/history/` and `actions/workflow/{submit,approve,reject,resume,cancel}/`
+(`{"comment", "task_state_id"}` for approve and reject) follow Wagtail's actions, permission checks and messages. Writes go
+through a form of the `APIField(...; writable = true)` fields the user's panels show; a draft-state model saves a draft
+revision unless `"meta": {"action": "publish"}` (required fields may be empty in a draft), checking locks and the publish
+permission. Rich text input is cleaned to the field's features and what was taken out is in `meta.warnings`. Errors are
+RFC 7807 `application/problem+json` (`{"type", "title", "status", "detail", "errors"}`: 401 without a valid token, 403,
+404, 422 with each error's `type`, `loc` and `msg`, a workflow in the wrong state included). Not yet: StreamFields and
+child relations in writes, translations, the OpenAPI schema. Tests: `cms_api_snippets.jl`.
+
 ## Settings
 
 The `"cmssettings"` app (Wagtail's `wagtail.contrib.settings`) gives a site settings that editors change in the editor.

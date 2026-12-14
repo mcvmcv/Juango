@@ -281,6 +281,7 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
         @test Juango.table_exists(Juango.backend(), "cms_formstate")                      # (0016_formstate)
         @test Juango.table_exists(Juango.backend(), "cms_editingsession")                 # (0017_editingsession)
         @test Juango.table_exists(Juango.backend(), "cms_groupsitepermission")            # (0019_groupsitepermission)
+        @test Juango.table_exists(Juango.backend(), "cms_apitoken")                       # (0020_apitoken)
         # (the workflows' tables, and the default workflow on the root, with the Moderators group if it wasn't there)
         @test all(t -> Juango.table_exists(Juango.backend(), t), ["cms_workflow", "cms_task", "cms_groupapprovaltask", "cms_workflowtask",
                                                                  "cms_workflowpage", "cms_workflowcontenttype", "cms_workflowstate", "cms_taskstate"])
@@ -350,7 +351,7 @@ redirect_stdout(devnull) do
              PageViewRestriction, Juango.through(PageViewRestriction, :groups), CollectionViewRestriction,
              Juango.through(CollectionViewRestriction, :groups), ModelLogEntry, PageLogEntry, Workflow, CMSTask, GroupApprovalTask, Juango.through(GroupApprovalTask, :groups), WorkflowTask,
              WorkflowPage, WorkflowContentType, WorkflowState, TaskState, ReferenceIndex, Comment, CommentReply, PageSubscription, UserProfile, FormState, EditingSession,
-             GroupSitePermission, CMS_TYPES..., CMS_CHILD_MODELS...]
+             GroupSitePermission, APIToken, CMS_TYPES..., CMS_CHILD_MODELS...]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 # (the tables were made from the models: the cms migrations are recorded as applied, so a later migrate() in this
