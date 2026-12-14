@@ -1712,6 +1712,8 @@ function subwidgets(bf::BoundField)
         opts = vcat(Pair{String,Any}["" => el], opts)
     end
     chosen = chosen_values(bf)
+    # (a single choice without a value selects the empty choice, as Django's ChoiceWidget.format_value: [""] for None)
+    isempty(chosen) && !is_multiple_choice(fld) && push!(chosen, "")
     BoundWidget[BoundWidget(bf, i - 1, v, choice_label_value(l), v in chosen) for (i, (v, l)) in enumerate(opts)]
 end
 Base.iterate(bf::BoundField, st = (subwidgets(bf), 1)) = st[2] > length(st[1]) ? nothing : (st[1][st[2]], (st[1], st[2] + 1))

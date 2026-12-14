@@ -318,24 +318,22 @@ end
 
 @testset "TestFilterSetClass" begin
     sa_vs_block() do c, u
-        # (the "All" radio isn't checked without a value: Juango's RadioSelect doesn't check the empty choice for a missing
-        # value, Django's does)
         @testset "test_unfiltered_no_results" begin
             html = sa_vs_html(get(c, sa_sn_url("list")))
             @test occursin("There are no sa snippets to display.", html)
-            @test sa_radio(html, 0, "", "All")
+            @test sa_radio(html, 0, "", "All"; checked = true)
         end
         create(SAV.SaSnippet; text = "Nasi goreng from Indonesia", country_code = "ID", some_number = 123)
         create(SAV.SaSnippet; text = "Fish and chips from the UK", country_code = "UK", some_number = 456)
         @testset "test_unfiltered_with_results" begin
             html = sa_vs_html(get(c, sa_sn_url("list")))
             @test occursin("Nasi goreng from Indonesia", html) && occursin("Fish and chips from the UK", html)
-            @test !occursin("There are 2 matches", html) && sa_radio(html, 0, "", "All")
+            @test !occursin("There are 2 matches", html) && sa_radio(html, 0, "", "All"; checked = true)
         end
         @testset "test_empty_filter_with_results" begin
             html = sa_vs_html(sa_vs_get(c, sa_sn_url("list"); country_code = ""))
             @test occursin("Nasi goreng from Indonesia", html) && occursin("Fish and chips from the UK", html)
-            @test !occursin("There are 2 matches", html) && sa_radio(html, 0, "", "All")
+            @test !occursin("There are 2 matches", html) && sa_radio(html, 0, "", "All"; checked = true)
         end
         @testset "test_filtered_no_results" begin
             html = sa_vs_html(sa_vs_get(c, sa_sn_url("list"); country_code = "PH"))
