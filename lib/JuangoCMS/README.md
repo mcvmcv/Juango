@@ -1181,6 +1181,7 @@ picture": `UserProfile.avatar` (migration 0018), an upload scaled down to fit 40
 by its EXIF orientation), replacing the old file; `user_avatar_url(user; size = 50)` gives its URL (the comments show
 it): a `get_avatar_url` hook's (`(user, size) -> url or nothing`), else the profile picture, else the user's Gravatar
 (`get_gravatar_url(email; size, default_params)`, from `WAGTAIL_GRAVATAR_PROVIDER_URL`, `//www.gravatar.com/avatar` by
-default, `nothing` for none: only a URL, nothing is fetched). More panels
+default, `nothing` for none: only a URL, nothing is fetched), else the default picture (Wagtail's, the static file
+`juangocms/images/default-user-avatar.png`). More panels
 from `register_account_settings_panel` hooks: `(req, user, profile) -> AccountPanel(name, title, tab, order, form; save)`.
 Tests: `test/cms_account.jl`.

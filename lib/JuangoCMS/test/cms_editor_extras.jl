@@ -142,9 +142,9 @@ end
         # test_use_gravatar_by_default
         @test occursin("www.gravatar.com", user_avatar_url(test_user))
         @test endswith(user_avatar_url(test_user; size = 25), "s=50")
-        # test_skip_gravatar_if_no_email (no default picture: nothing, which the editor shows as its initials)
+        # test_skip_gravatar_if_no_email
         test_user.email = ""
-        @test user_avatar_url(test_user) === nothing
+        @test occursin("default-user-avatar", user_avatar_url(test_user))
         test_user.email = "testuser@email.com"
         # test_custom_gravatar_provider
         override_settings(; WAGTAIL_GRAVATAR_PROVIDER_URL = "https://robohash.org") do
@@ -152,8 +152,11 @@ end
         end
         # test_disable_gravatar
         override_settings(; WAGTAIL_GRAVATAR_PROVIDER_URL = nothing) do
-            @test user_avatar_url(test_user) === nothing
+            url = user_avatar_url(test_user)
+            @test occursin("default-user-avatar", url) && url == Juango.static_url("juangocms/images/default-user-avatar.png")
         end
+        # (the default picture is a static file of the CMS app)
+        @test isfile(joinpath(dirname(pathof(JuangoCMS)), "..", "static", "juangocms", "images", "default-user-avatar.png"))
         # (test_uploaded_avatar: cms_account.jl's profile picture test)
         # (the get_avatar_url hook goes first, with the size; a hook returning nothing is passed over)
         with_hook("get_avatar_url", (u, size) -> nothing) do

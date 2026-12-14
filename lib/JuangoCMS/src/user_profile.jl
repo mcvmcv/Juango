@@ -45,24 +45,27 @@ function get_user_profile(user)
     p === nothing ? create(UserProfile; user_id = user.pk) : p
 end
 
+"The picture of a user without one (Wagtail's wagtailadmin/images/default-user-avatar.png), a static file of the CMS app."
+const DEFAULT_AVATAR_STATIC = "juangocms/images/default-user-avatar.png"
+
 """
-    user_avatar_url(user; size = 50, gravatar_only = false)
+    user_avatar_url(user; size = 50, gravatar_only = false) -> String
 
 The URL of a user's profile picture (Wagtail's `avatar_url`): the first URL of the `get_avatar_url` hooks (`(user, size) ->
-url or nothing`), else their profile's avatar (unless `gravatar_only`), else their Gravatar (`get_gravatar_url`), else nothing.
+url or nothing`), else their profile's avatar (unless `gravatar_only`), else their Gravatar (`get_gravatar_url`), else the
+default picture (Wagtail's default-user-avatar.png, a static file of the CMS app).
 """
 function user_avatar_url(user; size::Integer = 50, gravatar_only::Bool = false)
-    user === nothing && return nothing
     for h in get_hooks("get_avatar_url")
         url = h(user, size)
         url === nothing || isempty(url) || return url
     end
-    if !gravatar_only
+    if user !== nothing && !gravatar_only
         p = first(filter(objects(UserProfile); user_id = user.pk))
         (p === nothing || isempty(p.avatar)) || return p.avatar.url
     end
-    email = hasproperty(user, :email) ? user.email : nothing
-    get_gravatar_url(email; size = size)
+    email = user !== nothing && hasproperty(user, :email) ? user.email : nothing
+    something(get_gravatar_url(email; size = size), Juango.static_url(DEFAULT_AVATAR_STATIC))
 end
 
 """
