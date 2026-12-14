@@ -1,0 +1,304 @@
+# Juango's own hy translations: the names format_date uses, from Django's django.po (#444).
+msgid ""
+msgstr ""
+"Language: hy\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. dates (format_date)
+msgid "Monday"
+msgstr "Երկուշաբթի"
+
+#. dates (format_date)
+msgid "Tuesday"
+msgstr "Երեքշաբթի"
+
+#. dates (format_date)
+msgid "Wednesday"
+msgstr "Չորեքշաբթի"
+
+#. dates (format_date)
+msgid "Thursday"
+msgstr "Հինգշաբթի"
+
+#. dates (format_date)
+msgid "Friday"
+msgstr "Ուրբաթ"
+
+#. dates (format_date)
+msgid "Saturday"
+msgstr "Շաբաթ"
+
+#. dates (format_date)
+msgid "Sunday"
+msgstr "Կիրակի"
+
+#. dates (format_date)
+msgid "Mon"
+msgstr "Երկ"
+
+#. dates (format_date)
+msgid "Tue"
+msgstr "Երք"
+
+#. dates (format_date)
+msgid "Wed"
+msgstr "Չրք"
+
+#. dates (format_date)
+msgid "Thu"
+msgstr "Հնգ"
+
+#. dates (format_date)
+msgid "Fri"
+msgstr "Ուրբ"
+
+#. dates (format_date)
+msgid "Sat"
+msgstr "Շբթ"
+
+#. dates (format_date)
+msgid "Sun"
+msgstr "Կիր"
+
+#. dates (format_date)
+msgid "January"
+msgstr "Հունվար"
+
+#. dates (format_date)
+msgid "February"
+msgstr "Փետրվար"
+
+#. dates (format_date)
+msgid "March"
+msgstr "Մարտ"
+
+#. dates (format_date)
+msgid "April"
+msgstr "Ապրիլ"
+
+#. dates (format_date)
+msgid "May"
+msgstr "Մայիս"
+
+#. dates (format_date)
+msgid "June"
+msgstr "Հունիս"
+
+#. dates (format_date)
+msgid "July"
+msgstr "Հուլիս"
+
+#. dates (format_date)
+msgid "August"
+msgstr "Օգոստոս"
+
+#. dates (format_date)
+msgid "September"
+msgstr "Սեպտեմբեր"
+
+#. dates (format_date)
+msgid "October"
+msgstr "Հոկտեմբեր"
+
+#. dates (format_date)
+msgid "November"
+msgstr "Նոյեմբեր"
+
+#. dates (format_date)
+msgid "December"
+msgstr "Դեկտեմբեր"
+
+#. dates (format_date)
+msgid "jan"
+msgstr "հուն"
+
+#. dates (format_date)
+msgid "feb"
+msgstr "փետ"
+
+#. dates (format_date)
+msgid "mar"
+msgstr "մար"
+
+#. dates (format_date)
+msgid "apr"
+msgstr "ապր"
+
+#. dates (format_date)
+msgid "may"
+msgstr "մայ"
+
+#. dates (format_date)
+msgid "jun"
+msgstr "հուն"
+
+#. dates (format_date)
+msgid "jul"
+msgstr "հուլ"
+
+#. dates (format_date)
+msgid "aug"
+msgstr "օգտ"
+
+#. dates (format_date)
+msgid "sep"
+msgstr "սեպ"
+
+#. dates (format_date)
+msgid "oct"
+msgstr "հոկ"
+
+#. dates (format_date)
+msgid "nov"
+msgstr "նոյ"
+
+#. dates (format_date)
+msgid "dec"
+msgstr "դեկ"
+
+#. dates (format_date)
+msgid "a.m."
+msgstr "a.m."
+
+#. dates (format_date)
+msgid "p.m."
+msgstr "p.m."
+
+#. dates (format_date)
+msgid "AM"
+msgstr "AM"
+
+#. dates (format_date)
+msgid "PM"
+msgstr "PM"
+
+#. dates (format_date)
+msgid "midnight"
+msgstr "կեսգիշեր"
+
+#. dates (format_date)
+msgid "noon"
+msgstr "կեսօր"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Jan."
+msgstr "Հուն․"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Feb."
+msgstr "Փետ․"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "March"
+msgstr "Մարտ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "April"
+msgstr "Մարտ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "May"
+msgstr "Մայիս"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "June"
+msgstr "Հունիս"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "July"
+msgstr "Հուլիս"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Aug."
+msgstr "Օգոստ․"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Sept."
+msgstr "Սեպտ․"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Oct."
+msgstr "Հոկտ․"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Nov."
+msgstr "Նոյ․"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Dec."
+msgstr "Դեկ․"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "January"
+msgstr "Հունվար"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "February"
+msgstr "Փետրվար"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "March"
+msgstr "Մարտ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "April"
+msgstr "Ապրիլ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "May"
+msgstr "Մայիս"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "June"
+msgstr "Հունիս"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "July"
+msgstr "Հուլիս"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "August"
+msgstr "Օգոստոս"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "September"
+msgstr "Սեպտեմբեր"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "October"
+msgstr "Հոկտեմբեր"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "November"
+msgstr "Նոյեմբեր"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "December"
+msgstr "Դեկտեմբեր"

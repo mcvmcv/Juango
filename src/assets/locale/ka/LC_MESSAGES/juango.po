@@ -1,0 +1,304 @@
+# Juango's own ka translations: the names format_date uses, from Django's django.po (#444).
+msgid ""
+msgstr ""
+"Language: ka\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n!=1);\n"
+
+#. dates (format_date)
+msgid "Monday"
+msgstr "ორშაბათი"
+
+#. dates (format_date)
+msgid "Tuesday"
+msgstr "სამშაბათი"
+
+#. dates (format_date)
+msgid "Wednesday"
+msgstr "ოთხშაბათი"
+
+#. dates (format_date)
+msgid "Thursday"
+msgstr "ხუთშაბათი"
+
+#. dates (format_date)
+msgid "Friday"
+msgstr "პარასკევი"
+
+#. dates (format_date)
+msgid "Saturday"
+msgstr "შაბათი"
+
+#. dates (format_date)
+msgid "Sunday"
+msgstr "კვირა"
+
+#. dates (format_date)
+msgid "Mon"
+msgstr "ორშ"
+
+#. dates (format_date)
+msgid "Tue"
+msgstr "სამ"
+
+#. dates (format_date)
+msgid "Wed"
+msgstr "ოთხ"
+
+#. dates (format_date)
+msgid "Thu"
+msgstr "ხუთ"
+
+#. dates (format_date)
+msgid "Fri"
+msgstr "პარ"
+
+#. dates (format_date)
+msgid "Sat"
+msgstr "შაბ"
+
+#. dates (format_date)
+msgid "Sun"
+msgstr "კვრ"
+
+#. dates (format_date)
+msgid "January"
+msgstr "იანვარი"
+
+#. dates (format_date)
+msgid "February"
+msgstr "თებერვალი"
+
+#. dates (format_date)
+msgid "March"
+msgstr "მარტი"
+
+#. dates (format_date)
+msgid "April"
+msgstr "აპრილი"
+
+#. dates (format_date)
+msgid "May"
+msgstr "მაისი"
+
+#. dates (format_date)
+msgid "June"
+msgstr "ივნისი"
+
+#. dates (format_date)
+msgid "July"
+msgstr "ივლისი"
+
+#. dates (format_date)
+msgid "August"
+msgstr "აგვისტო"
+
+#. dates (format_date)
+msgid "September"
+msgstr "სექტემბერი"
+
+#. dates (format_date)
+msgid "October"
+msgstr "ოქტომბერი"
+
+#. dates (format_date)
+msgid "November"
+msgstr "ნოემბერი"
+
+#. dates (format_date)
+msgid "December"
+msgstr "დეკემბერი"
+
+#. dates (format_date)
+msgid "jan"
+msgstr "იან"
+
+#. dates (format_date)
+msgid "feb"
+msgstr "თებ"
+
+#. dates (format_date)
+msgid "mar"
+msgstr "მარ"
+
+#. dates (format_date)
+msgid "apr"
+msgstr "აპრ"
+
+#. dates (format_date)
+msgid "may"
+msgstr "მაი"
+
+#. dates (format_date)
+msgid "jun"
+msgstr "ივნ"
+
+#. dates (format_date)
+msgid "jul"
+msgstr "ივლ"
+
+#. dates (format_date)
+msgid "aug"
+msgstr "აგვ"
+
+#. dates (format_date)
+msgid "sep"
+msgstr "სექ"
+
+#. dates (format_date)
+msgid "oct"
+msgstr "ოქტ"
+
+#. dates (format_date)
+msgid "nov"
+msgstr "ნოე"
+
+#. dates (format_date)
+msgid "dec"
+msgstr "დეკ"
+
+#. dates (format_date)
+msgid "a.m."
+msgstr "a.m."
+
+#. dates (format_date)
+msgid "p.m."
+msgstr "p.m."
+
+#. dates (format_date)
+msgid "AM"
+msgstr "AM"
+
+#. dates (format_date)
+msgid "PM"
+msgstr "PM"
+
+#. dates (format_date)
+msgid "midnight"
+msgstr "შუაღამე"
+
+#. dates (format_date)
+msgid "noon"
+msgstr "შუადღე"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Jan."
+msgstr "იან."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Feb."
+msgstr "თებ."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "March"
+msgstr "მარ."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "April"
+msgstr "აპრ."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "May"
+msgstr "მაი"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "June"
+msgstr "ივნ."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "July"
+msgstr "ივლ."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Aug."
+msgstr "აგვ."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Sept."
+msgstr "სექტ."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Oct."
+msgstr "ოქტ."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Nov."
+msgstr "ნოემ."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Dec."
+msgstr "დეკ."
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "January"
+msgstr "იანვარი"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "February"
+msgstr "თებერვალი"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "March"
+msgstr "მარტი"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "April"
+msgstr "აპრილი"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "May"
+msgstr "მაისი"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "June"
+msgstr "ივნისი"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "July"
+msgstr "ივლისი"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "August"
+msgstr "აგვისტო"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "September"
+msgstr "სექტემბერი"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "October"
+msgstr "ოქტომბერი"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "November"
+msgstr "ნოემბერი"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "December"
+msgstr "დეკემბერი"

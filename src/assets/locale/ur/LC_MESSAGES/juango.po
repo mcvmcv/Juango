@@ -1,0 +1,304 @@
+# Juango's own ur translations: the names format_date uses, from Django's django.po (#444).
+msgid ""
+msgstr ""
+"Language: ur\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. dates (format_date)
+msgid "Monday"
+msgstr "سوموار"
+
+#. dates (format_date)
+msgid "Tuesday"
+msgstr "منگل"
+
+#. dates (format_date)
+msgid "Wednesday"
+msgstr "بدھ"
+
+#. dates (format_date)
+msgid "Thursday"
+msgstr "جمعرات"
+
+#. dates (format_date)
+msgid "Friday"
+msgstr "جمعہ"
+
+#. dates (format_date)
+msgid "Saturday"
+msgstr "ھفتہ"
+
+#. dates (format_date)
+msgid "Sunday"
+msgstr "اتوار"
+
+#. dates (format_date)
+msgid "Mon"
+msgstr "سوموار"
+
+#. dates (format_date)
+msgid "Tue"
+msgstr "منگل"
+
+#. dates (format_date)
+msgid "Wed"
+msgstr "بدھ"
+
+#. dates (format_date)
+msgid "Thu"
+msgstr "جمعرات"
+
+#. dates (format_date)
+msgid "Fri"
+msgstr "جمعہ"
+
+#. dates (format_date)
+msgid "Sat"
+msgstr "ھفتہ"
+
+#. dates (format_date)
+msgid "Sun"
+msgstr "اتوار"
+
+#. dates (format_date)
+msgid "January"
+msgstr "جنوری"
+
+#. dates (format_date)
+msgid "February"
+msgstr "فروری"
+
+#. dates (format_date)
+msgid "March"
+msgstr "مارچ"
+
+#. dates (format_date)
+msgid "April"
+msgstr "اپریل"
+
+#. dates (format_date)
+msgid "May"
+msgstr "مئی"
+
+#. dates (format_date)
+msgid "June"
+msgstr "جون"
+
+#. dates (format_date)
+msgid "July"
+msgstr "جولائی"
+
+#. dates (format_date)
+msgid "August"
+msgstr "اگست"
+
+#. dates (format_date)
+msgid "September"
+msgstr "ستمبر"
+
+#. dates (format_date)
+msgid "October"
+msgstr "اکتوبر"
+
+#. dates (format_date)
+msgid "November"
+msgstr "نومبر"
+
+#. dates (format_date)
+msgid "December"
+msgstr "دسمبر"
+
+#. dates (format_date)
+msgid "jan"
+msgstr "جنوری"
+
+#. dates (format_date)
+msgid "feb"
+msgstr "فروری"
+
+#. dates (format_date)
+msgid "mar"
+msgstr "مارچ"
+
+#. dates (format_date)
+msgid "apr"
+msgstr "اپریل"
+
+#. dates (format_date)
+msgid "may"
+msgstr "مئی"
+
+#. dates (format_date)
+msgid "jun"
+msgstr "جون"
+
+#. dates (format_date)
+msgid "jul"
+msgstr "جولائی"
+
+#. dates (format_date)
+msgid "aug"
+msgstr "اگست"
+
+#. dates (format_date)
+msgid "sep"
+msgstr "ستمبر"
+
+#. dates (format_date)
+msgid "oct"
+msgstr "اکتوبر"
+
+#. dates (format_date)
+msgid "nov"
+msgstr "نومبر"
+
+#. dates (format_date)
+msgid "dec"
+msgstr "دسمبر"
+
+#. dates (format_date)
+msgid "a.m."
+msgstr "صبح"
+
+#. dates (format_date)
+msgid "p.m."
+msgstr "شام"
+
+#. dates (format_date)
+msgid "AM"
+msgstr "صبح"
+
+#. dates (format_date)
+msgid "PM"
+msgstr "شام"
+
+#. dates (format_date)
+msgid "midnight"
+msgstr "نصف رات"
+
+#. dates (format_date)
+msgid "noon"
+msgstr "دوپہر"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Jan."
+msgstr "جنوری"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Feb."
+msgstr "فروری"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "March"
+msgstr "مارچ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "April"
+msgstr "اپریل"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "May"
+msgstr "مئی"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "June"
+msgstr "جون"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "July"
+msgstr "جولائی"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Aug."
+msgstr "اگست"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Sept."
+msgstr "ستمبر"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Oct."
+msgstr "اکتوبر"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Nov."
+msgstr "نومبر"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Dec."
+msgstr "دسمبر"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "January"
+msgstr "جنوری"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "February"
+msgstr "فروری"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "March"
+msgstr "مارچ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "April"
+msgstr "اپریل"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "May"
+msgstr "مئی"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "June"
+msgstr "جون"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "July"
+msgstr "جولائی"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "August"
+msgstr "اگست"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "September"
+msgstr "ستمبر"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "October"
+msgstr "اکتوبر"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "November"
+msgstr "نومبر"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "December"
+msgstr "دسمبر"

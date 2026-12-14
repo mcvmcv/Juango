@@ -1,0 +1,304 @@
+# Juango's own pa translations: the names format_date uses, from Django's django.po (#444).
+msgid ""
+msgstr ""
+"Language: pa\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. dates (format_date)
+msgid "Monday"
+msgstr "ਸੋਮਵਾਰ"
+
+#. dates (format_date)
+msgid "Tuesday"
+msgstr "ਮੰਗਲਵਾਰ"
+
+#. dates (format_date)
+msgid "Wednesday"
+msgstr "ਬੁੱਧਵਾਰ"
+
+#. dates (format_date)
+msgid "Thursday"
+msgstr "ਵੀਰਵਾਰ"
+
+#. dates (format_date)
+msgid "Friday"
+msgstr "ਸ਼ੁੱਕਰਵਾਰ"
+
+#. dates (format_date)
+msgid "Saturday"
+msgstr "ਸ਼ਨਿੱਚਰਵਾਰ"
+
+#. dates (format_date)
+msgid "Sunday"
+msgstr "ਐਤਵਾਰ"
+
+#. dates (format_date)
+msgid "Mon"
+msgstr "ਸੋਮ"
+
+#. dates (format_date)
+msgid "Tue"
+msgstr "ਮੰਗ"
+
+#. dates (format_date)
+msgid "Wed"
+msgstr "ਬੁੱਧ"
+
+#. dates (format_date)
+msgid "Thu"
+msgstr "ਵੀਰ"
+
+#. dates (format_date)
+msgid "Fri"
+msgstr "ਸ਼ੁੱਕ"
+
+#. dates (format_date)
+msgid "Sat"
+msgstr "ਸ਼ਨਿੱ"
+
+#. dates (format_date)
+msgid "Sun"
+msgstr "ਐਤ"
+
+#. dates (format_date)
+msgid "January"
+msgstr "ਜਨਵਰੀ"
+
+#. dates (format_date)
+msgid "February"
+msgstr "ਫਰਵਰੀ"
+
+#. dates (format_date)
+msgid "March"
+msgstr "ਮਾਰਚ"
+
+#. dates (format_date)
+msgid "April"
+msgstr "ਅਪਰੈਲ"
+
+#. dates (format_date)
+msgid "May"
+msgstr "ਮਈ"
+
+#. dates (format_date)
+msgid "June"
+msgstr "ਜੂਨ"
+
+#. dates (format_date)
+msgid "July"
+msgstr "ਜੁਲਾਈ"
+
+#. dates (format_date)
+msgid "August"
+msgstr "ਅਗਸਤ"
+
+#. dates (format_date)
+msgid "September"
+msgstr "ਸਤੰਬਰ"
+
+#. dates (format_date)
+msgid "October"
+msgstr "ਅਕਤੂਬਰ"
+
+#. dates (format_date)
+msgid "November"
+msgstr "ਨਵੰਬਰ"
+
+#. dates (format_date)
+msgid "December"
+msgstr "ਦਸੰਬਰ"
+
+#. dates (format_date)
+msgid "jan"
+msgstr "ਜਨ"
+
+#. dates (format_date)
+msgid "feb"
+msgstr "ਫਰ"
+
+#. dates (format_date)
+msgid "mar"
+msgstr "ਮਾਰ"
+
+#. dates (format_date)
+msgid "apr"
+msgstr "ਅਪ"
+
+#. dates (format_date)
+msgid "may"
+msgstr "ਮਈ"
+
+#. dates (format_date)
+msgid "jun"
+msgstr "ਜੂਨ"
+
+#. dates (format_date)
+msgid "jul"
+msgstr "ਜੁਲ"
+
+#. dates (format_date)
+msgid "aug"
+msgstr "ਅਗ"
+
+#. dates (format_date)
+msgid "sep"
+msgstr "ਸਤੰ"
+
+#. dates (format_date)
+msgid "oct"
+msgstr "ਅਕ"
+
+#. dates (format_date)
+msgid "nov"
+msgstr "ਨਵੰ"
+
+#. dates (format_date)
+msgid "dec"
+msgstr "ਦਸੰ"
+
+#. dates (format_date)
+msgid "a.m."
+msgstr "a.m."
+
+#. dates (format_date)
+msgid "p.m."
+msgstr "p.m."
+
+#. dates (format_date)
+msgid "AM"
+msgstr "ਸਵੇਰ"
+
+#. dates (format_date)
+msgid "PM"
+msgstr "ਸ਼ਾਮ"
+
+#. dates (format_date)
+msgid "midnight"
+msgstr "ਅੱਧੀ-ਰਾਤ"
+
+#. dates (format_date)
+msgid "noon"
+msgstr "ਨੂਨ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Jan."
+msgstr "ਜਨ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Feb."
+msgstr "ਫਰ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "March"
+msgstr "ਮਾਰ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "April"
+msgstr "ਅਪ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "May"
+msgstr "ਮਈ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "June"
+msgstr "ਜੂਨ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "July"
+msgstr "ਜੁਲ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Aug."
+msgstr "ਅਗ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Sept."
+msgstr "ਸਤੰ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Oct."
+msgstr "ਅਕਤੂ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Nov."
+msgstr "ਨਵੰ"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Dec."
+msgstr "ਦਸੰ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "January"
+msgstr "ਜਨਵਰੀ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "February"
+msgstr "ਫਰਵਰੀ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "March"
+msgstr "ਮਾਰਚ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "April"
+msgstr "ਅਪਰੈਲ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "May"
+msgstr "ਮਈ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "June"
+msgstr "ਜੂਨ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "July"
+msgstr "ਜੁਲਾਈ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "August"
+msgstr "ਅਗਸਤ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "September"
+msgstr "ਸਤੰਬਰ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "October"
+msgstr "ਅਕਤੂਬਰ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "November"
+msgstr "ਨਵੰਬਰ"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "December"
+msgstr "ਦਸੰਬਰ"

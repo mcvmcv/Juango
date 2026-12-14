@@ -1,0 +1,304 @@
+# Juango's own sq translations: the names format_date uses, from Django's django.po (#444).
+msgid ""
+msgstr ""
+"Language: sq\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. dates (format_date)
+msgid "Monday"
+msgstr "E hënë"
+
+#. dates (format_date)
+msgid "Tuesday"
+msgstr "E martë"
+
+#. dates (format_date)
+msgid "Wednesday"
+msgstr "E mërkurë"
+
+#. dates (format_date)
+msgid "Thursday"
+msgstr "E enjte"
+
+#. dates (format_date)
+msgid "Friday"
+msgstr "E premte"
+
+#. dates (format_date)
+msgid "Saturday"
+msgstr "E shtunë"
+
+#. dates (format_date)
+msgid "Sunday"
+msgstr "E dielë"
+
+#. dates (format_date)
+msgid "Mon"
+msgstr "Hën"
+
+#. dates (format_date)
+msgid "Tue"
+msgstr "Mar"
+
+#. dates (format_date)
+msgid "Wed"
+msgstr "Mër"
+
+#. dates (format_date)
+msgid "Thu"
+msgstr "Enj"
+
+#. dates (format_date)
+msgid "Fri"
+msgstr "Pre"
+
+#. dates (format_date)
+msgid "Sat"
+msgstr "Sht"
+
+#. dates (format_date)
+msgid "Sun"
+msgstr "Die"
+
+#. dates (format_date)
+msgid "January"
+msgstr "Janar"
+
+#. dates (format_date)
+msgid "February"
+msgstr "Shkurt"
+
+#. dates (format_date)
+msgid "March"
+msgstr "Mars"
+
+#. dates (format_date)
+msgid "April"
+msgstr "Prill"
+
+#. dates (format_date)
+msgid "May"
+msgstr "Maj"
+
+#. dates (format_date)
+msgid "June"
+msgstr "Qershor"
+
+#. dates (format_date)
+msgid "July"
+msgstr "Korrik"
+
+#. dates (format_date)
+msgid "August"
+msgstr "Gusht"
+
+#. dates (format_date)
+msgid "September"
+msgstr "Shtator"
+
+#. dates (format_date)
+msgid "October"
+msgstr "Tetor"
+
+#. dates (format_date)
+msgid "November"
+msgstr "Nëntor"
+
+#. dates (format_date)
+msgid "December"
+msgstr "Dhjetor"
+
+#. dates (format_date)
+msgid "jan"
+msgstr "jan"
+
+#. dates (format_date)
+msgid "feb"
+msgstr "shk"
+
+#. dates (format_date)
+msgid "mar"
+msgstr "mar"
+
+#. dates (format_date)
+msgid "apr"
+msgstr "pri"
+
+#. dates (format_date)
+msgid "may"
+msgstr "maj"
+
+#. dates (format_date)
+msgid "jun"
+msgstr "qer"
+
+#. dates (format_date)
+msgid "jul"
+msgstr "kor"
+
+#. dates (format_date)
+msgid "aug"
+msgstr "gus"
+
+#. dates (format_date)
+msgid "sep"
+msgstr "sht"
+
+#. dates (format_date)
+msgid "oct"
+msgstr "tet"
+
+#. dates (format_date)
+msgid "nov"
+msgstr "nën"
+
+#. dates (format_date)
+msgid "dec"
+msgstr "dhj"
+
+#. dates (format_date)
+msgid "a.m."
+msgstr "a.m."
+
+#. dates (format_date)
+msgid "p.m."
+msgstr "p.m."
+
+#. dates (format_date)
+msgid "AM"
+msgstr "AM"
+
+#. dates (format_date)
+msgid "PM"
+msgstr "PM"
+
+#. dates (format_date)
+msgid "midnight"
+msgstr "mesnatë"
+
+#. dates (format_date)
+msgid "noon"
+msgstr "mesditë"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Jan."
+msgstr "Jan."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Feb."
+msgstr "Shk."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "March"
+msgstr "Mars"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "April"
+msgstr "Prill"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "May"
+msgstr "Maj"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "June"
+msgstr "Qershor"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "July"
+msgstr "Korrik"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Aug."
+msgstr "Gus."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Sept."
+msgstr "Shta."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Oct."
+msgstr "Tet."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Nov."
+msgstr "Nën."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Dec."
+msgstr "Dhj."
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "January"
+msgstr "Janar"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "February"
+msgstr "Shkurt"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "March"
+msgstr "Mars"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "April"
+msgstr "Prill"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "May"
+msgstr "Maj"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "June"
+msgstr "Qershor"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "July"
+msgstr "Korrik"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "August"
+msgstr "Gusht"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "September"
+msgstr "Shtator"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "October"
+msgstr "Tetor"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "November"
+msgstr "Nëntor"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "December"
+msgstr "Dhjetor"

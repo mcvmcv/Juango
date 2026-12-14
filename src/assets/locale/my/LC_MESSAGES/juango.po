@@ -1,0 +1,36 @@
+# Juango's own my translations: the names format_date uses, from Django's django.po (#444).
+msgid ""
+msgstr ""
+"Language: my\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#. dates (format_date)
+msgid "Monday"
+msgstr "တနင်္လာနေ့"
+
+#. dates (format_date)
+msgid "a.m."
+msgstr "မနက်"
+
+#. dates (format_date)
+msgid "p.m."
+msgstr "ညနေ"
+
+#. dates (format_date)
+msgid "AM"
+msgstr "မနက်"
+
+#. dates (format_date)
+msgid "PM"
+msgstr "ညနေ"
+
+#. dates (format_date)
+msgid "midnight"
+msgstr "သန်းခေါင်"
+
+#. dates (format_date)
+msgid "noon"
+msgstr "မွန်းတည့်"

@@ -1,0 +1,304 @@
+# Juango's own fi translations: the names format_date uses, from Django's django.po (#444).
+msgid ""
+msgstr ""
+"Language: fi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. dates (format_date)
+msgid "Monday"
+msgstr "maanantai"
+
+#. dates (format_date)
+msgid "Tuesday"
+msgstr "tiistai"
+
+#. dates (format_date)
+msgid "Wednesday"
+msgstr "keskiviikko"
+
+#. dates (format_date)
+msgid "Thursday"
+msgstr "torstai"
+
+#. dates (format_date)
+msgid "Friday"
+msgstr "perjantai"
+
+#. dates (format_date)
+msgid "Saturday"
+msgstr "lauantai"
+
+#. dates (format_date)
+msgid "Sunday"
+msgstr "sunnuntai"
+
+#. dates (format_date)
+msgid "Mon"
+msgstr "ma"
+
+#. dates (format_date)
+msgid "Tue"
+msgstr "ti"
+
+#. dates (format_date)
+msgid "Wed"
+msgstr "ke"
+
+#. dates (format_date)
+msgid "Thu"
+msgstr "to"
+
+#. dates (format_date)
+msgid "Fri"
+msgstr "pe"
+
+#. dates (format_date)
+msgid "Sat"
+msgstr "la"
+
+#. dates (format_date)
+msgid "Sun"
+msgstr "su"
+
+#. dates (format_date)
+msgid "January"
+msgstr "tammikuu"
+
+#. dates (format_date)
+msgid "February"
+msgstr "helmikuu"
+
+#. dates (format_date)
+msgid "March"
+msgstr "maaliskuu"
+
+#. dates (format_date)
+msgid "April"
+msgstr "huhtikuu"
+
+#. dates (format_date)
+msgid "May"
+msgstr "toukokuu"
+
+#. dates (format_date)
+msgid "June"
+msgstr "kesäkuu"
+
+#. dates (format_date)
+msgid "July"
+msgstr "heinäkuu"
+
+#. dates (format_date)
+msgid "August"
+msgstr "elokuu"
+
+#. dates (format_date)
+msgid "September"
+msgstr "syyskuu"
+
+#. dates (format_date)
+msgid "October"
+msgstr "lokakuu"
+
+#. dates (format_date)
+msgid "November"
+msgstr "marraskuu"
+
+#. dates (format_date)
+msgid "December"
+msgstr "joulukuu"
+
+#. dates (format_date)
+msgid "jan"
+msgstr "tam"
+
+#. dates (format_date)
+msgid "feb"
+msgstr "hel"
+
+#. dates (format_date)
+msgid "mar"
+msgstr "maa"
+
+#. dates (format_date)
+msgid "apr"
+msgstr "huh"
+
+#. dates (format_date)
+msgid "may"
+msgstr "tou"
+
+#. dates (format_date)
+msgid "jun"
+msgstr "kes"
+
+#. dates (format_date)
+msgid "jul"
+msgstr "hei"
+
+#. dates (format_date)
+msgid "aug"
+msgstr "elo"
+
+#. dates (format_date)
+msgid "sep"
+msgstr "syy"
+
+#. dates (format_date)
+msgid "oct"
+msgstr "lok"
+
+#. dates (format_date)
+msgid "nov"
+msgstr "mar"
+
+#. dates (format_date)
+msgid "dec"
+msgstr "jou"
+
+#. dates (format_date)
+msgid "a.m."
+msgstr "ap"
+
+#. dates (format_date)
+msgid "p.m."
+msgstr "ip"
+
+#. dates (format_date)
+msgid "AM"
+msgstr "AP"
+
+#. dates (format_date)
+msgid "PM"
+msgstr "IP"
+
+#. dates (format_date)
+msgid "midnight"
+msgstr "keskiyö"
+
+#. dates (format_date)
+msgid "noon"
+msgstr "keskipäivä"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Jan."
+msgstr "tammi"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Feb."
+msgstr "helmi"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "March"
+msgstr "maalis"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "April"
+msgstr "huhti"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "May"
+msgstr "touko"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "June"
+msgstr "kesä"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "July"
+msgstr "heinä"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Aug."
+msgstr "elo"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Sept."
+msgstr "syys"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Oct."
+msgstr "loka"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Nov."
+msgstr "marras"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Dec."
+msgstr "joulu"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "January"
+msgstr "tammikuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "February"
+msgstr "helmikuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "March"
+msgstr "maaliskuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "April"
+msgstr "huhtikuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "May"
+msgstr "toukokuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "June"
+msgstr "kesäkuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "July"
+msgstr "heinäkuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "August"
+msgstr "elokuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "September"
+msgstr "syyskuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "October"
+msgstr "lokakuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "November"
+msgstr "marraskuuta"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "December"
+msgstr "joulukuuta"

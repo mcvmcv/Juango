@@ -1,0 +1,304 @@
+# Juango's own ro translations: the names format_date uses, from Django's django.po (#444).
+msgid ""
+msgstr ""
+"Language: ro\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n==1?0:(((n%100>19)||((n%100==0)&&(n!=0)))?2:1));\n"
+
+#. dates (format_date)
+msgid "Monday"
+msgstr "Luni"
+
+#. dates (format_date)
+msgid "Tuesday"
+msgstr "Marți"
+
+#. dates (format_date)
+msgid "Wednesday"
+msgstr "Miercuri"
+
+#. dates (format_date)
+msgid "Thursday"
+msgstr "Joi"
+
+#. dates (format_date)
+msgid "Friday"
+msgstr "Vineri"
+
+#. dates (format_date)
+msgid "Saturday"
+msgstr "Sâmbătă"
+
+#. dates (format_date)
+msgid "Sunday"
+msgstr "Duminică"
+
+#. dates (format_date)
+msgid "Mon"
+msgstr "Lun"
+
+#. dates (format_date)
+msgid "Tue"
+msgstr "Mar"
+
+#. dates (format_date)
+msgid "Wed"
+msgstr "Mie"
+
+#. dates (format_date)
+msgid "Thu"
+msgstr "Joi"
+
+#. dates (format_date)
+msgid "Fri"
+msgstr "Vin"
+
+#. dates (format_date)
+msgid "Sat"
+msgstr "Sâm"
+
+#. dates (format_date)
+msgid "Sun"
+msgstr "Dum"
+
+#. dates (format_date)
+msgid "January"
+msgstr "Ianuarie"
+
+#. dates (format_date)
+msgid "February"
+msgstr "Februarie"
+
+#. dates (format_date)
+msgid "March"
+msgstr "Martie"
+
+#. dates (format_date)
+msgid "April"
+msgstr "Aprilie"
+
+#. dates (format_date)
+msgid "May"
+msgstr "Mai"
+
+#. dates (format_date)
+msgid "June"
+msgstr "Iunie"
+
+#. dates (format_date)
+msgid "July"
+msgstr "Iulie"
+
+#. dates (format_date)
+msgid "August"
+msgstr "August"
+
+#. dates (format_date)
+msgid "September"
+msgstr "Septembrie"
+
+#. dates (format_date)
+msgid "October"
+msgstr "Octombrie"
+
+#. dates (format_date)
+msgid "November"
+msgstr "Noiembrie"
+
+#. dates (format_date)
+msgid "December"
+msgstr "Decembrie"
+
+#. dates (format_date)
+msgid "jan"
+msgstr "ian"
+
+#. dates (format_date)
+msgid "feb"
+msgstr "feb"
+
+#. dates (format_date)
+msgid "mar"
+msgstr "mar"
+
+#. dates (format_date)
+msgid "apr"
+msgstr "apr"
+
+#. dates (format_date)
+msgid "may"
+msgstr "mai"
+
+#. dates (format_date)
+msgid "jun"
+msgstr "iun"
+
+#. dates (format_date)
+msgid "jul"
+msgstr "iul"
+
+#. dates (format_date)
+msgid "aug"
+msgstr "aug"
+
+#. dates (format_date)
+msgid "sep"
+msgstr "sep"
+
+#. dates (format_date)
+msgid "oct"
+msgstr "oct"
+
+#. dates (format_date)
+msgid "nov"
+msgstr "noi"
+
+#. dates (format_date)
+msgid "dec"
+msgstr "dec"
+
+#. dates (format_date)
+msgid "a.m."
+msgstr "a.m."
+
+#. dates (format_date)
+msgid "p.m."
+msgstr "p.m."
+
+#. dates (format_date)
+msgid "AM"
+msgstr "AM"
+
+#. dates (format_date)
+msgid "PM"
+msgstr "PM"
+
+#. dates (format_date)
+msgid "midnight"
+msgstr "miezul nopții"
+
+#. dates (format_date)
+msgid "noon"
+msgstr "amiază"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Jan."
+msgstr "Ian."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Feb."
+msgstr "Feb."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "March"
+msgstr "Martie"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "April"
+msgstr "Aprilie"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "May"
+msgstr "Mai"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "June"
+msgstr "Iunie"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "July"
+msgstr "Iulie"
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Aug."
+msgstr "Aug."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Sept."
+msgstr "Sept."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Oct."
+msgstr "Oct."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Nov."
+msgstr "Noie."
+
+#. dates (format_date)
+msgctxt "abbrev. month"
+msgid "Dec."
+msgstr "Dec."
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "January"
+msgstr "Ianuarie"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "February"
+msgstr "Februarie"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "March"
+msgstr "Martie"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "April"
+msgstr "Aprilie"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "May"
+msgstr "Mai"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "June"
+msgstr "Iunie"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "July"
+msgstr "Iulie"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "August"
+msgstr "August"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "September"
+msgstr "Septembrie"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "October"
+msgstr "Octombrie"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "November"
+msgstr "Noiembrie"
+
+#. dates (format_date)
+msgctxt "alt. month"
+msgid "December"
+msgstr "Decembrie"

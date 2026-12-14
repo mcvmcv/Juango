@@ -20,7 +20,7 @@
     end
     @test Juango.get_format("DECIMAL_SEPARATOR", "fr") == "," && Juango.get_format("THOUSAND_SEPARATOR", "fr") == "\u00a0"
     override_settings(DECIMAL_SEPARATOR = "!", THOUSAND_SEPARATOR = "#", NUMBER_GROUPING = 2, FIRST_DAY_OF_WEEK = 5) do   # (a language without formats: the settings)
-        with_language("ko") do
+        with_language("sw") do
             @test Juango.get_format("DECIMAL_SEPARATOR") == "!" && Juango.get_format("THOUSAND_SEPARATOR") == "#"
             @test Juango.get_format("NUMBER_GROUPING") == 2 && Juango.get_format("FIRST_DAY_OF_WEEK") == 5
             @test Juango.get_format("DATE_FORMAT") == "N j, Y"
@@ -48,7 +48,7 @@
     end
     @test Juango.get_format("TIME_FORMAT", "ru") == "G:i" && Juango.get_format("SHORT_DATETIME_FORMAT", "nl") == "j-n-Y H:i"
     override_settings(SHORT_DATETIME_FORMAT = "Y m d") do                                 # (a language without formats: the setting)
-        @test Juango.get_format("SHORT_DATETIME_FORMAT", "ko") == "Y m d" && Juango.get_format("TIME_FORMAT", "ko") == "P"
+        @test Juango.get_format("SHORT_DATETIME_FORMAT", "sw") == "Y m d" && Juango.get_format("TIME_FORMAT", "sw") == "P"
     end
 
     @test Juango.sanitize_separators(123) == 123                                         # test_sanitize_separators
@@ -69,7 +69,7 @@
         @test Juango.sanitize_separators("1001,10") == "1001.10"                          # (no USE_THOUSAND_SEPARATOR: dots stay)
     end
     override_settings(DECIMAL_SEPARATOR = ",", THOUSAND_SEPARATOR = ".", USE_THOUSAND_SEPARATOR = true) do
-        with_language("ko") do
+        with_language("sw") do
             @test Juango.sanitize_separators("1.001,10") == "1001.10" && Juango.sanitize_separators("1001,10") == "1001.10"
             @test Juango.sanitize_separators("1001.10") == "1001.10"
             @test Juango.sanitize_separators("1,001.10") == "1.001.10"                    # (invalid output, as Django's)
@@ -180,6 +180,34 @@
         @test t("{{ dt|date:\"a A\" }}", Dict("dt" => dt)) == "nachm. nachm."
         @test t("{{ dt|date:\"P\" }}", Dict("dt" => DateTime(2009, 12, 31))) == "Mitternacht"
         @test t("{{ d|date:\"M b N\" }}", Dict("d" => Date(2009, 10, 1))) == "Okt Okt Okt."
+    end
+    # #444: Django's other locales, though not in LANGUAGES: their names and formats; a country's over its language's
+    with_language("ko") do
+        @test Juango.localize(d) == "2009년 12월 31일" && t("{{ d|date:\"l\" }}", Dict("d" => d)) == "목요일"
+    end
+    with_language("hu") do
+        @test Juango.localize(d) == "2009. december 31." && Juango.get_format("SHORT_DATE_FORMAT") == "Y.m.d."
+        f = Form([:d => DateField()]; data = Dict("d" => "2009.12.31."))
+        @test is_valid(f) && cleaned_data(f)[:d] == d
+    end
+    with_language("en-gb") do
+        @test Juango.localize(d) == "31 Dec 2009" && Juango.get_format("FIRST_DAY_OF_WEEK") == 1
+        f = Form([:d => DateField()]; data = Dict("d" => "31/12/2009"))
+        @test is_valid(f) && cleaned_data(f)[:d] == d
+    end
+    with_language("zh-hant") do                                                           # (traditional names, zh_Hant's formats)
+        @test t("{{ d|date:\"l F\" }}", Dict("d" => d)) == "星期四 十二月" && Juango.localize(d) == "2009年12月31日"
+    end
+    @test Juango.get_format("THOUSAND_SEPARATOR", "de-ch") == " " && Juango.get_format("DATE_FORMAT", "de-ch") == "j. F Y"
+    @test Juango.get_format("THOUSAND_SEPARATOR", "de-at") == "."                        # (no module of its own: German's)
+    with_language("es-ve") do                                                             # (es_VE: its own names, Spanish's formats)
+        @test Juango.localize(d) == "31 de Diciembre de 2009"
+    end
+    @test Juango.get_format("DATE_FORMAT", "sw") == "N j, Y"                              # (Django has no formats for Swahili)
+    @test get_language_info("sw").name == "Swahili" && get_language_info("ckb").bidi
+    for loc in readdir(Juango.BUILTIN_LOCALE_DIR)                                         # (every catalogue parses, with its plural rule)
+        c = Juango.catalog(Juango.to_language(loc))
+        @test (loc, all(n -> 0 <= c.plural(n) < c.nplurals, 0:120)) == (loc, true)
     end
     # #436: every language's formats, as Django's conf/locale/<lang>/formats.py
     ig_django_formats = Dict(
