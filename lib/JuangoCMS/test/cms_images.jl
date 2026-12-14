@@ -131,6 +131,16 @@ const OTHER_RUN_TESTS = [
     @test String(wa[13:16]) == "VP8X" && occursin("ALPH", String(copy(wa)))
     @test IMG.open_image(wa).data[4:4:end] == ga.data[4:4:end]
     @test IMG.open_image(IMG.save_as_webp(IMG.Raster(17, 9, (200, 10, 10, 255)); quality = 90)).data[1:3] |> d -> all(abs.(Int.(d) .- [200, 10, 10]) .<= 4)
+    # #440: a busy half and a flat half: two segments (the header's segmentation flag), close to the original
+    # (PSNR), and the rate-distortion choices (lambda > 0) make it smaller than coding for the least error alone
+    wq_busy = IMG.Raster(64, 64, 3, UInt8[UInt8(x < 32 ? 120 : (x * 37 + y * 91 + c * 53) % 256) for y in 0:63 for x in 0:63 for c in 1:3])
+    wq_v = IMG.encode_vp8(wq_busy, 80)
+    wq_bd = IMG.BoolDecoder(wq_v, 11, length(wq_v))
+    IMG.vp8_literal!(wq_bd, 2)
+    @test IMG.vp8_bool!(wq_bd, 128) == 1
+    @test length(wq_v) < length(IMG.encode_vp8(wq_busy, 80; lambda = 0))
+    wq_psnr(a, b) = 10log10(255^2 / (sum(abs2, Int.(a.data) .- Int.(b.data)) / length(a.data)))
+    @test wq_psnr(IMG.open_image(IMG.save_as_webp(grad; quality = 90)), grad) > 38
 end
 
 "A codec fixture (fixtures/images/codecs), and its ImageMagick-decoded reference as RGBA."
@@ -180,6 +190,15 @@ ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(I
             p = joinpath(dir, "out.webp"); write(p, IMG.save_as_webp(src; quality = 75))
             theirs = read(`$magick $p -depth 8 rgb:-`)
             @test maximum(abs.(Int.(theirs) .- Int.(IMG.open_image(read(p)).data))) <= 2
+            # (#440: a photograph, with 4×4 modes, segments and its own coefficient probabilities: libwebp reads it as
+            # Juango does, and it's no bigger than libwebp's at the same quality, give or take)
+            photo = IMG.resize(IMG.open_image(read(joinpath(IMG_FILES, "landscape_1.jpg"))), (200, 150))
+            p = joinpath(dir, "photo.webp"); write(p, IMG.save_as_webp(photo; quality = 75))
+            theirs = read(`$magick $p -depth 8 rgb:-`)
+            @test maximum(abs.(Int.(theirs) .- Int.(IMG.open_image(read(p)).data))) <= 2
+            write(joinpath(dir, "photo.png"), IMG.save_as_png(photo))
+            run(`$magick $(joinpath(dir, "photo.png")) -quality 75 $(joinpath(dir, "lib.webp"))`)
+            @test filesize(p) < 1.15 * filesize(joinpath(dir, "lib.webp"))
             p = joinpath(dir, "out.gif"); write(p, g)
             @test length(split(strip(read(`$magick identify $p`, String)), '\n')) == 3
             theirs = read(`$magick $p -coalesce -depth 8 rgba:-`)
