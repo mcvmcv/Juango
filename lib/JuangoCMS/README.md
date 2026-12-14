@@ -650,12 +650,20 @@ StreamFields show their blocks' `get_api_representation`. An endpoint of your ow
 (`endpoint_model`, `body_fields`, `meta_fields`, `listing_default_fields`, ... are methods of its type). URLs are made
 absolute with `WAGTAILAPI_BASE_URL` (else the site's root URL); `WAGTAILAPI_SEARCH_ENABLED = false` turns search off.
 With `WAGTAILAPI_USE_FRONTENDCACHE` and the `"cmsfrontendcache"` app, publishing, unpublishing or deleting a page, and
-saving or deleting an image or document, purges its detail URL. The API answers JSON only (there's no browsable API), and
-there's no Markdown input (`markdown_from_database_format(html; resolved, features)` converts one way).
+saving or deleting an image or document, purges its detail URL. The API answers JSON only (there's no browsable API).
+Markdown goes both ways: `markdown_from_database_format(html; resolved, features)` makes it, and
+`markdown_to_database_format(md)` (or `to_database_format(MarkdownConverter(features), md)`, Wagtail's) reads it back
+into database HTML: headings, paragraphs, nested lists, quotes, code, rules, emphasis, strikethrough, `<sup>`/`<sub>`,
+links (`wagtail://page?id=`, `wagtail://document?id=`) and images (`wagtail://image?id=&format=&alt=`); an unknown
+reference raises `MarkdownParseError` with its line. (No sanitising beyond the features: Wagtail's DbHTMLConverter.clean
+reports aren't kept.) Listings load what their fields need in a few queries whatever their length (`api_prefetch_field!`
+for a field type of your own): pages' locales, foreign keys, image renditions, the admin API's statuses and child counts.
 
 The editor's own API (Wagtail's `wagtail.admin.api`) is at `/admin/api/main/` (`admin_api_router()`, for logged-in
 editors): the pages endpoint lists every page, drafts and private pages too, with `status`, `children`, `descendants`,
-`ancestors`, `translations` and `latest_revision_created_at` meta fields, `admin_display_title`, `__types` (the types'
+`ancestors`, `translations` and `latest_revision_created_at` meta fields, `admin_display_title` (a page type's own
+`JuangoCMS.admin_display_title(p::EventPage)` method, Wagtail's `get_admin_display_title`, as the explorer, choosers and
+search show it; `JuangoCMS.default_admin_display_title(p)` is the plain one), `__types` (the types'
 verbose names), `?has_children=` and `?for_explorer=1` (the `construct_explorer_page_queryset` hooks and the user's
 explorable pages); images have a `thumbnail`. `POST /admin/api/main/pages/<id>/action/<name>/` runs a page action
 (`copy`, `delete`, `publish`, `unpublish`, `move`, `convert_alias`, `copy_for_translation`, `create_alias`,

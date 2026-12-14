@@ -2,13 +2,13 @@
 # v3 explorer endpoint) and Markdown rich text (src/api/markdown.jl), with Wagtail's tests ported:
 # wagtail/admin/tests/api/test_pages.py, test_images.py and test_documents.py (Wagtail 6.3, the last with the v2-based admin
 # API), wagtail/admin/tests/api/test_explorer.py (Wagtail's main branch: the v3 explorer endpoint),
-# wagtail/admin/tests/test_rich_text_markdown.py's TestDbHtmlToMarkdown and TestDbHtmlToMarkdownFormatting and
+# wagtail/admin/tests/test_rich_text_markdown.py's TestMarkdownToDbHtml, TestDbHtmlToMarkdown and TestDbHtmlToMarkdownFormatting and
 # wagtail/api/tests/test_rich_text_format.py's output tests. Their test classes are the testsets, their methods the inner
 # ones. Differences, each noted where it is: the types are "cms.Page", "cms.Image" and "cms.Document" (Wagtail's
 # "wagtailcore.Page", ...); the admin API is at /admin/api/main/ in the "cmsadmin:api" namespace; the test classes that
 # inherit the public API's tests (TestAdminPageListing from TestPageListing, ...) port only the tests they override or
-# add, the inherited ones being cms_api_pages.jl's; tests of Markdown input (to_database_format, the v3 API's writes) and
-# test_query_count_does_not_grow_with_children aren't ported (no Markdown input; Juango's queries aren't Django's).
+# add, the inherited ones being cms_api_pages.jl's; tests of the v3 API's writes (rich text input over the API) aren't
+# ported (JuangoCMS has no v3 write API). Markdown input (TestMarkdownToDbHtml) is.
 # julia --project=test lib/JuangoCMS/test/cms_api_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(AP_SETUP_DONE) || include(joinpath(@__DIR__, "cms_api_setup.jl"))
@@ -1147,6 +1147,26 @@ end
                              20 => ("expired", false, true), 12 => ("live", true, false))
         end
     end
+    @testset "test_query_count_does_not_grow_with_children" begin
+        ap_block() do
+            c = Client(); cms_login(c)
+            parent = sa_simple_page(get(objects(Page); id = 2), "Parent")
+            for i in 0:1
+                sa_simple_page(parent, "Child $i"; live = false)
+            end
+            function count_q()
+                r, n = count_queries(() -> sa_explorer(c, parent.id))
+                @test r.status == 200
+                n
+            end
+            count_q()                     # (warm up caches, e.g. site root paths)
+            num_queries = count_q()
+            for i in 2:9
+                sa_simple_page(parent, "Child $i"; live = false)
+            end
+            @test count_q() == num_queries
+        end
+    end
     @testset "test_unpublished_and_private_pages_are_included" begin
         ap_block() do
             c = Client(); cms_login(c)
@@ -1327,6 +1347,21 @@ end
         @testset "test_media_embed_resolved_is_block_link" begin
             @test conv("<embed embedtype=\"media\" url=\"https://youtu.be/abc\"/>"; resolved = true) == "[https://youtu.be/abc](https://youtu.be/abc)\n\n"
         end
+        @testset "test_round_trip_db_markdown_stable_after_first_normalisation" begin
+            md = "## Hi\n\n- a\n- b\n\n[home](wagtail://page?id=2)\n\n![pic](wagtail://image?id=$(image.id)&format=fullwidth)\n"
+            c = MarkdownConverter()
+            once = from_database_format(c, to_database_format(c, md); resolved = false)
+            twice = from_database_format(c, to_database_format(c, once); resolved = false)
+            @test once == twice
+        end
+        @testset "test_round_trip_db_html_entity_references_exact" begin
+            md = "[home](wagtail://page?id=2) and [doc](wagtail://document?id=$(document.id))\n\n![pic](wagtail://image?id=$(image.id)&format=fullwidth)\n"
+            c = MarkdownConverter()
+            again = to_database_format(c, from_database_format(c, to_database_format(c, md); resolved = false))
+            for ref in ("linktype=\"page\" id=\"2\"", "linktype=\"document\" id=\"$(document.id)\"", "embedtype=\"image\"", "id=\"$(image.id)\"")
+                @test occursin(ref, again)
+            end
+        end
         @testset "lists, a list after a paragraph, and quotes without the feature" begin
             @test conv("<ul><li>a</li><li>b</li></ul><ol><li>c</li><li>d</li></ol><p>e</p>") == "- a\n- b\n\n1. c\n2. d\n\ne\n\n"
             @test conv("<blockquote>q</blockquote>") == "q\n\n"
@@ -1344,13 +1379,105 @@ end
     @testset "test_trailing_line_break_dropped" begin
         @test conv("<p><b>a<br/></b><br/></p><p>b</p>") == "**a**\n\nb\n\n"
     end
+    round_trip(html) = (c = MarkdownConverter(features); to_database_format(c, from_database_format(c, html; resolved = false)))
     @testset "test_db_markdown_keeps_line_breaks_round_trippable" begin
-        # (the round trip back to HTML needs Markdown input, which JuangoCMS hasn't got)
         @test conv("<p>a<br/>b</p><h2>one<br/>two</h2>"; resolved = false) == "a\nb\n\n## one\ntwo\n\n"
+        @test round_trip("<p>a<br/>b</p>") == "<p>a<br/>b</p>"
     end
     @testset "test_consecutive_blockquotes_form_one_quote" begin
         html = "<blockquote>one</blockquote><blockquote>two</blockquote><p>after</p><blockquote>three</blockquote>"
         @test conv(html) == "> one\n>\n> two\n\nafter\n\n> three\n\n"
+        @test round_trip(html) == html
+    end
+end
+
+@testset "TestMarkdownToDbHtml" begin
+    conv(md) = to_database_format(MarkdownConverter(), md)
+    @testset "test_paragraph_and_basic_blocks" begin
+        @test conv("Hello, world!") == "<p>Hello, world!</p>"
+        @test conv("# T") == "<h1>T</h1>"
+        @test conv("###### T") == "<h6>T</h6>"
+        @test conv("##### T") == "<h5>T</h5>"
+        @test conv("> quoted") == "<blockquote>quoted</blockquote>"
+    end
+    @testset "test_inline_styles" begin
+        @test conv("**bold** _it_ `c`") == "<p><b>bold</b> <i>it</i> <code>c</code></p>"
+        @test conv("E = mc<sup>2</sup> and x<sub>1</sub>") == "<p>E = mc<sup>2</sup> and x<sub>1</sub></p>"
+    end
+    @testset "test_fenced_code_becomes_pre" begin
+        @test conv("```\nimport os\n```") == "<pre>import os</pre>"
+    end
+    @testset "test_lists" begin
+        @test conv("- a\n- b\n\n1. c\n2. d") == "<ul><li>a</li><li>b</li></ul><ol><li>c</li><li>d</li></ol>"
+    end
+    @testset "test_thematic_break" begin
+        @test conv("---") == "<hr/>"
+    end
+    @testset "test_external_link" begin
+        @test conv("[x](https://example.com/)") == "<p><a href=\"https://example.com/\">x</a></p>"
+    end
+    @testset "test_page_link_reference" begin
+        @test conv("[home](wagtail://page?id=3)") == "<p><a linktype=\"page\" id=\"3\">home</a></p>"
+    end
+    @testset "test_document_link_reference" begin
+        @test conv("[pdf](wagtail://document?id=5)") == "<p><a linktype=\"document\" id=\"5\">pdf</a></p>"
+    end
+    @testset "test_image_reference_standalone" begin
+        @test conv("![cute](wagtail://image?id=42&format=left)") == "<embed embedtype=\"image\" format=\"left\" id=\"42\" alt=\"cute\"/>"
+    end
+    @testset "test_media_embed_reference" begin
+        @test conv("![vid](wagtail://media?url=https%3A%2F%2Fyoutu.be%2Fabc)") == "<embed embedtype=\"media\" url=\"https://youtu.be/abc\"/>"
+    end
+    @testset "test_raw_html_is_not_interpreted" begin
+        result = conv("<div onclick='x()'>hi</div>")
+        @test occursin("hi", result) && occursin("onclick", result)
+    end
+    @testset "test_unknown_wagtail_kind_degrades_to_dead_link" begin
+        result = conv("[x](wagtail://unknown?id=1)")
+        @test occursin("<a", result) && !occursin("wagtail://unknown", result)
+    end
+    @testset "test_malformed_id_raises_parse_error" begin
+        e = try conv("[x](wagtail://page?id=notanint)"); nothing catch err; err end
+        @test e isa MarkdownParseError && e.line !== nothing && occursin("notanint", sprint(showerror, e))
+    end
+    @testset "test_wagtail_ref_without_id_raises_parse_error" begin
+        @test_throws MarkdownParseError conv("[x](wagtail://page)")
+        @test_throws MarkdownParseError conv("[x](wagtail://page?foo=bar)")
+        @test_throws MarkdownParseError conv("[x](wagtail://document)")
+    end
+    @testset "test_empty_url_external_link_still_tolerated" begin
+        @test conv("[x]()") == "<p><a href=\"\">x</a></p>"
+    end
+    # (test_empty_image_format_dropped_and_reported and test_empty_media_url_dropped_and_reported: the empty value is
+    # dropped; the reports are DbHTMLConverter.clean's, which JuangoCMS hasn't got)
+    @testset "test_empty_image_format_dropped" begin
+        html = conv("![a](wagtail://image?id=42&format=)")
+        @test !occursin("format=\"\"", html) && occursin("embedtype=\"image\"", html)
+    end
+    @testset "test_empty_media_url_dropped" begin
+        @test !occursin("url=\"\"", conv("![a](wagtail://media?url=)"))
+    end
+    @testset "test_valid_references_still_convert" begin
+        @test conv("[home](wagtail://page?id=3)") == "<p><a linktype=\"page\" id=\"3\">home</a></p>"
+        @test conv("[pdf](wagtail://document?id=5)") == "<p><a linktype=\"document\" id=\"5\">pdf</a></p>"
+        @test conv("![cute](wagtail://image?id=42&format=left)") == "<embed embedtype=\"image\" format=\"left\" id=\"42\" alt=\"cute\"/>"
+        @test conv("![vid](wagtail://media?url=https%3A%2F%2Fyoutu.be%2Fabc)") == "<embed embedtype=\"media\" url=\"https://youtu.be/abc\"/>"
+    end
+    @testset "test_fenced_code_block_newlines" begin
+        result = conv("```\nimport os\nprint(1)\n```")
+        @test occursin("import os\nprint(1)", result) && occursin("<pre>", result)
+    end
+    @testset "test_unsupported_constructs_become_text" begin
+        @test occursin("[text][ref]", conv("[text][ref]"))
+        @test occursin("| a | b |", conv("| a | b |"))
+        @test conv("Title\n=====") == "<p>Title<br/>=====</p>"
+    end
+    @testset "nested lists, strikethrough, escapes and an image in a paragraph (Juango's)" begin
+        @test conv("- a\n  - b\n- c") == "<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>"
+        @test conv("~~gone~~ and \\*not\\*") == "<p><s>gone</s> and *not*</p>"
+        @test conv("***both***") == "<p><b><i>both</i></b></p>"
+        @test conv("before ![p](wagtail://image?id=1&format=left) after") ==
+              "<p>before</p><embed embedtype=\"image\" format=\"left\" id=\"1\" alt=\"p\"/><p>after</p>"
     end
 end
 
@@ -1382,6 +1509,63 @@ end
             value = "<p><a linktype=\"page\" id=\"3\">Events</a></p>"
             @test serialize_rich_text(value, "db_html") == value
             @test serialize_rich_text(value, "html") == "<p><a href=\"/events/\">Events</a></p>"
+        end
+    end
+end
+
+# --- Juango's own: the listings' queries don't grow with their items (Page.locale, statuses, children, renditions) ------
+
+@testset "listing query counts don't grow with the items" begin
+    ap_block() do
+        c = Client(); cms_login(c)
+        image = create(Image; title = "rz image", file = sa_image_file())
+        index = get(objects(Page); id = 5)
+        sa_entry(i) = add_child!(index, AP.ApBlogEntryPage(; title = "rz entry $i", slug = "rz-entry-$i", date = Juango.Dates.Date(2026, 1, 1), body = "<p>Entry</p>",
+                                                           feed_image_id = image.id))
+        sa_entry(0); sa_entry(1)
+        function sa_count(f)
+            r, n = count_queries(f)
+            @test r.status == 200
+            n
+        end
+        public() = ap_get("pages"; type = "demosite.BlogEntryPage", fields = "locale,feed_image,feed_image_thumbnail")
+        admin() = sa_get(c, "pages"; type = "demosite.BlogEntryPage", fields = "locale,feed_image_thumbnail")
+        thumbs() = sa_get(c, "images")
+        for f in (public, admin, thumbs)
+            f()                           # (warm up: the renditions are made, the caches filled)
+        end
+        n_public, n_admin = sa_count(public), sa_count(admin)
+        create(Image; title = "rz image 2", file = sa_image_file())
+        thumbs()
+        n_thumbs = sa_count(thumbs)
+        for i in 2:6
+            sa_entry(i)
+        end
+        create(Image; title = "rz image 3", file = sa_image_file()); create(Image; title = "rz image 4", file = sa_image_file())
+        for f in (public, admin, thumbs)
+            f()
+        end
+        @testset "the public pages listing (locale, renditions)" begin
+            @test sa_count(public) == n_public
+            items = ap_json(public())["items"]
+            @test all(p -> p["meta"]["locale"] == "en", items)
+            @test all(p -> haskey(p["feed_image_thumbnail"], "url"), filter(p -> startswith(p["title"], "rz entry"), items))
+        end
+        @testset "the admin pages listing (status, children, admin display titles)" begin
+            @test sa_count(admin) == n_admin
+            items = ap_json(admin())["items"]
+            @test all(p -> p["meta"]["status"]["status"] == "live" && p["meta"]["children"]["count"] == 0, filter(p -> startswith(p["title"], "rz entry"), items))
+            @test all(p -> p["admin_display_title"] == p["title"], items)
+        end
+        @testset "the admin images listing (thumbnails)" begin
+            @test sa_count(thumbs) == n_thumbs
+            @test all(i -> haskey(i["thumbnail"], "url"), filter(i -> startswith(i["title"], "rz image"), ap_json(thumbs())["items"]))
+        end
+        @testset "the admin listing's children counts" begin
+            content = ap_json(sa_get(c, "pages"; child_of = 2, fields = "children"))
+            for p in content["items"]
+                @test p["meta"]["children"]["count"] == count(child_of(objects(Page), get(objects(Page); id = p["id"])))
+            end
         end
     end
 end

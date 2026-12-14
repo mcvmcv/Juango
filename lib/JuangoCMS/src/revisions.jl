@@ -296,8 +296,26 @@ unpublish!(@nospecialize(qs::QuerySet)) = (foreach(p -> unpublish!(p), specific(
 "`scheduled_revision(page)`: the revision (of a page or another draft-state object) waiting for its `approved_go_live_at`, or nothing."
 scheduled_revision(@nospecialize(page)) =
     first(filter(is_page(page) ? page_revisions(page) : order_by(object_revisions(page), "-created_at", "-id"); approved_go_live_at__isnull = false))
-"`approved_schedule(page)`: a revision of the page is scheduled to go live."
-approved_schedule(@nospecialize(page)) = scheduled_revision(page) !== nothing
+"`approved_schedule(page)`: a revision of the page is scheduled to go live (what `annotate_approved_schedule!` found, if it ran)."
+approved_schedule(@nospecialize(page)) = get(() -> scheduled_revision(page) !== nothing, instance_cache(page), :_cms_approved_schedule)::Bool
+
+"""
+    annotate_approved_schedule!(pages) -> pages
+
+Find which of the pages have a revision scheduled to go live, in one query, so `approved_schedule` (and `status_string`)
+needs none for them (Wagtail's `PageQuerySet.annotate_approved_schedule`).
+"""
+function annotate_approved_schedule!(pages)
+    ps = Any[p for p in pages if p.id !== nothing]
+    isempty(ps) && return pages
+    ids = String[string(p.id) for p in ps]
+    scheduled = Set{String}(string(x) for x in values_list(filter(objects(Revision); base_content_type = get_for_model(Page), object_id__in = ids,
+                                                                  approved_go_live_at__isnull = false), :object_id; flat = true))
+    for p in ps
+        instance_cache(p)[:_cms_approved_schedule] = string(p.id) in scheduled
+    end
+    pages
+end
 
 "`status_string(page)`: \"live\", \"draft\", \"live + draft\", \"scheduled\", \"live + scheduled\", \"expired\", \"in moderation\" or \"live + in moderation\" (Wagtail's)."
 function status_string(@nospecialize(page))
@@ -308,7 +326,30 @@ function status_string(@nospecialize(page))
             page.has_unpublished_changes === true ? "live + draft" : "live"
     end
 end
-in_moderation(@nospecialize(obj)) = uses_workflows(typeof(obj)) && workflow_in_progress(obj)          # (workflows.jl)
+in_moderation(@nospecialize(obj)) =
+    uses_workflows(typeof(obj)) && get(() -> workflow_in_progress(obj), instance_cache(obj), :_cms_in_moderation)::Bool  # (workflows.jl)
+
+"""
+    prefetch_workflow_states!(pages) -> pages
+
+Find which of the pages have a workflow in progress, in one query, so `in_moderation` (and `status_string`) needs none
+for them (Wagtail's `PageQuerySet.prefetch_workflow_states`).
+"""
+function prefetch_workflow_states!(pages)
+    ps = Any[p for p in pages if p.id !== nothing]
+    isempty(ps) && return pages
+    if !workflows_enabled()
+        foreach(p -> instance_cache(p)[:_cms_in_moderation] = false, ps)
+        return pages
+    end
+    moderated = Set{String}(string(x) for x in values_list(filter(objects(WorkflowState); base_content_type_id = get_for_model(Page).id,
+                                                                   object_id__in = String[string(p.id) for p in ps], status = WF_IN_PROGRESS),
+                                                            :object_id; flat = true))
+    for p in ps
+        instance_cache(p)[:_cms_in_moderation] = string(p.id) in moderated
+    end
+    pages
+end
 
 """
     publish_scheduled(; dryrun = false, io = stdout) -> (unpublished, published)

@@ -363,6 +363,9 @@ api_get_attribute(::PageStatusField, @nospecialize(instance), name, view) = inst
 api_to_representation(::PageStatusField, @nospecialize(page), view) =
     ODict{String,Any}("status" => status_string(page), "live" => page.live === true, "has_unpublished_changes" => page.has_unpublished_changes === true)
 
+api_prefetch_field!(::PageStatusField, name, items, view) =
+    (all(is_page, items) && (annotate_approved_schedule!(items); prefetch_workflow_states!(items)); nothing)
+
 "The listing URL of the router's pages endpoint, with the base URL (Wagtail's `get_model_listing_url`)."
 function api_pages_listing_url(view)
     path = get_model_listing_urlpath(view.router, Page)
@@ -373,7 +376,21 @@ end
 struct PageChildrenField <: APISerializerField end
 api_get_attribute(::PageChildrenField, @nospecialize(instance), name, view) = instance
 api_to_representation(::PageChildrenField, @nospecialize(page), view) =
-    ODict{String,Any}("count" => count(child_of(get_base_queryset(view), page)), "listing_url" => api_pages_listing_url(view) * "?child_of=$(page.id)")
+    ODict{String,Any}("count" => get(() -> count(child_of(get_base_queryset(view), page)), instance_cache(page), :_cms_api_children_count),
+                      "listing_url" => api_pages_listing_url(view) * "?child_of=$(page.id)")
+"The pages' children counted together: one query for their children's paths."
+function api_prefetch_field!(::PageChildrenField, name, items, view)
+    ps = Any[p for p in items if is_page(p) && p.id !== nothing]
+    isempty(ps) && return nothing
+    q = reduce(|, (Q(path__startswith = p.path, depth = p.depth + 1) for p in ps))
+    counts = Dict{String,Int}()
+    for path in values_list(filter(get_base_queryset(view), q), :path; flat = true)
+        k = Juango.mp_parent_path(String(path))
+        counts[k] = get(counts, k, 0) + 1
+    end
+    foreach(p -> instance_cache(p)[:_cms_api_children_count] = get(counts, p.path, 0), ps)
+    nothing
+end
 
 "The `descendants` meta field (Wagtail's `PageDescendantsField`): `{\"count\": n, \"listing_url\": \".../pages/?descendant_of=2\"}`."
 struct PageDescendantsField <: APISerializerField end
@@ -404,6 +421,23 @@ end
 struct AdminDisplayTitleField <: APISerializerField end
 api_get_attribute(::AdminDisplayTitleField, @nospecialize(instance), name, view) = instance
 api_to_representation(::AdminDisplayTitleField, @nospecialize(page), view) = admin_display_title(specific(page))
+"The pages as their own types, loaded together (one query a type) for their admin display titles."
+function api_prefetch_field!(::AdminDisplayTitleField, name, items, view)
+    ps = Any[p for p in items if is_page(p) && p.id !== nothing && !haskey(instance_cache(p), :_cms_specific)]
+    bytype = Dict{Any,Vector{Any}}()
+    for p in ps
+        C = specific_class(p)
+        (C === nothing || C === typeof(p)) && continue
+        push!(get!(bytype, C, Any[]), p)
+    end
+    for (C, group) in bytype
+        loaded = Dict(o.id => o for o in filter(base_objects(C); id__in = [p.id for p in group]))
+        for p in group
+            haskey(loaded, p.id) && (instance_cache(p)[:_cms_specific] = loaded[p.id])
+        end
+    end
+    nothing
+end
 
 "An image's `thumbnail` in the admin API (Wagtail's `AdminImageSerializer.thumbnail`): its `max-165x165` rendition."
 struct AdminThumbnailField <: APISerializerField end
@@ -486,7 +520,13 @@ function admin_explorer_api_view(req; page_id, kw...)
         children = h(page, children, req)
     end
     total = count(children)
-    items = Any[admin_explorer_page(specific(c)) for c in collect(children[(offset + 1):(offset + limit)])]
+    # (as their own types, one query a type, with their locales, schedules and workflows loaded together, as Wagtail's
+    # get_explorer_queryset)
+    kids = specific(children[(offset + 1):(offset + limit)])
+    annotate_approved_schedule!(kids)
+    prefetch_workflow_states!(kids)
+    api_prefetch_related!(kids, :locale)
+    items = Any[admin_explorer_page(c) for c in kids]
     api_response(ODict{String,Any}("page" => data, "translations" => translations,
                                    "children" => ODict{String,Any}("count" => total, "items" => items)))
 end

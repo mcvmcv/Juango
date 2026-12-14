@@ -361,6 +361,7 @@ function listing_data(view::APIView)
     qs = filter_queryset(view, qs)
     total, items = paginate_api_queryset(view, qs)
     s = view_serializer(view, T)
+    api_prefetch!(s, items, view)               # (what the fields show, loaded together: serializers.jl)
     data = ODict{String,Any}()
     data["meta"] = ODict{String,Any}("total_count" => total)
     data["items"] = Any[to_representation(s, o, view) for o in items]

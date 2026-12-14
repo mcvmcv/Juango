@@ -212,6 +212,8 @@ end
 api_get_attribute(f::TagsField, @nospecialize(instance), name, view) = instance
 function api_to_representation(f::TagsField, @nospecialize(instance), view)
     instance.pk === nothing && return String[]
+    cached = get(instance_cache(instance), :_cms_api_tags, nothing)     # (a listing's, `api_prefetch_field!`)
+    cached === nothing || return cached::Vector{String}
     items = getproperty(instance, f.field.name)
     String[string(n) for n in values_list(order_by(items, "tag__name"), "tag__name"; flat = true)]
 end
@@ -416,4 +418,78 @@ function to_representation(s::APISerializer, @nospecialize(instance), view)
         data[name] = a === nothing ? nothing : api_to_representation(f, a, view)
     end
     data
+end
+
+# --- a listing's objects, loaded together (no query per object) --------------------------------------------------------
+
+"""
+    api_prefetch!(serializer, items, view) -> items
+
+Load what the serializer's fields need for a page of a listing in a few queries, so showing each object needs none
+(the pages' locales, their statuses, the renditions shown, ...): each field's `api_prefetch_field!(f, name, items,
+view)`, which a field of your own can define too.
+"""
+function api_prefetch!(s::APISerializer, items::AbstractVector, view)
+    isempty(items) && return items
+    for (name, f) in s.fields
+        api_prefetch_field!(f, name, items, view)
+    end
+    items
+end
+"`api_prefetch_field!(f, name, items, view)`: load what the field shows of the items, together (nothing by default)."
+api_prefetch_field!(f::APISerializerField, name, items, view) = nothing
+
+"Prefetch a relation onto objects of one or more models (`prefetch_related_objects` for each model's)."
+function api_prefetch_related!(items, lookup)
+    for T in unique(typeof.(items))
+        T <: Model || continue
+        Juango.prefetch_related_objects(Any[o for o in items if typeof(o) === T], lookup)
+    end
+    items
+end
+api_prefetch_field!(::PageLocaleField, name, items, view) = (all(is_page, items) && api_prefetch_related!(items, :locale); nothing)
+api_prefetch_field!(f::RelatedField, name, items, view) =
+    (all(o -> o isa Model && api_model_field(typeof(o), name) !== nothing, items) && api_prefetch_related!(items, Symbol(name)); nothing)
+
+"A listing's tags (taggit's), in one query a type: their names, sorted, kept on each object for `TagsField`."
+function api_prefetch_field!(f::TagsField, name, items, view)
+    f.field.related === Juango.TaggitItem || return nothing
+    for T in unique(typeof.(items))
+        T <: Model || continue
+        objs = Any[o for o in items if typeof(o) === T && o.pk !== nothing]
+        isempty(objs) && continue
+        names = Dict{Int,Vector{String}}(Int(o.pk) => String[] for o in objs)
+        rows = values_list(order_by(filter(objects(Juango.TaggitItem); content_type_id__in = descendant_content_type_ids(T),
+                                           object_id__in = collect(keys(names))), "tag__name"), "object_id", "tag__name")
+        for (oid, n) in rows
+            v = get(names, Int(oid), nothing)
+            v === nothing || push!(v, string(n))
+        end
+        for o in objs
+            instance_cache(o)[:_cms_api_tags] = names[Int(o.pk)]
+        end
+    end
+    nothing
+end
+
+"Prefetch the images' renditions of a filter spec (and its SVG-safe one) onto them, for `get_rendition`."
+function api_prefetch_renditions!(images, spec::AbstractString)
+    imgs = Any[i for i in unique(images) if i isa AbstractImage && i.pk !== nothing]
+    isempty(imgs) && return
+    specs = unique([String(spec), to_svg_safe_spec(spec)])
+    for T in unique(typeof.(imgs))
+        Juango.prefetch_related_objects(Any[i for i in imgs if typeof(i) === T],
+                                        Juango.Prefetch(:renditions; queryset = filter(objects(rendition_model(T)); filter_spec__in = specs),
+                                                        to_attr = :prefetched_renditions))
+    end
+end
+function api_prefetch_field!(f::ImageRenditionField, name, items, view)
+    src = something(f.source, name)
+    if all(o -> o isa AbstractImage, items) && f.source === nothing
+        api_prefetch_renditions!(items, f.filter_spec)
+    elseif !occursin('.', src) && all(o -> o isa Model && api_model_field(typeof(o), src) !== nothing, items)
+        api_prefetch_related!(items, Symbol(src))
+        api_prefetch_renditions!(Any[x for x in (api_attribute(o, src) for o in items) if x !== nothing], f.filter_spec)
+    end
+    nothing
 end

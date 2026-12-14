@@ -47,7 +47,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     default_site, find_site, site_root_url, is_site_root, page_url, page_full_url, page_url_parts, page_site,
     RouteResult, route, default_route, default_can_create_at, default_page_url_parts, relative_url, next_siblings, prev_siblings, route_for_request, find_page_for_request, get_context, default_context, serve, serve_view, cms_urls, page_revisions, revision_page,
     revision_object, is_latest_revision, previous_revision, next_revision, page_content, with_content_json,
-    latest_revision_as_object, save_revision!, publish!, unpublish!, scheduled_revision, approved_schedule,
+    latest_revision_as_object, save_revision!, publish!, unpublish!, scheduled_revision, approved_schedule, annotate_approved_schedule!, prefetch_workflow_states!,
     status_string, publish_scheduled, purge_revisions, lock_page!, unlock_page!, page_published, page_unpublished, page_slug_changed,
     page_moved, pre_page_move, page_copied,
     # view restrictions (privacy.jl) and aliases (aliases.jl)
@@ -310,6 +310,7 @@ include("api/app.jl")
 export WagtailAPIRouter, register_endpoint!, get_model_endpoint, api_router_urls, BaseAPIViewSet, PagesAPIViewSet, ImagesAPIViewSet,
     DocumentsAPIViewSet, APIView, APIField, api_fields, api_meta_fields, APISerializerField, ImageRenditionField, BadRequestError,
     parse_fields_parameter, parse_boolean, get_base_url, get_full_url, markdown_from_database_format, serialize_rich_text,
+    markdown_to_database_format, MarkdownConverter, MarkdownParseError, api_prefetch_field!,
     # the admin API (api/admin.jl: Wagtail's wagtail.admin.api and its v3 explorer endpoint)
     PagesAdminAPIViewSet, ImagesAdminAPIViewSet, DocumentsAdminAPIViewSet, AdminPageSerializer, AdminImageSerializer, admin_api_router
 
