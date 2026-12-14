@@ -2,10 +2,10 @@
 # (wagtail/admin/tests/test_edit_handlers.py: TestInlinePanel, TestNonOrderableInlinePanel; admin/tests/pages/
 # test_create_page.py, test_edit_page.py and test_preview.py: their InlinePanel and ParentalManyToManyField tests).
 # Wagtail's markup (w-field classes, Stimulus controllers, its InlinePanel JS class), its comparisons
-# (TestInlinePanelGetComparison: JuangoCMS has no revision comparison yet), its panel checks
-# (TestInlinePanelRelatedModelPanelConfigChecks: panels are functions here, not class attributes), test_forms.py's
-# get_field_updates_for_resave (its autosave JSON is tested by test_post_edit_with_json_response), tags on child models
-# (TestInlinePanelWithTags: no ClusterTaggableManager) and documents (no document chooser) are left out.
+# (TestInlinePanelGetComparison: JuangoCMS has no revision comparison yet), test_forms.py's get_field_updates_for_resave
+# (its autosave JSON is tested by test_post_edit_with_json_response) and documents (no document chooser) are left out.
+# The panel checks (TestInlinePanelRelatedModelPanelConfigChecks), tags on child models (TestInlinePanelWithTags), the
+# head_counts InlinePanel and the EventPageForm's errors are in cms_inline_extras.jl.
 # julia --project=test lib/JuangoCMS/test/cms_inline.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -188,7 +188,7 @@ end
         @test occursin("data-contentpath-disabled", result)
         @test occursin("classname-for-speakers", result)     # (Wagtail's `attrs` option isn't in JuangoCMS: its classname instead)
         @test occursin("data-inline-panel-child-move-up", result) && occursin("data-inline-panel-child-move-down", result)
-        # (data-inline-panel-child-drag: JuangoCMS's editor has no dragging)
+        @test occursin("data-inline-panel-child-drag", result)
 
         # test_render_with_panel_overrides
         speaker_object_list = ObjectList([InlinePanel(:speakers; label = "speaker",

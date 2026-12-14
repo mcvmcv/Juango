@@ -203,7 +203,7 @@ function comparison_value(f::Juango.Field, @nospecialize(obj))
     obj === nothing && return nothing
     if f.kind in (:fk, :o2o)
         return getproperty(obj, Juango.attname(f))
-    elseif f.kind in (:m2m, :generic_relation)
+    elseif f.kind in (:m2m, :grel)                         # (:grel: a TaggableManager)
         return collect(Any, getproperty(obj, f.name))      # (a queryset, or a cluster's manager of objects in memory)
     end
     getproperty(obj, f.name)
@@ -337,7 +337,7 @@ function comparison_class_for_field(f::Juango.Field)
     is_richtext_field(f) && return RichTextFieldComparison
     f.kind === :streamfield && return StreamFieldComparison
     f.kind in (:char, :text, :slug, :email, :url) && return TextFieldComparison
-    f.kind === :generic_relation && return TagsFieldComparison
+    f.kind === :grel && return TagsFieldComparison         # (a TaggableManager's, a ClusterTaggableManager's too)
     f.kind === :m2m && return M2MFieldComparison
     f.kind in (:fk, :o2o) && return ForeignObjectComparison
     FieldComparison

@@ -217,6 +217,7 @@ function api_to_representation(f::TagsField, @nospecialize(instance), view)
     cached = get(instance_cache(instance), :_cms_api_tags, nothing)     # (a listing's, `api_prefetch_field!`)
     cached === nothing || return cached::Vector{String}
     items = getproperty(instance, f.field.name)
+    items isa ClusterTagManager && return tag_names(items)          # (a ClusterTaggableManager's: those in memory)
     String[string(n) for n in values_list(order_by(items, "tag__name"), "tag__name"; flat = true)]
 end
 

@@ -36,7 +36,8 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     ManyToManyTraversalError, NullRelationshipValueEncountered, sort_by_fields!, serializable_data, serializable_fields,
     to_cluster_json, from_serializable_data, model_from_serializable_data, from_cluster_json, copy_child_relation,
     copy_all_child_relations, copy_cluster, ClusterForm, ClusterFormClass, ChildFormSet, ChildFormSetClass,
-    clusterform_factory, childformset_factory, transientmodelformset_factory, cluster_form_isa,
+    clusterform_factory, childformset_factory, transientmodelformset_factory, cluster_form_isa, ClusterTaggableManager,
+    ClusterTagManager, cluster_tag_relations,
     Page, Revision, is_page_model, is_page, page_models, page_option, is_subpage_model, specific, specific_class,
     allowed_subpage_models, allowed_parent_page_models, creatable_subpage_models, is_creatable, can_exist_under,
     can_create_at, can_move_to, page_template, page_type_display_name, save_page!, clean_page, slug_is_available,
@@ -100,7 +101,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     register_hook!, unregister_hook!, get_hooks, with_hook, run_hook, Panel, FieldPanel, TitleFieldPanel, MultiFieldPanel,
     FieldRowPanel, ObjectList, TabbedInterface, PublishingPanel, HelpPanel, InlinePanel, content_panels, promote_panels, settings_panels,
     model_panels, inline_panels,
-    edit_handler, field_panels, page_form, page_form_valid, render_panel, cms_admin_urls, recent_edits, user_has_admin_access, is_preview,
+    edit_handler, field_panels, page_form, page_form_valid, AdminFormClass, base_form_class, render_panel, cms_admin_urls, recent_edits, user_has_admin_access, is_preview,
     init_new_page, GroupCollectionPermission, grant_collection_permission!, PermissionPolicy, BlanketPermissionPolicy,
     AuthenticationOnlyPermissionPolicy, ModelPermissionPolicy, OwnershipPermissionPolicy, CollectionPermissionPolicy,
     CollectionOwnershipPermissionPolicy, CollectionManagementPermissionPolicy, user_has_permission, user_has_any_permission,
@@ -157,6 +158,7 @@ include("imaging/Imaging.jl")
 include("images/odict.jl")
 include("cluster/queryset.jl")
 include("cluster/fields.jl")
+include("cluster/tags.jl")
 include("cluster/serialize.jl")
 include("cluster/forms.jl")
 include("pages.jl")
@@ -443,6 +445,7 @@ function __init__()
     Juango.register_package!(@__MODULE__)
     connect_cluster_receiver!()
     register_cluster_checks!()
+    register_panel_checks!()
     register_translatable_checks!()
     Juango.register_field_kind!(:streamfield)
     register_link_handler!("page", page_link_handler)

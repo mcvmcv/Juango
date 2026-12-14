@@ -4,9 +4,8 @@
 # wagtail/admin/tests/pages/test_revisions.py. Wagtail's test classes are the testsets, their test methods comments; a
 # subclass's inherited tests are run again with its comparison. `functools.partial(compare.X, field)` is a closure
 # `(a, b) -> X(field, a, b)`, and `comparison.val_a.all()` the comparison's `val_a` (already the objects). Left out, each
-# noted where it would be: the tags of an unsaved object (JuangoCMS has no ClusterTaggableManager:
-# TestTagsFieldComparison tags saved objects with a TaggableManager instead), form classes (base_form_class) and
-# Wagtail's markup and static files.
+# noted where it would be: the tags of an unsaved object (TestTagsFieldComparison tags saved objects with a
+# TaggableManager instead) and Wagtail's markup and static files.
 # julia --project=test lib/JuangoCMS/test/cms_compare.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SN_SETUP_DONE) || include(joinpath(@__DIR__, "cms_snippets_setup.jl"))
@@ -61,6 +60,9 @@ JuangoCMS.content_panels(::Type{CmpSecretPage}) =
 end
 JuangoCMS.content_panels(::Type{CmpFormClassAdditionalFieldPage}) =
     Panel[TitleFieldPanel(:title; classname = "title"), FieldPanel(:location), FieldPanel(:body), FieldPanel(:code)]
+JuangoCMS.base_form_class(::Type{CmpFormClassAdditionalFieldPage}) = AdminFormClass(; name = "FormClassAdditionalFieldPageForm",
+    extra_fields = [:code => CharField(max_length = 5, help_text = "Enter SMS authentication code")],
+    clean = form -> isempty(something(get(form.cleaned_data, :code, ""), "")) && throw(ValidationError("Code is not valid")))
 end # module CmsCompareTests
 using .CmsCompareTests: CmpStreamPage, CmpEventPage, CmpEventPageSpeaker, CmpHeadCount, CmpTaggedModel, CmpSecretPage,
                         CmpFormClassAdditionalFieldPage
@@ -820,7 +822,10 @@ end
         test_page_revision_new = cmp_created_at!(save_revision!(test_page), DateTime(2017, 10, 16))
         c = Client()
         cms_login(c)
-        # (test_base_form_class_used: JuangoCMS's page forms have no form classes to add a field)
+        # test_base_form_class_used (the field the form class adds is in the form)
+        r = get(c, reverse_url("cmsadmin:add"; app = "cmstests", model = "cmpformclassadditionalfieldpage", parent_page_id = test_page.id))
+        m = match(r"<input[^>]*name=\"code\"[^>]*>", text(r))
+        @test m !== nothing && all(a -> occursin(a, m.match), ("type=\"text\"", "id=\"id_code\"", "maxlength=\"5\"", "required"))
         # test_compare_revisions (the field that isn't the model's isn't compared)
         r = get(c, reverse_url("cmsadmin:revisions_compare"; page_id = test_page.id, revision_id_a = string(test_page_revision.id),
                                revision_id_b = string(test_page_revision_new.id)))

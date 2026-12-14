@@ -107,7 +107,7 @@ The model's ParentalManyToManyFields, those of its multi-table parents included 
 child_m2m_relations(@nospecialize(T::Type)) = Juango.cached_relations(compute_child_m2m, :juangocms_child_m2m, T)::Vector{Juango.Field}
 Base.@nospecializeinfer compute_child_m2m(@nospecialize(T::Type)) =
     Juango.Field[r[2] for r in Juango.m2m_relations(T) if r[3] && is_parental_m2m(r[2])]
-has_cluster_relations(@nospecialize(T::Type)) = !isempty(child_relations(T)) || !isempty(child_m2m_relations(T))
+has_cluster_relations(@nospecialize(T::Type)) = !isempty(child_relations(T)) || !isempty(child_m2m_relations(T)) || !isempty(cluster_tag_relations(T))
 
 # --- the deferring manager ------------------------------------------------------------------------------------------
 
@@ -272,6 +272,12 @@ function commit_cluster!(@nospecialize(obj::Model), update_fields = nothing)
         (p === nothing || !haskey(p, name)) && continue
         update_fields === nothing || name in update_fields || continue
         commit!(getproperty(obj, name)::DeferringRelatedManager)
+    end
+    for g in cluster_tag_relations(T)                   # (its ClusterTaggableManagers' tags: cluster/tags.jl)
+        p = cluster_pending(obj)
+        (p === nothing || !haskey(p, g.name)) && continue
+        update_fields === nothing || g.name in update_fields || continue
+        commit!(getproperty(obj, g.name)::ClusterTagManager)
     end
     obj
 end

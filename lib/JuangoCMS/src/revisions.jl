@@ -65,6 +65,7 @@ function page_content(@nospecialize(page))
         cluster_serialized(f) || continue
         out[string(f.name)] = Any[c.pk for c in getproperty(page, f.name)]
     end
+    cluster_tags_data!(out, page)              # (its ClusterTaggableManagers' tags, by name)
     out
 end
 
@@ -122,6 +123,7 @@ Base.@nospecializeinfer function revision_clusters!(@nospecialize(obj::Model), c
         R = Juango.related_model(f)
         setproperty!(obj, f.name, isempty(ks) ? Any[] : collect(Any, filter(base_objects(R); id__in = collect(ks))))
     end
+    cluster_tags_from_data!(obj, content)
     obj
 end
 

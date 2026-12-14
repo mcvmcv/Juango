@@ -244,6 +244,49 @@ end
 
 # --- the page form ------------------------------------------------------------------------------------------------
 
+"""
+    AdminFormClass(; clean = nothing, clean_fields = Dict(), extra_fields = [], widgets = Dict(), name = "WagtailAdminPageForm")
+
+A model's own editor form class (Wagtail's `base_form_class`, a subclass of WagtailAdminPageForm or WagtailAdminModelForm),
+given by a method of `base_form_class`:
+
+- `clean(form)`: checks after the form's own, as a `clean` method; `form` is the page's own form (`form.cleaned_data`).
+  A `ValidationError` it throws is a non-field error (one with a field's name is that field's); or `Juango.add_error!`.
+- `clean_fields`: `field name => clean_<field>` functions, `(form, value) -> value` (throw `ValidationError` to refuse).
+- `extra_fields`: `name => form field` pairs, fields the form has that aren't the model's (a panel can show them:
+  `FieldPanel(:code)`); they aren't saved or kept in revisions.
+- `widgets`: `field name => widget`, as `Meta.widgets` (a panel's own widget wins).
+
+    JuangoCMS.base_form_class(::Type{EventPage}) = AdminFormClass(; clean = function (form)
+        d = form.cleaned_data
+        a, b = get(d, :date_from, nothing), get(d, :date_to, nothing)
+        a !== nothing && b !== nothing && a > b && throw(ValidationError("The end date must be after the start date"))
+    end)
+"""
+struct AdminFormClass
+    clean::Any
+    clean_fields::Dict{Symbol,Any}
+    extra_fields::Vector{Pair{Symbol,Any}}
+    widgets::Dict{Symbol,Any}
+    name::String
+end
+AdminFormClass(; clean = nothing, clean_fields = Dict{Symbol,Any}(), extra_fields = Pair{Symbol,Any}[], widgets = Dict{Symbol,Any}(),
+               name = "WagtailAdminPageForm") =
+    AdminFormClass(clean, Dict{Symbol,Any}(Symbol(k) => v for (k, v) in clean_fields), Pair{Symbol,Any}[Symbol(k) => v for (k, v) in extra_fields],
+                   Dict{Symbol,Any}(Symbol(k) => v for (k, v) in widgets), string(name))
+Base.show(io::IO, c::AdminFormClass) = print(io, "<AdminFormClass ", c.name, ">")
+const DEFAULT_ADMIN_FORM_CLASS = AdminFormClass()
+
+"""
+    base_form_class(T) -> AdminFormClass
+
+The editor form class of a page type (or a snippet or other model edited with panels): Wagtail's `base_form_class`.
+`AdminFormClass()` (no checks of its own) by default; define a method to give a model its own.
+"""
+base_form_class(@nospecialize(T)) = DEFAULT_ADMIN_FORM_CLASS
+# (a method returning something else: the default form, and wagtailadmin.E001 from the checks)
+page_form_class(@nospecialize(T)) = (c = base_form_class(T); c isa AdminFormClass ? c : DEFAULT_ADMIN_FORM_CLASS)
+
 "A page form's field as the editor has it: a StreamField's value isn't sent back as a hidden initial value; the slug may be left empty (it's made from the title)."
 function cms_formfield(f)
     if f.kind === :streamfield && f.form !== nothing
@@ -286,22 +329,26 @@ function page_form(@nospecialize(T); data = nothing, files = nothing, instance =
     for_user === nothing || (h = bound_panels(h, for_user))      # (the panels bound to the editor's user: Wagtail's FieldPanel `permission`)
     cmt = is_page_model(T) && has_comment_panel(h)            # (the comments: admin/comments.jl)
     fps = [p for p in field_panels(h) if !p.read_only]
-    widgets = Dict{Symbol,Any}(p.field_name => p.widget for p in fps if p.widget !== nothing)
+    fc = page_form_class(T)
+    widgets = merge(fc.widgets, Dict{Symbol,Any}(p.field_name => p.widget for p in fps if p.widget !== nothing))
     names = unique!(Symbol[p.field_name for p in fps])
+    # (the form class's own fields: those a panel shows, where it shows them)
+    extra = Pair{Symbol,Any}[n => f for (n, f) in fc.extra_fields if n in names]
     ips = inline_panels(h)
-    pfc = PageFormClean(parent_page, T, Ref{Any}(nothing), api_clean)
-    if isempty(ips) && !cmt && !any(f -> f.name in names, child_m2m_relations(T))
+    pfc = PageFormClean(parent_page, T, Ref{Any}(nothing), fc, api_clean)
+    # (a ParentalManyToManyField or a TaggableManager on the form: a ClusterForm, which has their values in memory)
+    if isempty(ips) && !cmt && !any(f -> f.name in names, child_m2m_relations(T)) && !any(g -> g.name in names, taggable_managers(T))
         form = Juango.ModelForm(T; data = data, files = files, instance = instance, fields = names, widgets = widgets,
-                                formfield_callback = cms_formfield, clean = pfc)
+                                formfield_callback = cms_formfield, clean = pfc, extra_fields = extra)
     elseif cmt
         cls = clusterform_factory(T; fields = names, widgets = widgets, formfield_callback = cms_formfield, clean = pfc,
-                                  formsets = inline_formset_options(T, ips), extra_fields = comment_notifications_fields())
+                                  formsets = inline_formset_options(T, ips), extra_fields = vcat(extra, comment_notifications_fields()))
         form = cls(data; files = files, instance = instance,
                    initial = Dict{Symbol,Any}(:comment_notifications => comment_notifications_initial(instance, for_user)))
         add_comment_formset!(form, data, files, for_user)
     else
         cls = clusterform_factory(T; fields = names, widgets = widgets, formfield_callback = cms_formfield,
-                                  clean = pfc, formsets = inline_formset_options(T, ips))
+                                  clean = pfc, formsets = inline_formset_options(T, ips), extra_fields = extra)
         form = cls(data; files = files, instance = instance)
     end
     pfc.form[] = form
@@ -379,10 +426,25 @@ struct PageFormClean
     parent_page::Any
     model::Any
     form::Base.RefValue{Any}           # (the whole form, a ClusterForm's too, for page_form_clean)
+    form_class::AdminFormClass         # (the model's base_form_class: its clean_<field>s and clean)
     api_clean::Any                     # (the v3 API's checks, `api_base_form_class(T)`: nothing, or `form -> nothing`)
 end
+PageFormClean(parent_page, model, form) = PageFormClean(parent_page, model, form, DEFAULT_ADMIN_FORM_CLASS, nothing)
 function (c::PageFormClean)(form)
     cd = form.cleaned_data
+    # (the form class's clean_<field> functions, as Django runs them: a ValidationError is the field's error)
+    for (n, fn) in c.form_class.clean_fields
+        haskey(cd, n) || continue
+        try
+            cd[n] = fn(form, cd[n])
+        catch e
+            e isa Juango.ValidationError || rethrow()
+            for ms in values(e.errors), m in ms
+                Juango.add_error!(form, n, m)
+            end
+            delete!(cd, n)
+        end
+    end
     slug = get(cd, :slug, nothing)
     if slug !== nothing && !isempty(slug) && c.parent_page !== nothing && !slug_is_available(slug, c.parent_page, form.instance)
         Juango.add_error!(form, :slug, Juango.interpolate(gettext("The slug '%(page_slug)s' is already in use within the parent page."),
@@ -396,6 +458,8 @@ function (c::PageFormClean)(form)
     end
     ex !== nothing && ex < timezone_now() && Juango.add_error!(form, :expire_at, gettext("Expiry date/time must be in the future."))
     haskey(cd, :first_published_at) && cd[:first_published_at] === nothing && delete!(cd, :first_published_at)
+    # (the form class's clean, then the page type's page_form_clean; a ValidationError is a non-field error)
+    c.form_class.clean === nothing || c.form_class.clean(form)
     page_form_clean(c.model, something(c.form[], form))
     c.api_clean === nothing || c.api_clean(something(c.form[], form))
     nothing
@@ -530,6 +594,9 @@ function render_inline_child(io::IO, p::InlinePanel, cps::Vector{Panel}, label::
     print(io, "<div class=\"inline-panel-child-header\"><h3 class=\"inline-panel-child-heading\">", hesc(uppercasefirst(label)),
           "<span data-inline-panel-child-count></span></h3><div class=\"inline-panel-controls\">")
     if fs.can_order
+        # (a handle to drag the child to its place, Wagtail's data-inline-panel-child-drag; the buttons stay)
+        print(io, "<button type=\"button\" class=\"button button-small button-secondary\" data-inline-panel-child-drag title=\"",
+              hesc(gettext("Drag")), "\" aria-label=\"", hesc(gettext("Drag")), "\">⠿</button>")
         print(io, "<button type=\"button\" class=\"button button-small button-secondary\" data-inline-panel-child-move-up title=\"",
               hesc(gettext("Move up")), "\">↑</button>")
         print(io, "<button type=\"button\" class=\"button button-small button-secondary\" data-inline-panel-child-move-down title=\"",
@@ -586,3 +653,68 @@ function render_panel(p::PanelGroup, form; instance = nothing)
     end
     String(take!(io))
 end
+
+# --- checks (Wagtail's wagtail/admin/checks.py) ----------------------------------------------------------------------
+
+"""
+    check_panels_in_model(T, context = "model") -> Vector{CheckMessage}
+
+Wagtail's check of a model's panel definitions: a model that isn't a page and has no `edit_handler` method of its own
+shows no tabs, so its own `content_panels`, `promote_panels` or `settings_panels` method has no effect
+(wagtailadmin.W002: it should give `model_panels`). For a page type, the models of the InlinePanels in its tabs are
+checked so (`context` "InlinePanel model"); a snippet's with "snippets".
+"""
+function check_panels_in_model(@nospecialize(T), context::AbstractString = "model")
+    out = Juango.CheckMessage[]
+    if is_page_model(T)
+        h = edit_handler(T)
+        for tab in (h isa PanelGroup ? h.children : Panel[])
+            tab isa PanelGroup || continue
+            for ip in tab.children
+                ip isa InlinePanel || continue
+                r = findfirst(r -> r.name === ip.relation_name, child_relations(T))
+                r === nothing || append!(out, check_panels_in_model(child_relations(T)[r].model, "InlinePanel model"))
+            end
+        end
+        return out          # (pages have their tabs)
+    end
+    has_own_method(edit_handler, T) && return out          # (a model with an edit_handler: its tabs are its own)
+    for (f, name) in ((content_panels, "content_panels"), (promote_panels, "promote_panels"), (settings_panels, "settings_panels"))
+        has_own_method(f, T) || continue
+        cname = string(nameof(T))
+        short = titlecase(replace(name, "_panels" => ""))
+        hint = occursin("InlinePanel", context) ?
+            "Ensure that $cname uses `panels` instead of `$name`.\nThere are no tabs on non-Page model editing within InlinePanels." :
+            "Ensure that $cname uses `panels` instead of `$name` or set up an `edit_handler` if you want a tabbed editing interface.\n" *
+            "There are no default tabs on non-Page models so there will be no $short tab for the $name to render in."
+        push!(out, Juango.CheckMessage(:warning, "$cname.$name will have no effect on $context editing"; id = "wagtailadmin.W002", hint = hint))
+    end
+    out
+end
+
+"Wagtail's `inline_panel_model_panels_check` and the snippets' model checks (tag `panels`): wagtailadmin.W002, once each."
+function panel_check_messages()
+    out = Juango.CheckMessage[]
+    for T in page_models()
+        Juango.in_checked_apps(T) && append!(out, check_panels_in_model(T))
+    end
+    for T in SNIPPET_MODELS
+        Juango.in_checked_apps(T) && SNIPPET_VIEWSETS[T].edit_handler === nothing && append!(out, check_panels_in_model(T, "snippets"))
+    end
+    unique(m -> m.msg, out)
+end
+
+"Wagtail's `base_form_class_check` (tag `admin`): a page type's `base_form_class` must be an `AdminFormClass` (wagtailadmin.E001)."
+function base_form_class_check_messages()
+    out = Juango.CheckMessage[]
+    for T in page_models()
+        Juango.in_checked_apps(T) || continue
+        c = base_form_class(T)
+        c isa AdminFormClass && continue
+        push!(out, Juango.CheckMessage(:error, "$(nameof(T)).base_form_class does not extend WagtailAdminPageForm"; id = "wagtailadmin.E001",
+                                       hint = "Ensure that base_form_class(::Type{$(nameof(T))}) returns an AdminFormClass, not $(repr(c))"))
+    end
+    out
+end
+register_panel_checks!() = (Juango.register_check!(panel_check_messages; tags = [:panels]);
+                            Juango.register_check!(base_form_class_check_messages; tags = [:admin]))

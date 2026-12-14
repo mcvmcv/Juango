@@ -490,8 +490,8 @@ end
 """
     related_manager_hook(field) -> Union{Nothing,Function}
 
-A package's own related manager for a relation: a `ForeignKey` (for its reverse side) or a `ManyToManyField` (for
-its forward side) whose form options hold `:related_manager => f` (set on the field after it's made:
+A package's own related manager for a relation: a `ForeignKey` (for its reverse side), a `ManyToManyField` (for
+its forward side) or a `GenericRelation` (given `nothing` for an unsaved object's queryset) whose form options hold `:related_manager => f` (set on the field after it's made:
 `fld.form = Dict{Symbol,Any}(:related_manager => f)`) makes `obj.<accessor>` return `f(obj, accessor, queryset)`
 instead of the queryset. JuangoCMS's `ParentalKey` uses it for related objects kept in memory until the
 parent is saved (django-modelcluster's deferring managers).
@@ -515,6 +515,8 @@ Base.@nospecializeinfer function related_assign_hook(@nospecialize(T::Type), s::
         (rn === s && !rf.one_to_one) || continue
         return rf.form === nothing ? nothing : get(rf.form, :related_manager_set, nothing)
     end
+    g = find_generic(generic_relations(T), s)
+    g === nothing || return g.form === nothing ? nothing : get(g.form, :related_manager_set, nothing)
     nothing
 end
 
@@ -832,8 +834,12 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     end
     g = find_generic(generic_relations(T), s)
     if g !== nothing
+        h = related_manager_hook(g)          # (a package's manager: JuangoCMS's ClusterTaggableManager)
+        # (an unsaved object's: no queryset, the package's manager doesn't query for it)
+        h === nothing || data[:id] !== nothing || return h(m, s, nothing)
         qs = with_fetch_mode(generic_queryset(m, g), m)
-        return pre isa PrefetchedList ? chain(qs; cache = pre.items, owner = qs.owner) : qs
+        qs = pre isa PrefetchedList ? chain(qs; cache = pre.items, owner = qs.owner) : qs
+        return h === nothing ? qs : h(m, s, qs)
     end
     mm = find_m2m(T, string(s))
     if mm !== nothing

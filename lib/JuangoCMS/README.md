@@ -179,8 +179,27 @@ JuangoCMS.content_panels(::Type{BandPage}) = [TitleFieldPanel(:title),
 JuangoCMS.model_panels(::Type{BandMember}) = [:name, :instrument, InlinePanel(:albums)]   # a child's own panels
 ```
 
-A page type with InlinePanels has a `ClusterForm` (`page_form(T)`): add, delete and reorder children in the form; a
-draft may leave their fields empty, and have fewer than `min_num`.
+A page type with InlinePanels has a `ClusterForm` (`page_form(T)`): add, delete and reorder children in the form (with
+the up and down buttons, or by dragging a child's handle); a draft may leave their fields empty, and have fewer than
+`min_num`. A child model may have its own primary key (`custom_id = AutoField(primary_key = true)`).
+
+Tags kept with a cluster (modelcluster's `ClusterTaggableManager`) work on pages and on child objects:
+
+```julia
+@model struct BandMember <: Orderable
+    band = ParentalKey(Band; related_name = :members)
+    name = CharField(max_length = 255)
+    tags = ClusterTaggableManager(blank = true)
+end
+JuangoCMS.model_panels(::Type{BandMember}) = [:name, :tags]   # a TagField in the editor ("drums, \"lead vocals\"")
+m = BandMember(; name = "Ringo", tags = ["drums"])
+add!(m.tags, "vocals"); remove!(m.tags, "drums"); set!(m.tags, ["drums"]); clear!(m.tags)   # in memory
+count(m.tags), tag_names(m.tags)                              # m.tags: a ClusterTagManager over TaggitTags
+```
+
+The tags are written when the object is saved (a page's children when the page is), are part of revisions (a list of names
+under the field's name) and copies, and filter as a TaggableManager's (`tags__tag__name`). A `ClusterForm` with the field
+in its `fields` has a TagField for it (a plain `TaggableManager` too, set when the object is saved).
 
 ## Drafts, revisions and publishing
 
@@ -1075,6 +1094,22 @@ ForeignKey's page type; `PageChooserPanel(:page, "blog.BlogPage"; can_choose_roo
 image model the image chooser (`AdminImageChooser`), as documents and snippets get theirs. Saving a draft doesn't require the
 fields that can be left empty in the database for now (text, and fields with `null = true`), nor the blocks in a
 StreamField; publishing requires everything.
+
+A page type's own form class (Wagtail's `base_form_class`) is a method of `base_form_class` giving an `AdminFormClass`: its
+`clean(form)` (a `ValidationError` is a non-field error), `clean_fields` (`name => (form, value) -> value`), `extra_fields`
+(fields that aren't the model's, which a `FieldPanel` can show; not saved) and `widgets`. The create and edit views use it
+(snippets and settings edited with panels too):
+
+```julia
+JuangoCMS.base_form_class(::Type{EventPage}) = AdminFormClass(; clean = function (form)
+    a, b = get(form.cleaned_data, :date_from, nothing), get(form.cleaned_data, :date_to, nothing)
+    a !== nothing && b !== nothing && a > b && throw(ValidationError("The end date must be after the start date"))
+end)
+```
+
+`manage.jl check` has Wagtail's panel checks: `wagtailadmin.W002` for a model in a page's InlinePanel (or a snippet) with
+its own `content_panels`, `promote_panels` or `settings_panels` method, which have no effect there (give it `model_panels`,
+or an `edit_handler`), and `wagtailadmin.E001` for a `base_form_class` that isn't an `AdminFormClass`.
 
 Wagtail's hooks are there: `register_hook!("before_edit_page") do req, page ... end` (or `with_hook` in tests). A hook
 that returns a response replaces the view's. The hooks are `before_`/`after_` + `create_page`, `edit_page`,

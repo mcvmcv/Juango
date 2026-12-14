@@ -231,6 +231,25 @@ end
 
 # --- making the forms --------------------------------------------------------------------------------------------
 
+# The TaggableManagers named in a ClusterForm's `fields` (taggit's TaggableManager.formfield): each a `TagField`, given
+# to the ModelForm as an extra field where `fields` names it (its widget from `widgets`). Returns the managers.
+function cluster_tag_fields!(opts::Dict{Symbol,Any}, @nospecialize(T))
+    names = get(opts, :fields, nothing)
+    Juango.all_fields_option(names) && return Juango.Field[]
+    gs = Juango.Field[g for g in taggable_managers(T) if any(n -> Symbol(n) === g.name, names)]
+    isempty(gs) && return gs
+    extras = Pair{Symbol,Any}[Symbol(k) => v for (k, v) in something(get(opts, :extra_fields, nothing), Pair{Symbol,Any}[])]
+    widgets = get(opts, :widgets, nothing)
+    for g in gs
+        any(p -> p.first === g.name, extras) && continue
+        tf = taggable_form_field(g)
+        widgets isa AbstractDict && (w = get(widgets, g.name, nothing); w === nothing || (tf.widget = w))
+        push!(extras, g.name => tf)
+    end
+    opts[:extra_fields] = extras
+    gs
+end
+
 function (c::ClusterFormClass)(data = nothing; files = nothing, instance = nothing, prefix = "", initial = Dict{Symbol,Any}(), kw...)
     T = c.model
     T === nothing && throw(ArgumentError("$(c.name) has no model: give it one with clusterform_factory(Model; form = $(c.name))"))
@@ -239,7 +258,12 @@ function (c::ClusterFormClass)(data = nothing; files = nothing, instance = nothi
     for (k, v) in kw
         opts[k] = v
     end
+    tagfs = cluster_tag_fields!(opts, T)
     f = Juango.ModelForm(T; data = data, files = files, instance = inst, prefix = prefix, initial = initial, opts...)
+    # (a TaggableManager's tags: those in memory for a ClusterTaggableManager, cluster/tags.jl)
+    for g in tagfs
+        haskey(initial, g.name) || (f.initial[g.name] = taggable_initial(inst, g))
+    end
     # a ParentalManyToManyField's objects in memory (the ModelForm reads a saved object's only)
     for g in child_m2m_relations(T)
         any(x -> x.name === g.name, f.fields) || continue
@@ -408,6 +432,11 @@ function cluster_save_standard_m2m!(cf::ClusterForm)
         any(x -> x.name === g.name, cf.form.fields) && haskey(cf.form.cleaned_data, g.name) || continue
         set!(getproperty(obj, g.name), cluster_m2m_value(g, cf.form.cleaned_data[g.name]))
     end
+    for g in taggable_managers(T)                         # (a plain TaggableManager's tags, as taggit's save_form_data)
+        is_cluster_tags(g) && continue
+        any(x -> x.name === g.name, cf.form.fields) && haskey(cf.form.cleaned_data, g.name) || continue
+        Juango.set_tags!(obj, cf.form.cleaned_data[g.name])
+    end
     cf.m2m_pending = false
     obj
 end
@@ -426,6 +455,10 @@ function Juango.save!(cf::ClusterForm; commit::Bool = true)
     for g in child_m2m_relations(typeof(inst))
         any(x -> x.name === g.name, cf.form.fields) && haskey(cf.form.cleaned_data, g.name) || continue
         set!(getproperty(inst, g.name)::DeferringRelatedManager, cluster_m2m_value(g, cf.form.cleaned_data[g.name]))
+    end
+    for g in cluster_tag_relations(typeof(inst))          # (a ClusterTaggableManager's tags: in memory)
+        any(x -> x.name === g.name, cf.form.fields) && haskey(cf.form.cleaned_data, g.name) || continue
+        set!(getproperty(inst, g.name)::ClusterTagManager, cf.form.cleaned_data[g.name])
     end
     for cfs in values(cf.formsets)
         cfs.instance = inst

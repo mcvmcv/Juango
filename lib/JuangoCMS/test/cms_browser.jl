@@ -1,5 +1,6 @@
 # The CMS editor's script in a browser (blocks added, moved and deleted, rich text, nested streams, tabs, the image
-# and document choosers, a snippet chooser) and the editing sessions' script (browser/sessions.mjs): headless
+# and document choosers, a snippet chooser, an InlinePanel's children added, moved, dragged and deleted) and the editing
+# sessions' script (browser/sessions.mjs): headless
 # Chromium driven over the DevTools protocol by browser/editor.mjs. Opt-in (it needs chromium and node): JUANGO_BROWSER_TESTS=1.
 # julia --project=test lib/JuangoCMS/test/cms_browser.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -81,9 +82,12 @@ end
             @test get(r, "inline_moved", false) === true && get(r, "inline_deleted", false) === true && get(r, "inline_max", false) === true
             @test get(r, "inline_saved", false) === true && get(r, "inline_reshown", false) === true
             ipage = get(objects(CmsBrowserTests.BrowserInlinePage); title = "Inline page")
-            items = collect(ipage.items)
-            @test [i.caption for i in items] == ["B", "A"] && [i.sort_order for i in items] == [0, 1]
-            @test items[1].body == "<p>Bee <b>body</b></p>"
+            # then A dragged above B (the drag handle, #418) and saved again (the page isn't live: its rows too)
+            @test get(r, "inline_dragged", false) === true && get(r, "inline_resaved", false) === true
+            for items in (collect(ipage.items), collect(latest_revision_as_object(ipage).items))
+                @test [i.caption for i in items] == ["A", "B"] && [i.sort_order for i in items] == [0, 1]
+                @test items[2].body == "<p>Bee <b>body</b></p>"
+            end
         finally
             close(server)
         end

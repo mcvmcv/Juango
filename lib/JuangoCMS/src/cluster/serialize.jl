@@ -60,7 +60,24 @@ function serializable_data(@nospecialize(obj::Model))
         cluster_serialized(f) || continue
         d[string(f.name)] = Any[c.pk for c in getproperty(obj, f.name)]
     end
+    cluster_tags_data!(d, obj)
     d
+end
+"A ClusterTaggableManager's tags in data: a list of their names (those in memory, else the saved ones), sorted."
+function cluster_tags_data!(d::AbstractDict, @nospecialize(obj::Model))
+    for g in cluster_tag_relations(typeof(obj))
+        d[string(g.name)] = sort!(String[t.name for t in getproperty(obj, g.name)::ClusterTagManager])
+    end
+    d
+end
+"The tags data names, held in memory on `obj` (for a relation the data has)."
+function cluster_tags_from_data!(@nospecialize(obj::Model), data::AbstractDict)
+    for g in cluster_tag_relations(typeof(obj))
+        names = get(data, string(g.name), nothing)
+        names isa AbstractVector || continue
+        set!(getproperty(obj, g.name)::ClusterTagManager, String[string(n) for n in names])
+    end
+    obj
 end
 "`to_cluster_json(obj)`: `serializable_data(obj)` as JSON text (modelcluster's `to_json`)."
 to_cluster_json(@nospecialize(obj::Model)) = Juango.JSON.json(serializable_data(obj))
@@ -96,6 +113,8 @@ function model_from_serializable_data(@nospecialize(T::Type), data::AbstractDict
         s = Symbol(k)
         f = cluster_find_field(T, s)
         if f === nothing
+            # (a ClusterTaggableManager's names: set once the object is made)
+            any(g -> g.name === s, cluster_tag_relations(T)) && v isa AbstractVector && (push!(m2m, s => String[string(n) for n in v]); continue)
             r = Juango.find_m2m(T, string(k))
             if r !== nothing && r[3]
                 R = Juango.related_model(r[2])
@@ -204,7 +223,8 @@ end
 """
     copy_all_child_relations(source, target; exclude = [], commit = false, append = false) -> Dict
 
-`copy_child_relation` for every child relation of `source` but those named in `exclude`; the maps merged.
+`copy_child_relation` for every child relation of `source` but those named in `exclude`; the maps merged. Its
+ClusterTaggableManagers' tags are copied too.
 """
 function copy_all_child_relations(@nospecialize(source::Model), @nospecialize(target::Model); exclude = Symbol[], commit::Bool = false, append::Bool = false)
     ex = Set{Symbol}(Symbol(x) for x in something(exclude, Symbol[]))
@@ -212,6 +232,14 @@ function copy_all_child_relations(@nospecialize(source::Model), @nospecialize(ta
     for rel in child_relations(typeof(source))
         rel.name in ex && continue
         merge!(map, copy_child_relation(source, rel, target; commit = commit, append = append))
+    end
+    # (its ClusterTaggableManagers' tags: in Wagtail's a ClusterTaggableManager's tagged items are a child relation)
+    for g in cluster_tag_relations(typeof(source))
+        g.name in ex && continue
+        tm = getproperty(target, g.name)::ClusterTagManager
+        tags = collect(Any, getproperty(source, g.name)::ClusterTagManager)
+        append ? add!(tm, tags...) : set!(tm, tags)
+        commit && commit!(tm)
     end
     map
 end

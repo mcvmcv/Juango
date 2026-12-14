@@ -136,6 +136,40 @@
     }
     inlineUpdate(panel);
   });
+  /* dragging a child by its handle to another place (pointer events: a mouse, a pen or a finger), as Wagtail's drag
+     handle: the child goes before the first other child whose middle is below the pointer, else last */
+  var inlineDrag = null;
+  document.addEventListener("pointerdown", function (e) {
+    var h = e.target.closest && e.target.closest("[data-inline-panel-child-drag]");
+    if (!h || e.button !== 0) return;
+    var c = h.closest("[data-inline-panel-child]");
+    e.preventDefault();
+    inlineDrag = { child: c, panel: c.closest("[data-inline-panel]") };
+    c.classList.add("inline-panel-child-dragging");
+    try { h.setPointerCapture(e.pointerId); } catch (err) { /* (a synthetic event) */ }
+  });
+  document.addEventListener("pointermove", function (e) {
+    if (!inlineDrag) return;
+    e.preventDefault();
+    var c = inlineDrag.child, others = liveChildren(inlineDrag.panel).filter(function (k) { return k !== c; });
+    if (!others.length) return;
+    var target = null;
+    for (var i = 0; i < others.length && !target; i++) {
+      var r = others[i].getBoundingClientRect();
+      if (e.clientY < r.top + r.height / 2) target = others[i];
+    }
+    var box = c.parentNode;
+    if (target) { if (c.nextElementSibling !== target) box.insertBefore(c, target); }
+    else { var last = others[others.length - 1]; if (last.nextElementSibling !== c) box.insertBefore(c, last.nextElementSibling); }
+  });
+  function inlineDragEnd() {
+    if (!inlineDrag) return;
+    inlineDrag.child.classList.remove("inline-panel-child-dragging");
+    inlineUpdate(inlineDrag.panel);
+    inlineDrag = null;
+  }
+  document.addEventListener("pointerup", inlineDragEnd);
+  document.addEventListener("pointercancel", inlineDragEnd);
 
   /* --- rich text --- */
   function sync(ed) { ed.querySelector(".rt-source").value = ed.querySelector(".rt-content").innerHTML; }

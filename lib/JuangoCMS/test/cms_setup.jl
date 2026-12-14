@@ -46,6 +46,11 @@ Base.show(io::IO, c::EventCategory) = print(io, c.name)
     Meta(app_label = "cmstests", table = "cmstests_eventpage", template = "tests/event_page.html",
          password_required_template = "tests/event_page_password_required.html")
 end
+# (Wagtail's EventPageForm, its base_form_class: the event must start before it ends, a non-field error)
+JuangoCMS.base_form_class(::Type{EventPage}) = AdminFormClass(; name = "EventPageForm", clean = function (form)
+    a, b = get(form.cleaned_data, :date_from, nothing), get(form.cleaned_data, :date_to, nothing)
+    a !== nothing && b !== nothing && a > b && throw(ValidationError("The end date must be after the start date"))
+end)
 # (Wagtail's LinkFields and CarouselItem; link_document isn't in the panels)
 @model struct EventPageCarouselItem <: Orderable
     page = ParentalKey(EventPage; related_name = :carousel_items, on_delete = :CASCADE)
