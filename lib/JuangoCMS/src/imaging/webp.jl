@@ -799,13 +799,13 @@ function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, a
 end
 
 """
-    save_as_webp(img; quality=80, lossless=false) -> Vector{UInt8}
+    save_as_webp(img; quality=80, lossless=false, alpha_quality=100) -> Vector{UInt8}
 
-Encode as WebP: lossy (VP8, with `quality` from 0 to 100, and an ALPH chunk for transparency; vp8_encode.jl), or
-lossless (VP8L) with `lossless = true`, as Willow's `save_as_webp`.
+Encode as WebP: lossy (VP8, with `quality` from 0 to 100, and an ALPH chunk for transparency, lossless unless
+`alpha_quality` is under 100; vp8_encode.jl), or lossless (VP8L) with `lossless = true`, as Willow's `save_as_webp`.
 """
-save_as_webp(r::Raster; quality::Integer = 80, lossless::Bool = false) =
-    lossless ? save_as_webp_lossless(r) : save_as_webp_lossy(r; quality)
+save_as_webp(r::Raster; quality::Integer = 80, lossless::Bool = false, alpha_quality::Integer = 100) =
+    lossless ? save_as_webp_lossless(r) : save_as_webp_lossy(r; quality, alpha_quality)
 
 "A lossless WebP (VP8L) of the image."
 function save_as_webp_lossless(r::Raster)

@@ -143,6 +143,17 @@ const OTHER_RUN_TESTS = [
     wa = IMG.save_as_webp(ga)
     @test String(wa[13:16]) == "VP8X" && occursin("ALPH", String(copy(wa)))
     @test IMG.open_image(wa).data[4:4:end] == ga.data[4:4:end]
+    # #444: the alpha's prediction filter (here horizontal or gradient: the alpha rises along each row), and with
+    # alpha_quality under 100 its levels reduced (the preprocessing flag), the lowest and highest kept; not when the
+    # exact alpha is no bigger (the smooth ramp)
+    lw_alph(b) = (c = first(r for (tag, r) in IMG.webp_chunks(b) if tag == "ALPH"); b[c])
+    @test (lw_alph(wa)[1] >> 2) & 0x03 in (1, 3) && lw_alph(wa)[1] & 0x03 == 1
+    @test lw_alph(IMG.save_as_webp(ga; alpha_quality = 20)) == lw_alph(wa)
+    lw_na = IMG.Raster(64, 48, 4, UInt8[c == 4 ? UInt8(hash((x, y)) % 256) : grad.data[3(64y + x)+c] for y in 0:47 for x in 0:63 for c in 1:4])
+    lw_aq = IMG.save_as_webp(lw_na; alpha_quality = 20)
+    lw_av = IMG.open_image(lw_aq).data[4:4:end]
+    @test (lw_alph(lw_aq)[1] >> 4) & 0x03 == 1 && length(unique(lw_av)) <= 6 && maximum(abs.(Int.(lw_av) .- Int.(lw_na.data[4:4:end]))) <= 32
+    @test extrema(lw_av) == extrema(lw_na.data[4:4:end]) && length(lw_alph(lw_aq)) < length(lw_alph(IMG.save_as_webp(lw_na))) ÷ 2
     @test IMG.open_image(IMG.save_as_webp(IMG.Raster(17, 9, (200, 10, 10, 255)); quality = 90)).data[1:3] |> d -> all(abs.(Int.(d) .- [200, 10, 10]) .<= 4)
     # #440: a busy half and a flat half: two segments (the header's segmentation flag), close to the original
     # (PSNR), and the rate-distortion choices (lambda > 0) make it smaller than coding for the least error alone

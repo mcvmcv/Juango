@@ -325,11 +325,12 @@ end
 # --- the encoder ----------------------------------------------------------------------------------------------------
 
 """
-    save_as_webp_lossy(img; quality=80) -> Vector{UInt8}
+    save_as_webp_lossy(img; quality=80, alpha_quality=100) -> Vector{UInt8}
 
-A lossy WebP: VP8 for the colours, and for an image with transparency an ALPH chunk (lossless) in an extended file.
+A lossy WebP: VP8 for the colours, and for an image with transparency an ALPH chunk in an extended file: lossless,
+or with `alpha_quality` under 100 its levels reduced first (libwebp's and Pillow's `alpha_quality`).
 """
-function save_as_webp_lossy(r::Raster; quality::Real = 80)
+function save_as_webp_lossy(r::Raster; quality::Real = 80, alpha_quality::Integer = 100)
     (r.width <= 16383 && r.height <= 16383) || throw(ArgumentError("lossy WebP images are at most 16383×16383"))
     alpha = has_alpha(r) && any(i -> r.data[i] != 0xff, r.channels:r.channels:length(r.data))
     rgb = convert_channels(r, 3)
@@ -338,21 +339,142 @@ function save_as_webp_lossy(r::Raster; quality::Real = 80)
     chunk(tag, data) = (write(io, tag, htol(UInt32(length(data))), data); isodd(length(data)) && write(io, 0x00))
     if alpha
         chunk(b"VP8X", vp8x_payload(r.width, r.height; alpha = true))
-        chunk(b"ALPH", webp_alph_payload(r))
+        chunk(b"ALPH", webp_alph_payload(r; quality = alpha_quality))
     end
     chunk(b"VP8 ", vp8)
     body = take!(io)
     vcat(b"RIFF", reinterpret(UInt8, [htol(UInt32(4 + length(body)))]), b"WEBP", body)
 end
 
-"An ALPH chunk's payload for the image's alpha: losslessly compressed, as a VP8L image's green (no filter)."
-function webp_alph_payload(r::Raster)
+"""
+An ALPH chunk's payload for the image's alpha: as a VP8L image's green, after whichever of WebP's prediction filters
+(none, horizontal, vertical, gradient) comes out smallest, as libwebp's best alpha filtering. With `quality` under 100
+the alpha's levels are first reduced to `2 + quality ÷ 5` (up to 70) or `16 + 8 (quality - 70)`, as libwebp's
+alpha_quality (the preprocessing flag set), unless the exact alpha comes out no bigger (a smooth one can: its levels
+reduced, it filters less well).
+"""
+function webp_alph_payload(r::Raster; quality::Integer = 100)
+    W, H = r.width, r.height
     a = r.data[r.channels:r.channels:end]
-    g = Raster(r.width, r.height, 3, vcat((UInt8[0x00, x, 0x00] for x in a)...))
-    ll = save_as_webp_lossless(g)
-    # the VP8L bitstream, less its 5-byte header
-    payload = ll[21+5:20+Int(ltoh(reinterpret(UInt32, ll[17:20])[1]))]
-    vcat(UInt8[0x01], payload)                            # (lossless, no filter, no preprocessing)
+    if quality < 100
+        levels = quality <= 70 ? 2 + max(quality, 0) ÷ 5 : 16 + (quality - 70) * 8
+        q = webp_quantize_levels(a, levels)
+        if q !== a
+            exact = webp_alph_coded(a, W, H, 0)
+            reduced = webp_alph_coded(q, W, H, 1)
+            return length(reduced) < length(exact) ? reduced : exact
+        end
+    end
+    webp_alph_coded(a, W, H, 0)
+end
+function webp_alph_coded(a::Vector{UInt8}, W::Int, H::Int, pre::Int)
+    best = UInt8[]; best_f = 0
+    for f in 0:3
+        res = f == 0 ? a : webp_alpha_filter(a, W, H, f)
+        b = vp8le_encode([0xff000000 | (UInt32(v) << 8) for v in res], W, H; header = false)
+        (isempty(best) || length(b) < length(best)) && (best = b; best_f = f)
+    end
+    vcat(UInt8[(pre << 4) | (best_f << 2) | 0x01], best)  # (VP8L-compressed)
+end
+
+"An alpha plane's residuals after WebP's prediction filter `f` (1 horizontal, 2 vertical, 3 gradient), as decode_alph undoes it."
+function webp_alpha_filter(a::Vector{UInt8}, W::Int, H::Int, f::Int)
+    out = similar(a)
+    @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+        i = y * W + x + 1
+        pred = if y == 0
+            x == 0 ? 0 : Int(a[i-1])
+        elseif x == 0
+            Int(a[i-W])
+        elseif f == 1
+            Int(a[i-1])
+        elseif f == 2
+            Int(a[i-W])
+        else
+            clamp(Int(a[i-1]) + Int(a[i-W]) - Int(a[i-W-1]), 0, 255)
+        end
+        out[i] = UInt8((Int(a[i]) - pred) & 0xff)
+    end
+    out
+end
+
+"""
+The values reduced to at most `levels` of them, as libwebp's QuantizeLevels: the lowest and highest kept, the levels
+between them moved to the mean of the values nearest each (a few rounds), each value then the nearest level. The same
+vector when it has no more than `levels` values already.
+"""
+function webp_quantize_levels(a::Vector{UInt8}, levels::Int)
+    hist = zeros(Int, 256)
+    for v in a
+        hist[v+1] += 1
+    end
+    count(>(0), hist) <= levels && return a
+    lo = findfirst(>(0), hist) - 1; hi = findlast(>(0), hist) - 1
+    centres = [lo + (hi - lo) * k / (levels - 1) for k in 0:(levels - 1)]
+    nearest(v) = (k = searchsortedfirst(centres, v); k > levels ? levels : k == 1 ? 1 : (v - centres[k-1] <= centres[k] - v ? k - 1 : k))
+    sums = zeros(levels); counts = zeros(Int, levels)
+    for _ in 1:6
+        fill!(sums, 0.0); fill!(counts, 0)
+        for v in lo:hi
+            hist[v+1] == 0 && continue
+            k = nearest(v)
+            sums[k] += v * hist[v+1]; counts[k] += hist[v+1]
+        end
+        for k in 2:(levels - 1)
+            counts[k] > 0 && (centres[k] = sums[k] / counts[k])
+        end
+        sort!(centres)
+    end
+    map = [UInt8(clamp(round(Int, centres[nearest(v)]), 0, 255)) for v in 0:255]
+    UInt8[map[v+1] for v in a]
+end
+
+"""
+The squared error, against the source, of the reconstruction filtered with each segment's level as the decoder filters
+it (the normal filter, sharpness 0, macroblock by macroblock): for choosing the filter strength.
+"""
+function vp8_filter_sse(RY::Vector{UInt8}, RU::Vector{UInt8}, RV::Vector{UInt8}, Ysrc::Vector{UInt8}, Usrc::Vector{UInt8},
+                        Vsrc::Vector{UInt8}, levels::Vector{Int}, seg::Vector{Int}, i4::BitVector, skips::BitVector,
+                        mb_w::Int, mb_h::Int, W::Int, H::Int)
+    ys = 16mb_w; cs = 8mb_w
+    Y = copy(RY); U = copy(RU); V = copy(RV)
+    for mb_y in 0:(mb_h - 1), mb_x in 0:(mb_w - 1)
+        m = mb_y * mb_w + mb_x + 1
+        lv = levels[seg[m]+1]
+        lv == 0 && continue
+        il = max(lv, 1); limit = 2lv + il; hevt = lv >= 40 ? 2 : lv >= 15 ? 1 : 0
+        inner = i4[m] || !skips[m]
+        yo = 16mb_y * ys + 16mb_x + 1; uo = 8mb_y * cs + 8mb_x + 1
+        if mb_x > 0
+            filter_loop!(Y, yo, 1, ys, 16, limit + 4, il, hevt, true)
+            filter_loop!(U, uo, 1, cs, 8, limit + 4, il, hevt, true)
+            filter_loop!(V, uo, 1, cs, 8, limit + 4, il, hevt, true)
+        end
+        if inner
+            for k in 1:3; filter_loop!(Y, yo + 4k, 1, ys, 16, limit, il, hevt, false); end
+            filter_loop!(U, uo + 4, 1, cs, 8, limit, il, hevt, false)
+            filter_loop!(V, uo + 4, 1, cs, 8, limit, il, hevt, false)
+        end
+        if mb_y > 0
+            filter_loop!(Y, yo, ys, 1, 16, limit + 4, il, hevt, true)
+            filter_loop!(U, uo, cs, 1, 8, limit + 4, il, hevt, true)
+            filter_loop!(V, uo, cs, 1, 8, limit + 4, il, hevt, true)
+        end
+        if inner
+            for k in 1:3; filter_loop!(Y, yo + 4k * ys, ys, 1, 16, limit, il, hevt, false); end
+            filter_loop!(U, uo + 4cs, cs, 1, 8, limit, il, hevt, false)
+            filter_loop!(V, uo + 4cs, cs, 1, 8, limit, il, hevt, false)
+        end
+    end
+    e = 0
+    @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+        e += (Int(Y[y*ys+x+1]) - Int(Ysrc[y*ys+x+1]))^2
+    end
+    @inbounds for y in 0:(cld(H, 2) - 1), x in 0:(cld(W, 2) - 1)
+        i = y * cs + x + 1
+        e += (Int(U[i]) - Int(Usrc[i]))^2 + (Int(V[i]) - Int(Vsrc[i]))^2
+    end
+    e
 end
 
 "A VP8X chunk's payload: the flags (alpha, animation) and the canvas size."
@@ -683,6 +805,15 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
     nskip = count(skips)
     skip_p = clamp(round(Int, 255 * (nmb - nskip) / nmb), 1, 254)
     filter_level(q) = q <= 2 ? 0 : min(63, q ÷ 3 + 2)
+    # the filter strength: each segment's level from its quantizer, scaled by whichever factor leaves the filtered
+    # picture closest to the source (#444, a cheap form of libwebp's filter-strength search)
+    base_lf = [filter_level(q) for q in segq]
+    seg_lf = base_lf; best_sse = typemax(Int)
+    for scale in (1.0, 0.0, 0.5, 0.75, 1.25, 1.5, 2.0)
+        lv = [clamp(round(Int, scale * b), 0, 63) for b in base_lf]
+        e = vp8_filter_sse(RY, RU, RV, Ysrc, Usrc, Vsrc, lv, seg, i4, skips, mb_w, mb_h, W, H)
+        e < best_sse && (best_sse = e; seg_lf = lv)
+    end
     e0 = BoolEncoder()
     vp8_put_literal!(e0, 0, 1); vp8_put_literal!(e0, 0, 1)        # colour space, clamping
     segp = (255, 255, 255)
@@ -698,7 +829,7 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
             vp8_put_literal!(e0, 1, 1); vp8_put_literal!(e0, q, 7); vp8_put_literal!(e0, 0, 1)
         end
         for s in 1:4                                               # the filter levels
-            l = s <= nseg ? filter_level(segq[s]) : 0
+            l = s <= nseg ? seg_lf[s] : 0
             vp8_put_literal!(e0, 1, 1); vp8_put_literal!(e0, l, 6); vp8_put_literal!(e0, 0, 1)
         end
         for k in 1:3                                               # the map's probabilities
@@ -711,7 +842,7 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
     else
         vp8_put_literal!(e0, 0, 1)                                 # no segmentation
     end
-    lf = maximum(filter_level, segq)
+    lf = maximum(seg_lf)
     vp8_put_literal!(e0, 0, 1); vp8_put_literal!(e0, lf, 6); vp8_put_literal!(e0, 0, 3)   # normal filter, its level, sharpness
     vp8_put_literal!(e0, 0, 1)                                     # no filter deltas
     vp8_put_literal!(e0, 0, 2)                                     # one token partition

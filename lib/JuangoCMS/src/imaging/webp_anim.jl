@@ -125,14 +125,15 @@ function webp_subframe(prev::Vector{UInt8}, cur::Vector{UInt8}, W::Int, rect, bl
 end
 
 """
-    save_as_webp_animated(frames, durations; loop = 0, quality = 80, lossless = false) -> Vector{UInt8}
+    save_as_webp_animated(frames, durations; loop = 0, quality = 80, lossless = false, alpha_quality = 100) -> Vector{UInt8}
 
 An animated WebP of the frames (the first one's size), each shown for its duration in milliseconds; `loop` is the loop
-count (0: forever). Each frame is lossy with `quality` (its transparency in an ALPH chunk), or lossless, and only the
-rectangle that changed since the frame before, blended over it when that's smaller.
+count (0: forever). Each frame is lossy with `quality` (its transparency in an ALPH chunk, with `alpha_quality`
+except in a blended frame, whose alpha must be exact), or lossless, and only the rectangle that changed since the
+frame before, blended over it when that's smaller.
 """
 function save_as_webp_animated(frames::Vector{Raster}, durations::Vector{Int}; loop::Integer = 0, quality::Real = 80,
-                               lossless::Bool = false)
+                               lossless::Bool = false, alpha_quality::Integer = 100)
     isempty(frames) && throw(ArgumentError("an animated WebP needs a frame"))
     W, H = frames[1].width, frames[1].height
     (W <= 16383 && H <= 16383) || throw(ArgumentError("animated WebP images are at most 16383×16383"))
@@ -155,7 +156,7 @@ function save_as_webp_animated(frames::Vector{Raster}, durations::Vector{Int}; l
             if lossless
                 write(fio, save_as_webp_lossless(sub)[13:end])     # (its VP8L chunk)
             else
-                alpha && chunk(fio, b"ALPH", webp_alph_payload(sub))
+                alpha && chunk(fio, b"ALPH", webp_alph_payload(sub; quality = blend ? 100 : alpha_quality))
                 chunk(fio, b"VP8 ", encode_vp8(convert_channels(sub, 3), quality))
             end
             b = take!(fio)
