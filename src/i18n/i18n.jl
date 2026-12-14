@@ -631,7 +631,7 @@ const LOCALE_DATE_INPUT = merge(DJANGO_DATE_INPUT, Dict(
     "pl" => ["%d.%m.%Y", "%d.%m.%y", "%y-%m-%d"],
     "sv" => ["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"],
     "pt-br" => ["%d/%m/%Y", "%d/%m/%y"],
-    # (Django's zh_Hans also lists "%Y年%n月%j日", whose %n and %j strptime can't read it with)
+    # (%n and %j in Django's zh_Hans and zh_Hant: see STRFTIME_CODES)
     "zh" => ["%Y/%m/%d", "%Y-%m-%d", "%Y年%n月%j日"],
 ))
 # a language's DATETIME_INPUT_FORMATS (Django's lists: the date formats with "%H:%M:%S", "%H:%M:%S.%f" and "%H:%M")
@@ -682,8 +682,12 @@ function input_formats(kind::Symbol; parsing::Bool = true)
     union(iso, dates, ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S.%f"])
 end
 
+# Django's zh_Hans and zh_Hant input formats have "%Y年%n月%j日" ('2016年9月5日'), with its date format letters n and j
+# (the month and day without a leading zero). Python's strptime has no %n (and its %j is the day of the year), so
+# Django skips that format and refuses '2016年9月5日'; Juango reads it as the format's comment means, as %m and %d
+# (which take one digit or two). (#449)
 const STRFTIME_CODES = Dict('Y' => "yyyy", 'm' => "mm", 'd' => "dd", 'y' => "yy", 'H' => "HH", 'M' => "MM", 'S' => "SS",
-                            'f' => "s", 'b' => "u", 'B' => "U", 'I' => "I", 'p' => "p")
+                            'f' => "s", 'b' => "u", 'B' => "U", 'I' => "I", 'p' => "p", 'n' => "mm", 'j' => "dd")
 const STRFTIME_CACHE = Dict{String,Union{Nothing,DateFormat}}()
 const STRFTIME_LOCK = ReentrantLock()          # (requests parse dates in parallel: #368)
 
@@ -1250,16 +1254,21 @@ const LANG_INFO = merge(DJANGO_LANG_INFO, Dict(
     "ur" => ("Urdu", "اردو", true), "vi" => ("Vietnamese", "Tiếng Việt", false),
     "zh-hans" => ("Simplified Chinese", "简体中文", false), "zh-hant" => ("Traditional Chinese", "繁體中文", false),
 ))
+"Django's LANG_INFO entries that only have a `fallback` (the Chinese variants): `get_language_info` gives the fallback's info."
+const LANG_INFO_FALLBACKS = Dict("zh-cn" => ["zh-hans"], "zh-hk" => ["zh-hant"], "zh-mo" => ["zh-hant"], "zh-my" => ["zh-hans"],
+                                 "zh-sg" => ["zh-hans"], "zh-tw" => ["zh-hant"])
 
 """
     get_language_info(code) -> NamedTuple
 
 Django's: `(code, name, name_local, name_translated, bidi)` for a language code (`"pt-br"`,
-`"de"`), falling back from a regional code to its base language. `name_translated` is the name in
-the active language when a translation has it. Unknown codes throw `KeyError`.
+`"de"`), falling back from a regional code to its base language, and from Django's aliases (`"zh-cn"`, `"zh-tw"`, ...)
+to the language they name (`"zh-hans"`, `"zh-hant"`). `name_translated` is the name in the active language when a
+translation has it. Unknown codes throw `KeyError`.
 """
 function get_language_info(code::AbstractString)
     c = lowercase(replace(string(code), '_' => '-'))
+    haskey(LANG_INFO_FALLBACKS, c) && return get_language_info(first(LANG_INFO_FALLBACKS[c]))
     k = haskey(LANG_INFO, c) ? c : (b = split(c, '-')[1]; haskey(LANG_INFO, b) ? b : throw(KeyError(code)))
     name, local_name, bidi = LANG_INFO[k]
     (code = k, name = name, name_local = local_name, name_translated = gettext(name), bidi = bidi)

@@ -255,6 +255,32 @@
     with_language("fr") do                                                                # (French dates: not with dots, as Django's)
         @test !is_valid(Form([:d => DateField()]; data = Dict("d" => "31.12.2009")))
     end
+    # Django's zh_Hans and zh_Hant "%Y年%n月%j日" ('2016年9月5日'): Django's strptime can't read %n and skips the
+    # format; Juango reads it as the month and day, one digit or two (#449)
+    for lang in ("zh-hans", "zh-hant")
+        with_language(lang) do
+            @test Juango.parse_input_datetime("2016年9月5日", :date) == Date(2016, 9, 5)
+            @test Juango.parse_input_datetime("2016年09月05日", :date) == Date(2016, 9, 5)
+            @test Juango.parse_input_datetime("2016年12月31日", :date) == Date(2016, 12, 31)
+            @test Juango.parse_input_datetime("2016/09/05", :date) == Date(2016, 9, 5)
+            @test Juango.parse_input_datetime("2016年9月5日 14:45", :datetime) == DateTime(2016, 9, 5, 14, 45)
+            @test Juango.parse_input_datetime("2016年9月5日 20:45:29", :datetime) == DateTime(2016, 9, 5, 20, 45, 29)
+            @test Juango.parse_input_datetime("2016年9月5日 20:45:29.000200", :datetime) == DateTime(2016, 9, 5, 20, 45, 29)
+            @test Juango.parse_input_datetime("2016年13月5日", :date) === nothing
+            f = Form([:d => DateField(), :dt => DateTimeField()]; data = Dict("d" => "2016年9月5日", "dt" => "2016年9月5日 14:45"))
+            @test is_valid(f) && cleaned_data(f)[:d] == Date(2016, 9, 5) && cleaned_data(f)[:dt] == DateTime(2016, 9, 5, 14, 45)
+        end
+    end
+    @test Juango.parse_input_datetime("2016年9月5日", :date; formats = ["%Y年%n月%j日"]) == Date(2016, 9, 5)
+    # Django's LANG_INFO aliases: get_language_info follows their fallback (#449)
+    for (alias, target, name) in (("zh-cn", "zh-hans", "Simplified Chinese"), ("zh-tw", "zh-hant", "Traditional Chinese"),
+                                  ("zh-hk", "zh-hant", "Traditional Chinese"), ("zh-mo", "zh-hant", "Traditional Chinese"),
+                                  ("zh-my", "zh-hans", "Simplified Chinese"), ("zh-sg", "zh-hans", "Simplified Chinese"))
+        i = get_language_info(alias)
+        @test (alias, i.code, i.name, i.bidi) == (alias, target, name, false)
+    end
+    @test get_language_info("zh_CN").name_local == "简体中文" && get_language_info("zh-TW").name_local == "繁體中文"
+    @test (try get_language_info("zh"); false catch e; e isa KeyError end)       # (no plain zh, as Django's)
     # not translated: Django's 90-odd locale format modules (FORMAT_MODULE_PATH, iter_format_modules), the
     # USE_L10N deprecation tests, the admin's JavaScript input formats, localized form widgets (forms tests)
 end

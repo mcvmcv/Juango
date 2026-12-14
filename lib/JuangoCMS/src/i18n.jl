@@ -24,8 +24,7 @@
 const CMS_LANGUAGE_CODE_MAX_LENGTH = 500
 
 "Django's LANG_INFO fallbacks (the Chinese variants)."
-const CMS_LANG_FALLBACKS = Dict("zh-cn" => ["zh-hans"], "zh-hk" => ["zh-hant"], "zh-mo" => ["zh-hant"], "zh-my" => ["zh-hans"],
-                                "zh-sg" => ["zh-hans"], "zh-tw" => ["zh-hant"])
+const CMS_LANG_FALLBACKS = Juango.LANG_INFO_FALLBACKS
 
 "`WAGTAIL_CONTENT_LANGUAGES` as `(code, name)` pairs, in order (by default the language of `LANGUAGE_CODE` alone)."
 function content_language_list()
