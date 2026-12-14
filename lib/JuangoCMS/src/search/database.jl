@@ -11,6 +11,8 @@
 #     `julia manage.jl enable_trigram` (and `enable_fuzzystrmatch`, `enable_unaccent`) installs the extensions.
 #   - MySQL: FULLTEXT indexes searched IN BOOLEAN MODE, ranked by MATCH's relevance. InnoDB's full-text indexes see only
 #     committed rows, and leave out stopwords and words shorter than innodb_ft_min_token_size (3).
+#   - `Fuzzy` on SQLite and MySQL: the same similarities (pg_trgm's word similarity, or the word Levenshtein one),
+#     the same settings, computed in Julia over the entries of the model's types (see fuzzy_entry_ranks).
 #
 # A search is a filter on the queryset searched (its key among the entries of its model and its multi-table children
 # that match), and its relevance an annotation the results are ordered by. `fields` narrows it to those fields: on
@@ -378,10 +380,23 @@ Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::Sea
     direct = false          # (the match and score are of the row itself, not of its index entry)
     if match_all
     elseif q isa Fuzzy
-        b isa PostgresSearchBackend || throw(ArgumentError("`Fuzzy` is not supported by the $(nameof(typeof(b)))."))
-        raw, raw_ps, score_sql, score_ps = pg_fuzzy_sql(b, q)
-        qs = filter(qs, RawSQL("$key IN (SELECT ie.object_id FROM $t ie WHERE ie.content_type_id IN ($cts) AND ($raw) >= $(repr(fuzzy_threshold(b))))",
-                               raw_ps; output = :bool))
+        if b isa PostgresSearchBackend
+            raw, raw_ps, score_sql, score_ps = pg_fuzzy_sql(b, q)
+            qs = filter(qs, RawSQL("$key IN (SELECT ie.object_id FROM $t ie WHERE ie.content_type_id IN ($cts) AND ($raw) >= $(repr(fuzzy_threshold(b))))",
+                                   raw_ps; output = :bool))
+        else
+            # (SQLite, MySQL: the entries scored here, their keys and ranks put back into the query)
+            ranks = fuzzy_entry_ranks(b, q, cts)
+            if isempty(ranks)
+                qs = Juango.none(qs)
+            else
+                ids = collect(keys(ranks))
+                qs = filter(qs, RawSQL("$key IN (" * join(fill("?", length(ids)), ", ") * ")", Any[ids...]; output = :bool))
+                score_sql = "CASE $key" * repeat(" WHEN ? THEN ?", length(ids)) * " ELSE 0 END"
+                score_ps = Any[x for id in ids for x in (id, ranks[id])]
+            end
+            direct = true
+        end
     elseif b isa PostgresSearchBackend && c.fields !== nothing
         # (the fields' own text, as Wagtail's get_fields_vectors)
         m, mps, score_sql, score_ps = compile_search(b, c, q, pg_field_vectors(b, c, T, key, cts))
@@ -490,6 +505,111 @@ Base.@nospecializeinfer function pg_field_vectors(b::PostgresSearchBackend, c::S
     out
 end
 
+# --- fuzzy search on SQLite and MySQL: pg_trgm's word similarity and the word Levenshtein one, computed here --------
+#
+# (The index entries' title and body are plain text on these databases. A Fuzzy search reads the entries of the
+# model's content types and scores each in Julia, as PostgreSQL's would: the matches' keys and ranks go back into the
+# query. It reads every entry of those types, so it suits indexes of thousands of objects, not millions.)
+
+"A text's words for trigrams (pg_trgm's): runs of letters and digits, lowercased."
+fuzzy_trgm_words(s::AbstractString) = String[lowercase(m.match) for m in eachmatch(r"[\p{L}\p{N}]+", s)]
+"The trigrams of a word, padded as pg_trgm pads it (two spaces before, one after)."
+function fuzzy_word_trigrams(w::AbstractString)
+    cs = collect("  " * w * " ")
+    String[String(cs[i:(i + 2)]) for i in 1:(length(cs) - 2)]
+end
+"The set of a text's trigrams (pg_trgm's `show_trgm`)."
+fuzzy_trigram_set(s::AbstractString) = Set{String}(t for w in fuzzy_trgm_words(s) for t in fuzzy_word_trigrams(w))
+
+"""
+`fuzzy_word_similarity(query, text)`: pg_trgm's `word_similarity`: the greatest similarity of the query's trigrams to those
+of a run of the text's (shared over all of both), 0 to 1.
+"""
+function fuzzy_word_similarity(query::AbstractString, text::AbstractString)
+    a = fuzzy_trigram_set(query)
+    isempty(a) && return 0.0
+    seq = String[t for w in fuzzy_trgm_words(text) for t in fuzzy_word_trigrams(w)]
+    hits = Int[i for (i, t) in pairs(seq) if t in a]
+    isempty(hits) && return 0.0
+    na = length(a)
+    best = 0.0
+    # (a best run starts and ends on a shared trigram; one with more than the query's count of others can't win)
+    for (k, i) in pairs(hits)
+        shared = Set{String}()
+        other = Set{String}()
+        last = i
+        for j in hits[k:end]
+            for p in (last + 1):(j - 1)
+                seq[p] in a || push!(other, seq[p])
+            end
+            length(other) > na && break
+            push!(shared, seq[j])
+            last = j
+            best = max(best, length(shared) / (na + length(other)))
+        end
+        best == 1.0 && break
+    end
+    best
+end
+
+"The Levenshtein distance of two strings, by characters."
+function fuzzy_levenshtein(a::AbstractString, b::AbstractString)
+    x, y = collect(a), collect(b)
+    m, n = length(x), length(y)
+    prev = collect(0:n)
+    cur = similar(prev)
+    for i in 1:m
+        cur[1] = i
+        for j in 1:n
+            cur[j + 1] = min(prev[j + 1] + 1, cur[j] + 1, prev[j] + (x[i] == y[j] ? 0 : 1))
+        end
+        prev, cur = cur, prev
+    end
+    prev[n + 1]
+end
+"""
+`fuzzy_word_levenshtein_similarity(query, text)`: django-modelsearch's WordLevenshteinSimilarity: one less the least
+distance of the (lowercased) query to a word of the text (split at whitespace and hyphens), over the longer of that word
+and the query.
+"""
+function fuzzy_word_levenshtein_similarity(query::AbstractString, text::AbstractString)
+    q = lowercase(query)
+    best, bestlen = typemax(Int), 0
+    for w in split(text, r"[\s\-]+"; keepempty = false)
+        d = fuzzy_levenshtein(lowercase(first(w, 255)), q)
+        d < best && (best = d; bestlen = length(w))
+    end
+    best == typemax(Int) && return 0.0
+    1.0 - best / max(bestlen, length(query), 1)
+end
+fuzzy_unaccent(s::AbstractString) = Base.Unicode.normalize(s; stripmark = true)
+
+"""
+The ranks of the entries (of these content types) a Fuzzy query matches on SQLite or MySQL, by object id: the title's or
+the body's similarity at least the threshold; ranked by the title's (times the entry's title_norm) or the body's, the
+greater, boosted for a title starting with the query (PostgreSQL's `pg_fuzzy_sql`, here).
+"""
+function fuzzy_entry_ranks(b::IndexedSearchBackend, q::Fuzzy, cts)
+    s = q.unaccent ? fuzzy_unaccent(q.query_string) : q.query_string
+    sim = fuzzy_algorithm(b) == "levenshtein" ? fuzzy_word_levenshtein_similarity : fuzzy_word_similarity
+    threshold, pb = fuzzy_threshold(b), fuzzy_prefix_boost(b)
+    out = Dict{String,Float64}()
+    for row in Juango.execute("SELECT object_id, title, body, title_norm FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id IN ($cts)")
+        title = row[:title] isa AbstractString ? String(row[:title]) : ""
+        body = row[:body] isa AbstractString ? String(row[:body]) : ""
+        if q.unaccent
+            title, body = fuzzy_unaccent(title), fuzzy_unaccent(body)
+        end
+        ts, bs = sim(s, title), sim(s, body)
+        max(ts, bs) >= threshold || continue
+        norm = row[:title_norm] isa Real ? Float64(row[:title_norm]) : 1.0
+        rank = max(ts * norm, bs)
+        pb > 0 && startswith(lowercase(title), lowercase(s)) && (rank *= 1.0 + pb)
+        out[String(row[:object_id])] = rank
+    end
+    out
+end
+
 # --- fuzzy search on PostgreSQL (django-modelsearch's _build_fuzzy_queryset) -----------------------------------------
 
 const DEFAULT_FUZZY_SIMILARITY_THRESHOLD = 0.3
@@ -497,11 +617,11 @@ const DEFAULT_FUZZY_PREFIX_BOOST = 0.0
 const DEFAULT_FUZZY_ALGORITHM = "trigram"
 
 "`FUZZY_SIMILARITY_THRESHOLD`: how similar (0 to 1) a Fuzzy match must be (0.3)."
-fuzzy_threshold(b::PostgresSearchBackend) = Float64(get(b.params, "FUZZY_SIMILARITY_THRESHOLD", DEFAULT_FUZZY_SIMILARITY_THRESHOLD))
+fuzzy_threshold(b::IndexedSearchBackend) = Float64(get(b.params, "FUZZY_SIMILARITY_THRESHOLD", DEFAULT_FUZZY_SIMILARITY_THRESHOLD))
 "`FUZZY_PREFIX_BOOST`: how much more (`1 + boost` times) a title starting with the query ranks (0)."
-fuzzy_prefix_boost(b::PostgresSearchBackend) = Float64(get(b.params, "FUZZY_PREFIX_BOOST", DEFAULT_FUZZY_PREFIX_BOOST))
+fuzzy_prefix_boost(b::IndexedSearchBackend) = Float64(get(b.params, "FUZZY_PREFIX_BOOST", DEFAULT_FUZZY_PREFIX_BOOST))
 "`FUZZY_ALGORITHM`: \"trigram\" (pg_trgm's word similarity) or \"levenshtein\" (fuzzystrmatch's distance per word)."
-fuzzy_algorithm(b::PostgresSearchBackend) = string(get(b.params, "FUZZY_ALGORITHM", DEFAULT_FUZZY_ALGORITHM))
+fuzzy_algorithm(b::IndexedSearchBackend) = string(get(b.params, "FUZZY_ALGORITHM", DEFAULT_FUZZY_ALGORITHM))
 
 # (the words of a text: split at whitespace and hyphens, so "lave-vaisselle" is two)
 const FUZZY_WORD_SPLIT = raw"E'[\\s\\-]+'"

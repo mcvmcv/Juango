@@ -970,10 +970,12 @@ Backends come from `WAGTAILSEARCH_BACKENDS` (`get_search_backend(name)`), by def
 - `"database.sqlite"`, `"database.postgres"`, `"database.mysql"`, or a function of the params that makes a backend
   of your own (a `JuangoCMS.SearchBackend` subtype). Wagtail's dotted names work too.
 
-`Fuzzy("ponnies")` (django-modelsearch's) is PostgreSQL's only (elsewhere an `ArgumentError`): words alike by trigram
-similarity, `julia manage.jl enable_trigram` first (the pg_trgm extension and its indexes), or by Levenshtein distance
-with `FUZZY_ALGORITHM = "levenshtein"` in the backend's params (`enable_fuzzystrmatch`). `FUZZY_SIMILARITY_THRESHOLD`
-(0.3) and `FUZZY_PREFIX_BOOST` tune it, `Fuzzy(q; unaccent = true)` ignores accents (`enable_unaccent`).
+`Fuzzy("ponnies")` (django-modelsearch's) finds words alike by trigram similarity (pg_trgm's word similarity), or by
+Levenshtein distance with `FUZZY_ALGORITHM = "levenshtein"` in the backend's params. `FUZZY_SIMILARITY_THRESHOLD` (0.3)
+and `FUZZY_PREFIX_BOOST` tune it, `Fuzzy(q; unaccent = true)` ignores accents. On PostgreSQL it runs in the database:
+`julia manage.jl enable_trigram` first (the pg_trgm extension and its indexes), `enable_fuzzystrmatch` for Levenshtein,
+`enable_unaccent` for accents. On SQLite and MySQL the same similarities are computed in Julia over the index entries
+of the searched model's types, which suits indexes of thousands of objects rather than millions.
 
 The editor's image, document, page and snippet listings and choosers search with the default backend (the image,
 document and snippet listings and other viewsets autocomplete, as Wagtail's generic index views, with a warning for an

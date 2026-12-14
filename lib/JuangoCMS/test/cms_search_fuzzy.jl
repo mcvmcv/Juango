@@ -1,7 +1,7 @@
 # Searching some fields only, and fuzzy searches: django-modelsearch's test_postgres_backend.py fuzzy tests
 # (test_fuzzy_*, TestPostgresFuzzyThreshold, TestPostgresFuzzyPrefixBoost, TestPostgresFuzzyLevenshtein,
-# TestPostgresFuzzyLevenshteinRanking, TestPostgresFuzzyUnaccent) and TestPostgresLanguageTextSearch on PostgreSQL,
-# and the narrowing of `fields` (test_backends.py's test_search_on_individual_field and its neighbours, extended) on
+# TestPostgresFuzzyLevenshteinRanking, TestPostgresFuzzyUnaccent) on every database (SQLite's and MySQL's Fuzzy is
+# computed in Julia), TestPostgresLanguageTextSearch on PostgreSQL, and the narrowing of `fields` (test_backends.py's test_search_on_individual_field and its neighbours, extended) on
 # every database's backend. Helpers are named sp_fz_ (test files share one process).
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 @isdefined(SRCH_BT) || include(joinpath(@__DIR__, "cms_search_setup.jl"))
@@ -72,23 +72,28 @@ sp_fz_order(rs) = [string(r.title) for r in rs]
     end
 end
 
-# --- Fuzzy: PostgreSQL only -------------------------------------------------------------------------------------------
+# --- Fuzzy: on every database (PostgreSQL's extensions; SQLite's and MySQL's computed in Julia) -------------------------
 
-if IS_POSTGRES
-    "A block with the PostgreSQL backend (these params), its extensions enabled, the fixture loaded and indexed or not."
-    function sp_fz_block(f; params = Dict{String,Any}(), fixture::Bool = true)
-        srch_block(; fixture, backends = Dict("default" => merge(Dict{String,Any}("BACKEND" => "database.postgres"), params))) do
+"""
+A block with the database's backend (these params), on PostgreSQL its extensions enabled, the fixture loaded and
+indexed or not.
+"""
+function sp_fz_block(f; params = Dict{String,Any}(), fixture::Bool = true)
+    srch_block(; fixture, backends = Dict("default" => merge(Dict{String,Any}("BACKEND" => SRCH_VENDOR_BACKEND), params))) do
+        if IS_POSTGRES
             redirect_stdout(devnull) do
                 call_command("enable_unaccent")
                 call_command("enable_trigram")
                 call_command("enable_fuzzystrmatch")
             end
-            fixture && srch_rebuild("default")
-            f(get_search_backend("default"))
         end
+        fixture && srch_rebuild("default")
+        f(get_search_backend("default"))
     end
+end
 
-    @testset "TestPostgresSearchBackend fuzzy" begin
+let
+    @testset "TestPostgresSearchBackend fuzzy ($(SRCH_VENDOR_BACKEND))" begin
         sp_fz_block() do b
             @testset "test_fuzzy_search" begin
                 # ("Javascrip" is a typo for "JavaScript")
@@ -237,7 +242,7 @@ if IS_POSTGRES
         end
     end
 
-    @testset "TestPostgresLanguageTextSearch" begin
+    IS_POSTGRES && @testset "TestPostgresLanguageTextSearch" begin
         sp_fz_block(; params = Dict{String,Any}("SEARCH_CONFIG" => "dutch"), fixture = false) do b
             book = sp_fz_book("Nu is beter dan nooit"; pages = 333)
             @testset "test_search_language_plain_text" begin
@@ -252,22 +257,33 @@ if IS_POSTGRES
         end
     end
 
-    @testset "the extension commands" begin
-        srch_block(; fixture = false) do
-            out = sprint(io -> JuangoCMS.enable_trigram!(; io))
-            @test occursin("pg_trgm extension is already enabled.", out)
-            @test occursin("Setup complete.", out)
+    if IS_POSTGRES
+        @testset "the extension commands" begin
+            srch_block(; fixture = false) do
+                out = sprint(io -> JuangoCMS.enable_trigram!(; io))
+                @test occursin("pg_trgm extension is already enabled.", out)
+                @test occursin("Setup complete.", out)
+            end
+        end
+    else
+        @testset "the extension commands are PostgreSQL's" begin
+            srch_block(; fixture = false) do
+                @test_throws Juango.CommandError JuangoCMS.enable_trigram!(; io = devnull)
+            end
         end
     end
-else
-    @testset "Fuzzy isn't supported by $(SRCH_VENDOR_BACKEND)" begin
-        srch_block(; backends = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND))) do
-            srch_rebuild("default")
-            b = get_search_backend("default")
-            @test_throws ArgumentError collect(search(b, Fuzzy("Javascrip"), SrchTests.Book))
-            # (the commands are PostgreSQL's)
-            @test_throws Juango.CommandError JuangoCMS.enable_trigram!(; io = devnull)
-        end
+
+    # (the similarities computed in Julia, on SQLite and MySQL: pg_trgm's documented values)
+    @testset "the in-process similarities" begin
+        @test JuangoCMS.fuzzy_word_similarity("word", "two words") ≈ 0.8
+        @test JuangoCMS.fuzzy_word_similarity("Javsrip", "JavaScript") ≈ 0.375
+        @test JuangoCMS.fuzzy_word_similarity("Javascrip", "JavaScript: The Good Parts") ≈ 0.9
+        @test JuangoCMS.fuzzy_word_similarity("xyz", "") == 0.0 && JuangoCMS.fuzzy_word_similarity("", "abc") == 0.0
+        @test JuangoCMS.fuzzy_trigram_set("cat") == Set(["  c", " ca", "cat", "at "])
+        @test JuangoCMS.fuzzy_levenshtein("kitten", "sitting") == 3 && JuangoCMS.fuzzy_levenshtein("", "abc") == 3
+        @test JuangoCMS.fuzzy_word_levenshtein_similarity("pythn", "Learning Python") ≈ 1 - 1 / 6
+        @test JuangoCMS.fuzzy_word_levenshtein_similarity("lave", "Façade de lave-vaisselle") == 1.0
+        @test JuangoCMS.fuzzy_unaccent("École") == "Ecole"
     end
 end
 

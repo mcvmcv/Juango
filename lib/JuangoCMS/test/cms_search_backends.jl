@@ -56,8 +56,8 @@ srch_block(; backends = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND)
                 @test srch_titles(Juango.autocomplete(b, q, SrchTests.Book)) == String[]
             end
         end
-        # (test_fuzzy_*, TestPostgresFuzzyThreshold, TestPostgresFuzzyPrefixBoost, TestPostgresFuzzyLevenshtein*: Fuzzy
-        # queries need pg_trgm / fuzzystrmatch, which JuangoCMS's PostgreSQL backend doesn't use: Fuzzy isn't supported)
+        # (test_fuzzy_*, TestPostgresFuzzyThreshold, TestPostgresFuzzyPrefixBoost, TestPostgresFuzzyLevenshtein*: in
+        # cms_search_fuzzy.jl, on every database)
     end
     if IS_MYSQL
         @testset "test_empty_search" begin
