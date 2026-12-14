@@ -121,6 +121,19 @@ const OTHER_RUN_TESTS = [
     @test IMG.image_format(w) === :webp && String(w[13:16]) == "VP8L"
     @test 1 + (Int(w[22]) | (Int(w[23]) & 0x3f) << 8) == 64
     @test IMG.open_image(w) == grad
+    # #444: libwebp's transforms: a palette under 257 colours (its pixels bundled 8, 4 or 2 to a byte under 17), else
+    # subtract-green, a predictor and a cross-colour transform per tile; the colour cache and codes per group of tiles
+    lw_first_transform(b) = (r = IMG.LSBReader(b[26:end]); IMG.lsb_bits!(r, 1) == 1 ? Int(IMG.lsb_bits!(r, 2)) : -1)
+    for ncol in (2, 3, 12, 200)
+        cols = [UInt8[(37k) % 256, (91k) % 256, (13k) % 256, k % 3 == 0 ? 128 : 255] for k in 1:ncol]
+        pr = IMG.Raster(37, 23, 4, vcat((cols[(x * 7 + y * 3 + x * y) % ncol + 1] for y in 0:22 for x in 0:36)...))
+        b = IMG.save_as_webp(pr; lossless = true)
+        @test (ncol, IMG.convert_channels(IMG.open_image(b), 4).data == pr.data) == (ncol, true)
+        ncol <= 16 && @test lw_first_transform(b) == 3                  # (COLOR_INDEXING_TRANSFORM)
+    end
+    @test lw_first_transform(w) == 2                                    # (SUBTRACT_GREEN_TRANSFORM)
+    lw_photo = IMG.resize(IMG.open_image(read(joinpath(IMG_FILES, "landscape_1.jpg"))), (160, 120))
+    @test IMG.open_image(IMG.save_as_webp(lw_photo; lossless = true)).data == lw_photo.data
     # WebP lossy (#413): a VP8 chunk, close to the original, smaller at a lower quality; transparency in an ALPH chunk
     w = IMG.save_as_webp(grad; quality = 80)
     @test String(w[13:16]) == "VP8 " && IMG.get_size(IMG.open_image(w)) == (64, 48)
@@ -215,6 +228,11 @@ ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(I
             write(joinpath(dir, "photo.png"), IMG.save_as_png(photo))
             run(`$magick $(joinpath(dir, "photo.png")) -quality 75 $(joinpath(dir, "lib.webp"))`)
             @test filesize(p) < 1.15 * filesize(joinpath(dir, "lib.webp"))
+            # (#444: lossless, libwebp reads it exactly, and it's about the size of libwebp's own)
+            p = joinpath(dir, "photo_ll.webp"); write(p, IMG.save_as_webp(photo; lossless = true))
+            @test read(`$magick $p -depth 8 rgb:-`) == IMG.convert_channels(photo, 3).data
+            run(`$magick $(joinpath(dir, "photo.png")) -define webp:lossless=true -define webp:exact=true $(joinpath(dir, "lib_ll.webp"))`)
+            @test filesize(p) < 1.03 * filesize(joinpath(dir, "lib_ll.webp"))
             p = joinpath(dir, "anim.webp"); write(p, wqa)
             @test read(`$magick $p -coalesce -depth 8 rgba:-`) == vcat([f.data for f in wq_fr]...)
             p = joinpath(dir, "out.gif"); write(p, g)
