@@ -211,6 +211,27 @@ ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(I
     f3, _, _ = IMG.decode_webp_frames(IMG.save_as_webp_animated(wq_fr, wq_d; quality = 90))
     @test length(f3) == 3 && all(maximum(abs.(Int.(f3[k].data[4:4:end]) .- Int.(wq_fr[k].data[4:4:end]))) == 0 for k in 1:3)
     @test IMG.decode_webp_frames(IMG.save_as_webp(wq_fr[1]))[1] |> length == 1
+    # #444: each frame only the rectangle that changed, blended over the one before where that's smaller: a square
+    # moving over a busy background, back exactly (lossless) or close (lossy), much smaller than whole frames
+    lw_bg = [UInt8[(x * x * 7 + y * 13 + x * y) % 256, (x * 31 + y * y * 5) % 256, (x * y * 3 + 17) % 256, 255] for y in 0:39 for x in 0:59]
+    lw_frames = IMG.Raster[]
+    for k in 0:3
+        d = copy(lw_bg)
+        for y in 10:17, x in (5 + 9k):(12 + 9k)
+            d[y*60+x+1] = UInt8[255, 255, 0, 255]
+        end
+        push!(lw_frames, IMG.Raster(60, 40, 4, vcat(d...)))
+    end
+    lw_anim = IMG.save_as_webp_animated(lw_frames, [100, 100, 100, 100]; lossless = true)
+    @test [f.data for f in IMG.decode_webp_frames(lw_anim)[1]] == [f.data for f in lw_frames]
+    @test length(lw_anim) < sum(length(IMG.save_as_webp(f; lossless = true)) for f in lw_frames) ÷ 2
+    lw_anmf = [r for (tag, r) in IMG.webp_chunks(lw_anim) if tag == "ANMF"]
+    @test 1 + IMG.webp_u24(lw_anim, lw_anmf[1][1] + 6) == 60 && all(1 + IMG.webp_u24(lw_anim, r[1] + 6) < 60 for r in lw_anmf[2:end])
+    @test any(lw_anim[r[1]+15] & 0x02 == 0 for r in lw_anmf[2:end])            # (some blended)
+    lw_lossy = IMG.decode_webp_frames(IMG.save_as_webp_animated(lw_frames, [100, 100, 100, 100]; quality = 90))[1]
+    lw_mae(a, b) = sum(abs.(Int.(a.data) .- Int.(b.data))) / length(a.data)
+    @test all(lw_mae(lw_lossy[k], lw_frames[k]) <= 1.5 * lw_mae(IMG.convert_channels(IMG.open_image(IMG.save_as_webp(lw_frames[k]; quality = 90)), 4), lw_frames[k]) + 1
+              for k in 1:4)
     # ImageMagick, when it's installed, reads what Juango writes: lossy WebP as Juango decodes it, the animation's frames
     magick = Sys.which("magick")
     if magick !== nothing
