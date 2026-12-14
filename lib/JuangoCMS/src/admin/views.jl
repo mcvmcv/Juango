@@ -151,13 +151,48 @@ end
 
 # --- the dashboard ---------------------------------------------------------------------------------------------
 
+"""
+    recent_edits(user) -> Vector{Tuple{DateTime,Page}}
+
+The pages the user edited last, each with the time of their last edit, most recent first (Wagtail's `RecentEditsPanel`'s
+`last_edits`): from the audit log's \"wagtail.edit\" entries (copying or publishing isn't editing), at most
+`WAGTAILADMIN_RECENT_EDITS_LIMIT` (5) of them, each page as its own type; a page that's gone is left out.
+"""
+function recent_edits(user)
+    (user === nothing || user.id === nothing) && return Tuple{Any,Any}[]
+    limit = Int(get(settings, :WAGTAILADMIN_RECENT_EDITS_LIMIT, 5))
+    last_edit_dates = collect(order_by(annotate(values(filter(objects(PageLogEntry); user = user.id, action = "wagtail.edit"), :page_id);
+                                                latest_date = Juango.Max(:timestamp)), "-latest_date")[1:limit])
+    ids = Any[r[:page_id] for r in last_edit_dates]
+    pages = Dict{Any,Any}()
+    if !isempty(ids)
+        ps = collect(specific(filter(objects(Page); id__in = ids)))
+        annotate_approved_schedule!(ps)
+        prefetch_workflow_states!(ps)
+        foreach(p -> pages[p.id] = p, ps)
+    end
+    Tuple{Any,Any}[(r[:latest_date], pages[r[:page_id]]) for r in last_edit_dates if haskey(pages, r[:page_id])]
+end
+"The rows of the dashboard's \"Your most recent edits\" (Wagtail's recent_edits.html): privacy and locales in a query each."
+function recent_edit_rows(req, edits)
+    isempty(edits) && return Any[]
+    restricted = String[string(x) for x in values_list(objects(PageViewRestriction), :page__path; flat = true)]
+    locales = i18n_enabled() ? Dict{Any,String}(l.id => l.language_code for l in objects(Locale)) : Dict{Any,String}()
+    map(edits) do (at, p)
+        url = p.live === true ? page_url(p, req) : nothing
+        Dict{String,Any}("page" => p, "title" => admin_display_title(p), "last_edited_at" => at,
+                         "edit_url" => admin_url("edit"; page_id = p.id), "status" => status_string(p), "live" => p.live === true,
+                         "live_url" => url, "locked" => p.locked === true, "is_private" => any(r -> startswith(p.path, r), restricted),
+                         "locale" => get(locales, p.locale_id, nothing),
+                         "draft_url" => p.has_unpublished_changes === true && is_previewable(p) ? admin_url("view_draft"; page_id = p.id) : nothing)
+    end
+end
+
 function home_view(req::Request)
-    recent = collect(Iterators.take(order_by(filter(pages_user_has_any_permission_for(req.user, ["change", "add"]),
-                                                    latest_revision_created_at__isnull = false), "-latest_revision_created_at"), 5))
     root = explorable_root_page(req.user)
     # (Wagtail's LockedPagesPanel: the pages the user has locked)
     locked = collect(order_by(filter(objects(Page); locked = true, locked_by = req.user.id), "-locked_at"))
-    render_admin(req, "home.html", gettext("Dashboard"); recent_pages = Any[page_row(req, specific(p)) for p in recent],
+    render_admin(req, "home.html", gettext("Dashboard"); last_edits = recent_edit_rows(req, recent_edits(req.user)),
                  locked_pages = Any[merge!(page_row(req, specific(p)), Dict{String,Any}("locked_at" => p.locked_at,
                                                                                        "unlock_url" => admin_url("unlock"; page_id = p.id)))
                                     for p in locked],

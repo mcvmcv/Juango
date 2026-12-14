@@ -1093,7 +1093,10 @@ item in the preview panel): its Axe configuration as JSON in `<script id="checke
 `ContentCheckerItem(; axe_include, axe_exclude, axe_run_only, axe_rules, axe_custom_rules, axe_custom_checks,
 axe_messages)` or a type `<: AbstractContentCheckerItem` with methods of `axe_include(item, request)` etc., put in place
 by `construct_wagtail_userbar`. The dashboard starts with a summary of the pages, images and documents the user may work
-with; `construct_homepage_summary_items` gets `(request, items)` (`SummaryItem`s with `render_summary_item(item)`, or HTML).
+with; `construct_homepage_summary_items` gets `(request, items)` (`SummaryItem`s with `render_summary_item(item)`, or HTML). Its
+"Your most recent edits" (Wagtail's RecentEditsPanel) lists the pages the user last saved a draft of, from the audit log's
+"wagtail.edit" entries (copying and publishing aren't editing), at most `WAGTAILADMIN_RECENT_EDITS_LIMIT` (5), with their
+language, privacy, lock, status and the time of the edit; `recent_edits(user)` gives them as `(time, page)` pairs.
 
 ### Images in the editor
 

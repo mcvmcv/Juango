@@ -100,7 +100,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     register_hook!, unregister_hook!, get_hooks, with_hook, run_hook, Panel, FieldPanel, TitleFieldPanel, MultiFieldPanel,
     FieldRowPanel, ObjectList, TabbedInterface, PublishingPanel, HelpPanel, InlinePanel, content_panels, promote_panels, settings_panels,
     model_panels, inline_panels,
-    edit_handler, field_panels, page_form, page_form_valid, render_panel, cms_admin_urls, user_has_admin_access, is_preview,
+    edit_handler, field_panels, page_form, page_form_valid, render_panel, cms_admin_urls, recent_edits, user_has_admin_access, is_preview,
     init_new_page, GroupCollectionPermission, grant_collection_permission!, PermissionPolicy, BlanketPermissionPolicy,
     AuthenticationOnlyPermissionPolicy, ModelPermissionPolicy, OwnershipPermissionPolicy, CollectionPermissionPolicy,
     CollectionOwnershipPermissionPolicy, CollectionManagementPermissionPolicy, user_has_permission, user_has_any_permission,
