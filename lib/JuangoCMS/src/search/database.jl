@@ -155,16 +155,16 @@ end
 The text of each of an object's own search fields that isn't a column (a method's, a property's, a relation's), as JSON
 (`""` for none): what a PostgreSQL search narrowed to such a field (`fields = [...]`) searches.
 """
-function entry_field_texts(@nospecialize(T), vals)
-    defs = get_search_fields(T)
+function entry_field_texts(@nospecialize(obj))
+    T = typeof(obj)
     d = Dict{String,String}()
-    for (f, v) in vals
-        f isa Union{SearchField,AutocompleteField} && any(x -> x === f, defs) || continue
+    for f in get_search_fields(T)
+        f isa Union{SearchField,AutocompleteField} || continue
+        haskey(d, f.field_name) && continue
         r = search_relation(T, f.field_name)
         (r !== nothing && r[1] === :field) && continue
-        t = String(strip(v))
-        (isempty(t) || haskey(d, f.field_name)) && continue
-        d[f.field_name] = t
+        t = String(strip(prepare_search_value(field_value(f, obj))))
+        isempty(t) || (d[f.field_name] = t)
     end
     isempty(d) ? "" : Juango.JSON.json(d)
 end
@@ -187,7 +187,7 @@ function index_add_items!(b::IndexedSearchBackend, @nospecialize(T), objs)
                            " ON CONFLICT (content_type_id, object_id) DO UPDATE SET title = excluded.title, body = excluded.body, autocomplete = excluded.autocomplete," *
                            " title_text = excluded.title_text, body_text = excluded.body_text, field_texts = excluded.field_texts",
                            Any[ct, id, tps..., bps..., aps..., entry_plain_text(entry_parts(vals, :title)), entry_plain_text(entry_parts(vals, :body)),
-                               entry_field_texts(typeof(obj), vals)])
+                               entry_field_texts(obj)])
             continue
         end
         conflict = b isa MySQLSearchBackend ?
