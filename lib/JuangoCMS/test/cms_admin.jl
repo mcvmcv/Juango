@@ -493,6 +493,31 @@ end
     end
 end
 
+# --- page types' own admin display titles (Wagtail's testapp SingleEventPage.get_admin_display_title) -----------------
+
+@testset "admin display titles of page types" begin
+    cms_block() do
+        c, user = admin_login()
+        root = page_at("/home/")
+        rz_event(i) = add_child!(root, CT.SingleEventPage(; title = "New event $i", location = "the moon", audience = "public", cost = "free",
+                                                         date_from = Date(2001, 1, 1)))
+        new_event = rz_event(0)
+        # test_explorer_view.py's test_exploring_uses_specific_page_with_custom_display_title
+        @test occursin("New event 0 (single event)", body_of(get(c, aurl("explore"; parent_page_id = root.id))))
+        @test occursin("New event 0 (single event)", body_of(get(c, aurl("explore"; parent_page_id = new_event.id))))
+        # test_page_chooser.py's TestChooserSearch.test_result_uses_custom_admin_display_title
+        add_child!(root, CT.SingleEventPage(; title = "Lunar event", location = "the moon", audience = "public", cost = "free", date_from = Date(2001, 1, 1)))
+        r = get(c, aurl("choose_page"); data = Dict("q" => "lunar"))
+        @test r.status == 200 && occursin("Lunar event (single event)", body_of(r))
+        # (a page read as a plain Page shows its type's title; one without its own keeps its draft title)
+        @test JuangoCMS.admin_display_title(get(objects(Page); id = new_event.id)) == "New event 0 (single event)"
+        @test JuangoCMS.admin_display_title(root) == root.title && JuangoCMS.admin_display_title(get(objects(Page); depth = 1)) == "Root"
+        @test JuangoCMS.default_admin_display_title(new_event) == "New event 0"
+        # (test.json's single event, among the events)
+        @test occursin("Saint Patrick (single event)", body_of(get(c, aurl("explore"; parent_page_id = page_at("/home/events/").id))))
+    end
+end
+
 # --- test_delete_page.py, test_unpublish_page.py ---------------------------------------------------------------------
 
 @testset "wagtail test_delete_page: TestPageDelete" begin

@@ -267,10 +267,9 @@ end
         add_child!(s.home, ed_hello("Greetings!", "hello", "good morning"))
         @test !occursin("There is one matching page", ed_html(ed_search(s, Dict("q" => "hello"))))   # (not the slug)
         @test occursin("There is one matching page", ed_html(ed_search(s, Dict("q" => "greetings"))))
-        # test_search_uses_admin_display_title_from_specific_class (Wagtail's SingleEventPage's own display title,
-        # "Lunar event (single event)": JuangoCMS's test page type has none, so its title)
+        # test_search_uses_admin_display_title_from_specific_class
         add_child!(s.home, ed_lunar("Lunar event"))
-        @test occursin("Lunar event", ed_html(ed_search(s, Dict("q" => "lunar"))))
+        @test occursin("Lunar event (single event)", ed_html(ed_search(s, Dict("q" => "lunar"))))
     end
     ed_search_block() do s
         # test_search_no_perms

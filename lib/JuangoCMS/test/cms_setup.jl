@@ -111,6 +111,8 @@ function JuangoCMS.page_url_parts(p::SingleEventPage, req = nothing)
     parts === nothing || parts[3] === nothing ? parts : (parts[1], parts[2], parts[3] * "pointless-suffix/")
 end
 JuangoCMS.route(p::SingleEventPage, req, parts) = parts == ["pointless-suffix"] ? default_route(p, req, String[]) : default_route(p, req, parts)
+# (Wagtail's testapp SingleEventPage.get_admin_display_title)
+JuangoCMS.admin_display_title(p::SingleEventPage) = JuangoCMS.default_admin_display_title(p) * " (single event)"
 
 @model struct EventIndex <: Page
     intro = TextField(blank = true, max_length = 50)

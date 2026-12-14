@@ -101,8 +101,27 @@ next_quote(n) = replace(Juango.urlquote(n), "%2F" => "/")
 explore_url(p) = p === nothing || p.depth == 1 ? admin_url("explore_root") : admin_url("explore"; parent_page_id = p.id)
 explore_url_of_parent(p) = (q = get_parent(p); q === nothing ? admin_url("explore_root") : admin_url("explore"; parent_page_id = q.id))
 title_of(p) = something(p.draft_title === nothing || isempty(p.draft_title) ? nothing : p.draft_title, p.title)
-"A page's title in the editor: its draft's (Wagtail's `get_admin_display_title`); the root's is \"Root\"."
-admin_display_title(p) = p.depth == 1 ? "Root" : title_of(p)
+"""
+    admin_display_title(page) -> String
+
+A page's title in the editor (Wagtail's `get_admin_display_title`): by default its draft's (`default_admin_display_title`;
+the root's is \"Root\"). A page type can have its own, shown wherever the editor names one of its pages, even one read
+as a plain `Page` (it's loaded as its own type then, as Wagtail's `specific_deferred`):
+
+    JuangoCMS.admin_display_title(p::EventPage) = JuangoCMS.default_admin_display_title(p) * " (single event)"
+"""
+function admin_display_title(@nospecialize(p))
+    if is_page(p)
+        C = specific_class(p)
+        C === nothing || C === typeof(p) || !has_own_admin_display_title(C) || return admin_display_title(specific(p))
+    end
+    default_admin_display_title(p)
+end
+"`default_admin_display_title(page)`: its draft's title (its title without one); the root's is \"Root\"."
+default_admin_display_title(@nospecialize(p)) = p.depth == 1 ? "Root" : title_of(p)
+"Whether a page type has an `admin_display_title` of its own."
+has_own_admin_display_title(@nospecialize(C::Type)) =
+    which(admin_display_title, Tuple{C}).sig != Tuple{typeof(admin_display_title),Any}
 fmt(s, d) = Juango.interpolate(gettext(s), Dict{String,Any}(string(k) => v for (k, v) in pairs(d)))
 
 "The breadcrumbs to a page: its ancestors from the user's explorable root."
