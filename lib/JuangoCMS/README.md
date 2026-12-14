@@ -655,8 +655,11 @@ Markdown goes both ways: `markdown_from_database_format(html; resolved, features
 `markdown_to_database_format(md)` (or `to_database_format(MarkdownConverter(features), md)`, Wagtail's) reads it back
 into database HTML: headings, paragraphs, nested lists, quotes, code, rules, emphasis, strikethrough, `<sup>`/`<sub>`,
 links (`wagtail://page?id=`, `wagtail://document?id=`) and images (`wagtail://image?id=&format=&alt=`); an unknown
-reference raises `MarkdownParseError` with its line. (No sanitising beyond the features: Wagtail's DbHTMLConverter.clean
-reports aren't kept.) Listings load what their fields need in a few queries whatever their length (`api_prefetch_field!`
+reference raises `MarkdownParseError` with its line. Rich text input is cleaned to a field's features as the editor's is,
+with a report of what was taken out (Wagtail's `DbHTMLConverter.clean` and `APIRichText.convert_input`):
+`clean(DbHTMLConverter(features), html)` and `convert_rich_text_input(value; features)` (a database HTML string, or
+`Dict("format" => "db_markdown", "content" => md)`) give the cleaned HTML and a vector of `RichTextRemoval`s (`tag`,
+`action` "unwrapped" or "removed", `reason`, `detail`). Listings load what their fields need in a few queries whatever their length (`api_prefetch_field!`
 for a field type of your own): pages' locales, foreign keys, image renditions, the admin API's statuses and child counts.
 
 The editor's own API (Wagtail's `wagtail.admin.api`) is at `/admin/api/main/` (`admin_api_router()`, for logged-in

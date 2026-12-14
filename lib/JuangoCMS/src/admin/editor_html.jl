@@ -308,7 +308,9 @@ function DbWhitelister(rules::AbstractVector)
     DbWhitelister(el, links, embeds)
 end
 sorted_attrs(d) = sort!(Pair{String,String}[string(k) => string(v) for (k, v) in d]; by = first)
-function clean_tag_node!(w::DbWhitelister, doc, t::HTag)
+clean_tag_node!(w::DbWhitelister, doc, t::HTag) = db_whitelist_tag!(w, doc, t)
+"DbWhitelister's cleaning of a tag, for any whitelister with its `element_rules`, `link_rules` and `embed_rules`."
+function db_whitelist_tag!(w, doc, t::HTag)
     if has_attr(t, "data-embedtype")
         et = attr(t, "data-embedtype")
         r = get(w.embed_rules, et, nothing)
@@ -360,3 +362,101 @@ function from_database_format(c::EditorHTMLConverter, html::AbstractString)
     rewrite_tags(html, FIND_EMBED_TAG, a -> get(a, "embedtype", nothing), embeds, (t, n) -> fill("", n))
 end
 from_database_format(c::EditorHTMLConverter, ::Nothing) = ""
+
+# --- database HTML input (Wagtail's admin/rich_text/converters/db_html.py) ---------------------------------------------
+
+"""
+One construct taken out of rich text input (Wagtail's `RichTextRemoval`): the element's `tag`, the `action`
+(\"unwrapped\" or \"removed\"), the `reason` (\"feature_disabled\", \"unknown_linktype\", \"unknown_embedtype\" or
+\"missing_attribute\"), `attribute` (reserved) and `detail`, the start of the element's markup (raw input: untrusted).
+"""
+struct RichTextRemoval
+    tag::String
+    action::String
+    reason::String
+    attribute::Union{Nothing,String}
+    detail::Union{Nothing,String}
+end
+RichTextRemoval(tag, action, reason; attribute = nothing, detail = nothing) =
+    RichTextRemoval(String(tag), String(action), String(reason), attribute, detail)
+
+"""
+The whitelister of rich text input already in the database format (Wagtail's `DbHtmlInputWhitelister`): the database
+attributes of links and embeds are renamed to the editor's (`linktype` to `data-linktype`, ...), DbWhitelister cleans
+the result, and every element taken out is recorded in `removals` (attributes dropped aren't, as in the editor).
+"""
+struct DbHtmlInputWhitelister
+    element_rules::Dict{String,Any}
+    link_rules::Dict{String,LinkTypeRule}
+    embed_rules::Dict{String,EmbedTypeRule}
+    removals::Vector{RichTextRemoval}
+end
+DbHtmlInputWhitelister(w::DbWhitelister) = DbHtmlInputWhitelister(w.element_rules, w.link_rules, w.embed_rules, RichTextRemoval[])
+
+function db_input_rename_attributes!(t::HTag)
+    for c in t.children
+        c isa HTag || continue
+        marker = c.name == "a" ? "linktype" : c.name == "embed" ? "embedtype" : nothing
+        if marker !== nothing && has_attr(c, marker)
+            c.attrs = Pair{String,String}["data-" * k => v for (k, v) in c.attrs]
+        end
+        db_input_rename_attributes!(c)
+    end
+end
+db_input_record!(w::DbHtmlInputWhitelister, t::HTag, action, reason) =
+    push!(w.removals, RichTextRemoval(t.name, action, reason; detail = first(node_html(t), 80)))
+"Whether a link's or embed's rule needs an attribute the tag hasn't got (Wagtail's handlers raise KeyError)."
+db_input_missing_attribute(r, t::HTag) = any(k -> !has_attr(t, "data-" * string(k)), keys(r.db_attributes(t)))
+
+function clean_html(w::DbHtmlInputWhitelister, html::AbstractString)
+    empty!(w.removals)
+    doc = parse_html_tree(html)
+    db_input_rename_attributes!(doc)
+    clean_node!(w, doc, doc)
+    node_html(doc)
+end
+function clean_tag_node!(w::DbHtmlInputWhitelister, doc, t::HTag)
+    et = attr(t, "data-embedtype")
+    lt = t.name == "a" ? attr(t, "data-linktype") : nothing
+    if et !== nothing && !haskey(w.embed_rules, et)
+        db_input_record!(w, t, "removed", "unknown_embedtype")
+        extract!(t)
+        return nothing
+    end
+    if lt !== nothing && !haskey(w.link_rules, lt)
+        db_input_record!(w, t, "unwrapped", "unknown_linktype")
+        foreach(c -> clean_node!(w, doc, c), copy(t.children))     # (before unwrapping, or what's inside would get past)
+        unwrap!(t)
+        return nothing
+    end
+    (et !== nothing || lt !== nothing || haskey(w.element_rules, t.name)) || db_input_record!(w, t, "unwrapped", "feature_disabled")
+    if et !== nothing && db_input_missing_attribute(w.embed_rules[et], t)
+        db_input_record!(w, t, "removed", "missing_attribute")
+        extract!(t)
+        return nothing
+    elseif lt !== nothing && db_input_missing_attribute(w.link_rules[lt], t)
+        foreach(c -> clean_node!(w, doc, c), copy(t.children))
+        db_input_record!(w, t, "unwrapped", "missing_attribute")
+        unwrap!(t)
+        return nothing
+    end
+    db_whitelist_tag!(w, doc, t)
+end
+
+"""
+    DbHTMLConverter(features = nothing)
+
+Rich text input already in the database format, checked against a field's features (nothing: the default features) as
+the editor's input is (Wagtail's `DbHTMLConverter`): `clean(c, html)` gives the cleaned HTML and a vector of the
+`RichTextRemoval`s, one for each element unwrapped or removed.
+
+    clean(DbHTMLConverter(["bold"]), "<p><b>x</b> <i>y</i></p>")   # ("<p><b>x</b> y</p>", [RichTextRemoval("i", "unwrapped", "feature_disabled", ...)])
+"""
+struct DbHTMLConverter
+    whitelister::DbHtmlInputWhitelister
+end
+DbHTMLConverter(features::Union{Nothing,AbstractVector} = nothing) = DbHTMLConverter(DbHtmlInputWhitelister(EditorHTMLConverter(features).whitelister))
+function Juango.clean(c::DbHTMLConverter, html::AbstractString)
+    cleaned = clean_html(c.whitelister, html)
+    cleaned, copy(c.whitelister.removals)
+end

@@ -1449,7 +1449,7 @@ end
         @test conv("[x]()") == "<p><a href=\"\">x</a></p>"
     end
     # (test_empty_image_format_dropped_and_reported and test_empty_media_url_dropped_and_reported: the empty value is
-    # dropped; the reports are DbHTMLConverter.clean's, which JuangoCMS hasn't got)
+    # dropped here; the removal reports are tested in cms_richtext_input.jl)
     @testset "test_empty_image_format_dropped" begin
         html = conv("![a](wagtail://image?id=42&format=)")
         @test !occursin("format=\"\"", html) && occursin("embedtype=\"image\"", html)

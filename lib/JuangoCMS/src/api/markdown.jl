@@ -18,7 +18,7 @@
 #
 # It reads CommonMark's paragraphs, ATX headings, quotes, fenced code, lists, rules, emphasis, code spans, links and
 # images (and `<sup>`/`<sub>`); other constructs (setext headings, tables, reference links, raw HTML) stay text. Its HTML
-# isn't sanitised: give it to a field through the editor's whitelister.
+# isn't sanitised: `convert_rich_text_input` (serializers.jl) cleans it to a field's features, reporting what it removes.
 
 "An entity of the content (Wagtail's ContentState entities): a link, a document link, an image, a media embed or a rule."
 struct MdEntity

@@ -90,7 +90,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     ImageFormat, register_image_format!, unregister_image_format!, get_image_formats, get_image_format, image_to_html,
     image_to_editor_html, editor_attributes, set_image_file_metadata!,
     # the editor (admin/*.jl): its forms, permissions, hooks, panels, views and URLs
-    Whitelister, DbWhitelister, EditorHTMLConverter, WhitelistRule, LinkTypeRule, EmbedTypeRule, attribute_rule,
+    Whitelister, DbWhitelister, EditorHTMLConverter, DbHTMLConverter, RichTextRemoval, WhitelistRule, LinkTypeRule, EmbedTypeRule, attribute_rule,
     allow_without_attributes, check_url, clean_html, to_database_format, from_database_format, register_richtext_feature!,
     parse_html_tree, value_from_datadict, value_omitted_from_data, BlockWidget, RichTextArea,
     is_deferred_validation, with_deferred_validation, GroupPagePermission, grant_page_permission!, PagePermissionTester,
@@ -310,7 +310,8 @@ include("api/app.jl")
 export WagtailAPIRouter, register_endpoint!, get_model_endpoint, api_router_urls, BaseAPIViewSet, PagesAPIViewSet, ImagesAPIViewSet,
     DocumentsAPIViewSet, APIView, APIField, api_fields, api_meta_fields, APISerializerField, ImageRenditionField, BadRequestError,
     parse_fields_parameter, parse_boolean, get_base_url, get_full_url, markdown_from_database_format, serialize_rich_text,
-    markdown_to_database_format, MarkdownConverter, MarkdownParseError, api_prefetch_field!,
+    markdown_to_database_format, MarkdownConverter, MarkdownParseError, api_prefetch_field!, parse_rich_text_input,
+    convert_rich_text_input, sanitize_db_html, RichTextFormatError,
     # the admin API (api/admin.jl: Wagtail's wagtail.admin.api and its v3 explorer endpoint)
     PagesAdminAPIViewSet, ImagesAdminAPIViewSet, DocumentsAdminAPIViewSet, AdminPageSerializer, AdminImageSerializer, admin_api_router
 

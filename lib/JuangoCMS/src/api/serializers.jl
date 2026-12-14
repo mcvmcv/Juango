@@ -301,6 +301,59 @@ function serialize_rich_text(value::AbstractString, fmt::AbstractString; feature
 end
 serialize_rich_text(::Nothing, fmt::AbstractString; features = nothing) = nothing
 
+# --- rich text input (Wagtail's APIRichText.parse_input, convert_input) ---------------------------------------------------
+
+"The input formats of rich text (Wagtail's `APIRichText._input_converters`): `db_html` and `db_markdown` (not `html` or `markdown`)."
+const RICH_TEXT_INPUT_FORMAT_NAMES = ["db_html", "db_markdown"]
+
+"""
+    parse_rich_text_input(value) -> (format, content)
+
+Rich text input as a format and its content (Wagtail's `APIRichText.parse_input`): a string is database HTML, a dict the
+`{"format": ..., "content": ...}` envelope (`format` \"db_html\" by default). Anything else is a `RichTextFormatError`.
+"""
+function parse_rich_text_input(value)
+    value isa AbstractString && return ("db_html", String(value))
+    value isa AbstractDict || throw(RichTextFormatError("Rich text input must be a string or an object, got " * api_json_type_name(value)))
+    fmt = get(value, "format", "db_html")
+    content = get(value, "content", nothing)
+    content isa AbstractString || throw(RichTextFormatError("Rich text input objects must provide a string 'content'"))
+    fmt in RICH_TEXT_INPUT_FORMAT_NAMES ||
+        throw(RichTextFormatError("Rich text input format must be one of " * join(("'$n'" for n in RICH_TEXT_INPUT_FORMAT_NAMES), ", ") *
+                                  ", got '$fmt'"))
+    (String(fmt), String(content))
+end
+api_json_type_name(v) = v isa AbstractVector ? "list" : v isa Bool ? "bool" : v isa Integer ? "int" : v isa Real ? "float" :
+                        v === nothing ? "NoneType" : string(typeof(v))
+
+"`sanitize_db_html(content; features = nothing)`: database HTML cleaned to the features, and its removals (Wagtail's `APIRichText.sanitize_db_html`)."
+sanitize_db_html(content::AbstractString; features = nothing) = clean(DbHTMLConverter(features), content)
+
+"""
+`convert_db_markdown_input(content; features = nothing)`: Markdown as database HTML cleaned to the features, and the
+removals (Wagtail's `APIRichText.convert_db_markdown_input`); a bad reference is a `RichTextFormatError`.
+"""
+function convert_db_markdown_input(content::AbstractString; features = nothing)
+    html = try
+        markdown_to_database_format(content)
+    catch e
+        e isa MarkdownParseError || rethrow()
+        throw(RichTextFormatError("Invalid Markdown in rich text" * (e.line === nothing ? "" : " at line $(e.line)") * ": " * e.message))
+    end
+    sanitize_db_html(html; features = features)
+end
+
+"""
+    convert_rich_text_input(value; features = nothing) -> (db_html, removals)
+
+Rich text input of any shape `parse_rich_text_input` takes as database HTML cleaned to the field's `features`, with the
+`RichTextRemoval`s (Wagtail's `APIRichText.convert_input`).
+"""
+function convert_rich_text_input(value; features = nothing)
+    fmt, content = parse_rich_text_input(value)
+    fmt == "db_markdown" ? convert_db_markdown_input(content; features = features) : sanitize_db_html(content; features = features)
+end
+
 # --- serializers ------------------------------------------------------------------------------------------------------
 
 """
