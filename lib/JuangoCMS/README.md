@@ -930,6 +930,8 @@ JuangoCMS.specific(search(objects(Page), "moon"))                 # the specific
 
 The results are a lazy, sliceable (`r[1:10]`), countable list. The queryset searched may filter and be ordered only on
 `FilterField`s (else `FilterFieldError` / `OrderByFieldError`); `fields` must name `SearchField`s (`SearchFieldError`).
+On PostgreSQL a field that isn't a column (a method) is searched in its own text, which the index keeps
+(`field_texts`, cmssearch migration 0003: entries indexed before it have none until `update_index`).
 
 Backends come from `WAGTAILSEARCH_BACKENDS` (`get_search_backend(name)`), by default
 `Dict("default" => Dict("BACKEND" => "database"))`:

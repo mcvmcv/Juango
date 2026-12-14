@@ -129,6 +129,17 @@ end
 srch_bt("test_search_on_non_searchable_field") do b, bname
     @test_throws JuangoCMS.IndexFieldError collect(search(b, "Westeros Hobbit", SrchTests.Book; fields = ["number_of_pages"], operator = "or"))
 end
+srch_bt("a search narrowed to a method field searches its own text (Juango's)") do b, bname
+    # (get_programming_language_display: "JavaScript" is the JavaScript guides' language; not the fallback backend's, which
+    # doesn't narrow by methods)
+    b isa JuangoCMS.IndexedSearchBackend || return
+    @test srch_titles(search(b, "JavaScript", SrchTests.ProgrammingGuide; fields = ["get_programming_language_display"])) == SRCH_JS
+    if b isa JuangoCMS.PostgresSearchBackend
+        # (on PostgreSQL the method's own text, not the entry's body: "Flanagan" is an author's, in the body)
+        @test isempty(srch_titles(search(b, "Flanagan", SrchTests.ProgrammingGuide; fields = ["get_programming_language_display"])))
+        @test !isempty(srch_titles(search(b, "Flanagan", SrchTests.ProgrammingGuide)))
+    end
+end
 srch_bt("test_search_on_related_fields") do b, bname
     @test srch_titles(search(b, "Bilbo Baggins", SrchTests.Novel)) ==
           sort(["The Hobbit", "The Fellowship of the Ring", "The Two Towers", "The Return of the King"])

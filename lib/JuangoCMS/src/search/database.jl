@@ -14,8 +14,9 @@
 #
 # A search is a filter on the queryset searched (its key among the entries of its model and its multi-table children
 # that match), and its relevance an annotation the results are ordered by. `fields` narrows it to those fields: on
-# PostgreSQL the fields' own text is searched (Wagtail's), on SQLite and MySQL the index's matches whose fields have
-# the words (`icontains` when the fields are all columns, else the fields' text, methods' too, read from the matches).
+# PostgreSQL the fields' own text is searched (Wagtail's; a method's as the entry keeps it, `field_texts`), on SQLite and
+# MySQL the index's matches whose fields have the words (`icontains` when the fields are all columns, else the fields'
+# text, methods' too, read from the matches).
 
 "The database backends that keep an index (the `cmssearch` app's IndexEntry)."
 abstract type IndexedSearchBackend <: SearchBackend end
@@ -150,6 +151,24 @@ function entry_parts(vals, part::Symbol)
     out
 end
 
+"""
+The text of each of an object's own search fields that isn't a column (a method's, a property's, a relation's), as JSON
+(`""` for none): what a PostgreSQL search narrowed to such a field (`fields = [...]`) searches.
+"""
+function entry_field_texts(@nospecialize(T), vals)
+    defs = get_search_fields(T)
+    d = Dict{String,String}()
+    for (f, v) in vals
+        f isa Union{SearchField,AutocompleteField} && any(x -> x === f, defs) || continue
+        r = search_relation(T, f.field_name)
+        (r !== nothing && r[1] === :field) && continue
+        t = String(strip(v))
+        (isempty(t) || haskey(d, f.field_name)) && continue
+        d[f.field_name] = t
+    end
+    isempty(d) ? "" : Juango.JSON.json(d)
+end
+
 function index_add_items!(b::IndexedSearchBackend, @nospecialize(T), objs)
     isempty(objs) && return nothing
     isempty(get_search_fields(T)) && return nothing
@@ -164,10 +183,11 @@ function index_add_items!(b::IndexedSearchBackend, @nospecialize(T), objs)
         bsql, bps = entry_value_sql(b, entry_parts(vals, :body), false)
         asql, aps = entry_value_sql(b, entry_parts(vals, :autocomplete), true)
         if b isa PostgresSearchBackend          # (and the plain text Fuzzy compares)
-            Juango.execute("INSERT INTO $t (content_type_id, object_id, title_norm, title, body, autocomplete, title_text, body_text) VALUES (?, ?, 1.0, $tsql, $bsql, $asql, ?, ?)" *
+            Juango.execute("INSERT INTO $t (content_type_id, object_id, title_norm, title, body, autocomplete, title_text, body_text, field_texts) VALUES (?, ?, 1.0, $tsql, $bsql, $asql, ?, ?, ?)" *
                            " ON CONFLICT (content_type_id, object_id) DO UPDATE SET title = excluded.title, body = excluded.body, autocomplete = excluded.autocomplete," *
-                           " title_text = excluded.title_text, body_text = excluded.body_text",
-                           Any[ct, id, tps..., bps..., aps..., entry_plain_text(entry_parts(vals, :title)), entry_plain_text(entry_parts(vals, :body))])
+                           " title_text = excluded.title_text, body_text = excluded.body_text, field_texts = excluded.field_texts",
+                           Any[ct, id, tps..., bps..., aps..., entry_plain_text(entry_parts(vals, :title)), entry_plain_text(entry_parts(vals, :body)),
+                               entry_field_texts(typeof(obj), vals)])
             continue
         end
         conflict = b isa MySQLSearchBackend ?
@@ -447,8 +467,8 @@ end
 
 """
 The vectors of the fields a PostgreSQL search is narrowed to (django-modelsearch's `get_fields_vectors`): each column's
-text (in the search's configuration, ranked times its boost), and the index's body (or autocomplete) text for those
-that aren't columns (methods).
+text (in the search's configuration, ranked times its boost), and for a field that isn't a column (a method) its own text
+as the index entry keeps it (`field_texts`: entries indexed before it was kept have none until they're indexed again).
 """
 Base.@nospecializeinfer function pg_field_vectors(b::PostgresSearchBackend, c::SearchQueryCompiler, @nospecialize(T::Type), key, cts)
     cfg = pg_config_arg(b, c.autocomplete)
@@ -462,8 +482,9 @@ Base.@nospecializeinfer function pg_field_vectors(b::PostgresSearchBackend, c::S
         if r !== nothing && r[1] === :field
             push!(out, ("to_tsvector($(cfg)COALESCE(CAST($(search_column_sql(T, r[2])) AS TEXT), ''))", mult))
         else
-            col = c.autocomplete ? "autocomplete" : "body"
-            push!(out, ("COALESCE((SELECT ie.$col FROM $(Juango.qname(INDEX_TABLE)) ie WHERE ie.content_type_id IN ($cts) AND ie.object_id = $key), ''::tsvector)", mult))
+            lit = "'" * replace(name, "'" => "''") * "'"
+            text = "(SELECT NULLIF(ie.field_texts, '')::jsonb ->> $lit FROM $(Juango.qname(INDEX_TABLE)) ie WHERE ie.content_type_id IN ($cts) AND ie.object_id = $key)"
+            push!(out, ("to_tsvector($(cfg)COALESCE($text, ''))", mult))
         end
     end
     out

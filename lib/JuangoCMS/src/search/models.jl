@@ -19,6 +19,7 @@ autocomplete text (and on PostgreSQL the title and body as plain text too, for `
     body = Juango.SearchVectorField(null = true, blank = true)
     title_text = TextField(blank = true, default = "")       # (the title and body as plain text: PostgreSQL's Fuzzy searches them)
     body_text = TextField(blank = true, default = "")
+    field_texts = TextField(blank = true, default = "")      # (the text of each field that isn't a column, as JSON: fields= on PostgreSQL)
     Meta(table = "cmssearch_indexentry", app_label = "cmssearch", unique_together = [(:content_type, :object_id)],
          verbose_name = "index entry", verbose_name_plural = "index entries")
 end
