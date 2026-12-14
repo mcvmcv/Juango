@@ -299,3 +299,42 @@ end
                           ("/admin/settings/cmstests/testsitesetting/$(site_1.id)/", "charly.com")]
     end
 end
+
+# --- register_setting where the model is defined, in a precompiled package (#442) ----------------------------------------
+
+@testset "register_setting at the model's definition, in a precompiled package" begin
+    # (as django_app_loading.jl's register_package! test: recorded as if precompiling, the registration then lost)
+    m = Module(:RzSettingPkg)
+    Core.eval(m, :(using Juango, JuangoCMS))
+    Core.eval(m, :(@model struct RzPkgSetting <: JuangoCMS.BaseGenericSetting
+        title = CharField(max_length = 10)
+        Meta(app_label = "cmstests", table = "cmstests_rzpkgsetting")
+    end))
+    T = m.RzPkgSetting
+    Juango.RECORD_ALWAYS[] = true
+    try
+        Core.eval(m, :(register_setting(RzPkgSetting; icon = "tag", order = 5)))
+    finally
+        Juango.RECORD_ALWAYS[] = false
+    end
+    try
+        @test JuangoCMS.is_registered_setting(T)
+        recs = [r for r in getfield(m, Juango.PACKAGE_RECORD) if r[1] === :cms_setting]
+        @test length(recs) == 1 && recs[1][2] === T
+        JuangoCMS.unregister_setting(T)
+        @test !JuangoCMS.is_registered_setting(T)
+        Juango.register_package!(m)                       # (the package's __init__, as it loads)
+        @test JuangoCMS.is_registered_setting(T)
+        e = JuangoCMS.SETTING_ENTRIES[T]
+        @test e.icon == "tag" && e.menu_kw[:order] == 5
+        Juango.register_package!(m)                       # (again: still one registration)
+        @test count(x -> x === T, JuangoCMS.SETTING_MODELS) == 1
+        # (outside a precompiling package, nothing is recorded)
+        JuangoCMS.unregister_setting(T)
+        register_setting(T)
+        @test length([r for r in getfield(m, Juango.PACKAGE_RECORD) if r[1] === :cms_setting]) == 1
+    finally
+        JuangoCMS.unregister_setting(T)
+        Juango.unregister_model!(T)
+    end
+end

@@ -7,7 +7,7 @@
 #         facebook = URLField(blank = true)
 #         Meta(app_label = "blog")
 #     end
-#     register_setting(SocialMediaSettings; icon = "site")      # (from your app's ready: the registry isn't precompiled)
+#     register_setting(SocialMediaSettings; icon = "site")      # (where it's defined, or from your app's ready)
 #
 #     for_site(SocialMediaSettings, site); for_request(SocialMediaSettings, req)    # made when there's none yet
 #     load_setting(SiteBanner)                                 # a generic setting (Wagtail's `SiteBanner.load()`)
@@ -168,12 +168,17 @@ end
 
 Register a setting model (a `BaseSiteSetting` or `BaseGenericSetting`): its item in the editor's Settings menu (with
 the icon, and the menu item's `name`, `order` and `classname`), its `change_<model>` permission for the
-`register_permissions` hook, and its permission policy. A model already registered only takes the new icon. Call it from
-your app's `ready` (or your module's `__init__`): the registry isn't kept by precompilation.
+`register_permissions` hook, and its permission policy. A model already registered only takes the new icon.
+
+Call it where the model is defined (Wagtail's `@register_setting`) or from your app's `ready`. In a precompiled package
+the registration is recorded in the package's module and made again when it loads, by
+`__init__() = Juango.register_package!(@__MODULE__)` (as its models are).
 """
 function register_setting(@nospecialize(T); icon = "cog", kw...)
     (is_site_setting(T) || is_generic_setting(T)) ||
         throw(ArgumentError("$T: a setting model must be a BaseSiteSetting or a BaseGenericSetting"))
+    # (precompiling a package: Julia keeps nothing it puts in JuangoCMS's registry, so the package keeps a record)
+    Juango.record_for_package!(parentmodule(T), (:cms_setting, T, icon, Dict{Symbol,Any}(kw)))
     e = get(SETTING_ENTRIES, T, nothing)
     if e !== nothing
         (icon === nothing || isempty(icon)) || (e.icon = string(icon))
@@ -199,6 +204,18 @@ struct SettingRegistrar
     options::Dict{Symbol,Any}
 end
 (r::SettingRegistrar)(@nospecialize(T)) = register_setting(T; r.options...)
+"A setting registration recorded while a package precompiled, made again as it loads (`Juango.PACKAGE_RECORD_HANDLERS`)."
+replay_setting_record(r) = (register_setting(r[2]; icon = r[3], r[4]...); nothing)
+
+"""
+Delete the settings app's old content type of the site permissions (`cmssettings | groupsitepermission`, from before they
+moved to the cms app) and, by cascade, its permissions: its 0002_move_groupsitepermission's last step, as
+`remove_stale_contenttypes` would.
+"""
+function delete_old_site_permission_content_type()
+    foreach(delete!, collect(filter(objects(Juango.ContentType); app_label = "cmssettings", model = "groupsitepermission")))
+    nothing
+end
 
 "Forget a registered setting model (its menu item and hooks too)."
 function unregister_setting(@nospecialize(T))

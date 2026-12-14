@@ -13,5 +13,6 @@ const CMS_SETTINGS_APP = App("cmssettings"; name = "juangocms.settings", verbose
 "Run from JuangoCMS's `__init__`: the site permissions' table only counts while the app is installed."
 function init_settings!()
     push!(Juango.INSTALL_GATED_LABELS, "cmssettings")
+    Juango.PACKAGE_RECORD_HANDLERS[:cms_setting] = replay_setting_record     # (register_setting in a precompiled package)
     nothing
 end

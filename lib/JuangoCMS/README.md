@@ -688,7 +688,7 @@ end
     text = CharField(max_length = 255, blank = true)
     Meta(app_label = "blog")
 end
-register_setting(SocialMediaSettings; icon = "site")   # from your app's ready (the registry isn't precompiled)
+register_setting(SocialMediaSettings; icon = "site")   # where it's defined (a package's __init__ registers it again on load)
 register_setting(SiteBanner; order = 10, name = "banner")   # or SiteBanner |> register_setting(order = 10, name = "banner")
 
 s = for_request(SocialMediaSettings, req)    # the request's site's (kept on the request), made if there's none yet

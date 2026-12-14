@@ -111,12 +111,22 @@ function register_package!(mod::Module)
     for r in getfield(mod, PACKAGE_RECORD)
         if r[1] === :abstract
             ABSTRACT_MODELS[r[2]] = (r[3], r[4])
-        elseif r[1] === :model && !haskey(MODEL_REGISTRY, r[2])
-            register_model!(r[2], r[3], r[4])
+        elseif r[1] === :model
+            haskey(MODEL_REGISTRY, r[2]) || register_model!(r[2], r[3], r[4])
+        else
+            h = get(PACKAGE_RECORD_HANDLERS, r[1], nothing)
+            h === nothing || h(r)
         end
     end
     nothing
 end
+
+"""
+What `register_package!` does with a recorded registration of another kind (`(kind, ...)`, recorded with
+`record_for_package!` by a package such as JuangoCMS: `register_setting` at a setting model's definition): `kind => r -> ...`,
+set from the recording package's `__init__`.
+"""
+const PACKAGE_RECORD_HANDLERS = Dict{Symbol,Function}()
 Base.show(io::IO, a::App) = print(io, "<App: ", a.label, ">")
 
 # Juango's own apps. Each owns its models (auth.User, sessions.SessionRecord, ...) and their

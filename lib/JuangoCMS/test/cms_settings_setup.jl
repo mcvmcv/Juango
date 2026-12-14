@@ -130,12 +130,17 @@ const ST_APPS = vcat(collect(Juango.settings.INSTALLED_APPS), ["taggit", "cms", 
         perm = first(objects(Juango.Permission))
         Juango.execute("INSERT INTO cmssettings_groupsitepermission (group_id, site_id, permission_id) VALUES (?, ?, ?)",
                        Any[group.id, site.id, perm.id])
+        # (the old content type, with a permission: deleted with it)
+        old_ct = first(get_or_create(Juango.ContentType; app_label = "cmssettings", model = "groupsitepermission"))
+        create(Juango.Permission; content_type_id = old_ct.id, codename = "rz_old_gsp", name = "Old site permission")
         redirect_stdout(devnull) do
             call_command("migrate", "cmssettings")
         end
         @test !Juango.table_exists(Juango.backend(), "cmssettings_groupsitepermission")
         @test exists(filter(objects(GroupSitePermission); group_id = group.id, permission_id = perm.id))
         @test Juango.modelmeta(GroupSitePermission).app == "cms"
+        @test !exists(filter(objects(Juango.ContentType); app_label = "cmssettings", model = "groupsitepermission"))
+        @test !exists(filter(objects(Juango.Permission); codename = "rz_old_gsp", content_type__app_label = "cmssettings"))
         # (reversed: the table again, with the rows)
         redirect_stdout(devnull) do
             call_command("migrate", "cmssettings", "0001")
