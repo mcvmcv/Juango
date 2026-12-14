@@ -1,45 +1,14 @@
 {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
 <div class="query-chooser-field">{{ form_html }}
-  <button type="button" id="id_query_string-chooser" class="button button-secondary" data-chooser-url="{{ chooser_url }}">Choose from popular search terms</button></div>
-{{ searchpicks_formset.management_form }}
-<section class="w-panel w-panel--nested" id="promoted-search-results"><h2 class="w-panel__heading">Promoted search results</h2>
+  <button type="button" id="id_query_string-chooser" class="button button-secondary" data-query-chooser data-chooser-url="{{ chooser_url }}" data-chooser-target="id_query_string">Choose from popular search terms</button></div>
+{# (the recommendations: an InlinePanel, driven by the admin's script; the popular terms: a modal chooser) #}
+<fieldset class="panel inline-panel w-panel w-panel--nested" id="promoted-search-results" data-inline-panel data-formset-prefix="{{ formset_prefix }}" data-can-order="true">
+  <legend class="w-panel__heading">Promoted search results</legend>
+  {{ searchpicks_formset.management_form }}
   {% if searchpicks_formset.non_form_errors %}<ul class="error-message">{% for e in searchpicks_formset.non_form_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-  <div id="id_{{ formset_prefix }}-FORMS">
+  <div id="id_{{ formset_prefix }}-FORMS" class="inline-panel-children">
     {% for p in picks %}{% include "cms/admin/search_promotions/searchpromotion_form.html" with pick=p %}{% endfor %}
   </div>
-  <button type="button" class="button button-small button-secondary" id="id_{{ formset_prefix }}-ADD" value="Add">Add a recommended result</button>
-</section>
-<template id="id_{{ formset_prefix }}-EMPTY_FORM_TEMPLATE">{% include "cms/admin/search_promotions/searchpromotion_form.html" with pick=empty_pick %}</template>
-<script>
-(function () {
-  var prefix = "{{ formset_prefix }}", forms = document.getElementById("id_" + prefix + "-FORMS");
-  var total = document.getElementById("id_" + prefix + "-TOTAL_FORMS");
-  function renumber() {
-    var n = 0;
-    forms.querySelectorAll("[data-pick]").forEach(function (el) {
-      if (el.hidden) return;
-      var o = el.querySelector("input[name$='-ORDER']"); if (o) o.value = n++;
-    });
-  }
-  function wire(el) {
-    var del = el.querySelector("[data-pick-delete]");
-    del && del.addEventListener("click", function () { el.querySelector("input[name$='-DELETE']").value = "1"; el.hidden = true; renumber(); });
-    var up = el.querySelector("[data-pick-up]");
-    up && up.addEventListener("click", function () { var p = el.previousElementSibling; if (p) { forms.insertBefore(el, p); renumber(); } });
-    var down = el.querySelector("[data-pick-down]");
-    down && down.addEventListener("click", function () { var n = el.nextElementSibling; if (n) { forms.insertBefore(n, el); renumber(); } });
-  }
-  forms.querySelectorAll("[data-pick]").forEach(wire);
-  document.getElementById("id_" + prefix + "-ADD").addEventListener("click", function () {
-    var i = parseInt(total.value, 10);
-    var html = document.getElementById("id_" + prefix + "-EMPTY_FORM_TEMPLATE").innerHTML.replace(/__prefix__/g, String(i));
-    var tmp = document.createElement("div"); tmp.innerHTML = html;
-    var el = tmp.firstElementChild; forms.appendChild(el); total.value = i + 1; wire(el); renumber();
-  });
-  var chooser = document.getElementById("id_query_string-chooser");
-  chooser && chooser.addEventListener("click", function () {
-    var w = window.open(chooser.dataset.chooserUrl, "querychooser", "width=600,height=600");
-    window.addEventListener("message", function (e) { if (e.data && e.data.querystring) document.getElementById("id_query_string").value = e.data.querystring; });
-  });
-})();
-</script>
+  <template id="id_{{ formset_prefix }}-EMPTY_FORM_TEMPLATE">{% include "cms/admin/search_promotions/searchpromotion_form.html" with pick=empty_pick %}</template>
+  <div class="inline-panel-add"><button type="button" class="button button-small button-secondary inline-panel-add-button" id="id_{{ formset_prefix }}-ADD" value="Add">Add a recommended result</button></div>
+</fieldset>

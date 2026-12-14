@@ -269,6 +269,16 @@ end
                                               Dict("url" => "", "title" => "New: Promoted search result")]
         @test occursin("name=\"editors_picks-TOTAL_FORMS\"", text(r))
         @test occursin("Choose from popular search terms", text(r))
+        # (JuangoCMS: the recommendations are an InlinePanel, which the admin's script drives, with an empty form to add;
+        # the popular terms a modal chooser filling the term's field)
+        html = text(r)
+        @test occursin(r"<fieldset [^>]*id=\"promoted-search-results\"[^>]*data-inline-panel data-formset-prefix=\"editors_picks\"", html)
+        @test occursin("class=\"inline-panel-children\"", html) && occursin("inline-panel-add-button", html)
+        t = match(r"<template id=\"id_editors_picks-EMPTY_FORM_TEMPLATE\">(.*?)</template>"s, html).captures[1]
+        @test occursin("id=\"inline_child_editors_picks-__prefix__\"", t) && occursin("name=\"editors_picks-__prefix__-ORDER\"", t)
+        @test occursin("data-inline-panel-child-delete", t) && occursin("data-inline-panel-child-move-up", t)
+        @test occursin(r"data-query-chooser data-chooser-url=\"/admin/searchpicks/queries/chooser/\" data-chooser-target=\"id_query_string\"", html)
+        @test occursin("[data-query-chooser]", html) && !occursin("window.open(chooser", html)
         # test_post
         r = post(c, add; data = sp_pr_post("test", [Dict("DELETE" => "", "ORDER" => 0, "page" => 1, "description" => "Hello")]))
         @test sp_pr_redirects(r, idx)
@@ -613,6 +623,8 @@ end
         @test "cms/admin/search_promotions/queries/chooser/results.html" in r.templates
         @test [q["query_string"] for q in r.context["queries"]] == ["popular", "less popular"]
         @test occursin("data-querystring=\"popular\"", text(r))
+        # (the modal's step has the terms to choose: a.choose-query, which the admin's script answers with the term)
+        @test occursin("class=\"choose-query\"", Juango.JSON.parse(text(get(c, url)))["html"])
         r = get(c, sp_pr_url("chooserresults"); data = Dict("q" => "LESS"))
         @test [q["query_string"] for q in r.context["queries"]] == ["less popular"]
     end

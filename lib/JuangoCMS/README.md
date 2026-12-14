@@ -975,8 +975,8 @@ most_popular_queries(; date_since = today() - Day(7)) # each with `_hits`
 
 In a template: `{% load cms_search_promotions_tags %}{% get_search_promotions search_query as picks %}` (each pick's
 `title`, `link` and `description`). The editor's Settings menu has "Promoted search results" (listed by term, searched,
-ordered by term or views; add and edit a term's recommendations, a page or an external link each, in order; choose
-from popular terms), and superusers' Reports menu has "Search terms" (filtered by date, exported as CSV or XLSX).
+ordered by term or views; add and edit a term's recommendations, a page or an external link each, in order, in an
+InlinePanel; choose from popular terms in a modal), and superusers' Reports menu has "Search terms" (filtered by date, exported as CSV or XLSX).
 `julia manage.jl searchpromotions_garbage_collect` deletes daily hits older than `WAGTAILSEARCH_HITS_MAX_AGE` days (7)
 and the terms with neither hits nor recommendations.
 

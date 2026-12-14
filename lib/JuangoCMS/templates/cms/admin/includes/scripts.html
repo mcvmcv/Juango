@@ -279,6 +279,8 @@
     document.body.appendChild(modal);
     modal.addEventListener("click", function (e) {
       if (e.target === modal || e.target.closest(".cms-modal-close")) { closeModal(); return; }
+      var qc = e.target.closest("a.choose-query");          /* (the popular search terms' chooser: the term chosen) */
+      if (qc) { e.preventDefault(); modalStep({ step: "chosen", result: { id: qc.dataset.id, query_string: qc.dataset.querystring } }); return; }
       var a = e.target.closest("a[href]");
       if (!a || a.getAttribute("href").charAt(0) === "#") return;
       e.preventDefault();
@@ -296,6 +298,17 @@
     modalFetch(url);
   }
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && modal) closeModal(); });
+
+  /* --- the search promotions' term chooser (Wagtail's queryChooser): a modal of the popular terms, the one chosen put in the field --- */
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-query-chooser]");
+    if (!b) return;
+    e.preventDefault();
+    openModal(b.dataset.chooserUrl, function (o) {
+      var input = document.getElementById(b.dataset.chooserTarget);
+      if (input) { input.value = o.query_string; input.dispatchEvent(new Event("change", { bubbles: true })); }
+    });
+  });
 
   /* --- the page privacy modal (Wagtail's privacy-switch.js): the indicators open it, and show its result --- */
   document.addEventListener("click", function (e) {
