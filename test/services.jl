@@ -1076,6 +1076,8 @@ end
         @test g5.status === :failed && occursin("worker running it stopped", g5.error) && g5.finished_at !== nothing
     finally
         configure!(INSTALLED_APPS = old_apps, TASKS = Dict("default" => Dict("backend" => :immediate)))
+        # installing juango.tasks registered TaskRecord in the admin; later files' databases have no table for it
+        Admin.is_registered(Juango.TaskRecord) && Admin.unregister!(Juango.TaskRecord)
     end
 end
 
