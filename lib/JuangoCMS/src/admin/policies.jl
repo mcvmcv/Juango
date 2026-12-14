@@ -65,9 +65,20 @@ user_has_permission_for_instance(p::PermissionPolicy, user, action, instance) = 
 "Whether the user may do any of `actions` to this object."
 user_has_any_permission_for_instance(p::PermissionPolicy, user, actions, instance) =
     any(a -> user_has_permission_for_instance(p, user, a, instance), actions)
+"""
+    policy_model(p::PermissionPolicy)
+
+The model a policy is about: its `model` field, or for a policy that wraps another in a `base` field, the base's. A policy
+type with neither defines a method of this.
+"""
+function policy_model(p::PermissionPolicy)
+    hasfield(typeof(p), :model) && return getfield(p, :model)
+    hasfield(typeof(p), :base) && getfield(p, :base) isa PermissionPolicy && return policy_model(getfield(p, :base))
+    error("$(typeof(p)) has no model: define JuangoCMS.policy_model(::$(typeof(p)))")
+end
 "The objects the user may do any of `actions` to (a queryset)."
 instances_user_has_any_permission_for(p::PermissionPolicy, user, actions) =
-    user_has_any_permission(p, user, actions) ? objects(p.model) : none_of(p.model)
+    user_has_any_permission(p, user, actions) ? objects(policy_model(p)) : none_of(policy_model(p))
 "The objects the user may do `action` to."
 instances_user_has_permission_for(p::PermissionPolicy, user, action) = instances_user_has_any_permission_for(p, user, [action])
 "The users who may do any of `actions` to this object."

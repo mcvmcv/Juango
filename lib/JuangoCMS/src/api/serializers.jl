@@ -194,7 +194,9 @@ end
 api_get_attribute(f::RichTextFieldSerializer, @nospecialize(instance), name, view) = getproperty(instance, f.field.name)
 function api_to_representation(f::RichTextFieldSerializer, @nospecialize(value), view)
     fmt = view === nothing ? resolve_rich_text_format(nothing) : view.rich_text_format
-    serialize_rich_text(string(value), fmt; features = get(RICHTEXT_FEATURES, f.field, nothing))
+    # (the field's editor widget has its features: a field a model copied isn't in RICHTEXT_FEATURES, #446)
+    w = f.field.widget
+    serialize_rich_text(string(value), fmt; features = w isa RichTextArea ? w.features : get(RICHTEXT_FEATURES, f.field, nothing))
 end
 
 # (a RichTextBlock's value in a StreamField, in the request's format: Wagtail's RichTextBlock.get_api_representation)

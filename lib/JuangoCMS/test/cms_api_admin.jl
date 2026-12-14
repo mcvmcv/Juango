@@ -1500,6 +1500,15 @@ end
             @test occursin("## T", serialize_rich_text("<h2>T</h2>", "db_markdown"; features = ["h2"]))
             @test serialize_rich_text("<h2>T</h2>", "db_markdown"; features = String[]) == "T\n\n"
         end
+        @testset "a copied RichTextField's features (field.widget.features, #446)" begin
+            f = JuangoCMS.RichTextField(; features = String[])
+            g = deepcopy(f)                                              # (as a model copies its fields)
+            @test !haskey(JuangoCMS.RICHTEXT_FEATURES, g)
+            for fld in (f, g)
+                @test JuangoCMS.api_to_representation(JuangoCMS.RichTextFieldSerializer(fld), "<h2>T</h2>",
+                                                      (; rich_text_format = "db_markdown")) == "T\n\n"
+            end
+        end
         @testset "test_setting_validation_accepts_new_formats" begin
             override_settings(; WAGTAILAPI_RICH_TEXT_FORMAT = "markdown") do
                 @test JuangoCMS.cms_api_ready() === nothing

@@ -73,7 +73,14 @@ end
         u.last_name = "Joe"
         save!(u)
         @test u.is_superuser && Juango.get_full_name(u) == "[FORBIDDEN] Joe"
+        # (the base policy's instances_user_has_permission_for on a policy type with no `model` field, #446)
+        pol = snippet_viewset(ST.FullFeaturedSnippet).permission_policy
+        @test JuangoCMS.policy_model(pol) === ST.FullFeaturedSnippet
+        @test isempty(collect(instances_user_has_permission_for(pol, reload_user(u), "change")))
         @test sn_redirects(get(c, sn_url(ST.FullFeaturedSnippet, "edit", obj)), reverse_url("cmsadmin:home"))
+        u.first_name = "Allowed"
+        save!(u)
+        @test [o.text for o in instances_user_has_permission_for(pol, reload_user(u), "change")] == ["Hello World"]
         # test_registered_policy (no policy registry: the viewset's)
         @test snippet_viewset(ST.FullFeaturedSnippet).permission_policy isa ST.FullFeaturedPermissionPolicy
     end
