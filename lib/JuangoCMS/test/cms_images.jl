@@ -182,6 +182,22 @@ ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(I
     g = IMG.save_as_gif_animated(frames, delays; loop = 0)
     f2, d2, l2 = IMG.decode_gif_frames(g)
     @test [f.data for f in f2] == [f.data for f in frames] && d2 == delays && l2 == 0 && IMG.get_frame_count(IMG.open_image(g)) == 3
+    # animated WebPs (#440): every frame as libwebp's WebPAnimDecoder (ImageMagick's -coalesce) gives them, from
+    # libwebp's encoder (sub-rectangles, alpha-blended); written back animated, lossless exactly and lossy close
+    wq_fr, wq_d, wq_l = IMG.decode_webp_frames(ig_codec_file("animated_lossless.webp"))
+    @test length(wq_fr) == 3 && wq_d == [200, 200, 200] && wq_l == 0
+    # (the colour of a fully transparent pixel isn't kept by every decoder: compared where a pixel shows)
+    wq_shown(r) = (d = IMG.convert_channels(r, 4).data; [d[i+4] == 0 ? 0x00 : d[i+c] for i in 0:4:length(d)-4 for c in 1:4])
+    @test all(wq_shown(wq_fr[k]) == wq_shown(ig_codec_ref("animated_$(k-1).ref.png")) for k in 1:3)
+    lframes, _, _ = IMG.decode_webp_frames(ig_codec_file("animated_lossy.webp"))
+    @test all(ig_max_diff(lframes[k], ig_codec_ref("animated_lossy_$(k-1).ref.png")) <= 2 for k in 1:3)
+    @test IMG.get_frame_count(IMG.open_image(ig_codec_file("animated_lossy.webp"))) == 3
+    wqa = IMG.save_as_webp_animated(wq_fr, wq_d; loop = 2, lossless = true)
+    f2, d2, l2 = IMG.decode_webp_frames(wqa)
+    @test [f.data for f in f2] == [f.data for f in wq_fr] && d2 == wq_d && l2 == 2 && IMG.has_animation(IMG.open_image(wqa))
+    f3, _, _ = IMG.decode_webp_frames(IMG.save_as_webp_animated(wq_fr, wq_d; quality = 90))
+    @test length(f3) == 3 && all(maximum(abs.(Int.(f3[k].data[4:4:end]) .- Int.(wq_fr[k].data[4:4:end]))) == 0 for k in 1:3)
+    @test IMG.decode_webp_frames(IMG.save_as_webp(wq_fr[1]))[1] |> length == 1
     # ImageMagick, when it's installed, reads what Juango writes: lossy WebP as Juango decodes it, the animation's frames
     magick = Sys.which("magick")
     if magick !== nothing
@@ -199,6 +215,8 @@ ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(I
             write(joinpath(dir, "photo.png"), IMG.save_as_png(photo))
             run(`$magick $(joinpath(dir, "photo.png")) -quality 75 $(joinpath(dir, "lib.webp"))`)
             @test filesize(p) < 1.15 * filesize(joinpath(dir, "lib.webp"))
+            p = joinpath(dir, "anim.webp"); write(p, wqa)
+            @test read(`$magick $p -coalesce -depth 8 rgba:-`) == vcat([f.data for f in wq_fr]...)
             p = joinpath(dir, "out.gif"); write(p, g)
             @test length(split(strip(read(`$magick identify $p`, String)), '\n')) == 3
             theirs = read(`$magick $p -coalesce -depth 8 rgba:-`)
@@ -574,6 +592,16 @@ end
         @test IMG.image_format(out) === :gif && length(frames) == 3 && delays == [20, 20, 20]
         @test IMG.get_size(frames[1])[1] == 10 && all(IMG.get_size(f) == IMG.get_size(frames[1]) for f in frames) && frames[2].data != frames[1].data
         @test IMG.image_format(read(get_rendition(anim, "width-10|format-png").file)) === :png
+        # #440: an animated WebP's rendition keeps every frame, and an animated GIF made WebP is an animated WebP
+        awebp = create(Image; title = "aw", file = UploadedFile("aw.webp", ig_codec_file("animated_lossless.webp")))
+        out = read(get_rendition(awebp, "width-10").file)
+        frames, durs, _ = IMG.decode_webp_frames(out)
+        @test IMG.image_format(out) === :webp && length(frames) == 3 && durs == [200, 200, 200]
+        @test IMG.get_size(frames[1])[1] == 10 && frames[2].data != frames[1].data
+        frames, durs, _ = IMG.decode_webp_frames(read(get_rendition(anim, "width-10|format-webp-lossless").file))
+        @test length(frames) == 3 && durs == [200, 200, 200] && IMG.get_size(frames[3])[1] == 10
+        frames, delays, _ = IMG.decode_gif_frames(read(get_rendition(awebp, "width-10|format-gif").file))
+        @test length(frames) == 3 && delays == [20, 20, 20]
     end
 end
 

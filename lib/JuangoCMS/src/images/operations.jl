@@ -421,32 +421,50 @@ function run_filter(f::ImageFilter, image, source::AbstractVector{UInt8})
     elseif output_format == "png"
         return Imaging.save_as_png(willow; optimize = true), "png"
     elseif output_format == "gif"
-        # an animated GIF stays animated: every frame cropped, resized and filtered as the first (Wagtail's Wand)
-        if original_format == "gif" && Imaging.has_animation(willow)
-            frames, delays, loop = Imaging.decode_gif_frames(Vector{UInt8}(source))
-            out = Imaging.Raster[willow]
-            for fr in frames[2:end]
-                w2 = Imaging.auto_orient(fr)
-                w2 = Imaging.crop(w2, (Int(r.left), Int(r.top), Int(r.right), Int(r.bottom)))
-                w2 = Imaging.resize(w2, (Int(t.size[1]), Int(t.size[2])))
-                env2 = copy(env)
-                for op in pixel_operations(f)
-                    w3 = run_operation(op, w2, image, env2)
-                    w3 === nothing || (w2 = w3)
-                end
-                push!(out, w2)
-            end
-            return Imaging.save_as_gif_animated(out, delays; loop), "gif"
-        end
+        # an animation stays animated: every frame cropped, resized and filtered as the first (Wagtail's Wand)
+        anim = animation_frames(f, willow, image, source, original_format, r, t, env)
+        anim === nothing || return Imaging.save_as_gif_animated(anim[1], [round(Int, d / 10) for d in anim[2]]; loop = anim[3]), "gif"
         return Imaging.save_as_gif(willow), "gif"
     elseif output_format == "webp"
-        # lossy with webpquality (or WAGTAILIMAGES_WEBP_QUALITY), unless format-webp-lossless (Wagtail's)
+        # lossy with webpquality (or WAGTAILIMAGES_WEBP_QUALITY), unless format-webp-lossless (Wagtail's); an animated
+        # GIF or WebP stays animated (#440)
         lossless = "lossless" in get(env, "output-format-options", String[])
-        return Imaging.save_as_webp(willow; lossless,
-                                    quality = get(env, "webp-quality", something(get(Juango.settings, :WAGTAILIMAGES_WEBP_QUALITY, nothing), 80))), "webp"
+        quality = get(env, "webp-quality", something(get(Juango.settings, :WAGTAILIMAGES_WEBP_QUALITY, nothing), 80))
+        anim = animation_frames(f, willow, image, source, original_format, r, t, env)
+        anim === nothing || return Imaging.save_as_webp_animated(anim[1], anim[2]; loop = anim[3], lossless, quality), "webp"
+        return Imaging.save_as_webp(willow; lossless, quality), "webp"
     elseif output_format in ("avif", "heic", "ico")
         throw(Imaging.UnsupportedImageFormat(output_format))
     end
     throw(UnknownOutputImageFormatError("Unknown output image format '$output_format'"))
 end
 set_background_color_rgb(w::Imaging.Raster, c) = Imaging.set_background_color_rgb(w, c)
+
+"""
+An animated GIF's or WebP's frames for a rendition, each cropped, resized and filtered as the first (`willow`, already
+done), with their durations in milliseconds and the loop count; `nothing` for a still image.
+"""
+function animation_frames(f::ImageFilter, willow, image, source::AbstractVector{UInt8}, original_format::AbstractString, r, t, env)
+    Imaging.has_animation(willow) || return nothing
+    if original_format == "gif"
+        frames, delays, loop = Imaging.decode_gif_frames(Vector{UInt8}(source))
+        durations = 10 .* delays
+    elseif original_format == "webp"
+        frames, durations, loop = Imaging.decode_webp_frames(Vector{UInt8}(source))
+    else
+        return nothing
+    end
+    out = Imaging.Raster[willow]
+    for fr in frames[2:end]
+        w2 = Imaging.auto_orient(fr)
+        w2 = Imaging.crop(w2, (Int(r.left), Int(r.top), Int(r.right), Int(r.bottom)))
+        w2 = Imaging.resize(w2, (Int(t.size[1]), Int(t.size[2])))
+        env2 = copy(env)
+        for op in pixel_operations(f)
+            w3 = run_operation(op, w2, image, env2)
+            w3 === nothing || (w2 = w3)
+        end
+        push!(out, w2)
+    end
+    out, durations, loop
+end
