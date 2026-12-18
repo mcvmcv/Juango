@@ -185,7 +185,7 @@ end
 redirect_stdout(devnull) do
     Juango.sync_models!(SRCH_MODELS)
     append!(PORT_MODELS, SRCH_MODELS)
-    push!(PORT_MODELS, JuangoCMS.IndexEntry)
+    push!(PORT_MODELS, JuangoCMS.IndexEntry, JuangoCMS.IndexEntryTerm)
 end
 
 # --- helpers --------------------------------------------------------------------------------------------------------

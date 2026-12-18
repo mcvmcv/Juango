@@ -42,6 +42,27 @@ end
 const INDEX_TABLE = "cmssearch_indexentry"
 const INDEX_FTS_TABLE = "cmssearch_indexentry_fts"
 
+"""
+A term of an index entry's title or body for `Fuzzy` searches on SQLite and MySQL (#447; no Wagtail counterpart:
+PostgreSQL's pg_trgm indexes do this there): a pg_trgm trigram (`word_length` 0) or a word as the Levenshtein
+similarity compares it (lowercased, its first 255 characters; `word_length` the word's own length). `flags` says
+which text it comes from: a trigram of the title as it is (1) or unaccented (2), of the body (4, 8), a word of either
+as it is (16) or unaccented (32). Kept with the entry (database.jl's `write_entry_terms!`), rebuilt by `update_index`. Not a foreign key: the rows go with their entry by hand.
+"""
+@model struct IndexEntryTerm
+    entry = BigIntegerField()
+    ctype = IntegerField()
+    term = CharField(max_length = 255, db_type = Dict("mysql" => "VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"))
+    word_length = IntegerField(default = 0)
+    flags = IntegerField(default = 0)
+    Meta(table = "cmssearch_indexentryterm", app_label = "cmssearch", verbose_name = "index entry term",
+         verbose_name_plural = "index entry terms",
+         # (a search's lookups, of trigrams or of words by their length, read the index alone)
+         indexes = [Index(fields = ["word_length", "term", "ctype", "flags", "entry"], name = "cmssearch_term_lookup"),
+                    Index(fields = ["entry"], name = "cmssearch_term_entry")])
+end
+const INDEX_TERM_TABLE = "cmssearch_indexentryterm"
+
 "The vendor's part of the index (the migration's): SQLite's FTS5 table and its triggers, MySQL's FULLTEXT indexes, PostgreSQL's GIN indexes."
 function create_vendor_index!()
     b = Juango.backend()

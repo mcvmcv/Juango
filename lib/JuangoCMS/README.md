@@ -1027,8 +1027,11 @@ Backends come from `WAGTAILSEARCH_BACKENDS` (`get_search_backend(name)`), by def
 Levenshtein distance with `FUZZY_ALGORITHM = "levenshtein"` in the backend's params. `FUZZY_SIMILARITY_THRESHOLD` (0.3)
 and `FUZZY_PREFIX_BOOST` tune it, `Fuzzy(q; unaccent = true)` ignores accents. On PostgreSQL it runs in the database:
 `julia manage.jl enable_trigram` first (the pg_trgm extension and its indexes), `enable_fuzzystrmatch` for Levenshtein,
-`enable_unaccent` for accents. On SQLite and MySQL the same similarities are computed in Julia over the index entries
-of the searched model's types, which suits indexes of thousands of objects rather than millions.
+`enable_unaccent` for accents. On SQLite and MySQL the same similarities are computed in Julia, over only the index
+entries that can reach the threshold: a side table (`cmssearch_indexentryterm`, kept with the index, filled from the entries there by cmssearch
+migration 0004 and rebuilt by `update_index`) holds each entry's trigrams and words, and the search reads the entries sharing enough trigrams with
+the query (or, for Levenshtein, a word close enough to it), with the same results and scores as scoring every entry.
+`FUZZY_PREFILTER = false` in the backend's params scores every entry instead.
 
 The editor's image, document, page and snippet listings and choosers search with the default backend (the image,
 document and snippet listings and other viewsets autocomplete, as Wagtail's generic index views, with a warning for an

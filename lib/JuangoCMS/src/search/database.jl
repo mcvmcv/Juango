@@ -12,7 +12,8 @@
 #   - MySQL: FULLTEXT indexes searched IN BOOLEAN MODE, ranked by MATCH's relevance. InnoDB's full-text indexes see only
 #     committed rows, and leave out stopwords and words shorter than innodb_ft_min_token_size (3).
 #   - `Fuzzy` on SQLite and MySQL: the same similarities (pg_trgm's word similarity, or the word Levenshtein one),
-#     the same settings, computed in Julia over the entries of the model's types (see fuzzy_entry_ranks).
+#     the same settings, computed in Julia over the entries of the model's types that share enough trigrams or
+#     words with the query (the IndexEntryTerm side table; see fuzzy_entry_ranks and fuzzy_candidate_rows).
 #
 # A search is a filter on the queryset searched (its key among the entries of its model and its multi-table children
 # that match), and its relevance an annotation the results are ordered by. `fields` narrows it to those fields: on
@@ -177,6 +178,8 @@ function index_add_items!(b::IndexedSearchBackend, @nospecialize(T), objs)
     ct = Juango.get_for_model(T).id
     t = Juango.qname(INDEX_TABLE)
     ids = String[]
+    terms = fuzzy_terms_ready(b)
+    upserts = Tuple{String,Vector{Any}}[]
     for obj in objs
         vals = index_values(obj)
         id = Juango.pk_string(obj)
@@ -195,8 +198,20 @@ function index_add_items!(b::IndexedSearchBackend, @nospecialize(T), objs)
         conflict = b isa MySQLSearchBackend ?
             " ON DUPLICATE KEY UPDATE title = VALUES(title), body = VALUES(body), autocomplete = VALUES(autocomplete)" :
             " ON CONFLICT (content_type_id, object_id) DO UPDATE SET title = excluded.title, body = excluded.body, autocomplete = excluded.autocomplete"
-        Juango.execute("INSERT INTO $t (content_type_id, object_id, title_norm, title, body, autocomplete) VALUES (?, ?, 1.0, $tsql, $bsql, $asql)" * conflict,
-                       Any[ct, id, tps..., bps..., aps...])
+        push!(upserts, ("INSERT INTO $t (content_type_id, object_id, title_norm, title, body, autocomplete) VALUES (?, ?, 1.0, $tsql, $bsql, $asql)" * conflict,
+                        Any[ct, id, tps..., bps..., aps...]))
+    end
+    if terms
+        # (the entries and their fuzzy terms together: the trigrams and words of the title and body as stored)
+        Juango.atomic() do
+            foreach(((sql, ps),) -> Juango.execute(sql, ps), upserts)
+            for part in Iterators.partition(ids, 500)
+                write_entry_terms!(Juango.execute("SELECT id, content_type_id, title, body FROM $t WHERE content_type_id = ? AND object_id IN (" *
+                                                  join(fill("?", length(part)), ", ") * ")", Any[ct, part...]))
+            end
+        end
+    else
+        foreach(((sql, ps),) -> Juango.execute(sql, ps), upserts)
     end
     refresh_title_norms!(b; ct = ct, ids = ids)
     nothing
@@ -225,10 +240,17 @@ end
 
 function index_delete_item!(b::IndexedSearchBackend, @nospecialize(obj))
     ct = Juango.get_for_model(typeof(obj)).id
+    fuzzy_terms_ready(b) &&
+        Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry IN (SELECT id FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id = ? AND object_id = ?)",
+                       Any[ct, Juango.pk_string(obj)])
     Juango.execute("DELETE FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id = ? AND object_id = ?", Any[ct, Juango.pk_string(obj)])
     nothing
 end
-index_reset!(b::IndexedSearchBackend) = (Juango.execute("DELETE FROM $(Juango.qname(INDEX_TABLE))"); nothing)
+function index_reset!(b::IndexedSearchBackend)
+    fuzzy_terms_ready(b) && Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE))")
+    Juango.execute("DELETE FROM $(Juango.qname(INDEX_TABLE))")
+    nothing
+end
 
 "The content type ids of the model and its multi-table descendants (Wagtail's `get_descendants_content_types_pks`)."
 Base.@nospecializeinfer function descendant_content_type_ids(@nospecialize(T::Type))
@@ -246,14 +268,19 @@ end
 "Take out the entries of objects that are gone, for every indexed model without a multi-table parent."
 function delete_stale_entries!(b::IndexedSearchBackend)
     t = Juango.qname(INDEX_TABLE)
+    terms = fuzzy_terms_ready(b)
     for T in get_indexed_models()
         Juango.table_parent(T) === nothing || continue
         cts = descendant_content_type_ids(T)
         existing = Set(Juango.pk_string(o) for o in objects(T))
         for row in Juango.execute("SELECT id, object_id FROM $t WHERE content_type_id IN (" * join(cts, ", ") * ")")
-            String(row[:object_id]) in existing || Juango.execute("DELETE FROM $t WHERE id = ?", Any[row[:id]])
+            String(row[:object_id]) in existing && continue
+            terms && Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry = ?", Any[row[:id]])
+            Juango.execute("DELETE FROM $t WHERE id = ?", Any[row[:id]])
         end
     end
+    # (and the terms of entries gone some other way: a content type's deleted with its entries)
+    terms && Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry NOT IN (SELECT id FROM $t)")
     nothing
 end
 
@@ -507,9 +534,10 @@ end
 
 # --- fuzzy search on SQLite and MySQL: pg_trgm's word similarity and the word Levenshtein one, computed here --------
 #
-# (The index entries' title and body are plain text on these databases. A Fuzzy search reads the entries of the
-# model's content types and scores each in Julia, as PostgreSQL's would: the matches' keys and ranks go back into the
-# query. It reads every entry of those types, so it suits indexes of thousands of objects, not millions.)
+# (The index entries' title and body are plain text on these databases. A Fuzzy search scores entries of the model's
+# content types in Julia, as PostgreSQL's would: the matches' keys and ranks go back into the query. Only the entries
+# that can reach the threshold are read and scored: those sharing enough trigrams (or a close enough word) with the
+# query in the IndexEntryTerm side table, kept with the entries. See fuzzy_candidate_rows.)
 
 "A text's words for trigrams (pg_trgm's): runs of letters and digits, lowercased."
 fuzzy_trgm_words(s::AbstractString) = String[lowercase(m.match) for m in eachmatch(r"[\p{L}\p{N}]+", s)]
@@ -575,13 +603,15 @@ and the query.
 function fuzzy_word_levenshtein_similarity(query::AbstractString, text::AbstractString)
     q = lowercase(query)
     best, bestlen = typemax(Int), 0
-    for w in split(text, r"[\s\-]+"; keepempty = false)
+    for w in fuzzy_levenshtein_words(text)
         d = fuzzy_levenshtein(lowercase(first(w, 255)), q)
         d < best && (best = d; bestlen = length(w))
     end
     best == typemax(Int) && return 0.0
     1.0 - best / max(bestlen, length(query), 1)
 end
+"The words of a text for the Levenshtein similarity: split at whitespace and hyphens."
+fuzzy_levenshtein_words(text::AbstractString) = split(text, r"[\s\-]+"; keepempty = false)
 fuzzy_unaccent(s::AbstractString) = Base.Unicode.normalize(s; stripmark = true)
 
 """
@@ -594,7 +624,10 @@ function fuzzy_entry_ranks(b::IndexedSearchBackend, q::Fuzzy, cts)
     sim = fuzzy_algorithm(b) == "levenshtein" ? fuzzy_word_levenshtein_similarity : fuzzy_word_similarity
     threshold, pb = fuzzy_threshold(b), fuzzy_prefix_boost(b)
     out = Dict{String,Float64}()
-    for row in Juango.execute("SELECT object_id, title, body, title_norm FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id IN ($cts)")
+    rows = fuzzy_candidate_rows(b, q, cts)
+    rows === nothing &&
+        (rows = Juango.execute("SELECT object_id, title, body, title_norm FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id IN ($cts)"))
+    for row in rows
         title = row[:title] isa AbstractString ? String(row[:title]) : ""
         body = row[:body] isa AbstractString ? String(row[:body]) : ""
         if q.unaccent
@@ -608,6 +641,164 @@ function fuzzy_entry_ranks(b::IndexedSearchBackend, q::Fuzzy, cts)
         out[String(row[:object_id])] = rank
     end
     out
+end
+
+# --- the side table of trigrams and words that narrows a fuzzy search on SQLite and MySQL (#447) ----------------------
+#
+# Each entry's title and body give their distinct trigrams (as fuzzy_word_similarity sees them) and their distinct
+# Levenshtein words (as fuzzy_word_levenshtein_similarity sees them: lowercased, cut at 255 characters, with the word's
+# own length), of the text as it is and unaccented, one IndexEntryTerm row each with flags saying which (and for a
+# trigram, whether of the title, of the body or both). A search asks the table for the entries that could reach the
+# threshold, and scores only those, exactly as before:
+#
+#   - trigrams: fuzzy_word_similarity is |shared| / (|query's trigrams| + |others in the run|), the shared ones being
+#     query trigrams that occur in the text. pg_trgm's word similarity takes the best run of the text's trigrams, of any
+#     extent and across words (a run over the end of one word and the start of the next can beat either word), so no
+#     single word bounds it; but every run's shared trigrams are some of the whole text's. So a similarity of at least
+#     the threshold needs |shared| / |query's trigrams| >= threshold, so at least k distinct query trigrams in the
+#     title, or k in the body (the entry's similarity is the greater of the two fields', each its own text), k the least
+#     count for which k / |query's trigrams| >= threshold in the same floating point division (dividing by a larger
+#     number never gives more, so |others| > 0 can only lower it). The table counts each field's distinct query
+#     trigrams exactly: an entry it leaves out can't pass. (pg_trgm's GIN index narrows `%>` the same way.)
+#   - Levenshtein: an entry's similarity is that of one of its words (the closest), so an entry that passes has a word
+#     that passes on its own. The distinct (word, length) pairs of the searched types are scored in Julia, and the
+#     entries with a passing word fetched.
+#
+# (A word's term is at most 255 characters: Julia lowercases a character to one character.) With a threshold of 0 or
+# less (everything passes), a query with no trigrams, `FUZZY_PREFILTER = false` in the backend's params, or no side
+# table (before its migration), every entry is scored as before.
+
+const FUZZY_TERM_TITLE = 1                  # (a trigram of the title)
+const FUZZY_TERM_TITLE_UNACCENT = 2         # (of the title unaccented)
+const FUZZY_TERM_BODY = 4
+const FUZZY_TERM_BODY_UNACCENT = 8
+const FUZZY_TERM_WORD = 16                  # (a word of the title or body, for Levenshtein)
+const FUZZY_TERM_WORD_UNACCENT = 32
+# (more matching words than this, and the search scores every entry: the list goes into the query as parameters)
+const FUZZY_PREFILTER_MAX_TERMS = 5000
+
+"Whether a backend keeps the fuzzy side table: SQLite's and MySQL's, once the table is there."
+fuzzy_terms_ready(b::IndexedSearchBackend) = !(b isa PostgresSearchBackend) && Juango.table_exists(Juango.backend(), INDEX_TERM_TABLE)
+
+"""
+`fuzzy_entry_terms(title, body)`: an entry's fuzzy terms, `(term, word_length) => flags`: its trigrams (length 0) and
+Levenshtein words (their own length), of the text as it is and unaccented.
+"""
+function fuzzy_entry_terms(title::AbstractString, body::AbstractString)
+    out = Dict{Tuple{String,Int},Int}()
+    texts = Tuple{String,Int,Int}[]
+    for (text, tflag, uflag) in ((title, FUZZY_TERM_TITLE, FUZZY_TERM_TITLE_UNACCENT), (body, FUZZY_TERM_BODY, FUZZY_TERM_BODY_UNACCENT))
+        u = fuzzy_unaccent(text)
+        # (a text with nothing to unaccent gives both its terms at once)
+        if u == text
+            push!(texts, (String(text), tflag | uflag, FUZZY_TERM_WORD | FUZZY_TERM_WORD_UNACCENT))
+        else
+            push!(texts, (String(text), tflag, FUZZY_TERM_WORD), (u, uflag, FUZZY_TERM_WORD_UNACCENT))
+        end
+    end
+    for (text, tflag, wflag) in texts
+        for t in fuzzy_trigram_set(text)
+            k = (t, 0)
+            out[k] = get(out, k, 0) | tflag
+        end
+        for w in fuzzy_levenshtein_words(text)
+            k = (lowercase(first(w, 255)), length(w))
+            out[k] = get(out, k, 0) | wflag
+        end
+    end
+    out
+end
+
+"""
+Replace the fuzzy side table's rows of these index entries (rows of `id, content_type_id, title, body`) with the terms
+of their title and body.
+"""
+function write_entry_terms!(entries)
+    tt = Juango.qname(INDEX_TERM_TABLE)
+    for part in Iterators.partition(entries, 500)
+        Juango.execute("DELETE FROM $tt WHERE entry IN (" * join(fill("?", length(part)), ", ") * ")", Any[e[:id] for e in part])
+    end
+    ps = Any[]
+    for e in entries
+        title, body = e[:title], e[:body]
+        for ((term, len), flags) in fuzzy_entry_terms(title isa AbstractString ? title : "", body isa AbstractString ? body : "")
+            push!(ps, e[:id], e[:content_type_id], term, len, flags)
+            length(ps) >= 2500 && insert_term_rows!(tt, ps)
+        end
+    end
+    insert_term_rows!(tt, ps)
+    nothing
+end
+"Insert these rows' values (five each) into the fuzzy side table, and empty the vector."
+function insert_term_rows!(tt, ps::Vector{Any})
+    isempty(ps) && return nothing
+    Juango.execute("INSERT INTO $tt (entry, ctype, term, word_length, flags) VALUES " * join(fill("(?, ?, ?, ?, ?)", length(ps) ÷ 5), ", "), ps)
+    empty!(ps)
+    nothing
+end
+
+"""
+    rebuild_entry_terms!()
+
+Rebuild the fuzzy side table from the index entries there (on SQLite and MySQL; the side table's migration runs it,
+and `update_index` rebuilds each entry's as it indexes it).
+"""
+function rebuild_entry_terms!()
+    Juango.backend() isa Juango.PostgresBackend && return nothing
+    Juango.table_exists(Juango.backend(), INDEX_TERM_TABLE) || return nothing
+    Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE))")
+    last = 0
+    while true          # (a thousand entries at a time)
+        rows = Juango.execute("SELECT id, content_type_id, title, body FROM $(Juango.qname(INDEX_TABLE)) WHERE id > ? ORDER BY id LIMIT 1000", Any[last])
+        isempty(rows) && break
+        write_entry_terms!(rows)
+        last = rows[end][:id]
+    end
+    nothing
+end
+
+"""
+`fuzzy_candidate_rows(b, q, cts)`: the index entries (of these content types) a Fuzzy query could match, as rows of
+`object_id, title, body, title_norm`, by the side table (the reasoning is above); `nothing` when it can't narrow them
+and every entry must be scored.
+"""
+function fuzzy_candidate_rows(b::IndexedSearchBackend, q::Fuzzy, cts)
+    get(b.params, "FUZZY_PREFILTER", true) === false && return nothing
+    threshold = fuzzy_threshold(b)
+    threshold > 0 || return nothing
+    fuzzy_terms_ready(b) || return nothing
+    s = q.unaccent ? fuzzy_unaccent(q.query_string) : q.query_string
+    tt = Juango.qname(INDEX_TERM_TABLE)
+    if fuzzy_algorithm(b) == "levenshtein"
+        flag = q.unaccent ? FUZZY_TERM_WORD_UNACCENT : FUZZY_TERM_WORD
+        ql, qlen = lowercase(s), length(s)
+        words, lengths = Set{String}(), Set{Int}()
+        for row in Juango.execute("SELECT DISTINCT term, word_length FROM $tt WHERE word_length > 0 AND ctype IN ($cts) AND (flags & $flag) <> 0")
+            term, len = String(row[:term]), Int(row[:word_length])
+            # (as fuzzy_word_levenshtein_similarity scores the word)
+            if 1.0 - fuzzy_levenshtein(term, ql) / max(len, qlen, 1) >= threshold
+                push!(words, term)
+                push!(lengths, len)
+            end
+        end
+        length(words) > FUZZY_PREFILTER_MAX_TERMS && return nothing
+        isempty(words) && return Any[]
+        # (the entries with one of the words at one of the lengths: those with a passing pair among them)
+        ps = Any[words...]
+        sub = "SELECT DISTINCT entry FROM $tt WHERE word_length IN (" * join(sort!(collect(lengths)), ", ") * ") AND term IN (" *
+              join(fill("?", length(ps)), ", ") * ") AND ctype IN ($cts) AND (flags & $flag) <> 0"
+    else
+        tf, bf = q.unaccent ? (FUZZY_TERM_TITLE_UNACCENT, FUZZY_TERM_BODY_UNACCENT) : (FUZZY_TERM_TITLE, FUZZY_TERM_BODY)
+        a = collect(fuzzy_trigram_set(s))
+        na = length(a)
+        k = findfirst(i -> i / na >= threshold, 1:na)
+        (na == 0 || k === nothing) && return nothing
+        ps = Any[a...]
+        sub = "SELECT entry FROM $tt WHERE word_length = 0 AND term IN (" * join(fill("?", na), ", ") * ") AND ctype IN ($cts)" *
+              " AND (flags & $(tf | bf)) <> 0 GROUP BY entry HAVING SUM(CASE WHEN (flags & $tf) <> 0 THEN 1 ELSE 0 END) >= $k" *
+              " OR SUM(CASE WHEN (flags & $bf) <> 0 THEN 1 ELSE 0 END) >= $k"
+    end
+    Juango.execute("SELECT object_id, title, body, title_norm FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id IN ($cts) AND id IN ($sub)", ps)
 end
 
 # --- fuzzy search on PostgreSQL (django-modelsearch's _build_fuzzy_queryset) -----------------------------------------
