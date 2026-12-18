@@ -228,6 +228,8 @@ function inline_child_panels(p::InlinePanel, r::ChildRelation)
     names = Symbol[f.name for f in all_fields(C) if f.editable && !f.primary_key && f.name !== r.field.name &&
                                                    !(f.kind === :o2o && f.name === parent_accessor(C))]
     append!(names, Symbol[f.name for f in modelmeta(Juango.concrete_model(C)).m2m if f.editable])
+    # (a TaggableManager is a form field too, as Wagtail's extract_panel_definitions_from_model_class: its tags field)
+    append!(names, Symbol[g.name for g in taggable_managers(C) if g.editable])
     Panel[FieldPanel(n) for n in names]
 end
 "An InlinePanel's label (one child: \"Add <label>\"): its own, else the child model's verbose name."
@@ -293,6 +295,8 @@ function cms_formfield(f)
         f.form[:show_hidden_initial] = false
     end
     f.name === :slug && (f.blank = true)
+    # (a TaggableManager's TagField: the editor's, Wagtail's AdminTagWidget and TagField, admin/tags.jl)
+    f.kind === :tags && admin_tag_field!(f)
     # (a ForeignKey to the document model: the document chooser, Wagtail's AdminDocumentChooser)
     f.kind === :fk && f.widget === nothing && Juango.related_model(f) <: AbstractDocument && (f.widget = AdminDocumentChooser())
     # (a ForeignKey to the image model or to a page: their choosers, Wagtail's AdminImageChooser and AdminPageChooser
@@ -321,10 +325,11 @@ page, for a revision. Other page types get a plain `Form`. `handler` is the pane
 `edit_handler` by default; Wagtail's `panel.bind_to_model(T).get_form_class()`). Panels with a `CommentPanel` give a
 ClusterForm with the page's comments (`cf.formsets["comments"]`, checked for `for_user`: by default the user of the log
 context the editor's views run in) and the `comment_notifications` box (admin/comments.jl). `api_clean` is the v3 API's
-checks (`api_base_form_class`), run after the page type's `page_form_clean`.
+checks (`api_base_form_class`), run after the page type's `page_form_clean`. `form_user` (`for_user` by default) is the user
+the form's checks see (`form_for_user(form)`, Wagtail's `form.for_user`).
 """
 function page_form(@nospecialize(T); data = nothing, files = nothing, instance = nothing, parent_page = nothing, deferred::Bool = false,
-                   handler = nothing, for_user = active_log_context().user, api_clean = nothing)
+                   handler = nothing, for_user = active_log_context().user, api_clean = nothing, form_user = for_user)
     h = handler === nothing ? edit_handler(T) : handler
     for_user === nothing || (h = bound_panels(h, for_user))      # (the panels bound to the editor's user: Wagtail's FieldPanel `permission`)
     cmt = is_page_model(T) && has_comment_panel(h)            # (the comments: admin/comments.jl)
@@ -353,6 +358,7 @@ function page_form(@nospecialize(T); data = nothing, files = nothing, instance =
     end
     pfc.form[] = form
     pf = plain_form(form)
+    pf.initial[:__for_user__] = form_user                 # (the form's user: `form_for_user(form)`, Wagtail's `form.for_user`)
     for p in fps
         p.help_text === nothing || ((i = findfirst(x -> x.name === p.field_name, pf.fields)) === nothing || (pf.fields[i].help_text = p.help_text))
     end
@@ -368,6 +374,19 @@ function page_form(@nospecialize(T); data = nothing, files = nothing, instance =
 end
 "A page form's own form: a ClusterForm's ModelForm, or the form itself."
 plain_form(form) = form isa ClusterForm ? form.form : form
+"""
+    form_for_user(form) -> user or nothing
+
+The user an editor form is for (Wagtail's `WagtailAdminModelForm.for_user`): the editor's user in the editor's views,
+the token's user in the v3 API. A form class's `clean` and `clean_fields` functions can read it:
+
+    JuangoCMS.base_form_class(::Type{ValidatedPage}) = AdminFormClass(; clean_fields = Dict(:foo => function (form, v)
+        u = form_for_user(form)
+        (u !== nothing && u.is_superuser && v == "superbar") || v == "bar" || throw(ValidationError("Field foo must be bar"))
+        v
+    end))
+"""
+form_for_user(form) = get(plain_form(form).initial, :__for_user__, nothing)
 is_deferred_form(form) = get(plain_form(form).initial, :__deferred__, false) === true
 
 "The formset options of InlinePanels for `clusterform_factory` (Wagtail's InlinePanel.get_form_options), nested ones too."

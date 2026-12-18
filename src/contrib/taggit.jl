@@ -34,17 +34,21 @@ Base.show(io::IO, t::TaggitTag) = print(io, t.name)
 Base.show(io::IO, i::TaggitItem) = print(io, i.content_type_id, ":", i.object_id, " tagged with ", i.tag)
 
 """
-    TaggableManager(; related_query_name = nothing)
+    TaggableManager(; related_query_name = nothing, blank = false, editable = true)
 
 A model's tags (django-taggit's field): a GenericRelation to TaggitItem. `post.tags` is the post's items,
 `filter(Post; tags__tag__name = "julia")` works, and deleting a post deletes its items. The tags themselves:
-`tags_for(post)`, `tag_names(post)`, `add_tags!`, `remove_tags!`, `set_tags!`, `clear_tags!`.
+`tags_for(post)`, `tag_names(post)`, `add_tags!`, `remove_tags!`, `set_tags!`, `clear_tags!`. As taggit's, it's
+editable (a form of the model's fields may have a TagField for it) and required in a form unless `blank = true`.
 """
-function TaggableManager(; related_query_name = nothing)
+function TaggableManager(; related_query_name = nothing, blank::Bool = false, editable::Bool = true)
     f = GenericRelation(TaggitItem; related_query_name = related_query_name)
+    f.blank = blank
+    f.editable = editable
     # (joins match the tags of the model's multi-table subclasses too, as taggit's get_extra_restriction: a Book's tags
     # include those its novels were given, #425)
-    f.form = Dict{Symbol,Any}(:ct_subclasses => true)
+    # (`prefetch_related(qs, :tags)` loads the items with their tags, in one query: taggit's prefetch of a manager's tags)
+    f.form = Dict{Symbol,Any}(:ct_subclasses => true, :prefetch_select_related => :tag)
     f
 end
 
@@ -164,8 +168,34 @@ function tags_for(@nospecialize(M::Union{Type,QuerySet}))
     M isa QuerySet && (qs = filter(qs; tagged_items__object_id__in = collect(values_list(M, :id; flat = true))))
     distinct(qs)
 end
-"`tag_names(obj)`: its tags' names, sorted."
-tag_names(@nospecialize(obj::Model)) = String[t.name for t in tags_for(obj)]
+"""
+    prefetched_tag_items(obj) -> Vector or nothing
+
+The object's tagged items a `prefetch_related` of one of its TaggableManagers loaded (with their tags), or nothing.
+"""
+function prefetched_tag_items(@nospecialize(obj::Model))
+    cache = getfield(obj, :_cache)::Dict{Symbol,Any}
+    isempty(cache) && return nothing
+    for g in generic_relations(typeof(obj))
+        g.related === TaggitItem || continue
+        c = get(cache, g.name, nothing)
+        c isa PrefetchedList && return c.items
+    end
+    nothing
+end
+"Forget the tags prefetched on an object (its tags changed)."
+function forget_prefetched_tags!(@nospecialize(obj::Model))
+    for g in generic_relations(typeof(obj))
+        g.related === TaggitItem && forget_prefetched!(obj, g.name)
+    end
+    obj
+end
+"`tag_names(obj)`: its tags' names, sorted (those `prefetch_related(qs, :tags)` loaded, without a query)."
+function tag_names(@nospecialize(obj::Model))
+    items = prefetched_tag_items(obj)
+    items === nothing || return sort!(String[i.tag.name for i in items])
+    String[t.name for t in tags_for(obj)]
+end
 "`tag_slugs(obj)`: its tags' slugs, by name."
 tag_slugs(@nospecialize(obj::Model)) = String[t.slug for t in tags_for(obj)]
 
@@ -181,15 +211,15 @@ function add_tags!(@nospecialize(obj::Model), @nospecialize(tags...))
     for t in tags
         get_or_create(TaggitItem; tag = get_tag(t), content_type = ct, object_id = obj.id)
     end
-    obj
+    forget_prefetched_tags!(obj)
 end
 "`remove_tags!(obj, tags...)`: untag an object (the tags themselves stay)."
 function remove_tags!(@nospecialize(obj::Model), @nospecialize(tags...))
     isempty(tags) || delete!(filter(tag_items(obj), tag_lookup(tag_names_of(tags))))
-    obj
+    forget_prefetched_tags!(obj)
 end
 "`clear_tags!(obj)`: remove all its tags."
-clear_tags!(@nospecialize(obj::Model)) = (delete!(tag_items(obj)); obj)
+clear_tags!(@nospecialize(obj::Model)) = (delete!(tag_items(obj)); forget_prefetched_tags!(obj))
 """
     set_tags!(obj, tags; clear = false)
 
@@ -288,6 +318,14 @@ its initial value may be a list of names or TaggitTags (`tags_for(obj)`). Save w
 TagField(; max_length = nothing, widget = TagWidget(), kw...) = Field(:tags; max_length = max_length, widget = widget, kw...)
 "The names a TagField's value holds."
 tag_field_value(raw) = raw === nothing ? String[] : raw isa AbstractVector ? sort!(unique(tag_names_of(raw))) : parse_tags(string(raw))
+"""
+A TagField's names after its own check: the field's `form[:clean_tags]`, a function of the names giving `(names, error
+or nothing)` (a package's TagField: JuangoCMS's `AdminTagField` checks their length and drops unknown tags), if it has one.
+"""
+function tag_form_clean(fld, names)
+    h = fld.form === nothing ? nothing : get(fld.form, :clean_tags, nothing)
+    h === nothing ? (names, nothing) : h(names)
+end
 
 const TAGGIT_APP = App("taggit"; name = "juango.taggit", verbose_name = "Taggit", requires = ["contenttypes"], settings = TAGGIT_SETTINGS, ready = function ()
     connect!(pre_save, (s; instance = nothing, kw...) -> (instance isa TaggitTag && isempty(something(instance.slug, "")) &&

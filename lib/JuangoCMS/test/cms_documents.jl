@@ -424,10 +424,10 @@ end
         add_child!(doc_root(); name = "Evil plans")
         @test Set(f.name for f in document_form(Document; fields = [:title]).fields) == Set([:title, :collection])
         @test Set(f.name for f in document_form(Document; fields = (f for f in [:title])).fields) == Set([:title, :collection])
-        # test_get_document_form_widgets (the tags are Juango's TagField; the file a FileInput)
+        # test_get_document_form_widgets (the tags the editor's AdminTagWidget; the file a FileInput)
         form = document_form(Document)
         fs = Dict(f.name => f for f in form.fields)
-        @test fs[:tags].kind === :tags && fs[:tags].widget isa Juango.TagWidget
+        @test fs[:tags].kind === :tags && fs[:tags].widget isa AdminTagWidget
         @test fs[:file].widget isa Juango.FileInput
         # test_tags_widget_with_custom_tag_model: no custom document models
         # test_tags_longer_than_max_characters (Wagtail's ['…'] is Python's str() of the list it posts: one tag here)

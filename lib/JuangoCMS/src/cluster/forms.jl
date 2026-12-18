@@ -232,18 +232,26 @@ end
 # --- making the forms --------------------------------------------------------------------------------------------
 
 # The TaggableManagers named in a ClusterForm's `fields` (taggit's TaggableManager.formfield): each a `TagField`, given
-# to the ModelForm as an extra field where `fields` names it (its widget from `widgets`). Returns the managers.
+# to the ModelForm as an extra field where `fields` names it (its widget from `widgets`); with `fields = "__all__"`, every
+# editable one `exclude` doesn't name, after the model's fields (as Django's fields_for_model). Returns the managers.
 function cluster_tag_fields!(opts::Dict{Symbol,Any}, @nospecialize(T))
     names = get(opts, :fields, nothing)
-    Juango.all_fields_option(names) && return Juango.Field[]
-    gs = Juango.Field[g for g in taggable_managers(T) if any(n -> Symbol(n) === g.name, names)]
+    gs = if Juango.all_fields_option(names)
+        ex = Set(Symbol(x) for x in something(get(opts, :exclude, nothing), Symbol[]))
+        Juango.Field[g for g in taggable_managers(T) if g.editable && !(g.name in ex)]
+    else
+        Juango.Field[g for g in taggable_managers(T) if any(n -> Symbol(n) === g.name, names)]
+    end
     isempty(gs) && return gs
     extras = Pair{Symbol,Any}[Symbol(k) => v for (k, v) in something(get(opts, :extra_fields, nothing), Pair{Symbol,Any}[])]
     widgets = get(opts, :widgets, nothing)
+    cb = get(opts, :formfield_callback, nothing)
     for g in gs
         any(p -> p.first === g.name, extras) && continue
         tf = taggable_form_field(g)
         widgets isa AbstractDict && (w = get(widgets, g.name, nothing); w === nothing || (tf.widget = w))
+        # (the form's formfield_callback has it too, as Django's fields_for_model: the editor's makes it an AdminTagField)
+        cb === nothing || (tf = cb(tf); tf === nothing && continue)
         push!(extras, g.name => tf)
     end
     opts[:extra_fields] = extras

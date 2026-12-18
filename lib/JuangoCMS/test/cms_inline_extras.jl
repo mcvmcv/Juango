@@ -18,7 +18,7 @@ using Juango, JuangoCMS
 end
 @model struct IpNonClusterPlace
     name = CharField(max_length = 255)
-    tags = TaggableManager()
+    tags = TaggableManager(blank = true)
     Meta(app_label = "cmstests", table = "cmstests_ipnonclusterplace")
 end
 # (Wagtail's PersonPage and its addresses, with their tags)
@@ -61,8 +61,13 @@ JuangoCMS.content_panels(::Type{IpHeadCountPage}) = Panel[TitleFieldPanel(:title
 end
 JuangoCMS.content_panels(::Type{IpValidatedPage}) = Panel[TitleFieldPanel(:title), FieldPanel(:foo)]
 const IP_BAD_FORM_CLASS = Ref(false)          # (Wagtail's mock.patch.object(ValidatedPage, "base_form_class", BadFormClass))
+# (ValidatedPageForm's clean_foo: "superbar" is allowed for a superuser, the form's `for_user`)
 JuangoCMS.base_form_class(::Type{IpValidatedPage}) = IP_BAD_FORM_CLASS[] ? "BadFormClass" : AdminFormClass(; name = "ValidatedPageForm",
-    clean_fields = Dict(:foo => (form, v) -> v == "bar" ? v : throw(ValidationError("Field foo must be bar"))))
+    clean_fields = Dict(:foo => function (form, v)
+        u = form_for_user(form)
+        (u !== nothing && u.is_superuser && v == "superbar") || v == "bar" || throw(ValidationError("Field foo must be bar"))
+        v
+    end))
 # (Wagtail's FormClassAdditionalFieldPage: a panel of `code`, a field its form class adds)
 @model struct IpFormClassAdditionalFieldPage <: Page
     location = CharField(max_length = 255)
@@ -474,6 +479,20 @@ end
         r = post(c, ip_url("add"; app = "cmstests", model = "ipvalidatedpage", parent_page_id = root.id),
                  merge(Dict{String,Any}("title" => "V", "slug" => "v", "foo" => "baz"), IP_COMMENTS))
         @test r.status == 200 && occursin("Field foo must be bar", text(r))
+        # (test_create_page.py test_custom_validation: "superbar" passes for the superuser the form is for, `form_for_user`)
+        @test !exists(filter(objects(Page); slug = "hello-world"))
+        r = post(c, ip_url("add"; app = "cmstests", model = "ipvalidatedpage", parent_page_id = root.id),
+                 merge(Dict{String,Any}("title" => "New page!", "slug" => "hello-world", "foo" => "superbar"), IP_COMMENTS))
+        p = first(filter(objects(Page); slug = "hello-world"))
+        @test p !== nothing && r.status == 302 && Juango.getheader(r, "Location") == ip_url("edit"; page_id = p.id)
+        # (the form's user: the editor's in the views, `for_user` or `form_user` given; not a superuser's, "superbar" fails)
+        editor = cms_user("ip-validated-editor")
+        f = page_form(IPX.IpValidatedPage; data = Dict("title" => "V", "slug" => "v", "foo" => "superbar"), parent_page = root, for_user = editor)
+        @test form_for_user(f) === editor && !page_form_valid(f) && JuangoCMS.plain_form(f).errors[:foo] == ["Field foo must be bar"]
+        su = cms_user("ip-validated-super"; superuser = true)
+        f = page_form(IPX.IpValidatedPage; data = Dict("title" => "V", "slug" => "v", "foo" => "superbar"), parent_page = root, for_user = su)
+        @test page_form_valid(f)
+        @test form_for_user(page_form(IPX.IpValidatedPage; parent_page = root, for_user = nothing, form_user = su)) === su
         # test_check_invalid_base_form_class (wagtailadmin.E001; Wagtail's E002 is about edit handler form classes, which
         # JuangoCMS hasn't)
         @test !any(m -> m.id == "wagtailadmin.E001", Juango.run_checks(; tags = [:admin], app_labels = ["cmstests"]))

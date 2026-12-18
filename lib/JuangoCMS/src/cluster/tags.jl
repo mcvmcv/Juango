@@ -81,6 +81,9 @@ function Juango.get_queryset(mgr::ClusterTagManager)
     items = p === nothing ? nothing : get(p, mgr.name, nothing)
     items === nothing || return FakeQuerySet(Juango.TaggitTag, items)
     mgr.instance.pk === nothing && return FakeQuerySet(Juango.TaggitTag, Any[])
+    # (tags a `prefetch_related(qs, :tags)` loaded with their items: no query, modelcluster's prefetch of the tags)
+    pre = get(getfield(mgr.instance, :_cache)::Dict{Symbol,Any}, mgr.name, nothing)
+    pre isa Juango.PrefetchedList && return FakeQuerySet(Juango.TaggitTag, sort!(Any[i.tag for i in pre.items]; by = t -> t.name))
     Juango.tags_for(mgr.instance)
 end
 "Whether the object's tags are held in memory (modelcluster's `tagged_item_manager.is_deferring`)."

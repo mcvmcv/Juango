@@ -476,7 +476,10 @@ function prefetch_generic_relation_mixed!(objs::Vector, name::Symbol, qs, to_att
         textkey = getfield_meta(M, fkf).kind in STRING_KINDS
         push!(conds, Q(Symbol(ctf, :_id) => generic_ct(U, g).id) & Q(Symbol(fkf, "__in") => [textkey ? string(i) : i for i in ids]))
     end
-    rows = fetch(filter(something(qs, objects(M)), reduce(|, conds)))
+    g1 = first(values(gs))
+    sr = qs === nothing && g1.form !== nothing ? get(g1.form, :prefetch_select_related, nothing) : nothing
+    base = qs !== nothing ? qs : sr === nothing ? objects(M) : select_related(objects(M), sr)
+    rows = fetch(filter(base, reduce(|, conds)))
     groups = Dict{Tuple{Any,String},Vector{M}}()
     for r in rows
         d = getfield(r, :_data)::Dict{Symbol,Any}
@@ -497,7 +500,10 @@ function prefetch_generic_relation!(objs::Vector, f::Field, qs, to_attr)
     T = typeof(first(objs))
     # the object key column may be text (favorite_fkey = CharField): compare as the column holds it
     textkey = getfield_meta(M, fkf).kind in STRING_KINDS
-    rows = fetch(filter(something(qs, objects(M)), Q(Symbol(ctf, :_id) => generic_ct(T, f).id),
+    # (a relation may name what its rows are loaded with: a TaggableManager's items come with their tags, taggit.jl)
+    sr = qs === nothing && f.form !== nothing ? get(f.form, :prefetch_select_related, nothing) : nothing
+    base = qs !== nothing ? qs : sr === nothing ? objects(M) : select_related(objects(M), sr)
+    rows = fetch(filter(base, Q(Symbol(ctf, :_id) => generic_ct(T, f).id),
                         Q(Symbol(fkf, "__in") => [textkey ? string(o.id) : o.id for o in objs])))
     groups = Dict{String,Vector{M}}()
     for r in rows

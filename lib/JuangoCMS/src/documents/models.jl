@@ -19,7 +19,7 @@ collection and tags, and the file's size and SHA-1 hash.
                                   related_name = Symbol("+"), verbose_name = "uploaded by user")
     collection = ForeignKey(Collection; default = get_root_collection_id, on_delete = :CASCADE, related_name = Symbol("+"),
                             verbose_name = "collection")
-    tags = Juango.TaggableManager()
+    tags = Juango.TaggableManager(blank = true)
     file_size = Juango.PositiveBigIntegerField(null = true, editable = false)
     file_hash = CharField(max_length = 40, blank = true, editable = false, default = "")
 end

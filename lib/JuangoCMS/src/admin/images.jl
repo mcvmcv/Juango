@@ -171,8 +171,8 @@ function image_form(@nospecialize(T) = get_image_model(); data = nothing, files 
         (n => Juango.HiddenInput(Dict("class" => string(n))) for n in (:focal_point_x, :focal_point_y, :focal_point_width, :focal_point_height))...)
     length(colls) > 1 && (widgets[:collection] = CollectionSelect(colls))
     # (the tags are a generic relation: a TagField, saved by save_image_form!)
-    extra = :tags in names ? Pair{Symbol,Any}[:tags => Juango.TagField(blank = true, label = gettext("Tags"),
-                                                                       help_text = gettext("A comma-separated list of tags."))] : Pair{Symbol,Any}[]
+    extra = :tags in names ? Pair{Symbol,Any}[:tags => AdminTagField(blank = true, label = gettext("Tags"),
+                                                                     help_text = gettext("A comma-separated list of tags."))] : Pair{Symbol,Any}[]
     initial = Dict{Symbol,Any}()
     instance !== nothing && instance.id !== nothing && :tags in names && (initial[:tags] = Juango.tag_names(instance))
     form = Juango.ModelForm(T; data = data, files = files, instance = instance, fields = names, widgets = widgets, prefix = prefix,

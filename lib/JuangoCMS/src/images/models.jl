@@ -63,7 +63,7 @@ description, who uploaded it and when, its collection and tags, a focal point, a
                                   related_name = Symbol("+"), verbose_name = "uploaded by user")
     collection = ForeignKey(Collection; default = get_root_collection_id, on_delete = :CASCADE, related_name = Symbol("+"),
                             verbose_name = "collection")
-    tags = Juango.TaggableManager()
+    tags = Juango.TaggableManager(blank = true)
     focal_point_x = PositiveIntegerField(null = true, blank = true)
     focal_point_y = PositiveIntegerField(null = true, blank = true)
     focal_point_width = PositiveIntegerField(null = true, blank = true)

@@ -41,7 +41,7 @@ end
 end
 # (Wagtail's TaggedPage, its tags a TaggableManager: JuangoCMS has no ClusterTaggableManager)
 @model struct CmpTaggedModel
-    tags = TaggableManager()
+    tags = TaggableManager(blank = true)
     Meta(app_label = "cmstests", table = "cmstests_cmp_taggedmodel")
 end
 # (Wagtail's SecretPage: a field only superusers see)

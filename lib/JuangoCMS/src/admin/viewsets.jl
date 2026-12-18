@@ -209,8 +209,10 @@ run_vs_hook(vs::ModelViewSet, which, args...) = isempty(vs.hook_name) ? nothing 
 
 "The model's editable fields, as a default form has them (a natural key too, not an automatic one)."
 function default_form_field_names(@nospecialize(T))
-    Symbol[f.name for f in all_fields(T) if f.editable && !(f.primary_key && Juango.is_auto_field(f)) &&
-                                            !(f.kind === :o2o && f.name === parent_accessor(T)) && !(f.name === :id && f.primary_key)]
+    names = Symbol[f.name for f in all_fields(T) if f.editable && !(f.primary_key && Juango.is_auto_field(f)) &&
+                                                    !(f.kind === :o2o && f.name === parent_accessor(T)) && !(f.name === :id && f.primary_key)]
+    # (a TaggableManager is a form field too, as Wagtail's extract_panel_definitions_from_model_class: its tags field)
+    append!(names, Symbol[g.name for g in taggable_managers(T) if g.editable && !(g.name in names)])
 end
 "A panel definition on a model: a name stands for a FieldPanel, or an InlinePanel for a child relation."
 function model_as_panel(@nospecialize(T), x)
