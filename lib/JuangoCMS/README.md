@@ -689,8 +689,42 @@ through a form of the `APIField(...; writable = true)` fields the user's panels 
 revision unless `"meta": {"action": "publish"}` (required fields may be empty in a draft), checking locks and the publish
 permission. Rich text input is cleaned to the field's features and what was taken out is in `meta.warnings`. Errors are
 RFC 7807 `application/problem+json` (`{"type", "title", "status", "detail", "errors"}`: 401 without a valid token, 403,
-404, 422 with each error's `type`, `loc` and `msg`, a workflow in the wrong state included). Not yet: StreamFields and
-child relations in writes, translations, the OpenAPI schema. Tests: `cms_api_snippets.jl`.
+404, 422 with each error's `type`, `loc` and `msg`, a workflow in the wrong state included).
+
+Writes take StreamFields as Wagtail's v3 does (`[{"type", "value", "id"?}, ...]`: struct blocks as objects, list blocks as
+arrays, stream blocks nested, choosers as keys, an `ImageBlock` as `{"image", "decorative", "alt_text"}`; a block's `id`
+keeps it, one without gets a new id; errors such as `body: unrecognised block type 'x'`) and child relations
+(InlinePanels) as arrays of objects of their writable `api_fields`: the array replaces the set, an item with the `id` of
+an existing child edits it in place, others are new, and an omitted relation is left alone; a child's errors are at
+`["sections", 0, "field"]` (`"__all__"` for its `clean`). Writes go through the editor's own form (`page_form`) narrowed
+to the writable fields, so its checks all run, and then `api_base_form_class(Model)`'s, when a model defines one:
+`JuangoCMS.api_base_form_class(::Type{M}) = form -> ...` (add errors with `add_error!(plain_form(form), field, msg)`;
+`is_deferred_form(form)` is true for a draft). Translatable snippets filter by `?locale=fr` and `?translation_of=<pk>`
+(422 for a model that isn't translatable) and `actions/copy_for_translation/` (`{"locale"}`, 201: the submit translation
+and change permissions, 404 while `WAGTAIL_I18N_ENABLED` is off).
+
+The same API serves pages, images and documents: `pages/` lists the live public pages (all those the token's user may
+edit or publish, for a token) with `type` (several), `child_of` (`root`), `descendant_of`, `ancestor_of`,
+`translation_of`, `locale`, `site`, field filters and `order`, and creates (`"meta": {"type", "parent_id", "action"?}`,
+the editor's create checks, a draft unless published); `pages/find/?html_path=` redirects to the detail; `pages/<id>/`
+shows, updates (PATCH) and deletes; `revisions/`, `workflow/` and `workflow/history/` are as the snippets', and
+`actions/{publish,unpublish,copy,move,delete,revert,convert_alias,create_alias,copy_for_translation}/` and
+`actions/workflow/...` follow Wagtail's actions (`{"destination_id", "recursive", "keep_live", "slug", "title"}` for copy,
+`{"destination_id", "position"}` for move, `{"locale", "copy_parents", "alias", "recursive"}` for translations).
+`images/` and `documents/` list (open to anyone, leaving out restricted collections) and create (multipart: `file`,
+`title`, `collection_id`, ...; the admin's form checks the upload and the collections the user may add to);
+`images/<id>/` and `documents/<id>/` show, update (JSON PATCH, not the file) and delete, with the collection permission
+policy's ownership rules. `openapi.json` is the OpenAPI 3.1 schema of all of it (each model's read, create and update
+schema from its fields), and `docs/` its Swagger UI page; both are open, and 404 when `WAGTAILAPI_DOCS_ENABLED = false`.
+
+The editor's Settings menu has "API tokens" (`cmsadmin:api_tokens_*`, Wagtail's token views): the tokens the user may
+manage, filtered by owner, creation and last use dates and being revoked; a new token (its plaintext shown once, on the
+response); renaming; revoking (the row is kept, logged as `wagtail.apitoken.revoke`); history. It takes the APIToken
+model's permissions (`cms.add_apitoken`, ...): a user manages their own tokens, and others' only with the user model's
+change permission, and a superuser's only as a superuser (`user_can_manage_token`, `get_manageable_token_owners`). The
+`api_tokens` command does the same from a shell: `juango api_tokens create --user alice --name CI [--json]`, `list
+[--user] [--include-revoked]`, `revoke (--id | --user [--prefix])`. Tests: `cms_api_snippets.jl`, `cms_api_v3_writes.jl`,
+`cms_api_v3_pages.jl`, `cms_api_v3_media.jl`, `cms_api_tokens_admin.jl`.
 
 ## Settings
 
@@ -924,7 +958,7 @@ A viewset's permission policy is its model's (`register_permission_policy(Model,
 Wagtail's `policy_registry`). The snippet editor's action menu takes `register_snippet_action_menu_item` hooks
 (`model -> ActionMenuItem(label, name; icon_name, classname, order, url, js, css)` or nothing) and
 `construct_snippet_action_menu` hooks (`(items, request, context)`, changing the items, the save and publish buttons
-among them). There's no snippets REST API (Wagtail's v3 `test_api_v3`). Tests: `test/cms_viewset_features.jl`.
+among them). The snippets REST API is the v3 API (see the API section). Tests: `test/cms_viewset_features.jl`.
 
 ## Search
 
