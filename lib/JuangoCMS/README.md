@@ -199,7 +199,22 @@ count(m.tags), tag_names(m.tags)                              # m.tags: a Cluste
 
 The tags are written when the object is saved (a page's children when the page is), are part of revisions (a list of names
 under the field's name) and copies, and filter as a TaggableManager's (`tags__tag__name`). A `ClusterForm` with the field
-in its `fields` has a TagField for it (a plain `TaggableManager` too, set when the object is saved).
+in its `fields`, or with `fields = "__all__"` (unless `exclude` names it), has a TagField for it (a plain `TaggableManager`
+too, set when the object is saved; required unless the manager is `blank`), passed through the form's `formfield_callback`.
+An InlinePanel without panels of its own and a snippet without panels show the child's or snippet's tags too.
+`prefetch_related(qs, "tags")` loads the tags of all the objects in 2 queries (the items with their tags joined), for a
+ClusterTaggableManager (`obj.tags`) and a plain TaggableManager (`tag_names(obj)`); adding or removing tags afterwards
+forgets the prefetched ones.
+
+In the editor a tag field is Wagtail's: `AdminTagField(; tag_model = TaggitTag, free_tagging = nothing)` with the
+`AdminTagWidget` (`data-controller="w-tag"`, the autocomplete URL and the options `allowSpaces`
+(`WAGTAIL_TAG_SPACES_ALLOWED`), `tagLimit` (`WAGTAIL_TAG_LIMIT`) and `autocompleteOnly`, and a help text below it). Tags
+over 100 characters are refused; with `free_tagging = false` only existing tags are kept. The autocomplete views,
+`cmsadmin:tag_autocomplete` (`tag-autocomplete/?term=`) and `cmsadmin:tag_model_autocomplete`
+(`tag-autocomplete/<app_label>/<model_name>/`), give the first 10 tag names starting with the term, as JSON. Another tag
+model (a model with a unique `name` and `slug`) is one with `JuangoCMS.is_tag_model(::Type{M}) = true`, and
+`JuangoCMS.free_tagging(::Type{M}) = false` makes its fields autocomplete-only (Wagtail's `free_tagging = False`). Tests:
+`test/cms_tag_widgets.jl`.
 
 ## Drafts, revisions and publishing
 
@@ -699,7 +714,9 @@ clients with a bearer token: mount `path("api/v3/", cms_api_v3_urls())` (namespa
 token (`token, plaintext = create_api_token!(; user, name = "CI")`: only an HMAC of it is stored, in `APIToken`;
 `revoke_api_token!(token)`; tokens made under a key in `SECRET_KEY_FALLBACKS` still work). Requests send
 `Authorization: Bearer <plaintext>`; a session never authenticates. `snippets/<app.Model>/` lists (`{"count", "items"}`, with
-`limit`/`offset`, a field's exact value, `order=`, `search=`) and creates (201); `snippets/<app.Model>/<pk>/` shows
+`limit`/`offset`, a field's exact value (the key by its own name: a UUID key is `"uuid"` in the items and filters as
+`?uuid=`), a TaggableManager's tags (`?tags=a&tags=b`: those with all of them), `order=`, `search=`; parameters it doesn't
+know are ignored, as Wagtail's) and creates (201); `snippets/<app.Model>/<pk>/` shows
 (`?version=draft`: the latest revision), updates (PATCH: only the fields given) and deletes; `revisions/` and
 `revisions/<id>/`, `actions/{publish,unpublish,revert,delete}/`, `workflow/` (the workflow, its state with each task's,
 and the transitions the user may make), `workflow/history/` and `actions/workflow/{submit,approve,reject,resume,cancel}/`
@@ -714,7 +731,8 @@ Writes take StreamFields as Wagtail's v3 does (`[{"type", "value", "id"?}, ...]`
 arrays, stream blocks nested, choosers as keys, an `ImageBlock` as `{"image", "decorative", "alt_text"}`; a block's `id`
 keeps it, one without gets a new id; errors such as `body: unrecognised block type 'x'`) and child relations
 (InlinePanels) as arrays of objects of their writable `api_fields`: the array replaces the set, an item with the `id` of
-an existing child edits it in place, others are new, and an omitted relation is left alone; a child's errors are at
+an existing child edits it in place, others are new, and an omitted relation is left alone (a nested one too: a speaker
+given without its `awards` keeps them, `[]` clears them); a child's errors are at
 `["sections", 0, "field"]` (`"__all__"` for its `clean`). Writes go through the editor's own form (`page_form`) narrowed
 to the writable fields, so its checks all run, and then `api_base_form_class(Model)`'s, when a model defines one:
 `JuangoCMS.api_base_form_class(::Type{M}) = form -> ...` (add errors with `add_error!(plain_form(form), field, msg)`;
@@ -724,7 +742,8 @@ and change permissions, 404 while `WAGTAIL_I18N_ENABLED` is off).
 
 The same API serves pages, images and documents: `pages/` lists the live public pages (all those the token's user may
 edit or publish, for a token) with `type` (several), `child_of` (`root`), `descendant_of`, `ancestor_of`,
-`translation_of`, `locale`, `site`, field filters and `order`, and creates (`"meta": {"type", "parent_id", "action"?}`,
+`translation_of`, `locale`, `site`, field filters, `tags` (`?type=blog.BlogPage&tags=a&tags=b`) and `order` (unknown
+parameters ignored), and creates (`"meta": {"type", "parent_id", "action"?}`,
 the editor's create checks, a draft unless published); `pages/find/?html_path=` redirects to the detail; `pages/<id>/`
 shows, updates (PATCH) and deletes; `revisions/`, `workflow/` and `workflow/history/` are as the snippets', and
 `actions/{publish,unpublish,copy,move,delete,revert,convert_alias,create_alias,copy_for_translation}/` and
@@ -733,8 +752,14 @@ shows, updates (PATCH) and deletes; `revisions/`, `workflow/` and `workflow/hist
 `images/` and `documents/` list (open to anyone, leaving out restricted collections) and create (multipart: `file`,
 `title`, `collection_id`, ...; the admin's form checks the upload and the collections the user may add to);
 `images/<id>/` and `documents/<id>/` show, update (JSON PATCH, not the file) and delete, with the collection permission
-policy's ownership rules. `openapi.json` is the OpenAPI 3.1 schema of all of it (each model's read, create and update
-schema from its fields), and `docs/` its Swagger UI page; both are open, and 404 when `WAGTAILAPI_DOCS_ENABLED = false`.
+policy's ownership rules. A document's `download_url` is absolute (on `WAGTAILAPI_BASE_URL`, else the request's host); an
+image's is its file's URL, as Wagtail's. The listings load the tags of a page of results in one query. `openapi.json` is
+the OpenAPI 3.1 schema of all of it (each model's read, create and update schema from its fields), and `docs/` its Swagger
+UI page; both are open, and 404 when `WAGTAILAPI_DOCS_ENABLED = false`. Swagger UI's files come from
+`WAGTAILAPI_SWAGGER_UI_URL`: by default the jsDelivr CDN's `swagger-ui-dist@5` (as Django Ninja's without its static
+files); a path is under `STATIC_URL` (put `swagger-ui-bundle.js` and `swagger-ui.css` from the `swagger-ui-dist` npm
+package there to serve them yourself), a URL is used as it is. `WAGTAILAPI_SWAGGER_UI_SETTINGS` (a Dict) is merged into
+`SwaggerUIBundle`'s options.
 
 The editor's Settings menu has "API tokens" (`cmsadmin:api_tokens_*`, Wagtail's token views): the tokens the user may
 manage, filtered by owner, creation and last use dates and being revoked; a new token (its plaintext shown once, on the
@@ -1101,13 +1126,21 @@ StreamField; publishing requires everything.
 A page type's own form class (Wagtail's `base_form_class`) is a method of `base_form_class` giving an `AdminFormClass`: its
 `clean(form)` (a `ValidationError` is a non-field error), `clean_fields` (`name => (form, value) -> value`), `extra_fields`
 (fields that aren't the model's, which a `FieldPanel` can show; not saved) and `widgets`. The create and edit views use it
-(snippets and settings edited with panels too):
+(snippets and settings edited with panels too). `form_for_user(form)` is the user the form is for (Wagtail's
+`form.for_user`: the editor's user in the views, `page_form(...; for_user)` and the v3 API's token user), so a check may
+depend on it:
 
 ```julia
 JuangoCMS.base_form_class(::Type{EventPage}) = AdminFormClass(; clean = function (form)
     a, b = get(form.cleaned_data, :date_from, nothing), get(form.cleaned_data, :date_to, nothing)
     a !== nothing && b !== nothing && a > b && throw(ValidationError("The end date must be after the start date"))
 end)
+# (Wagtail's ValidatedPageForm: "superbar" only for a superuser)
+JuangoCMS.base_form_class(::Type{ValidatedPage}) = AdminFormClass(; clean_fields = Dict(:foo => function (form, v)
+    u = form_for_user(form)
+    v == "bar" || (v == "superbar" && u !== nothing && u.is_superuser) || throw(ValidationError("Field foo must be bar"))
+    v
+end))
 ```
 
 `manage.jl check` has Wagtail's panel checks: `wagtailadmin.W002` for a model in a page's InlinePanel (or a snippet) with

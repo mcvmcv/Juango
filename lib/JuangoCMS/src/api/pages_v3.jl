@@ -65,8 +65,10 @@ function sv3_full_url(req, name; kw...)
         e isa NoReverseMatch || rethrow()
         return nothing
     end
-    get_base_url(req) === nothing ? Juango.build_absolute_uri(req, path) : get_full_url(req, path)
+    sv3_absolute_url(req, path)
 end
+"A path as an absolute URL: with the API's base URL (`get_full_url`), else the request's scheme and host."
+sv3_absolute_url(req, path) = get_base_url(req) === nothing ? Juango.build_absolute_uri(req, path) : get_full_url(req, path)
 function pv3_html_url(req, page)
     try
         page_full_url(page, req)
@@ -167,6 +169,7 @@ function sv3_base_field_filters(req, @nospecialize(T), @nospecialize(qs), base, 
             continue
         end
         k == "locale" && continue
+        sv3_is_tags_param(T, k) && (qs = sv3_tags_filter(req, qs, k); continue)
         f = Juango.findfield(modelmeta(T), Symbol(k))
         f === nothing && (f = Juango.findfield(modelmeta(Base_), Symbol(k)))
         (f === nothing || f.kind === :m2m) && continue
@@ -209,6 +212,7 @@ function pv3_listing_or_create(req)
     qs = sv3_base_ordering(req, T, qs, PV3_BASE_READ_FIELDS; default = "path")
     qs = sv3_search(req, T, qs)
     fmt = sv3_rich_text_format(req)
+    # (the listing's items are Wagtail's BasePageSchema: no API fields, so no tags to load)
     sv3_json(sv3_paginate(req, qs isa Juango.QuerySet ? qs : collect(qs), p -> pv3_representation(req, specific(p); fmt = fmt, detail = false)))
 end
 

@@ -1,6 +1,6 @@
 # The v3 images and documents endpoints (src/api/media_v3.jl): Wagtail's tests from wagtail/images/tests/test_api_v3 and
 # wagtail/documents/tests/test_api_v3 (test_listing, test_detail, test_create, test_update, test_delete, test_schemas).
-# Left out: the tag-prefetch query counts (JuangoCMS's listing reads tags per object), the frontend cache purges (those
+# Left out: the frontend cache purges (those
 # are the models' signals, tested in cms_frontend_cache.jl), the custom image and document models (the tests run with the
 # default ones) and the stored-file-on-commit test. Helpers are named v3_media_.
 # julia --project=test lib/JuangoCMS/test/cms_api_v3_media.jl   (from Juango's root; see test/setup.jl)
@@ -72,6 +72,13 @@ v3_media_logs(o) = String[e.action for e in order_by(filter(objects(ModelLogEntr
         @test titles == sort(titles) && first(titles) == "Bakery bun"
         # test_filter_by_title
         @test sx_v3_json(v3_media_list(c, "image"; title = "Bakery bun"))["count"] == 1
+        # test_listing_prefetches_tags (one tags query for the whole page, not one per image)
+        for i in 0:2
+            add_tags!(v3_media_image(; title = "Image $i"), "one", "two")
+        end
+        @test sx_v3_tag_queries(() -> v3_media_list(c, "image")) == 1
+        @test all(x -> startswith(x["title"], "Image ") ? x["meta"]["tags"] == ["one", "two"] : true,
+                  sx_v3_json(v3_media_list(c, "image"))["items"])
     end
 end
 
@@ -251,6 +258,19 @@ end
         @test item["meta"]["type"] == "cms.Document"
         @test endswith(item["meta"]["detail_url"], sx_v3_url("detail_document"; document_id = string(item["id"])))
         @test occursin("/documents/$(item["id"])/", item["meta"]["download_url"])
+        # (absolute, as Wagtail's get_full_url: the API's base URL, else the request's)
+        @test startswith(item["meta"]["download_url"], "http://")
+        override_settings(; WAGTAILAPI_BASE_URL = "https://api.example.com") do
+            u = sx_v3_json(v3_media_list(c, "document"))["items"][1]["meta"]["download_url"]
+            @test startswith(u, "https://api.example.com/documents/$(item["id"])/")
+            @test sx_v3_json(v3_media_detail(c, "document", item["id"]))["meta"]["download_url"] == u
+        end
+        # test_listing_prefetches_tags
+        for i in 0:2
+            add_tags!(v3_media_doc(; title = "Document $i"), "one", "two")
+        end
+        @test sx_v3_tag_queries(() -> v3_media_list(c, "document")) == 1
+        delete!(filter(objects(Document); title__startswith = "Document "))
         # test_search_by_title
         v3_media_doc(; title = "Wagtail guide"); v3_media_doc(; title = "Django guide")
         d = sx_v3_json(v3_media_list(c, "document"; search = "Wagtail"))

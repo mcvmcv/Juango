@@ -214,7 +214,7 @@ end
         url = sx_v3_detail_url(T, s.pk)
         d = sx_v3_json(get(c, url))
         # (the UUID key, the property, the field left out)
-        @test d["id"] == string(s.pk) && d["display_text"] == "Hello (There)" && d["subtitle"] == "There" && !haskey(d, "intro")
+        @test d["uuid"] == string(s.pk) && !haskey(d, "id") && d["display_text"] == "Hello (There)" && d["subtitle"] == "There" && !haskey(d, "intro")
         @test d["feed_image"] === nothing
         # test_default_output_is_db_html
         @test d["rich_body"] == "<p><i>Hi</i> <a linktype=\"page\" id=\"2\">home</a></p>"
@@ -321,7 +321,13 @@ end
         r = sx_v3_post(c, url, Dict("text" => "Hello"))
         @test r.status == 201
         s = get(objects(T); text = "Hello")
-        @test sx_v3_json(r)["id"] == string(s.pk)
+        @test sx_v3_json(r)["uuid"] == string(s.pk) && !haskey(sx_v3_json(r), "id")
+        # (the key filters by its own name; `?id=` is a parameter the model hasn't: ignored, as Wagtail's)
+        other = create(T; text = "Other")
+        items(q) = sx_v3_json(get(c, url * "?" * q))["items"]
+        @test [x["uuid"] for x in items("uuid=$(s.pk)")] == [string(s.pk)]
+        @test length(items("id=$(s.pk)")) == 2 && length(items("not_a_field=abc")) == 2
+        delete!(other)
         # test_create_with_foreign_key_field_omitted_is_null
         @test s.feed_image_id === nothing
         # test_create_with_foreign_key_field

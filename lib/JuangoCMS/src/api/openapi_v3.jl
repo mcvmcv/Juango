@@ -358,22 +358,55 @@ function oa3_openapi_view(req)
     oa3_docs_enabled() || throw(Http404("Not found"))
     sv3_json(cms_api_v3_openapi(req))
 end
-"The docs page (Django Ninja's Swagger UI page over openapi.json)."
+"Where the docs page loads Swagger UI from by default (Django Ninja's CDN template's)."
+const OA3_SWAGGER_UI_CDN = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/"
+"""
+The base URL of the Swagger UI files the docs page loads (`swagger-ui-bundle.js`, `swagger-ui.css`): the
+`WAGTAILAPI_SWAGGER_UI_URL` setting, else jsDelivr's copy of swagger-ui-dist 5 (Django Ninja's page without the `ninja`
+app). A URL with a scheme, or a path from `/`, is used as it is; another path is a static file's, under `STATIC_URL`
+(Ninja's page with the `ninja` app, from its own static files): copy swagger-ui-dist's files into your static files,
+`WAGTAILAPI_SWAGGER_UI_URL = "swagger-ui/"`, and the page needs no CDN.
+"""
+function oa3_swagger_ui_url()
+    u = get(settings, :WAGTAILAPI_SWAGGER_UI_URL, nothing)
+    u = u === nothing || isempty(string(u)) ? OA3_SWAGGER_UI_CDN : string(u)
+    endswith(u, "/") || (u *= "/")
+    occursin(r"^[A-Za-z][A-Za-z0-9+.\-]*://", u) || startswith(u, "/") ? u : Juango.static_url(u)
+end
+"""
+The options of the page's `SwaggerUIBundle` (Django Ninja's `Swagger(settings = ...)`): the schema's URL, `deepLinking`,
+`layout` and `persistAuthorization`, and the `WAGTAILAPI_SWAGGER_UI_SETTINGS` dictionary's over them.
+"""
+function oa3_swagger_ui_settings(url)
+    d = ODict{String,Any}("url" => url, "dom_id" => "#swagger-ui", "layout" => "BaseLayout", "deepLinking" => true,
+                          "persistAuthorization" => true)
+    extra = get(settings, :WAGTAILAPI_SWAGGER_UI_SETTINGS, nothing)
+    if extra !== nothing
+        for (k, v) in pairs(extra)
+            d[string(k)] = v
+        end
+    end
+    d
+end
+"The docs page (Django Ninja's Swagger UI page over openapi.json): Swagger UI from `oa3_swagger_ui_url()`."
 function oa3_docs_view(req)
     oa3_docs_enabled() || throw(Http404("Not found"))
     url = reverse_url("cmsapi_v3:openapi-json")
+    base = oa3_swagger_ui_url()
+    # (the settings as JSON in the page, with `<` escaped so they can't close the script)
+    opts = replace(Juango.JSON.json(oa3_swagger_ui_settings(url)), "<" => "\\u003c")
     html = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Wagtail API</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
+<link rel="stylesheet" href="$(hesc(base))swagger-ui.css">
 </head>
 <body>
 <div id="swagger-ui"></div>
-<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script src="$(hesc(base))swagger-ui-bundle.js"></script>
 <script>
-window.ui = SwaggerUIBundle({url: "$(hesc(url))", dom_id: "#swagger-ui", deepLinking: true, persistAuthorization: true});
+window.ui = SwaggerUIBundle($(opts));
 </script>
 </body>
 </html>

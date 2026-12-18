@@ -13,6 +13,7 @@ module V3WriteTests
 using Juango, JuangoCMS
 "Wagtail's UUIDSnippetWithRelations: a UUID key, rich text, an image, a StreamField of each kind of block, sections."
 @model struct V3RelSnippet
+    uuid = UUIDField(primary_key = true, default = Juango.uuid4, editable = false)
     text = CharField(max_length = 255)
     subtitle = CharField(max_length = 255, blank = true)
     intro = CharField(max_length = 255, blank = true)
@@ -27,7 +28,7 @@ using Juango, JuangoCMS
         :books => StreamBlock([:title => CharBlock(), :author => CharBlock()]),
         :title_list => ListBlock(CharBlock()),
         :image_with_alt => ImageBlock()]; blank = true)
-    Meta(app_label = "cmstests", table = "cmstests_v3relsnippet", pk = :uuid, verbose_name = "UUIDSnippetWithRelations")
+    Meta(app_label = "cmstests", table = "cmstests_v3relsnippet", verbose_name = "UUIDSnippetWithRelations")
 end
 Juango.tattr(s::V3RelSnippet, ::Val{:display_text}) = isempty(s.subtitle) ? s.text : "$(s.text) ($(s.subtitle))"
 "Wagtail's UUIDSnippetWithRelationsSection: a link (a document or a URL) is required."
@@ -113,8 +114,8 @@ v3_ids(r) = [x["id"] for x in sx_v3_json(r)["items"]]
         r = v3_post(c, Dict("text" => "Hello"))
         @test r.status == 201
         d = sx_v3_json(r)
-        # (JuangoCMS's `pk = :uuid` is a UUID `id`, not a field named uuid: the key is "id")
-        @test d["id"] == string(v3_rel("Hello").pk)
+        # (the key is shown under its own name, as Wagtail's: "uuid", and no "id")
+        @test d["uuid"] == string(v3_rel("Hello").pk) && !haskey(d, "id")
         # test_create_with_foreign_key_field_omitted_is_null
         @test v3_rel("Hello").feed_image_id === nothing
         image = sx_v3_image()
@@ -434,7 +435,8 @@ end
         # (a model's read, create and update schemas, from its api_fields)
         schemas = schema["components"]["schemas"]
         rs = schemas["V3RelSnippetSchema"]
-        @test haskey(rs["properties"], "id") && haskey(rs["properties"], "body") && haskey(rs["properties"], "sections")
+        @test haskey(rs["properties"], "uuid") && !haskey(rs["properties"], "id") && haskey(rs["properties"], "body") &&
+              haskey(rs["properties"], "sections")
         @test rs["properties"]["body"]["items"]["\$ref"] == "#/components/schemas/StreamBlockSchema"
         cs = schemas["V3RelSnippetCreateSchema"]
         @test Set(keys(cs["properties"])) ⊇ Set(["text", "rich_body", "feed_image", "body", "sections"])
@@ -447,6 +449,25 @@ end
         # test_docs_page_is_served
         r = get(Client(), sx_v3_url("openapi-view"))
         @test r.status == 200 && occursin("swagger-ui", text(r)) && occursin(sx_v3_url("openapi-json"), text(r))
+        # (Swagger UI's files: a CDN's by default, ninja's; WAGTAILAPI_SWAGGER_UI_URL a static path or a URL of one's own)
+        @test occursin("<script src=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js\"", text(r))
+        @test occursin("href=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css\"", text(r))
+        override_settings(; WAGTAILAPI_SWAGGER_UI_URL = "vendor/swagger-ui/", STATIC_URL = "/static/") do
+            t = text(get(Client(), sx_v3_url("openapi-view")))
+            @test occursin("src=\"/static/vendor/swagger-ui/swagger-ui-bundle.js\"", t) && !occursin("cdn.jsdelivr", t)
+        end
+        override_settings(; WAGTAILAPI_SWAGGER_UI_URL = "https://assets.example.com/swagger") do
+            t = text(get(Client(), sx_v3_url("openapi-view")))
+            @test occursin("src=\"https://assets.example.com/swagger/swagger-ui-bundle.js\"", t)
+        end
+        # (WAGTAILAPI_SWAGGER_UI_SETTINGS: merged into SwaggerUIBundle's options)
+        override_settings(; WAGTAILAPI_SWAGGER_UI_SETTINGS = Dict("deepLinking" => false, "docExpansion" => "none")) do
+            t = text(get(Client(), sx_v3_url("openapi-view")))
+            m = match(r"SwaggerUIBundle\((\{.*?\})\)"s, t)
+            opts = Juango.JSON.parse(m.captures[1])
+            @test opts["deepLinking"] == false && opts["docExpansion"] == "none" && opts["dom_id"] == "#swagger-ui" &&
+                  endswith(opts["url"], sx_v3_url("openapi-json"))
+        end
         # test_docs_disabled
         override_settings(; WAGTAILAPI_DOCS_ENABLED = false) do
             @test get(Client(), sx_v3_url("openapi-json")).status == 404

@@ -86,7 +86,7 @@ end
 # through BlogEntryPageTag)
 @model struct ApBlogEntryPage <: Page
     body = RichTextField()
-    tags = TaggableManager()
+    tags = TaggableManager(blank = true)
     date = DateField(verbose_name = "Post date")
     feed_image = ForeignKey(Image; null = true, blank = true, on_delete = :SET_NULL, related_name = "+")
     Meta(name = "BlogEntryPage", app_label = "demosite", table = "demosite_blogentrypage")

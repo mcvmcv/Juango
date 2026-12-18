@@ -8,12 +8,13 @@ module SxV3Tests
 using Juango, JuangoCMS
 "Wagtail's UUIDSnippetWithRelations, less its StreamField: a UUID key, a rich text field with few features, an image."
 @model struct SxV3RichSnippet
+    uuid = UUIDField(primary_key = true, default = Juango.uuid4, editable = false)
     text = CharField(max_length = 255)
     subtitle = CharField(max_length = 255, blank = true)
     intro = CharField(max_length = 255, blank = true)
     rich_body = RichTextField(blank = true, features = ["image", "italic", "link", "embed"])
     feed_image = ForeignKey(JuangoCMS.Image; null = true, blank = true, on_delete = :SET_NULL, related_name = "+")
-    Meta(app_label = "cmstests", table = "cmstests_sxv3_richsnippet", pk = :uuid, verbose_name = "rich snippet")
+    Meta(app_label = "cmstests", table = "cmstests_sxv3_richsnippet", verbose_name = "rich snippet")
 end
 Juango.tattr(s::SxV3RichSnippet, ::Val{:display_text}) = isempty(s.subtitle) ? s.text : "$(s.text) ($(s.subtitle))"
 JuangoCMS.model_panels(::Type{SxV3RichSnippet}) = Any[:text, :subtitle, :intro, :rich_body, :feed_image]
@@ -72,6 +73,12 @@ sx_v3_json(r) = Juango.JSON.parse(text(r))
 sx_v3_post(c, url, data = Dict{String,Any}()) = Juango.body_request(c, "POST", url, Juango.JSON.json(data); content_type = "application/json")
 sx_v3_patch(c, url, data) = patch(c, url, Juango.JSON.json(data); content_type = "application/json")
 sx_v3_reload(o) = get(objects(typeof(o)); pk = o.pk)
+"How many SQL statements `f()` runs on taggit's items table (a listing's tags: one query, whatever its length)."
+function sx_v3_tag_queries(f)
+    n = Ref(0)
+    Juango.execute_wrapper(f, (ex, sql, params, ctx) -> (occursin("taggit_taggeditem", string(sql)) && (n[] += 1); ex(sql, params)))
+    n[]
+end
 "The log entries' actions of an object, oldest first (Wagtail's `assert_log_actions`)."
 sx_v3_actions(o; since = nothing) =
     String[e.action for e in order_by(since === nothing ? sx_v3_log_entries(o) : filter(sx_v3_log_entries(o); timestamp__gte = since), "timestamp", "id")]

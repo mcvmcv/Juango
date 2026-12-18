@@ -19,6 +19,29 @@ JuangoCMS.api_base_form_class(::Type{AP.ApEventPage}) = function (form)
     nothing
 end
 
+# (Wagtail's testapp EventPage: its speakers, each with awards, an InlinePanel within an InlinePanel)
+JuangoCMS.api_fields(::Type{CT.EventPage}) = Any[
+    APIField("date_from"; writable = true), APIField("audience"; writable = true), APIField("location"; writable = true),
+    APIField("cost"; writable = true), APIField("speakers"; writable = true)]
+JuangoCMS.api_fields(::Type{CT.EventPageSpeaker}) =
+    Any[APIField("first_name"; writable = true), APIField("last_name"; writable = true), APIField("awards"; writable = true)]
+JuangoCMS.api_fields(::Type{CT.EventPageSpeakerAward}) = Any[APIField("name"; writable = true), APIField("date_awarded"; writable = true)]
+"Wagtail's `create_speaker_event_page`: a draft EventPage, Ada with two awards and Grace with one."
+function v3_pg_speaker_event_page()
+    page = add_child!(get(objects(Page); id = 2), CT.EventPage(; title = "Event", slug = "event", date_from = Date(2026, 1, 1),
+                                                                audience = "public", location = "Bristol", cost = "Free", live = false))
+    ada = create(CT.EventPageSpeaker; page_id = page.id, first_name = "Ada", last_name = "Lovelace", sort_order = 0)
+    create(CT.EventPageSpeakerAward; speaker_id = ada.id, name = "First programmer", sort_order = 0)
+    create(CT.EventPageSpeakerAward; speaker_id = ada.id, name = "Analytical engine", sort_order = 1)
+    grace = create(CT.EventPageSpeaker; page_id = page.id, first_name = "Grace", last_name = "Hopper", sort_order = 1)
+    create(CT.EventPageSpeakerAward; speaker_id = grace.id, name = "Compiler", sort_order = 0)
+    (page, ada, grace)
+end
+"Wagtail's `get_speakers_state`: each speaker's key, first name and awards (key, name), in order."
+v3_pg_speakers_state(page) =
+    [(s.id, s.first_name, [(a.id, a.name) for a in order_by(filter(objects(CT.EventPageSpeakerAward); speaker_id = s.id), "sort_order", "id")])
+     for s in order_by(filter(objects(CT.EventPageSpeaker); page_id = page.id), "sort_order", "id")]
+
 "A v3 pages block: the demosite fixture (or Wagtail's test.json, `demosite = false`) and the API mounted."
 function v3_pg_block(f; demosite::Bool = true, kw...)
     cms_block(; fixture = !demosite, ROOT_URLCONF = SX_V3_URLCONF, kw...) do
@@ -152,6 +175,26 @@ end
         # test_filtering_unknown_field_gives_error (v3 ignores an unknown parameter, unlike v2)
         r = v3_pg_list(; not_a_field = "abc")
         @test r.status == 200 && sx_v3_json(r)["count"] == v3_pg_total()
+        # test_filtering_doesnt_work_on_specific_fields_without_type (ignored too)
+        r = v3_pg_list(; date = "2013-12-02")
+        @test r.status == 200 && sx_v3_json(r)["count"] == v3_pg_total()
+        # test_filtering_tags
+        @test Set(ids(type = "demosite.BlogEntryPage", tags = "wagtail")) == Set([16, 18])
+        # test_filtering_multiple_tags (a parameter a tag: the pages with all of them)
+        r = get(Client(), sx_v3_url("list_pages") * "?type=demosite.BlogEntryPage&tags=wagtail&tags=bird")
+        @test r.status == 200 && Set(v3_pg_ids(r)) == Set([16])
+    end
+end
+
+@testset "the v3 pages listing's tags (#450)" begin
+    v3_pg_block() do
+        # (the listing's items are Wagtail's BasePageSchema, without the type's fields: no tags, no tag queries; the
+        # detail has them)
+        r = v3_pg_list(; type = "demosite.BlogEntryPage", limit = 20)
+        items = sx_v3_json(r)["items"]
+        @test !isempty(items) && !any(p -> haskey(p, "tags"), items)
+        @test sx_v3_tag_queries(() -> v3_pg_list(; type = "demosite.BlogEntryPage", limit = 20)) == 0
+        @test Set(sx_v3_json(v3_pg_detail(Client(), 16))["tags"]) ⊇ Set(["wagtail", "bird"])
     end
 end
 
@@ -302,6 +345,53 @@ end
         v3_pg_simple(home, "Other", "other")
         sx_v3_problem(v3_pg_patch(c, page.id, Dict("slug" => "other")); status = 422,
                       errors = [Dict("loc" => ["slug"], "msg" => "The slug 'other' is already in use within the parent page.")])
+    end
+end
+
+@testset "TestV3PageUpdate: nested child relations" begin
+    v3_pg_block(; demosite = false) do
+        c, _ = sx_v3_superclient()
+        meta = Dict("type" => "cmstests.EventPage")
+        speakers_page() = (delete!(filter(objects(Page); slug = "event")); v3_pg_speaker_event_page())
+        # test_patch_nested_child_relation_replaces_it
+        page, ada, grace = speakers_page()
+        first_award, second_award = order_by(filter(objects(CT.EventPageSpeakerAward); speaker_id = ada.id), "sort_order")
+        r = v3_pg_patch(c, page.id, Dict("meta" => meta, "speakers" => [
+            Dict("id" => ada.id, "first_name" => "Augusta Ada",
+                 "awards" => [Dict("id" => first_award.id, "name" => "First programmer (updated)"), Dict("name" => "New award")]),
+            Dict("first_name" => "New", "awards" => [Dict("name" => "Nested new")])]))
+        r.status == 200 || println(text(r))
+        @test r.status == 200
+        state = v3_pg_speakers_state(page)
+        @test length(state) == 2
+        @test state[1][1:2] == (ada.id, "Augusta Ada")
+        @test [a[2] for a in state[1][3]] == ["First programmer (updated)", "New award"]
+        @test state[1][3][1][1] == first_award.id && !(second_award.id in [a[1] for a in state[1][3]])
+        @test !(grace.id in [s[1] for s in state])
+        @test state[2][2] == "New" && [a[2] for a in state[2][3]] == ["Nested new"]
+        # test_patch_nested_child_relation_omitted_is_untouched
+        page, ada, grace = speakers_page()
+        before = v3_pg_speakers_state(page)
+        r = v3_pg_patch(c, page.id, Dict("meta" => meta, "speakers" => [Dict("id" => ada.id, "first_name" => "Augusta Ada"),
+                                                                        Dict("id" => grace.id, "first_name" => "Grace")]))
+        r.status == 200 || println(text(r))
+        @test r.status == 200
+        after = v3_pg_speakers_state(page)
+        @test after[1][2] == "Augusta Ada"
+        @test [s[3] for s in after] == [s[3] for s in before]
+        # test_patch_nested_child_relation_empty_list_clears_it
+        page, ada, grace = speakers_page()
+        before = v3_pg_speakers_state(page)
+        r = v3_pg_patch(c, page.id, Dict("meta" => meta, "speakers" => [Dict("id" => ada.id, "first_name" => "Ada", "awards" => []),
+                                                                        Dict("id" => grace.id, "first_name" => "Grace")]))
+        @test r.status == 200
+        after = v3_pg_speakers_state(page)
+        @test after[1][3] == [] && after[2][3] == before[2][3]
+        # test_patch_top_level_relation_omitted_leaves_nested_untouched
+        page, ada, grace = speakers_page()
+        before = v3_pg_speakers_state(page)
+        @test v3_pg_patch(c, page.id, Dict("meta" => meta, "title" => "Renamed")).status == 200
+        @test v3_pg_speakers_state(page) == before
     end
 end
 

@@ -53,7 +53,9 @@ function mv3_representation(req, @nospecialize(o); fmt = sv3_rich_text_format(re
     sv3_api_fields!(d, o, fmt)
     file = o.file
     has_file = file !== nothing && !isempty(string(file.name))
-    download = !has_file ? nothing : mv3_is_image(T) ? file.url : get_full_url(req, document_url(o))
+    # (Wagtail's: an image's file URL, as its storage gives it; a document's URL made absolute, with WAGTAILAPI_BASE_URL or
+    # the site's root URL, else the request's host, as `detail_url`)
+    download = !has_file ? nothing : mv3_is_image(T) ? file.url : sv3_absolute_url(req, document_url(o))
     d["meta"] = ODict{String,Any}("type" => sv3_label(T),
                                   "detail_url" => sv3_full_url(req, "cmsapi_v3:detail_" * mv3_name(T); Symbol(mv3_name(T) * "_id") => o.id),
                                   "tags" => String[string(n) for n in Juango.tag_names(o)], "download_url" => download)
@@ -90,7 +92,8 @@ function mv3_listing_or_create(req; model)
     qs = sv3_base_ordering(req, T, qs, base)
     qs = sv3_search(req, T, qs)
     fmt = sv3_rich_text_format(req)
-    sv3_json(sv3_paginate(req, qs isa Juango.QuerySet ? qs : collect(qs), o -> mv3_representation(req, o; fmt = fmt)))
+    sv3_json(sv3_paginate(req, qs isa Juango.QuerySet ? qs : collect(qs), o -> mv3_representation(req, o; fmt = fmt);
+                          prepare = os -> sv3_prefetch!(os; all_tags = true)))
 end
 
 function mv3_detail(req; model, kw...)

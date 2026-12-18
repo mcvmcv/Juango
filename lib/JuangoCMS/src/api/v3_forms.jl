@@ -72,7 +72,7 @@ function sv3_api_form(@nospecialize(T), handler, user, payload, instance; partia
     warnings = Any[]
     data = sv3_build_form_data(T, panels, payload, partial ? instance : nothing, warnings)
     form = page_form(T; data = data, instance = instance, parent_page = parent_page, deferred = deferred, handler = panels,
-                     for_user = nothing, api_clean = api_base_form_class(T))
+                     for_user = nothing, api_clean = api_base_form_class(T), form_user = user)
     form, warnings
 end
 "The names a payload gives (a foreign key's `<name>_id` as its name)."
@@ -99,7 +99,8 @@ end
 """
 The form data of a payload for the API's panels (Wagtail's `build_form_data`): each field's value as the editor would
 submit it, and for each InlinePanel the formset's data (`sv3_fill_formset!`). `instance` (an update's object): the
-relations the payload gives replace its children.
+relations the payload gives replace its children; one it leaves out is an empty formset, which leaves the children as
+they are (not resubmitted from their values, so rich text that doesn't round-trip exactly isn't touched).
 """
 function sv3_build_form_data(@nospecialize(T), panels, payload, instance, warnings; prefix = "", data = Dict{String,Any}())
     for p in field_panels(panels)
@@ -112,9 +113,9 @@ function sv3_build_form_data(@nospecialize(T), panels, payload, instance, warnin
     end
     for ip in inline_panels(panels)
         name = string(ip.relation_name)
+        haskey(payload, name) || (sv3_untouched_formset!(data, prefix * name); continue)
         existing = instance === nothing || instance.pk === nothing ? Any[] : collect(Any, getproperty(instance, ip.relation_name))
-        # (an omitted relation is left as it is: its children, as they are)
-        items = haskey(payload, name) ? payload[name] : sv3_existing_items(ip, existing)
+        items = payload[name]
         items === nothing && (items = Any[])
         items isa AbstractVector || sv3_invalid("list_type", (name,), "Input should be a valid list")
         sv3_fill_formset!(data, inline_relation(T, ip), ip, items, prefix * name, existing, warnings)
@@ -122,34 +123,13 @@ function sv3_build_form_data(@nospecialize(T), panels, payload, instance, warnin
     data
 end
 
-"The items of children as they are (a relation the payload leaves out keeps them): their keys and panels' fields."
-function sv3_existing_items(ip::InlinePanel, objs)
-    cps = ObjectList(ip.panels === nothing ? Panel[] : ip.panels)
-    items = Any[]
-    for o in objs
-        C = typeof(o)
-        d = Dict{String,Any}(sv3_pk_name(C) => o.pk)
-        for p in field_panels(cps)
-            f = Juango.findfield(modelmeta(C), p.field_name)
-            (f === nothing || f.kind === :m2m) && continue
-            d[string(f.name)] = f.kind in (:fk, :o2o) ? getproperty(o, Symbol(string(f.name), "_id")) :
-                                f.kind === :streamfield ? sv3_stream_items(getproperty(o, f.name)) :
-                                sv3_is_rich_text(f) ? sv3_rich_source(getproperty(o, f.name)) : getproperty(o, f.name)
-        end
-        for nip in inline_panels(cps)
-            d[string(nip.relation_name)] = sv3_existing_items(nip, collect(Any, getproperty(o, nip.relation_name)))
-        end
-        push!(items, d)
-    end
-    items
-end
-sv3_stream_items(v) = Any[Dict{String,Any}("type" => block_type(b), "value" => get_prep_value(b.block, b.value), "id" => b.id) for b in v]
-sv3_rich_source(v) = v isa RichText ? v.source : something(v, "")
+"An omitted relation's formset (Wagtail's): no forms, so saving it adds and removes no child."
+sv3_untouched_formset!(data, prefix) = (data["$prefix-INITIAL_FORMS"] = "0"; data["$prefix-TOTAL_FORMS"] = "0"; data)
 
 """
 A child relation's formset data (Wagtail's `_fill_formset`): the whole set is replaced. Each existing child is an
 initial form, kept (and edited) when an item names its key, else deleted; the other items are new forms; ORDER is each
-item's place in the list. A nested InlinePanel an item doesn't mention gets an empty formset.
+item's place in the list. A nested InlinePanel an item doesn't mention gets an empty formset: its children stay.
 """
 function sv3_fill_formset!(data, r, ip::InlinePanel, items, prefix, existing, warnings)
     C = r.model
@@ -196,8 +176,9 @@ function sv3_fill_formset!(data, r, ip::InlinePanel, items, prefix, existing, wa
         for nip in inline_panels(cps)
             nprefix = "$item_prefix-$(nip.relation_name)"
             nitems = item === nothing ? nothing : get(item, string(nip.relation_name), nothing)
+            # (a nested relation an item doesn't mention: an empty formset, its children left as they are)
+            nitems === nothing && (sv3_untouched_formset!(data, nprefix); continue)
             nexisting = obj === nothing ? Any[] : collect(Any, getproperty(obj, nip.relation_name))
-            nitems === nothing && (nitems = sv3_existing_items(nip, nexisting))
             sv3_fill_formset!(data, inline_relation(C, nip), nip, nitems, nprefix, nexisting, warnings)
         end
     end

@@ -240,7 +240,7 @@ function sv3_api_fields!(d, @nospecialize(o), fmt)
         elseif mf[1] === :field && mf[2].kind === :streamfield
             d[f.name] = Juango.JSON.parse(Juango.JSON.json(get_api_representation(stream_block(mf[2]), getproperty(o, mf[2].name))))
         elseif mf[1] === :tags
-            d[f.name] = String[string(n) for n in Juango.tag_names(o)]
+            d[f.name] = sv3_tag_names(o, mf[2])
         elseif mf[1] === :child
             d[f.name] = Any[sv3_child_representation(x, fmt) for x in getproperty(o, Symbol(f.name))]
         elseif mf[1] in (:reverse, :m2m)
@@ -250,6 +250,33 @@ function sv3_api_fields!(d, @nospecialize(o), fmt)
         end
     end
     d
+end
+"""
+An object's tags (a TaggableManager's): their names, sorted; those in memory for a ClusterTaggableManager (a revision's),
+those `sv3_prefetch!` loaded for a listing's objects.
+"""
+function sv3_tag_names(@nospecialize(o), g)
+    o.pk === nothing && !is_cluster_tags(g) && return String[]
+    m = getproperty(o, g.name)
+    m isa ClusterTagManager ? tag_names(m) : String[string(n) for n in Juango.tag_names(o)]
+end
+"""
+Load what a page of a listing shows together (Wagtail's listings' `prefetch_related("tags")`): the tags of the objects'
+TaggableManagers among their API fields (`all_tags`: all of them, an image's or document's `meta.tags`), in one query
+a model and manager, so showing each object's tags needs none.
+"""
+function sv3_prefetch!(items; all_tags::Bool = false)
+    for T in unique(Any[typeof(o) for o in items])
+        T <: Model || continue
+        objs = Any[o for o in items if typeof(o) === T && o.pk !== nothing]
+        isempty(objs) && continue
+        shown = all_tags ? nothing : Set(f.name for f in get_fields_for_model(T))
+        for g in taggable_managers(T)
+            (shown === nothing || string(g.name) in shown) || continue
+            Juango.prefetch_related_objects(objs, g.name)
+        end
+    end
+    items
 end
 "A child object (an InlinePanel's) as the API shows it (Wagtail's child relation schema): its key and its `api_fields`."
 function sv3_child_representation(@nospecialize(o), fmt)
@@ -288,8 +315,11 @@ function sv3_pagination(req)
     max_ !== nothing && limit > max_ && throw(APIHttpError(400, "limit cannot be higher than $max_"))
     limit, offset
 end
-"A page of a queryset (or vector) as `{\"count\", \"items\"}`."
-function sv3_paginate(req, items, represent)
+"""
+A page of a queryset (or vector) as `{\"count\", \"items\"}`; `prepare` makes the page's objects what `represent` takes
+(their specific pages, with what they show loaded together: `sv3_prefetch!`).
+"""
+function sv3_paginate(req, items, represent; prepare = nothing)
     limit, offset = sv3_pagination(req)
     n = items isa AbstractVector ? length(items) : count(items)
     page = if items isa AbstractVector
@@ -297,6 +327,7 @@ function sv3_paginate(req, items, represent)
     else
         offset >= n ? Any[] : collect(items[(offset + 1):min(offset + limit, n)])
     end
+    prepare === nothing || (page = prepare(page))
     ODict{String,Any}("count" => n, "items" => Any[represent(x) for x in page])
 end
 
@@ -304,11 +335,14 @@ const SV3_RESERVED_PARAMS = Set(["limit", "offset", "order", "search", "search_o
 
 "Field filters (Wagtail's `APIFieldFilterSchema`): `?<field>=<value>` for the key and the api fields that are model fields."
 function sv3_field_filters(req, @nospecialize(T), @nospecialize(qs))
-    names = Set(String[sv3_pk_name(T); "id"; [f.name for f in get_fields_for_model(T; db_fields_only = true)]])
+    # (the key by its own name, as Wagtail's `base_fields = [model._meta.pk.name]`: `?uuid=` for a key named uuid; any other
+    # parameter is ignored, as Wagtail's `skip_invalid`)
+    names = Set(String[sv3_pk_name(T); [f.name for f in get_fields_for_model(T; db_fields_only = true)]])
     for k in keys(req.GET)
         (k in SV3_RESERVED_PARAMS || !(k in names)) && continue
         v = get(req.GET, k, "")
-        ispk = k == "id" || k == sv3_pk_name(T)
+        sv3_is_tags_param(T, k) && (qs = sv3_tags_filter(req, qs, k); continue)
+        ispk = k == sv3_pk_name(T)
         f = ispk ? sv3_pk_field(T) : Juango.findfield(modelmeta(T), Symbol(k))
         (!ispk && (f === nothing || f.kind in (:m2m,))) && continue
         occursin('\0', v) && sv3_invalid("value_error", (k,), "Field filter error, '$v' is not a valid value for $k. (null characters are not allowed)")
@@ -318,6 +352,16 @@ function sv3_field_filters(req, @nospecialize(T), @nospecialize(qs))
         end
         lookup = ispk ? :pk : f.kind === :fk ? Symbol(string(f.name) * "_id") : f.name
         qs = filter(qs; Dict{Symbol,Any}(lookup => (!ispk && f.kind === :bool) ? parse_boolean(v) : v)...)
+    end
+    qs
+end
+"Whether a query parameter names a TaggableManager of the model's API fields."
+sv3_is_tags_param(@nospecialize(T), k) = (mf = api_model_field(T, k); mf !== nothing && mf[1] === :tags)
+"`?tags=a&tags=b`: the objects with every one of the tags (Wagtail's TaggableManager filter, one parameter a tag)."
+function sv3_tags_filter(req, @nospecialize(qs), k)
+    for tag in Juango.getlist(req.GET, k)
+        occursin('\0', tag) && sv3_invalid("value_error", (k,), "Field filter error, '$tag' is not a valid value for $k. (null characters are not allowed)")
+        qs = filter(qs; Dict{Symbol,Any}(Symbol(k, "__tag__name") => tag)...)
     end
     qs
 end
@@ -361,7 +405,7 @@ function sv3_ordering(req, @nospecialize(T), @nospecialize(qs))
         haskey(req.GET, "offset") && sv3_invalid("value_error", (), "Value error, random ordering with offset is not supported.")
         return order_by(qs, "?")
     end
-    known = Set(String[sv3_pk_name(T); "id"; [f.name for f in get_fields_for_model(T; db_fields_only = true)]])
+    known = Set(String[sv3_pk_name(T); [f.name for f in get_fields_for_model(T; db_fields_only = true)]])
     bad = String[lstrip(f, '-') for f in fields if !(lstrip(f, '-') in known)]
     isempty(bad) || sv3_invalid("value_error", (), "Value error, invalid fields for model $(nameof(T)): [" * join(("'$b'" for b in bad), ", ") * "].")
     order_by(qs, fields...)
@@ -640,7 +684,8 @@ function sv3_listing_or_create(req; type)
     qs = sv3_translation_filters(req, T, qs)
     qs = sv3_ordering(req, T, qs)
     qs = sv3_search(req, T, qs)
-    sv3_json(sv3_paginate(req, qs isa Juango.QuerySet ? qs : collect(qs), o -> api_snippet_representation(req, o; fmt = fmt)))
+    sv3_json(sv3_paginate(req, qs isa Juango.QuerySet ? qs : collect(qs), o -> api_snippet_representation(req, o; fmt = fmt);
+                          prepare = sv3_prefetch!))
 end
 
 function sv3_detail(req; type, pk)
