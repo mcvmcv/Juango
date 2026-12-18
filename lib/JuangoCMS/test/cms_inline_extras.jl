@@ -387,6 +387,9 @@ end
         page = get(objects(IPX.IpHeadCountPage); slug = "semi-finals")
         hcs = collect(order_by(page.head_counts, "custom_id"))
         @test [h.head_count for h in hcs] == [22, 25] && all(h -> h.custom_id isa Integer && h.pk == h.custom_id, hcs)
+        # (a child read back from its data, as a revision's: it stands for its row)
+        restored = JuangoCMS.from_serializable_data(IPX.IpHeadCount, JuangoCMS.serializable_data(hcs[1]))
+        @test restored == hcs[1] && hash(restored) == hash(hcs[1]) && restored.pk == hcs[1].custom_id
         # the edit form: each child with its key in its hidden id
         r = get(c, ip_url("edit"; page_id = page.id))
         @test ip_input_value(text(r), "head_counts-0-id") == string(hcs[1].custom_id)
@@ -412,7 +415,11 @@ end
         @test [d["pk"] for d in rev.content["head_counts"]] == [hcs2[1].custom_id, hcs2[2].custom_id]
         @test [d["head_count"] for d in rev.content["head_counts"]] == [24, 30]
         @test [h.head_count for h in order_by(page.head_counts, "custom_id")] == [23, 30]
-        publish!(rev)
+        deletes = String[]
+        Juango.execute_wrapper((ex, sql, params, ctx) -> (occursin(r"^DELETE .*ipheadcount"i, sql) && push!(deletes, sql); ex(sql, params))) do
+            publish!(rev)
+        end
+        @test isempty(deletes)                         # (the children it keeps are updated, not deleted and inserted again)
         hcs3 = collect(order_by(get(objects(IPX.IpHeadCountPage); id = page.id).head_counts, "custom_id"))
         @test [(h.custom_id, h.head_count) for h in hcs3] == [(hcs2[1].custom_id, 24), (hcs2[2].custom_id, 30)]
     end

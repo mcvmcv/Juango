@@ -149,6 +149,13 @@ function model_from_serializable_data(@nospecialize(T::Type), data::AbstractDict
         end
     end
     obj = T(; kw...)
+    # (a key of the model's own fields, such as AutoField(primary_key = true) named custom_id: the object stands for the
+    # stored row, as a row read from the database does, and as `pk` gives an `id` model's. Without it the object
+    # doesn't equal its row, and publishing a revision would delete and re-insert the children it keeps.)
+    if Juango.is_composite(T) && pk !== nothing
+        d = getfield(obj, :_data)::Dict{Symbol,Any}
+        d[:id] = Juango.composite_pk(T, d)
+    end
     for (s, objs) in m2m
         setproperty!(obj, s, objs)
     end
