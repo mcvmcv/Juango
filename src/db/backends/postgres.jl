@@ -37,8 +37,11 @@ insert_sql(b::PostgresBackend, table, cols::Vector{String}; returning = "id") =
 # After inserting an explicit id, move the identity sequence past it so later inserts don't collide.
 function sync_sequence(b::PostgresBackend, table, col = "id")
     t, c = quote_name(b, table), quote_name(b, col)
-    # (a sequence can't go below 1: explicit ids of 0 or less, as Django's tests use, leave it where it starts)
-    execute("SELECT setval(pg_get_serial_sequence(?, ?), GREATEST(COALESCE(MAX($c), 1), 1), COALESCE(MAX($c) >= 1, false)) FROM $t", [t, col])
+    # (a sequence can't go below 1: explicit ids of 0 or less, as Django's tests use, leave it where it starts;
+    #  and it never goes back below its own last value, so ids of deleted rows aren't handed out again: #451)
+    execute("SELECT setval(s.seq, GREATEST(COALESCE(m.mx, 1), 1, COALESCE(pg_sequence_last_value(s.seq), 1)), " *
+            "COALESCE(m.mx >= 1, false) OR pg_sequence_last_value(s.seq) IS NOT NULL) " *
+            "FROM (SELECT pg_get_serial_sequence(?, ?)::regclass AS seq) s, (SELECT MAX($c) AS mx FROM $t) m", [t, col])
     nothing
 end
 

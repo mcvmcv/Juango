@@ -1009,6 +1009,12 @@ end
     mx = maximum(values_list(objects(Author), :id; flat = true))
     bulk_create([Author(; id = mx + 10, name = "Bulk Explicit")])
     @test get(Author; name = "Bulk Explicit").id == mx + 10 && create(Author; name = "Bulk After").id > mx + 10
+    # (#451) the sequence never goes back: delete the top rows, insert a lower id by hand, and new ids stay above every id used
+    top = create(Author; name = "Seq Top").id
+    delete!(filter(Author; id = top))
+    create(Author; id = mx + 5, name = "Seq Low")
+    @test create(Author; name = "Seq Next").id > top
+    delete!(filter(Author; name__startswith = "Seq "))
     # conflicts on a unique field
     bulk_create([Author(; name = "Bulk Author"), Author(; name = "Bulk New")]; ignore_conflicts = true)
     @test count(filter(Author; name__startswith = "Bulk")) == 4
