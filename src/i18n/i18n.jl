@@ -691,11 +691,13 @@ const STRFTIME_CODES = Dict('Y' => "yyyy", 'm' => "mm", 'd' => "dd", 'y' => "yy"
 const STRFTIME_CACHE = Dict{String,Union{Nothing,DateFormat}}()
 const STRFTIME_LOCK = ReentrantLock()          # (requests parse dates in parallel: #368)
 
-"A strftime format (Django's input formats: \"%d.%m.%Y\") as a Julia `DateFormat`; `nothing` if it has directives Julia can't parse."
+"""A strftime format (Django's input formats: \"%d.%m.%Y\") as a Julia `DateFormat`; `nothing` if it has directives Julia can't
+parse, or gives one field twice (Python's strptime refuses those: Django's zh lists have "%H:%n", %n for the minutes)."""
 strftime_dateformat(fmt::AbstractString) = lock(() -> strftime_dateformat_(fmt), STRFTIME_LOCK)
 function strftime_dateformat_(fmt::AbstractString)
     get!(STRFTIME_CACHE, fmt) do
         io = IOBuffer()
+        used = String[]
         i = firstindex(fmt)
         while i <= lastindex(fmt)
             c = fmt[i]
@@ -703,6 +705,7 @@ function strftime_dateformat_(fmt::AbstractString)
                 d = fmt[nextind(fmt, i)]
                 code = get(STRFTIME_CODES, d, nothing)
                 code === nothing && d != '%' && return nothing
+                code === nothing || (code in used ? (return nothing) : push!(used, code))
                 print(io, d == '%' ? "%" : code)
                 i = nextind(fmt, nextind(fmt, i))
                 continue

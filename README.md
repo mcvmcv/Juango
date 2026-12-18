@@ -1554,7 +1554,10 @@ Date, datetime and time fields accept the active language's formats, as Django's
 `11/15/2026` and `Nov 15, 2026` in English, `15.11.2026` in German, `15/11/2026` in French. ISO 8601
 is always accepted, and two-digit years fall in 1969-2068. `input_formats = ["%d|%m|%Y"]`
 (strftime directives) adds formats to one field. `DATE_INPUT_FORMATS`, `DATETIME_INPUT_FORMATS` and
-`TIME_INPUT_FORMATS` serve languages Juango has no formats for. Number fields with
+`TIME_INPUT_FORMATS` serve languages Juango has no formats for. Simplified and Traditional Chinese
+also accept `2016年9月5日` (Django's `%Y年%n月%j日` format, with `%n` and `%j` read as the month and day
+without leading zeros). Django skips that format because Python's strptime has no `%n`, so Django
+rejects these dates. Number fields with
 `localize = true` accept `1.234,5` in German.
 
 Widgets and fields:

@@ -265,7 +265,13 @@
             @test Juango.parse_input_datetime("2016/09/05", :date) == Date(2016, 9, 5)
             @test Juango.parse_input_datetime("2016年9月5日 14:45", :datetime) == DateTime(2016, 9, 5, 14, 45)
             @test Juango.parse_input_datetime("2016年9月5日 20:45:29", :datetime) == DateTime(2016, 9, 5, 20, 45, 29)
-            @test Juango.parse_input_datetime("2016年9月5日 20:45:29.000200", :datetime) == DateTime(2016, 9, 5, 20, 45, 29)
+            # (zh-hant's list is Django's, with "%Y年%n月%j日 %H:%n:%S.%f", %n for the minutes: a typo Juango keeps. A format
+            # giving a field twice is refused, as Python's strptime refuses it, so zh-hant doesn't read this one; zh-hans's
+            # list is Juango's own, with %H:%M:%S.%f.)
+            @test Juango.strftime_dateformat("%Y年%n月%j日 %H:%n:%S.%f") === nothing && Juango.strftime_dateformat("%d/%m/%d") === nothing
+            @test Juango.parse_input_datetime("2016年9月5日 20:45:29.000200", :datetime) ==
+                  (lang == "zh-hans" ? DateTime(2016, 9, 5, 20, 45, 29) : nothing)
+            @test Juango.parse_input_datetime("2016/09/05 20:45:29.000200", :datetime) == DateTime(2016, 9, 5, 20, 45, 29)
             @test Juango.parse_input_datetime("2016年13月5日", :date) === nothing
             f = Form([:d => DateField(), :dt => DateTimeField()]; data = Dict("d" => "2016年9月5日", "dt" => "2016年9月5日 14:45"))
             @test is_valid(f) && cleaned_data(f)[:d] == Date(2016, 9, 5) && cleaned_data(f)[:dt] == DateTime(2016, 9, 5, 14, 45)
