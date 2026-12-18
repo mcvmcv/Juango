@@ -1,0 +1,10 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<p>Are you sure you want to revoke this API token?</p>
+<p>Any client using it will no longer be able to call the API.</p>
+<form action="{{ action_url }}" method="POST">
+  {% csrf_token %}
+  <button type="submit" class="button serious">Yes, revoke</button>
+  <a class="button button-secondary" href="{{ edit_url }}">No, don't revoke</a>
+</form>
+{% endblock %}

@@ -1,0 +1,35 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}{% if add_url %}<a class="button bicolor button--icon" href="{{ add_url }}">New API token</a>{% endif %}{% endblock %}
+{% block content %}
+<form method="get" action="{{ request.path }}" class="filters">
+  <fieldset><legend>User</legend>{% for o in owners %}<label><input type="checkbox" name="user" value="{{ o.id }}"{% if o.checked %} checked{% endif %}> {{ o.name }}</label>{% endfor %}</fieldset>
+  <label>Created from <input type="date" name="created_from" value="{{ created_from }}"></label>
+  <label>Created to <input type="date" name="created_to" value="{{ created_to }}"></label>
+  <label>Last used from <input type="date" name="last_used_at_from" value="{{ last_used_at_from }}"></label>
+  <label>Last used to <input type="date" name="last_used_at_to" value="{{ last_used_at_to }}"></label>
+  <label>Revoked <select name="revoked"><option value="">All</option><option value="True"{% if revoked == "True" %} selected{% endif %}>Yes</option><option value="False"{% if revoked == "False" %} selected{% endif %}>No</option></select></label>
+  <button type="submit" class="button">Apply filters</button>
+</form>
+{% if rows %}
+<table class="listing">
+  <thead><tr><th>Name</th><th>Prefix</th><th>User</th><th>Created</th><th>Last used</th><th>Revoked</th><th></th></tr></thead>
+  <tbody>{% for r in rows %}
+  <tr>
+    <td class="title">{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.name }}</a>{% else %}{{ r.name }}{% endif %}</td>
+    <td><code>{{ r.prefix }}</code></td>
+    <td>{{ r.user }}</td>
+    <td>{{ r.created }}</td>
+    <td>{{ r.last_used_at }}</td>
+    <td>{% if r.revoked %}{{ r.revoked_at }}{% endif %}</td>
+    <td>{% if r.edit_url %}<a href="{{ r.edit_url }}">Rename</a> {% endif %}{% if r.revoke_url %}<a href="{{ r.revoke_url }}" class="no">Revoke</a> {% endif %}<a href="{{ r.history_url }}">History</a></td>
+  </tr>{% endfor %}</tbody>
+</table>
+{% if page_obj.has_other_pages %}<nav class="pagination" aria-label="Pagination">
+  {% if prev_url %}<a href="{{ prev_url }}">Previous</a>{% endif %}
+  <span>Page {{ page_obj.number }} of {{ paginator.num_pages }}</span>
+  {% if next_page_url %}<a href="{{ next_page_url }}">Next</a>{% endif %}
+</nav>{% endif %}
+{% else %}
+<p>There are no API tokens to display.</p>
+{% endif %}
+{% endblock %}

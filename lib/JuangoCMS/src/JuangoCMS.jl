@@ -122,7 +122,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     # revisions, drafts, locking and previews for any model (mixins.jl); snippets and the generic model admin (admin/viewsets.jl, admin/snippets.jl)
     RevisionMixin, DraftStateMixin, LockableMixin, LockableRevisionMixin, LockableDraftStateMixin, is_revision_model,
     is_draftstate_model, is_lockable_model, UserbarItem, render_userbar_item, ContentCheckerItem, AbstractContentCheckerItem, axe_configuration, FormState, EditingSession, APIToken, create_api_token!, revoke_api_token!, generate_api_token, validate_api_token_format,
-    hash_api_token, cms_api_v3_urls, api_snippet_models, WorkflowStateError, api_base_form_class, cms_api_v3_openapi, SummaryItem, render_summary_item, summary_item_order,
+    hash_api_token, cms_api_v3_urls, api_snippet_models, WorkflowStateError, api_base_form_class, cms_api_v3_openapi, user_can_manage_token, get_manageable_token_owners, api_tokens_command, SummaryItem, render_summary_item, summary_item_order,
     is_previewable_model, preview_modes, default_preview_mode, preview_template, preview_sizes, default_preview_size, page_preview_template,
     preview_context, object_revisions, latest_str, register_viewset!, viewset_url, viewset_url_name, register_snippet,
     snippet_models, is_snippet_model, snippet_viewset, SnippetViewSet, create_snippet_permissions!, AdminSnippetChooser,
@@ -312,6 +312,7 @@ include("api/v3_forms.jl")                            # (the v3 API's writes: Wa
 include("api/pages_v3.jl")                            # (the v3 pages endpoints)
 include("api/media_v3.jl")                            # (the v3 images and documents endpoints)
 include("api/openapi_v3.jl")                          # (the v3 API's OpenAPI schema and docs)
+include("admin/api_tokens.jl")                        # (the editor's API tokens: Wagtail's wagtail.users.views.api_tokens)
 # the REST API (api/*.jl, the "cmsapi" app: Wagtail's wagtail.api.v2)
 export WagtailAPIRouter, register_endpoint!, get_model_endpoint, api_router_urls, BaseAPIViewSet, PagesAPIViewSet, ImagesAPIViewSet,
     DocumentsAPIViewSet, APIView, APIField, api_fields, api_meta_fields, APISerializerField, ImageRenditionField, BadRequestError,
@@ -344,6 +345,7 @@ function cms_ready()
     register_revision_commands!()                     # (revisions.jl: purge_revisions)
     register_builtin_menu_items!()                    # (admin/menu.jl: Pages, Images, Documents)
     register_collections_admin!()                     # (admin/collections.jl: its Settings menu item and describe_collection_contents hooks)
+    register_api_tokens_admin!()                      # (admin/api_tokens.jl: the API tokens menu item, log actions and command)
     register_users_admin!()                           # (admin/users.jl: the Users and Groups menu items, permissions and group permission panels)
     any(f -> f === snippets_menu_item, get_hooks("register_admin_menu_item")) || register_hook!(snippets_menu_item, "register_admin_menu_item"; order = 500)
     for (f, order) in ((workflows_menu_item, 100), (workflow_tasks_menu_item, 150))   # (admin/workflows.jl: under Settings, as Wagtail's)

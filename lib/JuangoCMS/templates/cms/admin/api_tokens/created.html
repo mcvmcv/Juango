@@ -1,0 +1,11 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<div class="help-block help-warning" role="alert">
+  <p>The token "{{ object.name }}" has been created, copy it now, it will never be shown again.</p>
+</div>
+<p><label for="id_api_token">Token</label> <input type="text" id="id_api_token" readonly value="{{ token }}" size="48"></p>
+<dl>
+  <dt>Prefix</dt><dd><code>{{ object.prefix }}</code></dd>
+</dl>
+<p><a class="button" href="{{ index_url }}">Done</a></p>
+{% endblock %}

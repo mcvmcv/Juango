@@ -1,0 +1,17 @@
+{% extends "cms/admin/base.html" %}
+{% block content %}
+<dl class="status-panel">
+  <dt>Status</dt><dd>{{ token_status }}</dd>
+  <dt>Prefix</dt><dd><code>{{ object.prefix }}</code></dd>
+  <dt>User</dt><dd>{{ owner }}</dd>
+  <dt>Last used</dt><dd>{{ last_used }}</dd>
+</dl>
+<form method="post" action="{{ action_url }}" novalidate>
+  {% csrf_token %}
+  {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {{ form_html }}
+  <div class="footer-actions"><button type="submit" class="button">Save</button>
+  {% if revoke_url %}<a class="button no" href="{{ revoke_url }}">Revoke</a>{% endif %}
+  <a href="{{ history_url }}">History</a></div>
+</form>
+{% endblock %}
