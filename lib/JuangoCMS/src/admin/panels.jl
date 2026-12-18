@@ -277,10 +277,11 @@ formsets, with no extra rows: the editor adds them). `save!(cf; commit = false)`
 page, for a revision. Other page types get a plain `Form`. `handler` is the panels the form is made for (the page type's
 `edit_handler` by default; Wagtail's `panel.bind_to_model(T).get_form_class()`). Panels with a `CommentPanel` give a
 ClusterForm with the page's comments (`cf.formsets["comments"]`, checked for `for_user`: by default the user of the log
-context the editor's views run in) and the `comment_notifications` box (admin/comments.jl).
+context the editor's views run in) and the `comment_notifications` box (admin/comments.jl). `api_clean` is the v3 API's
+checks (`api_base_form_class`), run after the page type's `page_form_clean`.
 """
 function page_form(@nospecialize(T); data = nothing, files = nothing, instance = nothing, parent_page = nothing, deferred::Bool = false,
-                   handler = nothing, for_user = active_log_context().user)
+                   handler = nothing, for_user = active_log_context().user, api_clean = nothing)
     h = handler === nothing ? edit_handler(T) : handler
     for_user === nothing || (h = bound_panels(h, for_user))      # (the panels bound to the editor's user: Wagtail's FieldPanel `permission`)
     cmt = is_page_model(T) && has_comment_panel(h)            # (the comments: admin/comments.jl)
@@ -288,7 +289,7 @@ function page_form(@nospecialize(T); data = nothing, files = nothing, instance =
     widgets = Dict{Symbol,Any}(p.field_name => p.widget for p in fps if p.widget !== nothing)
     names = unique!(Symbol[p.field_name for p in fps])
     ips = inline_panels(h)
-    pfc = PageFormClean(parent_page, T, Ref{Any}(nothing))
+    pfc = PageFormClean(parent_page, T, Ref{Any}(nothing), api_clean)
     if isempty(ips) && !cmt && !any(f -> f.name in names, child_m2m_relations(T))
         form = Juango.ModelForm(T; data = data, files = files, instance = instance, fields = names, widgets = widgets,
                                 formfield_callback = cms_formfield, clean = pfc)
@@ -378,6 +379,7 @@ struct PageFormClean
     parent_page::Any
     model::Any
     form::Base.RefValue{Any}           # (the whole form, a ClusterForm's too, for page_form_clean)
+    api_clean::Any                     # (the v3 API's checks, `api_base_form_class(T)`: nothing, or `form -> nothing`)
 end
 function (c::PageFormClean)(form)
     cd = form.cleaned_data
@@ -395,6 +397,7 @@ function (c::PageFormClean)(form)
     ex !== nothing && ex < timezone_now() && Juango.add_error!(form, :expire_at, gettext("Expiry date/time must be in the future."))
     haskey(cd, :first_published_at) && cd[:first_published_at] === nothing && delete!(cd, :first_published_at)
     page_form_clean(c.model, something(c.form[], form))
+    c.api_clean === nothing || c.api_clean(something(c.form[], form))
     nothing
 end
 

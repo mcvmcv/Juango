@@ -289,9 +289,15 @@ mutable struct BlockWidget <: Juango.AbstractWidget
     error::Any
 end
 BlockWidget(b::Block) = BlockWidget(Juango.Textarea(), b, nothing)
-Juango.value_from_datadict(w::BlockWidget, data, files, name) =
+# (a StreamValue already in the data is taken as it is: the v3 API's writes, as Wagtail's APIBlockWidget)
+bw_native(data, name) = data isa AbstractDict && (v = get(data, name, nothing); v isa StreamValue) ? data[name] : nothing
+function Juango.value_from_datadict(w::BlockWidget, data, files, name)
+    v = bw_native(data, name)
+    v === nothing || return v
     value_omitted_from_data(w.block, data, files, name) ? nothing : value_from_datadict(w.block, data, files, name)
-Juango.value_omitted_from_data(w::BlockWidget, data, files, name) = value_omitted_from_data(w.block, data, files, name)
+end
+Juango.value_omitted_from_data(w::BlockWidget, data, files, name) =
+    bw_native(data, name) === nothing && value_omitted_from_data(w.block, data, files, name)
 Juango.use_required_attribute(w::BlockWidget, initial) = false
 Juango.id_for_label(w::BlockWidget, id, index...) = ""
 Juango.render(w::BlockWidget, name::AbstractString, value = nothing; attrs = nothing, renderer = nothing) =

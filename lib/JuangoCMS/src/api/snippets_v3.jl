@@ -21,8 +21,10 @@
 #
 # Rich text fields take database HTML or `{"format": "db_markdown", "content": ...}`, cleaned to the field's features
 # (`convert_rich_text_input`); what was taken out is in the response's `meta.warnings`. Outputs honour `?rich_text_format=`.
-# Not ported: child relations (InlinePanels) and StreamFields in writes, translations (?locale, copy_for_translation), the
-# OpenAPI schema and docs.
+# StreamFields and child relations (InlinePanels) are written as Wagtail's v3 API takes them (v3_forms.jl); `?locale=` and
+# `?translation_of=` filter a translatable model's listing, and POST .../actions/copy_for_translation/ copies a snippet into
+# another locale. The pages, images and documents endpoints are pages_v3.jl's and media_v3.jl's; the OpenAPI schema and
+# docs openapi_v3.jl's.
 
 # --- tokens (Wagtail's APIToken) ------------------------------------------------------------------------------------------
 
@@ -215,6 +217,15 @@ An object as the API shows it (Wagtail's snippet read schema): its key, its `api
 function api_snippet_representation(req, @nospecialize(o); fmt = sv3_rich_text_format(req), warnings = Any[])
     T = typeof(o)
     d = ODict{String,Any}(sv3_pk_name(T) => sv3_pk_value(o.pk))
+    sv3_api_fields!(d, o, fmt)
+    meta = ODict{String,Any}("type" => sv3_label(T), "detail_url" => sv3_detail_url(req, o))
+    isempty(warnings) || (meta["warnings"] = Any[sv3_removal(w) for w in warnings])
+    d["meta"] = meta
+    d
+end
+"An object's `api_fields` into `d` (Wagtail's read schemas): foreign keys as objects, child relations as their objects."
+function sv3_api_fields!(d, @nospecialize(o), fmt)
+    T = typeof(o)
     for f in get_fields_for_model(T)
         mf = api_model_field(T, f.name)
         if mf === nothing
@@ -227,19 +238,24 @@ function api_snippet_representation(req, @nospecialize(o); fmt = sv3_rich_text_f
             v = getproperty(o, mf[2].name)
             d[f.name] = v === nothing ? nothing : serialize_rich_text(sv3_value(v), fmt; features = sv3_rich_text_features(mf[2]))
         elseif mf[1] === :field && mf[2].kind === :streamfield
-            d[f.name] = Juango.JSON.parse(Juango.JSON.json(raw_data(getproperty(o, mf[2].name))))
+            d[f.name] = Juango.JSON.parse(Juango.JSON.json(get_api_representation(stream_block(mf[2]), getproperty(o, mf[2].name))))
         elseif mf[1] === :tags
-            d[f.name] = String[t.name for t in getproperty(o, mf[2].name)]
-        elseif mf[1] in (:child, :reverse, :m2m)
+            d[f.name] = String[string(n) for n in Juango.tag_names(o)]
+        elseif mf[1] === :child
+            d[f.name] = Any[sv3_child_representation(x, fmt) for x in getproperty(o, Symbol(f.name))]
+        elseif mf[1] in (:reverse, :m2m)
             d[f.name] = Any[sv3_related(x) for x in getproperty(o, Symbol(f.name))]
         else
             d[f.name] = sv3_value(getproperty(o, mf[2].name))
         end
     end
-    meta = ODict{String,Any}("type" => sv3_label(T), "detail_url" => sv3_detail_url(req, o))
-    isempty(warnings) || (meta["warnings"] = Any[sv3_removal(w) for w in warnings])
-    d["meta"] = meta
     d
+end
+"A child object (an InlinePanel's) as the API shows it (Wagtail's child relation schema): its key and its `api_fields`."
+function sv3_child_representation(@nospecialize(o), fmt)
+    T = typeof(o)
+    d = ODict{String,Any}(sv3_pk_name(T) => sv3_pk_value(o.pk))
+    sv3_api_fields!(d, o, fmt)
 end
 sv3_removal(r::RichTextRemoval) =
     ODict{String,Any}("tag" => r.tag, "action" => r.action, "reason" => r.reason, "attribute" => r.attribute, "detail" => r.detail)
@@ -305,6 +321,36 @@ function sv3_field_filters(req, @nospecialize(T), @nospecialize(qs))
     end
     qs
 end
+"""
+`?locale=` and `?translation_of=` (Wagtail's `TranslationFilterSchema`): the objects of a locale (a 404 for an unknown
+one), the translations of an object (not itself); a 422 for a model that isn't translatable.
+"""
+function sv3_translation_filters(req, @nospecialize(T), @nospecialize(qs))
+    loc = get(req.GET, "locale", "")
+    if !isempty(loc)
+        is_translatable_model(T) || sv3_invalid("assertion_error", ("locale",), "$(nameof(T)) is not translatable.")
+        qs = filter(qs; locale_id = sv3_locale(loc).id)
+    end
+    tof = get(req.GET, "translation_of", "")
+    if !isempty(tof)
+        is_translatable_model(T) || sv3_invalid("assertion_error", ("translation_of",), "$(nameof(T)) is not translatable.")
+        key = try
+            Juango.parse_pk(T, Juango.Admin.admin_unquote(tof))
+        catch
+            nothing
+        end
+        src = key === nothing ? nothing : first(filter(objects(T); pk = key))
+        src === nothing && sv3_invalid("does_not_exist", ("translation_of",), "No $(nameof(T)) matches the given translation_of value.")
+        qs = exclude(filter(qs; translation_key = src.translation_key); pk = src.pk)
+    end
+    qs
+end
+"The locale of a language code, or a 404."
+function sv3_locale(code)
+    l = first(filter(objects(Locale); language_code = string(code)))
+    l === nothing && throw(Http404("No Locale matches the given query."))
+    l
+end
 "`?order=` (Wagtail's `OrderingSchema`): fields (`-` for descending), or `random` (alone, without an offset)."
 function sv3_ordering(req, @nospecialize(T), @nospecialize(qs))
     raw = collect(String, Juango.getlist(req.GET, "order"))
@@ -356,120 +402,41 @@ function sv3_meta(body, @nospecialize(T))
     t = get(meta, "type", nothing)
     t === nothing || t == sv3_label(T) || sv3_invalid("literal_error", ("body", "meta", "type"), "Input should be '$(sv3_label(T))'")
     a = get(meta, "action", nothing)
-    is_draftstate_model(T) || return nothing
+    (is_page_model(T) || is_draftstate_model(T)) || return nothing     # (pages publish too)
     a === nothing || a == "publish" ||
         sv3_invalid("literal_error", ("body", "data", sv3_label(T), "meta", "action"), "Input should be 'publish'")
     a
 end
 
-"The model fields the request may write (Wagtail's `get_api_form_class`): writable api fields, less those the user's panels hide."
-function sv3_writable_fields(@nospecialize(T), user)
-    vs = snippet_viewset(T)
-    hidden = Set{Symbol}()
-    if vs !== nothing
-        h = viewset_edit_handler(vs)
-        all_ = Set(p.field_name for p in field_panels(h))
-        mine = Set(p.field_name for p in field_panels(bound_panels(h, user)))
-        hidden = setdiff(all_, mine)
-    end
-    out = Juango.Field[]
-    for f in get_writable_fields_for_model(T)
-        mf = Juango.findfield(modelmeta(T), Symbol(f.name))
-        (mf === nothing || !mf.editable || mf.kind in (:m2m, :streamfield) || mf.name in hidden) && continue
-        push!(out, mf)
-    end
-    out
-end
-"The field panels of a model's editor (for which fields a draft may leave empty)."
-sv3_field_panels(@nospecialize(T)) = (vs = snippet_viewset(T); vs === nothing ? FieldPanel[] : field_panels(viewset_edit_handler(vs)))
-
 """
-The form data of a JSON payload for the fields (Wagtail's `build_form_data`): foreign keys by key (`feed_image` or
-`feed_image_id`), rich text through `convert_rich_text_input` (its removals added to `warnings`) and back into the
-editor's HTML, which the form cleans again.
+The required fields a create payload lacks (Wagtail's create schema): a writable model field that may not be blank and
+has no default. `writable`: the writable names (a page's base fields and its type's writable API fields).
 """
-function sv3_form_data(payload, fields, warnings)
-    data = Dict{String,Any}()
-    for f in fields
-        name = string(f.name)
-        key = haskey(payload, name) ? name : (f.kind === :fk && haskey(payload, name * "_id")) ? name * "_id" : nothing
-        key === nothing && continue
-        v = payload[key]
-        if sv3_is_rich_text(f)
-            features = sv3_rich_text_features(f)
-            html = ""
-            if v !== nothing
-                html, removals = try
-                    convert_rich_text_input(v; features = features)
-                catch e
-                    e isa RichTextFormatError || rethrow()
-                    sv3_invalid("value_error", ("body", "data", name), sprint(showerror, e))
-                end
-                append!(warnings, removals)
-            end
-            data[name] = from_database_format(EditorHTMLConverter(features), html)
-        elseif f.kind === :fk
-            v isa AbstractDict && (v = get(v, "id", nothing))
-            data[name] = v === nothing ? "" : string(v)
-        elseif v === nothing
-            data[name] = ""
-        elseif v isa Bool
-            data[name] = v ? "true" : "false"
-        else
-            data[name] = string(v)
-        end
-    end
-    data
-end
-"The required fields a create payload lacks (Wagtail's create schema: a field that may not be blank and has no default)."
-function sv3_missing_fields(@nospecialize(T), payload, fields)
+function sv3_missing_fields(@nospecialize(T), payload; writable = sv3_writable_names(T))
     errs = Any[]
-    for f in fields
-        name = string(f.name)
+    for name in writable
+        f = Juango.findfield(modelmeta(T), Symbol(name))
+        f === nothing && (f = Juango.findfield(modelmeta(Juango.concrete_model(T)), Symbol(name)))
+        (f === nothing || !f.editable || f.kind in (:m2m, :streamfield)) && continue
         (haskey(payload, name) || (f.kind === :fk && haskey(payload, name * "_id"))) && continue
         (f.blank || f.null || f.default !== Juango.NO_DEFAULT) && continue
         push!(errs, sv3_error("missing", ("body", "data", sv3_label(T), name), "Field required"))
     end
     isempty(errs) || throw(APIValidationError(errs))
 end
-"The model form of the fields, bound (deferred: a draft's save, the fields that allow it may be left empty)."
-function sv3_form(@nospecialize(T), fields, data, instance; deferred::Bool)
-    form = Juango.ModelForm(T; data = data, instance = instance, fields = Symbol[f.name for f in fields], formfield_callback = cms_formfield)
-    if deferred
-        pf = plain_form(form)
-        panels = Dict(p.field_name => p for p in sv3_field_panels(T))
-        for fld in pf.fields
-            p = get(panels, fld.name, nothing)
-            defer = p === nothing ? (f = Juango.findfield(modelmeta(T), fld.name); f !== nothing && (f.null || f.kind in (:char, :text, :email, :url, :json))) :
-                    defers_required(p, T)
-            defer && !fld.blank && (fld.blank = true; push!(get!(() -> Set{Symbol}(), pf.initial, :__deferred_fields__), fld.name))
-        end
-        pf.initial[:__deferred__] = true
-    end
-    form
-end
-"A form's errors as the API's (Wagtail's `FormValidationError`): `type` its code, `loc` the field."
-function sv3_form_errors(form)
-    errs = Any[]
-    pf = plain_form(form)
-    for (k, msgs) in pf.errors
-        codes = Juango.error_codes(pf, k)
-        for (i, m) in enumerate(msgs)
-            c = i <= length(codes) && !isempty(codes[i]) ? codes[i] : "invalid"
-            push!(errs, sv3_error(c, k === :__all__ ? () : (string(k),), m))
-        end
-    end
-    APIValidationError(errs)
-end
 sv3_verbose_name(@nospecialize(T)) = string(modelmeta(T).verbose_name)
+"A snippet model's editor panels (its viewset's edit handler)."
+sv3_edit_handler(@nospecialize(T)) = (vs = snippet_viewset(T); vs === nothing ? ObjectList(Panel[]) : viewset_edit_handler(vs))
 
-"Create or edit an object from a payload (Wagtail's CreateAction/EditAction with the API's form): the object and its warnings."
+"""
+Create or edit a snippet from a payload (Wagtail's CreateAction/EditAction with the API's form, `sv3_api_form`): the
+object and its warnings.
+"""
 function sv3_save!(req, @nospecialize(T), body; instance = nothing)
     creating = instance === nothing
     action = sv3_meta(body, T)
     payload = Dict{String,Any}(k => v for (k, v) in body if k != "meta")
-    fields = sv3_writable_fields(T, req.user)
-    creating && sv3_missing_fields(T, payload, fields)
+    creating && sv3_missing_fields(T, payload)
     sv3_require_any(req, T, creating ? ["add"] : ["change"])
     draft = is_draftstate_model(T)
     publish = draft && action == "publish"
@@ -485,10 +452,8 @@ function sv3_save!(req, @nospecialize(T), body; instance = nothing)
     end
     publish && !user_has_permission(policy, req.user, "publish") &&
         throw(Juango.PermissionDenied("You do not have permission to publish this $(sv3_verbose_name(T))."))
-    creating || (fields = filter(f -> haskey(payload, string(f.name)) || (f.kind === :fk && haskey(payload, string(f.name) * "_id")), fields))
-    warnings = Any[]
-    data = sv3_form_data(payload, fields, warnings)
-    form = sv3_form(T, fields, data, creating ? T() : instance; deferred = draft && !publish)
+    form, warnings = sv3_api_form(T, sv3_edit_handler(T), req.user, payload, creating ? T() : instance;
+                                  partial = !creating, deferred = draft && !publish)
     page_form_valid(form) || throw(sv3_form_errors(form))
     vs = snippet_viewset(T)
     obj, _ = atomic(() -> save_viewset_object!(vs, req, form, live_obj; publish = publish, clean = publish || !draft))
@@ -497,9 +462,11 @@ end
 
 # --- workflows (Wagtail's wagtail/actions/workflow.py and the v3 workflow schemas) -----------------------------------------
 
-sv3_can_edit(@nospecialize(obj), user) = user_has_permission_for_instance(sv3_policy(typeof(obj)), user, "change", obj)
+sv3_can_edit(@nospecialize(obj), user) =
+    is_page(obj) ? can_edit(page_permissions(obj, user)) : user_has_permission_for_instance(sv3_policy(typeof(obj)), user, "change", obj)
+sv3_locked_for_user(@nospecialize(obj), user) = is_page(obj) ? page_locked(page_permissions(obj, user)) : locked_for_user(obj, user)
 sv3_check_wf_lock(@nospecialize(obj), user) =
-    locked_for_user(obj, user) && throw(Juango.PermissionDenied("The $(sv3_verbose_name(typeof(obj))) is locked."))
+    sv3_locked_for_user(obj, user) && throw(Juango.PermissionDenied("The $(is_page(obj) ? "page" : sv3_verbose_name(typeof(obj))) is locked."))
 
 "Check a workflow transition (Wagtail's workflow actions' `check`): PermissionDenied, or a WorkflowStateError."
 function sv3_workflow_check(name, @nospecialize(obj), user)
@@ -626,7 +593,7 @@ function sv3_revision_filters(req, @nospecialize(qs))
     qs
 end
 sv3_check_can_view_revisions(req, @nospecialize(obj)) =
-    sv3_can_edit(obj, req.user) || throw(Juango.PermissionDenied())
+    (sv3_can_edit(obj, req.user) || (is_page(obj) && can_publish(page_permissions(obj, req.user)))) || throw(Juango.PermissionDenied())
 
 # --- the views --------------------------------------------------------------------------------------------------------------------
 
@@ -634,9 +601,10 @@ sv3_check_can_view_revisions(req, @nospecialize(obj)) =
 Run an endpoint (Wagtail's v3 API with its exception handlers): the bearer token first (401 without one), then the view;
 errors become problem responses.
 """
-function api_v3_dispatch(f, req; kw...)
+function api_v3_dispatch(f, req; anonymous::Bool = false, kw...)
     try
-        api_bearer_authenticate!(req) === nothing && return api_problem_response(401; detail = "Unauthorized")
+        # (an endpoint open to anyone, Wagtail's `AllowAnonymous`: without a valid token, the request is anonymous)
+        api_bearer_authenticate!(req) === nothing && !anonymous && return api_problem_response(401; detail = "Unauthorized")
         return f(req; kw...)
     catch e
         e isa APIValidationError && return api_problem_response(422; detail = "Validation failed", errors = e.errors)
@@ -647,6 +615,8 @@ function api_v3_dispatch(f, req; kw...)
         e isa Http404 && return api_problem_response(404; detail = isempty(e.msg) ? "Not found" : e.msg)
         e isa APIHttpError && return api_problem_response(e.status; detail = e.detail)
         e isa RichTextFormatError && return api_problem_response(400; detail = e.msg)
+        e isa ParentNotTranslatedError && return api_problem_response(422; detail = "Validation failed",
+                                                                      errors = Any[sv3_error("parent_not_translated_error", (), e.msg)])
         e isa ValidationError && return api_problem_response(422; detail = "Validation failed",
                                                              errors = Any[ODict{String,Any}("msg" => m) for m in error_messages(e)])
         rethrow()
@@ -667,6 +637,7 @@ function sv3_listing_or_create(req; type)
     sv3_require_any(req, T, ["add", "change", "delete", "view"])
     qs = order_by(objects(T), sv3_pk_name(T))
     qs = sv3_field_filters(req, T, qs)
+    qs = sv3_translation_filters(req, T, qs)
     qs = sv3_ordering(req, T, qs)
     qs = sv3_search(req, T, qs)
     sv3_json(sv3_paginate(req, qs isa Juango.QuerySet ? qs : collect(qs), o -> api_snippet_representation(req, o; fmt = fmt)))
@@ -776,6 +747,34 @@ function sv3_revert(req; type, pk)
     sv3_json(api_snippet_representation(req, revision_object(new_rev)))
 end
 
+"""
+POST .../actions/copy_for_translation/ `{"locale": code}` (Wagtail's): a saved copy of the snippet in that locale (201),
+with its child objects (its latest draft's, for a draft-state snippet). The user needs `submit_translation` and to be
+allowed to edit the snippet; a 404 without i18n.
+"""
+function sv3_copy_for_translation(req; type, pk)
+    req.method == "POST" || return sv3_method_not_allowed(["POST"])
+    T = sv3_model_from_type(type, is_translatable_model)
+    body = sv3_body(req)
+    code = get(body, "locale", nothing)
+    code === nothing && sv3_invalid("missing", ("body", "data", "locale"), "Field required")
+    code isa AbstractString || sv3_invalid("string_type", ("body", "data", "locale"), "Input should be a valid string")
+    i18n_enabled() || throw(Http404("Internationalization is not enabled."))
+    obj = sv3_object(T, pk)
+    locale = sv3_locale(code)
+    new = atomic() do
+        t = try
+            copy_for_translation(obj, locale; user = req.user)
+        catch e
+            e isa Juango.PermissionDenied || rethrow()
+            throw(Juango.PermissionDenied("You do not have permission to submit a translation for this object."))
+        end
+        save!(t)
+        t
+    end
+    sv3_json(api_snippet_representation(req, get(objects(T); pk = new.pk)); status = 201)
+end
+
 sv3_workflow_object(type, pk) = sv3_object(sv3_model_from_type(type, is_workflow_model), pk)
 function sv3_workflow_status_view(req; type, pk)
     req.method == "GET" || return sv3_method_not_allowed(["GET"])
@@ -803,6 +802,12 @@ function sv3_workflow_transition(req; type, pk, transition)
     T = sv3_model_from_type(type, is_workflow_model)
     transition in ("submit", "resume") && sv3_require_any(req, T, ["change"])
     obj = sv3_object(T, pk)
+    sv3_do_transition!(req, obj, transition)
+    sv3_json(sv3_workflow_status(req, sv3_object(T, pk)))
+end
+"Make a workflow transition on an object (a snippet or a page: Wagtail's workflow actions), after its checks."
+function sv3_do_transition!(req, @nospecialize(obj), transition)
+    T = typeof(obj)
     workflows_enabled() || transition != "submit" || throw(WorkflowStateError("There is no active workflow assigned to this object."))
     if transition == "submit"
         sv3_workflow_check("submit", obj, req.user)
@@ -819,7 +824,8 @@ function sv3_workflow_transition(req; type, pk, transition)
             throw(WorkflowStateError("The provided task_state_id does not match the object's current task state."))
         sv3_workflow_check(transition, obj, req.user)
         task = specific(ts.task)
-        if transition == "approve" && task_is_last(ts) && is_draftstate_model(T) && !user_has_permission(sv3_policy(T), req.user, "publish")
+        if transition == "approve" && !is_page(obj) && task_is_last(ts) && is_draftstate_model(T) &&
+           !user_has_permission(sv3_policy(T), req.user, "publish")
             throw(Juango.PermissionDenied("You do not have permission to publish this object."))
         end
         atomic(() -> on_action!(task, specific(ts), req.user, transition; comment = comment))
@@ -831,7 +837,7 @@ function sv3_workflow_transition(req; type, pk, transition)
         sv3_workflow_check("cancel", obj, req.user)
         atomic(() -> cancel_workflow!(current_workflow_state(obj); user = req.user))
     end
-    sv3_json(sv3_workflow_status(req, sv3_object(T, pk)))
+    nothing
 end
 "Whether a task state's task is its workflow's last (approving it finishes the workflow, publishing the object)."
 function task_is_last(ts)
@@ -840,12 +846,13 @@ function task_is_last(ts)
         "wagtail.workflows.publish_workflow_state"
 end
 
-sv3_view(f; kw...) = Juango.csrf_exempt((req; k...) -> api_v3_dispatch(f, req; kw..., k...))
+sv3_view(f; anonymous::Bool = false, kw...) = Juango.csrf_exempt((req; k...) -> api_v3_dispatch(f, req; anonymous = anonymous, kw..., k...))
 
 """
     cms_api_v3_urls() -> Include
 
-The v3 snippets API's URLs (namespace \"cmsapi_v3\"): mount them with `path(\"api/v3/\", cms_api_v3_urls())`.
+The v3 API's URLs (namespace \"cmsapi_v3\"): snippets, pages, images, documents, the OpenAPI schema (`openapi.json`) and
+its docs (`docs/`). Mount them with `path(\"api/v3/\", cms_api_v3_urls())`.
 """
 function cms_api_v3_urls()
     list = sv3_view(sv3_listing_or_create)
@@ -864,11 +871,16 @@ function cms_api_v3_urls()
         p("snippets/<str:type>/<str:pk>/actions/publish/", sv3_view(sv3_publish); name = "snippets_actions_publish"),
         p("snippets/<str:type>/<str:pk>/actions/unpublish/", sv3_view(sv3_unpublish); name = "snippets_actions_unpublish"),
         p("snippets/<str:type>/<str:pk>/actions/revert/", sv3_view(sv3_revert); name = "snippets_actions_revert"),
+        p("snippets/<str:type>/<str:pk>/actions/copy_for_translation/", sv3_view(sv3_copy_for_translation);
+          name = "snippets_actions_copy_for_translation"),
         p("snippets/<str:type>/<str:pk>/workflow/", sv3_view(sv3_workflow_status_view); name = "snippets_workflow_status"),
         p("snippets/<str:type>/<str:pk>/workflow/history/", sv3_view(sv3_workflow_history); name = "snippets_workflow_history"),
     ]
     for t in ("submit", "approve", "reject", "resume", "cancel")
         push!(pats, p("snippets/<str:type>/<str:pk>/actions/workflow/$t/", wf(t); name = "snippets_actions_workflow_$t"))
     end
+    append!(pats, pv3_urlpatterns())        # (pages_v3.jl)
+    append!(pats, mv3_urlpatterns())        # (media_v3.jl)
+    append!(pats, oa3_urlpatterns())        # (openapi_v3.jl: openapi.json, docs/)
     Juango.include_urls(pats; namespace = "cmsapi_v3")
 end

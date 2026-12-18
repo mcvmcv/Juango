@@ -145,12 +145,13 @@ image_form_collections(form) = form.clean isa ImageFormClean ? form.clean.collec
 
 The admin's form for an image (Wagtail's `get_image_form`): the model's `admin_form_fields` and its collection, which
 offers the collections the user may add images to (and the image's own); with only one, the field is left out and the
-image goes there. `multi` is the multiple uploader's edit form, without the file and focal point.
+image goes there. `multi` is the multiple uploader's edit form, without the file and focal point. `fields`: these fields
+(and the collection) instead of `admin_form_fields`.
 """
 function image_form(@nospecialize(T) = get_image_model(); data = nothing, files = nothing, instance = nothing, user = nothing,
-                    prefix::AbstractString = "", multi::Bool = false)
-    names = Symbol[Symbol(n) for n in something(page_option(T, :admin_form_fields, nothing),
-                                                 [:title, :file, :collection, :tags, :focal_point_x, :focal_point_y, :focal_point_width, :focal_point_height])]
+                    prefix::AbstractString = "", multi::Bool = false, fields = nothing)
+    names = Symbol[Symbol(n) for n in (fields !== nothing ? fields : something(page_option(T, :admin_form_fields, nothing),
+                                                 [:title, :file, :collection, :tags, :focal_point_x, :focal_point_y, :focal_point_width, :focal_point_height]))]
     :collection in names || push!(names, :collection)
     multi && filter!(n -> !(n in (:file, :focal_point_x, :focal_point_y, :focal_point_width, :focal_point_height)), names)
     colls = Any[c for c in (user === nothing ? objects(Collection) : collections_user_has_permission_for(image_permission_policy(), user, "add"))]
