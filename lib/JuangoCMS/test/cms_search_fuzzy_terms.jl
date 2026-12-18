@@ -201,6 +201,8 @@ const TG_TRGM_QUERIES = ["pythn", "javascrip", "Javascript", "ecole", "école", 
         @testset "its migration" begin
             before = tg_trgm_rows()
             redirect_stdout(devnull) do
+                # (the tables are all there; another test file in this process may have cleared the migration records)
+                call_command("migrate", "cmssearch", "--fake")
                 call_command("migrate", "cmssearch", "0003_field_texts")
             end
             @test !Juango.table_exists(Juango.backend(), "cmssearch_indexentryterm")
