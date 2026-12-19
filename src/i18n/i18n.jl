@@ -273,6 +273,7 @@ function forget_catalogs!()
         empty!(CATALOGS)
         CATALOGS_SNAPSHOT[] = Dict{String,Catalog}()
         FALLBACK_CATALOGS[] = Dict{String,Union{Nothing,Catalog}}()
+        empty!(LANGUAGE_CATALOG_EXISTS)
     end
     nothing
 end
@@ -982,7 +983,8 @@ end
 
 The language of `LANGUAGES` to use for `code` (Django's): the code itself, the language a Chinese alias
 names (`zh-cn` -> `zh-hans`, `zh-tw` -> `zh-hant`, Django's LANG_INFO fallbacks), a shorter prefix (`de-at` ->
-`de`), or (unless `strict`) another variant of the base (`pt` -> `pt-br`). Throws `KeyError` if none.
+`de`), or (unless `strict`) another variant of the base (`pt` -> `pt-br`). The first three must also have a
+catalogue (`check_for_language`), as Django's. Throws `KeyError` if none.
 """
 function get_supported_language_variant(code; strict::Bool = false)
     c = lowercase(string(code))
@@ -990,14 +992,15 @@ function get_supported_language_variant(code; strict::Bool = false)
     codes = supported_codes()
     # the code, the language a LANG_INFO alias names (zh-cn -> zh-hans), then each shorter prefix (zh-hant-tw ->
     # zh-hant -> zh), as Django's (#453)
-    c in codes && return c
+    # (each only with a catalogue, Django's check_for_language, #456)
+    c in codes && check_for_language(c) && return c
     for x in get(LANG_INFO_FALLBACKS, c, String[])
-        x in codes && return x
+        x in codes && check_for_language(x) && return x
     end
     i = lastindex(c)
     while (j = findprev('-', c, i)) !== nothing
         x = c[1:prevind(c, j)]
-        x in codes && return x
+        x in codes && check_for_language(x) && return x
         i = prevind(c, j)
     end
     base = split(c, '-')[1]
@@ -1006,6 +1009,29 @@ function get_supported_language_variant(code; strict::Bool = false)
     end
     throw(KeyError(code))
 end
+"""
+    check_for_language(code) -> Bool
+
+Whether a catalogue exists for the language (Django's): a `juango.mo` or `juango.po` for its locale, or for
+the locale's language alone (`pt-br`: `pt_BR`, then `pt`), in `LOCALE_PATHS`, the apps' `locale` directories
+or Juango's own. A malformed code is `false`.
+"""
+function check_for_language(code)
+    code === nothing && return false
+    c = string(code)
+    occursin(LANGUAGE_CODE_RE, c) || return false        # (Django's language_code_re, as the system checks')
+    lock(CATALOG_LOCK) do
+        get!(LANGUAGE_CATALOG_EXISTS, lowercase(c)) do
+            loc = to_locale(c)
+            names = unique([loc, split(loc, '_')[1]])
+            any(dir -> any(n -> (b = joinpath(dir, n, "LC_MESSAGES", "juango"); isfile(b * ".mo") || isfile(b * ".po")), names),
+                locale_dirs())
+        end
+    end
+end
+"`check_for_language`'s answers, by lowercased code (forgotten with the catalogues)."
+const LANGUAGE_CATALOG_EXISTS = Dict{String,Bool}()
+
 supported_variant_or_nothing(code; strict = false) = try get_supported_language_variant(code; strict = strict) catch e; e isa KeyError ? nothing : rethrow() end
 
 """

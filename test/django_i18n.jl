@@ -111,6 +111,33 @@ end
         @test g("zh-tw"; strict = true) == "zh-hant" && g("zh-hant-tw"; strict = true) == "zh-hant" && g("zh") == "zh-hans"
         @test_throws KeyError g("zh"; strict = true)
     end
+    # test_check_for_language, test_check_for_language_null (#456): a catalogue for the locale or its language
+    cfl = Juango.check_for_language
+    @test cfl(nothing) === false && cfl("") === false && cfl("de@x@y") === false && cfl("../de") === false
+    @test cfl("de") && cfl("de-at") && cfl("pt-br") && cfl("en") && cfl("en-us") && cfl("zh-hans") && !cfl("xyz")
+    mktempdir() do dir
+        mkpath(joinpath(dir, "dummy_Lang", "LC_MESSAGES"))
+        touch(joinpath(dir, "dummy_Lang", "LC_MESSAGES", "juango.mo"))
+        override_settings(LOCALE_PATHS = [dir]) do
+            @test cfl("dummy-lang") === true && !cfl("dummy")
+        end
+        @test !cfl("dummy-lang")                                                          # (the answers go with the setting)
+        # get_supported_language_variant takes only a language with a catalogue (Django's check_for_language), but
+        # another variant of the base (not strict) needn't have one, as Django's
+        override_settings(LANGUAGES = [("en", "English"), ("xx", "Unknown"), ("dummy-lang", "Dummy"), ("yy-zz", "Other")]) do
+            g = Juango.get_supported_language_variant
+            @test_throws KeyError g("xx")
+            @test_throws KeyError g("xx-yy")
+            @test_throws KeyError g("dummy-lang"; strict = true)
+            @test g("yy") == "yy-zz" && g("yy-zz") == "yy-zz"
+            @test_throws KeyError g("yy-zz"; strict = true)
+            override_settings(LOCALE_PATHS = [dir]) do
+                @test g("dummy-lang") == "dummy-lang" && g("DUMMY-lang"; strict = true) == "dummy-lang"
+            end
+            bf_req(h) = Request("GET", "/"; headers = Dict("host" => "testserver", "accept-language" => h))
+            @test Juango.language_from_request(bf_req("xx,en")) == "en"
+        end
+    end
 end
 
 @testset "django utils: numberformat" begin

@@ -1,0 +1,9 @@
+# Juango's own English catalogue: no translations (the messages are English), but it says English is
+# available, as Django's conf/locale/en does, for check_for_language and get_supported_language_variant (#456).
+msgid ""
+msgstr ""
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
