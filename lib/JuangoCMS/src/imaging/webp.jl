@@ -1,10 +1,12 @@
 # WebP: lossless (VP8L) encoding ----------------------------------------------------------------------------------
 #
-# As libwebp's encoder, in outline (#444, #448): an image of at most 256 colours gets a palette (the colour-indexing
+# As libwebp's encoder, in outline (#444, #448, #466; see webp.NOTICE): an image of at most 256 colours gets a palette (the colour-indexing
 # transform, its pixels bundled two, four or eight to a byte when there are few colours; in libwebp's orders, and with
 # a predictor on the indices where that's smaller); any other image (and one of 17-256 colours, where that comes out
 # smaller) gets subtract-green, a predictor per tile (whichever of the 14 modes costs least against the residuals'
-# histograms so far) and a cross-colour transform per tile (a small image also tries fewer transforms). The pixels
+# histograms so far; a small image also tries one mode for the whole picture) and a cross-colour transform per tile
+# (a small image also tries fewer transforms); unless `exact`, a transparent pixel's colour residual is 0, and with
+# near-lossless the residuals (or without the predictor the pixels) are rounded where the image isn't smooth. The pixels
 # are then coded with LZ77 backward references (hash chains, then libwebp's cost-based search; the short 2D codes
 # for nearby pixels), the colour cache of the size estimated to cost least, and Huffman codes (their lengths evened
 # out for run-length coding, as libwebp's). Lossy WebP is vp8_encode.jl's.
@@ -264,6 +266,8 @@ end
 
 @inline argb_sub(a::UInt32, b::UInt32) = (((a & 0xff00ff00) | 0x00ff00ff) - (b & 0xff00ff00)) & 0xff00ff00 |
                                           (((a & 0x00ff00ff) | 0xff00ff00) - (b & 0x00ff00ff)) & 0x00ff00ff
+@inline argb_add(a::UInt32, b::UInt32) = ((a & 0xff00ff00) + (b & 0xff00ff00)) & 0xff00ff00 |
+                                          ((a & 0x00ff00ff) + (b & 0x00ff00ff)) & 0x00ff00ff
 
 # --- backward references and the colour cache ------------------------------------------------------------------------
 
@@ -1028,11 +1032,160 @@ function vp8le_costs!(cost::Matrix{Float64}, hist::Matrix{Int})
     cost
 end
 
+# --- near-lossless (libwebp's near_lossless_enc.c and predictor_enc.c) ------------------------------------------------
+
+"libwebp's VP8LNearLosslessBits: how many low bits near-lossless may change, for its quality (100: none, 0-19: 5)."
+vp8le_near_lossless_bits(q::Integer) = q >= 100 ? 0 : 5 - clamp(Int(q), 0, 99) ÷ 20
+
+# a channel value rounded to a multiple of 2^bits (ties to even), at most 255 (libwebp's FindClosestDiscretized)
+@inline function vp8le_discretized(a::UInt32, bits::Int)
+    mask = (UInt32(1) << bits) - 0x1
+    biased = a + (mask >> 1) + ((a >> bits) & 0x1)
+    biased > 0xff ? 0x000000ff : biased & ~mask
+end
+@inline vp8le_discretized_argb(a::UInt32, bits::Int) =
+    (vp8le_discretized(a >> 24, bits) << 24) | (vp8le_discretized((a >> 16) & 0xff, bits) << 16) |
+    (vp8le_discretized((a >> 8) & 0xff, bits) << 8) | vp8le_discretized(a & 0xff, bits)
+@inline function vp8le_is_near(a::UInt32, b::UInt32, limit::Int)
+    for k in 0:3
+        d = Int((a >> 8k) & 0xff) - Int((b >> 8k) & 0xff)
+        (d >= limit || d <= -limit) && return false
+    end
+    true
+end
+
+"""
+libwebp's near-lossless preprocessing (VP8ApplyNearLossless), for an image coded without the predictor: each pixel not
+on the border whose 4 neighbours aren't all within 2^bits of it rounded to a multiple of 2^bits, `bits` from its
+quality's down to 1, a pass each. Not for an image under 64 pixels each way (or under 3 rows). -> a new image
+"""
+function vp8le_near_lossless(px::Vector{UInt32}, W::Int, H::Int, bits::Int)
+    out = copy(px)
+    ((W < 64 && H < 64) || H < 3 || bits == 0) && return out
+    src = copy(px)
+    for b in bits:-1:1
+        limit = 1 << b
+        @inbounds for y in 1:(H - 2), x in 1:(W - 2)
+            i = y * W + x + 1
+            c = src[i]
+            smooth = vp8le_is_near(c, src[i-1], limit) && vp8le_is_near(c, src[i+1], limit) &&
+                     vp8le_is_near(c, src[i-W], limit) && vp8le_is_near(c, src[i+W], limit)
+            out[i] = smooth ? c : vp8le_discretized_argb(c, b)
+        end
+        copyto!(src, out)
+    end
+    out
+end
+
+@inline function vp8le_add_green(p::UInt32)
+    g = (p >> 8) & 0xff
+    (p & 0xff00ff00) | (((p & 0x00ff00ff) + ((g << 16) | g)) & 0x00ff00ff)
+end
+@inline function vp8le_max_diff(a::UInt32, b::UInt32)
+    m = 0
+    for k in 0:3
+        m = max(m, abs(Int((a >> 8k) & 0xff) - Int((b >> 8k) & 0xff)))
+    end
+    m
+end
+"Each pixel's largest channel difference from its 4 neighbours, in the original colours (libwebp's MaxDiffsForRow)."
+function vp8le_max_diffs(px::Vector{UInt32}, W::Int, H::Int, sub_green::Bool)
+    md = zeros(UInt8, W * H)
+    col(i) = sub_green ? vp8le_add_green(px[i]) : px[i]
+    @inbounds for y in 1:(H - 2), x in 1:(W - 2)
+        i = y * W + x + 1
+        c = col(i)
+        d = max(vp8le_max_diff(c, col(i-W)), vp8le_max_diff(c, col(i+W)), vp8le_max_diff(c, col(i-1)), vp8le_max_diff(c, col(i+1)))
+        md[i] = UInt8(min(d, 255))
+    end
+    md
+end
+
+# libwebp's NearLosslessComponent: the residual rounded to a multiple of `q`, without crossing `boundary`
+@inline function vp8le_nl_component(value::Int, predict::Int, boundary::Int, q::Int)
+    residual = (value - predict) & 0xff
+    boundary_residual = (boundary - predict) & 0xff
+    lower = residual & ~(q - 1)
+    upper = lower + q
+    bias = ((boundary - value) & 0xff) < boundary_residual ? 1 : 0
+    if residual - lower < upper - residual + bias
+        (residual > boundary_residual && lower <= boundary_residual) && return lower + (q >> 1)
+        return lower
+    else
+        (residual <= boundary_residual && upper > boundary_residual) && return lower + (q >> 1)
+        return upper & 0xff
+    end
+end
+"libwebp's near-lossless residual: each channel's rounded to a multiple of a power of 2 under `max_diff` (at most `maxq`)."
+function vp8le_nl_residual(value::UInt32, predict::UInt32, maxq::Int, max_diff::Int, sub_green::Bool)
+    max_diff <= 2 && return argb_sub(value, predict)
+    q = maxq
+    while q >= max_diff
+        q >>= 1
+    end
+    va = Int(value >> 24)
+    a = (va == 0 || va == 255) ? (va - Int(predict >> 24)) & 0xff : vp8le_nl_component(va, Int(predict >> 24), 255, q)
+    g = vp8le_nl_component(Int((value >> 8) & 0xff), Int((predict >> 8) & 0xff), 255, q)
+    new_green = 0; green_diff = 0
+    if sub_green
+        new_green = (Int((predict >> 8) & 0xff) + g) & 0xff
+        green_diff = (new_green - Int((value >> 8) & 0xff)) & 0xff
+    end
+    r = vp8le_nl_component((Int((value >> 16) & 0xff) - green_diff) & 0xff, Int((predict >> 16) & 0xff), 255 - new_green, q)
+    b = vp8le_nl_component((Int(value & 0xff) - green_diff) & 0xff, Int(predict & 0xff), 255 - new_green, q)
+    (UInt32(a) << 24) | (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
+end
+
+"""
+A pixel's residual under predictor `mode`, as libwebp's GetResidual: near-lossless (`maxq > 1`) away from the
+border; unless `exact`, a fully transparent pixel's colour residual 0 (only its alpha's kept). With `update`, `px[i]`
+becomes what the decoder will see, for the pixels predicted from it.
+"""
+@inline function vp8le_residual!(px::Vector{UInt32}, i::Int, x::Int, y::Int, W::Int, H::Int, mode::Int, exact::Bool,
+                                 maxq::Int, md::Vector{UInt8}, sub_green::Bool, update::Bool)
+    @inbounds begin
+        pred = vp8le_prediction(px, i, x, y, W, mode)
+        v = px[i]
+        if maxq == 1 || mode == 0 || y == 0 || y == H - 1 || x == 0 || x == W - 1
+            r = argb_sub(v, pred)
+        else
+            r = vp8le_nl_residual(v, pred, maxq, Int(md[i]), sub_green)
+            v = argb_add(pred, r)
+            update && (px[i] = v)
+        end
+        if !exact && v >> 24 == 0
+            r &= 0xff000000
+            update && (px[i] = pred & 0x00ffffff)
+        end
+        r
+    end
+end
+
 """
 The predictor transform: for each tile of 2^bits pixels, the mode (0-13) whose residuals cost least against the residual
-histograms so far. -> (residuals, the modes' sub-image)
+histograms so far. Unless `exact`, fully transparent pixels' colour residuals are 0 (their colour becomes the
+prediction's); with `maxq > 1`, near-lossless (libwebp's, its residuals rounded where the image isn't smooth; `sub_green`:
+the pixels have had green subtracted). -> (residuals, the modes' sub-image)
 """
-function vp8le_predictor(px::Vector{UInt32}, W::Int, H::Int, bits::Int)
+function vp8le_predictor(px::Vector{UInt32}, W::Int, H::Int, bits::Int; exact::Bool = true, maxq::Int = 1, sub_green::Bool = false,
+                         single::Bool = false)
+    lossy = !exact || maxq > 1
+    md = maxq > 1 ? vp8le_max_diffs(px, W, H, sub_green) : UInt8[]
+    px = lossy ? copy(px) : px                               # (what the decoder will see, as it's coded)
+    only = -1
+    if single                                                # (one mode for the whole image: the one whose residuals cost least)
+        h = zeros(Int, 256, 4); bestc = Inf
+        for m in 0:13
+            fill!(h, 0)
+            @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+                i = y * W + x + 1
+                r = vp8le_residual!(px, i, x, y, W, H, m, exact, maxq, md, sub_green, false)
+                h[(r & 0xff) + 1, 1] += 1; h[((r >> 8) & 0xff) + 1, 2] += 1; h[((r >> 16) & 0xff) + 1, 3] += 1; h[(r >> 24) + 1, 4] += 1
+            end
+            c = sum(vp8le_bits(view(h, :, k)) for k in 1:4)
+            c < bestc && (bestc = c; only = m)
+        end
+    end
     tw = cld(W, 1 << bits); th = cld(H, 1 << bits)
     res = similar(px)
     modes = Vector{UInt32}(undef, tw * th)
@@ -1046,11 +1199,13 @@ function vp8le_predictor(px::Vector{UInt32}, W::Int, H::Int, bits::Int)
         best_mode = prev_mode; best = Inf
         for m in (prev_mode, 0:13...)
             (m == prev_mode && best < Inf) && continue
+            (only >= 0 && m != only) && continue
             c = 0.0
             for y in y0:y1
                 for x in x0:x1
                     i = y * W + x + 1
-                    r = argb_sub(px[i], vp8le_prediction(px, i, x, y, W, m))
+                    r = lossy ? vp8le_residual!(px, i, x, y, W, H, m, exact, maxq, md, sub_green, false) :
+                                argb_sub(px[i], vp8le_prediction(px, i, x, y, W, m))
                     c += cost[(r & 0xff) + 1, 1] + cost[((r >> 8) & 0xff) + 1, 2] + cost[((r >> 16) & 0xff) + 1, 3] + cost[(r >> 24) + 1, 4]
                 end
                 c >= best && break
@@ -1059,12 +1214,22 @@ function vp8le_predictor(px::Vector{UInt32}, W::Int, H::Int, bits::Int)
         end
         for y in y0:y1, x in x0:x1
             i = y * W + x + 1
-            r = argb_sub(px[i], vp8le_prediction(px, i, x, y, W, best_mode))
+            r = lossy ? vp8le_residual!(px, i, x, y, W, H, best_mode, exact, maxq, md, sub_green, false) :
+                        argb_sub(px[i], vp8le_prediction(px, i, x, y, W, best_mode))
             res[i] = r
             hist[(r & 0xff) + 1, 1] += 1; hist[((r >> 8) & 0xff) + 1, 2] += 1; hist[((r >> 16) & 0xff) + 1, 3] += 1; hist[(r >> 24) + 1, 4] += 1
         end
         modes[ty*tw+tx+1] = 0xff000000 | (UInt32(best_mode) << 8)
         prev_mode = best_mode
+    end
+    if lossy
+        # (the residuals again in the decoder's order, row by row, each pixel as the decoder will see it: a tile's last
+        # column is predicted from the next tile's pixel above and to the right)
+        @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+            i = y * W + x + 1
+            mode = Int((modes[(y >> bits) * tw + (x >> bits) + 1] >> 8) & 0xff)
+            res[i] = vp8le_residual!(px, i, x, y, W, H, mode, exact, maxq, md, sub_green, true)
+        end
     end
     res, modes
 end
@@ -1157,12 +1322,14 @@ end
 
 """
 A VP8L bitstream for ARGB pixels: the 5-byte header first when `header` (not for an ALPH chunk's), then the transforms
-and the entropy-coded image. As libwebp's cruncher, several ways are tried and the smallest kept: with at most 256
+and the entropy-coded image (unless `exact`, transparent pixels' colours not kept; `near_lossless` as
+save_as_webp_lossless's). As libwebp's cruncher, several ways are tried and the smallest kept: with at most 256
 colours, a palette (sorted, and in libwebp's minimized-delta order), and the palette's indices also under a predictor
 (in the minimized-delta order and libwebp's two co-occurrence orders: palette.c); with 17 or more colours, also
 subtract-green, a predictor and a cross-colour transform.
 """
-function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, alpha::Bool = true)
+function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, alpha::Bool = true, exact::Bool = true,
+                      near_lossless::Integer = 100)
     function start()
         w = BitWriterLSB()
         if header
@@ -1197,6 +1364,7 @@ function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, a
             if spatial
                 pbits = vp8le_transform_bits(pw, H, 5)      # (libwebp's tiles for a palette's predictor)
                 res, modes = vp8le_predictor(packed, pw, H, pbits)
+                modes, pbits = vp8le_optimize_sampling(modes, pw, H, pbits)
                 putbits!(w, 1, 1); putbits!(w, 0, 2)        # PREDICTOR_TRANSFORM
                 putbits!(w, pbits - 2, 3)
                 write_entropy_image!(w, modes, cld(pw, 1 << pbits); main = false)
@@ -1208,23 +1376,31 @@ function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, a
         end
         n <= 16 && return best
     end
-    g = similar(px)
-    @inbounds for i in eachindex(px)                       # subtract green
-        p = px[i]; gr = (p >> 8) & 0xff
-        g[i] = (p & 0xff00ff00) | ((((p >> 16) - gr) & 0xff) << 16) | (((p & 0xff) - gr) & 0xff)
+    nlbits = vp8le_near_lossless_bits(near_lossless)
+    # (near-lossless, without the predictor: the image itself rounded where it isn't smooth, as libwebp's)
+    pxn = nlbits > 0 ? vp8le_near_lossless(px, W, H, nlbits) : px
+    subtract_green(px) = map(px) do p
+        gr = (p >> 8) & 0xff
+        (p & 0xff00ff00) | ((((p >> 16) - gr) & 0xff) << 16) | (((p & 0xff) - gr) & 0xff)
     end
+    g = subtract_green(px)
+    gn = nlbits > 0 ? subtract_green(pxn) : g
     # (libwebp's spatial-and-subtract-green; for a small image, also its direct, subtract-green and spatial modes, which
     # libwebp picks between by estimating entropies)
-    for (sub_green, spatial) in (W * H <= 1 << 16 ? ((true, true), (false, false), (true, false), (false, true)) : ((true, true),))
+    # (and for a small one, the predictor with one mode for the whole image: #466)
+    for (sub_green, spatial, single) in (W * H <= 1 << 16 ? ((true, true, false), (false, false, false), (true, false, false), (false, true, false),
+                                                             (true, true, true), (false, true, true)) : ((true, true, false),))
         w = start()
-        src = sub_green ? g : px
+        src = spatial ? (sub_green ? g : px) : (sub_green ? gn : pxn)
         # (written in this order, undone by the decoder in reverse: subtract green last)
         sub_green && (putbits!(w, 1, 1); putbits!(w, 2, 2))            # SUBTRACT_GREEN_TRANSFORM
         if spatial
             pbits = vp8le_transform_bits(W, H, 3)          # (libwebp's 8×8 tiles; 16×16 for colour, 32×32 when big)
-            res, modes = vp8le_predictor(src, W, H, pbits)
+            res, modes = vp8le_predictor(src, W, H, pbits; exact, maxq = 1 << nlbits, sub_green, single)
+            modes, pbits = vp8le_optimize_sampling(modes, W, H, pbits)
             cbits = W * H > 100_000 ? 5 : 4
             xform, used = vp8le_cross_colour!(res, W, H, cbits)
+            used && ((xform, cbits) = vp8le_optimize_sampling(xform, W, H, cbits))
             putbits!(w, 1, 1); putbits!(w, 0, 2)            # PREDICTOR_TRANSFORM
             putbits!(w, pbits - 2, 3)
             write_entropy_image!(w, modes, cld(W, 1 << pbits); main = false)
@@ -1242,6 +1418,44 @@ function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, a
     best
 end
 
+"""
+libwebp's VP8LOptimizeSampling: a transform's sub-image (tiles of 2^bits) made coarser, up to 2^max_bits, while its
+groups of tiles are uniform (the rows checked as libwebp checks them: the first of each group's against the next's).
+-> (sub-image, bits)
+"""
+function vp8le_optimize_sampling(img::Vector{UInt32}, W::Int, H::Int, bits::Int, max_bits::Int = 9)
+    w = cld(W, 1 << bits); h = cld(H, 1 << bits)
+    best = bits
+    while best < max_bits
+        sq = 1 << (best - bits); nsq = sq << 1
+        good = true
+        y = 0
+        while y + sq < h
+            if view(img, y*w+1:y*w+w) != view(img, (y+sq)*w+1:(y+sq)*w+w)
+                good = false
+                break
+            end
+            y += nsq
+        end
+        good || break
+        best += 1
+    end
+    best == bits && return img, bits
+    while best > bits
+        sq = 1 << (best - bits)
+        good = true
+        for y in 0:(h - 1), x in 0:sq:(w - 1), i in (x + 1):(min(x + sq, w) - 1)
+            img[y*w+i+1] != img[y*w+x+1] && (good = false; break)
+        end
+        good && break
+        best -= 1
+    end
+    best == bits && return img, bits
+    sq = 1 << (best - bits)
+    nw = cld(W, 1 << best); nh = cld(H, 1 << best)
+    [img[sq * (y * w + x) + 1] for y in 0:(nh - 1) for x in 0:(nw - 1)], best
+end
+
 "libwebp's ClampBits for a transform's tiles: `bits`, but larger while the sub-image is over 2^14 tiles, smaller while it's one tile."
 function vp8le_transform_bits(W::Int, H::Int, bits::Int)
     tiles(b) = cld(W, 1 << b) * cld(H, 1 << b)
@@ -1255,18 +1469,26 @@ function vp8le_transform_bits(W::Int, H::Int, bits::Int)
 end
 
 """
-    save_as_webp(img; quality=80, lossless=false, alpha_quality=100, exact=false) -> Vector{UInt8}
+    save_as_webp(img; quality=80, lossless=false, alpha_quality=100, exact=false, method=4, near_lossless=100) -> Vector{UInt8}
 
 Encode as WebP: lossy (VP8, with `quality` from 0 to 100, and an ALPH chunk for transparency, lossless unless
-`alpha_quality` is under 100; vp8_encode.jl), or lossless (VP8L) with `lossless = true`, as Willow's `save_as_webp`.
-Unless `exact`, the colour of a fully transparent pixel isn't kept (libwebp's and Pillow's default): lossless, it's
-made transparent black; lossy, see vp8_rgb_to_yuv420.
+`alpha_quality` is under 100; `method` 0-6, libwebp's and Pillow's speed/size trade-off, 4 by default:
+vp8_encode.jl's encode_vp8), or lossless (VP8L) with `lossless = true` (`near_lossless` under 100 for libwebp's
+near-lossless: save_as_webp_lossless), as Willow's `save_as_webp`. Unless `exact`, the colour of a fully
+transparent pixel isn't kept (libwebp's and Pillow's default): lossless, it's made transparent black and then whatever
+the predictor predicts there; lossy, see vp8_rgb_to_yuv420.
 """
-save_as_webp(r::Raster; quality::Integer = 80, lossless::Bool = false, alpha_quality::Integer = 100, exact::Bool = false) =
-    lossless ? save_as_webp_lossless(r; exact) : save_as_webp_lossy(r; quality, alpha_quality, exact)
+save_as_webp(r::Raster; quality::Integer = 80, lossless::Bool = false, alpha_quality::Integer = 100, exact::Bool = false,
+             method::Integer = 4, near_lossless::Integer = 100) =
+    lossless ? save_as_webp_lossless(r; exact, near_lossless) : save_as_webp_lossy(r; quality, alpha_quality, exact, method)
 
-"A lossless WebP (VP8L) of the image; unless `exact`, its fully transparent pixels made transparent black (libwebp's default)."
-function save_as_webp_lossless(r::Raster; exact::Bool = false)
+"""
+A lossless WebP (VP8L) of the image; unless `exact`, the colour of its fully transparent pixels isn't kept (libwebp's
+default: made transparent black, and under the predictor whatever it predicts). With `near_lossless` under 100 (as
+libwebp's `-near_lossless`: 100 off, 0 the most), the colours may move by up to 2^(5 - near_lossless ÷ 20) where
+the image isn't smooth (not with a palette), for a smaller file.
+"""
+function save_as_webp_lossless(r::Raster; exact::Bool = false, near_lossless::Integer = 100)
     (r.width <= 16384 && r.height <= 16384) || throw(ArgumentError("WebP images are at most 16384×16384"))
     rgba = convert_channels(r, 4)
     W, H = r.width, r.height
@@ -1278,7 +1500,7 @@ function save_as_webp_lossless(r::Raster; exact::Bool = false)
         a != 0xff && (alpha_used = true)
         px[i+1] = (a == 0 && !exact) ? 0x00000000 : (UInt32(a) << 24) | (UInt32(d[4i+1]) << 16) | (UInt32(d[4i+2]) << 8) | UInt32(d[4i+3])
     end
-    data = vp8le_encode(px, W, H; alpha = alpha_used)
+    data = vp8le_encode(px, W, H; alpha = alpha_used, exact, near_lossless)
     io = IOBuffer()
     chunk = length(data)
     write(io, b"RIFF", htol(UInt32(4 + 8 + chunk + isodd(chunk))), b"WEBP", b"VP8L", htol(UInt32(chunk)), data)
