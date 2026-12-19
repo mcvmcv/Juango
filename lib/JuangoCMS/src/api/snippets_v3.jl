@@ -258,7 +258,7 @@ those `sv3_prefetch!` loaded for a listing's objects.
 function sv3_tag_names(@nospecialize(o), g)
     o.pk === nothing && !is_cluster_tags(g) && return String[]
     m = getproperty(o, g.name)
-    m isa ClusterTagManager ? tag_names(m) : String[string(n) for n in Juango.tag_names(o)]
+    m isa ClusterTagManager ? tag_names(m) : String[string(n) for n in Juango.tag_names(o; manager = g.name)]
 end
 """
 Load what a page of a listing shows together (Wagtail's listings' `prefetch_related("tags")`): the tags of the objects'

@@ -94,6 +94,10 @@ Base.@nospecializeinfer function fr_step!(c::SQLCompiler, alias, @nospecialize(M
     if g !== nothing
         R = related_model(g)
         ctf, fkf = g.through
+        if grel_is_direct(g)          # (a direct relation: its rows' foreign key, no content type)
+            return join!(c, alias, key, modelmeta(R).table, column(getfield_meta(R, fkf)), owner_pk_column(M); left = true,
+                         extra_on = on === nothing ? nothing : (x -> on(x, R))), R, true
+        end
         ctcol = column(getfield_meta(R, ctf))
         return join!(c, alias, key, modelmeta(R).table, column(getfield_meta(R, fkf)), owner_pk_column(M); left = true,
                      as_text = getfield_meta(R, fkf).kind in STRING_KINDS, extra_on = x -> generic_ct_cond(qcol(x, ctcol), M, g) * (on === nothing ? "" : " AND " * on(x, R))), R, true
@@ -605,13 +609,15 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
             # post.comments (GenericRelation): join on object id AND content type
             M = related_model(g)
             ctf, fkf = g.through
-            ctcol, fkcol = column(getfield_meta(M, ctf)), column(getfield_meta(M, fkf))
+            direct = grel_is_direct(g)        # (a direct relation's rows point at the owner with a foreign key: no content type)
+            ctcol, fkcol = direct ? "" : column(getfield_meta(M, ctf)), column(getfield_meta(M, fkf))
             mt = qname(modelmeta(getfield_meta(M, fkf).model).table)      # (the table holding the key: a child's parent's)
             opk = owner_pk_column(T)          # (an owner with its own key: Person.account)
             # an object id kept as text is compared as text (PostgreSQL has no varchar = bigint; Django's #16055)
             as_text = getfield_meta(M, fkf).kind in STRING_KINDS
             opkref = as_text ? "CAST($(qcol(alias, opk)) AS $(cast_type(backend(), :text)))" : qcol(alias, opk)
-            cond(a) = "$(qcol(a, fkcol)) = $opkref AND " * generic_ct_cond(qcol(a, ctcol), T, g)
+            ctsql(a) = direct ? nothing : generic_ct_cond(qcol(a, ctcol), T, g)
+            cond(a) = direct ? "$(qcol(a, fkcol)) = $opkref" : "$(qcol(a, fkcol)) = $opkref AND " * ctsql(a)
             if isempty(rest) && lookup == "isnull"
                 a = new_alias!(c)
                 ex = "EXISTS (SELECT 1 FROM $mt $(qname(a)) WHERE $(cond(a)))"
@@ -634,11 +640,11 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
             if modelmeta(Mf).table != modelmeta(M).table
                 # the related model is a multi-table child: its key columns are in the parent's table
                 ap = join!(c, alias, scope_key(c, alias, g.name), modelmeta(Mf).table, fkcol, opk; left = true, as_text,
-                           extra_on = a -> generic_ct_cond(qcol(a, ctcol), T, g))
+                           extra_on = direct ? nothing : ctsql)
                 a = join!(c, ap, (ap, :__child, M), modelmeta(M).table, "id", "id"; left = true)
             else
                 a = join!(c, alias, scope_key(c, alias, g.name), modelmeta(M).table, fkcol, opk; left = true, as_text,
-                          extra_on = a -> generic_ct_cond(qcol(a, ctcol), T, g))
+                          extra_on = direct ? nothing : ctsql)
             end
             c.distinct = true
             return compile_lookup(c, a, M, subkey, value, negated)

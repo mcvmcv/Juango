@@ -543,6 +543,7 @@ Base.@nospecializeinfer function deletion_closure!(seen::IdDict{Any,Set{Any}}, r
     end
     is_composite(T) && !natural_pk(T) && return          # (a natural key is referred to like an id: #221)
     for g in generic_relations(T)
+        grel_is_direct(g) && continue        # (a direct relation's rows: through their foreign key's on_delete)
         M = related_model(g)
         ctf, fkf = g.through
         deletion_closure!(seen, restricts, M, row_keys(filter(base_objects(M), Q(Symbol(ctf, :_id) => generic_ct(T, g).id), Q(Symbol(fkf, "__in") => v))))
@@ -615,6 +616,7 @@ Base.@nospecializeinfer function delete_ids!(@nospecialize(T::Type), ids::Vector
     delete_fobj_refs!(T, ids)
     is_composite(T) && !natural_pk(T) && return delete_composite!(T, ids)
     for g in generic_relations(T)    # objects pointing here through a GenericForeignKey
+        grel_is_direct(g) && continue        # (a direct relation's rows: through their foreign key's on_delete)
         M = related_model(g)
         ctf, fkf = g.through
         rel = filter(base_objects(M), Q(Symbol(ctf, :_id) => generic_ct(T, g).id), Q(Symbol(fkf, "__in") => ids))

@@ -443,7 +443,7 @@ function cluster_save_standard_m2m!(cf::ClusterForm)
     for g in taggable_managers(T)                         # (a plain TaggableManager's tags, as taggit's save_form_data)
         is_cluster_tags(g) && continue
         any(x -> x.name === g.name, cf.form.fields) && haskey(cf.form.cleaned_data, g.name) || continue
-        Juango.set_tags!(obj, cf.form.cleaned_data[g.name])
+        Juango.set_tags!(obj, cf.form.cleaned_data[g.name]; manager = g.name)
     end
     cf.m2m_pending = false
     obj

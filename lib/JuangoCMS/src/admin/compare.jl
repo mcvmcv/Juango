@@ -234,7 +234,7 @@ end
 
 "The items of a many-to-many comparison's two versions (a TaggableManager's: the tags, as taggit's `value_from_object`)."
 function m2m_items(c::FieldComparison)
-    items(v) = Any[x isa Juango.TaggitItem ? x.tag : x for x in something(v, Any[])]
+    items(v) = Any[x isa Juango.ItemBase ? x.tag : x for x in something(v, Any[])]
     items(c.val_a), items(c.val_b)
 end
 item_key(x) = x isa Model ? (typeof(x), x.pk) : x

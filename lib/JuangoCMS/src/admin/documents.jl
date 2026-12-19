@@ -115,7 +115,8 @@ function document_form(@nospecialize(T) = get_document_model(); data = nothing, 
     end
     length(colls) > 1 && (widgets[:collection] = CollectionSelect(colls))
     # (the tags are a generic relation: a TagField, saved by save_document_form!)
-    extra = :tags in names ? Pair{Symbol,Any}[:tags => AdminTagField(blank = true, label = gettext("Tags"),
+    # (of the model's tag model: a custom image or document model's TaggableManager may have one of its own)
+    extra = :tags in names ? Pair{Symbol,Any}[:tags => AdminTagField(blank = true, label = gettext("Tags"), tag_model = Juango.taggit_tag_model(T),
                                                                      help_text = gettext("A comma-separated list of tags."))] : Pair{Symbol,Any}[]
     initial = Dict{Symbol,Any}()
     instance !== nothing && instance.id !== nothing && :tags in names && (initial[:tags] = Juango.tag_names(instance))
@@ -185,9 +186,9 @@ document_breadcrumbs(label) = Any[Dict("url" => documents_url("index"), "title" 
 
 "The tags used on documents, the most used first."
 function popular_document_tags(count = 10)
-    ct = get_for_model(get_document_model())
+    M = get_document_model()
     n = Dict{String,Int}()
-    for it in select_related(filter(objects(Juango.TaggitItem); content_type = ct), :tag)
+    for it in select_related(Juango.taggit_model_items(M, Juango.taggit_manager(M)), :tag)
         n[it.tag.name] = get(n, it.tag.name, 0) + 1
     end
     first(sort!(collect(keys(n)); by = k -> (-n[k], k)), min(count, length(n)))

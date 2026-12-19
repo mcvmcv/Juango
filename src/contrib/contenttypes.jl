@@ -206,7 +206,7 @@ Base.@nospecializeinfer function find_reverse_generic(@nospecialize(T::Type), na
     for M in MODEL_LIST
         (modelmeta(M).proxy || !model_in_use(M)) && continue
         for g in generic_relations(M)
-            g.related_query_name !== nothing && string(g.related_query_name) == string(name) &&
+            g.related_query_name !== nothing && !grel_is_direct(g) && string(g.related_query_name) == string(name) &&
                 concrete_model(related_model(g)) === C && return (M, g)
         end
     end
@@ -230,6 +230,28 @@ Base.@nospecializeinfer function generic_relations(@nospecialize(T::Type))
     isempty(inherited) ? own : vcat(own, inherited)
 end
 find_generic(list, name) = (i = findfirst(f -> string(f.name) == string(name), list); i === nothing ? nothing : list[i])
+
+"""
+Whether a generic relation is a direct one: its rows point at the owner with a ForeignKey and have no content type (a
+TaggableManager through a model like taggit's TaggedItemBase, whose `content_object` is a ForeignKey; `through =
+(nothing, :content_object)`). Deleting the owner deletes them through the key's `on_delete`.
+"""
+grel_is_direct(g::Field) = g.through[1] === nothing
+"The attribute of a generic relation's rows holding the owner's key: its object id field, or a direct one's key column (content_object_id)."
+Base.@nospecializeinfer grel_key_attr(@nospecialize(M::Type), g::Field) = grel_is_direct(g) ? attname(getfield_meta(M, g.through[2])) : g.through[2]
+"""
+    grel_rows_q(T, g, keys) -> Q
+
+The condition on the rows of generic relation `g` of model `T` that belong to the owners with these keys (their content
+type and object ids; a direct relation's: its key's values).
+"""
+Base.@nospecializeinfer function grel_rows_q(@nospecialize(T::Type), g::Field, keys)
+    M = related_model(g)
+    ctf, fkf = g.through
+    grel_is_direct(g) && return Q(Symbol(attname(getfield_meta(M, fkf)), "__in") => collect(Any, keys))
+    textkey = getfield_meta(M, fkf).kind in STRING_KINDS
+    Q(Symbol(ctf, :_id) => generic_ct(T, g).id) & Q(Symbol(fkf, "__in") => Any[textkey ? string(k) : k for k in keys])
+end
 
 # (on the object's database: its content types, and the row its key points at, are there)
 Base.@nospecializeinfer function get_generic(@nospecialize(m::Model), f::Field)
@@ -311,7 +333,12 @@ end
 Base.@nospecializeinfer function generic_queryset(@nospecialize(m::Model), f::Field)
     ctf, fkf = f.through
     M = related_model(f)
-    id = (getfield(m, :_data)::Dict{Symbol,Any})[:id]
+    if grel_is_direct(f)               # (a direct relation's rows: those whose key holds the object's)
+        qs = filter(objects(M), Q(attname(getfield_meta(M, fkf)) => getproperty(m, :pk)))
+        return chain(qs; owner = GenericOwner(f, M, m, f.name), db = instance_db(m))
+    end
+    d = getfield(m, :_data)::Dict{Symbol,Any}
+    id = haskey(d, :id) ? d[:id] : getproperty(m, :pk)
     ctid = with_db(() -> generic_ct(typeof(m), f).id, instance_db(m))         # (the content type of the object's database)
     qs = filter(objects(M), Q(Symbol(ctf, :_id) => ctid), Q(fkf => getfield_meta(M, fkf).kind in STRING_KINDS ? string(id) : id))
     chain(qs; owner = GenericOwner(f, M, m, f.name), db = instance_db(m))
@@ -330,8 +357,9 @@ gen_changed!(o::GenericOwner) = forget_prefetched!(o.instance, o.name)
 "The content type and object id fields' values that point at the owner."
 function gen_target(o::GenericOwner)
     ctf, fkf = o.field.through
-    o.instance.id === nothing && throw(ArgumentError("save the $(nameof(typeof(o.instance))) before relating objects to its $(o.name)"))
-    id = o.instance.id
+    id = getproperty(o.instance, :pk)
+    id === nothing && throw(ArgumentError("save the $(nameof(typeof(o.instance))) before relating objects to its $(o.name)"))
+    grel_is_direct(o.field) && return (attname(getfield_meta(o.model, fkf)) => id,)
     (Symbol(ctf, :_id) => generic_ct(typeof(o.instance), o.field).id, fkf => getfield_meta(o.model, fkf).kind in STRING_KINDS ? string(id) : id)
 end
 function gen_check(o::GenericOwner, @nospecialize(x))
@@ -358,6 +386,7 @@ end
 "The GenericForeignKey of the related model that this relation is the other side of (`content_object`)."
 function generic_fk_name(o::GenericOwner)
     ctf, fkf = o.field.through
+    ctf === nothing && return fkf                    # (a direct relation: its rows' foreign key)
     i = findfirst(g -> g.related == (ctf, fkf), generic_fks(o.model))
     i === nothing && throw(ArgumentError("$(nameof(o.model)) has no GenericForeignKey on ($ctf, $fkf)"))
     generic_fks(o.model)[i].name
@@ -471,10 +500,7 @@ function prefetch_generic_relation_mixed!(objs::Vector, name::Symbol, qs, to_att
     M = related_model(first(values(gs)))
     conds = Q[]
     for (U, g) in gs
-        ctf, fkf = g.through
-        ids = [o.id for o in objs if typeof(o) === U]
-        textkey = getfield_meta(M, fkf).kind in STRING_KINDS
-        push!(conds, Q(Symbol(ctf, :_id) => generic_ct(U, g).id) & Q(Symbol(fkf, "__in") => [textkey ? string(i) : i for i in ids]))
+        push!(conds, grel_rows_q(U, g, [o.pk for o in objs if typeof(o) === U]))
     end
     g1 = first(values(gs))
     sr = qs === nothing && g1.form !== nothing ? get(g1.form, :prefetch_select_related, nothing) : nothing
@@ -485,32 +511,30 @@ function prefetch_generic_relation_mixed!(objs::Vector, name::Symbol, qs, to_att
         d = getfield(r, :_data)::Dict{Symbol,Any}
         for (U, g) in gs
             ctf, fkf = g.through
-            d[Symbol(ctf, :_id)] == generic_ct(U, g).id && push!(get!(() -> M[], groups, (U, string(d[fkf]))), r)
+            (ctf === nothing || d[Symbol(ctf, :_id)] == generic_ct(U, g).id) && push!(get!(() -> M[], groups, (U, string(d[grel_key_attr(M, g)]))), r)
         end
     end
     for o in objs
-        (getfield(o, :_cache)::Dict{Symbol,Any})[something(to_attr, name)] = PrefetchedList(get(groups, (typeof(o), string(o.id)), M[]))
+        (getfield(o, :_cache)::Dict{Symbol,Any})[something(to_attr, name)] = PrefetchedList(get(groups, (typeof(o), string(o.pk)), M[]))
     end
     rows
 end
 
 function prefetch_generic_relation!(objs::Vector, f::Field, qs, to_attr)
-    ctf, fkf = f.through
     M = related_model(f)
     T = typeof(first(objs))
-    # the object key column may be text (favorite_fkey = CharField): compare as the column holds it
-    textkey = getfield_meta(M, fkf).kind in STRING_KINDS
     # (a relation may name what its rows are loaded with: a TaggableManager's items come with their tags, taggit.jl)
     sr = qs === nothing && f.form !== nothing ? get(f.form, :prefetch_select_related, nothing) : nothing
     base = qs !== nothing ? qs : sr === nothing ? objects(M) : select_related(objects(M), sr)
-    rows = fetch(filter(base, Q(Symbol(ctf, :_id) => generic_ct(T, f).id),
-                        Q(Symbol(fkf, "__in") => [textkey ? string(o.id) : o.id for o in objs])))
+    # (the object key column may be text, favorite_fkey = CharField: grel_rows_q compares as the column holds it)
+    rows = fetch(filter(base, grel_rows_q(T, f, [o.pk for o in objs])))
+    key = grel_key_attr(M, f)
     groups = Dict{String,Vector{M}}()
     for r in rows
-        push!(get!(() -> M[], groups, string((getfield(r, :_data)::Dict{Symbol,Any})[fkf])), r)
+        push!(get!(() -> M[], groups, string((getfield(r, :_data)::Dict{Symbol,Any})[key])), r)
     end
     for o in objs
-        (getfield(o, :_cache)::Dict{Symbol,Any})[something(to_attr, f.name)] = PrefetchedList(get(groups, string(o.id), M[]))
+        (getfield(o, :_cache)::Dict{Symbol,Any})[something(to_attr, f.name)] = PrefetchedList(get(groups, string(o.pk), M[]))
     end
     rows
 end

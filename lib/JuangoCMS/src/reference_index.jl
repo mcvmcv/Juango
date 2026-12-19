@@ -51,7 +51,7 @@ reference_index_ignore(::Type{ReferenceIndex}) = true
 reference_index_ignore(::Type{Revision}) = true
 reference_index_ignore(::Type{<:AbstractRendition}) = true
 reference_index_ignore(::Type{<:BaseLogEntry}) = true
-reference_index_ignore(::Type{Juango.TaggitItem}) = true
+reference_index_ignore(::Type{<:Juango.ItemBase}) = true          # (tagged items: taggit's, or a through model's)
 
 """
     reference_index_ignore!(field) -> field

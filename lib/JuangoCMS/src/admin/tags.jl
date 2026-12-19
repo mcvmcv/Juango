@@ -10,17 +10,17 @@
 # Every TaggableManager (and ClusterTaggableManager) in an editor form is an AdminTagField, as Wagtail's form field
 # override of TaggableManager: in page and snippet forms, InlinePanel rows, and the image and document forms.
 #
-# A tag model of your own (Wagtail's taggit `TagBase` subclasses: a model with a `name`) is one with
-# `JuangoCMS.is_tag_model(::Type{RestaurantTag}) = true`; `JuangoCMS.free_tagging(::Type{RestaurantTag}) = false` (Wagtail's
-# `free_tagging = False`) lets its fields take only the tags that exist.
+# A tag model of your own is taggit's (`@model struct RestaurantTag <: TagBase`, used by a TaggableManager's or
+# ClusterTaggableManager's `through` model): its fields' widgets autocomplete it. `JuangoCMS.free_tagging(::Type{RestaurantTag})
+# = false` (Wagtail's `free_tagging = False`) lets its fields take only the tags that exist.
 
 """
     is_tag_model(M) -> Bool
 
-Whether a model is a tag model (Wagtail's taggit `TagBase`): Juango's `TaggitTag`, or one given a method returning true.
-The tag autocomplete view serves only tag models.
+Whether a model is a tag model (taggit's `TagBase`: Juango's `TaggitTag`, or a model `<: TagBase`). The tag autocomplete
+view serves only tag models.
 """
-is_tag_model(@nospecialize(M)) = M === Juango.TaggitTag
+is_tag_model(@nospecialize(M)) = M isa Type && M <: Juango.TagBase
 """
     free_tagging(M) -> Bool
 
@@ -98,8 +98,12 @@ function AdminTagField(; tag_model = nothing, free_tagging = nothing, widget = n
     w = widget === nothing ? AdminTagWidget(; tag_model = M, free_tagging = free_tagging) : widget
     admin_tag_field!(Juango.TagField(; widget = w, kw...); tag_model = M, free_tagging = free_tagging)
 end
-"Make a TagField the editor's (`AdminTagField`): its widget an `AdminTagWidget` (unless it has one of its own) and its checks."
-function admin_tag_field!(f::Juango.Field; tag_model = Juango.TaggitTag, free_tagging = nothing)
+"""
+Make a TagField the editor's (`AdminTagField`): its widget an `AdminTagWidget` (unless it has one of its own) and its checks.
+The tag model: `tag_model`, else the one a TaggableManager's TagField was made for (its `form[:tag_model]`), else TaggitTag.
+"""
+function admin_tag_field!(f::Juango.Field; tag_model = nothing, free_tagging = nothing)
+    tag_model === nothing && (tag_model = f.form === nothing ? Juango.TaggitTag : get(f.form, :tag_model, Juango.TaggitTag))
     (f.widget === nothing || f.widget isa Juango.TagWidget) && (f.widget = AdminTagWidget(; tag_model = tag_model, free_tagging = free_tagging))
     free = free_tagging === nothing ? JuangoCMS.free_tagging(tag_model) === true : free_tagging
     f.form === nothing && (f.form = Dict{Symbol,Any}())

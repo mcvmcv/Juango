@@ -2,21 +2,52 @@
 # (wagtail/admin/tests/test_widgets.py TestAdminTagWidget and TestTagField, admin/tests/tests.py TestTagsAutocomplete, and
 # the tag tests of images' and documents' test_form_overrides.py), django-modelcluster's tests/tests/test_tag.py
 # test_prefetch_tags_actually_prefetches, and a TaggableManager's default TagField (taggit's `TaggableManager.formfield`):
-# under `fields = "__all__"`, in an InlinePanel without panels of its own and in a snippet's default form. Models are named
-# Tw, helpers tw_.
+# under `fields = "__all__"`, in an InlinePanel without panels of its own and in a snippet's default form; and a tag model
+# of its own with real through models (#458): Wagtail's RestaurantPage (a ClusterTaggableManager through TaggedRestaurant, a
+# ParentalKey), test_edit_handlers' test_tag_widget_is_passed_tag_model, and the images' and documents'
+# test_tags_widget_with_custom_tag_model (CustomRestaurantImage, CustomRestaurantDocument). Models are named Tw, helpers tw_.
 # julia --project=test lib/JuangoCMS/test/cms_tag_widgets.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
 module TwTests
 using Juango, JuangoCMS
-"Wagtail's RestaurantTag: a tag model of its own, whose tags aren't free (`free_tagging = False`)."
-@model struct TwRestaurantTag
-    name = CharField(max_length = 100, unique = true)
-    slug = SlugField(max_length = 100, unique = true)
+"Wagtail's RestaurantTag: a tag model of its own (taggit's TagBase), whose tags aren't free (`free_tagging = False`)."
+@model struct TwRestaurantTag <: TagBase
     Meta(app_label = "cmstests", table = "cmstests_twrestauranttag", verbose_name = "tag", verbose_name_plural = "tags")
 end
-JuangoCMS.is_tag_model(::Type{TwRestaurantTag}) = true
 JuangoCMS.free_tagging(::Type{TwRestaurantTag}) = false
+"Wagtail's TaggedRestaurant (taggit's ItemBase): a RestaurantTag on a RestaurantPage, a ParentalKey."
+@model struct TwTaggedRestaurant <: ItemBase
+    tag = ForeignKey(TwRestaurantTag; related_name = :tagged_restaurants, on_delete = :CASCADE)
+    content_object = ParentalKey("TwRestaurantPage"; on_delete = :CASCADE, related_name = :tagged_items)
+    Meta(app_label = "cmstests", table = "cmstests_twtaggedrestaurant", verbose_name = "tagged restaurant", verbose_name_plural = "tagged restaurants")
+end
+"Wagtail's RestaurantPage: its tags a ClusterTaggableManager through TaggedRestaurant."
+@model struct TwRestaurantPage <: Page
+    tags = ClusterTaggableManager(through = "TwTaggedRestaurant", blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_twrestaurantpage")
+end
+JuangoCMS.content_panels(::Type{TwRestaurantPage}) = Panel[TitleFieldPanel(:title), FieldPanel(:tags)]
+"Wagtail's TaggedRestaurantImage and CustomRestaurantImage: an image model whose tags are RestaurantTags."
+@model struct TwTaggedRestaurantImage <: ItemBase
+    tag = ForeignKey(TwRestaurantTag; related_name = :tagged_images, on_delete = :CASCADE)
+    content_object = ForeignKey("TwCustomRestaurantImage"; on_delete = :CASCADE, related_name = :tagged_items)
+    Meta(app_label = "cmstests", table = "cmstests_twtaggedrestaurantimage")
+end
+@model struct TwCustomRestaurantImage <: AbstractImage
+    tags = TaggableManager(blank = true, verbose_name = "tags", through = TwTaggedRestaurantImage)
+    Meta(app_label = "cmstests", table = "cmstests_twcustomrestaurantimage")
+end
+"Wagtail's TaggedRestaurantDocument and CustomRestaurantDocument."
+@model struct TwTaggedRestaurantDocument <: ItemBase
+    tag = ForeignKey(TwRestaurantTag; related_name = :tagged_documents, on_delete = :CASCADE)
+    content_object = ForeignKey("TwCustomRestaurantDocument"; on_delete = :CASCADE, related_name = :tagged_items)
+    Meta(app_label = "cmstests", table = "cmstests_twtaggedrestaurantdocument")
+end
+@model struct TwCustomRestaurantDocument <: AbstractDocument
+    tags = TaggableManager(blank = true, verbose_name = "tags", through = TwTaggedRestaurantDocument)
+    Meta(app_label = "cmstests", table = "cmstests_twcustomrestaurantdocument")
+end
 "modelcluster's Place: a ClusterTaggableManager."
 @model struct TwPlace
     name = CharField(max_length = 255)
@@ -50,8 +81,9 @@ end # module TwTests
 const TW = TwTests
 
 redirect_stdout(devnull) do
-    ms = Any[TW.TwRestaurantTag, TW.TwPlace, TW.TwPost, TW.TwPage, TW.TwPageItem, TW.TwSnippet]
-    Juango.sync_models!(ms); append!(PORT_MODELS, ms); push!(CMS_EXTRA_TYPES, TW.TwPage)
+    ms = Any[TW.TwRestaurantTag, TW.TwPlace, TW.TwPost, TW.TwPage, TW.TwPageItem, TW.TwSnippet, TW.TwRestaurantPage, TW.TwTaggedRestaurant,
+             TW.TwCustomRestaurantImage, TW.TwTaggedRestaurantImage, TW.TwCustomRestaurantDocument, TW.TwTaggedRestaurantDocument]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms); push!(CMS_EXTRA_TYPES, TW.TwPage, TW.TwRestaurantPage)
 end
 register_snippet(TW.TwSnippet)
 Juango.update_permissions!(Any[TW.TwSnippet])
@@ -159,7 +191,97 @@ end
             @test f.widget isa AdminTagWidget
             @test f.widget.tag_model === TaggitTag
         end
+        # test_tags_widget_with_custom_tag_model (images' and documents': the model's TaggableManager's tag model, its
+        # autocomplete URL and, its tags not free, autocomplete only)
+        model_url = tw_url("tag_model_autocomplete"; app_label = "cmstests", model_name = "twrestauranttag")
+        for form in (JuangoCMS.image_form(TW.TwCustomRestaurantImage), JuangoCMS.document_form(TW.TwCustomRestaurantDocument))
+            f = only(x for x in form.fields if x.name === :tags)
+            @test f.widget isa AdminTagWidget
+            @test f.widget.tag_model === TW.TwRestaurantTag
+            html = string(Juango.render(f.widget, "tags", nothing; attrs = Dict("id" => "id_tags")))
+            @test tw_js_init_params(html) == Any["id_tags", model_url, tw_options(; autocompleteOnly = true)]
+        end
+        # (the tags of a custom document model: its through model's rows, RestaurantTags; the form keeps to those that exist)
+        create(TW.TwRestaurantTag; name = "Italian")
+        doc = create(TW.TwCustomRestaurantDocument; title = "Menu", file = UploadedFile("menu.txt", Vector{UInt8}("pasta")))
+        form = JuangoCMS.document_form(TW.TwCustomRestaurantDocument; instance = doc, data = Dict("title" => "Menu", "tags" => "Italian, delicious",
+                                                                                                         "collection" => string(doc.collection_id)))
+        @test is_valid(form) && form.cleaned_data[:tags] == ["Italian"]
+        set_tags!(doc, form.cleaned_data[:tags])
+        @test tag_names(doc) == ["Italian"] && count(objects(TW.TwTaggedRestaurantDocument)) == 1
+        @test only(collect(tags_for(doc))) isa TW.TwRestaurantTag
+        @test count(filter(TaggitItem; content_type = get_for_model(TW.TwCustomRestaurantDocument))) == 0
+        delete!(doc)
+        @test count(objects(TW.TwTaggedRestaurantDocument)) == 0 && exists(filter(TW.TwRestaurantTag; name = "Italian"))
         # (test_tags_longer_than_max_characters: cms_images.jl and cms_documents.jl)
+    end
+end
+
+# --- wagtail/admin/tests/test_edit_handlers.py: a tag model of its own, through a ParentalKey -------------------------------
+
+@testset "wagtail test_edit_handlers: test_tag_widget_is_passed_tag_model" begin
+    cms_block() do
+        root = get(objects(Page); id = 2)
+        handler = ObjectList(Panel[TitleFieldPanel(:title), FieldPanel(:slug), FieldPanel(:tags)])
+        form_html = string(Juango.as_p(JuangoCMS.plain_form(page_form(TW.TwRestaurantPage; handler = handler, parent_page = root))))
+        @test occursin("data-w-tag-url-value=\"" * tw_url("tag_model_autocomplete"; app_label = "cmstests", model_name = "twrestauranttag") * "\"", form_html)
+        # (the widget picks up the tag model's free_tagging = false: autocomplete only)
+        @test occursin(Juango.escape_html("\"autocompleteOnly\":true"), form_html)
+        # (and the field keeps to the tags that exist)
+        create(TW.TwRestaurantTag; name = "Italian", slug = "italian")
+        create(TW.TwRestaurantTag; name = "Indian", slug = "indian")
+        form = page_form(TW.TwRestaurantPage; handler = handler, parent_page = root,
+                         data = Dict("title" => "Buonasera", "slug" => "buonasera", "tags" => "Italian, delicious"))
+        @test page_form_valid(form)
+        @test JuangoCMS.plain_form(form).cleaned_data[:tags] == ["Italian"]
+    end
+end
+
+@testset "a ClusterTaggableManager through a model of its own (Wagtail's RestaurantPage)" begin
+    cms_block() do
+        root = get(objects(Page); id = 2)
+        italian = create(TW.TwRestaurantTag; name = "Italian", slug = "italian")
+        create(TW.TwRestaurantTag; name = "Indian", slug = "indian")
+        # (its tagged items aren't a child relation of the page: the manager keeps them)
+        @test !any(r -> r.name === :tagged_items, JuangoCMS.child_relations(TW.TwRestaurantPage))
+        @test JuangoCMS.cluster_tag_relations(TW.TwRestaurantPage)[1].name === :tags
+        # (in memory until the page is saved; the tags RestaurantTags)
+        page = TW.TwRestaurantPage(; title = "Trattoria", slug = "trattoria")
+        add!(page.tags, "Italian")
+        @test [t.name for t in page.tags] == ["Italian"] && first(page.tags) isa TW.TwRestaurantTag
+        @test_throws ArgumentError add!(page.tags, 1)
+        add_child!(root, page)
+        @test tag_names(page) == ["Italian"] && count(objects(TW.TwTaggedRestaurant)) == 1
+        @test only(collect(objects(TW.TwTaggedRestaurant))).content_object_id == page.id
+        @test italian in get(objects(TW.TwRestaurantPage); id = page.id).tags
+        @test [p.id for p in filter(TW.TwRestaurantPage; tags__tag__name = "Italian")] == [page.id]
+        # (the editor: the add view's tag input autocompletes RestaurantTags; a publish writes the page's through rows)
+        c = Client()
+        cms_login(c)
+        r = get(c, tw_url("add"; app = "cmstests", model = "twrestaurantpage", parent_page_id = root.id))
+        @test r.status == 200
+        m = match(r"<input[^>]*name=\"tags\"[^>]*>", text(r))
+        @test m !== nothing && tw_attr(m.match, "data-w-tag-url-value") == tw_url("tag_model_autocomplete"; app_label = "cmstests", model_name = "twrestauranttag")
+        r = post(c, tw_url("add"; app = "cmstests", model = "twrestaurantpage", parent_page_id = root.id),
+                 merge(Dict{String,Any}("title" => "Curry House", "slug" => "curry-house", "tags" => "Indian, Italian, spicy",
+                                        "action-publish" => "Publish"), TW_COMMENTS))
+        @test r.status == 302
+        curry = get(objects(TW.TwRestaurantPage); slug = "curry-house")
+        @test tag_names(curry) == ["Indian", "Italian"]                     # (spicy isn't a RestaurantTag: not free)
+        @test count(filter(TW.TwTaggedRestaurant; content_object_id = curry.id)) == 2
+        @test !exists(filter(TW.TwRestaurantTag; name = "spicy"))
+        # (a draft keeps the tags in its revision; publishing it writes them)
+        r = post(c, tw_url("edit"; page_id = curry.id), merge(Dict{String,Any}("title" => "Curry House", "slug" => "curry-house", "tags" => "Indian"), TW_COMMENTS))
+        @test r.status == 302
+        @test tag_names(get(objects(TW.TwRestaurantPage); id = curry.id)) == ["Indian", "Italian"]
+        latest = latest_revision_as_object(get(objects(TW.TwRestaurantPage); id = curry.id))
+        @test tag_names(latest.tags) == ["Indian"]
+        publish!(get(objects(Page); id = curry.id).latest_revision)
+        @test tag_names(get(objects(TW.TwRestaurantPage); id = curry.id)) == ["Indian"]
+        @test count(filter(TW.TwTaggedRestaurant; content_object_id = curry.id)) == 1
+        # (deleting the page deletes its through rows, not the tags)
+        delete!(get(objects(Page); id = curry.id))
+        @test count(filter(TW.TwTaggedRestaurant; content_object_id = curry.id)) == 0 && exists(filter(TW.TwRestaurantTag; name = "Indian"))
     end
 end
 

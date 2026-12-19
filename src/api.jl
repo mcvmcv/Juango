@@ -92,7 +92,8 @@ export TOTPDevice, HOTPDevice, StaticDevice, StaticToken, EmailDevice, OTPMiddle
        otp_required, is_verified, otp_device, otp_login!, verify_token!, verify_is_allowed, generate_challenge!, devices_for_user,
        user_has_device, match_token, config_url, hotp, totp, otp_admin!, add_static_token!, persistent_id, device_from_persistent_id
 export ratelimit, is_ratelimited, get_usage, Ratelimited, RatelimitMiddleware
-export TaggitTag, TaggitItem, TaggableManager, add_tags!, remove_tags!, set_tags!, clear_tags!, tags_for, tag_names, tag_slugs,
+export TaggitTag, TaggitItem, TagBase, ItemBase, TaggedItemBase, CommonGenericTaggedItemBase, GenericTaggedItemBase, GenericUUIDTaggedItemBase,
+       TaggableManager, add_tags!, remove_tags!, set_tags!, clear_tags!, tags_for, tag_names, tag_slugs,
        tagged_with, most_common, similar_objects, parse_tags, edit_string_for_tags, TagField, TagWidget
 export MPNode, add_root!, add_child!, add_sibling!, move_node!, delete_node!, get_root_nodes, get_first_root_node, get_last_root_node,
        get_tree, is_root, is_leaf, get_depth, get_parent, get_root, get_ancestors, get_children, get_descendants, get_descendant_count,

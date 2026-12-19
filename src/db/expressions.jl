@@ -788,9 +788,9 @@ Base.@nospecializeinfer function resolve_path(c::SQLCompiler, alias, @nospeciali
         if g !== nothing
             M = related_model(g)
             ctf, fkf = g.through
-            ctcol, gowner = column(getfield_meta(M, ctf)), T
+            ctcol, gowner = grel_is_direct(g) ? "" : column(getfield_meta(M, ctf)), T
             alias = join!(c, alias, expr_key(c, alias, g.name), modelmeta(M).table, column(getfield_meta(M, fkf)), owner_pk_column(T);
-                          left = true, extra_on = a -> generic_ct_cond(qcol(a, ctcol), gowner, g))
+                          left = true, extra_on = grel_is_direct(g) ? nothing : (a -> generic_ct_cond(qcol(a, ctcol), gowner, g)))
             T = M
             last_ && return resolve_path(c, alias, T, "id")      # (its key: a natural one too, #327)
             continue

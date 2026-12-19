@@ -507,22 +507,31 @@ api_prefetch_field!(::PageLocaleField, name, items, view) = (all(is_page, items)
 api_prefetch_field!(f::RelatedField, name, items, view) =
     (all(o -> o isa Model && api_model_field(typeof(o), name) !== nothing, items) && api_prefetch_related!(items, Symbol(name)); nothing)
 
-"A listing's tags (taggit's), in one query a type: their names, sorted, kept on each object for `TagsField`."
+"""
+A listing's tags (taggit's, through TaggitItem, a generic through model or one of the model's own), in one query a type:
+their names, sorted, kept on each object for `TagsField`.
+"""
 function api_prefetch_field!(f::TagsField, name, items, view)
-    f.field.related === Juango.TaggitItem || return nothing
+    g = f.field
+    Juango.is_taggit_manager(g) || return nothing
+    Th = Juango.related_model(g)
+    direct = Juango.grel_is_direct(g)
     for T in unique(typeof.(items))
         T <: Model || continue
         objs = Any[o for o in items if typeof(o) === T && o.pk !== nothing]
         isempty(objs) && continue
-        names = Dict{Int,Vector{String}}(Int(o.pk) => String[] for o in objs)
-        rows = values_list(order_by(filter(objects(Juango.TaggitItem); content_type_id__in = descendant_content_type_ids(T),
-                                           object_id__in = collect(keys(names))), "tag__name"), "object_id", "tag__name")
-        for (oid, n) in rows
-            v = get(names, Int(oid), nothing)
+        names = Dict{String,Vector{String}}(string(o.pk) => String[] for o in objs)
+        key = Juango.grel_key_attr(Th, g)
+        ks = Any[o.pk for o in objs]
+        textkey = !direct && Juango.getfield_meta(Th, key).kind in Juango.STRING_KINDS     # (an object id that is text)
+        q = direct ? Q(Symbol(key, "__in") => ks) :
+            Q(content_type_id__in = descendant_content_type_ids(T)) & Q(Symbol(key, "__in") => Any[textkey ? string(k) : k for k in ks])
+        for (oid, n) in values_list(order_by(filter(objects(Th), q), "tag__name"), string(key), "tag__name")
+            v = get(names, string(oid), nothing)
             v === nothing || push!(v, string(n))
         end
         for o in objs
-            instance_cache(o)[:_cms_api_tags] = names[Int(o.pk)]
+            instance_cache(o)[:_cms_api_tags] = names[string(o.pk)]
         end
     end
     nothing

@@ -94,8 +94,10 @@ The model's child relations, those of its multi-table parents included (modelclu
 child_relations(@nospecialize(T::Type)) = Juango.cached_relations(compute_child_relations, :juangocms_child_relations, T)::Vector{ChildRelation}
 Base.@nospecializeinfer function compute_child_relations(@nospecialize(T::Type))
     out = ChildRelation[]
+    # (a TaggableManager's through model with a ParentalKey, Wagtail's TaggedItemBase subclass: its manager keeps its rows)
+    tagged = Any[Juango.related_model(g) for g in Juango.generic_relations(T) if Juango.is_taggit_manager(g) && Juango.grel_is_direct(g)]
     for (rn, M, rf) in Juango.reverse_relations(T)
-        is_parental_key(rf) && !any(r -> r.name === rn, out) && push!(out, ChildRelation(rn, M, rf))
+        is_parental_key(rf) && !any(r -> r.name === rn, out) && !(M in tagged) && push!(out, ChildRelation(rn, M, rf))
     end
     out
 end

@@ -234,14 +234,14 @@ Base.@nospecializeinfer function search_relation(@nospecialize(T::Type), name::A
     for f in Juango.all_fields(T)
         (f.name === s || Juango.attname(f) === s) || continue
         f.kind === :fk && return (f.one_to_one ? :o2o : :fk, f, Juango.related_model(f))
-        f.kind === :grel && return (:grel, f, f.related)
+        f.kind === :grel && return (:grel, f, Juango.related_model(f))
         return (:field, f, nothing)
     end
     for f in Juango.many_to_many(T)
         f.name === s && return (:m2m, f, Juango.related_model(f))
     end
     for M in Juango.lineage(T), f in get(Juango.modelmeta(M).extra, :generic_relations, Juango.Field[])
-        f.name === s && return (:grel, f, f.related)      # (a GenericRelation: the tags)
+        f.name === s && return (:grel, f, Juango.related_model(f))      # (a GenericRelation: the tags)
     end
     for r in Juango.related_objects(T)
         (r.name === s || r.accessor === s) || continue
@@ -301,7 +301,7 @@ function field_value(@nospecialize(d::IndexDef), @nospecialize(obj))
         return v
     end
     kind, f, _ = r
-    kind === :grel && return collect(Juango.tags_for(obj))
+    kind === :grel && return collect(Juango.tags_for(obj; manager = Juango.is_taggit_manager(f) ? f.name : nothing))
     kind === :m2m && return collect(getproperty(obj, f.name))
     kind in (:fk, :o2o) && return getproperty(obj, Juango.attname(f))
     v = getproperty(obj, f.name)
@@ -313,7 +313,7 @@ end
 "The related objects a `RelatedFields` indexes: none, one, or a list."
 function related_value(d::RelatedFields, @nospecialize(obj))
     r = search_relation(typeof(obj), d.field_name)
-    r !== nothing && r[1] === :grel && return collect(Juango.tags_for(obj))
+    r !== nothing && r[1] === :grel && return collect(Juango.tags_for(obj; manager = Juango.is_taggit_manager(r[2]) ? r[2].name : nothing))
     v = try
         getproperty(obj, Symbol(d.field_name))
     catch e

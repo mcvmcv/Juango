@@ -291,7 +291,7 @@ Base.@nospecializeinfer function check_filter_key(@nospecialize(T::Type), defs, 
             if search_relation(R, nxt) !== nothing || (kind === :grel && nxt == "tag")
                 push!(steps, (kind, name, R))
                 if kind === :grel && nxt == "tag"
-                    steps[end] = (kind, name, Juango.TaggitTag)
+                    steps[end] = (kind, name, Juango.is_taggit_manager(f) ? Juango.taggit_tag_model(f) : Juango.TaggitTag)
                     i += 1
                 end
                 model = steps[end][3]
