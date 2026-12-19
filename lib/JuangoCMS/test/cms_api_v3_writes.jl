@@ -64,15 +64,30 @@ JuangoCMS.api_base_form_class(::Type{V3RelSnippet}) = function (form)
     end
     nothing
 end
+"Wagtail's AdvertTag (taggit's TaggedItemBase): an advert's tags, a ParentalKey."
+@model struct V3AdvertTag <: TaggedItemBase
+    content_object = ParentalKey("V3TaggedAdvert"; related_name = :tagged_items, on_delete = :CASCADE)
+    Meta(app_label = "cmstests", table = "cmstests_v3adverttag")
+end
+"Wagtail's testapp Advert, with its tags (a TaggableManager through AdvertTag) and api_fields."
+@model struct V3TaggedAdvert
+    url = URLField(null = true, blank = true)
+    text = CharField(max_length = 255)
+    tags = TaggableManager(through = V3AdvertTag, blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_v3taggedadvert", verbose_name = "advert")
+end
+JuangoCMS.model_panels(::Type{V3TaggedAdvert}) = Any[FieldPanel(:url), FieldPanel(:text), FieldPanel(:tags)]
+JuangoCMS.api_fields(::Type{V3TaggedAdvert}) = Any[APIField("url"; writable = true), APIField("text"; writable = true), APIField("tags"; writable = true)]
 end # module V3WriteTests
 
 const V3W = V3WriteTests
 redirect_stdout(devnull) do
-    ms = Any[V3W.V3RelSnippet, V3W.V3RelSection]
+    ms = Any[V3W.V3RelSnippet, V3W.V3RelSection, V3W.V3TaggedAdvert, V3W.V3AdvertTag]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 register_snippet(V3W.V3RelSnippet)
-Juango.update_permissions!(Any[V3W.V3RelSnippet])
+register_snippet(V3W.V3TaggedAdvert)
+Juango.update_permissions!(Any[V3W.V3RelSnippet, V3W.V3TaggedAdvert])
 JuangoCMS.api_fields(::Type{TR.TranslatableSnippet}) = Any[APIField("text"; writable = true)]
 
 v3_post(c, data) = sx_v3_post(c, sx_v3_list_url(V3W.V3RelSnippet), data)
@@ -211,6 +226,39 @@ end
         sx_v3_problem(v3_post(c, Dict("text" => "F", "body" => [Dict("type" => "text", "value" => "hi")])); status = 422,
                       errors = [Dict("type" => "invalid", "loc" => ["feed_image"], "msg" => "This field is required when body is given.")])
         @test first(filter(objects(V3W.V3RelSnippet); text = "F")) === nothing
+    end
+end
+
+@testset "TestV3SnippetCreate and TestV3SnippetUpdate: tags (#457)" begin
+    sx_v3_block(; fixture = true) do
+        c, _ = sx_v3_superclient()
+        url = sx_v3_list_url(V3W.V3TaggedAdvert)
+        advert(text) = get(objects(V3W.V3TaggedAdvert); text = text)
+        # test_superuser_can_create (Advert's keys: its tags among them)
+        r = sx_v3_post(c, url, Dict("text" => "New advert", "url" => "https://wagtail.org"))
+        @test r.status == 201
+        @test Set(keys(sx_v3_json(r))) == Set(["id", "url", "text", "tags", "meta"]) && sx_v3_json(r)["tags"] == []
+        # (created with tags: the through model's rows)
+        r = sx_v3_post(c, url, Dict("text" => "Tagged advert", "tags" => ["Shakespeare, William", "Poetry"]))
+        @test r.status == 201
+        a = advert("Tagged advert")
+        @test tag_names(a) == ["Poetry", "Shakespeare, William"] && count(filter(V3W.V3AdvertTag; content_object_id = a.pk)) == 2
+        @test sort(sx_v3_json(r)["tags"]) == ["Poetry", "Shakespeare, William"]
+        # (the update replaces them; omitted, they're untouched; an empty list clears them)
+        r = sx_v3_patch(c, sx_v3_detail_url(V3W.V3TaggedAdvert, a.pk), Dict("tags" => ["Sonnets"]))
+        @test r.status == 200 && sx_v3_json(r)["tags"] == ["Sonnets"]
+        @test tag_names(advert("Tagged advert")) == ["Sonnets"]
+        @test sx_v3_patch(c, sx_v3_detail_url(V3W.V3TaggedAdvert, a.pk), Dict("text" => "Renamed advert")).status == 200
+        @test tag_names(advert("Renamed advert")) == ["Sonnets"]
+        @test sx_v3_patch(c, sx_v3_detail_url(V3W.V3TaggedAdvert, a.pk), Dict("tags" => [])).status == 200
+        @test tag_names(advert("Renamed advert")) == String[] && count(objects(V3W.V3AdvertTag)) == 0
+        # (the detail and the listing show them)
+        add_tags!(advert("Renamed advert"), "alpha", "beta")
+        @test sx_v3_json(get(c, sx_v3_detail_url(V3W.V3TaggedAdvert, a.pk)))["tags"] == ["alpha", "beta"]
+        items = sx_v3_json(get(c, url))["items"]
+        @test only(x for x in items if x["id"] == a.pk)["tags"] == ["alpha", "beta"]
+        # (not a list: a 422)
+        sx_v3_problem(sx_v3_patch(c, sx_v3_detail_url(V3W.V3TaggedAdvert, a.pk), Dict("tags" => "alpha")); status = 422)
     end
 end
 

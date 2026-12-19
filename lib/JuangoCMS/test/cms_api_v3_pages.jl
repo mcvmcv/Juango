@@ -348,6 +348,52 @@ end
     end
 end
 
+@testset "TestV3PageCreate and TestV3PageUpdate: tags (#457)" begin
+    v3_pg_block(; demosite = false) do
+        root = v3_pg_home()
+        c, _ = sx_v3_superclient()
+        entry(slug) = add_child!(root, AP.ApBlogEntryPage(; title = "Entry", slug = slug, body = "<p>body</p>", date = Date(2020, 1, 1), live = false))
+        blog = Dict("type" => "demosite.BlogEntryPage")
+        # test_create_page_with_tags
+        r = v3_pg_create(c, Dict("meta" => Dict("parent_id" => root.id, "type" => "demosite.BlogEntryPage"), "title" => "Tagged", "slug" => "tagged",
+                                 "body" => "<p>body</p>", "date" => "2020-01-01", "tags" => ["Shakespeare, William", "Poetry", "Sonnets and odes"]))
+        r.status == 201 || println(text(r))
+        @test r.status == 201
+        page = get(objects(AP.ApBlogEntryPage); slug = "tagged")
+        @test tag_names(page) == ["Poetry", "Shakespeare, William", "Sonnets and odes"]
+        @test sort(sx_v3_json(r)["tags"]) == ["Poetry", "Shakespeare, William", "Sonnets and odes"]
+        # test_create_page_with_tag_containing_double_quote (as the admin's edit string, which has no escape for one: split)
+        r = v3_pg_create(c, Dict("meta" => Dict("parent_id" => root.id, "type" => "demosite.BlogEntryPage"), "title" => "Tagged", "slug" => "tagged-2",
+                                 "body" => "<p>body</p>", "date" => "2020-01-01", "tags" => ["O\"Brien"]))
+        @test r.status == 201
+        @test tag_names(get(objects(AP.ApBlogEntryPage); slug = "tagged-2")) == ["Brien", "O"]
+        # test_update_page_tags_replaces_them
+        page = entry("entry")
+        add_tags!(page, "Old")
+        r = v3_pg_patch(c, page.id, Dict("meta" => blog, "tags" => ["Shakespeare, William", "Poetry"]))
+        r.status == 200 || println(text(r))
+        @test r.status == 200
+        @test tag_names(get(objects(AP.ApBlogEntryPage); id = page.id)) == ["Poetry", "Shakespeare, William"]
+        # test_update_page_tags_omitted_is_untouched
+        page = entry("entry-2")
+        add_tags!(page, "Kept")
+        r = v3_pg_patch(c, page.id, Dict("meta" => blog, "title" => "Entry renamed"))
+        @test r.status == 200
+        @test tag_names(get(objects(AP.ApBlogEntryPage); id = page.id)) == ["Kept"]
+        # test_update_page_tags_empty_list_clears_them
+        page = entry("entry-3")
+        add_tags!(page, "Old")
+        r = v3_pg_patch(c, page.id, Dict("meta" => blog, "tags" => []))
+        @test r.status == 200
+        @test tag_names(get(objects(AP.ApBlogEntryPage); id = page.id)) == String[]
+        # (null: none too; not a list: a 422)
+        add_tags!(page, "Again")
+        @test v3_pg_patch(c, page.id, Dict("meta" => blog, "tags" => nothing)).status == 200
+        @test tag_names(get(objects(AP.ApBlogEntryPage); id = page.id)) == String[]
+        sx_v3_problem(v3_pg_patch(c, page.id, Dict("meta" => blog, "tags" => "Poetry")); status = 422)
+    end
+end
+
 @testset "TestV3PageUpdate: nested child relations" begin
     v3_pg_block(; demosite = false) do
         c, _ = sx_v3_superclient()

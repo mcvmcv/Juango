@@ -431,6 +431,11 @@ end
 
 "Validate a page form (with deferred validation for a draft's)."
 page_form_valid(form) = with_deferred_validation(() -> Juango.is_valid(form), is_deferred_form(form))
+"""
+After `save!(form; commit = false)` and `add_child!`: the new page's standard many-to-many fields and plain
+TaggableManagers' tags (a ClusterTaggableManager's are written with the page). Django's `save_m2m`.
+"""
+page_form_save_m2m!(form) = (form isa ClusterForm && form.m2m_pending && Juango.save_m2m!(form); nothing)
 
 """
     page_form_clean(T, form)

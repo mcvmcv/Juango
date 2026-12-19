@@ -309,6 +309,7 @@ function pv3_create(req)
         p = save!(form; commit = false)
         if publish
             p = add_child!(parent, p)
+            page_form_save_m2m!(form)
             set_default_privacy_setting!(p, req)
             rev = save_revision!(p; user = req.user, log_action = true)
             publish!(rev; user = req.user)
@@ -317,6 +318,7 @@ function pv3_create(req)
             p = Base.ScopedValues.with(PAGE_SAVE_CLEAN => false) do
                 add_child!(parent, p)
             end
+            page_form_save_m2m!(form)
             set_default_privacy_setting!(p, req)
             save_revision!(p; user = req.user, log_action = true, clean = false)
         end

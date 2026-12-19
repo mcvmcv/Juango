@@ -292,6 +292,7 @@ function create_view(req::Request; app, model, parent_page_id)
             if submit
                 page.live = false
                 page = add_child!(parent, page)
+                page_form_save_m2m!(form)
                 set_default_privacy_setting!(page, req)
                 save_revision!(page; user = req.user, log_action = true)
                 start_workflow!(get_workflow(page), page, req.user)
@@ -304,6 +305,7 @@ function create_view(req::Request; app, model, parent_page_id)
             end
             if action == "publish"
                 page = add_child!(parent, page)
+                page_form_save_m2m!(form)
                 save_comment_subscription!(form, page, req.user)    # (admin/comments.jl)
                 set_default_privacy_setting!(page, req)            # (privacy.jl)
                 rev = save_revision!(page; user = req.user, log_action = true)
@@ -326,6 +328,7 @@ function create_view(req::Request; app, model, parent_page_id)
             page = Base.ScopedValues.with(PAGE_SAVE_CLEAN => false) do
                 add_child!(parent, page)
             end
+            page_form_save_m2m!(form)
             set_default_privacy_setting!(page, req)
             save_comment_subscription!(form, page, req.user)
             rev = save_revision!(page; user = req.user, log_action = true, clean = false)

@@ -46,6 +46,8 @@ function sv3_api_panels(@nospecialize(T), handler, user, writable; only = nothin
         elseif !(s in hidden)
             f = Juango.findfield(modelmeta(T), s)
             f === nothing && (f = Juango.findfield(modelmeta(Juango.concrete_model(T)), s))
+            # (a TaggableManager: its tag field, as the editor's)
+            f === nothing && (f = Juango.find_generic(taggable_managers(T), s))
             (f !== nothing && f.editable && !f.primary_key) && push!(out, FieldPanel(s))
         end
     end
@@ -106,6 +108,7 @@ function sv3_build_form_data(@nospecialize(T), panels, payload, instance, warnin
     for p in field_panels(panels)
         f = Juango.findfield(modelmeta(T), p.field_name)
         f === nothing && (f = Juango.findfield(modelmeta(Juango.concrete_model(T)), p.field_name))
+        f === nothing && (f = Juango.find_generic(taggable_managers(T), p.field_name))      # (a TaggableManager's tags)
         f === nothing && continue
         v, given = sv3_payload_value(payload, f)
         given || continue
@@ -191,7 +194,13 @@ One field's value in the form data (Wagtail's `_set_field_value`): rich text con
 as it is by its widget); a foreign key's key; a many-to-many's keys; a boolean as the checkbox sends it.
 """
 function sv3_set_value!(data, f::Juango.Field, key::AbstractString, v, warnings)
-    if sv3_is_rich_text(f)
+    if is_taggable_manager(f)
+        # (a list of tag names, as the edit string the editor's tag widget shows: taggit's edit_string_for_tags, which the
+        # field's parse_tags reads back; it has no escape for double quotes, so a name with one is split, as in the admin)
+        v === nothing && (v = Any[])
+        v isa AbstractVector || sv3_invalid("list_type", (key,), "Input should be a valid list")
+        data[key] = Juango.edit_string_for_tags(String[string(x) for x in v])
+    elseif sv3_is_rich_text(f)
         features = sv3_rich_text_features(f)
         html = ""
         if v !== nothing

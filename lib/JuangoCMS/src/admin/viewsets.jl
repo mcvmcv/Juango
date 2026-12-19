@@ -262,7 +262,7 @@ function save_viewset_form!(form; commit::Bool = true)
     obj = save!(form; commit = false)
     if commit
         save!(obj)
-        form isa Juango.Form && Juango.save_m2m!(form)
+        (form isa Juango.Form || form isa ClusterForm) && Juango.save_m2m!(form)
     end
     obj
 end
@@ -737,7 +737,7 @@ function save_viewset_object!(vs::ModelViewSet, req, form, live_obj; publish::Bo
         o = save_viewset_form!(form; commit = false)
         draft && live_obj === nothing && (o.live = false)
         save!(o)
-        form isa Juango.Form && Juango.save_m2m!(form)
+        (form isa Juango.Form || form isa ClusterForm) && Juango.save_m2m!(form)     # (a plain TaggableManager's tags too)
         o
     end
     rev = nothing
