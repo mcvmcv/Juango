@@ -580,7 +580,7 @@ function vp8le_group_bits(h::Matrix{Int}, a::Int, h2::Matrix{Int}, b::Int, ng::I
             c == 0 && continue
             t += c; s += c * log2(c); used += 1
         end
-        total += used <= 1 ? 2.0 * used : t * log2(t) - s + 3.0 * used + 10
+        total += used <= 1 ? 2.0 * used : t * log2(t) - s + 5.0 * used + 10
     end
     total
 end
@@ -1264,11 +1264,21 @@ becomes what the decoder will see, for the pixels predicted from it.
     end
 end
 
+# a tile's pixels saved to `saved` (or with `back`, put back from it)
+function vp8le_tile_copy!(saved::Vector{UInt32}, px::Vector{UInt32}, W::Int, x0::Int, x1::Int, y0::Int, y1::Int, back::Bool)
+    k = 0
+    @inbounds for y in y0:y1, x in x0:x1
+        k += 1
+        back ? (px[y*W+x+1] = saved[k]) : (saved[k] = px[y*W+x+1])
+    end
+end
+
 """
 The predictor transform: for each tile of 2^bits pixels, the mode (0-13) whose residuals cost least against the residual
 histograms so far. Unless `exact`, fully transparent pixels' colour residuals are 0 (their colour becomes the
 prediction's); with `maxq > 1`, near-lossless (libwebp's, its residuals rounded where the image isn't smooth; `sub_green`:
-the pixels have had green subtracted). -> (residuals, the modes' sub-image)
+the pixels have had green subtracted). Either way the residuals a mode is judged by are libwebp's: each pixel of the tile
+predicted from the tile's pixels before it as the decoder will see them. -> (residuals, the modes' sub-image)
 """
 function vp8le_predictor(px::Vector{UInt32}, W::Int, H::Int, bits::Int; exact::Bool = true, maxq::Int = 1, sub_green::Bool = false,
                          single::Bool = false)
@@ -1278,11 +1288,13 @@ function vp8le_predictor(px::Vector{UInt32}, W::Int, H::Int, bits::Int; exact::B
     only = -1
     if single                                                # (one mode for the whole image: the one whose residuals cost least)
         h = zeros(Int, 256, 4); bestc = Inf
+        q = copy(px)
         for m in 0:13
             fill!(h, 0)
+            copyto!(q, px)
             @inbounds for y in 0:(H - 1), x in 0:(W - 1)
                 i = y * W + x + 1
-                r = vp8le_residual!(px, i, x, y, W, H, m, exact, maxq, md, sub_green, false)
+                r = vp8le_residual!(q, i, x, y, W, H, m, exact, maxq, md, sub_green, true)
                 h[(r & 0xff) + 1, 1] += 1; h[((r >> 8) & 0xff) + 1, 2] += 1; h[((r >> 16) & 0xff) + 1, 3] += 1; h[(r >> 24) + 1, 4] += 1
             end
             c = sum(vp8le_bits(view(h, :, k)) for k in 1:4)
@@ -1296,9 +1308,13 @@ function vp8le_predictor(px::Vector{UInt32}, W::Int, H::Int, bits::Int; exact::B
     top = log2(W * H + 256)
     cost = fill(top, 256, 4)
     prev_mode = 11
+    # (lossy, a mode's residuals as libwebp's search takes them: the tile's pixels as the decoder will see them, each
+    # predicted from those before it in the tile, but from the pixels around the tile as they are; then put back)
+    saved = lossy ? Vector{UInt32}(undef, 1 << 2bits) : UInt32[]
     @inbounds for ty in 0:(th - 1), tx in 0:(tw - 1)
         x0 = tx << bits; x1 = min(W, x0 + (1 << bits)) - 1
         y0 = ty << bits; y1 = min(H, y0 + (1 << bits)) - 1
+        lossy && vp8le_tile_copy!(saved, px, W, x0, x1, y0, y1, false)
         best_mode = prev_mode; best = Inf
         for m in (prev_mode, 0:13...)
             (m == prev_mode && best < Inf) && continue
@@ -1307,22 +1323,24 @@ function vp8le_predictor(px::Vector{UInt32}, W::Int, H::Int, bits::Int; exact::B
             for y in y0:y1
                 for x in x0:x1
                     i = y * W + x + 1
-                    r = lossy ? vp8le_residual!(px, i, x, y, W, H, m, exact, maxq, md, sub_green, false) :
+                    r = lossy ? vp8le_residual!(px, i, x, y, W, H, m, exact, maxq, md, sub_green, true) :
                                 argb_sub(px[i], vp8le_prediction(px, i, x, y, W, m))
                     c += cost[(r & 0xff) + 1, 1] + cost[((r >> 8) & 0xff) + 1, 2] + cost[((r >> 16) & 0xff) + 1, 3] + cost[(r >> 24) + 1, 4]
                 end
                 c >= best && break
             end
+            lossy && vp8le_tile_copy!(saved, px, W, x0, x1, y0, y1, true)
             c < best && (best = c; best_mode = m)
         end
         for y in y0:y1, x in x0:x1
             i = y * W + x + 1
-            r = lossy ? vp8le_residual!(px, i, x, y, W, H, best_mode, exact, maxq, md, sub_green, false) :
+            r = lossy ? vp8le_residual!(px, i, x, y, W, H, best_mode, exact, maxq, md, sub_green, true) :
                         argb_sub(px[i], vp8le_prediction(px, i, x, y, W, best_mode))
             res[i] = r
             vp8le_count!(hist, cost, r & 0xff, 1, top); vp8le_count!(hist, cost, (r >> 8) & 0xff, 2, top)
             vp8le_count!(hist, cost, (r >> 16) & 0xff, 3, top); vp8le_count!(hist, cost, r >> 24, 4, top)
         end
+        lossy && vp8le_tile_copy!(saved, px, W, x0, x1, y0, y1, true)
         modes[ty*tw+tx+1] = 0xff000000 | (UInt32(best_mode) << 8)
         prev_mode = best_mode
     end
