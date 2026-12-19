@@ -15,6 +15,9 @@
                ROOT_URLCONF = vcat(old_urls, [path("flatpage_root/", flatpage_urls()),
                                               path("dfp_sitemap/", include_urls(sitemap_urls(Dict("flatpages" => flatpage_sitemap()))))]))
     migrate(verbose = false)
+    for a in ("sites", "flatpages")
+        @test isempty(Juango.makemigrations(app = a, dry_run = true, verbose = false))     # (the migrations match the models, #469)
+    end
     user = create_user("dfpuser"; password = "dfp-password-1")
     dfp_page(; kw...) = (p = create(FlatPage; kw...); add!(p.sites, get(Site; id = settings.SITE_ID)); p)
     try

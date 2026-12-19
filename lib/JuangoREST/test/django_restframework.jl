@@ -358,6 +358,7 @@ end
     configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juangorest.authtoken"]))
     try
         migrate(verbose = false)
+        @test isempty(Juango.makemigrations(app = "authtoken", dry_run = true, verbose = false))     # (the migrations match the models, Juango #469)
         u = create_user("drf_tok"; password = "tok-pass-1")
         S = ModelSerializer(DrfPlate; fields = [:id, :name])
         api = API(title = "Tokens"; auth = token_auth)

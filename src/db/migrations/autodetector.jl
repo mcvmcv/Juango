@@ -207,8 +207,9 @@ end
 """
 The AddField for a new column (Django's `_generate_added_field`): the column's own default is kept when it is
 nullable, has a default or db_default, is generated, is a blank text column (`""` fills the rows) or `auto_now`
-(the current time does); otherwise the questioner is asked for a one-off default (`auto_now_add`: its own
-question), and an anonymous function default is called once for one.
+(the current time does: the column's `auto_now`, #469); otherwise the questioner is asked for a one-off default
+(`auto_now_add`: its own question; with none, the current time fills the rows, as for `auto_now`), and an anonymous
+function default is called once for one.
 """
 function added_field_op(q, table, model, c::Column)
     f = column_field(table, c.name)
@@ -217,10 +218,7 @@ function added_field_op(q, table, model, c::Column)
     keep = c.null || c.default !== nothing || c.db_default !== nothing || c.generated !== nothing ||
            c.blank || (f !== nothing && f.auto_now)
     col, preserve = c, true
-    if f !== nothing && (f.auto_now || f.auto_now_add && keep) && c.default === nothing && c.db_default === nothing
-        # (the current time, as Django's effective_default for auto_now, and for a nullable auto_now_add)
-        col, preserve = Juango.with_column(c; default = auto_now_callable(c.kind)), false
-    elseif !keep && f !== nothing && Juango.is_callable_default(f.default)
+    if !keep && f !== nothing && Juango.is_callable_default(f.default)
         # (an anonymous function default stays out of the state; called once now for the rows there)
         col, preserve = Juango.with_column(c; default = f.default()), false
     elseif !keep
@@ -230,8 +228,6 @@ function added_field_op(q, table, model, c::Column)
     col.unique && Juango.is_callable_default(col.default) && ask_unique_callable_default_addition(q, fname, mname)
     AddField(table, col; preserve_default = preserve)
 end
-"What fills the rows of an `auto_now` column when it is added: the current time, as the field's own (Django's effective_default)."
-auto_now_callable(kind) = kind === :date ? Juango.auto_now_date : kind === :time ? Juango.auto_now_time : Juango.timezone_now
 
 """
 The AlterField for a changed column (Django's `generate_altered_fields`): a column made NOT NULL without a default
@@ -308,7 +304,7 @@ function diff_states(from::SchemaState, to::SchemaState, app; questioner = ask, 
     for t in copy(added)
         for r in removed
             # the same column definitions, names aside (a renamed column is asked about later), as Django's
-            defs(tb) = sort([repr(Juango.with_column(c; name = "", blank = false)) for c in tb.columns])
+            defs(tb) = sort([repr(Juango.with_column(c; name = "", blank = false, auto_now = false)) for c in tb.columns])
             same = defs(old[r]) == defs(new[t]) && old[r].parent == new[t].parent && old[r].pk == new[t].pk
             if same && questioner("Was the table $(r) renamed to $(t) (model $(new[t].model))?")
                 op = RenameModel(r, t; model = new[t].model)

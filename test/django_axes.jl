@@ -11,6 +11,16 @@
                ROOT_URLCONF = [path("login/", Juango.LoginView(); name = "login"), path("admin/", Admin.urls())])
     try
         migrate(verbose = false)
+        @test isempty(Juango.makemigrations(app = "axes", dry_run = true, verbose = false))     # (the migrations match the models, #469)
+        # (#469) 0002 changes only the state (the columns' SQL is the same): back to 0001 and forwards again, rows kept
+        a0 = create(AccessAttempt; user_agent = "ua", ip_address = "10.1.2.3", username = "axe_m", http_accept = "*/*", path_info = "/",
+                    get_data = "", post_data = "a=1", failures_since_start = 1)
+        @test Juango.sqlmigrate("axes", "0002_model_state") == ""
+        migrate(app = "axes", target = "0001_initial", verbose = false)
+        migrate(app = "axes", verbose = false)
+        a1 = get(AccessAttempt; id = a0.id)
+        @test a1.ip_address == "10.1.2.3" && a1.post_data == "a=1" && a1.get_data == ""
+        delete!(a1)
         create_user("axe_al"; password = "right-pass-1")
         create_user("axe_bo"; password = "right-pass-2")
         login_post(c, user, pw; kw...) = post(c, "/login/", Dict("username" => user, "password" => pw); kw...)

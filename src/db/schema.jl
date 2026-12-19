@@ -81,15 +81,20 @@ end
 
 """
     Column(name, kind; null=false, default=nothing, db_default=nothing, unique=false, index=false,
-           max_length=nothing, references=nothing, blank=false)
+           max_length=nothing, references=nothing, blank=false, auto_now=false)
 
 One column in a migration snapshot. `kind` is `:string :int :float :bool :datetime :date :fk`.
 `references` is the table a foreign key points at. `default` is the field's own default (Julia-side,
 as Django's: it only fills existing rows when the column is added or made NOT NULL); `db_default`
 is the column's DEFAULT in the database. (A `default` that is SQL or an expression, as migration
-files written before #455 have for a `db_default`, is taken as the `db_default`.) `blank` is the field's, kept only
-for a NOT NULL text or binary column (Django's `effective_default`: such a column added or made NOT NULL without a
-default fills its rows with `""`); like `choices` it isn't compared, so a change of it alone makes no migration (#465).
+files written before #455 have for a `db_default`, is taken as the `db_default`.)
+
+`blank` and `auto_now` are the field's, kept only where they decide what fills the rows of a column added or made NOT
+NULL without a default (Django's `effective_default`): `blank` for a NOT NULL text or binary column (`""`, #465),
+`auto_now` for a date, datetime or time field with `auto_now` or `auto_now_add` (the current time, #469). They are
+compared, so a change of either makes an AlterField that changes nothing in the database, as Django's. (The field's
+other attributes that never reach the database, `verbose_name`, `help_text`, `choices`, `validators`..., aren't in
+the state: Juango's migrations hold the schema and what fills the rows, #469.)
 """
 struct Column
     name::String
@@ -111,11 +116,12 @@ struct Column
     db_on_delete::Union{Nothing,Symbol} # the foreign key's ON DELETE: :CASCADE, :SET_NULL or :SET_DEFAULT (on_delete = :DB_CASCADE..., #228)
     db_default::Any                     # the column's DEFAULT (a value, SQLDefault or DefaultExpr); `default` never is one (#455)
     blank::Bool                         # a NOT NULL text/binary column's field is blank = true: "" fills its rows (#465)
+    auto_now::Bool                      # a date/datetime/time field with auto_now or auto_now_add: the current time fills its rows (#469)
 end
 Column(name, kind::Symbol; null = false, default = nothing, db_default = nothing, unique = false, index = false,
        max_length = nothing, references = nothing, of = nothing, generated = nothing, comment = nothing,
        max_digits = nothing, decimal_places = nothing, collation = nothing, ref_column = nothing, db_type = nothing, db_on_delete = nothing,
-       blank = false) =
+       blank = false, auto_now = false) =
     (default isa Union{SQLDefault,DefaultExpr} && db_default === nothing && ((default, db_default) = (nothing, default));
     Column(string(name), kind, null, default, unique, index && !unique, max_length,
            references === nothing ? nothing : string(references), of === nothing ? nothing : Symbol(of),
@@ -125,7 +131,8 @@ Column(name, kind::Symbol; null = false, default = nothing, db_default = nothing
            ref_column === nothing || ref_column == "id" ? nothing : string(ref_column),
            db_type === nothing || db_type isa Dict{String,String} ? db_type : db_type isa AbstractString ? String(db_type) :
                                                  Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in db_type),
-           db_on_delete === nothing ? nothing : Symbol(db_on_delete), db_default, Bool(blank) && !null && kind in EMPTY_STRING_KINDS))
+           db_on_delete === nothing ? nothing : Symbol(db_on_delete), db_default, Bool(blank) && !null && kind in EMPTY_STRING_KINDS,
+           Bool(auto_now) && kind in AUTO_NOW_KINDS))
 
 # --- callable defaults in migration state (#460) ---------------------------------------------------
 # A field's `default` that is a named function (`default = uuid4`) or type (`default = Dict`) is kept in the
@@ -235,17 +242,38 @@ check_collation(c) = (s = string(c); occursin(r"^[A-Za-z0-9_.@-]+$", s) || throw
 
 "The column kinds whose blank NOT NULL columns are filled with `\"\"` (`b\"\"`) when added or made NOT NULL (Django's `empty_strings_allowed`)."
 const EMPTY_STRING_KINDS = (:string, :citext, :binary)
-# (`blank` isn't compared, as `choices` and `help_text` aren't: it never changes the database, #465)
-Base.:(==)(a::Column, b::Column) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(Column) if f !== :blank)
+"The column kinds whose `auto_now` / `auto_now_add` fields fill the rows with the current time when added (Django's `effective_default`)."
+const AUTO_NOW_KINDS = (:date, :datetime, :time)
+Base.:(==)(a::Column, b::Column) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(Column))
 Base.hash(c::Column, h::UInt) = hash(c.name, hash(c.kind, h))
-"Same definition apart from the name (used to detect renames)."
-same_definition(a::Column, b::Column) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(Column) if f !== :name && f !== :blank)
+"""
+Same definition apart from the name (used to detect renames; `blank` and `auto_now`, which never change the
+database, aren't compared either, #465).
+"""
+same_definition(a::Column, b::Column) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(Column) if !(f in (:name, :blank, :auto_now)))
+"""
+Whether the database column is the same, apart from the comment: only the state's `default`, `blank` or `auto_now`
+differ, which fill the rows of a column being added and never reach the database (#455, #469).
+"""
+same_column_sql(a::Column, b::Column) = with_column(a; comment = b.comment, default = b.default, blank = b.blank, auto_now = b.auto_now) == b
+"""
+Whether the database sees no change from column `a` to `b` apart from the comment (`same_column_sql`), or because
+both make the same definition, indexes and foreign key: a kind or `max_length` the backend makes the same column type
+of (`:text` and `:string` are both TEXT; an IP address column's `max_length`), #469.
+"""
+function same_column_ddl(d::DatabaseBackend, a::Column, b::Column)
+    same_column_sql(a, b) && return true
+    nc(c) = with_column(c; comment = b.comment)
+    column_sql(d, nc(a); inline_fk = true) == column_sql(d, nc(b); inline_fk = true) && (a.unique, a.index) == (b.unique, b.index) &&
+        a.references == b.references && a.db_on_delete == b.db_on_delete && isequal(a.generated, b.generated)
+end
 "A copy of `c` with some attributes changed: `with_column(c; name=\"new\")`."
 function with_column(c::Column; name = c.name, kw...)
     attrs = merge((null = c.null, default = c.default, db_default = c.db_default, unique = c.unique, index = c.index,
                    max_length = c.max_length, references = c.references, of = c.of, generated = c.generated,
                    comment = c.comment, max_digits = c.max_digits, decimal_places = c.decimal_places,
-                   collation = c.collation, ref_column = c.ref_column, db_type = c.db_type, db_on_delete = c.db_on_delete, blank = c.blank), NamedTuple(kw))
+                   collation = c.collation, ref_column = c.ref_column, db_type = c.db_type, db_on_delete = c.db_on_delete, blank = c.blank,
+                   auto_now = c.auto_now), NamedTuple(kw))
     Column(name, c.kind; attrs...)
 end
 
@@ -516,13 +544,15 @@ function column_state_base(f::Field)
         return Column(column(f), k === :intauto ? :int : k === :bigauto ? :bigint : k; null = f.null, default = d, db_default = dd, unique = f.unique,
                       index = f.db_index, max_length = k in (:string, :citext, :binary) ? vf.max_length : nothing, references = ref,
                       comment = f.db_comment, max_digits = vf.max_digits, decimal_places = vf.decimal_places,
-                      collation = something(f.db_collation, vf.db_collation, Some(nothing)), ref_column = column(tf), blank = f.blank)
+                      collation = something(f.db_collation, vf.db_collation, Some(nothing)), ref_column = column(tf), blank = f.blank,
+                      auto_now = f.auto_now || f.auto_now_add)
     end
     Column(column(f), schema_kind(f.kind); null = f.null, default = d, db_default = dd, unique = f.unique,
            index = f.db_index, max_length = schema_kind(f.kind) in (:string, :citext, :binary) || (f.kind === :array && f.related === :string) ? f.max_length : nothing,
            references = ref, of = of, generated = gen, comment = f.db_comment,
            max_digits = f.kind === :decimal ? f.max_digits : nothing, decimal_places = f.kind === :decimal ? f.decimal_places : nothing,
-           collation = f.db_collation, db_type = field_hook(f, :db_type), blank = f.blank && gen === nothing)
+           collation = f.db_collation, db_type = field_hook(f, :db_type), blank = f.blank && gen === nothing,
+           auto_now = (f.auto_now || f.auto_now_add) && gen === nothing)
 end
 
 state_kind_value(f::Field, v) = v === nothing || is_callable_default(v) ? v :
@@ -673,19 +703,21 @@ end
 """
 The value existing rows get when the column is added, and the value a column made NOT NULL gives its NULLs
 (Django's `effective_default`): its `db_default`, else its `default` (a callable is called, once), else `""` (`b""`)
-for a blank NOT NULL text or binary column, else `nothing`. With nothing, a NOT NULL column is added (or made NOT
-NULL) without a value for the rows there, and the database refuses it when there are any, as Django's: no zero
-values (#460, #465). (`makemigrations` asks for a one-off default instead, as Django's.)
+for a blank NOT NULL text or binary column, else the current time for an `auto_now` or `auto_now_add` one (#469),
+else `nothing`. With nothing, a NOT NULL column is added (or made NOT NULL) without a value for the rows there, and
+the database refuses it when there are any, as Django's: no zero values (#460, #465). (`makemigrations` asks for a
+one-off default instead, as Django's.)
 """
 function effective_default(c::Column)
     c.db_default !== nothing && return c.db_default
     c.default !== nothing && return is_callable_default(c.default) ? c.default() : c.default
-    c.blank && !c.null ? (c.kind === :binary ? UInt8[] : "") : nothing
+    c.blank && !c.null && return c.kind === :binary ? UInt8[] : ""
+    c.auto_now ? (c.kind === :date ? auto_now_date() : c.kind === :time ? auto_now_time() : timezone_now()) : nothing
 end
 "The value existing rows get when the column is added: its `effective_default`."
 backfill_value(c::Column) = effective_default(c)
 "Whether `backfill_value(c)` has a value (without calling a callable default)."
-has_backfill(c::Column) = c.db_default !== nothing || c.default !== nothing || (c.blank && !c.null)
+has_backfill(c::Column) = c.db_default !== nothing || c.default !== nothing || (c.blank && !c.null) || c.auto_now
 """
 What fills the rows of a column `sync_models!` adds: its `backfill_value`, else, for a NOT NULL column, the type's
 zero value (`sync_models!` has no migration and nobody to ask: it fills what it can, as it always has).
@@ -969,7 +1001,7 @@ function add_column_sql(b::DatabaseBackend, t::Table, c::Column, deferred::Vecto
     # SQLite: ADD COLUMN can't be STORED, nor have a non-constant default on a table with rows (#340), nor drop the
     # temporary default that fills the rows (as Django's, which makes the table again for a NOT NULL or defaulted column)
     if !can_alter_table(b) && ((c.generated !== nothing && c.generated.persisted) || c.db_default isa Union{SQLDefault,DefaultExpr} ||
-                               c.generated === nothing && c.db_default === nothing && (!c.null || c.default !== nothing))
+                               c.generated === nothing && c.db_default === nothing && (!c.null || has_backfill(c)))
         old = copy(t); filter!(x -> x.name != c.name, old.columns)
         new = copy(t); new.columns = [x.name == c.name ? c : x for x in new.columns]    # (c: with a one-off default, #460)
         return remake_table_sql(b, old, new)
@@ -1008,8 +1040,9 @@ end
 
 function alter_column_sql(b::DatabaseBackend, old::Table, new::Table, name, deferred::Vector{String})
     c0, c1 = getcolumn(old, name), getcolumn(new, name)
-    # only the comment, or the field's `default` (Julia-side: nothing in the database, #455)
-    with_column(c0; comment = c1.comment, default = c1.default) == c1 &&
+    # only the comment, or the field's `default`, `blank` or `auto_now` (Julia-side: nothing in the database, #455, #469),
+    # or the same column as SQL
+    same_column_ddl(b, c0, c1) &&
         return c0.comment == c1.comment ? String[] : column_comment_sql(b, new.name, name, c1.comment)
     can_alter_table(b) || return remake_table_sql(b, old, new)
     t, col = quote_name(b, new.name), quote_name(b, name)

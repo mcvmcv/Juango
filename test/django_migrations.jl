@@ -985,9 +985,12 @@ end
         @test q.asked == [(:ask_auto_now_add_addition, "created", "q460entry")]
         byname = Dict(op.column.name => op for op in ops)
         @test byname["bio"].preserve_default && byname["bio"].column.default === nothing
-        @test !byname["born"].preserve_default && byname["born"].column.default === Juango.auto_now_date
-        @test !byname["seen"].preserve_default && byname["seen"].column.default === Juango.timezone_now
-        @test byname["created"].preserve_default && byname["created"].column.default === nothing
+        # (auto_now and auto_now_add are in the state: the current time fills the rows, Django's effective_default, #469)
+        @test byname["born"].preserve_default && byname["born"].column.default === nothing && byname["born"].column.auto_now
+        @test byname["seen"].preserve_default && byname["seen"].column.default === nothing && byname["seen"].column.auto_now
+        @test byname["created"].preserve_default && byname["created"].column.default === nothing && byname["created"].column.auto_now
+        @test Juango.effective_default(byname["born"].column) == Juango.auto_now_date()
+        @test abs(Juango.effective_default(byname["seen"].column) - Juango.timezone_now()) < Dates.Second(5)
         # (an anonymous function default stays out of the state; called once for a one-off default)
         @test !byname["code"].preserve_default && byname["code"].column.default == "x"
         @test Juango.getcolumn(to["q460_entry"], "code").default === nothing
@@ -1394,7 +1397,7 @@ end
                        "because the database needs something to populate existing rows.\n\n 1) Provide a one-off default now which will be set on " *
                        "all existing rows\n 2) Quit and manually define a default value in the model.", out)
         @test occursin("[default: Juango.timezone_now] >>> ", out)
-        @test occursin("AddField(\"q460_author\", Column(\"created\", :datetime; default = Juango.timezone_now); preserve_default = false)", read(only(r), String))
+        @test occursin("AddField(\"q460_author\", Column(\"created\", :datetime; default = Juango.timezone_now, auto_now = true); preserve_default = false)", read(only(r), String))
         clean!()
 
         # test_makemigrations_interactive_unique_callable_default_addition, test_makemigrations_non_interactive_unique_callable_default_addition
@@ -1738,10 +1741,27 @@ end
         @test dm_cols("sc_cdflt")["alias"].null
         st = dm_run!(st, DM.AlterField("sc_cdflt", Juango.Column("nick", :string; max_length = 20, blank = true)))
         @test Set(r[:nick] for r in rows("SELECT nick FROM sc_cdflt")) == Set([""]) && !dm_cols("sc_cdflt")["nick"].null
-        # (blank is the state's, for this; it isn't compared: a change of it alone is no migration, as choices)
+        # (blank is the state's, for this; #469: it is compared, as Django's, so a change of it alone is an AlterField,
+        # which changes nothing in the database)
         @test Juango.getcolumn(st["sc_cdflt"], "nick").blank
-        @test Juango.Column("c", :string; blank = true) == Juango.Column("c", :string)
+        @test Juango.Column("c", :string; blank = true) != Juango.Column("c", :string)
         @test !Juango.Column("c", :string; blank = true, null = true).blank && !Juango.Column("c", :int; blank = true).blank
+        nick0 = Juango.Column("nick", :string; max_length = 20)
+        to = DM.state_forwards!(DM.AlterField("sc_cdflt", nick0), Juango.copy_state(st), "testapp")
+        ops = DM.diff_states(st, to, st["sc_cdflt"].app; questioner = _ -> false)
+        @test length(ops) == 1 && only(ops) isa DM.AlterField && !only(ops).column.blank
+        @test isempty(DM.op_actions(DM.AlterField("sc_cdflt", nick0), Juango.backend(), st, to, String[]; back = false, app = "testapp"))
+        st = dm_run!(st, DM.AlterField("sc_cdflt", nick0))
+        @test !Juango.getcolumn(st["sc_cdflt"], "nick").blank
+        # (#469) auto_now / auto_now_add are in the state too: a hand-written AddField fills the rows with the current time
+        @test Juango.Column("d", :datetime; auto_now = true).auto_now && !Juango.Column("d", :int; auto_now = true).auto_now
+        st = dm_run!(st, DM.AddField("sc_cdflt", Juango.Column("stamp", :datetime; auto_now = true)),
+                     DM.AddField("sc_cdflt", Juango.Column("day", :date; auto_now = true)))
+        @test DM.op_code(DM.AddField("sc_cdflt", Juango.Column("stamp", :datetime; auto_now = true))) ==
+              "AddField(\"sc_cdflt\", Column(\"stamp\", :datetime; auto_now = true))"
+        @test all(r -> r[:stamp] !== nothing && r[:stamp] !== missing && r[:day] !== nothing && r[:day] !== missing, rows("SELECT stamp, day FROM sc_cdflt"))
+        @test Set(string(r[:day])[1:10] for r in rows("SELECT day FROM sc_cdflt")) == Set([string(Juango.auto_now_date())])
+        @test dm_coldefault("sc_cdflt", "stamp") === nothing && dm_coldefault("sc_cdflt", "day") === nothing
     finally
         drop("sc_cdflt")
     end

@@ -922,6 +922,18 @@ end
     end
 end
 
+@testset "#469: the default apps' migrations make their models' state; the state-only ones run no SQL" begin
+    # (the other built-in apps' test files check theirs: django_axes, django_flatpages, django_sites, django_guardian,
+    # django_otp, django_socialaccount, django_taggit, services (tasks); installing them here would leave their models
+    # in the admin for the files after this one)
+    for a in ("admin", "auth", "contenttypes", "sessions")
+        @test isempty(Juango.makemigrations(app = a, dry_run = true, verbose = false))
+    end
+    for (a, m) in [("admin", "0002"), ("auth", "0002"), ("sessions", "0002")]
+        @test Juango.sqlmigrate(a, m) == "" && Juango.sqlmigrate(a, m; backwards = true) == ""
+    end
+end
+
 @testset "decimal columns in migrations" begin
     dir = mktempdir()
     configure!(MIGRATION_MODULES = Dict("migdec" => dir))

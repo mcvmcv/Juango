@@ -26,6 +26,7 @@ end
                AUTHENTICATION_BACKENDS = Any[ModelBackend(), ObjectPermissionBackend()])
     try
         migrate(verbose = false)
+        @test isempty(Juango.makemigrations(app = "guardian", dry_run = true, verbose = false))     # (the migration matches the models, #469)
         joe, ann = create_user("grd_joe"), create_user("grd_ann")
         admins = create(Group; name = "grd_admins")
         add!(ann.groups, admins)

@@ -1053,6 +1053,7 @@ end
         configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.tasks"]),
                    TASKS = Dict("default" => Dict("backend" => :database, "queues" => ["default", "mail", "other"])))
         redirect_stdout(() -> migrate(verbose = false), devnull)
+        @test isempty(Juango.makemigrations(app = "tasks", dry_run = true, verbose = false))     # (the migrations match the models, #469)
         r1 = enqueue(add_numbers, 1, 2)
         r2 = enqueue(failing_task, "z")                                   # priority 5: runs first
         r3 = enqueue(add_numbers, 5, 5; run_after = Juango.timezone_now() + Hour(1))      # not yet

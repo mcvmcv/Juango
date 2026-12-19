@@ -39,6 +39,7 @@ Juango.manager(::Type{DsfCustomArticle}, ::Val{:on_site}) = CurrentSiteManager(D
     old_apps, old_mw, old_slash, old_urls = settings.INSTALLED_APPS, settings.MIDDLEWARE, settings.APPEND_SLASH, settings.ROOT_URLCONF
     configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.sites", "juango.redirects"]))
     redirect_stdout(() -> migrate(verbose = false), devnull)
+    @test isempty(Juango.makemigrations(app = "redirects", dry_run = true, verbose = false))     # (the migration matches the models, #469)
     reset() = (delete!(objects(Redirect)); delete!(objects(Site)); clear_site_cache!();
                save!(Site(; id = settings.SITE_ID, domain = "example.com", name = "example.com")))
     try
