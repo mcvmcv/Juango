@@ -48,6 +48,8 @@ PostgreSQL's pg_trgm indexes do this there): a pg_trgm trigram (`word_length` 0)
 similarity compares it (lowercased, its first 255 characters; `word_length` the word's own length). `flags` says
 which text it comes from: a trigram of the title as it is (1) or unaccented (2), of the body (4, 8), a word of either
 as it is (16) or unaccented (32). Kept with the entry (database.jl's `write_entry_terms!`), rebuilt by `update_index`. Not a foreign key: the rows go with their entry by hand.
+Only the kinds of terms the backends search by are kept (#454: the trigrams, or the words for Levenshtein, or none),
+and a marker row per kind (`entry` 0, the kind's name as its `term`, `word_length` -1) says the table holds it whole.
 """
 @model struct IndexEntryTerm
     entry = BigIntegerField()

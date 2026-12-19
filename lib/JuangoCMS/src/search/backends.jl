@@ -431,25 +431,37 @@ function facet(r::SearchResults, field_name)
     T === nothing && return ODict{Any,Int}()
     filterable_field(T, name) === nothing &&
         throw(FilterFieldError("Cannot facet search results with field \"$name\". Please add index.FilterField('$name') to $(nameof(T)).search_fields.", name))
-    qs = order_by(matching_queryset(r.backend, r.compiler))
     rel = search_relation(T, name)
     col = rel !== nothing && rel[1] === :grel ? name * "__tag" : name
-    rows = values(annotate(values(qs, col); count = Juango.Count("pk")), col, "count")
     counts = ODict{Any,Int}()
-    for row in order_by(rows, "-count")
-        counts[row[Symbol(col)]] = row[:count]
+    with_matching_queryset(r.backend, r.compiler) do mqs
+        qs = order_by(mqs)
+        rows = values(annotate(values(qs, col); count = Juango.Count("pk")), col, "count")
+        for row in order_by(rows, "-count")
+            counts[row[Symbol(col)]] = row[:count]
+        end
     end
     counts
 end
 
-"The objects of the queryset searched the search matches, unsliced, unordered by relevance (for `facet`)."
-matching_queryset(@nospecialize(b), c::SearchQueryCompiler) =
-    search_queryset(b, SearchQueryCompiler(c.autocomplete, c.queryset, c.query, c.fields, false), 0, nothing, nothing)
+"""
+    with_search_queryset(f, backend, compiler, start, stop, score_field)
+
+`f(qs)`, `qs` the queryset of a search's results (`search_queryset`), with what the query needs set up while it runs: the
+SQLite and MySQL backends put a Fuzzy search's ranks in a temporary table for it (database.jl's `with_fuzzy_ranks`).
+`qs` is only good inside `f`.
+"""
+with_search_queryset(f, @nospecialize(b), c::SearchQueryCompiler, start::Int, stop, score_field) =
+    f(search_queryset(b, c, start, stop, score_field))
+
+"`f(qs)`, `qs` the objects of the queryset searched the search matches, unsliced, unordered by relevance (for `facet`)."
+with_matching_queryset(f, @nospecialize(b), c::SearchQueryCompiler) =
+    with_search_queryset(f, b, SearchQueryCompiler(c.autocomplete, c.queryset, c.query, c.fields, false), 0, nothing, nothing)
 
 "The results' objects (a backend's method: `search_queryset` for the database backends)."
-do_search(@nospecialize(b), r::SearchResults) = collect(search_queryset(b, r.compiler, r.start, r.stop, r.score_field))
+do_search(@nospecialize(b), r::SearchResults) = with_search_queryset(collect, b, r.compiler, r.start, r.stop, r.score_field)
 "The results' number (a backend's method)."
-do_count(@nospecialize(b), r::SearchResults) = count(search_queryset(b, r.compiler, r.start, r.stop, nothing))
+do_count(@nospecialize(b), r::SearchResults) = with_search_queryset(count, b, r.compiler, r.start, r.stop, nothing)
 
 "The queryset's rows `start+1` to `stop` (Python's `qs[start:stop]`)."
 Base.@nospecializeinfer function slice_queryset(@nospecialize(qs::QuerySet), start::Int, stop)

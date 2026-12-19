@@ -13,7 +13,8 @@
 #     committed rows, and leave out stopwords and words shorter than innodb_ft_min_token_size (3).
 #   - `Fuzzy` on SQLite and MySQL: the same similarities (pg_trgm's word similarity, or the word Levenshtein one),
 #     the same settings, computed in Julia over the entries of the model's types that share enough trigrams or
-#     words with the query (the IndexEntryTerm side table; see fuzzy_entry_ranks and fuzzy_candidate_rows).
+#     words with the query (the IndexEntryTerm side table; see fuzzy_entry_ranks and fuzzy_candidate_rows), the
+#     matches' ranks given to the query in a temporary table (with_fuzzy_ranks).
 #
 # A search is a filter on the queryset searched (its key among the entries of its model and its multi-table children
 # that match), and its relevance an annotation the results are ordered by. `fields` narrows it to those fields: on
@@ -40,14 +41,31 @@ SQLiteSearchBackend() = SQLiteSearchBackend(Dict{String,Any}())
 PostgresSearchBackend() = PostgresSearchBackend(Dict{String,Any}())
 MySQLSearchBackend() = MySQLSearchBackend(Dict{String,Any}())
 
-"The update_index rebuilder of a database index: stale entries out first, every title_norm refreshed last."
+"""
+The update_index rebuilder of a database index: stale entries out first (and the fuzzy side table emptied: the entries
+indexed again get their terms as they go), every title_norm refreshed last, and the terms of the entries that weren't
+indexed again (an object `get_indexed_objects` leaves out) filled in from their text, which makes the side table whole.
+"""
 struct IndexRebuilder
     index::Any
 end
 rebuilder(b::IndexedSearchBackend, idx) = IndexRebuilder(idx)
 atomic_rebuild(b::IndexedSearchBackend) = get(b.params, "ATOMIC_REBUILD", false) === true
-start_rebuild!(r::IndexRebuilder) = (delete_stale_entries!(r.index.backend); r.index)
-finish_rebuild!(r::IndexRebuilder) = refresh_title_norms!(r.index.backend; full = true)
+function start_rebuild!(r::IndexRebuilder)
+    b = r.index.backend
+    if fuzzy_terms_ready(b)
+        # (MySQL deletes row by row: outside a transaction, TRUNCATE, which would commit one, empties it at once)
+        Juango.execute((b isa MySQLSearchBackend && !Juango.in_atomic() ? "TRUNCATE TABLE " : "DELETE FROM ") * Juango.qname(INDEX_TERM_TABLE))
+    end
+    delete_stale_entries!(b)
+    r.index
+end
+function finish_rebuild!(r::IndexRebuilder)
+    b = r.index.backend
+    refresh_title_norms!(b; full = true)
+    fuzzy_terms_ready(b) && rebuild_entry_terms!(fuzzy_kept_kinds(b); only_missing = true)
+    nothing
+end
 
 pg_config(b::PostgresSearchBackend) = get(b.params, "SEARCH_CONFIG", nothing)
 "`to_tsvector`'s / `to_tsquery`'s config argument (`'english', `), or none: the database's default."
@@ -178,7 +196,8 @@ function index_add_items!(b::IndexedSearchBackend, @nospecialize(T), objs)
     ct = Juango.get_for_model(T).id
     t = Juango.qname(INDEX_TABLE)
     ids = String[]
-    terms = fuzzy_terms_ready(b)
+    table = fuzzy_terms_ready(b)
+    kinds = table ? fuzzy_kept_kinds(b) : String[]
     upserts = Tuple{String,Vector{Any}}[]
     for obj in objs
         vals = index_values(obj)
@@ -201,17 +220,19 @@ function index_add_items!(b::IndexedSearchBackend, @nospecialize(T), objs)
         push!(upserts, ("INSERT INTO $t (content_type_id, object_id, title_norm, title, body, autocomplete) VALUES (?, ?, 1.0, $tsql, $bsql, $asql)" * conflict,
                         Any[ct, id, tps..., bps..., aps...]))
     end
-    if terms
-        # (the entries and their fuzzy terms together: the trigrams and words of the title and body as stored)
+    if !isempty(kinds)
+        # (the entries and their fuzzy terms together: the trigrams or words of the title and body as stored)
         Juango.atomic() do
             foreach(((sql, ps),) -> Juango.execute(sql, ps), upserts)
-            for part in Iterators.partition(ids, 500)
+            for part in Iterators.partition(ids, 1000)
                 write_entry_terms!(Juango.execute("SELECT id, content_type_id, title, body FROM $t WHERE content_type_id = ? AND object_id IN (" *
-                                                  join(fill("?", length(part)), ", ") * ")", Any[ct, part...]))
+                                                  join(fill("?", length(part)), ", ") * ")", Any[ct, part...]), kinds)
             end
         end
     else
         foreach(((sql, ps),) -> Juango.execute(sql, ps), upserts)
+        # (no backend keeps the side table's terms: they no longer follow the entries)
+        table && set_fuzzy_terms_complete!(String[])
     end
     refresh_title_norms!(b; ct = ct, ids = ids)
     nothing
@@ -247,7 +268,8 @@ function index_delete_item!(b::IndexedSearchBackend, @nospecialize(obj))
     nothing
 end
 function index_reset!(b::IndexedSearchBackend)
-    fuzzy_terms_ready(b) && Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE))")
+    # (no entries, no terms: the side table stays complete for the kinds it was)
+    fuzzy_terms_ready(b) && Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry <> 0")
     Juango.execute("DELETE FROM $(Juango.qname(INDEX_TABLE))")
     nothing
 end
@@ -280,7 +302,7 @@ function delete_stale_entries!(b::IndexedSearchBackend)
         end
     end
     # (and the terms of entries gone some other way: a content type's deleted with its entries)
-    terms && Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry NOT IN (SELECT id FROM $t)")
+    terms && Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry <> 0 AND entry NOT IN (SELECT id FROM $t)")
     nothing
 end
 
@@ -391,7 +413,8 @@ end
 
 const SEARCH_SCORE = :_search_score
 
-Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::SearchQueryCompiler, start::Int, stop, score_field)
+Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::SearchQueryCompiler, start::Int, stop, score_field;
+                                                 fuzzy_ranks::Union{Nothing,Int} = nothing)
     qs = c.queryset
     T = Juango.model_of(qs)
     q = c.query
@@ -412,15 +435,17 @@ Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::Sea
             qs = filter(qs, RawSQL("$key IN (SELECT ie.object_id FROM $t ie WHERE ie.content_type_id IN ($cts) AND ($raw) >= $(repr(fuzzy_threshold(b))))",
                                    raw_ps; output = :bool))
         else
-            # (SQLite, MySQL: the entries scored here, their keys and ranks put back into the query)
-            ranks = fuzzy_entry_ranks(b, q, cts)
-            if isempty(ranks)
+            # (SQLite, MySQL: the entries scored here, their keys and ranks put in a temporary table for the query, its
+            # search `fuzzy_ranks`: with_search_queryset's)
+            fuzzy_ranks === nothing &&
+                throw(ArgumentError("A Fuzzy search's queryset on $(nameof(typeof(b))) is made by with_search_queryset, which ranks the entries first."))
+            if fuzzy_ranks == 0
                 qs = Juango.none(qs)
             else
-                ids = collect(keys(ranks))
-                qs = filter(qs, RawSQL("$key IN (" * join(fill("?", length(ids)), ", ") * ")", Any[ids...]; output = :bool))
-                score_sql = "CASE $key" * repeat(" WHEN ? THEN ?", length(ids)) * " ELSE 0 END"
-                score_ps = Any[x for id in ids for x in (id, ranks[id])]
+                mt, rt = fuzzy_rank_tables(b)
+                qs = filter(qs, RawSQL("$key IN (SELECT object_id FROM $mt WHERE search = ?)", Any[fuzzy_ranks]; output = :bool))
+                score_sql = "(SELECT MAX(score) FROM $rt WHERE search = ? AND object_id = $key)"
+                score_ps = Any[fuzzy_ranks]
             end
             direct = true
         end
@@ -457,6 +482,69 @@ Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::Sea
         qs = default_search_order(qs)
     end
     slice_queryset(qs, start, stop)
+end
+
+# --- a Fuzzy search's ranks in the query, on SQLite and MySQL (#454) ----------------------------------------------
+#
+# (The ranks are computed here, so the query is given them: once as `CASE key WHEN ? THEN ? ...` and `key IN (...)`,
+# which with thousands of matches took more than a second, as each row went through the CASE, and two parameters a match
+# would pass the databases' limits. Now they go into a temporary table, under a number of the search's own, and the query
+# reads them from it by the key. MySQL can't read a temporary table twice in a query: the keys go in a second one.)
+
+const FUZZY_RANK_TABLE = "cmssearch_fuzzy_rank"
+const FUZZY_MATCH_TABLE = "cmssearch_fuzzy_match"
+const FUZZY_RANK_SEARCHES = Threads.Atomic{Int}(0)
+
+"The temporary tables a Fuzzy search's query reads (the matches' keys, their ranks): one on SQLite, two on MySQL."
+fuzzy_rank_tables(b::IndexedSearchBackend) = b isa MySQLSearchBackend ? (FUZZY_MATCH_TABLE, FUZZY_RANK_TABLE) : (FUZZY_RANK_TABLE, FUZZY_RANK_TABLE)
+
+function create_fuzzy_rank_tables!(b::IndexedSearchBackend)
+    if b isa MySQLSearchBackend
+        Juango.execute("CREATE TEMPORARY TABLE IF NOT EXISTS $FUZZY_RANK_TABLE (search BIGINT NOT NULL, object_id VARCHAR(255) NOT NULL, " *
+                       "score DOUBLE NOT NULL, INDEX (search, object_id))")
+        Juango.execute("CREATE TEMPORARY TABLE IF NOT EXISTS $FUZZY_MATCH_TABLE (search BIGINT NOT NULL, object_id VARCHAR(255) NOT NULL, " *
+                       "INDEX (search, object_id))")
+    else
+        Juango.execute("CREATE TEMP TABLE IF NOT EXISTS $FUZZY_RANK_TABLE (search INTEGER NOT NULL, object_id TEXT NOT NULL, score REAL NOT NULL)")
+        Juango.execute("CREATE INDEX IF NOT EXISTS temp.$(FUZZY_RANK_TABLE)_key ON $FUZZY_RANK_TABLE (search, object_id)")
+    end
+    nothing
+end
+
+"""
+    with_fuzzy_ranks(f, b, ranks)
+
+`f(search)` with the ranks (object id => rank) in the temporary table(s) under `search`, a number of this search's own (0
+for no ranks: nothing matches), taken out after. In a transaction, so that on MySQL, whose connections are lent a statement
+at a time, the table and the query share one.
+"""
+function with_fuzzy_ranks(f, b::IndexedSearchBackend, ranks::Dict{String,Float64})
+    isempty(ranks) && return f(0)
+    search = Threads.atomic_add!(FUZZY_RANK_SEARCHES, 1) + 1
+    mt, rt = fuzzy_rank_tables(b)
+    Juango.atomic() do
+        create_fuzzy_rank_tables!(b)
+        for part in Iterators.partition(collect(ranks), 500)
+            Juango.execute("INSERT INTO $rt (search, object_id, score) VALUES " * join(fill("(?, ?, ?)", length(part)), ", "),
+                           Any[x for (id, r) in part for x in (search, id, r)])
+            mt == rt || Juango.execute("INSERT INTO $mt (search, object_id) VALUES " * join(fill("(?, ?)", length(part)), ", "),
+                                       Any[x for (id, _) in part for x in (search, id)])
+        end
+        out = f(search)
+        # (a failed query's rows go with its transaction)
+        Juango.execute("DELETE FROM $rt WHERE search = ?", Any[search])
+        mt == rt || Juango.execute("DELETE FROM $mt WHERE search = ?", Any[search])
+        out
+    end
+end
+
+Base.@nospecializeinfer function with_search_queryset(f, b::IndexedSearchBackend, c::SearchQueryCompiler, start::Int, stop, score_field)
+    q = c.query
+    (q isa Fuzzy && !(b isa PostgresSearchBackend)) || return f(search_queryset(b, c, start, stop, score_field))
+    cts = join(descendant_content_type_ids(Juango.model_of(c.queryset)), ", ")
+    with_fuzzy_ranks(b, fuzzy_entry_ranks(b, q, cts)) do search
+        f(search_queryset(b, c, start, stop, score_field; fuzzy_ranks = search))
+    end
 end
 
 # --- field narrowing on SQLite and MySQL, with methods among the fields ---------------------------------------------
@@ -666,7 +754,15 @@ end
 #
 # (A word's term is at most 255 characters: Julia lowercases a character to one character.) With a threshold of 0 or
 # less (everything passes), a query with no trigrams, `FUZZY_PREFILTER = false` in the backend's params, or no side
-# table (before its migration), every entry is scored as before.
+# table (before its migration), or one that doesn't hold the query's kind of terms whole, every entry is scored as before.
+#
+# Which terms the table keeps (#454): the trigrams if a backend searches by trigrams, the words if one searches by
+# Levenshtein, of every backend configured (WAGTAILSEARCH_BACKENDS) and the one writing, leaving out those with
+# `FUZZY_PREFILTER = false`; none at all, and indexing costs what it did without the table, when none of them uses it.
+# Every write keeps the same kinds, so the backends of one database agree. A marker row per kind (entry 0, the kind's
+# name as its term, word_length -1) says the table holds that kind whole: a write that keeps fewer kinds takes the
+# others' markers out (a kind turned on later isn't trusted until `update_index` or `rebuild_entry_terms!` puts it
+# back), and only a rebuild puts them in. A search reads the table only when its kind's marker is there.
 
 const FUZZY_TERM_TITLE = 1                  # (a trigram of the title)
 const FUZZY_TERM_TITLE_UNACCENT = 2         # (of the title unaccented)
@@ -676,15 +772,69 @@ const FUZZY_TERM_WORD = 16                  # (a word of the title or body, for 
 const FUZZY_TERM_WORD_UNACCENT = 32
 # (more matching words than this, and the search scores every entry: the list goes into the query as parameters)
 const FUZZY_PREFILTER_MAX_TERMS = 5000
+# (the kinds of terms, as their markers name them)
+const FUZZY_TERMS_TRIGRAMS = "trigrams"
+const FUZZY_TERMS_WORDS = "words"
 
-"Whether a backend keeps the fuzzy side table: SQLite's and MySQL's, once the table is there."
+"Whether a backend has the fuzzy side table: SQLite's and MySQL's, once the table is there."
 fuzzy_terms_ready(b::IndexedSearchBackend) = !(b isa PostgresSearchBackend) && Juango.table_exists(Juango.backend(), INDEX_TERM_TABLE)
 
 """
-`fuzzy_entry_terms(title, body)`: an entry's fuzzy terms, `(term, word_length) => flags`: its trigrams (length 0) and
-Levenshtein words (their own length), of the text as it is and unaccented.
+The kind of terms a backend's Fuzzy searches read from the side table: `"trigrams"`, `"words"` (`FUZZY_ALGORITHM =
+"levenshtein"`), or `nothing` (`FUZZY_PREFILTER = false`, PostgreSQL).
 """
-function fuzzy_entry_terms(title::AbstractString, body::AbstractString)
+fuzzy_term_kind(@nospecialize(b)) =
+    !(b isa IndexedSearchBackend) || b isa PostgresSearchBackend || get(b.params, "FUZZY_PREFILTER", true) === false ? nothing :
+    fuzzy_algorithm(b) == "levenshtein" ? FUZZY_TERMS_WORDS : FUZZY_TERMS_TRIGRAMS
+
+"""
+    fuzzy_kept_kinds(b = nothing) -> ["trigrams", "words"] or fewer
+
+The kinds of terms the side table keeps: those of the configured backends (WAGTAILSEARCH_BACKENDS) and of `b`, the
+backend writing, that read it.
+"""
+function fuzzy_kept_kinds(@nospecialize(b) = nothing)
+    kinds = String[]
+    k = fuzzy_term_kind(b)
+    k === nothing || push!(kinds, k)
+    for name in keys(search_backend_config())
+        # (a backend that can't be made reads nothing)
+        c = try get_search_backend(name) catch e; e isa InterruptException && rethrow(); nothing end
+        k = fuzzy_term_kind(c)
+        k === nothing || k in kinds || push!(kinds, k)
+    end
+    sort!(kinds)
+end
+
+"Whether the side table holds this kind of terms of every entry (its marker is there)."
+fuzzy_terms_complete(kind::AbstractString) =
+    !isempty(Juango.execute("SELECT 1 AS x FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry = 0 AND term = ?", Any[String(kind)]))
+
+"""
+Leave only these kinds' markers (`String[]`: none). Only a rebuild of the whole table may add one; a write that keeps
+fewer kinds takes the others' out.
+"""
+function set_fuzzy_terms_complete!(kinds::Vector{String}; add::Bool = false)
+    tt = Juango.qname(INDEX_TERM_TABLE)
+    if isempty(kinds)
+        Juango.execute("DELETE FROM $tt WHERE entry = 0")
+    else
+        Juango.execute("DELETE FROM $tt WHERE entry = 0 AND term NOT IN (" * join(fill("?", length(kinds)), ", ") * ")", Any[kinds...])
+    end
+    if add
+        for k in kinds
+            fuzzy_terms_complete(k) ||
+                Juango.execute("INSERT INTO $tt (entry, ctype, term, word_length, flags) VALUES (0, 0, ?, -1, 0)", Any[k])
+        end
+    end
+    nothing
+end
+
+"""
+`fuzzy_entry_terms(title, body; trigrams = true, words = true)`: an entry's fuzzy terms, `(term, word_length) => flags`:
+its trigrams (length 0) and Levenshtein words (their own length), of the text as it is and unaccented.
+"""
+function fuzzy_entry_terms(title::AbstractString, body::AbstractString; trigrams::Bool = true, words::Bool = true)
     out = Dict{Tuple{String,Int},Int}()
     texts = Tuple{String,Int,Int}[]
     for (text, tflag, uflag) in ((title, FUZZY_TERM_TITLE, FUZZY_TERM_TITLE_UNACCENT), (body, FUZZY_TERM_BODY, FUZZY_TERM_BODY_UNACCENT))
@@ -697,13 +847,17 @@ function fuzzy_entry_terms(title::AbstractString, body::AbstractString)
         end
     end
     for (text, tflag, wflag) in texts
-        for t in fuzzy_trigram_set(text)
-            k = (t, 0)
-            out[k] = get(out, k, 0) | tflag
+        if trigrams
+            for t in fuzzy_trigram_set(text)
+                k = (t, 0)
+                out[k] = get(out, k, 0) | tflag
+            end
         end
-        for w in fuzzy_levenshtein_words(text)
-            k = (lowercase(first(w, 255)), length(w))
-            out[k] = get(out, k, 0) | wflag
+        if words
+            for w in fuzzy_levenshtein_words(text)
+                k = (lowercase(first(w, 255)), length(w))
+                out[k] = get(out, k, 0) | wflag
+            end
         end
     end
     out
@@ -711,49 +865,95 @@ end
 
 """
 Replace the fuzzy side table's rows of these index entries (rows of `id, content_type_id, title, body`) with the terms
-of their title and body.
+of their title and body, of these kinds, and take the markers of the other kinds out.
 """
-function write_entry_terms!(entries)
+function write_entry_terms!(entries, kinds::Vector{String}; delete::Bool = true)
     tt = Juango.qname(INDEX_TERM_TABLE)
-    for part in Iterators.partition(entries, 500)
-        Juango.execute("DELETE FROM $tt WHERE entry IN (" * join(fill("?", length(part)), ", ") * ")", Any[e[:id] for e in part])
-    end
-    ps = Any[]
-    for e in entries
-        title, body = e[:title], e[:body]
-        for ((term, len), flags) in fuzzy_entry_terms(title isa AbstractString ? title : "", body isa AbstractString ? body : "")
-            push!(ps, e[:id], e[:content_type_id], term, len, flags)
-            length(ps) >= 2500 && insert_term_rows!(tt, ps)
+    set_fuzzy_terms_complete!(kinds)
+    if delete
+        for part in Iterators.partition(entries, 500)
+            Juango.execute("DELETE FROM $tt WHERE entry IN (" * join(fill("?", length(part)), ", ") * ")", Any[e[:id] for e in part])
         end
     end
-    insert_term_rows!(tt, ps)
+    isempty(kinds) && return nothing
+    trigrams, words = FUZZY_TERMS_TRIGRAMS in kinds, FUZZY_TERMS_WORDS in kinds
+    io = IOBuffer()
+    n = 0
+    for e in entries
+        title, body = e[:title], e[:body]
+        for ((term, len), flags) in fuzzy_entry_terms(title isa AbstractString ? title : "", body isa AbstractString ? body : ""; trigrams, words)
+            print(io, n == 0 ? '[' : ',', '[', e[:id], ',', e[:content_type_id], ',')
+            write_json_string(io, term)
+            print(io, ',', len, ',', flags, ']')
+            n += 1
+        end
+        # (a megabyte of rows at a time)
+        position(io) > 1_000_000 && (insert_term_rows!(tt, io); n = 0)
+    end
+    n > 0 && insert_term_rows!(tt, io)
     nothing
 end
-"Insert these rows' values (five each) into the fuzzy side table, and empty the vector."
-function insert_term_rows!(tt, ps::Vector{Any})
-    isempty(ps) && return nothing
-    Juango.execute("INSERT INTO $tt (entry, ctype, term, word_length, flags) VALUES " * join(fill("(?, ?, ?, ?, ?)", length(ps) ÷ 5), ", "), ps)
-    empty!(ps)
+
+"A string as JSON text."
+function write_json_string(io::IO, s::AbstractString)
+    print(io, '"')
+    for c in s
+        if c == '"' || c == '\\'
+            print(io, '\\', c)
+        elseif c < ' '
+            print(io, "\\u", string(UInt32(c); base = 16, pad = 4))
+        else
+            print(io, c)
+        end
+    end
+    print(io, '"')
+end
+
+"""
+Insert the rows written to `io` (a JSON array, its closing bracket still to come, of `[entry, ctype, term, word_length,
+flags]`) into the fuzzy side table, and empty it. One parameter, the JSON, that the database takes apart (SQLite's
+json_each, MySQL's JSON_TABLE): with a parameter per value, binding them took most of the indexing's time.
+"""
+function insert_term_rows!(tt, io::IOBuffer)
+    print(io, ']')
+    json = String(take!(io))
+    if Juango.backend() isa Juango.MySQLBackend
+        Juango.execute("INSERT INTO $tt (entry, ctype, term, word_length, flags) SELECT j.entry, j.ctype, j.term, j.word_length, j.flags FROM " *
+                       "JSON_TABLE(?, '\$[*]' COLUMNS(entry BIGINT PATH '\$[0]', ctype INT PATH '\$[1]', term VARCHAR(255) PATH '\$[2]', " *
+                       "word_length INT PATH '\$[3]', flags INT PATH '\$[4]')) AS j", Any[json])
+    else
+        Juango.execute("INSERT INTO $tt (entry, ctype, term, word_length, flags) SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4 " *
+                       "FROM json_each(?)", Any[json])
+    end
     nothing
 end
 
 """
-    rebuild_entry_terms!()
+    rebuild_entry_terms!(kinds = fuzzy_kept_kinds(); only_missing = false)
 
-Rebuild the fuzzy side table from the index entries there (on SQLite and MySQL; the side table's migration runs it,
-and `update_index` rebuilds each entry's as it indexes it).
+Rebuild the fuzzy side table from the index entries there, keeping these kinds of terms, and mark it whole (on SQLite
+and MySQL; the side table's migration runs it, and `update_index` fills in, `only_missing`, the entries it didn't
+index again).
 """
-function rebuild_entry_terms!()
+function rebuild_entry_terms!(kinds::Vector{String} = fuzzy_kept_kinds(); only_missing::Bool = false)
     Juango.backend() isa Juango.PostgresBackend && return nothing
     Juango.table_exists(Juango.backend(), INDEX_TERM_TABLE) || return nothing
-    Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE))")
-    last = 0
-    while true          # (a thousand entries at a time)
-        rows = Juango.execute("SELECT id, content_type_id, title, body FROM $(Juango.qname(INDEX_TABLE)) WHERE id > ? ORDER BY id LIMIT 1000", Any[last])
-        isempty(rows) && break
-        write_entry_terms!(rows)
-        last = rows[end][:id]
+    tt = Juango.qname(INDEX_TERM_TABLE)
+    t = Juango.qname(INDEX_TABLE)
+    set_fuzzy_terms_complete!(String[])
+    only_missing || Juango.execute("DELETE FROM $tt")
+    if !isempty(kinds)
+        last = 0
+        missing_sql = only_missing ? " AND NOT EXISTS (SELECT 1 FROM $tt x WHERE x.entry = ie.id)" : ""
+        while true          # (a thousand entries at a time)
+            rows = Juango.execute("SELECT ie.id, ie.content_type_id, ie.title, ie.body FROM $t ie WHERE ie.id > ?$missing_sql ORDER BY ie.id LIMIT 1000", Any[last])
+            isempty(rows) && break
+            # (not in a transaction of its own: on MySQL the migration's DDL has ended the one it runs in)
+            write_entry_terms!(rows, kinds; delete = only_missing)
+            last = rows[end][:id]
+        end
     end
+    set_fuzzy_terms_complete!(kinds; add = true)
     nothing
 end
 
@@ -766,7 +966,8 @@ function fuzzy_candidate_rows(b::IndexedSearchBackend, q::Fuzzy, cts)
     get(b.params, "FUZZY_PREFILTER", true) === false && return nothing
     threshold = fuzzy_threshold(b)
     threshold > 0 || return nothing
-    fuzzy_terms_ready(b) || return nothing
+    # (the table there, holding the terms of the search's kind whole)
+    fuzzy_terms_ready(b) && fuzzy_terms_complete(fuzzy_term_kind(b)) || return nothing
     s = q.unaccent ? fuzzy_unaccent(q.query_string) : q.query_string
     tt = Juango.qname(INDEX_TERM_TABLE)
     if fuzzy_algorithm(b) == "levenshtein"
@@ -876,7 +1077,7 @@ function pg_missing_extension_error(e)
 end
 function do_search(b::PostgresSearchBackend, r::SearchResults)
     try
-        collect(search_queryset(b, r.compiler, r.start, r.stop, r.score_field))
+        with_search_queryset(collect, b, r.compiler, r.start, r.stop, r.score_field)
     catch e
         e isa InterruptException && rethrow()
         pg_missing_extension_error(e)
@@ -884,7 +1085,7 @@ function do_search(b::PostgresSearchBackend, r::SearchResults)
 end
 function do_count(b::PostgresSearchBackend, r::SearchResults)
     try
-        count(search_queryset(b, r.compiler, r.start, r.stop, nothing))
+        with_search_queryset(count, b, r.compiler, r.start, r.stop, nothing)
     catch e
         e isa InterruptException && rethrow()
         pg_missing_extension_error(e)

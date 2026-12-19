@@ -48,7 +48,9 @@ function tg_trgm_rows()
         for r in Juango.execute("SELECT e.object_id, t.ctype, t.term, t.word_length, t.flags FROM cmssearch_indexentryterm t " *
                                 "JOIN cmssearch_indexentry e ON e.id = t.entry"))
 end
-tg_trgm_count() = Int(Juango.execute("SELECT COUNT(*) AS n FROM cmssearch_indexentryterm")[1][:n])
+tg_trgm_count() = Int(Juango.execute("SELECT COUNT(*) AS n FROM cmssearch_indexentryterm WHERE entry <> 0")[1][:n])
+"The kinds of terms the side table says it holds whole (its markers)."
+sp_tm_marks() = sort!([String(r[:term]) for r in Juango.execute("SELECT term FROM cmssearch_indexentryterm WHERE entry = 0")])
 "The rows an entry's title and body as stored should give."
 function tg_trgm_expected()
     out = Set{Tuple{String,Int,String,Int,Int}}()
@@ -76,7 +78,11 @@ const TG_TRGM_QUERIES = ["pythn", "javascrip", "Javascript", "ecole", "école", 
     "bjork", "creme brulee", "zzzz", "mountain", "histroy", "wnter", "ab"]
 
 @testset "the fuzzy side table ($(SRCH_VENDOR_BACKEND))" begin
-    srch_block(; fixture = false, backends = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND))) do
+    # (a second backend searching by Levenshtein: the table keeps the words as well as the trigrams)
+    srch_block(; fixture = false, backends = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND),
+                                                  "lev" => Dict("BACKEND" => SRCH_VENDOR_BACKEND, "FUZZY_ALGORITHM" => "levenshtein", "AUTO_UPDATE" => false))) do
+        # (the table whole and empty, as its migration leaves a new database's: the saves keep it whole)
+        JuangoCMS.rebuild_entry_terms!()
         tg_trgm_corpus!(300)
         n_entries = Int(Juango.execute("SELECT COUNT(*) AS n FROM cmssearch_indexentry")[1][:n])
         @test n_entries == 300
@@ -91,6 +97,7 @@ const TG_TRGM_QUERIES = ["pythn", "javascrip", "Javascript", "ecole", "école", 
             @testset "kept with the index entries" begin
                 @test tg_trgm_count() > 0
                 @test tg_trgm_rows() == tg_trgm_expected()
+                @test sp_tm_marks() == ["trigrams", "words"]
             end
 
             @testset "identical results with and without the prefilter" begin
@@ -218,6 +225,192 @@ const TG_TRGM_QUERIES = ["pythn", "javascrip", "Javascript", "ecole", "école", 
             # (the entries there get their terms)
             @test tg_trgm_rows() == before
             IS_POSTGRES || @test !isempty(before)
+        end
+    end
+end
+
+# --- which terms the side table keeps (#454) ---------------------------------------------------------------------------
+
+"The rows the entries' title and body as stored should give, of these kinds."
+function sp_tm_expected(; trigrams::Bool = true, words::Bool = true)
+    out = Set{Tuple{String,Int,String,Int,Int}}()
+    for r in Juango.execute("SELECT object_id, content_type_id, title, body FROM cmssearch_indexentry")
+        title = r[:title] isa AbstractString ? String(r[:title]) : ""
+        body = r[:body] isa AbstractString ? String(r[:body]) : ""
+        for ((term, len), flags) in JuangoCMS.fuzzy_entry_terms(title, body; trigrams, words)
+            push!(out, (String(r[:object_id]), Int(r[:content_type_id]), term, len, flags))
+        end
+    end
+    out
+end
+"WAGTAILSEARCH_BACKENDS of the database's backend with these params."
+sp_tm_backends(params...) = Dict("default" => Dict{String,Any}("BACKEND" => SRCH_VENDOR_BACKEND, params...))
+"Whether a Fuzzy query's ranks with the side table are those of scoring every entry."
+sp_tm_same(b, q, cts) = JuangoCMS.fuzzy_entry_ranks(b, q, cts) ==
+    JuangoCMS.fuzzy_entry_ranks(tg_trgm_backend(merge(b.params, Dict("FUZZY_PREFILTER" => false))), q, cts)
+
+@testset "the side table's kinds of terms ($(SRCH_VENDOR_BACKEND))" begin
+    IS_POSTGRES || srch_block(; fixture = false, backends = sp_tm_backends()) do
+        JuangoCMS.rebuild_entry_terms!()
+        @test sp_tm_marks() == ["trigrams"]
+        tg_trgm_corpus!(150)
+        cts = tg_trgm_cts()
+        trg = tg_trgm_backend(Dict())
+        lev = tg_trgm_backend(Dict("FUZZY_ALGORITHM" => "levenshtein"))
+
+        @testset "the trigrams, for a backend searching by trigrams" begin
+            @test tg_trgm_count() > 0
+            @test tg_trgm_rows() == sp_tm_expected(; words = false)
+            @test sp_tm_marks() == ["trigrams"]
+            @test JuangoCMS.fuzzy_candidate_rows(trg, Fuzzy("pythn"), cts) !== nothing
+            @test sp_tm_same(trg, Fuzzy("pythn"), cts) && !isempty(JuangoCMS.fuzzy_entry_ranks(trg, Fuzzy("pythn"), cts))
+            # (a Levenshtein search can't use it: it scores every entry)
+            @test JuangoCMS.fuzzy_candidate_rows(lev, Fuzzy("kiten"), cts) === nothing
+            @test sp_tm_same(lev, Fuzzy("kiten"), cts) && !isempty(JuangoCMS.fuzzy_entry_ranks(lev, Fuzzy("kiten"), cts))
+        end
+
+        book = first(order_by(objects(SrchTests.Book), "pk"))
+        oid = string(book.pk)
+        @testset "none with FUZZY_PREFILTER = false" begin
+            override_settings(; WAGTAILSEARCH_BACKENDS = sp_tm_backends("FUZZY_PREFILTER" => false)) do
+                book.title = "Zwiebelkuchen"
+                Juango.save!(book)
+                # (not kept: its old terms are left, and the table isn't whole any more)
+                @test sp_tm_marks() == String[]
+                @test !any(x -> x[1] == oid && x[3] == "zwi", tg_trgm_rows())
+                @test JuangoCMS.fuzzy_candidate_rows(trg, Fuzzy("zwiebelkuchn"), cts) === nothing
+                @test oid in keys(JuangoCMS.fuzzy_entry_ranks(trg, Fuzzy("zwiebelkuchn"), cts))
+                srch_rebuild("default")
+                @test tg_trgm_count() == 0 && sp_tm_marks() == String[]
+                cake = create(SrchTests.Book; title = "Pflaumenkuchen", summary = "", publication_date = Date(2020, 1, 1), number_of_pages = 1)
+                @test tg_trgm_count() == 0
+                @test string(cake.pk) in keys(JuangoCMS.fuzzy_entry_ranks(trg, Fuzzy("pflaumenkuchn"), cts))
+            end
+        end
+
+        @testset "turned on again: not read until it's rebuilt" begin
+            book.title = "Zwiebelkuchen Pythonista"
+            Juango.save!(book)
+            # (this entry's terms are kept again, but not the others')
+            @test any(x -> x[1] == oid && x[3] == "zwi", tg_trgm_rows())
+            @test sp_tm_marks() == String[]
+            @test JuangoCMS.fuzzy_candidate_rows(trg, Fuzzy("pythn"), cts) === nothing
+            @test sp_tm_same(trg, Fuzzy("pflaumenkuchn"), cts) && length(JuangoCMS.fuzzy_entry_ranks(trg, Fuzzy("pflaumenkuchn"), cts)) == 1
+            srch_rebuild("default")
+            @test sp_tm_marks() == ["trigrams"]
+            @test tg_trgm_rows() == sp_tm_expected(; words = false)
+            @test JuangoCMS.fuzzy_candidate_rows(trg, Fuzzy("pythn"), cts) !== nothing
+            for s in ["pythn", "pflaumenkuchn", "zwiebelkuchn", "kuchen", "gardn", "ecole"]
+                @test sp_tm_same(trg, Fuzzy(s), cts)
+            end
+        end
+
+        @testset "the words, for a backend searching by Levenshtein" begin
+            override_settings(; WAGTAILSEARCH_BACKENDS = sp_tm_backends("FUZZY_ALGORITHM" => "levenshtein")) do
+                # (a save keeps the words: the trigrams aren't whole any more, and the words not yet)
+                Juango.save!(book)
+                @test sp_tm_marks() == String[]
+                @test any(x -> x[1] == oid && x[4] > 0, tg_trgm_rows()) && !any(x -> x[1] == oid && x[4] == 0, tg_trgm_rows())
+                @test JuangoCMS.fuzzy_candidate_rows(trg, Fuzzy("pythn"), cts) === nothing
+                @test sp_tm_same(trg, Fuzzy("pythn"), cts)
+                srch_rebuild("default")
+                @test sp_tm_marks() == ["words"]
+                @test tg_trgm_rows() == sp_tm_expected(; trigrams = false)
+                @test JuangoCMS.fuzzy_candidate_rows(lev, Fuzzy("kiten"), cts) !== nothing
+                @test JuangoCMS.fuzzy_candidate_rows(trg, Fuzzy("pythn"), cts) === nothing
+                for s in ["kiten", "pythn", "zwiebelkuchn"]
+                    @test sp_tm_same(lev, Fuzzy(s), cts) && sp_tm_same(trg, Fuzzy(s), cts)
+                end
+            end
+        end
+
+        @testset "both kinds for two backends, and a write keeping fewer" begin
+            override_settings(; WAGTAILSEARCH_BACKENDS = merge(sp_tm_backends(),
+                    Dict("lev" => Dict{String,Any}("BACKEND" => SRCH_VENDOR_BACKEND, "FUZZY_ALGORITHM" => "levenshtein")))) do
+                @test JuangoCMS.fuzzy_kept_kinds() == ["trigrams", "words"]
+                srch_rebuild("default")
+                @test sp_tm_marks() == ["trigrams", "words"]
+                @test tg_trgm_rows() == sp_tm_expected()
+                # (the two backends index a save the same)
+                Juango.save!(book)
+                @test sp_tm_marks() == ["trigrams", "words"]
+                @test tg_trgm_rows() == sp_tm_expected()
+            end
+            Juango.save!(book)
+            @test sp_tm_marks() == ["trigrams"]
+        end
+
+        @testset "update_index fills in the entries it doesn't index again" begin
+            srch_rebuild("default")
+            # (an entry left behind: its object is no longer among those indexed, get_indexed_objects)
+            left = create(SrchTests.Book; title = "Holunderblüte", summary = "", publication_date = Date(2020, 1, 1), number_of_pages = 1)
+            Juango.execute("UPDATE searchtests_book SET title = ? WHERE id = ?", Any["Don't index me!", left.pk])
+            srch_rebuild("default")
+            @test sp_tm_marks() == ["trigrams"]
+            @test any(x -> x[1] == string(left.pk) && x[3] == "hol", tg_trgm_rows())
+            @test tg_trgm_rows() == sp_tm_expected(; words = false)
+            # (and rebuild_entry_terms! fills in those missing)
+            Juango.execute("DELETE FROM cmssearch_indexentryterm WHERE entry IN (SELECT id FROM cmssearch_indexentry WHERE object_id = ?)", Any[oid])
+            JuangoCMS.rebuild_entry_terms!(["trigrams"]; only_missing = true)
+            @test tg_trgm_rows() == sp_tm_expected(; words = false)
+            @test sp_tm_marks() == ["trigrams"]
+        end
+    end
+end
+
+# --- many matches: SQLite's and MySQL's ranks in a temporary table, PostgreSQL's in SQL (#454) ---------------------------
+
+"`n` books, made in bulk and indexed by update_index: titles and summaries of the corpus's words."
+function sp_mm_corpus!(n::Int)
+    r = TgTrgmRng(454)
+    Juango.bulk_create([SrchTests.Book(; title = tg_trgm_text(r, 1 + tg_trgm_next!(r, 4)), summary = tg_trgm_text(r, 4 + tg_trgm_next!(r, 16)),
+                                       publication_date = Date(2020, 1, 1 + i % 28), number_of_pages = i) for i in 1:n]; batch_size = 500)
+    srch_rebuild("default")
+end
+
+@testset "Fuzzy with many matches ($(SRCH_VENDOR_BACKEND))" begin
+    srch_block(; fixture = false, backends = sp_tm_backends("FUZZY_SIMILARITY_THRESHOLD" => 0.2)) do
+        IS_POSTGRES && redirect_stdout(devnull) do
+            call_command("enable_trigram")
+        end
+        sp_mm_corpus!(1500)
+        b = get_search_backend("default")
+        cts = tg_trgm_cts()
+        for q in [Fuzzy("gardn river"), Fuzzy("histroy")]
+            rs = collect(annotate_score(search(b, q, SrchTests.Book), :_score))
+            n = length(rs)
+            @test n > 300
+            scores = [Float64(r._score) for r in rs]
+            # (by score, then by key, down)
+            @test all(i -> scores[i] > scores[i + 1] || (scores[i] == scores[i + 1] && rs[i].pk > rs[i + 1].pk), 1:(n - 1))
+            if !IS_POSTGRES
+                # (the ranks computed here, in their order)
+                ranks = JuangoCMS.fuzzy_entry_ranks(b, q, cts)
+                @test length(ranks) == n
+                expected = sort!([(r, parse(Int, id)) for (id, r) in ranks]; rev = true)
+                @test [(Float64(r._score), Int(r.pk)) for r in rs] == expected
+            end
+            @test count(search(b, q, SrchTests.Book)) == n
+            @test [r.pk for r in search(b, q, SrchTests.Book)[1:20]] == [r.pk for r in rs[1:20]]
+            @test [r.pk for r in search(b, q, SrchTests.Book)[201:230]] == [r.pk for r in rs[201:230]]
+            @test count(search(b, q, SrchTests.Book)[101:Juango.OPEN_END]) == n - 100
+            # (the queryset searched filters; and unordered by relevance, by key)
+            few = search(b, q, filter(objects(SrchTests.Book); number_of_pages__lte = 700))
+            @test [r.pk for r in few] == [r.pk for r in rs if r.number_of_pages <= 700]
+            @test [r.pk for r in search(b, q, SrchTests.Book; order_by_relevance = false)] == sort!([r.pk for r in rs]; rev = true)
+            @test sum(values(JuangoCMS.facet(search(b, q, SrchTests.Book), :publication_date))) == n
+        end
+        @test isempty(collect(search(b, Fuzzy("xvxvxvxv"), SrchTests.Book))) && count(search(b, Fuzzy("xvxvxvxv"), SrchTests.Book)) == 0
+        if !IS_POSTGRES
+            # (the temporary table emptied after each search; on SQLite, the one connection's)
+            IS_MYSQL || @test Int(Juango.execute("SELECT COUNT(*) AS n FROM cmssearch_fuzzy_rank")[1][:n]) == 0
+            # (a failing query's ranks go with its transaction)
+            @test_throws Exception JuangoCMS.with_search_queryset(qs -> error("boom"), b,
+                JuangoCMS.SearchQueryCompiler(b, false, objects(SrchTests.Book), Fuzzy("histroy")), 0, nothing, nothing)
+            IS_MYSQL || @test Int(Juango.execute("SELECT COUNT(*) AS n FROM cmssearch_fuzzy_rank")[1][:n]) == 0
+            # (made only by with_search_queryset)
+            @test_throws ArgumentError JuangoCMS.search_queryset(b, JuangoCMS.SearchQueryCompiler(b, false, objects(SrchTests.Book), Fuzzy("histroy")),
+                                                                 0, nothing, nothing)
         end
     end
 end

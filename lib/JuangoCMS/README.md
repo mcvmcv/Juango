@@ -1054,9 +1054,15 @@ and `FUZZY_PREFIX_BOOST` tune it, `Fuzzy(q; unaccent = true)` ignores accents. O
 `julia manage.jl enable_trigram` first (the pg_trgm extension and its indexes), `enable_fuzzystrmatch` for Levenshtein,
 `enable_unaccent` for accents. On SQLite and MySQL the same similarities are computed in Julia, over only the index
 entries that can reach the threshold: a side table (`cmssearch_indexentryterm`, kept with the index, filled from the entries there by cmssearch
-migration 0004 and rebuilt by `update_index`) holds each entry's trigrams and words, and the search reads the entries sharing enough trigrams with
+migration 0004 and rebuilt by `update_index`) holds each entry's trigrams or words, and the search reads the entries sharing enough trigrams with
 the query (or, for Levenshtein, a word close enough to it), with the same results and scores as scoring every entry.
-`FUZZY_PREFILTER = false` in the backend's params scores every entry instead.
+The table keeps only what the configured backends search by: the trigrams, or the words of a backend with
+`FUZZY_ALGORITHM = "levenshtein"` (both when two backends differ), and nothing when every backend has
+`FUZZY_PREFILTER = false` (which also scores every entry): indexing then costs what it did without the table, so a site
+that never uses `Fuzzy` can turn it off. A kind of terms that wasn't kept whole (turned on, or the algorithm changed) isn't
+read until `update_index` (or `JuangoCMS.rebuild_entry_terms!()`) rebuilds it: until then Fuzzy scores every entry, with
+the same results. The matches' ranks go to the query through a temporary table, so a search matching thousands of entries
+orders them as fast as a few.
 
 The editor's image, document, page and snippet listings and choosers search with the default backend (the image,
 document and snippet listings and other viewsets autocomplete, as Wagtail's generic index views, with a warning for an
