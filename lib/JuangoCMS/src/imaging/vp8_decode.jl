@@ -144,13 +144,12 @@ end
 
 "Add the inverse DCT of 16 coefficients (at `c[co+1:co+16]`) to the 4×4 block at `buf[bo]` (stride `st`)."
 function vp8_idct_add!(buf::Vector{UInt8}, bo::Int, st::Int, c::Vector{Int}, co::Int)
-    t = zeros(Int, 16)
-    @inbounds for i in 0:3
-        a = c[co+i+1] + c[co+i+9]
-        b = c[co+i+1] - c[co+i+9]
-        cc = vp8_mul2(c[co+i+5]) - vp8_mul1(c[co+i+13])
-        d = vp8_mul1(c[co+i+5]) + vp8_mul2(c[co+i+13])
-        t[4i+1] = a + d; t[4i+2] = b + cc; t[4i+3] = b - cc; t[4i+4] = a - d
+    # (the columns' pass in a tuple: no array made for each block)
+    t = ntuple(Val(16)) do k
+        i = (k - 1) >> 2; r = (k - 1) & 3
+        @inbounds c0 = c[co+i+1]; @inbounds c1 = c[co+i+5]; @inbounds c2 = c[co+i+9]; @inbounds c3 = c[co+i+13]
+        r == 0 ? (c0 + c2) + (vp8_mul1(c1) + vp8_mul2(c3)) : r == 1 ? (c0 - c2) + (vp8_mul2(c1) - vp8_mul1(c3)) :
+        r == 2 ? (c0 - c2) - (vp8_mul2(c1) - vp8_mul1(c3)) : (c0 + c2) - (vp8_mul1(c1) + vp8_mul2(c3))
     end
     @inbounds for i in 0:3
         dc = t[i+1] + 4
@@ -168,11 +167,12 @@ end
 
 "The inverse WHT of the Y2 block `y2` into the DC of each of the 16 Y blocks in `c`."
 function vp8_iwht!(c::Vector{Int}, y2::Vector{Int})
-    t = zeros(Int, 16)
-    @inbounds for i in 0:3
-        a0 = y2[i+1] + y2[i+13]; a1 = y2[i+5] + y2[i+9]
-        a2 = y2[i+5] - y2[i+9]; a3 = y2[i+1] - y2[i+13]
-        t[i+1] = a0 + a1; t[i+9] = a0 - a1; t[i+5] = a3 + a2; t[i+13] = a3 - a2
+    # (t[i+1], t[i+5], t[i+9], t[i+13]: column i's a0 + a1, a3 + a2, a0 - a1, a3 - a2; in a tuple)
+    t = ntuple(Val(16)) do k
+        r = (k - 1) >> 2; i = (k - 1) & 3
+        @inbounds a0 = y2[i+1] + y2[i+13]; @inbounds a1 = y2[i+5] + y2[i+9]
+        @inbounds a2 = y2[i+5] - y2[i+9]; @inbounds a3 = y2[i+1] - y2[i+13]
+        r == 0 ? a0 + a1 : r == 1 ? a3 + a2 : r == 2 ? a0 - a1 : a3 - a2
     end
     @inbounds for i in 0:3
         dc = t[4i+1] + 3
