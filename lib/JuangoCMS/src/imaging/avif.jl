@@ -707,11 +707,13 @@ end
 
 """
 The AV1 encodings of an image for an AVIF file: the colour image's (OBUs, sequence header OBU, profile, monochrome,
-subsampling (0 4:4:4, 1 4:2:0, 2 4:2:2), alpha, matrix, bit depth), then, when `alpha`, the alpha channel's. `still`
-false gives full sequence headers, for the frames of an image sequence.
+subsampling (0 4:4:4, 1 4:2:0, 2 4:2:2), alpha, matrix, bit depth, key frame), then, when `alpha`, the alpha channel's.
+`still` false gives full sequence headers, for the frames of an image sequence; with `refs` (the colour's and the
+alpha's decoders of the frames before), inter frames from the last frame, when it's close enough.
 """
 function avif_encode_raster(img::Raster, alpha::Bool; quality::Integer = 80, subsampling::AbstractString = "4:2:0",
-                            lossless::Bool = false, still::Bool = true, speed::Integer = 6, depth::Integer = 8)
+                            lossless::Bool = false, still::Bool = true, speed::Integer = 6, depth::Integer = 8,
+                            refs = nothing)
     W, H = img.width, img.height
     grey = img.channels <= 2
     ch = img.channels
@@ -773,9 +775,9 @@ function avif_encode_raster(img::Raster, alpha::Bool; quality::Integer = 80, sub
         end
         append!(planes, (Y, U, V))
     end
-    seq, obus, profile, _ = av1_encode_planes(planes, W, H; quality, subsampling = ss, lossless, still, speed,
-                                              bitdepth = depth)
-    items = [(obus, seq, profile, grey, ss, false, (lossless && !grey) ? 0 : 6, depth)]
+    seq, obus, profile, e = av1_encode_planes(planes, W, H; quality, subsampling = ss, lossless, still, speed,
+                                              bitdepth = depth, ref = refs === nothing ? nothing : refs[1])
+    items = [(obus, seq, profile, grey, ss, false, (lossless && !grey) ? 0 : 6, depth, e.d.FrameIsIntra)]
     if alpha
         A = Matrix{T}(undef, W, H)
         if has_alpha(img)
@@ -785,9 +787,9 @@ function avif_encode_raster(img::Raster, alpha::Bool; quality::Integer = 80, sub
         else
             fill!(A, T(mx))
         end
-        aseq, aobus, aprofile, _ = av1_encode_planes([A], W, H; quality, colour = false, lossless, still, speed,
-                                                     bitdepth = depth)
-        push!(items, (aobus, aseq, aprofile, true, 1, true, 6, depth))
+        aseq, aobus, aprofile, ae = av1_encode_planes([A], W, H; quality, colour = false, lossless, still, speed,
+                                                      bitdepth = depth, ref = refs === nothing ? nothing : refs[2])
+        push!(items, (aobus, aseq, aprofile, true, 1, true, 6, depth, ae.d.FrameIsIntra))
     end
     items
 end
@@ -870,7 +872,8 @@ end
     save_as_avif_animated(frames, durations; loop = 0, quality = 80, lossless = false, depth = 8, speed = 6) -> Vector{UInt8}
 
 An AVIF image sequence (avis) of the frames (the first one's size), each shown for its duration in milliseconds, every
-frame an AV1 key frame (with an alpha track when any frame has transparency); `loop` is the loop count as WebP's (0:
+frame an AV1 inter frame from the one before (a key frame for the first, and when the picture changes a lot), with an
+alpha track when any frame has transparency; `loop` is the loop count as WebP's (0:
 forever, else how many times the sequence plays). The first frame is also the file's primary item, for readers of still
 AVIF.
 """
@@ -882,11 +885,20 @@ function save_as_avif_animated(frames::Vector{Raster}, durations::Vector{Int}; l
     (W <= 65536 && H <= 65536) || throw(ArgumentError("AVIF images are at most 65536×65536"))
     grey = frames[1].channels <= 2
     alpha = any(f -> has_alpha(f) && any(i -> f.data[i] != 0xff, f.channels:f.channels:length(f.data)), frames)
-    encoded = map(frames) do f
+    # (each frame an inter frame from the one before when it's close enough: decoders of the colour and the alpha
+    # hold the frames as readers will see them)
+    decs = AV1Decoder[AV1Decoder(), AV1Decoder()]
+    encoded = map(enumerate(frames)) do (k, f)
         (f.width, f.height) == (W, H) || (f = resize(f, (W, H)))
         grey && f.channels > 2 && (f = convert_channels(f, has_alpha(f) ? 2 : 1))
         !grey && f.channels <= 2 && (f = convert_channels(f, has_alpha(f) ? 4 : 3))
-        avif_encode_raster(f, alpha; quality, lossless, still = false, speed, depth)
+        enc = avif_encode_raster(f, alpha; quality, lossless, still = false, speed, depth, refs = k == 1 ? nothing : decs)
+        if k < length(frames)
+            for (t, item) in enumerate(enc)
+                av1_decode_obus!(decs[t], item[1], AV1Picture[])
+            end
+        end
+        enc
     end
     ntracks = length(encoded[1])
     durs = [max(Int(x), 1) for x in durations]
@@ -902,7 +914,8 @@ function save_as_avif_animated(frames::Vector{Raster}, durations::Vector{Int}; l
             sizes = [length(encoded[k][t][1]) for k in eachindex(encoded)]
             # chunk 1: the first sample (the item's data); chunk 2: the others, after every track's first samples
             chunk2 = restStart + sum(length(rest[u]) for u in 1:(t - 1); init = 0)
-            append!(traks, avif_trak(t, encoded[1][t], W, H, sizes, durs, firsts[t], chunk2, total, loop))
+            keys = [encoded[k][t][9] for k in eachindex(encoded)]
+            append!(traks, avif_trak(t, encoded[1][t], W, H, sizes, durs, firsts[t], chunk2, total, loop, keys))
         end
         matrix = vcat(avif_be(0x00010000, 4), zeros(UInt8, 12), avif_be(0x00010000, 4), zeros(UInt8, 12), avif_be(0x40000000, 4))
         mvhd = avif_fullbox("mvhd", 0, 0, vcat(zeros(UInt8, 8), avif_be(1000, 4), avif_be(loop == 0 ? 0xffffffff : total * loop, 4),
@@ -916,7 +929,7 @@ end
 
 "A trak box of an image sequence: track `id`'s samples (the encodings' first in chunk 1, the others in chunk 2)."
 function avif_trak(id::Int, enc, W::Int, H::Int, sizes::Vector{Int}, durs::Vector{Int}, chunk1::Int, chunk2::Int,
-                   total::Int, loop::Integer)
+                   total::Int, loop::Integer, keys::Vector{Bool})
     _, seq, profile, mono, ss, isalpha, mc, depth = enc
     matrix = vcat(avif_be(0x00010000, 4), zeros(UInt8, 12), avif_be(0x00010000, 4), zeros(UInt8, 12), avif_be(0x40000000, 4))
     tdur = loop == 0 ? 0xffffffff : total * loop
@@ -936,8 +949,8 @@ function avif_trak(id::Int, enc, W::Int, H::Int, sizes::Vector{Int}, durs::Vecto
     else
         append!(boxes, avif_box("colr", vcat(codeunits("nclx"), avif_be(1, 2), avif_be(13, 2), avif_be(mc, 2), UInt8[0x80])))
     end
-    # every reference picture intra, intra prediction used, no references
-    append!(boxes, avif_fullbox("ccst", 0, 0, UInt8[0xc0, 0, 0, 0]))
+    # every reference picture intra, intra prediction used, no references; or with inter frames, one reference
+    append!(boxes, avif_fullbox("ccst", 0, 0, UInt8[all(keys) ? 0xc0 : 0x44, 0, 0, 0]))
     entry = vcat(zeros(UInt8, 6), avif_be(1, 2), zeros(UInt8, 16), avif_be(W, 2), avif_be(H, 2), avif_be(0x00480000, 4),
                  avif_be(0x00480000, 4), zeros(UInt8, 4), avif_be(1, 2), zeros(UInt8, 32), avif_be(0x18, 2), avif_be(0xffff, 2), boxes)
     stsd = avif_fullbox("stsd", 0, 0, vcat(avif_be(1, 4), avif_box("av01", entry)))
@@ -953,7 +966,10 @@ function avif_trak(id::Int, enc, W::Int, H::Int, sizes::Vector{Int}, durs::Vecto
     stsz = avif_fullbox("stsz", 0, 0, vcat(avif_be(0, 4), avif_be(n, 4), reduce(vcat, [avif_be(x, 4) for x in sizes])))
     stco = avif_fullbox("stco", 0, 0, n == 1 ? vcat(avif_be(1, 4), avif_be(chunk1, 4)) :
                                       vcat(avif_be(2, 4), avif_be(chunk1, 4), avif_be(chunk2, 4)))
-    stbl = avif_box("stbl", vcat(stsd, stts, stsc, stsz, stco))
+    # (the sync samples, when not all are: the key frames)
+    stss = all(keys) ? UInt8[] : avif_fullbox("stss", 0, 0, vcat(avif_be(count(keys), 4),
+                                                                 reduce(vcat, [avif_be(i, 4) for i in findall(keys)])))
+    stbl = avif_box("stbl", vcat(stsd, stts, stss, stsc, stsz, stco))
     mdia = avif_box("mdia", vcat(mdhd, hdlr, avif_box("minf", vcat(vmhd, dinf, stbl))))
     avif_box("trak", vcat(tkhd, tref, edts, mdia))
 end

@@ -287,13 +287,13 @@ end
     @test count(a -> f.primary in get(a.refs, "auxl", Int[]) && AVT_IMG.avif_is_alpha(f, a), collect(values(f.items))) == 1
     @test_throws ArgumentError AVT_IMG.save_as_avif(src; subsampling = "4:1:1")
     @test_throws ArgumentError AVT_IMG.save_as_avif(src; depth = 16)
-    # image sequences: every frame a key frame (full sequence headers), an alpha track, the loop count in the edit list;
+    # image sequences: a key frame, then inter frames (full sequence headers), an alpha track, the loop count in the edit list;
     # the planes dav1d (through libavif 1.2.1, which reads repetitionCount 2 and -1 from these) decodes from them
     frames, durations, _ = AVT_IMG.decode_avif_frames(avt_file("aom_seq_alpha.avif"))
     anim = AVT_IMG.save_as_avif_animated(frames, durations; loop = 3, quality = 70)
     @test String(anim[5:12]) == "ftypavis"
     @test avt_sequence_planes(anim) ==
-          ("45 30 8 3 1 5", "aec2eb2a01f72ae5b68cd9967bf3debec8475f56", "40,50,60,70,80")
+          ("45 30 8 3 1 5", "ad23aa75f3d85554fdb1c41fb3de8e50a5d623b6", "40,50,60,70,80")
     f2, d2, l2 = AVT_IMG.decode_avif_frames(anim)
     @test (length(f2), d2, l2, f2[1].channels) == (5, durations, 3, 4)
     @test all(avt_max_diff(f2[k], frames[k]) <= 40 for k in 1:5)
@@ -305,4 +305,15 @@ end
     f3, _, l3 = AVT_IMG.decode_avif_frames(ll)
     @test [f.data for f in f3] == [f.data for f in rgb] && l3 == 0
     @test_throws ArgumentError AVT_IMG.save_as_avif_animated(AVT_IMG.Raster[], Int[])
+    # inter frames: a textured picture moving 3 right and 2 down each frame (dav1d's planes); smaller than key frames,
+    # the first frame the only sync sample
+    big = [UInt8((x * 7 + y * 3 + ((x * y) % 23) * 5 + ((x ÷ 9 + y ÷ 7) % 4) * 30) % 256) for x in 0:139, y in 0:99]
+    moving = [AVT_IMG.Raster(96, 64, 3, vcat([UInt8[big[x+1+3k, y+1+2k], big[x+1+3k, y+1+2k] ÷ 2, 255 - big[x+1+3k, y+1+2k]]
+                                              for y in 0:63 for x in 0:95]...)) for k in 0:3]
+    inter = AVT_IMG.save_as_avif_animated(moving, [100, 100, 100, 100]; quality = 61)
+    @test avt_sequence_planes(inter) == ("96 64 8 3 0 4", "348c3257252c4e19d52629b5fea9a079a25b11db", "100,100,100,100")
+    keyonly = sum(length(AVT_IMG.avif_encode_raster(f, false; quality = 61, still = false)[1][1]) for f in moving)
+    @test length(inter) < 0.8keyonly
+    i = findfirst(codeunits("stss"), inter)
+    @test i !== nothing && inter[last(i)+5:last(i)+12] == UInt8[0, 0, 0, 1, 0, 0, 0, 1]
 end

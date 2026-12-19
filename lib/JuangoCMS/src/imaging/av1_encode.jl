@@ -1,12 +1,14 @@
-# An intra-only AV1 encoder, for AVIF: one key frame (8, 10 or 12 bits; 4:2:0, 4:2:2, 4:4:4 or monochrome) with a reduced
-# still-picture sequence header (or a full one, for the frames of an image sequence). Blocks from 8×8 to 64×64, square
-# and (at speed 5 and below) halves, chosen by a rate-distortion search; every intra prediction mode but filter intra,
-# chroma from luma, and palettes when the image looks like screen content; the largest transform for each block (DCT,
-# and the ADST combinations up to 16×16); the deblocking filter at libaom's level, CDEF strengths chosen on the
-# deblocked frame, and Wiener loop restoration fitted per 64×64 unit. `speed` (0-10) trims the search. The decoder's own
-# prediction, dequantization, inverse transforms and filters reconstruct the blocks, so the encoder predicts from
-# exactly what a decoder sees; the mode and transform trials estimate their distortion in the transform domain, and only
-# the chosen ones are reconstructed.
+# An AV1 encoder, for AVIF: a key frame (8, 10 or 12 bits; 4:2:0, 4:2:2, 4:4:4 or monochrome) with a reduced
+# still-picture sequence header, or for the frames of an image sequence a full one, each frame after the first an inter
+# frame from the one before (NEARESTMV, NEARMV, GLOBALMV and NEWMV from a motion search, or intra blocks). Blocks from
+# 8×8 to 64×64, square and (at speed 5 and below) halves, chosen by a rate-distortion search; every intra prediction
+# mode but filter intra, chroma from luma, and for screen content palettes and intra block copy (libaom's hash search);
+# the largest transform for each block (DCT, the ADST combinations up to 16×16, and for screen content the identity,
+# V_DCT and H_DCT); the deblocking filter at libaom's level, CDEF strengths chosen on the deblocked frame, and Wiener
+# loop restoration fitted per 64×64 unit. `speed` (0-10) trims the search. The decoder's own prediction,
+# dequantization, inverse transforms and filters reconstruct the blocks, so the encoder predicts from exactly what a
+# decoder sees; the mode and transform trials estimate their distortion in the transform domain, and only the chosen
+# ones are reconstructed.
 
 # --- the bit writer for the headers ----------------------------------------------------------------------------------
 
@@ -272,6 +274,8 @@ mutable struct AV1EncBlock
     ibc::Bool                # intra block copy, from (mvr, mvc) samples away
     mvr::Int
     mvc::Int
+    inter::Bool              # an inter block (from LAST_FRAME): its mode, and (mvr, mvc) its vector in eighths
+    imode::Int
 end
 
 mutable struct AV1EncSnap
@@ -286,7 +290,7 @@ mutable struct AV1EncSnap
     bd::Array{Bool,3}
     pal::Array{UInt8,3}      # palette sizes [x, y, Y/UV]
     pcol::Array{UInt16,4}    # and colours [i, x, y, Y/UV]
-    ibc::Array{Int16,3}      # intra block copy: is_inter, the vector's row and column, written [x, y, k]
+    ibc::Array{Int16,3}      # is_inter, the vector's row and column, written (intra block copy), RefFrames[0] [x, y, k]
 end
 
 """
@@ -335,7 +339,7 @@ function av1e_snap(d::AV1Decoder)
     AV1EncSnap([zeros(UInt16, 64, 64) for _ in 1:np], copy(d.AboveLevelContext), copy(d.AboveDcContext),
                copy(d.LeftLevelContext), copy(d.LeftDcContext), zeros(UInt8, 16, 16, 6), zeros(Bool, 16, 16),
                zeros(UInt8, 16, 16, 3), copy(d.BlockDecoded), zeros(UInt8, 16, 16, 2), zeros(UInt16, 8, 16, 16, 2),
-               zeros(Int16, 16, 16, 4))
+               zeros(Int16, 16, 16, 5))
 end
 
 "Copy the above and left coefficient contexts of the block's columns and rows, in each plane."
@@ -396,11 +400,12 @@ function av1e_save!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
                 end
             end
         end
-        if d.allow_intrabc
+        if d.allow_intrabc || !d.FrameIsIntra
             sn.ibc[x+1, y+1, 1] = d.IsInters[cc, rr]
             sn.ibc[x+1, y+1, 2] = d.Mvs[1, 1, cc, rr]
             sn.ibc[x+1, y+1, 3] = d.Mvs[2, 1, cc, rr]
-            sn.ibc[x+1, y+1, 4] = d.RefWritten[cc, rr]
+            d.allow_intrabc && (sn.ibc[x+1, y+1, 4] = d.RefWritten[cc, rr])
+            d.FrameIsIntra || (sn.ibc[x+1, y+1, 5] = d.RefFrames[1, cc, rr])
         end
     end
     nothing
@@ -446,11 +451,16 @@ function av1e_load!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
                 end
             end
         end
-        if d.allow_intrabc
+        if d.allow_intrabc || !d.FrameIsIntra
             d.IsInters[cc, rr] = sn.ibc[x+1, y+1, 1] != 0
             d.Mvs[1, 1, cc, rr] = sn.ibc[x+1, y+1, 2]
             d.Mvs[2, 1, cc, rr] = sn.ibc[x+1, y+1, 3]
-            d.RefWritten[cc, rr] = sn.ibc[x+1, y+1, 4] != 0
+            d.allow_intrabc && (d.RefWritten[cc, rr] = sn.ibc[x+1, y+1, 4] != 0)
+            if !d.FrameIsIntra
+                rf = sn.ibc[x+1, y+1, 5]
+                d.RefFrames[1, cc, rr] = rf
+                d.RefFrames[2, cc, rr] = rf == AV1_NOT_WRITTEN ? AV1_NOT_WRITTEN : AV1_NONE
+            end
         end
     end
     nothing
@@ -858,8 +868,8 @@ function av1e_code_plane!(e::AV1EncState, plane::Int, mode::Int, txType::Int, re
         haveAboveRight = bdf[(subBlockMiCol >> subX) + stepX + 2, (subBlockMiRow >> subY) - 1 + 2, plane+1]
         haveBelowLeft = bdf[(subBlockMiCol >> subX) - 1 + 2, (subBlockMiRow >> subY) + stepY + 2, plane+1]
         isCfl = plane > 0 && mode == AV1_UV_CFL_PRED
-        if d.use_intrabc
-            # (an intra block copy's prediction is already in the frame)
+        if d.is_inter
+            # (an inter block's or intra block copy's prediction is already in the frame)
             @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
                 d.pred[j+1, i+1] = F[startX+j+1, startY+i+1]
             end
@@ -1162,9 +1172,13 @@ function av1e_mode_bits(e::AV1EncState, ymode::Int, uvmode::Int, which::Int)
     b0 = w.bits
     cdf = d.cdf
     if which != 2
-        abovemode = Int(AV1_Intra_Mode_Context[(d.AvailU ? Int(d.YModes[d.MiCol+1, d.MiRow]) : AV1_DC_PRED)+1])
-        leftmode = Int(AV1_Intra_Mode_Context[(d.AvailL ? Int(d.YModes[d.MiCol, d.MiRow+1]) : AV1_DC_PRED)+1])
-        av1e_sym!(w, cdf.intra_frame_y_mode, 13, ymode, leftmode + 1, abovemode + 1)
+        if d.FrameIsIntra
+            abovemode = Int(AV1_Intra_Mode_Context[(d.AvailU ? Int(d.YModes[d.MiCol+1, d.MiRow]) : AV1_DC_PRED)+1])
+            leftmode = Int(AV1_Intra_Mode_Context[(d.AvailL ? Int(d.YModes[d.MiCol, d.MiRow+1]) : AV1_DC_PRED)+1])
+            av1e_sym!(w, cdf.intra_frame_y_mode, 13, ymode, leftmode + 1, abovemode + 1)
+        else
+            av1e_sym!(w, cdf.y_mode, 13, ymode, Int(AV1_Size_Group[d.MiSize+1]) + 1)
+        end
         (d.MiSize >= AV1_BLOCK_8X8 && AV1_V_PRED <= ymode <= AV1_D67_PRED) &&
             av1e_sym!(w, cdf.angle_delta, 7, 3, ymode - AV1_V_PRED + 1)
     end
@@ -1475,21 +1489,61 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             d.is_inter = false
         end
     end
+    # inter frames: NEARESTMV, NEARMV, GLOBALMV and NEWMV (a motion search) from LAST_FRAME
+    inter = false; imode = 0
+    if !d.FrameIsIntra
+        av1e_inter_setup!(d)
+        J += lam * av1e_is_inter_bits(e, false)
+        sI = e.snaps[end-2]
+        av1e_save!(sI, e, r, c, bsize)
+        icur = e.cur
+        ib = (J, -1, 0, 0, false)
+        last = false
+        for (mode, m0, m1) in av1e_inter_candidates!(e, r, c, bsize)
+            av1e_load!(sn, e, r, c, bsize)
+            Ji, nzi = av1e_inter_trial!(e, r, c, bsize, mode, m0, m1)
+            last = Ji < ib[1]
+            last && (ib = (Ji, mode, m0, m1, nzi))
+        end
+        if ib[2] >= 0
+            if !last
+                av1e_load!(sn, e, r, c, bsize)
+                av1e_inter_trial!(e, r, c, bsize, ib[2], ib[3], ib[4])
+            end
+            J = ib[1]
+            inter = true; imode = ib[2]; mvr = ib[3]; mvc = ib[4]; ytx = AV1_DCT_DCT
+            skip = !ib[5]
+            ymode = imode
+            uvmode = AV1_DC_PRED
+            cflu = cflv = 0
+            pal = AV1EncPalette()
+        else
+            av1e_load!(sI, e, r, c, bsize)
+            e.cur = icur
+        end
+        d.is_inter = false
+    end
     # commit the block's mode info
     bw4 = av1_bw4(bsize)
     bh4 = av1_bh4(bsize)
     for y in 0:(min(bh4, d.MiRows - r) - 1), x in 0:(min(bw4, d.MiCols - c) - 1)
         cc = c + x + 1; rr = r + y + 1
         d.YModes[cc, rr] = ymode
-        d.UVModes[cc, rr] = uvmode
+        inter || (d.UVModes[cc, rr] = uvmode)
         d.Skips[cc, rr] = skip
         d.MiSizes[cc, rr] = bsize
         d.TxSizes[cc, rr] = d.TxSize
-        d.IsInters[cc, rr] = ibc
+        d.IsInters[cc, rr] = ibc || inter
         if d.allow_intrabc
             d.RefWritten[cc, rr] = true
             d.Mvs[1, 1, cc, rr] = 8mvr
             d.Mvs[2, 1, cc, rr] = 8mvc
+        end
+        if !d.FrameIsIntra
+            d.RefFrames[1, cc, rr] = inter ? AV1_LAST_FRAME : AV1_INTRA_FRAME
+            d.RefFrames[2, cc, rr] = AV1_NONE
+            d.Mvs[1, 1, cc, rr] = mvr
+            d.Mvs[2, 1, cc, rr] = mvc
         end
         if e.screen
             d.PaletteSizes[cc, rr, 1] = pal.ny
@@ -1503,7 +1557,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         end
     end
     d.PaletteSizeY = d.PaletteSizeUV = 0
-    e.blocks[(r, c, bsize)] = AV1EncBlock(ymode, uvmode, ytx, skip, e.cur, cflu, cflv, pal, ibc, mvr, mvc)
+    e.blocks[(r, c, bsize)] = AV1EncBlock(ymode, uvmode, ytx, skip, e.cur, cflu, cflv, pal, ibc, mvr, mvc, inter, imode)
     J
 end
 
@@ -1635,10 +1689,27 @@ function av1e_write_block!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             d.RefWritten[x+1, y+1] = true
         end
     end
-    if !b.ibc
-        abovemode = Int(AV1_Intra_Mode_Context[(d.AvailU ? Int(d.YModes[c+1, r]) : AV1_DC_PRED)+1])
-        leftmode = Int(AV1_Intra_Mode_Context[(d.AvailL ? Int(d.YModes[c, r+1]) : AV1_DC_PRED)+1])
-        av1e_sym!(w, cdf.intra_frame_y_mode, 13, b.ymode, leftmode + 1, abovemode + 1)
+    if !d.FrameIsIntra
+        av1e_inter_ctx!(d)
+        if b.inter
+            av1e_inter_setup!(d)
+            av1e_inter_mode!(w, d, b.imode, b.mvr, b.mvc)
+        else
+            av1e_sym!(w, cdf.is_inter, 2, 0, av1e_is_inter_ctx(d) + 1)
+        end
+        for y in r:(min(r + av1_bh4(bsize), d.MiRows) - 1), x in c:(min(c + av1_bw4(bsize), d.MiCols) - 1)
+            d.RefFrames[1, x+1, y+1] = b.inter ? AV1_LAST_FRAME : AV1_INTRA_FRAME
+            d.RefFrames[2, x+1, y+1] = AV1_NONE
+        end
+    end
+    if !b.ibc && !b.inter
+        if d.FrameIsIntra
+            abovemode = Int(AV1_Intra_Mode_Context[(d.AvailU ? Int(d.YModes[c+1, r]) : AV1_DC_PRED)+1])
+            leftmode = Int(AV1_Intra_Mode_Context[(d.AvailL ? Int(d.YModes[c, r+1]) : AV1_DC_PRED)+1])
+            av1e_sym!(w, cdf.intra_frame_y_mode, 13, b.ymode, leftmode + 1, abovemode + 1)
+        else
+            av1e_sym!(w, cdf.y_mode, 13, b.ymode, Int(AV1_Size_Group[bsize+1]) + 1)
+        end
         (AV1_V_PRED <= b.ymode <= AV1_D67_PRED) && av1e_sym!(w, cdf.angle_delta, 7, 3, b.ymode - AV1_V_PRED + 1)
         if d.HasChroma
             if av1e_cfl_allowed(d)
@@ -1926,6 +1997,245 @@ function av1e_ibc_trial!(e::AV1EncState, dy::Int, dx::Int, p0::Int, p1::Int, tt:
     nz = false
     for plane in 0:(d.HasChroma ? 2 : 0)
         s1, b1, z1 = av1e_code_plane!(e, plane, AV1_DC_PRED, tt, true)
+        sse += s1
+        bits += b1
+        nz |= z1
+    end
+    (sse + e.lambda * (bits + av1e_skip_bits(e, !nz)), nz)
+end
+
+# --- inter frames ---------------------------------------------------------------------------------------------------
+
+"The neighbours' reference frames, as inter_frame_mode_info sets them up."
+function av1e_inter_ctx!(d::AV1Decoder)
+    r, c = d.MiRow, d.MiCol
+    d.LeftRefFrame[1] = d.AvailL ? Int(d.RefFrames[1, c, r+1]) : AV1_INTRA_FRAME
+    d.AboveRefFrame[1] = d.AvailU ? Int(d.RefFrames[1, c+1, r]) : AV1_INTRA_FRAME
+    d.LeftRefFrame[2] = d.AvailL ? Int(d.RefFrames[2, c, r+1]) : AV1_NONE
+    d.AboveRefFrame[2] = d.AvailU ? Int(d.RefFrames[2, c+1, r]) : AV1_NONE
+    d.LeftIntra = d.LeftRefFrame[1] <= AV1_INTRA_FRAME
+    d.AboveIntra = d.AboveRefFrame[1] <= AV1_INTRA_FRAME
+    d.LeftSingle = d.LeftRefFrame[2] <= AV1_INTRA_FRAME
+    d.AboveSingle = d.AboveRefFrame[2] <= AV1_INTRA_FRAME
+    nothing
+end
+
+function av1e_is_inter_ctx(d::AV1Decoder)
+    if d.AvailU && d.AvailL
+        (d.LeftIntra && d.AboveIntra) ? 3 : Int(d.LeftIntra || d.AboveIntra)
+    elseif d.AvailU || d.AvailL
+        2 * Int(d.AvailU ? d.AboveIntra : d.LeftIntra)
+    else
+        0
+    end
+end
+
+"An inter block's state (one reference, LAST_FRAME; the frame's filter) and its vector candidates (find_mv_stack)."
+function av1e_inter_setup!(d::AV1Decoder)
+    av1e_inter_ctx!(d)
+    d.is_inter = true
+    d.RefFrame[1] = AV1_LAST_FRAME
+    d.RefFrame[2] = AV1_NONE
+    d.motion_mode = AV1_SIMPLE
+    d.compound_type = AV1_COMPOUND_AVERAGE
+    d.interintra = false
+    d.interp_filter[1] = d.interp_filter[2] = d.interpolation_filter
+    av1_find_mv_stack!(d, false)
+    nothing
+end
+
+function av1e_is_inter_bits(e::AV1EncState, inter::Bool)
+    w = e.w
+    b0 = w.bits
+    av1e_sym!(w, e.d.cdf.is_inter, 2, inter ? 1 : 0, av1e_is_inter_ctx(e.d) + 1)
+    bits = w.bits - b0
+    w.bits = b0
+    bits
+end
+
+"Write a vector component's difference (read_mv_component with MvCtx 0: quarter samples, no high precision)."
+function av1e_mv_comp!(w::AV1SymWriter, d::AV1Decoder, comp::Int, v::Int)
+    c = d.cdf
+    k = comp + 1
+    av1e_sym!(w, c.mv_sign, 2, v < 0 ? 1 : 0, k, 1)
+    u = abs(v) - 1
+    cls = u < 16 ? 0 : av1_floorlog2(u) - 3
+    cls > 0 && (u -= 8 << cls)
+    av1e_sym!(w, c.mv_class, 11, cls, k, 1)
+    fr = (u >> 1) & 3
+    if cls == 0
+        b = u >> 3
+        av1e_sym!(w, c.mv_class0_bit, 2, b, k, 1)
+        av1e_sym!(w, c.mv_class0_fr, 4, fr, b + 1, k, 1)
+    else
+        dd = u >> 3
+        for i in 0:(cls - 1)
+            av1e_sym!(w, c.mv_bit, 2, (dd >> i) & 1, i + 1, k, 1)
+        end
+        av1e_sym!(w, c.mv_fr, 4, fr, k, 1)
+    end
+    nothing
+end
+
+"""
+Write an inter block's is_inter, its reference (LAST_FRAME: single_ref_p1, p3 and p4 0), its mode, its reference list
+index and its vector's difference (MvCtx 0), after av1e_inter_setup!.
+"""
+function av1e_inter_mode!(w::AV1SymWriter, d::AV1Decoder, mode::Int, m0::Int, m1::Int)
+    c = d.cdf
+    av1e_sym!(w, c.is_inter, 2, 1, av1e_is_inter_ctx(d) + 1)
+    av1e_sym!(w, c.single_ref, 2, 0, 1, av1_ctx_single_ref_p1(d) + 1)
+    av1e_sym!(w, c.single_ref, 2, 0, 3, av1_ctx_comp_ref(d) + 1)
+    av1e_sym!(w, c.single_ref, 2, 0, 4, av1_ctx_comp_ref_p1(d) + 1)
+    av1e_sym!(w, c.new_mv, 2, mode == AV1_NEWMV ? 0 : 1, d.NewMvContext + 1)
+    if mode != AV1_NEWMV
+        av1e_sym!(w, c.zero_mv, 2, mode == AV1_GLOBALMV ? 0 : 1, d.ZeroMvContext + 1)
+        mode == AV1_GLOBALMV || av1e_sym!(w, c.ref_mv, 2, mode == AV1_NEARMV ? 1 : 0, d.RefMvContext + 1)
+    end
+    if mode == AV1_NEWMV
+        # (the first candidate's: RefMvIdx 0)
+        d.NumMvFound > 1 && av1e_sym!(w, c.drl_mode, 2, 0, d.DrlCtxStack[1] + 1)
+        d0 = m0 - d.StackMv[1, 1, 1]
+        d1 = m1 - d.StackMv[2, 1, 1]
+        av1e_sym!(w, c.mv_joint, 4, (d0 != 0 ? 2 : 0) + (d1 != 0 ? 1 : 0), 1)
+        d0 != 0 && av1e_mv_comp!(w, d, 0, d0)
+        d1 != 0 && av1e_mv_comp!(w, d, 1, d1)
+    elseif mode == AV1_NEARMV
+        d.NumMvFound > 2 && av1e_sym!(w, c.drl_mode, 2, 0, d.DrlCtxStack[2] + 1)
+    end
+    nothing
+end
+
+function av1e_inter_mode_bits(e::AV1EncState, mode::Int, m0::Int, m1::Int)
+    w = e.w
+    b0 = w.bits
+    av1e_inter_mode!(w, e.d, mode, m0, m1)
+    bits = w.bits - b0
+    w.bits = b0
+    bits
+end
+
+"Set the block's vector (eighths) and reference frame in the frame's arrays, for the prediction."
+function av1e_set_block_mv!(d::AV1Decoder, r::Int, c::Int, bsize::Int, m0::Int, m1::Int)
+    for y in r:(min(r + av1_bh4(bsize), d.MiRows) - 1), x in c:(min(c + av1_bw4(bsize), d.MiCols) - 1)
+        d.Mvs[1, 1, x+1, y+1] = m0
+        d.Mvs[2, 1, x+1, y+1] = m1
+        d.RefFrames[1, x+1, y+1] = AV1_LAST_FRAME
+        d.RefFrames[2, x+1, y+1] = AV1_NONE
+        d.IsInters[x+1, y+1] = true
+    end
+    nothing
+end
+
+"The luma SAD of the block against the reference `R` at whole-sample offset (dy, dx), stopping past `limit`."
+function av1e_ref_sad(S::Matrix{Int32}, R::Matrix{UInt16}, x0::Int, y0::Int, bw::Int, bh::Int, dy::Int, dx::Int,
+                      lastX::Int, lastY::Int, limit::Int)
+    s = 0
+    @inbounds for y in 0:(bh - 1)
+        yy = clamp(y0 + y + dy, 0, lastY) + 1
+        for x in 0:(bw - 1)
+            s += abs(Int(S[x0+x+1, y0+y+1]) - Int(R[clamp(x0 + x + dx, 0, lastX)+1, yy]))
+        end
+        s > limit && return s
+    end
+    s
+end
+
+"The luma SAD of the block's prediction with the vector (m0, m1) in eighths (the decoder's interpolation)."
+function av1e_pred_sad(e::AV1EncState, r::Int, c::Int, bsize::Int, m0::Int, m1::Int)
+    d = e.d
+    av1e_set_block_mv!(d, r, c, bsize, m0, m1)
+    bw = av1_block_width(bsize)
+    bh = av1_block_height(bsize)
+    x0 = c * 4
+    y0 = r * 4
+    av1_predict_inter!(d, 0, x0, y0, bw, bh, r, c)
+    F = d.CurrFrame[1]
+    S = e.src[1]
+    s = 0
+    @inbounds for y in 0:(bh - 1), x in 0:(bw - 1)
+        s += abs(Int(S[x0+x+1, y0+y+1]) - Int(F[x0+x+1, y0+y+1]))
+    end
+    s
+end
+
+"""
+The block's inter candidates (mode, m0, m1): NEARESTMV, NEARMV, GLOBALMV, and NEWMV from a motion search (whole
+samples, a diamond from the best of zero and the candidates, then half and quarter samples by the decoder's
+prediction).
+"""
+function av1e_inter_candidates!(e::AV1EncState, r::Int, c::Int, bsize::Int)
+    d = e.d
+    out = Tuple{Int,Int,Int}[(AV1_NEARESTMV, d.StackMv[1, 1, 1], d.StackMv[2, 1, 1]),
+                             (AV1_GLOBALMV, d.GlobalMvs[1, 1], d.GlobalMvs[2, 1])]
+    d.NumMvFound > 1 && push!(out, (AV1_NEARMV, d.StackMv[1, 1, 2], d.StackMv[2, 1, 2]))
+    slot = av1_ref_slot(d, d.ref_frame_idx[AV1_LAST_FRAME])
+    R = slot.planes[1]
+    lastX = slot.upscaled_width - 1
+    lastY = slot.frame_height - 1
+    bw = av1_block_width(bsize)
+    bh = av1_block_height(bsize)
+    x0 = c * 4
+    y0 = r * 4
+    S = e.src[1]
+    # whole samples
+    best = (typemax(Int), 0, 0)
+    for (_, m0, m1) in out
+        dy = (m0 + 4) >> 3
+        dx = (m1 + 4) >> 3
+        sd = av1e_ref_sad(S, R, x0, y0, bw, bh, dy, dx, lastX, lastY, best[1])
+        sd < best[1] && (best = (sd, dy, dx))
+    end
+    for step in (8, 4, 2, 1)
+        moved = true
+        while moved
+            moved = false
+            for (ddy, ddx) in ((-step, 0), (step, 0), (0, -step), (0, step))
+                dy = best[2] + ddy
+                dx = best[3] + ddx
+                (abs(dy) < 1000 && abs(dx) < 1000) || continue
+                sd = av1e_ref_sad(S, R, x0, y0, bw, bh, dy, dx, lastX, lastY, best[1])
+                sd < best[1] && (best = (sd, dy, dx); moved = true)
+            end
+        end
+    end
+    # half and quarter samples (eighths, even: no high precision), with the vector's bits
+    d.YMode = AV1_NEWMV
+    lam = e.lambda_sad
+    m0 = 8best[2]
+    m1 = 8best[3]
+    bj = av1e_pred_sad(e, r, c, bsize, m0, m1) + lam * av1e_inter_mode_bits(e, AV1_NEWMV, m0, m1)
+    for step in (4, 2)
+        c0, c1 = m0, m1
+        for (a, b) in ((-step, -step), (-step, 0), (-step, step), (0, -step), (0, step), (step, -step), (step, 0),
+                       (step, step))
+            j = av1e_pred_sad(e, r, c, bsize, c0 + a, c1 + b) + lam * av1e_inter_mode_bits(e, AV1_NEWMV, c0 + a, c1 + b)
+            j < bj && (bj = j; m0 = c0 + a; m1 = c1 + b)
+        end
+    end
+    # (NEWMV only for a vector the others haven't)
+    any(x -> x[2] == m0 && x[3] == m1, out) || push!(out, (AV1_NEWMV, m0, m1))
+    out
+end
+
+"""
+Code the block as an inter block (mode, vector (m0, m1) in eighths) from LAST_FRAME, the state loaded: its cost (with
+its mode bits) and whether it has coefficients.
+"""
+function av1e_inter_trial!(e::AV1EncState, r::Int, c::Int, bsize::Int, mode::Int, m0::Int, m1::Int)
+    d = e.d
+    d.is_inter = true
+    d.YMode = mode
+    d.Mv[1] = m0
+    d.Mv[2] = m1
+    av1e_set_block_mv!(d, r, c, bsize, m0, m1)
+    av1_inter_compute_prediction!(d)
+    e.cur = Vector{Int32}[]
+    sse = 0.0
+    bits = av1e_inter_mode_bits(e, mode, m0, m1)
+    nz = false
+    for plane in 0:(d.HasChroma ? 2 : 0)
+        s1, b1, z1 = av1e_code_plane!(e, plane, AV1_DC_PRED, AV1_DCT_DCT, true)
         sse += s1
         bits += b1
         nz |= z1
@@ -2721,18 +3031,33 @@ end
 "The frame header (in a frame OBU), up to the tile group."
 function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::Int, lf::NTuple{4,Int}, numPlanes::Int;
                             still::Bool = true, cdef = nothing, lftest::Bool = false, screen::Bool = false, lr = nothing,
-                            intrabc::Bool = false)
+                            intrabc::Bool = false, inter::Bool = false)
     if !still
         av1e_put!(w, 0, 1)      # show_existing_frame
-        av1e_put!(w, 0, 2)      # frame_type: KEY_FRAME
+        av1e_put!(w, inter ? 1 : 0, 2)   # frame_type: KEY_FRAME or INTER_FRAME
         av1e_put!(w, 1, 1)      # show_frame
+        inter && av1e_put!(w, 0, 1)      # error_resilient_mode
     end
     av1e_put!(w, 0, 1)          # disable_cdf_update
     av1e_put!(w, screen ? 1 : 0, 1)   # allow_screen_content_tools
     screen && av1e_put!(w, 0, 1)      # force_integer_mv (SELECT in the sequence header)
     still || av1e_put!(w, 0, 1) # frame_size_override_flag
+    if inter
+        # primary_ref_frame (none: the default CDFs), refresh_frame_flags (slot 0), every reference slot 0
+        av1e_put!(w, 7, 3)
+        av1e_put!(w, 1, 8)
+        for _ in 1:7
+            av1e_put!(w, 0, 3)
+        end
+    end
     av1e_put!(w, 0, 1)          # render_and_frame_size_different
-    screen && av1e_put!(w, intrabc ? 1 : 0, 1)   # allow_intrabc
+    screen && !inter && av1e_put!(w, intrabc ? 1 : 0, 1)   # allow_intrabc
+    if inter
+        av1e_put!(w, 0, 1)      # allow_high_precision_mv
+        av1e_put!(w, 0, 1)      # is_filter_switchable: no, EIGHTTAP
+        av1e_put!(w, 0, 2)
+        av1e_put!(w, 0, 1)      # is_motion_mode_switchable
+    end
     still || av1e_put!(w, 1, 1) # disable_frame_end_update_cdf
     # tile_info: uniform spacing, the fewest tiles allowed
     av1e_put!(w, 1, 1)
@@ -2775,7 +3100,10 @@ function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::In
         qindex > 0 && av1e_put!(w, 0, 1)   # delta_q_present
     end
     if qindex == 0
-        av1e_put!(w, 0, 1)      # reduced_tx_set (coded lossless: no loop filter and no tx_mode)
+        # (coded lossless: no loop filter and no tx_mode)
+        inter && av1e_put!(w, 0, 1)   # reference_select
+        av1e_put!(w, 0, 1)      # reduced_tx_set
+        inter && av1e_put!(w, 0, 7)   # global motion: is_global 0 for each reference
         return nothing
     end
     # loop_filter_params (none with intra block copy, nor CDEF and loop restoration)
@@ -2816,8 +3144,17 @@ function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::In
         end
     end
     av1e_put!(w, 0, 1)          # tx_mode_select: TX_MODE_LARGEST
+    inter && av1e_put!(w, 0, 1) # reference_select
     av1e_put!(w, 0, 1)          # reduced_tx_set
+    inter && av1e_put!(w, 0, 7) # global motion: is_global 0 for each reference
     nothing
+end
+
+"Whether the reference decoder's last frame (slot 0) can be the reference of this one: its size and depth."
+function av1e_can_refer(ref::AV1Decoder, width::Int, height::Int, bitdepth::Int)
+    slot = ref.refs[1]
+    slot !== nothing && slot.valid && slot.upscaled_width == width && slot.frame_height == height &&
+        slot.bit_depth == bitdepth
 end
 
 "The quality (0-100, as libavif's) as a base_q_idx: libavif's quantizer and libaom's quantizer to qindex table."
@@ -2839,7 +3176,7 @@ at `(width+1)÷2` across and down when `subsampling` is 1 (4:2:0), across only w
 function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::Int, height::Int; quality::Integer = 80,
                            subsampling::Int = 1, colour::Bool = true, lossless::Bool = false, rd_scale::Float64 = 0.05, deadzone::Float64 = 0.42,
                            still::Bool = true, speed::Integer = 6, bitdepth::Integer = 8, lftest::Bool = false,
-                           intrabc::Bool = true)
+                           intrabc::Bool = true, ref::Union{Nothing,AV1Decoder} = nothing)
     mono = length(planes) == 1
     bitdepth in (8, 10, 12) || throw(ArgumentError("the AV1 encoder writes 8, 10 or 12 bits"))
     bitdepth = Int(bitdepth)
@@ -2861,18 +3198,21 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
     # (with CDEF on, the search's header has one strength of zero, which costs no bits in the blocks)
     # palettes and intra block copy for screen content (as libaom, which allows intra block copy with the screen
     # content tools, then turns it off when no block uses it; the copies turn the loop filters off)
-    screen = speed <= 7 && av1e_is_screen_content(planes[1], width, height)
+    # an inter frame from the reference decoder's last frame (slot 0); a key frame again when most of it is intra
+    inter = !still && ref !== nothing && av1e_can_refer(ref, width, height, bitdepth)
+    screen = !inter && speed <= 7 && av1e_is_screen_content(planes[1], width, height)
     ibc = intrabc && screen && !lftest
     sfilters = usecdef || uselr
     usecdef &= !ibc
     uselr &= !ibc
     av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still,
                        cdef = usecdef ? (3, 0, [(0, 0)], [(0, 0)]) : nothing, lftest, screen,
-                       lr = uselr ? (zeros(Int, np), is420) : nothing, intrabc = ibc)
+                       lr = uselr ? (zeros(Int, np), is420) : nothing, intrabc = ibc, inter)
     av1e_byte_align!(hdr)
     # parse the headers with the decoder, for the frame's state
     d = AV1Decoder(data = seqpay)
     av1_sequence_header!(d)
+    inter && (d.refs = ref.refs)
     d.data = hdr.buf
     d.bitpos = 0
     av1_uncompressed_header!(d)
@@ -2908,9 +3248,15 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
     # the search, block by block, each superblock written as soon as it's chosen (so the symbol costs follow the
     # adapting CDFs)
     tiles = av1e_tiles!(e, true)
+    if inter
+        a = sum((b.inter ? 1 : 0) * av1_bw4(k[3]) * av1_bh4(k[3]) for (k, b) in e.fblocks; init = 0)
+        2a < d.MiCols * d.MiRows &&
+            return av1_encode_planes(planes, width, height; quality, subsampling, colour, lossless, rd_scale, deadzone,
+                                     still, speed, bitdepth, lftest, intrabc)
+    end
     (ibc && sfilters && !any(b -> b.ibc, values(e.fblocks))) &&
         return av1_encode_planes(planes, width, height; quality, subsampling, colour, lossless, rd_scale, deadzone, still,
-                                 speed, bitdepth, lftest, intrabc = false)
+                                 speed, bitdepth, lftest, intrabc = false, ref)
     if usecdef || uselr
         # CDEF's strengths, chosen on the whole deblocked frame, then the Wiener filters on its output; then the
         # frame's header and tiles again
@@ -2945,7 +3291,7 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
         end
         hdr = AV1BitWriter()
         av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still, cdef = cdefp, lftest, screen,
-                           lr = uselr ? (e.lr_types, is420) : nothing)
+                           lr = uselr ? (e.lr_types, is420) : nothing, inter)
         av1e_byte_align!(hdr)
         e.parts = e.fparts
         e.blocks = e.fblocks
@@ -2975,6 +3321,7 @@ function av1e_tiles!(e::AV1EncState, search::Bool)
     d = e.d
     tiles = Vector{UInt8}[]
     (d.allow_intrabc && !search) && fill!(d.RefWritten, false)
+    (!d.FrameIsIntra && !search) && fill!(d.RefFrames, AV1_NOT_WRITTEN)
     for tr in 1:d.TileRows, tc in 1:d.TileCols
         d.MiRowStart = d.MiRowStarts[tr]
         d.MiRowEnd = d.MiRowStarts[tr+1]
@@ -3008,10 +3355,11 @@ function av1e_tiles!(e::AV1EncState, search::Bool)
                     copyto!(d.LeftLevelContext, ctxsave[3]); copyto!(d.LeftDcContext, ctxsave[4])
                     av1e_keep_chosen!(e, r, c, AV1_BLOCK_64X64)
                 end
-                if d.allow_intrabc
+                if d.allow_intrabc || !d.FrameIsIntra
                     # (the blocks are written again in the decoder's order, for the vector predictions)
                     for y in r:(min(r + 16, d.MiRows) - 1), x in c:(min(c + 16, d.MiCols) - 1)
-                        d.RefWritten[x+1, y+1] = false
+                        d.allow_intrabc && (d.RefWritten[x+1, y+1] = false)
+                        d.FrameIsIntra || (d.RefFrames[1, x+1, y+1] = d.RefFrames[2, x+1, y+1] = AV1_NOT_WRITTEN)
                     end
                 end
                 av1e_write_partition!(e, r, c, AV1_BLOCK_64X64)
