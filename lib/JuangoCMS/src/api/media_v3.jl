@@ -87,7 +87,7 @@ function mv3_listing_or_create(req; model)
     req.method == "POST" && return mv3_create(req, T)
     req.method == "GET" || return sv3_method_not_allowed(["GET", "POST"])
     base = mv3_is_image(T) ? MV3_IMAGE_READ_FIELDS : MV3_DOCUMENT_READ_FIELDS
-    qs = mv3_queryset(req, T)
+    qs = select_related(mv3_queryset(req, T), :collection)       # (each item shows its collection)
     qs = sv3_base_field_filters(req, T, qs, base, MV3_LIST_PARAMS)
     qs = sv3_base_ordering(req, T, qs, base)
     qs = sv3_search(req, T, qs)

@@ -179,7 +179,7 @@ function prefetched_tag_items(@nospecialize(obj::Model))
     for g in generic_relations(typeof(obj))
         g.related === TaggitItem || continue
         c = get(cache, g.name, nothing)
-        c isa PrefetchedList && return c.items
+        c isa PrefetchedList && (note_eager_use(typeof(obj), g.name); return c.items)
     end
     nothing
 end
