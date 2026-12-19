@@ -67,6 +67,8 @@ Wagtail's migrations' rows (0002_initial_data's groups, 0048_add_default_workflo
 deletes the groups after.)
 """
 function wf_default_data!()
+    # (as wf_user: same-named groups another file left, on MySQL whose blocks don't roll back, go first)
+    delete!(filter(objects(Juango.Group); name__in = ["Moderators", "Editors"]))
     moderators = create(Juango.Group; id = 9101, name = "Moderators")
     create(Juango.Group; id = 9102, name = "Editors")
     task = create(GroupApprovalTask; name = "Moderators approval")

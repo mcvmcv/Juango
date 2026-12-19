@@ -194,7 +194,7 @@ Juango.allow_migrate(::TopicsElsewhere, db, app; model = nothing) = app == "auth
         quiet(() -> migrate(verbose = false))       # in-memory SQLite was reopened by the test above
         # (and the tables earlier files in this process made themselves, which every port_block empties: a model of an app
         # that isn't installed now, as JuangoCMS's taggit ones, isn't made by migrate)
-        IS_POSTGRES || IS_MYSQL || quiet(() -> Juango.sync_models!(PORT_MODELS))
+        IS_POSTGRES || IS_MYSQL || quiet(() -> (Juango.sync_models!(PORT_MODELS); foreach(f -> f(), AFTER_DB_RESET)))
         quiet(() -> migrate(database = "other", verbose = false))
         @test count(using_db(objects(Author), "other")) == 0
         # (a name no other test file gives an author: on PostgreSQL and MySQL the default database keeps their rows, and

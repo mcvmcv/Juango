@@ -443,6 +443,8 @@ ann_author() = (a = first(filter(Author; name = "Ann")); a === nothing ? create(
 # aborts it, failing every query after it. Tables are emptied children first (the reverse of the
 # order they're created in).
 const PORT_MODELS = Any[]
+"What remakes, after db.jl reopens the in-memory database and syncs PORT_MODELS, what a migration made besides the tables (SQLite's FTS5 table of cmssearch)."
+const AFTER_DB_RESET = Function[]
 function port_block(f)
     try
         f()
