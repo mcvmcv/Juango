@@ -1,11 +1,13 @@
 # WebP: lossless (VP8L) encoding ----------------------------------------------------------------------------------
 #
-# As libwebp's encoder, in outline (#444): an image of at most 256 colours gets a palette (the colour-indexing
-# transform, its pixels bundled two, four or eight to a byte when there are few colours); any other image (and one
-# of 17-256 colours, where that comes out smaller) gets subtract-green, a predictor per tile (whichever of the 14
-# modes costs least against the residuals' histograms so far) and a cross-colour transform per tile. The pixels are
-# then coded with LZ77 backward references (hash chains; the short 2D codes for nearby pixels), the colour cache of
-# the size estimated to cost least, and Huffman codes. Lossy WebP is vp8_encode.jl's.
+# As libwebp's encoder, in outline (#444, #448): an image of at most 256 colours gets a palette (the colour-indexing
+# transform, its pixels bundled two, four or eight to a byte when there are few colours; in libwebp's orders, and with
+# a predictor on the indices where that's smaller); any other image (and one of 17-256 colours, where that comes out
+# smaller) gets subtract-green, a predictor per tile (whichever of the 14 modes costs least against the residuals'
+# histograms so far) and a cross-colour transform per tile (a small image also tries fewer transforms). The pixels
+# are then coded with LZ77 backward references (hash chains, then libwebp's cost-based search; the short 2D codes
+# for nearby pixels), the colour cache of the size estimated to cost least, and Huffman codes (their lengths evened
+# out for run-length coding, as libwebp's). Lossy WebP is vp8_encode.jl's.
 
 mutable struct BitWriterLSB
     out::Vector{UInt8}
@@ -108,6 +110,50 @@ end
     l > 0 && putbits!(w, c.codes[s+1], l)
 end
 
+"""
+libwebp's OptimizeHuffmanForRle: the counts evened out over stretches where they're close (and stretches of zeros
+kept), so the code lengths come in runs that the code length code's repeats describe cheaply.
+"""
+function vp8le_rle_counts(freq::Vector{Int})
+    counts = copy(freq)
+    len = length(counts)
+    while len > 0 && counts[len] == 0
+        len -= 1
+    end
+    len == 0 && return counts
+    good = falses(len)
+    sym = counts[1]; stride = 0
+    for i in 0:len                                          # (0-based, as libwebp's)
+        if i == len || counts[i+1] != sym
+            if (sym == 0 && stride >= 5) || (sym != 0 && stride >= 7)
+                for k in 0:(stride - 1); good[i-k] = true; end
+            end
+            stride = 1
+            i != len && (sym = counts[i+1])
+        else
+            stride += 1
+        end
+    end
+    stride = 0; limit = counts[1]; total = 0
+    for i in 0:len
+        if i == len || good[i+1] || (i != 0 && good[i]) || abs(counts[i+1] - limit) >= 4
+            if stride >= 4 || (stride >= 3 && total == 0)
+                c = max(1, (total + stride ÷ 2) ÷ stride)
+                total == 0 && (c = 0)
+                for k in 0:(stride - 1); counts[i-k] = c; end
+            end
+            stride = 0; total = 0
+            limit = i < len - 3 ? (counts[i+1] + counts[i+2] + counts[i+3] + counts[i+4] + 2) ÷ 4 : i < len ? counts[i+1] : 0
+        end
+        stride += 1
+        if i != len
+            total += counts[i+1]
+            stride >= 4 && (limit = (total + stride ÷ 2) ÷ stride)
+        end
+    end
+    counts
+end
+
 # Write a prefix code for the frequencies and return it (single-symbol codes take no bits per symbol).
 function write_prefix_code!(w::BitWriterLSB, freq::Vector{Int})
     n = length(freq)
@@ -130,7 +176,7 @@ function write_prefix_code!(w::BitWriterLSB, freq::Vector{Int})
         length(used) == 2 && (codes[used[2]+1] = 1)
         return PrefixCode(lens, codes)
     end
-    lens = limited_code_lengths(freq, 15)
+    lens = limited_code_lengths(vp8le_rle_counts(freq), 15)
     # the code lengths, run-length coded with the code length code (16: repeat previous, 17/18: zeros)
     syms = Tuple{Int,Int,Int}[]                             # (symbol, extra bits value, extra bit count)
     i = 1
@@ -176,8 +222,26 @@ function write_prefix_code!(w::BitWriterLSB, freq::Vector{Int})
     for k in 1:ncl
         putbits!(w, cllens[VP8L_CODE_LENGTH_ORDER[k]+1], 3)
     end
-    putbits!(w, 0, 1)                                       # max_symbol: the whole alphabet
-    for (s, v, nb) in syms
+    # the trailing zeros left out (max_symbol: how many code length symbols are read) when that saves bits, as libwebp's
+    ntok = length(syms); tz_bits = 0
+    while ntok > 0 && syms[ntok][1] in (0, 17, 18)
+        tz_bits += cllens[syms[ntok][1]+1] + syms[ntok][3]
+        ntok -= 1
+    end
+    if ntok > 1 && tz_bits > 12
+        putbits!(w, 1, 1)
+        if ntok == 2
+            putbits!(w, 0, 5)
+        else
+            pairs = (63 - leading_zeros(ntok - 2)) ÷ 2 + 1
+            putbits!(w, pairs - 1, 3); putbits!(w, ntok - 2, 2pairs)
+        end
+    else
+        putbits!(w, 0, 1)                                   # max_symbol: the whole alphabet
+        ntok = length(syms)
+    end
+    for k in 1:ntok
+        s, v, nb = syms[k]
         cllens[s+1] > 0 && putbits!(w, clcodes[s+1], cllens[s+1])
         nb > 0 && putbits!(w, v, nb)
     end
@@ -267,6 +331,137 @@ function vp8le_backward_refs(px::Vector{UInt32}, width::Int)
         i += step
     end
     lens, vals
+end
+
+"""
+For each pixel, the longest match before it as `(distance, length)` (length 0: none; at most 4096): the pixel to the
+left, the one above, then the hash chain of the pixel pair, nearest first; inside a long match, its continuation
+(libwebp's hash chain, which the cost-based search below reads).
+"""
+function vp8le_all_matches(px::Vector{UInt32}, width::Int)
+    n = length(px)
+    mdist = zeros(Int32, n); mlen = zeros(Int32, n)
+    head = zeros(Int32, 1 << VP8LE_HASH_BITS)
+    prev = zeros(Int32, n)
+    @inbounds for i in 1:n
+        maxlen = min(4096, n - i + 1)
+        bestlen = 0; bestdist = 0
+        if maxlen >= 2
+            if i > 1 && mlen[i-1] > 32                      # (inside a long match: it goes on)
+                bestdist = Int(mdist[i-1]); bestlen = Int(mlen[i-1]) - 1
+                while bestlen < maxlen && px[i+bestlen] == px[i-bestdist+bestlen]
+                    bestlen += 1
+                end
+            else
+                if i > 1
+                    l = vp8le_match_length(px, i, i - 1, maxlen)
+                    l > bestlen && (bestlen = l; bestdist = 1)
+                end
+                if i > width && bestlen < maxlen
+                    l = vp8le_match_length(px, i, i - width, maxlen)
+                    l > bestlen && (bestlen = l; bestdist = width)
+                end
+                if bestlen < maxlen
+                    c = Int(head[vp8le_hash(px[i], px[i+1])])
+                    steps = 0
+                    while c > 0 && steps < VP8LE_MAX_CHAIN && i - c <= VP8LE_MAX_DISTANCE
+                        if px[c+bestlen] == px[i+bestlen]
+                            l = vp8le_match_length(px, i, c, maxlen)
+                            if l > bestlen
+                                bestlen = l; bestdist = i - c
+                                l == maxlen && break
+                            end
+                        end
+                        c = Int(prev[c]); steps += 1
+                    end
+                end
+            end
+        end
+        if bestlen >= 2
+            mdist[i] = Int32(bestdist); mlen[i] = Int32(bestlen)
+        end
+        if i < n
+            h = vp8le_hash(px[i], px[i+1])
+            prev[i] = head[h]; head[h] = Int32(i)
+        end
+    end
+    mdist, mlen
+end
+
+# libwebp's ConvertPopulationCountTableToBitEstimates: each symbol's bits, -log2 of its share (an unseen one: log2 of
+# the total; none at all when the alphabet has one symbol used)
+function vp8le_bit_estimates(h::AbstractVector{Int})
+    t = sum(h); used = count(>(0), h)
+    used <= 1 && return zeros(length(h))
+    lt = log2(t)
+    [c == 0 ? lt : lt - log2(c) for c in h]
+end
+
+"""
+The cost-based backward references, as libwebp's BackwardReferencesTraceBackwards: with each symbol's cost estimated
+from the histogram `h` of tokens found already (cache of `cb` bits), the cheapest way to code the image as literals,
+colour cache hits and copies of the matches `vp8le_all_matches` found (any length up to each), by dynamic programming
+over the pixels, then read back from the end. Literals and cache hits weighted as libwebp's (82% and 68%).
+"""
+function vp8le_trace_backwards(px::Vector{UInt32}, width::Int, mdist::Vector{Int32}, mlen::Vector{Int32}, h::Matrix{Int},
+                               cb::Int, dcodes::Dict{Int,Int})
+    n = length(px)
+    ng = 280 + (cb == 0 ? 0 : 1 << cb)
+    cg = vp8le_bit_estimates(view(h, 1:ng, 1)); cr = vp8le_bit_estimates(view(h, ng+1:ng+256, 1))
+    cbl = vp8le_bit_estimates(view(h, ng+257:ng+512, 1)); ca = vp8le_bit_estimates(view(h, ng+513:ng+768, 1))
+    cd = vp8le_bit_estimates(view(h, ng+769:ng+808, 1))
+    lencost = zeros(4096)
+    for l in 1:4096
+        s, _, nb = vp8l_prefix(l)
+        lencost[l] = cg[257+s] + nb
+    end
+    lit = Vector{Float64}(undef, n)
+    cache = zeros(UInt32, cb == 0 ? 0 : 1 << cb)
+    @inbounds for i in 1:n                                 # (every pixel goes in the cache, whatever codes it)
+        c = px[i]
+        if cb > 0
+            key = vp8le_cache_key(c, cb)
+            if cache[key] == c
+                lit[i] = 0.68 * cg[280+key]
+                continue
+            end
+            cache[key] = c
+        end
+        lit[i] = 0.82 * (cg[((c >> 8) & 0xff) + 1] + cr[((c >> 16) & 0xff) + 1] + cbl[(c & 0xff) + 1] + ca[(c >> 24) + 1])
+    end
+    cost = fill(Inf, n + 1); cost[1] = 0.0                 # (cost[k + 1]: the first k pixels')
+    tlen = zeros(Int32, n); tdist = zeros(Int32, n)         # (the token that ends at each pixel)
+    last_d = 0; last_end = 0
+    @inbounds for i in 1:n
+        c = cost[i] + lit[i]
+        c < cost[i+1] && (cost[i+1] = c; tlen[i] = 1)
+        L = Int(mlen[i])
+        L >= 2 || continue
+        d = Int(mdist[i])
+        s, _, nb = vp8l_prefix(get(dcodes, d, d + 120))
+        base = cost[i] + cd[s+1] + nb
+        # (a run of pixels copied from the same distance: only the lengths that reach past what the run's first
+        # copy reached, libwebp's shortcut)
+        lstart = (d == last_d && i < last_end) ? last_end - i + 1 : 1
+        for l in lstart:L
+            e = i + l - 1
+            c2 = base + lencost[l]
+            c2 < cost[e+1] && (cost[e+1] = c2; tlen[e] = Int32(l); tdist[e] = Int32(d))
+        end
+        (d != last_d || i + L > last_end) && (last_d = d; last_end = i + L)
+    end
+    lens = Int32[]; vals = UInt32[]
+    e = n
+    while e >= 1
+        l = Int(tlen[e])
+        if l == 1
+            push!(lens, Int32(0)); push!(vals, px[e])
+        else
+            push!(lens, Int32(l)); push!(vals, UInt32(tdist[e]))
+        end
+        e -= l
+    end
+    reverse!(lens), reverse!(vals)
 end
 
 "A distance's code for an image `width` wide: the first of VP8L's 120 short 2D codes that means it, else distance + 120."
@@ -531,27 +726,46 @@ function vp8le_write_tokens!(w::BitWriterLSB, px::Vector{UInt32}, width::Int, le
     w
 end
 
+"The colour cache size (bits, 0: none) estimated to code the tokens in the fewest bits. -> (bits of cache, estimated bits)"
+function vp8le_best_cache(px::Vector{UInt32}, width::Int, dcodes::Dict{Int,Int}, lens::Vector{Int32}, vals::Vector{UInt32})
+    bcb = 0; bbits = Inf
+    one = [1]
+    for cb in 0:(length(px) < 64 ? 0 : 10)
+        h, extra = vp8le_symbol_histograms(lens, vals, px, cb, dcodes, width, 0, one, 1)
+        bits = vp8le_group_bits(h, 1, h, 0, 280 + (cb == 0 ? 0 : 1 << cb)) + extra
+        bits < bbits && (bbits = bits; bcb = cb)
+    end
+    bcb, bbits
+end
+
 """
 Entropy-code an ARGB image (one UInt32 per pixel, row by row) `width` wide: backward references, the colour cache
 estimated to cost least (none for small images) and Huffman codes; for a main image (which has the meta prefix code bit)
 of some size, also with codes per group of tiles, kept if that comes out smaller.
 """
-function write_entropy_image!(w::BitWriterLSB, px::Vector{UInt32}, width::Int; main::Bool)
+function write_entropy_image!(w::BitWriterLSB, px::Vector{UInt32}, width::Int; main::Bool, hbits0::Int = 3)
     lens, vals = vp8le_backward_refs(px, width)
     dcodes = vp8le_distance_codes(width)
-    best_cb = 0; best_bits = Inf
     one = [1]
-    for cb in 0:(length(px) < 64 ? 0 : 10)
-        h, extra = vp8le_symbol_histograms(lens, vals, px, cb, dcodes, width, 0, one, 1)
-        bits = vp8le_group_bits(h, 1, h, 0, 280 + (cb == 0 ? 0 : 1 << cb)) + extra
-        bits < best_bits && (best_bits = bits; best_cb = cb)
+    best_cb, best_bits = vp8le_best_cache(px, width, dcodes, lens, vals)
+    # the cost-based references, with costs from these, kept if they come out smaller (libwebp's, from quality 25)
+    # (twice: the second time with the costs of the first's references)
+    if length(px) > 1
+        md, ml = vp8le_all_matches(px, width)
+        for _ in 1:2
+            h, _ = vp8le_symbol_histograms(lens, vals, px, best_cb, dcodes, width, 0, one, 1)
+            lens2, vals2 = vp8le_trace_backwards(px, width, md, ml, h, best_cb, dcodes)
+            cb2, bits2 = vp8le_best_cache(px, width, dcodes, lens2, vals2)
+            bits2 < best_bits || break
+            lens, vals, best_cb, best_bits = lens2, vals2, cb2, bits2
+        end
     end
     height = cld(length(px), width)
     if !main || length(px) < 4096
         vp8le_write_tokens!(w, px, width, lens, vals, dcodes, best_cb, main, 0, one, 1)
         return w
     end
-    hbits = 3                                               # (libwebp's tile size, larger for big images)
+    hbits = hbits0                                          # (libwebp's tile size, larger for big images)
     while hbits < 9 && cld(width, 1 << hbits) * cld(height, 1 << hbits) > 2600
         hbits += 1
     end
@@ -599,6 +813,202 @@ function vp8le_bundle(px::Vector{UInt32}, W::Int, H::Int, pal::Vector{UInt32})
         packed[y*pw+(x>>wbits)+1] |= li << (8 + (x & ((1 << wbits) - 1)) * bpp)
     end
     packed, pw, wbits
+end
+
+# --- palette orders (libwebp's utils/palette.c) ----------------------------------------------------------------------
+
+@inline vp8le_component_distance(v::UInt32) = v <= 128 ? Int(v) : 256 - Int(v)
+# what a palette entry's delta from the one before costs, roughly (the colours weighted 9 to the alpha's 1)
+function vp8le_colour_distance(a::UInt32, b::UInt32)
+    d = argb_sub(a, b)
+    9 * (vp8le_component_distance(d & 0xff) + vp8le_component_distance((d >> 8) & 0xff) +
+         vp8le_component_distance((d >> 16) & 0xff)) + vp8le_component_distance(d >> 24)
+end
+
+"""
+libwebp's kMinimizeDelta: unless the sorted palette's colours only ever rise (or fall), each next entry the one closest
+to the entry before, for small deltas (the palette is stored delta-coded); with more than 17 colours, transparent
+black last (where the decoder can fill it in unstored).
+"""
+function vp8le_palette_minimize_deltas(sorted::Vector{UInt32})
+    pal = copy(sorted)
+    pred = 0x00000000; sign = 0
+    for p in sorted
+        d = argb_sub(p, pred)
+        rd = (d >> 16) & 0xff; gd = (d >> 8) & 0xff; bd = d & 0xff
+        rd != 0 && (sign |= rd < 0x80 ? 1 : 2)
+        gd != 0 && (sign |= gd < 0x80 ? 8 : 16)
+        bd != 0 && (sign |= bd < 0x80 ? 64 : 128)
+        pred = p
+    end
+    sign & (sign << 1) == 0 && return pal
+    n = length(pal)
+    if n > 17 && pal[1] == 0x00000000
+        pal[1], pal[n] = pal[n], pal[1]
+        n -= 1
+    end
+    pred = 0x00000000
+    for i in 1:n
+        best = i; bs = typemax(Int)
+        for k in i:n
+            c = vp8le_colour_distance(pal[k], pred)
+            c < bs && (bs = c; best = k)
+        end
+        pal[i], pal[best] = pal[best], pal[i]
+        pred = pal[i]
+    end
+    pal
+end
+
+"How often each two colours (indices into the sorted palette) are 4-neighbours in the image (libwebp's CoOccurrenceBuild)."
+function vp8le_cooccurrence(px::Vector{UInt32}, W::Int, sorted::Vector{UInt32})
+    n = length(sorted)
+    index = Dict{UInt32,Int}(sorted[k] => k for k in 1:n)
+    cooc = zeros(Int, n, n)
+    H = length(px) ÷ W
+    idx = Vector{Int}(undef, length(px))
+    last = ~px[1]; li = 0
+    @inbounds for i in eachindex(px)
+        p = px[i]
+        p == last || (last = p; li = index[p])
+        idx[i] = li
+    end
+    @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+        i = y * W + x + 1; c = idx[i]
+        if x > 0 && idx[i-1] != c
+            cooc[c, idx[i-1]] += 1; cooc[idx[i-1], c] += 1
+        end
+        if y > 0 && idx[i-W] != c
+            cooc[c, idx[i-W]] += 1; cooc[idx[i-W], c] += 1
+        end
+    end
+    cooc
+end
+
+# libwebp's MinLACutProfile: cut[k+1], how the weight of the first k+1 colours' edges to the rest leans
+function vp8le_minla_cut!(cut::Vector{Int}, cooc::Matrix{Int}, order::Vector{Int})
+    n = length(order)
+    running = 0; cut[1] = 0
+    @inbounds for k in 1:n
+        c = order[k]; before = 0; after = 0
+        for m in 1:(k - 1); before += cooc[c, order[m]]; end
+        for m in (k + 1):n; after += cooc[c, order[m]]; end
+        running += after - before
+        cut[k+1] = running
+    end
+    cut
+end
+
+# libwebp's MinLABestSlot (0-based slots as there): the slot where colour order[at] costs least, `at` on a tie
+function vp8le_minla_best_slot(cooc::Matrix{Int}, at::Int, cut::Vector{Int}, order::Vector{Int}, rowsum::Vector{Int})
+    n = length(order)
+    colour = order[at+1]; m = n - 1
+    total = rowsum[colour]
+    left_w = 0; left_wr = 0; pre_v = 0
+    best = typemax(Int); best_j = 0; at_cost = 0
+    @inbounds for j in 0:(n - 1)
+        r = j == m ? order[at+1] : j < at ? order[j+1] : order[j+2]
+        own = j * (2left_w - total) - left_w - 2left_wr
+        rj = cooc[colour, order[j+1]]
+        straddle = j <= at ? cut[j+1] - pre_v : cut[j+2] - (total - pre_v - rj)
+        cost = own + straddle
+        cost < best && (best = cost; best_j = j)
+        j == at && (at_cost = cost)
+        pre_v += rj
+        w = cooc[colour, r]
+        left_w += w; left_wr += w * j
+    end
+    at_cost == best ? at : best_j
+end
+
+"""
+libwebp's PaletteMinLARefine: the order (colour indices) improved by moving one colour at a time to the slot where the
+co-occurrence linear arrangement cost, the sum of co-occurrences × distance apart, is least, until no move helps.
+"""
+function vp8le_minla_refine!(order::Vector{Int}, cooc::Matrix{Int})
+    n = length(order)
+    rowsum = [sum(view(cooc, c, :)) for c in 1:n]
+    cut = zeros(Int, n + 1)
+    vp8le_minla_cut!(cut, cooc, order)
+    for _ in 1:40
+        moved = false
+        for at in 0:(n - 1)
+            bj = vp8le_minla_best_slot(cooc, at, cut, order, rowsum)
+            bj == at && continue
+            c = order[at+1]
+            if bj > at
+                for q in (at + 1):bj; order[q] = order[q+1]; end
+            else
+                for q in (at + 1):-1:(bj + 2); order[q] = order[q-1]; end
+            end
+            order[bj+1] = c
+            vp8le_minla_cut!(cut, cooc, order)
+            moved = true
+        end
+        moved || break
+    end
+    order
+end
+
+"""
+libwebp's modified Zeng palette order (Pinho and Neves' survey): start from the two colours most often side by side,
+then repeatedly add the colour most often next to those placed, at whichever end is nearer its neighbours; with
+`min_la`, refined by vp8le_minla_refine!. -> the palette in that order
+"""
+function vp8le_palette_zeng(sorted::Vector{UInt32}, cooc::Matrix{Int}; min_la::Bool)
+    n = length(sorted)
+    n <= 1 && return copy(sorted)
+    c1 = 0; bs = 0
+    for i in 1:n
+        s = sum(view(cooc, i, :))
+        s > bs && (bs = s; c1 = i)
+    end
+    c1 == 0 && return copy(sorted)                          # (no two colours touch)
+    c2 = 0; bc = 0
+    for i in 1:n
+        cooc[c1, i] > bc && (bc = cooc[c1, i]; c2 = i)
+    end
+    remap = zeros(Int, n)                                   # (a ring: entries first..last, 0-based positions)
+    remap[1] = c1; remap[2] = c2
+    first = 0; last = 1
+    idxs = [i for i in 1:n if i != c1 && i != c2]
+    sums = [cooc[i, c1] + cooc[i, c2] for i in idxs]
+    while !isempty(idxs)
+        b = 1
+        for i in 2:length(sums)
+            sums[i] > sums[b] && (b = i)
+        end
+        bi = idxs[b]
+        placed = n - length(idxs)
+        delta = 0
+        for j in 0:(placed - 1)
+            delta += (placed - 1 - 2j) * cooc[bi, remap[(first + j) % n + 1]]
+        end
+        if delta > 0
+            first = first == 0 ? n - 1 : first - 1
+            remap[first+1] = bi
+        else
+            last += 1
+            remap[last+1] = bi
+        end
+        idxs[b] = idxs[end]; sums[b] = sums[end]
+        pop!(idxs); pop!(sums)
+        for i in eachindex(idxs)
+            sums[i] += cooc[bi, idxs[i]]
+        end
+    end
+    order = [remap[(first + i) % n + 1] for i in 0:(n - 1)]
+    min_la && vp8le_minla_refine!(order, cooc)
+    sorted[order]
+end
+
+"libwebp's kMinLAFromDelta: the minimized-delta order refined by vp8le_minla_refine!."
+function vp8le_palette_minla_from_delta(sorted::Vector{UInt32}, cooc::Matrix{Int})
+    md = vp8le_palette_minimize_deltas(sorted)
+    index = Dict{UInt32,Int}(sorted[k] => k for k in eachindex(sorted))
+    order = [index[c] for c in md]
+    vp8le_minla_refine!(order, cooc)
+    sorted[order]
 end
 
 @inline function vp8le_prediction(px::Vector{UInt32}, i::Int, x::Int, y::Int, W::Int, mode::Int)
@@ -747,8 +1157,10 @@ end
 
 """
 A VP8L bitstream for ARGB pixels: the 5-byte header first when `header` (not for an ALPH chunk's), then the transforms
-and the entropy-coded image. A palette when there are at most 256 colours; with 17 or more, the spatial transforms too,
-whichever comes out smaller.
+and the entropy-coded image. As libwebp's cruncher, several ways are tried and the smallest kept: with at most 256
+colours, a palette (sorted, and in libwebp's minimized-delta order), and the palette's indices also under a predictor
+(in the minimized-delta order and libwebp's two co-occurrence orders: palette.c); with 17 or more colours, also
+subtract-green, a predictor and a cross-colour transform.
 """
 function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, alpha::Bool = true)
     function start()
@@ -759,43 +1171,87 @@ function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, a
         end
         w
     end
-    pal = vp8le_palette(px)
+    sorted = vp8le_palette(px)
     best = UInt8[]
-    if pal !== nothing
-        w = start()
-        packed, pw, _ = vp8le_bundle(px, W, H, pal)
-        putbits!(w, 1, 1); putbits!(w, 3, 2)                # COLOR_INDEXING_TRANSFORM
-        putbits!(w, length(pal) - 1, 8)
-        write_entropy_image!(w, [k == 1 ? pal[1] : argb_sub(pal[k], pal[k-1]) for k in eachindex(pal)], length(pal); main = false)
-        putbits!(w, 0, 1)
-        write_entropy_image!(w, packed, pw; main = true)
-        best = finish!(w)
-        length(pal) <= 16 && return best
+    keep(out) = (isempty(best) || length(out) < length(best)) && (best = out)
+    if sorted !== nothing
+        n = length(sorted)
+        md = vp8le_palette_minimize_deltas(sorted)
+        default = (n > 17 && sorted[1] == 0) ? vcat(sorted[2:end], sorted[1:1]) : sorted
+        tried = Tuple{Vector{UInt32},Bool}[]
+        cooc = n > 2 && W * H > 1 ? vp8le_cooccurrence(px, W, sorted) : nothing
+        orders = Tuple{Vector{UInt32},Bool}[(md, false), (default, false), (md, true)]
+        if cooc !== nothing
+            push!(orders, (vp8le_palette_zeng(sorted, cooc; min_la = true), true), (vp8le_palette_minla_from_delta(sorted, cooc), true))
+        end
+        for (pal, spatial) in orders
+            (pal, spatial) in tried && continue
+            push!(tried, (pal, spatial))
+            w = start()
+            packed, pw, _ = vp8le_bundle(px, W, H, pal)
+            putbits!(w, 1, 1); putbits!(w, 3, 2)            # COLOR_INDEXING_TRANSFORM
+            # (transparent black last, past 17 colours, isn't stored: the decoder fills it in)
+            ns = (n > 17 && pal[end] == 0) ? n - 1 : n
+            putbits!(w, ns - 1, 8)
+            write_entropy_image!(w, [k == 1 ? pal[1] : argb_sub(pal[k], pal[k-1]) for k in 1:ns], ns; main = false)
+            if spatial
+                pbits = vp8le_transform_bits(pw, H, 5)      # (libwebp's tiles for a palette's predictor)
+                res, modes = vp8le_predictor(packed, pw, H, pbits)
+                putbits!(w, 1, 1); putbits!(w, 0, 2)        # PREDICTOR_TRANSFORM
+                putbits!(w, pbits - 2, 3)
+                write_entropy_image!(w, modes, cld(pw, 1 << pbits); main = false)
+                packed = res
+            end
+            putbits!(w, 0, 1)
+            write_entropy_image!(w, packed, pw; main = true, hbits0 = 5)
+            keep(finish!(w))
+        end
+        n <= 16 && return best
     end
-    w = start()
     g = similar(px)
     @inbounds for i in eachindex(px)                       # subtract green
         p = px[i]; gr = (p >> 8) & 0xff
         g[i] = (p & 0xff00ff00) | ((((p >> 16) - gr) & 0xff) << 16) | (((p & 0xff) - gr) & 0xff)
     end
-    pbits = 3                                               # (libwebp's 8×8 tiles; 16×16 for colour, 32×32 when big)
-    res, modes = vp8le_predictor(g, W, H, pbits)
-    cbits = W * H > 100_000 ? 5 : 4
-    xform, used = vp8le_cross_colour!(res, W, H, cbits)
-    # (written in this order, undone by the decoder in reverse: subtract green last)
-    putbits!(w, 1, 1); putbits!(w, 2, 2)                    # SUBTRACT_GREEN_TRANSFORM
-    putbits!(w, 1, 1); putbits!(w, 0, 2)                    # PREDICTOR_TRANSFORM
-    putbits!(w, pbits - 2, 3)
-    write_entropy_image!(w, modes, cld(W, 1 << pbits); main = false)
-    if used
-        putbits!(w, 1, 1); putbits!(w, 1, 2)                # CROSS_COLOR_TRANSFORM
-        putbits!(w, cbits - 2, 3)
-        write_entropy_image!(w, xform, cld(W, 1 << cbits); main = false)
+    # (libwebp's spatial-and-subtract-green; for a small image, also its direct, subtract-green and spatial modes, which
+    # libwebp picks between by estimating entropies)
+    for (sub_green, spatial) in (W * H <= 1 << 16 ? ((true, true), (false, false), (true, false), (false, true)) : ((true, true),))
+        w = start()
+        src = sub_green ? g : px
+        # (written in this order, undone by the decoder in reverse: subtract green last)
+        sub_green && (putbits!(w, 1, 1); putbits!(w, 2, 2))            # SUBTRACT_GREEN_TRANSFORM
+        if spatial
+            pbits = vp8le_transform_bits(W, H, 3)          # (libwebp's 8×8 tiles; 16×16 for colour, 32×32 when big)
+            res, modes = vp8le_predictor(src, W, H, pbits)
+            cbits = W * H > 100_000 ? 5 : 4
+            xform, used = vp8le_cross_colour!(res, W, H, cbits)
+            putbits!(w, 1, 1); putbits!(w, 0, 2)            # PREDICTOR_TRANSFORM
+            putbits!(w, pbits - 2, 3)
+            write_entropy_image!(w, modes, cld(W, 1 << pbits); main = false)
+            if used
+                putbits!(w, 1, 1); putbits!(w, 1, 2)        # CROSS_COLOR_TRANSFORM
+                putbits!(w, cbits - 2, 3)
+                write_entropy_image!(w, xform, cld(W, 1 << cbits); main = false)
+            end
+            src = res
+        end
+        putbits!(w, 0, 1)                                   # no more transforms
+        write_entropy_image!(w, src, W; main = true)
+        keep(finish!(w))
     end
-    putbits!(w, 0, 1)                                       # no more transforms
-    write_entropy_image!(w, res, W; main = true)
-    out = finish!(w)
-    (isempty(best) || length(out) < length(best)) ? out : best
+    best
+end
+
+"libwebp's ClampBits for a transform's tiles: `bits`, but larger while the sub-image is over 2^14 tiles, smaller while it's one tile."
+function vp8le_transform_bits(W::Int, H::Int, bits::Int)
+    tiles(b) = cld(W, 1 << b) * cld(H, 1 << b)
+    while bits < 9 && tiles(bits) > 1 << 14
+        bits += 1
+    end
+    while bits > 2 && tiles(bits) == 1 && tiles(bits - 1) == 1
+        bits -= 1
+    end
+    bits
 end
 
 """
