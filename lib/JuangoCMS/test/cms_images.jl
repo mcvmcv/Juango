@@ -136,6 +136,17 @@ const OTHER_RUN_TESTS = [
     @test lw_first_transform(w) in (0, 2)
     lw_photo = IMG.resize(IMG.open_image(read(joinpath(IMG_FILES, "landscape_1.jpg"))), (160, 120))
     @test IMG.open_image(IMG.save_as_webp(lw_photo; lossless = true)).data == lw_photo.data
+    # #471: libwebp's references (its hash chain, RLE and for a few colours nearby 2D distances only): long runs, a
+    # tiny gradient (smaller than libwebp's 64 bytes) and stripes of 12 colours, all back exactly
+    wz_imgs = [IMG.Raster(9000, 1, 3, UInt8[x < 8999 ? 5 : 6 for x in 0:8999 for c in 1:3]),
+               IMG.Raster(150, 150, 4, UInt8[c == 4 ? 0xff : y < 75 ? 0x05 : 0x06 for y in 0:149 for x in 0:149 for c in 1:4]),
+               IMG.Raster(24, 24, 3, UInt8[(x * 10, y * 10, 100)[c] for y in 0:23 for x in 0:23 for c in 1:3]),
+               IMG.Raster(130, 300, 3, UInt8[(((x + 3y) ÷ 9) % 12 * 20, 100, 7)[c] for y in 0:299 for x in 0:129 for c in 1:3])]
+    for (k, wz) in enumerate(wz_imgs)
+        wz_b = IMG.save_as_webp(wz; lossless = true)
+        @test (k, IMG.convert_channels(IMG.open_image(wz_b), wz.channels).data == wz.data) == (k, true)
+        k == 3 && @test length(wz_b) < 64
+    end
     # WebP lossy (#413): a VP8 chunk, close to the original, smaller at a lower quality; transparency in an ALPH chunk
     w = IMG.save_as_webp(grad; quality = 80)
     @test String(w[13:16]) == "VP8 " && IMG.get_size(IMG.open_image(w)) == (64, 48)
