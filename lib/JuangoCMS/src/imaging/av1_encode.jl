@@ -220,13 +220,18 @@ function av1e_build_forward()
     S = 1 << 16
     for n in 2:6
         N = 1 << n
+        # (by AV1_COL_TX's index: DCT, ADST up to 16, the identity up to 32)
         row = Matrix{Float64}[]
-        for t in 0:(n <= 4 ? 1 : 0)
+        for t in 0:(n <= 5 ? 2 : 0)
+            if t == 1 && n > 4
+                push!(row, zeros(0, 0))
+                continue
+            end
             M = zeros(N, N)
             for k in 1:N
                 fill!(d.T, 0)
                 d.T[k] = S
-                t == 0 ? av1_inverse_dct!(d, n, 48) : av1_inverse_adst!(d, n, 48)
+                t == 0 ? av1_inverse_dct!(d, n, 48) : t == 1 ? av1_inverse_adst!(d, n, 48) : av1_inverse_identity!(d, n)
                 for i in 1:N
                     M[i, k] = d.T[i] / S
                 end
@@ -264,6 +269,9 @@ mutable struct AV1EncBlock
     cflu::Int
     cflv::Int
     pal::AV1EncPalette
+    ibc::Bool                # intra block copy, from (mvr, mvc) samples away
+    mvr::Int
+    mvc::Int
 end
 
 mutable struct AV1EncSnap
@@ -278,7 +286,21 @@ mutable struct AV1EncSnap
     bd::Array{Bool,3}
     pal::Array{UInt8,3}      # palette sizes [x, y, Y/UV]
     pcol::Array{UInt16,4}    # and colours [i, x, y, Y/UV]
+    ibc::Array{Int16,3}      # intra block copy: is_inter, the vector's row and column, written [x, y, k]
 end
+
+"""
+The source's luma 8×8 hashes for the intra block copy search (libaom's hash search): `h[x, y]` is the hash of the 8×8
+from (x, y) (1-based), `keys` the hashes of those that aren't flat, sorted, and `pos` their positions ((y-1)·nw + x-1,
+nw = size(h, 1)); a flat 8×8 of v hashes to v·flatk.
+"""
+mutable struct AV1EncIBC
+    h::Matrix{UInt64}
+    keys::Vector{UInt64}
+    pos::Vector{Int32}
+    flatk::UInt64
+end
+AV1EncIBC() = AV1EncIBC(zeros(UInt64, 0, 0), UInt64[], Int32[], UInt64(0))
 
 mutable struct AV1EncState
     d::AV1Decoder
@@ -305,13 +327,15 @@ mutable struct AV1EncState
     screen::Bool                                 # screen content: palettes allowed
     lr_types::Vector{Int}                        # loop restoration: each plane's type, and whether each unit uses it
     lr_use::Vector{Matrix{Bool}}
+    ibc::AV1EncIBC                               # the intra block copy hashes (when the frame allows it)
 end
 
 function av1e_snap(d::AV1Decoder)
     np = d.seq.NumPlanes
     AV1EncSnap([zeros(UInt16, 64, 64) for _ in 1:np], copy(d.AboveLevelContext), copy(d.AboveDcContext),
                copy(d.LeftLevelContext), copy(d.LeftDcContext), zeros(UInt8, 16, 16, 6), zeros(Bool, 16, 16),
-               zeros(UInt8, 16, 16, 3), copy(d.BlockDecoded), zeros(UInt8, 16, 16, 2), zeros(UInt16, 8, 16, 16, 2))
+               zeros(UInt8, 16, 16, 3), copy(d.BlockDecoded), zeros(UInt8, 16, 16, 2), zeros(UInt16, 8, 16, 16, 2),
+               zeros(Int16, 16, 16, 4))
 end
 
 "Copy the above and left coefficient contexts of the block's columns and rows, in each plane."
@@ -372,6 +396,12 @@ function av1e_save!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
                 end
             end
         end
+        if d.allow_intrabc
+            sn.ibc[x+1, y+1, 1] = d.IsInters[cc, rr]
+            sn.ibc[x+1, y+1, 2] = d.Mvs[1, 1, cc, rr]
+            sn.ibc[x+1, y+1, 3] = d.Mvs[2, 1, cc, rr]
+            sn.ibc[x+1, y+1, 4] = d.RefWritten[cc, rr]
+        end
     end
     nothing
 end
@@ -415,6 +445,12 @@ function av1e_load!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
                     d.PaletteColors[i, cc, rr, p] = sn.pcol[i, x+1, y+1, p]
                 end
             end
+        end
+        if d.allow_intrabc
+            d.IsInters[cc, rr] = sn.ibc[x+1, y+1, 1] != 0
+            d.Mvs[1, 1, cc, rr] = sn.ibc[x+1, y+1, 2]
+            d.Mvs[2, 1, cc, rr] = sn.ibc[x+1, y+1, 3]
+            d.RefWritten[cc, rr] = sn.ibc[x+1, y+1, 4] != 0
         end
     end
     nothing
@@ -527,7 +563,19 @@ function av1e_coeffs!(e::AV1EncState, plane::Int, x4::Int, y4::Int, txSz::Int, l
         set = av1_get_tx_set(d, txSz)
         if set > 0 && d.base_q_idx > 0
             sq = Int(AV1_Tx_Size_Sqr[txSz+1])
-            if set == AV1_TX_SET_INTRA_1
+            if d.is_inter
+                # (intra block copy)
+                if set == 1
+                    sym = findfirst(==(txType), AV1_Tx_Type_Inter_Inv_Set1) - 1
+                    av1e_sym!(w, cdf.inter_tx_set1, 16, sym, sq + 1)
+                elseif set == 2
+                    sym = findfirst(==(txType), AV1_Tx_Type_Inter_Inv_Set2) - 1
+                    av1e_sym!(w, cdf.inter_tx_set2, 12, sym)
+                else
+                    sym = findfirst(==(txType), AV1_Tx_Type_Inter_Inv_Set3) - 1
+                    av1e_sym!(w, cdf.inter_tx_set3, 2, sym, sq + 1)
+                end
+            elseif set == AV1_TX_SET_INTRA_1
                 sym = findfirst(==(txType), AV1_Tx_Type_Intra_Inv_Set1) - 1
                 av1e_sym!(w, cdf.intra_tx_set1, 7, sym, d.YMode + 1, sq + 1)
             else
@@ -810,7 +858,12 @@ function av1e_code_plane!(e::AV1EncState, plane::Int, mode::Int, txType::Int, re
         haveAboveRight = bdf[(subBlockMiCol >> subX) + stepX + 2, (subBlockMiRow >> subY) - 1 + 2, plane+1]
         haveBelowLeft = bdf[(subBlockMiCol >> subX) - 1 + 2, (subBlockMiRow >> subY) + stepY + 2, plane+1]
         isCfl = plane > 0 && mode == AV1_UV_CFL_PRED
-        if (plane == 0 && d.PaletteSizeY > 0) || (plane > 0 && d.PaletteSizeUV > 0)
+        if d.use_intrabc
+            # (an intra block copy's prediction is already in the frame)
+            @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
+                d.pred[j+1, i+1] = F[startX+j+1, startY+i+1]
+            end
+        elseif (plane == 0 && d.PaletteSizeY > 0) || (plane > 0 && d.PaletteSizeUV > 0)
             av1_predict_palette!(d, plane, startX, startY, x, y, txSz)
             @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
                 d.pred[j+1, i+1] = F[startX+j+1, startY+i+1]
@@ -1378,9 +1431,43 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     end
     skip = !nonzero
     J += lam * av1e_skip_bits(e, skip)
-    if skip
-        # (no all_zero flags then)
-        J -= 0.0
+    # intra block copy (screen content): the best few vectors, each with the DCT and the identity transform
+    ibc = false; mvr = 0; mvc = 0
+    if d.allow_intrabc
+        J += lam * av1e_ibc_flag_bits(e, false)
+        icands, p0, p1 = av1e_ibc_candidates(e, r, c, bsize, sp <= 4 ? 3 : sp <= 6 ? 2 : 1)
+        if !isempty(icands)
+            sI = e.snaps[end-2]
+            av1e_save!(sI, e, r, c, bsize)
+            icur = e.cur
+            ib = (J, 0, 0, 0, false)
+            last = false
+            for (k, (_, dy, dx)) in enumerate(icands), tt in (AV1_DCT_DCT, AV1_IDTX)
+                # (the identity: the inter sets have it up to 32×32)
+                (tt == AV1_IDTX && (k > 1 || d.Lossless || AV1_Tx_Size_Sqr_Up[d.TxSize+1] > AV1_TX_32X32)) && continue
+                av1e_load!(sn, e, r, c, bsize)
+                Ji, nzi = av1e_ibc_trial!(e, dy, dx, p0, p1, tt)
+                last = Ji < ib[1]
+                last && (ib = (Ji, dy, dx, tt, nzi))
+            end
+            if ib[1] < J
+                if !last
+                    av1e_load!(sn, e, r, c, bsize)
+                    av1e_ibc_trial!(e, ib[2], ib[3], p0, p1, ib[4])
+                end
+                J = ib[1]
+                ibc = true; mvr = ib[2]; mvc = ib[3]; ytx = ib[4]
+                skip = !ib[5]
+                ymode = uvmode = AV1_DC_PRED
+                cflu = cflv = 0
+                pal = AV1EncPalette()
+            else
+                av1e_load!(sI, e, r, c, bsize)
+                e.cur = icur
+            end
+            d.use_intrabc = false
+            d.is_inter = false
+        end
     end
     # commit the block's mode info
     bw4 = av1_bw4(bsize)
@@ -1392,7 +1479,12 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         d.Skips[cc, rr] = skip
         d.MiSizes[cc, rr] = bsize
         d.TxSizes[cc, rr] = d.TxSize
-        d.IsInters[cc, rr] = false
+        d.IsInters[cc, rr] = ibc
+        if d.allow_intrabc
+            d.RefWritten[cc, rr] = true
+            d.Mvs[1, 1, cc, rr] = 8mvr
+            d.Mvs[2, 1, cc, rr] = 8mvc
+        end
         if e.screen
             d.PaletteSizes[cc, rr, 1] = pal.ny
             d.PaletteSizes[cc, rr, 2] = pal.nuv
@@ -1405,7 +1497,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         end
     end
     d.PaletteSizeY = d.PaletteSizeUV = 0
-    e.blocks[(r, c, bsize)] = AV1EncBlock(ymode, uvmode, ytx, skip, e.cur, cflu, cflv, pal)
+    e.blocks[(r, c, bsize)] = AV1EncBlock(ymode, uvmode, ytx, skip, e.cur, cflu, cflv, pal, ibc, mvr, mvc)
     J
 end
 
@@ -1515,7 +1607,7 @@ function av1e_write_block!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     av1e_sym!(w, cdf.skip, 2, b.skip ? 1 : 0, ctx + 1)
     d.segmentation_enabled && av1e_write_segment_id!(e, r, c, bsize, b.skip)
     # read_cdef: the 64×64's strength index, at its first block with coefficients
-    if !b.skip && d.seq.enable_cdef && !d.CodedLossless
+    if !b.skip && d.seq.enable_cdef && !d.CodedLossless && !d.allow_intrabc
         r64 = r & ~15
         c64 = c & ~15
         if d.cdef_idx[c64+1, r64+1] == -1
@@ -1525,24 +1617,38 @@ function av1e_write_block!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         end
     end
     d.delta_q_present && av1e_write_deltas!(e, r, c, bsize, b.skip)
-    abovemode = Int(AV1_Intra_Mode_Context[(d.AvailU ? Int(d.YModes[c+1, r]) : AV1_DC_PRED)+1])
-    leftmode = Int(AV1_Intra_Mode_Context[(d.AvailL ? Int(d.YModes[c, r+1]) : AV1_DC_PRED)+1])
-    av1e_sym!(w, cdf.intra_frame_y_mode, 13, b.ymode, leftmode + 1, abovemode + 1)
-    (AV1_V_PRED <= b.ymode <= AV1_D67_PRED) && av1e_sym!(w, cdf.angle_delta, 7, 3, b.ymode - AV1_V_PRED + 1)
-    if d.HasChroma
-        if av1e_cfl_allowed(d)
-            av1e_sym!(w, cdf.uv_mode_cfl_allowed, 14, b.uvmode, b.ymode + 1)
-        else
-            av1e_sym!(w, cdf.uv_mode_cfl_not_allowed, 13, b.uvmode, b.ymode + 1)
+    if d.allow_intrabc
+        av1e_sym!(w, cdf.intrabc, 2, b.ibc ? 1 : 0)
+        if b.ibc
+            d.use_intrabc = true
+            d.is_inter = true
+            p0, p1 = av1e_ibc_pred(d)
+            av1e_ibc_mv!(w, d, 8b.mvr - p0, 8b.mvc - p1)
         end
-        (AV1_V_PRED <= b.uvmode <= AV1_D67_PRED) && av1e_sym!(w, cdf.angle_delta, 7, 3, b.uvmode - AV1_V_PRED + 1)
-        b.uvmode == AV1_UV_CFL_PRED && av1e_cfl_alphas!(w, d, b.cflu, b.cflv)
+        for y in r:(min(r + av1_bh4(bsize), d.MiRows) - 1), x in c:(min(c + av1_bw4(bsize), d.MiCols) - 1)
+            d.RefWritten[x+1, y+1] = true
+        end
     end
-    if av1e_palette_ok(e, bsize)
-        av1e_palette_info!(w, e, b.ymode, d.HasChroma ? b.uvmode : -1, b.pal)
-        # palette_tokens
-        b.pal.ny > 0 && av1e_color_map!(w, e, b.pal.mapy, b.pal.ny, 0, r, c, bsize)
-        b.pal.nuv > 0 && av1e_color_map!(w, e, b.pal.mapuv, b.pal.nuv, 1, r, c, bsize)
+    if !b.ibc
+        abovemode = Int(AV1_Intra_Mode_Context[(d.AvailU ? Int(d.YModes[c+1, r]) : AV1_DC_PRED)+1])
+        leftmode = Int(AV1_Intra_Mode_Context[(d.AvailL ? Int(d.YModes[c, r+1]) : AV1_DC_PRED)+1])
+        av1e_sym!(w, cdf.intra_frame_y_mode, 13, b.ymode, leftmode + 1, abovemode + 1)
+        (AV1_V_PRED <= b.ymode <= AV1_D67_PRED) && av1e_sym!(w, cdf.angle_delta, 7, 3, b.ymode - AV1_V_PRED + 1)
+        if d.HasChroma
+            if av1e_cfl_allowed(d)
+                av1e_sym!(w, cdf.uv_mode_cfl_allowed, 14, b.uvmode, b.ymode + 1)
+            else
+                av1e_sym!(w, cdf.uv_mode_cfl_not_allowed, 13, b.uvmode, b.ymode + 1)
+            end
+            (AV1_V_PRED <= b.uvmode <= AV1_D67_PRED) && av1e_sym!(w, cdf.angle_delta, 7, 3, b.uvmode - AV1_V_PRED + 1)
+            b.uvmode == AV1_UV_CFL_PRED && av1e_cfl_alphas!(w, d, b.cflu, b.cflv)
+        end
+        if av1e_palette_ok(e, bsize)
+            av1e_palette_info!(w, e, b.ymode, d.HasChroma ? b.uvmode : -1, b.pal)
+            # palette_tokens
+            b.pal.ny > 0 && av1e_color_map!(w, e, b.pal.mapy, b.pal.ny, 0, r, c, bsize)
+            b.pal.nuv > 0 && av1e_color_map!(w, e, b.pal.mapuv, b.pal.nuv, 1, r, c, bsize)
+        end
     end
     d.YMode = b.ymode
     d.UVMode = b.uvmode
@@ -1590,6 +1696,235 @@ function av1e_luma_sse(e::AV1EncState, r::Int, c::Int, bsize::Int)
         end
     end
     se
+end
+
+# --- intra block copy (screen content) ------------------------------------------------------------------------------
+
+const AV1E_IBC_HB = 0x00000100000001b3
+const AV1E_IBC_HC = 0x9e3779b97f4a7c15
+
+"The source luma's 8×8 hashes (of its visible part: `vw`×`vh`)."
+function av1e_ibc_hash(Y::Matrix{Int32}, vw::Int, vh::Int)
+    nw = vw - 7
+    nh = vh - 7
+    (nw < 1 || nh < 1) && return AV1EncIBC()
+    R = Matrix{UInt64}(undef, nw, vh)
+    @inbounds for y in 1:vh, x in 1:nw
+        a = UInt64(0)
+        for k in 0:7
+            a = a * AV1E_IBC_HB + reinterpret(UInt32, Y[x+k, y])
+        end
+        R[x, y] = a
+    end
+    fb = UInt64(0)
+    fc = UInt64(0)
+    for k in 0:7
+        fb = fb * AV1E_IBC_HB + UInt64(1)
+        fc = fc * AV1E_IBC_HC + UInt64(1)
+    end
+    flatk = fb * fc
+    H = Matrix{UInt64}(undef, nw, nh)
+    keys = UInt64[]
+    pos = Int32[]
+    @inbounds for y in 1:nh, x in 1:nw
+        a = UInt64(0)
+        for j in 0:7
+            a = a * AV1E_IBC_HC + R[x, y+j]
+        end
+        H[x, y] = a
+        if a != reinterpret(UInt32, Y[x, y]) * flatk
+            push!(keys, a)
+            push!(pos, Int32((y - 1) * nw + x - 1))
+        end
+    end
+    # (by hash, then by position)
+    o = sortperm(keys; alg = Base.Sort.DEFAULT_STABLE)
+    AV1EncIBC(H, keys[o], pos[o], flatk)
+end
+
+"Whether the block may copy from (dy, dx) samples away (whole samples): libaom's av1_is_dv_valid, is_mv_valid's rule."
+function av1e_ibc_valid(d::AV1Decoder, r::Int, c::Int, bsize::Int, dy::Int, dx::Int)
+    (abs(8dy) >= 1 << 14 || abs(8dx) >= 1 << 14) && return false
+    top = r * 4 + dy
+    left = c * 4 + dx
+    bottom = top + av1_block_height(bsize)
+    right = left + av1_block_width(bsize)
+    (top < d.MiRowStart * 4 || left < d.MiColStart * 4 || bottom > d.MiRowEnd * 4 || right > d.MiColEnd * 4) &&
+        return false
+    sbH = d.seq.use_128x128_superblock ? 128 : 64
+    activeSbRow = (r * 4) ÷ sbH
+    activeSb64Col = (c * 4) >> 6
+    srcSbRow = (bottom - 1) ÷ sbH
+    srcSb64Col = (right - 1) >> 6
+    perRow = ((d.MiColEnd - d.MiColStart - 1) >> 4) + 1
+    # (4 64×64s behind, INTRABC_DELAY_SB64, and in the wavefront)
+    srcSbRow * perRow + srcSb64Col >= activeSbRow * perRow + activeSb64Col - 4 && return false
+    gradient = 5 + (sbH > 64)
+    (srcSbRow > activeSbRow || srcSb64Col >= activeSb64Col - 4 + gradient * (activeSbRow - srcSbRow)) && return false
+    true
+end
+
+"The block's intra block copy vector prediction (find_mv_stack and assign_mv's), in eighths of a sample."
+function av1e_ibc_pred(d::AV1Decoder)
+    av1_ibc_find_mv_stack!(d)
+    p0 = d.RefStackMv[1, 1]; p1 = d.RefStackMv[2, 1]
+    if p0 == 0 && p1 == 0
+        p0 = d.RefStackMv[1, 2]; p1 = d.RefStackMv[2, 2]
+    end
+    if p0 == 0 && p1 == 0
+        sbSize4 = d.seq.use_128x128_superblock ? 32 : 16
+        if d.MiRow - sbSize4 < d.MiRowStart
+            p0 = 0
+            p1 = -(sbSize4 * 4 + 256) * 8
+        else
+            p0 = -(sbSize4 * 4 * 8)
+            p1 = 0
+        end
+    end
+    (p0, p1)
+end
+
+function av1e_mv_component!(w::AV1SymWriter, d::AV1Decoder, comp::Int, v::Int)
+    c = d.cdf
+    av1e_sym!(w, c.mv_sign, 2, v < 0 ? 1 : 0, comp + 1, 2)
+    # (whole samples: the fraction and the high precision bit aren't coded)
+    t = abs(v) - 8
+    if t < 16
+        av1e_sym!(w, c.mv_class, 11, 0, comp + 1, 2)
+        av1e_sym!(w, c.mv_class0_bit, 2, t >> 3, comp + 1, 2)
+    else
+        cls = av1_floorlog2(t) - 3
+        dd = (t - (8 << cls)) >> 3
+        av1e_sym!(w, c.mv_class, 11, cls, comp + 1, 2)
+        for i in 0:(cls - 1)
+            av1e_sym!(w, c.mv_bit, 2, (dd >> i) & 1, i + 1, comp + 1, 2)
+        end
+    end
+    nothing
+end
+
+"Write an intra block copy vector's difference from its prediction (read_mv with MV_INTRABC_CONTEXT), in eighths."
+function av1e_ibc_mv!(w::AV1SymWriter, d::AV1Decoder, d0::Int, d1::Int)
+    av1e_sym!(w, d.cdf.mv_joint, 4, (d0 != 0 ? 2 : 0) + (d1 != 0 ? 1 : 0), 2)
+    d0 != 0 && av1e_mv_component!(w, d, 0, d0)
+    d1 != 0 && av1e_mv_component!(w, d, 1, d1)
+    nothing
+end
+
+function av1e_ibc_flag_bits(e::AV1EncState, ibc::Bool)
+    w = e.w
+    b0 = w.bits
+    av1e_sym!(w, e.d.cdf.intrabc, 2, ibc ? 1 : 0)
+    bits = w.bits - b0
+    w.bits = b0
+    bits
+end
+
+function av1e_ibc_mv_bits(e::AV1EncState, d0::Int, d1::Int)
+    w = e.w
+    b0 = w.bits
+    av1e_ibc_mv!(w, e.d, d0, d1)
+    bits = w.bits - b0
+    w.bits = b0
+    bits
+end
+
+"""
+The block's intra block copy candidates: the vector predictions and the source's exact matches (by the hashes of its
+8×8s) that it may copy from, the best `n` by their luma SAD (from the reconstruction) and the vector's bits, as (cost,
+dy, dx); and the prediction (p0, p1).
+"""
+function av1e_ibc_candidates(e::AV1EncState, r::Int, c::Int, bsize::Int, n::Int)
+    d = e.d
+    ib = e.ibc
+    bw = av1_block_width(bsize)
+    bh = av1_block_height(bsize)
+    x0 = c * 4
+    y0 = r * 4
+    out = Tuple{Float64,Int,Int}[]
+    (x0 + bw > e.visw[1] || y0 + bh > e.vish[1]) && return (out, 0, 0)
+    p0, p1 = av1e_ibc_pred(d)
+    cand = Tuple{Int,Int}[(p0 >> 3, p1 >> 3)]
+    d.NumMvFound > 1 && push!(cand, (d.RefStackMv[1, 2] >> 3, d.RefStackMv[2, 2] >> 3))
+    H = ib.h
+    nw = size(H, 1)
+    S = e.src[1]
+    if nw > 0
+        # the block's first 8×8 that isn't flat, its matches, and those whose other 8×8s match too
+        key = UInt64(0); ki = -1; kj = -1
+        @inbounds for j in 0:8:(bh - 8), i in 0:8:(bw - 8)
+            v = H[x0+i+1, y0+j+1]
+            if v != reinterpret(UInt32, S[x0+i+1, y0+j+1]) * ib.flatk
+                key = v; ki = i; kj = j
+                break
+            end
+        end
+        if ki >= 0
+            rg = searchsorted(ib.keys, key)
+            # (the nearest first, from the end of the 64-row band)
+            lim = Int32(min((((y0 >> 6) + 1) << 6), size(H, 2)) * nw)
+            hi = first(rg) - 1 + searchsortedlast(view(ib.pos, rg), lim)
+            found = 0
+            tries = 0
+            @inbounds for q in hi:-1:first(rg)
+                (tries += 1) > 512 && break
+                pp = Int(ib.pos[q])
+                sx = pp % nw - ki
+                sy = pp ÷ nw - kj
+                (sx < 0 || sy < 0 || sx + bw > e.visw[1] || sy + bh > e.vish[1]) && continue
+                av1e_ibc_valid(d, r, c, bsize, sy - y0, sx - x0) || continue
+                same = true
+                for j in 0:8:(bh - 8), i in 0:8:(bw - 8)
+                    H[sx+i+1, sy+j+1] == H[x0+i+1, y0+j+1] || (same = false; break)
+                end
+                same || continue
+                push!(cand, (sy - y0, sx - x0))
+                (found += 1) >= 16 && break
+            end
+        end
+    end
+    F = d.CurrFrame[1]
+    for k in eachindex(cand)
+        dy, dx = cand[k]
+        (k > 1 && cand[k] in view(cand, 1:(k - 1))) && continue
+        av1e_ibc_valid(d, r, c, bsize, dy, dx) || continue
+        sad = 0
+        @inbounds for y in 0:(bh - 1), x in 0:(bw - 1)
+            sad += abs(Int(S[x0+x+1, y0+y+1]) - Int(F[x0+dx+x+1, y0+dy+y+1]))
+        end
+        push!(out, (sad + e.lambda_sad * av1e_ibc_mv_bits(e, 8dy - p0, 8dx - p1), dy, dx))
+    end
+    sort!(out)
+    length(out) > n && resize!(out, n)
+    (out, p0, p1)
+end
+
+"""
+Code the block (all its planes) as an intra block copy from (dy, dx) samples away, luma with the transform type `tt`;
+the block's state has been loaded. Returns its cost (with its flags and vector) and whether it has coefficients.
+"""
+function av1e_ibc_trial!(e::AV1EncState, dy::Int, dx::Int, p0::Int, p1::Int, tt::Int)
+    d = e.d
+    d.use_intrabc = true
+    d.is_inter = true
+    d.YMode = AV1_DC_PRED
+    d.UVMode = AV1_DC_PRED
+    d.PaletteSizeY = 0
+    d.PaletteSizeUV = 0
+    d.Mv[1] = 8dy
+    d.Mv[2] = 8dx
+    av1_intrabc_predict!(d)
+    e.cur = Vector{Int32}[]
+    sse = 0.0
+    bits = av1e_ibc_flag_bits(e, true) + av1e_ibc_mv_bits(e, 8dy - p0, 8dx - p1)
+    nz = false
+    for plane in 0:(d.HasChroma ? 2 : 0)
+        s1, b1, z1 = av1e_code_plane!(e, plane, AV1_DC_PRED, tt, true)
+        sse += s1
+        bits += b1
+        nz |= z1
+    end
+    (sse + e.lambda * (bits + av1e_skip_bits(e, !nz)), nz)
 end
 
 # --- palettes (screen content) --------------------------------------------------------------------------------------
@@ -2372,7 +2707,8 @@ end
 
 "The frame header (in a frame OBU), up to the tile group."
 function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::Int, lf::NTuple{4,Int}, numPlanes::Int;
-                            still::Bool = true, cdef = nothing, lftest::Bool = false, screen::Bool = false, lr = nothing)
+                            still::Bool = true, cdef = nothing, lftest::Bool = false, screen::Bool = false, lr = nothing,
+                            intrabc::Bool = false)
     if !still
         av1e_put!(w, 0, 1)      # show_existing_frame
         av1e_put!(w, 0, 2)      # frame_type: KEY_FRAME
@@ -2383,7 +2719,7 @@ function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::In
     screen && av1e_put!(w, 0, 1)      # force_integer_mv (SELECT in the sequence header)
     still || av1e_put!(w, 0, 1) # frame_size_override_flag
     av1e_put!(w, 0, 1)          # render_and_frame_size_different
-    screen && av1e_put!(w, 0, 1)      # allow_intrabc
+    screen && av1e_put!(w, intrabc ? 1 : 0, 1)   # allow_intrabc
     still || av1e_put!(w, 1, 1) # disable_frame_end_update_cdf
     # tile_info: uniform spacing, the fewest tiles allowed
     av1e_put!(w, 1, 1)
@@ -2429,16 +2765,18 @@ function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::In
         av1e_put!(w, 0, 1)      # reduced_tx_set (coded lossless: no loop filter and no tx_mode)
         return nothing
     end
-    # loop_filter_params
-    av1e_put!(w, lf[1], 6)
-    av1e_put!(w, lf[2], 6)
-    if numPlanes > 1 && (lf[1] > 0 || lf[2] > 0)
-        av1e_put!(w, lf[3], 6)
-        av1e_put!(w, lf[4], 6)
+    # loop_filter_params (none with intra block copy, nor CDEF and loop restoration)
+    if !intrabc
+        av1e_put!(w, lf[1], 6)
+        av1e_put!(w, lf[2], 6)
+        if numPlanes > 1 && (lf[1] > 0 || lf[2] > 0)
+            av1e_put!(w, lf[3], 6)
+            av1e_put!(w, lf[4], 6)
+        end
+        av1e_put!(w, 0, 3)      # loop_filter_sharpness
+        av1e_put!(w, 0, 1)      # loop_filter_delta_enabled
     end
-    av1e_put!(w, 0, 3)          # loop_filter_sharpness
-    av1e_put!(w, 0, 1)          # loop_filter_delta_enabled
-    if cdef !== nothing
+    if cdef !== nothing && !intrabc
         # cdef_params: damping, bits, then each strength (the secondary ones' 4 coded as 3)
         damping, bits, ys, uvs = cdef
         av1e_put!(w, damping - 3, 2)
@@ -2452,7 +2790,7 @@ function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::In
             end
         end
     end
-    if lr !== nothing
+    if lr !== nothing && !intrabc
         # lr_params (`lr`: each plane's type, and whether the chroma is 4:2:0): the types (0 none, 2 Wiener), then
         # 64-sample units for all the planes
         types, is420 = lr
@@ -2487,7 +2825,8 @@ at `(width+1)÷2` across and down when `subsampling` is 1 (4:2:0), across only w
 """
 function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::Int, height::Int; quality::Integer = 80,
                            subsampling::Int = 1, colour::Bool = true, lossless::Bool = false, rd_scale::Float64 = 0.05, deadzone::Float64 = 0.42,
-                           still::Bool = true, speed::Integer = 6, bitdepth::Integer = 8, lftest::Bool = false)
+                           still::Bool = true, speed::Integer = 6, bitdepth::Integer = 8, lftest::Bool = false,
+                           intrabc::Bool = true)
     mono = length(planes) == 1
     bitdepth in (8, 10) || throw(ArgumentError("the AV1 encoder writes 8 or 10 bits"))
     bitdepth = Int(bitdepth)
@@ -2506,11 +2845,16 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
     hdr = AV1BitWriter()
     np = mono ? 1 : 3
     # (with CDEF on, the search's header has one strength of zero, which costs no bits in the blocks)
-    # palettes for screen content
+    # palettes and intra block copy for screen content (as libaom, which allows intra block copy with the screen
+    # content tools, then turns it off when no block uses it; the copies turn the loop filters off)
     screen = speed <= 7 && av1e_is_screen_content(planes[1], width, height)
+    ibc = intrabc && screen && !lftest
+    sfilters = usecdef || uselr
+    usecdef &= !ibc
+    uselr &= !ibc
     av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still,
                        cdef = usecdef ? (3, 0, [(0, 0)], [(0, 0)]) : nothing, lftest, screen,
-                       lr = uselr ? (zeros(Int, np), is420) : nothing)
+                       lr = uselr ? (zeros(Int, np), is420) : nothing, intrabc = ibc)
     av1e_byte_align!(hdr)
     # parse the headers with the decoder, for the frame's state
     d = AV1Decoder(data = seqpay)
@@ -2542,13 +2886,17 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
     end
     lam = rd_scale * (av1_ac_q(bitdepth, qindex) / 8)^2
     e = AV1EncState(d, AV1SymWriter(), src, visw, vish, lam, sqrt(lam), deadzone, Dict{NTuple{3,Int},Int}(),
-                    Dict{NTuple{3,Int},AV1EncBlock}(), [av1e_snap(d) for _ in 1:10], zeros(64, 64), zeros(64, 64),
+                    Dict{NTuple{3,Int},AV1EncBlock}(), [av1e_snap(d) for _ in 1:11], zeros(64, 64), zeros(64, 64),
                     zeros(64, 64), zeros(Int32, 1024), zeros(Int32, 1024), Vector{Int32}[], clamp(Int(speed), 0, 10),
                     Dict{NTuple{3,Int},Int}(), Dict{NTuple{3,Int},AV1EncBlock}(),
-                    zeros(Int, (d.MiCols + 15) >> 4, (d.MiRows + 15) >> 4), screen, zeros(Int, np), Matrix{Bool}[])
+                    zeros(Int, (d.MiCols + 15) >> 4, (d.MiRows + 15) >> 4), screen, zeros(Int, np), Matrix{Bool}[],
+                    ibc ? av1e_ibc_hash(src[1], visw[1], vish[1]) : AV1EncIBC())
     # the search, block by block, each superblock written as soon as it's chosen (so the symbol costs follow the
     # adapting CDFs)
     tiles = av1e_tiles!(e, true)
+    (ibc && sfilters && !any(b -> b.ibc, values(e.fblocks))) &&
+        return av1_encode_planes(planes, width, height; quality, subsampling, colour, lossless, rd_scale, deadzone, still,
+                                 speed, bitdepth, lftest, intrabc = false)
     if usecdef || uselr
         # CDEF's strengths, chosen on the whole deblocked frame, then the Wiener filters on its output; then the
         # frame's header and tiles again
@@ -2612,6 +2960,7 @@ end
 function av1e_tiles!(e::AV1EncState, search::Bool)
     d = e.d
     tiles = Vector{UInt8}[]
+    (d.allow_intrabc && !search) && fill!(d.RefWritten, false)
     for tr in 1:d.TileRows, tc in 1:d.TileCols
         d.MiRowStart = d.MiRowStarts[tr]
         d.MiRowEnd = d.MiRowStarts[tr+1]
@@ -2644,6 +2993,12 @@ function av1e_tiles!(e::AV1EncState, search::Bool)
                     copyto!(d.AboveLevelContext, ctxsave[1]); copyto!(d.AboveDcContext, ctxsave[2])
                     copyto!(d.LeftLevelContext, ctxsave[3]); copyto!(d.LeftDcContext, ctxsave[4])
                     av1e_keep_chosen!(e, r, c, AV1_BLOCK_64X64)
+                end
+                if d.allow_intrabc
+                    # (the blocks are written again in the decoder's order, for the vector predictions)
+                    for y in r:(min(r + 16, d.MiRows) - 1), x in c:(min(c + 16, d.MiCols) - 1)
+                        d.RefWritten[x+1, y+1] = false
+                    end
                 end
                 av1e_write_partition!(e, r, c, AV1_BLOCK_64X64)
             end

@@ -159,6 +159,19 @@ function avt_screen_image()
     AVT_IMG.Raster(64, 48, 3, data)
 end
 
+"A text-like screen image: three lines of glyphs, again and again (intra block copy's)."
+function avt_text_image(W, H)
+    data = UInt8[]
+    for y in 0:(H - 1), x in 0:(W - 1)
+        ly = y % 42; line = ly ÷ 14; gy = ly % 14
+        cx = x ÷ 7; gx = x % 7
+        g = (cx * 5 + line * 3) % 11
+        on = 1 <= gx <= 5 && 2 <= gy <= 11 && ((g * 37 + gx * 13 + gy * 7) % 5 < 2)
+        append!(data, on ? (g == 0 ? (200, 40, 40) : (20, 20, 30)) : (240, 240, 235))
+    end
+    AVT_IMG.Raster(W, H, 3, data)
+end
+
 "A textured plane for the loop filter test (integers only, so the same everywhere)."
 avt_lf_pattern(W, H, k) = [UInt8((x * (7 + k) + y * 3 + ((x * y) % 23) * 5 + ((x ÷ 9 + y ÷ 7 + k) % 4) * 30) % 256)
                            for x in 0:(W - 1), y in 0:(H - 1)]
@@ -205,8 +218,9 @@ end
     end
     # the planes dav1d 1.5.1 decodes from these files (so dav1d reads the encoder's files as Juango's decoder does): with
     # CDEF, Wiener restoration, chroma from luma and rectangular partitions; 4:2:2 and 10-bit; the faster and slower
-    # speeds; and a screen-like image (palettes)
+    # speeds; and screen-like images (palettes, intra block copy)
     screen = avt_screen_image()
+    text = avt_text_image(256, 128)
     for (name, bytes, header, sha) in (
             ("4:2:0", AVT_IMG.save_as_avif(src; quality = 61), "45 30 8 3 0", "67d152fac1ab3ab7895b1f637f3b860dd7832824"),
             ("4:4:4", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:4:4"), "45 30 8 1 0", "03e9054cedd8bf39effd995dfeae555c80aa8e2d"),
@@ -218,7 +232,8 @@ end
             ("10-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 10), "45 30 10 3 1", "33701cada544bca2efb70791a64a83e436df5d43"),
             ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "38bf7bdcbc93060f09063a467ba4f85a076486bb"),
             ("speed 9", AVT_IMG.save_as_avif(src; quality = 61, speed = 9), "45 30 8 3 0", "b057bebf0529c282178dd75a2980d4c46ffdd7f5"),
-            ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "1eeae98204a87e5923600014f3877238667c5247"))
+            ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "1eeae98204a87e5923600014f3877238667c5247"),
+            ("intra block copy", AVT_IMG.save_as_avif(text; quality = 61), "256 128 8 3 0", "88d1d430dcb1d0670db0ed8336447e5453108aae"))
         @test (name, avt_decode_planes(bytes)...) == (name, header, sha)
     end
     # (the screen-like image has palettes; the photo hasn't)
@@ -227,6 +242,11 @@ end
     @test st.screen && any(b -> b.pal.ny > 0, values(st.fblocks))
     # (the encoder's reconstruction is what a decoder sees, before the loop filters: no drift)
     @test AVT_IMG.av1_decode_frame(sobus; filters = false).planes[1] == st.d.CurrFrame[1][1:64, 1:48]
+    # (the text copies its lines: intra block copy, no drift either)
+    texty = [text.data[(y*256+x)*3+1] for x in 0:255, y in 0:127]
+    _, tobus, _, tt = AVT_IMG.av1_encode_planes([texty], 256, 128; quality = 61, colour = false)
+    @test tt.d.allow_intrabc && any(b -> b.ibc, values(tt.fblocks))
+    @test AVT_IMG.av1_decode_frame(tobus; filters = false).planes[1] == tt.d.CurrFrame[1][1:256, 1:128]
     srcy = [src.data[(y*45+x)*3+1] for x in 0:44, y in 0:29]
     @test !AVT_IMG.av1_encode_planes([srcy], 45, 30; quality = 61, colour = false)[4].screen
     # 10 bits: finer steps than 8, the same picture
