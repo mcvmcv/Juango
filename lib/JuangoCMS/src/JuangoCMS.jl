@@ -141,7 +141,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     # search (search/*.jl, the "cmssearch" app for the database's own full-text search: Wagtail's wagtail.search)
     search, PlainText, Phrase, Fuzzy, Boost, MatchAll, MATCH_ALL, MATCH_NONE, SearchField, AutocompleteField, FilterField,
     RelatedFields, search_fields, get_search_backend, parse_query_string, annotate_score, SearchResults, class_is_indexed,
-    get_indexed_objects, update_index,
+    get_indexed_objects, update_index, optimize_search_index,
     # search promotions (search_promotions/*.jl, the "cmssearchpromotions" app: Wagtail's wagtail.contrib.search_promotions)
     SearchPromotion, QueryDailyHits, get_promotion_query, query_hits, add_query_hit!, most_popular_queries, get_search_promotions,
     searchpromotions_garbage_collect,

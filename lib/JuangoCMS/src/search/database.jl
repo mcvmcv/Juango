@@ -276,6 +276,29 @@ function index_reset!(b::IndexedSearchBackend)
     nothing
 end
 
+"""
+    optimize_index!(b) -> Bool
+
+On MySQL, rebuild the index table and its FULLTEXT indexes (`OPTIMIZE TABLE`), which InnoDB does as a copy of the table:
+whether it ran (not on other databases, nor in a transaction, which the statement would commit). InnoDB's relevance
+weighs a word by log10(the rows / the rows with the word), and counts in the rows deleted or updated (an update of an
+indexed column is a delete and an insert) since the index was last rebuilt or optimized. On an index with many such
+changes the weights of common words go negative, and squared, rank them above rare ones (#467). `update_index` runs
+it at its end, and `julia manage.jl optimize_search_index` on its own. (Not `innodb_optimize_fulltext_only`: a global
+server setting, and it purges only `innodb_ft_num_word_optimize` words a run.) The copy blocks writes to the table
+while it runs, about a second for 20,000 entries.
+"""
+function optimize_index!(b::IndexedSearchBackend)
+    b isa MySQLSearchBackend && Juango.backend() isa Juango.MySQLBackend || return false
+    Juango.in_atomic() && return false
+    needs_index_table() || return false
+    for row in Juango.execute("OPTIMIZE TABLE " * Juango.qname(INDEX_TABLE))
+        # (its errors are rows: "Table does not support optimize, doing recreate + analyze instead" is a note)
+        lowercase(string(get(row, :Msg_type, ""))) == "error" && error("OPTIMIZE TABLE $INDEX_TABLE: " * string(get(row, :Msg_text, "")))
+    end
+    true
+end
+
 "The content type ids of the model and its multi-table descendants (Wagtail's `get_descendants_content_types_pks`)."
 Base.@nospecializeinfer function descendant_content_type_ids(@nospecialize(T::Type))
     ids = Int[]

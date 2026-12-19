@@ -90,6 +90,41 @@ srch_block(; backends = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND)
     end
 end
 
+# (#467: InnoDB's relevance counts in the entries deleted since its full-text index was last optimized, so a word many
+# deleted entries had weighs less than nothing, and squared, ranks above a rarer one. optimize_search_index rebuilds it.)
+srch_block(; fixture = false, backends = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND))) do
+    @testset "ranking after many deletes, the index optimized (#467)" begin
+        b = get_search_backend("default")
+        book(t, i) = SrchTests.Book(; title = t, publication_date = Date(2020, 1, 1), number_of_pages = i)
+        Juango.bulk_create([book("alpha filler$i", i) for i in 1:400]; batch_size = 200)
+        srch_rebuild("default")
+        # (the books saved and deleted one by one: their entries taken out as they go)
+        for o in collect(objects(SrchTests.Book))
+            delete!(o)
+        end
+        @test count(objects(JuangoCMS.IndexEntry)) == 0
+        for (i, t) in enumerate(["alpha one", "alpha two", "alpha six", "beta ten", ("gamma$i" for i in 1:4)...])
+            save!(book(t, i))
+        end
+        top() = string(first(search(b, "alpha beta", SrchTests.Book; operator = "or")).title)
+        # (on MySQL, before: an alpha book first, its word's weight log10(8 / 403) squared, beta's log10(8) squared)
+        IS_MYSQL && @test top() != "beta ten"
+        out = IOBuffer()
+        call_command("optimize_search_index"; stdout = out)
+        @test occursin(IS_MYSQL ? "default: Optimized the full-text index" : "No index to optimize", String(take!(out)))
+        # (the rarer word ranks the book with it first)
+        @test top() == "beta ten"
+        @test count(search(b, "alpha beta", SrchTests.Book; operator = "or")) == 4
+        # (and update_index optimizes it at its end)
+        out = IOBuffer()
+        call_command("update_index", "--backend", "default"; stdout = out)
+        @test occursin("default: Optimized the full-text index", String(take!(out))) == IS_MYSQL
+        @test top() == "beta ten"
+        # (not in a transaction, which OPTIMIZE TABLE would commit)
+        @test Juango.atomic(() -> JuangoCMS.optimize_index!(b)) == false
+    end
+end
+
 srch_block(; backends = Dict("default" => Dict("BACKEND" => "database.fallback"))) do
     @testset "TestDBBackend.test_reset_indexes" begin
         # (no index to reset: the search still finds them)
