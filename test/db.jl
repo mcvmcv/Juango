@@ -300,6 +300,10 @@ end
     n = flush!()
     @test n > 5 && count(objects(Topic)) == 0 && count(objects(Author)) == 0 && count(objects(ContentType)) > 0
     @test create(Topic; name = "after flush").id >= 1
+    # (and puts back what later files in this process expect of their setup: their models' permissions, as a test
+    # database's post_migrate made them, and AFTER_DB_RESET's extras)
+    quiet(() -> Juango.update_permissions!(PORT_MODELS))
+    foreach(f -> f(), AFTER_DB_RESET)
 end
 
 @testset "a throwaway test database (#113)" begin

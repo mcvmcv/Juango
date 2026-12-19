@@ -237,6 +237,7 @@ register_snippet(SnippetViewSet(ST.SnippetChooserModel; list_display = Any["__st
 
 Juango.update_permissions!(SN_MODELS)
 create_snippet_permissions!()
+push!(AFTER_DB_RESET, create_snippet_permissions!)      # (after db.jl's flush)
 
 # --- helpers --------------------------------------------------------------------------------------------------------------
 
