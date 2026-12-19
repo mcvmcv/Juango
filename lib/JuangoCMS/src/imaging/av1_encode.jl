@@ -1,4 +1,4 @@
-# An intra-only AV1 encoder, for AVIF: one key frame (8 or 10 bits; 4:2:0, 4:2:2, 4:4:4 or monochrome) with a reduced
+# An intra-only AV1 encoder, for AVIF: one key frame (8, 10 or 12 bits; 4:2:0, 4:2:2, 4:4:4 or monochrome) with a reduced
 # still-picture sequence header (or a full one, for the frames of an image sequence). Blocks from 8×8 to 64×64, square
 # and (at speed 5 and below) halves, chosen by a rate-distortion search; every intra prediction mode but filter intra,
 # chroma from luma, and palettes when the image looks like screen content; the largest transform for each block (DCT,
@@ -2650,7 +2650,8 @@ end
 
 "The sequence header OBU's payload."
 function av1e_sequence_header(width::Int, height::Int, profile::Int, mono::Bool, colour::Bool, mc::Int = 6;
-                              still::Bool = true, cdef::Bool = false, bitdepth::Int = 8, restoration::Bool = false)
+                              still::Bool = true, cdef::Bool = false, bitdepth::Int = 8, restoration::Bool = false,
+                              subsampling::Int = 1)
     w = AV1BitWriter()
     av1e_put!(w, profile, 3)
     level = av1e_level(width, height)
@@ -2689,8 +2690,8 @@ function av1e_sequence_header(width::Int, height::Int, profile::Int, mono::Bool,
     av1e_put!(w, cdef ? 1 : 0, 1)   # enable_cdef
     av1e_put!(w, restoration ? 1 : 0, 1)   # enable_restoration
     # color_config
-    av1e_put!(w, bitdepth > 8 ? 1 : 0, 1)   # high_bitdepth (10 bits; twelve_bit is profile 2's only)
-    profile == 2 && bitdepth > 8 && av1e_put!(w, 0, 1)
+    av1e_put!(w, bitdepth > 8 ? 1 : 0, 1)   # high_bitdepth (10 bits, or 12: twelve_bit is profile 2's only)
+    profile == 2 && bitdepth > 8 && av1e_put!(w, bitdepth == 12 ? 1 : 0, 1)
     profile != 1 && av1e_put!(w, mono ? 1 : 0, 1)
     if colour
         av1e_put!(w, 1, 1)      # color_description_present_flag
@@ -2703,7 +2704,13 @@ function av1e_sequence_header(width::Int, height::Int, profile::Int, mono::Bool,
     # (with BT.709 primaries, sRGB transfer and the identity matrix, full range 4:4:4 is implied)
     (colour && mc == 0) || av1e_put!(w, 1, 1)          # color_range: full
     if !mono
-        (profile == 0 && mc != 0) && av1e_put!(w, 0, 2)   # chroma_sample_position (4:2:0; profile 2's 4:2:2 is implied)
+        # (profile 2 at 12 bits codes its subsampling; at 8 and 10 its 4:2:2 is implied)
+        twelve = profile == 2 && bitdepth == 12 && mc != 0
+        if twelve
+            av1e_put!(w, subsampling == 0 ? 0 : 1, 1)        # subsampling_x
+            subsampling == 0 || av1e_put!(w, subsampling == 1 ? 1 : 0, 1)   # subsampling_y
+        end
+        ((profile == 0 || (twelve && subsampling == 1)) && mc != 0) && av1e_put!(w, 0, 2)   # chroma_sample_position
         av1e_put!(w, 0, 1)      # separate_uv_delta_q
     end
     av1e_put!(w, 0, 1)          # film_grain_params_present
@@ -2825,7 +2832,7 @@ end
     av1_encode_planes(planes, width, height; quality=80, subsampling=1, bitdepth=8, colour=true, speed=6)
         -> (sequence_header_obu, obus, profile, state)
 
-Encode planes of `bitdepth` (8 or 10) bit samples (`[x+1, y+1]`: one plane for monochrome, or Y, U and V, the chroma
+Encode planes of `bitdepth` (8, 10 or 12) bit samples (`[x+1, y+1]`: one plane for monochrome, or Y, U and V, the chroma
 at `(width+1)÷2` across and down when `subsampling` is 1 (4:2:0), across only when 2 (4:2:2), full size when 0
 (4:4:4)) as an AV1 key frame. `speed` (0-10) trades the search's thoroughness for time.
 """
@@ -2834,15 +2841,16 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
                            still::Bool = true, speed::Integer = 6, bitdepth::Integer = 8, lftest::Bool = false,
                            intrabc::Bool = true)
     mono = length(planes) == 1
-    bitdepth in (8, 10) || throw(ArgumentError("the AV1 encoder writes 8 or 10 bits"))
+    bitdepth in (8, 10, 12) || throw(ArgumentError("the AV1 encoder writes 8, 10 or 12 bits"))
     bitdepth = Int(bitdepth)
-    profile = mono ? 0 : subsampling == 0 ? 1 : subsampling == 2 ? 2 : 0
+    # (12 bits: the professional profile, whatever the subsampling)
+    profile = bitdepth == 12 ? 2 : mono ? 0 : subsampling == 0 ? 1 : subsampling == 2 ? 2 : 0
     qindex = lossless ? 0 : av1e_qindex(quality)
     speed = clamp(Int(speed), 0, 10)
     usecdef = !lossless && speed <= 9
     uselr = !lossless && speed <= 7
     seqpay = av1e_sequence_header(width, height, profile, mono, colour, (lossless && !mono) ? 0 : 6; still, cdef = usecdef,
-                                  bitdepth, restoration = uselr)
+                                  bitdepth, restoration = uselr, subsampling)
     is420 = !mono && subsampling == 1
     # the deblocking level: libaom's guess for key frames from the quantizer (in 8-bit terms)
     acq = av1_ac_q(8, qindex)

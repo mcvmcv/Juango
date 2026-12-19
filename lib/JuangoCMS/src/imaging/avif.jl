@@ -688,7 +688,8 @@ avif_be(v::Integer, n::Integer) = UInt8[(v >> (8 * (n - k))) & 0xff for k in 1:n
 
 The image as an AVIF file: one AV1 key frame (BT.601 full-range YUV, 4:2:0, 4:2:2 or 4:4:4, or monochrome for a grey
 image), with the alpha channel, if any, as an auxiliary monochrome image. `quality` (0-100) maps to the quantizer as
-libavif's does. `depth` 10 codes 10-bit samples (finer steps from the 8-bit RGB, as libavif's `--depth 10`).
+libavif's does. `depth` 10 or 12 codes 10- or 12-bit samples (finer steps from the 8-bit RGB, as libavif's `--depth`;
+12 bits use AV1's professional profile).
 `lossless` codes the RGB samples themselves (8-bit 4:4:4 with the identity matrix) and the alpha exactly. `speed`
 (0-10, as libavif's) trades the encoder's search for time: 6 takes about a second for a 1920×1440 image.
 """
@@ -698,7 +699,7 @@ function save_as_avif(img::Raster; quality::Integer = 80, subsampling::AbstractS
     (W >= 1 && H >= 1 && W <= 65536 && H <= 65536) || throw(ArgumentError("AVIF images are at most 65536×65536"))
     subsampling in ("4:2:0", "4:2:2", "4:4:4") ||
         throw(ArgumentError("AVIF subsampling must be \"4:2:0\", \"4:2:2\" or \"4:4:4\""))
-    depth in (8, 10) || throw(ArgumentError("AVIF depth must be 8 or 10"))
+    depth in (8, 10, 12) || throw(ArgumentError("AVIF depth must be 8, 10 or 12"))
     alpha = has_alpha(img) && any(i -> img.data[i] != 0xff, img.channels:img.channels:length(img.data))
     items = avif_encode_raster(img, alpha; quality, subsampling, lossless, speed, depth)
     avif_container(items, W, H)
@@ -794,7 +795,7 @@ end
 "The av1C box of an encoding (its profile, level, depth, monochrome and subsampling, then its sequence header OBU)."
 function avif_av1c(seq::Vector{UInt8}, profile::Int, mono::Bool, ss::Int, depth::Int, W::Int, H::Int)
     b2 = UInt8((profile << 5) | av1e_level(W, H))
-    b3 = UInt8((depth > 8 ? 0x40 : 0x00) | (mono ? 0x10 : 0x00) | (mono || ss != 0 ? 0x08 : 0x00) |
+    b3 = UInt8((depth > 8 ? 0x40 : 0x00) | (depth == 12 ? 0x20 : 0x00) | (mono ? 0x10 : 0x00) | (mono || ss != 0 ? 0x08 : 0x00) |
                (mono || ss == 1 ? 0x04 : 0x00))
     avif_box("av1C", vcat(UInt8[0x81, b2, b3, 0x00], seq))
 end

@@ -230,6 +230,9 @@ end
             ("10-bit", AVT_IMG.save_as_avif(src; quality = 61, depth = 10), "45 30 10 3 0", "e955f89fec821730cec9934cc3de62ca8e7cc72d"),
             ("10-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 10, subsampling = "4:2:2"), "45 30 10 2 0", "93468b567dd5b9fe2cf9f539e44e6b195dccd460"),
             ("10-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 10), "45 30 10 3 1", "33701cada544bca2efb70791a64a83e436df5d43"),
+            ("12-bit", AVT_IMG.save_as_avif(src; quality = 61, depth = 12), "45 30 12 3 0", "e300eecde63ba66cf02ff2e6ca6cd314496fd9bf"),
+            ("12-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 12, subsampling = "4:2:2"), "45 30 12 2 0", "e26e21afd59be82dacadfb21188132f6e80af475"),
+            ("12-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 12), "45 30 12 3 1", "69091a1ed19094cde3ffec51205fc7a3fe83887c"),
             ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "38bf7bdcbc93060f09063a467ba4f85a076486bb"),
             ("speed 9", AVT_IMG.save_as_avif(src; quality = 61, speed = 9), "45 30 8 3 0", "b057bebf0529c282178dd75a2980d4c46ffdd7f5"),
             ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "1eeae98204a87e5923600014f3877238667c5247"),
@@ -283,7 +286,7 @@ end
     @test AVT_IMG.avif_nclx(f, it)[1:3] == (1, 13, 6)
     @test count(a -> f.primary in get(a.refs, "auxl", Int[]) && AVT_IMG.avif_is_alpha(f, a), collect(values(f.items))) == 1
     @test_throws ArgumentError AVT_IMG.save_as_avif(src; subsampling = "4:1:1")
-    @test_throws ArgumentError AVT_IMG.save_as_avif(src; depth = 12)
+    @test_throws ArgumentError AVT_IMG.save_as_avif(src; depth = 16)
     # image sequences: every frame a key frame (full sequence headers), an alpha track, the loop count in the edit list;
     # the planes dav1d (through libavif 1.2.1, which reads repetitionCount 2 and -1 from these) decodes from them
     frames, durations, _ = AVT_IMG.decode_avif_frames(avt_file("aom_seq_alpha.avif"))
