@@ -247,6 +247,22 @@ Juango.allow_migrate(::TopicsElsewhere, db, app; model = nothing) = app == "auth
     end
 end
 
+"""
+Run `f` with juango.taggit installed too. A fresh database migrated in this process makes every model of an app
+without migrations, and earlier files' test models (the taggit ports', JuangoCMS's tagged snippets) point at
+taggit's tag table, which migrate makes only while juango.taggit is installed.
+"""
+function db_with_taggit(f)
+    old = get(settings, :INSTALLED_APPS, nothing)
+    apps = something(old, Juango.default_installed_apps())
+    configure!(INSTALLED_APPS = "juango.taggit" in apps ? apps : vcat(apps, ["juango.taggit"]))
+    try
+        f()
+    finally
+        configure!(INSTALLED_APPS = old)
+    end
+end
+
 @testset "inspectdb, dbshell, managed = false, test command, flush" begin
     quiet(f) = redirect_stdout(f, devnull)
     quiet(() -> migrate(verbose = false))
@@ -294,7 +310,7 @@ end
     mkpath(joinpath(proj, "tests"))
     marker = joinpath(proj, "ran.txt")
     write(joinpath(proj, "tests", "test_one.jl"), "write($(repr(marker)), \"ok\")")
-    cd(() -> quiet(() -> Juango.cmd_test(String[])), proj)
+    db_with_taggit(() -> cd(() -> quiet(() -> Juango.cmd_test(String[])), proj))
     @test read(marker, String) == "ok"
     # flush empties every table (and puts the content types back)
     n = flush!()
@@ -318,7 +334,7 @@ end
         # a whole cycle: create and migrate test_<name>, then drop it; the suite's own database is untouched
         before = settings.DATABASE
         n = count(objects(Author))
-        db = redirect_stdout(() -> setup_test_database(), devnull)
+        db = db_with_taggit(() -> redirect_stdout(() -> setup_test_database(), devnull))
         try
             @test settings.DATABASE == tds(before) && count(objects(Author)) == 0     # an empty, migrated database
             create(Author; name = "only in the test database")
