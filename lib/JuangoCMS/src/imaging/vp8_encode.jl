@@ -430,19 +430,23 @@ function webp_quantize_levels(a::Vector{UInt8}, levels::Int)
 end
 
 """
-The squared error, against the source, of the reconstruction filtered with each segment's level as the decoder filters
-it (the normal filter, sharpness 0, macroblock by macroblock): for choosing the filter strength.
+The reconstruction filtered with each segment's level as the decoder filters it (the normal filter with the given
+sharpness, macroblock by macroblock). -> (Y, U, V)
 """
-function vp8_filter_sse(RY::Vector{UInt8}, RU::Vector{UInt8}, RV::Vector{UInt8}, Ysrc::Vector{UInt8}, Usrc::Vector{UInt8},
-                        Vsrc::Vector{UInt8}, levels::Vector{Int}, seg::Vector{Int}, i4::BitVector, skips::BitVector,
-                        mb_w::Int, mb_h::Int, W::Int, H::Int)
+function vp8_filtered(RY::Vector{UInt8}, RU::Vector{UInt8}, RV::Vector{UInt8}, levels::Vector{Int}, sharpness::Int,
+                      seg::Vector{Int}, i4::BitVector, skips::BitVector, mb_w::Int, mb_h::Int)
     ys = 16mb_w; cs = 8mb_w
     Y = copy(RY); U = copy(RU); V = copy(RV)
     for mb_y in 0:(mb_h - 1), mb_x in 0:(mb_w - 1)
         m = mb_y * mb_w + mb_x + 1
         lv = levels[seg[m]+1]
         lv == 0 && continue
-        il = max(lv, 1); limit = 2lv + il; hevt = lv >= 40 ? 2 : lv >= 15 ? 1 : 0
+        il = lv
+        if sharpness > 0                                   # (as the decoder's interior limit)
+            il >>= sharpness > 4 ? 2 : 1
+            il > 9 - sharpness && (il = 9 - sharpness)
+        end
+        il = max(il, 1); limit = 2lv + il; hevt = lv >= 40 ? 2 : lv >= 15 ? 1 : 0
         inner = i4[m] || !skips[m]
         yo = 16mb_y * ys + 16mb_x + 1; uo = 8mb_y * cs + 8mb_x + 1
         if mb_x > 0
@@ -466,15 +470,51 @@ function vp8_filter_sse(RY::Vector{UInt8}, RU::Vector{UInt8}, RV::Vector{UInt8},
             filter_loop!(V, uo + 4cs, cs, 1, 8, limit, il, hevt, false)
         end
     end
-    e = 0
-    @inbounds for y in 0:(H - 1), x in 0:(W - 1)
-        e += (Int(Y[y*ys+x+1]) - Int(Ysrc[y*ys+x+1]))^2
+    Y, U, V
+end
+
+"""
+Each pixel's SSIM between two planes (w×h of them, stride `st`), over the 7×7 window around it (clipped at the edges,
+as libwebp's VP8SSIMGetClipped), added into `out` by the segment of the macroblock it's in (`mbsize` pixels square).
+"""
+function vp8_plane_ssim!(out::Vector{Float64}, a::Vector{UInt8}, b::Vector{UInt8}, st::Int, w::Int, h::Int,
+                         seg::Vector{Int}, mb_w::Int, mbsize::Int, weight::Float64)
+    # (summed-area tables of a, b, a², b² and ab)
+    S = zeros(Int, 5, w + 1, h + 1)
+    @inbounds for y in 1:h
+        r1 = 0; r2 = 0; r3 = 0; r4 = 0; r5 = 0
+        for x in 1:w
+            p = Int(a[(y - 1) * st + x]); q = Int(b[(y - 1) * st + x])
+            r1 += p; r2 += q; r3 += p * p; r4 += q * q; r5 += p * q
+            S[1, x+1, y+1] = S[1, x+1, y] + r1; S[2, x+1, y+1] = S[2, x+1, y] + r2; S[3, x+1, y+1] = S[3, x+1, y] + r3
+            S[4, x+1, y+1] = S[4, x+1, y] + r4; S[5, x+1, y+1] = S[5, x+1, y] + r5
+        end
     end
-    @inbounds for y in 0:(cld(H, 2) - 1), x in 0:(cld(W, 2) - 1)
-        i = y * cs + x + 1
-        e += (Int(U[i]) - Int(Usrc[i]))^2 + (Int(V[i]) - Int(Vsrc[i]))^2
+    c1 = 6.5025; c2 = 58.5225                              # ((0.01 × 255)², (0.03 × 255)²)
+    @inbounds for y in 0:(h - 1)
+        y0 = max(0, y - 3); y1 = min(h, y + 4)
+        for x in 0:(w - 1)
+            x0 = max(0, x - 3); x1 = min(w, x + 4)
+            n = (x1 - x0) * (y1 - y0)
+            box(k) = S[k, x1+1, y1+1] - S[k, x0+1, y1+1] - S[k, x1+1, y0+1] + S[k, x0+1, y0+1]
+            sa = box(1); sb = box(2)
+            ma = sa / n; mb = sb / n
+            va = box(3) / n - ma^2; vb = box(4) / n - mb^2; cov = box(5) / n - ma * mb
+            v = ((2ma * mb + c1) * (2cov + c2)) / ((ma^2 + mb^2 + c1) * (va + vb + c2))
+            out[seg[(y ÷ mbsize) * mb_w + x ÷ mbsize + 1] + 1] += weight * v
+        end
     end
-    e
+    out
+end
+
+"Each segment's summed SSIM against the source, within the picture: the luma's, and half the chroma planes'."
+function vp8_segment_ssim(Y::Vector{UInt8}, U::Vector{UInt8}, V::Vector{UInt8}, Ysrc::Vector{UInt8}, Usrc::Vector{UInt8},
+                          Vsrc::Vector{UInt8}, seg::Vector{Int}, nseg::Int, mb_w::Int, mb_h::Int, W::Int, H::Int)
+    out = zeros(nseg)
+    vp8_plane_ssim!(out, Y, Ysrc, 16mb_w, W, H, seg, mb_w, 16, 1.0)
+    vp8_plane_ssim!(out, U, Usrc, 8mb_w, cld(W, 2), cld(H, 2), seg, mb_w, 8, 0.5)
+    vp8_plane_ssim!(out, V, Vsrc, 8mb_w, cld(W, 2), cld(H, 2), seg, mb_w, 8, 0.5)
+    out
 end
 
 "A VP8X chunk's payload: the flags (alpha, animation) and the canvas size."
@@ -897,14 +937,31 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
     nskip = count(skips)
     skip_p = clamp(round(Int, 255 * (nmb - nskip) / nmb), 1, 254)
     filter_level(q) = q <= 2 ? 0 : min(63, q ÷ 3 + 2)
-    # the filter strength: each segment's level from its quantizer, scaled by whichever factor leaves the filtered
-    # picture closest to the source (#444, a cheap form of libwebp's filter-strength search)
+    # the filter strength, as libwebp's autofilter: each segment's level whichever (around the one its quantizer calls
+    # for) leaves that segment's filtered picture most like the source by SSIM, more than 1e-5 better than none; then
+    # the sharpness (one for the picture) that does best with them (#448)
     base_lf = [filter_level(q) for q in segq]
-    seg_lf = base_lf; best_sse = typemax(Int)
-    for scale in (loop_filter ? (1.0, 0.0, 0.5, 0.75, 1.25, 1.5, 2.0) : (0.0,))
-        lv = [clamp(round(Int, scale * b), 0, 63) for b in base_lf]
-        e = vp8_filter_sse(RY, RU, RV, Ysrc, Usrc, Vsrc, lv, seg, i4, skips, mb_w, mb_h, W, H)
-        e < best_sse && (best_sse = e; seg_lf = lv)
+    seg_lf = zeros(Int, nseg); sharpness = 0
+    if loop_filter
+        best_ssim = 1.00001 .* vp8_segment_ssim(RY, RU, RV, Ysrc, Usrc, Vsrc, seg, nseg, mb_w, mb_h, W, H)
+        for scale in (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
+            lv = [clamp(round(Int, scale * b), 0, 63) for b in base_lf]
+            all(==(0), lv) && continue
+            fy, fu, fv = vp8_filtered(RY, RU, RV, lv, 0, seg, i4, skips, mb_w, mb_h)
+            ss = vp8_segment_ssim(fy, fu, fv, Ysrc, Usrc, Vsrc, seg, nseg, mb_w, mb_h, W, H)
+            for k in 1:nseg
+                (lv[k] > 0 && ss[k] > best_ssim[k]) && (best_ssim[k] = ss[k]; seg_lf[k] = lv[k])
+            end
+        end
+        if any(>(0), seg_lf)
+            fy, fu, fv = vp8_filtered(RY, RU, RV, seg_lf, 0, seg, i4, skips, mb_w, mb_h)
+            best_total = sum(vp8_segment_ssim(fy, fu, fv, Ysrc, Usrc, Vsrc, seg, nseg, mb_w, mb_h, W, H))
+            for sh in 1:7
+                fy, fu, fv = vp8_filtered(RY, RU, RV, seg_lf, sh, seg, i4, skips, mb_w, mb_h)
+                t = sum(vp8_segment_ssim(fy, fu, fv, Ysrc, Usrc, Vsrc, seg, nseg, mb_w, mb_h, W, H))
+                t > best_total && (best_total = t; sharpness = sh)
+            end
+        end
     end
     e0 = BoolEncoder()
     vp8_put_literal!(e0, 0, 1); vp8_put_literal!(e0, 0, 1)        # colour space, clamping
@@ -935,7 +992,7 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
         vp8_put_literal!(e0, 0, 1)                                 # no segmentation
     end
     lf = maximum(seg_lf)
-    vp8_put_literal!(e0, 0, 1); vp8_put_literal!(e0, lf, 6); vp8_put_literal!(e0, 0, 3)   # normal filter, its level, sharpness
+    vp8_put_literal!(e0, 0, 1); vp8_put_literal!(e0, lf, 6); vp8_put_literal!(e0, sharpness, 3)   # normal filter, its level, sharpness
     vp8_put_literal!(e0, 0, 1)                                     # no filter deltas
     vp8_put_literal!(e0, 0, 2)                                     # one token partition
     vp8_put_literal!(e0, segq[1], 7)

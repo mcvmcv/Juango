@@ -131,7 +131,8 @@ const OTHER_RUN_TESTS = [
         @test (ncol, IMG.convert_channels(IMG.open_image(b), 4).data == pr.data) == (ncol, true)
         ncol <= 16 && @test lw_first_transform(b) == 3                  # (COLOR_INDEXING_TRANSFORM)
     end
-    @test lw_first_transform(w) == 2                                    # (SUBTRACT_GREEN_TRANSFORM)
+    # (SUBTRACT_GREEN_TRANSFORM, or for a small image straight to the PREDICTOR_TRANSFORM when that's smaller, #448)
+    @test lw_first_transform(w) in (0, 2)
     lw_photo = IMG.resize(IMG.open_image(read(joinpath(IMG_FILES, "landscape_1.jpg"))), (160, 120))
     @test IMG.open_image(IMG.save_as_webp(lw_photo; lossless = true)).data == lw_photo.data
     # WebP lossy (#413): a VP8 chunk, close to the original, smaller at a lower quality; transparency in an ALPH chunk
