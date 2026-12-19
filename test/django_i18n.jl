@@ -113,6 +113,18 @@ end
     end
     # test_check_for_language, test_check_for_language_null (#456): a catalogue for the locale or its language
     cfl = Juango.check_for_language
+    # MiscTests.test_check_for_language: modifiers are expanded as gettext.find's (#461); an encoding isn't a code
+    @test cfl("en") && cfl("en-us") && cfl("en-US") && !cfl("en_US")
+    @test cfl("be") && cfl("be@latin") && cfl("sr-RS@latin") && cfl("sr-RS@12345")
+    @test !cfl("en-ü") && !cfl("en\0") && !cfl("be@ ")
+    @test !cfl("tr-TR.UTF-8") && !cfl("tr-TR.UTF8") && !cfl("de-DE.utf-8")
+    # Python's locale.normalize and gettext._expand_lang
+    @test Juango.normalize_locale("de") == "de_DE.ISO8859-1" && Juango.normalize_locale("sr_Rs@Latin") == "sr_RS.UTF-8@latin"
+    @test Juango.normalize_locale("dummy_Lang") == "dummy_Lang" && Juango.normalize_locale("de_DE@euro") == "de_DE.ISO8859-15"
+    @test Juango.expand_locale("pt_BR") == ["pt_BR.ISO8859-1", "pt_BR", "pt.ISO8859-1", "pt"]
+    @test Juango.expand_locale("sr_Rs@Latin") == ["sr_RS.UTF-8@latin", "sr_RS@latin", "sr.UTF-8@latin", "sr@latin",
+                                                   "sr_RS.UTF-8", "sr_RS", "sr.UTF-8", "sr"]
+    @test Juango.expand_locale("nl_NL-x-informal") == ["nl_NL-x-informal", "nl"] && Juango.expand_locale("sr_Latn") == ["sr_Latn", "sr"]
     @test cfl(nothing) === false && cfl("") === false && cfl("de@x@y") === false && cfl("../de") === false
     @test cfl("de") && cfl("de-at") && cfl("pt-br") && cfl("en") && cfl("en-us") && cfl("zh-hans") && !cfl("xyz")
     mktempdir() do dir
@@ -122,6 +134,19 @@ end
             @test cfl("dummy-lang") === true && !cfl("dummy")
         end
         @test !cfl("dummy-lang")                                                          # (the answers go with the setting)
+        # gettext.find's variants (#461): the normalized locale with and without territory, codeset and modifier
+        for d in ("ks_IN", "yi.CP1255", "tt@iqtelif")
+            mkpath(joinpath(dir, d, "LC_MESSAGES"))
+            touch(joinpath(dir, d, "LC_MESSAGES", "juango.po"))
+        end
+        @test !cfl("ks") && !cfl("yi")
+        override_settings(LOCALE_PATHS = [dir]) do
+            @test cfl("ks") && cfl("ks-in@devanagari") && cfl("yi") && cfl("tt-ru@iqtelif")
+            @test !cfl("ks-pk") && !cfl("ks-pk@x") && !cfl("yi-il@x")     # (ks_PK has no alias: ks_PK, ks)
+        end
+        for d in ("ks_IN", "yi.CP1255", "tt@iqtelif")
+            rm(joinpath(dir, d); recursive = true)
+        end
         # get_supported_language_variant takes only a language with a catalogue (Django's check_for_language), but
         # another variant of the base (not strict) needn't have one, as Django's
         override_settings(LANGUAGES = [("en", "English"), ("xx", "Unknown"), ("dummy-lang", "Dummy"), ("yy-zz", "Other")]) do

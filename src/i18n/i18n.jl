@@ -258,6 +258,98 @@ function to_locale(lang)
     isempty(tail) || (country *= "-" * tail)
     l * "_" * country
 end
+# Python's locale.normalize and gettext's _expand_lang, which Django's catalogues and check_for_language go
+# through (gettext.find): `de` -> de_DE.ISO8859-1, de_DE, de.ISO8859-1, de (#461). The alias tables are Python's
+# (src/assets/data/locale_alias.tsv), read on first use.
+const LOCALE_ALIAS_TABLES = Ref{Union{Nothing,Tuple{Dict{String,String},Dict{String,String}}}}(nothing)
+function locale_alias_tables()
+    t = LOCALE_ALIAS_TABLES[]
+    t === nothing || return t
+    aliases, encodings = Dict{String,String}(), Dict{String,String}()
+    for line in eachline(joinpath(ASSETS_DIR, "data", "locale_alias.tsv"))
+        kind, k, v = split(line, '\t')
+        (kind == "L" ? aliases : encodings)[String(k)] = String(v)
+    end
+    LOCALE_ALIAS_TABLES[] = (aliases, encodings)
+end
+function locale_replace_encoding(code::String, encoding::AbstractString)
+    langname = split(code, '.')[1]
+    encs = locale_alias_tables()[2]
+    norm = lowercase(replace(encoding, r"[^A-Za-z0-9.]+" => "_"))       # (encodings.normalize_encoding, roughly)
+    enc = get(encs, norm, nothing)
+    enc === nothing && (enc = get(encs, replace(norm, '_' => "", '-' => ""), String(encoding)))
+    langname * "." * enc
+end
+function locale_append_modifier(code::String, modifier::AbstractString)
+    if modifier == "euro"
+        occursin('.', code) || return code * ".ISO8859-15"
+        enc = split(code, '.'; limit = 2)[2]
+        enc in ("ISO8859-15", "UTF-8") && return code
+        enc == "ISO8859-1" && return locale_replace_encoding(code, "ISO8859-15")
+    end
+    code * "@" * modifier
+end
+"""
+    normalize_locale(name) -> String
+
+Python's `locale.normalize`: the full locale a name stands for (`de` -> `de_DE.ISO8859-1`, `sr_RS@latin` ->
+`sr_RS.UTF-8@latin`), or the name unchanged if the alias table doesn't know it.
+"""
+function normalize_locale(localename::AbstractString)
+    aliases = locale_alias_tables()[1]
+    code = replace(lowercase(localename), ':' => '.')
+    code, modifier = occursin('@', code) ? split(code, '@'; limit = 2) : (code, "")
+    langname, encoding = occursin('.', code) ? split(code, '.')[1:2] : (code, "")
+    lang_enc = isempty(encoding) ? langname : langname * "." * replace(encoding, '-' => "", '_' => "")
+    c = get(aliases, isempty(modifier) ? lang_enc : lang_enc * "@" * modifier, nothing)
+    c === nothing || return c
+    if !isempty(modifier)
+        c = get(aliases, lang_enc, nothing)
+        if c !== nothing
+            occursin('@', c) || return locale_append_modifier(c, modifier)
+            lowercase(split(c, '@'; limit = 2)[2]) == modifier && return c
+        end
+    end
+    if !isempty(encoding)
+        c = get(aliases, isempty(modifier) ? langname : langname * "@" * modifier, nothing)
+        if c !== nothing
+            occursin('@', c) || return locale_replace_encoding(c, encoding)
+            c, m = split(c, '@'; limit = 2)
+            return locale_replace_encoding(String(c), encoding) * "@" * m
+        end
+        if !isempty(modifier)
+            c = get(aliases, langname, nothing)
+            if c !== nothing
+                occursin('@', c) || return locale_append_modifier(locale_replace_encoding(c, encoding), modifier)
+                c, defmod = split(c, '@'; limit = 2)
+                lowercase(defmod) == modifier && return locale_replace_encoding(String(c), encoding) * "@" * defmod
+            end
+        end
+    end
+    String(localename)
+end
+"""
+    expand_locale(loc) -> Vector{String}
+
+The locale names gettext looks a catalogue up under, most specific first (Python's `gettext._expand_lang`):
+the normalized locale and each of it without its territory, codeset or modifier (`pt_BR` -> `pt_BR.ISO8859-1`,
+`pt_BR`, `pt.ISO8859-1`, `pt`).
+"""
+function expand_locale(loc::AbstractString)
+    rest = normalize_locale(loc)
+    cut(r, ch) = (i = findfirst(ch, r); i === nothing ? (r, "") : (r[1:prevind(r, i)], r[i:end]))
+    rest, modifier = cut(rest, '@')
+    rest, codeset = cut(rest, '.')
+    language, territory = cut(rest, '_')
+    ret = String[]
+    for i in 7:-1:0                                     # (all components present first, as gettext's reversed list)
+        missing_part = (i & 1 != 0 && isempty(codeset)) || (i & 2 != 0 && isempty(territory)) ||
+                       (i & 4 != 0 && isempty(modifier))
+        missing_part && continue
+        push!(ret, language * (i & 2 != 0 ? territory : "") * (i & 1 != 0 ? codeset : "") * (i & 4 != 0 ? modifier : ""))
+    end
+    ret
+end
 "`\"pt_BR\"` -> `\"pt-br\"` (the language code used in URLs and headers)."
 to_language(locale) = lowercase(replace(string(locale), '_' => '-'))
 
@@ -304,8 +396,7 @@ end
 function load_catalog!(lang::String)
     begin
         get!(CATALOGS, lang) do
-            loc = to_locale(lang)
-            names = unique([loc, split(loc, '_')[1]])
+            names = expand_locale(to_locale(lang))                        # (gettext.find's variants, #461)
             msgs = Dict{Tuple{String,String},Vector{String}}()
             rule, expr, np = nothing, "n != 1", 2
             for dir in reverse(locale_dirs()), name in reverse(names)      # later (higher priority) entries overwrite
@@ -1012,8 +1103,9 @@ end
 """
     check_for_language(code) -> Bool
 
-Whether a catalogue exists for the language (Django's): a `juango.mo` or `juango.po` for its locale, or for
-the locale's language alone (`pt-br`: `pt_BR`, then `pt`), in `LOCALE_PATHS`, the apps' `locale` directories
+Whether a catalogue exists for the language (Django's): a `juango.mo` or `juango.po` under one of the names
+Python's `gettext.find` expands its locale to (`pt-br`: `pt_BR.ISO8859-1`, `pt_BR`, `pt.ISO8859-1`, `pt`;
+`sr-rs@latin`: `sr_RS.UTF-8@latin` ... `sr`; see `expand_locale`), in `LOCALE_PATHS`, the apps' `locale` directories
 or Juango's own. A malformed code is `false`.
 """
 function check_for_language(code)
@@ -1022,8 +1114,7 @@ function check_for_language(code)
     occursin(LANGUAGE_CODE_RE, c) || return false        # (Django's language_code_re, as the system checks')
     lock(CATALOG_LOCK) do
         get!(LANGUAGE_CATALOG_EXISTS, lowercase(c)) do
-            loc = to_locale(c)
-            names = unique([loc, split(loc, '_')[1]])
+            names = expand_locale(to_locale(c))                           # (gettext.find's variants, #461)
             any(dir -> any(n -> (b = joinpath(dir, n, "LC_MESSAGES", "juango"); isfile(b * ".mo") || isfile(b * ".po")), names),
                 locale_dirs())
         end

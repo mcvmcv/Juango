@@ -1,0 +1,12 @@
+locale_alias.tsv is Python's locale alias tables (locale.locale_alias, "L" lines, and
+locale.locale_encoding_alias, "E" lines, from Lib/locale.py of CPython 3.13), which gettext.find
+uses to expand a locale name. Used under the Python Software Foundation License Version 2:
+
+Copyright (c) 2001 Python Software Foundation; All Rights Reserved.
+
+PSF grants Licensee a nonexclusive, royalty-free, world-wide license to reproduce, analyze, test,
+perform and/or display publicly, prepare derivative works, distribute, and otherwise use Python alone
+or in any derivative version, provided, however, that PSF's License Agreement and PSF's notice of
+copyright, i.e., "Copyright (c) 2001 Python Software Foundation; All Rights Reserved" are retained in
+Python alone or in any derivative version prepared by Licensee. The full license text:
+https://docs.python.org/3/license.html
