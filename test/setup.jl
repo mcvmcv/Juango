@@ -450,6 +450,10 @@ function port_block(f)
         f()
     finally
         IS_MYSQL && Juango.execute("SET FOREIGN_KEY_CHECKS = 0")     # rows that refer to rows of their own table (Tag.parent)
+        # (and on SQLite, whose foreign keys aren't deferred: rows of tables this list doesn't order, such as a migrated
+        # app's rows a test made pointing at port models, mustn't stop the emptying; a no-op inside a transaction)
+        sqlite_fk = !(IS_POSTGRES || IS_MYSQL) && !Juango.in_atomic()
+        sqlite_fk && Juango.execute("PRAGMA foreign_keys = OFF")
         try
             # in one transaction: PostgreSQL's foreign keys are deferred, so tables that refer to each other
             # (House.main_room, Room.house) can be emptied in any order
@@ -460,6 +464,7 @@ function port_block(f)
             end
         finally
             IS_MYSQL && Juango.execute("SET FOREIGN_KEY_CHECKS = 1")
+            sqlite_fk && Juango.execute("PRAGMA foreign_keys = ON")
         end
     end
 end
