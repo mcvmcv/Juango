@@ -311,19 +311,24 @@ function introspect_column_defaults(table)
 end
 
 """
-    remove_stale_defaults(; dry_run = false, verbose = true, models = all_models()) -> Vector{String}
+    remove_stale_defaults(; dry_run = false, verbose = true, models = all_models(), database = nothing) -> Vector{String}
 
 Drop the column DEFAULTs that Juango before #455 wrote for a field's `default` (only `db_default` is a column
 DEFAULT now, as Django's: a field's `default` is filled in by the ORM). Every column of the models' tables that has
 a DEFAULT in the database but no `db_default` loses it; returns the statements (`dry_run`: only returns them).
-Run it after `migrate`, once per database (`models`: only their tables). Django has no counterpart (it never wrote such defaults).
+Run it after `migrate`, once per database (`database`: an alias of `DATABASES`, else the current one; only the models
+the routers migrate there, as `migrate --database`; `models`: only their tables). Django has no counterpart (it never
+wrote such defaults).
 
 PostgreSQL and MySQL: `ALTER TABLE ... ALTER COLUMN ... DROP DEFAULT`. SQLite can't drop a default, so the table
 is made again from the models' state, as a migration's AlterField does; a table whose columns differ from its
 model's is left alone (with a note), and triggers on a remade table (made by RunSQL) must be made again.
 """
-function remove_stale_defaults(; dry_run::Bool = false, verbose::Bool = true, models = all_models())
+remove_stale_defaults(; database = nothing, kw...) = with_db(() -> remove_stale_defaults_here(; kw...), database)
+function remove_stale_defaults_here(; dry_run::Bool = false, verbose::Bool = true, models = all_models())
     b = backend()
+    db = current_alias()
+    models = [T for T in models if migrate_allowed(db, modelmeta(T).app; model = T)]
     log(msg) = verbose && println(cmd_stdout(), msg)
     stmts = String[]
     for (name, t) in sort(collect(models_state(models)); by = first)

@@ -807,7 +807,7 @@ end
     drop(t) = Juango.table_exists(b, t) && Juango.execute("DROP TABLE $(Juango.quote_name(b, t))")
     try
         # an app without migrations: a column added to a table with rows fills them through a temporary default,
-        # which goes again (as a migration's AddField; SQLite can't drop it without making the table again)
+        # which goes again (as a migration's AddField; on SQLite from the table's stored definition, #465)
         @eval @model struct Q460Synced
             name = CharField(max_length = 20)
             Meta(table = "q460_synced", app_label = "q460sync")
@@ -820,9 +820,32 @@ end
             qty = IntegerField(default = 3)
             Meta(table = "q460_synced", name = "Q460Synced", app_label = "q460sync")
         end
+        # (on SQLite a column the model no longer has, and a trigger, which a remade table would lose, stay)
+        sqlite = b isa Juango.SQLiteBackend
+        sqlite && Juango.execute("ALTER TABLE q460_synced ADD COLUMN legacy TEXT DEFAULT 'old'")
+        sqlite && Juango.execute("CREATE TRIGGER q460_synced_trg AFTER INSERT ON q460_synced BEGIN UPDATE q460_synced SET legacy = 'trg' WHERE id = NEW.id; END")
         quiet(() -> Juango.sync_models!([Q460Synced2]))
         @test only(Juango.execute("SELECT qty FROM q460_synced"))[:qty] == 3
-        @test haskey(Juango.introspect_column_defaults("q460_synced"), "qty") == !Juango.can_alter_table(b)
+        @test !haskey(Juango.introspect_column_defaults("q460_synced"), "qty")
+        # (a column with no default and not blank: the type's zero value, as sync_models! always gave)
+        Juango.unregister_model!(Q460Synced2)
+        @eval @model struct Q460Synced3
+            name = CharField(max_length = 20)
+            qty = IntegerField(default = 3)
+            rank = IntegerField()
+            Meta(table = "q460_synced", name = "Q460Synced", app_label = "q460sync")
+        end
+        quiet(() -> Juango.sync_models!([Q460Synced3]))
+        @test only(Juango.execute("SELECT rank FROM q460_synced"))[:rank] == 0
+        @test !haskey(Juango.introspect_column_defaults("q460_synced"), "rank")
+        if sqlite
+            @test Juango.introspect_column_defaults("q460_synced")["legacy"] == "'old'"
+            Juango.execute("INSERT INTO q460_synced (name, qty, rank) VALUES ('b', 1, 1)")
+            @test only(Juango.execute("SELECT legacy FROM q460_synced WHERE name = 'b'"))[:legacy] == "trg"
+            @test [r[:integrity_check] for r in Juango.execute("PRAGMA integrity_check")] == ["ok"]
+            # (NOT NULL without the DEFAULT: an INSERT without the column is refused, as a migration's column)
+            @test_throws Exception Juango.execute("INSERT INTO q460_synced (name, qty) VALUES ('c', 1)")
+        end
         # remove_stale_defaults: a DEFAULT older Juango wrote for a field's default goes; a db_default stays
         drop("q460_synced")
         @eval @model struct Q460Stale
@@ -844,9 +867,60 @@ end
         @test isempty(Juango.remove_stale_defaults(; models = [Q460Stale], verbose = false))
         # the command (a dry run: what it would do, over every model's table)
         @test Juango.call_command("remove_stale_defaults", "--dry-run"; stdout = IOBuffer()) === nothing
+        # --database (#465): another database's tables, not the current one's
+        f = tempname() * ".sqlite3"
+        try
+            override_settings(DATABASES = Dict("default" => Juango.settings.DATABASE, "q465" => f)) do
+                make_old() = Juango.with_db(() -> foreach(Juango.execute, first(Juango.create_table_sql(Juango.backend(), old))), "q465")
+                make_old()
+                Juango.can_alter_table(b) && Juango.execute("ALTER TABLE q460_stale ALTER COLUMN qty SET DEFAULT 5")
+                stmts = Juango.remove_stale_defaults(; models = [Q460Stale], database = "q465", verbose = false)
+                @test !isempty(stmts)
+                @test Juango.with_db(() -> !haskey(Juango.introspect_column_defaults("q460_stale"), "qty"), "q465")
+                @test haskey(Juango.introspect_column_defaults("q460_stale"), "qty") == Juango.can_alter_table(b)
+                Juango.with_db(() -> Juango.execute("DROP TABLE q460_stale"), "q465")
+                make_old()
+                out = IOBuffer()
+                Juango.call_command("remove_stale_defaults", "--dry-run", "--database", "q465"; stdout = out)
+                @test occursin("q460_stale", String(take!(out)))
+                @test Juango.with_db(() -> haskey(Juango.introspect_column_defaults("q460_stale"), "qty"), "q465")     # (a dry run)
+                @test_throws Exception Juango.call_command("remove_stale_defaults", "--database", "nosuchdb"; stdout = IOBuffer())
+            end
+        finally
+            rm(f; force = true)
+        end
     finally
         foreach(Juango.unregister_model!, filter(T -> Juango.modelmeta(T).app == "q460sync", Juango.all_models()))
         drop("q460_synced"); drop("q460_stale")
+    end
+end
+
+@testset "#465: MySQL 8 writes a JSON, TEXT or BLOB column's DEFAULT as an expression, MariaDB as a literal" begin
+    # (the SQL only: the servers' versions as their connections would say, no connection)
+    my8, maria, my57 = (Juango.MySQLBackend("mysql://q465-$n/x") for n in ("mysql8", "mariadb", "mysql57"))
+    Juango.MYSQL_VERSION[my8.url] = "8.0.36"
+    Juango.MYSQL_VERSION[maria.url] = "11.8.2-MariaDB-ubu2404"
+    Juango.MYSQL_VERSION[my57.url] = "5.7.44-log"
+    try
+        @test Juango.mysql_version_tuple(my8) == (8, 0, 36) && Juango.mysql_version_tuple(maria) == (11, 8, 2)
+        j = Juango.Column("info", :json; db_default = Dict("a" => 1))
+        @test endswith(Juango.column_sql(my8, j), "`info` JSON NOT NULL DEFAULT ('{\"a\":1}')")
+        @test endswith(Juango.column_sql(maria, j), "`info` JSON NOT NULL DEFAULT '{\"a\":1}'")
+        @test endswith(Juango.column_sql(my57, j), "DEFAULT '{\"a\":1}'")
+        # (a blank text column being added: "" for the rows, a LONGTEXT; a VARCHAR's literal is fine on both)
+        bio = Juango.Column("bio", :string; blank = true)
+        @test Juango.column_sql(my8, bio; adding = true) == "`bio` LONGTEXT NOT NULL DEFAULT ('')"
+        @test Juango.column_sql(maria, bio; adding = true) == "`bio` LONGTEXT NOT NULL DEFAULT ''"
+        @test Juango.column_sql(my8, bio) == "`bio` LONGTEXT NOT NULL"
+        nm = Juango.Column("name", :string; max_length = 20, db_default = "x")
+        @test Juango.column_sql(my8, nm) == Juango.column_sql(maria, nm) == "`name` VARCHAR(20) NOT NULL DEFAULT 'x'"
+        @test Juango.column_sql(my8, Juango.Column("n", :int; db_default = 3)) == "`n` INT NOT NULL DEFAULT 3"
+        # (arrays and ranges are JSON there; bytes are a LONGBLOB's)
+        @test endswith(Juango.column_sql(my8, Juango.Column("tags", :array; of = :int, db_default = Any[1, 2])), "DEFAULT ('[1,2]')")
+        @test Juango.column_sql(my8, Juango.Column("raw", :binary; blank = true); adding = true) == "`raw` LONGBLOB NOT NULL DEFAULT (X'')"
+        @test Juango.column_sql(maria, Juango.Column("raw", :binary; blank = true); adding = true) == "`raw` LONGBLOB NOT NULL DEFAULT X''"
+    finally
+        foreach(b -> delete!(Juango.MYSQL_VERSION, b.url), (my8, maria, my57))
     end
 end
 

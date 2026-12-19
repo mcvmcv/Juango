@@ -81,13 +81,15 @@ end
 
 """
     Column(name, kind; null=false, default=nothing, db_default=nothing, unique=false, index=false,
-           max_length=nothing, references=nothing)
+           max_length=nothing, references=nothing, blank=false)
 
 One column in a migration snapshot. `kind` is `:string :int :float :bool :datetime :date :fk`.
 `references` is the table a foreign key points at. `default` is the field's own default (Julia-side,
 as Django's: it only fills existing rows when the column is added or made NOT NULL); `db_default`
 is the column's DEFAULT in the database. (A `default` that is SQL or an expression, as migration
-files written before #455 have for a `db_default`, is taken as the `db_default`.)
+files written before #455 have for a `db_default`, is taken as the `db_default`.) `blank` is the field's, kept only
+for a NOT NULL text or binary column (Django's `effective_default`: such a column added or made NOT NULL without a
+default fills its rows with `""`); like `choices` it isn't compared, so a change of it alone makes no migration (#465).
 """
 struct Column
     name::String
@@ -108,10 +110,12 @@ struct Column
     db_type::Union{Nothing,String,Dict{String,String}} # a custom field's own SQL type (by vendor, in a Dict)
     db_on_delete::Union{Nothing,Symbol} # the foreign key's ON DELETE: :CASCADE, :SET_NULL or :SET_DEFAULT (on_delete = :DB_CASCADE..., #228)
     db_default::Any                     # the column's DEFAULT (a value, SQLDefault or DefaultExpr); `default` never is one (#455)
+    blank::Bool                         # a NOT NULL text/binary column's field is blank = true: "" fills its rows (#465)
 end
 Column(name, kind::Symbol; null = false, default = nothing, db_default = nothing, unique = false, index = false,
        max_length = nothing, references = nothing, of = nothing, generated = nothing, comment = nothing,
-       max_digits = nothing, decimal_places = nothing, collation = nothing, ref_column = nothing, db_type = nothing, db_on_delete = nothing) =
+       max_digits = nothing, decimal_places = nothing, collation = nothing, ref_column = nothing, db_type = nothing, db_on_delete = nothing,
+       blank = false) =
     (default isa Union{SQLDefault,DefaultExpr} && db_default === nothing && ((default, db_default) = (nothing, default));
     Column(string(name), kind, null, default, unique, index && !unique, max_length,
            references === nothing ? nothing : string(references), of === nothing ? nothing : Symbol(of),
@@ -121,7 +125,7 @@ Column(name, kind::Symbol; null = false, default = nothing, db_default = nothing
            ref_column === nothing || ref_column == "id" ? nothing : string(ref_column),
            db_type === nothing || db_type isa Dict{String,String} ? db_type : db_type isa AbstractString ? String(db_type) :
                                                  Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in db_type),
-           db_on_delete === nothing ? nothing : Symbol(db_on_delete), db_default))
+           db_on_delete === nothing ? nothing : Symbol(db_on_delete), db_default, Bool(blank) && !null && kind in EMPTY_STRING_KINDS))
 
 # --- callable defaults in migration state (#460) ---------------------------------------------------
 # A field's `default` that is a named function (`default = uuid4`) or type (`default = Dict`) is kept in the
@@ -229,16 +233,19 @@ is_callable_default(@nospecialize(d)) = d isa Function || d isa Type
 "A collation name (`\"C\"`, `\"en-x-icu\"`, `\"utf8mb4_bin\"`, `\"NOCASE\"`), checked: it goes into SQL as it is."
 check_collation(c) = (s = string(c); occursin(r"^[A-Za-z0-9_.@-]+$", s) || throw(ArgumentError("invalid collation name '$s'")); s)
 
-Base.:(==)(a::Column, b::Column) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(Column))
+"The column kinds whose blank NOT NULL columns are filled with `\"\"` (`b\"\"`) when added or made NOT NULL (Django's `empty_strings_allowed`)."
+const EMPTY_STRING_KINDS = (:string, :citext, :binary)
+# (`blank` isn't compared, as `choices` and `help_text` aren't: it never changes the database, #465)
+Base.:(==)(a::Column, b::Column) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(Column) if f !== :blank)
 Base.hash(c::Column, h::UInt) = hash(c.name, hash(c.kind, h))
 "Same definition apart from the name (used to detect renames)."
-same_definition(a::Column, b::Column) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(Column) if f !== :name)
+same_definition(a::Column, b::Column) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(Column) if f !== :name && f !== :blank)
 "A copy of `c` with some attributes changed: `with_column(c; name=\"new\")`."
 function with_column(c::Column; name = c.name, kw...)
     attrs = merge((null = c.null, default = c.default, db_default = c.db_default, unique = c.unique, index = c.index,
                    max_length = c.max_length, references = c.references, of = c.of, generated = c.generated,
                    comment = c.comment, max_digits = c.max_digits, decimal_places = c.decimal_places,
-                   collation = c.collation, ref_column = c.ref_column, db_type = c.db_type, db_on_delete = c.db_on_delete), NamedTuple(kw))
+                   collation = c.collation, ref_column = c.ref_column, db_type = c.db_type, db_on_delete = c.db_on_delete, blank = c.blank), NamedTuple(kw))
     Column(name, c.kind; attrs...)
 end
 
@@ -509,13 +516,13 @@ function column_state_base(f::Field)
         return Column(column(f), k === :intauto ? :int : k === :bigauto ? :bigint : k; null = f.null, default = d, db_default = dd, unique = f.unique,
                       index = f.db_index, max_length = k in (:string, :citext, :binary) ? vf.max_length : nothing, references = ref,
                       comment = f.db_comment, max_digits = vf.max_digits, decimal_places = vf.decimal_places,
-                      collation = something(f.db_collation, vf.db_collation, Some(nothing)), ref_column = column(tf))
+                      collation = something(f.db_collation, vf.db_collation, Some(nothing)), ref_column = column(tf), blank = f.blank)
     end
     Column(column(f), schema_kind(f.kind); null = f.null, default = d, db_default = dd, unique = f.unique,
            index = f.db_index, max_length = schema_kind(f.kind) in (:string, :citext, :binary) || (f.kind === :array && f.related === :string) ? f.max_length : nothing,
            references = ref, of = of, generated = gen, comment = f.db_comment,
            max_digits = f.kind === :decimal ? f.max_digits : nothing, decimal_places = f.kind === :decimal ? f.decimal_places : nothing,
-           collation = f.db_collation, db_type = field_hook(f, :db_type))
+           collation = f.db_collation, db_type = field_hook(f, :db_type), blank = f.blank && gen === nothing)
 end
 
 state_kind_value(f::Field, v) = v === nothing || is_callable_default(v) ? v :
@@ -648,7 +655,10 @@ lit(b::DatabaseBackend, v) = v === nothing ? "NULL" : sql_literal(b, adapt_param
 A value for column `c` as an SQL literal: JSON, hstore, array, range and UUID values as the backend stores them
 (`'{"a": 1}'`, `'{1,2}'`, `'[1,5)'`), others as `lit` writes them (#460).
 """
-lit(b::DatabaseBackend, c::Column, v) = lit(b, column_param(b, c, v))
+lit(b::DatabaseBackend, c::Column, v) = c.kind === :binary && v isa AbstractVector{UInt8} ? binary_literal(b, v) : lit(b, column_param(b, c, v))
+"Bytes as an SQL literal (a binary column's default, `b\"\"` for a blank one's rows, #465)."
+binary_literal(::DatabaseBackend, v::AbstractVector{UInt8}) = "X'" * bytes2hex(v) * "'"
+binary_literal(::PostgresBackend, v::AbstractVector{UInt8}) = "'\\x" * bytes2hex(v) * "'::bytea"
 function column_param(b::DatabaseBackend, c::Column, v)
     (v === nothing || v isa Union{SQLDefault,DefaultExpr}) && return v
     k = c.kind
@@ -661,30 +671,37 @@ function column_param(b::DatabaseBackend, c::Column, v)
 end
 
 """
-The value existing rows get when the column is added: its `db_default`, else its `default` (a callable is
-called, once: Django's effective default), else nothing for a nullable column, else the type's zero value.
-"""
-function backfill_value(c::Column)
-    c.db_default !== nothing && return c.db_default
-    c.default !== nothing && return is_callable_default(c.default) ? c.default() : c.default
-    c.null && return nothing
-    c.kind === :string ? "" : c.kind in INT_KINDS ? 0 : c.kind === :float ? 0.0 : c.kind === :bool ? false :
-    c.kind === :datetime ? DateTime(1970) : c.kind === :date ? Date(1970) : nothing
-end
-"Whether `backfill_value(c)` has a value (without calling a callable default)."
-has_backfill(c::Column) = c.db_default !== nothing || c.default !== nothing ||
-    (!c.null && (c.kind in (:string, :float, :bool, :datetime, :date) || c.kind in INT_KINDS))
-"""
-The value a column made NOT NULL gives its NULLs (Django's `effective_default` in `_alter_field`): its
-`db_default`, else its `default` (a callable called once), else `""` for a text column (Django's, for a blank
-one: the state doesn't know `blank`), else `nothing`, and the database refuses the change while NULLs remain: a
-nullable column made NOT NULL without a default is never filled with zero values (#460).
+The value existing rows get when the column is added, and the value a column made NOT NULL gives its NULLs
+(Django's `effective_default`): its `db_default`, else its `default` (a callable is called, once), else `""` (`b""`)
+for a blank NOT NULL text or binary column, else `nothing`. With nothing, a NOT NULL column is added (or made NOT
+NULL) without a value for the rows there, and the database refuses it when there are any, as Django's: no zero
+values (#460, #465). (`makemigrations` asks for a one-off default instead, as Django's.)
 """
 function effective_default(c::Column)
     c.db_default !== nothing && return c.db_default
     c.default !== nothing && return is_callable_default(c.default) ? c.default() : c.default
-    c.kind in (:string, :citext) ? "" : nothing
+    c.blank && !c.null ? (c.kind === :binary ? UInt8[] : "") : nothing
 end
+"The value existing rows get when the column is added: its `effective_default`."
+backfill_value(c::Column) = effective_default(c)
+"Whether `backfill_value(c)` has a value (without calling a callable default)."
+has_backfill(c::Column) = c.db_default !== nothing || c.default !== nothing || (c.blank && !c.null)
+"""
+What fills the rows of a column `sync_models!` adds: its `backfill_value`, else, for a NOT NULL column, the type's
+zero value (`sync_models!` has no migration and nobody to ask: it fills what it can, as it always has).
+"""
+function sync_fill_value(c::Column)
+    has_backfill(c) && return backfill_value(c)
+    c.null && return nothing
+    c.kind === :string ? "" : c.kind in INT_KINDS ? 0 : c.kind === :float ? 0.0 : c.kind === :bool ? false :
+    c.kind === :datetime ? DateTime(1970) : c.kind === :date ? Date(1970) : nothing
+end
+
+"""
+A column's DEFAULT value as SQL (after `DEFAULT`): `lit(b, c, d)`; MySQL 8 writes a JSON, TEXT or BLOB column's in
+parentheses, as an expression (#465).
+"""
+column_default_sql(b::DatabaseBackend, c::Column, d) = lit(b, c, d)
 
 "The column's type with its collation (for definitions and ALTER COLUMN; casts use `column_type_for`)."
 full_column_type(b::DatabaseBackend, c::Column) =
@@ -704,7 +721,14 @@ function column_type_for(b::DatabaseBackend, c::Column)
     column_type(b, c.kind === :string ? :char : c.kind, c.max_length)
 end
 
-function column_sql(b::DatabaseBackend, c::Column; adding = false, inline_fk = inline_foreign_keys(b))
+"""
+    column_sql(b, c; adding = false, fill = adding ? backfill_value(c) : nothing, inline_fk)
+
+A column's definition. Its DEFAULT is its `db_default`, else (a column being added) `fill`, the value for the rows
+there (`backfill_value`), which the caller drops again (`temporary_default_drop_sql`).
+"""
+function column_sql(b::DatabaseBackend, c::Column; adding = false, fill = adding ? backfill_value(c) : nothing,
+                    inline_fk = inline_foreign_keys(b))
     s = quote_name(b, c.name) * " " * full_column_type(b, c)
     if c.generated !== nothing
         c.generated.persisted || !(b isa PostgresBackend) ||
@@ -713,8 +737,8 @@ function column_sql(b::DatabaseBackend, c::Column; adding = false, inline_fk = i
     end
     c.null || (s *= " NOT NULL")
     d = c.db_default            # (never the field's `default`, as Django's, #455; but a column being added takes it for its rows)
-    (d === nothing && adding) && (d = backfill_value(c))
-    d === nothing || (s *= " DEFAULT " * lit(b, c, d))
+    d === nothing && (d = fill)
+    d === nothing || (s *= " DEFAULT " * column_default_sql(b, c, d))
     is_positive_kind(c.kind) && positive_check(b) && (s *= " CHECK (" * quote_name(b, c.name) * " >= 0)")
     (c.references !== nothing && inline_fk) &&
         (s *= " REFERENCES $(quote_name(b, ref_table(c.references))) ($(quote_name(b, something(c.ref_column, "id"))))" * on_delete_clause(b, c.db_on_delete) * " DEFERRABLE INITIALLY DEFERRED")
@@ -958,9 +982,12 @@ function add_column_sql(b::DatabaseBackend, t::Table, c::Column, deferred::Vecto
     stmts
 end
 
-"The temporary default that filled the rows of a column just added, dropped (Django's add_field), where the database can."
-temporary_default_drop_sql(b::DatabaseBackend, table, c::Column) =
-    can_alter_table(b) && c.generated === nothing && c.db_default === nothing && has_backfill(c) ?
+"""
+The temporary default that filled the rows of a column just added (`filled`: it had one), dropped (Django's
+add_field), where the database can (SQLite: `sqlite_drop_added_default!`).
+"""
+temporary_default_drop_sql(b::DatabaseBackend, table, c::Column; filled::Bool = has_backfill(c)) =
+    can_alter_table(b) && c.generated === nothing && c.db_default === nothing && filled ?
         ["ALTER TABLE $(quote_name(b, table)) ALTER COLUMN $(quote_name(b, c.name)) DROP DEFAULT"] : String[]
 
 function drop_column_sql(b::DatabaseBackend, old::Table, new::Table, name)
@@ -1004,7 +1031,7 @@ function alter_column_sql(b::DatabaseBackend, old::Table, new::Table, name, defe
         push!(stmts, p1 ? "ALTER TABLE $t ADD CONSTRAINT $cname CHECK ($col >= 0)" : drop_positive_check_sql(b, new.name, name, cname))
     end
     if !isequal(c0.db_default, c1.db_default)
-        push!(stmts, "ALTER TABLE $t ALTER COLUMN $col " * (c1.db_default === nothing ? "DROP DEFAULT" : "SET DEFAULT " * lit(b, c1, c1.db_default)))
+        push!(stmts, "ALTER TABLE $t ALTER COLUMN $col " * (c1.db_default === nothing ? "DROP DEFAULT" : "SET DEFAULT " * column_default_sql(b, c1, c1.db_default)))
     end
     if c0.null && !c1.null
         bf = effective_default(c1)
@@ -1089,10 +1116,18 @@ function sync_models!(models; verbose = true)
                 cols = Set(table_columns(b, t.name))
                 for c in t.columns
                     c.name in cols && continue
-                    execute("ALTER TABLE $(quote_name(b, t.name)) ADD COLUMN " * column_sql(b, c; adding = true))
-                    # (the temporary default that filled the rows goes again, as a migration's AddField; SQLite
-                    # can't drop it without making the table again, which would lose the columns kept below, #460)
-                    foreach(execute, temporary_default_drop_sql(b, t.name, c))
+                    fill = sync_fill_value(c)
+                    def = column_sql(b, c; fill = fill)
+                    execute("ALTER TABLE $(quote_name(b, t.name)) ADD COLUMN " * def)
+                    # (the temporary default that filled the rows goes again, as a migration's AddField; SQLite can't
+                    # drop it with ALTER TABLE, nor make the table again here without losing the columns kept below:
+                    # its stored definition is edited instead, #465)
+                    filled = fill !== nothing && c.db_default === nothing && c.generated === nothing
+                    if b isa SQLiteBackend
+                        filled && sqlite_drop_added_default!(b, t.name, def, column_sql(b, c))
+                    else
+                        foreach(execute, temporary_default_drop_sql(b, t.name, c; filled = filled))
+                    end
                     append!(fks, fk_sql(b, t.name, c))
                     log("  Adding column $(t.name).$(c.name)... OK")
                     changed = true
@@ -1111,6 +1146,44 @@ function sync_models!(models; verbose = true)
         foreach(execute, fks)
     end
     changed
+end
+
+"""
+    sqlite_drop_added_default!(b, table, with_default, without) -> Bool
+
+Drop the temporary DEFAULT of a column just added to a SQLite table (`ALTER TABLE ... ADD COLUMN <with_default>`)
+by editing the table's stored definition, `with_default` made `without` (SQLite's own procedure for changes that
+don't touch the stored rows, such as a default: "Making Other Kinds Of Table Schema Changes", writable_schema and a
+new schema_version). The rows there don't store a column added after them (SQLite reads its DEFAULT for them), so
+they're written again with it first. The table keeps its rows, columns and triggers. False, and the DEFAULT stays,
+when the stored definition doesn't end with that column, the table has an UPDATE trigger (writing the rows again
+would fire it), or the database refuses (a defensive connection).
+"""
+function sqlite_drop_added_default!(b::SQLiteBackend, table, with_default::AbstractString, without::AbstractString)
+    rows = execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", Any[table])
+    isempty(rows) && return false
+    sql = string(rows[1][:sql])
+    r = findlast(", " * with_default, sql)
+    # (ADD COLUMN puts the definition last: only its closing parenthesis, and perhaps table options, after it)
+    (r === nothing || occursin(',', sql[nextind(sql, last(r)):end])) && return false
+    new = sql[1:prevind(sql, first(r))] * ", " * without * sql[nextind(sql, last(r)):end]
+    trg = execute("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?", Any[table])
+    any(t -> occursin(r"\bUPDATE\b"i, first(split(string(t[:sql]), r"\bBEGIN\b"i))), trg) && return false
+    col = match(r"^(\"(?:[^\"]|\"\")*\")", with_default)
+    col === nothing && return false
+    v = Int(execute("PRAGMA schema_version")[1][:schema_version])
+    try
+        execute("UPDATE $(quote_name(b, table)) SET $(col[1]) = $(col[1])")       # (the rows store the value now)
+        execute("PRAGMA writable_schema = ON")
+        execute("UPDATE sqlite_master SET sql = ? WHERE type = 'table' AND name = ?", Any[new, table])
+        execute("PRAGMA schema_version = $(v + 1)")
+    catch e
+        e isa InterruptException && rethrow()
+        return false
+    finally
+        execute("PRAGMA writable_schema = OFF")
+    end
+    true
 end
 
 "The full schema SQL for all registered models (like `sqlmigrate` for the whole project)."

@@ -28,8 +28,8 @@ a table or column was renamed (`rename`: a Bool, or a function of the question, 
 always was); `ask_not_null_addition`, `ask_not_null_alteration` and `ask_auto_now_add_addition` a one-off default
 for a new NOT NULL column or a column made NOT NULL (`nothing`: none); `ask_unique_callable_default_addition`
 whether to go on with a unique column whose callable default gives every row the same value. This one asks
-nobody: renames as `rename` says, no one-off defaults (existing rows get the type's zero value when a column
-is added; a column made NOT NULL is refused by the database while it has NULLs). See
+nobody: renames as `rename` says, no one-off defaults (a NOT NULL column is added, or a column made NOT NULL, without
+a value for the rows there, and the database refuses it when there are any, as Django's, #465). See
 `InteractiveMigrationQuestioner` and `NonInteractiveMigrationQuestioner`.
 """
 struct MigrationQuestioner <: AbstractMigrationQuestioner
@@ -215,7 +215,7 @@ function added_field_op(q, table, model, c::Column)
     fname = f === nothing ? c.name : string(f.name)
     mname = lowercase(something(model, table))
     keep = c.null || c.default !== nothing || c.db_default !== nothing || c.generated !== nothing ||
-           (f !== nothing && f.blank && c.kind in (:string, :citext, :binary)) || (f !== nothing && f.auto_now)
+           c.blank || (f !== nothing && f.auto_now)
     col, preserve = c, true
     if f !== nothing && (f.auto_now || f.auto_now_add && keep) && c.default === nothing && c.db_default === nothing
         # (the current time, as Django's effective_default for auto_now, and for a nullable auto_now_add)
@@ -308,7 +308,7 @@ function diff_states(from::SchemaState, to::SchemaState, app; questioner = ask, 
     for t in copy(added)
         for r in removed
             # the same column definitions, names aside (a renamed column is asked about later), as Django's
-            defs(tb) = sort([repr(Juango.with_column(c; name = "")) for c in tb.columns])
+            defs(tb) = sort([repr(Juango.with_column(c; name = "", blank = false)) for c in tb.columns])
             same = defs(old[r]) == defs(new[t]) && old[r].parent == new[t].parent && old[r].pk == new[t].pk
             if same && questioner("Was the table $(r) renamed to $(t) (model $(new[t].model))?")
                 op = RenameModel(r, t; model = new[t].model)

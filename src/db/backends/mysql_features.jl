@@ -98,6 +98,18 @@ rename_index_stmts(b::MySQLBackend, table, oldname, newname, create) =
     oldname == newname ? String[] : ["ALTER TABLE $(quote_name(b, table)) RENAME INDEX $(quote_name(b, oldname)) TO $(quote_name(b, newname))"]
 drop_index_stmt(b::MySQLBackend, table, name) = "DROP INDEX IF EXISTS $(quote_name(b, name)) ON $(quote_name(b, table))"
 
+"The column types MySQL and MariaDB take no plain literal DEFAULT for on MySQL (Django's `_limited_data_types`)."
+const MYSQL_LIMITED_DATA_TYPES = ("tinyblob", "blob", "mediumblob", "longblob", "tinytext", "text", "mediumtext", "longtext", "json")
+"""
+A DEFAULT on MySQL: a JSON, TEXT or BLOB column's (arrays, ranges and hstore are JSON there too) in parentheses on
+MySQL 8.0.13 and later, which only takes an expression for them (Django's `_column_default_sql`); MariaDB takes the
+literal (#465). (MySQL before 8.0.13 takes no DEFAULT for them at all.)
+"""
+function column_default_sql(b::MySQLBackend, c::Column, d)
+    s = lit(b, c, d)
+    (d isa DefaultExpr || is_mariadb(b) || !(lowercase(column_type_for(b, c)) in MYSQL_LIMITED_DATA_TYPES)) && return s
+    mysql_version_tuple(b) >= (8, 0, 13) ? "(" * s * ")" : s
+end
 # ALTER: MODIFY COLUMN restates the whole definition; foreign keys must go before their column changes or goes.
 function alter_column_sql(b::MySQLBackend, old::Table, new::Table, name, deferred::Vector{String})
     c0, c1 = getcolumn(old, name), getcolumn(new, name)

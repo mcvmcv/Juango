@@ -1064,10 +1064,10 @@ for (n, h, f) in (
         remove_stale_contenttypes(; include_stale_apps = haskey(f, "include-stale-apps"),
                                   confirm = haskey(f, "noinput") || haskey(f, "no-input") ? (_ -> true) : nothing)
     end),
-    ("remove_stale_defaults", "Drop the column DEFAULTs older Juango versions wrote for a field's default (only db_default is one now, #460): remove_stale_defaults [--dry-run]",
+    ("remove_stale_defaults", "Drop the column DEFAULTs older Juango versions wrote for a field's default (only db_default is one now, #460): remove_stale_defaults [--dry-run] [--database alias]",
      function (args)
         _, f = parse_flags(args)
-        stmts = remove_stale_defaults(; dry_run = haskey(f, "dry-run"))
+        stmts = remove_stale_defaults(; dry_run = haskey(f, "dry-run"), database = get(f, "database", nothing))
         haskey(f, "dry-run") && foreach(x -> println(cmd_stdout(), x, ";"), stmts)
         nothing
     end),

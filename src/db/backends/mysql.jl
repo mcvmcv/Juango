@@ -136,6 +136,11 @@ mysql_version(b::MySQLBackend) = lock(() -> get!(() -> string(execute("SELECT VE
 "Whether the server is MariaDB (`vendor` says MySQL for both)."
 is_mariadb(b::MySQLBackend) = occursin("MariaDB", mysql_version(b))
 is_mariadb(::DatabaseBackend) = false
+"The server's version numbers, `(8, 0, 36)` (MariaDB's own: `(11, 8, 2)`)."
+function mysql_version_tuple(b::MySQLBackend)
+    m = match(r"^(\d+)\.(\d+)(?:\.(\d+))?", mysql_version(b))
+    m === nothing ? (0, 0, 0) : (parse(Int, m[1]), parse(Int, m[2]), m[3] === nothing ? 0 : parse(Int, m[3]))
+end
 # MariaDB 10.5+ has INSERT ... RETURNING; MySQL doesn't.
 function supports_insert_returning(b::MySQLBackend)
     v = mysql_version(b)

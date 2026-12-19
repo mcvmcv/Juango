@@ -1717,6 +1717,31 @@ end
         @test Set(r[:weight] for r in rows("SELECT weight FROM sc_cdflt")) == Set([4.0])
         @test DM.op_code(op) == "AddField(\"sc_cdflt\", Column(\"weight\", :float; null = true, default = 4.0); preserve_default = false)"
         @test DM.op_code(only(dm_roundtrip(op).operations)) == DM.op_code(op)
+        # (#465) Django's effective_default: a blank NOT NULL text column fills the rows with "" (and keeps no DEFAULT); a
+        # NOT NULL column with no default and not blank gets no value for them: PostgreSQL and SQLite refuse it on a
+        # table with rows, MySQL gives them its implicit default (as with Django's SQL)
+        st = dm_run!(st, DM.AddField("sc_cdflt", Juango.Column("bio", :string; blank = true)))
+        @test Set(r[:bio] for r in rows("SELECT bio FROM sc_cdflt")) == Set([""]) && dm_coldefault("sc_cdflt", "bio") === nothing
+        @test DM.op_code(DM.AddField("sc_cdflt", Juango.Column("bio", :string; blank = true))) == "AddField(\"sc_cdflt\", Column(\"bio\", :string; blank = true))"
+        if Juango.backend() isa Juango.MySQLBackend
+            st = dm_run!(st, DM.AddField("sc_cdflt", dmcol("score")))
+            @test Set(r[:score] for r in rows("SELECT score FROM sc_cdflt")) == Set([0])
+        else
+            @test dm_fails(() -> dm_run!(st, DM.AddField("sc_cdflt", dmcol("score"))))
+            @test !haskey(dm_cols("sc_cdflt"), "score")
+            @test dm_fails(() -> dm_run!(st, DM.AddField("sc_cdflt", Juango.Column("motto", :string; max_length = 20))))
+        end
+        # NULL -> NOT NULL without a default: a blank text column's NULLs become "", another's are refused
+        st = dm_run!(st, DM.AddField("sc_cdflt", Juango.Column("nick", :string; max_length = 20, null = true)),
+                     DM.AddField("sc_cdflt", Juango.Column("alias", :string; max_length = 20, null = true)))
+        @test dm_fails(() -> dm_run!(st, DM.AlterField("sc_cdflt", Juango.Column("alias", :string; max_length = 20))))
+        @test dm_cols("sc_cdflt")["alias"].null
+        st = dm_run!(st, DM.AlterField("sc_cdflt", Juango.Column("nick", :string; max_length = 20, blank = true)))
+        @test Set(r[:nick] for r in rows("SELECT nick FROM sc_cdflt")) == Set([""]) && !dm_cols("sc_cdflt")["nick"].null
+        # (blank is the state's, for this; it isn't compared: a change of it alone is no migration, as choices)
+        @test Juango.getcolumn(st["sc_cdflt"], "nick").blank
+        @test Juango.Column("c", :string; blank = true) == Juango.Column("c", :string)
+        @test !Juango.Column("c", :string; blank = true, null = true).blank && !Juango.Column("c", :int; blank = true).blank
     finally
         drop("sc_cdflt")
     end

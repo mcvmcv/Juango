@@ -29,6 +29,7 @@ function column_code(c::Column)
     c.ref_column === nothing || push!(kw, "ref_column = " * jl(c.ref_column))
     c.db_on_delete === nothing || push!(kw, "db_on_delete = :" * string(c.db_on_delete))
     c.db_type === nothing || push!(kw, "db_type = " * repr(c.db_type))
+    c.blank && push!(kw, "blank = true")          # (a blank NOT NULL text column: "" fills its rows, #465)
     "Column($(jl(c.name)), :$(c.kind)" * (isempty(kw) ? ")" : "; " * join(kw, ", ") * ")")
 end
 
