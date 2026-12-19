@@ -1,0 +1,586 @@
+# AV1 in-loop filtering (the AV1 specification's sections 7.14-7.17): the deblocking loop filter, CDEF, super-resolution
+# upscaling and loop restoration (Wiener and self-guided).
+#
+# Frames are the decoder's planes: Matrix{UInt16} indexed [x+1, y+1].
+
+"The post-processing of decode_frame_wrapup (7.4): loop filter, CDEF, upscaling and loop restoration. Leaves the
+final frame in d.CurrFrame."
+function av1_postprocess!(d::AV1Decoder)
+    # 1. deblocking (in place)
+    if d.loop_filter_level[1] != 0 || d.loop_filter_level[2] != 0
+        av1_lf_frame!(d)
+    end
+    # 2. CDEF: CdefFrame (the same matrices as CurrFrame when CDEF changes nothing)
+    cdef = av1_cdef_frame(d)
+    # 3./4. upscaling
+    curr = d.CurrFrame
+    if d.use_superres
+        upCdef = av1_superres_upscale(d, cdef)
+        upCurr = (cdef === curr || !d.UsesLr) ? upCdef : av1_superres_upscale(d, curr)
+    else
+        upCdef = cdef
+        upCurr = curr
+    end
+    # 5. loop restoration
+    d.CurrFrame = d.UsesLr ? av1_lr_frame(d, upCurr, upCdef) : upCdef
+    nothing
+end
+
+# --- the loop filter (7.14) ------------------------------------------------------------------------------------------
+
+"The adaptive filter strength selection (7.14.4, 7.14.5) of the block at luma 4x4 position (row, col): lvl."
+function av1_lf_level(d::AV1Decoder, row::Int, col::Int, plane::Int, pass::Int)
+    segment = Int(d.SegmentIds[col+1, row+1])
+    i = plane == 0 ? pass : plane + 1
+    deltaLF = Int(d.delta_lf_multi ? d.DeltaLFs[i+1, col+1, row+1] : d.DeltaLFs[1, col+1, row+1])
+    lvlSeg = clamp(deltaLF + d.loop_filter_level[i+1], 0, 63)
+    feature = 1 + i   # SEG_LVL_ALT_LF_Y_V + i
+    if d.segmentation_enabled && d.FeatureEnabled[feature+1, segment+1]
+        lvlSeg = clamp(d.FeatureData[feature+1, segment+1] + lvlSeg, 0, 63)
+    end
+    if d.loop_filter_delta_enabled
+        nShift = lvlSeg >> 5
+        # intra frames: every block's reference frame is INTRA_FRAME
+        lvlSeg = clamp(lvlSeg + (d.loop_filter_ref_deltas[1] << nShift), 0, 63)
+    end
+    lvlSeg
+end
+
+function av1_lf_frame!(d::AV1Decoder)
+    s = d.seq
+    bd = s.BitDepth
+    buf = zeros(Int, 32)
+    lft = d.LoopfilterTxSizes
+    for plane in 0:(s.NumPlanes - 1)
+        (plane == 0 || d.loop_filter_level[plane+2] != 0) || continue
+        subX = plane == 0 ? 0 : s.subsampling_x
+        subY = plane == 0 ? 0 : s.subsampling_y
+        F = d.CurrFrame[plane+1]
+        stride = size(F, 1)
+        for pass in 0:1
+            dx = pass == 0 ? 1 : 0
+            dy = 1 - dx
+            step = pass == 0 ? 1 : stride          # across the edge
+            along = pass == 0 ? stride : 1         # along the edge
+            for row in 0:(1 << subY):(d.MiRows - 1), col in 0:(1 << subX):(d.MiCols - 1)
+                x = col * 4
+                y = row * 4
+                (x >= d.FrameWidth || y >= d.FrameHeight) && continue
+                (pass == 0 && x == 0) && continue
+                (pass == 1 && y == 0) && continue
+                rr = row | subY
+                cc = col | subX
+                xP = x >> subX
+                yP = y >> subY
+                prevRow = rr - (dy << subY)
+                prevCol = cc - (dx << subX)
+                txSz = Int(lft[(cc >> subX)+1, (rr >> subY)+1, plane+1])
+                prevTxSz = Int(lft[(prevCol >> subX)+1, (prevRow >> subY)+1, plane+1])
+                # isIntra is 1 for every block of an intra frame, so applyFilter is isTxEdge
+                if pass == 0
+                    xP % av1_txw(txSz) == 0 || continue
+                    baseSize = min(av1_txw(prevTxSz), av1_txw(txSz))
+                else
+                    yP % av1_txh(txSz) == 0 || continue
+                    baseSize = min(av1_txh(prevTxSz), av1_txh(txSz))
+                end
+                filterSize = plane == 0 ? min(16, baseSize) : min(8, baseSize)
+                lvl = av1_lf_level(d, rr, cc, plane, pass)
+                lvl == 0 && (lvl = av1_lf_level(d, prevRow, prevCol, plane, pass))
+                lvl == 0 && continue
+                sharp = d.loop_filter_sharpness
+                shift = sharp > 4 ? 2 : sharp > 0 ? 1 : 0
+                limit = sharp > 0 ? clamp(lvl >> shift, 1, 9 - sharp) : max(1, lvl >> shift)
+                blimit = 2 * (lvl + 2) + limit
+                thresh = lvl >> 4
+                k = xP + 1 + yP * stride
+                for _ in 0:3
+                    av1_lf_sample!(F, k, step, plane, limit, blimit, thresh, filterSize, bd, buf)
+                    k += along
+                end
+            end
+        end
+    end
+    nothing
+end
+
+"The sample filtering process (7.14.6) at linear index k of F, st the step across the edge."
+@inline function av1_lf_sample!(F::Matrix{UInt16}, k::Int, st::Int, plane::Int, limit::Int, blimit::Int,
+                                thresh::Int, filterSize::Int, bd::Int, buf::Vector{Int})
+    @inbounds begin
+        sh = bd - 8
+        q0 = Int(F[k]); q1 = Int(F[k+st])
+        p0 = Int(F[k-st]); p1 = Int(F[k-2st])
+        threshBd = thresh << sh
+        hevMask = abs(p1 - p0) > threshBd || abs(q1 - q0) > threshBd
+        filterLen = filterSize == 4 ? 4 : plane != 0 ? 6 : filterSize == 8 ? 8 : 16
+        limitBd = limit << sh
+        blimitBd = blimit << sh
+        mask = abs(p1 - p0) > limitBd || abs(q1 - q0) > limitBd || abs(p0 - q0) * 2 + abs(p1 - q1) ÷ 2 > blimitBd
+        q2 = q3 = p2 = p3 = 0
+        if filterLen >= 6
+            q2 = Int(F[k+2st]); p2 = Int(F[k-3st])
+            mask = mask || abs(p2 - p1) > limitBd || abs(q2 - q1) > limitBd
+        end
+        if filterLen >= 8
+            q3 = Int(F[k+3st]); p3 = Int(F[k-4st])
+            mask = mask || abs(p3 - p2) > limitBd || abs(q3 - q2) > limitBd
+        end
+        mask && return nothing
+        one = 1 << sh
+        flat = false
+        if filterSize >= 8
+            flat = !(abs(p1 - p0) > one || abs(q1 - q0) > one || abs(p2 - p0) > one || abs(q2 - q0) > one)
+            if filterLen >= 8
+                flat = flat && !(abs(p3 - p0) > one || abs(q3 - q0) > one)
+            end
+        end
+        if filterSize == 4 || !flat
+            # narrow filter (7.14.6.3)
+            lo = -(1 << (bd - 1)); hi = (1 << (bd - 1)) - 1
+            off = 128 << sh
+            ps1 = p1 - off; ps0 = p0 - off; qs0 = q0 - off; qs1 = q1 - off
+            filter = hevMask ? clamp(ps1 - qs1, lo, hi) : 0
+            filter = clamp(filter + 3 * (qs0 - ps0), lo, hi)
+            filter1 = clamp(filter + 4, lo, hi) >> 3
+            filter2 = clamp(filter + 3, lo, hi) >> 3
+            F[k] = clamp(qs0 - filter1, lo, hi) + off
+            F[k-st] = clamp(ps0 + filter2, lo, hi) + off
+            if !hevMask
+                f = (filter1 + 1) >> 1
+                F[k+st] = clamp(qs1 - f, lo, hi) + off
+                F[k-2st] = clamp(ps1 + f, lo, hi) + off
+            end
+            return nothing
+        end
+        flat2 = false
+        if filterSize >= 16
+            q4 = Int(F[k+4st]); q5 = Int(F[k+5st]); q6 = Int(F[k+6st])
+            p4 = Int(F[k-5st]); p5 = Int(F[k-6st]); p6 = Int(F[k-7st])
+            flat2 = !(abs(p6 - p0) > one || abs(q6 - q0) > one || abs(p5 - p0) > one || abs(q5 - q0) > one ||
+                      abs(p4 - p0) > one || abs(q4 - q0) > one)
+        end
+        log2Size = (filterSize == 8 || !flat2) ? 3 : 4
+        # wide filter (7.14.6.4)
+        n = log2Size == 4 ? 6 : plane == 0 ? 3 : 2
+        n2 = (log2Size == 3 && plane == 0) ? 0 : 1
+        for p in -(n + 1):n
+            buf[p+9] = Int(F[k+p*st])
+        end
+        rnd = 1 << (log2Size - 1)
+        for i in -n:(n - 1)
+            t = 0
+            for j in -n:n
+                p = clamp(i + j, -(n + 1), n)
+                t += buf[p+9] * (abs(j) <= n2 ? 2 : 1)
+            end
+            buf[i+25] = (t + rnd) >> log2Size
+        end
+        for i in -n:(n - 1)
+            F[k+i*st] = buf[i+25]
+        end
+    end
+    nothing
+end
+
+# --- CDEF (7.15) -----------------------------------------------------------------------------------------------------
+
+"The CDEF process: returns CdefFrame (d.CurrFrame itself when no block is filtered)."
+function av1_cdef_frame(d::AV1Decoder)
+    s = d.seq
+    any_str = false
+    for i in 1:(1 << d.cdef_bits)
+        (d.cdef_y_pri_strength[i] | d.cdef_y_sec_strength[i] | d.cdef_uv_pri_strength[i] | d.cdef_uv_sec_strength[i]) != 0 &&
+            (any_str = true)
+    end
+    any_str || return d.CurrFrame
+    any(!=(-1), d.cdef_idx) || return d.CurrFrame
+    src = d.CurrFrame
+    dst = [copy(m) for m in src]
+    bd = s.BitDepth
+    coeffShift = bd - 8
+    cost = zeros(Int, 8)
+    partial = zeros(Int, 15, 8)
+    for r in 0:2:(d.MiRows - 1), c in 0:2:(d.MiCols - 1)
+        idx = Int(d.cdef_idx[(c & ~15)+1, (r & ~15)+1])
+        idx == -1 && continue
+        sk = d.Skips
+        (sk[c+1, r+1] && sk[c+1, r+2] && sk[c+2, r+1] && sk[c+2, r+2]) && continue
+        yDir, var = av1_cdef_direction(src[1], r, c, bd, cost, partial)
+        priStr = d.cdef_y_pri_strength[idx+1] << coeffShift
+        secStr = d.cdef_y_sec_strength[idx+1] << coeffShift
+        dir = priStr == 0 ? 0 : yDir
+        varStr = (var >> 6) != 0 ? min(av1_floorlog2(var >> 6), 12) : 0
+        priStr = var != 0 ? (priStr * (4 + varStr) + 8) >> 4 : 0
+        damping = d.cdef_damping + coeffShift
+        av1_cdef_filter!(d, src[1], dst[1], 0, r, c, priStr, secStr, damping, dir, coeffShift)
+        s.NumPlanes == 1 && continue
+        priStr = d.cdef_uv_pri_strength[idx+1] << coeffShift
+        secStr = d.cdef_uv_sec_strength[idx+1] << coeffShift
+        dir = priStr == 0 ? 0 : Int(AV1_Cdef_Uv_Dir[yDir+1, s.subsampling_y+1, s.subsampling_x+1])
+        damping = d.cdef_damping + coeffShift - 1
+        av1_cdef_filter!(d, src[2], dst[2], 1, r, c, priStr, secStr, damping, dir, coeffShift)
+        av1_cdef_filter!(d, src[3], dst[3], 2, r, c, priStr, secStr, damping, dir, coeffShift)
+    end
+    dst
+end
+
+"The CDEF direction process (7.15.2): (yDir, var)."
+function av1_cdef_direction(F::Matrix{UInt16}, r::Int, c::Int, bd::Int, cost::Vector{Int}, partial::Matrix{Int})
+    fill!(cost, 0)
+    fill!(partial, 0)   # [j+1, i+1]
+    x0 = c << 2
+    y0 = r << 2
+    sh = bd - 8
+    @inbounds for i in 0:7, j in 0:7
+        x = (Int(F[x0+j+1, y0+i+1]) >> sh) - 128
+        partial[i+j+1, 1] += x
+        partial[i+(j>>1)+1, 2] += x
+        partial[i+1, 3] += x
+        partial[3+i-(j>>1)+1, 4] += x
+        partial[7+i-j+1, 5] += x
+        partial[3-(i>>1)+j+1, 6] += x
+        partial[j+1, 7] += x
+        partial[(i>>1)+j+1, 8] += x
+    end
+    dt = AV1_Div_Table
+    @inbounds begin
+        for i in 0:7
+            cost[3] += partial[i+1, 3]^2
+            cost[7] += partial[i+1, 7]^2
+        end
+        cost[3] *= dt[9]
+        cost[7] *= dt[9]
+        for i in 0:6
+            cost[1] += (partial[i+1, 1]^2 + partial[15-i, 1]^2) * dt[i+2]
+            cost[5] += (partial[i+1, 5]^2 + partial[15-i, 5]^2) * dt[i+2]
+        end
+        cost[1] += partial[8, 1]^2 * dt[9]
+        cost[5] += partial[8, 5]^2 * dt[9]
+        for i in 1:2:7
+            for j in 0:4
+                cost[i+1] += partial[3+j+1, i+1]^2
+            end
+            cost[i+1] *= dt[9]
+            for j in 0:2
+                cost[i+1] += (partial[j+1, i+1]^2 + partial[10-j+1, i+1]^2) * dt[2j+3]
+            end
+        end
+    end
+    bestCost = 0
+    yDir = 0
+    for i in 0:7
+        if cost[i+1] > bestCost
+            bestCost = cost[i+1]
+            yDir = i
+        end
+    end
+    var = (bestCost - cost[((yDir + 4) & 7)+1]) >> 10
+    yDir, var
+end
+
+@inline function av1_cdef_constrain(diff::Int, threshold::Int, dampingAdj::Int)
+    threshold == 0 && return 0
+    ad = abs(diff)
+    v = clamp(threshold - (ad >> dampingAdj), 0, ad)
+    diff < 0 ? -v : v
+end
+
+"The CDEF filter process (7.15.3) of one plane of the 8x8 block at (r, c), reading src and writing dst."
+function av1_cdef_filter!(d::AV1Decoder, src::Matrix{UInt16}, dst::Matrix{UInt16}, plane::Int, r::Int, c::Int,
+                          priStr::Int, secStr::Int, damping::Int, dir::Int, coeffShift::Int)
+    (priStr == 0 && secStr == 0) && return nothing
+    s = d.seq
+    subX = plane > 0 ? s.subsampling_x : 0
+    subY = plane > 0 ? s.subsampling_y : 0
+    x0 = (c * 4) >> subX
+    y0 = (r * 4) >> subY
+    w = 8 >> subX
+    h = 8 >> subY
+    W = (d.MiCols * 4) >> subX     # is_inside_filter_region: the whole frame of mode info
+    H = (d.MiRows * 4) >> subY
+    priAdj = priStr == 0 ? 0 : max(0, damping - av1_floorlog2(priStr))
+    secAdj = secStr == 0 ? 0 : max(0, damping - av1_floorlog2(secStr))
+    ti = ((priStr >> coeffShift) & 1) + 1
+    D = AV1_Cdef_Directions
+    dir2 = (dir + 2) & 7
+    dir6 = (dir + 6) & 7
+    @inbounds for i in 0:(h - 1), j in 0:(w - 1)
+        x = Int(src[x0+j+1, y0+i+1])
+        sum = 0
+        mx = x
+        mn = x
+        for k in 0:1
+            pt = Int(AV1_Cdef_Pri_Taps[k+1, ti])
+            st = Int(AV1_Cdef_Sec_Taps[k+1, ti])
+            for sign in (-1, 1)
+                yy = y0 + i + sign * D[1, k+1, dir+1]
+                xx = x0 + j + sign * D[2, k+1, dir+1]
+                if 0 <= xx < W && 0 <= yy < H
+                    p = Int(src[xx+1, yy+1])
+                    sum += pt * av1_cdef_constrain(p - x, priStr, priAdj)
+                    mx = max(p, mx); mn = min(p, mn)
+                end
+                for sd in (dir2, dir6)
+                    yy = y0 + i + sign * D[1, k+1, sd+1]
+                    xx = x0 + j + sign * D[2, k+1, sd+1]
+                    if 0 <= xx < W && 0 <= yy < H
+                        p = Int(src[xx+1, yy+1])
+                        sum += st * av1_cdef_constrain(p - x, secStr, secAdj)
+                        mx = max(p, mx); mn = min(p, mn)
+                    end
+                end
+            end
+        end
+        dst[x0+j+1, y0+i+1] = clamp(x + ((8 + sum - (sum < 0)) >> 4), mn, mx)
+    end
+    nothing
+end
+
+# --- super-resolution upscaling (7.16) -------------------------------------------------------------------------------
+
+function av1_superres_upscale(d::AV1Decoder, frame::Vector{Matrix{UInt16}})
+    s = d.seq
+    pmax = (1 << s.BitDepth) - 1
+    out = Matrix{UInt16}[]
+    for plane in 0:(s.NumPlanes - 1)
+        subX = plane > 0 ? s.subsampling_x : 0
+        subY = plane > 0 ? s.subsampling_y : 0
+        F = frame[plane+1]
+        downW = av1_round2(d.FrameWidth, subX)
+        upW = av1_round2(d.UpscaledWidth, subX)
+        planeH = av1_round2(d.FrameHeight, subY)
+        stepX = ((downW << 14) + (upW ÷ 2)) ÷ upW
+        err = upW * stepX - (downW << 14)
+        initialSubpelX = (-((upW - downW) << 13) + upW ÷ 2) ÷ upW + (1 << 7) - err ÷ 2
+        initialSubpelX &= (1 << 14) - 1
+        maxX = (d.MiCols >> subX) * 4 - 1
+        O = zeros(UInt16, upW, size(F, 2))
+        @inbounds for y in 0:(planeH - 1)
+            for x in 0:(upW - 1)
+                srcX = -(1 << 14) + initialSubpelX + x * stepX
+                srcXPx = srcX >> 14
+                srcXSubpel = (srcX & ((1 << 14) - 1)) >> 8
+                sum = 0
+                for k in 0:7
+                    sampleX = clamp(srcXPx + k - 3, 0, maxX)
+                    sum += Int(F[sampleX+1, y+1]) * Int(AV1_Upscale_Filter[k+1, srcXSubpel+1])
+                end
+                O[x+1, y+1] = clamp((sum + 64) >> 7, 0, pmax)
+            end
+        end
+        push!(out, O)
+    end
+    out
+end
+
+# --- loop restoration (7.17) -----------------------------------------------------------------------------------------
+
+function av1_lr_frame(d::AV1Decoder, curr::Vector{Matrix{UInt16}}, cdef::Vector{Matrix{UInt16}})
+    s = d.seq
+    lr = [copy(m) for m in cdef]
+    for plane in 0:(s.NumPlanes - 1)
+        d.FrameRestorationType[plane+1] == AV1_RESTORE_NONE && continue
+        av1_lr_plane!(d, plane, curr[plane+1], cdef[plane+1], lr[plane+1])
+    end
+    lr
+end
+
+function av1_lr_plane!(d::AV1Decoder, plane::Int, UC::Matrix{UInt16}, UD::Matrix{UInt16}, LR::Matrix{UInt16})
+    s = d.seq
+    subX = plane == 0 ? 0 : s.subsampling_x
+    subY = plane == 0 ? 0 : s.subsampling_y
+    bd = s.BitDepth
+    p = plane + 1
+    unitSize = d.LoopRestorationSize[p]
+    planeW = av1_round2(d.UpscaledWidth, subX)
+    planeH = av1_round2(d.FrameHeight, subY)
+    unitRows = av1_count_units_in_frame(unitSize, planeH)
+    unitCols = av1_count_units_in_frame(unitSize, planeW)
+    PlaneEndX = planeW - 1
+    PlaneEndY = planeH - 1
+    PAD = 4
+    maxStripeH = 64 >> subY
+    # the stripe's source samples (get_source_sample), columns -PAD..PlaneEndX+PAD, rows ys-PAD..ye+PAD
+    buf = zeros(Int32, planeW + 2PAD, maxStripeH + 2PAD)
+    scratch = av1_lr_scratch(unitSize, maxStripeH)
+    stripeNum = 0
+    while true
+        StripeStartY = (-8 + stripeNum * 64) >> subY
+        StripeEndY = StripeStartY + (64 >> subY) - 1
+        ys = max(0, StripeStartY)
+        ys > PlaneEndY && break
+        ye = min(PlaneEndY, StripeEndY)
+        # fill the source buffer
+        @inbounds for by in (ys - PAD):(ye + PAD)
+            yy = clamp(by, 0, PlaneEndY)
+            if yy < StripeStartY
+                yy = max(StripeStartY - 2, yy); S = UC
+            elseif yy > StripeEndY
+                yy = min(StripeEndY + 2, yy); S = UC
+            else
+                S = UD
+            end
+            row = by - ys + PAD + 1
+            for bx in -PAD:(PlaneEndX + PAD)
+                buf[bx+PAD+1, row] = S[clamp(bx, 0, PlaneEndX)+1, yy+1]
+            end
+        end
+        lumaY = max(0, stripeNum * 64 - 8)
+        unitRow = min(unitRows - 1, ((lumaY + 8) >> subY) ÷ unitSize)
+        for unitCol in 0:(unitCols - 1)
+            xs = unitCol * unitSize
+            xe = unitCol == unitCols - 1 ? PlaneEndX : min(PlaneEndX, xs + unitSize - 1)
+            xs > PlaneEndX && break
+            rType = Int(d.LrType[p][unitCol+1, unitRow+1])
+            if rType == AV1_RESTORE_WIENER
+                av1_lr_wiener!(d, p, unitRow, unitCol, buf, PAD, ys, xs, xe - xs + 1, ye - ys + 1, LR, UD, bd, scratch)
+            elseif rType == AV1_RESTORE_SGRPROJ
+                av1_lr_sgr!(d, p, unitRow, unitCol, buf, PAD, ys, xs, xe - xs + 1, ye - ys + 1, LR, UD, bd, scratch)
+            end
+        end
+        stripeNum += 1
+    end
+    nothing
+end
+
+struct AV1LrScratch
+    inter::Matrix{Int}   # Wiener intermediate [c+1, r+1]
+    A::Matrix{Int}       # [j+2, i+2]
+    B::Matrix{Int}
+    flt0::Matrix{Int}
+    flt1::Matrix{Int}
+end
+function av1_lr_scratch(unitSize::Int, stripeH::Int)
+    W = 2 * unitSize + 8   # the last unit can be up to 1.5 units wide
+    H = stripeH + 8
+    AV1LrScratch(zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H))
+end
+
+function av1_lr_wiener!(d::AV1Decoder, p::Int, unitRow::Int, unitCol::Int, buf::Matrix{Int32}, PAD::Int, ys::Int,
+                        xs::Int, w::Int, h::Int, LR::Matrix{UInt16}, UD::Matrix{UInt16}, bd::Int, sc::AV1LrScratch)
+    co = d.LrWiener[p]
+    vf = ntuple(Val(7)) do t
+        i = t <= 4 ? t - 1 : 7 - t
+        i == 3 ? 128 - 2 * (Int(co[1, 1, unitCol+1, unitRow+1]) + Int(co[2, 1, unitCol+1, unitRow+1]) + Int(co[3, 1, unitCol+1, unitRow+1])) :
+                 Int(co[i+1, 1, unitCol+1, unitRow+1])
+    end
+    hf = ntuple(Val(7)) do t
+        i = t <= 4 ? t - 1 : 7 - t
+        i == 3 ? 128 - 2 * (Int(co[1, 2, unitCol+1, unitRow+1]) + Int(co[2, 2, unitCol+1, unitRow+1]) + Int(co[3, 2, unitCol+1, unitRow+1])) :
+                 Int(co[i+1, 2, unitCol+1, unitRow+1])
+    end
+    r0 = bd == 12 ? 5 : 3
+    r1 = bd == 12 ? 9 : 11
+    offset = 1 << (bd + 7 - r0 - 1)
+    limit = (1 << (bd + 1 + 7 - r0)) - 1
+    pmax = (1 << bd) - 1
+    inter = sc.inter
+    @inbounds for r in 0:(h + 5)
+        brow = r - 3 + PAD + 1        # buffer row of y + r - 3 (relative to ys)
+        for c in 0:(w - 1)
+            bx = xs + c - 3 + PAD + 1
+            s = 0
+            for t in 0:6
+                s += hf[t+1] * Int(buf[bx+t, brow])
+            end
+            v = (s + (1 << (r0 - 1))) >> r0
+            inter[c+1, r+1] = clamp(v, -offset, limit - offset)
+        end
+    end
+    @inbounds for r in 0:(h - 1), c in 0:(w - 1)
+        s = 0
+        for t in 0:6
+            s += vf[t+1] * inter[c+1, r+t+1]
+        end
+        v = (s + (1 << (r1 - 1))) >> r1
+        LR[xs+c+1, ys+r+1] = clamp(v, 0, pmax)
+    end
+    nothing
+end
+
+"The box filter process (7.17.3) into F (indexed [j+1, i+1]) for the region; false when r is 0."
+function av1_lr_box!(F::Matrix{Int}, A::Matrix{Int}, B::Matrix{Int}, buf::Matrix{Int32}, PAD::Int, ys::Int, xs::Int,
+                     w::Int, h::Int, set::Int, pass::Int, UD::Matrix{UInt16}, bd::Int)
+    r = Int(AV1_Sgr_Params[pass*2+1, set+1])
+    r == 0 && return false
+    eps = Int(AV1_Sgr_Params[pass*2+2, set+1])
+    n = (2r + 1) * (2r + 1)
+    n2e = n * n * eps
+    s = ((1 << 20) + n2e ÷ 2) ÷ n2e
+    oneOverN = ((1 << 12) + n ÷ 2) ÷ n
+    sh2 = 2 * (bd - 8)
+    sh1 = bd - 8
+    @inbounds for i in -1:h
+        # pass 0 only reads rows i with (ys + i) odd (ys is even)
+        (pass == 0 && iseven(i)) && continue
+        by = i + PAD + 1
+        for j in -1:w
+            bx = xs + j + PAD + 1
+            a = 0
+            b = 0
+            for dy in -r:r, dx in -r:r
+                c = Int(buf[bx+dx, by+dy])
+                a += c * c
+                b += c
+            end
+            a = sh2 == 0 ? a : (a + (1 << (sh2 - 1))) >> sh2
+            dd = sh1 == 0 ? b : (b + (1 << (sh1 - 1))) >> sh1
+            pp = max(0, a * n - dd * dd)
+            z = (pp * s + (1 << 19)) >> 20
+            a2 = z >= 255 ? 256 : z == 0 ? 1 : ((z << 8) + (z ÷ 2)) ÷ (z + 1)
+            b2 = ((1 << 8) - a2) * b * oneOverN
+            A[j+2, i+2] = a2
+            B[j+2, i+2] = (b2 + (1 << 11)) >> 12
+        end
+    end
+    @inbounds for i in 0:(h - 1)
+        shift = (pass == 0 && isodd(i)) ? 4 : 5
+        rs = 8 + shift - 4
+        for j in 0:(w - 1)
+            a = 0
+            b = 0
+            if pass == 0
+                if isodd(i)
+                    # rows i-1 and i+1 are even: weight 0; row i odd
+                    # (i + dy) & 1 with dy = 0 -> odd
+                    a = 6 * A[j+2, i+2] + 5 * (A[j+1, i+2] + A[j+3, i+2])
+                    b = 6 * B[j+2, i+2] + 5 * (B[j+1, i+2] + B[j+3, i+2])
+                else
+                    a = 6 * (A[j+2, i+1] + A[j+2, i+3]) + 5 * (A[j+1, i+1] + A[j+3, i+1] + A[j+1, i+3] + A[j+3, i+3])
+                    b = 6 * (B[j+2, i+1] + B[j+2, i+3]) + 5 * (B[j+1, i+1] + B[j+3, i+1] + B[j+1, i+3] + B[j+3, i+3])
+                end
+            else
+                a = 4 * (A[j+2, i+2] + A[j+1, i+2] + A[j+3, i+2] + A[j+2, i+1] + A[j+2, i+3]) +
+                    3 * (A[j+1, i+1] + A[j+3, i+1] + A[j+1, i+3] + A[j+3, i+3])
+                b = 4 * (B[j+2, i+2] + B[j+1, i+2] + B[j+3, i+2] + B[j+2, i+1] + B[j+2, i+3]) +
+                    3 * (B[j+1, i+1] + B[j+3, i+1] + B[j+1, i+3] + B[j+3, i+3])
+            end
+            v = a * Int(UD[xs+j+1, ys+i+1]) + b
+            F[j+1, i+1] = (v + (1 << (rs - 1))) >> rs
+        end
+    end
+    true
+end
+
+function av1_lr_sgr!(d::AV1Decoder, p::Int, unitRow::Int, unitCol::Int, buf::Matrix{Int32}, PAD::Int, ys::Int,
+                     xs::Int, w::Int, h::Int, LR::Matrix{UInt16}, UD::Matrix{UInt16}, bd::Int, sc::AV1LrScratch)
+    set = Int(d.LrSgrSet[p][unitCol+1, unitRow+1])
+    has0 = av1_lr_box!(sc.flt0, sc.A, sc.B, buf, PAD, ys, xs, w, h, set, 0, UD, bd)
+    has1 = av1_lr_box!(sc.flt1, sc.A, sc.B, buf, PAD, ys, xs, w, h, set, 1, UD, bd)
+    w0 = Int(d.LrSgrXqd[p][1, unitCol+1, unitRow+1])
+    w1 = Int(d.LrSgrXqd[p][2, unitCol+1, unitRow+1])
+    w2 = (1 << 7) - w0 - w1
+    pmax = (1 << bd) - 1
+    flt0 = sc.flt0
+    flt1 = sc.flt1
+    @inbounds for i in 0:(h - 1), j in 0:(w - 1)
+        u = Int(UD[xs+j+1, ys+i+1]) << 4
+        v = w1 * u
+        v += has0 ? w0 * flt0[j+1, i+1] : w0 * u
+        v += has1 ? w2 * flt1[j+1, i+1] : w2 * u
+        sv = (v + (1 << 10)) >> 11
+        LR[xs+j+1, ys+i+1] = clamp(sv, 0, pmax)
+    end
+    nothing
+end
