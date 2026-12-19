@@ -1,14 +1,16 @@
 # WebP: lossy (VP8 key frame) encoding ------------------------------------------------------------------------------
 #
-# A VP8 encoder in libwebp's way. RGB to YUV 4:2:0 (libwebp's coefficients). The macroblocks are sorted by how busy
-# their luma is into up to four segments, each with its own quantizer: finer for the flat ones, where errors show, and
-# coarser for the busy ones, which hide them (libwebp's spatial noise shaping, its curve). Each macroblock gets the 16×16
-# luma mode or the sixteen 4×4 modes, and the chroma mode, that cost least in distortion + λ × bits (rate-distortion, the
-# bits counted with the coefficient probabilities), each block's levels chosen by trellis quantization (#448). The
-# coefficient probabilities are then sent where the picture's own statistics beat the defaults; the loop filter's
-# levels and sharpness chosen by SSIM. One token partition unless asked for more. The reconstruction it predicts from
-# is the decoder's own (vp8_decode.jl's prediction and transforms), so the two can't drift apart. Transparency goes in
-# an ALPH chunk, compressed losslessly (VP8L).
+# A VP8 encoder in libwebp's way (see webp.NOTICE). RGB to YUV 4:2:0 (libwebp's coefficients). The macroblocks are
+# sorted by how busy their luma is into up to four segments, each with its own quantizer: finer for the flat ones, where
+# errors show, and coarser for the busy ones, which hide them (libwebp's spatial noise shaping, its curve). Each
+# macroblock gets the 16×16 luma mode or the sixteen 4×4 modes, and the chroma mode, that cost least: from method 3 in
+# distortion + λ × bits (rate-distortion, the bits counted with level costs from the probabilities, refreshed from the
+# tokens so far every eighth of the picture as libwebp's token loop), below that by the prediction's error. The levels
+# are rounded (the last ±1s dropped where that pays), or chosen by trellis quantization at methods 5 and 6 (#448, #466).
+# The coefficient probabilities are then sent where the picture's own statistics beat the defaults; from method 4 the
+# loop filter's levels (and from 5 its sharpness) chosen by SSIM. One token partition unless asked for more. The
+# reconstruction it predicts from is the decoder's own (vp8_decode.jl's prediction and transforms), so the two can't
+# drift apart. Transparency goes in an ALPH chunk, compressed losslessly (VP8L).
 
 mutable struct BoolEncoder
     out::Vector{UInt8}
@@ -124,22 +126,30 @@ function vp8_fdct!(out::Vector{Int}, oo::Int, d::Vector{Int})
         out[oo+i+13] = (a3 * 2217 - a2 * 5352 + 51000) >> 16
     end
 end
-"The WHT of the 16 luma DCs (`dc[n+1]` the DC of block n, row by row)."
-function vp8_fwht(dc::Vector{Int})
-    t = zeros(Int, 16); out = zeros(Int, 16)
-    for i in 0:3
-        a0 = dc[4i+1] + dc[4i+3]; a1 = dc[4i+2] + dc[4i+4]; a2 = dc[4i+2] - dc[4i+4]; a3 = dc[4i+1] - dc[4i+3]
-        t[4i+1] = a0 + a1; t[4i+2] = a3 + a2; t[4i+3] = a3 - a2; t[4i+4] = a0 - a1
+"The WHT of the 16 luma DCs (`dc[n+1]` the DC of block n, row by row) into `out`."
+function vp8_fwht!(out::Vector{Int}, dc::Vector{Int})
+    t = ntuple(Val(16)) do k
+        i = (k - 1) >> 2; r = (k - 1) & 3
+        @inbounds a0 = dc[4i+1] + dc[4i+3]; @inbounds a1 = dc[4i+2] + dc[4i+4]
+        @inbounds a2 = dc[4i+2] - dc[4i+4]; @inbounds a3 = dc[4i+1] - dc[4i+3]
+        r == 0 ? a0 + a1 : r == 1 ? a3 + a2 : r == 2 ? a3 - a2 : a0 - a1
     end
-    for i in 0:3
+    @inbounds for i in 0:3
         a0 = t[i+1] + t[i+9]; a1 = t[i+5] + t[i+13]; a2 = t[i+5] - t[i+13]; a3 = t[i+1] - t[i+9]
         out[i+1] = (a0 + a1) >> 1; out[i+5] = (a3 + a2) >> 1; out[i+9] = (a3 - a2) >> 1; out[i+13] = (a0 - a1) >> 1
     end
     out
 end
 
-# a coefficient's level: rounded for the DCs, with a dead zone for the rest
-@inline vp8_quantize(c::Int, q::Int, dc::Bool) = (l = (abs(c) + (dc ? q >> 1 : (q * 3) >> 3)) ÷ q; l = min(l, 2047); c < 0 ? -l : l)
+# a coefficient's level: rounded for the DCs, the rest rounded up from `bias`/256 past a step (a dead zone below 128)
+@inline vp8_quantize(c::Int, q::Int, dc::Bool, bias::Int = 96) =
+    (l = (abs(c) + (dc ? q >> 1 : (q * bias) >> 8)) ÷ q; l = min(l, 2047); c < 0 ? -l : l)
+# (the AC rounding and the rate-distortion trade-off by quality, tuned against libwebp (#466): a dead zone of
+# 110/256 up to quality 50, none by 95; lambda from 0.012 to 0.02)
+vp8_ac_bias(quality::Real) = round(Int, 110 + 18 * clamp((quality - 50) / 45, 0, 1))
+vp8_default_lambda(quality::Real) = 0.012 * (0.02 / 0.012)^clamp((quality - 50) / 45, 0, 1)
+# (the trellis's λ, a share of the modes': all of it up to quality 50, a quarter by 80, half by 95; #466)
+vp8_trellis_scale(quality::Real) = quality <= 80 ? 0.25^clamp((quality - 50) / 30, 0, 1) : 0.25 * 2^((min(quality, 95) - 80) / 15)
 
 # --- tokens -----------------------------------------------------------------------------------------------------------
 
@@ -326,16 +336,16 @@ end
 # --- the encoder ----------------------------------------------------------------------------------------------------
 
 """
-    save_as_webp_lossy(img; quality=80, alpha_quality=100, exact=false) -> Vector{UInt8}
+    save_as_webp_lossy(img; quality=80, alpha_quality=100, exact=false, method=4) -> Vector{UInt8}
 
 A lossy WebP: VP8 for the colours, and for an image with transparency an ALPH chunk in an extended file: lossless,
 or with `alpha_quality` under 100 its levels reduced first (libwebp's and Pillow's `alpha_quality`). Unless `exact`,
 the colour under fully transparent pixels isn't kept (libwebp's and Pillow's default: see vp8_rgb_to_yuv420).
 """
-function save_as_webp_lossy(r::Raster; quality::Real = 80, alpha_quality::Integer = 100, exact::Bool = false)
+function save_as_webp_lossy(r::Raster; quality::Real = 80, alpha_quality::Integer = 100, exact::Bool = false, method::Integer = 4)
     (r.width <= 16383 && r.height <= 16383) || throw(ArgumentError("lossy WebP images are at most 16383×16383"))
     alpha = has_alpha(r) && any(i -> r.data[i] != 0xff, r.channels:r.channels:length(r.data))
-    vp8 = encode_vp8(convert_channels(r, alpha ? 4 : 3), quality; exact)
+    vp8 = encode_vp8(convert_channels(r, alpha ? 4 : 3), quality; exact, method)
     io = IOBuffer()
     chunk(tag, data) = (write(io, tag, htol(UInt32(length(data))), data); isodd(length(data)) && write(io, 0x00))
     if alpha
@@ -430,14 +440,20 @@ function webp_quantize_levels(a::Vector{UInt8}, levels::Int)
     UInt8[map[v+1] for v in a]
 end
 
+"Work buffers for the loop filter's search: the filtered planes, and summed-area tables for the SSIM."
+struct VP8SSIMBuffers
+    Y::Vector{UInt8}; U::Vector{UInt8}; V::Vector{UInt8}
+    S::Array{Int,3}
+end
+
 """
 The reconstruction filtered with each segment's level as the decoder filters it (the normal filter with the given
-sharpness, macroblock by macroblock). -> (Y, U, V)
+sharpness, macroblock by macroblock), into `b.Y`, `b.U` and `b.V`.
 """
-function vp8_filtered(RY::Vector{UInt8}, RU::Vector{UInt8}, RV::Vector{UInt8}, levels::Vector{Int}, sharpness::Int,
-                      seg::Vector{Int}, i4::BitVector, skips::BitVector, mb_w::Int, mb_h::Int)
+function vp8_filtered!(b::VP8SSIMBuffers, RY::Vector{UInt8}, RU::Vector{UInt8}, RV::Vector{UInt8}, levels::Vector{Int},
+                       sharpness::Int, seg::Vector{Int}, i4::BitVector, skips::BitVector, mb_w::Int, mb_h::Int)
     ys = 16mb_w; cs = 8mb_w
-    Y = copy(RY); U = copy(RU); V = copy(RV)
+    Y = copyto!(b.Y, RY); U = copyto!(b.U, RU); V = copyto!(b.V, RV)
     for mb_y in 0:(mb_h - 1), mb_x in 0:(mb_w - 1)
         m = mb_y * mb_w + mb_x + 1
         lv = levels[seg[m]+1]
@@ -475,14 +491,15 @@ function vp8_filtered(RY::Vector{UInt8}, RU::Vector{UInt8}, RV::Vector{UInt8}, l
 end
 
 """
-Each pixel's SSIM between two planes (w×h of them, stride `st`), over the 7×7 window around it (clipped at the edges,
-as libwebp's VP8SSIMGetClipped), added into `out` by the segment of the macroblock it's in (`mbsize` pixels square).
+The SSIM between two planes (w×h, stride `st`) at each pixel (every `step`th one, each way), over the 7×7 window around
+it (clipped at the edges, as libwebp's VP8SSIMGetClipped), added into `out` by the segment of the macroblock it's in
+(`mbsize` pixels square). `S` holds the summed-area tables (of a, b, a², b² and ab).
 """
-function vp8_plane_ssim!(out::Vector{Float64}, a::Vector{UInt8}, b::Vector{UInt8}, st::Int, w::Int, h::Int,
-                         seg::Vector{Int}, mb_w::Int, mbsize::Int, weight::Float64)
-    # (summed-area tables of a, b, a², b² and ab)
-    S = zeros(Int, 5, w + 1, h + 1)
+function vp8_plane_ssim!(out::Vector{Float64}, S::Array{Int,3}, a::Vector{UInt8}, b::Vector{UInt8}, st::Int, w::Int, h::Int,
+                         seg::Vector{Int}, mb_w::Int, mbsize::Int, weight::Float64, step::Int)
+    @inbounds for x in 1:(w + 1), k in 1:5; S[k, x, 1] = 0; end
     @inbounds for y in 1:h
+        for k in 1:5; S[k, 1, y+1] = 0; end
         r1 = 0; r2 = 0; r3 = 0; r4 = 0; r5 = 0
         for x in 1:w
             p = Int(a[(y - 1) * st + x]); q = Int(b[(y - 1) * st + x])
@@ -492,9 +509,9 @@ function vp8_plane_ssim!(out::Vector{Float64}, a::Vector{UInt8}, b::Vector{UInt8
         end
     end
     c1 = 6.5025; c2 = 58.5225                              # ((0.01 × 255)², (0.03 × 255)²)
-    @inbounds for y in 0:(h - 1)
+    @inbounds for y in (step >> 1):step:(h - 1)
         y0 = max(0, y - 3); y1 = min(h, y + 4)
-        for x in 0:(w - 1)
+        for x in (step >> 1):step:(w - 1)
             x0 = max(0, x - 3); x1 = min(w, x + 4)
             n = (x1 - x0) * (y1 - y0)
             box(k) = S[k, x1+1, y1+1] - S[k, x0+1, y1+1] - S[k, x1+1, y0+1] + S[k, x0+1, y0+1]
@@ -508,13 +525,16 @@ function vp8_plane_ssim!(out::Vector{Float64}, a::Vector{UInt8}, b::Vector{UInt8
     out
 end
 
-"Each segment's summed SSIM against the source, within the picture: the luma's, and half the chroma planes'."
-function vp8_segment_ssim(Y::Vector{UInt8}, U::Vector{UInt8}, V::Vector{UInt8}, Ysrc::Vector{UInt8}, Usrc::Vector{UInt8},
-                          Vsrc::Vector{UInt8}, seg::Vector{Int}, nseg::Int, mb_w::Int, mb_h::Int, W::Int, H::Int)
+"""
+Each segment's summed SSIM against the source, within the picture (every `step`th pixel each way): the luma's, and
+half the chroma planes'.
+"""
+function vp8_segment_ssim(S::Array{Int,3}, Y::Vector{UInt8}, U::Vector{UInt8}, V::Vector{UInt8}, Ysrc::Vector{UInt8},
+                          Usrc::Vector{UInt8}, Vsrc::Vector{UInt8}, seg::Vector{Int}, nseg::Int, mb_w::Int, W::Int, H::Int, step::Int)
     out = zeros(nseg)
-    vp8_plane_ssim!(out, Y, Ysrc, 16mb_w, W, H, seg, mb_w, 16, 1.0)
-    vp8_plane_ssim!(out, U, Usrc, 8mb_w, cld(W, 2), cld(H, 2), seg, mb_w, 8, 0.5)
-    vp8_plane_ssim!(out, V, Vsrc, 8mb_w, cld(W, 2), cld(H, 2), seg, mb_w, 8, 0.5)
+    vp8_plane_ssim!(out, S, Y, Ysrc, 16mb_w, W, H, seg, mb_w, 16, 1.0, step)
+    vp8_plane_ssim!(out, S, U, Usrc, 8mb_w, cld(W, 2), cld(H, 2), seg, mb_w, 8, 0.5, step)
+    vp8_plane_ssim!(out, S, V, Vsrc, 8mb_w, cld(W, 2), cld(H, 2), seg, mb_w, 8, 0.5, step)
     out
 end
 
@@ -711,38 +731,140 @@ What coding level `v` (its magnitude; the sign bit included) costs at a position
     end
 end
 
+# --- rate: each level's cost, from the probabilities (libwebp's level costs) -----------------------------------------
+
+"""
+What each level (0-67) costs at each probability position, in 1/256ths of a bit: `lc[v + 1, p]` for the position
+p = (type × 8 + band) × 3 + ctx + 1 (ctx: the level before it, 0, 1 or 2 and more), the "not yet the end of the
+block" bit before it included when the level before wasn't 0, as libwebp's VP8CalculateLevelCosts. (Larger levels:
+vp8_level_cost.)
+"""
+function vp8_level_costs!(lc::Matrix{Int32}, probs::Vector{UInt8})
+    @inbounds for p in 1:96
+        o = 11(p - 1)
+        c0 = (p - 1) % 3 > 0 ? vp8_bit_cost(probs[o+1], 1) : 0
+        for v in 0:67
+            lc[v+1, p] = Int32(vp8_token_cost(probs, o, v) + c0)
+        end
+    end
+    lc
+end
+@inline function vp8_level_cost(lc::Matrix{Int32}, probs::Vector{UInt8}, p::Int, v::Int)
+    @inbounds v <= 67 && return Int(lc[v+1, p])
+    o = 11(p - 1)
+    @inbounds vp8_token_cost(probs, o, v) + ((p - 1) % 3 > 0 ? vp8_bit_cost(probs[o+1], 1) : 0)
+end
+# the column of the level costs for type t, coefficient n (zigzag order) and context ctx
+@inline vp8_lc_col(t::Int, n::Int, ctx::Int) = @inbounds (t * 8 + VP8_BANDS[n+1]) * 3 + ctx + 1
+
+"""
+What a block's levels (`lv[lo+1:lo+16]`, zigzag order, from index `first`) cost after the neighbours' context `ctx0`,
+in 1/256ths of a bit, as vp8_put_coeffs! would code them (libwebp's VP8GetResidualCost).
+"""
+function vp8_residual_cost(lc::Matrix{Int32}, probs::Vector{UInt8}, t::Int, ctx0::Int, lv::Vector{Int}, lo::Int, first::Int)
+    last = first - 1
+    @inbounds for n in 15:-1:first
+        lv[lo+n+1] != 0 && (last = n; break)
+    end
+    @inbounds p0 = probs[vp8_prob_index(t, VP8_BANDS[first+1], ctx0)+1]
+    last < first && return vp8_bit_cost(p0, 0)
+    cost = ctx0 == 0 ? vp8_bit_cost(p0, 1) : 0
+    ctx = ctx0
+    @inbounds for n in first:last
+        v = abs(lv[lo+n+1])
+        cost += vp8_level_cost(lc, probs, vp8_lc_col(t, n, ctx), v)
+        ctx = min(v, 2)
+    end
+    @inbounds last < 15 && (cost += vp8_bit_cost(probs[vp8_prob_index(t, VP8_BANDS[last+2], ctx)+1], 0))
+    cost
+end
+
+# --- the encoder's state ----------------------------------------------------------------------------------------------
+
+"The picture, the choices made for each macroblock so far, the probabilities and costs, and the work buffers."
+mutable struct VP8EncState
+    W::Int; H::Int; mb_w::Int; mb_h::Int; ys::Int; cs::Int
+    Ysrc::Vector{UInt8}; Usrc::Vector{UInt8}; Vsrc::Vector{UInt8}
+    RY::Vector{UInt8}; RU::Vector{UInt8}; RV::Vector{UInt8}          # (the reconstruction, unfiltered)
+    seg::Vector{Int}; quant::Vector{NTuple{6,Int}}
+    method::Int; lambda::Float64; trellis_all::Bool; trellis_final::Bool; acbias::Int; tscale::Float64
+    i4::BitVector; ymodes::Vector{Int}; uvmodes::Vector{Int}; skips::BitVector; imodes::Matrix{Int}
+    levels::Matrix{Int}                                             # (per macroblock: Y2, 16 Y, 4 U, 4 V, zigzag order)
+    probs::Vector{UInt8}; lc::Matrix{Int32}; stats::VP8TokenStats
+    nz_top::Matrix{Int}; nz_left::Vector{Int}; tnz::Vector{Int}; lnz::Vector{Int}
+    intra_t::Vector{Int}; intra_l::Vector{Int}
+    yb::Vector{UInt8}; cb::Vector{UInt8}
+    coeffs::Vector{Int}; dq::Vector{Int}; best_dq::Vector{Int}; diff::Vector{Int}; dcs::Vector{Int}; y2::Vector{Int}
+    y2deq::Vector{Int}; blk4::Vector{Int}; lv4::Vector{Int}; best_lv4::Vector{Int}; dq4::Vector{Int}; best_dq4::Vector{Int}
+    cand::Vector{Int}; modes4::Vector{Int}; bt::Vector{Int}; bl::Vector{Int}
+    tscore::Matrix{Float64}; tlev::Matrix{Int}; tprv::Matrix{Int}       # (the trellis's nodes)
+end
+
+function VP8EncState(W, H, mb_w, mb_h, Ysrc, Usrc, Vsrc, seg, quant, method, lambda, trellis_all, trellis_final, acbias, tscale)
+    ys = 16mb_w; cs = 8mb_w; nmb = mb_w * mb_h
+    probs = copy(VP8_DEFAULT_COEFF_PROBS)
+    VP8EncState(W, H, mb_w, mb_h, ys, cs, Ysrc, Usrc, Vsrc,
+                zeros(UInt8, ys * 16mb_h), zeros(UInt8, cs * 8mb_h), zeros(UInt8, cs * 8mb_h), seg, quant,
+                method, Float64(lambda), trellis_all, trellis_final, acbias, Float64(tscale),
+                falses(nmb), zeros(Int, nmb), zeros(Int, nmb), falses(nmb), zeros(Int, 16, nmb), zeros(Int, 16 * 25, nmb),
+                probs, vp8_level_costs!(zeros(Int32, 68, 96), probs), VP8TokenStats(),
+                zeros(Int, mb_w, 9), zeros(Int, 9), zeros(Int, 9), zeros(Int, 9), fill(B_DC_PRED, 4mb_w), fill(B_DC_PRED, 4),
+                zeros(UInt8, 22 * 17), zeros(UInt8, 10 * 9),
+                zeros(Int, 384), zeros(Int, 384), zeros(Int, 384), zeros(Int, 16), zeros(Int, 16), zeros(Int, 16),
+                zeros(Int, 16), zeros(Int, 16), zeros(Int, 16), zeros(Int, 16), zeros(Int, 16), zeros(Int, 16),
+                zeros(Int, 16 * 25), zeros(Int, 16), zeros(Int, 4), zeros(Int, 4),
+                fill(Inf, 2, 16), zeros(Int, 2, 16), zeros(Int, 2, 16))
+end
+
+"Start the macroblocks again from the top (the reconstruction and the contexts; the probabilities are kept)."
+function vp8_restart!(s::VP8EncState)
+    fill!(s.nz_top, 0); fill!(s.intra_t, B_DC_PRED)
+    fill!(s.i4, false); fill!(s.skips, false)
+end
+
+"Use the probabilities the token counts so far call for (the defaults where an update wouldn't pay), and their costs."
+function vp8_refresh_probs!(s::VP8EncState)
+    s.probs, _ = vp8_update_probs(s.stats)
+    vp8_level_costs!(s.lc, s.probs)
+end
+
+# --- quantization -----------------------------------------------------------------------------------------------------
+
 """
 Trellis quantization, as libwebp's TrellisQuantizeBlock: each coefficient's level (zigzag order, from `first`) is its
 magnitude rounded down or to nearest, and where the block ends, whichever path costs least in distortion × 256 +
-λ × bits, the bits counted with the probabilities and each position's context (from the level before it), the
-distortion estimated from the coefficients (a quarter of their squared error). Fills `lv` (signed levels).
+λ × bits, the bits counted with the level costs and each position's context (from the level before it), the
+distortion estimated from the coefficients (a quarter of their squared error). Fills `lv[lo+1:lo+16]` (signed levels).
 """
-function vp8_trellis!(lv::AbstractVector{Int}, c::Vector{Int}, co::Int, qdc::Int, qac::Int, first::Int, probs::Vector{UInt8},
+function vp8_trellis!(s::VP8EncState, lv::Vector{Int}, lo::Int, c::Vector{Int}, co::Int, qdc::Int, qac::Int, first::Int,
                       t::Int, ctx0::Int, λ::Float64)
-    for k in first:15; lv[k+1] = 0; end
+    lc = s.lc; probs = s.probs
+    score = s.tscore; lev = s.tlev; prv = s.tprv
+    @inbounds for k in first:15; lv[lo+k+1] = 0; end
     thresh = qac * qac ÷ 4
     last = first - 1
-    for n in 15:-1:first
+    @inbounds for n in 15:-1:first
         cv = c[co+VP8_ZIGZAG[n+1]+1]
         cv * cv > thresh && (last = n; break)
     end
     last < 15 && (last += 1)
-    o0 = vp8_prob_index(t, VP8_BANDS[first+1], ctx0)
-    best = λ * vp8_bit_cost(probs[o0+1], 0)              # (nothing coded: end of block straight away)
+    @inbounds p0 = probs[vp8_prob_index(t, VP8_BANDS[first+1], ctx0)+1]
+    best = λ * vp8_bit_cost(p0, 0)                         # (nothing coded: the end of the block straight away)
     best_n = -1; best_m = 0
-    # per position, two nodes (rounded down, to nearest): score so far, level, best predecessor
-    score = fill(Inf, 2, 16); lev = zeros(Int, 2, 16); prv = zeros(Int, 2, 16)
-    start = ctx0 == 0 ? λ * vp8_bit_cost(probs[o0+1], 1) : 0.0
-    for n in first:last
+    start = ctx0 == 0 ? λ * vp8_bit_cost(p0, 1) : 0.0
+    @inbounds for n in first:last
         z = VP8_ZIGZAG[n+1]
         q = n == 0 ? qdc : qac
         a = abs(c[co+z+1])
         l0 = min(a ÷ q, 2047); lr = min((a + (q >> 1)) ÷ q, 2047)
         for m in 0:1
             level = l0 + m
-            m == 1 && level > lr && continue
+            if m == 1 && level > lr
+                score[2, n+1] = Inf
+                continue
+            end
             ne = a - level * q
-            base = 256 * (ne * ne - a * a) / 4
+            base = 64.0 * (ne * ne - a * a)                # (256 × the distortion: a quarter of the squared error)
             bs = Inf; bp = 0
             for pm in 0:1
                 if n == first
@@ -753,10 +875,7 @@ function vp8_trellis!(lv::AbstractVector{Int}, c::Vector{Int}, co::Int, qdc::Int
                     ps == Inf && continue
                     pctx = min(lev[pm+1, n], 2)
                 end
-                o = vp8_prob_index(t, VP8_BANDS[n+1], pctx)
-                # (the end-of-block bit is coded unless the level before was 0; at the first position, it always is)
-                r = vp8_token_cost(probs, o, level) + ((pctx > 0 && n > first) || (n == first && ctx0 > 0) ? vp8_bit_cost(probs[o+1], 1) : 0)
-                sc = ps + λ * r
+                sc = ps + λ * vp8_level_cost(lc, probs, vp8_lc_col(t, n, pctx), level)
                 sc < bs && (bs = sc; bp = pm)
             end
             bs += base
@@ -768,9 +887,9 @@ function vp8_trellis!(lv::AbstractVector{Int}, c::Vector{Int}, co::Int, qdc::Int
         end
     end
     n = best_n; m = best_m
-    while n >= first
+    @inbounds while n >= first
         z = VP8_ZIGZAG[n+1]
-        lv[n+1] = c[co+z+1] < 0 ? -lev[m+1, n+1] : lev[m+1, n+1]
+        lv[lo+n+1] = c[co+z+1] < 0 ? -lev[m+1, n+1] : lev[m+1, n+1]
         m = prv[m+1, n+1]
         n -= 1
     end
@@ -778,69 +897,421 @@ function vp8_trellis!(lv::AbstractVector{Int}, c::Vector{Int}, co::Int, qdc::Int
 end
 
 """
-Quantize a block's coefficients (`c[co+1:co+16]`, raster order) into levels (`lv`, zigzag) from index `first`, then drop
-its last levels of ±1 while that lowers distortion × 256 + λ × bits (the distortion estimated from the coefficients:
-a quarter of their squared error, the transform's gain); the dequantized values go to `dq[co+1:co+16]`.
+Quantize a block's coefficients (`c[co+1:co+16]`, raster order) into levels (`lv[lo+1:lo+16]`, zigzag) from index
+`first`: by trellis quantization when `trellis`, else rounded (a dead zone for the AC), then, with `λ > 0`, its last
+levels of ±1 dropped while that lowers distortion × 256 + λ × bits (the distortion estimated from the coefficients: a
+quarter of their squared error, the transform's gain). The dequantized values go to `dq[co+1:co+16]`; returns whether
+any level isn't 0.
 """
-function vp8_quant_block!(lv::AbstractVector{Int}, dq::Vector{Int}, c::Vector{Int}, co::Int, qdc::Int, qac::Int, first::Int,
-                          cost::VP8BitCost, probs::Vector{UInt8}, t::Int, ctx::Int, λ::Float64, trellis::Bool = false)
+function vp8_quant_block!(s::VP8EncState, lv::Vector{Int}, lo::Int, dq::Vector{Int}, c::Vector{Int}, co::Int, qdc::Int,
+                          qac::Int, first::Int, t::Int, ctx::Int, λ::Float64, trellis::Bool)
     if trellis && λ > 0
-        vp8_trellis!(lv, c, co, qdc, qac, first, probs, t, ctx, λ)
-        for k in first:15
-            dq[co+VP8_ZIGZAG[k+1]+1] = lv[k+1] * (k == 0 ? qdc : qac)
+        vp8_trellis!(s, lv, lo, c, co, qdc, qac, first, t, ctx, λ * s.tscale)
+    else
+        @inbounds for k in first:15
+            lv[lo+k+1] = vp8_quantize(c[co+VP8_ZIGZAG[k+1]+1], k == 0 ? qdc : qac, k == 0, s.acbias)
         end
-        return any(k -> lv[k+1] != 0, first:15)
-    end
-    for k in first:15
-        z = VP8_ZIGZAG[k+1]
-        lv[k+1] = vp8_quantize(c[co+z+1], k == 0 ? qdc : qac, k == 0)
-    end
-    if λ > 0
-        r = vp8_coeff_cost(cost, probs, t, ctx, lv, first)
-        k = 15
-        while k >= first
-            l = lv[k+1]
-            if l == 0
-                k -= 1
-                continue
-            end
-            abs(l) == 1 || break
-            z = VP8_ZIGZAG[k+1]; q = k == 0 ? qdc : qac; cv = c[co+z+1]
-            dd = (cv^2 - (cv - l * q)^2) / 4                     # (the distortion it adds)
-            lv[k+1] = 0
-            r2 = vp8_coeff_cost(cost, probs, t, ctx, lv, first)
-            if 256 * dd + λ * (r2 - r) < 0
-                r = r2
-                k -= 1
-            else
-                lv[k+1] = l
-                break
+        if λ > 0
+            r = -1
+            k = 15
+            @inbounds while k >= first
+                l = lv[lo+k+1]
+                if l == 0
+                    k -= 1
+                    continue
+                end
+                abs(l) == 1 || break
+                r < 0 && (r = vp8_residual_cost(s.lc, s.probs, t, ctx, lv, lo, first))
+                q = k == 0 ? qdc : qac; cv = c[co+VP8_ZIGZAG[k+1]+1]
+                dd = (cv^2 - (cv - l * q)^2) / 4                     # (the distortion it adds)
+                lv[lo+k+1] = 0
+                r2 = vp8_residual_cost(s.lc, s.probs, t, ctx, lv, lo, first)
+                if 256 * dd + λ * (r2 - r) < 0
+                    r = r2
+                    k -= 1
+                else
+                    lv[lo+k+1] = l
+                    break
+                end
             end
         end
     end
-    for k in first:15
-        z = VP8_ZIGZAG[k+1]
-        dq[co+z+1] = lv[k+1] * (k == 0 ? qdc : qac)
+    nz = false
+    @inbounds for k in first:15
+        l = lv[lo+k+1]
+        dq[co+VP8_ZIGZAG[k+1]+1] = l * (k == 0 ? qdc : qac)
+        l != 0 && (nz = true)
     end
-    any(k -> lv[k+1] != 0, first:15)
+    nz
+end
+
+# --- coding a macroblock ----------------------------------------------------------------------------------------------
+
+"The 4×4 differences between the source (at `so`, stride `sst`) and the prediction in `buf` (at `bo`, stride `bst`)."
+@inline function vp8_block_diff!(diff::Vector{Int}, src::Vector{UInt8}, so::Int, sst::Int, buf::Vector{UInt8}, bo::Int, bst::Int)
+    @inbounds for j in 0:3, i in 0:3
+        diff[4j+i+1] = Int(src[so + j * sst + i]) - Int(buf[bo + j * bst + i])
+    end
 end
 
 """
-    encode_vp8(img, quality; sns = 25, lambda = 0.012, trellis = true, partitions = 0, exact = false, loop_filter = true) -> Vector{UInt8}
+The 16×16 luma prediction `mode` coded into the work buffer (predicted, transformed, quantized, reconstructed): its
+levels to `s.cand[1:272]`, the dequantized coefficients to `s.dq`; the context left in `s.tnz`/`s.lnz`. -> the bits
+(1/256ths), mode included
+"""
+function vp8_code_i16!(s::VP8EncState, mb_x::Int, mb_y::Int, mode::Int, q::NTuple{6,Int}, λ::Float64, trellis::Bool)
+    qy1dc, qy1ac, qy2dc, qy2ac, _, _ = q
+    yb = s.yb; coeffs = s.coeffs; dq = s.dq; cand = s.cand; tnz = s.tnz; lnz = s.lnz
+    ys = s.ys; ybs = 21; yo = 23
+    so = 16mb_y * ys + 16mb_x + 1
+    vp8_enc_border!(yb, yo, ybs, 16, s.RY, ys, mb_x, mb_y, s.mb_w)
+    vp8_predict16!(yb, yo, ybs, mode, 16, mb_x, mb_y)
+    @inbounds for n in 0:15
+        vp8_block_diff!(s.diff, s.Ysrc, so + (n >> 2) * 4 * ys + (n & 3) * 4, ys, yb, yo + (n >> 2) * 4 * ybs + (n & 3) * 4, ybs)
+        vp8_fdct!(coeffs, 16n, s.diff)
+        s.dcs[n+1] = coeffs[16n+1]
+    end
+    @inbounds for x in 1:4; tnz[x] = s.nz_top[mb_x+1, x]; end
+    @inbounds tnz[9] = s.nz_top[mb_x+1, 9]
+    @inbounds for k in 1:9; lnz[k] = s.nz_left[k]; end
+    vp8_fwht!(s.y2, s.dcs)
+    y2deq = s.y2deq
+    @inbounds for k in 0:15
+        z = VP8_ZIGZAG[k+1]; qq = k == 0 ? qy2dc : qy2ac
+        l = vp8_quantize(s.y2[z+1], qq, k == 0, s.acbias)
+        cand[k+1] = l
+        y2deq[z+1] = l * qq
+    end
+    r = VP8_YMODE_COST[mode+1]
+    ctx = tnz[9] + lnz[9]
+    r += vp8_residual_cost(s.lc, s.probs, 1, ctx, cand, 0, 0)
+    tnz[9] = lnz[9] = any(k -> cand[k] != 0, 1:16) ? 1 : 0
+    fill!(dq, 0)
+    @inbounds for y in 0:3, x in 0:3
+        n = 4y + x
+        ctx = lnz[y+1] + tnz[x+1]
+        f = vp8_quant_block!(s, cand, 16(n + 1), dq, coeffs, 16n, qy1dc, qy1ac, 1, 0, ctx, λ, trellis)
+        r += vp8_residual_cost(s.lc, s.probs, 0, ctx, cand, 16(n + 1), 1)
+        lnz[y+1] = tnz[x+1] = f ? 1 : 0
+    end
+    vp8_iwht!(dq, y2deq)
+    @inbounds for n in 0:15
+        vp8_idct_add!(yb, yo + (n >> 2) * 4 * ybs + (n & 3) * 4, ybs, dq, n * 16)
+    end
+    r
+end
+
+"""
+The 4×4 block `n` of the work buffer coded with `mode` (its border already in place): levels to `s.lv4`, dequantized
+coefficients to `s.dq4`, the reconstruction in the work buffer. -> whether it has levels
+"""
+function vp8_code_i4_block!(s::VP8EncState, so::Int, n::Int, mode::Int, q::NTuple{6,Int}, ctx::Int, λ::Float64, trellis::Bool)
+    ys = s.ys; ybs = 21
+    bo = 23 + (n >> 2) * 4 * ybs + (n & 3) * 4
+    sb = so + (n >> 2) * 4 * ys + (n & 3) * 4
+    vp8_predict4!(s.yb, bo, ybs, mode)
+    vp8_block_diff!(s.diff, s.Ysrc, sb, ys, s.yb, bo, ybs)
+    vp8_fdct!(s.blk4, 0, s.diff)
+    f = vp8_quant_block!(s, s.lv4, 0, s.dq4, s.blk4, 0, q[1], q[2], 0, 3, ctx, λ, trellis)
+    vp8_idct_add!(s.yb, bo, ybs, s.dq4, 0)
+    f
+end
+
+"""
+The chroma prediction `mode` coded (both planes) into `s.cand[273:400]` and the chroma work buffers' reconstruction
+(`s.dq` holding the dequantized coefficients). -> (bits, squared error)
+"""
+function vp8_code_uv!(s::VP8EncState, mb_x::Int, mb_y::Int, mode::Int, q::NTuple{6,Int}, λ::Float64, trellis::Bool,
+                      rec::Bool = false)
+    _, _, _, _, quvdc, quvac = q
+    cs = s.cs; cbs = 9; co = 11; cb = s.cb
+    csrc = 8mb_y * cs + 8mb_x + 1
+    tnz = s.tnz; lnz = s.lnz
+    @inbounds for k in 5:8; tnz[k] = s.nz_top[mb_x+1, k]; lnz[k] = s.nz_left[k]; end
+    r = VP8_UVMODE_COST[mode+1]; d = 0
+    for pi in 0:1
+        src = pi == 0 ? s.Usrc : s.Vsrc; recp = pi == 0 ? s.RU : s.RV
+        vp8_enc_border!(cb, co, cbs, 8, recp, cs, mb_x, mb_y, s.mb_w)
+        vp8_predict16!(cb, co, cbs, mode, 8, mb_x, mb_y)
+        @inbounds for k in 0:3
+            blk = 16 + 4pi + k
+            yy = k >> 1; xx = k & 1
+            bo = co + yy * 4 * cbs + xx * 4
+            vp8_block_diff!(s.diff, src, csrc + yy * 4 * cs + xx * 4, cs, cb, bo, cbs)
+            vp8_fdct!(s.coeffs, 16blk, s.diff)
+            ctx = lnz[5 + 2pi + yy] + tnz[5 + 2pi + xx]
+            f = vp8_quant_block!(s, s.cand, 16(blk + 1), s.dq, s.coeffs, 16blk, quvdc, quvac, 0, 2, ctx, λ, trellis)
+            r += vp8_residual_cost(s.lc, s.probs, 2, ctx, s.cand, 16(blk + 1), 0)
+            lnz[5 + 2pi + yy] = tnz[5 + 2pi + xx] = f ? 1 : 0
+            vp8_idct_add!(cb, bo, cbs, s.dq, 16blk)
+        end
+        d += vp8_sse_block(cb, co, cbs, src, csrc, cs, 8)
+        if rec
+            @inbounds for j in 0:7, i in 0:7
+                recp[(8mb_y + j) * cs + 8mb_x + i + 1] = cb[co + j * cbs + i]
+            end
+        end
+    end
+    r, d
+end
+
+"The 16×16 prediction's squared error against the source (the prediction only, nothing coded)."
+function vp8_pred_sse16(s::VP8EncState, so::Int)
+    vp8_sse_block(s.yb, 23, 21, s.Ysrc, so, s.ys, 16)
+end
+
+"""
+Code macroblock (mb_x, mb_y): its luma as one 16×16 prediction or sixteen 4×4 ones and its chroma prediction, each
+mode whichever costs least: with rate-distortion (method 3 and up) the distortion of the reconstruction × 256 + λ ×
+bits; below that (as libwebp's RefineUsingDistortion) the prediction's error and its mode's bits only (method 0: no
+4×4 modes). The levels go to `s.levels`, the reconstruction to `s.RY`/`s.RU`/`s.RV`, the token counts to `s.stats`.
+"""
+function vp8_code_mb!(s::VP8EncState, mb_x::Int, mb_y::Int)
+    mb_w = s.mb_w; ys = s.ys; ybs = 21; yo = 23
+    m = mb_y * mb_w + mb_x + 1
+    q = s.quant[s.seg[m]+1]
+    qy1ac = q[2]; quvac = q[6]
+    rd = s.method >= 3
+    λ16 = rd || s.method == 2 ? s.lambda * qy1ac^2 * (qy1ac / 24)^0.8 : 0.0; λ4 = λ16
+    λuv = rd || s.method == 2 ? s.lambda * quvac^2 * (quvac / 24)^0.8 : 0.0
+    tr = s.trellis_all
+    lv = s.levels; cand = s.cand
+    lo = 400(m - 1)
+    so = 16mb_y * ys + 16mb_x + 1
+    yb = s.yb; tnz = s.tnz; lnz = s.lnz
+    # --- luma, 16×16
+    best16 = Inf; bmode = B_DC_PRED
+    if rd
+        for mode in (B_DC_PRED, B_VE_PRED, B_HE_PRED, B_TM_PRED)
+            r = vp8_code_i16!(s, mb_x, mb_y, mode, q, λ16, tr)
+            j16 = 256 * vp8_sse_block(yb, yo, ybs, s.Ysrc, so, ys, 16) + λ16 * r
+            if j16 < best16
+                best16 = j16; bmode = mode
+                copyto!(lv, lo + 1, cand, 1, 272)
+                copyto!(s.best_dq, 1, s.dq, 1, 256)
+            end
+        end
+    else
+        vp8_enc_border!(yb, yo, ybs, 16, s.RY, ys, mb_x, mb_y, mb_w)
+        for mode in (B_DC_PRED, B_VE_PRED, B_HE_PRED, B_TM_PRED)
+            vp8_predict16!(yb, yo, ybs, mode, 16, mb_x, mb_y)
+            j16 = 256.0 * vp8_pred_sse16(s, so) + 106 * VP8_YMODE_COST[mode+1]
+            j16 < best16 && (best16 = j16; bmode = mode)
+        end
+    end
+    # --- luma, 4×4: each block's best mode in turn, given the blocks before it (stopping once it costs more)
+    use4 = false
+    if s.method >= 1
+        vp8_enc_border!(yb, yo, ybs, 16, s.RY, ys, mb_x, mb_y, mb_w)
+        @inbounds for x in 1:4; tnz[x] = s.nz_top[mb_x+1, x]; end
+        @inbounds for k in 1:4; lnz[k] = s.nz_left[k]; end
+        bt = s.bt; bl = s.bl
+        @inbounds for x in 0:3; bt[x+1] = s.intra_t[4mb_x + x + 1]; end
+        copyto!(bl, s.intra_l)
+        # (without rate-distortion: libwebp's penalty for the 4×4 modes' extra bits, 1000 q²)
+        j4 = rd ? λ4 * vp8_bit_cost(145, 0) : 1000.0 * qy1ac^2
+        for n in 0:15
+            y = n >> 2; x = n & 3
+            bo = yo + y * 4 * ybs + x * 4
+            sb = so + y * 4 * ys + x * 4
+            ctx = lnz[y+1] + tnz[x+1]
+            bestb = Inf; bm = B_DC_PRED; bf = false
+            for mode in 0:9
+                if rd
+                    f = vp8_code_i4_block!(s, so, n, mode, q, ctx, λ4, tr)
+                    r = vp8_residual_cost(s.lc, s.probs, 3, ctx, s.lv4, 0, 0) + VP8_BMODE_COST[mode+1, bl[y+1]+1, bt[x+1]+1]
+                    jb = 256 * vp8_sse_block(yb, bo, ybs, s.Ysrc, sb, ys, 4) + λ4 * r
+                    if jb < bestb
+                        bestb = jb; bm = mode; bf = f
+                        copyto!(s.best_lv4, s.lv4); copyto!(s.best_dq4, s.dq4)
+                    end
+                else
+                    vp8_predict4!(yb, bo, ybs, mode)
+                    jb = 256.0 * vp8_sse_block(yb, bo, ybs, s.Ysrc, sb, ys, 4) + 11 * VP8_BMODE_COST[mode+1, bl[y+1]+1, bt[x+1]+1]
+                    jb < bestb && (bestb = jb; bm = mode)
+                end
+            end
+            if rd
+                vp8_predict4!(yb, bo, ybs, bm)
+                vp8_idct_add!(yb, bo, ybs, s.best_dq4, 0)
+            else
+                bf = vp8_code_i4_block!(s, so, n, bm, q, ctx, λ4, false)
+                copyto!(s.best_lv4, s.lv4)
+            end
+            copyto!(cand, 16(n + 1) + 1, s.best_lv4, 1, 16)
+            s.modes4[n+1] = bm
+            bt[x+1] = bm; bl[y+1] = bm
+            lnz[y+1] = tnz[x+1] = bf ? 1 : 0
+            j4 += bestb
+            j4 >= best16 && break
+        end
+        use4 = j4 < best16
+    end
+    if use4
+        s.i4[m] = true
+        @inbounds for k in 1:16; s.imodes[k, m] = s.modes4[k]; end
+        copyto!(lv, lo + 1, cand, 1, 272)
+        @inbounds for k in 1:16; lv[lo+k] = 0; end
+        @inbounds for x in 0:3; s.intra_t[4mb_x + x + 1] = s.bt[x+1]; end
+        copyto!(s.intra_l, s.bl)
+    else
+        s.i4[m] = false
+        s.ymodes[m] = bmode
+        if rd
+            vp8_enc_border!(yb, yo, ybs, 16, s.RY, ys, mb_x, mb_y, mb_w)
+            vp8_predict16!(yb, yo, ybs, bmode, 16, mb_x, mb_y)
+            @inbounds for n in 0:15
+                vp8_idct_add!(yb, yo + (n >> 2) * 4 * ybs + (n & 3) * 4, ybs, s.best_dq, n * 16)
+            end
+        else
+            vp8_code_i16!(s, mb_x, mb_y, bmode, q, λ16, false)
+            copyto!(lv, lo + 1, cand, 1, 272)
+        end
+        @inbounds for x in 0:3; s.intra_t[4mb_x + x + 1] = bmode; end
+        fill!(s.intra_l, bmode)
+    end
+    # (the 16×16 or 4×4 choice made; method 5 codes the luma again with the trellis)
+    if s.trellis_final && !tr
+        vp8_requant_luma!(s, mb_x, mb_y, m, q, λ16)
+    end
+    @inbounds for j in 0:15, i in 0:15
+        s.RY[(16mb_y + j) * ys + 16mb_x + i + 1] = yb[yo + j * ybs + i]
+    end
+    # --- chroma: one mode for U and V
+    bestc = Inf; cmode = B_DC_PRED
+    if rd
+        for mode in (B_DC_PRED, B_VE_PRED, B_HE_PRED, B_TM_PRED)
+            r, d = vp8_code_uv!(s, mb_x, mb_y, mode, q, λuv, tr)
+            jc = 256 * d + λuv * r
+            if jc < bestc
+                bestc = jc; cmode = mode
+                copyto!(lv, lo + 273, cand, 273, 128)
+            end
+        end
+    else
+        cs = s.cs; csrc = 8mb_y * cs + 8mb_x + 1
+        for mode in (B_DC_PRED, B_VE_PRED, B_HE_PRED, B_TM_PRED)
+            d = 0
+            for pi in 0:1
+                vp8_enc_border!(s.cb, 11, 9, 8, pi == 0 ? s.RU : s.RV, cs, mb_x, mb_y, mb_w)
+                vp8_predict16!(s.cb, 11, 9, mode, 8, mb_x, mb_y)
+                d += vp8_sse_block(s.cb, 11, 9, pi == 0 ? s.Usrc : s.Vsrc, csrc, cs, 8)
+            end
+            jc = 256.0 * d + 120 * VP8_UVMODE_COST[mode+1]
+            jc < bestc && (bestc = jc; cmode = mode)
+        end
+    end
+    s.uvmodes[m] = cmode
+    # (the chosen mode coded again, the reconstruction kept; with the trellis at method 5)
+    vp8_code_uv!(s, mb_x, mb_y, cmode, q, λuv, tr || s.trellis_final, true)
+    copyto!(lv, lo + 273, cand, 273, 128)
+    s.skips[m] = all(k -> lv[lo+k] == 0, 1:400)
+    # the token counts, and the contexts for the macroblocks after it, as the writer will leave them
+    vp8_put_mb_tokens!(s.stats, s.probs, view(lv, lo+1:lo+400), s.i4[m], s.skips[m], mb_x, s.nz_top, s.nz_left)
+end
+
+"""
+Code the macroblock's luma again with its modes chosen, its levels now by trellis quantization (libwebp's method 5:
+the trellis only once the modes are chosen), into the work buffer and `s.levels`.
+"""
+function vp8_requant_luma!(s::VP8EncState, mb_x::Int, mb_y::Int, m::Int, q::NTuple{6,Int}, λ::Float64)
+    lv = s.levels; lo = 400(m - 1)
+    ys = s.ys; ybs = 21; yo = 23
+    so = 16mb_y * ys + 16mb_x + 1
+    if s.i4[m]
+        vp8_enc_border!(s.yb, yo, ybs, 16, s.RY, ys, mb_x, mb_y, s.mb_w)
+        @inbounds for x in 1:4; s.tnz[x] = s.nz_top[mb_x+1, x]; end
+        @inbounds for k in 1:4; s.lnz[k] = s.nz_left[k]; end
+        @inbounds for n in 0:15
+            y = n >> 2; x = n & 3
+            ctx = s.lnz[y+1] + s.tnz[x+1]
+            f = vp8_code_i4_block!(s, so, n, s.imodes[n+1, m], q, ctx, λ, true)
+            copyto!(lv, lo + 16(n + 1) + 1, s.lv4, 1, 16)
+            s.lnz[y+1] = s.tnz[x+1] = f ? 1 : 0
+        end
+    else
+        vp8_code_i16!(s, mb_x, mb_y, s.ymodes[m], q, λ, true)
+        copyto!(lv, lo + 1, s.cand, 1, 272)
+    end
+end
+
+"""
+One pass over the macroblocks, the probabilities the costs are counted with refreshed from the tokens so far every
+eighth of the picture (as libwebp's token loop).
+"""
+function vp8_encode_pass!(s::VP8EncState)
+    vp8_restart!(s)
+    fill!(s.stats.n, 0)
+    every = max(96, (s.mb_w * s.mb_h) >> 3)                # (libwebp's, at least 96 macroblocks apart)
+    left = every
+    for mb_y in 0:(s.mb_h - 1)
+        fill!(s.nz_left, 0); fill!(s.intra_l, B_DC_PRED)
+        for mb_x in 0:(s.mb_w - 1)
+            if (left -= 1) < 0
+                vp8_refresh_probs!(s)
+                left = every
+            end
+            vp8_code_mb!(s, mb_x, mb_y)
+        end
+    end
+    s
+end
+
+"""
+The loop filter: each segment's level and the picture's sharpness. With `search` (method 4 and up, as libwebp's
+autofilter) each segment's level is whichever of a few around the one its quantizer calls for leaves that segment's
+filtered picture most like the source by SSIM (more than 1e-5 better than none); with `sharpness` (method 5 and up)
+also the sharpness that does best with them. Otherwise the levels its quantizers call for.
+"""
+function vp8_choose_filter(s::VP8EncState, segq::Vector{Int}, search::Bool, sharp::Bool, step::Int, scales)
+    nseg = length(segq)
+    filter_level(q) = q <= 2 ? 0 : min(63, q ÷ 3 + 2)
+    base_lf = [filter_level(q) for q in segq]
+    search || return base_lf, 0
+    seg_lf = zeros(Int, nseg); sharpness = 0
+    buf = VP8SSIMBuffers(similar(s.RY), similar(s.RU), similar(s.RV), zeros(Int, 5, s.W + 1, s.H + 1))
+    ssim(Y, U, V) = vp8_segment_ssim(buf.S, Y, U, V, s.Ysrc, s.Usrc, s.Vsrc, s.seg, nseg, s.mb_w, s.W, s.H, step)
+    filtered(lv, sh) = vp8_filtered!(buf, s.RY, s.RU, s.RV, lv, sh, s.seg, s.i4, s.skips, s.mb_w, s.mb_h)
+    best_ssim = 1.00001 .* ssim(s.RY, s.RU, s.RV)
+    for scale in scales
+        lv = [clamp(round(Int, scale * b), 0, 63) for b in base_lf]
+        all(==(0), lv) && continue
+        ss = ssim(filtered(lv, 0)...)
+        for k in 1:nseg
+            (lv[k] > 0 && ss[k] > best_ssim[k]) && (best_ssim[k] = ss[k]; seg_lf[k] = lv[k])
+        end
+    end
+    if sharp && any(>(0), seg_lf)
+        best_total = sum(ssim(filtered(seg_lf, 0)...))
+        for sh in 1:7
+            t = sum(ssim(filtered(seg_lf, sh)...))
+            t > best_total && (best_total = t; sharpness = sh)
+        end
+    end
+    seg_lf, sharpness
+end
+
+"""
+    encode_vp8(img, quality; method = 4, sns = 25, lambda, trellis = nothing, partitions = 0, exact = false,
+               loop_filter = true) -> Vector{UInt8}
 
 A VP8 key frame of an RGB raster, or of an RGBA one's colours (its alpha weighting the chroma, and unless `exact` the
-colour under transparent pixels made cheap: vp8_rgb_to_yuv420); see the top of this file. `sns`, the spatial noise
-shaping's strength (0-100, 0: one segment), as libwebp's `-sns`; `loop_filter = false` leaves the loop filter off (as
-libwebp's animation encoder does for a frame blended over the one before); `lambda`, the rate-distortion trade-off:
-λ = lambda × q² × (q / 24)^0.8 for the AC quantizer q, the squared error a bit is worth (0: no rate-distortion
-choices, the least error); `trellis`, the levels chosen by trellis quantization (else rounded, the last ±1s dropped
-where that pays); `partitions`, the token partitions (2^partitions of them, 0-3, as libwebp's `-partitions`: for
-decoders that read them in parallel; a little bigger). The defaults were tuned against libwebp (cwebp, method 4) on
-photographs and synthetic images: about 2.7% smaller than libwebp's at the same PSNR over qualities 50-95 (#448;
-smaller at low qualities, larger at the highest).
+colour under transparent pixels made cheap: vp8_rgb_to_yuv420); see the top of this file. `method` (0-6, as libwebp's
+and Pillow's) trades speed for size: 0-2 choose the modes by the prediction's error (0 without the 4×4 modes; 2 with
+the rate-distortion levels), 3 and up by rate-distortion; 4 (the default) also codes the picture twice (the second
+time with the first's probabilities) and chooses the loop filter's levels by SSIM; 5 adds trellis quantization once
+the modes are chosen (up to quality 85), and the filter's sharpness; 6, trellis quantization in every choice. `sns`, the spatial noise shaping's strength (0-100, 0: one segment), as libwebp's `-sns`;
+`loop_filter = false` leaves the loop filter off (as libwebp's animation encoder does for a frame blended over the one
+before); `lambda`, the rate-distortion trade-off: λ = lambda × q² × (q / 24)^0.8 for the AC quantizer q, the squared
+error a bit is worth (by default from 0.012 at quality 50 to 0.02 at 95; 0: no rate-distortion levels); `trellis`
+(`nothing`: by the method) turns trellis quantization in every choice on or off; `partitions`, the token partitions
+(2^partitions of them, 0-3, as libwebp's `-partitions`: for decoders that read them in parallel; a little bigger).
 """
-function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0.012, exact::Bool = false, loop_filter::Bool = true,
-                    trellis::Bool = true, partitions::Integer = 0)
+function encode_vp8(img::Raster, quality::Real; method::Integer = 4, sns::Real = 25, lambda::Real = vp8_default_lambda(quality),
+                    exact::Bool = false,
+                    loop_filter::Bool = true, trellis::Union{Nothing,Bool} = nothing, partitions::Integer = 0,
+)
+    method = clamp(Int(method), 0, 6)
     W, H = img.width, img.height
     mb_w = cld(W, 16); mb_h = cld(H, 16)
     ys = 16mb_w; cs = 8mb_w
@@ -849,189 +1320,19 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
     nmb = mb_w * mb_h
     seg, segq = vp8_segments(Ysrc, ys, mb_w, mb_h, quality, sns)
     nseg = length(segq)
-    # each segment's quantizers (Y1 DC, Y1 AC, Y2 DC, Y2 AC, UV DC, UV AC), as the decoder makes them, and its λs
+    # each segment's quantizers (Y1 DC, Y1 AC, Y2 DC, Y2 AC, UV DC, UV AC), as the decoder makes them
     quant = [(Int(VP8_DC_TABLE[q+1]), Int(VP8_AC_TABLE[q+1]), 2Int(VP8_DC_TABLE[q+1]), max((Int(VP8_AC_TABLE[q+1]) * 101581) >> 16, 8),
               Int(VP8_DC_TABLE[min(q, 117)+1]), Int(VP8_AC_TABLE[q+1])) for q in segq]
+    # (trellis quantization at methods 5 and 6, as libwebp's; not above quality 85, where rounding does better, #466)
+    tr_all = trellis === nothing ? method >= 6 && quality <= 85 : trellis
+    tr_final = trellis === nothing && method == 5 && quality <= 85
+    s = VP8EncState(W, H, mb_w, mb_h, Ysrc, Usrc, Vsrc, seg, quant, method, lambda, tr_all, tr_final, vp8_ac_bias(quality),
+                    vp8_trellis_scale(quality))
+    # (method 4 and up: a first pass for the probabilities the second's costs start from, as libwebp's StatLoop)
+    method >= 4 && (vp8_encode_pass!(s); vp8_refresh_probs!(s))
+    vp8_encode_pass!(s)
+    i4 = s.i4; skips = s.skips; levels = s.levels; imodes = s.imodes; ymodes = s.ymodes; uvmodes = s.uvmodes
     probs = VP8_DEFAULT_COEFF_PROBS
-    # the reconstruction (unfiltered: what the decoder predicts from)
-    RY = zeros(UInt8, ys * 16mb_h); RU = zeros(UInt8, cs * 8mb_h); RV = zeros(UInt8, cs * 8mb_h)
-    ybs = 21; cbs = 9; yo = ybs + 2; co = cbs + 2
-    yb = zeros(UInt8, 22 * 17); cb = zeros(UInt8, 10 * 9)
-    i4 = falses(nmb); ymodes = zeros(Int, nmb); uvmodes = zeros(Int, nmb); skips = falses(nmb)
-    imodes = zeros(Int, 16, nmb)
-    levels = zeros(Int, 16 * 25, nmb)            # per macroblock: Y2, 16 Y, 4 U, 4 V (zigzag order)
-    cand = zeros(Int, 16 * 25)                   # a candidate's levels
-    coeffs = zeros(Int, 384); dq = zeros(Int, 384); best_dq = zeros(Int, 384)
-    diff = zeros(Int, 16); dcs = zeros(Int, 16); y2deq = zeros(Int, 16)
-    blk4 = zeros(Int, 16); lv4 = zeros(Int, 16); best_lv4 = zeros(Int, 16); dq4 = zeros(Int, 16); best_dq4 = zeros(Int, 16)
-    cost = VP8BitCost(0)
-    nz_top = zeros(Int, mb_w, 9); nz_left = zeros(Int, 9)
-    tnz = zeros(Int, 9); lnz = zeros(Int, 9)       # the contexts while a candidate is tried
-    intra_t = fill(B_DC_PRED, 4mb_w); intra_l = fill(B_DC_PRED, 4)
-    for mb_y in 0:(mb_h - 1)
-        fill!(nz_left, 0); fill!(intra_l, B_DC_PRED)
-        for mb_x in 0:(mb_w - 1)
-            m = mb_y * mb_w + mb_x + 1
-            lv = view(levels, :, m)
-            qy1dc, qy1ac, qy2dc, qy2ac, quvdc, quvac = quant[seg[m]+1]
-            λ16 = Float64(lambda) * qy1ac^2 * (qy1ac / 24)^0.8; λ4 = λ16; λuv = Float64(lambda) * quvac^2 * (quvac / 24)^0.8
-            so = 16mb_y * ys + 16mb_x + 1
-            # --- luma, 16×16: each mode coded, its distortion and bits
-            best16 = Inf; bmode = B_DC_PRED
-            for mode in (B_DC_PRED, B_VE_PRED, B_HE_PRED, B_TM_PRED)
-                vp8_enc_border!(yb, yo, ybs, 16, RY, ys, mb_x, mb_y, mb_w)
-                vp8_predict16!(yb, yo, ybs, mode, 16, mb_x, mb_y)
-                fill!(coeffs, 0)
-                for n in 0:15
-                    bo = yo + (n >> 2) * 4 * ybs + (n & 3) * 4
-                    sb = so + (n >> 2) * 4 * ys + (n & 3) * 4
-                    for j in 0:3, i in 0:3
-                        diff[4j+i+1] = Int(Ysrc[sb + j * ys + i]) - Int(yb[bo + j * ybs + i])
-                    end
-                    vp8_fdct!(coeffs, 16n, diff)
-                    dcs[n+1] = coeffs[16n+1]
-                end
-                for x in 1:4; tnz[x] = nz_top[mb_x+1, x]; end
-                tnz[9] = nz_top[mb_x+1, 9]
-                for k in 1:9; lnz[k] = nz_left[k]; end
-                y2 = vp8_fwht(dcs)
-                fill!(y2deq, 0)
-                for k in 0:15
-                    z = VP8_ZIGZAG[k+1]; q = k == 0 ? qy2dc : qy2ac
-                    l = vp8_quantize(y2[z+1], q, k == 0)
-                    cand[k+1] = l
-                    y2deq[z+1] = l * q
-                end
-                r = VP8_YMODE_COST[mode+1]
-                r += vp8_coeff_cost(cost, probs, 1, tnz[9] + lnz[9], view(cand, 1:16), 0)
-                fill!(dq, 0)
-                for y in 0:3, x in 0:3
-                    n = 4y + x
-                    ctx = lnz[y+1] + tnz[x+1]
-                    f = vp8_quant_block!(view(cand, 16(n + 1)+1:16(n + 2)), dq, coeffs, 16n, qy1dc, qy1ac, 1, cost, probs, 0, ctx, λ16, trellis)
-                    r += vp8_coeff_cost(cost, probs, 0, ctx, view(cand, 16(n + 1)+1:16(n + 2)), 1)
-                    lnz[y+1] = tnz[x+1] = f ? 1 : 0
-                end
-                vp8_iwht!(dq, y2deq)
-                for n in 0:15
-                    vp8_idct_add!(yb, yo + (n >> 2) * 4 * ybs + (n & 3) * 4, ybs, dq, n * 16)
-                end
-                j16 = 256 * vp8_sse_block(yb, yo, ybs, Ysrc, so, ys, 16) + λ16 * r
-                if j16 < best16
-                    best16 = j16; bmode = mode
-                    copyto!(lv, 1, cand, 1, 272)
-                    copyto!(best_dq, 1, dq, 1, 256)
-                end
-            end
-            # --- luma, 4×4: each block's best mode in turn, given the blocks before it (stopping once it costs more)
-            vp8_enc_border!(yb, yo, ybs, 16, RY, ys, mb_x, mb_y, mb_w)
-            for x in 1:4; tnz[x] = nz_top[mb_x+1, x]; end
-            for k in 1:4; lnz[k] = nz_left[k]; end
-            bt = [intra_t[4mb_x + x + 1] for x in 0:3]; bl = copy(intra_l)
-            j4 = λ4 * vp8_bit_cost(145, 0)
-            modes4 = zeros(Int, 16)
-            for n in 0:15
-                y = n >> 2; x = n & 3
-                bo = yo + y * 4 * ybs + x * 4
-                sb = so + y * 4 * ys + x * 4
-                ctx = lnz[y+1] + tnz[x+1]
-                bestb = Inf; bm = B_DC_PRED; bf = false
-                for mode in 0:9
-                    vp8_predict4!(yb, bo, ybs, mode)
-                    for j in 0:3, i in 0:3
-                        diff[4j+i+1] = Int(Ysrc[sb + j * ys + i]) - Int(yb[bo + j * ybs + i])
-                    end
-                    vp8_fdct!(blk4, 0, diff)
-                    f = vp8_quant_block!(lv4, dq4, blk4, 0, qy1dc, qy1ac, 0, cost, probs, 3, ctx, λ4, trellis)
-                    r = vp8_coeff_cost(cost, probs, 3, ctx, lv4, 0) + VP8_BMODE_COST[mode+1, bl[y+1]+1, bt[x+1]+1]
-                    vp8_idct_add!(yb, bo, ybs, dq4, 0)
-                    jb = 256 * vp8_sse_block(yb, bo, ybs, Ysrc, sb, ys, 4) + λ4 * r
-                    if jb < bestb
-                        bestb = jb; bm = mode; bf = f
-                        copyto!(best_lv4, lv4); copyto!(best_dq4, dq4)
-                    end
-                end
-                vp8_predict4!(yb, bo, ybs, bm)
-                vp8_idct_add!(yb, bo, ybs, best_dq4, 0)
-                copyto!(cand, 16(n + 1) + 1, best_lv4, 1, 16)
-                modes4[n+1] = bm
-                bt[x+1] = bm; bl[y+1] = bm
-                lnz[y+1] = tnz[x+1] = bf ? 1 : 0
-                j4 += bestb
-                j4 >= best16 && break
-            end
-            if j4 < best16
-                i4[m] = true
-                imodes[:, m] .= modes4
-                copyto!(lv, 1, cand, 1, 272)
-                for k in 1:16; lv[k] = 0; end
-                for x in 0:3; intra_t[4mb_x + x + 1] = bt[x+1]; end
-                copyto!(intra_l, bl)
-            else
-                ymodes[m] = bmode
-                vp8_enc_border!(yb, yo, ybs, 16, RY, ys, mb_x, mb_y, mb_w)
-                vp8_predict16!(yb, yo, ybs, bmode, 16, mb_x, mb_y)
-                for n in 0:15
-                    vp8_idct_add!(yb, yo + (n >> 2) * 4 * ybs + (n & 3) * 4, ybs, best_dq, n * 16)
-                end
-                for x in 0:3; intra_t[4mb_x + x + 1] = bmode; end
-                fill!(intra_l, bmode)
-            end
-            for j in 0:15, i in 0:15
-                RY[(16mb_y + j) * ys + 16mb_x + i + 1] = yb[yo + j * ybs + i]
-            end
-            # --- chroma: one mode for U and V
-            csrc = 8mb_y * cs + 8mb_x + 1
-            bestc = Inf; cmode = B_DC_PRED
-            for mode in (B_DC_PRED, B_VE_PRED, B_HE_PRED, B_TM_PRED)
-                for k in 5:8; tnz[k] = nz_top[mb_x+1, k]; lnz[k] = nz_left[k]; end
-                jc = λuv * VP8_UVMODE_COST[mode+1]
-                for (pi, src, rec) in ((0, Usrc, RU), (1, Vsrc, RV))
-                    vp8_enc_border!(cb, co, cbs, 8, rec, cs, mb_x, mb_y, mb_w)
-                    vp8_predict16!(cb, co, cbs, mode, 8, mb_x, mb_y)
-                    for k in 0:3
-                        blk = 16 + 4pi + k
-                        yy = k >> 1; xx = k & 1
-                        bo = co + yy * 4 * cbs + xx * 4
-                        sb = csrc + yy * 4 * cs + xx * 4
-                        for j in 0:3, i in 0:3
-                            diff[4j+i+1] = Int(src[sb + j * cs + i]) - Int(cb[bo + j * cbs + i])
-                        end
-                        vp8_fdct!(coeffs, 16blk, diff)
-                        ctx = lnz[5 + 2pi + yy] + tnz[5 + 2pi + xx]
-                        f = vp8_quant_block!(view(cand, 16(blk + 1)+1:16(blk + 2)), dq, coeffs, 16blk, quvdc, quvac, 0, cost, probs, 2, ctx, λuv, trellis)
-                        jc += λuv * vp8_coeff_cost(cost, probs, 2, ctx, view(cand, 16(blk + 1)+1:16(blk + 2)), 0)
-                        lnz[5 + 2pi + yy] = tnz[5 + 2pi + xx] = f ? 1 : 0
-                        vp8_idct_add!(cb, bo, cbs, dq, 16blk)
-                    end
-                    jc += 256 * vp8_sse_block(cb, co, cbs, src, csrc, cs, 8)
-                end
-                if jc < bestc
-                    bestc = jc; cmode = mode
-                    copyto!(lv, 273, cand, 273, 128)
-                end
-            end
-            uvmodes[m] = cmode
-            for (pi, src, rec) in ((0, Usrc, RU), (1, Vsrc, RV))
-                vp8_enc_border!(cb, co, cbs, 8, rec, cs, mb_x, mb_y, mb_w)
-                vp8_predict16!(cb, co, cbs, cmode, 8, mb_x, mb_y)
-                for k in 0:3
-                    blk = 16 + 4pi + k
-                    for kk in 0:15
-                        z = VP8_ZIGZAG[kk+1]
-                        dq[16blk + z + 1] = lv[16(blk + 1) + kk + 1] * (kk == 0 ? quvdc : quvac)
-                    end
-                    vp8_idct_add!(cb, co + (k >> 1) * 4 * cbs + (k & 1) * 4, cbs, dq, 16blk)
-                end
-                for j in 0:7, i in 0:7
-                    rec[(8mb_y + j) * cs + 8mb_x + i + 1] = cb[co + j * cbs + i]
-                end
-            end
-            skips[m] = all(==(0), lv)
-            # the contexts for the macroblocks after it, as the writer will leave them
-            vp8_put_mb_tokens!(cost, probs, lv, i4[m], skips[m], mb_x, nz_top, nz_left)
-        end
-    end
     # the probabilities: counted from the levels, the defaults replaced where that pays
     stats = VP8TokenStats()
     let nzt = zeros(Int, mb_w, 9), nzl = zeros(Int, 9)
@@ -1047,33 +1348,10 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
     # the first partition: the header, then each macroblock's modes
     nskip = count(skips)
     skip_p = clamp(round(Int, 255 * (nmb - nskip) / nmb), 1, 254)
-    filter_level(q) = q <= 2 ? 0 : min(63, q ÷ 3 + 2)
-    # the filter strength, as libwebp's autofilter: each segment's level whichever (around the one its quantizer calls
-    # for) leaves that segment's filtered picture most like the source by SSIM, more than 1e-5 better than none; then
-    # the sharpness (one for the picture) that does best with them (#448)
-    base_lf = [filter_level(q) for q in segq]
-    seg_lf = zeros(Int, nseg); sharpness = 0
-    if loop_filter
-        best_ssim = 1.00001 .* vp8_segment_ssim(RY, RU, RV, Ysrc, Usrc, Vsrc, seg, nseg, mb_w, mb_h, W, H)
-        for scale in (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
-            lv = [clamp(round(Int, scale * b), 0, 63) for b in base_lf]
-            all(==(0), lv) && continue
-            fy, fu, fv = vp8_filtered(RY, RU, RV, lv, 0, seg, i4, skips, mb_w, mb_h)
-            ss = vp8_segment_ssim(fy, fu, fv, Ysrc, Usrc, Vsrc, seg, nseg, mb_w, mb_h, W, H)
-            for k in 1:nseg
-                (lv[k] > 0 && ss[k] > best_ssim[k]) && (best_ssim[k] = ss[k]; seg_lf[k] = lv[k])
-            end
-        end
-        if any(>(0), seg_lf)
-            fy, fu, fv = vp8_filtered(RY, RU, RV, seg_lf, 0, seg, i4, skips, mb_w, mb_h)
-            best_total = sum(vp8_segment_ssim(fy, fu, fv, Ysrc, Usrc, Vsrc, seg, nseg, mb_w, mb_h, W, H))
-            for sh in 1:7
-                fy, fu, fv = vp8_filtered(RY, RU, RV, seg_lf, sh, seg, i4, skips, mb_w, mb_h)
-                t = sum(vp8_segment_ssim(fy, fu, fv, Ysrc, Usrc, Vsrc, seg, nseg, mb_w, mb_h, W, H))
-                t > best_total && (best_total = t; sharpness = sh)
-            end
-        end
-    end
+    # (method 4: four levels tried, the SSIM at every other pixel; 5 and 6: seven, at every pixel, and the sharpness)
+    seg_lf, sharpness = loop_filter ? vp8_choose_filter(s, segq, method >= 4, method >= 5, method >= 5 ? 1 : 2,
+                                                         method >= 5 ? (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0) : (0.5, 1.0, 1.5, 2.0)) :
+                                      (zeros(Int, nseg), 0)
     e0 = BoolEncoder()
     vp8_put_literal!(e0, 0, 1); vp8_put_literal!(e0, 0, 1)        # colour space, clamping
     segp = (255, 255, 255)
@@ -1084,12 +1362,12 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
         vp8_put_literal!(e0, 1, 1)                                 # segmentation
         vp8_put_literal!(e0, 1, 1); vp8_put_literal!(e0, 1, 1)     # update the map and the data
         vp8_put_literal!(e0, 1, 1)                                 # absolute values
-        for s in 1:4                                               # the quantizers
-            q = s <= nseg ? segq[s] : 0
+        for k in 1:4                                               # the quantizers
+            q = k <= nseg ? segq[k] : 0
             vp8_put_literal!(e0, 1, 1); vp8_put_literal!(e0, q, 7); vp8_put_literal!(e0, 0, 1)
         end
-        for s in 1:4                                               # the filter levels
-            l = s <= nseg ? seg_lf[s] : 0
+        for k in 1:4                                               # the filter levels
+            l = k <= nseg ? seg_lf[k] : 0
             vp8_put_literal!(e0, 1, 1); vp8_put_literal!(e0, l, 6); vp8_put_literal!(e0, 0, 1)
         end
         for k in 1:3                                               # the map's probabilities
@@ -1116,7 +1394,7 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
     end
     vp8_put_literal!(e0, 1, 1); vp8_put_literal!(e0, skip_p, 8)
     eparts = [BoolEncoder() for _ in 1:np]                         # (macroblock row y's tokens go in partition y mod np)
-    fill!(nz_top, 0)
+    nz_top = zeros(Int, mb_w, 9); nz_left = zeros(Int, 9)
     intra_t = fill(B_DC_PRED, 4mb_w)
     for mb_y in 0:(mb_h - 1)
         fill!(nz_left, 0)
@@ -1124,9 +1402,9 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
         for mb_x in 0:(mb_w - 1)
             m = mb_y * mb_w + mb_x + 1
             if nseg > 1
-                s = seg[m]
-                vp8_put!(e0, segp[1], s >> 1)
-                vp8_put!(e0, s < 2 ? segp[2] : segp[3], s & 1)
+                sg = seg[m]
+                vp8_put!(e0, segp[1], sg >> 1)
+                vp8_put!(e0, sg < 2 ? segp[2] : segp[3], sg & 1)
             end
             vp8_put!(e0, skip_p, skips[m] ? 1 : 0)
             if i4[m]
