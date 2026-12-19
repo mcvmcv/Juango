@@ -1035,9 +1035,10 @@ function av1e_luma_trials(e::AV1EncState, mode::Int, t1::Int, t2::Int, best::Tup
     # nothing)
     stop = false
     done = -1
-    for colTx in 0:1, t in t1:t2
+    txSet = av1_get_tx_set(d, txSz)
+    for colTx in 0:2, t in t1:t2
         tt = AV1E_TX_TYPES[t]
-        (stop || AV1_COL_TX[tt+1] != colTx) && continue
+        (stop || AV1_COL_TX[tt+1] != colTx || !av1_is_tx_type_in_set(d, txSet, tt)) && continue
         done == colTx || av1e_forward_cols!(e, txSz, colTx)
         done = colTx
         gain = av1e_forward_rows_quantize!(e, txSz, AV1_ROW_TX[tt+1])
@@ -1260,7 +1261,8 @@ end
 av1e_cfl_allowed(d::AV1Decoder) = d.Lossless ? av1_plane_residual_size(d, d.MiSize, 1) == AV1_BLOCK_4X4 :
                                                max(av1_block_width(d.MiSize), av1_block_height(d.MiSize)) <= 32
 
-const AV1E_TX_TYPES = (AV1_DCT_DCT, 1, 2, 3)   # DCT_DCT, ADST_DCT, DCT_ADST, ADST_ADST
+# DCT_DCT, ADST_DCT, DCT_ADST, ADST_ADST; and for screen content the identity, V_DCT and H_DCT (those of the set)
+const AV1E_TX_TYPES = (AV1_DCT_DCT, 1, 2, 3, AV1_IDTX, AV1_V_DCT, AV1_H_DCT)
 # the luma modes the fastest speeds try first (DC, V, H, D45, D135, SMOOTH, SMOOTH_V, SMOOTH_H, PAETH), the
 # directional modes next to each directional mode (V H D45 D135 D113 D157 D203 D67), and the chroma modes
 const AV1E_FAST_MODES = (0, 1, 2, 3, 4, 9, 10, 11, 12)
@@ -1297,7 +1299,9 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     nbest = min(length(cands), sp <= 2 ? 4 : sp <= 4 ? 3 : sp <= 6 ? 2 : 1)
     bsize >= AV1_BLOCK_64X64 && (nbest = min(nbest, 2))
     txSz = d.TxSize
-    ntypes = (sp >= 9 || av1_get_tx_set(d, txSz) == AV1_TX_SET_DCTONLY) ? 1 : 4
+    txSet = av1_get_tx_set(d, txSz)
+    # (lossless: the Walsh-Hadamard transform, the type isn't coded)
+    ntypes = (sp >= 9 || d.Lossless || txSet == AV1_TX_SET_DCTONLY) ? 1 : e.screen ? 7 : 4
     best = (Inf, 0, 0)
     inside = av1e_luma_inside(e)
     for k in 1:nbest
@@ -1308,6 +1312,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             continue
         end
         for t in 1:(k == 1 ? ntypes : 1)
+            av1_is_tx_type_in_set(d, txSet, AV1E_TX_TYPES[t]) || continue
             av1e_load!(sn, e, r, c, bsize)
             sse, bits, _ = av1e_code_plane!(e, 0, m, AV1E_TX_TYPES[t], false)
             j = sse + lam * (bits + av1e_mode_bits(e, m, 0, 1))
@@ -1320,6 +1325,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         d.YMode = m
         inside && (best = av1e_luma_trials(e, m, 2, ntypes, best))
         for t in 2:(inside ? 1 : ntypes)
+            av1_is_tx_type_in_set(d, txSet, AV1E_TX_TYPES[t]) || continue
             av1e_load!(sn, e, r, c, bsize)
             sse, bits, _ = av1e_code_plane!(e, 0, m, AV1E_TX_TYPES[t], false)
             j = sse + lam * (bits + av1e_mode_bits(e, m, 0, 1))

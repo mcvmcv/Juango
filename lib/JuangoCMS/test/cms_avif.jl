@@ -233,7 +233,8 @@ end
             ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "38bf7bdcbc93060f09063a467ba4f85a076486bb"),
             ("speed 9", AVT_IMG.save_as_avif(src; quality = 61, speed = 9), "45 30 8 3 0", "b057bebf0529c282178dd75a2980d4c46ffdd7f5"),
             ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "1eeae98204a87e5923600014f3877238667c5247"),
-            ("intra block copy", AVT_IMG.save_as_avif(text; quality = 61), "256 128 8 3 0", "88d1d430dcb1d0670db0ed8336447e5453108aae"))
+            ("intra block copy", AVT_IMG.save_as_avif(text; quality = 61), "256 128 8 3 0", "88d1d430dcb1d0670db0ed8336447e5453108aae"),
+            ("lossless intra block copy", AVT_IMG.save_as_avif(text; lossless = true), "256 128 8 1 0", "ae9dad65e0dafd8b83188a2fbe508fdcba143d27"))
         @test (name, avt_decode_planes(bytes)...) == (name, header, sha)
     end
     # (the screen-like image has palettes; the photo hasn't)
