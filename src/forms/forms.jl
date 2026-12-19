@@ -344,7 +344,7 @@ Base.@nospecializeinfer function fields_for_model(@nospecialize(T::Type{<:Model}
         # a model field with choices: an empty first choice when it may be blank or has no default (Django's formfield:
         # include_blank = blank or not (has_default or initial); a BooleanField's only without a default, #436, #440)
         if f.choices !== nothing && !(f.kind in (:fk, :m2m))
-            ib = (f.kind !== :bool && f.blank) || f.default === NO_DEFAULT || form_option(f, :implicit_default)
+            ib = (f.kind !== :bool && f.blank) || f.default === NO_DEFAULT
             f.form = something(f.form, Dict{Symbol,Any}())
             f.form[:include_blank] = ib
         end

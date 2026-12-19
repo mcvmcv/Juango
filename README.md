@@ -74,7 +74,7 @@ end
     author    = ForeignKey(Author, on_delete=:CASCADE, related_name=:posts)
     body      = TextField()
     status    = CharField(max_length=1, choices=["d" => "Draft", "p" => "Published"], default="d")
-    published = BooleanField(default=false)
+    published = BooleanField(default=false)        # without a default it starts as `nothing`, as Django's
     created   = DateTimeField(auto_now_add=true)
     Meta(ordering=["-created"])
 end

@@ -66,7 +66,7 @@ end
     @test dfd(:charn) == ":string; null = true, max_length = 65"
     @test dfd(:choice) == ":string; max_length = 1"                               # test_char_field_choices (choices: not a column's)
     @test dfd(:big) == ":bigint"                                                  # test_big_integer_field
-    @test dfd(:boo) == ":bool; default = false"                                   # test_boolean_field (Juango's defaults to false)
+    @test dfd(:boo) == ":bool"                                                    # test_boolean_field (no default, as Django's, #444)
     @test dfd(:boot) == ":bool; default = true"
     @test dfd(:date) == ":date"                                                   # test_date_field
     @test dfd(:dt) == ":datetime"                                                 # test_datetime_field (#21785)

@@ -606,8 +606,7 @@ function default_value(f::Field)
     f.kind in FILE_KINDS && return empty_file(f)          # (an empty FieldFile, not nothing, as Django's, #250)
     f.null && return nothing
     (f.kind in STRING_KINDS || f.kind === :filepath) && return ""
-    f.kind === :bool && return false
-    nothing
+    nothing                     # (a BooleanField too, as Django's: it can't be saved so unless it's nullable, #444)
 end
 
 Base.@nospecializeinfer function construct(@nospecialize(T::Type{<:Model}); kwargs...)

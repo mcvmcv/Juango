@@ -3957,14 +3957,14 @@ end
     @test ig_opts(:sized) == [("S", "Small"), ("L", "Large")]
     @test ig_opts(:sizeb) == [("", bl), ("S", "Small"), ("L", "Large")]
     # test_booleanfield_choices_blank_desired: a BooleanField without a default has the empty choice first, and its select
-    # is required, as Django's TypedChoiceField for it (#440; a new instance still starts as false, not None)
+    # is required, as Django's TypedChoiceField for it (#440; a new instance starts as nothing, as Django's None, #444)
     @test ig_opts(:yes) == [("", bl), ("true", "Si"), ("false", "No")]
     @test !is_valid(ModelForm(IgChoiceThing; fields = [:yes], data = Dict("yes" => "")))
     ig_fy = ModelForm(IgChoiceThing; fields = [:yes], data = Dict("yes" => "false"))
     @test is_valid(ig_fy) && ig_fy.cleaned_data[:yes] === false
     ig_fy = ModelForm(IgChoiceThing; fields = [:yes], data = Dict("yes" => "true"))
     @test is_valid(ig_fy) && ig_fy.cleaned_data[:yes] === true
-    @test Juango.construct(IgChoiceThing).yes === false
+    @test Juango.construct(IgChoiceThing).yes === nothing
     # test_booleanfield_choices_blank: with a default it hasn't (#9640, #10549)
     @test ig_opts(:yesd) == [("true", "Si"), ("false", "No")]
 end

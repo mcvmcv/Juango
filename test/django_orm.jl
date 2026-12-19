@@ -7333,8 +7333,10 @@ end
     m1, m2 = create(DmfFksToBooleans; bf = bmt, nbf = nbmt), create(DmfFksToBooleans; bf = bmf, nbf = nbmf)
     ma = get(select_related(objects(DmfFksToBooleans), :bf); pk = m1.id); @test ma.bf.bfield === true && ma.nbf.nbfield === true
     mc = get(select_related(objects(DmfFksToBooleans)); pk = m2.id); @test mc.bf.bfield === false && mc.nbf.nbfield === false
-    # (Juango's BooleanField defaults to false where Django's has no default: set nothing to see it refused)
-    b = DmfBooleanModel(); b.bfield = nothing; @test tr(() -> save!(b)) isa Juango.IntegrityError
+    # test_null_default: a BooleanField defaults to nothing, which isn't a valid value (#15124, #444)
+    @test Juango.getfield_meta(DmfBooleanModel, :bfield).default === Juango.NO_DEFAULT
+    b = DmfBooleanModel(); @test b.bfield === nothing
+    @test tr(() -> atomic(() -> save!(b))) isa Juango.IntegrityError
     nb = DmfNullBooleanModel(); @test nb.nbfield === nothing; save!(nb)
     @test tr(() -> cv(BooleanField(), nothing)) isa Juango.ValidationError && cv(BooleanField(null = true, blank = true), nothing) === nothing
     # duration: long and fractional values round trip; comparisons
