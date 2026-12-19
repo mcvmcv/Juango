@@ -95,6 +95,22 @@ end
         @test lr(req(Dict("accept-language" => "de"); cookies = Dict(settings.LANGUAGE_COOKIE_NAME => "xyz"))) == "de"
         @test lr(req(; cookies = Dict(settings.LANGUAGE_COOKIE_NAME => "de-ch"))) == "de"
     end
+    # test_support_for_deprecated_chinese_language_codes, test_special_fallback_language: Django's LANG_INFO aliases
+    # pick the language they name, not the first zh- one (#453)
+    override_settings(LANGUAGES = [("en", "English"), ("zh-hans", "Simplified Chinese"), ("zh-hant", "Traditional Chinese")]) do
+        bf_req(h) = Request("GET", "/"; headers = Dict("host" => "testserver", "accept-language" => h))
+        lr = Juango.language_from_request
+        @test lr(bf_req("zh-cn,en")) == "zh-hans" && lr(bf_req("zh-tw,en")) == "zh-hant" && lr(bf_req("zh-my,en")) == "zh-hans"
+        @test lr(bf_req("zh-hk,en")) == "zh-hant" && lr(bf_req("zh-mo,en")) == "zh-hant" && lr(bf_req("zh-sg,en")) == "zh-hans"
+        # test_subsequent_code_fallback_language: each shorter prefix is tried (zh-hant-tw -> zh-hant)
+        for (v, expected) in (("zh-Hans-CN", "zh-hans"), ("zh-hans-mo", "zh-hans"), ("zh-hans-HK", "zh-hans"),
+                              ("zh-Hant-HK", "zh-hant"), ("zh-hant-tw", "zh-hant"), ("zh-hant-SG", "zh-hant"))
+            @test (v, lr(bf_req("$v,en"))) == (v, expected)
+        end
+        g = Juango.get_supported_language_variant
+        @test g("zh-tw"; strict = true) == "zh-hant" && g("zh-hant-tw"; strict = true) == "zh-hant" && g("zh") == "zh-hans"
+        @test_throws KeyError g("zh"; strict = true)
+    end
 end
 
 @testset "django utils: numberformat" begin

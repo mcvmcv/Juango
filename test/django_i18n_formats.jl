@@ -287,6 +287,20 @@
     end
     @test get_language_info("zh_CN").name_local == "简体中文" && get_language_info("zh-TW").name_local == "繁體中文"
     @test (try get_language_info("zh"); false catch e; e isa KeyError end)       # (no plain zh, as Django's)
+    # but get_format doesn't follow them, as Django's: it tries zh_CN's formats, then zh's, and Django has neither (only
+    # zh_Hans and zh_Hant), so an alias (or plain zh) gets the settings' formats. A request in zh-CN is in zh-hans, since
+    # get_supported_language_variant follows the alias (django_i18n.jl), so its formats are zh-hans' (#453).
+    for alias in ("zh-cn", "zh-tw", "zh-hk", "zh-mo", "zh-my", "zh-sg", "zh", "zh-hant-tw", "zh-hans-cn")
+        @test (alias, Juango.get_format("DATE_FORMAT", alias), Juango.get_format("THOUSAND_SEPARATOR", alias),
+               Juango.get_format("NUMBER_GROUPING", alias), Juango.get_format("DATE_INPUT_FORMATS", alias)) ==
+              (alias, "N j, Y", ",", 0, Juango.get_format("DATE_INPUT_FORMATS", "xx"))
+    end
+    for (code, target) in (("zh-Hans", "zh-hans"), ("ZH-HANT", "zh-hant"), ("zh-hant", "zh-hant"))
+        @test Juango.get_format("DATE_FORMAT", code) == "Y年n月j日" && Juango.get_format("NUMBER_GROUPING", code) == 4
+        @test Juango.get_format("DATE_INPUT_FORMATS", code) == ["%Y/%m/%d", "%Y-%m-%d", "%Y年%n月%j日"]
+    end
+    # zh-hant's DATETIME_INPUT_FORMATS are Django's, typo and all ("%H:%n" for the minutes, still on Django's main)
+    @test Juango.get_format("DATETIME_INPUT_FORMATS", "zh-hant")[end-1:end] == ["%Y年%n月%j日 %H:%n:%S.%f", "%Y-%m-%d"]
     # not translated: Django's 90-odd locale format modules (FORMAT_MODULE_PATH, iter_format_modules), the
     # USE_L10N deprecation tests, the admin's JavaScript input formats, localized form widgets (forms tests)
 end
