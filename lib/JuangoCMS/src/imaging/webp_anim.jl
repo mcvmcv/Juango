@@ -230,9 +230,11 @@ tolerance for the quality; a frame with no change merged into the one before (th
 before disposed of to the background when that leaves a smaller rectangle; blended over the canvas, with the pixels
 that can show through made transparent, when that comes out smaller. Key frames (the whole canvas, not blended, so a
 player can start there) as libwebp's: none until `kmin` frames after the last one, then of the frames up to `kmax`
-after it the one that costs least over its changed rectangle; Pillow's defaults (from gif2webp), `kmin` 3 and `kmax`
-5 lossy, 9 and 17 lossless; `kmax = 0` for none, 1 for every frame. Unless `exact`, fully transparent pixels' colours
-aren't kept. The canvas the frames are compared against is the one a decoder shows (lossy frames taken as exact), so
+after it the one that costs least over its changed rectangle; by default `kmin` 3 and `kmax` 5 lossy, 9 and 17
+lossless; `kmax = 0` for none, 1 for every frame. Unless `exact`, fully transparent pixels' colours aren't kept. The
+defaults are those of Wagtail's animated renditions, which Willow makes with Wand, so ImageMagick's WebP writer
+(libwebp's WebPConfigInit, method 4, and those key frame distances, which Pillow's and gif2webp's are too); Pillow's
+`save_all` has method 0, but Willow's Pillow plugin doesn't animate (#471). The canvas the frames are compared against is the one a decoder shows (lossy frames taken as exact), so
 small changes can't pile up unseen.
 """
 function save_as_webp_animated(frames::Vector{Raster}, durations::Vector{Int}; loop::Integer = 0, quality::Real = 80,

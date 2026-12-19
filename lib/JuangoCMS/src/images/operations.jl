@@ -427,11 +427,12 @@ function run_filter(f::ImageFilter, image, source::AbstractVector{UInt8})
         return Imaging.save_as_gif(willow), "gif"
     elseif output_format == "webp"
         # lossy with webpquality (or WAGTAILIMAGES_WEBP_QUALITY), unless format-webp-lossless (Wagtail's); an animated
-        # GIF or WebP stays animated (#440)
+        # GIF or WebP stays animated (#440), with the method and key frames of Wagtail's (Willow's Wand plugin, so
+        # ImageMagick's WebP writer: libwebp's method 4; not Pillow's save_all, method 0: #471)
         lossless = "lossless" in get(env, "output-format-options", String[])
         quality = get(env, "webp-quality", something(get(Juango.settings, :WAGTAILIMAGES_WEBP_QUALITY, nothing), 80))
         anim = animation_frames(f, willow, image, source, original_format, r, t, env)
-        anim === nothing || return Imaging.save_as_webp_animated(anim[1], anim[2]; loop = anim[3], lossless, quality), "webp"
+        anim === nothing || return Imaging.save_as_webp_animated(anim[1], anim[2]; loop = anim[3], lossless, quality, method = 4), "webp"
         return Imaging.save_as_webp(willow; lossless, quality), "webp"
     elseif output_format == "avif"
         # lossy with avifquality (or WAGTAILIMAGES_AVIF_QUALITY, 61 as Wagtail's), unless format-avif-lossless; an
