@@ -888,7 +888,7 @@ and `register_image_format!` adds formats to the default `fullwidth`, `left` and
 The images are decoded, resized and encoded in pure Julia (`JuangoCMS.Imaging`): PNG, GIF, JPEG, WebP, AVIF,
 BMP and TIFF in; PNG, GIF, JPEG, WebP and AVIF out (`format-avif`, `avifquality-N`, `format-avif-lossless`,
 `WAGTAILIMAGES_AVIF_QUALITY`). AVIF is read by a pure-Julia AV1 intra decoder (8 to 12 bits, 4:2:0, 4:2:2, 4:4:4
-and monochrome, alpha, grids, rotation and mirroring; film grain isn't applied) and written by a small intra-only
+and monochrome, alpha, grids, rotation and mirroring, film grain) and written by a small intra-only
 AV1 encoder. EXIF rotation is applied, and resizing uses Lanczos. HEIC (HEVC) and feature detection aren't
 supported. `WAGTAILIMAGES_IMAGE_MODEL` names your own
 image model (`@model struct MyImage <: AbstractImage`, with a rendition model `<: AbstractRendition` whose

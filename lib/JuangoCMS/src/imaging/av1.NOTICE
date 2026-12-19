@@ -1,6 +1,7 @@
 av1_tables.jl holds the constant tables (default CDFs, scans, quantizer lookup, quantizer matrices, filter taps and
 the rest) of the AV1 Bitstream & Decoding Process Specification, generated from the specification's text, and
-av1_decode.jl, av1_recon.jl and av1_filter.jl follow the specification's pseudocode:
+av1_decode.jl, av1_recon.jl, av1_filter.jl and av1_grain.jl (with its Gaussian_Sequence table) follow the
+specification's pseudocode:
 
     AV1 Bitstream & Decoding Process Specification
     Copyright 2018, The Alliance for Open Media

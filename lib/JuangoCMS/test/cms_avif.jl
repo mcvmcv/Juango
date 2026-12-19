@@ -1,5 +1,5 @@
 # JuangoCMS's AVIF codec (src/imaging/av1_*.jl, avif.jl): the AV1 decoder against files from libaom, rav1e and SVT-AV1
-# (through libavif), compared exactly with dav1d's planes, and libavif's YUV to RGB conversion; the encoder's files
+# (through libavif), compared exactly with dav1d's planes (film grain applied), and libavif's YUV to RGB conversion; the encoder's files
 # against dav1d's planes of them, its lossless round trips, alpha, odd sizes, and the AVIF container. The fixtures in fixtures/images/avif were made with libavif 1.2.1 (libaom 3.12, rav1e 0.7,
 # SVT-AV1 2.3); dav1d.sha1 holds the SHA-1 of dav1d's planes of each.
 # julia --project=test lib/JuangoCMS/test/cms_avif.jl   (from Juango's root; see test/setup.jl)
@@ -20,9 +20,13 @@ function avt_plane_bytes(planes, depth)
     take!(io)
 end
 
-"Our decode of a fixture's primary item (and its alpha item): the planes, with the reference's header fields."
+"Our decode of a fixture's primary item (and its alpha item), or of a raw AV1 stream (name.obu): the planes, with the
+reference's header fields."
 function avt_decode_planes(name::AbstractString)
-    avt_decode_planes(avt_file(name * ".avif"))
+    endswith(name, ".obu") || return avt_decode_planes(avt_file(name * ".avif"))
+    pic = AVT_IMG.av1_decode_frame(avt_file(name))
+    fmt = pic.mono_chrome ? 4 : pic.subsampling_x == 0 ? 1 : pic.subsampling_y == 0 ? 2 : 3
+    "$(pic.width) $(pic.height) $(pic.bit_depth) $fmt 0", bytes2hex(Juango.SHA.sha1(avt_plane_bytes(pic.planes, pic.bit_depth)))
 end
 function avt_decode_planes(b::Vector{UInt8})
     f = AVT_IMG.avif_parse(b)
@@ -49,14 +53,18 @@ end
 
 @testset "AVIF: the AV1 decoder against dav1d (libaom, rav1e and SVT-AV1 files)" begin
     refs = [split(l) for l in eachline(joinpath(AVT_DIR, "dav1d.sha1")) if !startswith(l, "#") && !isempty(strip(l))]
-    @test length(refs) == 15
+    @test length(refs) == 26
     for r in refs
         name = r[1]
         header, sha = avt_decode_planes(name)
         # aom_420: deblocking and Wiener restoration; aom_444_10, aom_444_12_odd: 4:4:4 at 10 and 12 bits, self-guided
         # restoration, an odd size; aom_qm_dq: quantizer matrices; aom_deltaq_444_10: delta q and delta lf;
         # aom_screen: palette; aom_intrabc: palette and intra block copy; aom_grid: a 2×2 grid; rav1e_*:
-        # segmentation, CDEF, restoration, 4:2:2; svt_superres: super-resolution and CDEF; aom_alpha: an alpha item
+        # segmentation, CDEF, restoration, 4:2:2; svt_superres: super-resolution and CDEF; aom_alpha: an alpha item;
+        # aom_grain_*: film grain (libaom's test vectors: 4:2:0 without overlap, 4:2:2 at 12 bits, 4:4:4 at 10 bits,
+        # chroma scaled from luma, monochrome, and clip_to_restricted_range set by hand in aom_grain_clip_444_10);
+        # aom_superres_*.obu: raw libaom streams with super-resolution at odd sizes (37×29 at 9/8 and 16/8, 95×67
+        # in 4:2:0, 4:2:2 and 10-bit 4:4:4), each with Wiener restoration
         @test (name, header, sha) == (name, join(r[2:6], " "), r[7])
     end
 end

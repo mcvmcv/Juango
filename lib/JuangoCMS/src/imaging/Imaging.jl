@@ -4,7 +4,7 @@
 Image decoding, encoding and processing in pure Julia, the part of Willow and Pillow that Wagtail's
 image library uses: PNG, GIF (with its animation) and JPEG (baseline and progressive) in and out, WebP (lossy,
 lossless and animated) in and out, AVIF in (an AV1 intra decoder: 8 to 12 bits, every chroma format, alpha, grids,
-rotation and mirroring) and out (an intra-only AV1 encoder, lossy or lossless), BMP and baseline TIFF in, Lanczos resizing, cropping, compositing onto a background colour and EXIF
+rotation and mirroring, film grain) and out (an intra-only AV1 encoder, lossy or lossless), BMP and baseline TIFF in, Lanczos resizing, cropping, compositing onto a background colour and EXIF
 auto-orientation.
 
     img = Imaging.open_image(read("photo.jpg"))
@@ -49,6 +49,7 @@ include("webp_anim.jl")
 include("bmp.jl")
 include("tiff.jl")
 include("av1_tables.jl")
+include("av1_grain.jl")
 include("av1_decode.jl")
 include("av1_recon.jl")
 include("av1_filter.jl")

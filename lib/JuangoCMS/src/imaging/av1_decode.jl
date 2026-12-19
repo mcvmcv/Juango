@@ -363,6 +363,7 @@ Base.@kwdef mutable struct AV1Decoder
     TxMode::Int = 0
     reduced_tx_set::Bool = false
     film_grain_apply::Bool = false
+    film_grain::AV1FilmGrainParams = AV1FilmGrainParams()
     # symbol decoder
     SymbolValue::Int = 0
     SymbolRange::Int = 0
@@ -1093,55 +1094,14 @@ function av1_uncompressed_header!(d::AV1Decoder)
     d.TxMode = d.CodedLossless ? AV1_ONLY_4X4 : (av1_f(d, 1) == 1 ? AV1_TX_MODE_SELECT : AV1_TX_MODE_LARGEST)
     # (frame_reference_mode, skip_mode_params, allow_warped_motion and global motion have no bits in intra frames)
     d.reduced_tx_set = av1_f(d, 1) == 1
-    # film_grain_params(): parsed and noted, not applied
-    d.film_grain_apply = false
+    # film_grain_params()
     if s.film_grain_params_present && (d.show_frame || d.showable_frame)
-        if av1_f(d, 1) == 1
-            d.film_grain_apply = true
-            av1_f(d, 16)
-            # (update_grain is 1 in intra frames)
-            num_y_points = av1_f(d, 4)
-            for _ in 1:num_y_points
-                av1_f(d, 16)
-            end
-            chroma_scaling_from_luma = s.mono_chrome ? false : av1_f(d, 1) == 1
-            num_cb_points = num_cr_points = 0
-            if !(s.mono_chrome || chroma_scaling_from_luma || (s.subsampling_x == 1 && s.subsampling_y == 1 && num_y_points == 0))
-                num_cb_points = av1_f(d, 4)
-                for _ in 1:num_cb_points
-                    av1_f(d, 16)
-                end
-                num_cr_points = av1_f(d, 4)
-                for _ in 1:num_cr_points
-                    av1_f(d, 16)
-                end
-            end
-            av1_f(d, 2)
-            ar_coeff_lag = av1_f(d, 2)
-            numPosLuma = 2 * ar_coeff_lag * (ar_coeff_lag + 1)
-            numPosChroma = numPosLuma
-            if num_y_points > 0
-                numPosChroma = numPosLuma + 1
-                for _ in 1:numPosLuma
-                    av1_f(d, 8)
-                end
-            end
-            if chroma_scaling_from_luma || num_cb_points > 0
-                for _ in 1:numPosChroma
-                    av1_f(d, 8)
-                end
-            end
-            if chroma_scaling_from_luma || num_cr_points > 0
-                for _ in 1:numPosChroma
-                    av1_f(d, 8)
-                end
-            end
-            av1_f(d, 2); av1_f(d, 2)
-            num_cb_points > 0 && av1_f(d, 25)
-            num_cr_points > 0 && av1_f(d, 25)
-            av1_f(d, 1); av1_f(d, 1)
-        end
+        av1_read_film_grain!(d, d.film_grain, s.mono_chrome, s.subsampling_x, s.subsampling_y, false,
+                             _ -> av1_error("film grain from a reference frame in an intra frame"))
+    else
+        av1_reset_grain!(d.film_grain)
     end
+    d.film_grain_apply = d.film_grain.apply
     nothing
 end
 
@@ -2537,7 +2497,7 @@ end
 Decode the first shown (or the only) intra frame of an AV1 bitstream in the low overhead format (the OBUs an AVIF
 item holds, with a sequence header before them in the item's `av1C` configOBUs, or in the stream).
 """
-function av1_decode_frame(obus::Vector{UInt8}; filters::Bool = true)
+function av1_decode_frame(obus::Vector{UInt8}; filters::Bool = true, film_grain::Bool = true)
     d = AV1Decoder(data = obus)
     seen_seq = false
     seen_frame_header = false
@@ -2576,11 +2536,11 @@ function av1_decode_frame(obus::Vector{UInt8}; filters::Bool = true)
     end
     done || av1_error("no complete frame")
     filters && av1_postprocess!(d)
-    av1_picture(d)
+    av1_picture(d; film_grain)
 end
 
-"The visible part of the (upscaled, filtered) frame."
-function av1_picture(d::AV1Decoder)
+"The visible part of the (upscaled, filtered) frame, with its film grain unless `film_grain` is false."
+function av1_picture(d::AV1Decoder; film_grain::Bool = true)
     s = d.seq
     w = d.UpscaledWidth
     h = d.FrameHeight
@@ -2591,6 +2551,10 @@ function av1_picture(d::AV1Decoder)
         pw = (w + sx) >> sx
         ph = (h + sy) >> sy
         push!(planes, d.CurrFrame[p][1:pw, 1:ph])
+    end
+    if film_grain && d.film_grain.apply
+        av1_apply_film_grain!(planes, d.film_grain, s.BitDepth, s.mono_chrome, s.subsampling_x, s.subsampling_y,
+                              s.matrix_coefficients, w, h)
     end
     AV1Picture(w, h, s.BitDepth, s.subsampling_x, s.subsampling_y, s.mono_chrome, planes, s.color_primaries,
                s.transfer_characteristics, s.matrix_coefficients, s.color_range, d.film_grain_apply)
