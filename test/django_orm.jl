@@ -5468,7 +5468,7 @@ end
 end
 redirect_stdout(devnull) do
     ms = [DrAuthor, DrArticle, DrChildArticle, DrReference, DrOrderedByExpression, DrOrderedByExpressionChild,
-          DrOrderedByExpressionGrandChild]
+          DrOrderedByExpressionGrandChild, DrBarcodedArticle]     # (its table too: a later dumpdata in this process reads every model)
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 
