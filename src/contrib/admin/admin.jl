@@ -561,7 +561,9 @@ Base.@nospecializeinfer can_view(req, ma, @nospecialize(obj = nothing)) = can(re
 require_perm(req, ma, actions...; obj = nothing) = any(a -> can(req, ma, a, obj), actions) ||
     throw(Juango.PermissionDenied("You don't have permission to $(join(string.(actions), " or ")) $(modelmeta(ma.model).verbose_name_plural)."))
 # (any permission on the model lists it, delete only too, as Django's has_module_permission and the index's perms)
-visible_models(req) = (st = current_site(); [s for s in st.order if listed_on_index(req, st.registry[s])])
+# (a model of an app that isn't installed now, as a built-in app's whose ready hook registered it earlier in the
+# process, isn't listed: its table may not exist, and Django's admin only has installed apps' registrations)
+visible_models(req) = (st = current_site(); [s for s in st.order if Juango.model_in_use(st.registry[s].model) && listed_on_index(req, st.registry[s])])
 listed_on_index(req, ma) = can_view(req, ma) || can(req, ma, :add) || can(req, ma, :delete)
 
 function base_context(req, title)
