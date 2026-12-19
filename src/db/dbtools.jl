@@ -321,8 +321,10 @@ the routers migrate there, as `migrate --database`; `models`: only their tables)
 wrote such defaults).
 
 PostgreSQL and MySQL: `ALTER TABLE ... ALTER COLUMN ... DROP DEFAULT`. SQLite can't drop a default, so the table
-is made again from the models' state, as a migration's AlterField does; a table whose columns differ from its
-model's is left alone (with a note), and triggers on a remade table (made by RunSQL) must be made again.
+is made again from its own stored definition with those DEFAULT clauses taken out (`sqlite_remake_without_defaults_sql`):
+it keeps the columns its model doesn't know, its constraints, indexes and triggers, and its AUTOINCREMENT counter
+(#469). A table whose stored definition can't be read that way is left alone, with a note. (The stored definition
+is never edited in place: no `PRAGMA writable_schema`.)
 """
 remove_stale_defaults(; database = nothing, kw...) = with_db(() -> remove_stale_defaults_here(; kw...), database)
 function remove_stale_defaults_here(; dry_run::Bool = false, verbose::Bool = true, models = all_models())
@@ -342,19 +344,188 @@ function remove_stale_defaults_here(; dry_run::Bool = false, verbose::Bool = tru
                 log("  Dropping the default of $name.$c ($(defaults[c]))")
             end
         else
-            dbcols = Set(table_columns(b, name))
-            want = Set(vcat([c.name for c in t.columns if c.generated === nothing || c.generated.persisted], t.pk === :composite ? String[] : ["id"]))
-            if setdiff(dbcols, want) != Set{String}() || setdiff(want, dbcols) != Set{String}()
-                log("  Note: $name has columns its model doesn't (or lacks some): not remade; its defaults stay ($(join(stale, ", ")))")
+            remake = sqlite_remake_without_defaults_sql(b, name, stale)
+            if remake === nothing
+                log("  Note: $name's stored definition can't be read to make it again: its defaults stay ($(join(stale, ", ")))")
                 continue
             end
-            append!(stmts, remake_table_sql(b, t, t))
+            append!(stmts, remake)
             log("  Making $name again without the defaults of $(join(stale, ", "))")
         end
     end
     isempty(stmts) && log("No stale column defaults.")
-    dry_run || isempty(stmts) || atomic() do
+    # (SQLite: the foreign keys are off while the tables are made again, as a migration's, #341)
+    dry_run || isempty(stmts) || schema_atomic() do
         foreach(execute, stmts)
+    end
+    stmts
+end
+
+# --- SQLite: a table made again from its stored definition (remove_stale_defaults, #469) ---
+
+"The index of the closing quote of the quoted name or string that starts at `i` (`'`, `\"`, `` ` `` or `[`), or `nothing`."
+function sqlite_quoted_end(s::AbstractString, i::Int)
+    q = s[i] == '[' ? ']' : s[i]
+    j = i
+    while true
+        j = findnext(q, s, nextind(s, j))
+        j === nothing && return nothing
+        # (a doubled quote is one quote character inside it)
+        q != ']' && j < lastindex(s) && s[nextind(s, j)] == q ? (j = nextind(s, j)) : return j
+    end
+end
+
+"""
+    sqlite_table_parts(sql) -> (items, tail) or nothing
+
+A stored `CREATE TABLE` statement's column definitions and table constraints, split at the commas between them, and
+what follows their closing parenthesis (`WITHOUT ROWID`, `STRICT`). Quoted names and strings, and parentheses, are
+skipped over; `nothing` for SQL that has comments, or isn't a table definition.
+"""
+function sqlite_table_parts(sql::AbstractString)
+    items, depth, start, i = String[], 0, 0, firstindex(sql)
+    while i <= lastindex(sql)
+        ch = sql[i]
+        if ch in ('\'', '"', '`', '[')
+            i = sqlite_quoted_end(sql, i)
+            i === nothing && return nothing
+        elseif ch in ('-', '/') && i < lastindex(sql) && sql[nextind(sql, i)] == (ch == '-' ? '-' : '*')
+            return nothing
+        elseif ch == '('
+            depth += 1
+            depth == 1 && start == 0 && (start = nextind(sql, i))
+        elseif ch == ')'
+            depth -= 1
+            depth < 0 && return nothing
+            if depth == 0 && start != 0
+                push!(items, strip(sql[start:prevind(sql, i)]))
+                return items, sql[nextind(sql, i):end]
+            end
+        elseif ch == ',' && depth == 1
+            push!(items, strip(sql[start:prevind(sql, i)]))
+            start = nextind(sql, i)
+        end
+        i = nextind(sql, i)
+    end
+    nothing
+end
+
+"The column an item of a table definition defines (unquoted), or `nothing` for a table constraint."
+function sqlite_item_column(item::AbstractString)
+    isempty(item) && return nothing
+    if item[1] in ('"', '`', '[')
+        j = sqlite_quoted_end(item, 1)
+        j === nothing && return nothing
+        inner = item[nextind(item, 1):prevind(item, j)]
+        return item[1] == '[' ? inner : replace(inner, item[1] ^ 2 => string(item[1]))
+    end
+    m = match(r"^([A-Za-z_][A-Za-z0-9_$]*)", item)
+    m === nothing && return nothing
+    uppercase(m[1]) in ("CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN") ? nothing : String(m[1])
+end
+
+"""
+A column definition without its `DEFAULT` clause (a literal, a signed number, a keyword such as `CURRENT_TIMESTAMP`, or
+an expression in parentheses), or `nothing` when it has none or it can't be found.
+"""
+function sqlite_strip_default(item::AbstractString)
+    word(c) = isletter(c) || isdigit(c) || c == '_' || c == '$'
+    n = lastindex(item)
+    i, depth = firstindex(item), 0
+    while i <= n
+        ch = item[i]
+        if ch in ('\'', '"', '`', '[')
+            i = sqlite_quoted_end(item, i)
+            i === nothing && return nothing
+        elseif ch == '('
+            depth += 1
+        elseif ch == ')'
+            depth -= 1
+        elseif depth == 0 && (i == firstindex(item) || !word(item[prevind(item, i)])) &&
+               startswith(SubString(item, i), r"default(?![A-Za-z0-9_$])"i)
+            j = i + 7                                           # ("DEFAULT" is 7 bytes)
+            while j <= n && isspace(item[j])
+                j = nextind(item, j)
+            end
+            j > n && return nothing
+            e = nothing
+            if item[j] == '('                                   # an expression
+                d, k = 0, j
+                while k <= n
+                    c = item[k]
+                    if c in ('\'', '"', '`', '[')
+                        k = sqlite_quoted_end(item, k)
+                        k === nothing && return nothing
+                    elseif c == '('
+                        d += 1
+                    elseif c == ')'
+                        d -= 1
+                        d == 0 && (e = k; break)
+                    end
+                    k = nextind(item, k)
+                end
+            elseif item[j] == '\''                             # a string
+                e = sqlite_quoted_end(item, j)
+            elseif item[j] in ('x', 'X') && j < n && item[nextind(item, j)] == '\''      # a blob
+                e = sqlite_quoted_end(item, nextind(item, j))
+            else                                                # a (signed) number or a keyword
+                k, prev = j, ' '
+                item[k] in ('+', '-') && (prev = item[k]; k = nextind(item, k))
+                while k <= n && (word(item[k]) || item[k] == '.' || item[k] in ('+', '-') && prev in ('e', 'E'))
+                    prev = item[k]
+                    e = k
+                    k = nextind(item, k)
+                end
+            end
+            e === nothing && return nothing
+            before, after = rstrip(item[firstindex(item):prevind(item, i)]), lstrip(item[nextind(item, e):end])
+            return isempty(after) ? String(before) : before * " " * after
+        end
+        i = nextind(item, i)
+    end
+    nothing
+end
+
+"""
+    sqlite_remake_without_defaults_sql(b, table, columns) -> Vector{String} or nothing
+
+The statements that make a SQLite table again without the DEFAULT of `columns`: its stored definition with those
+DEFAULT clauses taken out, as `new__<table>`; the rows copied (the generated columns are computed again); the old table
+dropped and the new one renamed; its indexes and triggers made again from their stored SQL; and its AUTOINCREMENT
+counter kept. Every other column (those its model doesn't know too), constraint, index and trigger stays as it was.
+`nothing` when the stored definition can't be read that way (a column's DEFAULT isn't found). Run them with the
+foreign keys off (`schema_atomic`), as a migration's table remakes.
+"""
+function sqlite_remake_without_defaults_sql(b::SQLiteBackend, table::AbstractString, columns)
+    rows = execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", Any[table])
+    isempty(rows) && return nothing
+    parts = sqlite_table_parts(string(rows[1][:sql]))
+    parts === nothing && return nothing
+    items, tail = parts
+    want, done = Set{String}(columns), Set{String}()
+    for (k, it) in enumerate(items)
+        c = sqlite_item_column(it)
+        (c === nothing || !(c in want)) && continue
+        stripped = sqlite_strip_default(it)
+        stripped === nothing && return nothing
+        items[k] = stripped
+        push!(done, c)
+    end
+    done == want || return nothing
+    q(s) = quote_name(b, s)
+    tmp = "new__" * table
+    cols = [q(string(r[:name])) for r in execute("PRAGMA table_xinfo($(q(table)))") if r[:hidden] == 0]
+    extra = [string(r[:sql]) for r in execute("SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') " *
+                                              "AND sql IS NOT NULL ORDER BY type = 'trigger', name", Any[table])]
+    seq = table_exists(b, "sqlite_sequence") ? execute("SELECT seq FROM sqlite_sequence WHERE name = ?", Any[table]) : []
+    stmts = ["CREATE TABLE $(q(tmp)) (" * join(items, ", ") * ")" * tail,
+             "INSERT INTO $(q(tmp)) ($(join(cols, ", "))) SELECT $(join(cols, ", ")) FROM $(q(table))",
+             "DROP TABLE $(q(table))",
+             "ALTER TABLE $(q(tmp)) RENAME TO $(q(table))"]
+    append!(stmts, extra)
+    if !isempty(seq)            # (the counter, not the rows' largest id: ids of deleted rows aren't used again)
+        push!(stmts, "DELETE FROM sqlite_sequence WHERE name = $(lit(b, String(table)))",
+              "INSERT INTO sqlite_sequence (name, seq) VALUES ($(lit(b, String(table))), $(Int(seq[1][:seq])))")
     end
     stmts
 end

@@ -856,13 +856,45 @@ end
         foreach(Juango.execute, first(Juango.create_table_sql(b, old)))
         Juango.execute("INSERT INTO q460_stale (qty) VALUES (1)")
         @test haskey(Juango.introspect_column_defaults("q460_stale"), "qty")
+        # (#469: SQLite makes the table again from its stored definition: a column its model doesn't know, an index and
+        # a trigger made by hand, and the AUTOINCREMENT counter stay)
+        if sqlite
+            Juango.execute("ALTER TABLE q460_stale ADD COLUMN legacy TEXT DEFAULT 'it''s, (old)' CHECK (legacy <> 'bad')")
+            Juango.execute("CREATE INDEX q460_stale_legacy ON q460_stale (legacy)")
+            Juango.execute("CREATE TRIGGER q460_stale_trg AFTER INSERT ON q460_stale BEGIN UPDATE q460_stale SET legacy = 'trg' WHERE id = NEW.id; END")
+            Juango.execute("INSERT INTO q460_stale (qty) VALUES (2)")
+            Juango.execute("DELETE FROM q460_stale WHERE qty = 2")
+        end
         stmts = Juango.remove_stale_defaults(; models = [Q460Stale], dry_run = true, verbose = false)
         @test !isempty(stmts) && haskey(Juango.introspect_column_defaults("q460_stale"), "qty")
         @test Juango.remove_stale_defaults(; models = [Q460Stale], verbose = false) == stmts
         d = Juango.introspect_column_defaults("q460_stale")
         @test !haskey(d, "qty") && haskey(d, "name")
         @test only(Juango.execute("SELECT name, qty FROM q460_stale"))[:qty] == 1
+        if sqlite
+            @test d["legacy"] == "'it''s, (old)'"
+            @test only(Juango.execute("SELECT legacy FROM q460_stale"))[:legacy] == "it's, (old)"
+            Juango.execute("INSERT INTO q460_stale (qty) VALUES (3)")
+            r = only(Juango.execute("SELECT id, legacy FROM q460_stale WHERE qty = 3"))
+            @test r[:legacy] == "trg" && r[:id] == 3                # (the trigger; id 2 isn't used again)
+            @test "q460_stale_legacy" in [string(x[:name]) for x in Juango.execute("PRAGMA index_list(q460_stale)")]
+            @test_throws Exception Juango.execute("UPDATE q460_stale SET legacy = 'bad'")
+            @test [x[:integrity_check] for x in Juango.execute("PRAGMA integrity_check")] == ["ok"]
+            Juango.execute("DELETE FROM q460_stale WHERE qty = 3")
+        end
         @test isempty(Juango.remove_stale_defaults(; models = [Q460Stale], verbose = false))
+        # (the stored definition's parts, and a DEFAULT taken out of a column's: any literal, a keyword, an expression)
+        @test Juango.sqlite_table_parts("CREATE TABLE \"t\" (\"a\" INT DEFAULT (1 + 2), \"b,c\" TEXT DEFAULT 'x,)', CHECK (a > 0)) WITHOUT ROWID") ==
+              (["\"a\" INT DEFAULT (1 + 2)", "\"b,c\" TEXT DEFAULT 'x,)'", "CHECK (a > 0)"], " WITHOUT ROWID")
+        @test Juango.sqlite_table_parts("CREATE TABLE t (a INT -- note\n)") === nothing
+        @test Juango.sqlite_item_column("\"we\"\"ird\" TEXT") == "we\"ird" && Juango.sqlite_item_column("[x] INT") == "x"
+        @test Juango.sqlite_item_column("legacy TEXT") == "legacy" && Juango.sqlite_item_column("CONSTRAINT c CHECK (x)") === nothing
+        strip_d = Juango.sqlite_strip_default
+        @test strip_d("\"a\" INTEGER NOT NULL DEFAULT 5 CHECK (\"a\" >= 0)") == "\"a\" INTEGER NOT NULL CHECK (\"a\" >= 0)"
+        @test strip_d("\"a\" REAL DEFAULT -1.5e-3") == "\"a\" REAL" && strip_d("\"a\" TEXT default 'it''s DEFAULT' NOT NULL") == "\"a\" TEXT NOT NULL"
+        @test strip_d("\"a\" BLOB DEFAULT X'00ff'") == "\"a\" BLOB" && strip_d("\"a\" TEXT DEFAULT CURRENT_TIMESTAMP") == "\"a\" TEXT"
+        @test strip_d("\"a\" TEXT DEFAULT (lower('A')) NOT NULL") == "\"a\" TEXT NOT NULL"
+        @test strip_d("\"default_x\" TEXT NOT NULL") === nothing && strip_d("defaulted TEXT") === nothing
         # the command (a dry run: what it would do, over every model's table)
         @test Juango.call_command("remove_stale_defaults", "--dry-run"; stdout = IOBuffer()) === nothing
         # --database (#465): another database's tables, not the current one's
