@@ -152,7 +152,7 @@ function create(m::HistoricalModel; kw...)
     check_historical(m)
     r = HistoricalRow(m, Dict{Symbol,Any}(:id => nothing))
     for c in m.table.columns
-        getfield(r, :data)[Symbol(c.name)] = c.default !== nothing ? c.default :
+        getfield(r, :data)[Symbol(c.name)] = c.default !== nothing ? (is_callable_default(c.default) ? c.default() : c.default) :
                                              c.db_default isa Union{SQLDefault,DefaultExpr} ? nothing : c.db_default
     end
     for (k, v) in kw

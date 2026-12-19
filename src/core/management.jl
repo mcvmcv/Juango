@@ -523,7 +523,12 @@ function cmd_makemigrations(args)
     pos, flags = parse_flags(args)
     apps = !isempty(pos) ? pos : haskey(flags, "app") ? [flags["app"]] :
            unique(vcat(["project"], [a.label for a in installed_apps() if a.path !== nothing]))
-    q = haskey(flags, "noinput") || haskey(flags, "no-input") ? (_ -> false) : Migrations.ask
+    # Django's questioners (#460): interactive on a terminal, else as --noinput (not asking for a one-off default where
+    # nobody can answer, as createsuperuser)
+    io, dry = command_io(), haskey(flags, "dry-run")
+    q = haskey(flags, "noinput") || haskey(flags, "no-input") || !io.isatty ?
+        Migrations.NonInteractiveMigrationQuestioner(; log = msg -> println(io.stdout, msg), dry_run = dry) :
+        Migrations.InteractiveMigrationQuestioner(; input = io.stdin, output = io.stdout, dry_run = dry)
     kw = (name = get(flags, "name", nothing), empty = haskey(flags, "empty"), merge = haskey(flags, "merge"),
           dry_run = haskey(flags, "dry-run"), check = haskey(flags, "check"), update = haskey(flags, "update"), questioner = q)
     paths = length(apps) > 1 ? Migrations.makemigrations_apps(apps; named = !isempty(pos) || haskey(flags, "app"), kw...) :
@@ -1059,6 +1064,13 @@ for (n, h, f) in (
         remove_stale_contenttypes(; include_stale_apps = haskey(f, "include-stale-apps"),
                                   confirm = haskey(f, "noinput") || haskey(f, "no-input") ? (_ -> true) : nothing)
     end),
+    ("remove_stale_defaults", "Drop the column DEFAULTs older Juango versions wrote for a field's default (only db_default is one now, #460): remove_stale_defaults [--dry-run]",
+     function (args)
+        _, f = parse_flags(args)
+        stmts = remove_stale_defaults(; dry_run = haskey(f, "dry-run"))
+        haskey(f, "dry-run") && foreach(x -> println(cmd_stdout(), x, ";"), stmts)
+        nothing
+    end),
     ("clearsessions", "Delete expired sessions", _ -> println("Deleted ", clear_expired_sessions!(), " expired sessions.")),
     ("changepassword", "Change a user's password: changepassword [username] (default: the system user)", cmd_changepassword),
     ("help", "Show this message", cmd_help))
@@ -1098,6 +1110,7 @@ function execute_from_command_line(args = ARGS)
     try
         entry[2](args[2:end])
     catch e
+        e isa Migrations.QuestionerExit && (isinteractive() || exit(e.code); return nothing)    # (Django's sys.exit in makemigrations' questions)
         e isa CommandError || rethrow()
         println(stderr, "CommandError: ", e.msg)          # (as Django's: the message and its exit status, 1 by default)
         isinteractive() || exit(e.returncode)

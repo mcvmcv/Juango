@@ -3,11 +3,19 @@
 jl(x) = repr(x)
 jl(x::AbstractString) = repr(String(x))
 jl(x::Dates.CompoundPeriod) = "Dates.CompoundPeriod(" * join(jl.(x.periods), ", ") * ")"
+jl(x::Juango.ValueRange) = Juango.value_code(x)
+"A column's default in a migration file: a value, or a named callable by its full name (#460)."
+function default_code(d)
+    Juango.is_callable_default(d) || return jl(d)
+    code = Juango.callable_code(d)
+    code === nothing && throw(MigrationError("Cannot serialize the default $d: an anonymous function can't be written into a migration; give the field a named function"))
+    code
+end
 
 function column_code(c::Column)
     kw = String[]
     c.null && push!(kw, "null = true")
-    c.default === nothing || push!(kw, "default = " * jl(c.default))
+    c.default === nothing || push!(kw, "default = " * default_code(c.default))
     c.db_default === nothing || push!(kw, "db_default = " * jl(c.db_default))
     c.unique && push!(kw, "unique = true")
     c.index && push!(kw, "index = true")
@@ -57,9 +65,9 @@ op_code(op::RemoveIndexConcurrently) = "RemoveIndexConcurrently($(jl(op.table)),
 op_code(op::AlterUniqueTogether) = "AlterUniqueTogether($(jl(op.table)), $(jl(op.unique_together)))"
 op_code(op::DeleteModel) = "DeleteModel($(jl(op.table)))"
 op_code(op::RenameModel) = "RenameModel($(jl(op.old)), $(jl(op.new))" * (op.model === nothing ? ")" : "; model = $(jl(op.model)))")
-op_code(op::AddField) = "AddField($(jl(op.table)), $(column_code(op.column)))"
+op_code(op::AddField) = "AddField($(jl(op.table)), $(column_code(op.column))" * (op.preserve_default ? ")" : "; preserve_default = false)")
 op_code(op::RemoveField) = "RemoveField($(jl(op.table)), $(jl(op.name)))"
-op_code(op::AlterField) = "AlterField($(jl(op.table)), $(column_code(op.column)))"
+op_code(op::AlterField) = "AlterField($(jl(op.table)), $(column_code(op.column))" * (op.preserve_default ? ")" : "; preserve_default = false)")
 op_code(op::RenameField) = "RenameField($(jl(op.table)), $(jl(op.old)), $(jl(op.new)))"
 op_code(op::SeparateDatabaseAndState) = "SeparateDatabaseAndState(database_operations = [" *
     join(op_code.(op.database_operations), ", ") * "], state_operations = [" * join(op_code.(op.state_operations), ", ") * "])"
@@ -235,6 +243,10 @@ Write a migration for the changes between `app`'s models and its migrations, and
 the paths written. `check=true` only reports whether a migration is needed (returns the
 would-be paths without writing). `merge=true` writes a merge migration for conflicting
 branches. `empty=true` writes a migration with no operations, for `RunSQL`/`RunJulia`.
+`questioner` answers what can't be told from the models (renames, one-off defaults for a new NOT NULL
+column): a `MigrationQuestioner`, `InteractiveMigrationQuestioner` or `NonInteractiveMigrationQuestioner`,
+or a function answering the rename questions. The default asks on a terminal (`InteractiveMigrationQuestioner`),
+and otherwise answers no and asks for no one-off defaults (`MigrationQuestioner`).
 """
 function makemigrations(; app = "project", name = nothing, empty = false, merge = false, dry_run = false,
                         check = false, update = false, questioner = ask, verbose = true, report_unchanged::Bool = true)
@@ -401,7 +413,7 @@ function reduce_field_ops(ops::Vector{Operation})
             if i !== nothing && untouched_after(i, op.table)
                 prev = out[i]
                 if prev isa AddField                                   # added under the new name
-                    out[i] = AddField(prev.table, Juango.with_column(prev.column; name = op.new)); continue
+                    out[i] = AddField(prev.table, Juango.with_column(prev.column; name = op.new); preserve_default = prev.preserve_default); continue
                 elseif prev isa RenameField                            # renamed in one go (or back)
                     prev.old == op.new ? deleteat!(out, i) : (out[i] = RenameField(op.table, prev.old, op.new)); continue
                 else                                                   # the rename moves before the AlterField
@@ -412,7 +424,7 @@ function reduce_field_ops(ops::Vector{Operation})
                     else
                         insert!(out, i, RenameField(op.table, op.old, op.new))
                     end
-                    push!(out, AlterField(prev.table, Juango.with_column(prev.column; name = op.new))); continue
+                    push!(out, AlterField(prev.table, Juango.with_column(prev.column; name = op.new); preserve_default = prev.preserve_default)); continue
                 end
             end
         elseif op isa RenameModel
@@ -457,7 +469,10 @@ function reduce_field_ops(ops::Vector{Operation})
         if i !== nothing && !any(x -> x isa RenameField && x.table == c[1], out[i+1:end])
             prev = out[i]
             if prev isa AddField && op isa AlterField
-                out[i] = AddField(prev.table, op.column); continue
+                # (Django's AddField.reduce: the altered field; a one-off default the AddField had still fills the rows)
+                out[i] = !prev.preserve_default && op.preserve_default && op.column.default === nothing ?
+                    AddField(prev.table, Juango.with_column(op.column; default = prev.column.default); preserve_default = false) :
+                    AddField(prev.table, op.column; preserve_default = op.preserve_default); continue
             elseif prev isa AddField && op isa RemoveField
                 deleteat!(out, i); continue
             elseif prev isa AlterField && op isa Union{AlterField,RemoveField}

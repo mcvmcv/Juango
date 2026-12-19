@@ -108,8 +108,8 @@ function alter_column_sql(b::MySQLBackend, old::Table, new::Table, name, deferre
     refk = c0.references != c1.references || c0.db_on_delete != c1.db_on_delete || reindex
     stmts = ["ALTER TABLE $t DROP FOREIGN KEY $(quote_name(b, fk))" for fk in foreign_key_names(b, new.name, name) if refk]
     reindex && append!(stmts, drop_index_sql(b, old.name, c0))
-    if c0.null && !c1.null && (bf = backfill_value(c1)) !== nothing
-        push!(stmts, "UPDATE $t SET $(quote_name(b, name)) = $(lit(b, bf)) WHERE $(quote_name(b, name)) IS NULL")
+    if c0.null && !c1.null && (bf = effective_default(c1)) !== nothing         # (no zero values: Django's, #460)
+        push!(stmts, "UPDATE $t SET $(quote_name(b, name)) = $(lit(b, c1, bf)) WHERE $(quote_name(b, name)) IS NULL")
     end
     push!(stmts, "ALTER TABLE $t MODIFY COLUMN " * column_sql(b, c1; inline_fk = false))
     reindex && append!(stmts, index_sql(b, new.name, c1; if_not_exists = false))

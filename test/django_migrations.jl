@@ -262,6 +262,19 @@ function dm_coldefault(t, col)
     end
     d === nothing || d === missing || uppercase(string(d)) == "NULL" ? nothing : string(d)
 end
+# (#460) a named callable default, counting its calls
+const Q460_CALLS = Ref(0)
+q460_next_code() = (Q460_CALLS[] += 1; "code-$(Q460_CALLS[])")
+"A questioner that records what it was asked and answers `answer` (Django's mock.patch of the ask_* methods)."
+struct Q460Questioner <: DM.AbstractMigrationQuestioner
+    asked::Vector{Tuple{Symbol,String,String}}
+    answer::Any
+end
+Q460Questioner(answer = nothing) = Q460Questioner(Tuple{Symbol,String,String}[], answer)
+for f in (:ask_not_null_addition, :ask_not_null_alteration, :ask_auto_now_add_addition, :ask_unique_callable_default_addition)
+    @eval DM.$f(q::Q460Questioner, field, model) = (push!(q.asked, ($(QuoteNode(f)), String(field), String(model))); q.answer)
+end
+DM.ask_rename(::Q460Questioner, question) = false
 "Django's set_up_test_model: a pony table (pink, weight) and, with `rider`, a rider table pointing at it."
 dm_pony_ops(p; rider = false, columns = [dmcol("pink"; default = 3), dmcol("weight", :float)], kw...) =
     DM.Operation[DM.CreateModel("$(p)_pony"; columns = columns, kw...);
@@ -911,6 +924,76 @@ end
                       ("2_squashed_4", 4)]
         @test DM.parse_number(name) == n
     end
+    # (#460) the questioner's cases, with a questioner that records what it was asked (Django's mock.patch of
+    # MigrationQuestioner's ask_* methods)
+    qch(from, to, q) = dmcode(DM.diff_states(from, to, "testapp"; questioner = q))
+    # test_add_non_blank_textfield_and_charfield: a new NOT NULL column without a default asks for a one-off default
+    q = Q460Questioner()
+    @test qch(dmst(author()), dmst(author(aname, Juango.Column("bio", :string))), q) ==
+          dmcode([DM.AddField("author", aname), DM.AddField("author", Juango.Column("bio", :string))])
+    @test q.asked == [(:ask_not_null_addition, "name", "author"), (:ask_not_null_addition, "bio", "author")]
+    q = Q460Questioner("Ada")
+    @test qch(dmst(author()), dmst(author(aname)), q) ==
+          dmcode([DM.AddField("author", Juango.Column("name", :string; max_length = 200, default = "Ada"); preserve_default = false)])
+    # test_add_field_with_default, a nullable column, a db_default: nothing asked
+    q = Q460Questioner()
+    qch(dmst(author()), dmst(author(Juango.Column("name", :string; max_length = 200, default = "Ada"), dmcol("age"; null = true),
+                                    dmcol("rank"; db_default = 1))), q)
+    @test isempty(q.asked)
+    # test_alter_field_to_not_null_without_default (the questioner gives none: the column as it is)
+    q = Q460Questioner()
+    @test qch(dmst(author(Juango.Column("name", :string; max_length = 200, null = true))), dmst(author(aname)), q) ==
+          dmcode([DM.AlterField("author", aname)])
+    @test q.asked == [(:ask_not_null_alteration, "name", "author")]
+    # test_alter_field_to_not_null_oneoff_default
+    q = Q460Questioner("Some Name")
+    @test qch(dmst(author(Juango.Column("name", :string; max_length = 200, null = true))), dmst(author(aname)), q) ==
+          dmcode([DM.AlterField("author", Juango.Column("name", :string; max_length = 200, default = "Some Name"); preserve_default = false)])
+    # test_alter_field_to_not_null_with_default: not asked
+    q = Q460Questioner()
+    qch(dmst(author(Juango.Column("name", :string; max_length = 200, null = true))),
+        dmst(author(Juango.Column("name", :string; max_length = 200, default = "Ada Lovelace"))), q)
+    @test isempty(q.asked)
+    # a unique column with a callable default (Django's ask_unique_callable_default_addition)
+    q = Q460Questioner()
+    isbn = Juango.Column("isbn", :string; max_length = 20, unique = true, default = q460_next_code)
+    @test qch(dmst(author()), dmst(author(isbn)), q) == dmcode([DM.AddField("author", isbn)])
+    @test q.asked == [(:ask_unique_callable_default_addition, "isbn", "author")]
+    # a callable default is in the state: changing it is an AlterField, keeping it is nothing
+    @test isempty(dmchanges(dmst(author(isbn)), dmst(author(isbn))))
+    @test dmchanges(dmst(author(isbn)), dmst(author(Juango.with_column(isbn; default = Juango.timezone_now)))) ==
+          dmcode([DM.AlterField("author", Juango.with_column(isbn; default = Juango.timezone_now))])
+    # a plain function questioner answers the renames only, and asks for no one-off default (MigrationQuestioner)
+    @test dmchanges(dmst(author()), dmst(author(aname))) == dmcode([DM.AddField("author", aname)])
+    # with the models' fields: test_add_blank_textfield_and_charfield, test_add_date_fields_with_auto_now_not_asking_for_default,
+    # test_add_date_fields_with_auto_now_add_asking_for_default, _not_asking_for_null_addition
+    try
+        @eval @model struct Q460Entry
+            title = CharField(max_length = 10)
+            bio = TextField(blank = true)
+            born = DateField(auto_now = true)
+            created = DateTimeField(auto_now_add = true)
+            seen = DateTimeField(auto_now_add = true, null = true)
+            code = CharField(max_length = 10, default = () -> "x")
+            Meta(table = "q460_entry", app_label = "q460app")
+        end
+        to = Juango.models_state([Q460Entry])
+        from = Juango.copy_state(to)
+        from["q460_entry"].columns = filter(c -> c.name == "title", from["q460_entry"].columns)
+        q = Q460Questioner()
+        ops = DM.diff_states(from, to, "q460app"; questioner = q)
+        @test q.asked == [(:ask_auto_now_add_addition, "created", "q460entry")]
+        byname = Dict(op.column.name => op for op in ops)
+        @test byname["bio"].preserve_default && byname["bio"].column.default === nothing
+        @test !byname["born"].preserve_default && byname["born"].column.default === Juango.auto_now_date
+        @test !byname["seen"].preserve_default && byname["seen"].column.default === Juango.timezone_now
+        @test byname["created"].preserve_default && byname["created"].column.default === nothing
+        # (an anonymous function default stays out of the state; called once for a one-off default)
+        @test !byname["code"].preserve_default && byname["code"].column.default == "x"
+        @test Juango.getcolumn(to["q460_entry"], "code").default === nothing
+    finally
+        Juango.unregister_model!(Q460Entry)
+    end
     # not translated: the swappable, proxy, unmanaged, managers, options, order_with_respect_to,
     # many-to-many and through-model tests (Juango's migrations have none of these: a join table is a
     # table); the deconstruct tests (columns are plain values); the db_column and to_field rename
@@ -1046,6 +1129,22 @@ dm_default_back(v; kind = :string) = only(dm_roundtrip(DM.AddField("t", Juango.C
     @test dm_default_back(u; kind = :uuid) == u
     # test_serialize_bytes (binary data)
     @test dm_default_back(UInt8[0x00, 0xff, 0x41]; kind = :binary) == UInt8[0x00, 0xff, 0x41]
+    # test_serialize_functions (#460): a callable default is written by its full name and read back as itself; a
+    # lambda can't be written ("Cannot serialize function: lambda")
+    @test dm_default_back(Juango.timezone_now; kind = :datetime) === Juango.timezone_now
+    @test dm_default_back(Juango.UUIDs.uuid4; kind = :uuid) === Juango.UUIDs.uuid4
+    @test dm_default_back(Dates.today; kind = :date) === Dates.today
+    @test dm_default_back(q460_next_code) === q460_next_code
+    @test occursin("default = callable_ref(\"Main.q460_next_code\")", DM.column_code(Juango.Column("c", :string; default = q460_next_code)))
+    @test occursin("default = Juango.UUIDs.uuid4", DM.column_code(Juango.Column("c", :uuid; default = Juango.UUIDs.uuid4)))
+    @test_throws "Cannot serialize" DM.column_code(Juango.Column("c", :int; default = () -> 42))
+    @test Juango.callable_code(() -> 42) === nothing && Juango.callable_code(x -> x + 1) === nothing
+    @test_throws ArgumentError Juango.callable_ref("Main.q460_no_such_function")
+    # test_serialize_type, test_serialize_builtin_types (types as callables: dict, list)
+    @test dm_default_back(Dict; kind = :json) === Dict && dm_default_back(Vector{String}; kind = :array) === Vector{String}
+    # (JSON, range and UUID values, #460)
+    @test dm_default_back(Juango.ValueRange(1, 5); kind = :intrange) == Juango.ValueRange(1, 5)
+    @test dm_default_back(Dict{String,Any}("a" => Any[1, 2]); kind = :json) == Dict{String,Any}("a" => Any[1, 2])
     # (#455) a db_default is written as one, beside a default; an SQL or expression default (migration files written
     # before #455, when a db_default was written as the column's default) is read as the db_default
     dm455back(c) = only(dm_roundtrip(DM.AddField("t", c)).operations).column
@@ -1147,6 +1246,176 @@ end
             t in dm_tables() && Juango.execute("DROP TABLE $(Juango.quote_name(Juango.backend(), t))")
         end
         Juango.execute("DELETE FROM juango_migrations WHERE app = 'dmcmd'")
+        configure!(MIGRATION_MODULES = old)
+    end
+end
+
+# --- test_questioner, and makemigrations' questions (test_commands' MakeMigrationsTests, #460) ----------------
+
+@testset "django migrations: test_questioner" begin
+    # QuestionerTests.test_ask_not_null_alteration
+    @test DM.ask_not_null_alteration(DM.MigrationQuestioner(), "field_name", "model_name") === nothing
+    iq(answers...) = (out = IOBuffer(); (DM.InteractiveMigrationQuestioner(; input = IOBuffer(join(answers, "\n") * "\n"), output = out), out))
+    # test_ask_not_null_alteration_not_provided ("2": ignore for now)
+    q, out = iq("2"); @test DM.ask_not_null_alteration(q, "field_name", "model_name") === nothing
+    # QuestionerHelperMethodsTests: test_questioner_default_timedelta, test_questioner_default_no_user_entry
+    q, out = iq("Dates.Day(1)"); @test DM.ask_default(q) == Dates.Day(1)
+    q, out = iq(""); @test DM.ask_default(q; default = "Dates.Day(1)") == Dates.Day(1)
+    # test_questioner_no_default_no_user_entry
+    q, out = iq("", "exit"); @test_throws DM.QuestionerExit DM.ask_default(q)
+    @test occursin("Please enter some code, or 'exit' (without quotes) to exit.", String(take!(out)))
+    # test_questioner_no_default_syntax_error, _name_error, _attribute_error (Julia's: ParseError, UndefVarError)
+    q, out = iq("bad code", "exit"); @test_throws DM.QuestionerExit DM.ask_default(q)
+    @test occursin("ParseError", String(take!(out)))
+    q, out = iq("datetim", "exit"); @test_throws DM.QuestionerExit DM.ask_default(q)
+    o = String(take!(out)); @test occursin("UndefVarError", o) && occursin("datetim", o)
+    q, out = iq("Dates.dat", "exit"); @test_throws DM.QuestionerExit DM.ask_default(q)
+    o = String(take!(out)); @test occursin("UndefVarError", o) && occursin("dat", o)
+    # test_questioner_no_default_keyboard_interrupt (here: the answers run out)
+    out = IOBuffer(); q = DM.InteractiveMigrationQuestioner(; input = IOBuffer(""), output = out)
+    @test_throws DM.QuestionerExit DM.ask_default(q)
+    @test occursin("Cancelled.\n", String(take!(out)))
+    # test_questioner_no_default_no_user_entry_boolean, test_questioner_default_no_user_entry_boolean
+    q, out = iq("", "n"); @test DM.boolean_input(q, "Proceed?") === false
+    q, out = iq(""); @test DM.boolean_input(q, "Proceed?", true) === true
+    # test_questioner_bad_user_choice
+    q, out = iq("10", "garbage", "1"); @test DM.choice_input(q, "Make a choice:", ["a", "b", "c"]) == 1
+    @test occursin("Make a choice:\n 1) a\n 2) b\n 3) c\n", String(take!(out)))
+    # (a callable one-off default must be one a migration can name: an anonymous function is asked again)
+    q, out = iq("() -> 1", "Juango.timezone_now"); @test DM.ask_default(q) === Juango.timezone_now
+    @test occursin("anonymous function", String(take!(out)))
+    # (dry run: nothing asked)
+    q = DM.InteractiveMigrationQuestioner(; input = IOBuffer(""), output = IOBuffer(), dry_run = true)
+    @test DM.ask_not_null_addition(q, "f", "m") === nothing && DM.ask_auto_now_add_addition(q, "f", "m") === nothing
+    # NonInteractiveMigrationQuestioner
+    logs = String[]; nq = DM.NonInteractiveMigrationQuestioner(; log = m -> push!(logs, m))
+    @test_throws DM.QuestionerExit DM.ask_not_null_addition(nq, "silly_int", "sillymodel")
+    @test DM.ask_not_null_alteration(nq, "slug", "author") === nothing
+    @test_throws DM.QuestionerExit DM.ask_auto_now_add_addition(nq, "creation_date", "entry")
+    @test DM.ask_unique_callable_default_addition(nq, "isbn", "book") === nothing && !DM.ask_rename(nq, "renamed?")
+    @test logs == ["Field 'silly_int' on model 'sillymodel' not migrated: it is impossible to add a non-nullable field without specifying a default.",
+                   "Field 'slug' on model 'author' given a default of NOT PROVIDED and must be corrected.",
+                   "Field 'creation_date' on model 'entry' not migrated: it is impossible to add a field with 'auto_now_add=True' without specifying a default."]
+    empty!(logs)         # (verbosity 0: quiet)
+    @test_throws DM.QuestionerExit DM.ask_not_null_addition(DM.NonInteractiveMigrationQuestioner(; verbosity = 0, log = m -> push!(logs, m)), "a", "b")
+    @test isempty(logs)
+end
+
+@testset "django migrations: test_commands (makemigrations' questions)" begin
+    dir = mktempdir()
+    old = Juango.settings.MIGRATION_MODULES
+    configure!(MIGRATION_MODULES = merge(old, Dict("q460" => dir)))
+    wm(name, code) = write(joinpath(dir, name * ".jl"), "using Juango.Migrations\n" * code)
+    wm("0001_initial", """Migration(initial = true, operations = [CreateModel("q460_author"; model = "Q460Author", columns = [Column("name", :string; max_length = 255)])])""")
+    # makemigrations q460 from the command line: (its result or the QuestionerExit, what it printed)
+    function mm(args...; stdin = "")
+        out = IOBuffer()
+        r = try
+            redirect_stdout(devnull) do
+                Juango.call_command("makemigrations", "q460", args...; stdin = stdin, stdout = out)
+            end
+        catch e
+            e isa DM.QuestionerExit || rethrow()
+            e
+        end
+        r, String(take!(out))
+    end
+    newfiles() = filter(f -> !(f in ("0001_initial.jl", "0002_slug.jl")), readdir(dir))
+    clean!() = foreach(f -> rm(joinpath(dir, f)), newfiles())
+    model!(T) = (foreach(Juango.unregister_model!, filter(M -> Juango.modelmeta(M).app == "q460", Juango.all_models())); Core.eval(Main, T))
+    exits(r, code) = r isa DM.QuestionerExit && r.code == code
+    addition = "It is impossible to add a non-nullable field 'silly_int' to q460author without specifying a default. This is because the " *
+               "database needs something to populate existing rows.\nPlease select a fix:\n 1) Provide a one-off default now (will be set on " *
+               "all existing rows with a null value for this column)\n 2) Quit and manually define a default value in the model."
+    try
+        model!(:(@model struct Q460A1
+            name = CharField(max_length = 255)
+            silly_int = IntegerField()
+            Meta(table = "q460_author", name = "Q460Author", app_label = "q460")
+        end))
+        # test_makemigrations_non_interactive_not_null_addition
+        r, out = mm("--noinput")
+        @test exits(r, 3) && isempty(newfiles())
+        @test occursin("Field 'silly_int' on model 'q460author' not migrated: it is impossible to add a non-nullable field without specifying a default.", out)
+        # test_makemigrations_interactive_not_null_addition: 2, quit; 1, a one-off default
+        r, out = mm(; stdin = "2\n")
+        @test exits(r, 3) && occursin(addition, out) && isempty(newfiles())
+        r, out = mm(; stdin = "1\n7\n")
+        @test occursin(addition, out) && occursin("Please enter the default value as valid Julia.", out)
+        @test occursin("Dates, Juango and UUID are available, so it is possible to provide e.g. Juango.timezone_now as a value.", out)
+        @test occursin("Type 'exit' to exit this prompt", out)
+        @test occursin("AddField(\"q460_author\", Column(\"silly_int\", :int; default = 7); preserve_default = false)", read(only(r), String))
+        clean!()
+        # (--dry-run asks nothing)
+        r, out = mm("--dry-run"; stdin = "")
+        @test !isempty(r) && !occursin("It is impossible", out) && isempty(newfiles())
+
+        # test_makemigrations_non_interactive_not_null_alteration, test_makemigrations_interactive_not_null_alteration
+        wm("0002_slug", """Migration(dependencies = [("q460", "0001_initial")], operations = [
+            AddField("q460_author", Column("silly_int", :int; null = true)), AddField("q460_author", Column("slug", :string; null = true, max_length = 50))])""")
+        model!(:(@model struct Q460A2
+            name = CharField(max_length = 255)
+            silly_int = IntegerField(null = true)
+            slug = CharField(max_length = 50)
+            Meta(table = "q460_author", name = "Q460Author", app_label = "q460")
+        end))
+        r, out = mm("--noinput")
+        @test occursin("Field 'slug' on model 'q460author' given a default of NOT PROVIDED and must be corrected.", out)
+        @test occursin("AlterField(\"q460_author\", Column(\"slug\", :string; max_length = 50))", read(only(r), String))
+        clean!()
+        alteration = "It is impossible to change a nullable field 'slug' on q460author to non-nullable without providing a default. This is " *
+                     "because the database needs something to populate existing rows.\nPlease select a fix:\n 1) Provide a one-off default now " *
+                     "(will be set on all existing rows with a null value for this column)\n 2) Ignore for now. Existing rows that contain NULL " *
+                     "values will have to be handled manually, for example with a RunJulia or RunSQL operation.\n 3) Quit and manually define a " *
+                     "default value in the model."
+        r, out = mm(; stdin = "3\n")
+        @test exits(r, 3) && occursin(alteration, out) && isempty(newfiles())
+        r, out = mm(; stdin = "2\n")
+        @test occursin(alteration, out) && occursin("AlterField(\"q460_author\", Column(\"slug\", :string; max_length = 50))", read(only(r), String))
+        clean!()
+        r, out = mm(; stdin = "1\n\"none\"\n")
+        @test occursin("AlterField(\"q460_author\", Column(\"slug\", :string; default = \"none\", max_length = 50); preserve_default = false)",
+                       read(only(r), String))
+        clean!()
+
+        # test_makemigrations_non_interactive_auto_now_add_addition, test_makemigrations_interactive_auto_now_add_addition
+        model!(:(@model struct Q460A3
+            name = CharField(max_length = 255)
+            silly_int = IntegerField(null = true)
+            slug = CharField(max_length = 50, null = true)
+            created = DateTimeField(auto_now_add = true)
+            Meta(table = "q460_author", name = "Q460Author", app_label = "q460")
+        end))
+        r, out = mm("--noinput")
+        @test exits(r, 3) && isempty(newfiles())
+        @test occursin("Field 'created' on model 'q460author' not migrated: it is impossible to add a field with 'auto_now_add=True' without specifying a default.", out)
+        r, out = mm(; stdin = "1\n\n")
+        @test occursin("It is impossible to add the field 'created' with 'auto_now_add=True' to q460author without providing a default. This is " *
+                       "because the database needs something to populate existing rows.\n\n 1) Provide a one-off default now which will be set on " *
+                       "all existing rows\n 2) Quit and manually define a default value in the model.", out)
+        @test occursin("[default: Juango.timezone_now] >>> ", out)
+        @test occursin("AddField(\"q460_author\", Column(\"created\", :datetime; default = Juango.timezone_now); preserve_default = false)", read(only(r), String))
+        clean!()
+
+        # test_makemigrations_interactive_unique_callable_default_addition, test_makemigrations_non_interactive_unique_callable_default_addition
+        model!(:(@model struct Q460A4
+            name = CharField(max_length = 255)
+            silly_int = IntegerField(null = true)
+            slug = CharField(max_length = 50, null = true)
+            isbn = CharField(max_length = 20, unique = true, default = q460_next_code)
+            Meta(table = "q460_author", name = "Q460Author", app_label = "q460")
+        end))
+        unique_msg = "Callable default on unique field q460author.isbn will not generate unique values upon migrating.\nPlease choose how to proceed:\n"
+        r, out = mm(; stdin = "2\n")
+        @test exits(r, 3) && occursin(unique_msg, out) && isempty(newfiles())
+        r, out = mm(; stdin = "1\n")
+        @test occursin(unique_msg, out) && occursin("default = callable_ref(\"Main.q460_next_code\")", read(only(r), String))
+        clean!()
+        r, out = mm("--noinput")
+        @test !occursin(unique_msg, out) && length(r) == 1
+        clean!()
+    finally
+        foreach(Juango.unregister_model!, filter(M -> Juango.modelmeta(M).app == "q460", Juango.all_models()))
         configure!(MIGRATION_MODULES = old)
     end
 end
@@ -1408,6 +1677,48 @@ end
         @test !haskey(dm_cols("sc_dflt"), "surname")
     finally
         drop("sc_dflt")
+    end
+    # (#460) callable, JSON, array, range and UUID defaults fill the rows there; NULL -> NOT NULL without a default
+    st = dm_run!(S, DM.CreateModel("sc_cdflt"; columns = [dmstr("name"), dmcol("height"; null = true)]))
+    try
+        dm_insert("sc_cdflt", :name => "A"); dm_insert("sc_cdflt", :name => "B")
+        # test_add_field_temp_default, with a callable default: called once for the rows there (Django's effective_default)
+        Q460_CALLS[] = 0
+        st = dm_run!(st, DM.AddField("sc_cdflt", Juango.Column("code", :string; max_length = 20, default = q460_next_code)))
+        @test Q460_CALLS[] == 1 && Set(r[:code] for r in rows("SELECT code FROM sc_cdflt")) == Set(["code-1"])
+        @test dm_coldefault("sc_cdflt", "code") === nothing
+        # test_add_textfield_unhashable_default: a JSON default (a Dict), and a UUID default (uuid4: one value for the rows)
+        st = dm_run!(st, DM.AddField("sc_cdflt", dmcol("info", :json; default = Dict("a" => 1))))
+        @test all(r -> Juango.JSON.parse(string(r[:info])) == Dict("a" => 1), rows("SELECT info FROM sc_cdflt"))
+        @test dm_coldefault("sc_cdflt", "info") === nothing
+        st = dm_run!(st, DM.AddField("sc_cdflt", dmcol("token", :uuid; default = Juango.UUIDs.uuid4)))
+        toks = Set(string(r[:token]) for r in rows("SELECT token FROM sc_cdflt"))
+        @test length(toks) == 1 && only(toks) != ""
+        st = dm_run!(st, DM.AddField("sc_cdflt", dmcol("tags", :array; of = :int, default = Any[1, 2])),
+                     DM.AddField("sc_cdflt", dmcol("span", :intrange; default = Juango.ValueRange(1, 5))))
+        @test all(r -> r[:tags] !== nothing && r[:tags] !== missing && r[:span] !== nothing && r[:span] !== missing, rows("SELECT tags, span FROM sc_cdflt"))
+        # (a db_default of such a column is the column's DEFAULT, as Django's)
+        st = dm_run!(st, DM.AddField("sc_cdflt", dmcol("meta", :json; db_default = Dict("k" => "v"))))
+        @test dm_coldefault("sc_cdflt", "meta") !== nothing
+        @test all(r -> Juango.JSON.parse(string(r[:meta])) == Dict("k" => "v"), rows("SELECT meta FROM sc_cdflt"))
+        # test_alter_null_to_not_null without a default: the NULLs aren't filled with zero values, the database refuses
+        @test dm_fails(() -> dm_run!(st, DM.AlterField("sc_cdflt", dmcol("height"))))
+        @test dm_cols("sc_cdflt")["height"].null
+        # ... with a one-off default (makemigrations asked for it: preserve_default = false), the NULLs take it and
+        # the state keeps the column without it
+        op = DM.AlterField("sc_cdflt", dmcol("height"; default = 42); preserve_default = false)
+        st = dm_run!(st, op)
+        @test Set(r[:height] for r in rows("SELECT height FROM sc_cdflt")) == Set([42]) && !dm_cols("sc_cdflt")["height"].null
+        @test Juango.getcolumn(st["sc_cdflt"], "height").default === nothing
+        # test_add_field_preserve_default (test_operations): the one-off default fills the rows; the state hasn't it
+        op = DM.AddField("sc_cdflt", dmcol("weight", :float; null = true, default = 4.0); preserve_default = false)
+        st = dm_run!(st, op)
+        @test Juango.getcolumn(st["sc_cdflt"], "weight").default === nothing
+        @test Set(r[:weight] for r in rows("SELECT weight FROM sc_cdflt")) == Set([4.0])
+        @test DM.op_code(op) == "AddField(\"sc_cdflt\", Column(\"weight\", :float; null = true, default = 4.0); preserve_default = false)"
+        @test DM.op_code(only(dm_roundtrip(op).operations)) == DM.op_code(op)
+    finally
+        drop("sc_cdflt")
     end
     # not translated: the m2m tests (join tables are tables, covered above); proxy, o2o-to-autofield,
     # db_on_delete and ForeignObject tests; the array, JSON, collation and generated-field tests (in

@@ -801,6 +801,55 @@ end
     end
 end
 
+@testset "#460: sync_models! drops the temporary default; remove_stale_defaults" begin
+    quiet(f) = redirect_stdout(f, devnull)
+    b = Juango.backend()
+    drop(t) = Juango.table_exists(b, t) && Juango.execute("DROP TABLE $(Juango.quote_name(b, t))")
+    try
+        # an app without migrations: a column added to a table with rows fills them through a temporary default,
+        # which goes again (as a migration's AddField; SQLite can't drop it without making the table again)
+        @eval @model struct Q460Synced
+            name = CharField(max_length = 20)
+            Meta(table = "q460_synced", app_label = "q460sync")
+        end
+        quiet(() -> Juango.sync_models!([Q460Synced]))
+        Juango.execute("INSERT INTO q460_synced (name) VALUES ('a')")
+        Juango.unregister_model!(Q460Synced)
+        @eval @model struct Q460Synced2
+            name = CharField(max_length = 20)
+            qty = IntegerField(default = 3)
+            Meta(table = "q460_synced", name = "Q460Synced", app_label = "q460sync")
+        end
+        quiet(() -> Juango.sync_models!([Q460Synced2]))
+        @test only(Juango.execute("SELECT qty FROM q460_synced"))[:qty] == 3
+        @test haskey(Juango.introspect_column_defaults("q460_synced"), "qty") == !Juango.can_alter_table(b)
+        # remove_stale_defaults: a DEFAULT older Juango wrote for a field's default goes; a db_default stays
+        drop("q460_synced")
+        @eval @model struct Q460Stale
+            name = CharField(max_length = 20, db_default = "anon")
+            qty = IntegerField(default = 5)
+            Meta(table = "q460_stale", app_label = "q460sync")
+        end
+        t = Juango.table_state(Q460Stale)
+        old = copy(t); old.columns = [c.name == "qty" ? Juango.with_column(c; default = nothing, db_default = 5) : c for c in t.columns]
+        foreach(Juango.execute, first(Juango.create_table_sql(b, old)))
+        Juango.execute("INSERT INTO q460_stale (qty) VALUES (1)")
+        @test haskey(Juango.introspect_column_defaults("q460_stale"), "qty")
+        stmts = Juango.remove_stale_defaults(; models = [Q460Stale], dry_run = true, verbose = false)
+        @test !isempty(stmts) && haskey(Juango.introspect_column_defaults("q460_stale"), "qty")
+        @test Juango.remove_stale_defaults(; models = [Q460Stale], verbose = false) == stmts
+        d = Juango.introspect_column_defaults("q460_stale")
+        @test !haskey(d, "qty") && haskey(d, "name")
+        @test only(Juango.execute("SELECT name, qty FROM q460_stale"))[:qty] == 1
+        @test isempty(Juango.remove_stale_defaults(; models = [Q460Stale], verbose = false))
+        # the command (a dry run: what it would do, over every model's table)
+        @test Juango.call_command("remove_stale_defaults", "--dry-run"; stdout = IOBuffer()) === nothing
+    finally
+        foreach(Juango.unregister_model!, filter(T -> Juango.modelmeta(T).app == "q460sync", Juango.all_models()))
+        drop("q460_synced"); drop("q460_stale")
+    end
+end
+
 @testset "decimal columns in migrations" begin
     dir = mktempdir()
     configure!(MIGRATION_MODULES = Dict("migdec" => dir))

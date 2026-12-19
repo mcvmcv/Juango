@@ -23,14 +23,15 @@ using ..Juango: take_string!, Column, Table, Index, ConstraintSpec, Q, F, Value,
     backend, execute, atomic, settings, table_exists, table_columns, models_state, sync_models!, modelmeta,
     all_models, create_table_sql, drop_table_sql, rename_table_sql, add_column_sql, drop_column_sql,
     rename_column_sql, alter_column_sql, backfill_value, quote_name, VERSION_STRING, Decimal, @dec_str,
-    OpClass, Asc, Desc, Lower, Upper, Cast, Collate, SearchVector, ValueRange
+    OpClass, Asc, Desc, Lower, Upper, Cast, Collate, SearchVector, ValueRange, callable_ref, effective_default
 
 export Migration, CreateModel, DeleteModel, RenameModel, AddField, RemoveField, AlterField, RenameField,
        AlterUniqueTogether, AlterPrimaryKey, AddIndex, RemoveIndex, RenameIndex, AddIndexConcurrently, RemoveIndexConcurrently, AddConstraint, RemoveConstraint, RunSQL, RunJulia, SeparateDatabaseAndState, Column, Index,
        AlterModelTableComment, CreateExtension, HStoreExtension, TrigramExtension, UnaccentExtension, BtreeGistExtension, BtreeGinExtension, CITextExtension, BloomExtension, CryptoExtension,
        CreateCollation, RemoveCollation, AddConstraintNotValid, ValidateConstraint, formatted_description,
        ConstraintSpec, Q, F, Value, CombinedExpression, Func, get_model, objects, save!, create, update!,
-       Decimal, @dec_str, OpClass, Asc, Desc, Lower, Upper, Cast, Collate, SearchVector, ValueRange
+       Decimal, @dec_str, OpClass, Asc, Desc, Lower, Upper, Cast, Collate, SearchVector, ValueRange, callable_ref,
+       MigrationQuestioner, InteractiveMigrationQuestioner, NonInteractiveMigrationQuestioner
 
 include("operations.jl")
 include("loader.jl")

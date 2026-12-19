@@ -146,12 +146,18 @@ struct RenameModel <: Operation
 end
 RenameModel(old, new; model = nothing) = RenameModel(string(old), string(new), model === nothing ? nothing : string(model))
 
-"Add a column."
+"""
+    AddField(table, column; preserve_default = true)
+
+Add a column. With `preserve_default = false` the column's `default` is a one-off (makemigrations asked for it,
+or the field's `auto_now`): it fills the rows there, and the state keeps the column without it (Django's).
+"""
 struct AddField <: Operation
     table::String
     column::Column
+    preserve_default::Bool
 end
-AddField(table, c::Column) = AddField(string(table), c)
+AddField(table, c::Column; preserve_default::Bool = true) = AddField(string(table), c, preserve_default)
 
 "Drop a column."
 struct RemoveField <: Operation
@@ -159,12 +165,28 @@ struct RemoveField <: Operation
     name::String
 end
 
-"Change a column's definition (type, NULL, default, unique, index, foreign key)."
+"""
+    AlterField(table, column; preserve_default = true)
+
+Change a column's definition (type, NULL, default, unique, index, foreign key). With `preserve_default = false`
+the column's `default` is a one-off for the NULLs of a column made NOT NULL, and the state keeps the column
+without it (Django's).
+"""
 struct AlterField <: Operation
     table::String
     column::Column
+    preserve_default::Bool
 end
-AlterField(table, c::Column) = AlterField(string(table), c)
+AlterField(table, c::Column; preserve_default::Bool = true) = AlterField(string(table), c, preserve_default)
+"The column an AddField or AlterField leaves in the state: without its one-off default."
+state_column(op::Union{AddField,AlterField}) = op.preserve_default ? op.column : with_column(op.column; default = nothing)
+"The table as the operation's SQL sees it: with the operation's own column (and its one-off default)."
+function with_op_column(t::Table, op::Union{AddField,AlterField})
+    op.preserve_default && return t
+    t2 = copy(t)
+    t2.columns = [c.name == op.column.name ? op.column : c for c in t2.columns]
+    t2
+end
 
 "Rename a column."
 struct RenameField <: Operation
@@ -492,7 +514,7 @@ end
 function state_forwards!(op::AddField, st, app)
     t = table!(st, op.table)
     hascolumn(t, op.column.name) && throw(MigrationError("column $(op.table).$(op.column.name) already exists"))
-    push!(t.columns, op.column)
+    push!(t.columns, state_column(op))
     st
 end
 function state_forwards!(op::RemoveField, st, app)
@@ -504,7 +526,7 @@ end
 function state_forwards!(op::AlterField, st, app)
     t = table!(st, op.table)
     getcolumn(t, op.column.name)
-    t.columns = [c.name == op.column.name ? op.column : c for c in t.columns]
+    t.columns = [c.name == op.column.name ? state_column(op) : c for c in t.columns]
     st
 end
 function state_forwards!(op::RenameField, st, app)
@@ -581,7 +603,7 @@ backwards(op::AddField, b, from, to, deferred) = drop_column_sql(b, to[op.table]
 forwards(op::RemoveField, b, from, to, deferred) = drop_column_sql(b, from[op.table], to[op.table], op.name)
 backwards(op::RemoveField, b, from, to, deferred) = add_column_sql(b, from[op.table], getcolumn(from[op.table], op.name), deferred)
 
-forwards(op::AlterField, b, from, to, deferred) = alter_column_sql(b, from[op.table], to[op.table], op.column.name, deferred)
+forwards(op::AlterField, b, from, to, deferred) = alter_column_sql(b, from[op.table], with_op_column(to[op.table], op), op.column.name, deferred)
 backwards(op::AlterField, b, from, to, deferred) = alter_column_sql(b, to[op.table], from[op.table], op.column.name, deferred)
 
 forwards(op::RenameField, b, from, to, deferred) = rename_column_sql(b, from[op.table], to[op.table], op.old, op.new)

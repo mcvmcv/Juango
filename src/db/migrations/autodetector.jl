@@ -7,12 +7,255 @@ function ask(question)
     lowercase(strip(readline())) in ("y", "yes")
 end
 
+# --- questioners (Django's django.db.migrations.questioner, #460) ---------------------------------------
+
+"""
+Thrown where Django's questioner calls `sys.exit(code)` (the user quit, or a non-interactive makemigrations can't
+go on); the command line exits with `code`.
+"""
+struct QuestionerExit <: Exception
+    code::Int
+end
+Base.showerror(io::IO, e::QuestionerExit) = print(io, "QuestionerExit: makemigrations stopped (exit status $(e.code))")
+
+"The questioners' supertype: `MigrationQuestioner`, `InteractiveMigrationQuestioner`, `NonInteractiveMigrationQuestioner`."
+abstract type AbstractMigrationQuestioner end
+"""
+    MigrationQuestioner(rename = false)
+
+What `makemigrations` asks when it can't tell (Django's `MigrationQuestioner`): `ask_rename(q, question)` whether
+a table or column was renamed (`rename`: a Bool, or a function of the question, as `questioner = q -> ...`
+always was); `ask_not_null_addition`, `ask_not_null_alteration` and `ask_auto_now_add_addition` a one-off default
+for a new NOT NULL column or a column made NOT NULL (`nothing`: none); `ask_unique_callable_default_addition`
+whether to go on with a unique column whose callable default gives every row the same value. This one asks
+nobody: renames as `rename` says, no one-off defaults (existing rows get the type's zero value when a column
+is added; a column made NOT NULL is refused by the database while it has NULLs). See
+`InteractiveMigrationQuestioner` and `NonInteractiveMigrationQuestioner`.
+"""
+struct MigrationQuestioner <: AbstractMigrationQuestioner
+    rename::Any
+end
+MigrationQuestioner(; rename = false) = MigrationQuestioner(rename)
+
+"""
+    InteractiveMigrationQuestioner(; input = stdin, output = stdout, dry_run = false)
+
+Asks on `input`/`output` (Django's): renames as yes/no questions, and for a new NOT NULL column without a default,
+a column made NOT NULL, or a new `auto_now_add` column, a one-off default typed as Julia (`Dates`, `Juango`,
+`UUID` are in scope: `Juango.timezone_now` is a callable default), or quit. With `dry_run`, it asks nothing.
+"""
+Base.@kwdef struct InteractiveMigrationQuestioner <: AbstractMigrationQuestioner
+    input::IO = stdin
+    output::IO = stdout
+    dry_run::Bool = false
+end
+
+"""
+    NonInteractiveMigrationQuestioner(; verbosity = 1, log = println, dry_run = false)
+
+Asks nobody (Django's, for `makemigrations --noinput`): no renames; a new NOT NULL or `auto_now_add` column without a
+default stops makemigrations (`QuestionerExit(3)`) with Django's message; a column made NOT NULL without one is
+written so and logged ("... must be corrected").
+"""
+Base.@kwdef struct NonInteractiveMigrationQuestioner <: AbstractMigrationQuestioner
+    verbosity::Int = 1
+    log::Any = println
+    dry_run::Bool = false
+end
+
+"A questioner from `makemigrations`' `questioner` argument: a questioner, or a function answering the rename questions."
+as_questioner(q::AbstractMigrationQuestioner) = q
+as_questioner(::typeof(ask)) = stdin isa Base.TTY ? InteractiveMigrationQuestioner() : MigrationQuestioner(ask)
+as_questioner(q) = MigrationQuestioner(q)
+
+ask_rename(q::MigrationQuestioner, question) = q.rename isa Bool ? q.rename : q.rename(question)
+ask_rename(q::NonInteractiveMigrationQuestioner, question) = false
+ask_rename(q::InteractiveMigrationQuestioner, question) = boolean_input(q, question * " [y/N]", false)
+for f in (:ask_not_null_addition, :ask_not_null_alteration, :ask_auto_now_add_addition, :ask_unique_callable_default_addition)
+    @eval $f(::MigrationQuestioner, field, model) = nothing
+end
+
+function log_lack_of_migration(q::NonInteractiveMigrationQuestioner, field, model, reason)
+    q.verbosity > 0 && q.log("Field '$field' on model '$model' not migrated: $reason.")
+end
+function ask_not_null_addition(q::NonInteractiveMigrationQuestioner, field, model)
+    # (we can't ask the user, so act like the user aborted)
+    log_lack_of_migration(q, field, model, "it is impossible to add a non-nullable field without specifying a default")
+    throw(QuestionerExit(3))
+end
+function ask_not_null_alteration(q::NonInteractiveMigrationQuestioner, field, model)
+    q.log("Field '$field' on model '$model' given a default of NOT PROVIDED and must be corrected.")
+    nothing
+end
+function ask_auto_now_add_addition(q::NonInteractiveMigrationQuestioner, field, model)
+    log_lack_of_migration(q, field, model, "it is impossible to add a field with 'auto_now_add=True' without specifying a default")
+    throw(QuestionerExit(3))
+end
+ask_unique_callable_default_addition(::NonInteractiveMigrationQuestioner, field, model) = nothing
+
+function read_answer(q::InteractiveMigrationQuestioner)
+    eof(q.input) && (println(q.output, "\nCancelled."); throw(QuestionerExit(1)))
+    readline(q.input)
+end
+function boolean_input(q::InteractiveMigrationQuestioner, question, default = nothing)
+    print(q.output, question, " ")
+    eof(q.input) && default !== nothing && (println(q.output); return default)      # (no more answers: the default)
+    result = read_answer(q)
+    isempty(result) && default !== nothing && return default
+    while isempty(result) || !(lowercase(result[1]) in ('y', 'n'))
+        print(q.output, "Please answer yes or no: ")
+        result = read_answer(q)
+    end
+    lowercase(result[1]) == 'y'
+end
+function choice_input(q::InteractiveMigrationQuestioner, question, choices)
+    println(q.output, question)
+    for (i, c) in enumerate(choices)
+        println(q.output, " $i) $c")
+    end
+    print(q.output, "Select an option: ")
+    result = read_answer(q)
+    while true
+        v = tryparse(Int, strip(result))
+        v !== nothing && 0 < v <= length(choices) && return v
+        print(q.output, "Please select a valid option: ")
+        result = read_answer(q)
+    end
+end
+"The one-off default, typed as Julia (Django's `_ask_default`); `exit` quits."
+function ask_default(q::InteractiveMigrationQuestioner; default = "")
+    println(q.output, "Please enter the default value as valid Julia.")
+    isempty(default) || println(q.output, "Accept the default '$default' by pressing 'Enter' or provide another value.")
+    println(q.output, "Dates, Juango and UUID are available, so it is possible to provide e.g. Juango.timezone_now as a value.")
+    println(q.output, "Type 'exit' to exit this prompt")
+    while true
+        print(q.output, isempty(default) ? ">>> " : "[default: $default] >>> ")
+        code = strip(read_answer(q))
+        isempty(code) && !isempty(default) && (code = default)
+        if isempty(code)
+            println(q.output, "Please enter some code, or 'exit' (without quotes) to exit.")
+        elseif code == "exit"
+            throw(QuestionerExit(1))
+        else
+            try
+                m = Module(:JuangoQuestioner)
+                Core.eval(m, :(const Juango = $Juango))
+                bind_value_types!(m)
+                v = Core.eval(m, Meta.parse(code))
+                Juango.is_callable_default(v) && Juango.callable_code(v) === nothing &&
+                    throw(ArgumentError("an anonymous function can't be written into a migration; give a named one"))
+                return v
+            catch e
+                println(q.output, "$(nameof(typeof(e))): ", sprint(showerror, e))
+            end
+        end
+    end
+end
+const ONE_OFF_CHOICE = "Provide a one-off default now (will be set on all existing rows with a null value for this column)"
+function ask_not_null_addition(q::InteractiveMigrationQuestioner, field, model)
+    q.dry_run && return nothing
+    choice = choice_input(q, "It is impossible to add a non-nullable field '$field' to $model without specifying a default. " *
+                             "This is because the database needs something to populate existing rows.\nPlease select a fix:",
+                          [ONE_OFF_CHOICE, "Quit and manually define a default value in the model."])
+    choice == 2 && throw(QuestionerExit(3))
+    ask_default(q)
+end
+function ask_not_null_alteration(q::InteractiveMigrationQuestioner, field, model)
+    q.dry_run && return nothing
+    choice = choice_input(q, "It is impossible to change a nullable field '$field' on $model to non-nullable without providing a default. " *
+                             "This is because the database needs something to populate existing rows.\nPlease select a fix:",
+                          [ONE_OFF_CHOICE,
+                           "Ignore for now. Existing rows that contain NULL values will have to be handled manually, for example with a RunJulia or RunSQL operation.",
+                           "Quit and manually define a default value in the model."])
+    choice == 2 && return nothing
+    choice == 3 && throw(QuestionerExit(3))
+    ask_default(q)
+end
+function ask_auto_now_add_addition(q::InteractiveMigrationQuestioner, field, model)
+    q.dry_run && return nothing
+    choice = choice_input(q, "It is impossible to add the field '$field' with 'auto_now_add=True' to $model without providing a default. " *
+                             "This is because the database needs something to populate existing rows.\n",
+                          ["Provide a one-off default now which will be set on all existing rows",
+                           "Quit and manually define a default value in the model."])
+    choice == 2 && throw(QuestionerExit(3))
+    ask_default(q; default = "Juango.timezone_now")
+end
+function ask_unique_callable_default_addition(q::InteractiveMigrationQuestioner, field, model)
+    q.dry_run && return nothing
+    choice = choice_input(q, "Callable default on unique field $model.$field will not generate unique values upon migrating.\n" *
+                             "Please choose how to proceed:\n",
+                          ["Continue making this migration as the first step in writing a manual migration to generate unique values " *
+                           "(add the column with null = true, fill it with a RunJulia operation, then make it unique and NOT NULL).",
+                           "Quit and edit field options in the model."])
+    choice == 2 && throw(QuestionerExit(3))
+    nothing
+end
+
+"The model field whose column `table.column` is, or nothing (a state that isn't the models')."
+function column_field(table, colname)
+    for T in all_models()
+        m = modelmeta(T)
+        (m.table == table && !m.proxy) || continue
+        for f in m.fields
+            f.kind === :m2m && continue
+            Juango.column(f) == colname && return f
+        end
+    end
+    nothing
+end
+
+"""
+The AddField for a new column (Django's `_generate_added_field`): the column's own default is kept when it is
+nullable, has a default or db_default, is generated, is a blank text column (`""` fills the rows) or `auto_now`
+(the current time does); otherwise the questioner is asked for a one-off default (`auto_now_add`: its own
+question), and an anonymous function default is called once for one.
+"""
+function added_field_op(q, table, model, c::Column)
+    f = column_field(table, c.name)
+    fname = f === nothing ? c.name : string(f.name)
+    mname = lowercase(something(model, table))
+    keep = c.null || c.default !== nothing || c.db_default !== nothing || c.generated !== nothing ||
+           (f !== nothing && f.blank && c.kind in (:string, :citext, :binary)) || (f !== nothing && f.auto_now)
+    col, preserve = c, true
+    if f !== nothing && (f.auto_now || f.auto_now_add && keep) && c.default === nothing && c.db_default === nothing
+        # (the current time, as Django's effective_default for auto_now, and for a nullable auto_now_add)
+        col, preserve = Juango.with_column(c; default = auto_now_callable(c.kind)), false
+    elseif !keep && f !== nothing && Juango.is_callable_default(f.default)
+        # (an anonymous function default stays out of the state; called once now for the rows there)
+        col, preserve = Juango.with_column(c; default = f.default()), false
+    elseif !keep
+        d = f !== nothing && f.auto_now_add ? ask_auto_now_add_addition(q, fname, mname) : ask_not_null_addition(q, fname, mname)
+        d === nothing || ((col, preserve) = (Juango.with_column(c; default = d), false))
+    end
+    col.unique && Juango.is_callable_default(col.default) && ask_unique_callable_default_addition(q, fname, mname)
+    AddField(table, col; preserve_default = preserve)
+end
+"What fills the rows of an `auto_now` column when it is added: the current time, as the field's own (Django's effective_default)."
+auto_now_callable(kind) = kind === :date ? Juango.auto_now_date : kind === :time ? Juango.auto_now_time : Juango.timezone_now
+
+"""
+The AlterField for a changed column (Django's `generate_altered_fields`): a column made NOT NULL without a default
+or db_default asks the questioner for a one-off default for its NULLs.
+"""
+function altered_field_op(q, table, model, old::Column, c::Column)
+    if old.null && !c.null && c.default === nothing && c.db_default === nothing && c.generated === nothing
+        f = column_field(table, c.name)
+        if f !== nothing && Juango.is_callable_default(f.default)      # (an anonymous function default: called once)
+            return AlterField(table, Juango.with_column(c; default = f.default()); preserve_default = false)
+        end
+        d = ask_not_null_alteration(q, f === nothing ? c.name : string(f.name), lowercase(something(model, table)))
+        d === nothing || return AlterField(table, Juango.with_column(c; default = d); preserve_default = false)
+    end
+    AlterField(table, c)
+end
+
 """
     detect_changes(g, app; questioner=ask) -> Vector{Operation}
 
 Operations that take `app`'s tables from the state its migrations describe to the state
-its models describe. `questioner(question) -> Bool` decides whether a removed plus an
-added table or column is really a rename.
+its models describe. `questioner` is a `MigrationQuestioner` (or `InteractiveMigrationQuestioner`,
+`NonInteractiveMigrationQuestioner`), or a function `questioner(question) -> Bool` that decides whether a
+removed plus an added table or column is really a rename (and asks nothing else, as `MigrationQuestioner`).
 """
 function detect_changes(g::Graph, app; questioner = ask, deferred = nothing)
     diff_states(replay(g, keys(g.nodes)), models_state(), app; questioner = questioner, deferred = deferred)
@@ -26,6 +269,8 @@ The operations that take `app`'s tables in the migration state `from` to those i
 with the state the migrations build and the models' state.
 """
 function diff_states(from::SchemaState, to::SchemaState, app; questioner = ask, deferred = nothing)
+    qr = as_questioner(questioner)
+    questioner = question -> ask_rename(qr, question)
     # a swapped-out User and its join tables are in neither state's comparison (as in Django)
     sw = swapped_tables()
     old = Dict(k => v for (k, v) in from if v.app == app && !(k in sw))
@@ -113,12 +358,12 @@ function diff_states(from::SchemaState, to::SchemaState, app; questioner = ask, 
             end
         end
         for c in fresh
-            push!(ops, AddField(name, defer_missing(name, ncols[c])))
+            push!(ops, added_field_op(qr, name, n.model, defer_missing(name, ncols[c])))
         end
         for c in n.columns
             haskey(ocols, c.name) || continue
             c2 = defer_missing(name, c)
-            ocols[c.name] != c2 && push!(ops, AlterField(name, c2))
+            ocols[c.name] != c2 && push!(ops, altered_field_op(qr, name, n.model, ocols[c.name], c2))
         end
         pk_change && push!(ops, AlterPrimaryKey(name, n.pk; pk_columns = n.pk_columns))     # (the key's new columns exist by now)
         # unique sets after renames; changed before columns are removed

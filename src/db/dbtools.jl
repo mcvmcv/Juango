@@ -288,6 +288,72 @@ function introspect_comments(table)
     (table = tc, columns = cols)
 end
 
+"""
+    introspect_column_defaults(table) -> Dict{String,String}
+
+The DEFAULT of each of a table's columns that has one, as the database shows it (`"0"`, `"'x'::character varying"`,
+`"CURRENT_TIMESTAMP"`). A sequence's `nextval(...)` is left out.
+"""
+function introspect_column_defaults(table)
+    b = backend()
+    out = Dict{String,String}()
+    rows = b isa SQLiteBackend ? [(c = r[:name], d = r[:dflt_value]) for r in execute("PRAGMA table_info($(quote_name(b, table)))")] :
+        [(c = r[:c], d = r[:d]) for r in execute("SELECT column_name AS c, column_default AS d FROM information_schema.columns " *
+                                                  "WHERE table_schema = $(b isa PostgresBackend ? "current_schema()" : "DATABASE()") AND table_name = ?", [table])]
+    for r in rows
+        (r.d === nothing || r.d === missing) && continue
+        d = string(r.d)
+        b isa MySQLBackend && uppercase(d) == "NULL" && continue          # (MariaDB shows a nullable column's no-default as NULL)
+        b isa PostgresBackend && startswith(d, "nextval(") && continue
+        out[string(r.c)] = d
+    end
+    out
+end
+
+"""
+    remove_stale_defaults(; dry_run = false, verbose = true, models = all_models()) -> Vector{String}
+
+Drop the column DEFAULTs that Juango before #455 wrote for a field's `default` (only `db_default` is a column
+DEFAULT now, as Django's: a field's `default` is filled in by the ORM). Every column of the models' tables that has
+a DEFAULT in the database but no `db_default` loses it; returns the statements (`dry_run`: only returns them).
+Run it after `migrate`, once per database (`models`: only their tables). Django has no counterpart (it never wrote such defaults).
+
+PostgreSQL and MySQL: `ALTER TABLE ... ALTER COLUMN ... DROP DEFAULT`. SQLite can't drop a default, so the table
+is made again from the models' state, as a migration's AlterField does; a table whose columns differ from its
+model's is left alone (with a note), and triggers on a remade table (made by RunSQL) must be made again.
+"""
+function remove_stale_defaults(; dry_run::Bool = false, verbose::Bool = true, models = all_models())
+    b = backend()
+    log(msg) = verbose && println(cmd_stdout(), msg)
+    stmts = String[]
+    for (name, t) in sort(collect(models_state(models)); by = first)
+        table_exists(b, name) || continue
+        defaults = introspect_column_defaults(name)
+        stale = [c.name for c in t.columns if c.generated === nothing && c.db_default === nothing && c.of !== :identity && haskey(defaults, c.name)]
+        isempty(stale) && continue
+        if can_alter_table(b)
+            for c in stale
+                push!(stmts, "ALTER TABLE $(quote_name(b, name)) ALTER COLUMN $(quote_name(b, c)) DROP DEFAULT")
+                log("  Dropping the default of $name.$c ($(defaults[c]))")
+            end
+        else
+            dbcols = Set(table_columns(b, name))
+            want = Set(vcat([c.name for c in t.columns if c.generated === nothing || c.generated.persisted], t.pk === :composite ? String[] : ["id"]))
+            if setdiff(dbcols, want) != Set{String}() || setdiff(want, dbcols) != Set{String}()
+                log("  Note: $name has columns its model doesn't (or lacks some): not remade; its defaults stay ($(join(stale, ", ")))")
+                continue
+            end
+            append!(stmts, remake_table_sql(b, t, t))
+            log("  Making $name again without the defaults of $(join(stale, ", "))")
+        end
+    end
+    isempty(stmts) && log("No stale column defaults.")
+    dry_run || isempty(stmts) || atomic() do
+        foreach(execute, stmts)
+    end
+    stmts
+end
+
 "Columns of a table: `(name, type, max_length, null, pk, precision, scale)`."
 function introspect_columns(table)
     b = backend()

@@ -867,7 +867,7 @@ end
     # migration snapshots know the new column kinds
     st_ = Juango.models_state()
     @test Juango.Migrations.column_code(only(filter(c -> c.name == "tags", st_["project_gadget"].columns))) ==
-          "Column(\"tags\", :array; max_length = 20, of = :string)"
+          "Column(\"tags\", :array; default = Vector{String}, max_length = 20, of = :string)"     # (a callable default is kept, #460)
     @test st_["project_ticket"].pk === :uuid && only(filter(c -> c.name == "ticket_id", st_["project_stub"].columns)).of === :uuid
     @test only(st_["project_gadget"].indexes).method === :gin
 end

@@ -123,6 +123,109 @@ Column(name, kind::Symbol; null = false, default = nothing, db_default = nothing
                                                  Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in db_type),
            db_on_delete === nothing ? nothing : Symbol(db_on_delete), db_default))
 
+# --- callable defaults in migration state (#460) ---------------------------------------------------
+# A field's `default` that is a named function (`default = uuid4`) or type (`default = Dict`) is kept in the
+# state by reference and written into migration files by its full name, as Django serializes a callable: an
+# AddField calls it once for the existing rows (Django's effective_default). An anonymous function can't be
+# written (Django refuses a lambda), so it stays out of the state; makemigrations calls it once instead when
+# it adds the column (a one-off default).
+
+"The module a dotted path names: `Main.MyApp.Models`, or a loaded package and its submodules (`MyApp.Models`)."
+function resolve_module_path(path::AbstractString)
+    parts = Symbol.(split(path, '.'))
+    root = parts[1]
+    m = root === :Main ? Main : root === :Base ? Base : root === :Core ? Core :
+        isdefined(Main, root) && getfield(Main, root) isa Module ? getfield(Main, root) : nothing
+    if m === nothing
+        for (_, x) in Base.loaded_modules
+            nameof(x) === root && (m = x; break)
+        end
+    end
+    m === nothing && return nothing
+    for p in parts[2:end]
+        (isdefined(m, p) && getfield(m, p) isa Module) || return nothing
+        m = getfield(m, p)
+    end
+    m
+end
+
+"""
+    callable_ref(path) -> the function or type
+
+The callable a migration file names by its full path (`callable_ref("MyApp.Models.make_code")`), as
+`makemigrations` writes a callable default that isn't Juango's, Dates' or Base's. A `MigrationError`-style
+`ArgumentError` if it can't be found (the module isn't loaded, or the function was removed: keep it, or edit
+the migration, as with Django's).
+"""
+function callable_ref(path::AbstractString)
+    i = findlast('.', path)
+    i === nothing && throw(ArgumentError("callable_ref(\"$path\"): give the full path, Module.name"))
+    m = resolve_module_path(path[1:prevind(path, i)])
+    n = Symbol(path[nextind(path, i):end])
+    (m !== nothing && isdefined(m, n)) ||
+        throw(ArgumentError("A migration's default names $path, which can't be found: keep it (or edit the migration)."))
+    getfield(m, n)
+end
+
+"""
+    callable_code(f) -> String or nothing
+
+How a migration file names a callable default (`Juango.uuid4`, `Dates.today`, `Dict`,
+`callable_ref("MyApp.make_code")`), or `nothing` when it can't be written (an anonymous function or closure,
+a function of a module that can't be named, a type with parameters from one).
+"""
+function callable_code(@nospecialize(f))
+    if f isa Function
+        n = nameof(f)
+        s = string(n)
+        (startswith(s, '#') || occursin('#', s)) && return nothing
+        m = parentmodule(f)
+        (isdefined(m, n) && getfield(m, n) === f) || return nothing
+        return module_member_code(m, n, f)
+    elseif f isa DataType || f isa UnionAll
+        code = repr(f)
+        mods = Set{Module}()
+        collect_type_modules!(mods, f)
+        if all(m -> m === Base || m === Core || parentmodule(m) === Base || parentmodule(m) === Core, mods)
+            return code
+        end
+        f isa DataType && isempty(f.parameters) || return nothing
+        n = nameof(f)
+        m = parentmodule(f)
+        (isdefined(m, n) && getfield(m, n) === f) || return nothing
+        return module_member_code(m, n, f)
+    end
+    nothing
+end
+function collect_type_modules!(mods, @nospecialize(t))
+    t isa UnionAll && return collect_type_modules!(mods, Base.unwrap_unionall(t))
+    t isa DataType || return mods
+    push!(mods, parentmodule(t))
+    for p in t.parameters
+        collect_type_modules!(mods, p)
+    end
+    mods
+end
+function module_member_code(m::Module, n::Symbol, @nospecialize(f))
+    path = join(string.(fullname(m)), ".")
+    root = fullname(m)[1]
+    name = Base.isidentifier(n) ? string(n) : "var" * repr(string(n))
+    (root === :Base || root === :Core) && return path * "." * name
+    m === Dates && return "Dates." * name
+    root === :Juango && return path * "." * name
+    # (a package Juango loads itself, UUIDs or TimeZones: through Juango, which a migration file has)
+    root !== :Main && isdefined(@__MODULE__, root) && getfield(@__MODULE__, root) isa Module && nameof(getfield(@__MODULE__, root)) === root &&
+        Base.moduleroot(m) === getfield(@__MODULE__, root) && return "Juango." * path * "." * name
+    occursin('#', path) && return nothing                  # (a module made at run time: no name to find it by)
+    resolve_module_path(path) === m || return nothing
+    "callable_ref(" * repr(path * "." * string(n)) * ")"
+end
+"The current date and time of day in the current time zone, as an `auto_now` date or time field takes them (what fills the rows when one is added)."
+auto_now_date() = (ts = timezone_now(); Date(ts isa TimeZones.ZonedDateTime ? make_naive(ts) : ts))
+auto_now_time() = (ts = timezone_now(); Dates.Time(ts isa TimeZones.ZonedDateTime ? make_naive(ts) : ts))
+"Whether a column default is a callable to call for each row (or once, for the rows there when the column is added)."
+is_callable_default(@nospecialize(d)) = d isa Function || d isa Type
+
 "A collation name (`\"C\"`, `\"en-x-icu\"`, `\"utf8mb4_bin\"`, `\"NOCASE\"`), checked: it goes into SQL as it is."
 check_collation(c) = (s = string(c); occursin(r"^[A-Za-z0-9_.@-]+$", s) || throw(ArgumentError("invalid collation name '$s'")); s)
 
@@ -369,13 +472,20 @@ function column_state(f::Field)
     d === nothing || c.references === nothing ? c : with_column(c; db_on_delete = d)
 end
 function column_state_base(f::Field)
-    d = f.default isa NoDefault || f.default isa Function || f.default isa Type ? nothing : f.default
+    # (a named callable by reference; an anonymous one can't be written into a migration: left out, #460)
+    d = f.default isa NoDefault ? nothing : is_callable_default(f.default) ? (callable_code(f.default) === nothing ? nothing : f.default) :
+        f.default
     d isa Choice && (d = d.value)
     f.name === :_order && !f.editable && d === nothing && (d = 0)      # (order_with_respect_to's column: 0 for the rows there when it is added)
     dd = f.db_default === nothing ? nothing : db_default_value(f.db_default)
     gen = f.generated === nothing ? nothing : GeneratedSpec(expr_to_columns(f.model, f.generated[1]), f.generated[2])
     gen === nothing || (d = dd = nothing)
-    f.kind in JULIA_DEFAULT_KINDS && (d = dd = nothing)  # set by Julia, not the DB (fill_julia_defaults!)
+    # JSON, hstore, array, range and UUID values as the field takes them (a range's tuple with its bounds, an
+    # array's items converted), so that the state compares and writes them as stored (#460)
+    if f.kind in JULIA_DEFAULT_KINDS
+        d = state_kind_value(f, d)
+        dd isa Union{SQLDefault,DefaultExpr} || (dd = state_kind_value(f, dd))
+    end
     ref = f.kind !== :fk || !f.db_constraint ? nothing : f.related === :__user_model__ ? "__user_model__" : modelmeta(related_model(f)).table
     f.kind === :fk && is_composite(related_model(f)) && !natural_pk(related_model(f)) &&
         throw(ArgumentError("$(nameof(f.model)).$(f.name): foreign keys to $(nameof(related_model(f))) has a composite primary key; point at it with ForeignObject(...; from_fields = ...)"))
@@ -407,6 +517,10 @@ function column_state_base(f::Field)
            max_digits = f.kind === :decimal ? f.max_digits : nothing, decimal_places = f.kind === :decimal ? f.decimal_places : nothing,
            collation = f.db_collation, db_type = field_hook(f, :db_type))
 end
+
+state_kind_value(f::Field, v) = v === nothing || is_callable_default(v) ? v :
+    f.kind === :array ? (v isa AbstractString ? v : prep_array(f, v)) : f.kind in RANGE_KINDS ? range_value(f, v) :
+    f.kind === :uuid && v isa AbstractString ? uuid_value(f, v) : v
 
 """
 The column default for a field's `db_default`: a value, SQL for `Now()`, or another expression (`Pi()`, `ExtractYear(Now())`,
@@ -530,17 +644,46 @@ is_managed(T::Type{<:AutoThrough}) = any(f -> f.kind === :fk && is_managed(relat
 # --- DDL --------------------------------------------------------------------------------------
 
 lit(b::DatabaseBackend, v) = v === nothing ? "NULL" : sql_literal(b, adapt_param(b, v))
+"""
+A value for column `c` as an SQL literal: JSON, hstore, array, range and UUID values as the backend stores them
+(`'{"a": 1}'`, `'{1,2}'`, `'[1,5)'`), others as `lit` writes them (#460).
+"""
+lit(b::DatabaseBackend, c::Column, v) = lit(b, column_param(b, c, v))
+function column_param(b::DatabaseBackend, c::Column, v)
+    (v === nothing || v isa Union{SQLDefault,DefaultExpr}) && return v
+    k = c.kind
+    k === :json && return JSON.json(json_scalar_tree(v))
+    k === :hstore && return v isa AbstractString ? v : encode_hstore(b, v)
+    k === :array && return v isa AbstractString ? v : encode_array(b, v, c.of)
+    k in RANGE_KINDS && return v isa ValueRange ? encode_range(b, v) : v
+    k === :uuid && return string(v)
+    v
+end
 
 """
-The value existing rows get when the column is added (or made NOT NULL): its `db_default`, else its
-`default` (as Django's effective default), else nothing for a nullable column, else the type's zero value.
+The value existing rows get when the column is added: its `db_default`, else its `default` (a callable is
+called, once: Django's effective default), else nothing for a nullable column, else the type's zero value.
 """
 function backfill_value(c::Column)
     c.db_default !== nothing && return c.db_default
-    c.default !== nothing && return c.default
+    c.default !== nothing && return is_callable_default(c.default) ? c.default() : c.default
     c.null && return nothing
     c.kind === :string ? "" : c.kind in INT_KINDS ? 0 : c.kind === :float ? 0.0 : c.kind === :bool ? false :
     c.kind === :datetime ? DateTime(1970) : c.kind === :date ? Date(1970) : nothing
+end
+"Whether `backfill_value(c)` has a value (without calling a callable default)."
+has_backfill(c::Column) = c.db_default !== nothing || c.default !== nothing ||
+    (!c.null && (c.kind in (:string, :float, :bool, :datetime, :date) || c.kind in INT_KINDS))
+"""
+The value a column made NOT NULL gives its NULLs (Django's `effective_default` in `_alter_field`): its
+`db_default`, else its `default` (a callable called once), else `""` for a text column (Django's, for a blank
+one: the state doesn't know `blank`), else `nothing`, and the database refuses the change while NULLs remain: a
+nullable column made NOT NULL without a default is never filled with zero values (#460).
+"""
+function effective_default(c::Column)
+    c.db_default !== nothing && return c.db_default
+    c.default !== nothing && return is_callable_default(c.default) ? c.default() : c.default
+    c.kind in (:string, :citext) ? "" : nothing
 end
 
 "The column's type with its collation (for definitions and ALTER COLUMN; casts use `column_type_for`)."
@@ -571,7 +714,7 @@ function column_sql(b::DatabaseBackend, c::Column; adding = false, inline_fk = i
     c.null || (s *= " NOT NULL")
     d = c.db_default            # (never the field's `default`, as Django's, #455; but a column being added takes it for its rows)
     (d === nothing && adding) && (d = backfill_value(c))
-    d === nothing || (s *= " DEFAULT " * lit(b, d))
+    d === nothing || (s *= " DEFAULT " * lit(b, c, d))
     is_positive_kind(c.kind) && positive_check(b) && (s *= " CHECK (" * quote_name(b, c.name) * " >= 0)")
     (c.references !== nothing && inline_fk) &&
         (s *= " REFERENCES $(quote_name(b, ref_table(c.references))) ($(quote_name(b, something(c.ref_column, "id"))))" * on_delete_clause(b, c.db_on_delete) * " DEFERRABLE INITIALLY DEFERRED")
@@ -804,18 +947,21 @@ function add_column_sql(b::DatabaseBackend, t::Table, c::Column, deferred::Vecto
     if !can_alter_table(b) && ((c.generated !== nothing && c.generated.persisted) || c.db_default isa Union{SQLDefault,DefaultExpr} ||
                                c.generated === nothing && c.db_default === nothing && (!c.null || c.default !== nothing))
         old = copy(t); filter!(x -> x.name != c.name, old.columns)
-        return remake_table_sql(b, old, t)
+        new = copy(t); new.columns = [x.name == c.name ? c : x for x in new.columns]    # (c: with a one-off default, #460)
+        return remake_table_sql(b, old, new)
     end
     stmts = vcat(column_prereqs(b, c.kind), ["ALTER TABLE $(quote_name(b, t.name)) ADD COLUMN " * column_sql(b, c; adding = true)])
-    # The temporary default only exists for the existing rows; drop it (Django's add_field)
-    if can_alter_table(b) && c.generated === nothing && c.db_default === nothing && backfill_value(c) !== nothing
-        push!(stmts, "ALTER TABLE $(quote_name(b, t.name)) ALTER COLUMN $(quote_name(b, c.name)) DROP DEFAULT")
-    end
+    append!(stmts, temporary_default_drop_sql(b, t.name, c))
     append!(stmts, index_sql(b, t.name, c; if_not_exists = false))
     c.comment === nothing || append!(stmts, column_comment_sql(b, t.name, c.name, c.comment))
     append!(deferred, fk_sql(b, t.name, c))
     stmts
 end
+
+"The temporary default that filled the rows of a column just added, dropped (Django's add_field), where the database can."
+temporary_default_drop_sql(b::DatabaseBackend, table, c::Column) =
+    can_alter_table(b) && c.generated === nothing && c.db_default === nothing && has_backfill(c) ?
+        ["ALTER TABLE $(quote_name(b, table)) ALTER COLUMN $(quote_name(b, c.name)) DROP DEFAULT"] : String[]
 
 function drop_column_sql(b::DatabaseBackend, old::Table, new::Table, name)
     can_alter_table(b) || return remake_table_sql(b, old, new)
@@ -858,11 +1004,11 @@ function alter_column_sql(b::DatabaseBackend, old::Table, new::Table, name, defe
         push!(stmts, p1 ? "ALTER TABLE $t ADD CONSTRAINT $cname CHECK ($col >= 0)" : drop_positive_check_sql(b, new.name, name, cname))
     end
     if !isequal(c0.db_default, c1.db_default)
-        push!(stmts, "ALTER TABLE $t ALTER COLUMN $col " * (c1.db_default === nothing ? "DROP DEFAULT" : "SET DEFAULT " * lit(b, c1.db_default)))
+        push!(stmts, "ALTER TABLE $t ALTER COLUMN $col " * (c1.db_default === nothing ? "DROP DEFAULT" : "SET DEFAULT " * lit(b, c1, c1.db_default)))
     end
     if c0.null && !c1.null
-        bf = backfill_value(c1)
-        bf === nothing || push!(stmts, "UPDATE $t SET $col = $(lit(b, bf)) WHERE $col IS NULL")
+        bf = effective_default(c1)
+        bf === nothing || push!(stmts, "UPDATE $t SET $col = $(lit(b, c1, bf)) WHERE $col IS NULL")
         push!(stmts, "ALTER TABLE $t ALTER COLUMN $col SET NOT NULL")
     elseif !c0.null && c1.null
         push!(stmts, "ALTER TABLE $t ALTER COLUMN $col DROP NOT NULL")
@@ -889,10 +1035,11 @@ function remake_table_sql(b::DatabaseBackend, old::Table, new::Table)
         c.generated === nothing || continue          # computed again by the new table
         push!(cols, q(c.name))
         if hascolumn(old, c.name)
-            bf = c.null ? nothing : backfill_value(c)
-            push!(exprs, bf === nothing ? q(c.name) : "COALESCE($(q(c.name)), $(lit(b, bf)))")
+            # (a column made NOT NULL: its NULLs get the effective default, or stay and are refused, as Django's)
+            bf = c.null || !getcolumn(old, c.name).null ? nothing : effective_default(c)
+            push!(exprs, bf === nothing ? q(c.name) : "COALESCE($(q(c.name)), $(lit(b, c, bf)))")
         else
-            push!(exprs, lit(b, backfill_value(c)))
+            push!(exprs, lit(b, c, backfill_value(c)))
         end
     end
     create = only(filter(x -> startswith(x, "CREATE TABLE"), first(create_table_sql(b, tmp))))
@@ -943,6 +1090,9 @@ function sync_models!(models; verbose = true)
                 for c in t.columns
                     c.name in cols && continue
                     execute("ALTER TABLE $(quote_name(b, t.name)) ADD COLUMN " * column_sql(b, c; adding = true))
+                    # (the temporary default that filled the rows goes again, as a migration's AddField; SQLite
+                    # can't drop it without making the table again, which would lose the columns kept below, #460)
+                    foreach(execute, temporary_default_drop_sql(b, t.name, c))
                     append!(fks, fk_sql(b, t.name, c))
                     log("  Adding column $(t.name).$(c.name)... OK")
                     changed = true
