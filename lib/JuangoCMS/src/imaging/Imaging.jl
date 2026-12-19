@@ -3,8 +3,9 @@
 
 Image decoding, encoding and processing in pure Julia, the part of Willow and Pillow that Wagtail's
 image library uses: PNG, GIF (with its animation) and JPEG (baseline and progressive) in and out, WebP (lossy,
-lossless and animated) in and out, AVIF in (an AV1 intra decoder: 8 to 12 bits, every chroma format, alpha, grids,
-rotation and mirroring, film grain) and out (an intra-only AV1 encoder, lossy or lossless), BMP and baseline TIFF in, Lanczos resizing, cropping, compositing onto a background colour and EXIF
+lossless and animated) in and out, AVIF in (an AV1 decoder: 8 to 12 bits, every chroma format, alpha, grids,
+rotation and mirroring, film grain, image sequences with inter frames) and out (an intra-only AV1 encoder, lossy or
+lossless, stills and image sequences), BMP and baseline TIFF in, Lanczos resizing, cropping, compositing onto a background colour and EXIF
 auto-orientation.
 
     img = Imaging.open_image(read("photo.jpg"))
@@ -20,7 +21,7 @@ const CodecZlib = Juango.CodecZlib
 export Raster, open_image, get_size, get_frame_count, has_alpha, has_animation, image_format,
     crop, resize, auto_orient, set_background_color_rgb, save_as_png, save_as_jpeg, save_as_gif,
     save_as_webp, save_as, UnsupportedImageFormat, ImageDecodeError, decode_gif_frames, save_as_gif_animated, image_dimensions,
-    decode_webp_frames, save_as_webp_animated, save_as_avif
+    decode_webp_frames, save_as_webp_animated, save_as_avif, save_as_avif_animated, decode_avif_frames
 
 "An image whose format Juango's imaging can't read or write (HEIC, ICO and the rest)."
 struct UnsupportedImageFormat <: Exception
@@ -49,8 +50,10 @@ include("webp_anim.jl")
 include("bmp.jl")
 include("tiff.jl")
 include("av1_tables.jl")
+include("av1_inter_tables.jl")
 include("av1_grain.jl")
 include("av1_decode.jl")
+include("av1_inter.jl")
 include("av1_recon.jl")
 include("av1_filter.jl")
 include("av1_encode.jl")

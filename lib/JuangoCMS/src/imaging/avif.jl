@@ -74,6 +74,23 @@ struct AvifFile
     primary::Int
     idat::Union{Nothing,AvifBox}
     sample::Union{Nothing,Tuple{Vector{UInt8},Vector{UInt8}}}   # (av1C, sample) of an avis track
+    tracks::Vector{Any}                                         # an image sequence's tracks (AvifTrack)
+end
+
+"""
+An image sequence's track (moov/trak): its id, handler (pict, or auxv for alpha), the av1C box's payload, each
+sample's byte range in the file and duration (in the media timescale), the track it is the alpha of (auxl), and the
+edit list's repetition: -1 forever, else how many times the sequence plays after the first.
+"""
+struct AvifTrack
+    id::Int
+    handler::String
+    av1c::Vector{UInt8}
+    samples::Vector{UnitRange{Int}}
+    durations::Vector{Int}
+    timescale::Int
+    auxl::Int
+    repetition::Int
 end
 
 function avif_parse(b::Vector{UInt8})
@@ -192,7 +209,103 @@ function avif_parse(b::Vector{UInt8})
     if (primary == 0 || !haskey(items, primary)) && avif_find(top, "moov") !== nothing
         sample = avif_first_sample(b, avif_find(top, "moov"))
     end
-    AvifFile(b, brand, items, props, primary, idat, sample)
+    tracks = avif_find(top, "moov") === nothing ? AvifTrack[] : avif_tracks(b, avif_find(top, "moov"))
+    AvifFile(b, brand, items, props, primary, idat, sample, tracks)
+end
+
+"Every AV1 track of an image sequence's moov box, with its samples (stsz, stsc, stco or co64) and durations (stts)."
+function avif_tracks(b::Vector{UInt8}, moov::AvifBox)
+    tracks = AvifTrack[]
+    for trak in avif_boxes(b, moov.start, moov.stop)
+        trak.type == "trak" || continue
+        tb = avif_boxes(b, trak.start, trak.stop)
+        tkhd = avif_find(tb, "tkhd"); tkhd === nothing && continue
+        id = b[tkhd.start] == 1 ? avif_u32(b, tkhd.start + 20) : avif_u32(b, tkhd.start + 12)
+        mdia = avif_find(tb, "mdia"); mdia === nothing && continue
+        md = avif_boxes(b, mdia.start, mdia.stop)
+        hdlr = avif_find(md, "hdlr"); hdlr === nothing && continue
+        handler = String(b[hdlr.start+8:hdlr.start+11])
+        handler in ("pict", "auxv", "vide") || continue
+        mdhd = avif_find(md, "mdhd")
+        timescale = mdhd === nothing ? 1000 : b[mdhd.start] == 1 ? avif_u32(b, mdhd.start + 20) : avif_u32(b, mdhd.start + 12)
+        auxl = 0
+        tref = avif_find(tb, "tref")
+        if tref !== nothing
+            for r in avif_boxes(b, tref.start, tref.stop)
+                (r.type == "auxl" && r.stop - r.start + 1 >= 4) && (auxl = avif_u32(b, r.start))
+            end
+        end
+        minf = avif_find(md, "minf"); minf === nothing && continue
+        stbl = avif_find(avif_boxes(b, minf.start, minf.stop), "stbl"); stbl === nothing && continue
+        sb = avif_boxes(b, stbl.start, stbl.stop)
+        stsd = avif_find(sb, "stsd"); stsz = avif_find(sb, "stsz"); stsc = avif_find(sb, "stsc"); stts = avif_find(sb, "stts")
+        stco = something(avif_find(sb, "stco"), avif_find(sb, "co64"), Some(nothing))
+        (stsd === nothing || stsz === nothing || stco === nothing || stsc === nothing) && continue
+        entries = avif_boxes(b, stsd.start + 8, stsd.stop)
+        (isempty(entries) || entries[1].type != "av01") && continue
+        av1c = avif_find(avif_boxes(b, entries[1].start + 78, entries[1].stop), "av1C")
+        av1c === nothing && continue
+        # sample sizes
+        fixed = avif_u32(b, stsz.start + 4)
+        count = avif_u32(b, stsz.start + 8)
+        count <= (length(b) ÷ 4) || avif_error("bad stsz")
+        sizes = fixed != 0 ? fill(fixed, count) : [avif_u32(b, stsz.start + 12 + 4i) for i in 0:(count - 1)]
+        # chunk offsets, and the samples per chunk (stsc runs)
+        nchunks = avif_u32(b, stco.start + 4)
+        big = stco.type == "co64"
+        offsets = [big ? avif_uint(b, stco.start + 8 + 8i, 8) : avif_u32(b, stco.start + 8 + 4i) for i in 0:(nchunks - 1)]
+        nruns = avif_u32(b, stsc.start + 4)
+        runs = [(avif_u32(b, stsc.start + 8 + 12i), avif_u32(b, stsc.start + 12 + 12i)) for i in 0:(nruns - 1)]
+        ranges = UnitRange{Int}[]
+        k = 1
+        for (ci, off) in enumerate(offsets)
+            per = 0
+            for (first, n) in runs
+                first <= ci && (per = n)
+            end
+            for _ in 1:per
+                k <= count || break
+                (off + sizes[k] <= length(b)) || avif_error("sample out of range")
+                push!(ranges, (off + 1):(off + sizes[k]))
+                off += sizes[k]
+                k += 1
+            end
+        end
+        length(ranges) == count || avif_error("bad sample tables")
+        durations = Int[]
+        if stts !== nothing
+            for i in 0:(avif_u32(b, stts.start + 4) - 1)
+                n = avif_u32(b, stts.start + 8 + 8i); delta = avif_u32(b, stts.start + 12 + 8i)
+                for _ in 1:n
+                    length(durations) < count && push!(durations, delta)
+                end
+            end
+        end
+        while length(durations) < count
+            push!(durations, isempty(durations) ? 0 : durations[end])
+        end
+        # the edit list (as libavif reads it): its flags' bit 0 repeats the edits until the track's duration (tkhd, in
+        # the movie's timescale) is filled; no edit list, or an indefinite duration, repeats forever
+        repetition = -1
+        edts = avif_find(tb, "edts")
+        elst = edts === nothing ? nothing : avif_find(avif_boxes(b, edts.start, edts.stop), "elst")
+        if elst !== nothing
+            if (b[elst.start+3] & 0x01) == 0x01
+                v1 = b[tkhd.start] == 1
+                tdur = v1 ? avif_uint(b, tkhd.start + 28, 8) : avif_u32(b, tkhd.start + 20)
+                indefinite = v1 ? tdur == -1 : tdur == 0xffffffff
+                seg = (elst.stop - elst.start + 1 >= 16) ?
+                      (b[elst.start] == 1 ? avif_uint(b, elst.start + 8, 8) : avif_u32(b, elst.start + 8)) : 0
+                if !indefinite && seg > 0 && tdur > 0
+                    repetition = tdur ÷ seg + (tdur % seg != 0) - 1
+                end
+            else
+                repetition = 0
+            end
+        end
+        push!(tracks, AvifTrack(id, handler, b[av1c.start:av1c.stop], ranges, durations, timescale, auxl, repetition))
+    end
+    tracks
 end
 
 "An image sequence's first sample and its track's av1C (moov/trak/mdia/minf/stbl)."
@@ -434,11 +547,13 @@ Decode an AVIF image's primary item (with its alpha, rotation and mirroring) to 
 """
 function decode_avif(b::Vector{UInt8})
     f = avif_parse(b)
-    if f.sample !== nothing && (f.primary == 0 || !haskey(f.items, f.primary))
-        av1c, sample = f.sample
-        pic = av1_decode_frame(vcat(av1c[5:end], sample))
-        data, ch = avif_yuv_to_rgb(pic, pic.matrix_coefficients, pic.color_range == 1)
-        return Raster(pic.width, pic.height, ch, data; format = :avif, frames = 2)
+    if avif_color_track(f) !== nothing && (f.primary == 0 || !haskey(f.items, f.primary) || f.brand != "avif")
+        # an image sequence (libavif's default, AVIF_DECODER_SOURCE_AUTO, reads the tracks of an avis file): its first
+        # frame, with the frame count
+        frames, _, _ = decode_avif_frames(b; limit = 1, file = f)
+        r = frames[1]
+        r.frames = length(avif_color_track(f).samples)
+        return r
     end
     haskey(f.items, f.primary) || avif_error("no primary item")
     it = f.items[f.primary]
@@ -579,8 +694,20 @@ function save_as_avif(img::Raster; quality::Integer = 80, subsampling::AbstractS
     W, H = img.width, img.height
     (W >= 1 && H >= 1 && W <= 65536 && H <= 65536) || throw(ArgumentError("AVIF images are at most 65536×65536"))
     subsampling in ("4:2:0", "4:4:4") || throw(ArgumentError("AVIF subsampling must be \"4:2:0\" or \"4:4:4\""))
-    grey = img.channels <= 2
     alpha = has_alpha(img) && any(i -> img.data[i] != 0xff, img.channels:img.channels:length(img.data))
+    items = avif_encode_raster(img, alpha; quality, subsampling, lossless)
+    avif_container(items, W, H)
+end
+
+"""
+The AV1 encodings of an image for an AVIF file: the colour image's (OBUs, sequence header OBU, profile, monochrome,
+subsampling, alpha, matrix), then, when `alpha`, the alpha channel's. `still` false gives full sequence headers, for
+the frames of an image sequence.
+"""
+function avif_encode_raster(img::Raster, alpha::Bool; quality::Integer = 80, subsampling::AbstractString = "4:2:0",
+                            lossless::Bool = false, still::Bool = true)
+    W, H = img.width, img.height
+    grey = img.channels <= 2
     ch = img.channels
     d = img.data
     planes = Matrix{UInt8}[]
@@ -633,22 +760,34 @@ function save_as_avif(img::Raster; quality::Integer = 80, subsampling::AbstractS
         end
         append!(planes, (Y, U, V))
     end
-    seq, obus, profile, _ = av1_encode_planes(planes, W, H; quality, subsampling = ss, lossless)
+    seq, obus, profile, _ = av1_encode_planes(planes, W, H; quality, subsampling = ss, lossless, still)
     items = [(obus, seq, profile, grey, ss, false, (lossless && !grey) ? 0 : 6)]
     if alpha
         A = Matrix{UInt8}(undef, W, H)
-        @inbounds for y in 0:(H - 1), x in 0:(W - 1)
-            A[x+1, y+1] = d[(y*W+x)*ch+ch]
+        if has_alpha(img)
+            @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+                A[x+1, y+1] = d[(y*W+x)*ch+ch]
+            end
+        else
+            fill!(A, 0xff)
         end
-        aseq, aobus, aprofile, _ = av1_encode_planes([A], W, H; quality, colour = false, lossless)
+        aseq, aobus, aprofile, _ = av1_encode_planes([A], W, H; quality, colour = false, lossless, still)
         push!(items, (aobus, aseq, aprofile, true, 1, true, 6))
     end
-    avif_container(items, W, H)
+    items
 end
 
 "An AVIF file holding the AV1 items (the first the colour image, a second its alpha)."
 function avif_container(items, W::Int, H::Int)
     ftyp = avif_box("ftyp", vcat(codeunits("avif"), avif_be(0, 4), codeunits("avifmif1miaf")))
+    avif_container(items, W, H, ftyp, (_, _) -> UInt8[], 0)
+end
+
+"""
+An AVIF file: `ftyp`, the meta box of the items, then `moov(offsets, mdatStart)` (empty for a still image) and an mdat
+of the items' data, then `extra` more bytes of mdat payload (the rest of an image sequence's samples).
+"""
+function avif_container(items, W::Int, H::Int, ftyp::Vector{UInt8}, moov::Function, extra::Int)
     hdlr = avif_fullbox("hdlr", 0, 0, vcat(avif_be(0, 4), codeunits("pict"), zeros(UInt8, 12), UInt8[0]))
     pitm = avif_fullbox("pitm", 0, 0, avif_be(1, 2))
     infes = UInt8[]
@@ -664,8 +803,8 @@ function avif_container(items, W::Int, H::Int)
         nch = mono ? 1 : 3
         push!(props, avif_fullbox("pixi", 0, 0, vcat(UInt8[nch], fill(UInt8(8), nch))))
         push!(a, length(props))
-        # seq_profile and seq_level_idx_0, from the sequence header's payload (profile(3) still(1) reduced(1) level(5))
-        b2 = UInt8((profile << 5) | ((seq[3] & 0x07) << 2) | (seq[4] >> 6))
+        # seq_profile and seq_level_idx_0
+        b2 = UInt8((profile << 5) | av1e_level(W, H))
         b3 = UInt8((mono ? 0x10 : 0x00) | (ss == 1 ? 0x0c : 0x00))
         push!(props, avif_box("av1C", vcat(UInt8[0x81, b2, b3, 0x00], seq)))
         push!(a, 0x80 | length(props))
@@ -694,13 +833,166 @@ function avif_container(items, W::Int, H::Int)
         avif_fullbox("meta", 0, 0, vcat(hdlr, pitm, iloc, iinf, iref, iprp))
     end
     meta = build(zeros(Int, length(items)))
-    pos = length(ftyp) + length(meta) + 8
+    mdatStart = length(ftyp) + length(meta) + length(moov(nothing, 0)) + 8
+    pos = mdatStart
     offsets = Int[]
     for it in items
         push!(offsets, pos)
         pos += length(it[1])
     end
     meta = build(offsets)
-    mdat = avif_box("mdat", reduce(vcat, [it[1] for it in items]))
-    vcat(ftyp, meta, mdat)
+    payload = reduce(vcat, [it[1] for it in items])
+    mdat = vcat(avif_be(8 + length(payload) + extra, 4), codeunits("mdat"), payload)
+    vcat(ftyp, meta, moov(offsets, mdatStart), mdat)
+end
+
+"""
+    save_as_avif_animated(frames, durations; loop = 0, quality = 80, lossless = false) -> Vector{UInt8}
+
+An AVIF image sequence (avis) of the frames (the first one's size), each shown for its duration in milliseconds, every
+frame an AV1 key frame (with an alpha track when any frame has transparency); `loop` is the loop count as WebP's (0:
+forever, else how many times the sequence plays). The first frame is also the file's primary item, for readers of still
+AVIF.
+"""
+function save_as_avif_animated(frames::Vector{Raster}, durations::Vector{Int}; loop::Integer = 0, quality::Integer = 80,
+                               lossless::Bool = false)
+    isempty(frames) && throw(ArgumentError("an animated AVIF needs a frame"))
+    length(durations) == length(frames) || throw(ArgumentError("one duration per frame"))
+    W, H = frames[1].width, frames[1].height
+    (W <= 65536 && H <= 65536) || throw(ArgumentError("AVIF images are at most 65536×65536"))
+    grey = frames[1].channels <= 2
+    alpha = any(f -> has_alpha(f) && any(i -> f.data[i] != 0xff, f.channels:f.channels:length(f.data)), frames)
+    encoded = map(frames) do f
+        (f.width, f.height) == (W, H) || (f = resize(f, (W, H)))
+        grey && f.channels > 2 && (f = convert_channels(f, has_alpha(f) ? 2 : 1))
+        !grey && f.channels <= 2 && (f = convert_channels(f, has_alpha(f) ? 4 : 3))
+        avif_encode_raster(f, alpha; quality, lossless, still = false)
+    end
+    ntracks = length(encoded[1])
+    durs = [max(Int(x), 1) for x in durations]
+    total = sum(durs)
+    ftyp = avif_box("ftyp", vcat(codeunits("avis"), avif_be(0, 4), codeunits("avifavismsf1iso8mif1miaf")))
+    # the samples: the first frame's are the items' data, at the start of mdat; the rest follow, track by track
+    rest = [reduce(vcat, [encoded[k][t][1] for k in 2:length(encoded)]; init = UInt8[]) for t in 1:ntracks]
+    moov = (offsets, mdatStart) -> begin
+        firsts = offsets === nothing ? zeros(Int, ntracks) : offsets
+        restStart = mdatStart + sum(length(encoded[1][t][1]) for t in 1:ntracks)
+        traks = UInt8[]
+        for t in 1:ntracks
+            sizes = [length(encoded[k][t][1]) for k in eachindex(encoded)]
+            # chunk 1: the first sample (the item's data); chunk 2: the others, after every track's first samples
+            chunk2 = restStart + sum(length(rest[u]) for u in 1:(t - 1); init = 0)
+            append!(traks, avif_trak(t, encoded[1][t], W, H, sizes, durs, firsts[t], chunk2, total, loop))
+        end
+        matrix = vcat(avif_be(0x00010000, 4), zeros(UInt8, 12), avif_be(0x00010000, 4), zeros(UInt8, 12), avif_be(0x40000000, 4))
+        mvhd = avif_fullbox("mvhd", 0, 0, vcat(zeros(UInt8, 8), avif_be(1000, 4), avif_be(loop == 0 ? 0xffffffff : total * loop, 4),
+                                                avif_be(0x00010000, 4), avif_be(0x0100, 2), zeros(UInt8, 10), matrix,
+                                                zeros(UInt8, 24), avif_be(ntracks + 1, 4)))
+        avif_box("moov", vcat(mvhd, traks))
+    end
+    tail = reduce(vcat, rest)
+    vcat(avif_container(encoded[1], W, H, ftyp, moov, length(tail)), tail)
+end
+
+"A trak box of an image sequence: track `id`'s samples (the encodings' first in chunk 1, the others in chunk 2)."
+function avif_trak(id::Int, enc, W::Int, H::Int, sizes::Vector{Int}, durs::Vector{Int}, chunk1::Int, chunk2::Int,
+                   total::Int, loop::Integer)
+    _, seq, profile, mono, ss, isalpha, mc = enc
+    matrix = vcat(avif_be(0x00010000, 4), zeros(UInt8, 12), avif_be(0x00010000, 4), zeros(UInt8, 12), avif_be(0x40000000, 4))
+    tdur = loop == 0 ? 0xffffffff : total * loop
+    tkhd = avif_fullbox("tkhd", 0, 3, vcat(zeros(UInt8, 8), avif_be(id, 4), zeros(UInt8, 4), avif_be(tdur, 4), zeros(UInt8, 16),
+                                         matrix, avif_be(W << 16, 4), avif_be(H << 16, 4)))
+    # the edit list repeats the sequence (flags 1) until the track's duration
+    elst = avif_fullbox("elst", 0, 1, vcat(avif_be(1, 4), avif_be(total, 4), avif_be(0, 4), avif_be(1, 2), avif_be(0, 2)))
+    edts = avif_box("edts", elst)
+    tref = isalpha ? avif_box("tref", avif_box("auxl", avif_be(1, 4))) : UInt8[]
+    mdhd = avif_fullbox("mdhd", 0, 0, vcat(zeros(UInt8, 8), avif_be(1000, 4), avif_be(total, 4), avif_be(0x55c4, 2), zeros(UInt8, 2)))
+    hdlr = avif_fullbox("hdlr", 0, 0, vcat(avif_be(0, 4), codeunits(isalpha ? "auxv" : "pict"), zeros(UInt8, 12), UInt8[0]))
+    vmhd = avif_fullbox("vmhd", 0, 1, zeros(UInt8, 8))
+    dinf = avif_box("dinf", avif_fullbox("dref", 0, 0, vcat(avif_be(1, 4), avif_fullbox("url ", 0, 1, UInt8[]))))
+    b2 = UInt8((profile << 5) | av1e_level(W, H))
+    b3 = UInt8((mono ? 0x10 : 0x00) | (ss == 1 ? 0x0c : 0x00))
+    boxes = avif_box("av1C", vcat(UInt8[0x81, b2, b3, 0x00], seq))
+    if isalpha
+        append!(boxes, avif_fullbox("auxi", 0, 0, vcat(codeunits("urn:mpeg:mpegB:cicp:systems:auxiliary:alpha"), UInt8[0])))
+    else
+        append!(boxes, avif_box("colr", vcat(codeunits("nclx"), avif_be(1, 2), avif_be(13, 2), avif_be(mc, 2), UInt8[0x80])))
+    end
+    # every reference picture intra, intra prediction used, no references
+    append!(boxes, avif_fullbox("ccst", 0, 0, UInt8[0xc0, 0, 0, 0]))
+    entry = vcat(zeros(UInt8, 6), avif_be(1, 2), zeros(UInt8, 16), avif_be(W, 2), avif_be(H, 2), avif_be(0x00480000, 4),
+                 avif_be(0x00480000, 4), zeros(UInt8, 4), avif_be(1, 2), zeros(UInt8, 32), avif_be(0x18, 2), avif_be(0xffff, 2), boxes)
+    stsd = avif_fullbox("stsd", 0, 0, vcat(avif_be(1, 4), avif_box("av01", entry)))
+    runs = Tuple{Int,Int}[]
+    for x in durs
+        (!isempty(runs) && runs[end][2] == x) ? (runs[end] = (runs[end][1] + 1, x)) : push!(runs, (1, x))
+    end
+    stts = avif_fullbox("stts", 0, 0, vcat(avif_be(length(runs), 4), reduce(vcat, [vcat(avif_be(n, 4), avif_be(x, 4)) for (n, x) in runs])))
+    n = length(sizes)
+    stsc = avif_fullbox("stsc", 0, 0, n == 1 ? vcat(avif_be(1, 4), avif_be(1, 4), avif_be(1, 4), avif_be(1, 4)) :
+                                      vcat(avif_be(2, 4), avif_be(1, 4), avif_be(1, 4), avif_be(1, 4),
+                                           avif_be(2, 4), avif_be(n - 1, 4), avif_be(1, 4)))
+    stsz = avif_fullbox("stsz", 0, 0, vcat(avif_be(0, 4), avif_be(n, 4), reduce(vcat, [avif_be(x, 4) for x in sizes])))
+    stco = avif_fullbox("stco", 0, 0, n == 1 ? vcat(avif_be(1, 4), avif_be(chunk1, 4)) :
+                                      vcat(avif_be(2, 4), avif_be(chunk1, 4), avif_be(chunk2, 4)))
+    stbl = avif_box("stbl", vcat(stsd, stts, stsc, stsz, stco))
+    mdia = avif_box("mdia", vcat(mdhd, hdlr, avif_box("minf", vcat(vmhd, dinf, stbl))))
+    avif_box("trak", vcat(tkhd, tref, edts, mdia))
+end
+
+# --- image sequences ---------------------------------------------------------------------------------------------------
+
+"An image sequence's colour track (the first pict track that isn't an alpha track), or nothing."
+function avif_color_track(f::AvifFile)
+    for t in f.tracks
+        (t.handler == "pict" || t.handler == "vide") && t.auxl == 0 && !isempty(t.samples) && return t
+    end
+    nothing
+end
+
+"The pictures of a track's first `limit` samples (the configOBUs of its av1C, then each sample's OBUs)."
+function avif_track_pictures(f::AvifFile, t::AvifTrack; limit::Int = typemax(Int))
+    n = min(limit, length(t.samples))
+    av1_decode_sequence(t.av1c[5:end], [f.data[t.samples[i]] for i in 1:n]; limit = n)
+end
+
+"""
+    decode_avif_frames(bytes) -> (frames, durations, loop)
+
+Every frame of an AVIF image sequence (avis) as 8-bit RGB(A) rasters, each frame's duration in milliseconds, and the
+loop count as WebP's (0: forever, else how many times it plays). A still AVIF is one frame.
+"""
+function decode_avif_frames(b::Vector{UInt8}; limit::Int = typemax(Int), file::Union{Nothing,AvifFile} = nothing)
+    f = file === nothing ? avif_parse(b) : file
+    t = avif_color_track(f)
+    t === nothing && return Raster[decode_avif(b)], [0], 0
+    pics = avif_track_pictures(f, t; limit)
+    alpha = nothing
+    for a in f.tracks
+        if a.auxl == t.id && a.handler == "auxv" && !isempty(a.samples)
+            alpha = avif_track_pictures(f, a; limit)
+            break
+        end
+    end
+    frames = Raster[]
+    for (i, pic) in enumerate(pics)
+        data, ch = avif_yuv_to_rgb(pic, pic.matrix_coefficients, pic.color_range == 1)
+        w, h = pic.width, pic.height
+        if alpha !== nothing && i <= length(alpha)
+            a8 = avif_alpha8(alpha[i], alpha[i].color_range == 1, w, h)
+            out = Vector{UInt8}(undef, w * h * (ch + 1))
+            @inbounds for k in 0:(w * h - 1)
+                for c in 1:ch
+                    out[k*(ch+1)+c] = data[k*ch+c]
+                end
+                out[k*(ch+1)+ch+1] = a8[k+1]
+            end
+            data = out
+            ch += 1
+        end
+        push!(frames, Raster(w, h, ch, data; format = :avif, frames = length(t.samples)))
+    end
+    durations = [round(Int, 1000 * t.durations[i] / max(t.timescale, 1)) for i in eachindex(frames)]
+    loop = t.repetition < 0 ? 0 : t.repetition + 1
+    frames, durations, loop
 end

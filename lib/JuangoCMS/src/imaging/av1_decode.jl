@@ -1,7 +1,8 @@
-# AV1 intra-frame decoding: the OBU syntax, the sequence and frame headers, the symbol decoder and the tile, partition,
-# block and coefficient syntax of the AV1 specification (aomedia.org/av1-spec, sections 5 and 8), for the key frames and
-# intra-only frames that AVIF images hold. The reconstruction (prediction and inverse transforms) is in av1_recon.jl and
-# the loop filter, CDEF, super-resolution and loop restoration in av1_filter.jl. Names follow the specification's.
+# AV1 decoding: the OBU syntax, the sequence and frame headers, the symbol decoder and the tile, partition, block and
+# coefficient syntax of the AV1 specification (aomedia.org/av1-spec, sections 5 and 8). The reconstruction (prediction
+# and inverse transforms) is in av1_recon.jl, inter frames (reference frames, motion vectors and inter prediction) in
+# av1_inter.jl, and the loop filter, CDEF, super-resolution and loop restoration in av1_filter.jl. Names follow the
+# specification's.
 
 const AV1_BLOCK_4X4 = 0
 const AV1_BLOCK_8X8 = 3
@@ -70,7 +71,10 @@ const AV1_RESTORE_SGRPROJ = 2
 const AV1_RESTORE_SWITCHABLE = 3
 
 const AV1_KEY_FRAME = 0
+const AV1_INTER_FRAME = 1
 const AV1_INTRA_ONLY_FRAME = 2
+const AV1_SWITCH_FRAME = 3
+const AV1_PRIMARY_REF_NONE = 7
 
 const AV1_OBU_SEQUENCE_HEADER = 1
 const AV1_OBU_TEMPORAL_DELIMITER = 2
@@ -146,15 +150,16 @@ mutable struct AV1Cdfs
     inter_tx_set1::Matrix{UInt16}
     inter_tx_set2::Vector{UInt16}
     inter_tx_set3::Matrix{UInt16}
-    mv_joint::Vector{UInt16}
-    mv_class::Matrix{UInt16}
-    mv_class0_bit::Matrix{UInt16}
-    mv_class0_fr::Array{UInt16,3}
-    mv_fr::Matrix{UInt16}
-    mv_sign::Matrix{UInt16}
-    mv_bit::Array{UInt16,3}
-    mv_class0_hp::Matrix{UInt16}
-    mv_hp::Matrix{UInt16}
+    # (the motion vector CDFs have a last dimension for MvCtx: 1 for inter blocks, 2 for intra block copy)
+    mv_joint::Matrix{UInt16}
+    mv_class::Array{UInt16,3}
+    mv_class0_bit::Array{UInt16,3}
+    mv_class0_fr::Array{UInt16,4}
+    mv_fr::Array{UInt16,3}
+    mv_sign::Array{UInt16,3}
+    mv_bit::Array{UInt16,4}
+    mv_class0_hp::Array{UInt16,3}
+    mv_hp::Array{UInt16,3}
     txb_skip::Array{UInt16,3}
     eob_pt_16::Array{UInt16,3}
     eob_pt_32::Array{UInt16,3}
@@ -168,6 +173,32 @@ mutable struct AV1Cdfs
     coeff_base_eob::Array{UInt16,4}
     coeff_base::Array{UInt16,4}
     coeff_br::Array{UInt16,4}
+    # inter frames
+    y_mode::Matrix{UInt16}
+    is_inter::Matrix{UInt16}
+    comp_mode::Matrix{UInt16}
+    comp_ref_type::Matrix{UInt16}
+    uni_comp_ref::Array{UInt16,3}
+    comp_ref::Array{UInt16,3}
+    comp_bwd_ref::Array{UInt16,3}
+    single_ref::Array{UInt16,3}
+    compound_mode::Matrix{UInt16}
+    new_mv::Matrix{UInt16}
+    zero_mv::Matrix{UInt16}
+    ref_mv::Matrix{UInt16}
+    drl_mode::Matrix{UInt16}
+    interintra::Matrix{UInt16}
+    interintra_mode::Matrix{UInt16}
+    wedge_interintra::Matrix{UInt16}
+    wedge_index::Matrix{UInt16}
+    use_obmc::Matrix{UInt16}
+    motion_mode::Matrix{UInt16}
+    compound_type::Matrix{UInt16}
+    comp_group_idx::Matrix{UInt16}
+    compound_idx::Matrix{UInt16}
+    interp_filter::Matrix{UInt16}
+    skip_mode::Matrix{UInt16}
+    segment_id_predicted::Matrix{UInt16}
 end
 
 "The default CDFs for a frame whose base quantizer index is `base_q_idx` (init_non_coeff_cdfs and init_coeff_cdfs)."
@@ -204,10 +235,11 @@ function av1_default_cdfs(base_q_idx::Integer)
         copy(AV1_Default_Use_Wiener_Cdf), copy(AV1_Default_Use_Sgrproj_Cdf), copy(AV1_Default_Restoration_Type_Cdf),
         copy(AV1_Default_Inter_Tx_Type_Set1_Cdf), copy(AV1_Default_Inter_Tx_Type_Set2_Cdf),
         copy(AV1_Default_Inter_Tx_Type_Set3_Cdf),
-        copy(AV1_Default_Mv_Joint_Cdf), copy(AV1_Default_Mv_Class_Cdf), repeat(AV1_Default_Mv_Class0_Bit_Cdf, 1, 2),
-        copy(AV1_Default_Mv_Class0_Fr_Cdf), copy(AV1_Default_Mv_Fr_Cdf),
-        repeat(AV1_Default_Mv_Sign_Cdf, 1, 2), repeat(AV1_Default_Mv_Bit_Cdf, 1, 1, 2),
-        repeat(AV1_Default_Mv_Class0_Hp_Cdf, 1, 2), repeat(AV1_Default_Mv_Hp_Cdf, 1, 2),
+        repeat(AV1_Default_Mv_Joint_Cdf, 1, 2), repeat(AV1_Default_Mv_Class_Cdf, 1, 1, 2),
+        repeat(AV1_Default_Mv_Class0_Bit_Cdf, 1, 2, 2),
+        repeat(AV1_Default_Mv_Class0_Fr_Cdf, 1, 1, 1, 2), repeat(AV1_Default_Mv_Fr_Cdf, 1, 1, 2),
+        repeat(AV1_Default_Mv_Sign_Cdf, 1, 2, 2), repeat(AV1_Default_Mv_Bit_Cdf, 1, 1, 2, 2),
+        repeat(AV1_Default_Mv_Class0_Hp_Cdf, 1, 2, 2), repeat(AV1_Default_Mv_Hp_Cdf, 1, 2, 2),
         AV1_Default_Txb_Skip_Cdf[:, :, :, q],
         AV1_Default_Eob_Pt_16_Cdf[:, :, :, q], AV1_Default_Eob_Pt_32_Cdf[:, :, :, q],
         AV1_Default_Eob_Pt_64_Cdf[:, :, :, q], AV1_Default_Eob_Pt_128_Cdf[:, :, :, q],
@@ -217,12 +249,44 @@ function av1_default_cdfs(base_q_idx::Integer)
         AV1_Default_Dc_Sign_Cdf[:, :, :, q],
         AV1_Default_Coeff_Base_Eob_Cdf[:, :, :, :, q],
         AV1_Default_Coeff_Base_Cdf[:, :, :, :, q],
-        AV1_Default_Coeff_Br_Cdf[:, :, :, :, q])
+        AV1_Default_Coeff_Br_Cdf[:, :, :, :, q],
+        copy(AV1_Default_Y_Mode_Cdf), copy(AV1_Default_Is_Inter_Cdf), copy(AV1_Default_Comp_Mode_Cdf),
+        copy(AV1_Default_Comp_Ref_Type_Cdf), copy(AV1_Default_Uni_Comp_Ref_Cdf), copy(AV1_Default_Comp_Ref_Cdf),
+        copy(AV1_Default_Comp_Bwd_Ref_Cdf), copy(AV1_Default_Single_Ref_Cdf), copy(AV1_Default_Compound_Mode_Cdf),
+        copy(AV1_Default_New_Mv_Cdf), copy(AV1_Default_Zero_Mv_Cdf), copy(AV1_Default_Ref_Mv_Cdf),
+        copy(AV1_Default_Drl_Mode_Cdf), copy(AV1_Default_Inter_Intra_Cdf), copy(AV1_Default_Inter_Intra_Mode_Cdf),
+        copy(AV1_Default_Wedge_Inter_Intra_Cdf), copy(AV1_Default_Wedge_Index_Cdf), copy(AV1_Default_Use_Obmc_Cdf),
+        copy(AV1_Default_Motion_Mode_Cdf), copy(AV1_Default_Compound_Type_Cdf), copy(AV1_Default_Comp_Group_Idx_Cdf),
+        copy(AV1_Default_Compound_Idx_Cdf), copy(AV1_Default_Interp_Filter_Cdf), copy(AV1_Default_Skip_Mode_Cdf),
+        copy(AV1_Default_Segment_Id_Predicted_Cdf))
+end
+
+"A copy of a set of CDFs (save_cdfs and load_cdfs), with the symbol counters zeroed when `zero_counters`."
+function av1_copy_cdfs(c::AV1Cdfs; zero_counters::Bool = false)
+    vals = map(fieldnames(AV1Cdfs)) do f
+        v = getfield(c, f)
+        if v isa Vector{Matrix{UInt16}}
+            [av1_copy_cdf_array(m, zero_counters) for m in v]
+        else
+            av1_copy_cdf_array(v, zero_counters)
+        end
+    end
+    AV1Cdfs(vals...)
+end
+function av1_copy_cdf_array(a::Array{UInt16}, zero_counters::Bool)
+    b = copy(a)
+    if zero_counters
+        n = size(b, 1)
+        for i in n:n:length(b)
+            b[i] = 0
+        end
+    end
+    b
 end
 
 # --- the decoder's state ---------------------------------------------------------------------------------------------
 
-"The sequence header's fields that intra decoding needs."
+"The sequence header's fields that decoding needs."
 Base.@kwdef mutable struct AV1SequenceHeader
     seq_profile::Int = 0
     still_picture::Bool = false
@@ -244,7 +308,13 @@ Base.@kwdef mutable struct AV1SequenceHeader
     use_128x128_superblock::Bool = false
     enable_filter_intra::Bool = false
     enable_intra_edge_filter::Bool = false
+    enable_interintra_compound::Bool = false
+    enable_masked_compound::Bool = false
+    enable_warped_motion::Bool = false
+    enable_dual_filter::Bool = false
     enable_order_hint::Bool = false
+    enable_jnt_comp::Bool = false
+    enable_ref_frame_mvs::Bool = false
     OrderHintBits::Int = 0
     seq_force_screen_content_tools::Int = 2
     seq_force_integer_mv::Int = 2
@@ -291,6 +361,8 @@ end
 decoded and the frame's samples."
 Base.@kwdef mutable struct AV1Decoder
     seq::AV1SequenceHeader = AV1SequenceHeader()
+    seen_seq::Bool = false
+    seen_frame_header::Bool = false
     # bit reader
     data::Vector{UInt8} = UInt8[]
     bitpos::Int = 0
@@ -364,6 +436,33 @@ Base.@kwdef mutable struct AV1Decoder
     reduced_tx_set::Bool = false
     film_grain_apply::Bool = false
     film_grain::AV1FilmGrainParams = AV1FilmGrainParams()
+    # inter frames
+    show_existing_frame::Bool = false
+    frame_to_show_map_idx::Int = 0
+    FrameIsIntra::Bool = true
+    current_frame_id::Int = 0
+    OrderHint::Int = 0
+    OrderHints::Vector{Int} = zeros(Int, 8)          # [refFrame+1]
+    RefFrameSignBias::Vector{Int} = zeros(Int, 8)    # [refFrame+1]
+    ref_frame_idx::Vector{Int} = zeros(Int, 7)       # [refFrame - LAST_FRAME + 1]
+    primary_ref_frame::Int = 7
+    refresh_frame_flags::Int = 0
+    allow_high_precision_mv::Bool = false
+    interpolation_filter::Int = 0
+    is_motion_mode_switchable::Bool = false
+    use_ref_frame_mvs::Bool = false
+    reference_select::Bool = false
+    skip_mode_present::Bool = false
+    SkipModeFrame::Vector{Int} = zeros(Int, 2)
+    allow_warped_motion::Bool = false
+    GmType::Vector{Int} = zeros(Int, 8)              # [refFrame+1]
+    gm_params::Matrix{Int} = av1_default_gm_params() # [i+1, refFrame+1]
+    PrevGmParams::Matrix{Int} = av1_default_gm_params()
+    segmentation_update_map::Bool = true
+    segmentation_temporal_update::Bool = false
+    refs::Vector{Any} = Any[nothing for _ in 1:8]   # the reference slots: AV1RefSlot or nothing
+    frame_cdf::Any = nothing                         # the frame's CDFs (AV1Cdfs), each tile starts from a copy
+    saved_cdf::Any = nothing                         # the CDFs at the end of tile context_update_tile_id
     # symbol decoder
     SymbolValue::Int = 0
     SymbolRange::Int = 0
@@ -393,7 +492,16 @@ Base.@kwdef mutable struct AV1Decoder
     PaletteColors::Array{UInt16,4} = zeros(UInt16, 0, 0, 0, 0) # [i+1, col+1, row+1, plane+1]
     DeltaLFs::Array{Int8,3} = zeros(Int8, 0, 0, 0)             # [i+1, col+1, row+1]
     TxTypes::Matrix{UInt8} = zeros(UInt8, 0, 0)
-    Mvs::Array{Int16,3} = zeros(Int16, 0, 0, 0)                # [comp+1, col+1, row+1]: intra block copy vectors
+    Mvs::Array{Int16,4} = zeros(Int16, 0, 0, 0, 0)             # [comp+1, list+1, col+1, row+1]
+    RefFrames::Array{Int8,3} = zeros(Int8, 0, 0, 0)            # [list+1, col+1, row+1]; AV1_NOT_WRITTEN until decoded
+    InterpFilters::Array{UInt8,3} = zeros(UInt8, 0, 0, 0)      # [dir+1, col+1, row+1]
+    CompGroupIdxs::Matrix{UInt8} = zeros(UInt8, 0, 0)
+    CompoundIdxs::Matrix{UInt8} = zeros(UInt8, 0, 0)
+    SkipModes::Matrix{Bool} = zeros(Bool, 0, 0)
+    PrevSegmentIds::Matrix{UInt8} = zeros(UInt8, 0, 0)
+    AboveSegPredContext::Vector{UInt8} = UInt8[]
+    LeftSegPredContext::Vector{UInt8} = UInt8[]
+    MotionFieldMvs::Array{Int16,4} = zeros(Int16, 0, 0, 0, 0)  # [comp+1, ref, x8+1, y8+1] for ref = LAST_FRAME..ALTREF_FRAME
     cdef_idx::Matrix{Int8} = zeros(Int8, 0, 0)
     LoopfilterTxSizes::Array{UInt8,3} = zeros(UInt8, 0, 0, 0)  # [col+1, row+1, plane+1], in the plane's 4x4 units
     AboveLevelContext::Matrix{UInt8} = zeros(UInt8, 0, 0)      # [x4+1, plane+1]
@@ -439,7 +547,7 @@ Base.@kwdef mutable struct AV1Decoder
     ColorScores::Vector{Int} = zeros(Int, 8)
     ColorContextHash::Int = 0
     TxSize::Int = 0
-    Mv::Vector{Int} = zeros(Int, 2)
+    Mv::Vector{Int} = zeros(Int, 4)                     # [comp + 2 list + 1]
     MaxLumaW::Int = 0
     MaxLumaH::Int = 0
     PlaneTxType::Int = 0
@@ -459,9 +567,60 @@ Base.@kwdef mutable struct AV1Decoder
     RefWritten::Matrix{Bool} = zeros(Bool, 0, 0)
     NumMvFound::Int = 0
     NewMvCount::Int = 0
+    # inter blocks
+    RefFrame::Vector{Int} = [0, -1]
+    skip_mode::Bool = false
+    comp_group_idx::Int = 0
+    compound_idx::Int = 1
+    compound_type::Int = 2
+    interintra::Bool = false
+    interintra_mode::Int = 0
+    wedge_interintra::Bool = false
+    wedge_index::Int = 0
+    wedge_sign::Int = 0
+    mask_type::Int = 0
+    motion_mode::Int = 0
+    interp_filter::Vector{Int} = zeros(Int, 2)
+    IsInterIntra::Bool = false
+    LeftRefFrame::Vector{Int} = [0, -1]
+    AboveRefFrame::Vector{Int} = [0, -1]
+    LeftIntra::Bool = true
+    AboveIntra::Bool = true
+    LeftSingle::Bool = true
+    AboveSingle::Bool = true
+    PredMv::Vector{Int} = zeros(Int, 4)
+    RefMvIdx::Int = 0
+    StackMv::Array{Int,3} = zeros(Int, 2, 2, 9)        # RefStackMv [comp+1, list+1, idx+1]
+    GlobalMvs::Matrix{Int} = zeros(Int, 2, 2)           # [comp+1, list+1]
+    ZeroMvContext::Int = 0
+    NewMvContext::Int = 0
+    RefMvContext::Int = 0
+    CloseMatches::Int = 0
+    TotalMatches::Int = 0
+    DrlCtxStack::Vector{Int} = zeros(Int, 9)
+    RefIdCount::Vector{Int} = zeros(Int, 2)
+    RefDiffCount::Vector{Int} = zeros(Int, 2)
+    RefIdMvs::Array{Int,3} = zeros(Int, 2, 2, 2)        # [comp+1, idx+1, list+1]
+    RefDiffMvs::Array{Int,3} = zeros(Int, 2, 2, 2)
+    NumSamples::Int = 0
+    NumSamplesScanned::Int = 0
+    CandList::Matrix{Int} = zeros(Int, 4, 8)
+    LocalWarpParams::Vector{Int} = zeros(Int, 6)
+    LocalValid::Bool = false
+    InterRound0::Int = 3
+    InterRound1::Int = 11
+    InterPostRound::Int = 0
+    FwdWeight::Int = 0
+    BckWeight::Int = 0
+    preds::Array{Int32,3} = zeros(Int32, 128, 128, 2)   # [j+1, i+1, list+1]
+    Mask::Matrix{Int32} = zeros(Int32, 128, 128)        # [j+1, i+1]
+    obmcPred::Matrix{Int32} = zeros(Int32, 128, 128)
+    interm::Matrix{Int32} = zeros(Int32, 128, 272)      # [c+1, r+1]
     # the frame: per plane [x+1, y+1]
     CurrFrame::Vector{Matrix{UInt16}} = Matrix{UInt16}[]
 end
+
+av1_default_gm_params() = repeat([0, 0, 1 << 16, 0, 0, 1 << 16], 1, 8)
 
 # --- bit reading -----------------------------------------------------------------------------------------------------
 
@@ -469,6 +628,16 @@ end
     x = 0
     data = d.data
     p = d.bitpos
+    byte = p >> 3
+    if n <= 56 && byte + 8 <= length(data)
+        # eight bytes at once, big-endian
+        @inbounds w = (UInt64(data[byte+1]) << 56) | (UInt64(data[byte+2]) << 48) | (UInt64(data[byte+3]) << 40) |
+                      (UInt64(data[byte+4]) << 32) | (UInt64(data[byte+5]) << 24) | (UInt64(data[byte+6]) << 16) |
+                      (UInt64(data[byte+7]) << 8) | UInt64(data[byte+8])
+        d.bitpos = p + n
+        n == 0 && return 0
+        return Int((w << (p & 7)) >> (64 - n))
+    end
     for _ in 1:n
         byte = p >> 3
         byte < length(data) || av1_error("unexpected end of data")
@@ -682,10 +851,14 @@ function av1_sequence_header!(d::AV1Decoder)
         s.seq_force_integer_mv = 2
         s.OrderHintBits = 0
     else
-        av1_f(d, 1); av1_f(d, 1); av1_f(d, 1); av1_f(d, 1)   # interintra, masked compound, warped motion, dual filter
+        s.enable_interintra_compound = av1_f(d, 1) == 1
+        s.enable_masked_compound = av1_f(d, 1) == 1
+        s.enable_warped_motion = av1_f(d, 1) == 1
+        s.enable_dual_filter = av1_f(d, 1) == 1
         s.enable_order_hint = av1_f(d, 1) == 1
         if s.enable_order_hint
-            av1_f(d, 1); av1_f(d, 1)                          # jnt_comp, ref_frame_mvs
+            s.enable_jnt_comp = av1_f(d, 1) == 1
+            s.enable_ref_frame_mvs = av1_f(d, 1) == 1
         end
         seq_choose_screen_content_tools = av1_f(d, 1) == 1
         s.seq_force_screen_content_tools = seq_choose_screen_content_tools ? 2 : av1_f(d, 1)
@@ -885,33 +1058,60 @@ end
 function av1_uncompressed_header!(d::AV1Decoder)
     s = d.seq
     idLen = s.frame_id_numbers_present_flag ? s.additional_frame_id_length_minus_1 + s.delta_frame_id_length_minus_2 + 3 : 0
+    allFrames = 0xff
+    d.show_existing_frame = false
     if s.reduced_still_picture_header
         d.frame_type = AV1_KEY_FRAME
+        d.FrameIsIntra = true
         d.show_frame = true
         d.showable_frame = false
         d.error_resilient_mode = true
     else
-        av1_f(d, 1) == 1 && av1_error("show_existing_frame isn't supported in a still image")
+        d.show_existing_frame = av1_f(d, 1) == 1
+        if d.show_existing_frame
+            d.frame_to_show_map_idx = av1_f(d, 3)
+            if s.decoder_model_info_present_flag && !s.equal_picture_interval
+                av1_f(d, s.frame_presentation_time_length_minus_1 + 1)
+            end
+            d.refresh_frame_flags = 0
+            s.frame_id_numbers_present_flag && av1_f(d, idLen)
+            slot = av1_ref_slot(d, d.frame_to_show_map_idx)
+            d.frame_type = slot.frame_type
+            d.frame_type == AV1_KEY_FRAME && (d.refresh_frame_flags = allFrames)
+            s.film_grain_params_present && (d.film_grain = av1_copy_grain(slot.grain))   # load_grain_params
+            return nothing
+        end
         d.frame_type = av1_f(d, 2)
-        (d.frame_type == AV1_KEY_FRAME || d.frame_type == AV1_INTRA_ONLY_FRAME) ||
-            av1_error("only key frames and intra-only frames are supported")
+        d.FrameIsIntra = d.frame_type == AV1_INTRA_ONLY_FRAME || d.frame_type == AV1_KEY_FRAME
         d.show_frame = av1_f(d, 1) == 1
         if d.show_frame && s.decoder_model_info_present_flag && !s.equal_picture_interval
             av1_f(d, s.frame_presentation_time_length_minus_1 + 1)
         end
         d.showable_frame = d.show_frame ? d.frame_type != AV1_KEY_FRAME : av1_f(d, 1) == 1
-        d.error_resilient_mode = (d.frame_type == AV1_KEY_FRAME && d.show_frame) ? true : av1_f(d, 1) == 1
+        d.error_resilient_mode = (d.frame_type == AV1_SWITCH_FRAME || (d.frame_type == AV1_KEY_FRAME && d.show_frame)) ?
+                                 true : av1_f(d, 1) == 1
+    end
+    if d.frame_type == AV1_KEY_FRAME && d.show_frame
+        for slot in d.refs
+            slot === nothing && continue
+            slot.valid = false
+            slot.order_hint = 0
+        end
+        fill!(d.OrderHints, 0)
     end
     d.disable_cdf_update = av1_f(d, 1) == 1
     d.allow_screen_content_tools = s.seq_force_screen_content_tools == 2 ? av1_f(d, 1) == 1 : s.seq_force_screen_content_tools == 1
-    if d.allow_screen_content_tools && s.seq_force_integer_mv == 2
-        av1_f(d, 1)
+    if d.allow_screen_content_tools
+        d.force_integer_mv = s.seq_force_integer_mv == 2 ? av1_f(d, 1) == 1 : s.seq_force_integer_mv == 1
+    else
+        d.force_integer_mv = false
     end
-    d.force_integer_mv = true
-    s.frame_id_numbers_present_flag && av1_f(d, idLen)
-    d.frame_size_override_flag = s.reduced_still_picture_header ? false : av1_f(d, 1) == 1
-    av1_f(d, s.OrderHintBits)
-    # (primary_ref_frame is PRIMARY_REF_NONE for intra frames)
+    d.FrameIsIntra && (d.force_integer_mv = true)
+    d.current_frame_id = s.frame_id_numbers_present_flag ? av1_f(d, idLen) : 0
+    d.frame_size_override_flag = d.frame_type == AV1_SWITCH_FRAME ? true :
+                                 s.reduced_still_picture_header ? false : av1_f(d, 1) == 1
+    d.OrderHint = av1_f(d, s.OrderHintBits)
+    d.primary_ref_frame = (d.FrameIsIntra || d.error_resilient_mode) ? AV1_PRIMARY_REF_NONE : av1_f(d, 3)
     if s.decoder_model_info_present_flag
         if av1_f(d, 1) == 1   # buffer_removal_time_present_flag
             for (i, idc) in enumerate(s.operating_point_idc)
@@ -924,23 +1124,77 @@ function av1_uncompressed_header!(d::AV1Decoder)
             end
         end
     end
+    d.allow_high_precision_mv = false
+    d.use_ref_frame_mvs = false
     d.allow_intrabc = false
-    refresh_frame_flags = (d.frame_type == AV1_KEY_FRAME && d.show_frame) ? 0xff : av1_f(d, 8)
-    if refresh_frame_flags != 0xff && d.error_resilient_mode && s.enable_order_hint
-        for _ in 1:8
-            av1_f(d, s.OrderHintBits)
+    d.refresh_frame_flags = (d.frame_type == AV1_SWITCH_FRAME || (d.frame_type == AV1_KEY_FRAME && d.show_frame)) ?
+                            allFrames : av1_f(d, 8)
+    if !d.FrameIsIntra || d.refresh_frame_flags != allFrames
+        if d.error_resilient_mode && s.enable_order_hint
+            for i in 1:8
+                h = av1_f(d, s.OrderHintBits)
+                slot = d.refs[i]
+                if slot === nothing || h != slot.order_hint
+                    # (a lost reference: the frame's slot holds an invalid frame with that order hint)
+                    slot === nothing || (slot.valid = false; slot.order_hint = h)
+                end
+            end
         end
     end
-    av1_frame_size!(d)
-    if d.allow_screen_content_tools && d.UpscaledWidth == d.FrameWidth
-        d.allow_intrabc = av1_f(d, 1) == 1
+    if d.FrameIsIntra
+        av1_frame_size!(d)
+        if d.allow_screen_content_tools && d.UpscaledWidth == d.FrameWidth
+            d.allow_intrabc = av1_f(d, 1) == 1
+        end
+    else
+        frame_refs_short_signaling = s.enable_order_hint ? av1_f(d, 1) == 1 : false
+        if frame_refs_short_signaling
+            last_frame_idx = av1_f(d, 3)
+            gold_frame_idx = av1_f(d, 3)
+            av1_set_frame_refs!(d, last_frame_idx, gold_frame_idx)
+        end
+        for i in 1:7
+            frame_refs_short_signaling || (d.ref_frame_idx[i] = av1_f(d, 3))
+            s.frame_id_numbers_present_flag && av1_f(d, s.delta_frame_id_length_minus_2 + 2)
+        end
+        for i in 1:7
+            slot = d.refs[d.ref_frame_idx[i]+1]
+            (slot === nothing || !slot.valid) && av1_error("an inter frame refers to a missing reference frame")
+        end
+        if d.frame_size_override_flag && !d.error_resilient_mode
+            av1_frame_size_with_refs!(d)
+        else
+            av1_frame_size!(d)
+        end
+        d.allow_high_precision_mv = d.force_integer_mv ? false : av1_f(d, 1) == 1
+        d.interpolation_filter = av1_f(d, 1) == 1 ? AV1_SWITCHABLE : av1_f(d, 2)
+        d.is_motion_mode_switchable = av1_f(d, 1) == 1
+        d.use_ref_frame_mvs = (d.error_resilient_mode || !s.enable_ref_frame_mvs) ? false : av1_f(d, 1) == 1
+        for i in 0:6
+            refFrame = AV1_LAST_FRAME + i
+            hint = d.refs[d.ref_frame_idx[i+1]+1].order_hint
+            d.OrderHints[refFrame+1] = hint
+            d.RefFrameSignBias[refFrame+1] = s.enable_order_hint ? Int(av1_get_relative_dist(d, hint, d.OrderHint) > 0) : 0
+        end
     end
     d.disable_frame_end_update_cdf = (s.reduced_still_picture_header || d.disable_cdf_update) ? true : av1_f(d, 1) == 1
-    # setup_past_independence
-    d.loop_filter_ref_deltas = [1, 0, 0, 0, -1, 0, -1, -1]
-    d.loop_filter_mode_deltas = [0, 0]
-    fill!(d.FeatureEnabled, false)
-    fill!(d.FeatureData, 0)
+    if d.primary_ref_frame == AV1_PRIMARY_REF_NONE
+        # setup_past_independence (init_non_coeff_cdfs and init_coeff_cdfs come with the frame setup)
+        fill!(d.FeatureEnabled, false)
+        fill!(d.FeatureData, 0)
+        d.PrevGmParams = av1_default_gm_params()
+        d.loop_filter_delta_enabled = true
+        d.loop_filter_ref_deltas = [1, 0, 0, 0, -1, 0, -1, -1]
+        d.loop_filter_mode_deltas = [0, 0]
+    else
+        # load_previous (load_cdfs comes with the frame setup)
+        prev = d.refs[d.ref_frame_idx[d.primary_ref_frame+1]+1]
+        d.PrevGmParams = copy(prev.gm_params)
+        d.loop_filter_ref_deltas = copy(prev.lf_ref_deltas)
+        d.loop_filter_mode_deltas = copy(prev.lf_mode_deltas)
+        d.FeatureEnabled = copy(prev.feature_enabled)
+        d.FeatureData = copy(prev.feature_data)
+    end
     av1_tile_info!(d)
     # quantization_params()
     d.base_q_idx = av1_f(d, 8)
@@ -967,23 +1221,35 @@ function av1_uncompressed_header!(d::AV1Decoder)
     end
     # segmentation_params()
     d.segmentation_enabled = av1_f(d, 1) == 1
+    d.segmentation_update_map = true
+    d.segmentation_temporal_update = false
     if d.segmentation_enabled
-        # (primary_ref_frame is PRIMARY_REF_NONE: the map and the data are always updated)
-        for i in 1:8, j in 1:8
-            enabled = av1_f(d, 1) == 1
-            d.FeatureEnabled[j, i] = enabled
-            v = 0
-            if enabled
-                bits = Int(AV1_Segmentation_Feature_Bits[j])
-                limit = Int(AV1_Segmentation_Feature_Max[j])
-                if AV1_Segmentation_Feature_Signed[j] == 1
-                    v = clamp(av1_su(d, 1 + bits), -limit, limit)
-                else
-                    v = clamp(av1_f(d, bits), 0, limit)
-                end
-            end
-            d.FeatureData[j, i] = v
+        segmentation_update_data = true
+        if d.primary_ref_frame != AV1_PRIMARY_REF_NONE
+            d.segmentation_update_map = av1_f(d, 1) == 1
+            d.segmentation_update_map && (d.segmentation_temporal_update = av1_f(d, 1) == 1)
+            segmentation_update_data = av1_f(d, 1) == 1
         end
+        if segmentation_update_data
+            for i in 1:8, j in 1:8
+                enabled = av1_f(d, 1) == 1
+                d.FeatureEnabled[j, i] = enabled
+                v = 0
+                if enabled
+                    bits = Int(AV1_Segmentation_Feature_Bits[j])
+                    limit = Int(AV1_Segmentation_Feature_Max[j])
+                    if AV1_Segmentation_Feature_Signed[j] == 1
+                        v = clamp(av1_su(d, 1 + bits), -limit, limit)
+                    else
+                        v = clamp(av1_f(d, bits), 0, limit)
+                    end
+                end
+                d.FeatureData[j, i] = v
+            end
+        end
+    else
+        fill!(d.FeatureEnabled, false)
+        fill!(d.FeatureData, 0)
     end
     d.SegIdPreSkip = false
     d.LastActiveSegId = 0
@@ -1023,8 +1289,10 @@ function av1_uncompressed_header!(d::AV1Decoder)
     # loop_filter_params()
     fill!(d.loop_filter_level, 0)
     d.loop_filter_sharpness = 0
-    d.loop_filter_delta_enabled = false
-    if !(d.CodedLossless || d.allow_intrabc)
+    if d.CodedLossless || d.allow_intrabc
+        d.loop_filter_ref_deltas = [1, 0, 0, 0, -1, 0, -1, -1]
+        d.loop_filter_mode_deltas = [0, 0]
+    else
         d.loop_filter_level[1] = av1_f(d, 6)
         d.loop_filter_level[2] = av1_f(d, 6)
         if s.NumPlanes > 1 && (d.loop_filter_level[1] != 0 || d.loop_filter_level[2] != 0)
@@ -1092,12 +1360,16 @@ function av1_uncompressed_header!(d::AV1Decoder)
     end
     # read_tx_mode()
     d.TxMode = d.CodedLossless ? AV1_ONLY_4X4 : (av1_f(d, 1) == 1 ? AV1_TX_MODE_SELECT : AV1_TX_MODE_LARGEST)
-    # (frame_reference_mode, skip_mode_params, allow_warped_motion and global motion have no bits in intra frames)
+    # frame_reference_mode(), skip_mode_params()
+    d.reference_select = d.FrameIsIntra ? false : av1_f(d, 1) == 1
+    av1_skip_mode_params!(d)
+    d.allow_warped_motion = (d.FrameIsIntra || d.error_resilient_mode || !s.enable_warped_motion) ? false : av1_f(d, 1) == 1
     d.reduced_tx_set = av1_f(d, 1) == 1
+    av1_global_motion_params!(d)
     # film_grain_params()
     if s.film_grain_params_present && (d.show_frame || d.showable_frame)
-        av1_read_film_grain!(d, d.film_grain, s.mono_chrome, s.subsampling_x, s.subsampling_y, false,
-                             _ -> av1_error("film grain from a reference frame in an intra frame"))
+        av1_read_film_grain!(d, d.film_grain, s.mono_chrome, s.subsampling_x, s.subsampling_y,
+                             d.frame_type == AV1_INTER_FRAME, idx -> av1_ref_slot(d, idx).grain)
     else
         av1_reset_grain!(d.film_grain)
     end
@@ -1119,11 +1391,29 @@ function av1_setup_frame!(d::AV1Decoder)
     d.MiSizes = zeros(UInt8, mc, mr)
     d.SegmentIds = zeros(UInt8, mc, mr)
     d.PaletteSizes = zeros(UInt8, mc, mr, 2)
-    d.PaletteColors = zeros(UInt16, 8, mc, mr, 2)
-    d.DeltaLFs = zeros(Int8, 4, mc, mr)
+    # (the palette colours, the loop filter deltas and the block copy vectors only when the frame can have them)
+    d.PaletteColors = d.allow_screen_content_tools ? zeros(UInt16, 8, mc, mr, 2) : zeros(UInt16, 8, 1, 1, 2)
+    d.DeltaLFs = d.delta_lf_present ? zeros(Int8, 4, mc, mr) : zeros(Int8, 4, 1, 1)
     d.TxTypes = zeros(UInt8, mc, mr)
-    d.Mvs = zeros(Int16, 2, mc, mr)
-    d.RefWritten = zeros(Bool, mc, mr)
+    inter = !d.FrameIsIntra
+    d.Mvs = (inter || d.allow_intrabc) ? zeros(Int16, 2, 2, mc, mr) : zeros(Int16, 2, 2, 1, 1)
+    d.RefWritten = d.allow_intrabc ? zeros(Bool, mc, mr) : zeros(Bool, 1, 1)
+    # (the inter frame arrays only in inter frames: intra frames have only INTRA_FRAME blocks)
+    d.RefFrames = inter ? fill(AV1_NOT_WRITTEN, 2, mc, mr) : zeros(Int8, 2, 1, 1)
+    d.InterpFilters = inter ? zeros(UInt8, 2, mc, mr) : zeros(UInt8, 2, 1, 1)
+    d.CompGroupIdxs = inter ? zeros(UInt8, mc, mr) : zeros(UInt8, 1, 1)
+    d.CompoundIdxs = inter ? zeros(UInt8, mc, mr) : zeros(UInt8, 1, 1)
+    d.SkipModes = inter ? zeros(Bool, mc, mr) : zeros(Bool, 1, 1)
+    d.AboveSegPredContext = zeros(UInt8, mc + 32)
+    d.LeftSegPredContext = zeros(UInt8, mr + 32)
+    # load_previous_segment_ids
+    d.PrevSegmentIds = zeros(UInt8, mc, mr)
+    if d.primary_ref_frame != AV1_PRIMARY_REF_NONE && d.segmentation_enabled
+        prev = d.refs[d.ref_frame_idx[d.primary_ref_frame+1]+1]
+        if prev.mi_cols == mc && prev.mi_rows == mr
+            copyto!(d.PrevSegmentIds, prev.segment_ids)
+        end
+    end
     d.cdef_idx = fill(Int8(-1), mc + 32, mr + 32)
     d.LoopfilterTxSizes = zeros(UInt8, mc, mr, 3)
     d.AboveLevelContext = zeros(UInt8, mc + 32, 3)
@@ -1152,7 +1442,14 @@ function av1_setup_frame!(d::AV1Decoder)
         push!(d.LrSgrSet, zeros(UInt8, cols, rows))
         push!(d.LrSgrXqd, zeros(Int16, 2, cols, rows))
     end
-    d.cdf = av1_default_cdfs(d.base_q_idx)
+    # init_non_coeff_cdfs and init_coeff_cdfs, or load_cdfs
+    if d.primary_ref_frame == AV1_PRIMARY_REF_NONE
+        d.frame_cdf = av1_default_cdfs(d.base_q_idx)
+    else
+        d.frame_cdf = av1_copy_cdfs(d.refs[d.ref_frame_idx[d.primary_ref_frame+1]+1].cdfs; zero_counters = true)
+    end
+    d.saved_cdf = nothing
+    d.use_ref_frame_mvs && av1_motion_field_estimation!(d)
     nothing
 end
 av1_count_units_in_frame(unitSize::Integer, frameSize::Integer) = max((frameSize + (unitSize >> 1)) ÷ unitSize, 1)
@@ -1192,10 +1489,11 @@ function av1_tile_group!(d::AV1Decoder, sz::Integer)
         d.MiColEnd = d.MiColStarts[tileCol+2]
         d.CurrentQIndex = d.base_q_idx
         # each tile starts from the frame's CDFs (no CDFs carry over between the tiles of a frame)
-        d.cdf = av1_default_cdfs(d.base_q_idx)
+        d.cdf = av1_copy_cdfs(d.frame_cdf::AV1Cdfs)
         av1_init_symbol(d, tileSize)
         av1_decode_tile!(d)
         av1_exit_symbol(d)
+        TileNum == d.context_update_tile_id && (d.saved_cdf = d.cdf)
     end
     tg_end == NumTiles - 1
 end
@@ -1204,6 +1502,7 @@ function av1_decode_tile!(d::AV1Decoder)
     s = d.seq
     fill!(d.AboveLevelContext, 0)
     fill!(d.AboveDcContext, 0)
+    fill!(d.AboveSegPredContext, 0)
     fill!(d.DeltaLF, 0)
     for plane in 1:s.NumPlanes, pass in 1:2
         d.RefSgrXqd[pass, plane] = AV1_Sgrproj_Xqd_Mid[pass]
@@ -1216,6 +1515,7 @@ function av1_decode_tile!(d::AV1Decoder)
     for r in d.MiRowStart:sbSize4:(d.MiRowEnd - 1)
         fill!(d.LeftLevelContext, 0)
         fill!(d.LeftDcContext, 0)
+        fill!(d.LeftSegPredContext, 0)
         for c in d.MiColStart:sbSize4:(d.MiColEnd - 1)
             d.ReadDeltas = d.delta_q_present
             av1_clear_cdef!(d, r, c)
@@ -1364,19 +1664,40 @@ function av1_decode_block!(d::AV1Decoder, r::Int, c::Int, subSize::Int)
         d.AvailUChroma = false
         d.AvailLChroma = false
     end
-    av1_intra_frame_mode_info!(d)
+    if d.FrameIsIntra
+        av1_intra_frame_mode_info!(d)
+    else
+        av1_inter_frame_mode_info!(d)
+    end
     av1_palette_tokens!(d)
     av1_read_block_tx_size!(d)
     d.skip && av1_reset_block_context!(d, bw4, bh4)
+    isCompound = d.RefFrame[2] > AV1_INTRA_FRAME
+    inter = !d.FrameIsIntra
     rows = min(bh4, d.MiRows - r)
     cols = min(bw4, d.MiCols - c)
     for y in 0:(rows - 1), x in 0:(cols - 1)
-        d.YModes[c+x+1, r+y+1] = d.YMode
-        d.RefWritten[c+x+1, r+y+1] = true
-        d.HasChroma && (d.UVModes[c+x+1, r+y+1] = d.UVMode)
-        if d.use_intrabc
-            d.Mvs[1, c+x+1, r+y+1] = d.Mv[1]
-            d.Mvs[2, c+x+1, r+y+1] = d.Mv[2]
+        cc = c + x + 1; rr = r + y + 1
+        d.YModes[cc, rr] = d.YMode
+        d.allow_intrabc && (d.RefWritten[cc, rr] = true)
+        (d.HasChroma && d.RefFrame[1] == AV1_INTRA_FRAME) && (d.UVModes[cc, rr] = d.UVMode)
+        if inter
+            d.RefFrames[1, cc, rr] = d.RefFrame[1]
+            d.RefFrames[2, cc, rr] = d.RefFrame[2]
+        end
+        if d.is_inter
+            if inter
+                d.CompGroupIdxs[cc, rr] = d.comp_group_idx
+                d.CompoundIdxs[cc, rr] = d.compound_idx
+                d.InterpFilters[1, cc, rr] = d.interp_filter[1]
+                d.InterpFilters[2, cc, rr] = d.interp_filter[2]
+            end
+            d.Mvs[1, 1, cc, rr] = d.Mv[1]
+            d.Mvs[2, 1, cc, rr] = d.Mv[2]
+            if isCompound
+                d.Mvs[1, 2, cc, rr] = d.Mv[3]
+                d.Mvs[2, 2, cc, rr] = d.Mv[4]
+            end
         end
     end
     av1_compute_prediction!(d)
@@ -1384,20 +1705,25 @@ function av1_decode_block!(d::AV1Decoder, r::Int, c::Int, subSize::Int)
     for y in 0:(rows - 1), x in 0:(cols - 1)
         cc = c + x + 1; rr = r + y + 1
         d.IsInters[cc, rr] = d.is_inter
+        inter && (d.SkipModes[cc, rr] = d.skip_mode)
         d.Skips[cc, rr] = d.skip
         d.TxSizes[cc, rr] = d.TxSize
         d.MiSizes[cc, rr] = d.MiSize
         d.SegmentIds[cc, rr] = d.segment_id
         d.PaletteSizes[cc, rr, 1] = d.PaletteSizeY
         d.PaletteSizes[cc, rr, 2] = d.PaletteSizeUV
-        for i in 1:d.PaletteSizeY
-            d.PaletteColors[i, cc, rr, 1] = d.palette_colors_y[i]
+        if d.allow_screen_content_tools
+            for i in 1:d.PaletteSizeY
+                d.PaletteColors[i, cc, rr, 1] = d.palette_colors_y[i]
+            end
+            for i in 1:d.PaletteSizeUV
+                d.PaletteColors[i, cc, rr, 2] = d.palette_colors_u[i]
+            end
         end
-        for i in 1:d.PaletteSizeUV
-            d.PaletteColors[i, cc, rr, 2] = d.palette_colors_u[i]
-        end
-        for i in 1:4
-            d.DeltaLFs[i, cc, rr] = d.DeltaLF[i]
+        if d.delta_lf_present
+            for i in 1:4
+                d.DeltaLFs[i, cc, rr] = d.DeltaLF[i]
+            end
         end
     end
     nothing
@@ -1436,6 +1762,13 @@ function av1_intra_frame_mode_info!(d::AV1Decoder)
         d.skip = av1_sym(d, d.cdf.skip, 2, ctx + 1) == 1
     end
     d.SegIdPreSkip || av1_intra_segment_id!(d)
+    d.RefFrame[1] = AV1_INTRA_FRAME
+    d.RefFrame[2] = AV1_NONE
+    d.skip_mode = false
+    d.motion_mode = AV1_SIMPLE
+    d.compound_type = AV1_COMPOUND_AVERAGE
+    d.interintra = false
+    d.interp_filter[1] = d.interp_filter[2] = AV1_BILINEAR
     av1_read_cdef!(d)
     av1_read_delta_qindex!(d)
     av1_read_delta_lf!(d)
@@ -1456,6 +1789,16 @@ function av1_intra_frame_mode_info!(d::AV1Decoder)
         abovemode = Int(AV1_Intra_Mode_Context[(d.AvailU ? Int(d.YModes[d.MiCol+1, d.MiRow]) : AV1_DC_PRED)+1])
         leftmode = Int(AV1_Intra_Mode_Context[(d.AvailL ? Int(d.YModes[d.MiCol, d.MiRow+1]) : AV1_DC_PRED)+1])
         d.YMode = av1_sym(d, d.cdf.intra_frame_y_mode, 13, leftmode + 1, abovemode + 1)
+        av1_intra_modes_rest!(d)
+    end
+    nothing
+end
+
+"The rest of intra_frame_mode_info and intra_block_mode_info after y_mode: the angles, uv_mode, the palette and the
+filter intra mode."
+function av1_intra_modes_rest!(d::AV1Decoder)
+    s = d.seq
+    begin
         # intra_angle_info_y()
         if d.MiSize >= AV1_BLOCK_8X8 && AV1_V_PRED <= d.YMode <= AV1_D67_PRED
             d.AngleDeltaY = av1_sym(d, d.cdf.angle_delta, 7, d.YMode - AV1_V_PRED + 1) - 3
@@ -2492,70 +2835,123 @@ end
 # --- OBUs and frames (5.3, 7.4) --------------------------------------------------------------------------------------
 
 """
-    av1_decode_frame(obus::Vector{UInt8}; filters=true) -> AV1Picture
+    av1_decode_frame(obus::Vector{UInt8}; filters=true, film_grain=true) -> AV1Picture
 
-Decode the first shown (or the only) intra frame of an AV1 bitstream in the low overhead format (the OBUs an AVIF
-item holds, with a sequence header before them in the item's `av1C` configOBUs, or in the stream).
+Decode the first shown frame of an AV1 bitstream in the low overhead format (the OBUs an AVIF item holds, with a
+sequence header before them in the item's `av1C` configOBUs, or in the stream).
 """
 function av1_decode_frame(obus::Vector{UInt8}; filters::Bool = true, film_grain::Bool = true)
-    d = AV1Decoder(data = obus)
-    seen_seq = false
-    seen_frame_header = false
-    done = false
-    n = length(obus)
-    while !done && d.bitpos < 8n
+    d = AV1Decoder()
+    out = AV1Picture[]
+    av1_decode_obus!(d, obus, out; filters, film_grain, first_only = true)
+    isempty(out) && av1_error("no complete frame")
+    out[1]
+end
+
+"""
+    av1_decode_sequence(config, samples; film_grain=true) -> Vector{AV1Picture}
+
+Decode a sequence's temporal units (each the OBUs of one sample, after the `config` OBUs, the av1C's configOBUs) with
+one decoder, so that inter frames find their reference frames: the shown pictures, one per temporal unit.
+"""
+function av1_decode_sequence(config::Vector{UInt8}, samples::Vector{Vector{UInt8}}; film_grain::Bool = true,
+                             limit::Int = typemax(Int))
+    d = AV1Decoder()
+    out = AV1Picture[]
+    isempty(config) || av1_decode_obus!(d, config, out; film_grain)
+    for smp in samples
+        length(out) >= limit && break
+        av1_decode_obus!(d, smp, out; film_grain)
+    end
+    out
+end
+
+"Decode the OBUs in `data`, pushing the shown pictures onto `out` (stopping after the first when `first_only`)."
+function av1_decode_obus!(d::AV1Decoder, data::Vector{UInt8}, out::Vector{AV1Picture}; filters::Bool = true,
+                          film_grain::Bool = true, first_only::Bool = false)
+    d.data = data
+    d.bitpos = 0
+    n = length(data)
+    while d.bitpos < 8n
         av1_f(d, 1)   # forbidden bit
         obu_type = av1_f(d, 4)
         obu_extension_flag = av1_f(d, 1) == 1
         obu_has_size_field = av1_f(d, 1) == 1
         av1_f(d, 1)
-        obu_extension_flag && av1_f(d, 8)
+        temporal_id = spatial_id = 0
+        if obu_extension_flag
+            temporal_id = av1_f(d, 3)
+            spatial_id = av1_f(d, 2)
+            av1_f(d, 3)
+        end
         obu_size = obu_has_size_field ? av1_leb128(d) : n - d.bitpos ÷ 8
         start = d.bitpos
         stop = start + 8 * obu_size
         stop <= 8n || av1_error("truncated OBU")
+        # (operating point 0: drop the layers it leaves out)
+        if obu_type != AV1_OBU_SEQUENCE_HEADER && obu_type != AV1_OBU_TEMPORAL_DELIMITER && obu_extension_flag &&
+           d.seen_seq && !isempty(d.seq.operating_point_idc)
+            idc = d.seq.operating_point_idc[1]
+            if idc != 0 && (((idc >> temporal_id) & 1) == 0 || ((idc >> (spatial_id + 8)) & 1) == 0)
+                d.bitpos = stop
+                continue
+            end
+        end
         if obu_type == AV1_OBU_SEQUENCE_HEADER
             av1_sequence_header!(d)
-            seen_seq = true
-        elseif obu_type == AV1_OBU_FRAME_HEADER || obu_type == AV1_OBU_FRAME
-            seen_seq || av1_error("frame before the sequence header")
-            if !seen_frame_header
+            d.seen_seq = true
+        elseif obu_type == AV1_OBU_TEMPORAL_DELIMITER
+            d.seen_frame_header = false
+        elseif obu_type == AV1_OBU_FRAME_HEADER || obu_type == AV1_OBU_FRAME || obu_type == AV1_OBU_REDUNDANT_FRAME_HEADER
+            d.seen_seq || av1_error("frame before the sequence header")
+            if !d.seen_frame_header
+                obu_type == AV1_OBU_REDUNDANT_FRAME_HEADER && av1_error("a redundant frame header without a frame")
                 av1_uncompressed_header!(d)
-                av1_setup_frame!(d)
-                seen_frame_header = true
+                if d.show_existing_frame
+                    av1_show_existing_frame!(d, out; film_grain)
+                else
+                    av1_setup_frame!(d)
+                    d.seen_frame_header = true
+                end
             end
             if obu_type == AV1_OBU_FRAME
                 av1_byte_alignment(d)
-                done = av1_tile_group!(d, (stop - d.bitpos) ÷ 8)
+                if av1_tile_group!(d, (stop - d.bitpos) ÷ 8)
+                    av1_decode_frame_wrapup!(d, out; filters, film_grain)
+                    d.seen_frame_header = false
+                end
             end
         elseif obu_type == AV1_OBU_TILE_GROUP
-            seen_frame_header || av1_error("tile group before the frame header")
-            done = av1_tile_group!(d, obu_size)
+            d.seen_frame_header || av1_error("tile group before the frame header")
+            if av1_tile_group!(d, obu_size)
+                av1_decode_frame_wrapup!(d, out; filters, film_grain)
+                d.seen_frame_header = false
+            end
         end
         d.bitpos = stop
+        (first_only && !isempty(out)) && break
     end
-    done || av1_error("no complete frame")
-    filters && av1_postprocess!(d)
-    av1_picture(d; film_grain)
+    nothing
 end
 
 "The visible part of the (upscaled, filtered) frame, with its film grain unless `film_grain` is false."
-function av1_picture(d::AV1Decoder; film_grain::Bool = true)
-    s = d.seq
-    w = d.UpscaledWidth
-    h = d.FrameHeight
+av1_picture(d::AV1Decoder; film_grain::Bool = true) =
+    av1_make_picture(d.seq, d.CurrFrame, d.UpscaledWidth, d.FrameHeight, d.film_grain, film_grain)
+
+function av1_make_picture(s::AV1SequenceHeader, frame::Vector{Matrix{UInt16}}, w::Int, h::Int, grain::AV1FilmGrainParams,
+                          film_grain::Bool)
     planes = Matrix{UInt16}[]
     for p in 1:s.NumPlanes
         sx = p == 1 ? 0 : s.subsampling_x
         sy = p == 1 ? 0 : s.subsampling_y
         pw = (w + sx) >> sx
         ph = (h + sy) >> sy
-        push!(planes, d.CurrFrame[p][1:pw, 1:ph])
+        push!(planes, frame[p][1:pw, 1:ph])
     end
-    if film_grain && d.film_grain.apply
-        av1_apply_film_grain!(planes, d.film_grain, s.BitDepth, s.mono_chrome, s.subsampling_x, s.subsampling_y,
+    if film_grain && grain.apply
+        av1_apply_film_grain!(planes, grain, s.BitDepth, s.mono_chrome, s.subsampling_x, s.subsampling_y,
                               s.matrix_coefficients, w, h)
     end
     AV1Picture(w, h, s.BitDepth, s.subsampling_x, s.subsampling_y, s.mono_chrome, planes, s.color_primaries,
-               s.transfer_characteristics, s.matrix_coefficients, s.color_range, d.film_grain_apply)
+               s.transfer_characteristics, s.matrix_coefficients, s.color_range, grain.apply)
 end

@@ -132,7 +132,12 @@ function av1_recursive_intra_prediction!(d::AV1Decoder, w::Int, h::Int, maxv::In
 end
 
 function av1_is_smooth(d::AV1Decoder, row::Int, col::Int, plane::Int)
-    mode = plane == 0 ? Int(d.YModes[col+1, row+1]) : Int(d.UVModes[col+1, row+1])
+    if plane == 0
+        mode = Int(d.YModes[col+1, row+1])
+    else
+        (!d.FrameIsIntra && d.RefFrames[1, col+1, row+1] > AV1_INTRA_FRAME) && return false
+        mode = Int(d.UVModes[col+1, row+1])
+    end
     mode == AV1_SMOOTH_PRED || mode == AV1_SMOOTH_V_PRED || mode == AV1_SMOOTH_H_PRED
 end
 
@@ -456,19 +461,23 @@ function av1_reconstruct!(d::AV1Decoder, plane::Int, x::Int, y::Int, txSz::Int)
     Dq = d.Dequant
     Quant = d.Quant
     lim = 1 << (7 + bd)
+    lastRow = -1        # the last row with a nonzero coefficient
+    nonDc = false       # whether any coefficient but the DC is nonzero
     @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
         qv = Int(Quant[i*tw+j+1])
         if qv == 0
             Dq[j+1, i+1] = 0
             continue
         end
+        lastRow = i
+        (i | j) != 0 && (nonDc = true)
         q = (i == 0 && j == 0) ? dcq : acq
         useQm && (q = av1_round2(q * Int(qm[i*tw+j+1]), 5))
         dq = qv * q
         dq2 = dq < 0 ? -((-dq & 0xFFFFFF) ÷ dqDenom) : (dq & 0xFFFFFF) ÷ dqDenom
         Dq[j+1, i+1] = clamp(dq2, -lim, lim - 1)
     end
-    av1_inverse_transform_2d!(d, txSz, log2W, log2H, w, h)
+    av1_inverse_transform_2d!(d, txSz, log2W, log2H, w, h, lastRow, nonDc)
     F = d.CurrFrame[plane+1]
     R = d.Residual
     maxv = (1 << bd) - 1
@@ -480,13 +489,15 @@ function av1_reconstruct!(d::AV1Decoder, plane::Int, x::Int, y::Int, txSz::Int)
     nothing
 end
 
-@inline function av1_cos128(angle::Int)
+function av1_cos128_slow(angle::Int)
     a = angle & 255
     a <= 64 && return Int(AV1_Cos128_Lookup[a+1])
     a <= 128 && return -Int(AV1_Cos128_Lookup[128-a+1])
     a <= 192 && return -Int(AV1_Cos128_Lookup[a-128+1])
     Int(AV1_Cos128_Lookup[256-a+1])
 end
+const AV1_COS128 = [av1_cos128_slow(a) for a in 0:255]
+@inline av1_cos128(angle::Int) = @inbounds AV1_COS128[(angle & 255)+1]
 @inline av1_sin128(angle::Int) = av1_cos128(angle - 64)
 
 "B( a, b, angle, flip ): a butterfly rotation of T[a] and T[b] (0-based), swapped after when `flip`."
@@ -524,6 +535,8 @@ end
     end
     t
 end
+# brev(n, i) for n = 1..6, i = 0..63: AV1_BREV[n][i+1]
+const AV1_BREV = ntuple(n -> [av1_brev(n, i) for i in 0:63], 6)
 
 function av1_inverse_dct!(d::AV1Decoder, n::Int, r::Int)
     T = d.T
@@ -532,26 +545,27 @@ function av1_inverse_dct!(d::AV1Decoder, n::Int, r::Int)
     @inbounds for i in 1:n0
         cT[i] = T[i]
     end
+    perm = AV1_BREV[n]
     @inbounds for i in 0:(n0 - 1)
-        T[i+1] = cT[av1_brev(n, i)+1]
+        T[i+1] = cT[perm[i+1]+1]
     end
     if n == 6
-        for i in 0:15; av1_B!(T, 32 + i, 63 - i, 63 - 4 * av1_brev(4, i), false); end
+        for i in 0:15; av1_B!(T, 32 + i, 63 - i, 63 - 4 * AV1_BREV[4][i+1], false); end
     end
     if n >= 5
-        for i in 0:7; av1_B!(T, 16 + i, 31 - i, 6 + (av1_brev(3, 7 - i) << 3), false); end
+        for i in 0:7; av1_B!(T, 16 + i, 31 - i, 6 + (AV1_BREV[3][8-i] << 3), false); end
     end
     if n == 6
         for i in 0:15; av1_H!(T, 32 + i * 2, 33 + i * 2, (i & 1) == 1, r); end
     end
     if n >= 4
-        for i in 0:3; av1_B!(T, 8 + i, 15 - i, 12 + (av1_brev(2, 3 - i) << 4), false); end
+        for i in 0:3; av1_B!(T, 8 + i, 15 - i, 12 + (AV1_BREV[2][4-i] << 4), false); end
     end
     if n >= 5
         for i in 0:7; av1_H!(T, 16 + 2i, 17 + 2i, (i & 1) == 1, r); end
     end
     if n == 6
-        for i in 0:3, j in 0:1; av1_B!(T, 62 - i * 4 - j, 33 + i * 4 + j, 60 - 16 * av1_brev(2, i) + 64 * j, true); end
+        for i in 0:3, j in 0:1; av1_B!(T, 62 - i * 4 - j, 33 + i * 4 + j, 60 - 16 * AV1_BREV[2][i+1] + 64 * j, true); end
     end
     if n >= 3
         for i in 0:1; av1_B!(T, 4 + i, 7 - i, 56 - 32i, false); end
@@ -730,7 +744,8 @@ end
 const AV1_ROW_TX = (0, 0, 1, 1, 0, 1, 1, 1, 1, 2, 2, 0, 2, 1, 2, 1)
 const AV1_COL_TX = (0, 1, 0, 1, 1, 0, 1, 1, 1, 2, 0, 2, 1, 2, 1, 2)
 
-function av1_inverse_transform_2d!(d::AV1Decoder, txSz::Int, log2W::Int, log2H::Int, w::Int, h::Int)
+function av1_inverse_transform_2d!(d::AV1Decoder, txSz::Int, log2W::Int, log2H::Int, w::Int, h::Int,
+                                   lastRow::Int = 31, nonDc::Bool = true)
     bd = d.seq.BitDepth
     T = d.T
     Dq = d.Dequant
@@ -745,7 +760,33 @@ function av1_inverse_transform_2d!(d::AV1Decoder, txSz::Int, log2W::Int, log2H::
     colTx = AV1_COL_TX[t+1]
     rect = abs(log2W - log2H) == 1
     clo = -(1 << (colClampRange - 1)); chi = (1 << (colClampRange - 1)) - 1
+    if !nonDc && !lossless && rowTx == 0 && colTx == 0
+        # only the DC: every row transform's outputs are equal, and so are every column's, so the residual is one
+        # value, found by one row and one column transform
+        @inbounds begin
+            T[1] = Int(Dq[1, 1])
+            for j in 2:w; T[j] = 0; end
+            rect && (T[1] = av1_round2(T[1] * 2896, 12))
+        end
+        av1_inverse_dct!(d, log2W, rowClampRange)
+        v = @inbounds clamp(av1_round2(T[1], rowShift), clo, chi)
+        @inbounds begin
+            T[1] = v
+            for i in 2:h; T[i] = 0; end
+        end
+        av1_inverse_dct!(d, log2H, colClampRange)
+        v = @inbounds av1_round2(T[1], colShift)
+        @inbounds for i in 1:h, j in 1:w
+            R[j, i] = v
+        end
+        return nothing
+    end
     for i in 0:(h - 1)
+        if i > lastRow
+            # a row of zero coefficients transforms to zeros
+            @inbounds for j in 1:w; R[j, i+1] = 0; end
+            continue
+        end
         @inbounds if i < 32
             for j in 0:(w - 1)
                 T[j+1] = j < 32 ? Int(Dq[j+1, i+1]) : 0
@@ -794,8 +835,9 @@ end
 # --- intra block copy (5.11.24-26, 7.10.2, 7.11.3) -------------------------------------------------------------------
 
 function av1_compute_prediction!(d::AV1Decoder)
-    d.use_intrabc || return nothing
-    av1_intrabc_predict!(d)
+    d.use_intrabc && return av1_intrabc_predict!(d)
+    d.is_inter && return av1_inter_compute_prediction!(d)
+    nothing
 end
 
 # find_mv_stack( 0 ) for an intra block copy block: the candidates are the intra block copy vectors of the
@@ -803,8 +845,8 @@ end
 function av1_ibc_add_candidate!(d::AV1Decoder, mvRow::Int, mvCol::Int, weight::Int)
     d.IsInters[mvCol+1, mvRow+1] || return nothing
     # (RefFrames[][][0] is INTRA_FRAME, as RefFrame[0]: search stack with candList 0)
-    m0 = Int(d.Mvs[1, mvCol+1, mvRow+1])
-    m1 = Int(d.Mvs[2, mvCol+1, mvRow+1])
+    m0 = Int(d.Mvs[1, 1, mvCol+1, mvRow+1])
+    m1 = Int(d.Mvs[2, 1, mvCol+1, mvRow+1])
     # lower_mv_precision with force_integer_mv
     m0 = m0 > 0 ? ((abs(m0) + 3) >> 3) << 3 : -(((abs(m0) + 3) >> 3) << 3)
     m1 = m1 > 0 ? ((abs(m1) + 3) >> 3) << 3 : -(((abs(m1) + 3) >> 3) << 3)
@@ -939,16 +981,16 @@ end
 
 function av1_read_mv_component(d::AV1Decoder, comp::Int)
     c = d.cdf
-    sign = av1_sym(d, c.mv_sign, 2, comp + 1)
-    mv_class = av1_sym(d, c.mv_class, 11, comp + 1)
+    sign = av1_sym(d, c.mv_sign, 2, comp + 1, 2)
+    mv_class = av1_sym(d, c.mv_class, 11, comp + 1, 2)
     if mv_class == 0
-        class0_bit = av1_sym(d, c.mv_class0_bit, 2, comp + 1)
+        class0_bit = av1_sym(d, c.mv_class0_bit, 2, comp + 1, 2)
         # (force_integer_mv: fr 3 and hp 1)
         mag = ((class0_bit << 3) | (3 << 1) | 1) + 1
     else
         dd = 0
         for i in 0:(mv_class - 1)
-            dd |= av1_sym(d, c.mv_bit, 2, i + 1, comp + 1) << i
+            dd |= av1_sym(d, c.mv_bit, 2, i + 1, comp + 1, 2) << i
         end
         mag = 2 << (mv_class + 2)
         mag += ((dd << 3) | (3 << 1) | 1) + 1
@@ -974,7 +1016,7 @@ function av1_intrabc_mv!(d::AV1Decoder)
         end
     end
     # read_mv( 0 ) with MvCtx MV_INTRABC_CONTEXT
-    joint = av1_sym(d, d.cdf.mv_joint, 4)
+    joint = av1_sym(d, d.cdf.mv_joint, 4, 2)
     d0 = (joint == 2 || joint == 3) ? av1_read_mv_component(d, 0) : 0   # MV_JOINT_HZVNZ, MV_JOINT_HNZVNZ
     d1 = (joint == 1 || joint == 3) ? av1_read_mv_component(d, 1) : 0   # MV_JOINT_HNZVZ, MV_JOINT_HNZVNZ
     d.Mv[1] = p0 + d0

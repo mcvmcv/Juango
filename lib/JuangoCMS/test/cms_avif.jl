@@ -44,6 +44,36 @@ function avt_decode_planes(b::Vector{UInt8})
     "$(pic.width) $(pic.height) $(pic.bit_depth) $fmt $alpha", bytes2hex(Juango.SHA.sha1(avt_plane_bytes(planes, pic.bit_depth)))
 end
 
+"""
+Our decode of every frame of a raw AV1 stream (`obu`) or an AVIF image sequence: the first frame's header fields and the
+frame count, the SHA-1 of every frame's planes (and alpha) in turn, and the durations in milliseconds.
+"""
+function avt_sequence_planes(b::Vector{UInt8}; obu::Bool = false)
+    if obu
+        pics = AVT_IMG.av1_decode_sequence(UInt8[], [b])
+        alphas = nothing
+        durations = zeros(Int, length(pics))
+    else
+        f = AVT_IMG.avif_parse(b)
+        t = AVT_IMG.avif_color_track(f)
+        pics = AVT_IMG.avif_track_pictures(f, t)
+        alphas = nothing
+        for a in f.tracks
+            a.auxl == t.id && (alphas = AVT_IMG.avif_track_pictures(f, a))
+        end
+        durations = AVT_IMG.decode_avif_frames(b)[2]
+    end
+    io = IOBuffer()
+    for (k, pic) in enumerate(pics)
+        write(io, avt_plane_bytes(pic.planes, pic.bit_depth))
+        alphas === nothing || write(io, avt_plane_bytes(alphas[k].planes, pic.bit_depth))
+    end
+    p = pics[1]
+    fmt = p.mono_chrome ? 4 : p.subsampling_x == 0 ? 1 : p.subsampling_y == 0 ? 2 : 3
+    ("$(p.width) $(p.height) $(p.bit_depth) $fmt $(alphas === nothing ? 0 : 1) $(length(pics))",
+     bytes2hex(Juango.SHA.sha1(take!(io))), join(durations, ","))
+end
+
 function avt_max_diff(a::AVT_IMG.Raster, b::AVT_IMG.Raster)
     (a.width, a.height) == (b.width, b.height) || return typemax(Int)
     a4 = AVT_IMG.convert_channels(a, 4).data
@@ -67,6 +97,30 @@ end
         # in 4:2:0, 4:2:2 and 10-bit 4:4:4), each with Wiener restoration
         @test (name, header, sha) == (name, join(r[2:6], " "), r[7])
     end
+end
+
+@testset "AVIF: inter frames and image sequences against dav1d" begin
+    # aom_inter_*.obu: raw libaom streams (a moving, rotating and zooming picture) decoded whole: dual: compound
+    # prediction (wedge, difference-weighted, average and distance-weighted), inter-intra (smooth and wedge), OBMC, local
+    # and global warps and dual interpolation filters; altref: hidden frames shown later with show_existing_frame;
+    # skipmode: skip mode; resize: reference frames of another size (scaled prediction); superres: super-resolution in
+    # inter frames; grain: film grain on inter frames (and loaded from the reference); 422, 422_10 and 12_444: other
+    # formats and depths. *_seq*.avif: libavif image sequences (libaom with an alpha track, rav1e, SVT-AV1 at 10 bits)
+    refs = [split(l) for l in eachline(joinpath(AVT_DIR, "dav1d_frames.sha1")) if !startswith(l, "#") && !isempty(strip(l))]
+    @test length(refs) == 12
+    for r in refs
+        name = r[1]
+        @test (name, avt_sequence_planes(avt_file(name); obu = endswith(name, ".obu"))...) ==
+              (name, join(r[2:7], " "), r[8], r[9])
+    end
+    # a sequence opens as its first frame, animated; its frames come as rasters with their durations and loop count
+    img = AVT_IMG.open_image(avt_file("aom_seq_alpha.avif"))
+    @test (AVT_IMG.get_size(img), img.channels, AVT_IMG.get_frame_count(img), AVT_IMG.has_animation(img)) ==
+          ((45, 30), 4, 5, true)
+    frames, durations, loop = AVT_IMG.decode_avif_frames(avt_file("aom_seq_alpha.avif"))
+    @test (length(frames), durations, loop) == (5, [40, 50, 60, 70, 80], 2)
+    @test frames[1] == img && frames[2] != frames[1]
+    @test AVT_IMG.decode_avif_frames(avt_file("svt_seq_10.avif"))[3] == 0
 end
 
 @testset "AVIF: decode_avif's RGB against libavif's" begin
@@ -148,4 +202,22 @@ end
     @test AVT_IMG.avif_nclx(f, it)[1:3] == (1, 13, 6)
     @test count(a -> f.primary in get(a.refs, "auxl", Int[]) && AVT_IMG.avif_is_alpha(f, a), collect(values(f.items))) == 1
     @test_throws ArgumentError AVT_IMG.save_as_avif(src; subsampling = "4:2:2")
+    # image sequences: every frame a key frame (full sequence headers), an alpha track, the loop count in the edit list;
+    # the planes dav1d (through libavif 1.2.1, which reads repetitionCount 2 and -1 from these) decodes from them
+    frames, durations, _ = AVT_IMG.decode_avif_frames(avt_file("aom_seq_alpha.avif"))
+    anim = AVT_IMG.save_as_avif_animated(frames, durations; loop = 3, quality = 70)
+    @test String(anim[5:12]) == "ftypavis"
+    @test avt_sequence_planes(anim) ==
+          ("45 30 8 3 1 5", "c09bbb85b3c993533b8ac0164b00163fbde03d22", "40,50,60,70,80")
+    f2, d2, l2 = AVT_IMG.decode_avif_frames(anim)
+    @test (length(f2), d2, l2, f2[1].channels) == (5, durations, 3, 4)
+    @test all(avt_max_diff(f2[k], frames[k]) <= 40 for k in 1:5)
+    # (the first frame is the primary item too)
+    @test AVT_IMG.avif_parse(anim).primary == 1 && AVT_IMG.has_animation(AVT_IMG.open_image(anim))
+    rgb = AVT_IMG.decode_avif_frames(avt_file("rav1e_seq.avif"))[1]
+    ll = AVT_IMG.save_as_avif_animated(rgb, durations; lossless = true)
+    @test avt_sequence_planes(ll) == ("45 30 8 1 0 5", "cb74ec8ddfa6aa4f4b4a09296b1e8e6ac70276c6", "40,50,60,70,80")
+    f3, _, l3 = AVT_IMG.decode_avif_frames(ll)
+    @test [f.data for f in f3] == [f.data for f in rgb] && l3 == 0
+    @test_throws ArgumentError AVT_IMG.save_as_avif_animated(AVT_IMG.Raster[], Int[])
 end

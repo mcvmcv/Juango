@@ -724,6 +724,22 @@ end
         @test length(frames) == 3 && durs == [200, 200, 200] && IMG.get_size(frames[3])[1] == 10
         frames, delays, _ = IMG.decode_gif_frames(read(get_rendition(awebp, "width-10|format-gif").file))
         @test length(frames) == 3 && delays == [20, 20, 20]
+        # #468: an AVIF image sequence's rendition is an image sequence (of key frames), and an animated WebP made AVIF
+        # one; an AVIF sequence made WebP or GIF is animated
+        aavif = create(Image; title = "aa", file = UploadedFile("aa.avif",
+                                                                read(joinpath(@__DIR__, "fixtures", "images", "avif", "aom_seq_alpha.avif"))))
+        @test (aavif.width, aavif.height) == (45, 30)
+        out = read(get_rendition(aavif, "width-20").file)
+        frames, durs, loop = IMG.decode_avif_frames(out)
+        @test IMG.image_format(out) === :avif && length(frames) == 5 && durs == [40, 50, 60, 70, 80] && loop == 2
+        @test IMG.get_size(frames[1]) == (20, 13) && frames[1].channels == 4 && frames[2].data != frames[1].data
+        frames, durs, _ = IMG.decode_webp_frames(read(get_rendition(aavif, "width-20|format-webp").file))
+        @test length(frames) == 5 && durs == [40, 50, 60, 70, 80]
+        frames, delays, _ = IMG.decode_gif_frames(read(get_rendition(aavif, "width-20|format-gif").file))
+        @test length(frames) == 5 && delays == [4, 5, 6, 7, 8]
+        frames, durs, _ = IMG.decode_avif_frames(read(get_rendition(awebp, "width-10|format-avif").file))
+        @test length(frames) == 3 && durs == [200, 200, 200] && IMG.get_size(frames[3])[1] == 10
+        @test IMG.image_format(read(get_rendition(aavif, "width-20|format-png").file)) === :png
     end
 end
 

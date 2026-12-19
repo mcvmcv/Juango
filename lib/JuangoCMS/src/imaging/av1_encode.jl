@@ -1156,21 +1156,42 @@ function av1e_level(w::Int, h::Int)
 end
 
 "The sequence header OBU's payload."
-function av1e_sequence_header(width::Int, height::Int, profile::Int, mono::Bool, colour::Bool, mc::Int = 6)
+function av1e_sequence_header(width::Int, height::Int, profile::Int, mono::Bool, colour::Bool, mc::Int = 6;
+                              still::Bool = true)
     w = AV1BitWriter()
     av1e_put!(w, profile, 3)
-    av1e_put!(w, 1, 1)          # still_picture
-    av1e_put!(w, 1, 1)          # reduced_still_picture_header
-    av1e_put!(w, av1e_level(width, height), 5)
+    level = av1e_level(width, height)
+    if still
+        av1e_put!(w, 1, 1)      # still_picture
+        av1e_put!(w, 1, 1)      # reduced_still_picture_header
+        av1e_put!(w, level, 5)
+    else
+        # (a frame of an image sequence: every frame a key frame)
+        av1e_put!(w, 0, 1)      # still_picture
+        av1e_put!(w, 0, 1)      # reduced_still_picture_header
+        av1e_put!(w, 0, 1)      # timing_info_present_flag
+        av1e_put!(w, 0, 1)      # initial_display_delay_present_flag
+        av1e_put!(w, 0, 5)      # operating_points_cnt_minus_1
+        av1e_put!(w, 0, 12)     # operating_point_idc[0]
+        av1e_put!(w, level, 5)
+        level > 7 && av1e_put!(w, 0, 1)   # seq_tier
+    end
     wb = max(1, 64 - leading_zeros(width - 1))
     hb = max(1, 64 - leading_zeros(height - 1))
     av1e_put!(w, wb - 1, 4)
     av1e_put!(w, hb - 1, 4)
     av1e_put!(w, width - 1, wb)
     av1e_put!(w, height - 1, hb)
+    still || av1e_put!(w, 0, 1) # frame_id_numbers_present_flag
     av1e_put!(w, 0, 1)          # use_128x128_superblock
     av1e_put!(w, 0, 1)          # enable_filter_intra
     av1e_put!(w, 1, 1)          # enable_intra_edge_filter
+    if !still
+        av1e_put!(w, 0, 4)      # enable_interintra_compound, masked_compound, warped_motion, dual_filter
+        av1e_put!(w, 0, 1)      # enable_order_hint
+        av1e_put!(w, 1, 1)      # seq_choose_screen_content_tools (SELECT, as the reduced header's)
+        av1e_put!(w, 1, 1)      # seq_choose_integer_mv
+    end
     av1e_put!(w, 0, 1)          # enable_superres
     av1e_put!(w, 0, 1)          # enable_cdef
     av1e_put!(w, 0, 1)          # enable_restoration
@@ -1197,10 +1218,18 @@ function av1e_sequence_header(width::Int, height::Int, profile::Int, mono::Bool,
 end
 
 "The frame header (in a frame OBU), up to the tile group."
-function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::Int, lf::NTuple{4,Int}, numPlanes::Int)
+function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::Int, lf::NTuple{4,Int}, numPlanes::Int;
+                            still::Bool = true)
+    if !still
+        av1e_put!(w, 0, 1)      # show_existing_frame
+        av1e_put!(w, 0, 2)      # frame_type: KEY_FRAME
+        av1e_put!(w, 1, 1)      # show_frame
+    end
     av1e_put!(w, 0, 1)          # disable_cdf_update
     av1e_put!(w, 0, 1)          # allow_screen_content_tools
+    still || av1e_put!(w, 0, 1) # frame_size_override_flag
     av1e_put!(w, 0, 1)          # render_and_frame_size_different
+    still || av1e_put!(w, 1, 1) # disable_frame_end_update_cdf
     # tile_info: uniform spacing, the fewest tiles allowed
     av1e_put!(w, 1, 1)
     mic = 2 * ((width + 7) >> 3)
@@ -1261,18 +1290,19 @@ Encode 8-bit planes (`[x+1, y+1]`: one plane for monochrome, or Y, U and V, the 
 `subsampling` is 1 (4:2:0), full size when 0 (4:4:4)) as an AV1 key frame.
 """
 function av1_encode_planes(planes::Vector{Matrix{UInt8}}, width::Int, height::Int; quality::Integer = 80,
-                           subsampling::Int = 1, colour::Bool = true, lossless::Bool = false, rd_scale::Float64 = 0.2, deadzone::Float64 = 0.38)
+                           subsampling::Int = 1, colour::Bool = true, lossless::Bool = false, rd_scale::Float64 = 0.2, deadzone::Float64 = 0.38,
+                           still::Bool = true)
     mono = length(planes) == 1
     profile = (!mono && subsampling == 0) ? 1 : 0
     qindex = lossless ? 0 : av1e_qindex(quality)
-    seqpay = av1e_sequence_header(width, height, profile, mono, colour, (lossless && !mono) ? 0 : 6)
+    seqpay = av1e_sequence_header(width, height, profile, mono, colour, (lossless && !mono) ? 0 : 6; still)
     # the deblocking level: libaom's guess for key frames from the quantizer
     acq = av1_ac_q(8, qindex)
     lvl = clamp(((acq * 20723 + 1015158 + (1 << 17)) >> 18) - 4, 0, 63)
     lvlc = clamp(lvl ÷ 2, 0, 63)
     hdr = AV1BitWriter()
     np = mono ? 1 : 3
-    av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np)
+    av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still)
     av1e_byte_align!(hdr)
     # parse the headers with the decoder, for the frame's state
     d = AV1Decoder(data = seqpay)

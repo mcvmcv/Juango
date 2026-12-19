@@ -434,9 +434,12 @@ function run_filter(f::ImageFilter, image, source::AbstractVector{UInt8})
         anim === nothing || return Imaging.save_as_webp_animated(anim[1], anim[2]; loop = anim[3], lossless, quality), "webp"
         return Imaging.save_as_webp(willow; lossless, quality), "webp"
     elseif output_format == "avif"
-        # lossy with avifquality (or WAGTAILIMAGES_AVIF_QUALITY, 61 as Wagtail's), unless format-avif-lossless
+        # lossy with avifquality (or WAGTAILIMAGES_AVIF_QUALITY, 61 as Wagtail's), unless format-avif-lossless; an
+        # animation (an AVIF image sequence, GIF or WebP) stays animated, as an image sequence of key frames
         lossless = "lossless" in get(env, "output-format-options", String[])
         quality = get(env, "avif-quality", something(get(Juango.settings, :WAGTAILIMAGES_AVIF_QUALITY, nothing), 61))
+        anim = animation_frames(f, willow, image, source, original_format, r, t, env)
+        anim === nothing || return Imaging.save_as_avif_animated(anim[1], anim[2]; loop = anim[3], lossless, quality), "avif"
         return Imaging.save_as_avif(willow; lossless, quality), "avif"
     elseif output_format in ("heic", "ico")
         throw(Imaging.UnsupportedImageFormat(output_format))
@@ -446,7 +449,7 @@ end
 set_background_color_rgb(w::Imaging.Raster, c) = Imaging.set_background_color_rgb(w, c)
 
 """
-An animated GIF's or WebP's frames for a rendition, each cropped, resized and filtered as the first (`willow`, already
+An animated GIF's, WebP's or AVIF's (image sequence's) frames for a rendition, each cropped, resized and filtered as the first (`willow`, already
 done), with their durations in milliseconds and the loop count; `nothing` for a still image.
 """
 function animation_frames(f::ImageFilter, willow, image, source::AbstractVector{UInt8}, original_format::AbstractString, r, t, env)
@@ -456,6 +459,8 @@ function animation_frames(f::ImageFilter, willow, image, source::AbstractVector{
         durations = 10 .* delays
     elseif original_format == "webp"
         frames, durations, loop = Imaging.decode_webp_frames(Vector{UInt8}(source))
+    elseif original_format == "avif"
+        frames, durations, loop = Imaging.decode_avif_frames(Vector{UInt8}(source))
     else
         return nothing
     end

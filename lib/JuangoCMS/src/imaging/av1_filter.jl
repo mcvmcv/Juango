@@ -32,7 +32,7 @@ end
 function av1_lf_level(d::AV1Decoder, row::Int, col::Int, plane::Int, pass::Int)
     segment = Int(d.SegmentIds[col+1, row+1])
     i = plane == 0 ? pass : plane + 1
-    deltaLF = Int(d.delta_lf_multi ? d.DeltaLFs[i+1, col+1, row+1] : d.DeltaLFs[1, col+1, row+1])
+    deltaLF = !d.delta_lf_present ? 0 : Int(d.delta_lf_multi ? d.DeltaLFs[i+1, col+1, row+1] : d.DeltaLFs[1, col+1, row+1])
     lvlSeg = clamp(deltaLF + d.loop_filter_level[i+1], 0, 63)
     feature = 1 + i   # SEG_LVL_ALT_LF_Y_V + i
     if d.segmentation_enabled && d.FeatureEnabled[feature+1, segment+1]
@@ -40,8 +40,16 @@ function av1_lf_level(d::AV1Decoder, row::Int, col::Int, plane::Int, pass::Int)
     end
     if d.loop_filter_delta_enabled
         nShift = lvlSeg >> 5
-        # intra frames: every block's reference frame is INTRA_FRAME
-        lvlSeg = clamp(lvlSeg + (d.loop_filter_ref_deltas[1] << nShift), 0, 63)
+        # (intra frames: every block's reference frame is INTRA_FRAME)
+        ref = d.FrameIsIntra ? AV1_INTRA_FRAME : Int(d.RefFrames[1, col+1, row+1])
+        if ref == AV1_INTRA_FRAME
+            lvlSeg = clamp(lvlSeg + (d.loop_filter_ref_deltas[1] << nShift), 0, 63)
+        else
+            mode = Int(d.YModes[col+1, row+1])
+            modeType = (mode >= AV1_NEARESTMV && mode != AV1_GLOBALMV && mode != AV1_GLOBAL_GLOBALMV) ? 1 : 0
+            lvlSeg = clamp(lvlSeg + (d.loop_filter_ref_deltas[ref+1] << nShift) +
+                           (d.loop_filter_mode_deltas[modeType+1] << nShift), 0, 63)
+        end
     end
     lvlSeg
 end
@@ -76,7 +84,12 @@ function av1_lf_frame!(d::AV1Decoder)
                 prevCol = cc - (dx << subX)
                 txSz = Int(lft[(cc >> subX)+1, (rr >> subY)+1, plane+1])
                 prevTxSz = Int(lft[(prevCol >> subX)+1, (prevRow >> subY)+1, plane+1])
-                # isIntra is 1 for every block of an intra frame, so applyFilter is isTxEdge
+                # (isIntra is 1 for every block of an intra frame, so there applyFilter is isTxEdge)
+                if !d.FrameIsIntra && d.Skips[cc+1, rr+1] && d.RefFrames[1, cc+1, rr+1] > AV1_INTRA_FRAME
+                    planeSize = av1_plane_residual_size(d, Int(d.MiSizes[cc+1, rr+1]), plane)
+                    isBlockEdge = pass == 0 ? xP % av1_block_width(planeSize) == 0 : yP % av1_block_height(planeSize) == 0
+                    isBlockEdge || continue
+                end
                 if pass == 0
                     xP % av1_txw(txSz) == 0 || continue
                     baseSize = min(av1_txw(prevTxSz), av1_txw(txSz))
