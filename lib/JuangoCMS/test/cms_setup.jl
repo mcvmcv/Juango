@@ -351,6 +351,16 @@ const CMS_CHILD_MODELS = Any[CT.EventCategory, CT.EventPageCarouselItem, CT.Even
     end
 end
 
+# (Juango #464: each app's migrations make its models' state, as `makemigrations --check` finds)
+@testset "cms migrations match the models" begin
+    apps = ["cms", "cmsforms", "cmsredirects", "cmssearch", "cmssearchpromotions", "cmssettings", "cmssimpletranslation"]
+    override_settings(; INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS), ["taggit"], apps)) do
+        for a in apps
+            @test isempty(Juango.makemigrations(app = a, dry_run = true, verbose = false))
+        end
+    end
+end
+
 redirect_stdout(devnull) do
     ms = Any[Juango.TaggitTag, Juango.TaggitItem, Collection, Image, Rendition, Document, Revision, Locale, Page, JuangoCMS.Site, GroupPagePermission, GroupCollectionPermission,
              PageViewRestriction, Juango.through(PageViewRestriction, :groups), CollectionViewRestriction,

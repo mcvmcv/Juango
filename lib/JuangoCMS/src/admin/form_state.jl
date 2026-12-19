@@ -12,8 +12,8 @@ page being added; "" otherwise).
     data = TextField()
     user = ForeignKey(:__user_model__; on_delete = :CASCADE, related_name = :cms_form_states)
     content_type = ForeignKey(ContentType; on_delete = :CASCADE, related_name = Symbol("+"))
-    object_id = CharField(max_length = 255, blank = true)
-    parent_object_id = CharField(max_length = 255, blank = true)
+    object_id = CharField(max_length = 255)          # (as Wagtail's: "" isn't a value a form would take)
+    parent_object_id = CharField(max_length = 255)
     last_updated_at = DateTimeField()
     Meta(table = "cms_formstate", app_label = "cms", ordering = ["-last_updated_at"],
          indexes = [Index(fields = ["user", "content_type", "object_id", "parent_object_id"], name = "cms_formstate_user_idx")],
