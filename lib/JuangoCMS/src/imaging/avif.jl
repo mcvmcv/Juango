@@ -1,0 +1,706 @@
+# AVIF: the HEIF (ISO/IEC 23008-12) image container of the ISO base media file format (ISO/IEC 14496-12) around AV1
+# images (the AV1 Image File Format, aomediacodec.github.io/av1-avif). Reading: the primary item, its properties (ispe,
+# pixi, av1C, colr, irot, imir), an alpha auxiliary image (auxl reference, auxC alpha), premultiplied alpha (prem) and
+# grid images (dimg); for an image sequence (avis) without items, its first sample. Writing: a still image with an
+# optional alpha auxiliary image, as libavif lays it out.
+
+struct AvifBox
+    type::String
+    start::Int      # 1-based index of the box's payload
+    stop::Int       # 1-based index of its last byte
+end
+
+@inline avif_u16(b, i) = (Int(b[i]) << 8) | Int(b[i+1])
+@inline avif_u32(b, i) = (Int(b[i]) << 24) | (Int(b[i+1]) << 16) | (Int(b[i+2]) << 8) | Int(b[i+3])
+function avif_uint(b, i, n)
+    v = 0
+    for k in 0:(n - 1)
+        v = (v << 8) | Int(b[i+k])
+    end
+    v
+end
+
+avif_error(msg) = throw(ImageDecodeError("AVIF: " * msg))
+
+"The boxes in `b[from:to]`."
+function avif_boxes(b::Vector{UInt8}, from::Int, to::Int)
+    boxes = AvifBox[]
+    i = from
+    while i + 7 <= to
+        size = avif_u32(b, i)
+        type = String(b[i+4:i+7])
+        hdr = 8
+        if size == 1
+            i + 15 <= to || avif_error("truncated box")
+            size = avif_uint(b, i + 8, 8)
+            hdr = 16
+        elseif size == 0
+            size = to - i + 1
+        end
+        if type == "uuid"
+            hdr += 16
+        end
+        (size >= hdr && i + size - 1 <= to) || avif_error("bad box size")
+        push!(boxes, AvifBox(type, i + hdr, i + size - 1))
+        i += size
+    end
+    boxes
+end
+avif_find(boxes, type) = (k = findfirst(x -> x.type == type, boxes); k === nothing ? nothing : boxes[k])
+
+mutable struct AvifItem
+    id::Int
+    type::String
+    extents::Vector{Tuple{Int,Int}}   # (offset, length) in the file, or in idat when construction_method is 1
+    construction_method::Int
+    properties::Vector{Int}           # indices into the property list (1-based)
+    refs::Dict{String,Vector{Int}}    # this item's references by type
+end
+
+struct AvifProperty
+    type::String
+    box::AvifBox
+end
+
+"""
+The parsed parts of an AVIF file: its items and their properties, the primary item, the idat box and, for an image
+sequence, the first sample's location.
+"""
+struct AvifFile
+    data::Vector{UInt8}
+    brand::String
+    items::Dict{Int,AvifItem}
+    properties::Vector{AvifProperty}
+    primary::Int
+    idat::Union{Nothing,AvifBox}
+    sample::Union{Nothing,Tuple{Vector{UInt8},Vector{UInt8}}}   # (av1C, sample) of an avis track
+end
+
+function avif_parse(b::Vector{UInt8})
+    top = avif_boxes(b, 1, length(b))
+    ftyp = avif_find(top, "ftyp")
+    ftyp === nothing && avif_error("no ftyp box")
+    brand = String(b[ftyp.start:ftyp.start+3])
+    items = Dict{Int,AvifItem}()
+    props = AvifProperty[]
+    primary = 0
+    idat = nothing
+    meta = avif_find(top, "meta")
+    if meta !== nothing
+        mb = avif_boxes(b, meta.start + 4, meta.stop)
+        idat = avif_find(mb, "idat")
+        pitm = avif_find(mb, "pitm")
+        if pitm !== nothing
+            primary = b[pitm.start] == 0 ? avif_u16(b, pitm.start + 4) : avif_u32(b, pitm.start + 4)
+        end
+        iinf = avif_find(mb, "iinf")
+        if iinf !== nothing
+            v = b[iinf.start]
+            off = iinf.start + 4 + (v == 0 ? 2 : 4)
+            for infe in avif_boxes(b, off, iinf.stop)
+                infe.type == "infe" || continue
+                iv = b[infe.start]
+                iv >= 2 || continue
+                p = infe.start + 4
+                id = iv == 2 ? avif_u16(b, p) : avif_u32(b, p)
+                p += iv == 2 ? 2 : 4
+                p += 2   # item_protection_index
+                type = String(b[p:p+3])
+                items[id] = AvifItem(id, type, Tuple{Int,Int}[], 0, Int[], Dict{String,Vector{Int}}())
+            end
+        end
+        iloc = avif_find(mb, "iloc")
+        if iloc !== nothing
+            v = b[iloc.start]
+            p = iloc.start + 4
+            offset_size = b[p] >> 4
+            length_size = b[p] & 0x0f
+            base_offset_size = b[p+1] >> 4
+            index_size = (v == 1 || v == 2) ? b[p+1] & 0x0f : 0
+            p += 2
+            count = v < 2 ? avif_u16(b, p) : avif_u32(b, p)
+            p += v < 2 ? 2 : 4
+            for _ in 1:count
+                id = v < 2 ? avif_u16(b, p) : avif_u32(b, p)
+                p += v < 2 ? 2 : 4
+                cm = 0
+                if v == 1 || v == 2
+                    cm = avif_u16(b, p) & 0x0f
+                    p += 2
+                end
+                p += 2   # data_reference_index
+                base = avif_uint(b, p, base_offset_size)
+                p += base_offset_size
+                next = avif_u16(b, p)
+                p += 2
+                extents = Tuple{Int,Int}[]
+                for _ in 1:next
+                    p += index_size
+                    eo = avif_uint(b, p, offset_size); p += offset_size
+                    el = avif_uint(b, p, length_size); p += length_size
+                    push!(extents, (base + eo, el))
+                end
+                it = get!(() -> AvifItem(id, "", Tuple{Int,Int}[], 0, Int[], Dict{String,Vector{Int}}()), items, id)
+                it.extents = extents
+                it.construction_method = cm
+            end
+        end
+        iref = avif_find(mb, "iref")
+        if iref !== nothing
+            v = b[iref.start]
+            for r in avif_boxes(b, iref.start + 4, iref.stop)
+                p = r.start
+                from = v == 0 ? avif_u16(b, p) : avif_u32(b, p)
+                p += v == 0 ? 2 : 4
+                n = avif_u16(b, p); p += 2
+                tos = Int[]
+                for _ in 1:n
+                    push!(tos, v == 0 ? avif_u16(b, p) : avif_u32(b, p))
+                    p += v == 0 ? 2 : 4
+                end
+                haskey(items, from) && append!(get!(items[from].refs, r.type, Int[]), tos)
+            end
+        end
+        iprp = avif_find(mb, "iprp")
+        if iprp !== nothing
+            ib = avif_boxes(b, iprp.start, iprp.stop)
+            ipco = avif_find(ib, "ipco")
+            ipco === nothing || (props = [AvifProperty(x.type, x) for x in avif_boxes(b, ipco.start, ipco.stop)])
+            for ipma in ib
+                ipma.type == "ipma" || continue
+                v = b[ipma.start]
+                flags = avif_uint(b, ipma.start + 1, 3)
+                p = ipma.start + 4
+                n = avif_u32(b, p); p += 4
+                for _ in 1:n
+                    id = v < 1 ? avif_u16(b, p) : avif_u32(b, p)
+                    p += v < 1 ? 2 : 4
+                    na = b[p]; p += 1
+                    for _ in 1:na
+                        if flags & 1 == 1
+                            idx = avif_u16(b, p) & 0x7fff; p += 2
+                        else
+                            idx = b[p] & 0x7f; p += 1
+                        end
+                        (idx > 0 && haskey(items, id)) && push!(items[id].properties, idx)
+                    end
+                end
+            end
+        end
+    end
+    sample = nothing
+    if (primary == 0 || !haskey(items, primary)) && avif_find(top, "moov") !== nothing
+        sample = avif_first_sample(b, avif_find(top, "moov"))
+    end
+    AvifFile(b, brand, items, props, primary, idat, sample)
+end
+
+"An image sequence's first sample and its track's av1C (moov/trak/mdia/minf/stbl)."
+function avif_first_sample(b::Vector{UInt8}, moov::AvifBox)
+    for trak in avif_boxes(b, moov.start, moov.stop)
+        trak.type == "trak" || continue
+        tb = avif_boxes(b, trak.start, trak.stop)
+        mdia = avif_find(tb, "mdia"); mdia === nothing && continue
+        md = avif_boxes(b, mdia.start, mdia.stop)
+        hdlr = avif_find(md, "hdlr")
+        (hdlr !== nothing && String(b[hdlr.start+8:hdlr.start+11]) == "pict") || continue
+        minf = avif_find(md, "minf"); minf === nothing && continue
+        stbl = avif_find(avif_boxes(b, minf.start, minf.stop), "stbl"); stbl === nothing && continue
+        sb = avif_boxes(b, stbl.start, stbl.stop)
+        stsd = avif_find(sb, "stsd"); stsz = avif_find(sb, "stsz")
+        stco = something(avif_find(sb, "stco"), avif_find(sb, "co64"), Some(nothing))
+        (stsd === nothing || stsz === nothing || stco === nothing) && continue
+        entries = avif_boxes(b, stsd.start + 8, stsd.stop)
+        isempty(entries) && continue
+        av01 = entries[1]
+        av01.type == "av01" || continue
+        # a VisualSampleEntry: 78 bytes before its boxes
+        av1c = avif_find(avif_boxes(b, av01.start + 78, av01.stop), "av1C")
+        av1c === nothing && continue
+        size = avif_u32(b, stsz.start + 4)
+        size == 0 && (size = avif_u32(b, stsz.start + 12))
+        offset = stco.type == "stco" ? avif_u32(b, stco.start + 8) : avif_uint(b, stco.start + 8, 8)
+        offset + size <= length(b) || avif_error("sample out of range")
+        return (b[av1c.start:av1c.stop], b[offset+1:offset+size])
+    end
+    nothing
+end
+
+function avif_item_data(f::AvifFile, it::AvifItem)
+    io = IOBuffer()
+    for (o, l) in it.extents
+        if it.construction_method == 1
+            f.idat === nothing && avif_error("no idat box")
+            s = f.idat.start + o
+            s + l - 1 <= f.idat.stop || avif_error("item data out of range")
+            write(io, view(f.data, s:s+l-1))
+        else
+            o + l <= length(f.data) || avif_error("item data out of range")
+            l == 0 && (l = length(f.data) - o)
+            write(io, view(f.data, o+1:o+l))
+        end
+    end
+    take!(io)
+end
+
+avif_props(f::AvifFile, it::AvifItem) =
+    [f.properties[i] for i in it.properties if 1 <= i <= length(f.properties)]
+function avif_prop(f::AvifFile, it::AvifItem, type::String)
+    for p in avif_props(f, it)
+        p.type == type && return p.box
+    end
+    nothing
+end
+
+"The colour description of an item's colr nclx property: (primaries, transfer, matrix, full range), or nothing."
+function avif_nclx(f::AvifFile, it::AvifItem)
+    for p in avif_props(f, it)
+        p.type == "colr" || continue
+        b = f.data; s = p.box.start
+        String(b[s:s+3]) == "nclx" || continue
+        return (avif_u16(b, s + 4), avif_u16(b, s + 6), avif_u16(b, s + 8), (b[s+10] >> 7) == 1)
+    end
+    nothing
+end
+
+"An item's ICC profile (colr rICC or prof), or nothing."
+function avif_icc(f::AvifFile, it::AvifItem)
+    for p in avif_props(f, it)
+        p.type == "colr" || continue
+        b = f.data; s = p.box.start
+        t = String(b[s:s+3])
+        (t == "rICC" || t == "prof") && return b[s+4:p.box.stop]
+    end
+    nothing
+end
+
+function avif_is_alpha(f::AvifFile, it::AvifItem)
+    auxc = avif_prop(f, it, "auxC")
+    auxc === nothing && return false
+    s = String(f.data[auxc.start+4:auxc.stop])
+    s = split(s, '\0')[1]
+    s == "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha" || s == "urn:mpeg:hevc:2015:auxid:1"
+end
+
+"Decode an av01 item (its av1C configOBUs, then its own OBUs)."
+function avif_decode_av1_item(f::AvifFile, it::AvifItem)
+    it.type == "av01" || avif_error("item type $(it.type) isn't AV1")
+    data = avif_item_data(f, it)
+    av1c = avif_prop(f, it, "av1C")
+    obus = av1c === nothing ? data : vcat(f.data[av1c.start+4:av1c.stop], data)
+    av1_decode_frame(obus)
+end
+
+"The decoded colour and alpha pictures (a grid's cells put together)."
+function avif_decode_planes(f::AvifFile, it::AvifItem)
+    if it.type == "grid"
+        data = avif_item_data(f, it)
+        length(data) >= 8 || avif_error("bad grid")
+        large = (data[2] & 1) == 1
+        rows = data[3] + 1
+        cols = data[4] + 1
+        ow = large ? avif_u32(data, 5) : avif_u16(data, 5)
+        oh = large ? avif_u32(data, 9) : avif_u16(data, 7)
+        cells = get(it.refs, "dimg", Int[])
+        length(cells) == rows * cols || avif_error("grid has $(length(cells)) cells, not $(rows * cols)")
+        pics = AV1Picture[avif_decode_av1_item(f, f.items[c]) for c in cells]
+        p1 = pics[1]
+        cw = p1.width; ch = p1.height
+        planes = Matrix{UInt16}[]
+        for (k, pl) in enumerate(p1.planes)
+            sx = k == 1 ? 0 : p1.subsampling_x
+            sy = k == 1 ? 0 : p1.subsampling_y
+            pw = (ow + sx) >> sx; ph = (oh + sy) >> sy
+            m = zeros(UInt16, pw, ph)
+            for r in 0:(rows - 1), c in 0:(cols - 1)
+                pic = pics[r*cols+c+1]
+                (pic.width == cw && pic.height == ch) || avif_error("grid cells differ in size")
+                src = pic.planes[k]
+                x0 = (c * cw) >> sx; y0 = (r * ch) >> sy
+                for y in 1:size(src, 2), x in 1:size(src, 1)
+                    (x0 + x <= pw && y0 + y <= ph) && (m[x0+x, y0+y] = src[x, y])
+                end
+            end
+            push!(planes, m)
+        end
+        return AV1Picture(ow, oh, p1.bit_depth, p1.subsampling_x, p1.subsampling_y, p1.mono_chrome, planes,
+                          p1.color_primaries, p1.transfer_characteristics, p1.matrix_coefficients, p1.color_range,
+                          p1.film_grain)
+    end
+    avif_decode_av1_item(f, it)
+end
+
+"Kr and Kb of the matrix coefficients (ITU-T H.273), BT.601 for the unspecified ones as libavif."
+function avif_kr_kb(mc::Integer)
+    mc == 1 && return (0.2126, 0.0722)
+    mc == 4 && return (0.30, 0.11)
+    (mc == 9 || mc == 10) && return (0.2627, 0.0593)
+    mc == 7 && return (0.212, 0.087)
+    (0.299, 0.114)
+end
+
+"""
+    avif_yuv_to_rgb(pic; matrix, full_range) -> (data, channels)
+
+The picture's samples as 8-bit RGB (or grey for a monochrome picture), as libavif converts them: the matrix
+coefficients' Kr and Kb (identity and YCgCo too), limited or full range, chroma upsampled bilinearly.
+"""
+function avif_yuv_to_rgb(pic::AV1Picture, mc::Integer, full::Bool)
+    w, h = pic.width, pic.height
+    bd = pic.bit_depth
+    maxc = (1 << bd) - 1
+    Y = pic.planes[1]
+    yoff = full ? 0.0 : Float64(16 << (bd - 8))
+    yrange = full ? Float64(maxc) : Float64(219 << (bd - 8))
+    if pic.mono_chrome
+        out = Vector{UInt8}(undef, w * h)
+        @inbounds for y in 0:(h - 1), x in 0:(w - 1)
+            v = clamp((Float64(Y[x+1, y+1]) - yoff) / yrange, 0.0, 1.0)
+            out[y*w+x+1] = round(UInt8, v * 255)
+        end
+        return out, 1
+    end
+    U = pic.planes[2]; V = pic.planes[3]
+    sx = pic.subsampling_x; sy = pic.subsampling_y
+    coff = Float64(1 << (bd - 1))
+    crange = full ? Float64(maxc) : Float64(224 << (bd - 8))
+    kr, kb = avif_kr_kb(mc)
+    kg = 1.0 - kr - kb
+    cw = size(U, 1); ch = size(U, 2)
+    out = Vector{UInt8}(undef, w * h * 3)
+    @inbounds for y in 0:(h - 1)
+        for x in 0:(w - 1)
+            # bilinear chroma upsampling (libavif's built-in filter: chroma samples at the even luma positions)
+            if sx == 0 && sy == 0
+                u = Float64(U[x+1, y+1]); v = Float64(V[x+1, y+1])
+            else
+                fx = sx == 1 ? (x - 0.5) / 2 : Float64(x)
+                fy = sy == 1 ? (y - 0.5) / 2 : Float64(y)
+                x0 = floor(Int, fx); y0 = floor(Int, fy)
+                ax = fx - x0; ay = fy - y0
+                xa = clamp(x0, 0, cw - 1); xb = clamp(x0 + 1, 0, cw - 1)
+                ya = clamp(y0, 0, ch - 1); yb = clamp(y0 + 1, 0, ch - 1)
+                u = (1 - ay) * ((1 - ax) * U[xa+1, ya+1] + ax * U[xb+1, ya+1]) + ay * ((1 - ax) * U[xa+1, yb+1] + ax * U[xb+1, yb+1])
+                v = (1 - ay) * ((1 - ax) * V[xa+1, ya+1] + ax * V[xb+1, ya+1]) + ay * ((1 - ax) * V[xa+1, yb+1] + ax * V[xb+1, yb+1])
+            end
+            yy = (Float64(Y[x+1, y+1]) - yoff) / yrange
+            cb = (u - coff) / crange
+            cr = (v - coff) / crange
+            if mc == 0      # identity: the planes are G, B and R
+                g = yy
+                b = (u - yoff) / yrange
+                r = (v - yoff) / yrange
+            elseif mc == 8  # YCgCo
+                t = yy - cb
+                g = yy + cb
+                b = t - cr
+                r = t + cr
+            else
+                r = yy + 2 * (1 - kr) * cr
+                b = yy + 2 * (1 - kb) * cb
+                g = yy - (2 * (kr * (1 - kr) * cr + kb * (1 - kb) * cb)) / kg
+            end
+            o = (y * w + x) * 3
+            out[o+1] = round(UInt8, clamp(r, 0.0, 1.0) * 255)
+            out[o+2] = round(UInt8, clamp(g, 0.0, 1.0) * 255)
+            out[o+3] = round(UInt8, clamp(b, 0.0, 1.0) * 255)
+        end
+    end
+    out, 3
+end
+
+"The alpha plane as 8 bits (limited range alpha stretched to full)."
+function avif_alpha8(pic::AV1Picture, full::Bool, w::Int, h::Int)
+    A = pic.planes[1]
+    bd = pic.bit_depth
+    maxc = (1 << bd) - 1
+    out = Vector{UInt8}(undef, w * h)
+    @inbounds for y in 0:(h - 1), x in 0:(w - 1)
+        v = Float64(A[min(x, size(A, 1) - 1)+1, min(y, size(A, 2) - 1)+1])
+        if !full
+            v = (v - (16 << (bd - 8))) / (219 << (bd - 8))
+        else
+            v = v / maxc
+        end
+        out[y*w+x+1] = round(UInt8, clamp(v, 0.0, 1.0) * 255)
+    end
+    out
+end
+
+"""
+    decode_avif(bytes) -> Raster
+
+Decode an AVIF image's primary item (with its alpha, rotation and mirroring) to 8-bit RGB(A) or grey(-alpha).
+"""
+function decode_avif(b::Vector{UInt8})
+    f = avif_parse(b)
+    if f.sample !== nothing && (f.primary == 0 || !haskey(f.items, f.primary))
+        av1c, sample = f.sample
+        pic = av1_decode_frame(vcat(av1c[5:end], sample))
+        data, ch = avif_yuv_to_rgb(pic, pic.matrix_coefficients, pic.color_range == 1)
+        return Raster(pic.width, pic.height, ch, data; format = :avif, frames = 2)
+    end
+    haskey(f.items, f.primary) || avif_error("no primary item")
+    it = f.items[f.primary]
+    pic = avif_decode_planes(f, it)
+    nclx = avif_nclx(f, it)
+    mc = nclx === nothing ? pic.matrix_coefficients : nclx[3]
+    full = nclx === nothing ? pic.color_range == 1 : nclx[4]
+    w, h = pic.width, pic.height
+    ispe = avif_prop(f, it, "ispe")
+    if ispe !== nothing
+        # the image's size is the item's ispe (the AV1 frame can be larger, e.g. a grid's padding)
+        w = min(w, avif_u32(b, ispe.start + 4)); h = min(h, avif_u32(b, ispe.start + 8))
+    end
+    data, ch = avif_yuv_to_rgb(pic, mc, full)
+    if (w, h) != (pic.width, pic.height)
+        data = avif_crop(data, pic.width, ch, w, h)
+    end
+    # alpha: an auxiliary item that references this one with auxl
+    alpha = nothing
+    premultiplied = false
+    for (id, a) in f.items
+        id == f.primary && continue
+        if f.primary in get(a.refs, "auxl", Int[]) && avif_is_alpha(f, a)
+            apic = avif_decode_planes(f, a)
+            anclx = avif_nclx(f, a)
+            afull = anclx === nothing ? apic.color_range == 1 : anclx[4]
+            alpha = avif_alpha8(apic, afull, w, h)
+            premultiplied = f.primary in get(a.refs, "prem", Int[]) ||
+                            any(x -> f.primary in get(x.refs, "prem", Int[]) && x.id == id, values(f.items))
+            break
+        end
+    end
+    if alpha !== nothing
+        n = w * h
+        out = Vector{UInt8}(undef, n * (ch + 1))
+        @inbounds for i in 0:(n - 1)
+            a = alpha[i+1]
+            for k in 1:ch
+                v = data[i*ch+k]
+                if premultiplied
+                    v = a == 0 ? 0x00 : UInt8(min(255, round(Int, Int(v) * 255 / a)))
+                end
+                out[i*(ch+1)+k] = v
+            end
+            out[i*(ch+1)+ch+1] = a
+        end
+        data = out
+        ch += 1
+    end
+    r = Raster(w, h, ch, data; format = :avif)
+    # clap (the clean aperture: a crop about the centre), then irot (anti-clockwise quarter turns), then imir, in the
+    # order the specification gives them
+    clap = avif_prop(f, it, "clap")
+    if clap !== nothing && clap.stop - clap.start + 1 >= 32
+        sv(i) = (v = avif_u32(b, clap.start + 4i); v >= 2^31 ? v - 2^32 : v)
+        rat(i) = sv(i + 1) == 0 ? nothing : sv(i) // sv(i + 1)
+        cw, chh, ho, vo = rat(0), rat(2), rat(4), rat(6)
+        if !(cw === nothing || chh === nothing || ho === nothing || vo === nothing)
+            left = floor(Int, ho + (w - 1) // 2 - (cw - 1) // 2)
+            top = floor(Int, vo + (h - 1) // 2 - (chh - 1) // 2)
+            cwi = floor(Int, cw); chi = floor(Int, chh)
+            if left >= 0 && top >= 0 && cwi >= 1 && chi >= 1 && left + cwi <= w && top + chi <= h
+                r = crop(r, (left, top, left + cwi, top + chi))
+                r.format = :avif
+            end
+        end
+    end
+    irot = avif_prop(f, it, "irot")
+    imir = avif_prop(f, it, "imir")
+    if irot !== nothing
+        angle = b[irot.start] & 0x03
+        for _ in 1:angle
+            r = avif_rotate_ccw(r)
+        end
+    end
+    if imir !== nothing
+        axis = b[imir.start] & 0x01
+        # (ISO/IEC 23008-12:2022: axis 0 exchanges the top and bottom, 1 the left and right)
+        r = axis == 0 ? avif_flip_tb(r) : avif_flip_lr(r)
+    end
+    r.format = :avif
+    r
+end
+
+function avif_crop(data::Vector{UInt8}, sw::Int, ch::Int, w::Int, h::Int)
+    out = Vector{UInt8}(undef, w * h * ch)
+    for y in 0:(h - 1)
+        copyto!(out, y * w * ch + 1, data, y * sw * ch + 1, w * ch)
+    end
+    out
+end
+
+function avif_rotate_ccw(r::Raster)
+    w, h, c = r.width, r.height, r.channels
+    out = Vector{UInt8}(undef, w * h * c)
+    # pixel (x, y) moves to (y, w-1-x) in the h-wide result
+    @inbounds for y in 0:(h - 1), x in 0:(w - 1), k in 1:c
+        out[((w - 1 - x) * h + y) * c + k] = r.data[(y * w + x) * c + k]
+    end
+    Raster(h, w, c, out; format = r.format)
+end
+function avif_flip_lr(r::Raster)
+    w, h, c = r.width, r.height, r.channels
+    out = similar(r.data)
+    @inbounds for y in 0:(h - 1), x in 0:(w - 1), k in 1:c
+        out[(y * w + (w - 1 - x)) * c + k] = r.data[(y * w + x) * c + k]
+    end
+    Raster(w, h, c, out; format = r.format)
+end
+function avif_flip_tb(r::Raster)
+    w, h, c = r.width, r.height, r.channels
+    out = similar(r.data)
+    for y in 0:(h - 1)
+        copyto!(out, (h - 1 - y) * w * c + 1, r.data, y * w * c + 1, w * c)
+    end
+    Raster(w, h, c, out; format = r.format)
+end
+
+# --- writing AVIF ----------------------------------------------------------------------------------------------------
+
+function avif_box(type::String, payload::Vector{UInt8})
+    io = IOBuffer()
+    write(io, hton(UInt32(8 + length(payload))), codeunits(type), payload)
+    take!(io)
+end
+avif_fullbox(type::String, version::Integer, flags::Integer, payload::Vector{UInt8}) =
+    avif_box(type, vcat(UInt8[version, (flags >> 16) & 0xff, (flags >> 8) & 0xff, flags & 0xff], payload))
+avif_be(v::Integer, n::Integer) = UInt8[(v >> (8 * (n - k))) & 0xff for k in 1:n]
+
+"""
+    save_as_avif(img; quality=80, subsampling="4:2:0", lossless=false) -> Vector{UInt8}
+
+The image as an AVIF file: one AV1 key frame (8-bit, 4:2:0 or 4:4:4 BT.601 full-range YUV, or monochrome for a grey
+image), with the alpha channel, if any, as an auxiliary monochrome image. `quality` (0-100) maps to the quantizer as
+libavif's does. `lossless` codes the RGB samples themselves (4:4:4 with the identity matrix) and the alpha exactly.
+"""
+function save_as_avif(img::Raster; quality::Integer = 80, subsampling::AbstractString = "4:2:0", lossless::Bool = false)
+    W, H = img.width, img.height
+    (W >= 1 && H >= 1 && W <= 65536 && H <= 65536) || throw(ArgumentError("AVIF images are at most 65536×65536"))
+    subsampling in ("4:2:0", "4:4:4") || throw(ArgumentError("AVIF subsampling must be \"4:2:0\" or \"4:4:4\""))
+    grey = img.channels <= 2
+    alpha = has_alpha(img) && any(i -> img.data[i] != 0xff, img.channels:img.channels:length(img.data))
+    ch = img.channels
+    d = img.data
+    planes = Matrix{UInt8}[]
+    if grey
+        Y = Matrix{UInt8}(undef, W, H)
+        @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+            Y[x+1, y+1] = d[(y*W+x)*ch+1]
+        end
+        push!(planes, Y)
+        ss = 1
+    elseif lossless
+        # GBR: the identity matrix
+        ss = 0
+        for k in (2, 3, 1)
+            P = Matrix{UInt8}(undef, W, H)
+            @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+                P[x+1, y+1] = d[(y*W+x)*ch+k]
+            end
+            push!(planes, P)
+        end
+    else
+        ss = subsampling == "4:2:0" ? 1 : 0
+        Y = Matrix{UInt8}(undef, W, H)
+        Uf = Matrix{Float64}(undef, W, H)
+        Vf = Matrix{Float64}(undef, W, H)
+        kr, kb = 0.299, 0.114
+        kg = 1 - kr - kb
+        @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+            o = (y * W + x) * ch
+            r = d[o+1] / 255; g = d[o+2] / 255; b = d[o+3] / 255
+            yy = kr * r + kg * g + kb * b
+            Y[x+1, y+1] = round(UInt8, clamp(yy * 255, 0, 255))
+            Uf[x+1, y+1] = (b - yy) / (2 * (1 - kb))
+            Vf[x+1, y+1] = (r - yy) / (2 * (1 - kr))
+        end
+        cw = (W + ss) >> ss
+        chh = (H + ss) >> ss
+        U = Matrix{UInt8}(undef, cw, chh)
+        V = Matrix{UInt8}(undef, cw, chh)
+        @inbounds for y in 0:(chh - 1), x in 0:(cw - 1)
+            su = 0.0; sv = 0.0; n = 0
+            for dy in 0:ss, dx in 0:ss
+                xx = (x << ss) + dx
+                yy = (y << ss) + dy
+                (xx < W && yy < H) || continue
+                su += Uf[xx+1, yy+1]; sv += Vf[xx+1, yy+1]; n += 1
+            end
+            U[x+1, y+1] = round(UInt8, clamp(su / n * 255 + 128, 0, 255))
+            V[x+1, y+1] = round(UInt8, clamp(sv / n * 255 + 128, 0, 255))
+        end
+        append!(planes, (Y, U, V))
+    end
+    seq, obus, profile, _ = av1_encode_planes(planes, W, H; quality, subsampling = ss, lossless)
+    items = [(obus, seq, profile, grey, ss, false, (lossless && !grey) ? 0 : 6)]
+    if alpha
+        A = Matrix{UInt8}(undef, W, H)
+        @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+            A[x+1, y+1] = d[(y*W+x)*ch+ch]
+        end
+        aseq, aobus, aprofile, _ = av1_encode_planes([A], W, H; quality, colour = false, lossless)
+        push!(items, (aobus, aseq, aprofile, true, 1, true, 6))
+    end
+    avif_container(items, W, H)
+end
+
+"An AVIF file holding the AV1 items (the first the colour image, a second its alpha)."
+function avif_container(items, W::Int, H::Int)
+    ftyp = avif_box("ftyp", vcat(codeunits("avif"), avif_be(0, 4), codeunits("avifmif1miaf")))
+    hdlr = avif_fullbox("hdlr", 0, 0, vcat(avif_be(0, 4), codeunits("pict"), zeros(UInt8, 12), UInt8[0]))
+    pitm = avif_fullbox("pitm", 0, 0, avif_be(1, 2))
+    infes = UInt8[]
+    for i in eachindex(items)
+        append!(infes, avif_fullbox("infe", 2, 0, vcat(avif_be(i, 2), avif_be(0, 2), codeunits("av01"), UInt8[0])))
+    end
+    iinf = avif_fullbox("iinf", 0, 0, vcat(avif_be(length(items), 2), infes))
+    # properties: ispe, then per item pixi and av1C (and colr / auxC)
+    props = Vector{UInt8}[avif_fullbox("ispe", 0, 0, vcat(avif_be(W, 4), avif_be(H, 4)))]
+    assoc = Vector{Vector{UInt8}}()
+    for (obus, seq, profile, mono, ss, isalpha, mc) in items
+        a = UInt8[0x01]                                    # ispe
+        nch = mono ? 1 : 3
+        push!(props, avif_fullbox("pixi", 0, 0, vcat(UInt8[nch], fill(UInt8(8), nch))))
+        push!(a, length(props))
+        # seq_profile and seq_level_idx_0, from the sequence header's payload (profile(3) still(1) reduced(1) level(5))
+        b2 = UInt8((profile << 5) | ((seq[3] & 0x07) << 2) | (seq[4] >> 6))
+        b3 = UInt8((mono ? 0x10 : 0x00) | (ss == 1 ? 0x0c : 0x00))
+        push!(props, avif_box("av1C", vcat(UInt8[0x81, b2, b3, 0x00], seq)))
+        push!(a, 0x80 | length(props))
+        if isalpha
+            push!(props, avif_fullbox("auxC", 0, 0, vcat(codeunits("urn:mpeg:mpegB:cicp:systems:auxiliary:alpha"), UInt8[0])))
+            push!(a, 0x80 | length(props))
+        else
+            push!(props, avif_box("colr", vcat(codeunits("nclx"), avif_be(1, 2), avif_be(13, 2), avif_be(mc, 2), UInt8[0x80])))
+            push!(a, length(props))
+        end
+        push!(assoc, a)
+    end
+    ipco = avif_box("ipco", reduce(vcat, props))
+    ipmap = avif_be(length(items), 4)
+    for (i, a) in enumerate(assoc)
+        append!(ipmap, avif_be(i, 2), UInt8[length(a)], a)
+    end
+    iprp = avif_box("iprp", vcat(ipco, avif_fullbox("ipma", 0, 0, ipmap)))
+    iref = length(items) > 1 ? avif_fullbox("iref", 0, 0, avif_box("auxl", vcat(avif_be(2, 2), avif_be(1, 2), avif_be(1, 2)))) : UInt8[]
+    build(offsets) = begin
+        locs = avif_be(length(items), 2)
+        for (i, it) in enumerate(items)
+            append!(locs, avif_be(i, 2), avif_be(0, 2), avif_be(1, 2), avif_be(offsets[i], 4), avif_be(length(it[1]), 4))
+        end
+        iloc = avif_fullbox("iloc", 0, 0, vcat(UInt8[0x44, 0x00], locs))
+        avif_fullbox("meta", 0, 0, vcat(hdlr, pitm, iloc, iinf, iref, iprp))
+    end
+    meta = build(zeros(Int, length(items)))
+    pos = length(ftyp) + length(meta) + 8
+    offsets = Int[]
+    for it in items
+        push!(offsets, pos)
+        pos += length(it[1])
+    end
+    meta = build(offsets)
+    mdat = avif_box("mdat", reduce(vcat, [it[1] for it in items]))
+    vcat(ftyp, meta, mdat)
+end
