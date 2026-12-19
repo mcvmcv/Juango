@@ -7337,6 +7337,15 @@ end
     @test Juango.getfield_meta(DmfBooleanModel, :bfield).default === Juango.NO_DEFAULT
     b = DmfBooleanModel(); @test b.bfield === nothing
     @test tr(() -> atomic(() -> save!(b))) isa Juango.IntegrityError
+    # (#444: Juango's own) the column has no DEFAULT, as Django's; bulk_create and a deserialized row without the field
+    # are refused alike; a ModelForm's unchecked box is false, so forms still save
+    @test Juango.column_state(Juango.getfield_meta(DmfBooleanModel, :bfield)).default === nothing
+    @test tr(() -> atomic(() -> bulk_create([DmfBooleanModel()]))) isa Juango.IntegrityError
+    bf_json = replace(serialize(:json, filter(objects(DmfBooleanModel); pk = bmt.pk)), r"\"bfield\":\s*true" => "")
+    bf_obj = only(deserialize(:json, replace(bf_json, r"\"pk\":\s*\d+" => "\"pk\": 987654"))).object
+    @test bf_obj.bfield === nothing && tr(() -> atomic(() -> save!(bf_obj))) isa Juango.IntegrityError
+    bf_form = ModelForm(DmfBooleanModel; fields = [:bfield], data = Dict{String,Any}())
+    @test is_valid(bf_form) && save!(bf_form).bfield === false
     nb = DmfNullBooleanModel(); @test nb.nbfield === nothing; save!(nb)
     @test tr(() -> cv(BooleanField(), nothing)) isa Juango.ValidationError && cv(BooleanField(null = true, blank = true), nothing) === nothing
     # duration: long and fractional values round trip; comparisons
