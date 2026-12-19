@@ -807,7 +807,7 @@ end
     drop(t) = Juango.table_exists(b, t) && Juango.execute("DROP TABLE $(Juango.quote_name(b, t))")
     try
         # an app without migrations: a column added to a table with rows fills them through a temporary default,
-        # which goes again (as a migration's AddField; on SQLite from the table's stored definition, #465)
+        # which goes again (as a migration's AddField; SQLite keeps it, #469)
         @eval @model struct Q460Synced
             name = CharField(max_length = 20)
             Meta(table = "q460_synced", app_label = "q460sync")
@@ -826,7 +826,7 @@ end
         sqlite && Juango.execute("CREATE TRIGGER q460_synced_trg AFTER INSERT ON q460_synced BEGIN UPDATE q460_synced SET legacy = 'trg' WHERE id = NEW.id; END")
         quiet(() -> Juango.sync_models!([Q460Synced2]))
         @test only(Juango.execute("SELECT qty FROM q460_synced"))[:qty] == 3
-        @test !haskey(Juango.introspect_column_defaults("q460_synced"), "qty")
+        sqlite || @test !haskey(Juango.introspect_column_defaults("q460_synced"), "qty")
         # (a column with no default and not blank: the type's zero value, as sync_models! always gave)
         Juango.unregister_model!(Q460Synced2)
         @eval @model struct Q460Synced3
@@ -837,14 +837,12 @@ end
         end
         quiet(() -> Juango.sync_models!([Q460Synced3]))
         @test only(Juango.execute("SELECT rank FROM q460_synced"))[:rank] == 0
-        @test !haskey(Juango.introspect_column_defaults("q460_synced"), "rank")
+        sqlite || @test !haskey(Juango.introspect_column_defaults("q460_synced"), "rank")
         if sqlite
             @test Juango.introspect_column_defaults("q460_synced")["legacy"] == "'old'"
             Juango.execute("INSERT INTO q460_synced (name, qty, rank) VALUES ('b', 1, 1)")
             @test only(Juango.execute("SELECT legacy FROM q460_synced WHERE name = 'b'"))[:legacy] == "trg"
             @test [r[:integrity_check] for r in Juango.execute("PRAGMA integrity_check")] == ["ok"]
-            # (NOT NULL without the DEFAULT: an INSERT without the column is refused, as a migration's column)
-            @test_throws Exception Juango.execute("INSERT INTO q460_synced (name, qty) VALUES ('c', 1)")
         end
         # remove_stale_defaults: a DEFAULT older Juango wrote for a field's default goes; a db_default stays
         drop("q460_synced")

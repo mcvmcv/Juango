@@ -984,7 +984,7 @@ end
 
 """
 The temporary default that filled the rows of a column just added (`filled`: it had one), dropped (Django's
-add_field), where the database can (SQLite: `sqlite_drop_added_default!`).
+add_field), where the database can (not SQLite, whose ALTER TABLE can't).
 """
 temporary_default_drop_sql(b::DatabaseBackend, table, c::Column; filled::Bool = has_backfill(c)) =
     can_alter_table(b) && c.generated === nothing && c.db_default === nothing && filled ?
@@ -1120,14 +1120,10 @@ function sync_models!(models; verbose = true)
                     def = column_sql(b, c; fill = fill)
                     execute("ALTER TABLE $(quote_name(b, t.name)) ADD COLUMN " * def)
                     # (the temporary default that filled the rows goes again, as a migration's AddField; SQLite can't
-                    # drop it with ALTER TABLE, nor make the table again here without losing the columns kept below:
-                    # its stored definition is edited instead, #465)
+                    # drop it with ALTER TABLE, nor make the table again here without losing the columns kept below,
+                    # so there it stays: editing the stored definition through writable_schema risks the database, #469)
                     filled = fill !== nothing && c.db_default === nothing && c.generated === nothing
-                    if b isa SQLiteBackend
-                        filled && sqlite_drop_added_default!(b, t.name, def, column_sql(b, c))
-                    else
-                        foreach(execute, temporary_default_drop_sql(b, t.name, c; filled = filled))
-                    end
+                    foreach(execute, temporary_default_drop_sql(b, t.name, c; filled = filled))
                     append!(fks, fk_sql(b, t.name, c))
                     log("  Adding column $(t.name).$(c.name)... OK")
                     changed = true
@@ -1146,44 +1142,6 @@ function sync_models!(models; verbose = true)
         foreach(execute, fks)
     end
     changed
-end
-
-"""
-    sqlite_drop_added_default!(b, table, with_default, without) -> Bool
-
-Drop the temporary DEFAULT of a column just added to a SQLite table (`ALTER TABLE ... ADD COLUMN <with_default>`)
-by editing the table's stored definition, `with_default` made `without` (SQLite's own procedure for changes that
-don't touch the stored rows, such as a default: "Making Other Kinds Of Table Schema Changes", writable_schema and a
-new schema_version). The rows there don't store a column added after them (SQLite reads its DEFAULT for them), so
-they're written again with it first. The table keeps its rows, columns and triggers. False, and the DEFAULT stays,
-when the stored definition doesn't end with that column, the table has an UPDATE trigger (writing the rows again
-would fire it), or the database refuses (a defensive connection).
-"""
-function sqlite_drop_added_default!(b::SQLiteBackend, table, with_default::AbstractString, without::AbstractString)
-    rows = execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", Any[table])
-    isempty(rows) && return false
-    sql = string(rows[1][:sql])
-    r = findlast(", " * with_default, sql)
-    # (ADD COLUMN puts the definition last: only its closing parenthesis, and perhaps table options, after it)
-    (r === nothing || occursin(',', sql[nextind(sql, last(r)):end])) && return false
-    new = sql[1:prevind(sql, first(r))] * ", " * without * sql[nextind(sql, last(r)):end]
-    trg = execute("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?", Any[table])
-    any(t -> occursin(r"\bUPDATE\b"i, first(split(string(t[:sql]), r"\bBEGIN\b"i))), trg) && return false
-    col = match(r"^(\"(?:[^\"]|\"\")*\")", with_default)
-    col === nothing && return false
-    v = Int(execute("PRAGMA schema_version")[1][:schema_version])
-    try
-        execute("UPDATE $(quote_name(b, table)) SET $(col[1]) = $(col[1])")       # (the rows store the value now)
-        execute("PRAGMA writable_schema = ON")
-        execute("UPDATE sqlite_master SET sql = ? WHERE type = 'table' AND name = ?", Any[new, table])
-        execute("PRAGMA schema_version = $(v + 1)")
-    catch e
-        e isa InterruptException && rethrow()
-        return false
-    finally
-        execute("PRAGMA writable_schema = OFF")
-    end
-    true
 end
 
 "The full schema SQL for all registered models (like `sqlmigrate` for the whole project)."
