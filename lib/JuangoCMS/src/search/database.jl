@@ -480,9 +480,12 @@ Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::Sea
             if fuzzy_ranks == 0
                 qs = Juango.none(qs)
             else
-                mt, rt = fuzzy_rank_tables(b)
-                qs = filter(qs, RawSQL("$key IN (SELECT object_id FROM $mt WHERE search = ?)", Any[fuzzy_ranks]; output = :bool))
-                score_sql = "(SELECT MAX(score) FROM $rt WHERE search = ? AND object_id = $key)"
+                # (an integer key as itself: the query reads the matches by it, not every row's key as text, #467)
+                int_key = fuzzy_int_key(T)
+                mt, rt = fuzzy_rank_tables(b, fuzzy_ranks, int_key)
+                k = int_key ? Juango.qname(Juango.modelmeta(T).table) * "." * Juango.qname(Juango.pk_colname(T)) : key
+                qs = filter(qs, RawSQL("$k IN (SELECT object_id FROM $mt WHERE search = ?)", Any[fuzzy_ranks]; output = :bool))
+                score_sql = "(SELECT MAX(score) FROM $rt WHERE search = ? AND object_id = $k)"
                 score_ps = Any[fuzzy_ranks]
             end
             direct = true
@@ -522,71 +525,107 @@ Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::Sea
     slice_queryset(qs, start, stop)
 end
 
-# --- a Fuzzy search's ranks in the query, on SQLite and MySQL (#454) ----------------------------------------------
+# --- a Fuzzy search's ranks in the query, on SQLite and MySQL (#454, #467) -----------------------------------------
 #
 # (The ranks are computed here, so the query is given them: once as `CASE key WHEN ? THEN ? ...` and `key IN (...)`,
 # which with thousands of matches took more than a second, as each row went through the CASE, and two parameters a match
 # would pass the databases' limits. Now they go into a temporary table, under a number of the search's own, and the query
-# reads them from it by the key. MySQL can't read a temporary table twice in a query: the keys go in a second one.)
+# reads them from it by the key: an integer key as an integer, so that the query reads the matching rows by their key
+# rather than every row's key as text. On SQLite a table for every search (one with integer keys, one with text: a key
+# column of no type, compared with an integer column, can't be looked up by its index), its rows taken out after; on
+# MySQL tables of the search's own, made for it and dropped after (taking its rows out of InnoDB's table cost more than
+# the rest), and as MySQL can't read a temporary table twice in a query, the keys go in a second one, but for MariaDB,
+# which can.)
 
 const FUZZY_RANK_TABLE = "cmssearch_fuzzy_rank"
 const FUZZY_MATCH_TABLE = "cmssearch_fuzzy_match"
 const FUZZY_RANK_SEARCHES = Threads.Atomic{Int}(0)
+# (whether a temporary table may be read twice in a query on MySQL: `nothing`, as the server says (MariaDB's can); the
+# tests set it false, to try MySQL's way on MariaDB)
+const FUZZY_REREAD_TEMPORARY = Ref{Union{Nothing,Bool}}(nothing)
 
-"The temporary tables a Fuzzy search's query reads (the matches' keys, their ranks): one on SQLite, two on MySQL."
-fuzzy_rank_tables(b::IndexedSearchBackend) = b isa MySQLSearchBackend ? (FUZZY_MATCH_TABLE, FUZZY_RANK_TABLE) : (FUZZY_RANK_TABLE, FUZZY_RANK_TABLE)
+"Whether a model's key is an integer, which a Fuzzy search's temporary tables keep as one."
+Base.@nospecializeinfer fuzzy_int_key(@nospecialize(T::Type)) = (k = Juango.pk_kind(T); k in Juango.AUTO_PK_KINDS || k in Juango.INT_KINDS)
 
-function create_fuzzy_rank_tables!(b::IndexedSearchBackend)
+"""
+The temporary tables a Fuzzy search's query reads (the matches' keys, their ranks): on SQLite one, of integer keys or of
+text; on MySQL the search's own.
+"""
+function fuzzy_rank_tables(b::IndexedSearchBackend, search::Int, int_key::Bool)
+    b isa MySQLSearchBackend || return (t = int_key ? FUZZY_RANK_TABLE * "_int" : FUZZY_RANK_TABLE; (t, t))
+    rt = "$(FUZZY_RANK_TABLE)_$search"
+    twice = something(FUZZY_REREAD_TEMPORARY[], Juango.is_mariadb(Juango.backend()))
+    (twice ? rt : "$(FUZZY_MATCH_TABLE)_$search", rt)
+end
+
+"Make the temporary tables of a Fuzzy search (`fuzzy_rank_tables`), its keys integers or text."
+function create_fuzzy_rank_tables!(b::IndexedSearchBackend, mt, rt, int_key::Bool)
     if b isa MySQLSearchBackend
-        Juango.execute("CREATE TEMPORARY TABLE IF NOT EXISTS $FUZZY_RANK_TABLE (search BIGINT NOT NULL, object_id VARCHAR(255) NOT NULL, " *
-                       "score DOUBLE NOT NULL, INDEX (search, object_id))")
-        Juango.execute("CREATE TEMPORARY TABLE IF NOT EXISTS $FUZZY_MATCH_TABLE (search BIGINT NOT NULL, object_id VARCHAR(255) NOT NULL, " *
-                       "INDEX (search, object_id))")
+        key = int_key ? "BIGINT" : "VARCHAR(255)"
+        Juango.execute("CREATE TEMPORARY TABLE $rt (search BIGINT NOT NULL, object_id $key NOT NULL, score DOUBLE NOT NULL, PRIMARY KEY (search, object_id))")
+        mt == rt || Juango.execute("CREATE TEMPORARY TABLE $mt (search BIGINT NOT NULL, object_id $key NOT NULL, PRIMARY KEY (search, object_id))")
     else
-        Juango.execute("CREATE TEMP TABLE IF NOT EXISTS $FUZZY_RANK_TABLE (search INTEGER NOT NULL, object_id TEXT NOT NULL, score REAL NOT NULL)")
-        Juango.execute("CREATE INDEX IF NOT EXISTS temp.$(FUZZY_RANK_TABLE)_key ON $FUZZY_RANK_TABLE (search, object_id)")
+        Juango.execute("CREATE TEMP TABLE IF NOT EXISTS $rt (search INTEGER NOT NULL, object_id $(int_key ? "INTEGER" : "TEXT") NOT NULL, score REAL NOT NULL)")
+        Juango.execute("CREATE INDEX IF NOT EXISTS temp.$(rt)_key ON $rt (search, object_id)")
+    end
+    nothing
+end
+"Take a Fuzzy search's rows out of the temporary tables, or on MySQL the tables."
+function drop_fuzzy_rank_tables!(b::IndexedSearchBackend, mt, rt, search::Int)
+    if b isa MySQLSearchBackend
+        Juango.execute("DROP TEMPORARY TABLE IF EXISTS " * (mt == rt ? rt : "$rt, $mt"))
+    else
+        Juango.execute("DELETE FROM $rt WHERE search = ?", Any[search])
     end
     nothing
 end
 
 """
-    with_fuzzy_ranks(f, b, ranks)
+    with_fuzzy_ranks(f, b, ranks; int_key = false)
 
 `f(search)` with the ranks (object id => rank) in the temporary table(s) under `search`, a number of this search's own (0
-for no ranks: nothing matches), taken out after. In a transaction, so that on MySQL, whose connections are lent a statement
-at a time, the table and the query share one.
+for no ranks: nothing matches), taken out after; the keys as integers with `int_key` (`fuzzy_int_key`: the query compares
+them with the model's key column). In a transaction, so that on MySQL, whose connections are lent a statement at a time,
+the tables and the query share one.
 """
-function with_fuzzy_ranks(f, b::IndexedSearchBackend, ranks::Dict{String,Float64})
+function with_fuzzy_ranks(f, b::IndexedSearchBackend, ranks::Dict{String,Float64}; int_key::Bool = false)
     isempty(ranks) && return f(0)
     search = Threads.atomic_add!(FUZZY_RANK_SEARCHES, 1) + 1
-    mt, rt = fuzzy_rank_tables(b)
+    mt, rt = fuzzy_rank_tables(b, search, int_key)
+    # (an integer key that isn't one can't match: left out)
+    rows = int_key ? Tuple{Any,Float64}[(k, r) for (id, r) in ranks for k in (tryparse(Int, id),) if k !== nothing] :
+                     Tuple{Any,Float64}[(id, r) for (id, r) in ranks]
     Juango.atomic() do
-        create_fuzzy_rank_tables!(b)
-        if b isa MySQLSearchBackend
-            # (MySQL: in one statement, as JSON that JSON_TABLE takes apart (a parameter per value took twice as long), the
-            # keys copied from it into the second table. A rank prints as the shortest decimal that reads back as it.)
-            io = IOBuffer()
-            print(io, '[')
-            for (k, (id, r)) in enumerate(ranks)
-                k > 1 && print(io, ',')
+        create_fuzzy_rank_tables!(b, mt, rt, int_key)
+        out = try
+            if b isa MySQLSearchBackend
+                # (MySQL: in one statement, as JSON that JSON_TABLE takes apart (a parameter per value took twice as long), the
+                # keys copied from it into the second table. A rank prints as the shortest decimal that reads back as it.)
+                io = IOBuffer()
                 print(io, '[')
-                write_json_string(io, id)
-                print(io, ',', r, ']')
+                for (k, (id, r)) in enumerate(rows)
+                    k > 1 && print(io, ',')
+                    print(io, '[')
+                    id isa Int ? print(io, id) : write_json_string(io, id)
+                    print(io, ',', r, ']')
+                end
+                print(io, ']')
+                Juango.execute("INSERT INTO $rt (search, object_id, score) SELECT ?, j.object_id, j.score FROM JSON_TABLE(?, '\$[*]' COLUMNS(" *
+                               "object_id $(int_key ? "BIGINT" : "VARCHAR(255)") PATH '\$[0]', score DOUBLE PATH '\$[1]')) AS j", Any[search, String(take!(io))])
+                mt == rt || Juango.execute("INSERT INTO $mt (search, object_id) SELECT search, object_id FROM $rt")
+            else
+                for part in Iterators.partition(rows, 500)
+                    Juango.execute("INSERT INTO $rt (search, object_id, score) VALUES " * join(fill("(?, ?, ?)", length(part)), ", "),
+                                   Any[x for (id, r) in part for x in (search, id, r)])
+                end
             end
-            print(io, ']')
-            Juango.execute("INSERT INTO $rt (search, object_id, score) SELECT ?, j.object_id, j.score FROM JSON_TABLE(?, '\$[*]' COLUMNS(" *
-                           "object_id VARCHAR(255) PATH '\$[0]', score DOUBLE PATH '\$[1]')) AS j", Any[search, String(take!(io))])
-            Juango.execute("INSERT INTO $mt (search, object_id) SELECT search, object_id FROM $rt WHERE search = ?", Any[search])
-        else
-            for part in Iterators.partition(collect(ranks), 500)
-                Juango.execute("INSERT INTO $rt (search, object_id, score) VALUES " * join(fill("(?, ?, ?)", length(part)), ", "),
-                               Any[x for (id, r) in part for x in (search, id, r)])
-            end
+            f(search)
+        catch
+            # (SQLite: the rows go with the transaction; MySQL's temporary tables don't, nor their rows)
+            b isa MySQLSearchBackend && try drop_fuzzy_rank_tables!(b, mt, rt, search) catch end
+            rethrow()
         end
-        out = f(search)
-        # (a failed query's rows go with its transaction)
-        Juango.execute("DELETE FROM $rt WHERE search = ?", Any[search])
-        mt == rt || Juango.execute("DELETE FROM $mt WHERE search = ?", Any[search])
+        drop_fuzzy_rank_tables!(b, mt, rt, search)
         out
     end
 end
@@ -595,7 +634,7 @@ Base.@nospecializeinfer function with_search_queryset(f, b::IndexedSearchBackend
     q = c.query
     (q isa Fuzzy && !(b isa PostgresSearchBackend)) || return f(search_queryset(b, c, start, stop, score_field))
     cts = join(descendant_content_type_ids(Juango.model_of(c.queryset)), ", ")
-    with_fuzzy_ranks(b, fuzzy_entry_ranks(b, q, cts)) do search
+    with_fuzzy_ranks(b, fuzzy_entry_ranks(b, q, cts); int_key = fuzzy_int_key(Juango.model_of(c.queryset))) do search
         f(search_queryset(b, c, start, stop, score_field; fuzzy_ranks = search))
     end
 end

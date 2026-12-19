@@ -468,13 +468,44 @@ end
             @test sum(values(JuangoCMS.facet(search(b, q, SrchTests.Book), :publication_date))) == n
         end
         @test isempty(collect(search(b, Fuzzy("xvxvxvxv"), SrchTests.Book))) && count(search(b, Fuzzy("xvxvxvxv"), SrchTests.Book)) == 0
+        if IS_MYSQL
+            # (MySQL's way, the keys in a second temporary table, which MariaDB doesn't need, #467)
+            two = Juango.is_mariadb(Juango.backend())
+            @test JuangoCMS.fuzzy_rank_tables(b, 7, true) == (two ? "cmssearch_fuzzy_rank_7" : "cmssearch_fuzzy_match_7", "cmssearch_fuzzy_rank_7")
+            JuangoCMS.FUZZY_REREAD_TEMPORARY[] = false
+            try
+                @test JuangoCMS.fuzzy_rank_tables(b, 7, true) == ("cmssearch_fuzzy_match_7", "cmssearch_fuzzy_rank_7")
+                q = Fuzzy("histroy")
+                rs = collect(annotate_score(search(b, q, SrchTests.Book), :_score))
+                expected = sort!([(r, parse(Int, id)) for (id, r) in JuangoCMS.fuzzy_entry_ranks(b, q, cts)]; rev = true)
+                @test length(rs) > 300
+                @test [(Float64(r._score), Int(r.pk)) for r in rs] == expected
+                @test count(search(b, q, SrchTests.Book)) == length(expected)
+                @test [r.pk for r in search(b, q, SrchTests.Book)[201:230]] == [r.pk for r in rs[201:230]]
+            finally
+                JuangoCMS.FUZZY_REREAD_TEMPORARY[] = nothing
+            end
+        end
+        # (a key that isn't an integer: kept and compared as text)
+        @test JuangoCMS.fuzzy_int_key(SrchTests.Book) && !JuangoCMS.fuzzy_int_key(SrchTests.AdvertWithCustomUUIDPrimaryKey)
+        ads = [create(SrchTests.AdvertWithCustomUUIDPrimaryKey; text = t) for t in ["garden river", "gardens", "the gardener's history", "nothing alike"]]
+        rs = collect(annotate_score(search(b, Fuzzy("gardn"), SrchTests.AdvertWithCustomUUIDPrimaryKey), :_score))
+        @test "garden river" in [string(r.text) for r in rs] && !("nothing alike" in [string(r.text) for r in rs])
+        if !IS_POSTGRES
+            ranks = JuangoCMS.fuzzy_entry_ranks(b, Fuzzy("gardn"), join(JuangoCMS.descendant_content_type_ids(SrchTests.AdvertWithCustomUUIDPrimaryKey), ", "))
+            @test Dict(string(r.pk) => Float64(r._score) for r in rs) == ranks
+            @test issorted([Float64(r._score) for r in rs]; rev = true)
+        end
+        @test count(search(b, Fuzzy("gardn"), SrchTests.AdvertWithCustomUUIDPrimaryKey)) == length(rs)
+        foreach(delete!, ads)
         if !IS_POSTGRES
             # (the temporary table emptied after each search; on SQLite, the one connection's)
-            IS_MYSQL || @test Int(Juango.execute("SELECT COUNT(*) AS n FROM cmssearch_fuzzy_rank")[1][:n]) == 0
+            IS_MYSQL || @test all(t -> Int(Juango.execute("SELECT COUNT(*) AS n FROM $t")[1][:n]) == 0, ["cmssearch_fuzzy_rank", "cmssearch_fuzzy_rank_int"])
             # (a failing query's ranks go with its transaction)
             @test_throws Exception JuangoCMS.with_search_queryset(qs -> error("boom"), b,
                 JuangoCMS.SearchQueryCompiler(b, false, objects(SrchTests.Book), Fuzzy("histroy")), 0, nothing, nothing)
-            IS_MYSQL || @test Int(Juango.execute("SELECT COUNT(*) AS n FROM cmssearch_fuzzy_rank")[1][:n]) == 0
+            @test count(search(b, Fuzzy("histroy"), SrchTests.Book)) > 300
+            IS_MYSQL || @test all(t -> Int(Juango.execute("SELECT COUNT(*) AS n FROM $t")[1][:n]) == 0, ["cmssearch_fuzzy_rank", "cmssearch_fuzzy_rank_int"])
             # (made only by with_search_queryset)
             @test_throws ArgumentError JuangoCMS.search_queryset(b, JuangoCMS.SearchQueryCompiler(b, false, objects(SrchTests.Book), Fuzzy("histroy")),
                                                                  0, nothing, nothing)
