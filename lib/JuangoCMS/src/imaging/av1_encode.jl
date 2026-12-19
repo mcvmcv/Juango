@@ -1874,12 +1874,13 @@ function av1e_use_palette!(d::AV1Decoder, pal::AV1EncPalette)
     for i in 1:pal.ny
         d.palette_colors_y[i] = pal.y[i]
     end
-    pal.ny > 0 && copyto!(d.ColorMapY, pal.mapy)
+    # (the maps are the block's size, the decoder's 64×64)
+    pal.ny > 0 && (d.ColorMapY[1:size(pal.mapy, 1), 1:size(pal.mapy, 2)] .= pal.mapy)
     for i in 1:pal.nuv
         d.palette_colors_u[i] = pal.u[i]
         d.palette_colors_v[i] = pal.v[i]
     end
-    pal.nuv > 0 && copyto!(d.ColorMapUV, pal.mapuv)
+    pal.nuv > 0 && (d.ColorMapUV[1:size(pal.mapuv, 1), 1:size(pal.mapuv, 2)] .= pal.mapuv)
     nothing
 end
 

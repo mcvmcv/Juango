@@ -218,13 +218,15 @@ end
             ("10-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 10), "45 30 10 3 1", "33701cada544bca2efb70791a64a83e436df5d43"),
             ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "38bf7bdcbc93060f09063a467ba4f85a076486bb"),
             ("speed 9", AVT_IMG.save_as_avif(src; quality = 61, speed = 9), "45 30 8 3 0", "b057bebf0529c282178dd75a2980d4c46ffdd7f5"),
-            ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "6ebee7e59c6bf87889b3bf20391575ef019f0b82"))
+            ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "1eeae98204a87e5923600014f3877238667c5247"))
         @test (name, avt_decode_planes(bytes)...) == (name, header, sha)
     end
     # (the screen-like image has palettes; the photo hasn't)
     scry = [screen.data[(y*64+x)*3+1] for x in 0:63, y in 0:47]
-    st = AVT_IMG.av1_encode_planes([scry], 64, 48; quality = 61, colour = false)[4]
+    _, sobus, _, st = AVT_IMG.av1_encode_planes([scry], 64, 48; quality = 61, colour = false)
     @test st.screen && any(b -> b.pal.ny > 0, values(st.fblocks))
+    # (the encoder's reconstruction is what a decoder sees, before the loop filters: no drift)
+    @test AVT_IMG.av1_decode_frame(sobus; filters = false).planes[1] == st.d.CurrFrame[1][1:64, 1:48]
     srcy = [src.data[(y*45+x)*3+1] for x in 0:44, y in 0:29]
     @test !AVT_IMG.av1_encode_planes([srcy], 45, 30; quality = 61, colour = false)[4].screen
     # 10 bits: finer steps than 8, the same picture
