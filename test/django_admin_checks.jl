@@ -227,6 +227,10 @@ end
     content_object = GenericForeignKey()
     Meta(table = "dck_influence")
 end
+# (its table made: deleting a content type in a later test file in this process looks for its rows)
+redirect_stdout(devnull) do
+    Juango.sync_models!(Any[DckInfluence]); push!(PORT_MODELS, DckInfluence)
+end
 
 "A ModelAdmin's (or its inlines') problems as (id, message, hint), the `<ModelAdmin ...>: ` / `<TabularInline ...>: ` taken off."
 function dck(T; kw...)

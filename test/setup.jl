@@ -446,22 +446,39 @@ const PORT_MODELS = Any[]
 "What remakes, after db.jl reopens the in-memory database and syncs PORT_MODELS, what a migration made besides the tables (SQLite's FTS5 table of cmssearch)."
 const AFTER_DB_RESET = Function[]
 function port_block(f)
+    err = nothing
     try
         f()
+    catch e
+        err = (e, catch_backtrace())
     finally
         IS_MYSQL && Juango.execute("SET FOREIGN_KEY_CHECKS = 0")     # rows that refer to rows of their own table (Tag.parent)
         try
             # in one transaction: PostgreSQL's foreign keys are deferred, so tables that refer to each other
             # (House.main_room, Room.house) can be emptied in any order
+            # (and on SQLite, deferred for the transaction too; rows still dangling at the end are named in the error)
+            sqlite = !(IS_POSTGRES || IS_MYSQL)
             atomic() do
+                sqlite && Juango.execute("PRAGMA defer_foreign_keys = ON")
                 for T in reverse(PORT_MODELS)
                     Juango.execute("DELETE FROM " * Juango.qname(Juango.modelmeta(T).table))
                 end
+                if sqlite
+                    bad = Juango.execute("PRAGMA foreign_key_check")
+                    isempty(bad) || error("port_block: rows left pointing at emptied tables: " *
+                                          join(unique(string(r[:table], " -> ", r[:parent]) for r in bad), ", "))
+                end
             end
+        catch e
+            # (the test's own error, if it threw, is the one to see: it's usually why rows were left)
+            err === nothing && rethrow()
+            @error "port_block: emptying the tables failed after the block threw" exception = e block_error = sprint(showerror, err...)
+            haskey(ENV, "JUANGO_PORT_BLOCK_LOG") && write(ENV["JUANGO_PORT_BLOCK_LOG"], sprint(showerror, err...))
         finally
             IS_MYSQL && Juango.execute("SET FOREIGN_KEY_CHECKS = 1")
         end
     end
+    err === nothing || throw(err[1])
 end
 
 const TEST_SETUP_DONE = true

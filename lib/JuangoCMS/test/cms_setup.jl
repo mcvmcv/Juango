@@ -409,14 +409,22 @@ function cms_block(f; fixture::Bool = true, settings_kw...)
                 end
             end
             JuangoCMS.clear_site_root_paths_cache!()
+            ok = false
             try
                 f()
+                ok = true
             finally
-                # (the fixture's users and groups, and the ones the tests made: other test files share the tables)
-                delete!(filter(objects(Juango.User); id__gte = 9000))
-                delete!(filter(objects(Juango.User); username__in = CMS_TEST_USERNAMES))
-                delete!(filter(objects(Juango.Group); id__gte = 9000))
-                delete!(filter(objects(Juango.Group); name__startswith = "cmstest "))
+                # (the fixture's users and groups, and the ones the tests made: other test files share the tables;
+                # if the block threw, its error is the one reported: a failed cleanup is logged)
+                try
+                    delete!(filter(objects(Juango.User); id__gte = 9000))
+                    delete!(filter(objects(Juango.User); username__in = CMS_TEST_USERNAMES))
+                    delete!(filter(objects(Juango.Group); id__gte = 9000))
+                    delete!(filter(objects(Juango.Group); name__startswith = "cmstest "))
+                catch e
+                    ok && rethrow()
+                    @error "cms_block: deleting the test users and groups failed after the block threw" exception = e
+                end
             end
         end
     end
@@ -435,6 +443,8 @@ function cms_login(c::Client; username = nothing)
 end
 "A user of the tests (made once per block): `superuser`, `access_admin` (the editor's permission), in `groups` (names)."
 function cms_user(username; superuser::Bool = false, access_admin::Bool = false, groups = String[], is_active::Bool = true)
+    # (deleted after the block, as the fixture's: other test files in this process make users of the same names)
+    username in CMS_TEST_USERNAMES || push!(CMS_TEST_USERNAMES, username)
     u = first(filter(objects(Juango.User); username = username))
     if u === nothing
         u = create(Juango.User; username = username, email = occursin('@', username) ? username : username * "@example.com",
