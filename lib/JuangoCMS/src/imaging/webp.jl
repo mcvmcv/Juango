@@ -1,15 +1,16 @@
 # WebP: lossless (VP8L) encoding ----------------------------------------------------------------------------------
 #
-# As libwebp's encoder, in outline (#444, #448, #466; see webp.NOTICE): an image of at most 256 colours gets a palette (the colour-indexing
-# transform, its pixels bundled two, four or eight to a byte when there are few colours; in libwebp's orders, and with
-# a predictor on the indices where that's smaller); any other image (and one of 17-256 colours, where that comes out
-# smaller) gets subtract-green, a predictor per tile (whichever of the 14 modes costs least against the residuals'
-# histograms so far; a small image also tries one mode for the whole picture) and a cross-colour transform per tile
-# (a small image also tries fewer transforms); unless `exact`, a transparent pixel's colour residual is 0, and with
-# near-lossless the residuals (or without the predictor the pixels) are rounded where the image isn't smooth. The pixels
-# are then coded with LZ77 backward references (hash chains, then libwebp's cost-based search; the short 2D codes
-# for nearby pixels), the colour cache of the size estimated to cost least, and Huffman codes (their lengths evened
-# out for run-length coding, as libwebp's). Lossy WebP is vp8_encode.jl's.
+# As libwebp's encoder, in outline (#444, #448, #466, #471; see webp.NOTICE): an image of at most 256 colours gets a
+# palette (the colour-indexing transform, its pixels bundled two, four or eight to a byte when there are few colours; in
+# libwebp's orders, and with a predictor on the indices where that's smaller); any other image (and one of 17-256
+# colours, where that comes out smaller) gets subtract-green, a predictor per tile (whichever of the 14 modes costs
+# least against the residuals' histograms so far; a small image also tries one mode for the whole picture) and a
+# cross-colour transform per tile (a small image also tries fewer transforms, a tiny one no cross-colour); unless
+# `exact`, a transparent pixel's colour residual is 0, and with near-lossless the residuals (or without the predictor
+# the pixels) are rounded where the image isn't smooth. The pixels are then coded with LZ77 backward references
+# (libwebp's: its hash chains, RLE and, for a few colours, nearby 2D distances only; then its cost-based search; the
+# short 2D codes for nearby pixels), the colour cache of the size estimated to cost least, and Huffman codes (their
+# lengths evened out for run-length coding, as libwebp's). Lossy WebP is vp8_encode.jl's.
 
 mutable struct BitWriterLSB
     out::Vector{UInt8}
@@ -272,7 +273,6 @@ end
 # --- backward references and the colour cache ------------------------------------------------------------------------
 
 const VP8LE_HASH_BITS = 18
-const VP8LE_MAX_CHAIN = 64                                  # (hash chain candidates looked at per pixel)
 const VP8LE_MAX_DISTANCE = (1 << 20) - 120
 
 @inline vp8le_hash(a::UInt32, b::UInt32) = Int(((a * 0x1e35a7bd) ⊻ (b * 0x5bd1e995 + 0x9e3779b9)) >> (32 - VP8LE_HASH_BITS)) + 1
@@ -285,111 +285,186 @@ const VP8LE_MAX_DISTANCE = (1 << 20) - 120
 end
 
 """
-The image as LZ77 tokens: `lens[k] == 0` for a literal pixel `vals[k]`, else a copy of `lens[k]` pixels from `vals[k]`
-pixels back (the pixel to the left and the one above tried first, then the hash chain of the pixel pair, nearest first).
+libwebp's VP8LHashChainFill: for each pixel, its match as `(distance, length)` (length 0: none; at most 4096, not
+reaching the last pixel). From the last pixel back: the row above and the pixel to the left tried first, then up to
+`iters` candidates of the hash chain of the pixel pair (a pixel in a run: of its colour and how far the run goes on),
+nearest first, the search stopping at 256 pixels; the match then given to the pixels before it that extend it.
 """
-function vp8le_backward_refs(px::Vector{UInt32}, width::Int)
+function vp8le_hash_chain(px::Vector{UInt32}, width::Int; iters::Int = 58)
     n = length(px)
-    lens = Int32[]; vals = UInt32[]
-    sizehint!(lens, n ÷ 2); sizehint!(vals, n ÷ 2)
+    mdist = zeros(Int32, n); mlen = zeros(Int32, n)
+    n <= 2 && return mdist, mlen
+    chain = zeros(Int32, n)                                 # (0: none)
     head = zeros(Int32, 1 << VP8LE_HASH_BITS)
-    prev = zeros(Int32, n)
-    i = 1
-    @inbounds while i <= n
-        maxlen = min(4096, n - i + 1)
-        bestlen = 0; bestdist = 0
-        if maxlen >= 3
-            if i > 1
-                l = vp8le_match_length(px, i, i - 1, maxlen)
-                l > bestlen && (bestlen = l; bestdist = 1)
+    comp = px[1] == px[2]
+    pos = 1
+    @inbounds while pos <= n - 2
+        compn = px[pos+1] == px[pos+2]
+        if comp && compn
+            len = 1
+            while pos + len + 2 <= n && px[pos+len+2] == px[pos]
+                len += 1
             end
-            if i > width && bestlen < maxlen
-                l = vp8le_match_length(px, i, i - width, maxlen)
-                l > bestlen && (bestlen = l; bestdist = width)
+            if len > 4096
+                pos += len - 4096; len = 4096
             end
-            if bestlen < maxlen
-                c = Int(head[vp8le_hash(px[i], px[i+1])])
-                steps = 0
-                while c > 0 && steps < VP8LE_MAX_CHAIN && i - c <= VP8LE_MAX_DISTANCE
-                    if px[c+bestlen] == px[i+bestlen]
-                        l = vp8le_match_length(px, i, c, maxlen)
-                        if l > bestlen
-                            bestlen = l; bestdist = i - c
-                            l == maxlen && break
-                        end
-                    end
-                    c = Int(prev[c]); steps += 1
+            while len > 0
+                h = vp8le_hash(px[pos], UInt32(len)); len -= 1
+                chain[pos] = head[h]; head[h] = Int32(pos); pos += 1
+            end
+            comp = false
+        else
+            h = vp8le_hash(px[pos], px[pos+1])
+            chain[pos] = head[h]; head[h] = Int32(pos); pos += 1
+            comp = compn
+        end
+    end
+    @inbounds chain[pos] = head[vp8le_hash(px[pos], px[pos+1])]
+    base = n - 1
+    @inbounds while base > 1
+        maxlen = min(4096, n - base)
+        bl = 0; bd = 0; it = iters
+        minpos = max(1, base - VP8LE_MAX_DISTANCE)
+        lmax = min(maxlen, 256)
+        p = Int(chain[base])
+        if base > width
+            l = vp8le_match_length(px, base, base - width, maxlen)
+            l > bl && (bl = l; bd = width)
+            it -= 1
+        end
+        l = vp8le_match_length(px, base, base - 1, maxlen)
+        l > bl && (bl = l; bd = 1)
+        it -= 1
+        bl == 4096 && (p = 0)
+        bpx = px[base+bl]
+        while p >= minpos && (it -= 1) > 0
+            if px[p+bl] == bpx
+                l = vp8le_match_length(px, base, p, maxlen)
+                if l > bl
+                    bl = l; bd = base - p; bpx = px[base+bl]
+                    bl >= lmax && break
                 end
             end
+            p = Int(chain[p])
         end
-        step = bestlen >= 3 ? bestlen : 1
-        if bestlen >= 3
-            push!(lens, Int32(bestlen)); push!(vals, UInt32(bestdist))
+        maxb = base
+        while true
+            mdist[base] = Int32(bd); mlen[base] = Int32(bl)
+            base -= 1
+            (bd == 0 || base == 1) && break
+            (base <= bd || px[base-bd] != px[base]) && break
+            (bl == 4096 && bd != 1 && base + 4096 < maxb) && break
+            bl < 4096 && (bl += 1; maxb = base)
+        end
+    end
+    mdist, mlen
+end
+
+"""
+libwebp's BackwardReferencesRle: the image as literals and copies of at least 4 pixels from the pixel to the left (a
+run) or the one above, whichever reaches further (the run on a tie).
+"""
+function vp8le_rle_refs(px::Vector{UInt32}, width::Int)
+    n = length(px)
+    lens = Int32[0]; vals = UInt32[px[1]]
+    i = 2
+    @inbounds while i <= n
+        maxlen = min(4096, n - i + 1)
+        rl = vp8le_match_length(px, i, i - 1, maxlen)
+        ul = i > width ? vp8le_match_length(px, i, i - width, maxlen) : 0
+        if rl >= ul && rl >= 4
+            push!(lens, Int32(rl)); push!(vals, UInt32(1)); i += rl
+        elseif ul >= 4
+            push!(lens, Int32(ul)); push!(vals, UInt32(width)); i += ul
         else
-            push!(lens, Int32(0)); push!(vals, px[i])
+            push!(lens, Int32(0)); push!(vals, px[i]); i += 1
         end
-        for k in i:min(i + step - 1, n - 1)                 # (every pixel goes in the chains, copied or not)
-            h = vp8le_hash(px[k], px[k+1])
-            prev[k] = head[h]; head[h] = Int32(k)
-        end
-        i += step
     end
     lens, vals
 end
 
 """
-For each pixel, the longest match before it as `(distance, length)` (length 0: none; at most 4096): the pixel to the
-left, the one above, then the hash chain of the pixel pair, nearest first; inside a long match, its continuation
-(libwebp's hash chain, which the cost-based search below reads).
+libwebp's BackwardReferencesLz77Box's matches: for each pixel, the longest match (over 4 pixels, at most 4096) at one of
+the 32 nearest 2D distances (the first 32 of VP8L's short distance codes), so copies cost few bits for their distance.
+-> (distances, lengths) as vp8le_hash_chain's
 """
-function vp8le_all_matches(px::Vector{UInt32}, width::Int)
+function vp8le_box_matches(px::Vector{UInt32}, width::Int, dcodes::Dict{Int,Int})
     n = length(px)
+    offs = Int[]
+    for k in 1:32, y in 0:6, x in -6:6
+        o = y * width + x
+        (o > 0 && get(dcodes, o, 0) == k && !(o in offs)) && push!(offs, o)
+    end
+    # (the offsets that reach a pixel the previous pixel's offsets can't, for continuing the previous pixel's match)
+    offs_new = [o for o in offs if !((o - 1) in offs)]
+    counts = ones(Int32, n)                                 # (how many times each pixel repeats from there on)
+    @inbounds for i in (n - 1):-1:1
+        px[i] == px[i+1] && (counts[i] = min(counts[i+1] + Int32(1), Int32(4096)))
+    end
     mdist = zeros(Int32, n); mlen = zeros(Int32, n)
-    head = zeros(Int32, 1 << VP8LE_HASH_BITS)
-    prev = zeros(Int32, n)
-    @inbounds for i in 1:n
-        maxlen = min(4096, n - i + 1)
-        bestlen = 0; bestdist = 0
-        if maxlen >= 2
-            if i > 1 && mlen[i-1] > 32                      # (inside a long match: it goes on)
-                bestdist = Int(mdist[i-1]); bestlen = Int(mlen[i-1]) - 1
-                while bestlen < maxlen && px[i+bestlen] == px[i-bestdist+bestlen]
-                    bestlen += 1
+    prev_off = 0; prev_len = 0
+    @inbounds for i in 2:n
+        use_prev = 1 < prev_len < 4096
+        bl = use_prev ? prev_len - 1 : 0; bo = use_prev ? prev_off : 0
+        for o in (use_prev ? offs_new : offs)
+            j0 = i - o
+            (j0 < 1 || px[j0] != px[i]) && continue
+            l = 0; j = i
+            while true
+                cj0 = Int(counts[j0]); cj = Int(counts[j])
+                if cj0 != cj
+                    l += min(cj0, cj)
+                    break
                 end
-            else
-                if i > 1
-                    l = vp8le_match_length(px, i, i - 1, maxlen)
-                    l > bestlen && (bestlen = l; bestdist = 1)
-                end
-                if i > width && bestlen < maxlen
-                    l = vp8le_match_length(px, i, i - width, maxlen)
-                    l > bestlen && (bestlen = l; bestdist = width)
-                end
-                if bestlen < maxlen
-                    c = Int(head[vp8le_hash(px[i], px[i+1])])
-                    steps = 0
-                    while c > 0 && steps < VP8LE_MAX_CHAIN && i - c <= VP8LE_MAX_DISTANCE
-                        if px[c+bestlen] == px[i+bestlen]
-                            l = vp8le_match_length(px, i, c, maxlen)
-                            if l > bestlen
-                                bestlen = l; bestdist = i - c
-                                l == maxlen && break
-                            end
-                        end
-                        c = Int(prev[c]); steps += 1
-                    end
-                end
+                l += cj0; j0 += cj0; j += cj0
+                (l <= 4096 && j <= n && px[j0] == px[j]) || break
+            end
+            if l > bl
+                bo = o
+                l >= 4096 && (bl = 4096; break)
+                bl = l
             end
         end
-        if bestlen >= 2
-            mdist[i] = Int32(bestdist); mlen[i] = Int32(bestlen)
-        end
-        if i < n
-            h = vp8le_hash(px[i], px[i+1])
-            prev[i] = head[h]; head[h] = Int32(i)
+        bl = min(bl, n - i + 1)
+        if bl <= 4
+            prev_off = 0; prev_len = 0
+        else
+            mdist[i] = Int32(bo); mlen[i] = Int32(bl)
+            prev_off = bo; prev_len = bl
         end
     end
     mdist, mlen
+end
+
+"""
+libwebp's BackwardReferencesLz77 over the matches `(mdist, mlen)`: a copy where the pixel's match is 4 or more long,
+cut short where a later pixel's match reaches further.
+"""
+function vp8le_greedy_refs(px::Vector{UInt32}, mdist::Vector{Int32}, mlen::Vector{Int32})
+    n = length(px)
+    lens = Int32[]; vals = UInt32[]
+    i = 1
+    @inbounds while i <= n
+        len = Int(mlen[i])
+        if len >= 4
+            reach = 0
+            for j in (i + 1):min(n, i + len)
+                lj = Int(mlen[j]) >= 4 ? Int(mlen[j]) : 1
+                if j + lj > reach
+                    len = j - i; reach = j + lj
+                    reach > n && break
+                end
+            end
+        else
+            len = 1
+        end
+        if len <= 1
+            push!(lens, Int32(0)); push!(vals, px[i]); i += 1
+        else
+            push!(lens, Int32(len)); push!(vals, UInt32(mdist[i])); i += len
+        end
+    end
+    lens, vals
 end
 
 # libwebp's ConvertPopulationCountTableToBitEstimates: each symbol's bits, -log2 of its share (an unseen one: log2 of
@@ -404,7 +479,7 @@ end
 """
 The cost-based backward references, as libwebp's BackwardReferencesTraceBackwards: with each symbol's cost estimated
 from the histogram `h` of tokens found already (cache of `cb` bits), the cheapest way to code the image as literals,
-colour cache hits and copies of the matches `vp8le_all_matches` found (any length up to each), by dynamic programming
+colour cache hits and copies of the matches found (vp8le_hash_chain's or vp8le_box_matches') (any length up to each), by dynamic programming
 over the pixels, then read back from the end. Literals and cache hits weighted as libwebp's (82% and 68%).
 """
 function vp8le_trace_backwards(px::Vector{UInt32}, width::Int, mdist::Vector{Int32}, mlen::Vector{Int32}, h::Matrix{Int},
@@ -745,25 +820,53 @@ end
 """
 Entropy-code an ARGB image (one UInt32 per pixel, row by row) `width` wide: backward references, the colour cache
 estimated to cost least (none for small images) and Huffman codes; for a main image (which has the meta prefix code bit)
-of some size, also with codes per group of tiles, kept if that comes out smaller.
+of some size, also with codes per group of tiles, kept if that comes out smaller. The references as libwebp's: its
+LZ77 (hash chains) and RLE ones, then the cost-based search on the matches; with `box`, also those of matches at
+nearby 2D distances only (libwebp's LZ77 Box, for a palette of at most 16 colours). For a small image each set of
+references is written and the smallest kept; else the one estimated to cost least.
 """
-function write_entropy_image!(w::BitWriterLSB, px::Vector{UInt32}, width::Int; main::Bool, hbits0::Int = 3)
-    lens, vals = vp8le_backward_refs(px, width)
+function write_entropy_image!(w::BitWriterLSB, px::Vector{UInt32}, width::Int; main::Bool, hbits0::Int = 3, box::Bool = false)
     dcodes = vp8le_distance_codes(width)
     one = [1]
-    best_cb, best_bits = vp8le_best_cache(px, width, dcodes, lens, vals)
-    # the cost-based references, with costs from these, kept if they come out smaller (libwebp's, from quality 25)
-    # (twice: the second time with the costs of the first's references)
+    cands = Tuple{Vector{Int32},Vector{UInt32},Int,Float64}[]          # (lengths, values, cache bits, estimated bits)
+    add!(lv) = (r = (lv[1], lv[2], vp8le_best_cache(px, width, dcodes, lv[1], lv[2])...); push!(cands, r); r)
+    hd, hl = vp8le_hash_chain(px, width)
+    std = add!(vp8le_greedy_refs(px, hd, hl))
     if length(px) > 1
-        md, ml = vp8le_all_matches(px, width)
-        for _ in 1:2
-            h, _ = vp8le_symbol_histograms(lens, vals, px, best_cb, dcodes, width, 0, one, 1)
-            lens2, vals2 = vp8le_trace_backwards(px, width, md, ml, h, best_cb, dcodes)
-            cb2, bits2 = vp8le_best_cache(px, width, dcodes, lens2, vals2)
-            bits2 < best_bits || break
-            lens, vals, best_cb, best_bits = lens2, vals2, cb2, bits2
+        add!(vp8le_rle_refs(px, width))
+        # the cost-based references, with costs from these, kept if they come out smaller (libwebp's, from quality 25)
+        # (twice: the second time with the costs of the first's references)
+        trace!(from, md, ml) = for _ in 1:2
+            h, _ = vp8le_symbol_histograms(from[1], from[2], px, from[3], dcodes, width, 0, one, 1)
+            t = add!(vp8le_trace_backwards(px, width, md, ml, h, from[3], dcodes))
+            t[4] < from[4] || break
+            from = t
+        end
+        trace!(std, hd, hl)
+        if box
+            bd, bl = vp8le_box_matches(px, width, dcodes)
+            trace!(add!(vp8le_greedy_refs(px, bd, bl)), bd, bl)
         end
     end
+    if length(px) <= 1 << 14
+        best = nothing
+        for (lens, vals, cb, _) in cands
+            w2 = BitWriterLSB(copy(w.out), w.acc, w.n)
+            vp8le_emit_tokens!(w2, px, width, lens, vals, dcodes, cb, main, hbits0)
+            (best === nothing || (length(w2.out) << 3) + w2.n < (length(best.out) << 3) + best.n) && (best = w2)
+        end
+        w.out = best.out; w.acc = best.acc; w.n = best.n
+        return w
+    end
+    lens, vals, cb, _ = cands[argmin(c[4] for c in cands)]
+    vp8le_emit_tokens!(w, px, width, lens, vals, dcodes, cb, main, hbits0)
+end
+
+# The tokens written with one prefix code group, or for a main image of 4096 pixels or more, also with groups of
+# tiles (kept if smaller).
+function vp8le_emit_tokens!(w::BitWriterLSB, px::Vector{UInt32}, width::Int, lens::Vector{Int32}, vals::Vector{UInt32},
+                            dcodes::Dict{Int,Int}, best_cb::Int, main::Bool, hbits0::Int)
+    one = [1]
     height = cld(length(px), width)
     if !main || length(px) < 4096
         vp8le_write_tokens!(w, px, width, lens, vals, dcodes, best_cb, main, 0, one, 1)
@@ -1021,15 +1124,15 @@ end
     vp8l_predict(mode, px[i-1], px[i-W], px[i-W+1], px[i-W-1])
 end
 
-# Per-symbol costs from histograms: -log2 of each value's (smoothed) share.
-function vp8le_costs!(cost::Matrix{Float64}, hist::Matrix{Int})
-    @inbounds for c in 1:size(hist, 2)
-        t = log2(sum(view(hist, :, c)) + 256)
-        for v in 1:256
-            cost[v, c] = t - log2(hist[v, c] + 1)
-        end
+# Per-symbol costs from histograms, kept up to date as they're counted: -log2 of each value's (smoothed) count, plus
+# `top` (at least log2 of any total, so a cost is never negative; the same for every value, so it doesn't change which
+# choice costs least).
+@inline function vp8le_count!(hist::Matrix{Int}, cost::Matrix{Float64}, v::Integer, c::Int, top::Float64)
+    @inbounds begin
+        h = hist[v+1, c] += 1
+        cost[v+1, c] = top - log2(h + 1)
     end
-    cost
+    nothing
 end
 
 # --- near-lossless (libwebp's near_lossless_enc.c and predictor_enc.c) ------------------------------------------------
@@ -1190,12 +1293,12 @@ function vp8le_predictor(px::Vector{UInt32}, W::Int, H::Int, bits::Int; exact::B
     res = similar(px)
     modes = Vector{UInt32}(undef, tw * th)
     hist = zeros(Int, 256, 4)
-    cost = zeros(256, 4)
+    top = log2(W * H + 256)
+    cost = fill(top, 256, 4)
     prev_mode = 11
     @inbounds for ty in 0:(th - 1), tx in 0:(tw - 1)
         x0 = tx << bits; x1 = min(W, x0 + (1 << bits)) - 1
         y0 = ty << bits; y1 = min(H, y0 + (1 << bits)) - 1
-        vp8le_costs!(cost, hist)
         best_mode = prev_mode; best = Inf
         for m in (prev_mode, 0:13...)
             (m == prev_mode && best < Inf) && continue
@@ -1217,7 +1320,8 @@ function vp8le_predictor(px::Vector{UInt32}, W::Int, H::Int, bits::Int; exact::B
             r = lossy ? vp8le_residual!(px, i, x, y, W, H, best_mode, exact, maxq, md, sub_green, false) :
                         argb_sub(px[i], vp8le_prediction(px, i, x, y, W, best_mode))
             res[i] = r
-            hist[(r & 0xff) + 1, 1] += 1; hist[((r >> 8) & 0xff) + 1, 2] += 1; hist[((r >> 16) & 0xff) + 1, 3] += 1; hist[(r >> 24) + 1, 4] += 1
+            vp8le_count!(hist, cost, r & 0xff, 1, top); vp8le_count!(hist, cost, (r >> 8) & 0xff, 2, top)
+            vp8le_count!(hist, cost, (r >> 16) & 0xff, 3, top); vp8le_count!(hist, cost, r >> 24, 4, top)
         end
         modes[ty*tw+tx+1] = 0xff000000 | (UInt32(best_mode) << 8)
         prev_mode = best_mode
@@ -1236,36 +1340,38 @@ end
 
 # A cross-colour multiplier's cost on a tile: the transformed channel's entropy, plus half its cost against the
 # image's histogram so far.
-function vp8le_multiplier_cost(target::Vector{Int}, src::Vector{Int}, n::Int, m::Int, acc::Vector{Float64}, counts::Vector{Int})
-    fill!(counts, 0)
+# (`klogk[k + 1]`: k log2 k)
+function vp8le_multiplier_cost(target::Vector{Int}, src::Vector{Int}, n::Int, m::Int, acc::AbstractVector{Float64}, counts::Vector{Int},
+                               klogk::Vector{Float64})
     c = 0.0
     @inbounds for k in 1:n
         v = (target[k] - ((m * src[k]) >> 5)) & 0xff
         counts[v+1] += 1
         c += acc[v+1]
     end
-    s = 0.0
-    @inbounds for k in counts
-        k > 0 && (s += k * log2(n / k))
+    s = klogk[n+1]
+    @inbounds for k in 1:n                                  # (each value's count taken off once, then cleared)
+        v = (target[k] - ((m * src[k]) >> 5)) & 0xff
+        q = counts[v+1]
+        q > 0 && (s -= klogk[q+1]; counts[v+1] = 0)
     end
     s + 0.5c
 end
 
-# The multiplier (-128..127) for which the tile's `target - (m * src) >> 5` costs least: a coarse search, then around
-# the best (ties to the previous tile's, then 0).
-function vp8le_best_multiplier(target::Vector{Int}, src::Vector{Int}, n::Int, acc::Vector{Float64}, counts::Vector{Int}, prev::Int)
-    best = prev; bestc = vp8le_multiplier_cost(target, src, n, prev, acc, counts) - 1.0
-    c0 = vp8le_multiplier_cost(target, src, n, 0, acc, counts) - 0.5
+# The multiplier (-128..127) for which the tile's `target - (m * src) >> 5` costs least: from the previous tile's or 0
+# (favoured a little), libwebp's search either side of the best so far, 32 away and then closer.
+function vp8le_best_multiplier(target::Vector{Int}, src::Vector{Int}, n::Int, acc::AbstractVector{Float64}, counts::Vector{Int}, prev::Int,
+                               klogk::Vector{Float64})
+    best = prev; bestc = vp8le_multiplier_cost(target, src, n, prev, acc, counts, klogk) - 1.0
+    c0 = vp8le_multiplier_cost(target, src, n, 0, acc, counts, klogk) - 0.5
     c0 < bestc && (best = 0; bestc = c0)
-    for m in -128:8:127
-        c = vp8le_multiplier_cost(target, src, n, m, acc, counts)
-        c < bestc && (best = m; bestc = c)
-    end
-    centre = best
-    for m in max(-128, centre - 7):min(127, centre + 7)
-        m == centre && continue
-        c = vp8le_multiplier_cost(target, src, n, m, acc, counts)
-        c < bestc && (best = m; bestc = c)
+    for d in (32, 16, 8, 4, 2, 1)                           # (libwebp's search: either side of the best, closer each time)
+        centre = best
+        for m in (centre - d, centre + d)
+            -128 <= m <= 127 || continue
+            c = vp8le_multiplier_cost(target, src, n, m, acc, counts, klogk)
+            c < bestc && (best = m; bestc = c)
+        end
     end
     best
 end
@@ -1280,8 +1386,10 @@ function vp8le_cross_colour!(res::Vector{UInt32}, W::Int, H::Int, bits::Int)
     tile = (1 << bits)^2
     g = Vector{Int}(undef, tile); r = Vector{Int}(undef, tile); sr = Vector{Int}(undef, tile); b = Vector{Int}(undef, tile)
     counts = zeros(Int, 256)
+    klogk = [k == 0 ? 0.0 : k * log2(k) for k in 0:tile]
     hr = zeros(Int, 256, 1); hb = zeros(Int, 256, 1)
-    accr = zeros(256, 1); accb = zeros(256, 1)
+    top = log2(W * H + 256)
+    accr = fill(top, 256, 1); accb = fill(top, 256, 1)
     pg2r = 0; pg2b = 0; pr2b = 0
     used = false
     @inbounds for ty in 0:(th - 1), tx in 0:(tw - 1)
@@ -1295,14 +1403,13 @@ function vp8le_cross_colour!(res::Vector{UInt32}, W::Int, H::Int, bits::Int)
             r[n] = Int((p >> 16) & 0xff); sr[n] = Int(reinterpret(Int8, UInt8((p >> 16) & 0xff)))
             b[n] = Int(p & 0xff)
         end
-        vp8le_costs!(accr, hr); vp8le_costs!(accb, hb)
-        g2r = vp8le_best_multiplier(r, g, n, vec(accr), counts, pg2r)
+        g2r = vp8le_best_multiplier(r, g, n, view(accr, :, 1), counts, pg2r, klogk)
         # green-to-blue with red-to-blue 0, then red-to-blue given it
-        g2b = vp8le_best_multiplier(b, g, n, vec(accb), counts, pg2b)
+        g2b = vp8le_best_multiplier(b, g, n, view(accb, :, 1), counts, pg2b, klogk)
         for k in 1:n
             b[k] = (b[k] - ((g2b * g[k]) >> 5)) & 0xff
         end
-        r2b = vp8le_best_multiplier(b, sr, n, vec(accb), counts, pr2b)
+        r2b = vp8le_best_multiplier(b, sr, n, view(accb, :, 1), counts, pr2b, klogk)
         k = 0
         for y in y0:y1, x in x0:x1
             i = y * W + x + 1
@@ -1311,7 +1418,7 @@ function vp8le_cross_colour!(res::Vector{UInt32}, W::Int, H::Int, bits::Int)
             nr = (r[k] - ((g2r * g[k]) >> 5)) & 0xff
             nb = (b[k] - ((r2b * sr[k]) >> 5)) & 0xff
             res[i] = (p & 0xff00ff00) | (UInt32(nr) << 16) | UInt32(nb)
-            hr[nr+1, 1] += 1; hb[nb+1, 1] += 1
+            vp8le_count!(hr, accr, nr, 1, top); vp8le_count!(hb, accb, nb, 1, top)
         end
         (g2r | g2b | r2b) != 0 && (used = true)
         out[ty*tw+tx+1] = 0xff000000 | (UInt32(r2b & 0xff) << 16) | (UInt32(g2b & 0xff) << 8) | UInt32(g2r & 0xff)
@@ -1371,7 +1478,7 @@ function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, a
                 packed = res
             end
             putbits!(w, 0, 1)
-            write_entropy_image!(w, packed, pw; main = true, hbits0 = 5)
+            write_entropy_image!(w, packed, pw; main = true, hbits0 = 5, box = n <= 16)
             keep(finish!(w))
         end
         n <= 16 && return best
@@ -1390,30 +1497,39 @@ function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, a
     # (and for a small one, the predictor with one mode for the whole image: #466)
     for (sub_green, spatial, single) in (W * H <= 1 << 16 ? ((true, true, false), (false, false, false), (true, false, false), (false, true, false),
                                                              (true, true, true), (false, true, true)) : ((true, true, false),))
-        w = start()
         src = spatial ? (sub_green ? g : px) : (sub_green ? gn : pxn)
-        # (written in this order, undone by the decoder in reverse: subtract green last)
-        sub_green && (putbits!(w, 1, 1); putbits!(w, 2, 2))            # SUBTRACT_GREEN_TRANSFORM
-        if spatial
-            pbits = vp8le_transform_bits(W, H, 3)          # (libwebp's 8×8 tiles; 16×16 for colour, 32×32 when big)
-            res, modes = vp8le_predictor(src, W, H, pbits; exact, maxq = 1 << nlbits, sub_green, single)
-            modes, pbits = vp8le_optimize_sampling(modes, W, H, pbits)
-            cbits = W * H > 100_000 ? 5 : 4
-            xform, used = vp8le_cross_colour!(res, W, H, cbits)
-            used && ((xform, cbits) = vp8le_optimize_sampling(xform, W, H, cbits))
+        if !spatial
+            w = start()
+            sub_green && (putbits!(w, 1, 1); putbits!(w, 2, 2))        # SUBTRACT_GREEN_TRANSFORM
+            putbits!(w, 0, 1)                               # no more transforms
+            write_entropy_image!(w, src, W; main = true)
+            keep(finish!(w))
+            continue
+        end
+        pbits = vp8le_transform_bits(W, H, 3)              # (libwebp's 8×8 tiles; 16×16 for colour, 32×32 when big)
+        res, modes = vp8le_predictor(src, W, H, pbits; exact, maxq = 1 << nlbits, sub_green, single)
+        modes, pbits = vp8le_optimize_sampling(modes, W, H, pbits)
+        cbits = W * H > 100_000 ? 5 : 4
+        # (a tiny image also without the cross-colour transform, whose sub-image may cost more than it saves)
+        plain = W * H <= 4096 ? copy(res) : nothing
+        xform, used = vp8le_cross_colour!(res, W, H, cbits)
+        used && ((xform, cbits) = vp8le_optimize_sampling(xform, W, H, cbits))
+        for cross in (used ? (plain === nothing ? (true,) : (true, false)) : (false,))
+            w = start()
+            # (written in this order, undone by the decoder in reverse: subtract green last)
+            sub_green && (putbits!(w, 1, 1); putbits!(w, 2, 2))        # SUBTRACT_GREEN_TRANSFORM
             putbits!(w, 1, 1); putbits!(w, 0, 2)            # PREDICTOR_TRANSFORM
             putbits!(w, pbits - 2, 3)
             write_entropy_image!(w, modes, cld(W, 1 << pbits); main = false)
-            if used
+            if cross
                 putbits!(w, 1, 1); putbits!(w, 1, 2)        # CROSS_COLOR_TRANSFORM
                 putbits!(w, cbits - 2, 3)
                 write_entropy_image!(w, xform, cld(W, 1 << cbits); main = false)
             end
-            src = res
+            putbits!(w, 0, 1)                               # no more transforms
+            write_entropy_image!(w, (cross || !used) ? res : plain, W; main = true)
+            keep(finish!(w))
         end
-        putbits!(w, 0, 1)                                   # no more transforms
-        write_entropy_image!(w, src, W; main = true)
-        keep(finish!(w))
     end
     best
 end
