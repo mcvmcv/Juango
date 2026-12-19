@@ -9,6 +9,7 @@ A cms_block (Wagtail's test.json fixture) with the search app installed and `bac
 the pages indexed (update_index).
 """
 function srch_page_block(f, backend)
+    srch_reset_fulltext!()          # (a new full-text index on MySQL: InnoDB's ranks, #463)
     cms_block() do
         override_settings(; INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS), ["cmssearch"]),
                           WAGTAILSEARCH_BACKENDS = Dict("default" => Dict("BACKEND" => backend))) do

@@ -207,10 +207,26 @@ srch_loaddata() = redirect_stdout(() -> Juango.loaddata(SRCH_FIXTURE), devnull)
 const SRCH_VENDOR_BACKEND = IS_POSTGRES ? "database.postgres" : IS_MYSQL ? "database.mysql" : "database.sqlite"
 
 """
+On MySQL, a new FULLTEXT index for the search index's table, when it holds no entries: InnoDB's relevance weighs a
+word by log10(the table's rows / the entries with the word), and the count of entries with it takes in entries
+deleted since the index was last optimized, which every earlier block's leave (MySQL blocks empty the tables, they
+don't roll back). With enough of them a word's weight goes negative, and squared, ranks the commoner word higher
+(#463). TRUNCATE remakes the table and its full-text index (a DDL statement: not in a transaction).
+"""
+function srch_reset_fulltext!()
+    IS_MYSQL || return nothing
+    Juango.in_atomic() && return nothing
+    t = Juango.qname(JuangoCMS.INDEX_TABLE)
+    Int(Juango.execute("SELECT COUNT(*) AS n FROM $t")[1][:n]) == 0 && Juango.execute("TRUNCATE TABLE $t")
+    nothing
+end
+
+"""
 A block of Wagtail's search TestCase: the search app installed, `backends` as WAGTAILSEARCH_BACKENDS, the fixture
 (search.json) loaded with `fixture`, the tables emptied after.
 """
 function srch_block(f; fixture::Bool = true, backends = Dict("default" => Dict("BACKEND" => "database")), settings_kw...)
+    srch_reset_fulltext!()
     port_block() do
         override_settings(; INSTALLED_APPS = SRCH_APPS, WAGTAILSEARCH_BACKENDS = backends, settings_kw...) do
             foreach(get_for_model, SRCH_MODELS)
