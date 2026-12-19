@@ -217,7 +217,8 @@ function index_add_items!(b::IndexedSearchBackend, @nospecialize(T), objs)
         conflict = b isa MySQLSearchBackend ?
             " ON DUPLICATE KEY UPDATE title = VALUES(title), body = VALUES(body), autocomplete = VALUES(autocomplete)" :
             " ON CONFLICT (content_type_id, object_id) DO UPDATE SET title = excluded.title, body = excluded.body, autocomplete = excluded.autocomplete"
-        push!(upserts, ("INSERT INTO $t (content_type_id, object_id, title_norm, title, body, autocomplete) VALUES (?, ?, 1.0, $tsql, $bsql, $asql)" * conflict,
+        # (the plain-text columns only PostgreSQL's Fuzzy reads: empty here, as their field defaults; the columns have no DB default)
+        push!(upserts, ("INSERT INTO $t (content_type_id, object_id, title_norm, title, body, autocomplete, title_text, body_text, field_texts) VALUES (?, ?, 1.0, $tsql, $bsql, $asql, '', '', '')" * conflict,
                         Any[ct, id, tps..., bps..., aps...]))
     end
     if !isempty(kinds)
