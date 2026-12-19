@@ -7,8 +7,8 @@ import JuangoCMS
 Migration(
     dependencies = [("cmssearch", "0001_initial")],
     operations = [
-        AddField("cmssearch_indexentry", Column("title_text", :string; default = "")),
-        AddField("cmssearch_indexentry", Column("body_text", :string; default = "")),
+        AddField("cmssearch_indexentry", Column("title_text", :string; default = "", db_default = "")),
+        AddField("cmssearch_indexentry", Column("body_text", :string; default = "", db_default = "")),
         RunJulia(() -> nothing, () -> JuangoCMS.drop_trigram_indexes!()),
     ],
 )

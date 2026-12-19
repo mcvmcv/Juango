@@ -61,10 +61,11 @@ end
 const _SQ = Juango.SQLiteBackend
 _sq(b::NumberedSQLite) = _SQ(b.path)
 Juango.placeholder(::NumberedSQLite, i::Int) = "?$i"
+Juango.schema_atomic(f, b::NumberedSQLite) = Juango.schema_atomic(f, _sq(b))   # (SQLite's table rebuilds: foreign keys off)
 struct GenericSQL <: Juango.DatabaseBackend end   # inherits only the standard-SQL defaults
 for f in (:open_connection, :close_connection, :driver_rows, :driver_rowcount, :driver_insert_id,
           :translate_error, :autoincrement_pk, :limit_offset_sql,
-          :table_exists, :table_columns, :inline_foreign_keys, :array_column_type, :can_alter_table)
+          :table_exists, :table_columns, :inline_foreign_keys, :array_column_type, :can_alter_table, :after_begin!)
     @eval Juango.$f(b::NumberedSQLite, args...; kw...) = Juango.$f(_sq(b), args...; kw...)   # (keywords too: autoincrement_pk(...; name))
 end
 Juango.date_part_expr(b::NumberedSQLite, part::Symbol, col, kind) = Juango.date_part_expr(_sq(b), part, col, kind)

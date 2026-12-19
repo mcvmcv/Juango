@@ -6,6 +6,6 @@ using Juango.Migrations
 Migration(
     dependencies = [("cmssearch", "0002_text_fields")],
     operations = [
-        AddField("cmssearch_indexentry", Column("field_texts", :string; default = "")),
+        AddField("cmssearch_indexentry", Column("field_texts", :string; default = "", db_default = "")),
     ],
 )

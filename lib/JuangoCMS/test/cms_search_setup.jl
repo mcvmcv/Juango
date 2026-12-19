@@ -212,6 +212,10 @@ function srch_block(f; fixture::Bool = true, backends = Dict("default" => Dict("
     port_block() do
         override_settings(; INSTALLED_APPS = SRCH_APPS, WAGTAILSEARCH_BACKENDS = backends, settings_kw...) do
             foreach(get_for_model, SRCH_MODELS)
+            # (an earlier file in this process can leave a new in-memory database whose cmssearch tables sync_models! made,
+            # without SQLite's FTS5 table and triggers: db.jl reopens it)
+            IS_POSTGRES || IS_MYSQL || Juango.table_exists(Juango.backend(), JuangoCMS.INDEX_FTS_TABLE) ||
+                JuangoCMS.create_vendor_index!()
             fixture && srch_loaddata()
             try
                 f()
