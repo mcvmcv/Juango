@@ -194,34 +194,74 @@ mutable struct WebPAnimFrame
     blend::Bool
     dispose::Bool
     data::Vector{UInt8}
+    key::Union{Nothing,WebPAnimFrame}        # (the frame coded as a key frame too, when it may be one)
+    use_key::Bool
+    WebPAnimFrame(rect, duration, blend, dispose, data) = new(rect, duration, blend, dispose, data, nothing, false)
+end
+# the version of the frame that's written
+webp_chosen(f::WebPAnimFrame) = f.use_key ? something(f.key) : f
+
+"""
+libwebp's SanitizeEncoderOptions for the key frame distances: kmax 1, every frame a key frame; kmax 0 or less, none;
+else kmin under kmax, at least kmax ÷ 2 + 1 and kmax - 30. -> (kmin, kmax)
+"""
+function webp_key_distances(kmin::Integer, kmax::Integer)
+    kmax == 1 && return 0, 0
+    kmax <= 0 && return typemax(Int) - 1, typemax(Int)
+    if kmin >= kmax
+        kmin = kmax - 1
+    else
+        lim = kmax ÷ 2 + 1
+        (kmin < lim && lim < kmax) && (kmin = lim)
+    end
+    kmin < kmax - 30 && (kmin = kmax - 30)
+    Int(kmin), Int(kmax)
 end
 
 """
-    save_as_webp_animated(frames, durations; loop = 0, quality = 80, lossless = false, alpha_quality = 100, exact = false) -> Vector{UInt8}
+    save_as_webp_animated(frames, durations; loop = 0, quality = 80, lossless = false, alpha_quality = 100, exact = false,
+                          method = 4, kmin = nothing, kmax = nothing) -> Vector{UInt8}
 
 An animated WebP of the frames (the first one's size), each shown for its duration in milliseconds; `loop` is the loop
-count (0: forever). Each frame is lossy with `quality` (its transparency in an ALPH chunk, with `alpha_quality`
-except in a blended frame, whose alpha must be exact), or lossless. As libwebp's WebPAnimEncoder (Pillow's defaults:
-no key frames, not mixed): each frame only the rectangle that changed on the canvas, lossy ignoring pixels within
-libwebp's tolerance for the quality; a frame with no change merged into the one before (their durations added); the
-frame before disposed of to the background when that leaves a smaller rectangle; blended over the canvas, with the
-pixels that can show through made transparent, when that comes out smaller. Unless `exact`, fully transparent pixels'
-colours aren't kept. The canvas the frames are compared against is the one a decoder shows (lossy frames taken as
-exact), so small changes can't pile up unseen.
+count (0: forever). Each frame is lossy with `quality` and `method` (vp8_encode.jl; its transparency in an ALPH chunk,
+with `alpha_quality` except in a blended frame, whose alpha must be exact), or lossless. As libwebp's WebPAnimEncoder
+(not mixed): each frame only the rectangle that changed on the canvas, lossy ignoring pixels within libwebp's
+tolerance for the quality; a frame with no change merged into the one before (their durations added); the frame
+before disposed of to the background when that leaves a smaller rectangle; blended over the canvas, with the pixels
+that can show through made transparent, when that comes out smaller. Key frames (the whole canvas, not blended, so a
+player can start there) as libwebp's: none until `kmin` frames after the last one, then of the frames up to `kmax`
+after it the one that costs least over its changed rectangle; Pillow's defaults (from gif2webp), `kmin` 3 and `kmax`
+5 lossy, 9 and 17 lossless; `kmax = 0` for none, 1 for every frame. Unless `exact`, fully transparent pixels' colours
+aren't kept. The canvas the frames are compared against is the one a decoder shows (lossy frames taken as exact), so
+small changes can't pile up unseen.
 """
 function save_as_webp_animated(frames::Vector{Raster}, durations::Vector{Int}; loop::Integer = 0, quality::Real = 80,
-                               lossless::Bool = false, alpha_quality::Integer = 100, exact::Bool = false)
+                               lossless::Bool = false, alpha_quality::Integer = 100, exact::Bool = false,
+                               method::Integer = 4, kmin::Union{Nothing,Integer} = nothing, kmax::Union{Nothing,Integer} = nothing)
     isempty(frames) && throw(ArgumentError("an animated WebP needs a frame"))
     W, H = frames[1].width, frames[1].height
     (W <= 16383 && H <= 16383) || throw(ArgumentError("animated WebP images are at most 16383×16383"))
+    kmin, kmax = webp_key_distances(something(kmin, lossless ? 9 : 3), something(kmax, lossless ? 17 : 5))
     io = IOBuffer()
     chunk(io, tag, data) = (write(io, tag, htol(UInt32(length(data))), data); isodd(length(data)) && write(io, 0x00))
     maxdiff = lossless ? 0 : webp_max_diff(quality)
+    function encode(sub::Raster, blend::Bool)
+        fio = IOBuffer()
+        alpha = any(i -> sub.data[i] != 0xff, 4:4:length(sub.data))
+        if lossless
+            write(fio, save_as_webp_lossless(sub; exact)[13:end])     # (its VP8L chunk)
+        else
+            alpha && chunk(fio, b"ALPH", webp_alph_payload(sub; quality = blend ? 100 : alpha_quality))
+            chunk(fio, b"VP8 ", encode_vp8(alpha ? sub : convert_channels(sub, 3), quality; exact, method, loop_filter = !blend))
+        end
+        take!(fio), alpha
+    end
     out = WebPAnimFrame[]
     canvas = zeros(UInt32, W * H)                          # (what a decoder shows; it starts transparent)
     prev_orig = UInt32[]
     prev_rect = (0, 0, 0, 0)
     alpha_any = false
+    since_key = 0; best_delta = typemax(Int); keyidx = 0; undecided = false
     for (k, f) in enumerate(frames)
         (f.width, f.height) == (W, H) || (f = resize(f, (W, H)))
         cur = copy(reinterpret(UInt32, convert_channels(f, 4).data))
@@ -237,17 +277,23 @@ function save_as_webp_animated(frames::Vector{Raster}, durations::Vector{Int}; l
         if rect === nothing && k > 1
             if out[end].duration + d <= 0xffffff                # no change: the frame before shows for longer
                 out[end].duration += d
+                out[end].key === nothing || (out[end].key.duration += d)
             else                                            # (a transparent pixel blended on, for the extra time)
                 push!(out, WebPAnimFrame((0, 0, 1, 1), d, true, false, save_as_webp_lossless(Raster(1, 1, 4, zeros(UInt8, 4)))[13:end]))
                 alpha_any = true
                 prev_rect = (0, 0, 1, 1)
+                since_key += 1
+                if keyidx > 0                               # (the key frame chosen so far is kept)
+                    since_key = length(out) - keyidx; best_delta = typemax(Int); keyidx = 0
+                end
+                undecided = false
             end
             prev_orig = cur
             continue
         end
         rect = something(rect, (0, 0, 1, 1))
         base = canvas; dispose = false
-        if k > 1                                           # the frame before disposed of to the background instead?
+        if k > 1 && !undecided                             # the frame before disposed of to the background instead?
             disposed = copy(canvas)
             px0, py0, pw, ph = prev_rect
             for y in py0:(py0 + ph - 1), x in px0:(px0 + pw - 1)
@@ -264,36 +310,59 @@ function save_as_webp_animated(frames::Vector{Raster}, durations::Vector{Int}; l
             r = webp_subframe(base, cur, W, rect, blend, maxdiff)
             r === nothing && continue
             sub, carried = r
-            alpha = any(i -> sub.data[i] != 0xff, 4:4:length(sub.data))
-            fio = IOBuffer()
-            if lossless
-                write(fio, save_as_webp_lossless(sub; exact)[13:end])     # (its VP8L chunk)
-            else
-                alpha && chunk(fio, b"ALPH", webp_alph_payload(sub; quality = blend ? 100 : alpha_quality))
-                chunk(fio, b"VP8 ", encode_vp8(alpha ? sub : convert_channels(sub, 3), quality; exact, loop_filter = !blend))
-            end
-            b = take!(fio)
+            b, alpha = encode(sub, blend)
             if isempty(best) || length(b) < length(best)
                 best = b; best_blend = blend; best_carried = carried; best_alpha = alpha
             end
         end
-        dispose && (out[end].dispose = true)
-        alpha_any |= best_alpha
-        canvas = base
-        x0, y0, w, h = rect
-        @inbounds for y in 0:(h - 1), x in 0:(w - 1)
-            (best_blend && best_carried[y*w+x+1]) && continue
-            i = (y0 + y) * W + x0 + x + 1
-            canvas[i] = cur[i]
+        fr = WebPAnimFrame(rect, d, best_blend, false, best)
+        # key frames (libwebp's CacheFrame): the frame coded whole as well, once far enough from the last key frame
+        is_key = k == 1
+        if k > 1
+            since_key += 1
+            if since_key > kmin
+                full = Raster(W, H, 4, copy(reinterpret(UInt8, cur)))
+                kb, kalpha = encode(full, false)
+                fr.key = WebPAnimFrame((0, 0, W, H), d, false, false, kb)
+                delta = length(kb) - length(best)
+                if delta <= best_delta                     # (the best key frame of this stretch so far)
+                    keyidx > 0 && (out[keyidx].use_key = false)
+                    fr.use_key = true; is_key = true
+                    keyidx = length(out) + 1; best_delta = delta
+                    undecided = true
+                    alpha_any |= kalpha
+                else
+                    undecided = false
+                end
+                if since_key >= kmax                       # (the stretch's key frame settled)
+                    since_key = 0; best_delta = typemax(Int); keyidx = 0; undecided = false
+                end
+            else
+                undecided = false
+            end
         end
-        push!(out, WebPAnimFrame(rect, d, best_blend, false, best))
-        prev_rect = rect
+        dispose && (webp_chosen(out[end]).dispose = true)
+        alpha_any |= best_alpha
+        if is_key && k > 1                                 # (a key frame carries nothing over)
+            canvas = copy(cur)
+        else
+            canvas = base
+            x0, y0, w, h = rect
+            @inbounds for y in 0:(h - 1), x in 0:(w - 1)
+                (best_blend && best_carried[y*w+x+1]) && continue
+                i = (y0 + y) * W + x0 + x + 1
+                canvas[i] = cur[i]
+            end
+        end
+        push!(out, fr)
+        prev_rect = webp_chosen(fr).rect
         prev_orig = cur
     end
     chunk(io, b"VP8X", vp8x_payload(W, H; alpha = alpha_any, animation = true))
     l = clamp(loop, 0, 0xffff)
     chunk(io, b"ANIM", UInt8[0, 0, 0, 0, l & 0xff, (l >> 8) & 0xff])      # (a transparent background)
-    for fr in out
+    for f in out
+        fr = webp_chosen(f)
         chunk(io, b"ANMF", webp_anmf_payload(fr.rect, fr.duration, fr.blend, fr.dispose, fr.data))
     end
     body = take!(io)
