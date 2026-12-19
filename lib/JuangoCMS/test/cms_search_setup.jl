@@ -187,7 +187,9 @@ redirect_stdout(devnull) do
     append!(PORT_MODELS, SRCH_MODELS)
     push!(PORT_MODELS, JuangoCMS.IndexEntry, JuangoCMS.IndexEntryTerm)
     # (db.jl's new in-memory database: sync_models! makes the entries' table without SQLite's FTS5 table and triggers)
-    push!(AFTER_DB_RESET, () -> Juango.table_exists(Juango.backend(), JuangoCMS.INDEX_FTS_TABLE) || JuangoCMS.create_vendor_index!())
+    # (only there: PostgreSQL's and MySQL's full-text indexes are on the table itself, which flush! keeps)
+    push!(AFTER_DB_RESET, () -> Juango.backend() isa Juango.SQLiteBackend &&
+                                 !Juango.table_exists(Juango.backend(), JuangoCMS.INDEX_FTS_TABLE) && JuangoCMS.create_vendor_index!())
 end
 
 # --- helpers --------------------------------------------------------------------------------------------------------

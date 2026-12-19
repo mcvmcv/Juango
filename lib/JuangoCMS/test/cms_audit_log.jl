@@ -334,13 +334,13 @@ function al_log_admin_setup()
     end
     (; root_page, hello_page, about_page, administrator, editor = reload_user(editor))
 end
-"TestAuditLogAdmin's `_update_page` (Wagtail's freeze_time two seconds on: a wait of a little over the second to go live)."
+"TestAuditLogAdmin's `_update_page` (Wagtail's freeze_time two seconds on: a wait of a little over the seconds to go live; three, so a loaded machine's pause before the publish doesn't make it immediate)."
 function al_log_update_page(page, editor, administrator)
     save_revision!(page; user = editor, log_action = true)
-    page.go_live_at = timezone_now() + Dates.Second(1)
+    page.go_live_at = timezone_now() + Dates.Second(3)
     revision = save_revision!(page; user = editor, log_action = true)
     publish!(revision; user = editor)
-    sleep(1.2)
+    sleep(3.2)
     publish!(get(objects(Revision); id = revision.id); user = editor)
     save_page!(page; user = editor, log_action = "wagtail.lock")
     save_page!(page; user = editor, log_action = "wagtail.unlock")

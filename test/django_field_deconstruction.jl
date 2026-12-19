@@ -68,8 +68,8 @@ end
     @test dfd(:big) == ":bigint"                                                  # test_big_integer_field
     @test dfd(:boo) == ":bool"                                                    # test_boolean_field (no default, as Django's, #444)
     @test dfd(:boot) == ":bool; default = true"
-    @test dfd(:date) == ":date"                                                   # test_date_field
-    @test dfd(:dt) == ":datetime"                                                 # test_datetime_field (#21785)
+    @test dfd(:date) == ":date; auto_now = true"                                  # test_date_field (auto_now kept, #469)
+    @test dfd(:dt) == ":datetime; auto_now = true"                                # test_datetime_field (#21785; auto_now(_add) kept, #469)
     @test dfd(:dec) == ":decimal; max_digits = 5, decimal_places = 2"             # test_decimal_field
     @test dfd(:dec0) == ":decimal; max_digits = 5, decimal_places = 0"            # test_decimal_field_0_decimal_places (#22272)
     @test dfd(:email) == ":string; max_length = 254"                              # test_email_field

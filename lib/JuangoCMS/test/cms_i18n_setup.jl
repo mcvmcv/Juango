@@ -76,6 +76,10 @@ override_settings(; INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS
     end
     Juango.update_permissions!(Any[SimpleTranslation])     # (the app's model counts while it's installed)
 end
+"submit_translation again, after db.jl's flush (made only while cmssimpletranslation is installed)."
+tr_submit_permission!() = override_settings(() -> redirect_stdout(() -> Juango.update_permissions!(Any[SimpleTranslation]), devnull);
+                                            INSTALLED_APPS = vcat(collect(Juango.settings.INSTALLED_APPS), ["taggit", "cms", "cmslocales", "cmssimpletranslation"]))
+push!(AFTER_DB_RESET, tr_submit_permission!)
 register_snippet(TR.TranslatableSnippet)
 
 "Wagtail's test settings for translations: LANGUAGES (Juango's), WAGTAIL_CONTENT_LANGUAGES English and French."
