@@ -3,8 +3,11 @@
 # A `Table` / `Column` snapshot describes the database schema independently of the live
 # model structs. Migrations replay operations on these snapshots ("project state"), the
 # autodetector compares them, and the functions below turn them into DDL for the current
-# backend. Only schema-relevant attributes are tracked (type, NULL, DB default, unique,
+# backend. Only schema-relevant attributes are tracked (type, NULL, default, DB default, unique,
 # index, foreign key target). Choices, help text and validators never cause migrations.
+# As in Django, a field's `default` never reaches the database (#455): it's kept in the snapshot
+# to fill existing rows when the column is added (a temporary DEFAULT, dropped again); only
+# `db_default` is a column DEFAULT.
 
 "A column default that is SQL rather than a value (`db_default = Now()` → `CURRENT_TIMESTAMP`)."
 struct SQLDefault
@@ -77,11 +80,14 @@ function gen_sql(b::DatabaseBackend, e::Func)
 end
 
 """
-    Column(name, kind; null=false, default=nothing, unique=false, index=false,
+    Column(name, kind; null=false, default=nothing, db_default=nothing, unique=false, index=false,
            max_length=nothing, references=nothing)
 
 One column in a migration snapshot. `kind` is `:string :int :float :bool :datetime :date :fk`.
-`references` is the table a foreign key points at.
+`references` is the table a foreign key points at. `default` is the field's own default (Julia-side,
+as Django's: it only fills existing rows when the column is added or made NOT NULL); `db_default`
+is the column's DEFAULT in the database. (A `default` that is SQL or an expression, as migration
+files written before #455 have for a `db_default`, is taken as the `db_default`.)
 """
 struct Column
     name::String
@@ -101,10 +107,12 @@ struct Column
     ref_column::Union{Nothing,String} # a foreign key with a to_field: the referenced column (else "id", #220)
     db_type::Union{Nothing,String,Dict{String,String}} # a custom field's own SQL type (by vendor, in a Dict)
     db_on_delete::Union{Nothing,Symbol} # the foreign key's ON DELETE: :CASCADE, :SET_NULL or :SET_DEFAULT (on_delete = :DB_CASCADE..., #228)
+    db_default::Any                     # the column's DEFAULT (a value, SQLDefault or DefaultExpr); `default` never is one (#455)
 end
-Column(name, kind::Symbol; null = false, default = nothing, unique = false, index = false,
+Column(name, kind::Symbol; null = false, default = nothing, db_default = nothing, unique = false, index = false,
        max_length = nothing, references = nothing, of = nothing, generated = nothing, comment = nothing,
        max_digits = nothing, decimal_places = nothing, collation = nothing, ref_column = nothing, db_type = nothing, db_on_delete = nothing) =
+    (default isa Union{SQLDefault,DefaultExpr} && db_default === nothing && ((default, db_default) = (nothing, default));
     Column(string(name), kind, null, default, unique, index && !unique, max_length,
            references === nothing ? nothing : string(references), of === nothing ? nothing : Symbol(of),
            generated === nothing || generated isa GeneratedSpec ? generated : GeneratedSpec(generated...),
@@ -113,7 +121,7 @@ Column(name, kind::Symbol; null = false, default = nothing, unique = false, inde
            ref_column === nothing || ref_column == "id" ? nothing : string(ref_column),
            db_type === nothing || db_type isa Dict{String,String} ? db_type : db_type isa AbstractString ? String(db_type) :
                                                  Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in db_type),
-           db_on_delete === nothing ? nothing : Symbol(db_on_delete))
+           db_on_delete === nothing ? nothing : Symbol(db_on_delete), db_default))
 
 "A collation name (`\"C\"`, `\"en-x-icu\"`, `\"utf8mb4_bin\"`, `\"NOCASE\"`), checked: it goes into SQL as it is."
 check_collation(c) = (s = string(c); occursin(r"^[A-Za-z0-9_.@-]+$", s) || throw(ArgumentError("invalid collation name '$s'")); s)
@@ -124,7 +132,7 @@ Base.hash(c::Column, h::UInt) = hash(c.name, hash(c.kind, h))
 same_definition(a::Column, b::Column) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(Column) if f !== :name)
 "A copy of `c` with some attributes changed: `with_column(c; name=\"new\")`."
 function with_column(c::Column; name = c.name, kw...)
-    attrs = merge((null = c.null, default = c.default, unique = c.unique, index = c.index,
+    attrs = merge((null = c.null, default = c.default, db_default = c.db_default, unique = c.unique, index = c.index,
                    max_length = c.max_length, references = c.references, of = c.of, generated = c.generated,
                    comment = c.comment, max_digits = c.max_digits, decimal_places = c.decimal_places,
                    collation = c.collation, ref_column = c.ref_column, db_type = c.db_type, db_on_delete = c.db_on_delete), NamedTuple(kw))
@@ -363,11 +371,11 @@ end
 function column_state_base(f::Field)
     d = f.default isa NoDefault || f.default isa Function || f.default isa Type ? nothing : f.default
     d isa Choice && (d = d.value)
-    f.name === :_order && !f.editable && d === nothing && (d = 0)      # (order_with_respect_to's column keeps its DEFAULT 0)
-    f.db_default === nothing || (d = db_default_value(f.db_default))
+    f.name === :_order && !f.editable && d === nothing && (d = 0)      # (order_with_respect_to's column: 0 for the rows there when it is added)
+    dd = f.db_default === nothing ? nothing : db_default_value(f.db_default)
     gen = f.generated === nothing ? nothing : GeneratedSpec(expr_to_columns(f.model, f.generated[1]), f.generated[2])
-    gen === nothing || (d = nothing)
-    d !== nothing && f.kind in JULIA_DEFAULT_KINDS && (d = nothing)  # set by Julia, not the DB (fill_julia_defaults!)
+    gen === nothing || (d = dd = nothing)
+    f.kind in JULIA_DEFAULT_KINDS && (d = dd = nothing)  # set by Julia, not the DB (fill_julia_defaults!)
     ref = f.kind !== :fk || !f.db_constraint ? nothing : f.related === :__user_model__ ? "__user_model__" : modelmeta(related_model(f)).table
     f.kind === :fk && is_composite(related_model(f)) && !natural_pk(related_model(f)) &&
         throw(ArgumentError("$(nameof(f.model)).$(f.name): foreign keys to $(nameof(related_model(f))) has a composite primary key; point at it with ForeignObject(...; from_fields = ...)"))
@@ -384,16 +392,16 @@ function column_state_base(f::Field)
             vf = getfield_meta(related_model(vf), fk_to_field(vf))
         end
         if vf.kind === :fk                                   # ... a plain key: an integer or UUID column
-            return Column(column(f), :fk; null = f.null, default = d, unique = f.unique, index = f.db_index, references = ref,
+            return Column(column(f), :fk; null = f.null, default = d, db_default = dd, unique = f.unique, index = f.db_index, references = ref,
                           of = fk_of(related_model(vf)), comment = f.db_comment, ref_column = column(tf))
         end
         k = schema_kind(vf.kind)
-        return Column(column(f), k === :intauto ? :int : k === :bigauto ? :bigint : k; null = f.null, default = d, unique = f.unique,
+        return Column(column(f), k === :intauto ? :int : k === :bigauto ? :bigint : k; null = f.null, default = d, db_default = dd, unique = f.unique,
                       index = f.db_index, max_length = k in (:string, :citext, :binary) ? vf.max_length : nothing, references = ref,
                       comment = f.db_comment, max_digits = vf.max_digits, decimal_places = vf.decimal_places,
                       collation = something(f.db_collation, vf.db_collation, Some(nothing)), ref_column = column(tf))
     end
-    Column(column(f), schema_kind(f.kind); null = f.null, default = d, unique = f.unique,
+    Column(column(f), schema_kind(f.kind); null = f.null, default = d, db_default = dd, unique = f.unique,
            index = f.db_index, max_length = schema_kind(f.kind) in (:string, :citext, :binary) || (f.kind === :array && f.related === :string) ? f.max_length : nothing,
            references = ref, of = of, generated = gen, comment = f.db_comment,
            max_digits = f.kind === :decimal ? f.max_digits : nothing, decimal_places = f.kind === :decimal ? f.decimal_places : nothing,
@@ -523,8 +531,12 @@ is_managed(T::Type{<:AutoThrough}) = any(f -> f.kind === :fk && is_managed(relat
 
 lit(b::DatabaseBackend, v) = v === nothing ? "NULL" : sql_literal(b, adapt_param(b, v))
 
-"Value given to existing rows when a NOT NULL column without a default is added."
+"""
+The value existing rows get when the column is added (or made NOT NULL): its `db_default`, else its
+`default` (as Django's effective default), else nothing for a nullable column, else the type's zero value.
+"""
 function backfill_value(c::Column)
+    c.db_default !== nothing && return c.db_default
     c.default !== nothing && return c.default
     c.null && return nothing
     c.kind === :string ? "" : c.kind in INT_KINDS ? 0 : c.kind === :float ? 0.0 : c.kind === :bool ? false :
@@ -557,8 +569,8 @@ function column_sql(b::DatabaseBackend, c::Column; adding = false, inline_fk = i
         return s * " GENERATED ALWAYS AS (" * gen_sql(b, c.generated.expression) * ")" * (c.generated.persisted ? " STORED" : " VIRTUAL")
     end
     c.null || (s *= " NOT NULL")
-    d = c.default
-    (d === nothing && adding && !c.null) && (d = backfill_value(c))
+    d = c.db_default            # (never the field's `default`, as Django's, #455; but a column being added takes it for its rows)
+    (d === nothing && adding) && (d = backfill_value(c))
     d === nothing || (s *= " DEFAULT " * lit(b, d))
     is_positive_kind(c.kind) && positive_check(b) && (s *= " CHECK (" * quote_name(b, c.name) * " >= 0)")
     (c.references !== nothing && inline_fk) &&
@@ -787,14 +799,16 @@ function rename_table_sql(b::DatabaseBackend, old::Table, new::Table)
 end
 
 function add_column_sql(b::DatabaseBackend, t::Table, c::Column, deferred::Vector{String})
-    # SQLite: ADD COLUMN can't be STORED, nor have a non-constant default on a table with rows (#340): the table is made again
-    if ((c.generated !== nothing && c.generated.persisted) || c.default isa Union{SQLDefault,DefaultExpr}) && !can_alter_table(b)
+    # SQLite: ADD COLUMN can't be STORED, nor have a non-constant default on a table with rows (#340), nor drop the
+    # temporary default that fills the rows (as Django's, which makes the table again for a NOT NULL or defaulted column)
+    if !can_alter_table(b) && ((c.generated !== nothing && c.generated.persisted) || c.db_default isa Union{SQLDefault,DefaultExpr} ||
+                               c.generated === nothing && c.db_default === nothing && (!c.null || c.default !== nothing))
         old = copy(t); filter!(x -> x.name != c.name, old.columns)
         return remake_table_sql(b, old, t)
     end
     stmts = vcat(column_prereqs(b, c.kind), ["ALTER TABLE $(quote_name(b, t.name)) ADD COLUMN " * column_sql(b, c; adding = true)])
-    # The backfill default only exists for the existing rows; drop it where the database allows.
-    if can_alter_table(b) && c.default === nothing && !c.null && backfill_value(c) !== nothing
+    # The temporary default only exists for the existing rows; drop it (Django's add_field)
+    if can_alter_table(b) && c.generated === nothing && c.db_default === nothing && backfill_value(c) !== nothing
         push!(stmts, "ALTER TABLE $(quote_name(b, t.name)) ALTER COLUMN $(quote_name(b, c.name)) DROP DEFAULT")
     end
     append!(stmts, index_sql(b, t.name, c; if_not_exists = false))
@@ -821,7 +835,9 @@ end
 
 function alter_column_sql(b::DatabaseBackend, old::Table, new::Table, name, deferred::Vector{String})
     c0, c1 = getcolumn(old, name), getcolumn(new, name)
-    with_column(c0; comment = c1.comment) == c1 && return column_comment_sql(b, new.name, name, c1.comment)  # only the comment
+    # only the comment, or the field's `default` (Julia-side: nothing in the database, #455)
+    with_column(c0; comment = c1.comment, default = c1.default) == c1 &&
+        return c0.comment == c1.comment ? String[] : column_comment_sql(b, new.name, name, c1.comment)
     can_alter_table(b) || return remake_table_sql(b, old, new)
     t, col = quote_name(b, new.name), quote_name(b, name)
     if c0.generated !== nothing || c1.generated !== nothing        # generated: drop and add it again
@@ -841,8 +857,8 @@ function alter_column_sql(b::DatabaseBackend, old::Table, new::Table, name, defe
         cname = quote_name(b, positive_check_name(new.name, name))
         push!(stmts, p1 ? "ALTER TABLE $t ADD CONSTRAINT $cname CHECK ($col >= 0)" : drop_positive_check_sql(b, new.name, name, cname))
     end
-    if !isequal(c0.default, c1.default)
-        push!(stmts, "ALTER TABLE $t ALTER COLUMN $col " * (c1.default === nothing ? "DROP DEFAULT" : "SET DEFAULT " * lit(b, c1.default)))
+    if !isequal(c0.db_default, c1.db_default)
+        push!(stmts, "ALTER TABLE $t ALTER COLUMN $col " * (c1.db_default === nothing ? "DROP DEFAULT" : "SET DEFAULT " * lit(b, c1.db_default)))
     end
     if c0.null && !c1.null
         bf = backfill_value(c1)
@@ -876,7 +892,7 @@ function remake_table_sql(b::DatabaseBackend, old::Table, new::Table)
             bf = c.null ? nothing : backfill_value(c)
             push!(exprs, bf === nothing ? q(c.name) : "COALESCE($(q(c.name)), $(lit(b, bf)))")
         else
-            push!(exprs, lit(b, c.null ? c.default : backfill_value(c)))
+            push!(exprs, lit(b, backfill_value(c)))
         end
     end
     create = only(filter(x -> startswith(x, "CREATE TABLE"), first(create_table_sql(b, tmp))))

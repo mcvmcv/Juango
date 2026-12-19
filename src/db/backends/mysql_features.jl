@@ -101,6 +101,7 @@ drop_index_stmt(b::MySQLBackend, table, name) = "DROP INDEX IF EXISTS $(quote_na
 # ALTER: MODIFY COLUMN restates the whole definition; foreign keys must go before their column changes or goes.
 function alter_column_sql(b::MySQLBackend, old::Table, new::Table, name, deferred::Vector{String})
     c0, c1 = getcolumn(old, name), getcolumn(new, name)
+    with_column(c0; default = c1.default) == c1 && return String[]     # only the field's `default`: nothing in the database (#455)
     t = quote_name(b, new.name)
     reindex = (c0.unique, c0.index) != (c1.unique, c1.index) || full_column_type(b, c0) != full_column_type(b, c1)
     # (the key goes while its column's indexes are rebuilt: MySQL won't drop the index a key uses)

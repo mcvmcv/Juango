@@ -253,7 +253,8 @@ end
             ids(m; b = Juango.backend()) = [w.id for w in M.lint_migration(m, st; backend = b)]
             @test ids(mig(M.AddField("lt", C("req", :string; max_length = 5)))) == ["migrations.W001"]
             @test isempty(ids(mig(M.AddField("lt", C("opt", :string; null = true, max_length = 5)))))
-            @test isempty(ids(mig(M.AddField("lt", C("dflt", :int; default = 0)))))
+            @test isempty(ids(mig(M.AddField("lt", C("dflt", :int; db_default = 0)))))
+            @test ids(mig(M.AddField("lt", C("dflt", :int; default = 0)))) == ["migrations.W001"]   # (#455: no DEFAULT is left in the database)
             @test ids(mig(M.RemoveField("lt", "note"))) == ["migrations.W002"] && ids(mig(M.DeleteModel("lt"))) == ["migrations.W002"]
             @test ids(mig(M.RenameField("lt", "note", "memo"))) == ["migrations.W003"]
             @test "migrations.W004" in ids(mig(M.AlterField("lt", C("n", :string; max_length = 9))))
@@ -740,7 +741,8 @@ end
         p1 = only(quiet(() -> makemigrations(app = "miggen", questioner = _ -> false)))
         src = read(p1, String)
         @test occursin("Column(\"total\", :float; null = true, generated = (CombinedExpression(\"*\", F(\"price\"), F(\"qty\")), true))", src)
-        @test occursin("default = \"none\"", src) && occursin("default = Juango.SQLDefault(\"CURRENT_TIMESTAMP\")", src)
+        @test occursin("db_default = \"none\"", src) && occursin("db_default = Juango.SQLDefault(\"CURRENT_TIMESTAMP\")", src)
+        @test occursin("Column(\"qty\", :int; default = 1)", src)        # (a default stays the code's: no db_default, #455)
         @test quiet(() -> makemigrations(app = "miggen", questioner = _ -> false)) == String[]
         quiet(() -> migrate())
 

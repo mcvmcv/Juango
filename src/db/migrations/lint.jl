@@ -46,7 +46,7 @@ function lint_migration(m::Migration, state; backend = Juango.backend())
             # a table made in this migration: nothing to lock or break
         elseif op isa AddField
             c = op.column
-            if !c.null && c.default === nothing && c.generated === nothing
+            if !c.null && c.db_default === nothing && c.generated === nothing     # (a `default` is the code's only, #455)
                 warn(i, "migrations.W001", "Adding NOT NULL column $t.$(c.name) without a database default: inserts by the code still running fail.",
                      "Add it with null = true (or a db_default), deploy, backfill, then make it NOT NULL.")
             end

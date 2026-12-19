@@ -8,6 +8,7 @@ function column_code(c::Column)
     kw = String[]
     c.null && push!(kw, "null = true")
     c.default === nothing || push!(kw, "default = " * jl(c.default))
+    c.db_default === nothing || push!(kw, "db_default = " * jl(c.db_default))
     c.unique && push!(kw, "unique = true")
     c.index && push!(kw, "index = true")
     c.max_length === nothing || push!(kw, "max_length = $(c.max_length)")
@@ -289,7 +290,7 @@ function makemigrations(; app = "project", name = nothing, empty = false, merge 
         end
     end
     for op in ops
-        if op isa AddField && !op.column.null && op.column.default === nothing
+        if op isa AddField && !op.column.null && op.column.default === nothing && op.column.db_default === nothing
             bf = backfill_value(op.column)
             log(bf === nothing ?
                 "  Warning: $(op.table).$(op.column.name) is NOT NULL with no default; existing rows have no value for it. Give the field a default or null=true." :

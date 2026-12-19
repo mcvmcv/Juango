@@ -250,6 +250,18 @@ dm_insert(t, pairs...) = Juango.execute("INSERT INTO $(Juango.quote_name(Juango.
                                         join(("?" for _ in pairs), ", ") * ")", Any[v for (_, v) in pairs])
 dm_count(t) = Int(only(Juango.execute("SELECT COUNT(*) AS n FROM $(Juango.quote_name(Juango.backend(), t))"))[:n])
 dm_mysql() = Juango.backend() isa Juango.MySQLBackend
+"The DEFAULT the database has for a column (as its catalogue writes it), or nothing (Django's introspected field.default)."
+function dm_coldefault(t, col)
+    b = Juango.backend()
+    d = if b isa Juango.PostgresBackend
+        only(Juango.execute("SELECT column_default AS d FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?", Any[t, col]))[:d]
+    elseif b isa Juango.MySQLBackend
+        only(Juango.execute("SELECT COLUMN_DEFAULT AS d FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?", Any[t, col]))[:d]
+    else
+        only(filter(r -> r[:name] == col, Juango.execute("PRAGMA table_info($(Juango.quote_name(b, t)))")))[:dflt_value]
+    end
+    d === nothing || d === missing || uppercase(string(d)) == "NULL" ? nothing : string(d)
+end
 "Django's set_up_test_model: a pony table (pink, weight) and, with `rider`, a rider table pointing at it."
 dm_pony_ops(p; rider = false, columns = [dmcol("pink"; default = 3), dmcol("weight", :float)], kw...) =
     DM.Operation[DM.CreateModel("$(p)_pony"; columns = columns, kw...);
@@ -738,7 +750,7 @@ Juango.allow_migrate(::DmMigrateWhenFooRouter, db, app; model = nothing, kw...) 
             p = julia ? replace(app, "runsql" => "runpython") : app
             with_ponies(p) do st
                 t = Juango.quote_name(Juango.backend(), "$(p)_pony")
-                op = julia ? DM.RunJulia(() -> (dm_insert("$(p)_pony", :pink => 1, :weight => 3.55); dm_insert("$(p)_pony", :weight => 5.0)); hints = hints) :
+                op = julia ? DM.RunJulia(() -> (dm_insert("$(p)_pony", :pink => 1, :weight => 3.55); dm_insert("$(p)_pony", :pink => 3, :weight => 5.0)); hints = hints) :   # (pink's default 3 is the code's, not the column's, #455)
                              DM.RunSQL("INSERT INTO $t (pink, weight) VALUES (1, 3.55);\nINSERT INTO $t (pink, weight) VALUES (3, 5.0);"; hints = hints)
                 c = Juango.copy_state(st)
                 @test DM.state_forwards!(op, c, p) === c && keys(c) == keys(st)            # (the state is unchanged)
@@ -771,6 +783,19 @@ end
     # test_add_field_with_default
     @test dmchanges(dmst(author()), dmst(author(Juango.Column("name", :string; max_length = 200, default = "Ada Lovelace")))) ==
           dmcode([DM.AddField("author", Juango.Column("name", :string; max_length = 200, default = "Ada Lovelace"))])
+    # test_add_not_null_field_with_db_default, test_alter_field_to_not_null_with_db_default (#455): a db_default is the
+    # column's, a default the code's; changing either is an AlterField
+    dm455col(; kw...) = Juango.Column("name", :string; max_length = 200, kw...)
+    @test dmchanges(dmst(author()), dmst(author(dm455col(db_default = "Ada Lovelace")))) ==
+          dmcode([DM.AddField("author", dm455col(db_default = "Ada Lovelace"))])
+    @test occursin("db_default = \"Ada Lovelace\"", only(dmchanges(dmst(author()), dmst(author(dm455col(db_default = "Ada Lovelace"))))))
+    @test dmchanges(dmst(author(dm455col(null = true))), dmst(author(dm455col(db_default = "Ada Lovelace")))) ==
+          dmcode([DM.AlterField("author", dm455col(db_default = "Ada Lovelace"))])
+    @test dmchanges(dmst(author(dm455col(default = "Ada"))), dmst(author(dm455col(db_default = "Ada")))) ==
+          dmcode([DM.AlterField("author", dm455col(db_default = "Ada"))])
+    @test dmchanges(dmst(author(dm455col(default = "Ada"))), dmst(author(dm455col(default = "Bea")))) ==
+          dmcode([DM.AlterField("author", dm455col(default = "Bea"))])
+    @test isempty(dmchanges(dmst(author(dm455col(default = "Ada", db_default = "Bea"))), dmst(author(dm455col(default = "Ada", db_default = "Bea")))))
     # test_rename_field (asked; Juango adds the new column before removing the old one, Django the other way round)
     @test dmchanges(dmst(author(aname)), dmst(author(Juango.Column("names", :string; max_length = 200))); rename = true) ==
           dmcode([DM.RenameField("author", "name", "names")])
@@ -1021,6 +1046,15 @@ dm_default_back(v; kind = :string) = only(dm_roundtrip(DM.AddField("t", Juango.C
     @test dm_default_back(u; kind = :uuid) == u
     # test_serialize_bytes (binary data)
     @test dm_default_back(UInt8[0x00, 0xff, 0x41]; kind = :binary) == UInt8[0x00, 0xff, 0x41]
+    # (#455) a db_default is written as one, beside a default; an SQL or expression default (migration files written
+    # before #455, when a db_default was written as the column's default) is read as the db_default
+    dm455back(c) = only(dm_roundtrip(DM.AddField("t", c)).operations).column
+    c = dm455back(Juango.Column("c", :int; default = 1, db_default = 2)); @test (c.default, c.db_default) == (1, 2)
+    c = dm455back(Juango.Column("c", :datetime; db_default = Juango.SQLDefault("CURRENT_TIMESTAMP")))
+    @test c.default === nothing && c.db_default == Juango.SQLDefault("CURRENT_TIMESTAMP")
+    c = Juango.Column("c", :datetime; default = Juango.SQLDefault("CURRENT_TIMESTAMP"))
+    @test c.default === nothing && c.db_default == Juango.SQLDefault("CURRENT_TIMESTAMP")
+    c = Juango.Column("c", :float; default = Juango.DefaultExpr(Pi())); @test c.default === nothing && c.db_default == Juango.DefaultExpr(Pi())
     # every operation, written and read back, writes the same code (test_simple_migration and the operations)
     ops = DM.Operation[DM.CreateModel("w_author"; model = "Author", columns = [Juango.Column("name", :string; max_length = 200, comment = "x"),
                                                                              dmcol("score", :decimal; max_digits = 5, decimal_places = 2),
@@ -1314,6 +1348,66 @@ end
         @test dm_named("sc_ordered", "sc_ordered_name_desc")
     finally
         drop("sc_ordered")
+    end
+    # (#455) A field's default never reaches the database, as Django's; only its db_default does
+    # test_add_field_default_dropped, test_add_field_default_nullable, test_alter_field_default_dropped,
+    # test_add_field_db_default..., test_alter_field_add_db_default..., test_alter_field_drop_db_default...
+    st = dm_run!(S, DM.CreateModel("sc_dflt"; columns = [dmstr("name"), dmcol("height"; null = true),
+                                                         dmcol("pink"; default = 3), dmcol("blue"; db_default = 7)]))
+    try
+        # CREATE TABLE: a default isn't the column's, a db_default is
+        @test dm_coldefault("sc_dflt", "pink") === nothing && dm_coldefault("sc_dflt", "blue") !== nothing
+        dm_insert("sc_dflt", :name => "Anonymous1", :pink => 1)
+        @test only(rows("SELECT blue FROM sc_dflt"))[:blue] == 7
+        @test dm_fails(() -> dm_insert("sc_dflt", :name => "Anonymous2"))           # (pink: NOT NULL, and no DEFAULT)
+        # test_add_field_default_dropped: the existing rows get the default, which then goes
+        st = dm_run!(st, DM.AddField("sc_dflt", Juango.Column("surname", :string; max_length = 15, default = "surname default")))
+        @test only(rows("SELECT surname FROM sc_dflt"))[:surname] == "surname default"
+        @test dm_coldefault("sc_dflt", "surname") === nothing
+        # test_add_field_default_nullable: the rows there get the default; new ones left without it get NULL
+        st = dm_run!(st, DM.AddField("sc_dflt", Juango.Column("nick", :string; max_length = 15, null = true, default = "nick")))
+        @test only(rows("SELECT nick FROM sc_dflt"))[:nick] == "nick" && dm_coldefault("sc_dflt", "nick") === nothing
+        @test dm_cols("sc_dflt")["nick"].null
+        dm_insert("sc_dflt", :name => "Anonymous2", :pink => 1, :surname => "x")
+        @test only(rows("SELECT nick FROM sc_dflt WHERE name = 'Anonymous2'"))[:nick] === nothing
+        Juango.execute("DELETE FROM sc_dflt WHERE name = 'Anonymous2'")
+        # test_alter_field_default_dropped: made NOT NULL, the NULLs take the default, and no DEFAULT stays
+        st = dm_run!(st, DM.AlterField("sc_dflt", dmcol("height"; default = 42)))
+        @test only(rows("SELECT height FROM sc_dflt"))[:height] == 42 && !dm_cols("sc_dflt")["height"].null
+        @test dm_coldefault("sc_dflt", "height") === nothing
+        # changing only a default changes nothing in the database (no table remade on SQLite either)
+        op = DM.AlterField("sc_dflt", dmcol("pink"; default = 5))
+        st5 = DM.state_forwards!(op, Juango.copy_state(st), "testapp")
+        @test isempty(DM.op_actions(op, Juango.backend(), st, st5, String[]; app = "testapp"))
+        st = dm_run!(st, op)
+        # test_add_field_db_default: the existing rows and new rows get it; it stays the column's
+        st = dm_run!(st, DM.AddField("sc_dflt", Juango.Column("title", :string; max_length = 15, db_default = "Mr")))
+        @test only(rows("SELECT title FROM sc_dflt"))[:title] == "Mr" && dm_coldefault("sc_dflt", "title") !== nothing
+        # (a default beside it: the db_default fills the rows, as Django's)
+        st = dm_run!(st, DM.AddField("sc_dflt", dmcol("lvl"; default = 1, db_default = 2)))
+        @test only(rows("SELECT lvl FROM sc_dflt"))[:lvl] == 2 && dm_coldefault("sc_dflt", "lvl") !== nothing
+        # a database expression: CURRENT_TIMESTAMP for the rows there and to come
+        st = dm_run!(st, DM.AddField("sc_dflt", dmcol("stamp", :datetime; db_default = Juango.SQLDefault("CURRENT_TIMESTAMP"))))
+        @test only(rows("SELECT stamp FROM sc_dflt"))[:stamp] !== nothing
+        # test_alter_field_add_db_default, test_alter_field_drop_db_default
+        st = dm_run!(st, DM.AlterField("sc_dflt", dmcol("pink"; default = 5, db_default = 9)))
+        @test dm_coldefault("sc_dflt", "pink") !== nothing
+        dm_insert("sc_dflt", :name => "Anonymous3", :surname => "y", :height => 1)
+        @test only(rows("SELECT pink FROM sc_dflt WHERE name = 'Anonymous3'"))[:pink] == 9
+        st = dm_run!(st, DM.AlterField("sc_dflt", dmcol("pink"; default = 5)))
+        @test dm_coldefault("sc_dflt", "pink") === nothing
+        st = dm_run!(st, DM.AlterField("sc_dflt", dmcol("blue")))
+        @test dm_coldefault("sc_dflt", "blue") === nothing
+        # SQLite's table remake (any AlterField there) keeps the db_defaults and adds no default's
+        st = dm_run!(st, DM.AlterField("sc_dflt", Juango.Column("name", :string; max_length = 100)))
+        @test dm_coldefault("sc_dflt", "title") !== nothing && dm_coldefault("sc_dflt", "lvl") !== nothing
+        @test dm_coldefault("sc_dflt", "surname") === nothing && dm_coldefault("sc_dflt", "pink") === nothing
+        @test dm_coldefault("sc_dflt", "height") === nothing
+        @test Set(r[:pink] for r in rows("SELECT pink FROM sc_dflt")) == Set([1, 9])
+        st = dm_run!(st, DM.RemoveField("sc_dflt", "surname"))
+        @test !haskey(dm_cols("sc_dflt"), "surname")
+    finally
+        drop("sc_dflt")
     end
     # not translated: the m2m tests (join tables are tables, covered above); proxy, o2o-to-autofield,
     # db_on_delete and ForeignObject tests; the array, JSON, collation and generated-field tests (in
