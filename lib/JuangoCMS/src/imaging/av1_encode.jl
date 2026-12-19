@@ -5,7 +5,8 @@
 # and the ADST combinations up to 16×16); the deblocking filter at libaom's level, CDEF strengths chosen on the
 # deblocked frame, and Wiener loop restoration fitted per 64×64 unit. `speed` (0-10) trims the search. The decoder's own
 # prediction, dequantization, inverse transforms and filters reconstruct the blocks, so the encoder predicts from
-# exactly what a decoder sees.
+# exactly what a decoder sees; the mode and transform trials estimate their distortion in the transform domain, and only
+# the chosen ones are reconstructed.
 
 # --- the bit writer for the headers ----------------------------------------------------------------------------------
 
@@ -687,23 +688,27 @@ function av1e_forward_wht!(e::AV1EncState)
     nothing
 end
 
-"Forward transform and quantize the residual in e.res (h×w) into e.levels."
+"""
+Forward transform and quantize the residual in e.res (h×w) into e.levels. Returns how much coding the levels lowers the
+squared error, estimated in the transform domain (the forward transforms are orthogonal, each 1-D one scaled by
+√(2/N)): the sum over the coefficients of their energy less their quantization error's.
+"""
 function av1e_forward_quantize!(e::AV1EncState, plane::Int, txSz::Int, txType::Int)
-    d = e.d
-    d.Lossless && return av1e_forward_wht!(e)
-    bd = d.seq.BitDepth
+    e.d.Lossless && (av1e_forward_wht!(e); return 0.0)
+    av1e_forward_cols!(e, txSz, AV1_COL_TX[txType+1])
+    av1e_forward_rows_quantize!(e, txSz, AV1_ROW_TX[txType+1])
+end
+
+"The forward column transforms (`colTx` 0 DCT, 1 ADST) of the residual in e.res, into e.tmp (transposed: T[j, k])."
+function av1e_forward_cols!(e::AV1EncState, txSz::Int, colTx::Int)
     log2W = av1_txw_log2(txSz)
     log2H = av1_txh_log2(txSz)
     w = 1 << log2W
     h = 1 << log2H
-    tw = min(32, w)
     th = min(32, h)
-    rowTx = AV1_ROW_TX[txType+1]
-    colTx = AV1_COL_TX[txType+1]
-    FrT = AV1E_FORWARD_T[log2W-1][rowTx+1]
     FcT = AV1E_FORWARD_T[log2H-1][colTx+1]
     R = e.res
-    T = e.tmp      # (transposed: T[j, k])
+    T = e.tmp
     @inbounds for j in 1:w, k in 1:th
         acc = 0.0
         @simd for i in 1:h
@@ -711,6 +716,21 @@ function av1e_forward_quantize!(e::AV1EncState, plane::Int, txSz::Int, txType::I
         end
         T[j, k] = acc
     end
+    nothing
+end
+
+"The forward row transforms of e.tmp (av1e_forward_cols!'s), quantized into e.levels; returns av1e_forward_quantize!'s."
+function av1e_forward_rows_quantize!(e::AV1EncState, txSz::Int, rowTx::Int)
+    d = e.d
+    bd = d.seq.BitDepth
+    log2W = av1_txw_log2(txSz)
+    log2H = av1_txh_log2(txSz)
+    w = 1 << log2W
+    h = 1 << log2H
+    tw = min(32, w)
+    th = min(32, h)
+    FrT = AV1E_FORWARD_T[log2W-1][rowTx+1]
+    T = e.tmp
     rowShift = Int(AV1_Transform_Row_Shift[txSz+1])
     scale = Float64(1 << (rowShift + 4))
     abs(log2W - log2H) == 1 && (scale *= 4096 / 2896)
@@ -722,24 +742,32 @@ function av1e_forward_quantize!(e::AV1EncState, plane::Int, txSz::Int, txType::I
     L = e.levels
     mAc = scale * dqDenom / acq
     dz = e.deadzone
+    gain = 0.0
     @inbounds for k in 1:th, l in 1:tw
         acc = 0.0
         @simd for j in 1:w
             acc += T[j, k] * FrT[j, l]
         end
         v = acc * mAc
-        q = unsafe_trunc(Int, min(abs(v) + dz, 1.0e9))
+        a = abs(v)
+        q = unsafe_trunc(Int, min(a + dz, 1.0e9))
         L[(k-1)*tw+l] = v < 0 ? -q : q
+        (q > 0 && (k > 1 || l > 1)) && (gain += a * a - (a - q)^2)
     end
     # (the DC: its own quantizer, rounded to the nearest)
     acc = 0.0
     @inbounds @simd for j in 1:w
         acc += T[j, 1] * FrT[j, 1]
     end
-    v = acc * (scale * dqDenom / dcq)
-    q = unsafe_trunc(Int, min(abs(v) + 0.5, 1.0e9))
-    @inbounds L[1] = v < 0 ? -q : q
-    nothing
+    vd = acc * (scale * dqDenom / dcq)
+    ad = abs(vd)
+    q = unsafe_trunc(Int, min(ad + 0.5, 1.0e9))
+    @inbounds L[1] = vd < 0 ? -q : q
+    # (in the residual's units: a level is acq / (scale dqDenom), and each sample's energy is the coefficients' × w h / 4)
+    sAc = acq / (scale * dqDenom)
+    sDc = dcq / (scale * dqDenom)
+    gdc = q > 0 ? ad * ad - (ad - q)^2 : 0.0
+    (gain * sAc * sAc + gdc * sDc * sDc) * (w * h / 4)
 end
 
 "Predict, transform, quantize, (cost) and reconstruct one plane of the current block with `mode`. Records the
@@ -911,6 +939,142 @@ function av1e_mode_satd!(e::AV1EncState, plane::Int, mode::Int)
     total
 end
 
+"""
+The luma RD costs of `mode` with transform types `AV1E_TX_TYPES[t1:t2]`, for a block of one transform block inside the
+visible picture: predicted once, the distortion estimated in the transform domain and nothing reconstructed (as
+libaom's transform domain distortion). Returns `best` (J, mode, type) or the better trial.
+"""
+function av1e_luma_trials(e::AV1EncState, mode::Int, t1::Int, t2::Int, best::Tuple{Float64,Int,Int})
+    d = e.d
+    w = e.w
+    txSz = d.TxSize
+    startX = d.MiCol * 4
+    startY = d.MiRow * 4
+    stepX = av1_txw(txSz) >> 2
+    stepY = av1_txh(txSz) >> 2
+    tw = av1_txw(txSz)
+    th = av1_txh(txSz)
+    sbMask = 15
+    bdf = d.BlockDecoded
+    haveAboveRight = bdf[(d.MiCol & sbMask) + stepX + 2, (d.MiRow & sbMask) - 1 + 2, 1]
+    haveBelowLeft = bdf[(d.MiCol & sbMask) - 1 + 2, (d.MiRow & sbMask) + stepY + 2, 1]
+    d.YMode = mode
+    av1_predict_intra!(d, 0, startX, startY, d.AvailL, d.AvailU, haveAboveRight, haveBelowLeft, mode,
+                       av1_txw_log2(txSz), av1_txh_log2(txSz))
+    P = d.pred
+    S = e.src[1]
+    R = e.res
+    ssez = 0.0
+    @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
+        r = Float64(S[startX+j+1, startY+i+1]) - Float64(P[j+1, i+1])
+        R[i+1, j+1] = r
+        ssez += r * r
+    end
+    txSzCtx = (Int(AV1_Tx_Size_Sqr[txSz+1]) + Int(AV1_Tx_Size_Sqr_Up[txSz+1]) + 1) >> 1
+    x4 = startX >> 2
+    y4 = startY >> 2
+    zctx = av1e_txb_ctx(d, 0, x4, y4, txSz)
+    o = (txSzCtx * size(d.cdf.txb_skip, 2) + zctx) * size(d.cdf.txb_skip, 1) + 1
+    zbits = AV1E_LOG2[max(1, 32768 - Int(d.cdf.txb_skip[o]))+1]
+    lam = e.lambda
+    mb = av1e_mode_bits(e, mode, 0, 1)
+    # (the types by their column transform, each column transform done once; no other type when DCT_DCT quantizes to
+    # nothing)
+    stop = false
+    done = -1
+    for colTx in 0:1, t in t1:t2
+        tt = AV1E_TX_TYPES[t]
+        (stop || AV1_COL_TX[tt+1] != colTx) && continue
+        done == colTx || av1e_forward_cols!(e, txSz, colTx)
+        done = colTx
+        gain = av1e_forward_rows_quantize!(e, txSz, AV1_ROW_TX[tt+1])
+        L = e.levels
+        eob = av1e_eob(d, L, txSz, tt)
+        (eob == 0 && tt == AV1_DCT_DCT) && (stop = true)
+        j = ssez + lam * zbits
+        if eob > 0
+            b0 = w.bits
+            av1e_coeffs!(e, 0, x4, y4, txSz, L, tt, eob)
+            cbits = w.bits - b0
+            w.bits = b0
+            j = min(j, max(ssez - gain, 0.0) + lam * cbits)
+        end
+        j += lam * mb
+        j < best[1] && (best = (j, mode, tt))
+    end
+    best
+end
+
+"""
+A chroma plane's (sse, bits) with `mode` (d.UVMode, and the CFL alphas set), for a block whose chroma is one transform
+block inside the visible picture: as av1e_luma_trials, nothing reconstructed (the prediction is left in the frame).
+"""
+function av1e_chroma_trial(e::AV1EncState, plane::Int, mode::Int)
+    d = e.d
+    s = d.seq
+    w = e.w
+    txSz = av1_get_tx_size(d, plane, d.TxSize)
+    subX = s.subsampling_x
+    subY = s.subsampling_y
+    startX = (d.MiCol >> subX) * 4
+    startY = (d.MiRow >> subY) * 4
+    stepX = av1_txw(txSz) >> 2
+    stepY = av1_txh(txSz) >> 2
+    tw = av1_txw(txSz)
+    th = av1_txh(txSz)
+    sbMask = 15
+    row = (startY << subY) >> 2
+    col = (startX << subX) >> 2
+    bdf = d.BlockDecoded
+    haveAboveRight = bdf[((col & sbMask) >> subX) + stepX + 2, ((row & sbMask) >> subY) - 1 + 2, plane+1]
+    haveBelowLeft = bdf[((col & sbMask) >> subX) - 1 + 2, ((row & sbMask) >> subY) + stepY + 2, plane+1]
+    isCfl = mode == AV1_UV_CFL_PRED
+    av1_predict_intra!(d, plane, startX, startY, d.AvailLChroma, d.AvailUChroma, haveAboveRight, haveBelowLeft,
+                       isCfl ? AV1_DC_PRED : mode, av1_txw_log2(txSz), av1_txh_log2(txSz))
+    isCfl && av1_predict_chroma_from_luma!(d, plane, startX, startY, txSz)
+    F = d.CurrFrame[plane+1]
+    S = e.src[plane+1]
+    R = e.res
+    ssez = 0.0
+    @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
+        r = Float64(S[startX+j+1, startY+i+1]) - Float64(F[startX+j+1, startY+i+1])
+        R[i+1, j+1] = r
+        ssez += r * r
+    end
+    x4 = startX >> 2
+    y4 = startY >> 2
+    tt = av1_compute_tx_type(d, plane, txSz, x4, y4)
+    txSzCtx = (Int(AV1_Tx_Size_Sqr[txSz+1]) + Int(AV1_Tx_Size_Sqr_Up[txSz+1]) + 1) >> 1
+    zctx = av1e_txb_ctx(d, plane, x4, y4, txSz)
+    o = (txSzCtx * size(d.cdf.txb_skip, 2) + zctx) * size(d.cdf.txb_skip, 1) + 1
+    zbits = AV1E_LOG2[max(1, 32768 - Int(d.cdf.txb_skip[o]))+1]
+    gain = av1e_forward_quantize!(e, plane, txSz, tt)
+    L = e.levels
+    eob = av1e_eob(d, L, txSz, tt)
+    eob == 0 && return (ssez, zbits)
+    b0 = w.bits
+    av1e_coeffs!(e, plane, x4, y4, txSz, L, tt, eob)
+    cbits = w.bits - b0
+    w.bits = b0
+    sc = max(ssez - gain, 0.0)
+    sc + e.lambda * cbits < ssez + e.lambda * zbits ? (sc, cbits) : (ssez, zbits)
+end
+
+"Whether the block's chroma is one transform block a plane, inside the visible picture (for av1e_chroma_trial)."
+function av1e_chroma_inside(e::AV1EncState)
+    d = e.d
+    s = d.seq
+    (d.Lossless || !d.HasChroma) && return false
+    txSz = av1_get_tx_size(d, 1, d.TxSize)
+    planeSz = av1_plane_residual_size(d, d.MiSize, 1)
+    (av1_block_width(planeSz) == av1_txw(txSz) && av1_block_height(planeSz) == av1_txh(txSz)) || return false
+    (d.MiCol >> s.subsampling_x) * 4 + av1_txw(txSz) <= e.visw[2] && (d.MiRow >> s.subsampling_y) * 4 + av1_txh(txSz) <= e.vish[2]
+end
+
+"Whether the block's luma is one transform block inside the visible picture (for av1e_luma_trials)."
+av1e_luma_inside(e::AV1EncState) = !e.d.Lossless && e.d.MiCol * 4 + av1_txw(e.d.TxSize) <= e.visw[1] &&
+                                   e.d.MiRow * 4 + av1_txh(e.d.TxSize) <= e.vish[1]
+
 "The 4-point Hadamard transform of row `i` of the 4×4 difference (bounds are the callers')."
 @inline function av1e_satd_row(S::Matrix{Int32}, P::Matrix{Int}, x0::Int, y0::Int, px::Int, py::Int, i::Int)
     @inbounds begin
@@ -1063,7 +1227,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     # luma: the best modes by SATD, then a full RD check of them (and of the transform types of the best); the faster
     # speeds look at fewer modes (the directional ones next to the best of the others), fewer candidates and types
     cands = Tuple{Float64,Int}[]
-    fast = sp >= 7 || (sp >= 6 && bsize >= AV1_BLOCK_64X64)
+    fast = sp >= 6
     for m in (fast ? AV1E_FAST_MODES : 0:12)
         sad = av1e_mode_satd!(e, 0, m)
         push!(cands, (sad + e.lambda_sad * av1e_mode_bits(e, m, 0, 1), m))
@@ -1082,9 +1246,14 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     txSz = d.TxSize
     ntypes = (sp >= 9 || av1_get_tx_set(d, txSz) == AV1_TX_SET_DCTONLY) ? 1 : 4
     best = (Inf, 0, 0)
+    inside = av1e_luma_inside(e)
     for k in 1:nbest
         m = cands[k][2]
         d.YMode = m
+        if inside
+            best = av1e_luma_trials(e, m, 1, k == 1 ? ntypes : 1, best)
+            continue
+        end
         for t in 1:(k == 1 ? ntypes : 1)
             av1e_load!(sn, e, r, c, bsize)
             sse, bits, _ = av1e_code_plane!(e, 0, m, AV1E_TX_TYPES[t], false)
@@ -1096,7 +1265,8 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     if best[2] != cands[1][2] && ntypes > 1 && sp <= 5
         m = best[2]
         d.YMode = m
-        for t in 2:ntypes
+        inside && (best = av1e_luma_trials(e, m, 2, ntypes, best))
+        for t in 2:(inside ? 1 : ntypes)
             av1e_load!(sn, e, r, c, bsize)
             sse, bits, _ = av1e_code_plane!(e, 0, m, AV1E_TX_TYPES[t], false)
             j = sse + lam * (bits + av1e_mode_bits(e, m, 0, 1))
@@ -1134,12 +1304,12 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     if d.HasChroma
         # chroma: SATD over both planes, then RD of the best ones, and chroma from luma
         ccands = Tuple{Float64,Int}[]
-        for m in (sp >= 7 ? AV1E_FAST_UV_MODES : 0:12)
+        for m in (sp >= 6 ? AV1E_FAST_UV_MODES : 0:12)
             d.UVMode = m
             sad = av1e_mode_satd!(e, 1, m) + av1e_mode_satd!(e, 2, m)
             push!(ccands, (sad + e.lambda_sad * av1e_mode_bits(e, ymode, m, 2), m))
         end
-        (sp >= 7 && !(ymode in AV1E_FAST_UV_MODES)) && (d.UVMode = ymode;
+        (sp >= 6 && !(ymode in AV1E_FAST_UV_MODES)) && (d.UVMode = ymode;
             push!(ccands, (av1e_mode_satd!(e, 1, ymode) + av1e_mode_satd!(e, 2, ymode) +
                            e.lambda_sad * av1e_mode_bits(e, ymode, ymode, 2), ymode)))
         sort!(ccands)
@@ -1157,11 +1327,17 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             (d.CflAlphaU != 0 || d.CflAlphaV != 0) && push!(tries, AV1_UV_CFL_PRED)
             cflu, cflv = d.CflAlphaU, d.CflAlphaV
         end
+        cinside = av1e_chroma_inside(e)
         for m in tries
             d.UVMode = m
-            av1e_load!(snc, e, r, c, bsize)
-            s1, b1, _ = av1e_code_plane!(e, 1, m, 0, false)
-            s2, b2, _ = av1e_code_plane!(e, 2, m, 0, false)
+            if cinside
+                s1, b1 = av1e_chroma_trial(e, 1, m)
+                s2, b2 = av1e_chroma_trial(e, 2, m)
+            else
+                av1e_load!(snc, e, r, c, bsize)
+                s1, b1, _ = av1e_code_plane!(e, 1, m, 0, false)
+                s2, b2, _ = av1e_code_plane!(e, 2, m, 0, false)
+            end
             j = s1 + s2 + lam * (b1 + b2 + av1e_mode_bits(e, ymode, m, 2))
             j < cbest[1] && (cbest = (j, m))
         end
@@ -1301,6 +1477,11 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
     # under a fraction of the quantizer's noise)
     if sp >= 7 && best == AV1_PARTITION_NONE && av1e_luma_sse(e, r, c, bsize) <=
             (sp >= 9 ? 0.3 : 0.1) * e.lambda * (av1_bw4(bsize) * av1_bh4(bsize) * 16)
+        e.parts[(r, c, bsize)] = best
+        return Jn
+    end
+    # (and from speed 6, a 16×16 whose cost is already under λ·1.2 a sample: its 8×8s rarely do better)
+    if sp >= 6 && bsize == AV1_BLOCK_16X16 && best == AV1_PARTITION_NONE && Jn <= 1.2 * e.lambda * 256
         e.parts[(r, c, bsize)] = best
         return Jn
     end
@@ -1733,13 +1914,14 @@ end
 
 """
 One direction of a separable symmetric Wiener filter by least squares: the taps `a[k]` (k = 1..nk, the distance from
-the centre; the centre is 1 - 2Σa) that bring T, filtered along `dir` (1 across, 2 down), nearest to the target D - T.
+the centre; the centre is 1 - 2Σa) that bring T, filtered along `dir` (1 across, 2 down), nearest to the target D - T
+(measured on every `step`th row).
 """
-function av1e_wiener_dir(T::Matrix{Float64}, D::Matrix{Float64}, m::Int, w::Int, h::Int, dir::Int, nk::Int)
+function av1e_wiener_dir(T::Matrix{Float64}, D::Matrix{Float64}, m::Int, w::Int, h::Int, dir::Int, nk::Int, step::Int)
     A = zeros(nk, nk)
     b = zeros(nk)
     P = zeros(nk)
-    @inbounds for y in 1:h, x in 1:w
+    @inbounds for y in 1:step:h, x in 1:w
         cx = x + m; cy = y + m
         t = T[cx, cy]
         for k in 1:nk
@@ -1776,17 +1958,17 @@ function av1e_wiener_apply!(T::Matrix{Float64}, X::Matrix{Float64}, a::Vector{Fl
 end
 
 "The unit's Wiener taps (the coded coefficients [tap, pass]: pass 1 vertical, 2 horizontal), or nothing."
-function av1e_wiener_estimate(X::Matrix{Float64}, D::Matrix{Float64}, m::Int, w::Int, h::Int, chroma::Bool)
+function av1e_wiener_estimate(X::Matrix{Float64}, D::Matrix{Float64}, m::Int, w::Int, h::Int, chroma::Bool, step::Int)
     nk = chroma ? 2 : 3
     T = similar(X)
     # across first (the vertical filter the identity), then down, then across again
-    ah = av1e_wiener_dir(X, D, m, w, h, 1, nk)
+    ah = av1e_wiener_dir(X, D, m, w, h, 1, nk, step)
     ah === nothing && return nothing
     av1e_wiener_apply!(T, X, ah, 1)
-    av = av1e_wiener_dir(T, D, m, w, h, 2, nk)
+    av = av1e_wiener_dir(T, D, m, w, h, 2, nk, step)
     av === nothing && return nothing
     av1e_wiener_apply!(T, X, av, 2)
-    ah2 = av1e_wiener_dir(T, D, m, w, h, 1, nk)
+    ah2 = av1e_wiener_dir(T, D, m, w, h, 1, nk, step)
     ah2 === nothing || (ah = ah2)
     co = zeros(Int, 3, 2)
     for (pass, a) in ((1, av), (2, ah)), k in 1:nk
@@ -1907,7 +2089,8 @@ function av1e_lr_search!(e::AV1EncState, deb::Vector{Matrix{UInt16}}, cd::Vector
             for yy in 1:h, xx in 1:w
                 Du[xx, yy] = S[xs+xx, ys+yy]
             end
-            co = av1e_wiener_estimate(Xu, Du, m, w, h, p > 1)
+            # (the faster speeds fit the filters to every other row)
+            co = av1e_wiener_estimate(Xu, Du, m, w, h, p > 1, e.speed >= 6 ? 2 : 1)
             co === nothing && continue
             d.LrWiener[p][:, :, uc+1, ur+1] .= co
             ok[uc+1, ur+1] = true
@@ -2510,8 +2693,8 @@ function av1e_cdef_search!(e::AV1EncState)
         (sk[c+1, r+1] && (r + 1 >= d.MiRows || sk[c+1, r+2]) && (c + 1 >= d.MiCols || sk[c+2, r+1]) &&
          (r + 1 >= d.MiRows || c + 1 >= d.MiCols || sk[c+2, r+2])) && continue
         coded[fb] = true
-        # (the faster speeds measure every other 8×8, a checkerboard)
-        (sp >= 6 && isodd((r >> 1) + (c >> 1))) && continue
+        # (the faster speeds measure every other 8×8, a checkerboard, in every other 16-row band)
+        (sp >= 6 && (isodd((r >> 1) + (c >> 1)) || isodd(r >> 2))) && continue
         yDir, var = av1_cdef_direction(deb[1], r, c, s.BitDepth, cost, partial)
         for (k, (pri, sec)) in enumerate(YC)
             priStr = var != 0 ? ((pri << cs) * (4 + ((var >> 6) != 0 ? min(av1_floorlog2(var >> 6), 12) : 0)) + 8) >> 4 : 0
