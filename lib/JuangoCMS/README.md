@@ -889,7 +889,9 @@ The images are decoded, resized and encoded in pure Julia (`JuangoCMS.Imaging`):
 BMP and TIFF in; PNG, GIF, JPEG, WebP and AVIF out (`format-avif`, `avifquality-N`, `format-avif-lossless`,
 `WAGTAILIMAGES_AVIF_QUALITY`). AVIF is read by a pure-Julia AV1 decoder (8 to 12 bits, 4:2:0, 4:2:2, 4:4:4
 and monochrome, alpha, grids, rotation and mirroring, film grain, and the inter frames of image sequences) and written
-by a small intra-only AV1 encoder. Animated GIFs, WebPs and AVIF image sequences keep their animation in renditions
+by an intra-only AV1 encoder (8 or 10 bits, 4:2:0, 4:2:2 or 4:4:4; CDEF, Wiener restoration, chroma from luma,
+rectangular partitions and palettes for screen content; `save_as_avif(img; speed = 0:10)`, 6 by default, as
+libavif's). Animated GIFs, WebPs and AVIF image sequences keep their animation in renditions
 (an AVIF one as a sequence of key frames). EXIF rotation is applied, and resizing uses Lanczos. HEIC (HEVC) and feature detection aren't
 supported. `WAGTAILIMAGES_IMAGE_MODEL` names your own
 image model (`@model struct MyImage <: AbstractImage`, with a rendition model `<: AbstractRendition` whose

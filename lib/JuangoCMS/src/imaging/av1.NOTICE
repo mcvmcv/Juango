@@ -8,8 +8,10 @@ and av1_grain.jl (with its Gaussian_Sequence table) follow the specification's p
     Licensing information is available at <http://aomedia.org/license/>
 
 The range encoder in av1_encode.jl (av1e_symbol!, av1e_normalize!, av1e_done) follows libaom's
-aom_dsp/entenc.c, and the encoder's quality to quantizer mapping and deblocking level guess follow libavif and
-libaom, used under libaom's license:
+aom_dsp/entenc.c, its subexponential coding of the Wiener coefficients (av1e_recenter,
+av1e_signed_subexp_with_ref!) libaom's aom_dsp/binary_codes_writer.c, and the encoder's quality to quantizer
+mapping, deblocking level guess and screen content test (av1e_is_screen_content) follow libavif and libaom, used
+under libaom's license:
 
 Copyright (c) 2016, Alliance for Open Media. All rights reserved.
 

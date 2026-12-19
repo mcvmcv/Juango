@@ -684,37 +684,46 @@ avif_fullbox(type::String, version::Integer, flags::Integer, payload::Vector{UIn
 avif_be(v::Integer, n::Integer) = UInt8[(v >> (8 * (n - k))) & 0xff for k in 1:n]
 
 """
-    save_as_avif(img; quality=80, subsampling="4:2:0", lossless=false) -> Vector{UInt8}
+    save_as_avif(img; quality=80, subsampling="4:2:0", lossless=false, depth=8, speed=6) -> Vector{UInt8}
 
-The image as an AVIF file: one AV1 key frame (8-bit, 4:2:0 or 4:4:4 BT.601 full-range YUV, or monochrome for a grey
+The image as an AVIF file: one AV1 key frame (BT.601 full-range YUV, 4:2:0, 4:2:2 or 4:4:4, or monochrome for a grey
 image), with the alpha channel, if any, as an auxiliary monochrome image. `quality` (0-100) maps to the quantizer as
-libavif's does. `lossless` codes the RGB samples themselves (4:4:4 with the identity matrix) and the alpha exactly.
+libavif's does. `depth` 10 codes 10-bit samples (finer steps from the 8-bit RGB, as libavif's `--depth 10`).
+`lossless` codes the RGB samples themselves (8-bit 4:4:4 with the identity matrix) and the alpha exactly. `speed`
+(0-10, as libavif's) trades the encoder's search for time: 6 takes about a second for a 1920×1440 image.
 """
-function save_as_avif(img::Raster; quality::Integer = 80, subsampling::AbstractString = "4:2:0", lossless::Bool = false)
+function save_as_avif(img::Raster; quality::Integer = 80, subsampling::AbstractString = "4:2:0", lossless::Bool = false,
+                      speed::Integer = 6, depth::Integer = 8)
     W, H = img.width, img.height
     (W >= 1 && H >= 1 && W <= 65536 && H <= 65536) || throw(ArgumentError("AVIF images are at most 65536×65536"))
-    subsampling in ("4:2:0", "4:4:4") || throw(ArgumentError("AVIF subsampling must be \"4:2:0\" or \"4:4:4\""))
+    subsampling in ("4:2:0", "4:2:2", "4:4:4") ||
+        throw(ArgumentError("AVIF subsampling must be \"4:2:0\", \"4:2:2\" or \"4:4:4\""))
+    depth in (8, 10) || throw(ArgumentError("AVIF depth must be 8 or 10"))
     alpha = has_alpha(img) && any(i -> img.data[i] != 0xff, img.channels:img.channels:length(img.data))
-    items = avif_encode_raster(img, alpha; quality, subsampling, lossless)
+    items = avif_encode_raster(img, alpha; quality, subsampling, lossless, speed, depth)
     avif_container(items, W, H)
 end
 
 """
 The AV1 encodings of an image for an AVIF file: the colour image's (OBUs, sequence header OBU, profile, monochrome,
-subsampling, alpha, matrix), then, when `alpha`, the alpha channel's. `still` false gives full sequence headers, for
-the frames of an image sequence.
+subsampling (0 4:4:4, 1 4:2:0, 2 4:2:2), alpha, matrix, bit depth), then, when `alpha`, the alpha channel's. `still`
+false gives full sequence headers, for the frames of an image sequence.
 """
 function avif_encode_raster(img::Raster, alpha::Bool; quality::Integer = 80, subsampling::AbstractString = "4:2:0",
-                            lossless::Bool = false, still::Bool = true)
+                            lossless::Bool = false, still::Bool = true, speed::Integer = 6, depth::Integer = 8)
     W, H = img.width, img.height
     grey = img.channels <= 2
     ch = img.channels
     d = img.data
-    planes = Matrix{UInt8}[]
+    depth = lossless ? 8 : Int(depth)
+    mx = (1 << depth) - 1
+    T = depth > 8 ? UInt16 : UInt8
+    sc = mx / 255
+    planes = Matrix{T}[]
     if grey
-        Y = Matrix{UInt8}(undef, W, H)
+        Y = Matrix{T}(undef, W, H)
         @inbounds for y in 0:(H - 1), x in 0:(W - 1)
-            Y[x+1, y+1] = d[(y*W+x)*ch+1]
+            Y[x+1, y+1] = round(T, d[(y*W+x)*ch+1] * sc)
         end
         push!(planes, Y)
         ss = 1
@@ -722,15 +731,17 @@ function avif_encode_raster(img::Raster, alpha::Bool; quality::Integer = 80, sub
         # GBR: the identity matrix
         ss = 0
         for k in (2, 3, 1)
-            P = Matrix{UInt8}(undef, W, H)
+            P = Matrix{T}(undef, W, H)
             @inbounds for y in 0:(H - 1), x in 0:(W - 1)
                 P[x+1, y+1] = d[(y*W+x)*ch+k]
             end
             push!(planes, P)
         end
     else
-        ss = subsampling == "4:2:0" ? 1 : 0
-        Y = Matrix{UInt8}(undef, W, H)
+        ss = subsampling == "4:2:0" ? 1 : subsampling == "4:2:2" ? 2 : 0
+        ssx = ss == 0 ? 0 : 1
+        ssy = ss == 1 ? 1 : 0
+        Y = Matrix{T}(undef, W, H)
         Uf = Matrix{Float64}(undef, W, H)
         Vf = Matrix{Float64}(undef, W, H)
         kr, kb = 0.299, 0.114
@@ -739,42 +750,53 @@ function avif_encode_raster(img::Raster, alpha::Bool; quality::Integer = 80, sub
             o = (y * W + x) * ch
             r = d[o+1] / 255; g = d[o+2] / 255; b = d[o+3] / 255
             yy = kr * r + kg * g + kb * b
-            Y[x+1, y+1] = round(UInt8, clamp(yy * 255, 0, 255))
+            Y[x+1, y+1] = round(T, clamp(yy * mx, 0, mx))
             Uf[x+1, y+1] = (b - yy) / (2 * (1 - kb))
             Vf[x+1, y+1] = (r - yy) / (2 * (1 - kr))
         end
-        cw = (W + ss) >> ss
-        chh = (H + ss) >> ss
-        U = Matrix{UInt8}(undef, cw, chh)
-        V = Matrix{UInt8}(undef, cw, chh)
+        cw = (W + ssx) >> ssx
+        chh = (H + ssy) >> ssy
+        U = Matrix{T}(undef, cw, chh)
+        V = Matrix{T}(undef, cw, chh)
+        half = (mx + 1) >> 1
         @inbounds for y in 0:(chh - 1), x in 0:(cw - 1)
             su = 0.0; sv = 0.0; n = 0
-            for dy in 0:ss, dx in 0:ss
-                xx = (x << ss) + dx
-                yy = (y << ss) + dy
+            for dy in 0:ssy, dx in 0:ssx
+                xx = (x << ssx) + dx
+                yy = (y << ssy) + dy
                 (xx < W && yy < H) || continue
                 su += Uf[xx+1, yy+1]; sv += Vf[xx+1, yy+1]; n += 1
             end
-            U[x+1, y+1] = round(UInt8, clamp(su / n * 255 + 128, 0, 255))
-            V[x+1, y+1] = round(UInt8, clamp(sv / n * 255 + 128, 0, 255))
+            U[x+1, y+1] = round(T, clamp(su / n * mx + half, 0, mx))
+            V[x+1, y+1] = round(T, clamp(sv / n * mx + half, 0, mx))
         end
         append!(planes, (Y, U, V))
     end
-    seq, obus, profile, _ = av1_encode_planes(planes, W, H; quality, subsampling = ss, lossless, still)
-    items = [(obus, seq, profile, grey, ss, false, (lossless && !grey) ? 0 : 6)]
+    seq, obus, profile, _ = av1_encode_planes(planes, W, H; quality, subsampling = ss, lossless, still, speed,
+                                              bitdepth = depth)
+    items = [(obus, seq, profile, grey, ss, false, (lossless && !grey) ? 0 : 6, depth)]
     if alpha
-        A = Matrix{UInt8}(undef, W, H)
+        A = Matrix{T}(undef, W, H)
         if has_alpha(img)
             @inbounds for y in 0:(H - 1), x in 0:(W - 1)
-                A[x+1, y+1] = d[(y*W+x)*ch+ch]
+                A[x+1, y+1] = round(T, d[(y*W+x)*ch+ch] * sc)
             end
         else
-            fill!(A, 0xff)
+            fill!(A, T(mx))
         end
-        aseq, aobus, aprofile, _ = av1_encode_planes([A], W, H; quality, colour = false, lossless, still)
-        push!(items, (aobus, aseq, aprofile, true, 1, true, 6))
+        aseq, aobus, aprofile, _ = av1_encode_planes([A], W, H; quality, colour = false, lossless, still, speed,
+                                                     bitdepth = depth)
+        push!(items, (aobus, aseq, aprofile, true, 1, true, 6, depth))
     end
     items
+end
+
+"The av1C box of an encoding (its profile, level, depth, monochrome and subsampling, then its sequence header OBU)."
+function avif_av1c(seq::Vector{UInt8}, profile::Int, mono::Bool, ss::Int, depth::Int, W::Int, H::Int)
+    b2 = UInt8((profile << 5) | av1e_level(W, H))
+    b3 = UInt8((depth > 8 ? 0x40 : 0x00) | (mono ? 0x10 : 0x00) | (mono || ss != 0 ? 0x08 : 0x00) |
+               (mono || ss == 1 ? 0x04 : 0x00))
+    avif_box("av1C", vcat(UInt8[0x81, b2, b3, 0x00], seq))
 end
 
 "An AVIF file holding the AV1 items (the first the colour image, a second its alpha)."
@@ -798,15 +820,12 @@ function avif_container(items, W::Int, H::Int, ftyp::Vector{UInt8}, moov::Functi
     # properties: ispe, then per item pixi and av1C (and colr / auxC)
     props = Vector{UInt8}[avif_fullbox("ispe", 0, 0, vcat(avif_be(W, 4), avif_be(H, 4)))]
     assoc = Vector{Vector{UInt8}}()
-    for (obus, seq, profile, mono, ss, isalpha, mc) in items
+    for (obus, seq, profile, mono, ss, isalpha, mc, depth) in items
         a = UInt8[0x01]                                    # ispe
         nch = mono ? 1 : 3
-        push!(props, avif_fullbox("pixi", 0, 0, vcat(UInt8[nch], fill(UInt8(8), nch))))
+        push!(props, avif_fullbox("pixi", 0, 0, vcat(UInt8[nch], fill(UInt8(depth), nch))))
         push!(a, length(props))
-        # seq_profile and seq_level_idx_0
-        b2 = UInt8((profile << 5) | av1e_level(W, H))
-        b3 = UInt8((mono ? 0x10 : 0x00) | (ss == 1 ? 0x0c : 0x00))
-        push!(props, avif_box("av1C", vcat(UInt8[0x81, b2, b3, 0x00], seq)))
+        push!(props, avif_av1c(seq, profile, mono, ss, depth, W, H))
         push!(a, 0x80 | length(props))
         if isalpha
             push!(props, avif_fullbox("auxC", 0, 0, vcat(codeunits("urn:mpeg:mpegB:cicp:systems:auxiliary:alpha"), UInt8[0])))
@@ -847,7 +866,7 @@ function avif_container(items, W::Int, H::Int, ftyp::Vector{UInt8}, moov::Functi
 end
 
 """
-    save_as_avif_animated(frames, durations; loop = 0, quality = 80, lossless = false) -> Vector{UInt8}
+    save_as_avif_animated(frames, durations; loop = 0, quality = 80, lossless = false, depth = 8, speed = 6) -> Vector{UInt8}
 
 An AVIF image sequence (avis) of the frames (the first one's size), each shown for its duration in milliseconds, every
 frame an AV1 key frame (with an alpha track when any frame has transparency); `loop` is the loop count as WebP's (0:
@@ -855,7 +874,7 @@ forever, else how many times the sequence plays). The first frame is also the fi
 AVIF.
 """
 function save_as_avif_animated(frames::Vector{Raster}, durations::Vector{Int}; loop::Integer = 0, quality::Integer = 80,
-                               lossless::Bool = false)
+                               lossless::Bool = false, speed::Integer = 6, depth::Integer = 8)
     isempty(frames) && throw(ArgumentError("an animated AVIF needs a frame"))
     length(durations) == length(frames) || throw(ArgumentError("one duration per frame"))
     W, H = frames[1].width, frames[1].height
@@ -866,7 +885,7 @@ function save_as_avif_animated(frames::Vector{Raster}, durations::Vector{Int}; l
         (f.width, f.height) == (W, H) || (f = resize(f, (W, H)))
         grey && f.channels > 2 && (f = convert_channels(f, has_alpha(f) ? 2 : 1))
         !grey && f.channels <= 2 && (f = convert_channels(f, has_alpha(f) ? 4 : 3))
-        avif_encode_raster(f, alpha; quality, lossless, still = false)
+        avif_encode_raster(f, alpha; quality, lossless, still = false, speed, depth)
     end
     ntracks = length(encoded[1])
     durs = [max(Int(x), 1) for x in durations]
@@ -897,7 +916,7 @@ end
 "A trak box of an image sequence: track `id`'s samples (the encodings' first in chunk 1, the others in chunk 2)."
 function avif_trak(id::Int, enc, W::Int, H::Int, sizes::Vector{Int}, durs::Vector{Int}, chunk1::Int, chunk2::Int,
                    total::Int, loop::Integer)
-    _, seq, profile, mono, ss, isalpha, mc = enc
+    _, seq, profile, mono, ss, isalpha, mc, depth = enc
     matrix = vcat(avif_be(0x00010000, 4), zeros(UInt8, 12), avif_be(0x00010000, 4), zeros(UInt8, 12), avif_be(0x40000000, 4))
     tdur = loop == 0 ? 0xffffffff : total * loop
     tkhd = avif_fullbox("tkhd", 0, 3, vcat(zeros(UInt8, 8), avif_be(id, 4), zeros(UInt8, 4), avif_be(tdur, 4), zeros(UInt8, 16),
@@ -910,9 +929,7 @@ function avif_trak(id::Int, enc, W::Int, H::Int, sizes::Vector{Int}, durs::Vecto
     hdlr = avif_fullbox("hdlr", 0, 0, vcat(avif_be(0, 4), codeunits(isalpha ? "auxv" : "pict"), zeros(UInt8, 12), UInt8[0]))
     vmhd = avif_fullbox("vmhd", 0, 1, zeros(UInt8, 8))
     dinf = avif_box("dinf", avif_fullbox("dref", 0, 0, vcat(avif_be(1, 4), avif_fullbox("url ", 0, 1, UInt8[]))))
-    b2 = UInt8((profile << 5) | av1e_level(W, H))
-    b3 = UInt8((mono ? 0x10 : 0x00) | (ss == 1 ? 0x0c : 0x00))
-    boxes = avif_box("av1C", vcat(UInt8[0x81, b2, b3, 0x00], seq))
+    boxes = avif_av1c(seq, profile, mono, ss, depth, W, H)
     if isalpha
         append!(boxes, avif_fullbox("auxi", 0, 0, vcat(codeunits("urn:mpeg:mpegB:cicp:systems:auxiliary:alpha"), UInt8[0])))
     else

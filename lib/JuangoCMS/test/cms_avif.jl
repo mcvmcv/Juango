@@ -149,6 +149,45 @@ end
     @test_throws AVT_IMG.ImageDecodeError AVT_IMG.open_image(good[1:40])
 end
 
+"A screen-like image: three colours in glyph-ish runs over a grey ramp."
+function avt_screen_image()
+    cols = ((20, 20, 30), (240, 240, 235), (200, 40, 40))
+    data = UInt8[]
+    for y in 0:47, x in 0:63
+        append!(data, y < 40 ? cols[((x ÷ 3) + (y ÷ 5) + (x * y) % 7) % 3 + 1] : (4x, 4x, 4x))
+    end
+    AVT_IMG.Raster(64, 48, 3, data)
+end
+
+"A textured plane for the loop filter test (integers only, so the same everywhere)."
+avt_lf_pattern(W, H, k) = [UInt8((x * (7 + k) + y * 3 + ((x * y) % 23) * 5 + ((x ÷ 9 + y ÷ 7 + k) % 4) * 30) % 256)
+                           for x in 0:(W - 1), y in 0:(H - 1)]
+
+@testset "AVIF: segmentation and per-plane delta loop filter levels against dav1d" begin
+    # libaom, rav1e and SVT-AV1 don't write segments that change the loop filter's levels, nor delta_lf_multi: the
+    # encoder's test pattern does (segments 1-3 with LF_Y_V, LF_Y_H, LF_U and LF_V; delta_lf_present with
+    # delta_lf_multi, each superblock's four levels moving by up to 32). dav1d 1.5.1's planes of each.
+    for (name, W, H, q, mono, ss, bd, sha) in (
+            ("4:2:0", 200, 136, 61, false, 1, 8, "57f3626b8f7aa8cf1d3590ddd1baee4071133b5c"),
+            ("10-bit 4:4:4", 150, 100, 40, false, 0, 10, "2f8299a40f46198289ce5af494d799d8395e4877"),
+            ("monochrome", 130, 70, 55, true, 1, 8, "0704d010b0fce31e3d141aa191b8f7684b1071db"),
+            ("4:2:2", 140, 90, 75, false, 2, 8, "760f76af7399f9acbba880880f9a587c36a31b9a"))
+        Y = avt_lf_pattern(W, H, 0)
+        cw = ss == 0 ? W : (W + 1) >> 1
+        ch = ss == 1 ? (H + 1) >> 1 : H
+        planes = mono ? [Y] : [Y, avt_lf_pattern(cw, ch, 1), avt_lf_pattern(cw, ch, 2)]
+        bd == 10 && (planes = [UInt16.(p) .* UInt16(4) for p in planes])
+        _, obus, _, _ = AVT_IMG.av1_encode_planes(planes, W, H; quality = q, subsampling = ss, bitdepth = bd,
+                                                  lftest = true, colour = !mono)
+        d = AVT_IMG.AV1Decoder()
+        out = AVT_IMG.AV1Picture[]
+        AVT_IMG.av1_decode_obus!(d, obus, out)
+        @test (name, d.segmentation_enabled, d.LastActiveSegId, d.delta_lf_present, d.delta_lf_multi) == (name, true, 3, true, true)
+        pic = out[1]
+        @test (name, bytes2hex(Juango.SHA.sha1(avt_plane_bytes(pic.planes, pic.bit_depth)))) == (name, sha)
+    end
+end
+
 @testset "AVIF: the encoder" begin
     src = AVT_IMG.open_image(read(joinpath(@__DIR__, "fixtures", "images", "codecs", "src.png")))
     srca = AVT_IMG.open_image(read(joinpath(@__DIR__, "fixtures", "images", "codecs", "srca.png")))
@@ -164,14 +203,33 @@ end
         @test AVT_IMG.get_size(dhi) == (45, 30) && dhi.channels == 3
         @test (ss, psnr(dlo, src) < psnr(dhi, src), psnr(dhi, src) > (ss == "4:4:4" ? 38 : 30)) == (ss, true, true)
     end
-    # the planes dav1d 1.5.1 decodes from these files (so dav1d reads the encoder's files as Juango's decoder does)
+    # the planes dav1d 1.5.1 decodes from these files (so dav1d reads the encoder's files as Juango's decoder does): with
+    # CDEF, Wiener restoration, chroma from luma and rectangular partitions; 4:2:2 and 10-bit; the faster and slower
+    # speeds; and a screen-like image (palettes)
+    screen = avt_screen_image()
     for (name, bytes, header, sha) in (
-            ("4:2:0", AVT_IMG.save_as_avif(src; quality = 61), "45 30 8 3 0", "ff59ef2d6cbb573444b4907aedb9deb5465f1b7d"),
-            ("4:4:4", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:4:4"), "45 30 8 1 0", "1ec80f5d1183691c31f5130e5897c5ea74b8f047"),
-            ("alpha", AVT_IMG.save_as_avif(srca; quality = 50), "45 30 8 3 1", "c82308a1013432a5b3904342ea242c662d494e70"),
-            ("lossless", AVT_IMG.save_as_avif(srca; lossless = true), "45 30 8 1 1", "2095f1832b96c00ada7ba627be302be047aa892e"))
+            ("4:2:0", AVT_IMG.save_as_avif(src; quality = 61), "45 30 8 3 0", "4fc47511ead32202f3040549972b791571aca67d"),
+            ("4:4:4", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:4:4"), "45 30 8 1 0", "b367168b12098b7e045a29868ed2be544ad703ab"),
+            ("4:2:2", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:2:2"), "45 30 8 2 0", "476b9ff7a0e3ef5c2d1d1714ffb74c5e1ebfefc9"),
+            ("alpha", AVT_IMG.save_as_avif(srca; quality = 50), "45 30 8 3 1", "3c0cd45d851bf91a09ef7ef09181496b4f058d6e"),
+            ("lossless", AVT_IMG.save_as_avif(srca; lossless = true), "45 30 8 1 1", "2095f1832b96c00ada7ba627be302be047aa892e"),
+            ("10-bit", AVT_IMG.save_as_avif(src; quality = 61, depth = 10), "45 30 10 3 0", "be9a9eacf8018248ebff45faf1dd9b549c4e1c44"),
+            ("10-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 10, subsampling = "4:2:2"), "45 30 10 2 0", "90ef796a4e96d812b7807a1c348b4893674fa85c"),
+            ("10-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 10), "45 30 10 3 1", "2bd7b7d424848642c037785f859870baa4071a86"),
+            ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "ba0595b9f0764a8a5869776fdfd58f24e0c86c6e"),
+            ("speed 9", AVT_IMG.save_as_avif(src; quality = 61, speed = 9), "45 30 8 3 0", "99e5371b0f05b30d96e3a4aa4e120b6187da45ea"),
+            ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "ef200e1b0de3b3bb5eb93412103b4df79b9cfdcd"))
         @test (name, avt_decode_planes(bytes)...) == (name, header, sha)
     end
+    # (the screen-like image has palettes; the photo hasn't)
+    scry = [screen.data[(y*64+x)*3+1] for x in 0:63, y in 0:47]
+    st = AVT_IMG.av1_encode_planes([scry], 64, 48; quality = 61, colour = false)[4]
+    @test st.screen && any(b -> b.pal.ny > 0, values(st.fblocks))
+    srcy = [src.data[(y*45+x)*3+1] for x in 0:44, y in 0:29]
+    @test !AVT_IMG.av1_encode_planes([srcy], 45, 30; quality = 61, colour = false)[4].screen
+    # 10 bits: finer steps than 8, the same picture
+    d10 = AVT_IMG.open_image(AVT_IMG.save_as_avif(src; quality = 90, depth = 10))
+    @test psnr(d10, src) > 30 && AVT_IMG.avif_parse(AVT_IMG.save_as_avif(src; depth = 10)).items[1] !== nothing
     # the same bytes each time
     @test AVT_IMG.save_as_avif(src; quality = 50) == AVT_IMG.save_as_avif(src; quality = 50)
     @test AVT_IMG.save_as(src, "avif"; quality = 50) == AVT_IMG.save_as_avif(src; quality = 50)
@@ -201,14 +259,15 @@ end
     @test all(t -> AVT_IMG.avif_prop(f, it, t) !== nothing, ("ispe", "pixi", "av1C", "colr"))
     @test AVT_IMG.avif_nclx(f, it)[1:3] == (1, 13, 6)
     @test count(a -> f.primary in get(a.refs, "auxl", Int[]) && AVT_IMG.avif_is_alpha(f, a), collect(values(f.items))) == 1
-    @test_throws ArgumentError AVT_IMG.save_as_avif(src; subsampling = "4:2:2")
+    @test_throws ArgumentError AVT_IMG.save_as_avif(src; subsampling = "4:1:1")
+    @test_throws ArgumentError AVT_IMG.save_as_avif(src; depth = 12)
     # image sequences: every frame a key frame (full sequence headers), an alpha track, the loop count in the edit list;
     # the planes dav1d (through libavif 1.2.1, which reads repetitionCount 2 and -1 from these) decodes from them
     frames, durations, _ = AVT_IMG.decode_avif_frames(avt_file("aom_seq_alpha.avif"))
     anim = AVT_IMG.save_as_avif_animated(frames, durations; loop = 3, quality = 70)
     @test String(anim[5:12]) == "ftypavis"
     @test avt_sequence_planes(anim) ==
-          ("45 30 8 3 1 5", "c09bbb85b3c993533b8ac0164b00163fbde03d22", "40,50,60,70,80")
+          ("45 30 8 3 1 5", "f2cf0e29bbee77dad51b3a2934d75b87dcd46668", "40,50,60,70,80")
     f2, d2, l2 = AVT_IMG.decode_avif_frames(anim)
     @test (length(f2), d2, l2, f2[1].channels) == (5, durations, 3, 4)
     @test all(avt_max_diff(f2[k], frames[k]) <= 40 for k in 1:5)

@@ -6,6 +6,7 @@
 
 const AV1_BLOCK_4X4 = 0
 const AV1_BLOCK_8X8 = 3
+const AV1_BLOCK_16X16 = 6
 const AV1_BLOCK_64X64 = 12
 const AV1_BLOCK_128X128 = 15
 const AV1_BLOCK_INVALID = 22

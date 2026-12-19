@@ -1,8 +1,11 @@
-# A small intra-only AV1 encoder, for AVIF: one 8-bit key frame with a reduced still-picture sequence header, 4:2:0,
-# 4:4:4 or monochrome, square blocks from 8×8 to 64×64 chosen by a rate-distortion search, every intra prediction mode
-# but palette, chroma from luma and filter intra, the largest transform for each block (DCT, and the ADST combinations
-# up to 16×16), and the deblocking filter. The decoder's own prediction, dequantization and inverse transforms
-# reconstruct the blocks, so the encoder predicts from exactly what a decoder sees.
+# An intra-only AV1 encoder, for AVIF: one key frame (8 or 10 bits; 4:2:0, 4:2:2, 4:4:4 or monochrome) with a reduced
+# still-picture sequence header (or a full one, for the frames of an image sequence). Blocks from 8×8 to 64×64, square
+# and (at speed 5 and below) halves, chosen by a rate-distortion search; every intra prediction mode but filter intra,
+# chroma from luma, and palettes when the image looks like screen content; the largest transform for each block (DCT,
+# and the ADST combinations up to 16×16); the deblocking filter at libaom's level, CDEF strengths chosen on the
+# deblocked frame, and Wiener loop restoration fitted per 64×64 unit. `speed` (0-10) trims the search. The decoder's own
+# prediction, dequantization, inverse transforms and filters reconstruct the blocks, so the encoder predicts from
+# exactly what a decoder sees.
 
 # --- the bit writer for the headers ----------------------------------------------------------------------------------
 
@@ -87,12 +90,15 @@ end
 const AV1E_LOG2 = [i == 0 ? 0.0 : 15 - log2(i) for i in 0:32768]
 
 "Encode symbol `s` of the `n`-symbol CDF at `cdf[off:off+n]` (or add its cost), and adapt the CDF."
-function av1e_symbol!(w::AV1SymWriter, cdf::Array{UInt16}, off::Int, n::Int, s::Int, adapt::Bool = true)
+@inline function av1e_symbol!(w::AV1SymWriter, cdf::Array{UInt16}, off::Int, n::Int, s::Int, adapt::Bool = true)
     @inbounds if w.costmode
         p = Int(cdf[off+s]) - (s > 0 ? Int(cdf[off+s-1]) : 0)
         w.bits += AV1E_LOG2[max(p, 1)+1]
         return nothing
     end
+    av1e_symbol_write!(w, cdf, off, n, s, adapt)
+end
+@noinline function av1e_symbol_write!(w::AV1SymWriter, cdf::Array{UInt16}, off::Int, n::Int, s::Int, adapt::Bool)
     @inbounds begin
         fl = s > 0 ? 32768 - Int64(cdf[off+s-1]) : Int64(32768)
         fh = 32768 - Int64(cdf[off+s])
@@ -231,8 +237,22 @@ function av1e_build_forward()
     mats
 end
 const AV1E_FORWARD = av1e_build_forward()
+# (transposed, so the transforms' dot products run along columns)
+const AV1E_FORWARD_T = [[permutedims(M) for M in row] for row in AV1E_FORWARD]
 
 # --- the encoder's state -------------------------------------------------------------------------------------------
+
+"A block's palettes: the luma's and the chroma's sizes (0: none), colours and colour index maps."
+mutable struct AV1EncPalette
+    ny::Int
+    y::Vector{Int}
+    mapy::Matrix{UInt8}
+    nuv::Int
+    u::Vector{Int}
+    v::Vector{Int}
+    mapuv::Matrix{UInt8}
+end
+AV1EncPalette() = AV1EncPalette(0, Int[], zeros(UInt8, 0, 0), 0, Int[], Int[], zeros(UInt8, 0, 0))
 
 mutable struct AV1EncBlock
     ymode::Int
@@ -240,6 +260,9 @@ mutable struct AV1EncBlock
     ytx::Int
     skip::Bool
     coefs::Vector{Vector{Int32}}
+    cflu::Int
+    cflv::Int
+    pal::AV1EncPalette
 end
 
 mutable struct AV1EncSnap
@@ -252,6 +275,8 @@ mutable struct AV1EncSnap
     skips::Matrix{Bool}
     lft::Array{UInt8,3}
     bd::Array{Bool,3}
+    pal::Array{UInt8,3}      # palette sizes [x, y, Y/UV]
+    pcol::Array{UInt16,4}    # and colours [i, x, y, Y/UV]
 end
 
 mutable struct AV1EncState
@@ -272,19 +297,45 @@ mutable struct AV1EncState
     levels::Vector{Int32}
     work::Vector{Int32}
     cur::Vector{Vector{Int32}}
+    speed::Int
+    fparts::Dict{NTuple{3,Int},Int}              # the chosen partitions and blocks of the whole frame
+    fblocks::Dict{NTuple{3,Int},AV1EncBlock}
+    cdef_fb::Matrix{Int}                         # each 64×64's CDEF strength index [sbCol+1, sbRow+1]
+    screen::Bool                                 # screen content: palettes allowed
+    lr_types::Vector{Int}                        # loop restoration: each plane's type, and whether each unit uses it
+    lr_use::Vector{Matrix{Bool}}
 end
 
 function av1e_snap(d::AV1Decoder)
     np = d.seq.NumPlanes
     AV1EncSnap([zeros(UInt16, 64, 64) for _ in 1:np], copy(d.AboveLevelContext), copy(d.AboveDcContext),
                copy(d.LeftLevelContext), copy(d.LeftDcContext), zeros(UInt8, 16, 16, 6), zeros(Bool, 16, 16),
-               zeros(UInt8, 16, 16, 3), copy(d.BlockDecoded))
+               zeros(UInt8, 16, 16, 3), copy(d.BlockDecoded), zeros(UInt8, 16, 16, 2), zeros(UInt16, 8, 16, 16, 2))
+end
+
+"Copy the above and left coefficient contexts of the block's columns and rows, in each plane."
+function av1e_ctx_copy!(a1::Matrix{UInt8}, a2::Matrix{UInt8}, b1::Matrix{UInt8}, b2::Matrix{UInt8}, l1::Matrix{UInt8},
+                        l2::Matrix{UInt8}, m1::Matrix{UInt8}, m2::Matrix{UInt8}, r::Int, c::Int, w4::Int, h4::Int,
+                        sx::Int, sy::Int)
+    @inbounds for p in 1:size(a1, 2)
+        ssx = p == 1 ? 0 : sx
+        ssy = p == 1 ? 0 : sy
+        # (a 4-sample-wide chroma block's contexts are one column, at the block's own x >> 1)
+        for x in ((c >> ssx) + 1):min(((c + w4 + ssx) >> ssx), size(a1, 1))
+            a1[x, p] = a2[x, p]; b1[x, p] = b2[x, p]
+        end
+        for y in ((r >> ssy) + 1):min(((r + h4 + ssy) >> ssy), size(l1, 1))
+            l1[y, p] = l2[y, p]; m1[y, p] = m2[y, p]
+        end
+    end
+    nothing
 end
 
 function av1e_save!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
     d = e.d
     s = d.seq
-    n4 = av1_bw4(bsize)
+    w4 = av1_bw4(bsize)
+    h4 = av1_bh4(bsize)
     for p in 1:s.NumPlanes
         sx = p == 1 ? 0 : s.subsampling_x
         sy = p == 1 ? 0 : s.subsampling_y
@@ -292,14 +343,14 @@ function av1e_save!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
         x0 = (c * 4) >> sx
         y0 = (r * 4) >> sy
         G = sn.frame[p]
-        @inbounds for y in 0:(((n4 * 4) >> sy) - 1), x in 0:(((n4 * 4) >> sx) - 1)
+        @inbounds for y in 0:(((h4 * 4) >> sy) - 1), x in 0:(((w4 * 4) >> sx) - 1)
             G[x+1, y+1] = F[x0+x+1, y0+y+1]
         end
     end
-    copyto!(sn.alc, d.AboveLevelContext); copyto!(sn.adc, d.AboveDcContext)
-    copyto!(sn.llc, d.LeftLevelContext); copyto!(sn.ldc, d.LeftDcContext)
+    av1e_ctx_copy!(sn.alc, d.AboveLevelContext, sn.adc, d.AboveDcContext, sn.llc, d.LeftLevelContext, sn.ldc,
+                   d.LeftDcContext, r, c, w4, h4, s.subsampling_x, s.subsampling_y)
     copyto!(sn.bd, d.BlockDecoded)
-    @inbounds for y in 0:(n4 - 1), x in 0:(n4 - 1)
+    @inbounds for y in 0:(h4 - 1), x in 0:(w4 - 1)
         (r + y < d.MiRows && c + x < d.MiCols) || continue
         cc = c + x + 1; rr = r + y + 1
         sn.mi[x+1, y+1, 1] = d.YModes[cc, rr]
@@ -311,6 +362,15 @@ function av1e_save!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
         for p in 1:3
             sn.lft[x+1, y+1, p] = d.LoopfilterTxSizes[cc, rr, p]
         end
+        if e.screen
+            for p in 1:2
+                n = d.PaletteSizes[cc, rr, p]
+                sn.pal[x+1, y+1, p] = n
+                for i in 1:n
+                    sn.pcol[i, x+1, y+1, p] = d.PaletteColors[i, cc, rr, p]
+                end
+            end
+        end
     end
     nothing
 end
@@ -318,7 +378,8 @@ end
 function av1e_load!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
     d = e.d
     s = d.seq
-    n4 = av1_bw4(bsize)
+    w4 = av1_bw4(bsize)
+    h4 = av1_bh4(bsize)
     for p in 1:s.NumPlanes
         sx = p == 1 ? 0 : s.subsampling_x
         sy = p == 1 ? 0 : s.subsampling_y
@@ -326,14 +387,14 @@ function av1e_load!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
         x0 = (c * 4) >> sx
         y0 = (r * 4) >> sy
         G = sn.frame[p]
-        @inbounds for y in 0:(((n4 * 4) >> sy) - 1), x in 0:(((n4 * 4) >> sx) - 1)
+        @inbounds for y in 0:(((h4 * 4) >> sy) - 1), x in 0:(((w4 * 4) >> sx) - 1)
             F[x0+x+1, y0+y+1] = G[x+1, y+1]
         end
     end
-    copyto!(d.AboveLevelContext, sn.alc); copyto!(d.AboveDcContext, sn.adc)
-    copyto!(d.LeftLevelContext, sn.llc); copyto!(d.LeftDcContext, sn.ldc)
+    av1e_ctx_copy!(d.AboveLevelContext, sn.alc, d.AboveDcContext, sn.adc, d.LeftLevelContext, sn.llc, d.LeftDcContext,
+                   sn.ldc, r, c, w4, h4, s.subsampling_x, s.subsampling_y)
     copyto!(d.BlockDecoded, sn.bd)
-    @inbounds for y in 0:(n4 - 1), x in 0:(n4 - 1)
+    @inbounds for y in 0:(h4 - 1), x in 0:(w4 - 1)
         (r + y < d.MiRows && c + x < d.MiCols) || continue
         cc = c + x + 1; rr = r + y + 1
         d.YModes[cc, rr] = sn.mi[x+1, y+1, 1]
@@ -344,6 +405,15 @@ function av1e_load!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
         d.Skips[cc, rr] = sn.skips[x+1, y+1]
         for p in 1:3
             d.LoopfilterTxSizes[cc, rr, p] = sn.lft[x+1, y+1, p]
+        end
+        if e.screen
+            for p in 1:2
+                n = sn.pal[x+1, y+1, p]
+                d.PaletteSizes[cc, rr, p] = n
+                for i in 1:n
+                    d.PaletteColors[i, cc, rr, p] = sn.pcol[i, x+1, y+1, p]
+                end
+            end
         end
     end
     nothing
@@ -630,17 +700,16 @@ function av1e_forward_quantize!(e::AV1EncState, plane::Int, txSz::Int, txType::I
     th = min(32, h)
     rowTx = AV1_ROW_TX[txType+1]
     colTx = AV1_COL_TX[txType+1]
-    Fr = AV1E_FORWARD[log2W-1][rowTx+1]
-    Fc = AV1E_FORWARD[log2H-1][colTx+1]
+    FrT = AV1E_FORWARD_T[log2W-1][rowTx+1]
+    FcT = AV1E_FORWARD_T[log2H-1][colTx+1]
     R = e.res
-    T = e.tmp
-    C = e.coef
+    T = e.tmp      # (transposed: T[j, k])
     @inbounds for j in 1:w, k in 1:th
         acc = 0.0
-        for i in 1:h
-            acc += Fc[k, i] * R[i, j]
+        @simd for i in 1:h
+            acc += FcT[i, k] * R[i, j]
         end
-        T[k, j] = acc
+        T[j, k] = acc
     end
     rowShift = Int(AV1_Transform_Row_Shift[txSz+1])
     scale = Float64(1 << (rowShift + 4))
@@ -651,16 +720,25 @@ function av1e_forward_quantize!(e::AV1EncState, plane::Int, txSz::Int, txType::I
     dcq = av1_dc_q(bd, qidx)
     acq = av1_ac_q(bd, qidx)
     L = e.levels
+    mAc = scale * dqDenom / acq
+    dz = e.deadzone
     @inbounds for k in 1:th, l in 1:tw
         acc = 0.0
-        for j in 1:w
-            acc += T[k, j] * Fr[l, j]
+        @simd for j in 1:w
+            acc += T[j, k] * FrT[j, l]
         end
-        v = acc * scale * dqDenom / (k == 1 && l == 1 ? dcq : acq)
-        a = abs(v)
-        q = floor(Int, a + (k == 1 && l == 1 ? 0.5 : e.deadzone))
+        v = acc * mAc
+        q = unsafe_trunc(Int, min(abs(v) + dz, 1.0e9))
         L[(k-1)*tw+l] = v < 0 ? -q : q
     end
+    # (the DC: its own quantizer, rounded to the nearest)
+    acc = 0.0
+    @inbounds @simd for j in 1:w
+        acc += T[j, 1] * FrT[j, 1]
+    end
+    v = acc * (scale * dqDenom / dcq)
+    q = unsafe_trunc(Int, min(abs(v) + 0.5, 1.0e9))
+    @inbounds L[1] = v < 0 ? -q : q
     nothing
 end
 
@@ -703,10 +781,30 @@ function av1e_code_plane!(e::AV1EncState, plane::Int, mode::Int, txType::Int, re
         bdf = d.BlockDecoded
         haveAboveRight = bdf[(subBlockMiCol >> subX) + stepX + 2, (subBlockMiRow >> subY) - 1 + 2, plane+1]
         haveBelowLeft = bdf[(subBlockMiCol >> subX) - 1 + 2, (subBlockMiRow >> subY) + stepY + 2, plane+1]
-        av1_predict_intra!(d, plane, startX, startY,
-                           (plane == 0 ? d.AvailL : d.AvailLChroma) || x > 0,
-                           (plane == 0 ? d.AvailU : d.AvailUChroma) || y > 0,
-                           haveAboveRight, haveBelowLeft, mode, av1_txw_log2(txSz), av1_txh_log2(txSz))
+        isCfl = plane > 0 && mode == AV1_UV_CFL_PRED
+        if (plane == 0 && d.PaletteSizeY > 0) || (plane > 0 && d.PaletteSizeUV > 0)
+            av1_predict_palette!(d, plane, startX, startY, x, y, txSz)
+            @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
+                d.pred[j+1, i+1] = F[startX+j+1, startY+i+1]
+            end
+        else
+            av1_predict_intra!(d, plane, startX, startY,
+                               (plane == 0 ? d.AvailL : d.AvailLChroma) || x > 0,
+                               (plane == 0 ? d.AvailU : d.AvailUChroma) || y > 0,
+                               haveAboveRight, haveBelowLeft, isCfl ? AV1_DC_PRED : mode, av1_txw_log2(txSz),
+                               av1_txh_log2(txSz))
+        end
+        if isCfl
+            # (the prediction, kept in d.pred for going back to it: chroma from luma uses d.pred itself)
+            av1_predict_chroma_from_luma!(d, plane, startX, startY, txSz)
+            @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
+                d.pred[j+1, i+1] = F[startX+j+1, startY+i+1]
+            end
+        end
+        if plane == 0
+            d.MaxLumaW = startX + stepX * 4
+            d.MaxLumaH = startY + stepY * 4
+        end
         R = e.res
         ssez = 0.0
         @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
@@ -808,29 +906,32 @@ function av1e_mode_satd!(e::AV1EncState, plane::Int, mode::Int)
     th = av1_txh(txSz)
     total = 0
     @inbounds for by in 0:4:(th - 1), bx in 0:4:(tw - 1)
-        # 4×4 Hadamard
-        a = ntuple(k -> begin
-                i = (k - 1) >> 2; j = (k - 1) & 3
-                Int(S[startX+bx+j+1, startY+by+i+1]) - P[bx+j+1, by+i+1]
-            end, 16)
-        t = MVector16(a)
-        total += av1e_hadamard4(t)
+        total += av1e_satd4x4(S, P, startX + bx, startY + by, bx, by)
     end
     total
 end
 
-# (a tiny fixed-size buffer, without StaticArrays)
-MVector16(a::NTuple{16,Int}) = collect(a)
-function av1e_hadamard4(t::Vector{Int})
-    @inbounds for i in 0:3
-        a0 = t[4i+1] + t[4i+2]; a1 = t[4i+1] - t[4i+2]
-        a2 = t[4i+3] + t[4i+4]; a3 = t[4i+3] - t[4i+4]
-        t[4i+1] = a0 + a2; t[4i+2] = a1 + a3; t[4i+3] = a0 - a2; t[4i+4] = a1 - a3
+"The 4-point Hadamard transform of row `i` of the 4×4 difference (bounds are the callers')."
+@inline function av1e_satd_row(S::Matrix{Int32}, P::Matrix{Int}, x0::Int, y0::Int, px::Int, py::Int, i::Int)
+    @inbounds begin
+        a0 = Int(S[x0+1, y0+i]) - P[px+1, py+i]
+        a1 = Int(S[x0+2, y0+i]) - P[px+2, py+i]
+        a2 = Int(S[x0+3, y0+i]) - P[px+3, py+i]
+        a3 = Int(S[x0+4, y0+i]) - P[px+4, py+i]
     end
+    s0 = a0 + a1; d0 = a0 - a1; s1 = a2 + a3; d1 = a2 - a3
+    (s0 + s1, d0 + d1, s0 - s1, d0 - d1)
+end
+
+"The 4×4 Hadamard SATD of S[x0+1.., y0+1..] - P[px+1.., py+1..] (halved)."
+@inline function av1e_satd4x4(S::Matrix{Int32}, P::Matrix{Int}, x0::Int, y0::Int, px::Int, py::Int)
+    # the rows' transforms, then the columns'
+    r = (av1e_satd_row(S, P, x0, y0, px, py, 1), av1e_satd_row(S, P, x0, y0, px, py, 2),
+         av1e_satd_row(S, P, x0, y0, px, py, 3), av1e_satd_row(S, P, x0, y0, px, py, 4))
     s = 0
-    @inbounds for j in 1:4
-        a0 = t[j] + t[j+4]; a1 = t[j] - t[j+4]
-        a2 = t[j+8] + t[j+12]; a3 = t[j+8] - t[j+12]
+    for j in 1:4
+        a0 = r[1][j] + r[2][j]; a1 = r[1][j] - r[2][j]
+        a2 = r[3][j] + r[4][j]; a3 = r[3][j] - r[4][j]
         s += abs(a0 + a2) + abs(a1 + a3) + abs(a0 - a2) + abs(a1 - a3)
     end
     s >> 1
@@ -857,6 +958,7 @@ function av1e_mode_bits(e::AV1EncState, ymode::Int, uvmode::Int, which::Int)
         end
         (d.MiSize >= AV1_BLOCK_8X8 && AV1_V_PRED <= uvmode <= AV1_D67_PRED) &&
             av1e_sym!(w, cdf.angle_delta, 7, 3, uvmode - AV1_V_PRED + 1)
+        uvmode == AV1_UV_CFL_PRED && av1e_cfl_alphas!(w, d, d.CflAlphaU, d.CflAlphaV)
     end
     bits = w.bits - b0
     w.bits = b0
@@ -873,11 +975,80 @@ function av1e_skip_bits(e::AV1EncState, skip::Bool)
     AV1E_LOG2[max(p, 1)+1]
 end
 
+"Write chroma from luma's alphas (read_cfl_alphas): the joint sign, then each nonzero alpha's magnitude."
+function av1e_cfl_alphas!(w::AV1SymWriter, d::AV1Decoder, au::Int, av::Int)
+    signU = au == 0 ? 0 : au < 0 ? 1 : 2
+    signV = av == 0 ? 0 : av < 0 ? 1 : 2
+    av1e_sym!(w, d.cdf.cfl_sign, 8, signU * 3 + signV - 1)
+    signU != 0 && av1e_sym!(w, d.cdf.cfl_alpha, 16, abs(au) - 1, (signU - 1) * 3 + signV + 1)
+    signV != 0 && av1e_sym!(w, d.cdf.cfl_alpha, 16, abs(av) - 1, (signV - 1) * 3 + signU + 1)
+    nothing
+end
+
+"""
+The chroma from luma alpha for `plane` (of the block's one chroma transform block, whose DC prediction is in place):
+the least-squares fit of the source to the luma's AC, rounded, then its neighbours checked.
+"""
+function av1e_cfl_alpha(e::AV1EncState, plane::Int)
+    d = e.d
+    s = d.seq
+    txSz = av1_get_tx_size(d, plane, d.TxSize)
+    tw = av1_txw(txSz); th = av1_txh(txSz)
+    subX = s.subsampling_x; subY = s.subsampling_y
+    startX = (d.MiCol >> subX) * 4
+    startY = (d.MiRow >> subY) * 4
+    Y = d.CurrFrame[1]
+    F = d.CurrFrame[plane+1]
+    S = e.src[plane+1]
+    L = e.res
+    lumaAvg = 0
+    @inbounds for i in 0:(th - 1)
+        lumaY = min((startY + i) << subY, d.MaxLumaH - (1 << subY))
+        for j in 0:(tw - 1)
+            lumaX = min((startX + j) << subX, d.MaxLumaW - (1 << subX))
+            t = 0
+            for dy in 0:subY, dx in 0:subX
+                t += Int(Y[lumaX+dx+1, lumaY+dy+1])
+            end
+            v = t << (3 - subX - subY)
+            L[i+1, j+1] = v
+            lumaAvg += v
+        end
+    end
+    lumaAvg = av1_round2(lumaAvg, av1_txw_log2(txSz) + av1_txh_log2(txSz))
+    sxy = 0.0; sxx = 0.0
+    @inbounds for i in 1:th, j in 1:tw
+        a = L[i, j] - lumaAvg
+        L[i, j] = a
+        sxy += a * (Float64(S[startX+j, startY+i]) - Float64(F[startX+j, startY+i]))
+        sxx += a * a
+    end
+    sxx == 0 && return 0
+    maxv = (1 << s.BitDepth) - 1
+    best = (Inf, 0)
+    a0 = clamp(round(Int, 64 * sxy / sxx), -16, 16)
+    for a in max(-16, a0 - 1):min(16, a0 + 1)
+        se = 0.0
+        @inbounds for i in 1:th, j in 1:tw
+            p = clamp(Int(F[startX+j, startY+i]) + av1_round2signed(a * Int(L[i, j]), 6), 0, maxv)
+            r = Float64(S[startX+j, startY+i]) - p
+            se += r * r
+        end
+        se < best[1] && (best = (se, a))
+    end
+    best[2]
+end
+
 "Whether the block's uv_mode CDF includes chroma from luma (as intra_frame_mode_info decides)."
 av1e_cfl_allowed(d::AV1Decoder) = d.Lossless ? av1_plane_residual_size(d, d.MiSize, 1) == AV1_BLOCK_4X4 :
                                                max(av1_block_width(d.MiSize), av1_block_height(d.MiSize)) <= 32
 
 const AV1E_TX_TYPES = (AV1_DCT_DCT, 1, 2, 3)   # DCT_DCT, ADST_DCT, DCT_ADST, ADST_ADST
+# the luma modes the fastest speeds try first (DC, V, H, D45, D135, SMOOTH, SMOOTH_V, SMOOTH_H, PAETH), the
+# directional modes next to each directional mode (V H D45 D135 D113 D157 D203 D67), and the chroma modes
+const AV1E_FAST_MODES = (0, 1, 2, 3, 4, 9, 10, 11, 12)
+const AV1E_DIR_NEIGHBOURS = ((), (5, 8), (6, 7), (8,), (5, 6), (), (), (), (), (), (), (), (), ())
+const AV1E_FAST_UV_MODES = (0, 1, 2, 9, 12)
 
 "Choose the modes of the block at (r, c), code it into the frame, and record it. Returns its RD cost."
 function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
@@ -888,16 +1059,28 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     sn = e.snaps[end]
     av1e_save!(sn, e, r, c, bsize)
     lam = e.lambda
-    # luma: the best modes by SATD, then a full RD check of them (and of the transform types of the best)
+    sp = e.speed
+    # luma: the best modes by SATD, then a full RD check of them (and of the transform types of the best); the faster
+    # speeds look at fewer modes (the directional ones next to the best of the others), fewer candidates and types
     cands = Tuple{Float64,Int}[]
-    for m in 0:12
+    fast = sp >= 7 || (sp >= 6 && bsize >= AV1_BLOCK_64X64)
+    for m in (fast ? AV1E_FAST_MODES : 0:12)
         sad = av1e_mode_satd!(e, 0, m)
         push!(cands, (sad + e.lambda_sad * av1e_mode_bits(e, m, 0, 1), m))
     end
+    if fast
+        # (the two directional neighbours of the best directional mode so far)
+        bm = minimum(x -> AV1_V_PRED <= x[2] <= AV1_D67_PRED ? x : (Inf, 0), cands)[2]
+        for m in AV1E_DIR_NEIGHBOURS[bm+1]
+            sad = av1e_mode_satd!(e, 0, m)
+            push!(cands, (sad + e.lambda_sad * av1e_mode_bits(e, m, 0, 1), m))
+        end
+    end
     sort!(cands)
-    nbest = bsize >= AV1_BLOCK_64X64 ? 2 : 3
+    nbest = min(length(cands), sp <= 2 ? 4 : sp <= 4 ? 3 : sp <= 6 ? 2 : 1)
+    bsize >= AV1_BLOCK_64X64 && (nbest = min(nbest, 2))
     txSz = d.TxSize
-    ntypes = av1_get_tx_set(d, txSz) == AV1_TX_SET_DCTONLY ? 1 : 4
+    ntypes = (sp >= 9 || av1_get_tx_set(d, txSz) == AV1_TX_SET_DCTONLY) ? 1 : 4
     best = (Inf, 0, 0)
     for k in 1:nbest
         m = cands[k][2]
@@ -910,7 +1093,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         end
     end
     # (the best mode's other transform types, when another mode won the first round)
-    if best[2] != cands[1][2] && ntypes > 1
+    if best[2] != cands[1][2] && ntypes > 1 && sp <= 5
         m = best[2]
         d.YMode = m
         for t in 2:ntypes
@@ -920,30 +1103,61 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             j < best[1] && (best = (j, m, AV1E_TX_TYPES[t]))
         end
     end
+    # a palette (screen content)
+    pal = AV1EncPalette()
+    if av1e_palette_ok(e, bsize) && sp <= 8
+        cols = av1e_palette_colors(e, 0, r, c, bsize, 8)
+        if cols !== nothing
+            tp = AV1EncPalette(length(cols), [x[1] for x in cols], zeros(UInt8, av1_block_width(bsize), av1_block_height(bsize)),
+                               0, Int[], Int[], zeros(UInt8, 0, 0))
+            av1e_palette_map!(e, tp.mapy, 0, cols, r, c, bsize)
+            av1e_use_palette!(d, tp)
+            d.YMode = AV1_DC_PRED
+            av1e_load!(sn, e, r, c, bsize)
+            sse, bits, _ = av1e_code_plane!(e, 0, AV1_DC_PRED, AV1_DCT_DCT, false)
+            j = sse + lam * (bits + av1e_palette_bits(e, tp, 0, r, c, bsize))
+            j < best[1] && (best = (j, AV1_DC_PRED, AV1_DCT_DCT); pal = tp)
+            d.PaletteSizeY = 0
+        end
+    end
     ymode = best[2]
     ytx = best[3]
     av1e_load!(sn, e, r, c, bsize)
     d.YMode = ymode
+    av1e_use_palette!(d, pal)
     e.cur = Vector{Int32}[]
     sseY, bitsY, nzY = av1e_code_plane!(e, 0, ymode, ytx, true)
-    J = sseY + lam * (bitsY + av1e_mode_bits(e, ymode, 0, 1))
+    J = sseY + lam * (bitsY + (pal.ny > 0 ? av1e_palette_bits(e, pal, 0, r, c, bsize) : av1e_mode_bits(e, ymode, 0, 1)))
     nonzero = nzY
     uvmode = AV1_DC_PRED
+    cflu = 0; cflv = 0
     if d.HasChroma
-        # chroma: SATD over both planes, then RD of the best two
+        # chroma: SATD over both planes, then RD of the best ones, and chroma from luma
         ccands = Tuple{Float64,Int}[]
-        for m in 0:12
+        for m in (sp >= 7 ? AV1E_FAST_UV_MODES : 0:12)
             d.UVMode = m
             sad = av1e_mode_satd!(e, 1, m) + av1e_mode_satd!(e, 2, m)
             push!(ccands, (sad + e.lambda_sad * av1e_mode_bits(e, ymode, m, 2), m))
         end
+        (sp >= 7 && !(ymode in AV1E_FAST_UV_MODES)) && (d.UVMode = ymode;
+            push!(ccands, (av1e_mode_satd!(e, 1, ymode) + av1e_mode_satd!(e, 2, ymode) +
+                           e.lambda_sad * av1e_mode_bits(e, ymode, ymode, 2), ymode)))
         sort!(ccands)
         cbest = (Inf, 0)
         ncur = length(e.cur)
         snc = e.snaps[end-1]
         av1e_save!(snc, e, r, c, bsize)
-        for k in 1:2
-            m = ccands[k][2]
+        tries = [ccands[k][2] for k in 1:(sp <= 4 ? 3 : sp <= 6 ? 2 : 1)]
+        if sp <= 8 && av1e_cfl_allowed(d)
+            d.UVMode = AV1_DC_PRED
+            av1e_mode_satd!(e, 1, AV1_DC_PRED)
+            d.CflAlphaU = av1e_cfl_alpha(e, 1)
+            av1e_mode_satd!(e, 2, AV1_DC_PRED)
+            d.CflAlphaV = av1e_cfl_alpha(e, 2)
+            (d.CflAlphaU != 0 || d.CflAlphaV != 0) && push!(tries, AV1_UV_CFL_PRED)
+            cflu, cflv = d.CflAlphaU, d.CflAlphaV
+        end
+        for m in tries
             d.UVMode = m
             av1e_load!(snc, e, r, c, bsize)
             s1, b1, _ = av1e_code_plane!(e, 1, m, 0, false)
@@ -951,12 +1165,39 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             j = s1 + s2 + lam * (b1 + b2 + av1e_mode_bits(e, ymode, m, 2))
             j < cbest[1] && (cbest = (j, m))
         end
+        # a chroma palette (of the blocks' U and V pairs)
+        if av1e_palette_ok(e, bsize) && sp <= 8
+            cols = av1e_palette_colors(e, 1, r, c, bsize, 8)
+            if cols !== nothing
+                bw, bh, _, _ = av1e_palette_dims(d, 1, r, c, bsize)
+                tp = AV1EncPalette(pal.ny, pal.y, pal.mapy, length(cols), [x[1] for x in cols], [x[2] for x in cols],
+                                   zeros(UInt8, bw, bh))
+                av1e_palette_map!(e, tp.mapuv, 1, cols, r, c, bsize)
+                av1e_use_palette!(d, tp)
+                d.UVMode = AV1_DC_PRED
+                av1e_load!(snc, e, r, c, bsize)
+                s1, b1, _ = av1e_code_plane!(e, 1, AV1_DC_PRED, 0, false)
+                s2, b2, _ = av1e_code_plane!(e, 2, AV1_DC_PRED, 0, false)
+                j = s1 + s2 + lam * (b1 + b2 + av1e_palette_bits(e, tp, 1, r, c, bsize))
+                if j < cbest[1]
+                    cbest = (j, AV1_DC_PRED)
+                    pal = tp
+                else
+                    d.PaletteSizeUV = 0
+                end
+            end
+        end
         uvmode = cbest[2]
+        (uvmode == AV1_DC_PRED && pal.nuv > 0) || (pal.nuv = 0)
+        uvmode == AV1_UV_CFL_PRED || (cflu = cflv = 0)
+        d.CflAlphaU, d.CflAlphaV = cflu, cflv
         av1e_load!(snc, e, r, c, bsize)
         d.UVMode = uvmode
+        av1e_use_palette!(d, pal)
         s1, b1, nz1 = av1e_code_plane!(e, 1, uvmode, 0, true)
         s2, b2, nz2 = av1e_code_plane!(e, 2, uvmode, 0, true)
-        J += s1 + s2 + lam * (b1 + b2 + av1e_mode_bits(e, ymode, uvmode, 2))
+        J += s1 + s2 + lam * (b1 + b2 + (pal.nuv > 0 ? av1e_palette_bits(e, pal, 1, r, c, bsize) :
+                                         av1e_mode_bits(e, ymode, uvmode, 2)))
         nonzero |= nz1 | nz2
     end
     skip = !nonzero
@@ -967,7 +1208,8 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     end
     # commit the block's mode info
     bw4 = av1_bw4(bsize)
-    for y in 0:(min(bw4, d.MiRows - r) - 1), x in 0:(min(bw4, d.MiCols - c) - 1)
+    bh4 = av1_bh4(bsize)
+    for y in 0:(min(bh4, d.MiRows - r) - 1), x in 0:(min(bw4, d.MiCols - c) - 1)
         cc = c + x + 1; rr = r + y + 1
         d.YModes[cc, rr] = ymode
         d.UVModes[cc, rr] = uvmode
@@ -975,8 +1217,19 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         d.MiSizes[cc, rr] = bsize
         d.TxSizes[cc, rr] = d.TxSize
         d.IsInters[cc, rr] = false
+        if e.screen
+            d.PaletteSizes[cc, rr, 1] = pal.ny
+            d.PaletteSizes[cc, rr, 2] = pal.nuv
+            for i in 1:pal.ny
+                d.PaletteColors[i, cc, rr, 1] = pal.y[i]
+            end
+            for i in 1:pal.nuv
+                d.PaletteColors[i, cc, rr, 2] = pal.u[i]
+            end
+        end
     end
-    e.blocks[(r, c, bsize)] = AV1EncBlock(ymode, uvmode, ytx, skip, e.cur)
+    d.PaletteSizeY = d.PaletteSizeUV = 0
+    e.blocks[(r, c, bsize)] = AV1EncBlock(ymode, uvmode, ytx, skip, e.cur, cflu, cflv, pal)
     J
 end
 
@@ -1016,7 +1269,8 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
         J += av1e_search!(e, r + half, c + half, sub, depth + 1)
         return J
     end
-    if bsize == AV1_BLOCK_8X8
+    sp = e.speed
+    if bsize == AV1_BLOCK_8X8 || (bsize == AV1_BLOCK_16X16 && sp >= 9)
         e.parts[(r, c, bsize)] = AV1_PARTITION_NONE
         return e.lambda * av1e_partition_bits(e, r, c, bsize, AV1_PARTITION_NONE) + av1e_block_rd!(e, r, c, bsize)
     end
@@ -1024,7 +1278,32 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
     sN = e.snaps[2depth+2]
     av1e_save!(s0, e, r, c, bsize)
     Jn = e.lambda * av1e_partition_bits(e, r, c, bsize, AV1_PARTITION_NONE) + av1e_block_rd!(e, r, c, bsize)
+    best = AV1_PARTITION_NONE
     av1e_save!(sN, e, r, c, bsize)
+    # the rectangular halves (from 16×16 up: no 4-sample-wide chroma), at speed 5 and below
+    if sp <= 5 && bsize >= AV1_BLOCK_16X16 && !(sp >= 4 && bsize >= AV1_BLOCK_64X64)
+        for part in (AV1_PARTITION_HORZ, AV1_PARTITION_VERT)
+            rsub = Int(AV1_Partition_Subsize[bsize+1, part+1])
+            # (4:2:2 has no chroma block for some: a 16×32's would be 8×32)
+            (e.d.seq.NumPlanes > 1 && av1_plane_residual_size(e.d, rsub, 1) == AV1_BLOCK_INVALID) && continue
+            av1e_load!(s0, e, r, c, bsize)
+            J = e.lambda * av1e_partition_bits(e, r, c, bsize, part) + av1e_block_rd!(e, r, c, rsub)
+            J < Jn && (J += part == AV1_PARTITION_HORZ ? av1e_block_rd!(e, r + half, c, rsub) :
+                                                         av1e_block_rd!(e, r, c + half, rsub))
+            if J < Jn
+                Jn = J
+                best = part
+                av1e_save!(sN, e, r, c, bsize)
+            end
+        end
+    end
+    # (the faster speeds take a whole block as it is when it's already close to the source: its luma error per sample
+    # under a fraction of the quantizer's noise)
+    if sp >= 7 && best == AV1_PARTITION_NONE && av1e_luma_sse(e, r, c, bsize) <=
+            (sp >= 9 ? 0.3 : 0.1) * e.lambda * (av1_bw4(bsize) * av1_bh4(bsize) * 16)
+        e.parts[(r, c, bsize)] = best
+        return Jn
+    end
     av1e_load!(s0, e, r, c, bsize)
     Js = e.lambda * av1e_partition_bits(e, r, c, bsize, AV1_PARTITION_SPLIT)
     for (rr, cc) in ((r, c), (r, c + half), (r + half, c), (r + half, c + half))
@@ -1033,7 +1312,7 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
     end
     if Jn <= Js
         av1e_load!(sN, e, r, c, bsize)
-        e.parts[(r, c, bsize)] = AV1_PARTITION_NONE
+        e.parts[(r, c, bsize)] = best
         return Jn
     end
     e.parts[(r, c, bsize)] = AV1_PARTITION_SPLIT
@@ -1053,6 +1332,18 @@ function av1e_write_block!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     d.AvailU && (ctx += d.Skips[c+1, r])
     d.AvailL && (ctx += d.Skips[c, r+1])
     av1e_sym!(w, cdf.skip, 2, b.skip ? 1 : 0, ctx + 1)
+    d.segmentation_enabled && av1e_write_segment_id!(e, r, c, bsize, b.skip)
+    # read_cdef: the 64×64's strength index, at its first block with coefficients
+    if !b.skip && d.seq.enable_cdef && !d.CodedLossless
+        r64 = r & ~15
+        c64 = c & ~15
+        if d.cdef_idx[c64+1, r64+1] == -1
+            v = e.cdef_fb[(c64 >> 4)+1, (r64 >> 4)+1]
+            av1e_literal!(w, v, d.cdef_bits)
+            d.cdef_idx[c64+1, r64+1] = v
+        end
+    end
+    d.delta_q_present && av1e_write_deltas!(e, r, c, bsize, b.skip)
     abovemode = Int(AV1_Intra_Mode_Context[(d.AvailU ? Int(d.YModes[c+1, r]) : AV1_DC_PRED)+1])
     leftmode = Int(AV1_Intra_Mode_Context[(d.AvailL ? Int(d.YModes[c, r+1]) : AV1_DC_PRED)+1])
     av1e_sym!(w, cdf.intra_frame_y_mode, 13, b.ymode, leftmode + 1, abovemode + 1)
@@ -1064,6 +1355,13 @@ function av1e_write_block!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             av1e_sym!(w, cdf.uv_mode_cfl_not_allowed, 13, b.uvmode, b.ymode + 1)
         end
         (AV1_V_PRED <= b.uvmode <= AV1_D67_PRED) && av1e_sym!(w, cdf.angle_delta, 7, 3, b.uvmode - AV1_V_PRED + 1)
+        b.uvmode == AV1_UV_CFL_PRED && av1e_cfl_alphas!(w, d, b.cflu, b.cflv)
+    end
+    if av1e_palette_ok(e, bsize)
+        av1e_palette_info!(w, e, b.ymode, d.HasChroma ? b.uvmode : -1, b.pal)
+        # palette_tokens
+        b.pal.ny > 0 && av1e_color_map!(w, e, b.pal.mapy, b.pal.ny, 0, r, c, bsize)
+        b.pal.nuv > 0 && av1e_color_map!(w, e, b.pal.mapuv, b.pal.nuv, 1, r, c, bsize)
     end
     d.YMode = b.ymode
     d.UVMode = b.uvmode
@@ -1093,6 +1391,670 @@ function av1e_write_block!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             eob = isempty(L) ? 0 : av1e_eob(d, L, txSz, tt)
             cul, dcc = av1e_coeffs!(e, plane, x4, y4, txSz, L, tt, eob)
             av1e_set_txb_ctx!(d, plane, x4, y4, txSz, cul, dcc)
+        end
+    end
+    nothing
+end
+
+"The luma squared error of the block at (r, c) (its visible part)."
+function av1e_luma_sse(e::AV1EncState, r::Int, c::Int, bsize::Int)
+    F = e.d.CurrFrame[1]
+    S = e.src[1]
+    x0 = c * 4; y0 = r * 4
+    se = 0.0
+    @inbounds for y in y0:(min(y0 + 4av1_bh4(bsize), e.vish[1]) - 1)
+        for x in x0:(min(x0 + 4av1_bw4(bsize), e.visw[1]) - 1)
+            t = Float64(S[x+1, y+1]) - Float64(F[x+1, y+1])
+            se += t * t
+        end
+    end
+    se
+end
+
+# --- palettes (screen content) --------------------------------------------------------------------------------------
+
+"Whether the block may have a palette (palette_mode_info's condition)."
+av1e_palette_ok(e::AV1EncState, bsize::Int) =
+    e.screen && bsize >= AV1_BLOCK_8X8 && av1_block_width(bsize) <= 64 && av1_block_height(bsize) <= 64
+
+"""
+Screen content, as libaom judges it: many 16×16 luma blocks of 2 to 4 values (text, lines, flat graphics).
+"""
+function av1e_is_screen_content(Y::AbstractMatrix, width::Int, height::Int)
+    nb = 0
+    few = 0
+    seen = zeros(Int, 4)
+    for by in 0:16:(height - 16), bx in 0:16:(width - 16)
+        nb += 1
+        n = 0
+        @inbounds for y in (by + 1):(by + 16), x in (bx + 1):(bx + 16)
+            v = Int(Y[x, y])
+            found = false
+            for k in 1:n
+                seen[k] == v && (found = true; break)
+            end
+            if !found
+                n += 1
+                n > 4 && break
+                seen[n] = v
+            end
+            n > 4 && break
+        end
+        2 <= n <= 4 && (few += 1)
+    end
+    nb > 0 && few * 10 > nb
+end
+
+"""
+The palette for one plane (or the chroma's pairs) of the block: its distinct values when at most 8, else up to
+`maxn` centres from a few k-means rounds (seeded with the commonest values). Returns the colours (sorted, for
+luma; by U for chroma) or nothing.
+"""
+function av1e_palette_colors(e::AV1EncState, plane::Int, r::Int, c::Int, bsize::Int, maxn::Int)
+    d = e.d
+    s = d.seq
+    subX = plane > 0 ? s.subsampling_x : 0
+    subY = plane > 0 ? s.subsampling_y : 0
+    x0 = (c * 4) >> subX
+    y0 = (r * 4) >> subY
+    bw = av1_block_width(bsize) >> subX
+    bh = av1_block_height(bsize) >> subY
+    vw = min(bw, e.visw[plane+1] - x0)
+    vh = min(bh, e.vish[plane+1] - y0)
+    (vw <= 0 || vh <= 0) && return nothing
+    S = e.src[plane+1]
+    S2 = plane > 0 ? e.src[3] : S
+    counts = Dict{Tuple{Int,Int},Int}()
+    @inbounds for y in (y0 + 1):(y0 + vh), x in (x0 + 1):(x0 + vw)
+        k = (Int(S[x, y]), plane > 0 ? Int(S2[x, y]) : 0)
+        counts[k] = get(counts, k, 0) + 1
+        length(counts) > 64 && return nothing
+    end
+    length(counts) < 2 && return nothing
+    cols = sort!(collect(keys(counts)))
+    if length(cols) > maxn
+        # k-means from the commonest
+        centres = [Float64.(collect(k)) for (k, _) in sort!(collect(counts), by = x -> -x[2])[1:maxn]]
+        for _ in 1:4
+            acc = [zeros(3) for _ in 1:maxn]
+            for (k, n) in counts
+                best = 1; bd = Inf
+                for (i, ce) in enumerate(centres)
+                    dd = (k[1] - ce[1])^2 + (k[2] - ce[2])^2
+                    dd < bd && (bd = dd; best = i)
+                end
+                acc[best][1] += n * k[1]; acc[best][2] += n * k[2]; acc[best][3] += n
+            end
+            for i in 1:maxn
+                acc[i][3] > 0 && (centres[i] = [acc[i][1] / acc[i][3], acc[i][2] / acc[i][3]])
+            end
+        end
+        cols = unique!(sort!([(round(Int, ce[1]), round(Int, ce[2])) for ce in centres]))
+        length(cols) < 2 && return nothing
+    end
+    cols
+end
+
+"The colour index map of the block's plane for the colours (the nearest), replicated past the onscreen area."
+function av1e_palette_map!(e::AV1EncState, map::Matrix{UInt8}, plane::Int, cols::Vector{Tuple{Int,Int}}, r::Int, c::Int,
+                           bsize::Int)
+    d = e.d
+    s = d.seq
+    subX = plane > 0 ? s.subsampling_x : 0
+    subY = plane > 0 ? s.subsampling_y : 0
+    bw, bh, ow, oh = av1e_palette_dims(d, plane, r, c, bsize)
+    x0 = (c * 4) >> subX
+    y0 = (r * 4) >> subY
+    S = e.src[plane+1]
+    S2 = plane > 0 ? e.src[3] : S
+    @inbounds for i in 0:(oh - 1), j in 0:(ow - 1)
+        a = Int(S[x0+j+1, y0+i+1]); b = plane > 0 ? Int(S2[x0+j+1, y0+i+1]) : 0
+        best = 0; bd = typemax(Int)
+        for (k, col) in enumerate(cols)
+            dd = (a - col[1])^2 + (b - col[2])^2
+            dd < bd && (bd = dd; best = k - 1)
+        end
+        map[j+1, i+1] = best
+    end
+    @inbounds for i in 0:(oh - 1), j in ow:(bw - 1)
+        map[j+1, i+1] = map[ow, i+1]
+    end
+    @inbounds for i in oh:(bh - 1), j in 0:(bw - 1)
+        map[j+1, i+1] = map[j+1, oh]
+    end
+    nothing
+end
+
+"The colour index map's block and onscreen sizes (palette_tokens)."
+function av1e_palette_dims(d::AV1Decoder, plane::Int, r::Int, c::Int, bsize::Int)
+    s = d.seq
+    bh = av1_block_height(bsize)
+    bw = av1_block_width(bsize)
+    oh = min(bh, (d.MiRows - r) * 4)
+    ow = min(bw, (d.MiCols - c) * 4)
+    if plane > 0
+        bh >>= s.subsampling_y; bw >>= s.subsampling_x
+        oh >>= s.subsampling_y; ow >>= s.subsampling_x
+        bw < 4 && (bw += 2; ow += 2)
+        bh < 4 && (bh += 2; oh += 2)
+    end
+    (bw, bh, ow, oh)
+end
+
+"NS(n) in the symbol coder (as read_literal bits)."
+function av1e_ns!(w::AV1SymWriter, v::Int, n::Int)
+    wb = av1_floorlog2(n) + 1
+    m = (1 << wb) - n
+    if v < m
+        av1e_literal!(w, v, wb - 1)
+    else
+        y = v + m
+        av1e_literal!(w, y >> 1, wb - 1)
+        av1e_literal!(w, y & 1, 1)
+    end
+    nothing
+end
+
+"Write a palette's colours (as read_palette_colors reads them: cache flags, then a literal and deltas)."
+function av1e_palette_colors!(w::AV1SymWriter, d::AV1Decoder, colors::Vector{Int}, plane::Int, deltaPlusOne::Bool)
+    bd = d.seq.BitDepth
+    n = length(colors)
+    cacheN = av1_get_palette_cache!(d, plane)
+    rest = copy(colors)
+    idx = 0
+    for i in 1:cacheN
+        idx >= n && break
+        v = d.PaletteCache[i]
+        k = findfirst(==(v), rest)
+        av1e_literal!(w, k === nothing ? 0 : 1, 1)
+        if k !== nothing
+            deleteat!(rest, k)
+            idx += 1
+        end
+    end
+    isempty(rest) && return nothing
+    sort!(rest)
+    av1e_literal!(w, rest[1], bd)
+    length(rest) == 1 && return nothing
+    off = deltaPlusOne ? 1 : 0
+    need = maximum(rest[i] - rest[i-1] - off for i in 2:length(rest))
+    nb = need <= 0 ? 0 : av1_floorlog2(need) + 1
+    extra = max(0, nb - (bd - 3))
+    av1e_literal!(w, extra, 2)
+    paletteBits = bd - 3 + extra
+    for i in 2:length(rest)
+        av1e_literal!(w, rest[i] - rest[i-1] - off, paletteBits)
+        range = (1 << bd) - rest[i] - off
+        paletteBits = min(paletteBits, av1_ceillog2(range))
+    end
+    nothing
+end
+
+"palette_mode_info for the block: has_palette_y (when DC_PRED) and has_palette_uv (when the chroma's is DC_PRED)."
+function av1e_palette_info!(w::AV1SymWriter, e::AV1EncState, ymode::Int, uvmode::Int, pal::AV1EncPalette)
+    d = e.d
+    bd = d.seq.BitDepth
+    bsizeCtx = Int(AV1_Mi_Width_Log2[d.MiSize+1]) + Int(AV1_Mi_Height_Log2[d.MiSize+1]) - 2
+    if ymode == AV1_DC_PRED
+        ctx = 0
+        (d.AvailU && d.PaletteSizes[d.MiCol+1, d.MiRow, 1] > 0) && (ctx += 1)
+        (d.AvailL && d.PaletteSizes[d.MiCol, d.MiRow+1, 1] > 0) && (ctx += 1)
+        av1e_sym!(w, d.cdf.palette_y_mode, 2, pal.ny > 0 ? 1 : 0, ctx + 1, bsizeCtx + 1)
+        if pal.ny > 0
+            av1e_sym!(w, d.cdf.palette_y_size, 7, pal.ny - 2, bsizeCtx + 1)
+            av1e_palette_colors!(w, d, pal.y, 0, true)
+        end
+    end
+    if d.HasChroma && uvmode == AV1_DC_PRED
+        av1e_sym!(w, d.cdf.palette_uv_mode, 2, pal.nuv > 0 ? 1 : 0, (pal.ny > 0 ? 1 : 0) + 1)
+        if pal.nuv > 0
+            n = pal.nuv
+            av1e_sym!(w, d.cdf.palette_uv_size, 7, n - 2, bsizeCtx + 1)
+            av1e_palette_colors!(w, d, pal.u, 1, false)
+            # V: by deltas (wrapping) when they fit in fewer bits than the literals
+            maxVal = 1 << bd
+            deltas = Int[]
+            for i in 2:n
+                dv = pal.v[i] - pal.v[i-1]
+                dv > maxVal >> 1 && (dv -= maxVal)
+                dv < -(maxVal >> 1) && (dv += maxVal)
+                push!(deltas, dv)
+            end
+            mx = isempty(deltas) ? 0 : maximum(abs, deltas)
+            nb = mx == 0 ? 0 : av1_floorlog2(mx) + 1
+            extra = max(0, nb - (bd - 4))
+            dbits = 2 + bd + (n - 1) * (bd - 4 + extra) + count(!=(0), deltas)
+            if extra <= 3 && dbits < n * bd
+                av1e_literal!(w, 1, 1)
+                av1e_literal!(w, extra, 2)
+                av1e_literal!(w, pal.v[1], bd)
+                for dv in deltas
+                    av1e_literal!(w, abs(dv), bd - 4 + extra)
+                    dv != 0 && av1e_literal!(w, dv < 0 ? 1 : 0, 1)
+                end
+            else
+                av1e_literal!(w, 0, 1)
+                for i in 1:n
+                    av1e_literal!(w, pal.v[i], bd)
+                end
+            end
+        end
+    end
+    nothing
+end
+
+"Write a colour index map (read_color_map): the first index, then the wavefront of the others in their contexts."
+function av1e_color_map!(w::AV1SymWriter, e::AV1EncState, map::Matrix{UInt8}, n::Int, plane::Int, r::Int, c::Int,
+                         bsize::Int)
+    d = e.d
+    _, _, ow, oh = av1e_palette_dims(d, plane, r, c, bsize)
+    av1e_ns!(w, Int(map[1, 1]), n)
+    cdf = (plane == 0 ? d.cdf.palette_y_color : d.cdf.palette_uv_color)[n-1]
+    for i in 1:(oh + ow - 2)
+        for j in min(i, ow - 1):-1:max(0, i - oh + 1)
+            av1_get_palette_color_context!(d, map, i - j, j, n)
+            ctx = Int(AV1_Palette_Color_Context[d.ColorContextHash+1])
+            v = map[j+1, i-j+1]
+            sym = 0
+            for k in 1:n
+                d.ColorOrder[k] == v && (sym = k - 1; break)
+            end
+            av1e_sym!(w, cdf, n, sym, ctx + 1)
+        end
+    end
+    nothing
+end
+
+"""
+The bits of the block's luma (`plane` 0: y_mode DC_PRED, has_palette_y and the colours, the colour map) or chroma
+(1: uv_mode DC_PRED, has_palette_uv and the colours, the map) palette.
+"""
+function av1e_palette_bits(e::AV1EncState, pal::AV1EncPalette, plane::Int, r::Int, c::Int, bsize::Int)
+    w = e.w
+    b0 = w.bits
+    if plane == 0
+        w.bits += av1e_mode_bits(e, AV1_DC_PRED, 0, 1)
+        av1e_palette_info!(w, e, AV1_DC_PRED, -1, AV1EncPalette(pal.ny, pal.y, pal.mapy, 0, Int[], Int[], pal.mapuv))
+        av1e_color_map!(w, e, pal.mapy, pal.ny, 0, r, c, bsize)
+    else
+        w.bits += av1e_mode_bits(e, e.d.YMode, AV1_DC_PRED, 2)
+        av1e_palette_info!(w, e, -1, AV1_DC_PRED, pal)
+        av1e_color_map!(w, e, pal.mapuv, pal.nuv, 1, r, c, bsize)
+    end
+    bits = w.bits - b0
+    w.bits = b0
+    bits
+end
+
+"Set the decoder's state for the block's palettes (for its prediction)."
+function av1e_use_palette!(d::AV1Decoder, pal::AV1EncPalette)
+    d.PaletteSizeY = pal.ny
+    d.PaletteSizeUV = pal.nuv
+    for i in 1:pal.ny
+        d.palette_colors_y[i] = pal.y[i]
+    end
+    pal.ny > 0 && copyto!(d.ColorMapY, pal.mapy)
+    for i in 1:pal.nuv
+        d.palette_colors_u[i] = pal.u[i]
+        d.palette_colors_v[i] = pal.v[i]
+    end
+    pal.nuv > 0 && copyto!(d.ColorMapUV, pal.mapuv)
+    nothing
+end
+
+# --- loop restoration: Wiener filters ------------------------------------------------------------------------------
+
+"Solve the small system A x = b (Gaussian elimination with pivoting); nothing when it's singular."
+function av1e_solve(A::Matrix{Float64}, b::Vector{Float64})
+    n = length(b)
+    M = hcat(copy(A), copy(b))
+    for col in 1:n
+        piv = col
+        for r in (col + 1):n
+            abs(M[r, col]) > abs(M[piv, col]) && (piv = r)
+        end
+        abs(M[piv, col]) < 1e-9 * max(1.0, abs(M[1, 1])) && return nothing
+        if piv != col
+            for k in 1:(n + 1)
+                M[col, k], M[piv, k] = M[piv, k], M[col, k]
+            end
+        end
+        for r in 1:n
+            r == col && continue
+            f = M[r, col] / M[col, col]
+            f == 0 && continue
+            for k in col:(n + 1)
+                M[r, k] -= f * M[col, k]
+            end
+        end
+    end
+    [M[i, n+1] / M[i, i] for i in 1:n]
+end
+
+"""
+One direction of a separable symmetric Wiener filter by least squares: the taps `a[k]` (k = 1..nk, the distance from
+the centre; the centre is 1 - 2Σa) that bring T, filtered along `dir` (1 across, 2 down), nearest to the target D - T.
+"""
+function av1e_wiener_dir(T::Matrix{Float64}, D::Matrix{Float64}, m::Int, w::Int, h::Int, dir::Int, nk::Int)
+    A = zeros(nk, nk)
+    b = zeros(nk)
+    P = zeros(nk)
+    @inbounds for y in 1:h, x in 1:w
+        cx = x + m; cy = y + m
+        t = T[cx, cy]
+        for k in 1:nk
+            P[k] = dir == 1 ? T[cx-k, cy] + T[cx+k, cy] - 2t : T[cx, cy-k] + T[cx, cy+k] - 2t
+        end
+        dd = D[x, y] - t
+        for i in 1:nk
+            b[i] += P[i] * dd
+            for j in 1:nk
+                A[i, j] += P[i] * P[j]
+            end
+        end
+    end
+    av1e_solve(A, b)
+end
+
+"Filter X (with margin m) along `dir` with symmetric taps a (as av1e_wiener_dir's), into T."
+function av1e_wiener_apply!(T::Matrix{Float64}, X::Matrix{Float64}, a::Vector{Float64}, dir::Int)
+    W, H = size(X)
+    nk = length(a)
+    c0 = 1 - 2sum(a)
+    @inbounds for y in 1:H, x in 1:W
+        v = c0 * X[x, y]
+        for k in 1:nk
+            if dir == 1
+                v += a[k] * (X[clamp(x - k, 1, W), y] + X[clamp(x + k, 1, W), y])
+            else
+                v += a[k] * (X[x, clamp(y - k, 1, H)] + X[x, clamp(y + k, 1, H)])
+            end
+        end
+        T[x, y] = v
+    end
+    T
+end
+
+"The unit's Wiener taps (the coded coefficients [tap, pass]: pass 1 vertical, 2 horizontal), or nothing."
+function av1e_wiener_estimate(X::Matrix{Float64}, D::Matrix{Float64}, m::Int, w::Int, h::Int, chroma::Bool)
+    nk = chroma ? 2 : 3
+    T = similar(X)
+    # across first (the vertical filter the identity), then down, then across again
+    ah = av1e_wiener_dir(X, D, m, w, h, 1, nk)
+    ah === nothing && return nothing
+    av1e_wiener_apply!(T, X, ah, 1)
+    av = av1e_wiener_dir(T, D, m, w, h, 2, nk)
+    av === nothing && return nothing
+    av1e_wiener_apply!(T, X, av, 2)
+    ah2 = av1e_wiener_dir(T, D, m, w, h, 1, nk)
+    ah2 === nothing || (ah = ah2)
+    co = zeros(Int, 3, 2)
+    for (pass, a) in ((1, av), (2, ah)), k in 1:nk
+        j = 4 - k     # coefficient 1 is the outermost tap
+        co[j, pass] = clamp(round(Int, a[k] * 128), Int(AV1_Wiener_Taps_Min[j]), Int(AV1_Wiener_Taps_Max[j]))
+    end
+    co
+end
+
+"Write a unit's Wiener coefficients against the references (as read_lr_unit reads them), updating the references."
+function av1e_wiener_coeffs!(w::AV1SymWriter, co::AbstractMatrix{<:Integer}, ref::AbstractMatrix{Int}, chroma::Bool)
+    for pass in 1:2, j in (chroma ? 2 : 1):3
+        av1e_signed_subexp_with_ref!(w, Int(AV1_Wiener_Taps_Min[j]), Int(AV1_Wiener_Taps_Max[j]) + 1,
+                                     Int(AV1_Wiener_Taps_K[j]), ref[j, pass], Int(co[j, pass]))
+        ref[j, pass] = co[j, pass]
+    end
+    nothing
+end
+
+function av1e_recenter(r::Int, v::Int)
+    v > 2r && return v
+    v >= r ? (v - r) << 1 : ((r - v) << 1) - 1
+end
+
+"encode_signed_subexp_with_ref_bool: the inverse of decode_signed_subexp_with_ref_bool."
+function av1e_signed_subexp_with_ref!(w::AV1SymWriter, low::Int, high::Int, k::Int, r::Int, x::Int)
+    mx = high - low
+    r -= low
+    x -= low
+    v = (r << 1) <= mx ? av1e_recenter(r, x) : av1e_recenter(mx - 1 - r, mx - 1 - x)
+    # encode_subexp_bool(mx, k, v)
+    i = 0; mk = 0
+    while true
+        b2 = i > 0 ? k + i - 1 : k
+        a = 1 << b2
+        if mx <= mk + 3a
+            av1e_ns!(w, v - mk, mx - mk)
+            return nothing
+        end
+        t = v >= mk + a
+        av1e_literal!(w, t ? 1 : 0, 1)
+        if t
+            i += 1
+            mk += a
+        else
+            av1e_literal!(w, v - mk, b2)
+            return nothing
+        end
+    end
+end
+
+"The restoration units read at superblock (r, c), as read_lr enumerates them: (plane, unitRow, unitCol)."
+function av1e_lr_units(d::AV1Decoder, r::Int, c::Int, planes)
+    s = d.seq
+    out = Tuple{Int,Int,Int}[]
+    for plane in planes
+        subX = plane == 0 ? 0 : s.subsampling_x
+        subY = plane == 0 ? 0 : s.subsampling_y
+        unitSize = d.LoopRestorationSize[plane+1]
+        unitRows = av1_count_units_in_frame(unitSize, av1_round2(d.FrameHeight, subY))
+        unitCols = av1_count_units_in_frame(unitSize, av1_round2(d.UpscaledWidth, subX))
+        unitRowStart = (r * (4 >> subY) + unitSize - 1) ÷ unitSize
+        unitRowEnd = min(unitRows, ((r + 16) * (4 >> subY) + unitSize - 1) ÷ unitSize)
+        unitColStart = (c * (4 >> subX) + unitSize - 1) ÷ unitSize
+        unitColEnd = min(unitCols, ((c + 16) * (4 >> subX) + unitSize - 1) ÷ unitSize)
+        for unitRow in unitRowStart:(unitRowEnd - 1), unitCol in unitColStart:(unitColEnd - 1)
+            push!(out, (plane, unitRow, unitCol))
+        end
+    end
+    out
+end
+
+"""
+Choose the Wiener filters: each 64×64 unit's taps by least squares on the CDEF output `cd` (`deb` deblocked), kept
+where they lower the error by more than their bits' cost, in the order the units are coded. Sets the decoder's
+restoration state and e.lr_types / e.lr_use.
+"""
+function av1e_lr_search!(e::AV1EncState, deb::Vector{Matrix{UInt16}}, cd::Vector{Matrix{UInt16}})
+    d = e.d
+    s = d.seq
+    np = s.NumPlanes
+    lam = e.lambda
+    cdfs = av1_default_cdfs(d.base_q_idx)
+    empty!(e.lr_use)
+    d.LrType = Matrix{UInt8}[]
+    d.LrWiener = Array{Int16,4}[]
+    for p in 1:np
+        subX = p == 1 ? 0 : s.subsampling_x
+        subY = p == 1 ? 0 : s.subsampling_y
+        unitSize = 64
+        d.LoopRestorationSize[p] = unitSize
+        d.FrameRestorationType[p] = AV1_RESTORE_WIENER
+        planeW = av1_round2(d.UpscaledWidth, subX)
+        planeH = av1_round2(d.FrameHeight, subY)
+        unitRows = av1_count_units_in_frame(unitSize, planeH)
+        unitCols = av1_count_units_in_frame(unitSize, planeW)
+        push!(d.LrType, fill(UInt8(AV1_RESTORE_WIENER), unitCols, unitRows))
+        push!(d.LrWiener, zeros(Int16, 3, 2, unitCols, unitRows))
+        # each row's unit row (by the 64-row stripes, 8 rows up)
+        rowUnit = [min(unitRows - 1, ((max(0, ((((y << subY) + 8) ÷ 64) * 64) - 8) + 8) >> subY) ÷ unitSize)
+                   for y in 0:(planeH - 1)]
+        S = e.src[p]
+        X = cd[p]
+        ok = falses(unitCols, unitRows)
+        m = 3
+        for ur in 0:(unitRows - 1), uc in 0:(unitCols - 1)
+            ys = findfirst(==(ur), rowUnit); ye = findlast(==(ur), rowUnit)
+            ys === nothing && continue
+            ys -= 1; ye -= 1
+            xs = uc * unitSize
+            xe = uc == unitCols - 1 ? planeW - 1 : xs + unitSize - 1
+            w = xe - xs + 1; h = ye - ys + 1
+            Xu = Matrix{Float64}(undef, w + 2m, h + 2m)
+            for yy in 1:(h + 2m), xx in 1:(w + 2m)
+                Xu[xx, yy] = X[clamp(xs + xx - m - 1, 0, planeW - 1)+1, clamp(ys + yy - m - 1, 0, planeH - 1)+1]
+            end
+            Du = Matrix{Float64}(undef, w, h)
+            for yy in 1:h, xx in 1:w
+                Du[xx, yy] = S[xs+xx, ys+yy]
+            end
+            co = av1e_wiener_estimate(Xu, Du, m, w, h, p > 1)
+            co === nothing && continue
+            d.LrWiener[p][:, :, uc+1, ur+1] .= co
+            ok[uc+1, ur+1] = true
+        end
+        # the filtered plane, and each unit's error with and without
+        LR = copy(X)
+        av1_lr_plane!(d, p - 1, deb[p], X, LR)
+        seOn = zeros(unitCols, unitRows)
+        seOff = zeros(unitCols, unitRows)
+        vw = e.visw[p]; vh = e.vish[p]
+        @inbounds for y in 0:(min(vh, planeH) - 1)
+            ur = rowUnit[y+1]
+            for x in 0:(min(vw, planeW) - 1)
+                uc = min(unitCols - 1, x ÷ unitSize)
+                t = Float64(S[x+1, y+1])
+                a = t - LR[x+1, y+1]; b = t - X[x+1, y+1]
+                seOn[uc+1, ur+1] += a * a
+                seOff[uc+1, ur+1] += b * b
+            end
+        end
+        # the decisions, in coding order (the coefficients coded against the last unit's that used a filter)
+        use = falses(unitCols, unitRows)
+        ref = zeros(Int, 3, 2)
+        for i in 1:3, pass in 1:2
+            ref[i, pass] = AV1_Wiener_Taps_Mid[i]
+        end
+        cw = AV1SymWriter(); cw.costmode = true
+        on1 = AV1E_LOG2[32768 - Int(cdfs.use_wiener[1])+1]
+        off1 = AV1E_LOG2[Int(cdfs.use_wiener[1])+1]
+        for tr in 1:d.TileRows, tc in 1:d.TileCols
+            # (the references start again in each tile)
+            for i in 1:3, pass in 1:2
+                ref[i, pass] = AV1_Wiener_Taps_Mid[i]
+            end
+            for r in d.MiRowStarts[tr]:16:(d.MiRowStarts[tr+1] - 1), c in d.MiColStarts[tc]:16:(d.MiColStarts[tc+1] - 1)
+                for (_, ur, uc) in av1e_lr_units(d, r, c, (p - 1,))
+                    ok[uc+1, ur+1] || continue
+                    cw.bits = 0.0
+                    av1e_wiener_coeffs!(cw, view(d.LrWiener[p], :, :, uc+1, ur+1), copy(ref), p > 1)
+                    if seOn[uc+1, ur+1] + lam * (cw.bits + on1) < seOff[uc+1, ur+1] + lam * off1
+                        use[uc+1, ur+1] = true
+                        ref .= view(d.LrWiener[p], :, :, uc+1, ur+1)
+                    end
+                end
+            end
+        end
+        for i in eachindex(use)
+            d.LrType[p][i] = use[i] ? AV1_RESTORE_WIENER : AV1_RESTORE_NONE
+        end
+        push!(e.lr_use, use)
+        e.lr_types[p] = any(use) ? AV1_RESTORE_WIENER : AV1_RESTORE_NONE
+        d.FrameRestorationType[p] = e.lr_types[p]
+    end
+    d.UsesLr = any(!=(AV1_RESTORE_NONE), e.lr_types)
+    nothing
+end
+
+"Write the superblock's restoration units (read_lr): use_wiener, then the coefficients against the references."
+function av1e_write_lr!(e::AV1EncState, r::Int, c::Int)
+    d = e.d
+    planes = [p - 1 for p in 1:d.seq.NumPlanes if d.FrameRestorationType[p] != AV1_RESTORE_NONE]
+    isempty(planes) && return nothing
+    for (plane, ur, uc) in av1e_lr_units(d, r, c, planes)
+        p = plane + 1
+        use = e.lr_use[p][uc+1, ur+1]
+        av1e_sym!(e.w, d.cdf.use_wiener, 2, use ? 1 : 0)
+        use && av1e_wiener_coeffs!(e.w, view(d.LrWiener[p], :, :, uc+1, ur+1), view(d.RefLrWiener, :, :, p), plane > 0)
+    end
+    nothing
+end
+
+# --- segmentation and delta loop filter levels, for exercising decoders --------------------------------------------
+# (segment, feature) => value: segment 1 lowers luma's vertical edges' level, 2 raises the horizontal ones' and lowers
+# U's, 3 raises V's and the vertical ones'
+const AV1E_LFTEST_SEGMENTS = Dict((1, 1) => -10, (2, 2) => 8, (2, 3) => -20, (3, 4) => 15, (3, 1) => 5)
+
+"The segment the test pattern gives a block, and each superblock's delta loop filter levels (multiples of 4, ±16)."
+av1e_lftest_segment(r::Int, c::Int) = ((r >> 1) + 2 * (c >> 1)) & 3
+av1e_lftest_delta(sbr::Int, sbc::Int, i::Int) = (((3sbr + sbc + i) % 9) - 4) * 4
+
+"Write the block's segment_id (read_segment_id: against the neighbours' prediction), when not skipped."
+function av1e_write_segment_id!(e::AV1EncState, r::Int, c::Int, bsize::Int, skip::Bool)
+    d = e.d
+    prevUL = (d.AvailU && d.AvailL) ? Int(d.SegmentIds[c, r]) : -1
+    prevU = d.AvailU ? Int(d.SegmentIds[c+1, r]) : -1
+    prevL = d.AvailL ? Int(d.SegmentIds[c, r+1]) : -1
+    pred = prevU == -1 ? (prevL == -1 ? 0 : prevL) : prevL == -1 ? prevU : (prevUL == prevU ? prevU : prevL)
+    seg = pred
+    if !skip
+        want = av1e_lftest_segment(r, c)
+        ctx = prevUL < 0 ? 0 : (prevUL == prevU && prevUL == prevL) ? 2 :
+              (prevUL == prevU || prevUL == prevL || prevU == prevL) ? 1 : 0
+        n = d.LastActiveSegId + 1
+        sym = findfirst(v -> av1_neg_deinterleave(v, pred, n) == want, 0:(n - 1)) - 1
+        av1e_sym!(e.w, d.cdf.segment_id, 8, sym, ctx + 1)
+        seg = want
+    end
+    d.segment_id = seg
+    for y in r:(min(r + av1_bh4(bsize), d.MiRows) - 1), x in c:(min(c + av1_bw4(bsize), d.MiCols) - 1)
+        d.SegmentIds[x+1, y+1] = seg
+    end
+    nothing
+end
+
+"Write the superblock's delta_q (none) and delta_lf (the test pattern's levels), at its first block."
+function av1e_write_deltas!(e::AV1EncState, r::Int, c::Int, bsize::Int, skip::Bool)
+    d = e.d
+    w = e.w
+    if d.ReadDeltas && !(bsize == AV1_BLOCK_64X64 && skip)
+        av1e_sym!(w, d.cdf.delta_q, 4, 0)
+        for i in 1:(d.seq.NumPlanes > 1 ? 4 : 2)
+            reduced = (av1e_lftest_delta(r >> 4, c >> 4, i) - d.DeltaLF[i]) >> d.delta_lf_res
+            a = abs(reduced)
+            av1e_sym!(w, d.cdf.delta_lf_multi, 4, min(a, 3), i)
+            if a >= 3
+                n = av1_floorlog2(a - 1)
+                av1e_literal!(w, n - 1, 3)
+                av1e_literal!(w, a - (1 << n) - 1, n)
+            end
+            a != 0 && av1e_literal!(w, reduced < 0 ? 1 : 0, 1)
+            d.DeltaLF[i] = clamp(d.DeltaLF[i] + (reduced << d.delta_lf_res), -63, 63)
+        end
+    end
+    d.ReadDeltas = false
+    for y in r:(min(r + av1_bh4(bsize), d.MiRows) - 1), x in c:(min(c + av1_bw4(bsize), d.MiCols) - 1), i in 1:4
+        d.DeltaLFs[i, x+1, y+1] = d.DeltaLF[i]
+    end
+    nothing
+end
+
+"Keep the chosen partitions and blocks under (r, c, bsize), for writing the frame again."
+function av1e_keep_chosen!(e::AV1EncState, r::Int, c::Int, bsize::Int)
+    d = e.d
+    (r >= d.MiRows || c >= d.MiCols) && return nothing
+    half = av1_bw4(bsize) >> 1
+    partition = e.parts[(r, c, bsize)]
+    e.fparts[(r, c, bsize)] = partition
+    sub = Int(AV1_Partition_Subsize[bsize+1, partition+1])
+    if partition == AV1_PARTITION_NONE
+        e.fblocks[(r, c, bsize)] = e.blocks[(r, c, bsize)]
+    elseif partition == AV1_PARTITION_HORZ || partition == AV1_PARTITION_VERT
+        e.fblocks[(r, c, sub)] = e.blocks[(r, c, sub)]
+        k = partition == AV1_PARTITION_HORZ ? (r + half, c, sub) : (r, c + half, sub)
+        e.fblocks[k] = e.blocks[k]
+    else
+        for (rr, cc) in ((r, c), (r, c + half), (r + half, c), (r + half, c + half))
+            av1e_keep_chosen!(e, rr, cc, sub)
         end
     end
     nothing
@@ -1135,6 +2097,12 @@ function av1e_write_partition!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     sub = Int(AV1_Partition_Subsize[bsize+1, partition+1])
     if partition == AV1_PARTITION_NONE
         av1e_write_block!(e, r, c, bsize)
+    elseif partition == AV1_PARTITION_HORZ
+        av1e_write_block!(e, r, c, sub)
+        av1e_write_block!(e, r + half, c, sub)
+    elseif partition == AV1_PARTITION_VERT
+        av1e_write_block!(e, r, c, sub)
+        av1e_write_block!(e, r, c + half, sub)
     else
         av1e_write_partition!(e, r, c, sub)
         av1e_write_partition!(e, r, c + half, sub)
@@ -1157,7 +2125,7 @@ end
 
 "The sequence header OBU's payload."
 function av1e_sequence_header(width::Int, height::Int, profile::Int, mono::Bool, colour::Bool, mc::Int = 6;
-                              still::Bool = true)
+                              still::Bool = true, cdef::Bool = false, bitdepth::Int = 8, restoration::Bool = false)
     w = AV1BitWriter()
     av1e_put!(w, profile, 3)
     level = av1e_level(width, height)
@@ -1193,10 +2161,11 @@ function av1e_sequence_header(width::Int, height::Int, profile::Int, mono::Bool,
         av1e_put!(w, 1, 1)      # seq_choose_integer_mv
     end
     av1e_put!(w, 0, 1)          # enable_superres
-    av1e_put!(w, 0, 1)          # enable_cdef
-    av1e_put!(w, 0, 1)          # enable_restoration
+    av1e_put!(w, cdef ? 1 : 0, 1)   # enable_cdef
+    av1e_put!(w, restoration ? 1 : 0, 1)   # enable_restoration
     # color_config
-    av1e_put!(w, 0, 1)          # high_bitdepth
+    av1e_put!(w, bitdepth > 8 ? 1 : 0, 1)   # high_bitdepth (10 bits; twelve_bit is profile 2's only)
+    profile == 2 && bitdepth > 8 && av1e_put!(w, 0, 1)
     profile != 1 && av1e_put!(w, mono ? 1 : 0, 1)
     if colour
         av1e_put!(w, 1, 1)      # color_description_present_flag
@@ -1209,7 +2178,7 @@ function av1e_sequence_header(width::Int, height::Int, profile::Int, mono::Bool,
     # (with BT.709 primaries, sRGB transfer and the identity matrix, full range 4:4:4 is implied)
     (colour && mc == 0) || av1e_put!(w, 1, 1)          # color_range: full
     if !mono
-        (profile == 0 && mc != 0) && av1e_put!(w, 0, 2)   # chroma_sample_position (4:2:0)
+        (profile == 0 && mc != 0) && av1e_put!(w, 0, 2)   # chroma_sample_position (4:2:0; profile 2's 4:2:2 is implied)
         av1e_put!(w, 0, 1)      # separate_uv_delta_q
     end
     av1e_put!(w, 0, 1)          # film_grain_params_present
@@ -1219,16 +2188,18 @@ end
 
 "The frame header (in a frame OBU), up to the tile group."
 function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::Int, lf::NTuple{4,Int}, numPlanes::Int;
-                            still::Bool = true)
+                            still::Bool = true, cdef = nothing, lftest::Bool = false, screen::Bool = false, lr = nothing)
     if !still
         av1e_put!(w, 0, 1)      # show_existing_frame
         av1e_put!(w, 0, 2)      # frame_type: KEY_FRAME
         av1e_put!(w, 1, 1)      # show_frame
     end
     av1e_put!(w, 0, 1)          # disable_cdf_update
-    av1e_put!(w, 0, 1)          # allow_screen_content_tools
+    av1e_put!(w, screen ? 1 : 0, 1)   # allow_screen_content_tools
+    screen && av1e_put!(w, 0, 1)      # force_integer_mv (SELECT in the sequence header)
     still || av1e_put!(w, 0, 1) # frame_size_override_flag
     av1e_put!(w, 0, 1)          # render_and_frame_size_different
+    screen && av1e_put!(w, 0, 1)      # allow_intrabc
     still || av1e_put!(w, 1, 1) # disable_frame_end_update_cdf
     # tile_info: uniform spacing, the fewest tiles allowed
     av1e_put!(w, 1, 1)
@@ -1255,8 +2226,21 @@ function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::In
         av1e_put!(w, 0, 1)      # DeltaQUAc
     end
     av1e_put!(w, 0, 1)          # using_qmatrix
-    av1e_put!(w, 0, 1)          # segmentation_enabled
-    qindex > 0 && av1e_put!(w, 0, 1)   # delta_q_present
+    if lftest && qindex > 0
+        # segmentation_params: segments 1-3 change the loop filter's levels (AV1E_LFTEST_SEGMENTS)
+        av1e_put!(w, 1, 1)
+        for i in 0:7, j in 0:7
+            v = get(AV1E_LFTEST_SEGMENTS, (i, j), nothing)
+            av1e_put!(w, v === nothing ? 0 : 1, 1)
+            v === nothing || av1e_put!(w, v, 1 + Int(AV1_Segmentation_Feature_Bits[j+1]))
+        end
+        # delta_q_params (present, res 0), delta_lf_params (present, res 1, multi)
+        av1e_put!(w, 1, 1); av1e_put!(w, 0, 2)
+        av1e_put!(w, 1, 1); av1e_put!(w, 1, 2); av1e_put!(w, 1, 1)
+    else
+        av1e_put!(w, 0, 1)      # segmentation_enabled
+        qindex > 0 && av1e_put!(w, 0, 1)   # delta_q_present
+    end
     if qindex == 0
         av1e_put!(w, 0, 1)      # reduced_tx_set (coded lossless: no loop filter and no tx_mode)
         return nothing
@@ -1270,6 +2254,32 @@ function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::In
     end
     av1e_put!(w, 0, 3)          # loop_filter_sharpness
     av1e_put!(w, 0, 1)          # loop_filter_delta_enabled
+    if cdef !== nothing
+        # cdef_params: damping, bits, then each strength (the secondary ones' 4 coded as 3)
+        damping, bits, ys, uvs = cdef
+        av1e_put!(w, damping - 3, 2)
+        av1e_put!(w, bits, 2)
+        for i in 1:(1 << bits)
+            av1e_put!(w, ys[i][1], 4)
+            av1e_put!(w, min(ys[i][2], 3), 2)
+            if numPlanes > 1
+                av1e_put!(w, uvs[i][1], 4)
+                av1e_put!(w, min(uvs[i][2], 3), 2)
+            end
+        end
+    end
+    if lr !== nothing
+        # lr_params (`lr`: each plane's type, and whether the chroma is 4:2:0): the types (0 none, 2 Wiener), then
+        # 64-sample units for all the planes
+        types, is420 = lr
+        for t in types
+            av1e_put!(w, t == AV1_RESTORE_WIENER ? 2 : 0, 2)
+        end
+        if any(!=(AV1_RESTORE_NONE), types)
+            av1e_put!(w, 0, 1)                 # lr_unit_shift
+            (is420 && any(!=(AV1_RESTORE_NONE), types[2:end])) && av1e_put!(w, 0, 1)   # lr_uv_shift
+        end
+    end
     av1e_put!(w, 0, 1)          # tx_mode_select: TX_MODE_LARGEST
     av1e_put!(w, 0, 1)          # reduced_tx_set
     nothing
@@ -1284,25 +2294,39 @@ function av1e_qindex(quality::Integer)
 end
 
 """
-    av1_encode_planes(planes, width, height; quality=80, subsampling=1, colour=true) -> (sequence_header_obu, obus)
+    av1_encode_planes(planes, width, height; quality=80, subsampling=1, bitdepth=8, colour=true, speed=6)
+        -> (sequence_header_obu, obus, profile, state)
 
-Encode 8-bit planes (`[x+1, y+1]`: one plane for monochrome, or Y, U and V, the chroma at `(width+1)÷2` when
-`subsampling` is 1 (4:2:0), full size when 0 (4:4:4)) as an AV1 key frame.
+Encode planes of `bitdepth` (8 or 10) bit samples (`[x+1, y+1]`: one plane for monochrome, or Y, U and V, the chroma
+at `(width+1)÷2` across and down when `subsampling` is 1 (4:2:0), across only when 2 (4:2:2), full size when 0
+(4:4:4)) as an AV1 key frame. `speed` (0-10) trades the search's thoroughness for time.
 """
-function av1_encode_planes(planes::Vector{Matrix{UInt8}}, width::Int, height::Int; quality::Integer = 80,
-                           subsampling::Int = 1, colour::Bool = true, lossless::Bool = false, rd_scale::Float64 = 0.2, deadzone::Float64 = 0.38,
-                           still::Bool = true)
+function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::Int, height::Int; quality::Integer = 80,
+                           subsampling::Int = 1, colour::Bool = true, lossless::Bool = false, rd_scale::Float64 = 0.05, deadzone::Float64 = 0.42,
+                           still::Bool = true, speed::Integer = 6, bitdepth::Integer = 8, lftest::Bool = false)
     mono = length(planes) == 1
-    profile = (!mono && subsampling == 0) ? 1 : 0
+    bitdepth in (8, 10) || throw(ArgumentError("the AV1 encoder writes 8 or 10 bits"))
+    bitdepth = Int(bitdepth)
+    profile = mono ? 0 : subsampling == 0 ? 1 : subsampling == 2 ? 2 : 0
     qindex = lossless ? 0 : av1e_qindex(quality)
-    seqpay = av1e_sequence_header(width, height, profile, mono, colour, (lossless && !mono) ? 0 : 6; still)
-    # the deblocking level: libaom's guess for key frames from the quantizer
+    speed = clamp(Int(speed), 0, 10)
+    usecdef = !lossless && speed <= 9
+    uselr = !lossless && speed <= 7
+    seqpay = av1e_sequence_header(width, height, profile, mono, colour, (lossless && !mono) ? 0 : 6; still, cdef = usecdef,
+                                  bitdepth, restoration = uselr)
+    is420 = !mono && subsampling == 1
+    # the deblocking level: libaom's guess for key frames from the quantizer (in 8-bit terms)
     acq = av1_ac_q(8, qindex)
     lvl = clamp(((acq * 20723 + 1015158 + (1 << 17)) >> 18) - 4, 0, 63)
     lvlc = clamp(lvl ÷ 2, 0, 63)
     hdr = AV1BitWriter()
     np = mono ? 1 : 3
-    av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still)
+    # (with CDEF on, the search's header has one strength of zero, which costs no bits in the blocks)
+    # palettes for screen content
+    screen = speed <= 7 && av1e_is_screen_content(planes[1], width, height)
+    av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still,
+                       cdef = usecdef ? (3, 0, [(0, 0)], [(0, 0)]) : nothing, lftest, screen,
+                       lr = uselr ? (zeros(Int, np), is420) : nothing)
     av1e_byte_align!(hdr)
     # parse the headers with the decoder, for the frame's state
     d = AV1Decoder(data = seqpay)
@@ -1332,38 +2356,54 @@ function av1_encode_planes(planes::Vector{Matrix{UInt8}}, width::Int, height::In
         push!(visw, vw)
         push!(vish, vh)
     end
-    lam = rd_scale * (acq / 8)^2
+    lam = rd_scale * (av1_ac_q(bitdepth, qindex) / 8)^2
     e = AV1EncState(d, AV1SymWriter(), src, visw, vish, lam, sqrt(lam), deadzone, Dict{NTuple{3,Int},Int}(),
                     Dict{NTuple{3,Int},AV1EncBlock}(), [av1e_snap(d) for _ in 1:10], zeros(64, 64), zeros(64, 64),
-                    zeros(64, 64), zeros(Int32, 1024), zeros(Int32, 1024), Vector{Int32}[])
-    tiles = Vector{UInt8}[]
-    for tr in 1:d.TileRows, tc in 1:d.TileCols
-        d.MiRowStart = d.MiRowStarts[tr]
-        d.MiRowEnd = d.MiRowStarts[tr+1]
-        d.MiColStart = d.MiColStarts[tc]
-        d.MiColEnd = d.MiColStarts[tc+1]
-        d.cdf = av1_default_cdfs(d.base_q_idx)
-        e.w = AV1SymWriter()
-        fill!(d.AboveLevelContext, 0)
-        fill!(d.AboveDcContext, 0)
-        for r in d.MiRowStart:16:(d.MiRowEnd - 1)
-            fill!(d.LeftLevelContext, 0)
-            fill!(d.LeftDcContext, 0)
-            for c in d.MiColStart:16:(d.MiColEnd - 1)
-                av1_clear_block_decoded_flags!(d, r, c, 16)
-                ctxsave = (copy(d.AboveLevelContext), copy(d.AboveDcContext), copy(d.LeftLevelContext),
-                           copy(d.LeftDcContext))
-                empty!(e.parts)
-                empty!(e.blocks)
-                e.w.costmode = true
-                av1e_search!(e, r, c, AV1_BLOCK_64X64, 0)
-                e.w.costmode = false
-                copyto!(d.AboveLevelContext, ctxsave[1]); copyto!(d.AboveDcContext, ctxsave[2])
-                copyto!(d.LeftLevelContext, ctxsave[3]); copyto!(d.LeftDcContext, ctxsave[4])
-                av1e_write_partition!(e, r, c, AV1_BLOCK_64X64)
+                    zeros(64, 64), zeros(Int32, 1024), zeros(Int32, 1024), Vector{Int32}[], clamp(Int(speed), 0, 10),
+                    Dict{NTuple{3,Int},Int}(), Dict{NTuple{3,Int},AV1EncBlock}(),
+                    zeros(Int, (d.MiCols + 15) >> 4, (d.MiRows + 15) >> 4), screen, zeros(Int, np), Matrix{Bool}[])
+    # the search, block by block, each superblock written as soon as it's chosen (so the symbol costs follow the
+    # adapting CDFs)
+    tiles = av1e_tiles!(e, true)
+    if usecdef || uselr
+        # CDEF's strengths, chosen on the whole deblocked frame, then the Wiener filters on its output; then the
+        # frame's header and tiles again
+        cdefp = nothing
+        if usecdef
+            cdefp, deb = av1e_cdef_search!(e)
+            d.cdef_damping, d.cdef_bits = cdefp[1], cdefp[2]
+            for i in 1:(1 << cdefp[2])
+                d.cdef_y_pri_strength[i], d.cdef_y_sec_strength[i] = cdefp[3][i]
+                d.cdef_uv_pri_strength[i], d.cdef_uv_sec_strength[i] = cdefp[4][i]
             end
+        else
+            orig = d.CurrFrame
+            d.CurrFrame = [copy(m) for m in orig]
+            (d.loop_filter_level[1] != 0 || d.loop_filter_level[2] != 0) && av1_lf_frame!(d)
+            deb = d.CurrFrame
+            d.CurrFrame = orig
         end
-        push!(tiles, av1e_done(e.w))
+        if uselr
+            if usecdef
+                for r in 0:16:(d.MiRows - 1), c in 0:16:(d.MiCols - 1)
+                    d.cdef_idx[c+1, r+1] == -1 || (d.cdef_idx[c+1, r+1] = e.cdef_fb[(c >> 4)+1, (r >> 4)+1])
+                end
+                orig = d.CurrFrame
+                d.CurrFrame = deb
+                cd = av1_cdef_frame(d)
+                d.CurrFrame = orig
+            else
+                cd = deb
+            end
+            av1e_lr_search!(e, deb, cd)
+        end
+        hdr = AV1BitWriter()
+        av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still, cdef = cdefp, lftest, screen,
+                           lr = uselr ? (e.lr_types, is420) : nothing)
+        av1e_byte_align!(hdr)
+        e.parts = e.fparts
+        e.blocks = e.fblocks
+        tiles = av1e_tiles!(e, false)
     end
     # the frame OBU: header, then the tile group
     payload = copy(hdr.buf)
@@ -1382,4 +2422,165 @@ function av1_encode_planes(planes::Vector{Matrix{UInt8}}, width::Int, height::In
     end
     seq = av1e_obu(AV1_OBU_SEQUENCE_HEADER, seqpay)
     (seq, vcat(seq, av1e_obu(AV1_OBU_FRAME, payload)), profile, e)
+end
+
+"Code the frame's tiles: with `search`, choosing every superblock's partitions and modes first; else writing the chosen."
+function av1e_tiles!(e::AV1EncState, search::Bool)
+    d = e.d
+    tiles = Vector{UInt8}[]
+    for tr in 1:d.TileRows, tc in 1:d.TileCols
+        d.MiRowStart = d.MiRowStarts[tr]
+        d.MiRowEnd = d.MiRowStarts[tr+1]
+        d.MiColStart = d.MiColStarts[tc]
+        d.MiColEnd = d.MiColStarts[tc+1]
+        d.cdf = av1_default_cdfs(d.base_q_idx)
+        e.w = AV1SymWriter()
+        fill!(d.AboveLevelContext, 0)
+        fill!(d.AboveDcContext, 0)
+        fill!(d.DeltaLF, 0)
+        for plane in 1:d.seq.NumPlanes, pass in 1:2, i in 1:3
+            d.RefLrWiener[i, pass, plane] = AV1_Wiener_Taps_Mid[i]
+        end
+        for r in d.MiRowStart:16:(d.MiRowEnd - 1)
+            fill!(d.LeftLevelContext, 0)
+            fill!(d.LeftDcContext, 0)
+            for c in d.MiColStart:16:(d.MiColEnd - 1)
+                av1_clear_cdef!(d, r, c)
+                d.ReadDeltas = d.delta_q_present
+                search || av1e_write_lr!(e, r, c)
+                if search
+                    av1_clear_block_decoded_flags!(d, r, c, 16)
+                    ctxsave = (copy(d.AboveLevelContext), copy(d.AboveDcContext), copy(d.LeftLevelContext),
+                               copy(d.LeftDcContext))
+                    empty!(e.parts)
+                    empty!(e.blocks)
+                    e.w.costmode = true
+                    av1e_search!(e, r, c, AV1_BLOCK_64X64, 0)
+                    e.w.costmode = false
+                    copyto!(d.AboveLevelContext, ctxsave[1]); copyto!(d.AboveDcContext, ctxsave[2])
+                    copyto!(d.LeftLevelContext, ctxsave[3]); copyto!(d.LeftDcContext, ctxsave[4])
+                    av1e_keep_chosen!(e, r, c, AV1_BLOCK_64X64)
+                end
+                av1e_write_partition!(e, r, c, AV1_BLOCK_64X64)
+            end
+        end
+        push!(tiles, av1e_done(e.w))
+    end
+    tiles
+end
+
+# (pri, sec) CDEF strengths to try, luma and chroma, by speed
+const AV1E_CDEF_Y = ((0, 0), (2, 0), (4, 0), (6, 0), (8, 0), (2, 1), (4, 1), (6, 1), (8, 1), (10, 1), (4, 2), (8, 2),
+                     (12, 2), (1, 0), (3, 1), (15, 4))
+const AV1E_CDEF_UV = ((0, 0), (2, 0), (4, 0), (2, 1), (4, 1), (8, 1), (1, 0), (6, 2))
+
+"""
+Choose CDEF's strengths: each 64×64's error with each candidate (on the deblocked frame), then up to 8 (luma, chroma)
+pairs chosen greedily, and how many to signal, by rate and distortion. Returns (damping, bits, luma, chroma) and sets
+e.cdef_fb.
+"""
+function av1e_cdef_search!(e::AV1EncState)
+    d = e.d
+    s = d.seq
+    np = s.NumPlanes
+    sp = e.speed
+    ny = sp <= 4 ? 16 : sp <= 6 ? 10 : 6
+    nuv = np == 1 ? 1 : sp <= 4 ? 8 : sp <= 6 ? 5 : 3
+    YC = AV1E_CDEF_Y[1:ny]
+    UC = AV1E_CDEF_UV[1:nuv]
+    damping = min(6, 3 + (d.base_q_idx >> 6))
+    cs = s.BitDepth - 8
+    # the deblocked frame
+    orig = d.CurrFrame
+    d.CurrFrame = [copy(m) for m in orig]
+    (d.loop_filter_level[1] != 0 || d.loop_filter_level[2] != 0) && av1_lf_frame!(d)
+    deb = d.CurrFrame
+    d.CurrFrame = orig
+    tmp = [copy(m) for m in deb]
+    fbw = (d.MiCols + 15) >> 4
+    fbh = (d.MiRows + 15) >> 4
+    errY = zeros(fbw * fbh, ny)
+    errUV = zeros(fbw * fbh, nuv)
+    coded = falses(fbw * fbh)
+    cost = zeros(Int, 8)
+    partial = zeros(Int, 15, 8)
+    sk = d.Skips
+    for r in 0:2:(d.MiRows - 1), c in 0:2:(d.MiCols - 1)
+        fb = (r >> 4) * fbw + (c >> 4) + 1
+        (sk[c+1, r+1] && (r + 1 >= d.MiRows || sk[c+1, r+2]) && (c + 1 >= d.MiCols || sk[c+2, r+1]) &&
+         (r + 1 >= d.MiRows || c + 1 >= d.MiCols || sk[c+2, r+2])) && continue
+        coded[fb] = true
+        # (the faster speeds measure every other 8×8, a checkerboard)
+        (sp >= 6 && isodd((r >> 1) + (c >> 1))) && continue
+        yDir, var = av1_cdef_direction(deb[1], r, c, s.BitDepth, cost, partial)
+        for (k, (pri, sec)) in enumerate(YC)
+            priStr = var != 0 ? ((pri << cs) * (4 + ((var >> 6) != 0 ? min(av1_floorlog2(var >> 6), 12) : 0)) + 8) >> 4 : 0
+            dir = pri == 0 ? 0 : yDir
+            av1_cdef_filter!(d, deb[1], tmp[1], 0, r, c, priStr, sec << cs, damping + cs, dir, cs)
+            errY[fb, k] += av1e_block_sse(e, (priStr == 0 && sec == 0) ? deb[1] : tmp[1], 0, r, c)
+        end
+        np == 1 && continue
+        for (k, (pri, sec)) in enumerate(UC)
+            dir = pri == 0 ? 0 : Int(AV1_Cdef_Uv_Dir[yDir+1, s.subsampling_y+1, s.subsampling_x+1])
+            for p in 1:2
+                av1_cdef_filter!(d, deb[p+1], tmp[p+1], p, r, c, pri << cs, sec << cs, damping + cs - 1, dir, cs)
+                errUV[fb, k] += av1e_block_sse(e, (pri == 0 && sec == 0) ? deb[p+1] : tmp[p+1], p, r, c)
+            end
+        end
+    end
+    fbs = findall(coded)
+    # greedy: the pair that lowers the total error most, until 8
+    chosen = Tuple{Int,Int}[]
+    bestErr = fill(Inf, length(fbs))
+    totals = Float64[]
+    for _ in 1:8
+        bestPair = (0, 0); bestTotal = Inf
+        for a in 1:ny, b in 1:nuv
+            (a, b) in chosen && continue
+            t = 0.0
+            @inbounds for (i, fb) in enumerate(fbs)
+                t += min(bestErr[i], errY[fb, a] + errUV[fb, b])
+            end
+            t < bestTotal && (bestTotal = t; bestPair = (a, b))
+        end
+        bestPair == (0, 0) && break
+        push!(chosen, bestPair)
+        for (i, fb) in enumerate(fbs)
+            bestErr[i] = min(bestErr[i], errY[fb, bestPair[1]] + errUV[fb, bestPair[2]])
+        end
+        push!(totals, bestTotal)
+    end
+    # how many to signal: 1, 2, 4 or 8, each index costing its bits per 64×64 (and the header's strengths)
+    bits = 0
+    bestJ = Inf
+    for nb in 0:3
+        (1 << nb) <= length(chosen) || break
+        J = totals[1 << nb] + e.lambda * (nb * length(fbs) + (1 << nb) * (np > 1 ? 12 : 6))
+        J < bestJ && (bestJ = J; bits = nb)
+    end
+    set = chosen[1:(1 << bits)]
+    fill!(e.cdef_fb, 0)
+    for fb in fbs
+        k = argmin([errY[fb, a] + errUV[fb, b] for (a, b) in set]) - 1
+        e.cdef_fb[((fb - 1) % fbw)+1, ((fb - 1) ÷ fbw)+1] = k
+    end
+    ((damping, bits, [YC[a] for (a, _) in set], [UC[b] for (_, b) in set]), deb)
+end
+
+"The squared error against the source of the 8×8 luma (or its chroma) block at mode-info (r, c) in F."
+function av1e_block_sse(e::AV1EncState, F::Matrix{UInt16}, plane::Int, r::Int, c::Int)
+    s = e.d.seq
+    subX = plane > 0 ? s.subsampling_x : 0
+    subY = plane > 0 ? s.subsampling_y : 0
+    x0 = (c * 4) >> subX
+    y0 = (r * 4) >> subY
+    S = e.src[plane+1]
+    vw = e.visw[plane+1]
+    vh = e.vish[plane+1]
+    se = 0.0
+    @inbounds for y in y0:(min(y0 + (8 >> subY), vh) - 1), x in x0:(min(x0 + (8 >> subX), vw) - 1)
+        t = Float64(S[x+1, y+1]) - Float64(F[x+1, y+1])
+        se += t * t
+    end
+    se
 end

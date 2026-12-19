@@ -318,6 +318,37 @@ function av1_cdef_filter!(d::AV1Decoder, src::Matrix{UInt16}, dst::Matrix{UInt16
     D = AV1_Cdef_Directions
     dir2 = (dir + 2) & 7
     dir6 = (dir + 6) & 7
+    # (the taps' offsets reach 2 samples: away from the frame's edges, no checks)
+    if x0 >= 2 && y0 >= 2 && x0 + w + 2 <= W && y0 + h + 2 <= H
+        @inbounds begin
+            pt0 = Int(AV1_Cdef_Pri_Taps[1, ti]); pt1 = Int(AV1_Cdef_Pri_Taps[2, ti])
+            st0 = Int(AV1_Cdef_Sec_Taps[1, ti]); st1 = Int(AV1_Cdef_Sec_Taps[2, ti])
+            py0 = Int(D[1, 1, dir+1]); px0 = Int(D[2, 1, dir+1]); py1 = Int(D[1, 2, dir+1]); px1 = Int(D[2, 2, dir+1])
+            ay0 = Int(D[1, 1, dir2+1]); ax0 = Int(D[2, 1, dir2+1]); ay1 = Int(D[1, 2, dir2+1]); ax1 = Int(D[2, 2, dir2+1])
+            by0 = Int(D[1, 1, dir6+1]); bx0 = Int(D[2, 1, dir6+1]); by1 = Int(D[1, 2, dir6+1]); bx1 = Int(D[2, 2, dir6+1])
+        end
+        @inbounds for i in 0:(h - 1), j in 0:(w - 1)
+            yc = y0 + i + 1
+            xc = x0 + j + 1
+            x = Int(src[xc, yc])
+            p1 = Int(src[xc+px0, yc+py0]); p2 = Int(src[xc-px0, yc-py0])
+            p3 = Int(src[xc+px1, yc+py1]); p4 = Int(src[xc-px1, yc-py1])
+            s1 = Int(src[xc+ax0, yc+ay0]); s2 = Int(src[xc-ax0, yc-ay0])
+            s3 = Int(src[xc+bx0, yc+by0]); s4 = Int(src[xc-bx0, yc-by0])
+            s5 = Int(src[xc+ax1, yc+ay1]); s6 = Int(src[xc-ax1, yc-ay1])
+            s7 = Int(src[xc+bx1, yc+by1]); s8 = Int(src[xc-bx1, yc-by1])
+            sum = pt0 * (av1_cdef_constrain(p1 - x, priStr, priAdj) + av1_cdef_constrain(p2 - x, priStr, priAdj)) +
+                  pt1 * (av1_cdef_constrain(p3 - x, priStr, priAdj) + av1_cdef_constrain(p4 - x, priStr, priAdj)) +
+                  st0 * (av1_cdef_constrain(s1 - x, secStr, secAdj) + av1_cdef_constrain(s2 - x, secStr, secAdj) +
+                         av1_cdef_constrain(s3 - x, secStr, secAdj) + av1_cdef_constrain(s4 - x, secStr, secAdj)) +
+                  st1 * (av1_cdef_constrain(s5 - x, secStr, secAdj) + av1_cdef_constrain(s6 - x, secStr, secAdj) +
+                         av1_cdef_constrain(s7 - x, secStr, secAdj) + av1_cdef_constrain(s8 - x, secStr, secAdj))
+            mx = max(x, p1, p2, p3, p4, s1, s2, s3, s4, s5, s6, s7, s8)
+            mn = min(x, p1, p2, p3, p4, s1, s2, s3, s4, s5, s6, s7, s8)
+            dst[xc, yc] = clamp(x + ((8 + sum - (sum < 0)) >> 4), mn, mx)
+        end
+        return nothing
+    end
     @inbounds for i in 0:(h - 1), j in 0:(w - 1)
         x = Int(src[x0+j+1, y0+i+1])
         sum = 0
