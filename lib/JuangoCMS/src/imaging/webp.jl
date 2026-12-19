@@ -799,16 +799,18 @@ function vp8le_encode(px::Vector{UInt32}, W::Int, H::Int; header::Bool = true, a
 end
 
 """
-    save_as_webp(img; quality=80, lossless=false, alpha_quality=100) -> Vector{UInt8}
+    save_as_webp(img; quality=80, lossless=false, alpha_quality=100, exact=false) -> Vector{UInt8}
 
 Encode as WebP: lossy (VP8, with `quality` from 0 to 100, and an ALPH chunk for transparency, lossless unless
 `alpha_quality` is under 100; vp8_encode.jl), or lossless (VP8L) with `lossless = true`, as Willow's `save_as_webp`.
+Unless `exact`, the colour of a fully transparent pixel isn't kept (libwebp's and Pillow's default): lossless, it's
+made transparent black; lossy, see vp8_rgb_to_yuv420.
 """
-save_as_webp(r::Raster; quality::Integer = 80, lossless::Bool = false, alpha_quality::Integer = 100) =
-    lossless ? save_as_webp_lossless(r) : save_as_webp_lossy(r; quality, alpha_quality)
+save_as_webp(r::Raster; quality::Integer = 80, lossless::Bool = false, alpha_quality::Integer = 100, exact::Bool = false) =
+    lossless ? save_as_webp_lossless(r; exact) : save_as_webp_lossy(r; quality, alpha_quality, exact)
 
-"A lossless WebP (VP8L) of the image."
-function save_as_webp_lossless(r::Raster)
+"A lossless WebP (VP8L) of the image; unless `exact`, its fully transparent pixels made transparent black (libwebp's default)."
+function save_as_webp_lossless(r::Raster; exact::Bool = false)
     (r.width <= 16384 && r.height <= 16384) || throw(ArgumentError("WebP images are at most 16384×16384"))
     rgba = convert_channels(r, 4)
     W, H = r.width, r.height
@@ -818,7 +820,7 @@ function save_as_webp_lossless(r::Raster)
     @inbounds for i in 0:(W * H - 1)
         a = d[4i+4]
         a != 0xff && (alpha_used = true)
-        px[i+1] = (UInt32(a) << 24) | (UInt32(d[4i+1]) << 16) | (UInt32(d[4i+2]) << 8) | UInt32(d[4i+3])
+        px[i+1] = (a == 0 && !exact) ? 0x00000000 : (UInt32(a) << 24) | (UInt32(d[4i+1]) << 16) | (UInt32(d[4i+2]) << 8) | UInt32(d[4i+3])
     end
     data = vp8le_encode(px, W, H; alpha = alpha_used)
     io = IOBuffer()

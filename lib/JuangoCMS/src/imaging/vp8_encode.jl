@@ -325,16 +325,16 @@ end
 # --- the encoder ----------------------------------------------------------------------------------------------------
 
 """
-    save_as_webp_lossy(img; quality=80, alpha_quality=100) -> Vector{UInt8}
+    save_as_webp_lossy(img; quality=80, alpha_quality=100, exact=false) -> Vector{UInt8}
 
 A lossy WebP: VP8 for the colours, and for an image with transparency an ALPH chunk in an extended file: lossless,
-or with `alpha_quality` under 100 its levels reduced first (libwebp's and Pillow's `alpha_quality`).
+or with `alpha_quality` under 100 its levels reduced first (libwebp's and Pillow's `alpha_quality`). Unless `exact`,
+the colour under fully transparent pixels isn't kept (libwebp's and Pillow's default: see vp8_rgb_to_yuv420).
 """
-function save_as_webp_lossy(r::Raster; quality::Real = 80, alpha_quality::Integer = 100)
+function save_as_webp_lossy(r::Raster; quality::Real = 80, alpha_quality::Integer = 100, exact::Bool = false)
     (r.width <= 16383 && r.height <= 16383) || throw(ArgumentError("lossy WebP images are at most 16383×16383"))
     alpha = has_alpha(r) && any(i -> r.data[i] != 0xff, r.channels:r.channels:length(r.data))
-    rgb = convert_channels(r, 3)
-    vp8 = encode_vp8(rgb, quality)
+    vp8 = encode_vp8(convert_channels(r, alpha ? 4 : 3), quality; exact)
     io = IOBuffer()
     chunk(tag, data) = (write(io, tag, htol(UInt32(length(data))), data); isodd(length(data)) && write(io, 0x00))
     if alpha
@@ -484,30 +484,119 @@ function vp8x_payload(w::Integer, h::Integer; alpha::Bool = false, animation::Bo
           w1 & 0xff, (w1 >> 8) & 0xff, (w1 >> 16) & 0xff, h1 & 0xff, (h1 >> 8) & 0xff, (h1 >> 16) & 0xff]
 end
 
-"Pixel `(x, y)` of a plane with the given stride, the edge repeated past the picture."
-@inline plane_at(p::Vector{UInt8}, st::Int, w::Int, h::Int, x::Int, y::Int) = p[min(y, h - 1) * st + min(x, w - 1) + 1]
+# libwebp's chroma averaging in gamma-compressed light (gamma 0.8, 12-bit linear values), so a subsampled edge between
+# dark and light keeps its brightness
+const VP8_GAMMA_TO_LINEAR = [floor(Int, (v / 255)^0.8 * 4095 + 0.5) for v in 0:255]
+const VP8_LINEAR_TO_GAMMA = [floor(Int, 255 * (v * 128 / 4095)^(1 / 0.8) + 0.5) for v in 0:32]
+# (a sum of four linear values back to four times the gamma value, interpolated as libwebp's LinearToGamma)
+@inline function vp8_linear_to_gamma(v::Int)
+    pos = v >> 9; x = v & 511
+    (VP8_LINEAR_TO_GAMMA[pos+2] * x + VP8_LINEAR_TO_GAMMA[pos+1] * (512 - x) + 64) >> 7
+end
 
-"RGB to YUV 4:2:0 (libwebp's VP8RGBToY/U/V), the planes filled out to whole macroblocks."
-function vp8_rgb_to_yuv420(img::Raster, mb_w::Int, mb_h::Int)
+"""
+RGB(A) to YUV 4:2:0 as libwebp's WebPPictureARGBToYUVA: each 2×2 block's chroma from its colours averaged in gamma-
+compressed light, weighted by their alpha where it's partly transparent; then, unless `exact`, the colour under fully
+transparent pixels made cheap as libwebp's WebPCleanupTransparentArea (its default, and Pillow's): an 8×8 block that's
+wholly transparent flattened to one colour (the first of a run of them), the transparent pixels of a partly
+transparent block given the mean luma of the rest. The planes are filled out to whole macroblocks by repeating their
+last row and column.
+"""
+function vp8_rgb_to_yuv420(img::Raster, mb_w::Int, mb_h::Int; exact::Bool = true)
     W, H = img.width, img.height
+    nc = img.channels
     ys = 16mb_w; cs = 8mb_w
     d = img.data
     Ysrc = Vector{UInt8}(undef, ys * 16mb_h); Usrc = Vector{UInt8}(undef, cs * 8mb_h); Vsrc = similar(Usrc)
-    px(x, y) = (o = 3 * (min(y, H - 1) * W + min(x, W - 1)); (Int(d[o+1]), Int(d[o+2]), Int(d[o+3])))
-    for y in 0:(16mb_h - 1), x in 0:(ys - 1)
-        rr, gg, bb = px(x, y)
-        Ysrc[y * ys + x + 1] = UInt8((16839rr + 33059gg + 6420bb + (1 << 15) + (16 << 16)) >> 16)
+    @inbounds for y in 0:(H - 1), x in 0:(W - 1)
+        o = nc * (y * W + x)
+        Ysrc[y * ys + x + 1] = UInt8((16839Int(d[o+1]) + 33059Int(d[o+2]) + 6420Int(d[o+3]) + (1 << 15) + (16 << 16)) >> 16)
     end
-    for y in 0:(8mb_h - 1), x in 0:(cs - 1)
-        R = 0; G = 0; B = 0
+    g2l = VP8_GAMMA_TO_LINEAR
+    cw = cld(W, 2); ch = cld(H, 2)
+    @inbounds for y in 0:(ch - 1), x in 0:(cw - 1)
+        R = 0; G = 0; B = 0; A = 0; RA = 0; GA = 0; BA = 0
         for (dx, dy) in ((0, 0), (1, 0), (0, 1), (1, 1))
-            rr, gg, bb = px(2x + dx, 2y + dy)
-            R += rr; G += gg; B += bb
+            o = nc * (min(2y + dy, H - 1) * W + min(2x + dx, W - 1))
+            lr = g2l[d[o+1]+1]; lg = g2l[d[o+2]+1]; lb = g2l[d[o+3]+1]
+            R += lr; G += lg; B += lb
+            if nc == 4
+                a = Int(d[o+4])
+                A += a; RA += a * lr; GA += a * lg; BA += a * lb
+            end
         end
-        Usrc[y * cs + x + 1] = UInt8(clamp((-9719R - 19081G + 28800B + (1 << 17) + (128 << 18)) >> 18, 0, 255))
-        Vsrc[y * cs + x + 1] = UInt8(clamp((28800R - 24116G - 4684B + (1 << 17) + (128 << 18)) >> 18, 0, 255))
+        if nc == 4 && A != 0 && A != 4 * 255
+            inv = (1 << 19) ÷ A                            # (libwebp's kInvAlpha)
+            R = (RA * inv) >> 17; G = (GA * inv) >> 17; B = (BA * inv) >> 17
+        end
+        r = vp8_linear_to_gamma(R); g = vp8_linear_to_gamma(G); b = vp8_linear_to_gamma(B)
+        Usrc[y * cs + x + 1] = UInt8(clamp((-9719r - 19081g + 28800b + (1 << 17) + (128 << 18)) >> 18, 0, 255))
+        Vsrc[y * cs + x + 1] = UInt8(clamp((28800r - 24116g - 4684b + (1 << 17) + (128 << 18)) >> 18, 0, 255))
+    end
+    (nc == 4 && !exact) && vp8_cleanup_transparent!(Ysrc, Usrc, Vsrc, ys, cs, d, W, H)
+    @inbounds for y in 0:(16mb_h - 1), x in 0:(ys - 1)        # (filled out past the picture)
+        (y < H && x < W) && continue
+        Ysrc[y * ys + x + 1] = Ysrc[min(y, H - 1) * ys + min(x, W - 1) + 1]
+    end
+    @inbounds for y in 0:(8mb_h - 1), x in 0:(cs - 1)
+        (y < ch && x < cw) && continue
+        i = min(y, ch - 1) * cs + min(x, cw - 1) + 1
+        Usrc[y * cs + x + 1] = Usrc[i]; Vsrc[y * cs + x + 1] = Vsrc[i]
     end
     Ysrc, Usrc, Vsrc
+end
+
+# libwebp's SmoothenBlock: the luma of the block's transparent pixels set to the mean of the others'; whether the
+# whole block is transparent
+function vp8_smoothen_block!(Y::Vector{UInt8}, ys::Int, d::Vector{UInt8}, W::Int, x0::Int, y0::Int, w::Int, h::Int)
+    s = 0; n = 0
+    @inbounds for y in y0:(y0 + h - 1), x in x0:(x0 + w - 1)
+        d[4(y * W + x)+4] != 0 && (n += 1; s += Y[y * ys + x + 1])
+    end
+    if 0 < n < w * h
+        avg = UInt8(s ÷ n)
+        @inbounds for y in y0:(y0 + h - 1), x in x0:(x0 + w - 1)
+            d[4(y * W + x)+4] == 0 && (Y[y * ys + x + 1] = avg)
+        end
+    end
+    n == 0
+end
+
+"libwebp's WebPCleanupTransparentArea on the YUV planes (see vp8_rgb_to_yuv420), with the RGBA data's alpha."
+function vp8_cleanup_transparent!(Y::Vector{UInt8}, U::Vector{UInt8}, V::Vector{UInt8}, ys::Int, cs::Int, d::Vector{UInt8},
+                                  W::Int, H::Int)
+    y = 0
+    while y + 8 <= H
+        reset = true; vy = 0x00; vu = 0x00; vv = 0x00
+        x = 0
+        while x + 8 <= W
+            if vp8_smoothen_block!(Y, ys, d, W, x, y, 8, 8)
+                if reset
+                    vy = Y[y * ys + x + 1]; vu = U[(y >> 1) * cs + (x >> 1) + 1]; vv = V[(y >> 1) * cs + (x >> 1) + 1]
+                    reset = false
+                end
+                @inbounds for j in 0:7, i in 0:7
+                    Y[(y + j) * ys + x + i + 1] = vy
+                end
+                @inbounds for j in 0:3, i in 0:3
+                    U[((y >> 1) + j) * cs + (x >> 1) + i + 1] = vu; V[((y >> 1) + j) * cs + (x >> 1) + i + 1] = vv
+                end
+            else
+                reset = true
+            end
+            x += 8
+        end
+        x < W && vp8_smoothen_block!(Y, ys, d, W, x, y, W - x, 8)
+        y += 8
+    end
+    if y < H
+        x = 0
+        while x + 8 <= W
+            vp8_smoothen_block!(Y, ys, d, W, x, y, 8, H - y)
+            x += 8
+        end
+        x < W && vp8_smoothen_block!(Y, ys, d, W, x, y, W - x, H - y)
+    end
 end
 
 """
@@ -590,19 +679,22 @@ function vp8_quant_block!(lv::AbstractVector{Int}, dq::Vector{Int}, c::Vector{In
 end
 
 """
-    encode_vp8(img, quality; sns = 25, lambda = 0.01) -> Vector{UInt8}
+    encode_vp8(img, quality; sns = 25, lambda = 0.01, exact = false, loop_filter = true) -> Vector{UInt8}
 
-A VP8 key frame of an RGB raster (see the top of this file); `sns`, the spatial noise shaping's strength (0-100, 0: one
-segment), as libwebp's `-sns`; `lambda`, the rate-distortion trade-off: λ = lambda × the AC quantizer², the squared error
+A VP8 key frame of an RGB raster, or of an RGBA one's colours (its alpha weighting the chroma, and unless `exact` the
+colour under transparent pixels made cheap: vp8_rgb_to_yuv420); see the top of this file. `sns`, the spatial noise
+shaping's strength (0-100, 0: one segment), as libwebp's `-sns`; `loop_filter = false` leaves the loop filter off (as
+libwebp's animation encoder does for a frame blended over the one before); `lambda`, the rate-distortion trade-off: λ = lambda × the AC quantizer², the squared error
 a bit is worth (0: no rate-distortion choices, the least error). The defaults were tuned against libwebp (cwebp's
 defaults, through ImageMagick) on photographs and screenshots: at the same quality, files about 8% smaller with PSNR
 about 0.3 dB lower, about 4% smaller than libwebp's at the same PSNR (#440).
 """
-function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0.01)
+function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0.01, exact::Bool = false, loop_filter::Bool = true)
     W, H = img.width, img.height
     mb_w = cld(W, 16); mb_h = cld(H, 16)
     ys = 16mb_w; cs = 8mb_w
-    Ysrc, Usrc, Vsrc = vp8_rgb_to_yuv420(img, mb_w, mb_h)
+    img.channels in (3, 4) || (img = convert_channels(img, 3))
+    Ysrc, Usrc, Vsrc = vp8_rgb_to_yuv420(img, mb_w, mb_h; exact)
     nmb = mb_w * mb_h
     seg, segq = vp8_segments(Ysrc, ys, mb_w, mb_h, quality, sns)
     nseg = length(segq)
@@ -809,7 +901,7 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
     # picture closest to the source (#444, a cheap form of libwebp's filter-strength search)
     base_lf = [filter_level(q) for q in segq]
     seg_lf = base_lf; best_sse = typemax(Int)
-    for scale in (1.0, 0.0, 0.5, 0.75, 1.25, 1.5, 2.0)
+    for scale in (loop_filter ? (1.0, 0.0, 0.5, 0.75, 1.25, 1.5, 2.0) : (0.0,))
         lv = [clamp(round(Int, scale * b), 0, 63) for b in base_lf]
         e = vp8_filter_sse(RY, RU, RV, Ysrc, Usrc, Vsrc, lv, seg, i4, skips, mb_w, mb_h, W, H)
         e < best_sse && (best_sse = e; seg_lf = lv)
