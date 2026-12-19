@@ -1,0 +1,17 @@
+# the planes dav1d (through libavif) decodes from each file: name, "width height depth format(1 444, 2 422, 3 420,
+# 4 400) alpha", then the SHA-1 of the Y, U, V (and alpha) planes, 16-bit little-endian samples above 8 bits
+aom_420 96 72 8 3 0 58a5dab093f67f660d7687ee5d44911eaa942f23
+aom_444_10 96 72 10 1 0 c5a0505f117c30b9d4b4de72b6e3b085361c415d
+aom_444_12_odd 37 29 12 1 0 d441bf8420b1aca409f5615e572e33f9ea27cd08
+aom_alpha 45 30 8 3 1 5b0734d1f75a6c633787f3738ffa2c719af94ad9
+aom_grid 128 128 8 3 0 9412699a40c24c9bfe34f397dbc7a5d78afadc22
+aom_irot 96 72 8 3 0 7cbf76559bbdff99a2716b02b20f6b6c82b3ae1f
+aom_mono 96 72 8 4 0 4b0f1d6686c473ad2600ce8d0804ae90a9ffa59e
+aom_qm_dq 96 72 8 3 0 f461d9280b9da0202e22685c2247bc8baef052f9
+aom_screen 160 64 8 1 0 40425f92fb160a85b7a2c7c1724c072862ae98f8
+rav1e_420 96 72 8 3 0 46e69afe0c122c2948ac438dd978d5c77e5fcaef
+rav1e_422_10 96 72 10 2 0 0c0b406429ad839a9d15d94bef50f34f06db5f34
+svt_420_10 96 72 10 3 0 ca84c8141d44ef09d781ada66f38dfa2c0eb01db
+svt_superres 128 128 8 3 0 1481653bf27b56ce6fb2c568f2275d1015d17bdf
+aom_intrabc 320 160 8 3 0 d3ac75784b86911fa359375e3db70d5085f4f17d
+aom_deltaq_444_10 600 450 10 1 0 85bebc9886d883007ff9b6f7a7c09e2f71a7cbe3

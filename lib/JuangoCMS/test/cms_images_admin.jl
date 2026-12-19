@@ -1,8 +1,7 @@
 # The image library's admin (src/admin/images.jl), with Wagtail's own tests ported: wagtail/images/tests/
 # test_admin_views.py (the listing, adding, editing and deleting images, the chooser and its upload, the multiple
 # uploader, the URL generator and its preview, and what limited permissions allow). Wagtail's test classes are the
-# testsets, their test methods comments. Left out, each noted where it would be: bulk actions (in cms_bulk_actions.jl), external storages, AVIF/HEIC/WebP uploads (Juango's default formats are GIF, JPG, JPEG
-# and PNG: the expected "Supported formats" and `accept` values are Juango's), custom image models, the UploadedFile
+# testsets, their test methods comments. Left out, each noted where it would be: bulk actions (in cms_bulk_actions.jl), external storages, HEIC uploads, custom image models, the UploadedFile
 # flow of the multiple uploader, exact query counts, breadcrumbs, draftail.js and the escapejs render_to_string tests.
 # julia --project=test lib/JuangoCMS/test/cms_images_admin.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -468,7 +467,7 @@ end
 # --- TestImageAddView ------------------------------------------------------------------------------------------------
 
 ia_add(c, data) = post(c, ia_url("images_add"), data)
-const IA_BAD_FORMAT = "Not a supported image format. Supported formats: GIF, JPG, JPEG, PNG, WEBP."   # (Wagtail's has AVIF too: Juango can't decode it)
+const IA_BAD_FORMAT = "Not a supported image format. Supported formats: AVIF, GIF, JPG, JPEG, PNG, WEBP."
 
 @testset "wagtail test_admin_views: TestImageAddView" begin
     ia_block() do
@@ -814,9 +813,9 @@ ia_chooser(c, params = Dict{String,Any}()) = get(c, ia_url("image_chooser"); dat
         @test r.status == 200
         j = ia_json(r)
         @test j["step"] == "choose" && "cms/admin/images/chooser/chooser.html" in r.templates
-        # (draftail.js isn't ported; the upload's accept attribute is Juango's formats': no image/avif)
+        # (draftail.js isn't ported) upload file field should have an explicit 'accept' case for image/avif
         soup = ia_soup(j["html"])
-        @test ia_attr(ia_select_one(soup, "input[type=\"file\"]"), "accept") == "image/*"
+        @test ia_attr(ia_select_one(soup, "input[type=\"file\"]"), "accept") == "image/*, image/avif"
         form = ia_select_one(soup, "form[data-chooser-modal-creation-form]")
         @test form !== nothing
         title_input = ia_select_one(form, "input[type=\"text\"][name=\"image-chooser-upload-title\"]")
@@ -1155,10 +1154,11 @@ const IA_MULTI_EDIT_FORM = "cms/admin/images/multiple/edit_form.html"   # (Wagta
     ia_block() do
         c, user = ia_login()
         image = ia_image(; title = "Test image")
-        # test_add (its accept attribute is Juango's formats': no image/avif; draftail.js and the breadcrumbs aren't ported)
+        # test_add (draftail.js and the breadcrumbs aren't ported): the multiple upload field has an explicit 'accept'
+        # case for image/avif
         r = get(c, ia_url("images_add_multiple"))
         @test r.status == 200 && "cms/admin/images/multiple/add.html" in r.templates
-        @test ia_attr(ia_select_one(ia_soup(r), "input[type='file'][multiple]"), "accept") == "image/*"
+        @test ia_attr(ia_select_one(ia_soup(r), "input[type='file'][multiple]"), "accept") == "image/*, image/avif"
         # test_multiple_upload_field_accepts_heic
         override_settings(; WAGTAILIMAGES_EXTENSIONS = ["gif", "jpg", "jpeg", "png", "webp", "avif", "heic"]) do
             r = get(c, ia_url("images_add_multiple"))

@@ -3,7 +3,8 @@
 
 Image decoding, encoding and processing in pure Julia, the part of Willow and Pillow that Wagtail's
 image library uses: PNG, GIF (with its animation) and JPEG (baseline and progressive) in and out, WebP (lossy,
-lossless and animated) in and out, BMP and baseline TIFF in, Lanczos resizing, cropping, compositing onto a background colour and EXIF
+lossless and animated) in and out, AVIF in (an AV1 intra decoder: 8 to 12 bits, every chroma format, alpha, grids,
+rotation and mirroring) and out (an intra-only AV1 encoder, lossy or lossless), BMP and baseline TIFF in, Lanczos resizing, cropping, compositing onto a background colour and EXIF
 auto-orientation.
 
     img = Imaging.open_image(read("photo.jpg"))
@@ -19,9 +20,9 @@ const CodecZlib = Juango.CodecZlib
 export Raster, open_image, get_size, get_frame_count, has_alpha, has_animation, image_format,
     crop, resize, auto_orient, set_background_color_rgb, save_as_png, save_as_jpeg, save_as_gif,
     save_as_webp, save_as, UnsupportedImageFormat, ImageDecodeError, decode_gif_frames, save_as_gif_animated, image_dimensions,
-    decode_webp_frames, save_as_webp_animated
+    decode_webp_frames, save_as_webp_animated, save_as_avif
 
-"An image whose format Juango's imaging can't read or write (AVIF, HEIC, ICO and the rest)."
+"An image whose format Juango's imaging can't read or write (HEIC, ICO and the rest)."
 struct UnsupportedImageFormat <: Exception
     format::String
 end
@@ -47,6 +48,12 @@ include("vp8_encode.jl")
 include("webp_anim.jl")
 include("bmp.jl")
 include("tiff.jl")
+include("av1_tables.jl")
+include("av1_decode.jl")
+include("av1_recon.jl")
+include("av1_filter.jl")
+include("av1_encode.jl")
+include("avif.jl")
 
 """
     image_format(bytes) -> Symbol
@@ -77,7 +84,7 @@ end
     open_image(bytes) -> Raster
 
 Decode a PNG, GIF (its first frame; the frame count is kept), JPEG, WebP (lossy or lossless; an animation's first
-frame), BMP or TIFF (its first page). Other formats throw `UnsupportedImageFormat`, and broken files `ImageDecodeError`.
+frame), AVIF (its primary image, or an image sequence's first frame), BMP or TIFF (its first page). Other formats throw `UnsupportedImageFormat`, and broken files `ImageDecodeError`.
 """
 function open_image(b::AbstractVector{UInt8})
     fmt = image_format(b)
@@ -89,6 +96,7 @@ function open_image(b::AbstractVector{UInt8})
         fmt === :webp && return decode_webp(bytes)
         fmt === :bmp && return decode_bmp(bytes)
         fmt === :tiff && return decode_tiff(bytes)
+        fmt === :avif && return decode_avif(bytes)
     catch e
         e isa ImageDecodeError && rethrow()
         e isa UnsupportedImageFormat && rethrow()
@@ -104,8 +112,8 @@ open_image(io::IO) = open_image(read(io))
 """
     image_dimensions(bytes) -> (width, height) or nothing
 
-An image's size from its header, without decoding it: for the formats `open_image` reads, and AVIF and HEIC (their
-`ispe` property), which it can't.
+An image's size from its header, without decoding it: for the formats `open_image` reads, and AVIF and HEIC from their
+`ispe` property.
 """
 function image_dimensions(b::AbstractVector{UInt8})
     fmt = image_format(b)
@@ -133,8 +141,8 @@ end
 """
     save_as(img, format; quality=85, progressive=true, optimize=true) -> Vector{UInt8}
 
-Encode as `"png"`, `"jpeg"`, `"gif"` or `"webp"` (lossy, or lossless with `lossless = true`); any other format throws
-`UnsupportedImageFormat`.
+Encode as `"png"`, `"jpeg"`, `"gif"`, `"webp"` or `"avif"` (lossy, or lossless with `lossless = true`); any other
+format throws `UnsupportedImageFormat`.
 """
 function save_as(img::Raster, format::AbstractString; quality::Integer = 85, progressive::Bool = true,
                  optimize::Bool = true, lossless::Bool = false)
@@ -142,6 +150,7 @@ function save_as(img::Raster, format::AbstractString; quality::Integer = 85, pro
     format in ("jpeg", "jpg") && return save_as_jpeg(img; quality, progressive, optimize)
     format == "gif" && return save_as_gif(img)
     format == "webp" && return save_as_webp(img; quality, lossless)
+    format == "avif" && return save_as_avif(img; quality, lossless)
     throw(UnsupportedImageFormat(String(format)))
 end
 

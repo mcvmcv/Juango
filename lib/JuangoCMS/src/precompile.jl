@@ -26,7 +26,7 @@ function cms_precompile_workload()
     for b in (Imaging.save_as_png(r), Imaging.save_as_jpeg(r; progressive = false), Imaging.save_as_jpeg(r), Imaging.save_as_gif(r))
         Imaging.resize(Imaging.auto_orient(Imaging.open_image(b)), (16, 12))
     end
-    for b in (Imaging.save_as_webp(r), Imaging.save_as_webp(r; lossless = true))
+    for b in (Imaging.save_as_webp(r), Imaging.save_as_webp(r; lossless = true), Imaging.save_as_avif(r))
         Imaging.open_image(b)
     end
     filter_operations(ImageFilter("fill-16x16-c50|format-jpeg|jpegquality-60|bgcolor-fff"))

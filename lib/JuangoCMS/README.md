@@ -885,9 +885,12 @@ of `image_serve_urls()`'s view, which makes the rendition on the first request; 
 text (or marked decorative). Rich text embeds images as `<embed embedtype="image" id="3" format="left" alt="…">`,
 and `register_image_format!` adds formats to the default `fullwidth`, `left` and `right`.
 
-The images are decoded, resized and encoded in pure Julia (`JuangoCMS.Imaging`): PNG, GIF and JPEG in;
-PNG, GIF, JPEG and lossless WebP out. EXIF rotation is applied, and resizing uses Lanczos. Lossy WebP,
-AVIF, HEIC and feature detection aren't supported yet (#413). `WAGTAILIMAGES_IMAGE_MODEL` names your own
+The images are decoded, resized and encoded in pure Julia (`JuangoCMS.Imaging`): PNG, GIF, JPEG, WebP, AVIF,
+BMP and TIFF in; PNG, GIF, JPEG, WebP and AVIF out (`format-avif`, `avifquality-N`, `format-avif-lossless`,
+`WAGTAILIMAGES_AVIF_QUALITY`). AVIF is read by a pure-Julia AV1 intra decoder (8 to 12 bits, 4:2:0, 4:2:2, 4:4:4
+and monochrome, alpha, grids, rotation and mirroring; film grain isn't applied) and written by a small intra-only
+AV1 encoder. EXIF rotation is applied, and resizing uses Lanczos. HEIC (HEVC) and feature detection aren't
+supported. `WAGTAILIMAGES_IMAGE_MODEL` names your own
 image model (`@model struct MyImage <: AbstractImage`, with a rendition model `<: AbstractRendition` whose
 `image = ForeignKey(MyImage; related_name = :renditions)`).
 

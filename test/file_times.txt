@@ -247,3 +247,4 @@ services 38
 templates 11
 typedapi 3
 views 79
+../lib/JuangoCMS/test/cms_avif 60.0

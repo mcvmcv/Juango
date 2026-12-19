@@ -1,7 +1,8 @@
 # JuangoCMS's image library, with Wagtail's own tests ported (wagtail/images/tests: test_models.py, tests.py,
 # test_image_operations.py, test_templatetags.py, test_blocks.py, test_rich_text.py, test_shortcuts.py), plus checks of
 # the pure-Julia codecs against images made by ImageMagick-free round trips. Left out: search, permissions and usage
-# (#413), the admin's views and forms (the editor, #410), AVIF/HEIC/lossy WebP and feature detection (#413).
+# (#413), the admin's views and forms (the editor, #410), HEIC and feature detection (#413); the AVIF codec's own
+# checks are in cms_avif.jl.
 # julia --project=test lib/JuangoCMS/test/cms_images.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -248,11 +249,11 @@ ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(I
     end
     @test IMG.image_dimensions(ig_codec_file("tiled.tif")) == (45, 30) && Juango.image_size(ig_codec_file("rgb24.bmp")) == (45, 30)
     @test Juango.image_size(ig_codec_file("palette.tif")) == (45, 30)
-    # AVIF: its size from the 'ispe' box, though it can't be decoded
+    # AVIF: its size from the 'ispe' box (this one has no image to decode)
     avif = vcat(UInt8[0, 0, 0, 0x1c], Vector{UInt8}("ftypavif"), zeros(UInt8, 16), UInt8[0, 0, 0, 0x14], Vector{UInt8}("ispe"),
                 zeros(UInt8, 4), UInt8[0, 0, 0x01, 0x40, 0, 0, 0, 0xf0])
     @test IMG.image_format(avif) === :avif && IMG.image_dimensions(avif) == (320, 240) && Juango.image_size(avif) == (320, 240)
-    @test_throws IMG.UnsupportedImageFormat IMG.open_image(avif)
+    @test_throws IMG.ImageDecodeError IMG.open_image(avif)
     @test_throws IMG.ImageDecodeError IMG.open_image(vcat(Vector{UInt8}("RIFF"), zeros(UInt8, 4), Vector{UInt8}("WEBPVP8L"), UInt8[5, 0, 0, 0, 0x2f, 0xff]))
     # animated GIFs: every frame, as ImageMagick's -coalesce gives them, and written back animated
     frames, delays, loop = IMG.decode_gif_frames(ig_codec_file("animated.gif"))
@@ -661,7 +662,23 @@ end
         @test get_rendition(image, "width-100|format-jpeg").file.name |> endswith(".jpg")
         @test filesize(get_rendition(image, "width-100|format-jpeg|jpegquality-20").file.path) <=
               filesize(get_rendition(image, "width-100|format-jpeg|jpegquality-95").file.path)
-        @test_throws Exception get_rendition(image, "width-100|format-avif")
+        # AVIF (TestFormatFilter.test_avif and test_avif_lossless, TestAvifQualityFilter): lossy at avifquality, else
+        # WAGTAILIMAGES_AVIF_QUALITY, else 61; format-avif-lossless keeps every pixel
+        r = get_rendition(image, "width-400|format-avif")
+        @test fmt("width-400|format-avif") === :avif && r.file.name |> endswith(".avif") && (r.width, r.height) == (400, 300)
+        @test IMG.get_size(IMG.open_image(read(r.file))) == (400, 300)
+        asize(spec) = length(read(get_rendition(image, spec).file))
+        @test asize("width-100|avifquality-10|format-avif") <= asize("width-100|avifquality-95|format-avif")
+        q61 = read(get_rendition(image, "width-102|avifquality-61|format-avif").file)
+        @test q61 == read(get_rendition(image, "width-102|format-avif").file)
+        @test override_settings(() -> read(get_rendition(image, "width-103|format-avif").file); WAGTAILIMAGES_AVIF_QUALITY = 30) ==
+              read(get_rendition(image, "width-103|avifquality-30|format-avif").file)
+        for bad in ("width-400|avifquality-abc|format-avif", "width-400|avifquality", "width-400|avifquality-101|format-avif")
+            @test_throws InvalidFilterSpecError JuangoCMS.filter_operations(ImageFilter(bad))
+        end
+        photo = create(Image; title = "p", file = UploadedFile("p.png", ig_codec_file("srca.png")))
+        lossless = IMG.open_image(read(get_rendition(photo, "original|format-avif-lossless").file))
+        @test lossless.format === :avif && lossless == IMG.open_image(ig_codec_file("srca.png"))
         # bgcolor: a transparent PNG composited on the colour
         t = create(Image; title = "t", file = UploadedFile("t.png", IMG.save_as_png(IMG.Raster(10, 10, (0, 0, 0, 0)))))
         bg = IMG.open_image(read(get_rendition(t, "original|bgcolor-f00").file))
@@ -858,6 +875,13 @@ end
         svg = new_image(title = "Test SVG", file = test_image_file_svg())
         r = get(Client(), u("wagtailimages_serve", sig(svg.id); id = svg.id))
         @test r.status == 200 && getheader(r, "Content-Type") == "image/svg+xml" && occursin("<svg", String(copy(r.body)))
+        # test_get_avif: an AVIF upload served as AVIF (with WAGTAILIMAGES_FORMAT_CONVERSIONS avif => avif)
+        avif = new_image(title = "Test AVIF", file = UploadedFile("test.png", IMG.save_as_avif(IMG.Raster(640, 480, (255, 255, 255, 255)))))
+        override_settings(; WAGTAILIMAGES_FORMAT_CONVERSIONS = Dict("avif" => "avif")) do
+            r = get(Client(), u("wagtailimages_serve", sig(avif.id); id = avif.id))
+            @test r.status == 200 && getheader(r, "Content-Type") == "image/avif"
+            @test IMG.open_image(Vector{UInt8}(r.body)).format === :avif
+        end
         @test get(Client(), u("wagtailimages_serve", sig()) * "test.png").status == 200
         @test get(Client(), u("wagtailimages_serve", sig()) * "test/test.png").status == 404
         r = get(Client(), u("wagtailimages_serve_action_serve", sig()))

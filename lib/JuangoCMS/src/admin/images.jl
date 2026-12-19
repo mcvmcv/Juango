@@ -5,10 +5,9 @@
 
 # --- uploads: Wagtail's WagtailImageField checks --------------------------------------------------------------------
 
-"""The image formats that may be uploaded (Wagtail's `WAGTAILIMAGES_EXTENSIONS`); the default is the formats Juango's
-imaging reads and writes. Wagtail's also has AVIF: Juango can take AVIF (and HEIC) uploads, their size read from the
-file, when the setting lists them, but can't decode them for renditions (#413)."""
-const DEFAULT_IMAGE_EXTENSIONS = ["gif", "jpg", "jpeg", "png", "webp"]
+"""The image formats that may be uploaded (Wagtail's `WAGTAILIMAGES_EXTENSIONS`, with Wagtail's default). HEIC
+uploads are taken when the setting lists them, their size read from the file, but can't be decoded for renditions."""
+const DEFAULT_IMAGE_EXTENSIONS = ["avif", "gif", "jpg", "jpeg", "png", "webp"]
 allowed_image_extensions() = String[lowercase(string(e)) for e in get(settings, :WAGTAILIMAGES_EXTENSIONS, DEFAULT_IMAGE_EXTENSIONS)]
 max_upload_size() = get(settings, :WAGTAILIMAGES_MAX_UPLOAD_SIZE, 10 * 1024 * 1024)
 max_image_pixels() = get(settings, :WAGTAILIMAGES_MAX_IMAGE_PIXELS, 128_000_000)
@@ -57,10 +56,10 @@ function image_upload_error(up)
         if format === :svg
             d = SvgDoc(b)
             (round(Int, d.width), round(Int, d.height))
-        elseif format in (:png, :gif, :jpeg, :webp, :bmp, :tiff)
+        elseif format in (:png, :gif, :jpeg, :webp, :bmp, :tiff, :avif)
             raster = Imaging.open_image(b)
             Imaging.get_size(raster)
-        elseif format in (:avif, :heic)
+        elseif format === :heic
             Imaging.image_dimensions(b)
         else
             nothing

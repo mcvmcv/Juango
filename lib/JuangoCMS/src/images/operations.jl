@@ -433,7 +433,12 @@ function run_filter(f::ImageFilter, image, source::AbstractVector{UInt8})
         anim = animation_frames(f, willow, image, source, original_format, r, t, env)
         anim === nothing || return Imaging.save_as_webp_animated(anim[1], anim[2]; loop = anim[3], lossless, quality), "webp"
         return Imaging.save_as_webp(willow; lossless, quality), "webp"
-    elseif output_format in ("avif", "heic", "ico")
+    elseif output_format == "avif"
+        # lossy with avifquality (or WAGTAILIMAGES_AVIF_QUALITY, 61 as Wagtail's), unless format-avif-lossless
+        lossless = "lossless" in get(env, "output-format-options", String[])
+        quality = get(env, "avif-quality", something(get(Juango.settings, :WAGTAILIMAGES_AVIF_QUALITY, nothing), 61))
+        return Imaging.save_as_avif(willow; lossless, quality), "avif"
+    elseif output_format in ("heic", "ico")
         throw(Imaging.UnsupportedImageFormat(output_format))
     end
     throw(UnknownOutputImageFormatError("Unknown output image format '$output_format'"))
