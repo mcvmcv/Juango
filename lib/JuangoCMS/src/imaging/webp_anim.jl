@@ -80,17 +80,36 @@ function decode_webp_frames(b::Vector{UInt8})
     frames, durations, loop
 end
 
+# --- writing --------------------------------------------------------------------------------------------------------
+#
+# Pixels are handled as UInt32s over the RGBA bytes (R in the low byte, alpha in the high one).
+
+"libwebp's QualityToMaxDiff: how far (per channel, at full opacity) a lossy frame's pixel may be from the canvas and count as unchanged."
+webp_max_diff(quality::Real) = (v = sqrt(clamp(quality, 0, 100) / 100); round(Int, 31 * (1 - v) + v))
+
+# libwebp's PixelsAreSimilar: the same alpha, and each colour channel within `maxdiff` (scaled by the alpha)
+@inline function webp_similar(a::UInt32, b::UInt32, maxdiff::Int)
+    a == b && return true
+    al = Int(b >> 24)
+    (a >> 24) == (b >> 24) || return false
+    for sh in (0, 8, 16)
+        abs(Int((a >> sh) & 0xff) - Int((b >> sh) & 0xff)) * al <= maxdiff * 255 || return false
+    end
+    true
+end
+
 """
-The rectangle `(x, y, w, h)` holding every pixel where the RGBA canvases `cur` and `prev` (W×H) differ, its corner at
-even coordinates (as an ANMF chunk stores them); `nothing` when they're the same.
+The rectangle `(x, y, w, h)` holding every pixel where the canvases `cur` and `prev` (W×H) differ (lossy, with
+`maxdiff > 0`: aren't similar, libwebp's MinimizeChangeRectangle), its corner at even coordinates (as an ANMF chunk
+stores them); `nothing` when there's none.
 """
-function webp_changed_rect(prev::Vector{UInt8}, cur::Vector{UInt8}, W::Int, H::Int)
-    a = reinterpret(UInt32, prev); b = reinterpret(UInt32, cur)
+function webp_changed_rect(prev::AbstractVector{UInt32}, cur::AbstractVector{UInt32}, W::Int, H::Int, maxdiff::Int = 0)
     x0 = W; y0 = H; x1 = -1; y1 = -1
     @inbounds for y in 0:(H - 1)
         row = y * W
         for x in 0:(W - 1)
-            if a[row+x+1] != b[row+x+1]
+            a = prev[row+x+1]; b = cur[row+x+1]
+            if a != b && (maxdiff == 0 || !webp_similar(a, b, maxdiff))
                 x < x0 && (x0 = x); x > x1 && (x1 = x)
                 y < y0 && (y0 = y); y1 = y
             end
@@ -102,83 +121,180 @@ function webp_changed_rect(prev::Vector{UInt8}, cur::Vector{UInt8}, W::Int, H::I
 end
 
 """
-A frame's rectangle as an RGBA raster: as it is (`blend = false`), or for blending over `prev` with the pixels that
-haven't changed made transparent (`nothing` if a changed pixel isn't opaque, so blending can't give it back exactly).
-`clear` makes those pixels transparent black (lossless; best compressed) rather than keeping their colour (lossy: a
-smooth picture under them costs VP8 less).
+A frame's rectangle as an RGBA raster over the canvas `base`, and which of its pixels show `base` through (are
+carried over): as it is (`blend = false`), or for blending over `base` (`nothing` when blending can't give the frame
+back: a pixel that isn't opaque differs). Blended lossless (`maxdiff == 0`), the pixels that haven't changed are made
+transparent black (libwebp's IncreaseTransparency); lossy, each 8×8 block whose opaque pixels are all similar to the
+canvas is made transparent in its mean colour (FlattenSimilarBlocks) and partly transparent pixels fully so
+(ClearSemiTransparentPixels).
 """
-function webp_subframe(prev::Vector{UInt8}, cur::Vector{UInt8}, W::Int, rect, blend::Bool, clear::Bool)
+function webp_subframe(base::Vector{UInt32}, cur::Vector{UInt32}, W::Int, rect, blend::Bool, maxdiff::Int)
     x0, y0, w, h = rect
-    out = Vector{UInt8}(undef, 4w * h)
+    sub = Vector{UInt32}(undef, w * h)
+    carried = falses(w * h)
     @inbounds for y in 0:(h - 1), x in 0:(w - 1)
-        s = 4((y0 + y) * W + x0 + x); d = 4(y * w + x)
-        same = blend && cur[s+1] == prev[s+1] && cur[s+2] == prev[s+2] && cur[s+3] == prev[s+3] && cur[s+4] == prev[s+4]
-        if blend && !same && cur[s+4] != 0xff
-            return nothing
-        end
-        for k in 1:4
-            out[d+k] = cur[s+k]
-        end
-        same && (out[d+4] = 0x00; clear && (out[d+1] = out[d+2] = out[d+3] = 0x00))
+        sub[y*w+x+1] = cur[(y0 + y) * W + x0 + x + 1]
     end
-    Raster(w, h, 4, out)
+    if blend
+        @inbounds for y in 0:(h - 1), x in 0:(w - 1)
+            c = sub[y*w+x+1]; b = base[(y0 + y) * W + x0 + x + 1]
+            if c >> 24 != 0xff && !(maxdiff == 0 ? c == b : webp_similar(c, b, maxdiff))
+                return nothing
+            end
+        end
+        if maxdiff == 0
+            @inbounds for y in 0:(h - 1), x in 0:(w - 1)
+                k = y * w + x + 1
+                if sub[k] == base[(y0 + y) * W + x0 + x + 1] && sub[k] != 0x00000000
+                    sub[k] = 0x00000000; carried[k] = true
+                end
+            end
+        else
+            @inbounds for by in (((y0 + 7) & ~7):8:(y0 + h - 8)), bx in (((x0 + 7) & ~7):8:(x0 + w - 8))
+                r = 0; g = 0; b = 0; all_similar = true
+                for y in by:(by + 7), x in bx:(bx + 7)
+                    c = cur[y*W+x+1]
+                    if c >> 24 == 0xff && webp_similar(c, base[y*W+x+1], maxdiff)
+                        r += Int(c & 0xff); g += Int((c >> 8) & 0xff); b += Int((c >> 16) & 0xff)
+                    else
+                        all_similar = false
+                        break
+                    end
+                end
+                all_similar || continue
+                colour = UInt32(r >> 6) | UInt32(g >> 6) << 8 | UInt32(b >> 6) << 16
+                for y in by:(by + 7), x in bx:(bx + 7)
+                    k = (y - y0) * w + (x - x0) + 1
+                    sub[k] = colour; carried[k] = true
+                end
+            end
+            @inbounds for k in eachindex(sub)
+                a = sub[k] >> 24
+                (a != 0 && a != 0xff) && (sub[k] &= 0x00ffffff; carried[k] = true)
+            end
+        end
+    end
+    Raster(w, h, 4, copy(reinterpret(UInt8, sub))), carried
+end
+
+# an ANMF chunk's payload: the frame's rectangle, duration and flags, then its image chunks
+function webp_anmf_payload(rect, duration::Int, blend::Bool, dispose::Bool, data::Vector{UInt8})
+    x0, y0, w, h = rect
+    d = clamp(duration, 0, 0xffffff)
+    hdr = UInt8[(x0 >> 1) & 0xff, (x0 >> 9) & 0xff, (x0 >> 17) & 0xff, (y0 >> 1) & 0xff, (y0 >> 9) & 0xff, (y0 >> 17) & 0xff,
+                (w - 1) & 0xff, ((w - 1) >> 8) & 0xff, ((w - 1) >> 16) & 0xff, (h - 1) & 0xff, ((h - 1) >> 8) & 0xff,
+                ((h - 1) >> 16) & 0xff, d & 0xff, (d >> 8) & 0xff, (d >> 16) & 0xff,
+                (blend ? 0x00 : 0x02) | (dispose ? 0x01 : 0x00)]
+    vcat(hdr, data)
+end
+
+mutable struct WebPAnimFrame
+    rect::NTuple{4,Int}
+    duration::Int
+    blend::Bool
+    dispose::Bool
+    data::Vector{UInt8}
 end
 
 """
-    save_as_webp_animated(frames, durations; loop = 0, quality = 80, lossless = false, alpha_quality = 100) -> Vector{UInt8}
+    save_as_webp_animated(frames, durations; loop = 0, quality = 80, lossless = false, alpha_quality = 100, exact = false) -> Vector{UInt8}
 
 An animated WebP of the frames (the first one's size), each shown for its duration in milliseconds; `loop` is the loop
 count (0: forever). Each frame is lossy with `quality` (its transparency in an ALPH chunk, with `alpha_quality`
-except in a blended frame, whose alpha must be exact), or lossless, and only the rectangle that changed since the
-frame before, blended over it when that's smaller.
+except in a blended frame, whose alpha must be exact), or lossless. As libwebp's WebPAnimEncoder (Pillow's defaults:
+no key frames, not mixed): each frame only the rectangle that changed on the canvas, lossy ignoring pixels within
+libwebp's tolerance for the quality; a frame with no change merged into the one before (their durations added); the
+frame before disposed of to the background when that leaves a smaller rectangle; blended over the canvas, with the
+pixels that can show through made transparent, when that comes out smaller. Unless `exact`, fully transparent pixels'
+colours aren't kept. The canvas the frames are compared against is the one a decoder shows (lossy frames taken as
+exact), so small changes can't pile up unseen.
 """
 function save_as_webp_animated(frames::Vector{Raster}, durations::Vector{Int}; loop::Integer = 0, quality::Real = 80,
-                               lossless::Bool = false, alpha_quality::Integer = 100)
+                               lossless::Bool = false, alpha_quality::Integer = 100, exact::Bool = false)
     isempty(frames) && throw(ArgumentError("an animated WebP needs a frame"))
     W, H = frames[1].width, frames[1].height
     (W <= 16383 && H <= 16383) || throw(ArgumentError("animated WebP images are at most 16383×16383"))
     io = IOBuffer()
     chunk(io, tag, data) = (write(io, tag, htol(UInt32(length(data))), data); isodd(length(data)) && write(io, 0x00))
+    maxdiff = lossless ? 0 : webp_max_diff(quality)
+    out = WebPAnimFrame[]
+    canvas = zeros(UInt32, W * H)                          # (what a decoder shows; it starts transparent)
+    prev_orig = UInt32[]
+    prev_rect = (0, 0, 0, 0)
     alpha_any = false
-    payloads = Vector{UInt8}[]
-    prev = zeros(UInt8, 4W * H)                            # (the canvas starts transparent)
     for (k, f) in enumerate(frames)
         (f.width, f.height) == (W, H) || (f = resize(f, (W, H)))
-        cur = convert_channels(f, 4).data
-        rect = something(webp_changed_rect(prev, cur, W, H), (0, 0, 1, 1))
-        best = UInt8[]; best_blend = false; best_alpha = false
+        cur = copy(reinterpret(UInt32, convert_channels(f, 4).data))
+        exact || (cur .= ifelse.(cur .>> 24 .== 0, 0x00000000, cur))
+        d = get(durations, k, 100)
+        if k > 1
+            # (where the frame is as the one before, the canvas is taken to show it: libwebp's CopyIdenticalPixels)
+            @inbounds for i in eachindex(cur)
+                cur[i] == prev_orig[i] && (canvas[i] = cur[i])
+            end
+        end
+        rect = webp_changed_rect(canvas, cur, W, H, maxdiff)
+        if rect === nothing && k > 1
+            if out[end].duration + d <= 0xffffff                # no change: the frame before shows for longer
+                out[end].duration += d
+            else                                            # (a transparent pixel blended on, for the extra time)
+                push!(out, WebPAnimFrame((0, 0, 1, 1), d, true, false, save_as_webp_lossless(Raster(1, 1, 4, zeros(UInt8, 4)))[13:end]))
+                alpha_any = true
+                prev_rect = (0, 0, 1, 1)
+            end
+            prev_orig = cur
+            continue
+        end
+        rect = something(rect, (0, 0, 1, 1))
+        base = canvas; dispose = false
+        if k > 1                                           # the frame before disposed of to the background instead?
+            disposed = copy(canvas)
+            px0, py0, pw, ph = prev_rect
+            for y in py0:(py0 + ph - 1), x in px0:(px0 + pw - 1)
+                disposed[y*W+x+1] = 0x00000000
+            end
+            rbg = something(webp_changed_rect(disposed, cur, W, H, maxdiff), (0, 0, 1, 1))
+            if rbg[3] * rbg[4] < rect[3] * rect[4]
+                rect = rbg; base = disposed; dispose = true
+            end
+        end
+        best = UInt8[]; best_blend = false; best_carried = BitVector(); best_alpha = false
         for blend in (false, true)
             (blend && k == 1) && continue                  # (over a transparent canvas, the same thing)
-            sub = webp_subframe(prev, cur, W, rect, blend, lossless)
-            sub === nothing && continue
+            r = webp_subframe(base, cur, W, rect, blend, maxdiff)
+            r === nothing && continue
+            sub, carried = r
             alpha = any(i -> sub.data[i] != 0xff, 4:4:length(sub.data))
             fio = IOBuffer()
             if lossless
-                write(fio, save_as_webp_lossless(sub)[13:end])     # (its VP8L chunk)
+                write(fio, save_as_webp_lossless(sub; exact)[13:end])     # (its VP8L chunk)
             else
                 alpha && chunk(fio, b"ALPH", webp_alph_payload(sub; quality = blend ? 100 : alpha_quality))
-                chunk(fio, b"VP8 ", encode_vp8(convert_channels(sub, 3), quality))
+                chunk(fio, b"VP8 ", encode_vp8(alpha ? sub : convert_channels(sub, 3), quality; exact, loop_filter = !blend))
             end
             b = take!(fio)
             if isempty(best) || length(b) < length(best)
-                best = b; best_blend = blend; best_alpha = alpha
+                best = b; best_blend = blend; best_carried = carried; best_alpha = alpha
             end
         end
+        dispose && (out[end].dispose = true)
         alpha_any |= best_alpha
+        canvas = base
         x0, y0, w, h = rect
-        d = clamp(get(durations, k, 100), 0, 0xffffff)
-        hdr = UInt8[(x0 >> 1) & 0xff, (x0 >> 9) & 0xff, (x0 >> 17) & 0xff, (y0 >> 1) & 0xff, (y0 >> 9) & 0xff, (y0 >> 17) & 0xff,
-                    (w - 1) & 0xff, ((w - 1) >> 8) & 0xff, ((w - 1) >> 16) & 0xff, (h - 1) & 0xff, ((h - 1) >> 8) & 0xff,
-                    ((h - 1) >> 16) & 0xff, d & 0xff, (d >> 8) & 0xff, (d >> 16) & 0xff,
-                    best_blend ? 0x00 : 0x02]              # (blended or not; never disposed of)
-        push!(payloads, vcat(hdr, best))
-        prev = cur
+        @inbounds for y in 0:(h - 1), x in 0:(w - 1)
+            (best_blend && best_carried[y*w+x+1]) && continue
+            i = (y0 + y) * W + x0 + x + 1
+            canvas[i] = cur[i]
+        end
+        push!(out, WebPAnimFrame(rect, d, best_blend, false, best))
+        prev_rect = rect
+        prev_orig = cur
     end
     chunk(io, b"VP8X", vp8x_payload(W, H; alpha = alpha_any, animation = true))
     l = clamp(loop, 0, 0xffff)
     chunk(io, b"ANIM", UInt8[0, 0, 0, 0, l & 0xff, (l >> 8) & 0xff])      # (a transparent background)
-    for pl in payloads
-        chunk(io, b"ANMF", pl)
+    for fr in out
+        chunk(io, b"ANMF", webp_anmf_payload(fr.rect, fr.duration, fr.blend, fr.dispose, fr.data))
     end
     body = take!(io)
     vcat(b"RIFF", reinterpret(UInt8, [htol(UInt32(4 + length(body)))]), b"WEBP", body)
