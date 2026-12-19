@@ -45,6 +45,8 @@ MySQLSearchBackend() = MySQLSearchBackend(Dict{String,Any}())
 The update_index rebuilder of a database index: stale entries out first (and the fuzzy side table emptied: the entries
 indexed again get their terms as they go), every title_norm refreshed last, and the terms of the entries that weren't
 indexed again (an object `get_indexed_objects` leaves out) filled in from their text, which makes the side table whole.
+Outside a transaction the side table's lookup index is dropped while it fills, and made again at the end, or when the
+rebuild fails (`abort_rebuild!`; #467).
 """
 struct IndexRebuilder
     index::Any
@@ -56,7 +58,11 @@ function start_rebuild!(r::IndexRebuilder)
     if fuzzy_terms_ready(b)
         # (MySQL deletes row by row: outside a transaction, TRUNCATE, which would commit one, empties it at once)
         Juango.execute((b isa MySQLSearchBackend && !Juango.in_atomic() ? "TRUNCATE TABLE " : "DELETE FROM ") * Juango.qname(INDEX_TERM_TABLE))
-        begin_entry_terms_rebuild!(fuzzy_kept_kinds(b))
+        kinds = fuzzy_kept_kinds(b)
+        begin_entry_terms_rebuild!(kinds)
+        # (the rows go in faster without the lookup index, made again at the end from them all at once: until then no search
+        # reads the table, its markers pending; the entry index stays, for the writes of other processes meanwhile)
+        isempty(kinds) || term_index_ddl_ok() && drop_term_lookup_index!()
     end
     delete_stale_entries!(b)
     r.index
@@ -64,7 +70,14 @@ end
 function finish_rebuild!(r::IndexRebuilder)
     b = r.index.backend
     refresh_title_norms!(b; full = true)
+    # (and the lookup index made again: rebuild_entry_terms!)
     fuzzy_terms_ready(b) && rebuild_entry_terms!(fuzzy_kept_kinds(b); only_missing = true, begun = true)
+    nothing
+end
+"A failed rebuild: the side table's lookup index made again, if it dropped it."
+function abort_rebuild!(r::IndexRebuilder)
+    b = r.index.backend
+    fuzzy_terms_ready(b) && term_index_ddl_ok() && ensure_term_lookup_index!()
     nothing
 end
 
@@ -1090,28 +1103,50 @@ function write_entry_terms!(entries, kinds::Vector{String}; delete::Bool = true)
     end
     isempty(kinds) && return set_fuzzy_terms_complete!(kinds)
     trigrams, words = FUZZY_TERMS_TRIGRAMS in kinds, FUZZY_TERMS_WORDS in kinds
+    # (MySQL: a JSON array, which JSON_TABLE takes apart; SQLite: the rows' values in the statement, which SQLite reads
+    # faster than json_each takes them apart, #467)
+    json = Juango.backend() isa Juango.MySQLBackend
     io = IOBuffer()
+    ps = Any[]
     n = 0
     tri, wds, seq = Dict{UInt64,Int}(), Dict{Tuple{String,Int},Int}(), UInt64[]
     for e in entries
         title, body = e[:title], e[:body]
         fuzzy_entry_term_codes!(tri, wds, seq, title isa AbstractString ? title : "", body isa AbstractString ? body : ""; trigrams, words)
         for (code, flags) in tri
-            # (a trigram's characters are letters and digits, lowercased, and spaces: nothing to escape in JSON)
+            # (a trigram's characters are letters and digits, lowercased, and spaces: nothing to escape in JSON or SQL)
             a, b, c = fuzzy_trigram_chars(code)
-            print(io, n == 0 ? '[' : ',', '[', e[:id], ',', e[:content_type_id], ",\"", a, b, c, "\",0,", flags, ']')
+            if json
+                print(io, n == 0 ? '[' : ',', '[', e[:id], ',', e[:content_type_id], ",\"", a, b, c, "\",0,", flags, ']')
+            else
+                print(io, n == 0 ? '(' : ",(", e[:id], ',', e[:content_type_id], ",'", a, b, c, "',0,", flags, ')')
+            end
             n += 1
         end
         for ((term, len), flags) in wds
-            print(io, n == 0 ? '[' : ',', '[', e[:id], ',', e[:content_type_id], ',')
-            write_json_string(io, term)
-            print(io, ',', len, ',', flags, ']')
+            if json
+                print(io, n == 0 ? '[' : ',', '[', e[:id], ',', e[:content_type_id], ',')
+                write_json_string(io, term)
+                print(io, ',', len, ',', flags, ']')
+            else
+                print(io, n == 0 ? '(' : ",(", e[:id], ',', e[:content_type_id], ',')
+                # (a word with a quote, a backslash, a control character or bytes that aren't UTF-8 as a parameter)
+                if all(c -> c >= ' ' && c != '\'' && c != '\\' && isvalid(c), term)
+                    print(io, '\'', term, '\'')
+                else
+                    print(io, '?')
+                    push!(ps, term)
+                end
+                print(io, ',', len, ',', flags, ')')
+            end
             n += 1
+            # (at most 500 parameters a statement)
+            length(ps) >= 500 && (insert_term_rows!(tt, io, ps, json); n = 0)
         end
         # (a megabyte of rows at a time)
-        position(io) > 1_000_000 && (insert_term_rows!(tt, io); n = 0)
+        position(io) > 1_000_000 && (insert_term_rows!(tt, io, ps, json); n = 0)
     end
-    n > 0 && insert_term_rows!(tt, io)
+    n > 0 && insert_term_rows!(tt, io, ps, json)
     # (the other kinds' markers out after the terms: a rebuild's pending marker put in meanwhile goes too)
     set_fuzzy_terms_complete!(kinds)
 end
@@ -1132,21 +1167,58 @@ function write_json_string(io::IO, s::AbstractString)
 end
 
 """
-Insert the rows written to `io` (a JSON array, its closing bracket still to come, of `[entry, ctype, term, word_length,
-flags]`) into the fuzzy side table, and empty it. One parameter, the JSON, that the database takes apart (SQLite's
-json_each, MySQL's JSON_TABLE): with a parameter per value, binding them took most of the indexing's time.
+Insert the rows written to `io` into the fuzzy side table, and empty it (and `ps`). On MySQL (`json`) a JSON array, its
+closing bracket still to come, of `[entry, ctype, term, word_length, flags]`: one parameter, the JSON, that JSON_TABLE
+takes apart (with a parameter per value, binding them took most of the indexing's time). On SQLite the rows' VALUES,
+with `ps` the parameters of the words that couldn't be written as they are.
 """
-function insert_term_rows!(tt, io::IOBuffer)
-    print(io, ']')
-    json = String(take!(io))
-    if Juango.backend() isa Juango.MySQLBackend
+function insert_term_rows!(tt, io::IOBuffer, ps::Vector{Any}, json::Bool)
+    if json
+        print(io, ']')
         Juango.execute("INSERT INTO $tt (entry, ctype, term, word_length, flags) SELECT j.entry, j.ctype, j.term, j.word_length, j.flags FROM " *
                        "JSON_TABLE(?, '\$[*]' COLUMNS(entry BIGINT PATH '\$[0]', ctype INT PATH '\$[1]', term VARCHAR(255) PATH '\$[2]', " *
-                       "word_length INT PATH '\$[3]', flags INT PATH '\$[4]')) AS j", Any[json])
+                       "word_length INT PATH '\$[3]', flags INT PATH '\$[4]')) AS j", Any[String(take!(io))])
     else
-        Juango.execute("INSERT INTO $tt (entry, ctype, term, word_length, flags) SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4 " *
-                       "FROM json_each(?)", Any[json])
+        Juango.execute("INSERT INTO $tt (entry, ctype, term, word_length, flags) VALUES " * String(take!(io)), copy(ps))
+        empty!(ps)
     end
+    nothing
+end
+
+# (The side table's lookup index, the model's `cmssearch_term_lookup`: a full rebuild drops it while it fills the table,
+# and makes it again from the rows, sorted at once, which costs less than keeping it up to date row by row. #467)
+const TERM_LOOKUP_INDEX = "cmssearch_term_lookup"
+const TERM_LOOKUP_COLUMNS = ("word_length", "term", "ctype", "flags", "entry")
+
+"""
+Whether the side table's lookup index may be dropped and made here: on SQLite, whose DDL is transactional (a rebuild
+in a transaction that fails gets it back with the rollback), and on MySQL outside a transaction (DDL would commit it).
+"""
+term_index_ddl_ok() = !(Juango.backend() isa Juango.MySQLBackend && Juango.in_atomic())
+
+"Whether the side table's lookup index is there."
+function term_lookup_index_exists()
+    rows = if Juango.backend() isa Juango.MySQLBackend
+        Juango.execute("SELECT 1 AS x FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ? LIMIT 1",
+                       Any[INDEX_TERM_TABLE, TERM_LOOKUP_INDEX])
+    else
+        Juango.execute("SELECT 1 AS x FROM sqlite_master WHERE type = 'index' AND name = ?", Any[TERM_LOOKUP_INDEX])
+    end
+    !isempty(rows)
+end
+"Drop the side table's lookup index (SQLite, MySQL), if it's there."
+function drop_term_lookup_index!()
+    term_lookup_index_exists() || return nothing
+    Juango.execute("DROP INDEX " * Juango.qname(TERM_LOOKUP_INDEX) *
+                   (Juango.backend() isa Juango.MySQLBackend ? " ON " * Juango.qname(INDEX_TERM_TABLE) : ""))
+    nothing
+end
+"Make the side table's lookup index (SQLite, MySQL) if it isn't there: after a rebuild, or one that failed or was killed."
+function ensure_term_lookup_index!()
+    Juango.backend() isa Juango.PostgresBackend && return nothing
+    term_lookup_index_exists() && return nothing
+    Juango.execute("CREATE INDEX " * Juango.qname(TERM_LOOKUP_INDEX) * " ON " * Juango.qname(INDEX_TERM_TABLE) * " (" *
+                   join((Juango.qname(c) for c in TERM_LOOKUP_COLUMNS), ", ") * ")")
     nothing
 end
 
@@ -1162,8 +1234,15 @@ function rebuild_entry_terms!(kinds::Vector{String} = fuzzy_kept_kinds(); only_m
     Juango.table_exists(Juango.backend(), INDEX_TERM_TABLE) || return nothing
     tt = Juango.qname(INDEX_TERM_TABLE)
     t = Juango.qname(INDEX_TABLE)
+    if !only_missing
+        # (MySQL deletes row by row: outside a transaction, TRUNCATE, which would commit one, empties it at once, the
+        # markers too, which begin_entry_terms_rebuild! puts back)
+        Juango.execute(Juango.backend() isa Juango.MySQLBackend && !Juango.in_atomic() && !begun ? "TRUNCATE TABLE $tt" :
+                       "DELETE FROM $tt WHERE entry <> 0")
+    end
     begun || begin_entry_terms_rebuild!(kinds)
-    only_missing || Juango.execute("DELETE FROM $tt WHERE entry <> 0")
+    # (filling the whole table: without the lookup index, made at the end, as update_index's rebuild)
+    only_missing || isempty(kinds) || term_index_ddl_ok() && drop_term_lookup_index!()
     if !isempty(kinds)
         last = 0
         missing_sql = only_missing ? " AND NOT EXISTS (SELECT 1 FROM $tt x WHERE x.entry = ie.id)" : ""
@@ -1175,6 +1254,8 @@ function rebuild_entry_terms!(kinds::Vector{String} = fuzzy_kept_kinds(); only_m
             last = rows[end][:id]
         end
     end
+    # (the lookup index there before a search may read the table: update_index's rebuild dropped it)
+    term_index_ddl_ok() && ensure_term_lookup_index!()
     finish_entry_terms_rebuild!(kinds)
 end
 

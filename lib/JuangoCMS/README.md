@@ -1071,8 +1071,10 @@ The table keeps only what the configured backends search by: the trigrams, or th
 `FUZZY_PREFILTER = false` (which also scores every entry): indexing then costs what it did without the table, so a site
 that never uses `Fuzzy` can turn it off. A kind of terms that wasn't kept whole (turned on, or the algorithm changed) isn't
 read until `update_index` (or `JuangoCMS.rebuild_entry_terms!()`) rebuilds it: until then Fuzzy scores every entry, with
-the same results. The matches' ranks go to the query through a temporary table, so a search matching thousands of entries
-orders them as fast as a few.
+the same results. `update_index` fills the table without its lookup index (`cmssearch_term_lookup`) and makes the index
+again at its end, or when it fails, which costs less than keeping it up to date row by row (in a transaction on MySQL,
+where DDL would commit it, the index stays); until then Fuzzy scores every entry. The matches' ranks go to the query
+through a temporary table, so a search matching thousands of entries orders them as fast as a few.
 
 The editor's image, document, page and snippet listings and choosers search with the default backend (the image,
 document and snippet listings and other viewsets autocomplete, as Wagtail's generic index views, with a warning for an

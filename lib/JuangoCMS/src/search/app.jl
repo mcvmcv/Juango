@@ -51,27 +51,32 @@ function update_index(; backend_name = nothing, schema_only::Bool = false, chunk
             say("$name: Rebuilding index $idx")
             run = () -> begin
                 r = rebuilder(b, idx)
-                index = start_rebuild!(r)
-                foreach(T -> add_model!(index, T), models)
                 n = 0
-                if !schema_only
-                    for T in models
-                        say(rpad("$name: $(Juango.modelmeta(T).app).$(nameof(T)) ", 35); newline = false)
-                        qs = order_by(get_indexed_objects(T), "pk")
-                        offset = 0
-                        while true
-                            chunk = collect(Any, qs[offset+1:offset+chunk_size])
-                            isempty(chunk) && break
-                            add_items!(index, T, chunk)
-                            n += length(chunk)
-                            say("."; newline = false)
-                            length(chunk) < chunk_size && break
-                            offset += chunk_size
+                try
+                    index = start_rebuild!(r)
+                    foreach(T -> add_model!(index, T), models)
+                    if !schema_only
+                        for T in models
+                            say(rpad("$name: $(Juango.modelmeta(T).app).$(nameof(T)) ", 35); newline = false)
+                            qs = order_by(get_indexed_objects(T), "pk")
+                            offset = 0
+                            while true
+                                chunk = collect(Any, qs[offset+1:offset+chunk_size])
+                                isempty(chunk) && break
+                                add_items!(index, T, chunk)
+                                n += length(chunk)
+                                say("."; newline = false)
+                                length(chunk) < chunk_size && break
+                                offset += chunk_size
+                            end
+                            say("")
                         end
-                        say("")
                     end
+                    finish_rebuild!(r)
+                catch
+                    abort_rebuild!(r)
+                    rethrow()
                 end
-                finish_rebuild!(r)
                 say("$name: indexed $n objects")
                 say("")
             end

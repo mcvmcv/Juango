@@ -210,6 +210,47 @@ const TG_TRGM_QUERIES = ["pythn", "javascrip", "Javascript", "ecole", "école", 
                 JuangoCMS.rebuild_entry_terms!()
                 @test tg_trgm_rows() == before && tg_trgm_count() == length(before)
             end
+
+            @testset "its lookup index dropped while update_index fills it, and made again (#467)" begin
+                # (words with quotes and backslashes, which SQLite's inserts pass as parameters, more than a statement takes)
+                odd = create(SrchTests.Book; title = "O'Brien's back\\slash", summary = join(("w'$i" for i in 1:1200), " "),
+                             publication_date = Date(2020, 1, 1), number_of_pages = 1)
+                @test tg_trgm_rows() == tg_trgm_expected()
+                @test any(x -> x[3] == "o'brien's", tg_trgm_rows()) && any(x -> x[3] == "back\\slash", tg_trgm_rows())
+                before = tg_trgm_rows()
+                @test JuangoCMS.term_lookup_index_exists()
+                r = JuangoCMS.IndexRebuilder(JuangoCMS.get_index_for_model(get_search_backend("default"), SrchTests.Book))
+                JuangoCMS.start_rebuild!(r)
+                @test !JuangoCMS.term_lookup_index_exists()
+                # (no search reads the table meanwhile: its markers are pending)
+                @test JuangoCMS.fuzzy_candidate_rows(tg_trgm_backend(Dict()), Fuzzy("pythn"), cts) === nothing
+                # (a rebuild that fails makes it again)
+                JuangoCMS.abort_rebuild!(r)
+                @test JuangoCMS.term_lookup_index_exists()
+                # (one killed midway leaves it out, and the next update_index makes it again)
+                JuangoCMS.start_rebuild!(r)
+                @test !JuangoCMS.term_lookup_index_exists()
+                srch_rebuild("default")
+                @test JuangoCMS.term_lookup_index_exists()
+                @test tg_trgm_rows() == before && tg_trgm_count() == length(before)
+                @test sp_tm_marks() == ["trigrams", "words"]
+                @test JuangoCMS.fuzzy_candidate_rows(tg_trgm_backend(Dict()), Fuzzy("pythn"), cts) !== nothing
+                # (as does rebuild_entry_terms!, which the migration runs)
+                JuangoCMS.drop_term_lookup_index!()
+                JuangoCMS.rebuild_entry_terms!()
+                @test JuangoCMS.term_lookup_index_exists()
+                # (in a transaction: on MySQL, where DDL would commit it, the rebuild leaves it be)
+                Juango.atomic() do
+                    JuangoCMS.start_rebuild!(r)
+                    @test JuangoCMS.term_lookup_index_exists() == IS_MYSQL
+                    JuangoCMS.finish_rebuild!(r)
+                end
+                @test JuangoCMS.term_lookup_index_exists()
+                srch_rebuild("default")
+                @test tg_trgm_rows() == before
+                delete!(odd)
+                @test tg_trgm_rows() == tg_trgm_expected()
+            end
         end
 
         @testset "its migration" begin

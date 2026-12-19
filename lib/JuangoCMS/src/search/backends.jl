@@ -185,6 +185,8 @@ The rebuilder `update_index` uses for an index (`start_rebuild!` gives the index
 or `nothing`: the backend needs no rebuilding.
 """
 rebuilder(@nospecialize(b::SearchBackend), idx) = nothing
+"Clean up after a rebuild that failed (`start_rebuild!` called, `finish_rebuild!` not reached)."
+abort_rebuild!(@nospecialize(r)) = nothing
 "Whether `update_index` rebuilds the backend's index in a transaction (`ATOMIC_REBUILD`, default true)."
 atomic_rebuild(@nospecialize(b::SearchBackend)) = false
 
