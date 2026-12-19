@@ -4,10 +4,11 @@
 # their luma is into up to four segments, each with its own quantizer: finer for the flat ones, where errors show, and
 # coarser for the busy ones, which hide them (libwebp's spatial noise shaping, its curve). Each macroblock gets the 16×16
 # luma mode or the sixteen 4×4 modes, and the chroma mode, that cost least in distortion + λ × bits (rate-distortion, the
-# bits counted with the coefficient probabilities); a block's last levels of 1 are dropped where that saves more than it
-# costs. The coefficient probabilities are then sent where the picture's own statistics beat the defaults. One token
-# partition. The reconstruction it predicts from is the decoder's own (vp8_decode.jl's prediction and transforms), so the
-# two can't drift apart. Transparency goes in an ALPH chunk, compressed losslessly (VP8L).
+# bits counted with the coefficient probabilities), each block's levels chosen by trellis quantization (#448). The
+# coefficient probabilities are then sent where the picture's own statistics beat the defaults; the loop filter's
+# levels and sharpness chosen by SSIM. One token partition unless asked for more. The reconstruction it predicts from
+# is the decoder's own (vp8_decode.jl's prediction and transforms), so the two can't drift apart. Transparency goes in
+# an ALPH chunk, compressed losslessly (VP8L).
 
 mutable struct BoolEncoder
     out::Vector{UInt8}
@@ -678,12 +679,118 @@ function vp8_sse_block(buf::Vector{UInt8}, bo::Int, bst::Int, src::Vector{UInt8}
 end
 
 """
+What coding level `v` (its magnitude; the sign bit included) costs at a position whose probabilities start at
+`o + 1` (vp8_prob_index), in 1/256ths of a bit, without the end-of-block bit before it (as vp8_put_coeffs! codes it).
+"""
+@inline function vp8_token_cost(probs::Vector{UInt8}, o::Int, v::Int)
+    @inbounds begin
+        v == 0 && return vp8_bit_cost(probs[o+2], 0)
+        c = vp8_bit_cost(probs[o+2], 1) + 256
+        v == 1 && return c + vp8_bit_cost(probs[o+3], 0)
+        c += vp8_bit_cost(probs[o+3], 1)
+        if v <= 4
+            c += vp8_bit_cost(probs[o+4], 0)
+            return v == 2 ? c + vp8_bit_cost(probs[o+5], 0) : c + vp8_bit_cost(probs[o+5], 1) + vp8_bit_cost(probs[o+6], v - 3)
+        end
+        c += vp8_bit_cost(probs[o+4], 1)
+        if v <= 10
+            c += vp8_bit_cost(probs[o+7], 0)
+            v <= 6 && return c + vp8_bit_cost(probs[o+8], 0) + vp8_bit_cost(159, v - 5)
+            return c + vp8_bit_cost(probs[o+8], 1) + vp8_bit_cost(165, ((v - 7) >> 1) & 1) + vp8_bit_cost(145, (v - 7) & 1)
+        end
+        c += vp8_bit_cost(probs[o+7], 1)
+        cat = v < 19 ? 0 : v < 35 ? 1 : v < 67 ? 2 : 3
+        c += vp8_bit_cost(probs[o+9], cat >> 1) + vp8_bit_cost(probs[o+10+(cat>>1)], cat & 1)
+        extra = v - (3 + (8 << cat))
+        tab = VP8_CAT_PROBS[cat+1]
+        nb = length(tab)
+        for k in 1:nb
+            c += vp8_bit_cost(tab[k], (extra >> (nb - k)) & 1)
+        end
+        c
+    end
+end
+
+"""
+Trellis quantization, as libwebp's TrellisQuantizeBlock: each coefficient's level (zigzag order, from `first`) is its
+magnitude rounded down or to nearest, and where the block ends, whichever path costs least in distortion × 256 +
+λ × bits, the bits counted with the probabilities and each position's context (from the level before it), the
+distortion estimated from the coefficients (a quarter of their squared error). Fills `lv` (signed levels).
+"""
+function vp8_trellis!(lv::AbstractVector{Int}, c::Vector{Int}, co::Int, qdc::Int, qac::Int, first::Int, probs::Vector{UInt8},
+                      t::Int, ctx0::Int, λ::Float64)
+    for k in first:15; lv[k+1] = 0; end
+    thresh = qac * qac ÷ 4
+    last = first - 1
+    for n in 15:-1:first
+        cv = c[co+VP8_ZIGZAG[n+1]+1]
+        cv * cv > thresh && (last = n; break)
+    end
+    last < 15 && (last += 1)
+    o0 = vp8_prob_index(t, VP8_BANDS[first+1], ctx0)
+    best = λ * vp8_bit_cost(probs[o0+1], 0)              # (nothing coded: end of block straight away)
+    best_n = -1; best_m = 0
+    # per position, two nodes (rounded down, to nearest): score so far, level, best predecessor
+    score = fill(Inf, 2, 16); lev = zeros(Int, 2, 16); prv = zeros(Int, 2, 16)
+    start = ctx0 == 0 ? λ * vp8_bit_cost(probs[o0+1], 1) : 0.0
+    for n in first:last
+        z = VP8_ZIGZAG[n+1]
+        q = n == 0 ? qdc : qac
+        a = abs(c[co+z+1])
+        l0 = min(a ÷ q, 2047); lr = min((a + (q >> 1)) ÷ q, 2047)
+        for m in 0:1
+            level = l0 + m
+            m == 1 && level > lr && continue
+            ne = a - level * q
+            base = 256 * (ne * ne - a * a) / 4
+            bs = Inf; bp = 0
+            for pm in 0:1
+                if n == first
+                    pm == 1 && continue
+                    pctx = ctx0; ps = start
+                else
+                    ps = score[pm+1, n]
+                    ps == Inf && continue
+                    pctx = min(lev[pm+1, n], 2)
+                end
+                o = vp8_prob_index(t, VP8_BANDS[n+1], pctx)
+                # (the end-of-block bit is coded unless the level before was 0; at the first position, it always is)
+                r = vp8_token_cost(probs, o, level) + ((pctx > 0 && n > first) || (n == first && ctx0 > 0) ? vp8_bit_cost(probs[o+1], 1) : 0)
+                sc = ps + λ * r
+                sc < bs && (bs = sc; bp = pm)
+            end
+            bs += base
+            score[m+1, n+1] = bs; lev[m+1, n+1] = level; prv[m+1, n+1] = bp
+            if level != 0
+                eob = n < 15 ? λ * vp8_bit_cost(probs[vp8_prob_index(t, VP8_BANDS[n+2], min(level, 2))+1], 0) : 0.0
+                bs + eob < best && (best = bs + eob; best_n = n; best_m = m)
+            end
+        end
+    end
+    n = best_n; m = best_m
+    while n >= first
+        z = VP8_ZIGZAG[n+1]
+        lv[n+1] = c[co+z+1] < 0 ? -lev[m+1, n+1] : lev[m+1, n+1]
+        m = prv[m+1, n+1]
+        n -= 1
+    end
+    lv
+end
+
+"""
 Quantize a block's coefficients (`c[co+1:co+16]`, raster order) into levels (`lv`, zigzag) from index `first`, then drop
 its last levels of ±1 while that lowers distortion × 256 + λ × bits (the distortion estimated from the coefficients:
 a quarter of their squared error, the transform's gain); the dequantized values go to `dq[co+1:co+16]`.
 """
 function vp8_quant_block!(lv::AbstractVector{Int}, dq::Vector{Int}, c::Vector{Int}, co::Int, qdc::Int, qac::Int, first::Int,
-                          cost::VP8BitCost, probs::Vector{UInt8}, t::Int, ctx::Int, λ::Float64)
+                          cost::VP8BitCost, probs::Vector{UInt8}, t::Int, ctx::Int, λ::Float64, trellis::Bool = false)
+    if trellis && λ > 0
+        vp8_trellis!(lv, c, co, qdc, qac, first, probs, t, ctx, λ)
+        for k in first:15
+            dq[co+VP8_ZIGZAG[k+1]+1] = lv[k+1] * (k == 0 ? qdc : qac)
+        end
+        return any(k -> lv[k+1] != 0, first:15)
+    end
     for k in first:15
         z = VP8_ZIGZAG[k+1]
         lv[k+1] = vp8_quantize(c[co+z+1], k == 0 ? qdc : qac, k == 0)
@@ -719,17 +826,21 @@ function vp8_quant_block!(lv::AbstractVector{Int}, dq::Vector{Int}, c::Vector{In
 end
 
 """
-    encode_vp8(img, quality; sns = 25, lambda = 0.01, exact = false, loop_filter = true) -> Vector{UInt8}
+    encode_vp8(img, quality; sns = 25, lambda = 0.012, trellis = true, partitions = 0, exact = false, loop_filter = true) -> Vector{UInt8}
 
 A VP8 key frame of an RGB raster, or of an RGBA one's colours (its alpha weighting the chroma, and unless `exact` the
 colour under transparent pixels made cheap: vp8_rgb_to_yuv420); see the top of this file. `sns`, the spatial noise
 shaping's strength (0-100, 0: one segment), as libwebp's `-sns`; `loop_filter = false` leaves the loop filter off (as
-libwebp's animation encoder does for a frame blended over the one before); `lambda`, the rate-distortion trade-off: λ = lambda × the AC quantizer², the squared error
-a bit is worth (0: no rate-distortion choices, the least error). The defaults were tuned against libwebp (cwebp's
-defaults, through ImageMagick) on photographs and screenshots: at the same quality, files about 8% smaller with PSNR
-about 0.3 dB lower, about 4% smaller than libwebp's at the same PSNR (#440).
+libwebp's animation encoder does for a frame blended over the one before); `lambda`, the rate-distortion trade-off:
+λ = lambda × q² × (q / 24)^0.8 for the AC quantizer q, the squared error a bit is worth (0: no rate-distortion
+choices, the least error); `trellis`, the levels chosen by trellis quantization (else rounded, the last ±1s dropped
+where that pays); `partitions`, the token partitions (2^partitions of them, 0-3, as libwebp's `-partitions`: for
+decoders that read them in parallel; a little bigger). The defaults were tuned against libwebp (cwebp, method 4) on
+photographs and synthetic images: about 2.7% smaller than libwebp's at the same PSNR over qualities 50-95 (#448;
+smaller at low qualities, larger at the highest).
 """
-function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0.01, exact::Bool = false, loop_filter::Bool = true)
+function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0.012, exact::Bool = false, loop_filter::Bool = true,
+                    trellis::Bool = true, partitions::Integer = 0)
     W, H = img.width, img.height
     mb_w = cld(W, 16); mb_h = cld(H, 16)
     ys = 16mb_w; cs = 8mb_w
@@ -763,7 +874,7 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
             m = mb_y * mb_w + mb_x + 1
             lv = view(levels, :, m)
             qy1dc, qy1ac, qy2dc, qy2ac, quvdc, quvac = quant[seg[m]+1]
-            λ16 = Float64(lambda) * qy1ac^2; λ4 = λ16; λuv = Float64(lambda) * quvac^2
+            λ16 = Float64(lambda) * qy1ac^2 * (qy1ac / 24)^0.8; λ4 = λ16; λuv = Float64(lambda) * quvac^2 * (quvac / 24)^0.8
             so = 16mb_y * ys + 16mb_x + 1
             # --- luma, 16×16: each mode coded, its distortion and bits
             best16 = Inf; bmode = B_DC_PRED
@@ -797,7 +908,7 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
                 for y in 0:3, x in 0:3
                     n = 4y + x
                     ctx = lnz[y+1] + tnz[x+1]
-                    f = vp8_quant_block!(view(cand, 16(n + 1)+1:16(n + 2)), dq, coeffs, 16n, qy1dc, qy1ac, 1, cost, probs, 0, ctx, λ16)
+                    f = vp8_quant_block!(view(cand, 16(n + 1)+1:16(n + 2)), dq, coeffs, 16n, qy1dc, qy1ac, 1, cost, probs, 0, ctx, λ16, trellis)
                     r += vp8_coeff_cost(cost, probs, 0, ctx, view(cand, 16(n + 1)+1:16(n + 2)), 1)
                     lnz[y+1] = tnz[x+1] = f ? 1 : 0
                 end
@@ -831,7 +942,7 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
                         diff[4j+i+1] = Int(Ysrc[sb + j * ys + i]) - Int(yb[bo + j * ybs + i])
                     end
                     vp8_fdct!(blk4, 0, diff)
-                    f = vp8_quant_block!(lv4, dq4, blk4, 0, qy1dc, qy1ac, 0, cost, probs, 3, ctx, λ4)
+                    f = vp8_quant_block!(lv4, dq4, blk4, 0, qy1dc, qy1ac, 0, cost, probs, 3, ctx, λ4, trellis)
                     r = vp8_coeff_cost(cost, probs, 3, ctx, lv4, 0) + VP8_BMODE_COST[mode+1, bl[y+1]+1, bt[x+1]+1]
                     vp8_idct_add!(yb, bo, ybs, dq4, 0)
                     jb = 256 * vp8_sse_block(yb, bo, ybs, Ysrc, sb, ys, 4) + λ4 * r
@@ -888,7 +999,7 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
                         end
                         vp8_fdct!(coeffs, 16blk, diff)
                         ctx = lnz[5 + 2pi + yy] + tnz[5 + 2pi + xx]
-                        f = vp8_quant_block!(view(cand, 16(blk + 1)+1:16(blk + 2)), dq, coeffs, 16blk, quvdc, quvac, 0, cost, probs, 2, ctx, λuv)
+                        f = vp8_quant_block!(view(cand, 16(blk + 1)+1:16(blk + 2)), dq, coeffs, 16blk, quvdc, quvac, 0, cost, probs, 2, ctx, λuv, trellis)
                         jc += λuv * vp8_coeff_cost(cost, probs, 2, ctx, view(cand, 16(blk + 1)+1:16(blk + 2)), 0)
                         lnz[5 + 2pi + yy] = tnz[5 + 2pi + xx] = f ? 1 : 0
                         vp8_idct_add!(cb, bo, cbs, dq, 16blk)
@@ -994,7 +1105,8 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
     lf = maximum(seg_lf)
     vp8_put_literal!(e0, 0, 1); vp8_put_literal!(e0, lf, 6); vp8_put_literal!(e0, sharpness, 3)   # normal filter, its level, sharpness
     vp8_put_literal!(e0, 0, 1)                                     # no filter deltas
-    vp8_put_literal!(e0, 0, 2)                                     # one token partition
+    np = 1 << clamp(partitions, 0, 3)
+    vp8_put_literal!(e0, trailing_zeros(np), 2)                    # the token partitions (log2 of how many)
     vp8_put_literal!(e0, segq[1], 7)
     for _ in 1:5; vp8_put_literal!(e0, 0, 1); end                  # no quantizer deltas
     vp8_put_literal!(e0, 0, 1)                                     # refresh_entropy_probs
@@ -1003,7 +1115,7 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
         upd[i] && vp8_put_literal!(e0, newprobs[i], 8)
     end
     vp8_put_literal!(e0, 1, 1); vp8_put_literal!(e0, skip_p, 8)
-    e1 = BoolEncoder()
+    eparts = [BoolEncoder() for _ in 1:np]                         # (macroblock row y's tokens go in partition y mod np)
     fill!(nz_top, 0)
     intra_t = fill(B_DC_PRED, 4mb_w)
     for mb_y in 0:(mb_h - 1)
@@ -1042,10 +1154,13 @@ function encode_vp8(img::Raster, quality::Real; sns::Real = 25, lambda::Real = 0
                 vp8_put!(e0, 114, um == B_VE_PRED ? 0 : 1)
                 um != B_VE_PRED && vp8_put!(e0, 183, um == B_HE_PRED ? 0 : 1)
             end
-            vp8_put_mb_tokens!(e1, newprobs, view(levels, :, m), i4[m], skips[m], mb_x, nz_top, nz_left)
+            vp8_put_mb_tokens!(eparts[(mb_y & (np - 1)) + 1], newprobs, view(levels, :, m), i4[m], skips[m], mb_x, nz_top, nz_left)
         end
     end
-    p0 = vp8_finish!(e0); p1 = vp8_finish!(e1)
+    p0 = vp8_finish!(e0)
+    parts = [vp8_finish!(e) for e in eparts]
+    # (each partition's size but the last's, 3 bytes little-endian, after the first partition)
+    p1 = vcat((UInt8[length(p) & 0xff, (length(p) >> 8) & 0xff, (length(p) >> 16) & 0xff] for p in parts[1:end-1])..., parts...)
     tag = (length(p0) << 5) | (1 << 4)                             # a key frame, version 0, shown
     vcat(UInt8[tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff, 0x9d, 0x01, 0x2a, W & 0xff, W >> 8, H & 0xff, H >> 8], p0, p1)
 end

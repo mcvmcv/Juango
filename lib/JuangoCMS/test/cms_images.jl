@@ -168,6 +168,60 @@ const OTHER_RUN_TESTS = [
     @test wq_psnr(IMG.open_image(IMG.save_as_webp(grad; quality = 90)), grad) > 38
 end
 
+@testset "WebP encoding as libwebp's (#448)" begin
+    # exact = false (libwebp's and Pillow's default): the colours under fully transparent pixels aren't kept: lossless,
+    # they come back transparent black; lossy, they're flattened (much smaller); exact = true keeps them
+    wx_cut = IMG.Raster(48, 40, 4, UInt8[c == 4 ? ((x - 24)^2 + (y - 20)^2 < 150 ? 0xff : 0x00) : UInt8(hash((x, y, c)) % 256)
+                                     for y in 0:39 for x in 0:47 for c in 1:4])
+    wx_ll = IMG.convert_channels(IMG.open_image(IMG.save_as_webp(wx_cut; lossless = true)), 4).data
+    @test all(wx_ll[i] == 0 for i in 1:length(wx_ll) if wx_cut.data[4((i - 1) ÷ 4) + 4] == 0)
+    @test all(wx_ll[i] == wx_cut.data[i] for i in 1:length(wx_ll) if wx_cut.data[4((i - 1) ÷ 4) + 4] != 0)
+    @test IMG.convert_channels(IMG.open_image(IMG.save_as_webp(wx_cut; lossless = true, exact = true)), 4).data == wx_cut.data
+    @test length(IMG.save_as_webp(wx_cut; lossless = true)) < length(IMG.save_as_webp(wx_cut; lossless = true, exact = true)) ÷ 2
+    @test length(IMG.save_as_webp(wx_cut)) < length(IMG.save_as_webp(wx_cut; exact = true)) ÷ 2
+    # (the circle itself still close, its alpha exact)
+    wx_lossy = IMG.convert_channels(IMG.open_image(IMG.save_as_webp(wx_cut; quality = 90)), 4).data
+    @test wx_lossy[4:4:end] == wx_cut.data[4:4:end]
+    # palettes: every colour count round-trips, whichever palette order and predictor came out smallest (transparent
+    # black among them: past 17 colours, left out of the stored palette)
+    for ncol in (5, 17, 60, 256)
+        wx_pal = IMG.Raster(50, 30, 4, vcat(((k == 1 ? zeros(UInt8, 4) : UInt8[(13k) % 256, (29k) % 256, (71k) % 256, 255]) for y in 0:29 for x in 0:49
+                                             for k in (((x ÷ 3) * 7 + y ÷ 2) % ncol + 1,))...))
+        wx_back = IMG.convert_channels(IMG.open_image(IMG.save_as_webp(wx_pal; lossless = true)), 4).data
+        @test (ncol, wx_back == wx_pal.data) == (ncol, true)
+    end
+    # token partitions: the same picture, in 4 partitions
+    wx_photo = IMG.resize(IMG.open_image(read(joinpath(IMG_FILES, "landscape_1.jpg"))), (120, 90))
+    wx_p0 = IMG.encode_vp8(wx_photo, 80); wx_p2 = IMG.encode_vp8(wx_photo, 80; partitions = 2)
+    wx_wrap(b) = vcat(b"RIFF", reinterpret(UInt8, [UInt32(12 + length(b) + isodd(length(b)))]), b"WEBPVP8 ", reinterpret(UInt8, [UInt32(length(b))]),
+                      b, isodd(length(b)) ? [0x00] : UInt8[])
+    @test IMG.open_image(wx_wrap(wx_p2)).data == IMG.open_image(wx_wrap(wx_p0)).data && length(wx_p2) > length(wx_p0)
+    # trellis quantization: smaller than rounding at about the same error
+    wx_mse(b) = sum(abs2, Int.(IMG.open_image(wx_wrap(b)).data) .- Int.(IMG.convert_channels(wx_photo, 3).data)) / length(wx_photo.data)
+    wx_nt = IMG.encode_vp8(wx_photo, 80; trellis = false)
+    @test length(wx_p0) < 1.05 * length(wx_nt) && wx_mse(wx_p0) < 1.05 * wx_mse(wx_nt)
+    # animations, as libwebp's WebPAnimEncoder: a dot moving over a transparent canvas, then standing still for three
+    # frames: those merged into one shown three times as long, and the frames before disposed of to the background
+    wx_dots = [IMG.Raster(60, 40, 4, UInt8[c == 4 ? ((x - 12 - 8k)^2 + (y - 20)^2 < 30 ? 0xff : 0x00) : (c == 1 ? 0xff : 0x00)
+                                       for y in 0:39 for x in 0:59 for c in 1:4]) for k in (0, 1, 2, 3, 3, 3)]
+    for wx_lossless in (true, false)
+        wx_anim = IMG.save_as_webp_animated(wx_dots, fill(100, 6); lossless = wx_lossless, quality = 90)
+        wx_fr, wx_d, _ = IMG.decode_webp_frames(wx_anim)
+        @test length(wx_fr) == 4 && wx_d == [100, 100, 100, 300]
+        @test all(wx_fr[k].data[4:4:end] == wx_dots[k].data[4:4:end] for k in 1:4)
+        wx_anmf = [r for (tag, r) in IMG.webp_chunks(wx_anim) if tag == "ANMF"]
+        @test all(wx_anim[r[1]+15] & 0x01 == 0x01 for r in wx_anmf[1:3]) && wx_anim[wx_anmf[4][1]+15] & 0x01 == 0x00
+        @test all(1 + IMG.webp_u24(wx_anim, r[1] + 6) < 30 for r in wx_anmf[2:end])
+    end
+    # lossy: a frame that differs from the one before only by a little noise isn't coded again
+    wx_still = IMG.convert_channels(wx_photo, 4)
+    wx_noisy = IMG.Raster(120, 90, 4, UInt8[i % 4 == 0 ? 0xff : UInt8(clamp(Int(v) + (i * 7919) % 3 - 1, 0, 255)) for (i, v) in enumerate(wx_still.data)])
+    wx_fr, wx_d, _ = IMG.decode_webp_frames(IMG.save_as_webp_animated([wx_still, wx_noisy], [100, 100]; quality = 80))
+    @test length(wx_fr) == 1 && wx_d == [200]
+    wx_fr, wx_d, _ = IMG.decode_webp_frames(IMG.save_as_webp_animated([wx_still, wx_noisy], [100, 100]; lossless = true))
+    @test length(wx_fr) == 2 && wx_fr[2].data == wx_noisy.data
+end
+
 "A codec fixture (fixtures/images/codecs), and its ImageMagick-decoded reference as RGBA."
 ig_codec_file(name) = read(joinpath(IMG_FILES, "codecs", name))
 ig_codec_ref(name) = IMG.convert_channels(IMG.open_image(ig_codec_file(name)), 4)
