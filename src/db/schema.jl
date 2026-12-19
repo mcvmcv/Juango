@@ -1006,13 +1006,39 @@ function add_column_sql(b::DatabaseBackend, t::Table, c::Column, deferred::Vecto
         new = copy(t); new.columns = [x.name == c.name ? c : x for x in new.columns]    # (c: with a one-off default, #460)
         return remake_table_sql(b, old, new)
     end
-    stmts = vcat(column_prereqs(b, c.kind), ["ALTER TABLE $(quote_name(b, t.name)) ADD COLUMN " * column_sql(b, c; adding = true)])
-    append!(stmts, temporary_default_drop_sql(b, t.name, c))
+    stmts = vcat(column_prereqs(b, c.kind), added_column_sql(b, t.name, c, backfill_value(c)))
     append!(stmts, index_sql(b, t.name, c; if_not_exists = false))
     c.comment === nothing || append!(stmts, column_comment_sql(b, t.name, c.name, c.comment))
     append!(deferred, fk_sql(b, t.name, c))
     stmts
 end
+
+"""
+    added_column_sql(b, table, c, fill) -> Vector{String}
+
+`ALTER TABLE ... ADD COLUMN` for `c`, and `fill` (`nothing`: none) for the rows there (Django's `add_field`): a
+temporary DEFAULT, dropped again where the database can (`temporary_default_drop_sql`). Where the database takes no
+DEFAULT for the column (`skip_default`: MySQL's TEXT, BLOB and JSON columns, #469) the column is added without one
+and an UPDATE writes `fill` instead, as Django's MySQL `add_field` (not for `""` in a NOT NULL text column: MySQL
+gives its rows `""` itself).
+"""
+function added_column_sql(b::DatabaseBackend, table, c::Column, fill)
+    skip = fill !== nothing && c.db_default === nothing && c.generated === nothing && skip_default(b, c, fill)
+    stmts = ["ALTER TABLE $(quote_name(b, table)) ADD COLUMN " * column_sql(b, c; fill = skip ? nothing : fill)]
+    skip && (c.null || !is_empty_string_value(fill)) &&
+        push!(stmts, "UPDATE $(quote_name(b, table)) SET $(quote_name(b, c.name)) = $(lit(b, c, fill))")
+    append!(stmts, temporary_default_drop_sql(b, table, c; filled = fill !== nothing && !skip))
+    stmts
+end
+"Whether `v` is `\"\"` or `b\"\"` (Django's `effective_default(field) in (\"\", b\"\")`)."
+is_empty_string_value(@nospecialize(v)) = (v isa AbstractString || v isa AbstractVector{UInt8}) && isempty(v)
+"""
+    skip_default(b, c, fill) -> Bool
+
+Django's `skip_default`: whether the database takes no DEFAULT `fill` for column `c` being added (the rows get it
+from an UPDATE instead, `added_column_sql`). MySQL's says when; other databases take any.
+"""
+skip_default(::DatabaseBackend, ::Column, @nospecialize(fill)) = false
 
 """
 The temporary default that filled the rows of a column just added (`filled`: it had one), dropped (Django's
@@ -1149,14 +1175,10 @@ function sync_models!(models; verbose = true)
                 cols = Set(table_columns(b, t.name))
                 for c in t.columns
                     c.name in cols && continue
-                    fill = sync_fill_value(c)
-                    def = column_sql(b, c; fill = fill)
-                    execute("ALTER TABLE $(quote_name(b, t.name)) ADD COLUMN " * def)
                     # (the temporary default that filled the rows goes again, as a migration's AddField; SQLite can't
                     # drop it with ALTER TABLE, nor make the table again here without losing the columns kept below,
                     # so there it stays: editing the stored definition through writable_schema risks the database, #469)
-                    filled = fill !== nothing && c.db_default === nothing && c.generated === nothing
-                    foreach(execute, temporary_default_drop_sql(b, t.name, c; filled = filled))
+                    foreach(execute, added_column_sql(b, t.name, c, sync_fill_value(c)))
                     append!(fks, fk_sql(b, t.name, c))
                     log("  Adding column $(t.name).$(c.name)... OK")
                     changed = true

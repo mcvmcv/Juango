@@ -100,10 +100,23 @@ drop_index_stmt(b::MySQLBackend, table, name) = "DROP INDEX IF EXISTS $(quote_na
 
 "The column types MySQL and MariaDB take no plain literal DEFAULT for on MySQL (Django's `_limited_data_types`)."
 const MYSQL_LIMITED_DATA_TYPES = ("tinyblob", "blob", "mediumblob", "longblob", "tinytext", "text", "mediumtext", "longtext", "json")
+"Whether the server takes a DEFAULT for BLOB, TEXT and JSON columns: MySQL 8.0.13+, MariaDB 10.2.1+ (Django's `_supports_limited_data_type_defaults`)."
+supports_limited_data_type_defaults(b::MySQLBackend) = mysql_version_tuple(b) >= (is_mariadb(b) ? (10, 2, 1) : (8, 0, 13))
+"""
+Django's MySQL `skip_default`: a column being added takes no temporary DEFAULT for its rows when it is a TEXT or
+BLOB column and the value is `""` (`b""`), or a BLOB, TEXT or JSON column (arrays, ranges and hstore are JSON there)
+on a server that takes no DEFAULT for them (MySQL before 8.0.13, MariaDB before 10.2.1): `added_column_sql` writes the
+rows with an UPDATE instead (#469). (A `db_default` is always written: the server refuses it if it must.)
+"""
+function skip_default(b::MySQLBackend, c::Column, @nospecialize(fill))
+    t = lowercase(column_type_for(b, c))
+    is_empty_string_value(fill) && (endswith(t, "text") || endswith(t, "blob")) && return true
+    t in MYSQL_LIMITED_DATA_TYPES && !supports_limited_data_type_defaults(b)
+end
 """
 A DEFAULT on MySQL: a JSON, TEXT or BLOB column's (arrays, ranges and hstore are JSON there too) in parentheses on
 MySQL 8.0.13 and later, which only takes an expression for them (Django's `_column_default_sql`); MariaDB takes the
-literal (#465). (MySQL before 8.0.13 takes no DEFAULT for them at all.)
+literal (#465). (MySQL before 8.0.13 takes no DEFAULT for them at all: `skip_default`.)
 """
 function column_default_sql(b::MySQLBackend, c::Column, d)
     s = lit(b, c, d)

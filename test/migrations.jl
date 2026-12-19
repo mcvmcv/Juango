@@ -934,6 +934,48 @@ end
     end
 end
 
+@testset "#469: MySQL's skip_default: no DEFAULT for \"\" in TEXT/BLOB, nor for TEXT/BLOB/JSON before MySQL 8.0.13 / MariaDB 10.2.1" begin
+    my8, maria, my57, maria101 = (Juango.MySQLBackend("mysql://q469-$n/x") for n in ("mysql8", "mariadb", "mysql57", "mariadb101"))
+    Juango.MYSQL_VERSION[my8.url] = "8.0.13"
+    Juango.MYSQL_VERSION[maria.url] = "10.2.1-MariaDB"
+    Juango.MYSQL_VERSION[my57.url] = "5.7.44-log"
+    Juango.MYSQL_VERSION[maria101.url] = "10.1.48-MariaDB-0+deb9u2"
+    try
+        @test Juango.supports_limited_data_type_defaults(my8) && Juango.supports_limited_data_type_defaults(maria)
+        @test !Juango.supports_limited_data_type_defaults(my57) && !Juango.supports_limited_data_type_defaults(maria101)
+        add(b, c, fill = Juango.backfill_value(c)) = Juango.added_column_sql(b, "t", c, fill)
+        # (a JSON column with a default: a temporary DEFAULT where the server takes one, else an UPDATE writes the rows)
+        j = Juango.Column("info", :json; default = Dict("a" => 1))
+        @test add(my8, j) == ["ALTER TABLE `t` ADD COLUMN `info` JSON NOT NULL DEFAULT ('{\"a\":1}')", "ALTER TABLE `t` ALTER COLUMN `info` DROP DEFAULT"]
+        @test add(maria, j) == ["ALTER TABLE `t` ADD COLUMN `info` JSON NOT NULL DEFAULT '{\"a\":1}'", "ALTER TABLE `t` ALTER COLUMN `info` DROP DEFAULT"]
+        for b in (my57, maria101)
+            @test add(b, j) == ["ALTER TABLE `t` ADD COLUMN `info` JSON NOT NULL", "UPDATE `t` SET `info` = '{\"a\":1}'"]
+        end
+        txt = Juango.Column("note", :string; default = "hi")
+        @test add(my57, txt) == ["ALTER TABLE `t` ADD COLUMN `note` LONGTEXT NOT NULL", "UPDATE `t` SET `note` = 'hi'"]
+        @test add(my8, txt)[1] == "ALTER TABLE `t` ADD COLUMN `note` LONGTEXT NOT NULL DEFAULT ('hi')"
+        # ("" in a TEXT or BLOB column: never a DEFAULT, on any version; MySQL fills a NOT NULL column's rows with "" itself)
+        for b in (my8, maria, my57)
+            @test add(b, Juango.Column("bio", :string; blank = true)) == ["ALTER TABLE `t` ADD COLUMN `bio` LONGTEXT NOT NULL"]
+            @test add(b, Juango.Column("raw", :binary; blank = true)) == ["ALTER TABLE `t` ADD COLUMN `raw` LONGBLOB NOT NULL"]
+            @test add(b, Juango.Column("note", :string; null = true, default = "")) ==
+                  ["ALTER TABLE `t` ADD COLUMN `note` LONGTEXT", "UPDATE `t` SET `note` = ''"]
+        end
+        # (a VARCHAR, a number: a literal DEFAULT everywhere; a db_default is never skipped)
+        for b in (my8, maria, my57, maria101)
+            @test add(b, Juango.Column("code", :string; max_length = 10, blank = true)) ==
+                  ["ALTER TABLE `t` ADD COLUMN `code` VARCHAR(10) NOT NULL DEFAULT ''", "ALTER TABLE `t` ALTER COLUMN `code` DROP DEFAULT"]
+            @test add(b, Juango.Column("n", :int; default = 3)) == ["ALTER TABLE `t` ADD COLUMN `n` INT NOT NULL DEFAULT 3", "ALTER TABLE `t` ALTER COLUMN `n` DROP DEFAULT"]
+        end
+        @test add(my57, Juango.Column("info", :json; db_default = Dict("a" => 1))) == ["ALTER TABLE `t` ADD COLUMN `info` JSON NOT NULL DEFAULT '{\"a\":1}'"]
+        # (other databases take every default)
+        @test add(Juango.PostgresBackend("postgresql://q469/x"), Juango.Column("bio", :string; blank = true)) ==
+              ["ALTER TABLE \"t\" ADD COLUMN \"bio\" TEXT NOT NULL DEFAULT ''", "ALTER TABLE \"t\" ALTER COLUMN \"bio\" DROP DEFAULT"]
+    finally
+        foreach(b -> delete!(Juango.MYSQL_VERSION, b.url), (my8, maria, my57, maria101))
+    end
+end
+
 @testset "decimal columns in migrations" begin
     dir = mktempdir()
     configure!(MIGRATION_MODULES = Dict("migdec" => dir))

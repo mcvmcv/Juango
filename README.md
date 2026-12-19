@@ -864,7 +864,7 @@ Each connection sets `sql_mode` (`ANSI_QUOTES`, `PIPES_AS_CONCAT`, `NO_BACKSLASH
 - **No transactional DDL.** A migration that fails halfway keeps the steps that already ran.
 - **JSON storage.** `JSONField` uses JSON columns, and arrays and ranges are stored as JSON with the same lookups.
 - **No full-text search expressions.** The `__search` lookup matches words instead, and GIN indexes are skipped.
-- **Tested on MariaDB 11.** MySQL 8 should work, but `DROP INDEX IF EXISTS`, used by some migrations, is MariaDB-only. On MySQL 8.0.13 and later a JSON, TEXT or BLOB column's DEFAULT is written as an expression, `DEFAULT ('...')`, as MySQL needs (MariaDB takes the literal); Juango asks the server which it is.
+- **Tested on MariaDB 11.** MySQL 8 should work, but `DROP INDEX IF EXISTS`, used by some migrations, is MariaDB-only. On MySQL 8.0.13 and later a JSON, TEXT or BLOB column's DEFAULT is written as an expression, `DEFAULT ('...')`, as MySQL needs (MariaDB takes the literal); Juango asks the server which it is. As Django's `skip_default`, a column added to a table with rows gets no temporary DEFAULT for `""` in a TEXT or BLOB column (MySQL gives the rows `""` itself), nor any for a JSON, TEXT or BLOB column on MySQL before 8.0.13 or MariaDB before 10.2.1, which take none: an UPDATE writes the rows' value instead.
 
 #### Connections
 
