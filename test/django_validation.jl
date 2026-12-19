@@ -6,7 +6,7 @@
 # Not translated: GetUniqueCheckTests (Model._get_unique_checks, an internal API), the "_adding" query-count
 # tests of PerformUniqueChecksTest (Django's ModelState), test_picklable
 # (Python's pickle) and the lazy() value of test_invalid_generic_ip_raises_error.
-
+@isdefined(TEST_SETUP_DONE) || include("setup.jl")
 using Dates
 
 # --- tests/validation/models.py ---------------------------------------------------------------------------

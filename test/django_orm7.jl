@@ -3,6 +3,7 @@
 # Not translated: managers_regress's swappable-model and manager-inheritance (TestManagerInheritance) tests, which are
 # about Python's class machinery (Juango's managers are functions and default_queryset methods), and
 # generic_relations_regress's test_editable_generic_rel (a GenericRelation subclass overriding save_form_data).
+@isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 # --- tests/generic_relations_regress/models.py ---------------------------------------------------------
 @model struct DgrLink

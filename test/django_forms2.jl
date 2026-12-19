@@ -3,6 +3,7 @@
 # Not translated: FormfieldCallbackTests (widget classes and formfield_callback's call log: Python class
 # mechanics), BaseCustomDeleteFormSet's _should_delete_form override, test_error_class (ErrorDict/ErrorList
 # classes) and test_extraneous_query_is_not_run's query count.
+@isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 # --- tests/model_formsets_regress/models.py ---------------------------------------------------------------
 @model struct DmfrUser

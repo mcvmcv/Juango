@@ -1,5 +1,6 @@
 # Django's aggregation_regress tests (tests/aggregation_regress), translated (#227).
 # Tests built on QuerySet.extra() are left out (Juango has no extra(): #280).
+@isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 using Dates
 

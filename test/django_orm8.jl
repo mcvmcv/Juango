@@ -2,6 +2,7 @@
 #
 # Not translated: model_options' test_default_pk (DEFAULT_AUTO_FIELD and AppConfig.default_auto_field: Juango's is
 # Meta(pk = ...), tested in orm.jl) and test_tablespaces (Oracle and PostgreSQL tablespaces).
+@isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 # --- tests/model_options/models/default_related_name.py ---------------------------------------------------
 @model struct DmoAuthor
