@@ -49,7 +49,8 @@ tk3_queryset(user) = filter(objects(APIToken), Q(user_id__in = collect(values_li
 tk3_require(req, actions...) = user_has_any_permission(api_token_policy(), req.user, collect(actions)) || throw(Juango.PermissionDenied())
 function tk3_token(req, pk)
     i = tryparse(Int, string(pk))
-    t = i === nothing ? nothing : first(select_related(filter(tk3_queryset(req.user); id = i), :user))
+    # (one token: its user loaded when a view reads it, the revoke, history and usage views don't)
+    t = i === nothing ? nothing : first(filter(tk3_queryset(req.user); id = i))
     t === nothing && throw(Http404("No API token matches the given query."))
     t
 end

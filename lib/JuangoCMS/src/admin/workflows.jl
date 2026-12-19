@@ -588,12 +588,12 @@ function workflow_form_errors(d, @nospecialize(instance))
     length(unique(d.page_ids)) == length(d.page_ids) || add("pages", gettext("You cannot assign this workflow to the same page multiple times."))
     if d.active
         for pid in unique(d.page_ids)
-            wp = first(select_related(filter(objects(WorkflowPage); page_id = pid), :workflow))
+            wp = first(filter(objects(WorkflowPage); page_id = pid))            # (its workflow read for the error only)
             (wp === nothing || (instance !== nothing && wp.workflow_id == instance.id)) && continue
             add("pages", fmt("This page already has workflow '%(workflow_name)s' assigned.", (; workflow_name = wp.workflow.name)))
         end
         for ctid in d.content_type_ids
-            wct = first(select_related(filter(objects(WorkflowContentType); content_type_id = ctid), :workflow))
+            wct = first(filter(objects(WorkflowContentType); content_type_id = ctid))
             (wct === nothing || (instance !== nothing && wct.workflow_id == instance.id)) && continue
             T = model_class(Juango.get_for_id(ctid))
             add("content_types", fmt("Snippet '%(content_type)s' already has workflow '%(workflow_name)s' assigned.",

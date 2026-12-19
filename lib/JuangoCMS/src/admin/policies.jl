@@ -110,7 +110,8 @@ codename(p::AuthPermissionPolicy, action) = string(action) * "_" * model_name_of
 codenames(p::AuthPermissionPolicy, actions) = Set(codename(p, a) for a in actions)
 perm_name(p::AuthPermissionPolicy, action) = modelmeta(p.auth_model).app * "." * codename(p, action)
 permission_ids(p::AuthPermissionPolicy, actions) =
-    Int[x.id for x in filter(objects(Juango.Permission); content_type = get_for_model(p.auth_model), codename__in = collect(codenames(p, actions)))]
+    Int[x for x in values_list(filter(objects(Juango.Permission); content_type = get_for_model(p.auth_model), codename__in = collect(codenames(p, actions))),
+                               :id; flat = true)]
 user_perm(p::AuthPermissionPolicy, user, action) = is_signed_in(user) && Juango.has_perm(user, perm_name(p, action))
 "The active users who are superusers or have one of these permissions, themselves or through a group."
 function users_with_codenames_q(p::AuthPermissionPolicy, actions)
@@ -205,10 +206,15 @@ function direct_collections(p::CollectionPolicy, user, actions)
     [c for (code, c) in cached_collection_permissions(user) if code in codes]
 end
 "Whether the user has any of these actions' permissions (at `collection`, if given: there, or at one above it)."
-function check_perm(p::CollectionPolicy, user, actions; collection = nothing)
+function check_perm(p::CollectionPolicy, user, actions; collection = nothing, instance = nothing)
     is_active_user(user) || return false
     is_superuser(user) && return true
     cs = direct_collections(p, user, actions)
+    # (an instance's collection, read only when it decides: a superuser's check, or one without permissions, loads none)
+    if instance !== nothing
+        isempty(cs) && return false
+        collection = instance.collection
+    end
     collection === nothing ? !isempty(cs) : any(c -> startswith(collection.path, c.path), cs)
 end
 "A filter on `prefix * \"path\"` for the collections at or below these ones (nothing if there are none)."
@@ -258,9 +264,9 @@ user_has_permission(p::CollectionPermissionPolicy, user, action) = check_perm(p,
 user_has_any_permission(p::CollectionPermissionPolicy, user, actions) = check_perm(p, user, actions)
 users_with_any_permission(p::CollectionPermissionPolicy, actions) = users_with_perm(p, actions)
 user_has_permission_for_instance(p::CollectionPermissionPolicy, user, action, instance) =
-    check_perm(p, user, [action]; collection = instance.collection)
+    check_perm(p, user, [action]; instance = instance)
 user_has_any_permission_for_instance(p::CollectionPermissionPolicy, user, actions, instance) =
-    check_perm(p, user, actions; collection = instance.collection)
+    check_perm(p, user, actions; instance = instance)
 function instances_user_has_any_permission_for(p::CollectionPermissionPolicy, user, actions)
     is_active_user(user) || return none_of(p.model)
     is_superuser(user) && return objects(p.model)
@@ -310,7 +316,7 @@ function user_has_any_permission_for_instance(p::CollectionOwnershipPermissionPo
     k = known_actions(actions, ("add", "choose", "change"))
     "change" in k && is_owner(p, user, instance) && push!(k, "add")
     isempty(k) && return active_superuser(user)
-    check_perm(p, user, collect(k); collection = instance.collection)
+    check_perm(p, user, collect(k); instance = instance)
 end
 function instances_user_has_any_permission_for(p::CollectionOwnershipPermissionPolicy, user, actions)
     k = known_actions(actions, ("change", "choose"))

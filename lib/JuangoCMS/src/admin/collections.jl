@@ -251,7 +251,7 @@ false)` leaves out passwords.
 function collections_set_privacy_view(req::Request; pk)
     c = collection_in(objects(Collection), pk)
     user_has_permission_for_instance(collection_permission_policy(), req.user, "change", c) || throw(Juango.PermissionDenied())
-    rs = collect(order_by(select_related(get_view_restrictions(c), :collection), "collection__depth"))
+    rs = collect(order_by(get_view_restrictions(c), "collection__depth"))      # (the collection read only when an ancestor's)
     restriction = isempty(rs) ? nothing : rs[1]
     on_ancestor = restriction !== nothing && restriction.collection_id != c.id
     if on_ancestor

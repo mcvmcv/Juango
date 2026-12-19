@@ -41,7 +41,8 @@ changed; `WAGTAIL_PRIVATE_PAGE_OPTIONS = Dict("SHARED_PASSWORD" => false)` leave
 function set_privacy_view(req::Request; page_id)
     page = admin_page(page_id)
     can_set_view_restrictions(page_permissions(page, req.user)) || throw(Juango.PermissionDenied())
-    rs = collect(order_by(select_related(get_view_restrictions(page), :page), "-page__depth"))
+    # (an ancestor's restriction's page is read for its link only: loaded then, not with every restriction)
+    rs = collect(order_by(get_view_restrictions(page), "-page__depth"))
     restriction, on_ancestor = nothing, nothing
     if !isempty(rs)
         if rs[1].page_id == page.id

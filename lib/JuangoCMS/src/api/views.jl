@@ -231,8 +231,12 @@ none without a site. A site that isn't there is a 404; one hostname of several s
 """
 function get_public_pages_queryset(req; @nospecialize(model::Type = Page))
     qs = Juango.live(objects(model))
-    for r in select_related(objects(PageViewRestriction), :page)
-        accept_request(r, req) || (qs = not_descendant_of(qs, r.page; inclusive = true))
+    # (the pages of the restrictions the request doesn't pass, in one query: those it passes aren't loaded)
+    denied = Any[r.page_id for r in objects(PageViewRestriction) if !accept_request(r, req)]
+    if !isempty(denied)
+        for p in filter(objects(Page); id__in = denied)
+            qs = not_descendant_of(qs, p; inclusive = true)
+        end
     end
     site = api_site_for_request(req)
     site === nothing && return filter(qs, Q(pk__in = Int[]))

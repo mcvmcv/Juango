@@ -69,7 +69,8 @@ function registered_permissions()
         qs = f()
         qs === nothing || union!(ids, Int[i for i in Juango.values_list(qs, :id; flat = true)])
     end
-    order_by(filter(objects(Juango.Permission); id__in = collect(ids)), "content_type__app_label", "content_type__model", "codename")
+    # (base_objects: the form's field, cleaning, reads no content types; `format_permissions` loads them with select_related)
+    order_by(filter(base_objects(Juango.Permission); id__in = collect(ids)), "content_type__app_label", "content_type__model", "codename")
 end
 
 "The group editor's permission panels after the page permissions (Wagtail's `register_group_permission_panel` hooks)."
@@ -159,7 +160,8 @@ struct PagePermissionFormSet <: GroupPermissionPanel
     formset::Any
     instance::Any
 end
-page_permission_queryset() = order_by(filter(objects(Juango.Permission); content_type = get_for_model(Page).id,
+# (these panels show the permissions by codename: base_objects, without the default queryset's content types)
+page_permission_queryset() = order_by(filter(base_objects(Juango.Permission); content_type = get_for_model(Page).id,
                                              codename__in = [t * "_page" for t in PAGE_PERMISSION_TYPES]), "codename")
 const PAGE_PERMISSION_LABELS = Dict("add" => ("Add", "Add/edit pages you own"), "change" => ("Edit", "Edit any page"),
                                     "publish" => ("Publish", "Publish any page"), "bulk_delete" => ("Bulk delete", "Delete pages with children"),
@@ -245,7 +247,7 @@ struct CollectionMemberPermissionFormSet <: GroupPermissionPanel
     add_label::String
 end
 collection_member_permission_queryset(@nospecialize(model), types) =
-    filter(objects(Juango.Permission); content_type = get_for_model(model).id, codename__in = [t[1] for t in types])
+    filter(base_objects(Juango.Permission); content_type = get_for_model(model).id, codename__in = [t[1] for t in types])
 function collection_member_permissions_form(perms, types)
     function (data = nothing; prefix = "", initial = Dict{Symbol,Any}(), kw...)
         cs = collect(order_by(objects(Collection), "path"))
@@ -338,7 +340,8 @@ end
 function SitePermissionPanel(@nospecialize(T); data = nothing, instance = nothing)
     m = modelmeta(T)
     prefix = m.app * "_" * lowercase(string(nameof(T))) * "_site_permissions"
-    perm = get(objects(Juango.Permission); content_type = get_for_model(T).id, codename = "change_" * model_name_of(T))
+    # (its id only: without the default queryset's content type)
+    perm = get(base_objects(Juango.Permission); content_type = get_for_model(T).id, codename = "change_" * model_name_of(T))
     initial = Dict{Symbol,Any}()
     if instance !== nothing && instance.id !== nothing
         initial[:sites] = Any[g.site for g in select_related(filter(objects(GroupSitePermission); group_id = instance.id, permission_id = perm.id), :site)]
@@ -398,7 +401,7 @@ function cms_group_form(; data = nothing, instance = nothing)
     initial = Dict{Symbol,Any}()
     if instance !== nothing && instance.id !== nothing
         initial[:name] = instance.name
-        initial[:permissions] = collect(instance.permissions)
+        initial[:permissions] = group_permission_objects(instance)
     end
     Juango.Form(Pair{Symbol,Any}[
         :name => CharField(max_length = 150, label = gettext("Name"), widget = Juango.TextInput()),
@@ -412,10 +415,13 @@ function cms_group_form(; data = nothing, instance = nothing)
             exists(others) && Juango.add_error!(f, :name, gettext("A group with that name already exists."))
         end)
 end
+"A group's permissions, for its form: their ids are what it uses (base_objects: without their content types)."
+group_permission_objects(group) =
+    collect(filter(base_objects(Juango.Permission); id__in = Juango.values_list(group.permissions, :id; flat = true)))
 "Save a group form: its name, and its permissions (keeping those the form doesn't offer, as Wagtail's)."
 function save_group_form!(form, group)
     offered = Set(Int[i for i in Juango.values_list(registered_permissions(), :id; flat = true)])
-    keep = group.id === nothing ? Any[] : Any[p for p in group.permissions if !(p.id in offered)]
+    keep = group.id === nothing ? Any[] : Any[p for p in group_permission_objects(group) if !(p.id in offered)]
     group.name = form.cleaned_data[:name]
     meta = modelmeta(typeof(group))
     for (k, v) in form.cleaned_data             # (a custom group form's other fields of the group model)
@@ -457,7 +463,7 @@ function format_permissions(form)
     fld = form.fields[findfirst(x -> x.name === :permissions, form.fields)]
     name = Juango.html_name(form, fld)
     sel = Set(form_values(form, :permissions))
-    perms = collect(registered_permissions())
+    perms = collect(select_related(registered_permissions(), :content_type))
     cbox(p, group) = "<input type=\"checkbox\" name=\"" * hesc(name) * "\" value=\"$(p.id)\" id=\"id_permissions_$(p.id)\"" *
                      " data-action=\"w-bulk#toggle\" data-w-bulk-target=\"item\" data-w-bulk-group-param=\"" * group * "\"" *
                      (string(p.id) in sel ? " checked" : "") * ">"

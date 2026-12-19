@@ -443,6 +443,9 @@ end
 struct AdminThumbnailField <: APISerializerField end
 api_get_attribute(::AdminThumbnailField, @nospecialize(instance), name, view) = instance
 api_to_representation(::AdminThumbnailField, @nospecialize(image), view) = api_to_representation(ImageRenditionField("max-165x165"), image, view)
+# (a listing's thumbnails: their renditions loaded together)
+api_prefetch_field!(::AdminThumbnailField, name, items, view) =
+    (all(o -> o isa AbstractImage, items) && api_prefetch_renditions!(items, "max-165x165"); nothing)
 
 function declared_api_field(::Type{<:AdminPageSerializer}, name::AbstractString)
     name == "status" && return PageStatusField()
