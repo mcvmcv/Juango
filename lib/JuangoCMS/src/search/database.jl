@@ -56,6 +56,7 @@ function start_rebuild!(r::IndexRebuilder)
     if fuzzy_terms_ready(b)
         # (MySQL deletes row by row: outside a transaction, TRUNCATE, which would commit one, empties it at once)
         Juango.execute((b isa MySQLSearchBackend && !Juango.in_atomic() ? "TRUNCATE TABLE " : "DELETE FROM ") * Juango.qname(INDEX_TERM_TABLE))
+        begin_entry_terms_rebuild!(fuzzy_kept_kinds(b))
     end
     delete_stale_entries!(b)
     r.index
@@ -63,7 +64,7 @@ end
 function finish_rebuild!(r::IndexRebuilder)
     b = r.index.backend
     refresh_title_norms!(b; full = true)
-    fuzzy_terms_ready(b) && rebuild_entry_terms!(fuzzy_kept_kinds(b); only_missing = true)
+    fuzzy_terms_ready(b) && rebuild_entry_terms!(fuzzy_kept_kinds(b); only_missing = true, begun = true)
     nothing
 end
 
@@ -525,11 +526,26 @@ function with_fuzzy_ranks(f, b::IndexedSearchBackend, ranks::Dict{String,Float64
     mt, rt = fuzzy_rank_tables(b)
     Juango.atomic() do
         create_fuzzy_rank_tables!(b)
-        for part in Iterators.partition(collect(ranks), 500)
-            Juango.execute("INSERT INTO $rt (search, object_id, score) VALUES " * join(fill("(?, ?, ?)", length(part)), ", "),
-                           Any[x for (id, r) in part for x in (search, id, r)])
-            mt == rt || Juango.execute("INSERT INTO $mt (search, object_id) VALUES " * join(fill("(?, ?)", length(part)), ", "),
-                                       Any[x for (id, _) in part for x in (search, id)])
+        if b isa MySQLSearchBackend
+            # (MySQL: in one statement, as JSON that JSON_TABLE takes apart (a parameter per value took twice as long), the
+            # keys copied from it into the second table. A rank prints as the shortest decimal that reads back as it.)
+            io = IOBuffer()
+            print(io, '[')
+            for (k, (id, r)) in enumerate(ranks)
+                k > 1 && print(io, ',')
+                print(io, '[')
+                write_json_string(io, id)
+                print(io, ',', r, ']')
+            end
+            print(io, ']')
+            Juango.execute("INSERT INTO $rt (search, object_id, score) SELECT ?, j.object_id, j.score FROM JSON_TABLE(?, '\$[*]' COLUMNS(" *
+                           "object_id VARCHAR(255) PATH '\$[0]', score DOUBLE PATH '\$[1]')) AS j", Any[search, String(take!(io))])
+            Juango.execute("INSERT INTO $mt (search, object_id) SELECT search, object_id FROM $rt WHERE search = ?", Any[search])
+        else
+            for part in Iterators.partition(collect(ranks), 500)
+                Juango.execute("INSERT INTO $rt (search, object_id, score) VALUES " * join(fill("(?, ?, ?)", length(part)), ", "),
+                               Any[x for (id, r) in part for x in (search, id, r)])
+            end
         end
         out = f(search)
         # (a failed query's rows go with its transaction)
@@ -638,31 +654,112 @@ end
 "The set of a text's trigrams (pg_trgm's `show_trgm`)."
 fuzzy_trigram_set(s::AbstractString) = Set{String}(t for w in fuzzy_trgm_words(s) for t in fuzzy_word_trigrams(w))
 
+# (The similarities below read a text's trigrams and words without making strings: a trigram is a number, its three
+# characters' code points 21 bits each, and an ASCII text's words are found byte by byte, any other's by the regexes
+# above. The query's trigrams or characters are worked out once per search: fuzzy_entry_ranks scores thousands of
+# texts. They give exactly what the string versions did: cms_search_fuzzy.jl checks them against those.)
+
+const FUZZY_TRGM_WORD_RE = r"[\p{L}\p{N}]+"
+const FUZZY_LEVENSHTEIN_SPLIT_RE = r"[\s\-]+"
+"A trigram's three characters as a number."
+fuzzy_trigram_code(a::Char, b::Char, c::Char) = (UInt64(UInt32(a)) << 42) | (UInt64(UInt32(b)) << 21) | UInt64(UInt32(c))
+"A trigram's number's three characters."
+fuzzy_trigram_chars(code::UInt64) = (Char(UInt32(code >> 42)), Char(UInt32((code >> 21) & 0x1fffff)), Char(UInt32(code & 0x1fffff)))
+"Whether an ASCII byte is a letter or a digit (`[\\p{L}\\p{N}]` in ASCII)."
+fuzzy_ascii_word_byte(u::UInt8) = (0x61 <= u <= 0x7a) | (0x41 <= u <= 0x5a) | (0x30 <= u <= 0x39)
+"Whether an ASCII byte is whitespace or a hyphen (`[\\s\\-]` in ASCII)."
+fuzzy_ascii_split_byte(u::UInt8) = (0x09 <= u <= 0x0d) | (u == 0x20) | (u == 0x2d)
+fuzzy_ascii_lower(u::UInt8) = 0x41 <= u <= 0x5a ? u + 0x20 : u
+
+"""
+`fuzzy_trigram_codes!(seq, text)`: the text's trigrams in order, word after word (as `fuzzy_trgm_words` and
+`fuzzy_word_trigrams` give them), as numbers, appended to `seq`.
+"""
+function fuzzy_trigram_codes!(seq::Vector{UInt64}, text::AbstractString)
+    if text isa String && isascii(text)
+        a, b, inword = ' ', ' ', false
+        for u in codeunits(text)
+            if fuzzy_ascii_word_byte(u)
+                c = Char(fuzzy_ascii_lower(u))
+                push!(seq, fuzzy_trigram_code(a, b, c))
+                a, b, inword = b, c, true
+            elseif inword
+                push!(seq, fuzzy_trigram_code(a, b, ' '))
+                a, b, inword = ' ', ' ', false
+            end
+        end
+        inword && push!(seq, fuzzy_trigram_code(a, b, ' '))
+    else
+        for m in eachmatch(FUZZY_TRGM_WORD_RE, text)
+            a, b = ' ', ' '
+            for c in m.match
+                c = lowercase(c)
+                push!(seq, fuzzy_trigram_code(a, b, c))
+                a, b = b, c
+            end
+            push!(seq, fuzzy_trigram_code(a, b, ' '))
+        end
+    end
+    seq
+end
+
+"A Fuzzy query's trigrams, distinct and sorted, as numbers (for `fuzzy_word_similarity`), and buffers its scoring reuses."
+struct FuzzyTrigramQuery
+    codes::Vector{UInt64}
+    seq::Vector{UInt64}
+    hits::Vector{Int}
+    hitq::Vector{Int}
+    mark::Vector{Int}
+end
+function FuzzyTrigramQuery(query::AbstractString)
+    codes = sort!(unique!(fuzzy_trigram_codes!(UInt64[], query)))
+    FuzzyTrigramQuery(codes, UInt64[], Int[], Int[], zeros(Int, length(codes)))
+end
+
 """
 `fuzzy_word_similarity(query, text)`: pg_trgm's `word_similarity`: the greatest similarity of the query's trigrams to those
-of a run of the text's (shared over all of both), 0 to 1.
+of a run of the text's (shared over all of both), 0 to 1. `query` a string or a FuzzyTrigramQuery.
 """
-function fuzzy_word_similarity(query::AbstractString, text::AbstractString)
-    a = fuzzy_trigram_set(query)
-    isempty(a) && return 0.0
-    seq = String[t for w in fuzzy_trgm_words(text) for t in fuzzy_word_trigrams(w)]
-    hits = Int[i for (i, t) in pairs(seq) if t in a]
+fuzzy_word_similarity(query::AbstractString, text::AbstractString) = fuzzy_word_similarity(FuzzyTrigramQuery(query), text)
+function fuzzy_word_similarity(q::FuzzyTrigramQuery, text::AbstractString)
+    na = length(q.codes)
+    na == 0 && return 0.0
+    seq = fuzzy_trigram_codes!(empty!(q.seq), text)
+    hits, hitq = empty!(q.hits), empty!(q.hitq)
+    for (i, c) in pairs(seq)
+        k = searchsortedfirst(q.codes, c)
+        if k <= na && q.codes[k] == c
+            push!(hits, i)
+            push!(hitq, k)
+        end
+    end
     isempty(hits) && return 0.0
-    na = length(a)
+    # (the others in a run: few, as a run with more than the query's count of them stops, so a vector unless there can be many)
+    na <= 64 ? fuzzy_best_run(q, seq, na, UInt64[]) : fuzzy_best_run(q, seq, na, Set{UInt64}())
+end
+function fuzzy_best_run(q::FuzzyTrigramQuery, seq::Vector{UInt64}, na::Int, other)
+    hits, hitq, mark = q.hits, q.hitq, fill!(q.mark, 0)
     best = 0.0
-    # (a best run starts and ends on a shared trigram; one with more than the query's count of others can't win)
-    for (k, i) in pairs(hits)
-        shared = Set{String}()
-        other = Set{String}()
-        last = i
-        for j in hits[k:end]
+    # (a best run starts and ends on a shared trigram; one with more than the query's count of others can't win. The
+    # query's trigrams shared in the run starting at the k-th hit are those marked k.)
+    for k in eachindex(hits)
+        empty!(other)
+        nshared = 0
+        last = hits[k]
+        for jj in k:length(hits)
+            j = hits[jj]
             for p in (last + 1):(j - 1)
-                seq[p] in a || push!(other, seq[p])
+                c = seq[p]
+                c in other || push!(other, c)
+                length(other) > na && break
             end
             length(other) > na && break
-            push!(shared, seq[j])
+            if mark[hitq[jj]] != k
+                mark[hitq[jj]] = k
+                nshared += 1
+            end
             last = j
-            best = max(best, length(shared) / (na + length(other)))
+            best = max(best, nshared / (na + length(other)))
         end
         best == 1.0 && break
     end
@@ -672,35 +769,93 @@ end
 "The Levenshtein distance of two strings, by characters."
 function fuzzy_levenshtein(a::AbstractString, b::AbstractString)
     x, y = collect(a), collect(b)
-    m, n = length(x), length(y)
-    prev = collect(0:n)
-    cur = similar(prev)
+    fuzzy_levenshtein!(Vector{Int}(undef, length(y) + 1), Vector{Int}(undef, length(y) + 1), x, length(x), y)
+end
+"The Levenshtein distance of the first `m` characters of `x` and `y`, in the buffers `prev` and `cur` (at least `length(y) + 1` long)."
+function fuzzy_levenshtein!(prev::Vector{Int}, cur::Vector{Int}, x::Vector{Char}, m::Int, y::Vector{Char})
+    n = length(y)
+    for j in 0:n
+        prev[j + 1] = j
+    end
     for i in 1:m
         cur[1] = i
+        xi = x[i]
         for j in 1:n
-            cur[j + 1] = min(prev[j + 1] + 1, cur[j] + 1, prev[j] + (x[i] == y[j] ? 0 : 1))
+            cur[j + 1] = min(prev[j + 1] + 1, cur[j] + 1, prev[j] + (xi == y[j] ? 0 : 1))
         end
         prev, cur = cur, prev
     end
     prev[n + 1]
 end
+
+"A Fuzzy query lowercased, as characters, and its length (for the Levenshtein similarity), and buffers its scoring reuses."
+struct FuzzyLevenshteinQuery
+    chars::Vector{Char}
+    len::Int
+    word::Vector{Char}
+    prev::Vector{Int}
+    cur::Vector{Int}
+end
+function FuzzyLevenshteinQuery(query::AbstractString)
+    chars = collect(lowercase(query))
+    FuzzyLevenshteinQuery(chars, length(query), Char[], Vector{Int}(undef, length(chars) + 1), Vector{Int}(undef, length(chars) + 1))
+end
+"The distance of the query to the word in `q.word` (its first `m` characters), or `typemax(Int)` when it can't be under `below`."
+function fuzzy_word_distance(q::FuzzyLevenshteinQuery, m::Int, below::Int)
+    # (a distance is at least the difference of the lengths)
+    abs(m - length(q.chars)) >= below && return typemax(Int)
+    fuzzy_levenshtein!(q.prev, q.cur, q.word, m, q.chars)
+end
+
 """
 `fuzzy_word_levenshtein_similarity(query, text)`: django-modelsearch's WordLevenshteinSimilarity: one less the least
 distance of the (lowercased) query to a word of the text (split at whitespace and hyphens), over the longer of that word
-and the query.
+and the query. `query` a string or a FuzzyLevenshteinQuery.
 """
-function fuzzy_word_levenshtein_similarity(query::AbstractString, text::AbstractString)
-    q = lowercase(query)
+fuzzy_word_levenshtein_similarity(query::AbstractString, text::AbstractString) =
+    fuzzy_word_levenshtein_similarity(FuzzyLevenshteinQuery(query), text)
+function fuzzy_word_levenshtein_similarity(q::FuzzyLevenshteinQuery, text::AbstractString)
     best, bestlen = typemax(Int), 0
-    for w in fuzzy_levenshtein_words(text)
-        d = fuzzy_levenshtein(lowercase(first(w, 255)), q)
-        d < best && (best = d; bestlen = length(w))
+    word = q.word
+    if text isa String && isascii(text)
+        cu = codeunits(text)
+        i, n = 1, length(cu)
+        while i <= n
+            fuzzy_ascii_split_byte(cu[i]) && (i += 1; continue)
+            j = i
+            while j <= n && !fuzzy_ascii_split_byte(cu[j])
+                j += 1
+            end
+            wlen = j - i                # (the word is cu[i:j-1]; its first 255 characters lowercased are compared)
+            m = min(wlen, 255)
+            length(word) < m && resize!(word, m)
+            for k in 1:m
+                word[k] = Char(fuzzy_ascii_lower(cu[i + k - 1]))
+            end
+            d = fuzzy_word_distance(q, m, best)
+            d < best && (best = d; bestlen = wlen)
+            best == 0 && break
+            i = j
+        end
+    else
+        for w in split(text, FUZZY_LEVENSHTEIN_SPLIT_RE; keepempty = false)
+            m = 0
+            for c in w
+                m == 255 && break
+                m += 1
+                length(word) < m && resize!(word, m)
+                word[m] = lowercase(c)
+            end
+            d = fuzzy_word_distance(q, m, best)
+            d < best && (best = d; bestlen = length(w))
+            best == 0 && break
+        end
     end
     best == typemax(Int) && return 0.0
-    1.0 - best / max(bestlen, length(query), 1)
+    1.0 - best / max(bestlen, q.len, 1)
 end
 "The words of a text for the Levenshtein similarity: split at whitespace and hyphens."
-fuzzy_levenshtein_words(text::AbstractString) = split(text, r"[\s\-]+"; keepempty = false)
+fuzzy_levenshtein_words(text::AbstractString) = split(text, FUZZY_LEVENSHTEIN_SPLIT_RE; keepempty = false)
 fuzzy_unaccent(s::AbstractString) = Base.Unicode.normalize(s; stripmark = true)
 
 """
@@ -710,19 +865,24 @@ greater, boosted for a title starting with the query (PostgreSQL's `pg_fuzzy_sql
 """
 function fuzzy_entry_ranks(b::IndexedSearchBackend, q::Fuzzy, cts)
     s = q.unaccent ? fuzzy_unaccent(q.query_string) : q.query_string
-    sim = fuzzy_algorithm(b) == "levenshtein" ? fuzzy_word_levenshtein_similarity : fuzzy_word_similarity
-    threshold, pb = fuzzy_threshold(b), fuzzy_prefix_boost(b)
-    out = Dict{String,Float64}()
+    sq = fuzzy_algorithm(b) == "levenshtein" ? FuzzyLevenshteinQuery(s) : FuzzyTrigramQuery(s)
     rows = fuzzy_candidate_rows(b, q, cts)
     rows === nothing &&
         (rows = Juango.execute("SELECT object_id, title, body, title_norm FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id IN ($cts)"))
+    fuzzy_rank_rows(b, q, s, sq, rows)
+end
+"The ranks of these candidate entries (`fuzzy_entry_ranks`), `sq` the query as the similarity takes it."
+function fuzzy_rank_rows(b::IndexedSearchBackend, q::Fuzzy, s::AbstractString, sq::S, rows) where {S<:Union{FuzzyTrigramQuery,FuzzyLevenshteinQuery}}
+    sim = sq isa FuzzyLevenshteinQuery ? fuzzy_word_levenshtein_similarity : fuzzy_word_similarity
+    threshold, pb = fuzzy_threshold(b), fuzzy_prefix_boost(b)
+    out = Dict{String,Float64}()
     for row in rows
         title = row[:title] isa AbstractString ? String(row[:title]) : ""
         body = row[:body] isa AbstractString ? String(row[:body]) : ""
         if q.unaccent
             title, body = fuzzy_unaccent(title), fuzzy_unaccent(body)
         end
-        ts, bs = sim(s, title), sim(s, body)
+        ts, bs = sim(sq, title), sim(sq, body)
         max(ts, bs) >= threshold || continue
         norm = row[:title_norm] isa Real ? Float64(row[:title_norm]) : 1.0
         rank = max(ts * norm, bs)
@@ -763,7 +923,8 @@ end
 # Every write keeps the same kinds, so the backends of one database agree. A marker row per kind (entry 0, the kind's
 # name as its term, word_length -1) says the table holds that kind whole: a write that keeps fewer kinds takes the
 # others' markers out (a kind turned on later isn't trusted until `update_index` or `rebuild_entry_terms!` puts it
-# back), and only a rebuild puts them in. A search reads the table only when its kind's marker is there.
+# back), and only a rebuild puts them in, if no such write came while it ran (begin_entry_terms_rebuild!). A search reads
+# the table only when its kind's marker is there.
 
 const FUZZY_TERM_TITLE = 1                  # (a trigram of the title)
 const FUZZY_TERM_TITLE_UNACCENT = 2         # (of the title unaccented)
@@ -809,25 +970,45 @@ end
 
 "Whether the side table holds this kind of terms of every entry (its marker is there)."
 fuzzy_terms_complete(kind::AbstractString) =
-    !isempty(Juango.execute("SELECT 1 AS x FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry = 0 AND term = ?", Any[String(kind)]))
+    !isempty(Juango.execute("SELECT 1 AS x FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry = 0 AND term = ? AND word_length = -1", Any[String(kind)]))
 
 """
-Leave only these kinds' markers (`String[]`: none). Only a rebuild of the whole table may add one; a write that keeps
-fewer kinds takes the others' out.
+Leave only these kinds' markers, and pending markers (`String[]`: none). A write that keeps fewer kinds takes the
+others' out, once its terms are written (so that a rebuild that started before sees it: below).
 """
-function set_fuzzy_terms_complete!(kinds::Vector{String}; add::Bool = false)
+function set_fuzzy_terms_complete!(kinds::Vector{String})
     tt = Juango.qname(INDEX_TERM_TABLE)
     if isempty(kinds)
         Juango.execute("DELETE FROM $tt WHERE entry = 0")
     else
         Juango.execute("DELETE FROM $tt WHERE entry = 0 AND term NOT IN (" * join(fill("?", length(kinds)), ", ") * ")", Any[kinds...])
     end
-    if add
-        for k in kinds
-            fuzzy_terms_complete(k) ||
-                Juango.execute("INSERT INTO $tt (entry, ctype, term, word_length, flags) VALUES (0, 0, ?, -1, 0)", Any[k])
-        end
+    nothing
+end
+
+# (Only a rebuild of the whole table may mark a kind whole, and only if no write keeping fewer kinds came while it ran:
+# such a write, from a process with other backends configured, leaves its entry without the other kinds' terms, which a
+# rebuild filling in only the entries without any terms (update_index's) doesn't see. So a rebuild starts by putting a
+# pending marker per kind in (`word_length` -2), which such a write takes out with the markers, and at its end makes the
+# pending markers still there whole ones. #462)
+
+"Start a rebuild of the side table keeping these kinds: every marker out, a pending one per kind in."
+function begin_entry_terms_rebuild!(kinds::Vector{String})
+    tt = Juango.qname(INDEX_TERM_TABLE)
+    Juango.execute("DELETE FROM $tt WHERE entry = 0")
+    for k in kinds
+        Juango.execute("INSERT INTO $tt (entry, ctype, term, word_length, flags) VALUES (0, 0, ?, -2, 0)", Any[k])
     end
+    nothing
+end
+"End a rebuild of the side table: the pending markers of these kinds still there made whole, the others taken out."
+function finish_entry_terms_rebuild!(kinds::Vector{String})
+    tt = Juango.qname(INDEX_TERM_TABLE)
+    for k in kinds
+        # (an UPDATE reads the row as committed, waiting for a write that's taking it out)
+        Juango.execute("UPDATE $tt SET word_length = -1 WHERE entry = 0 AND term = ? AND word_length = -2", Any[k])
+    end
+    Juango.execute("DELETE FROM $tt WHERE entry = 0 AND word_length = -2")
     nothing
 end
 
@@ -836,32 +1017,41 @@ end
 its trigrams (length 0) and Levenshtein words (their own length), of the text as it is and unaccented.
 """
 function fuzzy_entry_terms(title::AbstractString, body::AbstractString; trigrams::Bool = true, words::Bool = true)
-    out = Dict{Tuple{String,Int},Int}()
-    texts = Tuple{String,Int,Int}[]
-    for (text, tflag, uflag) in ((title, FUZZY_TERM_TITLE, FUZZY_TERM_TITLE_UNACCENT), (body, FUZZY_TERM_BODY, FUZZY_TERM_BODY_UNACCENT))
-        u = fuzzy_unaccent(text)
-        # (a text with nothing to unaccent gives both its terms at once)
-        if u == text
-            push!(texts, (String(text), tflag | uflag, FUZZY_TERM_WORD | FUZZY_TERM_WORD_UNACCENT))
-        else
-            push!(texts, (String(text), tflag, FUZZY_TERM_WORD), (u, uflag, FUZZY_TERM_WORD_UNACCENT))
-        end
-    end
-    for (text, tflag, wflag) in texts
-        if trigrams
-            for t in fuzzy_trigram_set(text)
-                k = (t, 0)
-                out[k] = get(out, k, 0) | tflag
-            end
-        end
-        if words
-            for w in fuzzy_levenshtein_words(text)
-                k = (lowercase(first(w, 255)), length(w))
-                out[k] = get(out, k, 0) | wflag
-            end
-        end
+    tri, out = fuzzy_entry_term_codes!(Dict{UInt64,Int}(), Dict{Tuple{String,Int},Int}(), UInt64[], title, body; trigrams, words)
+    for (code, flags) in tri
+        out[(String(collect(fuzzy_trigram_chars(code))), 0)] = flags
     end
     out
+end
+"""
+`fuzzy_entry_terms`'s terms into `tri` (trigrams as numbers => flags) and `wds` (`(word, word_length) => flags`), emptied
+first; `seq` a buffer.
+"""
+function fuzzy_entry_term_codes!(tri::Dict{UInt64,Int}, wds::Dict{Tuple{String,Int},Int}, seq::Vector{UInt64},
+                                 title::AbstractString, body::AbstractString; trigrams::Bool = true, words::Bool = true)
+    empty!(tri)
+    empty!(wds)
+    for (text, tflag, uflag) in ((title, FUZZY_TERM_TITLE, FUZZY_TERM_TITLE_UNACCENT), (body, FUZZY_TERM_BODY, FUZZY_TERM_BODY_UNACCENT))
+        text = String(text)
+        u = isascii(text) ? text : fuzzy_unaccent(text)
+        # (a text with nothing to unaccent gives both its terms at once)
+        both = u == text
+        for (t, tf, wf) in (both ? ((text, tflag | uflag, FUZZY_TERM_WORD | FUZZY_TERM_WORD_UNACCENT),) :
+                                   ((text, tflag, FUZZY_TERM_WORD), (u, uflag, FUZZY_TERM_WORD_UNACCENT)))
+            if trigrams
+                for c in fuzzy_trigram_codes!(empty!(seq), t)
+                    tri[c] = get(tri, c, 0) | tf
+                end
+            end
+            if words
+                for w in fuzzy_levenshtein_words(t)
+                    k = (lowercase(first(w, 255)), length(w))
+                    wds[k] = get(wds, k, 0) | wf
+                end
+            end
+        end
+    end
+    tri, wds
 end
 
 """
@@ -870,19 +1060,26 @@ of their title and body, of these kinds, and take the markers of the other kinds
 """
 function write_entry_terms!(entries, kinds::Vector{String}; delete::Bool = true)
     tt = Juango.qname(INDEX_TERM_TABLE)
-    set_fuzzy_terms_complete!(kinds)
     if delete
         for part in Iterators.partition(entries, 500)
             Juango.execute("DELETE FROM $tt WHERE entry IN (" * join(fill("?", length(part)), ", ") * ")", Any[e[:id] for e in part])
         end
     end
-    isempty(kinds) && return nothing
+    isempty(kinds) && return set_fuzzy_terms_complete!(kinds)
     trigrams, words = FUZZY_TERMS_TRIGRAMS in kinds, FUZZY_TERMS_WORDS in kinds
     io = IOBuffer()
     n = 0
+    tri, wds, seq = Dict{UInt64,Int}(), Dict{Tuple{String,Int},Int}(), UInt64[]
     for e in entries
         title, body = e[:title], e[:body]
-        for ((term, len), flags) in fuzzy_entry_terms(title isa AbstractString ? title : "", body isa AbstractString ? body : ""; trigrams, words)
+        fuzzy_entry_term_codes!(tri, wds, seq, title isa AbstractString ? title : "", body isa AbstractString ? body : ""; trigrams, words)
+        for (code, flags) in tri
+            # (a trigram's characters are letters and digits, lowercased, and spaces: nothing to escape in JSON)
+            a, b, c = fuzzy_trigram_chars(code)
+            print(io, n == 0 ? '[' : ',', '[', e[:id], ',', e[:content_type_id], ",\"", a, b, c, "\",0,", flags, ']')
+            n += 1
+        end
+        for ((term, len), flags) in wds
             print(io, n == 0 ? '[' : ',', '[', e[:id], ',', e[:content_type_id], ',')
             write_json_string(io, term)
             print(io, ',', len, ',', flags, ']')
@@ -892,7 +1089,8 @@ function write_entry_terms!(entries, kinds::Vector{String}; delete::Bool = true)
         position(io) > 1_000_000 && (insert_term_rows!(tt, io); n = 0)
     end
     n > 0 && insert_term_rows!(tt, io)
-    nothing
+    # (the other kinds' markers out after the terms: a rebuild's pending marker put in meanwhile goes too)
+    set_fuzzy_terms_complete!(kinds)
 end
 
 "A string as JSON text."
@@ -930,19 +1128,19 @@ function insert_term_rows!(tt, io::IOBuffer)
 end
 
 """
-    rebuild_entry_terms!(kinds = fuzzy_kept_kinds(); only_missing = false)
+    rebuild_entry_terms!(kinds = fuzzy_kept_kinds(); only_missing = false, begun = false)
 
 Rebuild the fuzzy side table from the index entries there, keeping these kinds of terms, and mark it whole (on SQLite
 and MySQL; the side table's migration runs it, and `update_index` fills in, `only_missing`, the entries it didn't
-index again).
+index again, its rebuild `begun` by `begin_entry_terms_rebuild!` when it started).
 """
-function rebuild_entry_terms!(kinds::Vector{String} = fuzzy_kept_kinds(); only_missing::Bool = false)
+function rebuild_entry_terms!(kinds::Vector{String} = fuzzy_kept_kinds(); only_missing::Bool = false, begun::Bool = false)
     Juango.backend() isa Juango.PostgresBackend && return nothing
     Juango.table_exists(Juango.backend(), INDEX_TERM_TABLE) || return nothing
     tt = Juango.qname(INDEX_TERM_TABLE)
     t = Juango.qname(INDEX_TABLE)
-    set_fuzzy_terms_complete!(String[])
-    only_missing || Juango.execute("DELETE FROM $tt")
+    begun || begin_entry_terms_rebuild!(kinds)
+    only_missing || Juango.execute("DELETE FROM $tt WHERE entry <> 0")
     if !isempty(kinds)
         last = 0
         missing_sql = only_missing ? " AND NOT EXISTS (SELECT 1 FROM $tt x WHERE x.entry = ie.id)" : ""
@@ -954,8 +1152,7 @@ function rebuild_entry_terms!(kinds::Vector{String} = fuzzy_kept_kinds(); only_m
             last = rows[end][:id]
         end
     end
-    set_fuzzy_terms_complete!(kinds; add = true)
-    nothing
+    finish_entry_terms_rebuild!(kinds)
 end
 
 """
@@ -973,12 +1170,20 @@ function fuzzy_candidate_rows(b::IndexedSearchBackend, q::Fuzzy, cts)
     tt = Juango.qname(INDEX_TERM_TABLE)
     if fuzzy_algorithm(b) == "levenshtein"
         flag = q.unaccent ? FUZZY_TERM_WORD_UNACCENT : FUZZY_TERM_WORD
-        ql, qlen = lowercase(s), length(s)
+        lq, qlen = FuzzyLevenshteinQuery(s), length(s)
         words, lengths = Set{String}(), Set{Int}()
         for row in Juango.execute("SELECT DISTINCT term, word_length FROM $tt WHERE word_length > 0 AND ctype IN ($cts) AND (flags & $flag) <> 0")
             term, len = String(row[:term]), Int(row[:word_length])
-            # (as fuzzy_word_levenshtein_similarity scores the word)
-            if 1.0 - fuzzy_levenshtein(term, ql) / max(len, qlen, 1) >= threshold
+            # (as fuzzy_word_levenshtein_similarity scores the word; one that can't pass by its length alone isn't compared)
+            m = 0
+            for c in term
+                m += 1
+                length(lq.word) < m && resize!(lq.word, m)
+                lq.word[m] = c
+            end
+            denom = max(len, qlen, 1)
+            1.0 - abs(m - length(lq.chars)) / denom >= threshold || continue
+            if 1.0 - fuzzy_levenshtein!(lq.prev, lq.cur, lq.word, m, lq.chars) / denom >= threshold
                 push!(words, term)
                 push!(lengths, len)
             end

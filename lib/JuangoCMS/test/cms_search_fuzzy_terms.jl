@@ -126,6 +126,13 @@ const TG_TRGM_QUERIES = ["pythn", "javascrip", "Javascript", "ecole", "école", 
                     @test ron == roff && okon && okoff
                     @test !isempty(ron)
                 end
+                # (the scores the query reads are the ranks, to the bit: on MySQL they go in as JSON, #462)
+                for (params, s) in [(Dict(), "garden"), (Dict("FUZZY_PREFIX_BOOST" => 0.5), "the garden"), (Dict("FUZZY_ALGORITHM" => "levenshtein"), "kiten")]
+                    b = tg_trgm_backend(params)
+                    ranks = JuangoCMS.fuzzy_entry_ranks(b, Fuzzy(s), cts)
+                    @test length(ranks) > 10
+                    @test Dict(string(r.pk) => Float64(r._score) for r in annotate_score(search(b, Fuzzy(s), SrchTests.Book), :_score)) == ranks
+                end
             end
 
             @testset "the rows scored fall well below the corpus" begin
@@ -353,6 +360,25 @@ sp_tm_same(b, q, cts) = JuangoCMS.fuzzy_entry_ranks(b, q, cts) ==
             Juango.execute("DELETE FROM cmssearch_indexentryterm WHERE entry IN (SELECT id FROM cmssearch_indexentry WHERE object_id = ?)", Any[oid])
             JuangoCMS.rebuild_entry_terms!(["trigrams"]; only_missing = true)
             @test tg_trgm_rows() == sp_tm_expected(; words = false)
+            @test sp_tm_marks() == ["trigrams"]
+        end
+
+        @testset "a write keeping fewer kinds while update_index runs leaves no marker (#462)" begin
+            # (update_index starts; another process, whose backends search by Levenshtein only, saves the book, its
+            # entry keeping the words alone; update_index fills in the entries without terms, which this one isn't)
+            JuangoCMS.begin_entry_terms_rebuild!(["trigrams"])
+            @test !JuangoCMS.fuzzy_terms_complete("trigrams")
+            JuangoCMS.write_entry_terms!(Juango.execute("SELECT id, content_type_id, title, body FROM cmssearch_indexentry WHERE object_id = ?", Any[oid]), ["words"])
+            JuangoCMS.rebuild_entry_terms!(["trigrams"]; only_missing = true, begun = true)
+            @test sp_tm_marks() == String[]
+            @test JuangoCMS.fuzzy_candidate_rows(trg, Fuzzy("pythn"), cts) === nothing
+            @test sp_tm_same(trg, Fuzzy("pythn"), cts)
+            # (with no such write, the rebuild marks the trigrams whole)
+            srch_rebuild("default")
+            @test sp_tm_marks() == ["trigrams"]
+            @test tg_trgm_rows() == sp_tm_expected(; words = false)
+            JuangoCMS.begin_entry_terms_rebuild!(["trigrams"])
+            JuangoCMS.rebuild_entry_terms!(["trigrams"]; only_missing = true, begun = true)
             @test sp_tm_marks() == ["trigrams"]
         end
     end

@@ -285,6 +285,77 @@ let
         @test JuangoCMS.fuzzy_word_levenshtein_similarity("lave", "Façade de lave-vaisselle") == 1.0
         @test JuangoCMS.fuzzy_unaccent("École") == "Ecole"
     end
+    # (#462: the similarities read texts without making strings; the string versions they replaced, here, give the same
+    # values, on ASCII texts and others, and a query scored against many texts gives each one what it gives alone)
+    @testset "the similarities' fast paths agree with the string versions" begin
+        let
+            words(s) = String[lowercase(m.match) for m in eachmatch(r"[\p{L}\p{N}]+", s)]
+            trigrams(w) = (cs = collect("  " * w * " "); String[String(cs[i:(i + 2)]) for i in 1:(length(cs) - 2)])
+            function word_similarity(query, text)
+                a = Set{String}(t for w in words(query) for t in trigrams(w))
+                isempty(a) && return 0.0
+                seq = String[t for w in words(text) for t in trigrams(w)]
+                hits = Int[i for (i, t) in pairs(seq) if t in a]
+                isempty(hits) && return 0.0
+                best = 0.0
+                for (k, i) in pairs(hits)
+                    shared, other, last = Set{String}(), Set{String}(), i
+                    for j in hits[k:end]
+                        for p in (last + 1):(j - 1)
+                            seq[p] in a || push!(other, seq[p])
+                        end
+                        length(other) > length(a) && break
+                        push!(shared, seq[j])
+                        last = j
+                        best = max(best, length(shared) / (length(a) + length(other)))
+                    end
+                    best == 1.0 && break
+                end
+                best
+            end
+            function levenshtein_similarity(query, text)
+                q = lowercase(query)
+                best, bestlen = typemax(Int), 0
+                for w in split(text, r"[\s\-]+"; keepempty = false)
+                    d = JuangoCMS.fuzzy_levenshtein(lowercase(first(w, 255)), q)
+                    d < best && (best = d; bestlen = length(w))
+                end
+                best == typemax(Int) ? 0.0 : 1.0 - best / max(bestlen, length(query), 1)
+            end
+            alphabet = collect("aabcdeeeghilmnoprstuyAEPT0179 -,.:'\t\nçéÉßøΩжЖ日本ǅﬁ́")
+            x = Ref(UInt64(462))          # (an LCG: the same texts on every run)
+            next(n) = (x[] = x[] * 6364136223846793005 + 1442695040888963407; Int((x[] >> 33) % UInt64(n)) + 1)
+            texts = String[String([alphabet[next(length(alphabet))] for _ in 1:(next(61) - 1)]) for _ in 1:400]
+            append!(texts, ["JavaScript: The Good Parts", "two words", "Façade de lave-vaisselle", "the the then other the",
+                            "a" ^ 300 * " b", "x-y-z", "  ", ""])
+            queries = ["the", "word", "Javsrip", "pythn", "ée", "Ω", "日本", "abc def", "a" ^ 70, "ǅe", "xyz", ""]
+            for query in queries
+                tq, lq = JuangoCMS.FuzzyTrigramQuery(query), JuangoCMS.FuzzyLevenshteinQuery(query)
+                @test all(JuangoCMS.fuzzy_word_similarity(tq, t) === word_similarity(query, t) for t in texts)
+                @test all(JuangoCMS.fuzzy_word_levenshtein_similarity(lq, t) === levenshtein_similarity(query, t) for t in texts)
+            end
+            @test all(JuangoCMS.fuzzy_word_similarity(t[1:min(end, 9)], u) === word_similarity(t[1:min(end, 9)], u)
+                      for t in texts[1:40] if isascii(t) for u in texts[1:40])
+            # (and the side table's terms of an entry, #447)
+            function entry_terms(title, body)
+                out = Dict{Tuple{String,Int},Int}()
+                for (text, tflag, uflag) in ((title, 1, 2), (body, 4, 8))
+                    u = JuangoCMS.fuzzy_unaccent(text)
+                    for (t, tf, wf) in (u == text ? ((text, tflag | uflag, 16 | 32),) : ((text, tflag, 16), (u, uflag, 32)))
+                        for tg in Set{String}(x for w in words(t) for x in trigrams(w))
+                            out[(tg, 0)] = get(out, (tg, 0), 0) | tf
+                        end
+                        for w in split(t, r"[\s\-]+"; keepempty = false)
+                            k = (lowercase(first(w, 255)), length(w))
+                            out[k] = get(out, k, 0) | wf
+                        end
+                    end
+                end
+                out
+            end
+            @test all(JuangoCMS.fuzzy_entry_terms(texts[i], texts[i + 1]) == entry_terms(texts[i], texts[i + 1]) for i in 1:(length(texts) - 1))
+        end
+    end
 end
 
 # --- the admin listings' autocomplete warning (Wagtail's TestSnippetListViewWithNonAutocompleteSearchableSnippet and
