@@ -21,8 +21,8 @@ xm_delete(c, url) = Juango.body_request(c, "DELETE", url, ""; content_type = "ap
 function xm_user_client(username, codenames...)
     u = cms_user(username)
     for code in codenames
-        # (the CMS's permission, not Juango's sites app's, which also has add/change/delete/view_site)
-        Juango.add!(u.user_permissions, get(exclude(filter(objects(Juango.Permission); codename = code); content_type__app_label = "sites")))
+        # (the CMS's permission: Juango's own sites and redirects apps have view_site, view_redirect, ... too)
+        Juango.add!(u.user_permissions, get(objects(Juango.Permission); codename = code, content_type__app_label__startswith = "cms"))
     end
     (sx_v3_client(reload_user(u)), u)
 end

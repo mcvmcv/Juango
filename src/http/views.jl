@@ -635,6 +635,8 @@ name); `default_redirect_url(view_options, req, args, kwargs)` is the built-in o
 """
 function RedirectView(to; kw...)
     to === nothing && return RedirectView(; kw...)
+    # (a reverse_lazy URL is a URL, not reversed here: the URLconf may not exist yet)
+    to isa LazyURL && return RedirectView(; url = to, kw...)
     to isa AbstractString && occursin('/', to) ? RedirectView(; url = to, kw...) : RedirectView(; pattern_name = to, kw...)
 end
 function RedirectView(; url = nothing, pattern_name = nothing, permanent::Bool = false, query_string::Bool = false,
@@ -655,7 +657,7 @@ end
 "RedirectView's URL, as Django's `get_redirect_url`: `url` filled in, or `pattern_name` reversed; the query string if kept."
 function default_redirect_url(o, req, args, kw)
     u = if o.url !== nothing
-        interpolate(o.url, Dict{String,Any}(string(k) => x for (k, x) in kw))
+        interpolate(String(o.url), Dict{String,Any}(string(k) => x for (k, x) in kw))
     elseif o.pattern_name !== nothing
         getheader(redirect(o.pattern_name, args...; kw...), "Location")
     else
