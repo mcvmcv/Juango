@@ -24,8 +24,17 @@ end
     created = DateTimeField(auto_now_add = true)
     Meta(table = "drf_sample", app_label = "drf", unique_together = [(:plate, :name)], ordering = ["id"])
 end
+"Files through a serializer (#477): a FileField and an ImageField with its size fields."
+@model struct DrfDoc
+    title = CharField(max_length = 20)
+    attachment = FileField(upload_to = "drfdocs/", max_length = 30)
+    picture = ImageField(upload_to = "drfpics/", blank = true, width_field = :pic_w, height_field = :pic_h)
+    pic_w = IntegerField(null = true, blank = true)
+    pic_h = IntegerField(null = true, blank = true)
+    Meta(table = "drf_doc", app_label = "drf")
+end
 redirect_stdout(devnull) do
-    ms = [DrfPlate, DrfTag, DrfSample, through(DrfSample, :tags)]
+    ms = [DrfPlate, DrfTag, DrfSample, through(DrfSample, :tags), DrfDoc]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
     Juango.update_permissions!(ms)
 end
@@ -603,6 +612,71 @@ drf_basic(u, p) = "Basic " * Juango.Base64.base64encode("$u:$p")
     finally
         delete!(objects(AuthToken))
         configure!(INSTALLED_APPS = old_apps)
+    end
+end
+
+# --- files (#477): DRF's FileField and ImageField (tests/test_fields.py TestFileField, TestValidImageField) ----
+
+const DRF_PNG = vcat(UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13], Vector{UInt8}("IHDR"),
+                     UInt8[0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0], zeros(UInt8, 8))
+
+@testset "REST framework: file and image fields (#477)" begin
+    media = mktempdir()
+    old_media = settings.MEDIA_ROOT
+    configure!(MEDIA_ROOT = media)
+    try
+        port_block() do
+            S = ModelSerializer(DrfDoc; fields = [:id, :title, :attachment, :picture, :pic_w, :pic_h])
+            # the upload is stored, an image's size fields filled in
+            ser = S(data = Dict("title" => "t1", "attachment" => UploadedFile("notes.txt", "hello"), "picture" => UploadedFile("p.png", DRF_PNG)))
+            @test is_valid(ser)
+            d = save!(ser)
+            d = get(DrfDoc; id = d.id)
+            @test startswith(d.attachment.name, "drfdocs/notes") && String(read(d.attachment)) == "hello"
+            @test startswith(d.picture.name, "drfpics/p") && d.pic_w == 3 && d.pic_h == 2
+            # shown as its URL (UPLOADED_FILES_USE_URL), absolute with a request; no file is null
+            @test S(d).data["attachment"] == "/media/" * d.attachment.name
+            plain = save!(S(data = Dict("title" => "t2", "attachment" => UploadedFile("a.txt", "a"))) |> (b -> (@test is_valid(b); b)))
+            @test S(plain).data["picture"] === nothing
+            @test ModelSerializer(DrfDoc; fields = [:attachment], use_url = false)(d).data["attachment"] == d.attachment.name
+            override_settings(UPLOADED_FILES_USE_URL = false) do
+                @test S(d).data["attachment"] == d.attachment.name
+            end
+            # DRF's messages
+            bad(x; k = "attachment") = (b = S(data = Dict("title" => "t", "attachment" => UploadedFile("ok.txt", "x"), k => x)); is_valid(b) ? nothing : b.errors[k])
+            @test bad("invalid") == ["The submitted data was not a file. Check the encoding type on the form."]
+            @test bad(UploadedFile("example.txt", "")) == ["The submitted file is empty."]
+            @test bad(UploadedFile("", "data")) == ["No filename could be determined."]
+            @test bad(UploadedFile("x"^100, "data")) == ["Ensure this filename has at most 30 characters (it has 100)."]
+            @test bad(UploadedFile("badimage.png", "not an image"); k = "picture") ==
+                  ["Upload a valid image. The file you uploaded was either not an image or a corrupted image."]
+            b = S(data = Dict("title" => "t"))
+            @test !is_valid(b) && b.errors["attachment"] == ["No file was submitted."]
+            # a partial update leaves the file alone; a new upload replaces it
+            b = S(d; data = Dict("title" => "t1b"), partial = true)
+            @test is_valid(b) && save!(b).attachment.name == d.attachment.name
+            b = S(d; data = Dict("attachment" => UploadedFile("new.txt", "new")), partial = true)
+            @test is_valid(b)
+            save!(b)
+            @test String(read(get(DrfDoc; id = d.id).attachment)) == "new"
+            # through a viewset: multipart in, absolute URLs out
+            api = API(title = "Docs")
+            add_viewset!(api, "docs", ModelViewSet(DrfDoc; serializer = S))
+            override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
+                c = Client()
+                r = post(c, "/api/docs", Dict("title" => "up", "attachment" => UploadedFile("up.txt", "uploaded"), "picture" => ""))
+                @test r.status == 201
+                j = drf_json(r)
+                o = get(DrfDoc; id = j["id"])
+                @test String(read(o.attachment)) == "uploaded" && j["attachment"] == "http://testserver/media/" * o.attachment.name
+                @test j["picture"] === nothing && isempty(o.picture)
+                @test drf_json(get(c, "/api/docs/$(o.id)"))["attachment"] == "http://testserver/media/" * o.attachment.name
+                r = jpost(c, "/api/docs", Dict("title" => "js", "attachment" => "evil.txt"))
+                @test r.status == 400 && drf_json(r)["attachment"] == ["The submitted data was not a file. Check the encoding type on the form."]
+            end
+        end
+    finally
+        configure!(MEDIA_ROOT = old_media)
     end
 end
 

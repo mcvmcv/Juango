@@ -27,7 +27,7 @@ const NO_DATA = :__no_data__
 
 """
     ModelSerializer(Model; fields = nothing, exclude = [], read_only = [], write_only = [], computed = (;),
-                    related = (;), querysets = (;), nested = (;), validate = nothing)
+                    related = (;), querysets = (;), nested = (;), validate = nothing, use_url = nothing)
 
 How a model is read from and written to JSON (DRF's ModelSerializer). `fields` or `exclude` is required,
 as DRF's: `fields = :__all__` (or `exclude`) is the id, the concrete fields and many-to-many fields (less
@@ -48,6 +48,10 @@ fields (`auto_now`, generated) and `computed` ones are read-only.
   are deleted.
 - `validate = (attrs, instance) -> nothing`: checks across fields after the model's. Throw a
   `ValidationError` or return a Dict of errors.
+- File and image fields take an upload (`UploadedFile`, from a multipart request), stored when the object is
+  saved (an image checked and its `width_field`/`height_field` filled in), and are shown as the file's URL,
+  absolute with a request (DRF's FileField and ImageField), `null` without a file. `use_url = false` (or the
+  `UPLOADED_FILES_USE_URL = false` setting) shows the stored name instead.
 
 Call it to bind data or an instance: `S(obj)`, `S(data = d)`, `S(obj; data = d, partial = true)`,
 `S(objs; many = true)`; then `is_valid`, `.errors`, `.validated_data`, `save!(ser; extra...)` and `.data`.
@@ -62,9 +66,10 @@ struct ModelSerializer
     nested::Dict{Symbol,Any}
     validate::Any
     querysets::Dict{Symbol,Any}
+    use_url::Union{Nothing,Bool}
 end
 function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_only = Symbol[], write_only = Symbol[], computed = (;),
-                         related = (;), nested = (;), validate = nothing, querysets = (;))
+                         related = (;), nested = (;), validate = nothing, querysets = (;), use_url = nothing)
     comp = Pair{Symbol,Any}[Symbol(k) => v for (k, v) in pairs(computed)]
     fields === nothing && isempty(exclude) && throw(ArgumentError(
         "Creating a ModelSerializer without either the `fields` or the `exclude` option is disallowed (DRF's): " *
@@ -90,7 +95,7 @@ function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_onl
     end
     ModelSerializer(T, names, ro, Set{Symbol}(Symbol.(write_only)), comp,
                     Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(related)), Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(nested)),
-                    validate, qsets)
+                    validate, qsets, use_url)
 end
 Base.show(io::IO, s::ModelSerializer) = print(io, "ModelSerializer(", nameof(s.model), ")")
 
@@ -157,6 +162,8 @@ function to_representation(s::ModelSerializer, @nospecialize(o), ctx = Dict{Symb
             r = getproperty(o, n)
             d[string(n)] = sub !== nothing ? (r === nothing ? nothing : to_representation(sub, r, ctx)) :
                            haskey(s.related, n) ? related_repr(s.related[n], r) : to_api_json(field_data(o, attname(f)))
+        elseif f !== nothing && f.kind in (:file, :image)
+            d[string(n)] = file_repr(s, field_data(o, attname(f)), ctx)
         elseif f !== nothing
             v = field_data(o, attname(f))
             # (a decimal to its places, "4.50", as DRF's DecimalField shows it)
@@ -183,7 +190,8 @@ function serializer_data(b::BoundSerializer)
     end
     b.instance !== nothing && return to_representation(s, b.instance, ctx)
     # (validated but not saved: the data as it would read)
-    b.errs !== nothing && isempty(b.errs) ? Dict{String,Any}(string(k) => to_api_json(v) for (k, v) in b.validated) : Dict{String,Any}()
+    b.errs !== nothing && isempty(b.errs) ? Dict{String,Any}(string(k) => (v isa UploadedFile ? v.name : to_api_json(v)) for (k, v) in b.validated) :
+                                             Dict{String,Any}()
 end
 
 # --- writing: validation -------------------------------------------------------------------------------------
@@ -235,6 +243,30 @@ function decode_field_value(f::Field, x)
     catch
         (nothing, type_message(f))
     end
+end
+
+"""
+Why a value can't be a file field's upload (DRF's FileField and ImageField messages), or `nothing`. The upload is
+stored when the object is saved.
+"""
+function upload_error(f::Field, x)
+    x isa UploadedFile || return "The submitted data was not a file. Check the encoding type on the form."
+    isempty(x.name) && return "No filename could be determined."
+    f.max_length !== nothing && length(x.name) > f.max_length &&
+        return "Ensure this filename has at most $(f.max_length) characters (it has $(length(x.name)))."
+    size(x) == 0 && return "The submitted file is empty."
+    f.kind === :image && Juango.image_size(read(x)) === nothing &&
+        return "Upload a valid image. The file you uploaded was either not an image or a corrupted image."
+    nothing
+end
+"A file field's value as the serializer shows it: its URL (absolute with a request), or its name with `use_url = false`."
+function file_repr(s::ModelSerializer, v, ctx)
+    v isa UploadedFile && return v.name
+    (v === nothing || isempty(v.name)) && return nothing
+    something(s.use_url, get(Juango.settings, :UPLOADED_FILES_USE_URL, true)) || return v.name
+    u = v.url
+    req = get(ctx, :request, nothing)
+    req === nothing ? u : build_absolute_uri(req, u)
 end
 
 """
@@ -317,10 +349,21 @@ function validate_bound!(b::BoundSerializer)
         if !haskey(data, key)
             # (missing: required on create and full update, unless the model can do without it)
             (b.partial || f === nothing || !ser_required(f)) && continue
-            add_ser_error!(errs, n, "This field is required.")
+            add_ser_error!(errs, n, f.kind in (:file, :image) ? "No file was submitted." : "This field is required.")
             continue
         end
         x = data[key]
+        if f !== nothing && f.kind in (:file, :image)
+            # (a form's empty file input: no file, for a field that can do without one, as DRF's)
+            x == "" && !ser_required(f) && continue
+            if x === nothing
+                f.null ? (val[n] = nothing) : add_ser_error!(errs, n, "This field may not be null.")
+                continue
+            end
+            e = upload_error(f, x)
+            e === nothing ? (val[n] = x) : add_ser_error!(errs, n, e)
+            continue
+        end
         if f !== nothing && f.kind in (:fk, :o2o)
             if x === nothing
                 f.null ? (val[n] = nothing) : add_ser_error!(errs, n, "This field may not be null.")
@@ -1122,8 +1165,10 @@ function drf_body(req, ser = nothing)
             many = ser !== nothing && any(f -> string(f.name) == k, modelmeta(concrete_model(ser.model)).m2m)
             d[k] = many || length(vals) > 1 ? collect(Any, vals) : first(vals)
         end
-        for (k, v) in pairs(req.FILES)
-            d[string(k)] = v
+        files = req.FILES
+        for k in keys(files)
+            vs = getlist(files, k)
+            isempty(vs) || (d[string(k)] = length(vs) == 1 ? first(vs) : collect(Any, vs))
         end
         return d
     end
