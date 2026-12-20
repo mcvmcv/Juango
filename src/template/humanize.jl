@@ -15,22 +15,54 @@ function as_number(v)
 end
 
 """
-Group the integer part of a number with commas: `1234567.5` → `\"1,234,567.5\"`. As Django's, it works
-on the number's digits (a string's digits as they are), so `\"1234567.1234567\"` keeps all of them.
+    intcomma(value, use_l10n = true)
+
+A number with its integer part grouped: `1234567.5` → `"1,234,567.5"`. As Django's, with the active language's formats
+(`THOUSAND_SEPARATOR`, `NUMBER_GROUPING` and `DECIMAL_SEPARATOR`: `"1.234.567,5"` in German; for a language without
+locale formats, the settings of those names), grouping whatever `USE_THOUSAND_SEPARATOR` says. A string is read as a
+Decimal, so `"1234567.1234567"` keeps all its digits (any script's digits: `"１２３４"` → `"1,234"`). What isn't a number,
+and every value with `use_l10n = false`, gets commas every three digits of its leading integer.
 """
-function intcomma(v)
-    s = v isa AbstractFloat ? plain_float_string(v) : v isa Real ? string(v) : strip(str(v))
-    m = match(r"^(-?)(\d+)(?:\.(\d+))?$", s)
-    m === nothing && return str(v)
-    int, frac = m[2], m[3]
-    sep, dec = thousand_separator(), decimal_separator()
-    groups = String[]
-    while length(int) > 3
-        pushfirst!(groups, int[end-2:end])
-        int = int[1:end-3]
+function intcomma(v, use_l10n::Bool = true)
+    if use_l10n
+        x = v isa AbstractFloat ? (isfinite(v) ? v : nothing) : v isa Decimal ? v : intcomma_decimal(v)
+        x === nothing && return intcomma(v, false)
+        lang = get_language()
+        return numberformat(x, string(get_format("DECIMAL_SEPARATOR", lang)); grouping = get_format("NUMBER_GROUPING", lang),
+                            thousand_sep = string(get_format("THOUSAND_SEPARATOR", lang)), force_grouping = true, use_l10n = true)
     end
-    pushfirst!(groups, int)
-    m[1] * join(groups, sep) * (frac === nothing ? "" : dec * frac)
+    s = v isa AbstractFloat ? plain_float_string(v) : str(v)
+    m = match(r"^-?\d+", s)
+    m === nothing && return s
+    p = m.match
+    neg = startswith(p, "-")
+    digits_ = neg ? p[2:end] : p
+    groups = String[]
+    while length(digits_) > 3
+        pushfirst!(groups, digits_[end-2:end])
+        digits_ = digits_[1:end-3]
+    end
+    pushfirst!(groups, digits_)
+    (neg ? "-" : "") * join(groups, ",") * s[ncodeunits(p)+1:end]
+end
+"A value as Python's `Decimal(value)` reads it for intcomma (`nothing` if it can't): integers, and strings of digits in any script."
+function intcomma_decimal(v)
+    v isa Integer && return Decimal(v)
+    v isa Real && return Decimal(float(v))
+    v isa AbstractString || return nothing
+    s = strip(v)
+    any(is_unicode_digit, s) && (s = map(c -> is_unicode_digit(c) ? Char('0' + unicode_digit_value(c)) : c, s))
+    tryparse(Decimal, s)
+end
+"Whether `c` is a non-ASCII decimal digit (Unicode category Nd: `'１'`, `'٣'`)."
+is_unicode_digit(c::Char) = !isascii(c) && Base.Unicode.category_code(c) == Base.Unicode.UTF8PROC_CATEGORY_ND
+"A Unicode decimal digit's value: its place in its run of ten (Unicode's decimal digits come in runs of ten from 0 to 9)."
+function unicode_digit_value(c::Char)
+    n = 0
+    while Base.Unicode.category_code(c - (n + 1)) == Base.Unicode.UTF8PROC_CATEGORY_ND
+        n += 1
+    end
+    mod(n, 10)
 end
 "A float's shortest digits without an exponent: `1.23456725e6` → `\"1234567.25\"` (Python's str doesn't use one below 1e16)."
 function plain_float_string(x::AbstractFloat)
@@ -47,9 +79,6 @@ function plain_float_string(x::AbstractFloat)
           digits_[1:point] * "." * digits_[point+1:end]
     (neg ? "-" : "") * out
 end
-thousand_separator() = get_language() in ("de", "es", "it", "nl", "pt", "id", "tr", "da") ? "." :
-                       get_language() in ("fr", "ru", "pl", "cs", "sv", "fi", "nb", "uk") ? " " : ","
-decimal_separator() = thousand_separator() == "," ? "." : ","
 
 const INTWORD_UNITS = [(6, "million", "million"), (9, "billion", "billion"), (12, "trillion", "trillion"),
                        (15, "quadrillion", "quadrillion"), (18, "quintillion", "quintillion"),

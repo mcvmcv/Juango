@@ -1420,7 +1420,7 @@ message.
 
 #### humanize
 
-`{% load humanize %}` adds `intcomma` (`1,234,567`, with the active language's separator), `intword` (`1.2 million`), `apnumber` (`four`), `ordinal` (`22nd`), `naturalday` (`today`, `yesterday`, `tomorrow`, else the date) and `naturaltime` (`3 minutes ago`, `an hour from now`).
+`{% load humanize %}` adds `intcomma` (`1,234,567`; as Django's, in the active language's formats, so `1.234.567,5` in German, or for a language without locale formats the `THOUSAND_SEPARATOR`, `NUMBER_GROUPING` and `DECIMAL_SEPARATOR` settings), `intword` (`1.2 million`), `apnumber` (`four`), `ordinal` (`22nd`), `naturalday` (`today`, `yesterday`, `tomorrow`, else the date) and `naturaltime` (`3 minutes ago`, `an hour from now`).
 
 #### htmx
 

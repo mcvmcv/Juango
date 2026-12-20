@@ -53,6 +53,66 @@ end
     @test Juango.naturaltime(now() - Millisecond(600)) in ("now", "a second ago")                # (part of a second is "now")
     @test Juango.naturaltime(now() + Millisecond(1)) == "now"
     @test render(Template("{% load humanize %}{{ v|naturaltime }}"), Dict{String,Any}("v" => "not a date")) == "not a date"   # test_naturaltime_as_documented (non-dates unchanged)
-    # not translated: the translated filters (with_language("fr") etc. are in templates.jl), the
-    # localized intcomma under USE_THOUSAND_SEPARATOR, naturaltime for times a year or more away
+    # not translated: the translated filters (with_language("fr") etc. are in templates.jl), naturaltime for times a
+    # year or more away
+end
+
+@testset "django humanize: intcomma with the locale's formats (#534)" begin
+    # test_intcomma (Decimal("Infinity") & co.: Juango's Decimal has none; Float64's are shown as Julia writes them)
+    with_language("en") do
+        dhz_check("intcomma",
+                  Any[100, -100, 1000, -1000, 10123, -10123, 10311, -10311, 1000000, -1000000, 1234567.25, -1234567.25,
+                      "100", "-100", "100.1", "-100.1", "100.13", "-100.13", "1000", "-1000", "10123", "-10123", "10311", "-10311",
+                      "100000.13", "-100000.13", "1000000", "-1000000", "1234567.1234567", "-1234567.1234567",
+                      Juango.Decimal("1234567.1234567"), Juango.Decimal("-1234567.1234567"), "Infinity", "NaN", nothing,
+                      "１２３４５６７", "-１２３４５６７", "１２３４５６７.１２", "-１２３４５６７.１２", "the quick brown fox jumped over the lazy dog"],
+                  ["100", "-100", "1,000", "-1,000", "10,123", "-10,123", "10,311", "-10,311", "1,000,000", "-1,000,000", "1,234,567.25", "-1,234,567.25",
+                   "100", "-100", "100.1", "-100.1", "100.13", "-100.13", "1,000", "-1,000", "10,123", "-10,123", "10,311", "-10,311",
+                   "100,000.13", "-100,000.13", "1,000,000", "-1,000,000", "1,234,567.1234567", "-1,234,567.1234567",
+                   "1,234,567.1234567", "-1,234,567.1234567", "Infinity", "NaN", "",
+                   "1,234,567", "-1,234,567", "1,234,567.12", "-1,234,567.12", "the quick brown fox jumped over the lazy dog"])
+    end
+    # test_l10n_intcomma: the same whatever USE_THOUSAND_SEPARATOR says, in the language's formats
+    l10n_values = Any[100, -100, 1000, -1000, 10123, -10123, 10311, -10311, 1000000, -1000000, 1234567.25, -1234567.25,
+                      "100", "-100", "1000", "-1000", "10123", "-10123", "10311", "-10311", "1000000", "-1000000",
+                      "1234567.1234567", "-1234567.1234567", Juango.Decimal("1234567.1234567"), -Juango.Decimal("1234567.1234567"), nothing,
+                      "１２３４５６７", "-１２３４５６７", "１２３４５６７.１２", "-１２３４５６７.１２", "the quick brown fox jumped over the lazy dog"]
+    en = ["100", "-100", "1,000", "-1,000", "10,123", "-10,123", "10,311", "-10,311", "1,000,000", "-1,000,000", "1,234,567.25", "-1,234,567.25",
+          "100", "-100", "1,000", "-1,000", "10,123", "-10,123", "10,311", "-10,311", "1,000,000", "-1,000,000",
+          "1,234,567.1234567", "-1,234,567.1234567", "1,234,567.1234567", "-1,234,567.1234567", "",
+          "1,234,567", "-1,234,567", "1,234,567.12", "-1,234,567.12", "the quick brown fox jumped over the lazy dog"]
+    de = [replace(x, "," => "#", "." => ",") for x in en]
+    de = [replace(x, "#" => ".") for x in de]
+    for sep in (false, true)
+        override_settings(USE_THOUSAND_SEPARATOR = sep) do
+            with_language(() -> dhz_check("intcomma", l10n_values, en), "en")
+            with_language(() -> dhz_check("intcomma", l10n_values, de), "de")
+        end
+    end
+    # test_intcomma_without_number_grouping
+    with_language(() -> dhz_check("intcomma", Any[100], ["100"]), "ja")
+    # test_i18n_intcomma
+    override_settings(USE_THOUSAND_SEPARATOR = true) do
+        with_language("de") do
+            dhz_check("intcomma", Any[100, 1000, 10123, 10311, 1000000, 1234567.25, "100", "1000", "10123", "10311", "1000000", nothing],
+                      ["100", "1.000", "10.123", "10.311", "1.000.000", "1.234.567,25", "100", "1.000", "10.123", "10.311", "1.000.000", ""])
+        end
+    end
+    # (French groups with a no-break space)
+    @test with_language(() -> Juango.intcomma(1234567), "fr") == "1\u00a0234\u00a0567"
+    # a language without locale formats: the THOUSAND_SEPARATOR, NUMBER_GROUPING and DECIMAL_SEPARATOR settings
+    with_language("zh") do
+        override_settings(THOUSAND_SEPARATOR = "'", NUMBER_GROUPING = 3, DECIMAL_SEPARATOR = ",") do
+            @test Juango.intcomma(1234567.5) == "1'234'567,5"
+        end
+        override_settings(THOUSAND_SEPARATOR = ",", NUMBER_GROUPING = (3, 2, 0)) do
+            @test Juango.intcomma(123456789) == "12,34,56,789"
+        end
+        override_settings(NUMBER_GROUPING = 0) do
+            @test Juango.intcomma(1234567) == "1234567"
+        end
+    end
+    # use_l10n = false: commas every three digits whatever the language
+    @test with_language(() -> Juango.intcomma(1234567, false), "de") == "1,234,567"
+    @test Juango.intcomma("1234567abc", false) == "1,234,567abc" && Juango.intcomma("-1234.5", false) == "-1,234.5"
 end
