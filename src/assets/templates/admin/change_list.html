@@ -94,10 +94,7 @@
   <div id="changelist-filter">
     <strong>{% translate "Filter" %}</strong>
     {% if facets_toggle %}<p class="facets"><a href="{{ facets_toggle.url }}">{{ facets_toggle.label }}</a></p>{% endif %}
-    {% for spec in filters %}
-      <h3>By {{ spec.title|lower }}</h3>
-      <ul>{% for c in spec.choices %}<li{% if c.selected %} class="selected"{% endif %}><a href="{{ c.url }}">{{ c.label }}</a></li>{% endfor %}</ul>
-    {% endfor %}
+    {% for spec in filters %}{% include spec.template with title=spec.title choices=spec.choices spec=spec %}{% endfor %}
   </div>
   {% endif %}
     {% endblock %}

@@ -266,7 +266,9 @@ display(f::Function; description = nothing, boolean::Bool = false, ordering = no
 
 A custom change-list filter (Django's `SimpleListFilter`): `lookups(req, admin)` returns the
 choices as `value => label` pairs, and `queryset(req, qs, value)` filters by the chosen value
-(a string from the URL parameter `parameter`).
+(a string from the URL parameter `parameter`; the last one when it's given more than once). `lookups` may return
+`nothing`; a filter without lookups isn't shown or used (Django's `has_output`). `template` renders its sidebar
+section (default `admin/filter.html`, given `title`, `choices` and `spec`).
 
     decade = Admin.ListFilter("decade born", "decade";
         lookups = (req, ma) -> ["80s" => "in the eighties", "90s" => "in the nineties"],
@@ -279,8 +281,9 @@ struct ListFilter
     parameter::String
     lookups::Function
     queryset::Function
+    template::Any                        # nothing (admin/filter.html), or the sidebar section's template
 end
-ListFilter(title, parameter; lookups, queryset) = ListFilter(string(title), string(parameter), lookups, queryset)
+ListFilter(title, parameter; lookups, queryset, template = nothing) = ListFilter(string(title), string(parameter), lookups, queryset, template)
 
 """
     Admin.AdminSite(name = "admin"; site_header, site_title, index_title, has_permission, urls = [])
@@ -1135,10 +1138,12 @@ function query_with(req::Request, changes::Pair...)
 end
 
 """
-The change list's filters, as Django's `FieldListFilter`s, each a NamedTuple `(title, params,
-choices, apply)`: the query parameters it reads, its choices (a label and the parameters it sets),
-and `apply(qs, values)` with the values of its parameters that the request has. For a field (or a
-path through relations, `"author__name"`) by its kind, with Django's parameter names:
+The change list's filters, as Django's `FieldListFilter`s, each a NamedTuple `(title, params, choices, apply,
+has_output, template)`: the query parameters it reads, its choices (a label and the parameters it sets),
+`apply(qs, values)` with the values of its parameters that the request has (a parameter given several times
+filters by any of its values, as Django's), whether it's shown and used at all (Django's `has_output`), and the
+template its sidebar section is rendered with. For a field (or a path through relations, `"author__name"`) by its
+kind, with Django's parameter names:
 
 * a boolean: `f__exact` = 1/0 (and `f__isnull` = True for a nullable one: "Unknown")
 * choices: `f__exact`, one per choice (and `f__isnull` when a choice is `nothing`)
@@ -1146,28 +1151,136 @@ path through relations, `"author__name"`) by its kind, with Django's parameter n
   `f__isnull` for No date / Has date when nullable)
 * a foreign key, many-to-many or reverse relation: `f__id__exact`, one per related object in its
   admin's (or model's) order, and `f__isnull` = True for none; `:f => :related_only` lists only
-  the objects in use
+  the objects in use; shown only with more than one choice
 * any other field: `f`, one per value in use (and `f__isnull` = True for rows without one)
 * `:f => :empty`: `f__isempty` = 1/0
+* `:f => Admin.BooleanFieldListFilter` (or `ChoicesFieldListFilter`, `DateFieldListFilter`, `AllValuesFieldListFilter`,
+  `RelatedFieldListFilter`, `RelatedOnlyFieldListFilter`, `EmptyFieldListFilter`): that filter whatever the field
+* `:f => Admin.FieldListFilter(...)`: a filter of your own for the field
 * an `Admin.ListFilter`: its own parameter
 """
 function list_filters(req::Request, ma::ModelAdmin)
     out = Any[]
     for entry in list_filter(ma, req)
         if entry isa ListFilter
-            ch = Tuple{String,Dict{String,String}}[(string(l), Dict(entry.parameter => string(v))) for (v, l) in entry.lookups(req, ma)]
-            push!(out, (title = entry.title, params = [entry.parameter], choices = ch,
-                        apply = (qs, vals) -> something(entry.queryset(req, qs, vals[entry.parameter]), qs)))
+            push!(out, simple_list_filter(req, ma, entry))
             continue
         end
-        name, mode = entry isa Pair ? (string(entry.first), Symbol(entry.second)) : (string(entry), :field)
+        name, how = entry isa Pair ? (string(entry.first), entry.second) : (string(entry), :field)
         r = filter_field(ma.model, name)
         r === nothing && continue
-        fl = field_list_filter(req, ma, name, r..., mode)
+        fl = how isa FieldListFilter ? custom_field_list_filter(req, ma, name, r, how) : field_list_filter(req, ma, name, r..., Symbol(how))
         fl === nothing || push!(out, fl)
     end
     out
 end
+
+"A filter's values as lists (a Dict of single values, as a choice's parameters, too)."
+filter_value_lists(vals) = Dict{String,Vector{String}}(String(k) => (v isa AbstractString ? [String(v)] : String[string(x) for x in v]) for (k, v) in vals)
+"A filter's NamedTuple; `apply(qs, values)` takes the values as lists or single ones."
+make_filter(title, params, choices, apply; has_output::Bool = true, template = "admin/filter.html") =
+    (title = string(title), params = collect(String, params), choices = choices,
+     apply = (qs, vals) -> apply(qs, filter_value_lists(vals)), has_output = has_output, template = template)
+
+"An `Admin.ListFilter` (Django's SimpleListFilter): its lookups, its last value (as Django's `value()`), shown when it has lookups."
+function simple_list_filter(req, ma::ModelAdmin, entry::ListFilter)
+    lk = entry.lookups(req, ma)
+    ch = Tuple{String,Dict{String,String}}[(string(l), Dict(entry.parameter => string(v))) for (v, l) in something(lk, ())]
+    make_filter(entry.title, [entry.parameter], ch, (qs, vals) -> something(entry.queryset(req, qs, last(vals[entry.parameter])), qs);
+                has_output = !isempty(ch), template = something(entry.template, "admin/filter.html"))
+end
+
+"""
+One value of a query parameter as a `Q` (Django's prepare_lookup_value): `f__isnull` as a boolean, `f__in` split at
+`separator` (each part a value of the model's own field `f`), a value of the model's own field converted to it; a value
+that isn't one is a `BadFilterValue`.
+"""
+Base.@nospecializeinfer function lookup_q(@nospecialize(T::Type), k::AbstractString, v::AbstractString; separator::AbstractString = ",")
+    parts = split(k, "__")
+    f = findfield(modelmeta(T), Symbol(parts[1]))
+    lk = String(parts[end])
+    # (converted for the model's own field: f, or f__<lookup> for a lookup that compares values)
+    own = f !== nothing && (length(parts) == 1 || (length(parts) == 2 && is_lookup_name(lk) &&
+                                                   lk in ("exact", "gt", "gte", "lt", "lte", "ne", "in")))
+    val = if lk == "isnull" && length(parts) > 1
+        isnull_value(v)
+    elseif lk == "in" && length(parts) > 1
+        xs = split(v, separator)
+        own ? (c = Any[filter_value(f, x) for x in xs]; any(isnothing, c) ? nothing : c) : String.(xs)
+    else
+        own ? filter_value(f, v) : v
+    end
+    val === nothing && throw(BadFilterValue(String(k)))
+    Q(Symbol(k) => val)
+end
+"Several values of one parameter: any of them (Django's build_q_object_from_lookup_parameters)."
+any_of(qs) = reduce(|, qs)
+
+"""
+    Admin.FieldListFilter(; expected_parameters = nothing, list_separator = ",", queryset = nothing, choices = nothing,
+                          has_output = nothing, title = nothing, template = nothing, base = :field)
+
+A list filter of your own for a field (Django's `FieldListFilter` subclass), given with the field:
+`list_filter = [:name => Admin.FieldListFilter(expected_parameters = path -> [path * "__in"], list_separator = "|")]`.
+It starts from the field's own filter (`base`: `:field`, or `Admin.BooleanFieldListFilter` & co.) and changes:
+
+* `expected_parameters = path -> names`: the query parameters it takes; a parameter's values filter as lookups
+  (`name__in=a|b` with the `list_separator`, `f__isnull=True`, several values: any of them), as Django's
+  `FieldListFilter.queryset`; the base filter's choices that set other parameters are left out;
+* `queryset = (req, qs, values) -> qs`: the filtering, with the request's values (a Dict of lists);
+* `choices = (req, ma, path) -> [label => Dict(param => value), ...]`: the sidebar's choices after "All";
+* `has_output = (req, ma) -> Bool` (or a Bool): whether it's shown and used; `title`, `template` (default
+  `admin/filter.html`, which gets `title`, `choices` and `spec`).
+"""
+Base.@kwdef struct FieldListFilter
+    expected_parameters::Any = nothing
+    list_separator::String = ","
+    queryset::Any = nothing
+    choices::Any = nothing
+    has_output::Any = nothing
+    title::Any = nothing
+    template::Any = nothing
+    base::Symbol = :field
+end
+
+"An `Admin.FieldListFilter` for a field: its base filter with the parts it changes."
+function custom_field_list_filter(req, ma::ModelAdmin, path::String, r, flf::FieldListFilter)
+    fl = field_list_filter(req, ma, path, r..., flf.base)
+    fl === nothing && return nothing
+    params = flf.expected_parameters === nothing ? fl.params : collect(String, flf.expected_parameters(path))
+    T = ma.model
+    sep = flf.list_separator
+    apply = flf.queryset !== nothing ? ((qs, vals) -> something(flf.queryset(req, qs, vals), qs)) :
+            flf.expected_parameters === nothing ? ((qs, vals) -> fl.apply(qs, vals)) :
+            ((qs, vals) -> begin
+                for (k, vs) in vals
+                    qs = filter(qs, any_of([lookup_q(T, k, v; separator = sep) for v in vs]))
+                end
+                qs
+            end)
+    choices = flf.choices !== nothing ?
+        Tuple{String,Dict{String,String}}[(string(l), Dict{String,String}(string(k) => string(v) for (k, v) in ps)) for (l, ps) in flf.choices(req, ma, path)] :
+        Tuple{String,Dict{String,String}}[c for c in fl.choices if all(in(params), keys(c[2]))]
+    ho = flf.has_output === nothing ? (flf.expected_parameters === nothing ? fl.has_output : true) :
+         flf.has_output isa Bool ? flf.has_output : Bool(flf.has_output(req, ma))
+    make_filter(something(flf.title, fl.title), params, choices, apply; has_output = ho, template = something(flf.template, fl.template))
+end
+
+# Django's FieldListFilter classes, to give with a field: list_filter = [:is_staff => Admin.BooleanFieldListFilter]
+"Django's `BooleanFieldListFilter`: Yes, No (and Unknown), `f__exact` = 1/0."
+const BooleanFieldListFilter = :boolean
+"Django's `ChoicesFieldListFilter`: one choice per field choice, `f__exact`."
+const ChoicesFieldListFilter = :choices
+"Django's `DateFieldListFilter`: Today, Past 7 days, This month, This year (`f__gte`, `f__lt`)."
+const DateFieldListFilter = :date
+"Django's `AllValuesFieldListFilter`: the values in use (a foreign key's too, as its key values), `f`."
+const AllValuesFieldListFilter = :all_values
+"Django's `RelatedFieldListFilter`: the related objects, `f__id__exact`."
+const RelatedFieldListFilter = :related
+"Django's `RelatedOnlyFieldListFilter`: the related objects in use."
+const RelatedOnlyFieldListFilter = :related_only
+"Django's `EmptyFieldListFilter`: Empty, Not empty, `f__isempty`."
+const EmptyFieldListFilter = :empty
 
 """
 The field a list filter path ends at: `(field, kind, related, nullable, title)`, where `kind` is
@@ -1234,20 +1347,26 @@ struct BadFilterValue <: Exception
 end
 
 Base.@nospecializeinfer function field_list_filter(req, ma::ModelAdmin, path::String, @nospecialize(f), kind::Symbol, @nospecialize(rel), nullable::Bool, title, mode::Symbol)
+    mode in (:field, :empty, :related, :related_only, :boolean, :choices, :date, :all_values) ||
+        throw(ArgumentError("list_filter: unknown filter '$mode' for '$path' (a field, or Admin.BooleanFieldListFilter & co.)"))
     empty_label = admin_empty_value(ma)
     P(x) = path * "__" * x
     sym(k) = Symbol(k)
     choice(l, ps...) = (string(l), Dict{String,String}(string(k) => string(v) for (k, v) in ps))
+    # (a parameter's values: any of them, each converted by conv; one that isn't a value is a BadFilterValue)
+    anyof(key, lookup, vs, conv) = any_of([(x = conv(v); x === nothing ? throw(BadFilterValue(key)) : Q(sym(lookup) => x)) for v in vs])
     if mode === :empty                                  # Django's EmptyFieldListFilter
         key = P("isempty")
         text = kind === :field && (f.kind in Juango.STRING_KINDS || f.kind === :citext)
         empty_q = text ? Q(sym(P("isnull")) => true) | Q(sym(path) => "") : Q(sym(P("isnull")) => true)
-        return (title = title, params = [key], choices = [choice(gettext("Empty"), key => "1"), choice(gettext("Not empty"), key => "0")],
-                apply = (qs, vals) -> vals[key] == "1" ? filter(qs, empty_q) : vals[key] == "0" ? filter(qs, !empty_q) : throw(BadFilterValue(key)))
+        return make_filter(title, [key], [choice(gettext("Empty"), key => "1"), choice(gettext("Not empty"), key => "0")],
+                           (qs, vals) -> (v = last(vals[key]); v == "1" ? filter(qs, empty_q) : v == "0" ? filter(qs, !empty_q) : throw(BadFilterValue(key))))
     end
+    # (an isnull parameter: its last value, as Django's get_last_value_from_parameters)
     isnull_apply(qs, vals) = haskey(vals, P("isnull")) ?
-        (b = isnull_value(vals[P("isnull")]); b === nothing ? throw(BadFilterValue(P("isnull"))) : filter(qs, Q(sym(P("isnull")) => b))) : qs
-    if rel !== nothing                                  # RelatedFieldListFilter / RelatedOnlyFieldListFilter
+        (b = isnull_value(last(vals[P("isnull")])); b === nothing ? throw(BadFilterValue(P("isnull"))) : filter(qs, Q(sym(P("isnull")) => b))) : qs
+    mode === :related && rel === nothing && throw(ArgumentError("list_filter: '$path' isn't a relation, for RelatedFieldListFilter"))
+    if rel !== nothing && mode in (:field, :related, :related_only)    # RelatedFieldListFilter / RelatedOnlyFieldListFilter
         # (a key to another field than the id filters on it: department__code__exact, as Django's target_field)
         tf = kind === :field && f.kind === :fk ? Juango.fk_to_field(f) : nothing
         key = tf === nothing ? P("id__exact") : P(string(tf) * "__exact")
@@ -1268,50 +1387,32 @@ Base.@nospecializeinfer function field_list_filter(req, ma::ModelAdmin, path::St
             push!(ch, choice(string(o), key => (tf === nothing ? Juango.pk_string(o) : string(Juango.target_value(f, o)))))
         end
         nullable && push!(ch, choice(empty_label, P("isnull") => "True"))
-        return (title = title, params = [key, P("isnull")], choices = ch,
-                apply = (qs, vals) -> begin
-                    if haskey(vals, key)
-                        v = tf === nothing ? Juango.parse_pk(rel, vals[key]) : filter_value(Juango.getfield_meta(rel, tf), vals[key])
-                        v === nothing && throw(BadFilterValue(key))
-                        qs = filter(qs, Q(sym(key) => v))
-                    end
-                    isnull_apply(qs, vals)
-                end)
+        conv = tf === nothing ? (v -> Juango.parse_pk(rel, v)) : (v -> filter_value(Juango.getfield_meta(rel, tf), v))
+        # (shown with more than one choice, as Django's has_output)
+        return make_filter(title, [key, P("isnull")], ch,
+                           (qs, vals) -> isnull_apply(haskey(vals, key) ? filter(qs, anyof(key, key, vals[key], conv)) : qs, vals);
+                           has_output = length(ch) > 1)
     end
-    if f.kind === :bool                                  # BooleanFieldListFilter
+    if mode === :boolean || (mode === :field && f.kind === :bool)    # BooleanFieldListFilter
         key = P("exact")
         ch = f.choices !== nothing ? [choice(string(c.second), key => (c.first ? "1" : "0")) for c in Juango.field_choices(f) if c.first isa Bool] :
              [choice(gettext("Yes"), key => "1"), choice(gettext("No"), key => "0")]
         f.null && push!(ch, choice(gettext("Unknown"), P("isnull") => "True"))
-        return (title = title, params = [key, P("isnull")], choices = ch,
-                apply = (qs, vals) -> begin
-                    if haskey(vals, key)
-                        b = filter_value(f, vals[key])
-                        b === nothing && throw(BadFilterValue(key))
-                        qs = filter(qs, Q(sym(path) => b))
-                    end
-                    isnull_apply(qs, vals)
-                end)
+        return make_filter(title, [key, P("isnull")], ch,
+                           (qs, vals) -> isnull_apply(haskey(vals, key) ? filter(qs, anyof(key, path, vals[key], v -> filter_value(f, v))) : qs, vals))
     end
-    if f.choices !== nothing                             # ChoicesFieldListFilter
+    if mode === :choices || (mode === :field && f.choices !== nothing)    # ChoicesFieldListFilter
         key = P("exact")
         ch = Tuple{String,Dict{String,String}}[]
         none = nothing
-        for c in Juango.field_choices(f)
+        for c in something(Juango.field_choices(f), ())
             c.first === nothing ? (none = string(c.second)) : push!(ch, choice(c.second, key => c.first))
         end
         none === nothing || push!(ch, choice(none, P("isnull") => "True"))
-        return (title = title, params = [key, P("isnull")], choices = ch,
-                apply = (qs, vals) -> begin
-                    if haskey(vals, key)
-                        v = filter_value(f, vals[key])
-                        v === nothing && throw(BadFilterValue(key))
-                        qs = filter(qs, Q(sym(path) => v))
-                    end
-                    isnull_apply(qs, vals)
-                end)
+        return make_filter(title, [key, P("isnull")], ch,
+                           (qs, vals) -> isnull_apply(haskey(vals, key) ? filter(qs, anyof(key, path, vals[key], v -> filter_value(f, v))) : qs, vals))
     end
-    if f.kind in (:date, :datetime)                      # DateFieldListFilter
+    if mode === :date || (mode === :field && f.kind in (:date, :datetime))    # DateFieldListFilter
         gte, lt = P("gte"), P("lt")
         today = Juango.localdate()
         month1 = Date(year(today), month(today), 1)
@@ -1323,35 +1424,38 @@ Base.@nospecializeinfer function field_list_filter(req, ma::ModelAdmin, path::St
         if f.null
             push!(ch, choice(gettext("No date"), P("isnull") => "True"), choice(gettext("Has date"), P("isnull") => "False"))
         end
-        return (title = title, params = [gte, lt, P("isnull")], choices = ch,
-                apply = (qs, vals) -> begin
-                    for k in (gte, lt)
-                        haskey(vals, k) || continue
-                        d = tryparse(Date, first(vals[k], 10))
-                        d === nothing && throw(BadFilterValue(k))
-                        qs = filter(qs, Q(sym(k) => date_bound(f, d)))
-                    end
-                    isnull_apply(qs, vals)
-                end)
+        return make_filter(title, [gte, lt, P("isnull")], ch,
+                           (qs, vals) -> begin
+                               for k in (gte, lt)            # (the last value, as Django's date_params)
+                                   haskey(vals, k) || continue
+                                   d = tryparse(Date, first(last(vals[k]), 10))
+                                   d === nothing && throw(BadFilterValue(k))
+                                   qs = filter(qs, Q(sym(k) => date_bound(f, d)))
+                               end
+                               isnull_apply(qs, vals)
+                           end)
     end
     # AllValuesFieldListFilter: the values in use
     vals_ = collect(values_list(order_by(distinct(values_list(admin_queryset(ma, req), sym(path))), path), sym(path); flat = true))
     has_null = any(isnothing, vals_)
     ch = [choice(string(v), path => string(v)) for v in unique(vals_) if v !== nothing]
     has_null && push!(ch, choice(empty_label, P("isnull") => "True"))
-    (title = title, params = [path, P("isnull")], choices = ch,
-     apply = (qs, vals) -> begin
-         if haskey(vals, path)
-             v = filter_value(f, vals[path])
-             v === nothing && throw(BadFilterValue(path))
-             qs = filter(qs, Q(sym(path) => v))
-         end
-         isnull_apply(qs, vals)
-     end)
+    vf = kind === :field ? f : nothing
+    make_filter(title, [path, P("isnull")], ch,
+                (qs, vals) -> isnull_apply(haskey(vals, path) ? filter(qs, anyof(path, path, vals[path], v -> vf === nothing ? String(v) : filter_value(vf, v))) : qs, vals))
 end
 
-"The values a request has for a filter's parameters."
-filter_values(req::Request, fl) = Dict{String,String}(p => req.GET[p] for p in fl.params if haskey(req.GET, p) && !isempty(req.GET[p]))
+"The values a request has for a filter's parameters: each parameter's non-empty values (a parameter may be given more than once)."
+function filter_values(req::Request, fl)
+    out = Dict{String,Vector{String}}()
+    for p in fl.params
+        vs = String[v for v in Juango.getlist(req.GET, p) if !isempty(v)]
+        isempty(vs) || (out[p] = vs)
+    end
+    out
+end
+"Whether a choice (its parameters) is the request's (Django's `selected`): every value it sets is chosen, and nothing else of the filter is."
+choice_selected(cur, ps) = !isempty(cur) && all(in(keys(ps)), keys(cur)) && all(((k, v),) -> haskey(cur, k) && v in cur[k], ps)
 
 """
 The filter sidebar. With `base` (the searched queryset) and facets on, each choice shows how many
@@ -1364,12 +1468,13 @@ filter_specs(req::Request, ma::ModelAdmin, filters = list_filters(req, ma); base
 Base.@nospecializeinfer function filter_sidebar(req::Request, ma::ModelAdmin, filters, @nospecialize(base), facets::Bool)
     specs = Any[]
     for fl in filters
+        fl.has_output || continue                     # (Django's has_output: a filter with nothing to offer isn't shown)
         cur = filter_values(req, fl)
         others = nothing
         if facets && base !== nothing                 # the queryset with every other filter applied
             others = base
             for f2 in filters
-                f2 === fl && continue
+                (f2 === fl || !f2.has_output) && continue
                 v2 = filter_values(req, f2)
                 isempty(v2) || (others = try f2.apply(others, v2) catch e; e isa BadFilterValue ? others : rethrow() end)
             end
@@ -1380,9 +1485,12 @@ Base.@nospecializeinfer function filter_sidebar(req::Request, ma::ModelAdmin, fi
         for (l, ps) in fl.choices
             n = others === nothing ? nothing : (try count(fl.apply(others, ps)) catch e; e isa BadFilterValue ? 0 : rethrow() end)
             push!(choices, Dict{String,Any}("label" => n === nothing ? l : string(l, " (", n, ")"),
-                                            "url" => query_with(req, clear..., ps...), "selected" => !isempty(cur) && cur == ps))
+                                            "url" => query_with(req, clear..., ps...), "selected" => choice_selected(cur, ps)))
         end
-        push!(specs, Dict{String,Any}("title" => fl.title, "choices" => choices))
+        for c in choices          # (Django's names too: display, query_string)
+            c["display"] = c["label"]; c["query_string"] = c["url"]
+        end
+        push!(specs, Dict{String,Any}("title" => fl.title, "choices" => choices, "template" => fl.template))
     end
     specs
 end
@@ -1502,13 +1610,8 @@ Base.@nospecializeinfer function lookup_params(req::Request, ma::ModelAdmin, @no
             throw(Juango.BadRequest("Filtering by $k not allowed"))
         end
         lookup_path_ok(T, k) || throw(BadFilterValue(k))        # (a name past a relation that isn't a field there: ?e=1)
-        lk = String(parts[end])
-        # (converted for the model's own field: f, or f__<lookup> for a lookup that compares values)
-        own = f !== nothing && (length(parts) == 1 || (length(parts) == 2 && is_lookup_name(lk) &&
-                                                       lk in ("exact", "gt", "gte", "lt", "lte", "ne")))
-        val = lk == "isnull" ? isnull_value(v) : lk == "in" ? split(v, ",") : own ? filter_value(f, v) : v
-        val === nothing && throw(BadFilterValue(k))
-        qs = filter(qs, Q(Symbol(k) => val))
+        # (a value converted for the model's own field; several values of a parameter: any of them, as Django's)
+        qs = filter(qs, any_of([lookup_q(T, k, x) for x in Juango.getlist(req.GET, k)]))
         dups |= search_spawns_duplicates(T, k)
     end
     qs, dups
@@ -1855,8 +1958,8 @@ function changelist_view(req::Request, ma::ModelAdmin; extra_context = nothing)
     try
         for fl in filters
             vals = filter_values(req, fl)
-            union!(used, fl.params)
-            isempty(vals) && continue
+            union!(used, fl.params)                   # (a filter not shown takes its parameters too, but doesn't filter, as Django's)
+            (isempty(vals) || !fl.has_output) && continue
             qs = fl.apply(qs, vals)
             any(p -> search_spawns_duplicates(T, p), keys(vals)) && (dups = true)   # (across a many-to-many relation)
         end

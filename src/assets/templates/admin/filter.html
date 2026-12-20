@@ -1,0 +1,2 @@
+<h3>By {{ title|lower }}</h3>
+<ul>{% for choice in choices %}<li{% if choice.selected %} class="selected"{% endif %}><a href="{{ choice.query_string }}">{{ choice.display }}</a></li>{% endfor %}</ul>

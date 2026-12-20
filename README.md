@@ -2339,7 +2339,25 @@ relation (`team__id__exact=3`, `team__isnull=True`, in the related admin's order
 :related_only` lists only those in use), a field through a relation (`:team__city`), or any other
 field (its values in use). Other parameters are lookups, as in Django: `?name__startswith=A` on the
 model's own fields, or through a relation a list filter names; others get a 400, and a value that
-doesn't fit (`?born__gte=soon`) sends back to the unfiltered list (`?e=1`).
+doesn't fit (`?born__gte=soon`) sends back to the unfiltered list (`?e=1`). A parameter given more than once
+filters by any of its values (`?team__id__exact=3&team__id__exact=4`), and `f__in=a,b` by a list.
+
+A field can name its filter, as Django's `("is_staff", BooleanFieldListFilter)`: `:team => Admin.AllValuesFieldListFilter`
+(or `BooleanFieldListFilter`, `ChoicesFieldListFilter`, `DateFieldListFilter`, `RelatedFieldListFilter`,
+`RelatedOnlyFieldListFilter`, `EmptyFieldListFilter`), or a filter of its own, Django's `FieldListFilter` subclass:
+
+```julia
+list_filter = [:name => Admin.FieldListFilter(expected_parameters = path -> [path * "__in"], list_separator = "|"),
+               :is_active => Admin.FieldListFilter(base = Admin.BooleanFieldListFilter, template = "admin/my_filter.html"),
+               :born => Admin.FieldListFilter(expected_parameters = p -> [p * "__decade"], title = "decade",
+                   choices = (req, admin, p) -> ["1990s" => Dict(p * "__decade" => "199")],
+                   queryset = (req, qs, values) -> ..., has_output = (req, admin) -> true)]
+```
+
+As Django's, a filter shows only when it has something to offer (`has_output`: a relation with a single choice, a
+`ListFilter` whose `lookups` return nothing), and one not shown doesn't filter. Each filter's sidebar section is
+`admin/filter.html` (given `title`, `choices` with `display`, `query_string` and `selected`, and `spec`), or the
+`template` of its `ListFilter` or `FieldListFilter`.
 
 The search splits the term into words (a quoted phrase is one) and each must match one of
 `search_fields`: a field is searched with `icontains`, `"^name"` with `istartswith`, `"=name"` with
