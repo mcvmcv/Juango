@@ -82,5 +82,6 @@ function cms_admin_tag_library()
     Juango.simple_tag!(icon_sprite_url, lib, "icon_sprite_url")
     Juango.simple_tag!(hook_output, lib, "hook_output")                  # (admin_hooks.jl)
     Juango.simple_tag!(search_other, lib, "search_other"; takes_context = true)
+    register_ui_component_tags!(lib)                                     # (tables.jl: fragment, classnames, dialog, dropdown, ...)
     lib
 end

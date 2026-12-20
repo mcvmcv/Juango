@@ -245,6 +245,7 @@ page_vs_field_label(f) = (v = string(something(f.verbose_name, "")); uppercasefi
 "A listing column of a page viewset (one not among the base columns), as ListColumn."
 function page_vs_column(vs::PageViewSet, c)
     c isa ListColumn && return c
+    c isa TableColumn && return table_column_list_column(c)
     c isa Pair && return ListColumn(string(c.first), string(c.first), nothing, c.second)
     s = string(c)
     f = Juango.findfield(modelmeta(vs.model), Symbol(s))
@@ -261,7 +262,7 @@ page_vs_orderings(vs::PageViewSet) = String[o for c in page_vs_extra_columns(vs)
 "A page's value in a column (a field with choices: its choice's label)."
 function page_vs_cell(col::ListColumn, @nospecialize(p))
     a = col.accessor
-    a isa AbstractString || return listing_value_text(a(p))
+    a isa AbstractString || return (v = a(p); v isa SafeString ? v : listing_value_text(v))
     f = Juango.findfield(modelmeta(typeof(p)), Symbol(a))
     f === nothing && !hasproperty(p, Symbol(a)) && return ""
     v = field_path_value(p, a)

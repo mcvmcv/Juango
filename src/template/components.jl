@@ -116,6 +116,9 @@ function tag_component(p::Parser, t::Token)
     isempty(bits) && throw(TemplateSyntaxError("'component' takes the component's name"))
     selfclosing = bits[end] == "/"
     selfclosing && pop!(bits)
+    # (`{% component obj %}` with an object, Wagtail's: no end tag; a name not in quotes is a block only when its
+    # `{% endcomponent %}` comes before the next component tag)
+    selfclosing || startswith(bits[1], '"') || startswith(bits[1], '\'') || (selfclosing = !component_end_follows(p))
     fills = Dict{String,Vector{Node}}()
     if !selfclosing
         body, _ = parse_nodes(p, ["endcomponent"])
@@ -131,6 +134,18 @@ function tag_component(p::Parser, t::Token)
         all(n -> n isa TextNode && isempty(strip(n.s)), default) || (fills["default"] = default)
     end
     ComponentNode(parse_filter_expr(bits[1]), parse_kwargs(bits[2:end]), fills)
+end
+
+"Whether the next `component` or `endcomponent` tag after the parser's place is an `endcomponent`."
+function component_end_follows(p::Parser)
+    for i in p.pos:length(p.tokens)
+        t = p.tokens[i]
+        t.kind === :block || continue
+        ws = split(strip(t.contents)); w = isempty(ws) ? "" : ws[1]
+        w == "endcomponent" && return true
+        w == "component" && return false
+    end
+    false
 end
 
 "A component's definition: declared with `component!`, else from `components/<name>.html` and its `{% props %}`."
@@ -151,8 +166,24 @@ end
 component_template_names() = String[splitext(f)[1] for d in template_dirs() for f in (isdir(joinpath(d, "components")) ? readdir(joinpath(d, "components")) : String[])
                                     if endswith(f, ".html")]
 
+"""
+    component_object_html(obj, ctx) -> String or NOTFOUND
+
+`{% component obj %}` given an object in place of a name (Wagtail's `{% component %}`, for its Component objects):
+the object's HTML in the template's context. Define a method for your type; `Juango.NOTFOUND` when it isn't one.
+"""
+component_object_html(obj, ctx) = NOTFOUND
+
 function render!(io::IO, n::ComponentNode, ctx::Context)
-    name = display_string(eval_fe(n.name, ctx))
+    nv = eval_fe(n.name, ctx)
+    if !(nv isa AbstractString)
+        h = component_object_html(nv, ctx)
+        if h !== NOTFOUND
+            write(io, h isa SafeString ? h.s : ctx.autoescape ? conditional_escape(h) : string(h))
+            return nothing
+        end
+    end
+    name = display_string(nv)
     def, t = component_def(name)
     given = Dict{String,Any}(k => eval_fe(fe, ctx) for (k, fe) in n.kwargs)
     scope = Dict{String,Any}()

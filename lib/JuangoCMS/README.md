@@ -165,8 +165,9 @@ These are the blocks:
   `FloatBlock`, `DecimalBlock`, `RegexBlock`, `BooleanBlock`, `DateBlock`, `TimeBlock`, `DateTimeBlock`,
   `ChoiceBlock`, `MultipleChoiceBlock`, `RichTextBlock`, `RawHTMLBlock`.
 - **Others:** `PageChooserBlock`, `StaticBlock`.
-- **Blocks of blocks:** `StructBlock` (its value is a `StructValue`, a Dict), `ListBlock` (a `ListValue`) and
-  `StreamBlock` (nested streams).
+- **Blocks of blocks:** `StructBlock` (its value is a `StructValue`, a Dict; `value_class = MyTag` makes it a
+  `StructValue{MyTag}`, whose `Juango.tattr` methods give templates computed attributes, as Wagtail's `value_class`),
+  `ListBlock` (a `ListValue`) and `StreamBlock` (nested streams).
 - **Tables:** `TableBlock` and `TypedTableBlock` (Wagtail's `wagtail.contrib.table_block` and `typed_table_block`; see
   Tables below).
 
@@ -1414,6 +1415,26 @@ JuangoCMS.base_form_class(::Type{ValidatedPage}) = AdminFormClass(; clean_fields
     v
 end))
 ```
+
+`TitleFieldPanel(:title)` (Wagtail's) is the title's FieldPanel that fills in the slug as the title is typed, until the
+page has been published (`apply_if_live = true`: always), with `targets` (default `[:slug]`) and `placeholder`
+("Page title*"); slug fields get a `SlugInput` (Wagtail's: it slugifies what's typed, as `WAGTAIL_ALLOW_UNICODE_SLUGS`
+says), the copy page's slug too. `register_form_field_override(DateField; override = Dict(:widget => ...))` (Wagtail's)
+gives every editor form's field of a model field type its widget or other options (`to = Image` for a ForeignKey to
+that model; `exact_class = true`). `NoFutureDateValidator()` refuses dates in the future. The explorer orders a page's
+children by `Meta(admin_default_ordering = "title")` or a method of `get_admin_default_ordering(page)` (default
+`"-latest_revision_created_at"`). The copy page's form starts from `copy_form_initial(page, user)` (default
+`default_copy_form_initial`) and is checked by `clean_copy_form!(page, values, errors, user)` (Wagtail's customised
+copy form, a page type's methods).
+
+The admin's generic UI components (Wagtail's `wagtail.admin.ui`): `AdminTable(columns, data; base_url, ordering, ...)`
+with typed columns (`TableColumn`, `TitleColumn`, `NumberColumn`, `StatusFlagColumn`, `StatusTagColumn`,
+`LiveStatusTagColumn`, `BooleanColumn`, `DateColumn`, `UpdatedAtColumn`, `UserColumn`, `LocaleColumn`,
+`DownloadColumn`, `RelatedObjectsColumn`, `BulkActionsCheckboxColumn`), which viewsets' `list_display` take too; an
+`AdminComponent` of your own (`component_template_name`, `component_context`, `render_html`) renders with
+`{% component obj %}`. The `wagtailadmin_tags` library has `{% fragment as x %}...{% endfragment %}`, `{% dialog id=...
+title=... %}...{% enddialog %}` and `{% dialog_toggle %}`, `{% dropdown %}` and `{% dropdown_button %}`, `{% help_block %}`,
+`{% panel %}`, `{% status %}` and `{% classnames %}`.
 
 Panels take Wagtail's options: `icon` (by the heading; a FieldPanel's defaults to its field type's, `panel_icon(panel,
 form)`), `attrs` (the HTML attributes of the panel's element, `Dict("data-controller" => "my-controller")`; `true` a bare

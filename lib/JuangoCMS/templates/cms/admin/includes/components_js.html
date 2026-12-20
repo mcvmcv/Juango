@@ -1,0 +1,49 @@
+<script>
+/* The generic UI components' behaviour (Wagtail's w-teleport, w-dialog and w-dropdown controllers, as far as the
+   dialog, dialog_toggle and dropdown tags need them): a <template data-controller="w-teleport"> puts
+   its contents at the end of the body (or its data-w-teleport-target-value); [data-a11y-dialog-show="id"] opens the
+   dialog with that id, its overlay, close button and Escape close it (w-dialog:show / w-dialog:hide events too); a
+   dropdown's toggle shows and hides its content (one that starts hidden), which a click elsewhere hides. */
+(function () {
+  if (window.wagtailComponents) return;
+  function teleport(root) {
+    (root || document).querySelectorAll("template[data-controller~='w-teleport']").forEach(function (t) {
+      var target = t.dataset.wTeleportTargetValue ? document.querySelector(t.dataset.wTeleportTargetValue) : document.body;
+      (target || document.body).appendChild(t.content.cloneNode(true));
+      t.remove();
+    });
+  }
+  function show(d) { d.removeAttribute("aria-hidden"); d.classList.add("w-dialog--open"); d.dispatchEvent(new CustomEvent("w-dialog:shown", {bubbles: true})); }
+  function hide(d) { d.setAttribute("aria-hidden", "true"); d.classList.remove("w-dialog--open"); d.dispatchEvent(new CustomEvent("w-dialog:hidden", {bubbles: true})); }
+  document.addEventListener("click", function (e) {
+    var t = e.target instanceof Element ? e.target : null;
+    if (!t) return;
+    var opener = t.closest("[data-a11y-dialog-show]");
+    if (opener) { var d = document.getElementById(opener.getAttribute("data-a11y-dialog-show")); if (d) { e.preventDefault(); show(d); } return; }
+    var closer = t.closest("[data-action~='w-dialog#hide'], [data-action~='click->w-dialog#hide']");
+    if (closer) { var dd = closer.closest("[data-controller~='w-dialog']"); if (dd) hide(dd); return; }
+    var toggle = t.closest("[data-w-dropdown-target='toggle']");
+    document.querySelectorAll("[data-controller~='w-dropdown']").forEach(function (dr) {
+      var content = dr.querySelector("[data-w-dropdown-target='content']");
+      if (!content) return;
+      // (only the dropdowns that start hidden, as the {% dropdown %} tag's: the others are always shown)
+      if (content.hasAttribute("hidden")) content.dataset.wDropdownJs = "1";
+      if (!content.dataset.wDropdownJs) return;
+      if (toggle && dr.contains(toggle)) {
+        var open = content.hasAttribute("hidden");
+        open ? content.removeAttribute("hidden") : content.setAttribute("hidden", "");
+        toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      } else if (!dr.contains(t) || dr.dataset.wDropdownHideOnClickValue === "true") {
+        content.setAttribute("hidden", "");
+      }
+    });
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") document.querySelectorAll("[data-controller~='w-dialog']:not([aria-hidden='true'])").forEach(hide);
+  });
+  document.addEventListener("w-dialog:show", function (e) { if (e.target.matches && e.target.matches("[data-controller~='w-dialog']")) show(e.target); });
+  document.addEventListener("w-dialog:hide", function (e) { if (e.target.matches && e.target.matches("[data-controller~='w-dialog']")) hide(e.target); });
+  document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", function () { teleport(); }) : teleport();
+  window.wagtailComponents = {teleport: teleport, showDialog: show, hideDialog: hide};
+})();
+</script>

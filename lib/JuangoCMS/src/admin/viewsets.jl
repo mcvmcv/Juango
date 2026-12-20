@@ -333,6 +333,7 @@ end
 function list_column(vs::ModelViewSet, c)
     T = vs.model
     c isa ListColumn && return c
+    c isa TableColumn && return table_column_list_column(c)
     if c isa Pair
         return ListColumn(string(c.first), string(c.first), nothing, c.second)
     elseif c === :_updated_at

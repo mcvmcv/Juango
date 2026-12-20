@@ -66,7 +66,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     not_translation_of, translation_of_q, pre_validate_delete, SimpleTranslation, get_locale_usage, SubmitTranslationForm,
     submit_translation_form,
     # rich text and StreamField (richtext.jl, blocks.jl, streamfield.jl)
-    RichText, RichTextField, expand_db_html, text_for_indexing, register_link_handler!, register_embed_handler!,
+    RichText, RichTextField, NoFutureDateValidator, expand_db_html, text_for_indexing, register_link_handler!, register_embed_handler!,
     Block, BlockMeta, BlockValidationError, CharBlock, TextBlock, BlockQuoteBlock, EmailBlock, URLBlock, IntegerBlock,
     FloatBlock, DecimalBlock, RegexBlock, BooleanBlock, DateBlock, TimeBlock, DateTimeBlock, ChoiceBlock,
     MultipleChoiceBlock, RichTextBlock, RawHTMLBlock, PageChooserBlock, StaticBlock, StructBlock, ListBlock, StreamBlock,
@@ -106,7 +106,11 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     page_locked, user_has_any_page_permission, pages_user_has_any_permission_for, explorable_root_page, explorable_pages,
     register_hook!, unregister_hook!, get_hooks, with_hook, run_hook, Panel, FieldPanel, TitleFieldPanel, MultiFieldPanel,
     FieldRowPanel, ObjectList, TabbedInterface, PublishingPanel, HelpPanel, InlinePanel, MultipleChooserPanel, get_form_options, panel_icon, content_panels, promote_panels, settings_panels,
-    model_panels, inline_panels,
+    model_panels, inline_panels, get_admin_default_ordering, register_form_field_override, SlugInput, TitleSync, is_title_field_panel,
+    copy_form_initial, default_copy_form_initial, clean_copy_form!, AdminComponent, component_template_name, component_context,
+    component_media, render_html, AdminTable, AdminTableRow, TableColumn, NumberColumn, TitleColumn, StatusFlagColumn, StatusTagColumn,
+    LiveStatusTagColumn, BooleanColumn, DateColumn, UpdatedAtColumn, UserColumn, LocaleColumn, DownloadColumn, RelatedObjectsColumn,
+    BulkActionsCheckboxColumn, render_cell_html, render_header_html,
     edit_handler, field_panels, page_form, page_form_valid, AdminFormClass, base_form_class, form_for_user, render_panel, cms_admin_urls, recent_edits, user_has_admin_access, is_preview,
     init_new_page, GroupCollectionPermission, grant_collection_permission!, PermissionPolicy, BlanketPermissionPolicy,
     AuthenticationOnlyPermissionPolicy, ModelPermissionPolicy, OwnershipPermissionPolicy, CollectionPermissionPolicy,
@@ -170,7 +174,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
 # a cluster child's sort_order_field): other options are refused (Juango's #487)
 Juango.register_meta_options!(@__MODULE__, :template, :ajax_template, :context_object_name, :subpage_types, :parent_page_types,
     :is_creatable, :max_count, :max_count_per_parent, :page_description, :allowed_http_methods, :exclude_fields_in_copy,
-    :private_page_options, :password_required_template, :response_media_types, :landing_page_template, :admin_form_fields, :select_related,
+    :private_page_options, :password_required_template, :response_media_types, :admin_default_ordering, :landing_page_template, :admin_form_fields, :select_related,
     :sort_order_field)
 
 include("imaging/Imaging.jl")
@@ -260,6 +264,7 @@ include("admin/viewsets.jl")
 include("admin/viewset_features.jl")
 include("admin/admin_hooks.jl")                       # (the admin's extension hooks: action menu, dashboard panels, search areas ...)
 include("admin/page_viewsets.jl")                     # (PageListingViewSet and PageViewSet: page listings of a type)
+include("admin/tables.jl")                            # (the generic UI components: AdminComponent, AdminTable and its typed columns)
 export PageViewSet, PageListingViewSet, register_page_viewset!, unregister_page_viewset!, page_listing_columns, page_viewset_for_type
 include("admin/snippets.jl")
 include("reference_index.jl")

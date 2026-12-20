@@ -146,3 +146,41 @@ function PageChooserPanel(field_name, page_type = nothing; can_choose_root::Bool
     page_type === nothing && !can_choose_root && return FieldPanel(field_name; kw...)    # (the form builder's AdminPageChooser)
     FieldPanel(field_name; widget = AdminPageChooser(; target_models = page_type, can_choose_root = can_choose_root), kw...)
 end
+
+"""
+    SlugInput(attrs = nothing; formatters = nothing, locale = nothing)
+
+The editor's slug input (Wagtail's `wagtail.admin.widgets.SlugInput`): a `TextInput` with the w-slug controller, which
+urlifies the value when it loses focus and takes the value a TitleFieldPanel syncs to it (`w-sync:apply`) urlified,
+until it's been changed by hand (`w-sync:check` compares it with the title's). Unicode is kept unless
+`WAGTAIL_ALLOW_UNICODE_SLUGS = false`. `formatters` are `(regex, replacement)` pairs applied first (a regex as a
+JavaScript pattern string); `locale` (a language code, or a Locale) picks the transliteration.
+"""
+function SlugInput(attrs = nothing; formatters = nothing, locale = nothing)
+    a = Dict{String,Any}("data-controller" => "w-slug",
+                         "data-action" => "blur->w-slug#slugify w-sync:check->w-slug#compare w-sync:apply->w-slug#urlify:prevent",
+                         "data-w-slug-allow-unicode-value" => get(settings, :WAGTAIL_ALLOW_UNICODE_SLUGS, true) !== false ? "true" : "false",
+                         "data-w-slug-compare-as-param" => "urlify", "data-w-slug-trim-value" => "true")
+    if formatters !== nothing && !isempty(formatters)
+        fs = Any[]
+        for item in formatters
+            if item isa Union{Tuple,AbstractVector}
+                re = item[1] isa Regex ? item[1].pattern : string(item[1])
+                push!(fs, length(item) == 3 ? Any[Any[re, string(item[3])], something(item[2], "")] :
+                          Any[re, length(item) > 1 ? something(item[2], "") : ""])
+            else
+                push!(fs, Any[item isa Regex ? item.pattern : string(item), ""])
+            end
+        end
+        a["data-w-slug-formatters-value"] = Juango.JSON.json(fs)
+    end
+    if locale !== nothing
+        code = hasproperty(locale, :language_code) ? string(locale.language_code) : string(locale)
+        a["data-w-slug-locale-value"] = isempty(code) ? "und" : code
+    end
+    attrs === nothing || for (k, v) in pairs(attrs)
+        a[string(k)] = v
+    end
+    Juango.TextInput(a)
+end
+

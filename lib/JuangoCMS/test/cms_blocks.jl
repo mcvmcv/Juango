@@ -252,6 +252,66 @@ const SECTION_BLOCK = StructBlock([:title => CharBlock(), :body => RichTextBlock
     end
 end
 
+# --- test_blocks.py: TestStructBlockWithCustomStructValue (#583) ------------------------------------------------------
+
+struct CustomStructValueTag end
+struct LinkStructValueTag end
+struct SectionStructValueTag end
+joined_struct_value(v::StructValue{CustomStructValueTag}) = something(get(v, "title", ""), "") * something(get(v, "link", ""), "")
+Juango.tattr(v::StructValue{SectionStructValueTag}, ::Val{:foo}) = "bar " * something(get(v, "title", ""), "")
+Juango.tattr(v::StructValue{SectionStructValueTag}, ::Val{:title_with_suffix}) =
+    isempty(something(get(v, "title", ""), "")) ? "EMPTY TITLE" : "SUFFIX " * v["title"]
+"Wagtail's LinkBlock(StructBlock) with its Meta's value_class: a function that makes the block (a subclass adds children)."
+link_struct_block(extra = Pair[]) = StructBlock(vcat(Pair[:title => CharBlock(), :page => PageChooserBlock(required = false),
+                                                      :link => URLBlock(required = false)], extra); value_class = LinkStructValueTag)
+
+@testset "wagtail test_blocks: TestStructBlockWithCustomStructValue" begin
+    with_templates() do
+        # test_initialisation
+        b = StructBlock([:title => CharBlock(), :link => URLBlock()]; value_class = CustomStructValueTag)
+        @test JuangoCMS.child_names(b) == ["title", "link"]
+        bv = to_python(b, Dict("title" => "Birthday party", "link" => "https://myparty.co.uk"))
+        @test bv isa StructValue{CustomStructValueTag} && joined_struct_value(bv) == "Birthday partyhttps://myparty.co.uk"
+        @test get_default(b) isa StructValue{CustomStructValueTag}
+        @test value_from_datadict(b, Dict("mylink-title" => "Torchbox", "mylink-link" => "http://www.torchbox.com"), Dict(), "mylink") isa
+              StructValue{CustomStructValueTag}
+        cv = clean(b, to_python(b, Dict("title" => "Torchbox", "link" => "http://www.torchbox.com/")))
+        @test cv isa StructValue{CustomStructValueTag} && cv["title"] == "Torchbox"
+        @test_throws BlockValidationError clean(b, to_python(b, Dict("title" => "Torchbox", "link" => "not a url")))
+        @test_throws BlockValidationError clean_deferred(b, to_python(b, Dict("title" => "Torchbox", "link" => "not a url")))
+        empty = to_python(b, Dict("title" => "", "link" => ""))
+        @test_throws BlockValidationError clean(b, empty)
+        cd = clean_deferred(b, empty)
+        @test cd isa StructValue{CustomStructValueTag} && cd["title"] == "" && cd["link"] == ""
+        # test_initialisation_from_subclass, test_initialisation_with_multiple_subclassses
+        lb = link_struct_block()
+        @test JuangoCMS.child_names(lb) == ["title", "page", "link"]
+        @test to_python(lb, Dict("title" => "Website", "link" => "https://website.com")) isa StructValue{LinkStructValueTag}
+        @test get_default(lb) isa StructValue{LinkStructValueTag}
+        styled = link_struct_block([:classname => CharBlock()])
+        @test JuangoCMS.child_names(styled) == ["title", "page", "link", "classname"]
+        @test value_from_datadict(styled, Dict("queen-title" => "Torchbox", "queen-link" => "http://www.torchbox.com",
+                                               "queen-classname" => "fullsize"), Dict(), "queen") isa StructValue{LinkStructValueTag}
+        # test_value_property
+        sb = StructBlock([:title => CharBlock(), :body => RichTextBlock()]; value_class = SectionStructValueTag)
+        sv = to_python(sb, Dict("title" => "hello", "body" => "<b>world</b>"))
+        @test Juango.tattr(sv, Val(:foo)) == "bar hello"
+        @test rstr(Juango.render(Juango.Template("{{ v.foo }}"), Dict{String,Any}("v" => sv))) == "bar hello"
+        # test_render_with_template
+        tb = StructBlock([:title => CharBlock(required = false)]; value_class = SectionStructValueTag,
+                         template = "tests/blocks/struct_block_custom_value.html")
+        @test rstr(render(tb, to_python(tb, Dict("title" => "hello")))) == "<div>SUFFIX hello</div>\n"
+        @test rstr(render(tb, to_python(tb, Dict{String,Any}()))) == "<div>EMPTY TITLE</div>\n"
+        # test_normalize, test_normalize_incorrect_value_class
+        nb = StructBlock([:text => TextBlock()]; value_class = CustomStructValueTag)
+        @test normalize(nb, Dict("text" => "She sells sea shells")) isa StructValue{CustomStructValueTag}
+        plain = StructValue{Nothing}(nb, ["text"], Dict{String,Any}("text" => "The quick brown fox"))
+        @test normalize(nb, plain) isa StructValue{CustomStructValueTag} && normalize(nb, plain)["text"] == "The quick brown fox"
+        # (a StructBlock without one has plain StructValues)
+        @test to_python(StructBlock([:a => CharBlock()]), Dict("a" => "x")) isa StructValue{Nothing}
+    end
+end
+
 # --- test_blocks.py: ListBlock -------------------------------------------------------------------------------------
 
 @testset "wagtail test_blocks: TestListBlock" begin

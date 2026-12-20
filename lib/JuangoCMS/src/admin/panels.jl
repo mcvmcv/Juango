@@ -34,21 +34,80 @@ struct FieldPanel <: Panel
     disable_comments::Union{Nothing,Bool}
     icon::Union{Nothing,String}
     attrs::Dict{String,Any}
+    title_sync::Any                    # a TitleFieldPanel's TitleSync, else nothing
 end
 FieldPanel(field_name, widget, heading, classname, help_text, read_only, required_on_save, permission, disable_comments) =
-    FieldPanel(field_name, widget, heading, classname, help_text, read_only, required_on_save, permission, disable_comments, nothing, Dict{String,Any}())
+    FieldPanel(field_name, widget, heading, classname, help_text, read_only, required_on_save, permission, disable_comments, nothing, Dict{String,Any}(), nothing)
+FieldPanel(field_name, widget, heading, classname, help_text, read_only, required_on_save, permission, disable_comments, icon, attrs) =
+    FieldPanel(field_name, widget, heading, classname, help_text, read_only, required_on_save, permission, disable_comments, icon, attrs, nothing)
 FieldPanel(field_name; widget = nothing, heading = nothing, classname = "", help_text = nothing, read_only::Bool = false,
-           required_on_save = nothing, permission = nothing, disable_comments = nothing, icon = nothing, attrs = nothing) =
+           required_on_save = nothing, permission = nothing, disable_comments = nothing, icon = nothing, attrs = nothing, title_sync = nothing) =
     FieldPanel(Symbol(field_name), widget, heading === nothing ? nothing : string(heading), string(classname),
                help_text === nothing ? nothing : string(help_text), read_only, required_on_save,
                permission === nothing ? nothing : string(permission), disable_comments === nothing ? nothing : Bool(disable_comments),
-               panel_icon_name(icon), panel_attrs(attrs))
+               panel_icon_name(icon), panel_attrs(attrs), title_sync)
 "A panel's `icon` option: nothing, or the icon's name."
 panel_icon_name(icon) = icon === nothing || icon == "" ? nothing : string(icon)
 "A panel's `attrs` option as a Dict of attribute names to values."
 panel_attrs(attrs) = attrs === nothing ? Dict{String,Any}() : Dict{String,Any}(string(k) => v for (k, v) in pairs(attrs))
-"A page's title, in large type (Wagtail's TitleFieldPanel)."
-TitleFieldPanel(field_name = :title; classname = "title", kw...) = FieldPanel(field_name; classname = classname, kw...)
+"A TitleFieldPanel's options: whether the sync applies to a live object, its placeholder, and the fields it fills."
+struct TitleSync
+    apply_if_live::Bool
+    placeholder::Any                   # true (\"Title*\", \"Page title*\" for a page), false/nothing/\"\" (none), or the text
+    targets::Vector{Symbol}
+end
+"""
+    TitleFieldPanel(field_name = :title; apply_if_live = false, classname = "title", placeholder = true, targets = [:slug], kw...)
+
+A page's title, in large type (Wagtail's TitleFieldPanel), whose value is copied to its `targets` as it's typed: the
+slug, urlified by its `SlugInput` (Wagtail's w-sync and w-slug controllers), until the slug is changed by hand. Not on a
+live object (one with `live` true), unless `apply_if_live`. `placeholder`: `true` is \"Page title*\" for a page and
+\"Title*\" for another model, `false`, `nothing` or `""` none, else the text (a widget's own placeholder wins). It works on
+any model's form, a snippet's say: `TitleFieldPanel(:name; targets = [:code])`.
+"""
+TitleFieldPanel(field_name = :title; apply_if_live::Bool = false, classname = "title", placeholder = true, targets = nothing, kw...) =
+    FieldPanel(field_name; classname = classname, kw...,
+               title_sync = TitleSync(apply_if_live, placeholder, targets === nothing ? Symbol[:slug] : Symbol[Symbol(t) for t in targets]))
+"Whether a panel is a TitleFieldPanel."
+is_title_field_panel(p) = p isa FieldPanel && p.title_sync !== nothing
+const TITLE_SYNC_ACTIONS = "focus->w-sync#check blur->w-sync#apply change->w-sync#apply keyup->w-sync#apply"
+"""
+The widget attributes a TitleFieldPanel adds to its field's widget (Wagtail's TitleFieldPanel `BoundPanel.get_attrs`):
+the w-sync controller and actions (merged with the widget's own), the targets' ids and the placeholder.
+"""
+function title_sync_attrs(p::FieldPanel, form, widget_attrs::AbstractDict, @nospecialize(instance))
+    ts = p.title_sync::TitleSync
+    attrs = Dict{String,Any}()
+    attrs["data-controller"] = join(filter(!isempty, [string(get(widget_attrs, "data-controller", "")), "w-sync"]), " ")
+    live = instance !== nothing && instance.pk !== nothing && hasproperty(instance, :live) && getproperty(instance, :live) === true
+    if ts.apply_if_live || !live
+        attrs["data-action"] = join(filter(!isempty, [string(get(widget_attrs, "data-action", "")), TITLE_SYNC_ACTIONS]), " ")
+    end
+    names = Set(f.name for f in form.fields)
+    attrs["data-w-sync-target-value"] = join(["#" * Juango.html_id(form, form.fields[findfirst(f -> f.name === t, form.fields)])
+                                              for t in ts.targets if t in names], ", ")
+    ph = ts.placeholder
+    if ph === true
+        M = form.model isa Type ? form.model : instance === nothing ? nothing : typeof(instance)
+        ph = (M !== nothing && is_page_model(M) ? gettext("Page title") : gettext("Title")) * "*"
+    end
+    (ph === false || ph === nothing || ph == "") || haskey(widget_attrs, "placeholder") || (attrs["placeholder"] = string(ph))
+    attrs
+end
+"A TitleFieldPanel's field's widget with `title_sync_attrs`: a copy, the form's own left as it was."
+function title_sync_widget(p::FieldPanel, form, fld, @nospecialize(instance))
+    w = fld.widget
+    if w === nothing
+        w = fld.kind === :text ? Juango.Textarea() : fld.kind in (:char, :slug, :url, :email) ? Juango.TextInput() : nothing
+        w === nothing && return nothing
+    elseif w isa Juango.BuiltinWidget
+        w = copy(w)
+    else
+        return nothing
+    end
+    merge!(w.attrs, title_sync_attrs(p, form, w.attrs, instance))
+    w
+end
 
 """
     field_comments_enabled(panel, form) -> Bool
@@ -374,8 +433,84 @@ base_form_class(@nospecialize(T)) = DEFAULT_ADMIN_FORM_CLASS
 # (a method returning something else: the default form, and wagtailadmin.E001 from the checks)
 page_form_class(@nospecialize(T)) = (c = base_form_class(T); c isa AdminFormClass ? c : DEFAULT_ADMIN_FORM_CLASS)
 
+# (kind, to, override): register_form_field_override's registry
+const FORM_FIELD_OVERRIDES = Tuple{Symbol,Any,Any}[]
+"A model field type's kind: a kind (`:date`, `:fk`, ...) as it is, or a field constructor's (`DateField`, `ForeignKey`)."
+function form_override_kind(c)
+    c isa Symbol && return c
+    c isa AbstractString && return Symbol(c)
+    c === Juango.ForeignKey && return :fk
+    c === Juango.OneToOneField && return :o2o
+    try
+        return c().kind
+    catch
+        throw(ImproperlyConfigured("register_form_field_override: $(repr(c)) isn't a model field type"))
+    end
+end
+"""
+    register_form_field_override(db_field_class; to = nothing, override, exact_class = false)
+
+The form field the editor's forms make for a model field type (Wagtail's `register_form_field_override`, its
+`WagtailAdminModelForm`'s overrides): `db_field_class` is a field constructor (`DateField`, `ForeignKey`, ...) or its
+kind (`:date`, `:fk`), `override` a Dict of the form field's options (`:widget`, or another of the field's properties;
+a widget may be given as a type or function to call) or a function of the model field that returns one. `to` (only for
+a ForeignKey) limits it to keys to that model or its children. A field given its own widget (by a panel, or the field's
+`widget`) keeps it; the latest registration for a field wins. JuangoCMS's own: the page, image, document and snippet
+choosers for keys to them, and `SlugInput` for slugs.
+
+    register_form_field_override(ForeignKey; to = Event, override = Dict(:widget => EventChooser))
+    register_form_field_override(DateField; override = Dict(:widget => () -> DateInput(attrs = Dict("type" => "date"))))
+"""
+function register_form_field_override(db_field_class; to = nothing, override = nothing, exact_class::Bool = false)
+    override === nothing && throw(ImproperlyConfigured("register_form_field_override must be passed an 'override' keyword argument"))
+    k = form_override_kind(db_field_class)
+    to === nothing || k in (:fk, :o2o) ||
+        throw(ImproperlyConfigured("The 'to' argument on register_form_field_override is only valid for ForeignKey fields"))
+    push!(FORM_FIELD_OVERRIDES, (k, to, override))
+    nothing
+end
+"Whether model `R` is `to` or below it (a Julia subtype, or a page type below a page type)."
+function form_override_to_matches(R, to)
+    R isa Type || return false
+    T = to isa Type ? to : Juango.get_model(string(to))
+    R === T && return true
+    R <: T && return true
+    is_page_model(R) && is_page_model(T) && is_subpage_model(R, T)
+end
+"The override registered for a model field (`to` ones first), or nothing."
+function form_field_override_for(f)
+    R = f.kind in (:fk, :o2o) ? Juango.related_model(f) : nothing
+    for i in reverse(eachindex(FORM_FIELD_OVERRIDES))
+        (k, to, o) = FORM_FIELD_OVERRIDES[i]
+        k === f.kind && to !== nothing && form_override_to_matches(R, to) && return o
+    end
+    for i in reverse(eachindex(FORM_FIELD_OVERRIDES))
+        (k, to, o) = FORM_FIELD_OVERRIDES[i]
+        k === f.kind && to === nothing && return o
+    end
+    nothing
+end
+"Applies a registered override to a form field that has no widget of its own."
+function apply_form_field_override!(f)
+    o = form_field_override_for(f)
+    o === nothing && return f
+    o isa AbstractDict || (o = o(f))
+    for (k, v) in pairs(o)
+        k = Symbol(k)
+        if k === :widget
+            f.widget === nothing || continue
+            f.widget = v isa Union{Juango.AbstractWidget,Juango.Widget} ? deepcopy(v) : v()
+        else
+            setproperty!(f, k, v)
+        end
+    end
+    f
+end
+
 "A page form's field as the editor has it: a StreamField's value isn't sent back as a hidden initial value; the slug may be left empty (it's made from the title)."
 function cms_formfield(f)
+    apply_form_field_override!(f)
+    f.kind === :slug && f.widget === nothing && (f.widget = SlugInput())
     if f.kind === :streamfield && f.form !== nothing
         f.form[:show_hidden_initial] = false
     end
@@ -643,6 +778,20 @@ function render_panel(p::FieldPanel, form; instance = nothing)
                "<div class=\"field-content\">" * hesc(v === nothing ? "" : string(v)) * "</div></div>"
     end
     fld = form.fields[i]
+    if is_title_field_panel(p)
+        # (a TitleFieldPanel: its widget with the sync's attributes, for this rendering only)
+        sw = title_sync_widget(p, form, fld, instance === nothing ? form.instance : instance)
+        if sw !== nothing
+            old_widget = fld.widget
+            fld.widget = sw
+            try
+                return render_panel(FieldPanel(p.field_name, p.widget, p.heading, p.classname, p.help_text, p.read_only, p.required_on_save,
+                                               p.permission, p.disable_comments, p.icon, p.attrs, nothing), form; instance = instance)
+            finally
+                fld.widget = old_widget
+            end
+        end
+    end
     bf = Juango.BoundField(form, fld)
     # (a field whose requirement is deferred to publishing still shows as required, as Wagtail's)
     required = !fld.blank || fld.name in get(form.initial, :__deferred_fields__, ())

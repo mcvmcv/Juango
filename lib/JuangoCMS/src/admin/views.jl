@@ -819,6 +819,32 @@ end
 
 # --- copying ------------------------------------------------------------------------------------------------------
 
+"""
+    copy_form_initial(page, user) -> Dict
+
+The copy form's initial values for a page (Wagtail's `copy_form_class`, a CopyForm subclass's `__init__`): \"new_title\",
+\"new_slug\", \"new_parent_page\", \"copy_subpages\", \"publish_copies\" and \"alias\". By default
+(`default_copy_form_initial`) the page's title, slug and parent, copying its subpages. A page type's method changes
+them, as Wagtail's auto-incrementing slug example:
+
+    function JuangoCMS.copy_form_initial(p::BlogPage, user)
+        vals = default_copy_form_initial(p, user)
+        n = 2
+        while !slug_is_available(p.slug * "-" * string(n), get_parent(p)); n += 1; end
+        vals["new_slug"] = p.slug * "-" * string(n)
+        vals
+    end
+
+`clean_copy_form!(page, values, errors, user)` checks a submitted copy form further (errors is a Dict of field names
+to messages: add to it).
+"""
+copy_form_initial(@nospecialize(page), user) = default_copy_form_initial(page, user)
+default_copy_form_initial(@nospecialize(page), user) =
+    Dict{String,Any}("new_title" => page.title, "new_slug" => page.slug, "new_parent_page" => specific(get_parent(page)),
+                     "copy_subpages" => true, "publish_copies" => false, "alias" => false)
+"A page type's own checks of a submitted copy form (see `copy_form_initial`): none by default."
+clean_copy_form!(@nospecialize(page), values, errors, user) = nothing
+
 function copy_view(req::Request; page_id)
     page = admin_page(page_id)
     parent = specific(get_parent(page))
@@ -832,8 +858,7 @@ function copy_view(req::Request; page_id)
     show_subpages = subpages > 0 && can_copy(perms; recursive = true)
     show_publish = can_pub_any && live_count > 0
     errors = Dict{String,Vector{String}}()
-    vals = Dict{String,Any}("new_title" => page.title, "new_slug" => page.slug, "new_parent_page" => parent,
-                            "copy_subpages" => true, "publish_copies" => false, "alias" => false)
+    vals = merge(default_copy_form_initial(page, req.user), copy_form_initial(specific(page), req.user))
     nxt = next_url(req)
     if req.method == "POST"
         vals["new_title"] = strip(get(req.POST, "new_title", ""))
@@ -865,6 +890,7 @@ function copy_view(req::Request; page_id)
         if recursive && (page.id == dest.id || is_descendant_of(dest, page))
             errors["new_parent_page"] = [gettext("You cannot copy a page into itself when copying subpages")]
         end
+        clean_copy_form!(specific(page), vals, errors, req.user)
         if isempty(errors)
             new = if vals["alias"]
                 create_alias!(page; recursive = recursive, parent = dest, update_slug = vals["new_slug"], user = req.user,
@@ -890,6 +916,7 @@ function copy_view(req::Request; page_id)
     render_admin(req, "pages/copy.html", fmt("Copy %(title)s", (title = admin_display_title(page),));
                  page = page, errors = errors, values = vals, next = nxt, show_copy_subpages = show_subpages, subpage_count = subpages,
                  show_publish_copies = show_publish, show_alias = can_pub_any, live_count = live_count, breadcrumbs = breadcrumbs(req, page),
+                 allow_unicode_slugs = get(settings, :WAGTAIL_ALLOW_UNICODE_SLUGS, true) !== false ? "true" : "false",
                  parent_chooser = SafeString(chooser_html("page", "new_parent_page", dp, gettext("Choose a parent page"); target = targets)))
 end
 

@@ -1,0 +1,74 @@
+<script>
+/* Wagtail's w-slug controller (CleanController, on SlugInput): `blur->w-slug#slugify` cleans what's typed,
+   `w-sync:apply->w-slug#urlify:prevent` takes a TitleFieldPanel's title urlified (the sync is prevented from copying it
+   as it is), and `w-sync:check->w-slug#compare` stops the sync when the slug isn't the title's (it was changed by hand).
+   Values: allow-unicode, trim, locale, formatters (JSON [[regex or [regex, flags]], replacement] pairs, applied first).
+   Params: compare-as ("slugify" or "urlify"). */
+(function () {
+  if (window.wagtailSlug) return;
+  function opts(el) {
+    var d = el.dataset, f = [];
+    try { f = JSON.parse(d.wSlugFormattersValue || "[]"); } catch (e) { f = []; }
+    return {allowUnicode: d.wSlugAllowUnicodeValue === "true", trim: d.wSlugTrimValue === "true", formatters: f,
+            compareAs: d.wSlugCompareAsParam || "slugify"};
+  }
+  function format(el, v) {
+    return opts(el).formatters.reduce(function (val, entry) {
+      var re = entry[0] || "", rep = entry[1] || "";
+      var pattern = Array.isArray(re) ? re[0] || "" : re, flags = Array.isArray(re) ? re[1] || "gu" : "gu";
+      return val.replace(new RegExp(pattern, flags), rep);
+    }, v);
+  }
+  function prepare(el, v, runFormat) {
+    v = opts(el).trim ? (v || "").trim() : (v || "");
+    return runFormat ? format(el, v) : v;
+  }
+  function slugify(v, allowUnicode) {
+    v = v.replace(/\s+/g, "-");
+    return allowUnicode ? v.toLowerCase().split("").filter(function (c) { return /^[\p{L}\p{N}_-]+$/u.test(c); }).join("")
+                        : v.replace(/[^A-Za-z0-9\-_]/g, "").toLowerCase();
+  }
+  function urlify(v, allowUnicode) {
+    // (without Unicode: accents dropped, as Wagtail's transliteration does for Latin letters)
+    if (!allowUnicode) v = v.normalize("NFKD").replace(/[̀-ͯ]/g, "");
+    v = v.toLowerCase();
+    v = allowUnicode ? v.replace(/[^-_\p{L}\p{N}\s]/gu, "") : v.replace(/[^-\w\s]/g, "");
+    return v.replace(/[-\s]+/g, "-").substring(0, 255).replace(/-+$/g, "");
+  }
+  var actions = {
+    slugify: function (el, source, update) {
+      var v = prepare(el, source, update);
+      if (!v) return "";
+      var clean = slugify(v, opts(el).allowUnicode);
+      if (update) el.value = clean;
+      return clean;
+    },
+    urlify: function (el, source, update) {
+      var v = prepare(el, source, update);
+      if (!v) return "";
+      var clean = urlify(v, opts(el).allowUnicode) || actions.slugify(el, v, false);
+      if (update) el.value = clean;
+      return clean;
+    }
+  };
+  function isSlug(el) { return el instanceof Element && (el.getAttribute("data-controller") || "").split(/\s+/).indexOf("w-slug") >= 0; }
+  document.addEventListener("w-sync:apply", function (event) {
+    var el = event.target;
+    if (!isSlug(el)) return;
+    event.preventDefault();
+    actions.urlify(el, (event.detail || {}).value || el.value, true);
+  }, true);                                       // (capture: the sync's events don't bubble)
+  document.addEventListener("w-sync:check", function (event) {
+    var el = event.target;
+    if (!isSlug(el) || !el.value) return;
+    var o = opts(el), compareAs = (event.detail || {}).compareAs || o.compareAs;
+    var v = actions[compareAs](el, prepare(el, (event.detail || {}).value || "", true), false);
+    if (v !== el.value) event.preventDefault();
+  }, true);
+  document.addEventListener("blur", function (event) {
+    var el = event.target;
+    if (isSlug(el)) actions.slugify(el, el.value, true);
+  }, true);
+  window.wagtailSlug = {slugify: slugify, urlify: urlify};
+})();
+</script>

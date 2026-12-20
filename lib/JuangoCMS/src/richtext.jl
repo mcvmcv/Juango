@@ -158,6 +158,24 @@ function RichTextField(; features = nothing, get_prep_value = richtext_prep_valu
     features === nothing || (RICHTEXT_FEATURES[f] = String[string(x) for x in features])
     f
 end
+"""
+    NoFutureDateValidator(; message = nothing)
+
+A validator for date fields that refuses dates after today (Wagtail's `wagtail.fields.NoFutureDateValidator`): code
+\"future_date\", \"Date cannot be in the future.\". An empty value passes (the field's `required` deals with it).
+
+    date = DateField(validators = [NoFutureDateValidator()])
+"""
+struct NoFutureDateValidator <: Juango.Validator
+    message::Any
+    code::String
+end
+NoFutureDateValidator(; message = nothing) = NoFutureDateValidator(message, "future_date")
+function Juango.validation_error(v::NoFutureDateValidator, x)
+    (x === nothing || x === missing || x == "") && return nothing
+    d = x isa DateTime ? Date(x) : x
+    d isa Date && d > Dates.today() ? (v.code, v.message === nothing ? gettext("Date cannot be in the future.") : string(v.message)) : nothing
+end
 "A `RichText` value saved or looked up in a `RichTextField`: its stored HTML (every backend binds it as text)."
 richtext_prep_value(v) = v isa RichText ? v.source : v
 "The `features` of each `RichTextField` given them."

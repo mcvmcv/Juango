@@ -548,12 +548,24 @@ child_names(b) = String[k for (k, _) in b.child_blocks]
 
 A StructBlock's value: a Dict (`sv["title"]`, `sv[:title]`, `{{ value.title }}`) of its children's values in their
 order. `sv.block` is its block; in a template it shows as the block renders it.
+
+`StructValue{C}`'s `C` is its block's `value_class` (Wagtail's custom StructValue class; `Nothing` when it has none): a
+type of your own that's only a tag, so that methods and template attributes can be given to that block's values:
+
+    struct LinkValue end
+    LINK = StructBlock([:title => CharBlock(), :page => PageChooserBlock(required = false), :link => URLBlock(required = false)];
+                       value_class = LinkValue)
+    url(v::StructValue{LinkValue}) = v["page"] !== nothing ? v["page"].url : v["link"]
+    Juango.tattr(v::StructValue{LinkValue}, ::Val{:url}) = url(v)          # {{ value.url }}
 """
-struct StructValue <: AbstractDict{String,Any}
+struct StructValue{C} <: AbstractDict{String,Any}
     block::StructBlock
     keys::Vector{String}
     vals::Dict{String,Any}
 end
+"A StructBlock's `value_class` (the `C` of its values' `StructValue{C}`), `Nothing` when it has none."
+struct_value_class(b::StructBlock) = block_option(b, :value_class, Nothing)::Type
+StructValue(b::StructBlock, ks::Vector{String}, vals::Dict{String,Any}) = StructValue{struct_value_class(b)}(b, ks, vals)
 function StructValue(b::StructBlock, pairs)
     ks = String[]; d = Dict{String,Any}()
     for (k, v) in pairs
@@ -589,8 +601,11 @@ end
 Juango.__html__(b::BoundBlock) = rendered_html(b.block, b.value, nothing)
 Juango.tattr(b::BoundBlock, ::Val{:block_type}) = block_name(b.block)
 
+"Whether a value is a StructValue of the block's `value_class` (else it's made one, as Wagtail's `normalize`)."
+is_struct_value_of(b::StructBlock, v) = v isa StructValue{struct_value_class(b)}
 function to_python(b::StructBlock, v)
-    v isa StructValue && return v
+    is_struct_value_of(b, v) && return v
+    v isa StructValue && return StructValue(b, copy(v.keys), copy(v.vals))
     d = v === nothing ? Dict{String,Any}() : v
     StructValue(b, [k => (haskey(d, k) ? to_python(c, d[k]) : get_default(c)) for (k, c) in b.child_blocks])
 end
@@ -611,7 +626,8 @@ end
 get_prep_value(b::StructBlock, v) = v === nothing ? Dict{String,Any}() :
     Dict{String,Any}(k => get_prep_value(c, haskey(v, k) ? v[k] : get_default(c)) for (k, c) in b.child_blocks)
 function normalize(b::StructBlock, v)
-    v isa StructValue && return v
+    is_struct_value_of(b, v) && return v
+    v isa StructValue && return StructValue(b, copy(v.keys), copy(v.vals))
     v === nothing && return get_default(b)
     StructValue(b, [k => normalize(c, haskey(v, k) ? v[k] : get_default(c)) for (k, c) in b.child_blocks])
 end

@@ -165,6 +165,18 @@ function explorer_query_with(req, changes...)
     isempty(parts) ? "" : "?" * join(parts, "&")
 end
 
+"""
+    get_admin_default_ordering(page)
+
+How the explorer orders a page's children when no `?ordering=` is given (Wagtail's `get_admin_default_ordering`): the
+page type's `Meta(admin_default_ordering = "title")`, else "-latest_revision_created_at" (one of the explorer's
+orderings: "title", "-title", "latest_revision_created_at", "live", "ord" (the menu order), ...). A page type's own method
+can decide per page:
+
+    JuangoCMS.get_admin_default_ordering(p::BlogIndex) = p.sort_by_title ? "title" : "-latest_revision_created_at"
+"""
+get_admin_default_ordering(@nospecialize(page)) = string(page_option(typeof(page), :admin_default_ordering, "-latest_revision_created_at"))
+
 "The column headers' links: each ordering's URL, reversed when it's the current one."
 sort_urls(req, ordering) = Dict{String,Any}(o => explorer_query_with(req, "ordering" => (ordering == o ? "-" * o : o))
                                             for o in ("title", "latest_revision_created_at", "content_type", "live"))
@@ -197,7 +209,7 @@ function explorer_listing(req, @nospecialize(parent); results_only::Bool = false
     explicit = haskey(req.GET, "ordering")
     valid = String[String[o for o in EXPLORER_ORDERINGS if !(searching && o in ("content_type", "-content_type")) && !((searching || filtering) && o == "ord")];
                    page_vs_orderings(vs)]
-    default = searching && !explicit ? nothing : vs.ordering === nothing ? "-latest_revision_created_at" : nothing
+    default = searching && !explicit ? nothing : vs.ordering === nothing ? get_admin_default_ordering(specific(parent)) : nothing
     ordering = get(req.GET, "ordering", default)
     ordering in valid || (ordering = default)
     for h in get_hooks("construct_explorer_page_queryset")

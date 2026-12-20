@@ -5,7 +5,7 @@
     <input type="text" name="new_title" id="id_new_title" value="{{ values.new_title }}">
     {% if errors.new_title %}<ul class="error-message">{% for e in errors.new_title %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}</div>
   <div class="field{% if errors.new_slug %} error{% endif %}"><label for="id_new_slug">New slug</label>
-    <input type="text" name="new_slug" id="id_new_slug" value="{{ values.new_slug }}">
+    <input type="text" name="new_slug" id="id_new_slug" value="{{ values.new_slug }}" data-controller="w-slug" data-action="blur->w-slug#slugify" data-w-slug-allow-unicode-value="{{ allow_unicode_slugs }}" data-w-slug-trim-value="true">
     {% if errors.new_slug %}<ul class="error-message">{% for e in errors.new_slug %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}</div>
   <div class="field{% if errors.new_parent_page %} error{% endif %}"><div class="field-label">New parent page</div>{{ parent_chooser }}
     <p class="help">This copy will be a child of this given parent page.</p>
