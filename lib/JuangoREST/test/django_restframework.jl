@@ -1124,6 +1124,9 @@ JuangoREST.has_object_permission(::Drf535Owner, req, view, obj) = true
             end
         end
     finally
+        # the users, groups and object permissions aren't port models: remove them, or later files' group deletes fail
+        delete!(objects(Juango.UserObjectPermission)); delete!(objects(Juango.GroupObjectPermission))
+        delete!(filter(User; username__startswith = "drf535_")); delete!(filter(Group; name__startswith = "drf535_"))
         configure!(INSTALLED_APPS = old_apps, AUTHENTICATION_BACKENDS = old_backends)
     end
     # RemoteUserAuthenticationUnitTests: the user a front-end server names, through RemoteUserBackend
