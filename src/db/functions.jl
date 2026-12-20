@@ -17,11 +17,13 @@ lit_text(x) = x isa Expression ? x : Value(string(x))
 
 # comparison
 "The largest of the values (NULL if any is NULL, except on MySQL/SQLite... see the README)."
-Greatest(xs...) = (length(xs) >= 2 || throw(ArgumentError("Greatest needs at least two expressions")); fn(:greatest, ref.(xs)...))
+Greatest(xs...; output_field = nothing) = (length(xs) >= 2 || throw(ArgumentError("Greatest needs at least two expressions"));
+                                          with_output(fn(:greatest, ref.(xs)...), output_field))
 "The smallest of the values."
-Least(xs...) = (length(xs) >= 2 || throw(ArgumentError("Least needs at least two expressions")); fn(:least, ref.(xs)...))
+Least(xs...; output_field = nothing) = (length(xs) >= 2 || throw(ArgumentError("Least needs at least two expressions"));
+                                       with_output(fn(:least, ref.(xs)...), output_field))
 "NULL when `a` equals `b`, else `a`."
-NullIf(a, b) = fn(:nullif, ref(a), ref(b))
+NullIf(a, b; output_field = nothing) = with_output(fn(:nullif, ref(a), ref(b)), output_field)
 "`expr COLLATE collation`, for comparing or ordering with a collation."
 Collate(x, collation::AbstractString) =
     (occursin(r"^[A-Za-z0-9_.\-@]+$", collation) || throw(ArgumentError("invalid collation name")); fn(:collate, ref(x), Symbol(collation)))

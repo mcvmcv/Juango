@@ -69,7 +69,7 @@ export F, Value, Count, Sum, Avg, Min, Max, Lower, Upper, Length, Coalesce, Conc
        TruncSecond, When, Case, OuterRef, Subquery, Exists, RawSQL, ExpressionWrapper, Exact, IExact, GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual, In, Range, IsNull,
        Contains, IContains, StartsWith, IStartsWith, EndsWith, IEndsWith, Window, Asc, Desc, RowRange, FirstValue, LastValue, NthValue,
        Ntile, PercentRank, CumeDist, JSONObject,
-       RowNumber, Rank, DenseRank, Lag, Lead
+       RowNumber, Rank, DenseRank, Lag, Lead, Func, Aggregate
 # migrations
 export migrate, makemigrations
 # forms

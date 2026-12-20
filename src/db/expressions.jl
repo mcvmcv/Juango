@@ -16,10 +16,17 @@ struct F <: Expression
 end
 F(s::Symbol) = F(string(s))
 
-"A literal value in an expression."
+"""
+    Value(x; output_field = nothing)
+
+A literal value in an expression. `output_field` (a field, or a kind such as `:int`) says what its values are, as Django's.
+"""
 struct Value <: Expression
     value::Any
+    output::Any
+    Value(v, output) = new(v, output)
 end
+Value(v; output_field = nothing) = Value(v, output_of(output_field))
 
 struct CombinedExpression <: Expression
     op::String
@@ -74,10 +81,11 @@ for op in (:+, :-, :*, :/)
 end
 Base.:-(a::Expression) = CombinedExpression("-", Value(0), a)
 
-"A SQL function call."
+"A SQL function call (and Django's `Func(...; func, template, ...)`, below)."
 struct Func <: Expression
     name::Symbol
     args::Vector{Any}
+    Func(name::Symbol, args::AbstractVector) = new(name, args isa Vector{Any} ? args : Vector{Any}(args))
 end
 "An expression that converts its own values (`convert_result(e, v)`; GIS functions give geometries, numbers, text)."
 abstract type ConvertedExpression <: Expression end
@@ -115,7 +123,7 @@ Upper(x) = Func(:upper, [ref(x)])
 "Length of text."
 Length(x) = Func(:length, [ref(x)])
 "The first argument that is not NULL."
-Coalesce(xs...) = Func(:coalesce, Any[ref(x) for x in xs])
+Coalesce(xs...; output_field = nothing) = with_output(Func(:coalesce, Any[ref(x) for x in xs]), output_field)
 """
     JSONObject(; name = :name, total = F(:price) * 2, ...)
 
@@ -133,7 +141,7 @@ Now() = Func(:now, Any[])
 "Set while compiling a column `DEFAULT` expression: `Now()` is then the database's `CURRENT_TIMESTAMP`, not a value."
 const IN_COLUMN_DEFAULT = Base.ScopedValues.ScopedValue(false)
 
-"An aggregate: `Count`, `Sum`, `Avg`, `Min`, `Max`."
+"An aggregate: `Count`, `Sum`, `Avg`, `Min`, `Max`, ..., or one of a project's own (`Aggregate(...; func, template)`, below)."
 struct Aggregate <: Expression
     func::String
     arg::Union{Nothing,Expression}
@@ -142,24 +150,32 @@ struct Aggregate <: Expression
     default::Any                    # COALESCE(aggregate, default) when there are no rows
     ordering::Vector{Any}           # ORDER BY inside the aggregate (StringAgg, ArrayAgg): "name", "-created", Desc(...)
     delimiter::Union{Nothing,String}   # StringAgg
+    output::Any                     # the output_field given (a Field), or nothing
+    template::Any                   # a project's aggregate: its FuncTemplate (the SQL from a template), else nothing
 end
-Aggregate(func, arg, distinct, filter; default = nothing, ordering = String[], delimiter = nothing) =
-    Aggregate(func, arg, distinct, filter, default, ordering isa Union{AbstractString,Symbol,OrderBy,Expression} ? Any[order_item(ordering)] : Any[order_item(o) for o in ordering], delimiter)
+Aggregate(func::AbstractString, arg::Union{Nothing,Expression}, distinct::Bool, filter::Union{Nothing,Q};
+          default = nothing, ordering = String[], delimiter = nothing, output = nothing, template = nothing) =
+    Aggregate(func, arg, distinct, filter, default, ordering isa Union{AbstractString,Symbol,OrderBy,Expression} ? Any[order_item(ordering)] : Any[order_item(o) for o in ordering],
+              delimiter, output_of(output), template)
 """
     Count(field=nothing; distinct=false, filter=nothing)
 
 Count rows (`Count()`), non-NULL values of a field, or related objects (`Count(:posts)`).
 `filter=Q(...)` counts only matching rows.
 """
-Count(x = nothing; distinct = false, filter = nothing) = Aggregate("COUNT", x === nothing ? nothing : ref(x), distinct, filter)
-Sum(x; distinct = false, filter = nothing, default = nothing) = Aggregate("SUM", ref(x), distinct, filter; default = default)
-Avg(x; distinct = false, filter = nothing, default = nothing) = Aggregate("AVG", ref(x), distinct, filter; default = default)
-Min(x; filter = nothing, default = nothing) = Aggregate("MIN", ref(x), false, filter; default = default)
-Max(x; filter = nothing, default = nothing) = Aggregate("MAX", ref(x), false, filter; default = default)
+Count(x = nothing; distinct = false, filter = nothing, output_field = nothing) =
+    Aggregate("COUNT", x === nothing ? nothing : ref(x), distinct, filter; output = output_field)
+# (output_field = DecimalField(...), FloatField(), :int ...: the type of the values, as Django's)
+Sum(x; distinct = false, filter = nothing, default = nothing, output_field = nothing) = Aggregate("SUM", ref(x), distinct, filter; default, output = output_field)
+Avg(x; distinct = false, filter = nothing, default = nothing, output_field = nothing) = Aggregate("AVG", ref(x), distinct, filter; default, output = output_field)
+Min(x; filter = nothing, default = nothing, output_field = nothing) = Aggregate("MIN", ref(x), false, filter; default, output = output_field)
+Max(x; filter = nothing, default = nothing, output_field = nothing) = Aggregate("MAX", ref(x), false, filter; default, output = output_field)
 "Standard deviation: of the population, or with `sample = true` of a sample."
-StdDev(x; sample = false, filter = nothing, default = nothing) = Aggregate(sample ? "STDDEV_SAMP" : "STDDEV_POP", ref(x), false, filter; default = default)
+StdDev(x; sample = false, filter = nothing, default = nothing, output_field = nothing) =
+    Aggregate(sample ? "STDDEV_SAMP" : "STDDEV_POP", ref(x), false, filter; default, output = output_field)
 "Variance: of the population, or with `sample = true` of a sample."
-Variance(x; sample = false, filter = nothing, default = nothing) = Aggregate(sample ? "VAR_SAMP" : "VAR_POP", ref(x), false, filter; default = default)
+Variance(x; sample = false, filter = nothing, default = nothing, output_field = nothing) =
+    Aggregate(sample ? "VAR_SAMP" : "VAR_POP", ref(x), false, filter; default, output = output_field)
 """
     ArrayAgg(x; distinct = false, ordering = [], filter = nothing, default = nothing)
 
@@ -183,6 +199,142 @@ BitAnd(x; filter = nothing, default = nothing) = Aggregate("BIT_AND", ref(x), fa
 BitOr(x; filter = nothing, default = nothing) = Aggregate("BIT_OR", ref(x), false, filter; default = default)
 "Bitwise exclusive OR of the values."
 BitXor(x; filter = nothing, default = nothing) = Aggregate("BIT_XOR", ref(x), false, filter; default = default)
+
+# --- a project's own SQL functions and aggregates: Django's Func(...) and Aggregate(...) (#490) ----------------------
+
+"""
+How a project's `Func` or `Aggregate` writes its SQL (Django's `function`, `template`, `arg_joiner` and `**extra`), its
+`output_field`, and the vendors' own (Django's `as_sqlite`, `as_postgresql`, `as_mysql`).
+"""
+struct FuncTemplate
+    func::Union{Nothing,String}
+    template::String
+    arg_joiner::String
+    output::Any                       # a Field, or nothing
+    extra::Dict{String,String}        # the template's other placeholders
+    vendors::Dict{String,Any}         # "sqlite" / "postgresql" / "mysql" => NamedTuple of the above, or a function
+    name::String                      # (an aggregate's name, for its default alias and messages)
+end
+const FUNC_TEMPLATE_KEYS = (:func, :template, :arg_joiner)
+"The keywords of a `Func` / `Aggregate` that aren't its own: `as_<vendor>` overrides, and the template's other placeholders."
+function func_template(func, template, arg_joiner, output_field, extra, name)
+    vendors, ex = Dict{String,Any}(), Dict{String,String}()
+    for (k, v) in extra
+        ks = string(k)
+        if startswith(ks, "as_")
+            vendor = ks[4:end]
+            vendor in ("sqlite", "postgresql", "mysql") ||
+                throw(ArgumentError("$ks: the vendors are sqlite, postgresql and mysql (MariaDB's is mysql)"))
+            (v isa Function || v isa NamedTuple) ||
+                throw(ArgumentError("$ks must be a NamedTuple (func, template, arg_joiner, placeholders) or a function"))
+            vendors[vendor] = v
+        else
+            ex[ks] = string(v)
+        end
+    end
+    FuncTemplate(func === nothing ? nothing : string(func), string(template), string(arg_joiner), output_of(output_field), ex, vendors,
+                 string(name))
+end
+"Check a function's or aggregate's number of arguments (Django's `arity`)."
+function check_arity(name, arity, n)
+    arity === nothing || n == arity ||
+        throw(ArgumentError("'$name' takes exactly $arity $(arity == 1 ? "argument" : "arguments") ($n given)"))
+end
+
+"""
+    Func(expressions...; func = nothing, template = "%(function)s(%(expressions)s)", arg_joiner = ", ", arity = nothing,
+         output_field = nothing, as_sqlite = ..., as_postgresql = ..., as_mysql = ..., placeholders...)
+
+An SQL function of a project's own (Django's `Func`): `template`'s `%(function)s` is `func`, `%(expressions)s` the
+arguments' SQL joined by `arg_joiner`, and any other `%(name)s` a keyword's value (`%%` is a `%`). Arguments are field
+names (`:name`, `"author__name"`) or expressions; other values are `Value`s. `arity` checks their number; `output_field`
+(a field, or a kind such as `:int`) is the type of its values, which are converted to it (`from_db_value` too).
+
+`as_<vendor>` (`as_sqlite`, `as_postgresql`, `as_mysql`, MariaDB's too) changes the SQL on that database: a NamedTuple
+of `func`, `template`, `arg_joiner` and placeholders, or a function `(sqls, params) -> sql` (or `(sql, params)`) given
+each argument's SQL and all their parameters.
+
+    MyLower(x) = Func(x; func = "LOWER")
+    Func(:motto, :ticker_name, Value("No Tag"); func = "COALESCE")
+    Func(:name; func = "POSITION", template = "%(function)s('x' IN %(expressions)s)", output_field = IntegerField())
+    Func(:a, :b; func = "CONCAT", as_mysql = (func = "CONCAT_WS", template = "%(function)s('', %(expressions)s)"))
+
+Never put user input in `func`, `template` or the placeholders: they are written into the SQL.
+"""
+function Func(args...; func = nothing, template = "%(function)s(%(expressions)s)", arg_joiner = ", ", arity = nothing,
+              output_field = nothing, kw...)
+    @nospecialize          # (no @nospecializeinfer with a vararg: #185)
+    check_arity(something(func, "Func"), arity, length(args))
+    spec = func_template(func, template, arg_joiner, output_field, kw, something(func, "Func"))
+    Func(:template, Any[spec, (ref(a) for a in args)...])
+end
+
+"""
+    Aggregate(expressions...; func, template = "%(function)s(%(distinct)s%(expressions)s)", name = func, distinct = false,
+              allow_distinct = false, filter = nothing, default = nothing, order_by = nothing, allow_order_by = false,
+              arity = nothing, output_field = nothing, arg_joiner = ", ", as_sqlite = ..., placeholders...)
+
+An aggregate of a project's own (Django's `Aggregate`), written as `Func`'s template, with `%(distinct)s` ("DISTINCT "
+or "") and `%(order_by)s` (" ORDER BY ..." or ""). `distinct` needs `allow_distinct = true` and `order_by`
+`allow_order_by = true`, as Django's. `filter` (a `Q`) aggregates only the rows it matches (the first argument is NULL
+for the others), and `default` is the value with no rows. As the built-in ones, it can be used in `aggregate`,
+`annotate` and `Window`.
+
+    MySum(x; kw...) = Aggregate(x; func = "SUM", allow_distinct = true, kw...)
+    aggregate(objects(Book); total = MySum(F(:pages) + F(:rating); output_field = IntegerField()))
+"""
+function Aggregate(args...; func, template = "%(function)s(%(distinct)s%(expressions)s)", name = func, distinct::Bool = false,
+                   allow_distinct::Bool = false, filter = nothing, default = nothing, order_by = nothing, allow_order_by::Bool = false,
+                   arity = nothing, output_field = nothing, arg_joiner = ", ", kw...)
+    @nospecialize          # (no @nospecializeinfer with a vararg: #185)
+    nm = string(name)
+    check_arity(nm, arity, length(args))
+    distinct && !allow_distinct && throw(ArgumentError("$nm does not allow distinct."))
+    order_by === nothing || allow_order_by || throw(ArgumentError("$nm does not allow order_by."))
+    filter === nothing || filter isa Q || throw(ArgumentError("$nm: filter must be a Q"))
+    spec = func_template(func, template, arg_joiner, output_field, kw, nm)
+    srcs = Any[ref(a) for a in args]
+    arg = isempty(srcs) ? nothing : length(srcs) == 1 ? srcs[1] : Func(:aggargs, srcs)
+    Aggregate(string(func), arg, distinct, filter; default, ordering = something(order_by, String[]), output = spec.output, template = spec)
+end
+"A project's aggregate's arguments (several are kept as a `Func(:aggargs, ...)`)."
+aggregate_args(e::Aggregate) = e.arg === nothing ? Any[] : e.arg isa Func && e.arg.name === :aggargs ? e.arg.args : Any[e.arg]
+
+"Fill a template's `%(name)s` placeholders from `data`, and `%%` with `%` (Django's `template % data`)."
+function fill_template(template::AbstractString, data::AbstractDict)
+    replace(template, r"%%|%\(([A-Za-z_][A-Za-z0-9_]*)\)s" => m -> begin
+        m == "%%" && return "%"
+        k = m[3:end-2]
+        haskey(data, k) || throw(ArgumentError("the template $(repr(template)) has a placeholder %($k)s with no value"))
+        data[k]
+    end)
+end
+"""
+The SQL of a project's function or aggregate: its template (or its vendor's) filled with the arguments' SQL `sqls`
+and `more` (an aggregate's distinct, order_by, filter); its parameters `ps`, in the arguments' order.
+"""
+function template_sql(spec::FuncTemplate, sqls::AbstractVector, ps::AbstractVector, more = Dict{String,String}())
+    sqls, ps = String[string(x) for x in sqls], collect(Any, ps)
+    ov = get(spec.vendors, vendor_name(), nothing)
+    if ov isa Function
+        r = ov(sqls, ps)
+        return r isa Tuple ? (String(r[1]), collect(Any, r[2])) : (String(r), ps)
+    end
+    func, template, joiner = spec.func, spec.template, spec.arg_joiner
+    data = Dict{String,String}("expressions" => "", "function" => something(func, ""))
+    merge!(data, more)
+    merge!(data, spec.extra)
+    if ov isa NamedTuple
+        haskey(ov, :func) && (data["function"] = string(ov.func))
+        haskey(ov, :template) && (template = string(ov.template))
+        haskey(ov, :arg_joiner) && (joiner = string(ov.arg_joiner))
+        for (k, v) in pairs(ov)
+            k in FUNC_TEMPLATE_KEYS || (data[string(k)] = string(v))
+        end
+    end
+    data["expressions"] = join(sqls, joiner)
+    fill_template(template, data), ps
+end
 
 # Statistics over pairs of values (Django's django.contrib.postgres.aggregates.statistics): PostgreSQL's own
 # functions, computed from sums elsewhere. Only rows where both y and x aren't NULL count, as PostgreSQL's.
@@ -316,7 +468,12 @@ A queryset used as a value. It should produce one column and at most one row, e.
 """
 struct Subquery <: Expression
     qs::Any
+    Subquery(qs, ::Nothing) = new(qs)
 end
+# (output_field: the type of its value, as Django's, #490)
+Subquery(qs; output_field = nothing) = with_output(Subquery(qs, nothing), output_field)
+"`e` with an `output_field` (`ExpressionWrapper`), when one is given (#490)."
+with_output(@nospecialize(e), output_field) = output_field === nothing ? e : ExpressionWrapper(e, output_of(output_field))
 
 "`Exists(qs)`: true when the (usually correlated) queryset has rows. Negate with `!`."
 struct Exists <: Expression
@@ -382,7 +539,11 @@ struct ExpressionWrapper <: Expression
     expr::Expression
     output::Any
 end
-ExpressionWrapper(e; output) = ExpressionWrapper(ref(e), output_of(output))
+function ExpressionWrapper(e; output = nothing, output_field = nothing)     # (output_field: Django's name)
+    o = something(output, output_field, Some(nothing))
+    o === nothing && throw(ArgumentError("ExpressionWrapper needs an output_field"))
+    ExpressionWrapper(ref(e), output_of(o))
+end
 output_of(::Nothing) = nothing
 output_of(f) = f
 function output_of(k::Symbol)
@@ -537,7 +698,8 @@ struct Window <: Expression
     order_by::Vector{Any}            # "field" / "-field" strings and OrderBy terms
     frame::Union{Nothing,WindowFrame}
 end
-function Window(expr; partition_by = [], order_by = [], frame = nothing)
+function Window(expr; partition_by = [], order_by = [], frame = nothing, output_field = nothing)
+    output_field === nothing || return with_output(Window(expr; partition_by, order_by, frame), output_field)
     window_compatible(expr) || throw(ArgumentError("Expression '$(window_name(expr))' isn't compatible with OVER clauses."))
     # one term or a list of them, as Django's
     one(x) = x isa Union{AbstractString,Symbol,Expression,OrderBy}
@@ -1012,6 +1174,7 @@ function compile_expr(c::SQLCompiler, e::Func)
     n === :mod && b isa PostgresBackend && !all(a -> integer_expr(c, a), e.args) &&
         return "MOD(CAST($(sqls[1]) AS NUMERIC), CAST($(sqls[2]) AS NUMERIC))", ps
     n === :sqlfunction && return e.args[1] * "(" * join(sqls, ", ") * ")", ps
+    n === :template && return template_sql(e.args[1]::FuncTemplate, sqls, ps)       # a project's Func (#490)
     n === :lower && return "LOWER($(sqls[1]))", ps
     n === :upper && return "UPPER($(sqls[1]))", ps
     if n === :length
@@ -1084,6 +1247,7 @@ function compile_expr(c::SQLCompiler, e::Aggregate)
     end
 end
 function compile_aggregate_expr(c::SQLCompiler, e::Aggregate)
+    e.template === nothing || return compile_template_aggregate(c, e)
     if is_stat_aggregate(e)
         sql, ps = compile_stat_aggregate(c, e)
         if e.default !== nothing
@@ -1140,6 +1304,37 @@ function compile_aggregate_expr(c::SQLCompiler, e::Aggregate)
 end
 
 obsql(order) = isempty(order) ? "" : " ORDER BY " * join(order, ", ")
+"""
+A project's aggregate (`Aggregate(...; func, template)`, #490): its template with the arguments, `%(distinct)s` and
+`%(order_by)s`; a filter makes the first argument NULL on the other rows (`CASE WHEN`, as Django's where there's no
+FILTER clause), and a default is the COALESCE around it, as the built-in ones.
+"""
+function compile_template_aggregate(c::SQLCompiler, e::Aggregate)
+    srcs = aggregate_args(e)
+    sqls, ps = String[], Any[]
+    for (i, a) in enumerate(srcs)
+        sql, aps = compile_expr(c, a)
+        if i == 1 && e.filter !== nothing
+            cond, cps = expr_condition(c, e.filter)
+            sql, aps = "CASE WHEN $cond THEN $sql END", vcat(cps, aps)
+        end
+        push!(sqls, sql); append!(ps, aps)
+    end
+    order = String[]
+    for o in e.ordering
+        osql, ops = compile_order_item(c, o)
+        push!(order, osql)
+        append!(ps, ops)
+    end
+    sql, ps = template_sql(e.template::FuncTemplate, sqls, ps,
+                           Dict{String,String}("distinct" => e.distinct ? "DISTINCT " : "", "order_by" => obsql(order), "filter" => ""))
+    if e.default !== nothing
+        dsql, dps = compile_expr(c, lit_expr(e.default))
+        sql = "COALESCE($sql, $dsql)"
+        append!(ps, dps)
+    end
+    sql, ps
+end
 "SQL for an aggregate (`arg` already has DISTINCT); PostgreSQL's spelling by default."
 function aggregate_sql(::DatabaseBackend, func, arg, order, e; filt = "")
     func == "ARRAY_AGG" && return "CAST(JSON_AGG($arg$(obsql(order)))$filt AS TEXT)"
@@ -1607,9 +1802,31 @@ Base.@nospecializeinfer function output_field(@nospecialize(T), e::F)
         nothing
     end
 end
-Base.@nospecializeinfer output_field(@nospecialize(T), e::Aggregate) =
+Base.@nospecializeinfer function output_field(@nospecialize(T), e::Aggregate)
+    e.output isa Field && return e.output                       # (output_field = ..., #490)
+    e.template === nothing || return sources_output_field(T, aggregate_args(e))
     e.func in ("MIN", "MAX") && e.arg !== nothing ? output_field(T, e.arg) : nothing
+end
+Base.@nospecializeinfer output_field(@nospecialize(T), e::Value) = e.output isa Field ? e.output : nothing
+"""
+A project's function's or aggregate's output field when it gives none: its arguments', when those that have one all
+have the same kind (Django's `_resolve_output_field`), else nothing.
+"""
+Base.@nospecializeinfer function sources_output_field(@nospecialize(T), args)
+    out = nothing
+    for a in args
+        a isa Expression || continue
+        f = output_field(T, a)
+        f === nothing && continue
+        out === nothing ? (out = f) : out.kind === f.kind || return nothing
+    end
+    out
+end
 Base.@nospecializeinfer function output_field(@nospecialize(T), e::Func)
+    if e.name === :template
+        spec = e.args[1]::FuncTemplate
+        return spec.output isa Field ? spec.output : sources_output_field(T, e.args)
+    end
     e.name in (:coalesce, :greatest, :least, :nullif, :reverse) || return nothing
     for a in e.args
         f = output_field(T, a)
@@ -1647,6 +1864,10 @@ Base.@nospecializeinfer function output_field(@nospecialize(T), e::Subquery)
     output_field(M, F(string(name)))
 end
 
+"The `output_field` an expression was given (`Value`, an aggregate, a project's `Func`), else nothing."
+explicit_output(@nospecialize(e)) = nothing
+explicit_output(e::Union{Value,Aggregate}) = e.output isa Field ? e.output : nothing
+explicit_output(e::Func) = e.name === :template && (e.args[1]::FuncTemplate).output isa Field ? (e.args[1]::FuncTemplate).output : nothing
 "Field kinds a computed value is converted to through its `output_field` (the text and numbers some backends give back)."
 const TYPED_OUTPUT_KINDS = (:date, :datetime, :time, :uuid, :bool, :duration, :array, :geometry)   # (:array: F(:field__0_2), a slice)
 
@@ -1660,6 +1881,9 @@ Base.@nospecializeinfer expr_value(@nospecialize(T), e, v) = expr_value(T, e, v,
 "The output field to convert an expression's values through (`expr_value`), or nothing: work it out once per query."
 Base.@nospecializeinfer function typed_output(@nospecialize(T), @nospecialize(e))
     e isa Union{RawSQL,ExpressionWrapper} && return e.output isa Field ? e.output : nothing
+    # an output_field given (Value, an aggregate, a project's Func): its values are that field's (#490)
+    xo = explicit_output(e)
+    xo === nothing || return xo
     e isa Union{F,Aggregate,Func,Subquery,Window,WindowFunc,Case} || return nothing
     of = output_field(T, e)
     # (a custom field's from_db_value applies too: Max(:cash) is a Cash, as Django's)
@@ -1855,7 +2079,8 @@ function default_alias(e::Aggregate)
     f = Dict("STDDEV_POP" => "stddev", "STDDEV_SAMP" => "stddev", "VAR_POP" => "variance", "VAR_SAMP" => "variance",
              "GROUP_CONCAT" => "stringagg", "STRING_AGG" => "stringagg", "ARRAY_AGG" => "arrayagg",
              "ST_Extent" => "extent", "ST_Collect" => "collect", "ST_MakeLine" => "makeline", "ST_UnionAgg" => "union")
-    Symbol(replace(e.arg.name, "." => "__"), "__", get(f, e.func, lowercase(e.func)))
+    # (a project's aggregate: its name, as Django's `name.lower()`)
+    Symbol(replace(e.arg.name, "." => "__"), "__", e.template === nothing ? get(f, e.func, lowercase(e.func)) : lowercase(e.template.name))
 end
 default_alias(e) = throw(ArgumentError("Complex aggregates require an alias: give $(repr(e)) a name (name = ...)"))
 aggregate(qs::QuerySet, a::Expression, more::Expression...; kw...) =

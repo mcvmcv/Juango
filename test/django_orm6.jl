@@ -587,6 +587,106 @@ end
   end
 end
 
+# --- custom expressions (#490): Django's Func(...) and Aggregate(...) of a project's own, output_field --------------
+# (tests/aggregation's test_add_implementation, test_multi_arg_aggregate, test_aggregate_arity, test_expression_on_aggregation;
+# tests/aggregation_regress's test_allow_distinct; tests/annotations' test_custom_functions; tests/expressions'
+# test_explicit_output_field; and the expressions docs' examples)
+dxf_sum(x; kw...) = Aggregate(x; func = "SUM", name = "MySum", allow_distinct = true, kw...)
+dxf_lower(x) = Func(x; func = "LOWER")
+
+@testset "django aggregation: a project's Aggregate, output_field (#490)" begin
+  port_block() do
+    d = dar_data(); a, p, b = d.a, d.p, d.b
+    B = objects(DarBook)
+    vend = Symbol("as_", Juango.vendor_name())
+    sumexpr() = F(:rating) + F(:pages) + F(:price)
+    # test_add_implementation: the vendor's own function name, then its own SQL altogether
+    qs = annotate(B; sums = dxf_sum(sumexpr(); output_field = IntegerField(), (vend => (func = "sum",),)...))
+    @test count("sum(", Juango.select_sql(qs)[1]) == 1
+    @test get(qs; pk = b[4].pk).sums == 383
+    qs = annotate(B; sums = dxf_sum(sumexpr(); output_field = IntegerField(), (vend => (sqls, ps) -> ("MAX(2)", Any[]),)...))
+    @test count("MAX(", Juango.select_sql(qs)[1]) == 1 && get(qs; pk = b[4].pk).sums == 2
+    @test aggregate(B; s = dxf_sum(:pages))[:s] == 3703 && aggregate(B, dxf_sum(:pages)) == Dict(:pages__mysum => 3703)
+    # distinct, filter, default, as Sum's
+    @test aggregate(B; s = dxf_sum(:rating; distinct = true))[:s] == 16.5
+    r = aggregate(B; s = dxf_sum(:pages; filter = Q(rating__gte = 4.5)), e = dxf_sum(:pages; filter = Q(rating__gt = 9), default = 0))
+    @test r[:s] == 1393 && r[:e] == 0
+    # grouped, and as a window function
+    @test Dict(x.name => x.n for x in annotate(objects(DarPublisher); n = dxf_sum(:book__pages)))["Apress"] == 747
+    @test Dict(x.pk => x.w for x in annotate(B; w = Window(dxf_sum(:pages); partition_by = [:publisher])))[b[1].pk] == 747
+    # order_by inside it (allow_order_by), and a template per vendor
+    agg = Aggregate(:isbn; func = "STRING_AGG", template = "%(function)s(%(expressions)s, ','%(order_by)s)", allow_order_by = true,
+                    order_by = "-isbn", as_sqlite = (func = "GROUP_CONCAT",),
+                    as_mysql = (func = "GROUP_CONCAT", template = "%(function)s(%(expressions)s%(order_by)s SEPARATOR ',')"))
+    @test aggregate(filter(B; publisher = p[1]); s = agg)[:s] == "159059996,159059725"
+    # test_multi_arg_aggregate: several arguments, joined; no default alias
+    multi(xs...) = Aggregate(xs...; func = "MAX", arg_joiner = " + ", output_field = DecimalField(max_digits = 10, decimal_places = 2))
+    @test_throws ArgumentError aggregate(B, multi(:pages, :price))
+    @test_throws ArgumentError annotate(B, multi(:pages, :price))
+    @test aggregate(B; max_field = multi(:pages, :price))[:max_field] == Juango.Decimal("1214.80")
+    # test_aggregate_arity, test_allow_distinct (aggregation_regress), allow_order_by
+    @test_throws MethodError Sum(Value(1), Value(2))
+    err = try Aggregate(Value(1), Value(2); func = "SUM", arity = 1) catch e; e end
+    @test err isa ArgumentError && occursin("takes exactly 1 argument (2 given)", err.msg)
+    err = try Aggregate("foo"; func = "X", name = "MyAggregate", distinct = true) catch e; e end
+    @test err isa ArgumentError && err.msg == "MyAggregate does not allow distinct."
+    @test Aggregate("foo"; func = "X", distinct = true, allow_distinct = true).distinct
+    @test_throws ArgumentError Aggregate("foo"; func = "X", order_by = "foo")
+    # test_expression_on_aggregation: output_field on an aggregate, and on Greatest
+    pm = order_by(filter(annotate(objects(DarPublisher); pm = Greatest(Avg(:book__rating; output_field = DecimalField()), Avg(:book__price)));
+                         pm__gte = F(:num_awards)), "num_awards")
+    @test [x.num_awards for x in pm] == [1, 3, 7, 9]
+    r = order_by(filter(annotate(objects(DarPublisher); r = Greatest(Avg(:book__rating), F(:num_awards); output_field = FloatField()));
+                        r__gt = F(:num_awards)), "num_awards")
+    @test [x.num_awards for x in r] == [1, 3] && all(x -> x.r isa Float64, r)
+    # an aggregate's output_field converts its value
+    @test aggregate(B; m = Max(:rating; output_field = IntegerField()))[:m] === 5
+    @test aggregate(B; s = Sum(:pages; output_field = FloatField()))[:s] === 3703.0
+    @test aggregate(B; n = Count(:id; output_field = BooleanField()))[:n] === true
+  end
+end
+
+@testset "django expressions: a project's Func, Value's output_field (#490)" begin
+  port_block() do
+    d = dar_data(); b = d.b
+    B = objects(DarBook)
+    # tests/annotations test_custom_functions: Func(...; func = "COALESCE") and a Func of a project's own
+    create(DarAlfa; name = "Bob"); create(DarAlfa; name = nothing)
+    qs = order_by(annotate(annotate(objects(DarAlfa); tagline = Func(F(:name), Value("No Tag"); func = "COALESCE")); tagline_lower = dxf_lower(F(:tagline))),
+                  "tagline")
+    @test [x.tagline_lower for x in qs] == ["bob", "no tag"]
+    # test_explicit_output_field: a Func's output_field is its own, else its arguments'
+    cf = CharField(max_length = 10)
+    @test Juango.output_field(DarBook, Func(Func(; output_field = cf))) === cf
+    @test Juango.output_field(DarBook, Func(:pubdate; func = "MAX")).kind === :date
+    @test Juango.output_field(DarBook, Func(:pubdate, :pages; func = "X")) === nothing          # (mixed types)
+    # a template with placeholders of its own, and another for SQLite (which has no POSITION)
+    pos = Func(:name; func = "POSITION", template = "%(function)s('%(substring)s' IN %(expressions)s)", substring = "Django",
+               output_field = IntegerField(), as_sqlite = (func = "INSTR", template = "%(function)s(%(expressions)s, '%(substring)s')"))
+    @test get(annotate(B; pos = pos); pk = b[2].pk).pos == 21
+    @test Set(x.pk for x in filter(annotate(B; pos = pos); pos__gt = 21)) == Set([b[1].pk, b[4].pk])
+    # arg_joiner, %%, arity
+    @test get(annotate(B; t = Func(:pages, :rating; template = "(%(expressions)s)", arg_joiner = " + ", output_field = FloatField())); pk = b[2].pk).t == 531.0
+    @test get(annotate(B; m = Func(:pages; template = "(%(expressions)s %% 7)", output_field = IntegerField())); pk = b[2].pk).m == 3
+    err = try Func(:pages, :rating; func = "ABS", arity = 1) catch e; e end
+    @test err isa ArgumentError && err.msg == "'ABS' takes exactly 1 argument (2 given)"
+    @test_throws ArgumentError collect(annotate(B; x = Func(:pages; template = "%(nope)s")))
+    @test_throws ArgumentError Func(:pages; func = "X", as_oracle = (func = "Y",))
+    # a vendor's function: given the arguments' SQL and parameters
+    f2 = Func(:pages, Value(2); func = "TIMES", (Symbol("as_", Juango.vendor_name()) => (sqls, ps) -> "(" * join(sqls, " * ") * ")",)...)
+    @test get(annotate(B; t = f2); pk = b[2].pk).t == 1056
+    # output_field converts: a boolean, a date
+    @test get(annotate(B; t = Func(Value(1); func = "ABS", output_field = BooleanField())); pk = b[2].pk).t === true
+    @test get(annotate(B; v = Value(1; output_field = BooleanField())); pk = b[2].pk).v === true
+    @test get(annotate(B; v = ExpressionWrapper(Value(0); output_field = BooleanField())); pk = b[2].pk).v === false
+    # Coalesce, Subquery and Window take output_field too
+    @test get(annotate(B; c = Coalesce(:rating, Value(0); output_field = IntegerField())); pk = b[2].pk).c === 3
+    sq = Subquery(values(filter(objects(DarPublisher); pk = OuterRef(:publisher)), :num_awards)[1:1]; output_field = BooleanField())
+    @test get(annotate(B; s = sq); pk = b[2].pk).s === true
+    @test Dict(x.pk => x.w for x in annotate(B; w = Window(Max(:rating); partition_by = [:publisher], output_field = IntegerField())))[b[3].pk] === 4
+  end
+end
+
 @testset "django aggregation_regress: JoinPromotionTests, SelfReferentialFKTests" begin
   port_block() do
     # test_ticket_21150
