@@ -58,9 +58,18 @@ Interpret `settings.DATABASE`: a backend instance is used as-is, a string with a
 SQLite file path (or `\":memory:\"`).
 """
 backend_from_setting(b::DatabaseBackend) = b
-# A database setting may also be a Dict, as Django's DATABASES entries: "URL" (a path, URL or backend, as above)
-# and "TIME_ZONE" (with USE_TZ, the time zone a database without time zone support keeps its datetimes in).
-backend_from_setting(d::AbstractDict) = backend_from_setting(db_setting_url(d))
+# A database setting may also be a Dict, as Django's DATABASES entries: "URL" (a path, URL or backend, as above),
+# "TIME_ZONE" (with USE_TZ, the time zone a database without time zone support keeps its datetimes in) and
+# "OPTIONS" (the backend's: SQLite's timeout, transaction_mode and init_command).
+function backend_from_setting(d::AbstractDict; alias = "default")
+    b = backend_from_setting(db_setting_url(d))
+    opts = db_setting_option(d, :OPTIONS)
+    opts === nothing || isempty(opts) ? b : backend_with_options(b, opts; alias = alias)
+end
+"The backend with a Dict setting's \"OPTIONS\" applied (a backend that takes none refuses them)."
+backend_with_options(b::DatabaseBackend, opts; alias = "default") =
+    opts isa AbstractDict ? throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']: $(vendor(b)) takes no OPTIONS (give them in its URL)")) :
+                            throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS'] must be a Dict, not $(typeof(opts))"))
 
 "A database setting's path, URL or backend (a Dict setting's \"URL\")."
 db_setting_url(s) = s
@@ -71,7 +80,8 @@ function db_setting_url(d::AbstractDict)
 end
 "Whether two database settings name the same database (only a Dict setting's options differ)."
 same_database(a, b) = (a isa AbstractDict || b isa AbstractDict) &&
-    (try isequal(db_setting_url(a), db_setting_url(b)) catch; false end)
+    (try isequal(db_setting_url(a), db_setting_url(b)) catch; false end) &&
+    isequal(something(db_setting_option(a, :OPTIONS), Dict()), something(db_setting_option(b, :OPTIONS), Dict()))
 "An option of a database setting given as a Dict (`nothing` when it isn't one, or doesn't give it)."
 db_setting_option(s, key) = nothing
 db_setting_option(d::AbstractDict, key) = get(d, string(key), get(d, Symbol(key), nothing))
@@ -107,8 +117,19 @@ end
 function database_setting_issue(d::AbstractDict)
     u = db_setting_option(d, :URL)
     u === nothing && return "a Dict setting needs a \"URL\" (a path, a URL or a DatabaseBackend)"
-    bad = [string(k) for k in keys(d) if !(string(k) in ("URL", "TIME_ZONE"))]
-    isempty(bad) || return "unknown option$(length(bad) > 1 ? "s" : "") $(join(repr.(bad), ", ")) (a Dict setting takes \"URL\" and \"TIME_ZONE\")"
+    bad = [string(k) for k in keys(d) if !(string(k) in ("URL", "TIME_ZONE", "OPTIONS"))]
+    isempty(bad) || return "unknown option$(length(bad) > 1 ? "s" : "") $(join(repr.(bad), ", ")) (a Dict setting takes \"URL\", \"TIME_ZONE\" and \"OPTIONS\")"
+    opts = db_setting_option(d, :OPTIONS)
+    if opts !== nothing && !(opts isa AbstractDict && isempty(opts))
+        u isa AbstractString && database_setting_issue(u) !== nothing && return database_setting_issue(u)
+        e = try
+            backend_from_setting(d); nothing
+        catch err
+            err isa ImproperlyConfigured || rethrow()
+            err
+        end
+        e === nothing || return e.msg
+    end
     tz = db_setting_option(d, :TIME_ZONE)
     tz === nothing || (tz isa AbstractString && TimeZones.istimezone(tz)) || return "TIME_ZONE $(repr(tz)) is not a time zone"
     database_setting_issue(u)
@@ -606,7 +627,7 @@ function db_state_slow(alias::AbstractString)
             st.setting = s                      # only a Dict setting's options (TIME_ZONE) changed
         elseif st === nothing || !isequal(st.setting, s)
             st === nothing || close_state!(st)
-            st = DB_STATES[alias] = DatabaseState(alias, s, backend_from_setting(s), nothing, 0, nothing)
+            st = DB_STATES[alias] = DatabaseState(alias, s, s isa AbstractDict ? backend_from_setting(s; alias) : backend_from_setting(s), nothing, 0, nothing)
             publish_db_states!()
         end
         st
@@ -868,7 +889,8 @@ Base.@nospecializeinfer function run_on(@nospecialize(f), b, conn, sql, @nospeci
     ws === nothing || return run_wrapped(f, b, conn, sql, params, ws, 1)
     # (a transaction's BEGIN, COMMIT and ROLLBACK aren't counted, as Django's query log leaves them out: count_queries
     # gives Django's assertNumQueries numbers whether or not the code opens a transaction; savepoints count, as in Django)
-    sql == "BEGIN" || sql == "COMMIT" || sql == "ROLLBACK" || Threads.atomic_add!(QUERY_COUNT, 1)
+    # (SQLite's transaction_mode: BEGIN IMMEDIATE)
+    sql == "BEGIN" || sql == "COMMIT" || sql == "ROLLBACK" || startswith(sql, "BEGIN ") || Threads.atomic_add!(QUERY_COUNT, 1)
     settings.SQL_DEBUG && @info "SQL" sql params
     ps = Any[adapt_param(b, p) for p in params]
     logged = log_enabled("juango.db.backends", 10)

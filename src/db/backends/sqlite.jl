@@ -1,19 +1,51 @@
 # SQLite backend ---------------------------------------------------------------------------------
 
 """
-    SQLiteBackend(path)
+    SQLiteBackend(path; timeout = 5, transaction_mode = nothing, init_command = "")
 
 The default backend. `path` is a file or `\":memory:\"`. Selected by any
 `settings.DATABASE` string without a `scheme://` prefix, or by `sqlite:///path`.
+
+The options are Django's SQLite `OPTIONS` (a Dict setting's `"OPTIONS"`): `timeout`, the seconds a statement waits for
+another connection's lock before it fails with "database is locked" (5, as Python's sqlite3); `transaction_mode`,
+how a transaction begins (`"DEFERRED"`, `"IMMEDIATE"` or `"EXCLUSIVE"`; `nothing`: a plain `BEGIN`, deferred);
+`init_command`, statements run on each new connection (`"PRAGMA synchronous=3; PRAGMA cache_size=2000;"`).
 """
 struct SQLiteBackend <: DatabaseBackend
     path::String
+    timeout::Float64
+    transaction_mode::Union{Nothing,String}
+    init_command::String
+    function SQLiteBackend(path::AbstractString; timeout::Real = 5, transaction_mode = nothing, init_command = "", alias = "default")
+        mode = transaction_mode === nothing || transaction_mode === false || transaction_mode == "" ? nothing : uppercase(string(transaction_mode))
+        mode === nothing || mode in SQLITE_TRANSACTION_MODES ||
+            throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']['transaction_mode'] is improperly configured to " *
+                                       "'$transaction_mode'. Use one of $(join(("'$m'" for m in SQLITE_TRANSACTION_MODES), ", ")), or None."))
+        timeout >= 0 || throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']['timeout'] must be a number of seconds >= 0, not $timeout"))
+        new(String(path), Float64(timeout), mode, init_command === nothing ? "" : String(init_command))
+    end
+end
+const SQLITE_TRANSACTION_MODES = ("DEFERRED", "EXCLUSIVE", "IMMEDIATE")
+"The OPTIONS a SQLite database setting takes (Django's)."
+const SQLITE_OPTIONS = ("timeout", "transaction_mode", "init_command")
+
+function backend_with_options(b::SQLiteBackend, opts::AbstractDict; alias = "default")
+    kw = Dict{Symbol,Any}()
+    for (k, v) in pairs(opts)
+        string(k) in SQLITE_OPTIONS ||
+            throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS'] has an unknown option '$k' for SQLite (it takes $(join(SQLITE_OPTIONS, ", ")))"))
+        kw[Symbol(k)] = v
+    end
+    SQLiteBackend(b.path; timeout = get(kw, :timeout, b.timeout), transaction_mode = get(kw, :transaction_mode, b.transaction_mode),
+                  init_command = get(kw, :init_command, b.init_command), alias = alias)
 end
 
 vendor(::SQLiteBackend) = "SQLite"
 
 function open_connection(b::SQLiteBackend)
     db = b.path == ":memory:" ? SQLite.DB() : SQLite.DB(b.path)
+    # a lock held by another connection (a second process, manage.jl, db_worker) is waited for, as Django's timeout
+    SQLite.busy_timeout(db, round(Int, b.timeout * 1000))
     if b.path != ":memory:"
         SQLite.execute(db, "PRAGMA journal_mode=WAL")
     end
@@ -22,7 +54,14 @@ function open_connection(b::SQLiteBackend)
     SQLite.execute(db, "PRAGMA foreign_keys=ON")
     register_sqlite_functions!(db)                  # juango_datepart, juango_trunc (datefunctions.jl)
     register_sqlite_extras!(db)                     # LPAD, MD5, math, REGEXP, STDDEV ... (functions.jl)
+    for cmd in split(b.init_command, ';')           # (Django's init_command: pragmas, say)
+        cmd = strip(cmd)
+        isempty(cmd) || SQLite.execute(db, cmd)
+    end
+    db
 end
+
+begin_sql(b::SQLiteBackend) = b.transaction_mode === nothing ? "BEGIN" : "BEGIN " * b.transaction_mode
 
 close_connection(::SQLiteBackend, db) = (forget_sqlite_stmts!(db); DBInterface.close!(db))
 

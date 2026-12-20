@@ -851,6 +851,14 @@ A setting can also be a Dict, as Django's `DATABASES` entries: `"URL"` (any of t
 configure!(USE_TZ = true, DATABASE = Dict("URL" => "mysql://.../legacy", "TIME_ZONE" => "Europe/Paris"))
 ```
 
+SQLite takes Django's `"OPTIONS"` in a Dict setting: `"timeout"`, the seconds a statement waits for a lock another connection holds (a second server process, `manage.jl`, `db_worker`) before it fails with "database is locked" (5 by default, as Django's); `"transaction_mode"`, how transactions begin (`"DEFERRED"`, `"IMMEDIATE"` or `"EXCLUSIVE"`; IMMEDIATE takes the write lock at `BEGIN`, so a transaction that reads and then writes waits for the lock instead of failing); and `"init_command"`, statements run on each new connection (pragmas). Other backends take their options in the URL.
+
+```julia
+configure!(DATABASE = Dict("URL" => "db.sqlite3",
+                           "OPTIONS" => Dict("timeout" => 20, "transaction_mode" => "IMMEDIATE",
+                                             "init_command" => "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-20000;")))
+```
+
 #### MySQL and MariaDB
 
 ```sh

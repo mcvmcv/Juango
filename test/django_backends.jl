@@ -134,3 +134,84 @@ end
         @test count(obj.related_objects) == 1 && count(objects(J)) == 2
     end
 end
+
+# --- tests/backends/sqlite/tests.py: OPTIONS (timeout, transaction_mode, init_command; #484) -------------------
+# SQLite's own connection to a file: another connection's lock is waited for (5 s by default, as Python's sqlite3),
+# so a second process (manage.jl, db_worker) doesn't fail with "database is locked" at once.
+IS_POSTGRES || IS_MYSQL || @testset "django backends sqlite: OPTIONS" begin
+    f = tempname() * ".sqlite3"
+    opts_db(g, path, opts) = override_settings(g; DATABASES = Dict("default" => Juango.settings.DATABASE, "dbkopts" => Dict("URL" => path, "OPTIONS" => opts)))
+    pragma(name) = only(values(only(Juango.with_db(() -> Juango.execute("PRAGMA $name"), "dbkopts"))))
+    try
+        # the default timeout: 5 s
+        opts_db(f, Dict()) do
+            @test pragma("busy_timeout") == 5000
+        end
+        @test Juango.SQLiteBackend(f).timeout == 5.0
+        override_settings(DATABASES = Dict("default" => Juango.settings.DATABASE, "dbkopts" => f)) do
+            @test pragma("busy_timeout") == 5000
+        end
+        # test_init_command
+        opts_db(f, Dict("init_command" => "PRAGMA synchronous=3; PRAGMA cache_size=2000;", "timeout" => 0.3)) do
+            @test pragma("synchronous") == 3
+            @test pragma("cache_size") == 2000
+            @test pragma("busy_timeout") == 300
+            # a lock another connection holds is waited for, timeout seconds, before "database is locked"
+            Juango.with_db(() -> Juango.execute("CREATE TABLE IF NOT EXISTS dbk_locked (x INTEGER)"), "dbkopts")
+            other = Juango.SQLite.DB(f)
+            try
+                Juango.SQLite.execute(other, "BEGIN IMMEDIATE")
+                t0 = time()
+                e = try
+                    Juango.with_db(() -> Juango.execute("INSERT INTO dbk_locked (x) VALUES (1)"), "dbkopts"); nothing
+                catch err
+                    err
+                end
+                @test e !== nothing && occursin("locked", sprint(showerror, e))
+                @test time() - t0 >= 0.25
+                Juango.SQLite.execute(other, "ROLLBACK")
+            finally
+                Juango.SQLite.close(other)
+            end
+            Juango.with_db(() -> Juango.execute("INSERT INTO dbk_locked (x) VALUES (1)"), "dbkopts")
+            @test Juango.with_db(() -> Juango.execute("SELECT COUNT(*) AS n FROM dbk_locked")[1][:n], "dbkopts") == 1
+        end
+        # test_default_transaction_mode
+        log_begin() = override_settings(DEBUG = true) do
+            Juango.with_db("dbkopts") do
+                Juango.reset_queries!()
+                atomic(() -> nothing)
+                [q.sql for q in Juango.connection_queries()]
+            end
+        end
+        opts_db(f, Dict()) do
+            @test log_begin() == ["BEGIN", "COMMIT"]
+        end
+        # test_valid_transaction_modes
+        for mode in ("deferred", "immediate", "exclusive")
+            opts_db(f, Dict("transaction_mode" => mode)) do
+                @test log_begin() == ["BEGIN $(uppercase(mode))", "COMMIT"]
+                # (BEGIN IMMEDIATE isn't a query either, as BEGIN: count_queries gives Django's numbers)
+                @test Juango.with_db(() -> last(count_queries(() -> atomic(() -> Juango.execute("SELECT 1")))), "dbkopts") == 1
+            end
+        end
+        # test_invalid_transaction_mode
+        opts_db(f, Dict("transaction_mode" => "invalid")) do
+            e = try
+                Juango.with_db(() -> Juango.execute("SELECT 1"), "dbkopts"); nothing
+            catch err
+                err
+            end
+            @test e isa Juango.ImproperlyConfigured &&
+                  e.msg == "settings.DATABASES['dbkopts']['OPTIONS']['transaction_mode'] is improperly configured to 'invalid'. " *
+                           "Use one of 'DEFERRED', 'EXCLUSIVE', 'IMMEDIATE', or None."
+        end
+        # an unknown option is refused, and the settings check says so; other backends take none
+        @test_throws Juango.ImproperlyConfigured Juango.backend_from_setting(Dict("URL" => f, "OPTIONS" => Dict("nosuch" => 1)))
+        @test occursin("unknown option 'nosuch'", Juango.database_setting_issue(Dict("URL" => f, "OPTIONS" => Dict("nosuch" => 1))))
+        @test Juango.database_setting_issue(Dict("URL" => f, "OPTIONS" => Dict("timeout" => 20))) === nothing
+        @test_throws Juango.ImproperlyConfigured Juango.backend_from_setting(Dict("URL" => "postgresql://u@h/db", "OPTIONS" => Dict("timeout" => 1)))
+    finally
+        foreach(p -> rm(p; force = true), (f, f * "-wal", f * "-shm"))
+    end
+end
