@@ -102,10 +102,12 @@ spec_at(p) = get(objects(Page); url_path = "/spec/" * p)
         @test length(collect(order_by(Juango.alias(specific(live(spec_pages(spec))); n = Juango.Count("id")), "n"))) == 6
 
         # test_specific_query_with_iterator: the same pages in chunks, a query per type in each chunk
-        bench = collect(live_annotated)
-        @test nq(() -> @test(collect(Juango.iterator(live_annotated)) == bench)) == 4
-        @test nq(() -> @test(collect(Juango.iterator(live_annotated; chunk_size = 5)) == bench)) == 5   # (the rows, then [Page, Simple, EventIndex, Event, Simple]: 3, [Event]: 1)
-        @test nq(() -> @test(collect(Juango.iterator(live_annotated; chunk_size = 2)) == bench)) == 6  # (the rows, then [Page, Simple]: 1, [EventIndex, Event]: 2, [Simple, Event]: 2)
+        # (in tree order, as Wagtail's pages come by treebeard's default ordering: an iterator adds no ORDER BY of its own)
+        in_order = order_by(live_annotated, "path")
+        bench = collect(in_order)
+        @test nq(() -> @test(collect(Juango.iterator(in_order)) == bench)) == 4
+        @test nq(() -> @test(collect(Juango.iterator(in_order; chunk_size = 5)) == bench)) == 5   # (the rows, then [Page, Simple, EventIndex, Event, Simple]: 3, [Event]: 1)
+        @test nq(() -> @test(collect(Juango.iterator(in_order; chunk_size = 2)) == bench)) == 6  # (the rows, then [Page, Simple]: 1, [EventIndex, Event]: 2, [Simple, Event]: 2)
         sliced = Juango.annotate(specific(live(spec_pages(spec))); count = Juango.Count("id"))[3:6]   # (a slice of one not read yet: a query)
         @test sliced isa SpecificQuerySet
         @test live_annotated[3:6] isa Vector                                                            # (of one read already: its objects)                                                                 # test_top_and_bottom_sliced_specific_query_with_iterator
