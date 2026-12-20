@@ -632,23 +632,23 @@ function av1e_coeffs!(e::AV1EncState, plane::Int, x4::Int, y4::Int, txSz::Int, l
     width = 1 << bwl
     height = av1_txh(adjTxSz)
     brCtxSz = min(txSzCtx, AV1_TX_32X32)
-    Q = e.work
-    n = width * height
-    @inbounds for i in 1:n
-        Q[i] = 0
-    end
+    stride = width + 4
+    Lv = d.Levels
+    fill!(view(Lv, 1:((height + 4) * stride)), 0x00)
     for c in (eob - 1):-1:0
         pos = Int(scan[c+1])
+        row = pos >> bwl
+        col = pos & (width - 1)
         level = abs(Int(levels[pos+1]))
         if c == eob - 1
             ctx2 = c == 0 ? 0 : c <= (height << bwl) ÷ 8 ? 1 : c <= (height << bwl) ÷ 4 ? 2 : 3
             av1e_sym!(w, cdf.coeff_base_eob, 3, min(level, 3) - 1, ctx2 + 1, ptype + 1, txSzCtx + 1)
         else
-            ctx2 = av1_coeff_base_ctx(Q, txSz, txClass, bwl, width, height, pos)
+            ctx2 = av1_base_ctx_pad(Lv, txSz, txClass, stride, row, col)
             av1e_sym!(w, cdf.coeff_base, 4, min(level, 3), ctx2 + 1, ptype + 1, txSzCtx + 1)
         end
         if level > 2
-            bctx = av1_coeff_br_ctx(Q, txClass, bwl, height, pos)
+            bctx = av1_br_ctx_pad(Lv, txClass, stride, row, col)
             rem = level - 3
             for _ in 1:4
                 br = min(rem, 3)
@@ -657,13 +657,47 @@ function av1e_coeffs!(e::AV1EncState, plane::Int, x4::Int, y4::Int, txSz::Int, l
                 br < 3 && break
             end
         end
-        Q[pos+1] = min(level, 15)
+        @inbounds Lv[row*stride+col+1] = min(level, 15)
     end
     culLevel = 0
     dcCategory = 0
     maxX4 = plane > 0 ? d.MiCols >> s.subsampling_x : d.MiCols
     maxY4 = plane > 0 ? d.MiRows >> s.subsampling_y : d.MiRows
     pl = plane + 1
+    if w.costmode
+        # (the signs and Golomb codes in cost: a bit each, but the DC's sign)
+        extra = 0
+        @inbounds for c in 0:(eob - 1)
+            pos = Int(scan[c+1])
+            v = Int(levels[pos+1])
+            v == 0 && continue
+            a = abs(v)
+            c > 0 && (extra += 1)
+            a >= 15 && (extra += 2 * av1_floorlog2(a - 14) + 1)
+            culLevel += a
+        end
+        v = Int(levels[1])
+        if v != 0
+            dcSign = 0
+            for k in 0:((av1_txw(txSz) >> 2) - 1)
+                if x4 + k < maxX4
+                    sg = d.AboveDcContext[x4+k+1, pl]
+                    sg == 1 ? (dcSign -= 1) : sg == 2 ? (dcSign += 1) : nothing
+                end
+            end
+            for k in 0:((av1_txh(txSz) >> 2) - 1)
+                if y4 + k < maxY4
+                    sg = d.LeftDcContext[y4+k+1, pl]
+                    sg == 1 ? (dcSign -= 1) : sg == 2 ? (dcSign += 1) : nothing
+                end
+            end
+            dctx = dcSign < 0 ? 1 : dcSign > 0 ? 2 : 0
+            av1e_sym!(w, cdf.dc_sign, 2, v < 0 ? 1 : 0, dctx + 1, ptype + 1)
+            dcCategory = v < 0 ? 1 : 2
+        end
+        w.bits += extra
+        return (min(63, culLevel), dcCategory)
+    end
     for c in 0:(eob - 1)
         pos = Int(scan[c+1])
         v = Int(levels[pos+1])

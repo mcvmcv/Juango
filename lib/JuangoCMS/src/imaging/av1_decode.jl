@@ -553,6 +553,7 @@ Base.@kwdef mutable struct AV1Decoder
     MaxLumaH::Int = 0
     PlaneTxType::Int = 0
     Quant::Vector{Int32} = zeros(Int32, 1024)
+    Levels::Vector{UInt8} = zeros(UInt8, 36 * 36)   # a transform block's levels (at most 15) with 4 columns and rows of zeros after
     Dequant::Matrix{Int32} = zeros(Int32, 64, 64)       # [j+1, i+1]
     Residual::Matrix{Int32} = zeros(Int32, 64, 64)      # [j+1, i+1]
     T::Vector{Int} = zeros(Int, 64)
@@ -2608,18 +2609,23 @@ function av1_coeffs!(d::AV1Decoder, plane::Int, startX::Int, startY::Int, txSz::
         width = 1 << bwl
         height = av1_txh(adjTxSz)
         brCtxSz = min(txSzCtx, AV1_TX_32X32)
+        stride = width + 4
+        Lv = d.Levels
+        fill!(view(Lv, 1:((height + 4) * stride)), 0x00)
         for c in (eob - 1):-1:0
             pos = Int(scan[c+1])
+            row = pos >> bwl
+            col = pos & (width - 1)
             if c == eob - 1
                 # coeff_base_eob
                 ctx2 = c == 0 ? 0 : c <= (height << bwl) ÷ 8 ? 1 : c <= (height << bwl) ÷ 4 ? 2 : 3
                 level = av1_sym(d, cdf.coeff_base_eob, 3, ctx2 + 1, ptype + 1, txSzCtx + 1) + 1
             else
-                ctx2 = av1_coeff_base_ctx(Quant, txSz, txClass, bwl, width, height, pos)
+                ctx2 = av1_base_ctx_pad(Lv, txSz, txClass, stride, row, col)
                 level = av1_sym(d, cdf.coeff_base, 4, ctx2 + 1, ptype + 1, txSzCtx + 1)
             end
             if level > 2
-                bctx = av1_coeff_br_ctx(Quant, txClass, bwl, height, pos)
+                bctx = av1_br_ctx_pad(Lv, txClass, stride, row, col)
                 for _ in 1:4
                     coeff_br = av1_sym(d, cdf.coeff_br, 4, bctx + 1, ptype + 1, brCtxSz + 1)
                     level += coeff_br
@@ -2627,6 +2633,7 @@ function av1_coeffs!(d::AV1Decoder, plane::Int, startX::Int, startY::Int, txSz::
                 end
             end
             Quant[pos+1] = level
+            @inbounds Lv[row*stride+col+1] = min(level, 15)
         end
         for c in 0:(eob - 1)
             pos = Int(scan[c+1])
@@ -2685,40 +2692,35 @@ function av1_coeffs!(d::AV1Decoder, plane::Int, startX::Int, startY::Int, txSz::
     eob
 end
 
-@inline function av1_coeff_base_ctx(Quant::Vector{Int32}, txSz::Int, txClass::Int, bwl::Int, width::Int, height::Int, pos::Int)
-    row = pos >> bwl
-    col = pos - (row << bwl)
+"""
+coeff_base's context from the padded levels `Lv` (stride `width + 4`, the levels at most 15, zeros past the block): as
+the spec's get_coeff_base_ctx, without bounds checks.
+"""
+@inline function av1_base_ctx_pad(Lv::Vector{UInt8}, txSz::Int, txClass::Int, stride::Int, row::Int, col::Int)
+    p = row * stride + col + 1
+    @inbounds if txClass == 0
+        (row == 0 && col == 0) && return 0
+        mag = min(Int(Lv[p+1]), 3) + min(Int(Lv[p+stride]), 3) + min(Int(Lv[p+stride+1]), 3) + min(Int(Lv[p+2]), 3) +
+              min(Int(Lv[p+2stride]), 3)
+        return min((mag + 1) >> 1, 4) + Int(AV1_Coeff_Base_Ctx_Offset[min(col, 4)+1, min(row, 4)+1, txSz+1])
+    end
     mag = 0
     @inbounds for idx in 1:5
-        refRow = row + AV1_Sig_Ref_Diff_Offset[1, idx, txClass+1]
-        refCol = col + AV1_Sig_Ref_Diff_Offset[2, idx, txClass+1]
-        if refRow >= 0 && refCol >= 0 && refRow < height && refCol < width
-            mag += min(abs(Int(Quant[(refRow << bwl) + refCol + 1])), 3)
-        end
+        mag += min(Int(Lv[p + AV1_Sig_Ref_Diff_Offset[1, idx, txClass+1] * stride + AV1_Sig_Ref_Diff_Offset[2, idx, txClass+1]]), 3)
     end
-    ctx = min((mag + 1) >> 1, 4)
-    if txClass == 0
-        (row == 0 && col == 0) && return 0
-        return ctx + Int(AV1_Coeff_Base_Ctx_Offset[min(col, 4)+1, min(row, 4)+1, txSz+1])
-    end
-    idx = txClass == 2 ? row : col
-    ctx + Int(AV1_Coeff_Base_Pos_Ctx_Offset[min(idx, 2)+1])
+    min((mag + 1) >> 1, 4) + Int(AV1_Coeff_Base_Pos_Ctx_Offset[min(txClass == 2 ? row : col, 2)+1])
 end
 
-@inline function av1_coeff_br_ctx(Quant::Vector{Int32}, txClass::Int, bwl::Int, txh::Int, pos::Int)
-    txw = 1 << bwl
-    row = pos >> bwl
-    col = pos - (row << bwl)
+"coeff_br's context (get_br_ctx) from the padded levels, as av1_base_ctx_pad's."
+@inline function av1_br_ctx_pad(Lv::Vector{UInt8}, txClass::Int, stride::Int, row::Int, col::Int)
+    p = row * stride + col + 1
     mag = 0
     @inbounds for idx in 1:3
-        refRow = row + AV1_Mag_Ref_Offset_With_Tx_Class[1, idx, txClass+1]
-        refCol = col + AV1_Mag_Ref_Offset_With_Tx_Class[2, idx, txClass+1]
-        if refRow >= 0 && refCol >= 0 && refRow < txh && refCol < txw
-            mag += min(Int(Quant[refRow * txw + refCol + 1]), 15)
-        end
+        mag += Int(Lv[p + AV1_Mag_Ref_Offset_With_Tx_Class[1, idx, txClass+1] * stride +
+                      AV1_Mag_Ref_Offset_With_Tx_Class[2, idx, txClass+1]])
     end
     mag = min((mag + 1) >> 1, 6)
-    pos == 0 && return mag
+    (row == 0 && col == 0) && return mag
     if txClass == 0
         return (row < 2 && col < 2) ? mag + 7 : mag + 14
     elseif txClass == 1

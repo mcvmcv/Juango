@@ -538,104 +538,143 @@ end
 # brev(n, i) for n = 1..6, i = 0..63: AV1_BREV[n][i+1]
 const AV1_BREV = ntuple(n -> [av1_brev(n, i) for i in 0:63], 6)
 
-function av1_inverse_dct!(d::AV1Decoder, n::Int, r::Int)
-    T = d.T
-    cT = d.copyT
-    n0 = 1 << n
-    @inbounds for i in 1:n0
-        cT[i] = T[i]
-    end
-    perm = AV1_BREV[n]
-    @inbounds for i in 0:(n0 - 1)
-        T[i+1] = cT[perm[i+1]+1]
-    end
+"""
+The inverse DCT's butterfly steps for size 2^n (8.7.1.3), as calls of `B(a, b, angle, flip)` and `H(a, b, flip)` on the
+0-based (bit-reversed) inputs: av1_inverse_dct_ops records them, to generate the straight-line transforms.
+"""
+function av1_inverse_dct_steps(n::Int, B, H)
     if n == 6
-        for i in 0:15; av1_B!(T, 32 + i, 63 - i, 63 - 4 * AV1_BREV[4][i+1], false); end
+        for i in 0:15; B(32 + i, 63 - i, 63 - 4 * AV1_BREV[4][i+1], false); end
     end
     if n >= 5
-        for i in 0:7; av1_B!(T, 16 + i, 31 - i, 6 + (AV1_BREV[3][8-i] << 3), false); end
+        for i in 0:7; B(16 + i, 31 - i, 6 + (AV1_BREV[3][8-i] << 3), false); end
     end
     if n == 6
-        for i in 0:15; av1_H!(T, 32 + i * 2, 33 + i * 2, (i & 1) == 1, r); end
+        for i in 0:15; H(32 + i * 2, 33 + i * 2, (i & 1) == 1); end
     end
     if n >= 4
-        for i in 0:3; av1_B!(T, 8 + i, 15 - i, 12 + (AV1_BREV[2][4-i] << 4), false); end
+        for i in 0:3; B(8 + i, 15 - i, 12 + (AV1_BREV[2][4-i] << 4), false); end
     end
     if n >= 5
-        for i in 0:7; av1_H!(T, 16 + 2i, 17 + 2i, (i & 1) == 1, r); end
+        for i in 0:7; H(16 + 2i, 17 + 2i, (i & 1) == 1); end
     end
     if n == 6
-        for i in 0:3, j in 0:1; av1_B!(T, 62 - i * 4 - j, 33 + i * 4 + j, 60 - 16 * AV1_BREV[2][i+1] + 64 * j, true); end
+        for i in 0:3, j in 0:1; B(62 - i * 4 - j, 33 + i * 4 + j, 60 - 16 * AV1_BREV[2][i+1] + 64 * j, true); end
     end
     if n >= 3
-        for i in 0:1; av1_B!(T, 4 + i, 7 - i, 56 - 32i, false); end
+        for i in 0:1; B(4 + i, 7 - i, 56 - 32i, false); end
     end
     if n >= 4
-        for i in 0:3; av1_H!(T, 8 + 2i, 9 + 2i, (i & 1) == 1, r); end
+        for i in 0:3; H(8 + 2i, 9 + 2i, (i & 1) == 1); end
     end
     if n >= 5
-        for i in 0:1, j in 0:1; av1_B!(T, 30 - 4i - j, 17 + 4i + j, 24 + (j << 6) + ((1 - i) << 5), true); end
+        for i in 0:1, j in 0:1; B(30 - 4i - j, 17 + 4i + j, 24 + (j << 6) + ((1 - i) << 5), true); end
     end
     if n == 6
-        for i in 0:7, j in 0:1; av1_H!(T, 32 + i * 4 + j, 35 + i * 4 - j, (i & 1) == 1, r); end
+        for i in 0:7, j in 0:1; H(32 + i * 4 + j, 35 + i * 4 - j, (i & 1) == 1); end
     end
-    for i in 0:1; av1_B!(T, 2i, 2i + 1, 32 + 16i, i == 0); end
+    for i in 0:1; B(2i, 2i + 1, 32 + 16i, i == 0); end
     if n >= 3
-        for i in 0:1; av1_H!(T, 4 + 2i, 5 + 2i, i == 1, r); end
+        for i in 0:1; H(4 + 2i, 5 + 2i, i == 1); end
     end
     if n >= 4
-        for i in 0:1; av1_B!(T, 14 - i, 9 + i, 48 + 64i, true); end
+        for i in 0:1; B(14 - i, 9 + i, 48 + 64i, true); end
     end
     if n >= 5
-        for i in 0:3, j in 0:1; av1_H!(T, 16 + 4i + j, 19 + 4i - j, (i & 1) == 1, r); end
+        for i in 0:3, j in 0:1; H(16 + 4i + j, 19 + 4i - j, (i & 1) == 1); end
     end
     if n == 6
-        for i in 0:1, j in 0:3; av1_B!(T, 61 - i * 8 - j, 34 + i * 8 + j, 56 - i * 32 + (j >> 1) * 64, true); end
+        for i in 0:1, j in 0:3; B(61 - i * 8 - j, 34 + i * 8 + j, 56 - i * 32 + (j >> 1) * 64, true); end
     end
-    for i in 0:1; av1_H!(T, i, 3 - i, false, r); end
-    n >= 3 && av1_B!(T, 6, 5, 32, true)
+    for i in 0:1; H(i, 3 - i, false); end
+    n >= 3 && B(6, 5, 32, true)
     if n >= 4
-        for i in 0:1, j in 0:1; av1_H!(T, 8 + 4i + j, 11 + 4i - j, i == 1, r); end
+        for i in 0:1, j in 0:1; H(8 + 4i + j, 11 + 4i - j, i == 1); end
     end
     if n >= 5
-        for i in 0:3; av1_B!(T, 29 - i, 18 + i, 48 + (i >> 1) * 64, true); end
+        for i in 0:3; B(29 - i, 18 + i, 48 + (i >> 1) * 64, true); end
     end
     if n == 6
-        for i in 0:3, j in 0:3; av1_H!(T, 32 + 8i + j, 39 + 8i - j, (i & 1) == 1, r); end
+        for i in 0:3, j in 0:3; H(32 + 8i + j, 39 + 8i - j, (i & 1) == 1); end
     end
     if n >= 3
-        for i in 0:3; av1_H!(T, i, 7 - i, false, r); end
+        for i in 0:3; H(i, 7 - i, false); end
     end
     if n >= 4
-        for i in 0:1; av1_B!(T, 13 - i, 10 + i, 32, true); end
+        for i in 0:1; B(13 - i, 10 + i, 32, true); end
     end
     if n >= 5
-        for i in 0:1, j in 0:3; av1_H!(T, 16 + i * 8 + j, 23 + i * 8 - j, i == 1, r); end
+        for i in 0:1, j in 0:3; H(16 + i * 8 + j, 23 + i * 8 - j, i == 1); end
     end
     if n == 6
-        for i in 0:7; av1_B!(T, 59 - i, 36 + i, i < 4 ? 48 : 112, true); end
+        for i in 0:7; B(59 - i, 36 + i, i < 4 ? 48 : 112, true); end
     end
     if n >= 4
-        for i in 0:7; av1_H!(T, i, 15 - i, false, r); end
+        for i in 0:7; H(i, 15 - i, false); end
     end
     if n >= 5
-        for i in 0:3; av1_B!(T, 27 - i, 20 + i, 32, true); end
+        for i in 0:3; B(27 - i, 20 + i, 32, true); end
     end
     if n == 6
         for i in 0:7
-            av1_H!(T, 32 + i, 47 - i, false, r)
-            av1_H!(T, 48 + i, 63 - i, true, r)
+            H(32 + i, 47 - i, false)
+            H(48 + i, 63 - i, true)
         end
     end
     if n >= 5
-        for i in 0:15; av1_H!(T, i, 31 - i, false, r); end
+        for i in 0:15; H(i, 31 - i, false); end
     end
     if n == 6
-        for i in 0:7; av1_B!(T, 55 - i, 40 + i, 32, true); end
+        for i in 0:7; B(55 - i, 40 + i, 32, true); end
     end
     if n == 6
-        for i in 0:31; av1_H!(T, i, 63 - i, false, r); end
+        for i in 0:31; H(i, 63 - i, false); end
     end
+    nothing
+end
+
+"The inverse DCT's operations for size 2^n: (:B, a, b, angle, flip) and (:H, a, b, flip)."
+function av1_inverse_dct_ops(n::Int)
+    ops = Tuple{Symbol,Int,Int,Int,Bool}[]
+    av1_inverse_dct_steps(n, (a, b, angle, flip) -> push!(ops, (:B, a, b, angle, flip)),
+                          (a, b, flip) -> push!(ops, (:H, a, b, 0, flip)))
+    ops
+end
+
+# the inverse DCTs of 4 to 64 samples as straight-line code over locals: av1_idct_n!(T, r) for n = 2..6, the input in T
+# (in order), the output back in T
+for n in 2:6
+    n0 = 1 << n
+    v = [Symbol("t", i) for i in 0:(n0 - 1)]
+    code = Expr[]
+    for i in 0:(n0 - 1)
+        push!(code, :($(v[i+1]) = @inbounds T[$(AV1_BREV[n][i+1] + 1)]))
+    end
+    for (op, a, b, angle, flip) in av1_inverse_dct_ops(n)
+        if op === :B
+            c = av1_cos128(angle); sn = av1_sin128(angle)
+            x = flip ? v[b+1] : v[a+1]; y = flip ? v[a+1] : v[b+1]
+            push!(code, :(($x, $y) = (($(v[a+1]) * $c - $(v[b+1]) * $sn + 2048) >> 12,
+                                      ($(v[a+1]) * $sn + $(v[b+1]) * $c + 2048) >> 12)))
+        else
+            (a, b) = flip ? (b, a) : (a, b)
+            push!(code, :(($(v[a+1]), $(v[b+1])) = (clamp($(v[a+1]) + $(v[b+1]), lo, hi), clamp($(v[a+1]) - $(v[b+1]), lo, hi))))
+        end
+    end
+    for i in 0:(n0 - 1)
+        push!(code, :(@inbounds T[$(i + 1)] = $(v[i+1])))
+    end
+    @eval function $(Symbol("av1_idct", n0, "!"))(T::Vector{Int}, r::Int)
+        lo = -(1 << (r - 1)); hi = (1 << (r - 1)) - 1
+        $(code...)
+        nothing
+    end
+end
+
+function av1_inverse_dct!(d::AV1Decoder, n::Int, r::Int)
+    T = d.T
+    n == 2 ? av1_idct4!(T, r) : n == 3 ? av1_idct8!(T, r) : n == 4 ? av1_idct16!(T, r) : n == 5 ? av1_idct32!(T, r) :
+             av1_idct64!(T, r)
     nothing
 end
 
