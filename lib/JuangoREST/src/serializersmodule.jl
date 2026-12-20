@@ -24,6 +24,11 @@ as DRF's. The fields:
   for a field of one's own.
 - `PrimaryKeyRelatedField(; queryset, many = false)`, `SlugRelatedField(; slug_field, queryset, many = false)`,
   `StringRelatedField(; many = false)`: related objects (validated as the objects).
+- `HyperlinkedRelatedField(; view_name, queryset, lookup_field = "pk", lookup_url_kwarg = lookup_field, format, many = false)`:
+  a related object as its URL (`view_name` reversed, absolute with the request; see `api_reverse`), written by a URL that
+  resolves to `view_name` (DRF's messages: "Invalid hyperlink - No URL match.", "... - Incorrect URL match.", "... -
+  Object does not exist.", "Incorrect type. Expected URL string, received int."). `HyperlinkedIdentityField(; view_name,
+  lookup_field = "pk")`: the object's own URL, read-only (a `HyperlinkedModelSerializer`'s `url`).
 
 `serializers.Serializer`, `serializers.ModelSerializer`, `serializers.ValidationError`, `serializers.CurrentUserDefault`
 and `serializers.CreateOnlyDefault` are JuangoREST's and Juango's own.
@@ -83,5 +88,12 @@ PrimaryKeyRelatedField(; queryset = nothing, many::Bool = false, allow_empty::Bo
 SlugRelatedField(; slug_field, queryset = nothing, many::Bool = false, allow_empty::Bool = true, kw...) =
     make_field(:slug_related; slug_field, queryset, many, allow_empty, kw...)
 StringRelatedField(; many::Bool = false, kw...) = make_field(:string_related; many, kw...)
+HyperlinkedRelatedField(; view_name, queryset = nothing, lookup_field = "pk", lookup_url_kwarg = nothing, format = nothing,
+                        many::Bool = false, allow_empty::Bool = true, kw...) =
+    make_field(:hyperlinked_related; view_name = string(view_name), queryset, lookup_field = string(lookup_field),
+               lookup_url_kwarg = string(something(lookup_url_kwarg, lookup_field)), format, many, allow_empty, kw...)
+HyperlinkedIdentityField(; view_name, lookup_field = "pk", lookup_url_kwarg = nothing, format = nothing, kw...) =
+    make_field(:hyperlinked_identity; view_name = string(view_name), lookup_field = string(lookup_field),
+               lookup_url_kwarg = string(something(lookup_url_kwarg, lookup_field)), format, read_only = true, kw...)
 
 end # module serializers

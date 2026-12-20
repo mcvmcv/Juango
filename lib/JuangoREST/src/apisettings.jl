@@ -45,6 +45,7 @@ const REST_DEFAULTS = Dict{Symbol,Any}(
     :EXCEPTION_HANDLER => () -> exception_handler,
     :NON_FIELD_ERRORS_KEY => () -> "non_field_errors",
     :URL_FORMAT_OVERRIDE => () -> "format",
+    :URL_FIELD_NAME => () -> "url",
     :DATE_FORMAT => () -> "iso-8601",
     :DATE_INPUT_FORMATS => () -> Any["iso-8601"],
     :DATETIME_FORMAT => () -> "iso-8601",
@@ -85,7 +86,7 @@ classes given as types are made (`IsAuthenticated` is `IsAuthenticated()`). Read
   viewsets leave out.
 - `DEFAULT_PAGINATION_CLASS` (none) and `PAGE_SIZE`; `DEFAULT_FILTER_BACKENDS`; `SEARCH_PARAM`, `ORDERING_PARAM`.
 - `DEFAULT_VERSIONING_CLASS`, `DEFAULT_VERSION`, `ALLOWED_VERSIONS`, `VERSION_PARAM`.
-- `DEFAULT_RENDERER_CLASSES` (JSON), `DEFAULT_PARSER_CLASSES` (JSON, form, multipart), `URL_FORMAT_OVERRIDE` (`format`).
+- `DEFAULT_RENDERER_CLASSES` (JSON), `DEFAULT_PARSER_CLASSES` (JSON, form, multipart), `URL_FORMAT_OVERRIDE` (`format`), `URL_FIELD_NAME` (`url`).
 - `UNAUTHENTICATED_USER` (`AnonymousUser`; a function or type called for it, or `nothing`), `UNAUTHENTICATED_TOKEN`.
 - `EXCEPTION_HANDLER` (`exception_handler`), `NON_FIELD_ERRORS_KEY` (`non_field_errors`), `VIEW_NAME_FUNCTION` and
   `VIEW_DESCRIPTION_FUNCTION` (each takes a view with `name`, `description`, `path` and `viewset`, for OPTIONS and the

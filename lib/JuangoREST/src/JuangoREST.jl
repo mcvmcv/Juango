@@ -34,7 +34,8 @@ export API, route!, add_router!, api_urls, ModelSchema, openapi_schema, paginate
        DjangoObjectPermissions, Serializer, serializers, CurrentUserDefault, CreateOnlyDefault, get_codes, get_full_details,
        ViewSet, GenericViewSet, GenericAPIView, ListAPIView, CreateAPIView, ListCreateAPIView, RetrieveAPIView, UpdateAPIView,
        DestroyAPIView, RetrieveUpdateAPIView, RetrieveDestroyAPIView, RetrieveUpdateDestroyAPIView, get_object, get_queryset,
-       filter_queryset, get_serializer, paginate_queryset, get_paginated_response, request_data, query_params, current_view
+       filter_queryset, get_serializer, paginate_queryset, get_paginated_response, request_data, query_params, current_view,
+       format_suffix_patterns, HyperlinkedModelSerializer, NamespaceVersioning, HostNameVersioning, api_reverse, reverse_action
 
 include("typedapi.jl")
 include("restframework.jl")

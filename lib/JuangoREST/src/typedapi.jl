@@ -423,21 +423,23 @@ function run_route(api::API, rt::APIRoute, req::Request, pathvals)
 end
 
 """
-    api_urls(api; namespace = nothing, app_name = nothing) -> Include
+    api_urls(api; namespace = nothing, app_name = nothing, format_suffixes = true) -> Include
 
 The API's URL patterns, for `path("api/", api_urls(api))`: its routes (405 for a method a path
 doesn't have), the API root (`"api-root"`, when viewsets are mounted), `openapi.json` (the OpenAPI 3.1 document) and
 `docs` (Swagger UI). Routes are named as DRF's routers name them (a viewset's `"<basename>-list"`, `"<basename>-detail"`,
 `"<basename>-<url_name>"` for its actions; a typed route's `name`), in `namespace` when given (DRF's
-`include(router.urls, namespace = ...)`).
+`include(router.urls, namespace = ...)`, which `NamespaceVersioning` reads). `format_suffixes` adds DRF's format suffix
+patterns (`samples/1.json`, for the API's renderers' formats: see `format_suffix_patterns`).
 """
-function api_urls(api::API; namespace = nothing, app_name = nothing)
+function api_urls(api::API; namespace = nothing, app_name = nothing, format_suffixes::Bool = true)
     bypath = Dict{String,Vector{APIRoute}}()
     order = String[]
     for rt in api.routes
         haskey(bypath, rt.path) || push!(order, rt.path)
         push!(get!(bypath, rt.path, APIRoute[]), rt)
     end
+    fmts = format_suffixes ? unique!(String[r.format for r in api_renderers(api)]) : String[]
     pats = Any[]
     for p in order
         routes = bypath[p]
@@ -445,6 +447,8 @@ function api_urls(api::API; namespace = nothing, app_name = nothing)
         view = (req; kw...) -> api_dispatch(api, routes, req, Dict{Symbol,Any}(k => v for (k, v) in kw), p)
         api.csrf || csrf_exempt(view)
         pat = api_pattern(p, view, i === nothing ? nothing : routes[i].name, merge(Dict{Symbol,String}(), (rt.regexes for rt in routes)...))
+        # (the suffixed one first: `samples/1.json` would otherwise be the object "1.json")
+        isempty(fmts) || push!(pats, format_suffix_pattern(pat, fmts))
         push!(pats, pat)
     end
     # (viewsets mounted: the API root lists them, as DRF's DefaultRouter)
@@ -452,13 +456,15 @@ function api_urls(api::API; namespace = nothing, app_name = nothing)
     if !isempty(roots) && !any(p -> p == "/", order)
         # (DRF's APIRootView: no authentication here, and DjangoModelPermissions don't apply to it)
         root = [APIRoute("GET", "", req -> begin
-                             base = req.path
+                             base = haskey(get(req.meta, :drf_kwargs, Dict{Symbol,Any}()), :format) ? replace(req.path, r"\.[a-z0-9]+/?$" => "") : req.path
                              endswith(base, "/") || (base *= "/")
                              JsonResponse(Dict{String,Any}(k => build_absolute_uri(req, base * v) for (k, v) in roots))
                          end, APIParam[], 200, nothing, false, "Api Root", String[], nothing, nothing, "api-root", Dict{Symbol,String}())]
         rootview = (req; kw...) -> api_dispatch(api, root, req, Dict{Symbol,Any}(k => v for (k, v) in kw), "")
         api.csrf || csrf_exempt(rootview)
-        push!(pats, path("", rootview; name = "api-root"))
+        pat = path("", rootview; name = "api-root")
+        isempty(fmts) || push!(pats, format_suffix_pattern(pat, fmts))
+        push!(pats, pat)
     end
     if api.docs
         push!(pats, path("openapi.json", req -> JsonResponse(openapi_schema(api; base = req.path[1:end-length("openapi.json")]))))
@@ -480,6 +486,42 @@ function api_pattern(p::AbstractString, view, name, regexes::Dict{Symbol,String}
     end
     print(io, Juango.regex_escape(s[last:end]), "\$")
     Juango.re_path(take_string!(io), view; name)
+end
+
+"""
+    format_suffix_patterns(urlpatterns; allowed = nothing, suffix_required = false)
+
+DRF's format_suffix_patterns: each pattern again with a format suffix (`samples/1.json`, `samples.api`), the format
+going to the view as its `format` keyword (the API's views take it as `?format=` would; others must accept it).
+`allowed` limits the formats (else any `[a-z0-9]+`); with `suffix_required` only the suffixed patterns are kept. Included
+lists are suffixed too. `api_urls` adds them for an API's own renderers.
+"""
+function format_suffix_patterns(patterns; allowed = nothing, suffix_required::Bool = false)
+    out = Any[]
+    for pat in patterns
+        if pat isa Juango.URLPattern
+            push!(out, format_suffix_pattern(pat, allowed === nothing ? nothing : String[string(a) for a in allowed]))
+            suffix_required || push!(out, pat)
+        elseif pat isa Juango.URLResolver
+            push!(out, Juango.URLResolver(pat.route, pat.regex, pat.params, format_suffix_patterns(pat.patterns; allowed, suffix_required),
+                                          pat.namespace, pat.app_name, pat.lazy))
+        elseif pat isa AbstractVector
+            append!(out, format_suffix_patterns(pat; allowed, suffix_required))
+        else
+            push!(out, pat)
+        end
+    end
+    out
+end
+"One pattern with a format suffix (`\\.(?<format>json|api)/?`), named as the pattern, so reversing with a `format` finds it."
+function format_suffix_pattern(p::Juango.URLPattern, fmts)
+    body = p.regex.pattern
+    body = endswith(body, "\\z") ? body[1:end-2] : endswith(body, "\$") ? body[1:end-1] : body
+    endswith(body, "/") && (body = body[1:end-1])
+    # (any [a-z0-9]+ for the reverse, which takes a group's contents on trust; the lookahead keeps it to the formats)
+    fr = fmts === nothing ? "[a-z0-9]+" : "(?=(?:" * join(Juango.regex_escape.(fmts), "|") * ")/?\\z)[a-z0-9]+"
+    Juango.URLPattern(rstrip(p.route, '/') * ".<format>", Regex(body * "\\.(?<format>" * fr * ")/?\\z"),
+                      vcat(p.params, [(:format, "str")]), p.view, p.name, p.defaults)
 end
 
 # --- the OpenAPI document ---

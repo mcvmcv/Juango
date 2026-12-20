@@ -126,7 +126,8 @@ const FIELD_TYPE_NAMES = Dict(:custom => "Field", :readonly => "ReadOnlyField", 
     :multichoice => "MultipleChoiceField", :filepath => "FilePathField", :file => "FileField", :image => "ImageField",
     :list => "ListField", :dict => "DictField", :hstore => "HStoreField", :json => "JSONField", :hidden => "HiddenField",
     :method => "SerializerMethodField", :pk_related => "PrimaryKeyRelatedField", :slug_related => "SlugRelatedField",
-    :string_related => "StringRelatedField", :nested => "Serializer", :model => "ModelField")
+    :string_related => "StringRelatedField", :nested => "Serializer", :model => "ModelField",
+    :hyperlinked_related => "HyperlinkedRelatedField", :hyperlinked_identity => "HyperlinkedIdentityField")
 
 const CHAR_KINDS = (:char, :email, :regex, :slug, :url, :ip)
 
@@ -176,13 +177,17 @@ const FIELD_MESSAGES = Dict{Symbol,Dict{String,String}}(
     :pk_related => Dict("required" => "This field is required.", "does_not_exist" => "Invalid pk \"{pk_value}\" - object does not exist.",
                         "incorrect_type" => "Incorrect type. Expected pk value, received {data_type}."),
     :slug_related => Dict("does_not_exist" => "Object with {slug_name}={value} does not exist.", "invalid" => "Invalid value."),
+    :hyperlinked_related => Dict("required" => "This field is required.", "no_match" => "Invalid hyperlink - No URL match.",
+                                 "incorrect_match" => "Invalid hyperlink - Incorrect URL match.",
+                                 "does_not_exist" => "Invalid hyperlink - Object does not exist.",
+                                 "incorrect_type" => "Incorrect type. Expected URL string, received {data_type}."),
     :nested => Dict("invalid" => "Invalid data. Expected a dictionary, but got {datatype}."),
     :many => Dict("not_a_list" => "Expected a list of items but got type \"{input_type}\".", "empty" => "This list may not be empty."),
 )
 # (the kinds that share another's messages, as DRF's subclasses inherit them)
 const MESSAGE_PARENTS = Dict(:email => :char, :regex => :char, :slug => :char, :url => :char, :ip => :char, :bigint => :int,
                              :float => :int, :decimal => :int, :duration => :int, :multichoice => :choice, :filepath => :choice,
-                             :image => :file, :hstore => :dict)
+                             :image => :file, :hstore => :dict, :hyperlinked_identity => :hyperlinked_related)
 
 "The message for error `code` of a field kind: its own, its parent kind's, then every field's."
 function kind_message(kind::Symbol, code::AbstractString)
@@ -268,7 +273,9 @@ function setup_field!(f::SerializerField)
     elseif k in (:method, :readonly, :string_related)
         f.read_only = true; f.required = false
         k === :method && (f.source = "*")
-    elseif k in (:pk_related, :slug_related)
+    elseif k === :hyperlinked_identity
+        f.read_only = true; f.required = false; f.source = "*"
+    elseif k in (:pk_related, :slug_related, :hyperlinked_related)
         get(o, :queryset, nothing) === nothing && !f.read_only && throw(ArgumentError(
             "Relational field must provide a `queryset` argument, override `get_queryset`, or set read_only=`True`."))
     end
@@ -538,7 +545,7 @@ function to_internal_value(f::SerializerField, data, b = nothing)
         g = get(o, :to_internal_value, nothing)
         g === nothing && throw(ArgumentError("serializers.Field: give `to_internal_value = data -> value` to make it writable"))
         return call_with_serializer(g, b, data)
-    elseif k in (:pk_related, :slug_related)
+    elseif k in (:pk_related, :slug_related, :hyperlinked_related)
         return related_internal(f, data, b)
     elseif k === :nested
         return nested_internal(f, data, b)
@@ -660,6 +667,7 @@ function related_internal(f::SerializerField, data, b)
     related_one(f, data, b)
 end
 function related_one(f::SerializerField, x, b)
+    f.kind === :hyperlinked_related && return hyperlinked_object(f, x, b)
     qs = field_queryset(f, b)
     R = model_of(qs)
     if f.kind === :pk_related
@@ -682,6 +690,76 @@ Call a hook with the serializer as an extra last argument when it takes one: `f(
 `f(args...)`.
 """
 call_with_serializer(g, b, args...) = b !== nothing && applicable(g, args..., b) ? g(args..., b) : g(args...)
+
+# --- hyperlinks (DRF's HyperlinkedRelatedField and HyperlinkedIdentityField) ----------------------------------------
+
+"""
+An object's URL (DRF's HyperlinkedRelatedField.get_url): its `view_name` reversed with its `lookup_field` as the URL's
+`lookup_url_kwarg`, absolute with the context's request, in the request's version, with the context's format suffix.
+`nothing` for an object not saved yet.
+"""
+function hyperlink(f::SerializerField, @nospecialize(obj), ctx)
+    obj === nothing && return nothing
+    obj isa Model || return to_api_json(obj)
+    obj.pk === nothing && return nothing
+    o = f.opts
+    lf = o[:lookup_field]
+    val = lf == "pk" ? obj.pk : getproperty(obj, Symbol(lf))
+    val === nothing && return nothing
+    kw = Dict{Symbol,Any}(Symbol(o[:lookup_url_kwarg]) => to_api_json(val))
+    fmt = something(get(o, :format, nothing), get(ctx, :format, nothing), Some(nothing))
+    try
+        api_reverse(o[:view_name], get(ctx, :request, nothing); format = fmt, kw...)
+    catch e
+        e isa Juango.NoReverseMatch || rethrow()
+        throw(Juango.ImproperlyConfigured("Could not resolve URL for hyperlinked relationship using view name \"$(o[:view_name])\". You may " *
+                                          "have failed to include the related model in your API, or incorrectly configured the `lookup_field` " *
+                                          "attribute on this field."))
+    end
+end
+"""
+The object a hyperlink names (DRF's HyperlinkedRelatedField.to_internal_value): its path resolved (an absolute URL's
+too), the URL's name checked against `view_name` (in the request's version's namespace), and the object found in the
+field's queryset by `lookup_field`.
+"""
+function hyperlinked_object(f::SerializerField, x, b)
+    x isa AbstractString || field_fail(f, "incorrect_type"; data_type = json_type_name(x))
+    p = String(x)
+    if (m = match(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/]*(/[^?#]*)?", p)) !== nothing
+        p = m[1] === nothing ? "/" : String(m[1])
+    else
+        p = String(first(split(p, r"[?#]")))
+    end
+    sp = Juango.get_script_prefix()
+    startswith(p, sp) && (p = "/" * p[ncodeunits(sp)+1:end])
+    p = Juango.percent_decode(p)
+    rm = try
+        Juango.resolve(p)
+    catch e
+        e isa Union{Http404,ArgumentError} || rethrow()
+        nothing
+    end
+    rm === nothing && field_fail(f, "no_match")
+    req = get(bound_context(b), :request, nothing)
+    expected = String(f.opts[:view_name])
+    if req !== nothing
+        scheme = get(req.meta, :api_versioning, nothing)
+        v = api_version(req)
+        v === nothing || (expected = versioned_viewname(scheme, expected, v))
+    end
+    rm.view_name == expected || field_fail(f, "incorrect_match")
+    raw = get(rm.kwargs, Symbol(f.opts[:lookup_url_kwarg]), nothing)
+    qs = field_queryset(f, b)
+    lf = Symbol(f.opts[:lookup_field])
+    o = raw === nothing ? nothing : try
+        first(filter(qs, Q((lf === :pk ? :pk : lf) => (lf === :pk ? pk_value(model_of(qs), raw) : raw))))
+    catch e
+        e isa Union{ArgumentError,MethodError,InexactError} || rethrow()
+        nothing
+    end
+    o === nothing && field_fail(f, "does_not_exist")
+    o
+end
 
 # --- showing one field --------------------------------------------------------------------------------------------
 
@@ -771,6 +849,9 @@ function to_representation(f::SerializerField, v, ctx = Dict{Symbol,Any}())
                  k === :slug_related ? to_api_json(getproperty(x, Symbol(o[:slug_field]))) : string(x)
         get(o, :many, false) || return one(v)
         return Any[one(x) for x in items_of(v)]
+    elseif k in (:hyperlinked_related, :hyperlinked_identity)
+        get(o, :many, false) || return hyperlink(f, v, ctx)
+        return Any[hyperlink(f, x, ctx) for x in items_of(v)]
     elseif k === :nested
         s = o[:serializer]
         get(o, :many, false) || return to_representation(s, v, ctx)
@@ -906,7 +987,7 @@ function field_input(f::SerializerField, n::Symbol, data, b)
     f.kind === :hidden && return NO_VALUE
     key = string(n)
     if data isa QueryDict
-        if f.kind in (:list, :multichoice) || (f.kind in (:pk_related, :slug_related) && get(f.opts, :many, false))
+        if f.kind in (:list, :multichoice) || (f.kind in (:pk_related, :slug_related, :hyperlinked_related) && get(f.opts, :many, false))
             haskey(data, key) || return bound_partial(b) ? NO_VALUE : (f.kind === :list ? NO_VALUE : Any[])
             return collect(Any, getlist(data, key))
         end

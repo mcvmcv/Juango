@@ -192,6 +192,88 @@ narrowed(s::ModelSerializer, keep) = (k = Set{Symbol}(Symbol.(keep));
                     s.validate, s.querysets, s.use_url, s.declared, s.built, s.hooks, s.depth))
 Base.show(io::IO, s::ModelSerializer) = print(io, "ModelSerializer(", nameof(s.model), ")")
 
+"""
+    HyperlinkedModelSerializer(Model; fields = nothing, exclude = [], extra_kwargs = (;), url_field_name = <URL_FIELD_NAME>, ...)
+
+DRF's HyperlinkedModelSerializer: a `ModelSerializer` whose relations are hyperlinks. The object's own URL is the `url`
+field (the `URL_FIELD_NAME` setting, or `url_field_name`), a `serializers.HyperlinkedIdentityField` reversing
+`"<model>-detail"` (the model's name in lower case: a viewset's route name; see `add_viewset!`), and its foreign keys,
+one-to-one and many-to-many fields (and reverse relations it names) are `serializers.HyperlinkedRelatedField`s to
+`"<related model>-detail"`, written by URL. `fields = :__all__` (or `exclude`) is the url, the model's fields less the
+primary key, and its many-to-many fields. `extra_kwargs = (; url = (; view_name = "sample-api", lookup_field = "slug"),
+plate = (; view_name = ..., lookup_field = ...))` changes them; anything else is `ModelSerializer`'s. A request in the
+serializer's context (a viewset's) makes the URLs absolute.
+"""
+function HyperlinkedModelSerializer(T::Type; fields = nothing, exclude = Symbol[], extra_kwargs = (;), url_field_name = nothing,
+                                    depth::Integer = 0, nested = (;), related = (;), kw...)
+    url = Symbol(something(url_field_name, api_setting(:URL_FIELD_NAME)))
+    mname = lowercase(string(nameof(T)))
+    ex = Dict{Symbol,Dict{Symbol,Any}}(Symbol(k) => Dict{Symbol,Any}(Symbol(kk) => vv for (kk, vv) in pairs(v)) for (k, v) in pairs(extra_kwargs))
+    fields === nothing && isempty(exclude) && throw(ArgumentError(
+        "Creating a ModelSerializer without either the `fields` or the `exclude` option is disallowed (DRF's): " *
+        "HyperlinkedModelSerializer($(nameof(T))) would show and accept every field. Name them with fields = [...], or exclude = [...]; " *
+        "fields = :__all__ for all of them."))
+    names = fields === nothing || fields in (:__all__, "__all__") ?
+        vcat([url], Symbol[f.name for f in concrete_fields(T) if !(f.name in (:id, :pk)) && !f.primary_key],
+             Symbol[f.name for f in modelmeta(concrete_model(T)).m2m], Symbol[Symbol(k) for k in keys(kw) if as_declared(kw[k]) !== nothing]) :
+        Symbol.(collect(fields))
+    names = unique!(filter(!in(Symbol.(exclude)), names))
+    decl = Dict{Symbol,Any}()
+    for n in names
+        haskey(kw, n) && continue                                       # (declared: as it is)
+        haskey(nested, n) && continue
+        haskey(related, n) && continue
+        o = pop!(ex, n, Dict{Symbol,Any}())
+        if n === url
+            decl[n] = serializers.HyperlinkedIdentityField(; view_name = get(o, :view_name, "$mname-detail"),
+                                                           lookup_field = get(o, :lookup_field, "pk"),
+                                                           lookup_url_kwarg = get(o, :lookup_url_kwarg, nothing))
+            continue
+        end
+        f = findfield(modelmeta(T), n)
+        mf = f === nothing ? m2m_field(T, n) : nothing
+        rel = f !== nothing && f.kind in (:fk, :o2o) ? f : mf
+        if rel !== nothing && depth == 0
+            R = related_model(rel)
+            ro = get(o, :read_only, !rel.editable)
+            opts = Dict{Symbol,Any}(:view_name => get(o, :view_name, lowercase(string(nameof(R))) * "-detail"),
+                                    :lookup_field => get(o, :lookup_field, "pk"), :lookup_url_kwarg => get(o, :lookup_url_kwarg, nothing),
+                                    :many => mf !== nothing, :read_only => ro)
+            if !ro
+                opts[:queryset] = get(o, :queryset, base_objects(R))
+                req = get(o, :required, mf !== nothing ? !mf.blank : ser_required(f))
+                opts[:required] = req
+                f === nothing || (opts[:allow_null] = get(o, :allow_null, f.null))
+                mf === nothing || (opts[:allow_empty] = get(o, :allow_empty, !(!mf.blank)))
+            end
+            for k in (:label, :help_text, :error_messages, :validators)
+                haskey(o, k) && (opts[k] = o[k])
+            end
+            decl[n] = serializers.HyperlinkedRelatedField(; opts...)
+        elseif rel === nothing && f === nothing && (M = reverse_model(T, n)) !== nothing
+            decl[n] = serializers.HyperlinkedRelatedField(; view_name = get(o, :view_name, lowercase(string(nameof(M))) * "-detail"),
+                                                          lookup_field = get(o, :lookup_field, "pk"), many = true, read_only = true)
+        else
+            isempty(o) || (ex[n] = o)
+        end
+    end
+    ModelSerializer(T; fields = names, extra_kwargs = NamedTuple(k => NamedTuple(v) for (k, v) in ex), depth, nested, related,
+                    decl..., kw...)
+end
+
+"The model on the other side of a reverse relation of `T` named `n` (a foreign key's or a many-to-many field's), or nothing."
+function reverse_model(@nospecialize(T), n::Symbol)
+    rr = reverse_rel(T, n)
+    rr === nothing || return rr[2]
+    for M in Juango.MODEL_LIST
+        Juango.model_in_use(M) || continue
+        for mf in modelmeta(M).m2m
+            concrete_model(related_model(mf)) === concrete_model(T) && Symbol(Juango.reverse_name(mf)) === n && return M
+        end
+    end
+    nothing
+end
+
 "A serializer bound to an instance (or a list of them) and/or data: see `ModelSerializer` and `Serializer`."
 mutable struct BoundSerializer
     serializer::BaseSerializer
@@ -2355,18 +2437,34 @@ end)
 
 """
     API(...; versioning = URLPathVersioning(allowed = ["v1", "v2"], default = "v1"))   # path("api/<str:version>/", api_urls(api))
+    API(...; versioning = NamespaceVersioning(allowed = ["v1", "v2"]))                 # path("v1/", api_urls(api; namespace = "v1"))
+    API(...; versioning = HostNameVersioning(allowed = ["v1", "v2"]))                  # v1.example.com
     API(...; versioning = AcceptHeaderVersioning(allowed = ["1.0", "2.0"]))            # Accept: application/json; version=2.0
     API(...; versioning = QueryParameterVersioning(allowed = ["1", "2"]))              # ?version=2
 
 DRF's versioning schemes: `api_version(req)` is the request's version (`default` when it names none).
 A version not `allowed` answers 404 (406 for the Accept header). `param` renames the URL argument
 or query parameter. Left out, `allowed`, `default` and `param` are the `ALLOWED_VERSIONS`, `DEFAULT_VERSION` and
-`VERSION_PARAM` settings; an API without `versioning` takes the `DEFAULT_VERSIONING_CLASS` setting's.
+`VERSION_PARAM` settings; an API without `versioning` takes the `DEFAULT_VERSIONING_CLASS` setting's. `NamespaceVersioning`
+takes the version from the URL namespace the request was resolved in (the first of nested ones that's allowed),
+`HostNameVersioning` from the host's first label (`hostname_regex`, DRF's `^([a-zA-Z0-9]+)\\.[a-zA-Z0-9]+\\.[a-zA-Z0-9]+\$`).
+`api_reverse` and hyperlinks reverse URLs in the request's version (its namespace, URL argument or query parameter).
 """
 Base.@kwdef struct URLPathVersioning
     allowed::Union{Nothing,Vector{String}} = nothing
     default::Union{Nothing,String} = nothing
     param::Union{Nothing,String} = nothing
+end
+Base.@kwdef struct NamespaceVersioning
+    allowed::Union{Nothing,Vector{String}} = nothing
+    default::Union{Nothing,String} = nothing
+    param::Union{Nothing,String} = nothing
+end
+Base.@kwdef struct HostNameVersioning
+    allowed::Union{Nothing,Vector{String}} = nothing
+    default::Union{Nothing,String} = nothing
+    param::Union{Nothing,String} = nothing
+    hostname_regex::Regex = r"^([a-zA-Z0-9]+)\.[a-zA-Z0-9]+\.[a-zA-Z0-9]+$"
 end
 Base.@kwdef struct AcceptHeaderVersioning
     allowed::Union{Nothing,Vector{String}} = nothing
@@ -2416,6 +2514,23 @@ function determine_version(v::QueryParameterVersioning, req, pathvals)
     version_allowed(v, x) || throw(NotFound("Invalid version in query parameter."))
     x
 end
+function determine_version(v::NamespaceVersioning, req, pathvals)
+    rm = req.resolver_match
+    ns = rm === nothing ? nothing : rm.namespace
+    (ns === nothing || isempty(ns)) && return version_default(v)
+    for x in split(ns, ':')
+        version_allowed(v, x) && return String(x)
+    end
+    throw(NotFound("Invalid version in URL path. Does not match any version namespace."))
+end
+function determine_version(v::HostNameVersioning, req, pathvals)
+    host = first(split(Juango.get_host(req), ':'))
+    m = match(v.hostname_regex, host)
+    m === nothing && return version_default(v)
+    x = String(m[1])
+    version_allowed(v, x) || throw(NotFound("Invalid version in hostname."))
+    x
+end
 function determine_version(v::AcceptHeaderVersioning, req, pathvals)
     x = version_default(v)
     p = version_param(v)
@@ -2426,6 +2541,63 @@ function determine_version(v::AcceptHeaderVersioning, req, pathvals)
     x
 end
 
+"""
+    api_reverse(viewname, request = nothing; args = (), format = nothing, kwargs...)
+
+DRF's `rest_framework.reverse.reverse`: `reverse_url(viewname, args...; kwargs...)` (with `format` as the URL's format
+suffix), in the request's version (`NamespaceVersioning`: in its namespace, `URLPathVersioning`: with its URL argument,
+`QueryParameterVersioning`: with `?version=`; when that doesn't reverse, without it), and with a request, an absolute
+URL that keeps its `?format=`.
+"""
+function api_reverse(viewname::AbstractString, request = nothing; args = (), format = nothing, kwargs...)
+    kw = Dict{Symbol,Any}(kwargs)
+    format === nothing || (kw[:format] = format)
+    scheme = request === nothing ? nothing : get(request.meta, :api_versioning, nothing)
+    version = request === nothing ? nothing : api_version(request)
+    url = nothing
+    if scheme !== nothing && version !== nothing
+        url = try
+            versioned_reverse(scheme, String(viewname), args, kw, version)
+        catch e
+            e isa Juango.NoReverseMatch || rethrow()
+            nothing
+        end
+    end
+    url === nothing && (url = reverse_url(String(viewname), args...; kw...))
+    request === nothing && return url
+    url = build_absolute_uri(request, url)
+    # (DRF's preserve_builtin_query_params: the request's ?format=)
+    key = string(api_setting(:URL_FORMAT_OVERRIDE))
+    f = get(request.GET, key, nothing)
+    f isa AbstractString ? url * (occursin('?', url) ? "&" : "?") * urlencode([key => f]) : url
+end
+versioned_reverse(::Any, name, args, kw, version) = reverse_url(name, args...; kw...)
+versioned_reverse(v::URLPathVersioning, name, args, kw, version) = reverse_url(name, args...; merge(kw, Dict(Symbol(version_param(v)) => version))...)
+versioned_reverse(v::NamespaceVersioning, name, args, kw, version) = reverse_url(versioned_viewname(v, name, version), args...; kw...)
+function versioned_reverse(v::QueryParameterVersioning, name, args, kw, version)
+    u = reverse_url(name, args...; kw...)
+    u * (occursin('?', u) ? "&" : "?") * urlencode([version_param(v) => version])
+end
+"(DRF's get_versioned_viewname) A view name in the version's namespace, for NamespaceVersioning."
+versioned_viewname(::Any, name, version) = name
+versioned_viewname(::NamespaceVersioning, name, version) = string(version) * ":" * name
+
+"""
+    reverse_action(req, url_name; args = (), kwargs...)
+
+DRF's ViewSet.reverse_action: the URL of the viewset's route `"<basename>-<url_name>"` (`"list"`, `"detail"`, an extra
+action's url_name), in the namespace the request came in, absolute (see `api_reverse`).
+"""
+function reverse_action(req, url_name::AbstractString; args = (), kwargs...)
+    view = view_ctx(req)
+    bn = get(VIEWSET_BASENAMES, (view.api, view.viewset), nothing)
+    bn === nothing && throw(ArgumentError("reverse_action: the viewset isn't mounted with add_viewset!"))
+    name = bn * "-" * url_name
+    r = req isa Request ? req : view.request
+    ns = r.resolver_match === nothing ? nothing : r.resolver_match.namespace
+    ns === nothing || isempty(ns) || (name = ns * ":" * name)
+    api_reverse(name, r; args, kwargs...)
+end
 "The basename each viewset was mounted with, per API (for reverse_action)."
 const VIEWSET_BASENAMES = IdDict{Any,String}()
 
@@ -2455,7 +2627,9 @@ api_renderers(api) = api.renderers === nothing ? api_setting(:DEFAULT_RENDERER_C
 api_versioning(api) = api.versioning === nothing ? api_setting(:DEFAULT_VERSIONING_CLASS) : api.versioning
 function negotiate_renderer(api, req)
     rs = api_renderers(api)
-    fmt = get(req.GET, string(api_setting(:URL_FORMAT_OVERRIDE)), nothing)
+    # (a format suffix, `samples.json`, else ?format=)
+    fmt = get(get(req.meta, :drf_kwargs, Dict{Symbol,Any}()), :format, nothing)
+    fmt === nothing && (fmt = get(req.GET, string(api_setting(:URL_FORMAT_OVERRIDE)), nothing))
     if fmt !== nothing
         i = findfirst(r -> r.format == fmt, rs)
         i === nothing && throw(NotFound())
@@ -2693,7 +2867,8 @@ function api_dispatch(api, routes, req, pathvals, path)
         r === nothing || return r
         browser_override!(api, req)
         renderer = negotiate_renderer(api, req)
-        req.meta[:api_version] = determine_version(api_versioning(api), req, pathvals)
+        req.meta[:api_versioning] = api_versioning(api)
+        req.meta[:api_version] = determine_version(req.meta[:api_versioning], req, pathvals)
         if req.method == "OPTIONS" && !any(r -> r.method == "OPTIONS", routes)
             return options_response(api, routes, req, path)
         end
