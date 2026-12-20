@@ -1311,26 +1311,51 @@ A list of error messages that renders itself, as Django's `ErrorList`: `{{ form.
 `{{ form.non_field_errors }}` in a template are a `<ul class="errorlist">` (`as_ul`), and
 `.as_text` gives `* message` lines. It is a vector of strings otherwise. Messages are escaped
 unless they're safe strings (`mark_safe`); `ErrorList(e::ValidationError)` takes its messages.
+
+Each entry keeps its error, with its code and params (#580): `errors_as_data(list)` gives them as ValidationErrors
+(Django's `as_data()`), `errors_json_data(list)` as `[{"message" => ..., "code" => ...}]` (Django's `get_json_data()`)
+and `errors_as_json(list)` as JSON; `push!(list, message_or_error)` adds one (Django's `append`).
 """
 struct ErrorList <: AbstractVector{String}
     messages::Vector{String}
     error_class::Union{Nothing,String}
     id::Union{Nothing,String}
     safe::Vector{Bool}
+    data::Vector{ValidationError}     # each entry's error: its messages' templates, codes and params (Django's ErrorList.data)
 end
+"An entry of an ErrorList as its message and its error."
+error_entry(m) = m isa SafeString ? (m.s, ValidationError(m.s)) : m isa ValidationError ? (join(m.messages, " "), m) :
+    (string(m), ValidationError(m isa AbstractString ? [m] : [string(m)]))
 ErrorList(ms = String[]; error_class = nothing, id = nothing) =
-    ErrorList(String[m isa SafeString ? m.s : m isa ValidationError ? join(m.messages, " ") : string(m) for m in ms],
+    ErrorList(String[error_entry(m)[1] for m in ms],
               error_class === nothing ? nothing : string(error_class), id === nothing ? nothing : string(id),
-              Bool[m isa SafeString for m in ms])
-ErrorList(e::ValidationError; kw...) = ErrorList(e.messages; kw...)
-Base.copy(e::ErrorList) = ErrorList(copy(e.messages), e.error_class, e.id, copy(e.safe))
+              Bool[m isa SafeString for m in ms], ValidationError[error_entry(m)[2] for m in ms])
+ErrorList(e::ValidationError; kw...) = ErrorList(e.error_list; kw...)
+Base.copy(e::ErrorList) = ErrorList(copy(e.messages), e.error_class, e.id, copy(e.safe), copy(e.data))
 Base.size(e::ErrorList) = size(e.messages)
 Base.getindex(e::ErrorList, i::Int) = e.messages[i]
+function Base.push!(e::ErrorList, m)
+    t, d = error_entry(m)
+    push!(e.messages, t); push!(e.safe, m isa SafeString); push!(e.data, d)
+    e
+end
+"""
+    errors_as_data(errors) -> Vector{ValidationError} or Dict{Symbol,Vector{ValidationError}}
+
+An ErrorList's errors (an ErrorDict's or a form's, by field) as ValidationErrors of one message each, with their
+codes and params: Django's `errors.as_data()`, so `errors_as_data(form)[:password2][1].code == "password_too_similar"`.
+"""
+errors_as_data(e::ErrorList) = ValidationError[x for d in e.data for x in d.error_list]
+error_json_entry(x::ValidationError, escape::Bool) =
+    (m = only(x.messages); Dict{String,String}("message" => escape ? escape_html(m) : m, "code" => something(x.code, "")))
+errors_json_data(e::ErrorList; escape_html::Bool = false) = Dict{String,String}[error_json_entry(x, escape_html) for x in errors_as_data(e)]
+errors_as_json(e::ErrorList; escape_html::Bool = false) = JSON.json(errors_json_data(e; escape_html = escape_html))
 as_ul(e::ErrorList) = SafeString(errors_html(e.messages; class = e.error_class, id = e.id, safe = e.safe))
 "The errors as `* message` lines (Django's `ErrorList.as_text`)."
 errors_text(e::ErrorList) = join(("* " * m for m in e.messages), "\n")
 __html__(e::ErrorList) = as_ul(e).s
-tattr(e::ErrorList, ::Val{S}) where {S} = S === :as_ul ? as_ul(e) : S === :as_text ? errors_text(e) : NOTFOUND
+tattr(e::ErrorList, ::Val{S}) where {S} = S === :as_ul ? as_ul(e) : S === :as_text ? errors_text(e) : S === :as_data ? errors_as_data(e) :
+    S === :get_json_data ? errors_json_data(e) : S === :as_json ? errors_as_json(e) : NOTFOUND
 
 """
 A form's errors in a template (`{{ form.errors }}`), as Django's `ErrorDict`: a `<ul>` of the fields
@@ -1349,15 +1374,23 @@ function Base.setindex!(e::ErrorDict, v, k)
     i === nothing ? push!(e.lists, Symbol(k) => error_list(v)) : (e.lists[i] = Symbol(k) => error_list(v))
     e
 end
+"A form's errors for field `k` (`:__all__`: its own) as an ErrorList, each with its code."
+form_error_list(f::Form, k::Symbol; kw...) =
+    ErrorList(Any[(c = get(f.error_codes, (k, m), ""); isempty(c) ? m : ValidationError(m; code = c)) for m in get(f.errors, k, String[])]; kw...)
 function ErrorDict(f::Form)
     ensure_validated(f)
     names = [x.name for x in f.fields if haskey(f.errors, x.name)]
     haskey(f.errors, :__all__) && push!(names, :__all__)
     append!(names, sort!([k for k in keys(f.errors) if !(k in names)]))
-    ErrorDict([k => (k === :__all__ ? ErrorList(f.errors[k]; error_class = "nonfield") :
+    ErrorDict([k => (k === :__all__ ? form_error_list(f, k; error_class = "nonfield") :
                      (i = findfirst(x -> x.name === k, f.fields); id = i === nothing ? "" : html_id(f, f.fields[i]);
-                      ErrorList(f.errors[k]; id = isempty(id) ? nothing : id * "_error"))) for k in names])
+                      form_error_list(f, k; id = isempty(id) ? nothing : id * "_error"))) for k in names])
 end
+errors_as_data(e::ErrorDict) = Dict{Symbol,Vector{ValidationError}}(k => errors_as_data(v) for (k, v) in e.lists)
+errors_as_data(f::Form) = errors_as_data(ErrorDict(f))
+errors_json_data(e::ErrorDict; escape_html::Bool = false) =
+    Dict{String,Vector{Dict{String,String}}}(string(k) => errors_json_data(v; escape_html = escape_html) for (k, v) in e.lists)
+errors_as_json(e::ErrorDict; escape_html::Bool = false) = JSON.json(errors_json_data(e; escape_html = escape_html))
 Base.length(e::ErrorDict) = length(e.lists)
 Base.iterate(e::ErrorDict, i = 1) = i > length(e.lists) ? nothing : (e.lists[i], i + 1)
 Base.get(e::ErrorDict, k, default) = (i = findfirst(p -> p.first === Symbol(k), e.lists); i === nothing ? default : e.lists[i].second)
@@ -1365,7 +1398,8 @@ as_ul(e::ErrorDict) = SafeString(isempty(e.lists) ? "" : "<ul class=\"errorlist\
     join("<li>" * escape_html(string(k)) * as_ul(v).s * "</li>" for (k, v) in e.lists) * "</ul>")
 errors_text(e::ErrorDict) = join(("* " * string(k) * "\n" * join(("  * " * m for m in v), "\n") for (k, v) in e.lists), "\n")
 __html__(e::ErrorDict) = as_ul(e).s
-tattr(e::ErrorDict, ::Val{S}) where {S} = S === :as_ul ? as_ul(e) : S === :as_text ? errors_text(e) :
+tattr(e::ErrorDict, ::Val{S}) where {S} = S === :as_ul ? as_ul(e) : S === :as_text ? errors_text(e) : S === :as_data ? errors_as_data(e) :
+                                          S === :get_json_data ? errors_json_data(e) : S === :as_json ? errors_as_json(e) :
                                           (v = get(e, S, nothing); v === nothing ? NOTFOUND : v)
 
 input_type(fld::Field) = fld.widget isa Widget && haskey(fld.widget.attrs, "type") ? fld.widget.attrs["type"] :    # (TextInput(attrs = type => email))
@@ -1908,9 +1942,10 @@ end
 The form's errors for an API or htmx response, as Django's `form.errors.get_json_data()` and
 `as_json()`: `{"field": [{"message": "...", "code": "required"}], "__all__": [...]}`.
 """
-errors_json_data(form::Form) = (is_valid(form);
-    Dict{String,Vector{Dict{String,String}}}(string(k) => [Dict("message" => m, "code" => get(form.error_codes, (k, m), "")) for m in v] for (k, v) in form.errors))
-errors_as_json(form::Form) = JSON.json(errors_json_data(form))
+errors_json_data(form::Form; escape_html::Bool = false) = (is_valid(form);
+    Dict{String,Vector{Dict{String,String}}}(string(k) => [Dict("message" => escape_html ? Juango.escape_html(m) : m, "code" => get(form.error_codes, (k, m), ""))
+                                                          for m in v] for (k, v) in form.errors))
+errors_as_json(form::Form; escape_html::Bool = false) = JSON.json(errors_json_data(form; escape_html = escape_html))
 
 """
     legend_tag(bf)
@@ -2094,7 +2129,7 @@ function tattr(f::Form, ::Val{S}) where {S}
     S === :as_ul && return as_ul(f)
     S === :as_table && return as_table(f)
     S === :errors && return ErrorDict(f)
-    S === :non_field_errors && return ErrorList(non_field_errors(ensure_validated(f)); error_class = "nonfield")
+    S === :non_field_errors && return form_error_list(ensure_validated(f), :__all__; error_class = "nonfield")
     S === :is_bound && return f.data !== nothing
     S === :is_multipart && return is_multipart(f)
     S === :cleaned_data && return f.cleaned_data
@@ -2116,7 +2151,7 @@ function tattr(bf::BoundField, ::Val{S}) where {S}
     S === :errors_html && return SafeString(field_errors_html(bf))
     S === :help_html && return SafeString(help_html(bf, "div"))
     S === :errors && return (id = html_id(bf.form, bf.field);
-                             ErrorList(get(ensure_validated(bf.form).errors, bf.field.name, String[]); id = isempty(id) ? nothing : id * "_error"))
+                             form_error_list(ensure_validated(bf.form), bf.field.name; id = isempty(id) ? nothing : id * "_error"))
     S === :name && return string(bf.field.name)        # the field's own name (Django's); html_name is the prefixed one
     S === :id_for_label && return label_id(bf)
     S === :value && return display_value(bf)

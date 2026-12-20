@@ -337,3 +337,20 @@ end
     @test Juango.clean_value(DateTimeField(), "2011-10-02 10:10") == DateTime(2011, 10, 2, 10, 10)
     @test Juango.clean_value(TimeField(), "10:10:05") == Time(10, 10, 5)
 end
+
+# (#580) full_clean's ValidationError keeps each message's code and params, as Django's
+@testset "django validation: full_clean keeps the codes (#580)" begin
+    a = create(Author; name = "dva580")
+    try
+        e = try full_clean(Author(; name = "dva580", email = "nope")); nothing catch x; x end
+        @test e isa ValidationError && sort(collect(keys(e.error_dict))) == [:email, :name]
+        @test e.error_dict[:name][1].code == "unique" && e.error_dict[:email][1].code == "invalid"
+        @test e.message_dict[:name] == ["Author with this Name already exists."]
+        e = try full_clean(Author(; name = "x"^101)); nothing catch x; x end
+        @test e.error_dict[:name][1].code == "max_length" && e.error_dict[:name][1].params["limit_value"] == 100
+        @test Juango.message_code(model_errors(Author(; name = ""))[:name][1]) == "blank"
+        @test JSON.json(model_errors(Author(; name = ""))) == "{\"name\":[\"This field cannot be blank.\"]}"
+    finally
+        delete!(a)
+    end
+end

@@ -115,6 +115,10 @@ blocks_by_name(post.body, "heading"); first_block_by_name(post.body, "paragraph"
 clean(stream_block(BlogPost, :body), post.body)    # a BlockValidationError: error_json(e) for the editor
 ```
 
+A field block's `ValidationError` keeps the field's code, as Wagtail's: `e.code == "required"`, `"invalid_choice"`,
+`"max_length"`... (`e.error_list` for each message's), in a `BlockValidationError`'s `block_errors` and a typed table's
+`cell_errors` too.
+
 These are the blocks:
 
 - **Field blocks:** `CharBlock`, `TextBlock`, `BlockQuoteBlock`, `EmailBlock`, `URLBlock`, `IntegerBlock`,

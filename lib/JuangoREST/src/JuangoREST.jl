@@ -31,7 +31,7 @@ export API, route!, add_router!, api_urls, ModelSchema, openapi_schema, paginate
        AuthenticationFailed, authenticate_request, authenticate_header, request_auth, api_setting, exception_handler,
        ParseError, NotAuthenticated, NotFound, MethodNotAllowed, NotAcceptable, UnsupportedMediaType, Throttled, server_error,
        bad_request, BaseParser, JSONParser, FormParser, MultiPartParser, parser_media_type, parse_request, RemoteUserAuthentication,
-       DjangoObjectPermissions, Serializer, serializers, CurrentUserDefault, CreateOnlyDefault
+       DjangoObjectPermissions, Serializer, serializers, CurrentUserDefault, CreateOnlyDefault, get_codes, get_full_details
 
 include("typedapi.jl")
 include("restframework.jl")

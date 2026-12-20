@@ -306,10 +306,12 @@ tb_row_values(t) = [[bb.value for bb in row] for row in typed_table_rows(t)]
         @test clean_deferred(b, bt) isa TypedTable
         err = try clean_deferred(b, JuangoCMS.value_from_datadict(b, merge(blank, Dict("table-cell-0-0" => "id")), nothing, "table")); nothing catch x; x end
         @test err isa TypedTableBlockValidationError
-        @test startswith(only(JuangoCMS.error_messages(err.cell_errors[2][1])), "Select a valid choice.")   # (Wagtail: code "invalid_choice")
+        @test startswith(only(JuangoCMS.error_messages(err.cell_errors[2][1])), "Select a valid choice.")
+        @test err.cell_errors[2][1].code == "invalid_choice"                                         # (#580)
         err = try clean(b, bt); nothing catch x; x end
         @test err isa TypedTableBlockValidationError
-        @test only(JuangoCMS.error_messages(err.cell_errors[2][1])) == "This field is required."   # (Wagtail: code "required")
+        @test only(JuangoCMS.error_messages(err.cell_errors[2][1])) == "This field is required."
+        @test err.cell_errors[2][1].code == "required"                                               # (#580)
 
         html = tb_str(render(b, t))                                                                  # test_render
         @test occursin("<caption>Countries and their food</caption>", html)

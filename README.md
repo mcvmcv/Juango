@@ -1619,6 +1619,7 @@ Widgets and fields:
 Forms also have:
 - `errors_json_data(form)` and `errors_as_json(form)`, for API and htmx responses, each message with its code;
 - `has_error(form, :email, "invalid")` and `error_codes(form, :email)`: errors keep Django's codes (`"required"`, `"invalid"`, `"max_length"`, a validator's, or a clean's `ValidationError(msg; code = "password_mismatch")`), so a view can tell one error from another whatever the language;
+- `errors_as_data(form)[:email][1].code`: the errors as ValidationErrors of one message each (Django's `form.errors.as_data()`); `ErrorDict(form)` and an `ErrorList` take `errors_as_data`, `errors_json_data` and `errors_as_json` (`escape_html = true` escapes the messages) too, and `{{ form.errors.as_json }}`, `.get_json_data` and `.as_data` in templates; `push!(list, msg_or_error)` adds to an `ErrorList`;
 - `Form(...; field_order = [...])` and `order_fields!`;
 - `use_required_attribute = false`. Formset forms never have the `required` attribute, as in Django.
 
@@ -1649,6 +1650,12 @@ code = CharField(max_length = 8, validators = [RegexValidator(r"^[A-Z]+$"; code 
 The codes: `required`, `invalid`, `max_length`, `min_length`, `min_value`, `max_value`,
 `step_size`, `invalid_choice`, `unique`, `max_digits`, `max_decimal_places`, `max_whole_digits`,
 and for files `empty`, `invalid_image` and `contradiction`.
+
+A `ValidationError` keeps each message's template, code and params, as Django's: `Juango.clean(field, value)`
+throws one whose `e.code` is the field's code (`"required"`, `"max_length"`...) when it has one message,
+`e.message` and `e.params` are that message's, `e.error_list` has every message as an error of its own (with its
+code), `e.error_dict` the same by field (`nothing` for an error that is only a list), and `e.message_dict` the texts
+by field.
 
 ### Formsets
 

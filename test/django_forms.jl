@@ -1010,6 +1010,25 @@ end
     g = Form([:n => IntegerField(), :e => EmailField()]; data = Dict("n" => "x", "e" => "nope"), clean = f -> add_error!(f, :n, "plain"))
     @test error_codes(g, :n) == ["invalid", ""]
     @test error_codes(g, :e) == ["invalid"] && has_error(g, :e, "invalid")
+    # test_error_dict, test_error_dict_as_json_escape_html (#580): form.errors.get_json_data(), as_json(), as_data()
+    my = Form([:foo => CharField(), :bar => CharField()]; data = Dict{String,Any}(),
+              clean = f -> throw(Juango.ValidationError("<p>Non-field error.</p>"; code = "secret", params = Dict("a" => 1, "b" => 2))))
+    @test !is_valid(my)
+    control = Dict("foo" => [Dict("code" => "required", "message" => "This field is required.")],
+                   "bar" => [Dict("code" => "required", "message" => "This field is required.")],
+                   "__all__" => [Dict("code" => "secret", "message" => "<p>Non-field error.</p>")])
+    @test errors_json_data(ErrorDict(my)) == control == errors_json_data(my)
+    @test JSON.parse(errors_as_json(ErrorDict(my))) == control
+    @test errors_json_data(ErrorDict(my); escape_html = true)["__all__"][1]["message"] == "&lt;p&gt;Non-field error.&lt;/p&gt;"
+    @test JSON.parse(errors_as_json(my; escape_html = true))["__all__"][1]["message"] == "&lt;p&gt;Non-field error.&lt;/p&gt;"
+    d = errors_as_data(my)
+    @test d[:foo][1] isa Juango.ValidationError && d[:foo][1].code == "required" && d[:__all__][1].code == "secret"
+    @test Juango.render(Juango.Template("{{ form.errors.as_json }}"), Dict("form" => my)) isa AbstractString
+    @test Juango.render(Juango.Template("{% for e in form.errors.as_data.foo %}{{ e.code }}{% endfor %}"), Dict("form" => my)) == "required"
+    # (wagtail.users' test: a password validator's code in form.errors.as_data())
+    pw = Form([:password2 => CharField(validators = [v -> throw(Juango.ValidationError("Too similar."; code = "password_too_similar"))])];
+              data = Dict("password2" => "x"))
+    @test errors_as_data(pw)[:password2][1].code == "password_too_similar"
 
     # a hidden field's error, and the form's, with only hidden fields
     f = Form([:hidden_input => CharField(max_length = nothing, widget = :hidden)]; data = Dict{String,Any}(), clean = f -> add_error!(f, nothing, "Form error"))
@@ -1504,6 +1523,18 @@ end
     @test e == ["Foo", "Foobar"] && "Foo" in e
     @test Juango.errors_text(e) == "* Foo\n* Foobar" && as_ul(e).s == "<ul class=\"errorlist\"><li>Foo</li><li>Foobar</li></ul>"
     @test as_ul(ErrorList(["Foo"]; error_class = "foobar-error-class")).s == "<ul class=\"errorlist foobar-error-class\"><li>Foo</li></ul>"
+    # test_error_list (#580): an ErrorList keeps each error's code
+    e = ErrorList()
+    push!(e, "Foo")
+    push!(e, Juango.ValidationError("Foo%(bar)s"; code = "foobar", params = Dict("bar" => "bar")))
+    @test e isa AbstractVector && "Foo" in e && "Foo" in Juango.ValidationError(collect(e)).messages
+    @test Juango.errors_text(e) == "* Foo\n* Foobar" && as_ul(e).s == "<ul class=\"errorlist\"><li>Foo</li><li>Foobar</li></ul>"
+    @test errors_json_data(e) == [Dict("message" => "Foo", "code" => ""), Dict("message" => "Foobar", "code" => "foobar")]
+    @test errors_as_json(e) == JSON.json(errors_json_data(e))
+    @test [(x.message, x.params) for x in errors_as_data(e)] == [("Foo", nothing), ("Foo%(bar)s", Dict("bar" => "bar"))]
+    e = ErrorList(; error_class = "foobar-error-class")
+    push!(e, "Foo"); push!(e, Juango.ValidationError("Foo%(bar)s"; code = "foobar", params = Dict("bar" => "bar")))
+    @test as_ul(e).s == "<ul class=\"errorlist foobar-error-class\"><li>Foo</li><li>Foobar</li></ul>"
 end
 
 # ---- Django's forms_tests/tests/test_formsets.py. Juango differences: cleaned_data(fs) is the counted forms' data
@@ -1997,6 +2028,7 @@ Base.print(io::IO, ::DfuVeryBadError) = print(io, "A very bad error.")
     # copies
     e = ErrorList([ValidationError("message %(i)s"; params = Dict("i" => 1)), ValidationError("message %(i)s"; params = Dict("i" => 2))])
     @test e == copy(e) == ["message 1", "message 2"]
+    @test errors_as_data(e) == errors_as_data(copy(e))
     e = ErrorList(; error_class = "woopsies")
     @test copy(e) == e
     e = ErrorDict()

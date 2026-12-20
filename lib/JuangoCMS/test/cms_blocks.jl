@@ -122,6 +122,11 @@ end
         @test_throws ValidationError clean(b, "whisky")
         @test_throws ValidationError clean(b, "")
         @test_throws ValidationError clean(b, nothing)
+        # (#580) the errors keep the field's codes, as Wagtail's (Django's ValidationError.code)
+        cerr(b, v) = try; clean(b, v); nothing; catch x; x; end
+        @test cerr(b, "whisky").code == "invalid_choice" && cerr(b, "").code == "required"
+        @test cerr(CharBlock(max_length = 3), "abcdef").code == "max_length" && cerr(CharBlock(max_length = 3), "abcdef").params["max"] == 3
+        @test cerr(URLBlock(), "not a url").error_list[1].code == "invalid"
         b = ChoiceBlock([("tea", "Tea"), ("coffee", "Coffee")]; required = false)
         @test clean(b, "coffee") == "coffee" && clean(b, "") == "" && clean(b, nothing) == ""     # test_validate_non_required_choice_block
         @test_throws ValidationError clean(b, "whisky")
@@ -225,6 +230,7 @@ const SECTION_BLOCK = StructBlock([:title => CharBlock(), :body => RichTextBlock
         e = try; clean(b, bad); nothing; catch x; x; end
         @test e isa BlockValidationError && collect(keys(e.block_errors)) == ["link"]
         @test error_json(e) == Dict("blockErrors" => Dict("link" => Dict("messages" => ["Enter a valid URL."])))
+        @test e.block_errors["link"].code == "invalid"                                        # (#580)
         # test_bound_blocks_are_available_on_template, test_render_structvalue
         sv = to_python(SECTION_BLOCK, Dict("title" => "Hello", "body" => "<i>italic</i> world"))
         @test rstr(render(SECTION_BLOCK, sv)) == "<h1>Hello</h1><i>italic</i> world"
@@ -287,6 +293,7 @@ end
         e = try; clean(cb, to_python(cb, ["foo", ""])); nothing; catch x; x; end            # (an item's error, by position)
         @test e isa BlockValidationError && collect(keys(e.block_errors)) == [2]
         @test error_json(e) == Dict("blockErrors" => Dict(2 => Dict("messages" => ["This field is required."])))
+        @test e.block_errors[2].code == "required"                                            # (#580)
         # test_unpack_old_database_format, test_bulk_unpack_old_database_format
         lv = to_python(cb, ["foo", "bar"])
         @test length(lv) == 2 && lv[1] == "foo" && length(bound_blocks(lv)) == 2 && bound_blocks(lv)[1].value == "foo"

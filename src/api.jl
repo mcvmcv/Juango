@@ -81,7 +81,7 @@ export Form, @form, ModelForm, is_valid, add_widget_attrs!, add_error!, as_p, cl
        AbstractWidget, InputWidget, ChoiceWidget, TextInput, NumberInput, EmailInput, URLInput, ColorInput, SearchInput, TelInput,
        PasswordInput, HiddenInput, MultipleHiddenInput, FileInput, ClearableFileInput, DateInput, DateTimeInput, TimeInput, CheckboxInput,
        Textarea, Select, SelectMultiple, NullBooleanSelect, RadioSelect, CheckboxSelectMultiple, SplitDateTimeWidget,
-       order_fields!, non_field_errors, has_error, error_codes, hidden_fields, visible_fields, errors_json_data, errors_as_json, legend_tag, label_tag, css_classes, is_multipart, aria_describedby, ErrorList, flatatt, pretty_name,
+       order_fields!, non_field_errors, has_error, error_codes, hidden_fields, visible_fields, errors_json_data, errors_as_json, errors_as_data, legend_tag, label_tag, css_classes, is_multipart, aria_describedby, ErrorList, flatatt, pretty_name,
        modelform_factory, fields_for_model, construct_instance, model_to_dict, ErrorDict, non_form_errors, total_error_count, all_valid, set_field!, delete_field!
 # views
 export UserObjectPermission, GroupObjectPermission, ObjectPermissionBackend, ObjectPermissionChecker, assign_perm, remove_perm,

@@ -536,7 +536,7 @@ the serializer's `validate`. The errors are in `ser.errors`; `raise_exception = 
 """
 function is_valid(b::BoundSerializer; raise_exception::Bool = false)
     if getfield(b, :errs) === nothing
-        b.errs = validate_bound!(b)
+        b.errs = coded_errors(validate_bound!(b))           # (each message an ErrorDetail with its code, #580)
     end
     e = b.errs
     ok = e isa AbstractDict ? isempty(e) : all(isempty, e)
@@ -551,7 +551,9 @@ the exception handler answers with them as they are (DRF's ValidationError).
 function serializer_exception(e)
     if e isa AbstractDict && all(v -> v isa AbstractVector && all(x -> x isa AbstractString, v), values(e))
         nfk = non_field_key()
-        return ValidationError(Dict{Symbol,Vector{String}}((k == nfk ? :__all__ : Symbol(k)) => String[string(x) for x in v] for (k, v) in e))
+        # (each message keeps its code: get_codes(exception) gives them, #580)
+        return ValidationError(Dict{Symbol,Vector{Any}}((k == nfk ? :__all__ : Symbol(k)) =>
+                                                        Any[x isa ErrorDetail && x.code !== nothing ? Juango.coded(x.code, x.string) : string(x) for x in v] for (k, v) in e))
     end
     APIException(400, e; code = "invalid")
 end
@@ -567,20 +569,20 @@ function validate_bound!(b::BoundSerializer)
     if b.many
         o = getfield(b, :opts)
         nfk = non_field_key()
-        data === nothing && return Dict{String,Any}(nfk => Any["No data provided"])
+        data === nothing && return Dict{String,Any}(nfk => Any[ErrorDetail("No data provided", "null")])
         (data isa AbstractString || !(data isa Union{AbstractVector,Tuple})) &&
-            return Dict{String,Any}(nfk => Any["Expected a list of items but got type \"$(json_type_name(data))\"."])
-        isempty(data) && !get(o, :allow_empty, true) && return Dict{String,Any}(nfk => Any["This list may not be empty."])
+            return Dict{String,Any}(nfk => Any[ErrorDetail("Expected a list of items but got type \"$(json_type_name(data))\".", "not_a_list")])
+        isempty(data) && !get(o, :allow_empty, true) && return Dict{String,Any}(nfk => Any[ErrorDetail("This list may not be empty.", "empty")])
         (mx = get(o, :max_length, nothing)) !== nothing && length(data) > mx &&
-            return Dict{String,Any}(nfk => Any["Ensure this field has no more than $mx elements."])
+            return Dict{String,Any}(nfk => Any[ErrorDetail("Ensure this field has no more than $mx elements.", "max_length")])
         (mn = get(o, :min_length, nothing)) !== nothing && length(data) < mn &&
-            return Dict{String,Any}(nfk => Any["Ensure this field has at least $mn elements."])
+            return Dict{String,Any}(nfk => Any[ErrorDetail("Ensure this field has at least $mn elements.", "min_length")])
         b.items = BoundSerializer[s(nothing; data = d, partial = b.partial, context = b.context) for d in data]
         return Any[(is_valid(i); i.errs) for i in b.items]
     end
     s isa Serializer && return validate_plain!(b, s)
-    data === nothing && return Dict{String,Any}(non_field_key() => Any["No data provided"])
-    data isa AbstractDict || return Dict{String,Any}(non_field_key() => Any["Invalid data. Expected a dictionary, but got $(json_type_name(data))."])
+    data === nothing && return Dict{String,Any}(non_field_key() => Any[ErrorDetail("No data provided", "null")])
+    data isa AbstractDict || return Dict{String,Any}(non_field_key() => Any[ErrorDetail("Invalid data. Expected a dictionary, but got $(json_type_name(data)).", "invalid")])
     T = s.model
     errs = Dict{String,Any}()
     val = Dict{Symbol,Any}()
@@ -693,7 +695,7 @@ function model_field_value!(b::BoundSerializer, s::ModelSerializer, n::Symbol, d
             return
         end
         bf === nothing && !ser_required(f) && return
-        add_ser_error!(errs, n, bf !== nothing ? field_msg(bf, "required") : "This field is required.")
+        add_ser_error!(errs, n, bf !== nothing ? field_msg(bf, "required") : ErrorDetail("This field is required.", "required"))
         return
     end
     if f !== nothing && f.kind in (:file, :image)
@@ -718,7 +720,7 @@ function model_field_value!(b::BoundSerializer, s::ModelSerializer, n::Symbol, d
     elseif f !== nothing
         val[n] = run_validation(bf, x, b)
     elseif (mf = m2m_field(T, n)) !== nothing
-        x isa AbstractVector || (add_ser_error!(errs, n, "Expected a list of items but got type \"$(json_type_name(x))\"."); return)
+        x isa AbstractVector || (add_ser_error!(errs, n, ErrorDetail("Expected a list of items but got type \"$(json_type_name(x))\".", "not_a_list")); return)
         objs = Any[]
         R = related_model(mf)
         qs = related_queryset(s, n, R, b.context)
@@ -729,7 +731,7 @@ function model_field_value!(b::BoundSerializer, s::ModelSerializer, n::Symbol, d
         haskey(errs, key) || (val[n] = objs)
     else                                                         # writable nested children
         _, M, fk = reverse_rel(T, n)
-        x isa AbstractVector || (add_ser_error!(errs, n, "Expected a list of items but got type \"$(json_type_name(x))\"."); return)
+        x isa AbstractVector || (add_ser_error!(errs, n, ErrorDetail("Expected a list of items but got type \"$(json_type_name(x))\".", "not_a_list")); return)
         sub = s.nested[n]
         existing = creating ? Dict{Any,Any}() : Dict{Any,Any}(string(c.pk) => c for c in fetch(getproperty(b.instance, n)))
         rows = BoundSerializer[]
@@ -737,7 +739,7 @@ function model_field_value!(b::BoundSerializer, s::ModelSerializer, n::Symbol, d
         for item in x
             inst = item isa AbstractDict && haskey(item, "id") && item["id"] !== nothing ? get(existing, string(item["id"]), nothing) : nothing
             if item isa AbstractDict && haskey(item, "id") && item["id"] !== nothing && inst === nothing
-                push!(rows, sub(nothing; data = item)); push!(rowerrs, Dict{String,Any}("id" => Any["Invalid pk \"$(item["id"])\" - object does not exist."]))
+                push!(rows, sub(nothing; data = item)); push!(rowerrs, Dict{String,Any}("id" => Any[ErrorDetail("Invalid pk \"$(item["id"])\" - object does not exist.", "does_not_exist")]))
                 continue
             end
             r = sub(inst; data = item, partial = b.partial && inst !== nothing, context = b.context)
@@ -1027,6 +1029,15 @@ function Throttled(wait = nothing; detail = nothing, code = "throttled", headers
 end
 
 const DRF_PERMISSION_DENIED = "You do not have permission to perform this action."
+
+# (the codes of the exception is_valid(...; raise_exception = true) throws, or an API exception's, as DRF's exc.get_codes())
+serializer_errors_of(e::ValidationError) = coded_errors(Dict{String,Any}((k === :__all__ ? non_field_key() : string(k)) =>
+    Any[ErrorDetail(Juango.error_text(d), something(d.code, "invalid")) for d in v] for (k, v) in e.details))
+api_errors_of(e::APIException) = e.detail isa Union{AbstractDict,AbstractVector} ? coded_errors(e.detail, e.code) : ErrorDetail(string(e.detail), e.code)
+get_codes(e::ValidationError) = get_codes(serializer_errors_of(e))
+get_codes(e::APIException) = get_codes(api_errors_of(e))
+get_full_details(e::ValidationError) = get_full_details(serializer_errors_of(e))
+get_full_details(e::APIException) = get_full_details(api_errors_of(e))
 
 """
     exception_handler(exc, context) -> response or nothing

@@ -577,3 +577,80 @@ end
         @test md["tag"]["type"] == "choice" && md["tag"]["choices"] == [Dict("value" => "a", "display_name" => "A")] && md["title"]["label"] == "Heading"
     end
 end
+
+# DRF's tests/test_exceptions.py (ErrorDetailTests, get_full_details with throttling) and tests/test_validation_error.py:
+# each message of serializer.errors is an ErrorDetail with its code (#580)
+drf580_full_handler(exc, context) = JsonResponse(get_full_details(exc); status = 400)
+drf580_codes_handler(exc, context) = JsonResponse(get_codes(exc); status = 400)
+@testset "DRF ErrorDetail and error codes (#580, test_exceptions and test_validation_error)" begin
+    ED = JuangoREST.ErrorDetail
+    # ErrorDetailTests
+    @test ED("msg") == ED("msg") && ED("msg", "code") == ED("msg"; code = "code")
+    @test ED("msg") == "msg" && ED("msg", "code") == "msg" && "msg" == ED("msg", "code")
+    @test ED("msg1") != ED("msg2") && ED("msg") != ED("msg"; code = "invalid")
+    @test ED("msg1") != "msg2" && ED("msg1", "code") != "msg2"
+    @test repr(ED("msg1")) == "ErrorDetail(string=\"msg1\", code=None)" && repr(ED("msg1", "code")) == "ErrorDetail(string=\"msg1\", code=\"code\")"
+    @test string(ED("msg1")) == "msg1" && string(ED("msg1", "code")) == "msg1"
+    @test hash(ED("msg")) == hash("msg") && hash(ED("msg", "code")) == hash("msg")
+    @test JSON.json(Dict("a" => [ED("msg", "code")])) == "{\"a\":[\"msg\"]}"
+    # test_get_full_details_with_throttling
+    @test get_full_details(Throttled()) == Dict("message" => "Request was throttled.", "code" => "throttled")
+    @test get_full_details(Throttled(2)) == Dict("message" => "Request was throttled. Expected available in 2 seconds.", "code" => "throttled")
+    @test get_full_details(Throttled(2; detail = "Slow down!")) == Dict("message" => "Slow down! Expected available in 2 seconds.", "code" => "throttled")
+    @test get_codes(NotFound()) == "not_found"
+    # serializer.errors: each message with its code
+    S = Serializer(char = serializers.CharField(), integer = serializers.IntegerField())
+    ser = S(data = Dict{String,Any}())
+    @test !is_valid(ser) && ser.errors == Dict("char" => ["This field is required."], "integer" => ["This field is required."])
+    @test ser.errors["char"][1] isa ED && ser.errors["char"][1].code == "required"
+    @test get_codes(ser.errors) == Dict("char" => ["required"], "integer" => ["required"])
+    ser = S(data = Dict("char" => "", "integer" => "x"))
+    @test !is_valid(ser) && get_codes(ser.errors) == Dict("char" => ["blank"], "integer" => ["invalid"])
+    @test get_full_details(ser.errors)["integer"] == [Dict("message" => "A valid integer is required.", "code" => "invalid")]
+    ser = S(data = nothing)
+    @test !is_valid(ser) && get_codes(ser.errors) == Dict("non_field_errors" => ["null"])
+    # a hook's own messages: "invalid" without a code, a Juango ValidationError's code with one
+    V = Serializer(n = serializers.IntegerField(), validate_n = v -> (v > 5 && throw(ValidationError("Too big."; code = "too_big")); v < 0 && throw(ValidationError("Negative.")); v),
+                   validate = attrs -> throw(InvalidValue(Any["Nope."])))
+    ser = V(data = Dict("n" => 9)); is_valid(ser)
+    @test get_full_details(ser.errors) == Dict("n" => [Dict("message" => "Too big.", "code" => "too_big")])
+    ser = V(data = Dict("n" => -1)); is_valid(ser)
+    @test get_codes(ser.errors) == Dict("n" => ["invalid"])
+    ser = V(data = Dict("n" => 1)); is_valid(ser)
+    @test get_codes(ser.errors) == Dict("non_field_errors" => ["invalid"])
+    # the field's error_messages and validators keep the field's codes
+    L = Serializer(name = serializers.CharField(max_length = 3, error_messages = Dict("max_length" => "Short names only.")))
+    ser = L(data = Dict("name" => "abcdef")); is_valid(ser)
+    @test ser.errors["name"] == [ED("Short names only.", "max_length")]
+    # many = true and nested
+    ser = S(data = [Dict("char" => "a"), Dict("integer" => 1)]; many = true); is_valid(ser)
+    @test get_codes(ser.errors) == [Dict("integer" => ["required"]), Dict("char" => ["required"])]
+    # the exception is_valid(...; raise_exception = true) throws, and the model's own validation
+    e = try is_valid(S(data = Dict{String,Any}()); raise_exception = true) catch x; x end
+    @test get_codes(e) == Dict("char" => ["required"], "integer" => ["required"])
+    @test get_full_details(e) == Dict("char" => [Dict("message" => "This field is required.", "code" => "required")],
+                                      "integer" => [Dict("message" => "This field is required.", "code" => "required")])
+    port_block() do
+        MV = ModelSerializer(DrfMaxValue; fields = :__all__)
+        ser = MV(data = Dict("number_value" => 101)); is_valid(ser)
+        @test get_codes(ser.errors) == Dict("number_value" => ["max_value"])
+    end
+    # TestValidationErrorWithFullDetails / TestValidationErrorWithCodes: an EXCEPTION_HANDLER of get_full_details/get_codes
+    api = API(title = "Codes")
+    get(api, "/error") do req
+        is_valid(S(data = Dict{String,Any}()); raise_exception = true)
+        Dict("ok" => true)
+    end
+    override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
+        c = Client()
+        override_settings(REST_FRAMEWORK = Dict("EXCEPTION_HANDLER" => drf580_full_handler)) do
+            r = get(c, "/api/error")
+            @test r.status == 400 && JSON.parse(text(r)) == Dict("char" => [Dict("message" => "This field is required.", "code" => "required")],
+                                                                 "integer" => [Dict("message" => "This field is required.", "code" => "required")])
+        end
+        override_settings(REST_FRAMEWORK = Dict("EXCEPTION_HANDLER" => drf580_codes_handler)) do
+            r = get(c, "/api/error")
+            @test r.status == 400 && JSON.parse(text(r)) == Dict("char" => ["required"], "integer" => ["required"])
+        end
+    end
+end

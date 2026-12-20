@@ -793,6 +793,8 @@ function ValidationError(errors::Dict{Symbol,Vector{String}}, code = nothing)
 end
 "A ValidationError made of details: field => ErrorDetails."
 function error_from_details(details::Dict{Symbol,Vector{Any}}; code = nothing)
+    # (one message: the error has its code, as Django's ValidationError(message, code))
+    code === nothing && sum(length, values(details); init = 0) == 1 && (code = only(d for v in values(details) for d in v).code)
     ValidationError(Dict{Symbol,Vector{String}}(k => String[error_text(d) for d in v] for (k, v) in details), code, details)
 end
 function ValidationError(msg::AbstractString; code = nothing, params = nothing)
@@ -808,16 +810,36 @@ function validation_details(e::ValidationError)
                              for (k, v) in es)
 end
 # (a dict in the list adds its messages, as Django's)
-item_details(m) = m isa ValidationError ? error_details(m) : m isa AbstractDict ? error_details(ValidationError(m)) : Any[ErrorDetail(string(m), nothing, nothing)]
+# (a coded message, as a field's error_messages and validators give them, keeps its code and params: #580)
+item_details(m) = m isa ValidationError ? error_details(m) : m isa AbstractDict ? error_details(ValidationError(m)) :
+    m isa CodedMessage ? Any[m.params === nothing ? ErrorDetail(m.text, m.code, nothing) : ErrorDetail(m.template, m.code, m.params)] :
+    Any[ErrorDetail(string(m), nothing, nothing)]
 ValidationError(msgs::AbstractVector) = error_from_details(Dict{Symbol,Vector{Any}}(:__all__ => Any[d for m in msgs for d in item_details(m)]))
 # (a field's messages: a string, a ValidationError, or a list of them, as Django's)
 field_details(v) = v isa AbstractString || v isa ValidationError ? item_details(v) : Any[d for x in v for d in item_details(x)]
+# (an error of an error: the same messages, as Django's ValidationError(error))
+ValidationError(e::ValidationError) = error_from_details(validation_details(e); code = getfield(e, :code))
 ValidationError(d::AbstractDict) = error_from_details(Dict{Symbol,Vector{Any}}(Symbol(k) => field_details(v) for (k, v) in d))
-# e.messages: all the messages, as Django's ValidationError.messages
+"One message of `e` as a ValidationError of its own: its template, code and params."
+detail_error(d::ErrorDetail) = ValidationError(d.message; code = d.code, params = d.params)
+"Django's `error_list`: each message as a ValidationError of its own (with its code and params), every field's together."
+validation_error_list(e::ValidationError) = ValidationError[detail_error(d) for d in error_details(e)]
+"Django's `error_dict`: field => its messages as ValidationErrors; `nothing` for an error that is only a list (`:__all__`)."
+validation_error_dict(e::ValidationError) = all(==(:__all__), keys(getfield(e, :errors))) ? nothing :
+    Dict{Symbol,Vector{ValidationError}}(k => ValidationError[detail_error(d) for d in v] for (k, v) in validation_details(e))
+"The one message's detail (Django's `message`/`params` are an error of one message's)."
+function single_detail(e::ValidationError)
+    ds = error_details(e)
+    length(ds) == 1 || throw(ArgumentError("this ValidationError has $(length(ds)) messages: use error_list or error_dict"))
+    ds[1]
+end
+# e.messages: all the messages, as Django's ValidationError.messages; error_list, error_dict, message_dict, and the one
+# message's message (its template) and params, as Django's (#580)
 Base.getproperty(e::ValidationError, s::Symbol) =
     s === :messages ? String[m for k in sort!(collect(keys(getfield(e, :errors)))) for m in getfield(e, :errors)[k]] :
-    s === :details ? validation_details(e) : getfield(e, s)
-Base.propertynames(::ValidationError) = (:errors, :code, :messages, :details)
+    s === :details ? validation_details(e) : s === :error_list ? validation_error_list(e) : s === :error_dict ? validation_error_dict(e) :
+    s === :message_dict ? getfield(e, :errors) : s === :message ? single_detail(e).message : s === :params ? single_detail(e).params : getfield(e, s)
+Base.propertynames(::ValidationError) = (:errors, :code, :messages, :details, :error_list, :error_dict, :message_dict, :message, :params)
 # (equal when each field's messages are, with their templates, codes and params, in any order, as Django's)
 params_key(p) = p === nothing ? "" : p isa AbstractDict ? repr(sort!([string(k) => v for (k, v) in p]; by = first)) : repr(p)
 validation_key(e::ValidationError) =
@@ -919,10 +941,10 @@ clean(@nospecialize(obj::Model)) = nothing
 Base.@nospecializeinfer function model_clean_errors(@nospecialize(obj::Model))
     try
         clean(obj)
-        Dict{Symbol,Vector{String}}()
+        Dict{Symbol,Vector{AbstractString}}()
     catch e
         e isa ValidationError || rethrow()
-        e.errors
+        coded_messages(e)          # (each message with its code, #580)
     end
 end
 
@@ -941,10 +963,11 @@ Base.@nospecializeinfer function full_clean(@nospecialize(obj::Model); exclude =
 end
 
 """
-    model_errors(obj; exclude = Symbol[], validate_unique = true, validate_constraints = true) -> Dict{Symbol,Vector{String}}
+    model_errors(obj; exclude = Symbol[], validate_unique = true, validate_constraints = true) -> Dict{Symbol,Vector{AbstractString}}
 
 The errors `full_clean` would raise, as a dict of field => messages (`:__all__` for the model's own), without
-raising. An empty dict means the object is valid.
+raising. An empty dict means the object is valid. Each message keeps its code (`Juango.message_code(m)`: "required",
+"max_length", "unique"...), and so does `full_clean`'s ValidationError (`e.error_dict[:name][1].code`).
 """
 Base.@nospecializeinfer function model_errors(@nospecialize(obj::Model); exclude = Symbol[], validate_unique::Bool = true, validate_constraints::Bool = true)
     T = typeof(obj)
@@ -952,21 +975,21 @@ Base.@nospecializeinfer function model_errors(@nospecialize(obj::Model); exclude
     merge_errors!(errors, model_clean_errors(obj))
     # uniqueness and constraints only for fields that are clean and not excluded
     skip = union(Symbol.(exclude), keys(errors))
-    merge_errors!(errors, validate_unique ? Juango.validate_unique(obj; exclude = skip) : Dict{Symbol,Vector{String}}())
-    merge_errors!(errors, validate_constraints ? Juango.validate_constraints(obj; exclude = skip) : Dict{Symbol,Vector{String}}())
+    merge_errors!(errors, validate_unique ? Juango.validate_unique(obj; exclude = skip) : Dict{Symbol,Vector{AbstractString}}())
+    merge_errors!(errors, validate_constraints ? Juango.validate_constraints(obj; exclude = skip) : Dict{Symbol,Vector{AbstractString}}())
     errors
 end
-merge_errors!(a, b) = (foreach(((k, v),) -> append!(get!(a, k, String[]), v), b); a)
+merge_errors!(a, b) = (foreach(((k, v),) -> append!(get!(a, k, AbstractString[]), v), b); a)
 
 """
-    clean_fields(obj; exclude = Symbol[]) -> Dict{Symbol,Vector{String}}
+    clean_fields(obj; exclude = Symbol[]) -> Dict{Symbol,Vector{AbstractString}}
 
 Check each editable field's value on its own: required, length, format, choices, ranges and the
 field's validators (the first step of `full_clean`).
 """
 Base.@nospecializeinfer function clean_fields(@nospecialize(obj::Model); exclude = Symbol[])
     T = typeof(obj)
-    errors = Dict{Symbol,Vector{String}}()
+    errors = Dict{Symbol,Vector{AbstractString}}()     # (each message keeps its code: full_clean's ValidationError has them, #580)
     for f in all_fields(T)
         # (a BinaryField isn't editable by default but is checked, as Django checks every field)
         (f.name in exclude || (!f.editable && f.kind !== :binary)) && continue
@@ -1020,7 +1043,7 @@ function fk_invalid(f::Field, v)
 end
 
 """
-    validate_unique(obj; exclude = Symbol[]) -> Dict{Symbol,Vector{String}}
+    validate_unique(obj; exclude = Symbol[]) -> Dict{Symbol,Vector{AbstractString}}
 
 Check `unique` fields, `unique_together` and `unique_for_date` / `_month` / `_year` against the
 other rows (Django's `Model.validate_unique`). Errors of whole-row checks are under `:__all__`.
@@ -1033,7 +1056,7 @@ use (a ModelForm's), and `unique_together_message` replaces the `unique_together
 Base.@nospecializeinfer function validate_unique(@nospecialize(obj::Model); exclude = Symbol[], message_fields = nothing,
                                                  unique_together_message = nothing)
     T = typeof(obj)
-    errors = Dict{Symbol,Vector{String}}()
+    errors = Dict{Symbol,Vector{AbstractString}}()      # (coded messages: "unique", "unique_together"..., #580)
     # the row itself is left out when the object is saved and its key complete (Django: not adding, pk set)
     self_ = (getfield(obj, :_data)::Dict{Symbol,Any})[:id] === nothing ? nothing : set_pk(obj)
     others(q) = self_ === nothing ? q : filter(q, !Q(pk = self_))
@@ -1047,7 +1070,7 @@ Base.@nospecializeinfer function validate_unique(@nospecialize(obj::Model); excl
         vname = uppercasefirst(string(modelmeta(something(f.model, T)).verbose_name))     # (the model with the field: a parent's)
         # (a natural primary key is unique too)
         if (f.unique || f.primary_key) && exists(others(filter(base_objects(f.model), Q(attname(f) => v))))
-            push!(get!(errors, f.name, String[]), field_message(msgf(f), "unique", gettext("%(model_name)s with this %(field_label)s already exists."),
+            push!(get!(errors, f.name, AbstractString[]), field_message(msgf(f), "unique", gettext("%(model_name)s with this %(field_label)s already exists."),
                 Dict("model_name" => vname, "field_label" => uppercasefirst(label(f)), "model" => vname, "field" => uppercasefirst(label(f)))))
         end
         if f.unique_for !== nothing
@@ -1061,7 +1084,7 @@ Base.@nospecializeinfer function validate_unique(@nospecialize(obj::Model); excl
             kind in (:date, :month) && push!(parts, Symbol(dname, "__month") => Dates.month(d))
             kind === :date && push!(parts, Symbol(dname, "__day") => Dates.day(d))
             if exists(others(filter(base_objects(f.model), Q(attname(f) => v), Q(:AND, parts, false))))
-                push!(get!(errors, f.name, String[]), field_message(msgf(f), "unique_for_date", gettext("%(field_label)s must be unique for %(date_field_label)s %(lookup_type)s."),
+                push!(get!(errors, f.name, AbstractString[]), field_message(msgf(f), "unique_for_date", gettext("%(field_label)s must be unique for %(date_field_label)s %(lookup_type)s."),
                     Dict("model_name" => vname, "field_label" => label(f), "date_field_label" => label(df), "lookup_type" => string(kind))))
             end
         end
@@ -1069,12 +1092,12 @@ Base.@nospecializeinfer function validate_unique(@nospecialize(obj::Model); excl
     # (a database default: its constant, or nothing for an expression, whose check is then skipped, as Django's)
     values = Dict{Symbol,Any}(f.name => db_default_known(f, field_data(obj, attname(f))) for f in all_fields(T) if !(f.name in exclude))
     errs = unique_together_errors(T, values, self_; message = unique_together_message)
-    isempty(errs) || append!(get!(errors, :__all__, String[]), errs)
+    isempty(errs) || append!(get!(errors, :__all__, AbstractString[]), errs)
     errors
 end
 
 """
-    validate_constraints(obj; exclude = Symbol[]) -> Dict{Symbol,Vector{String}}
+    validate_constraints(obj; exclude = Symbol[]) -> Dict{Symbol,Vector{AbstractString}}
 
 Check `Meta(constraints = ...)` (`UniqueConstraint`, `CheckConstraint`, `ExclusionConstraint`
 where it can be checked) for the object's values, under `:__all__` (Django's `Model.validate_constraints`).
@@ -1083,11 +1106,11 @@ Constraints that use an excluded field are skipped.
 Base.@nospecializeinfer function validate_constraints(@nospecialize(obj::Model); exclude = Symbol[])
     T = typeof(obj)
     values = Dict{Symbol,Any}(f.name => field_data(obj, attname(f)) for f in all_fields(T) if !(f.name in exclude))
-    errors = Dict{Symbol,Vector{String}}()
+    errors = Dict{Symbol,Vector{AbstractString}}()
     for (msg, code, c) in constraint_violations(T, values, obj.id)
         # a one-field unique constraint's error is that field's, as Django's
         key = code == "unique" && c isa UniqueConstraint && length(c.fields) == 1 ? Symbol(c.fields[1]) : :__all__
-        push!(get!(errors, key, String[]), msg)
+        push!(get!(errors, key, AbstractString[]), msg isa CodedMessage || isempty(something(code, "")) ? msg : CodedMessage(string(code), string(msg), string(msg), nothing))
     end
     errors
 end

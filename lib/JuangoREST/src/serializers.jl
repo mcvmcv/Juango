@@ -34,6 +34,59 @@ struct InvalidValue <: Exception
 end
 Base.showerror(io::IO, e::InvalidValue) = print(io, "InvalidValue: ", e.detail)
 
+"""
+    JuangoREST.ErrorDetail(string, code = nothing)
+
+One error message with its code (DRF's `ErrorDetail`, #580): it reads as the message (`== "message"`, the same hash),
+and two are equal when their messages and codes are. The messages in `serializer.errors` are these: a field's
+`"required"`, `"invalid"`, `"max_length"`..., a model's `"unique"`, and `"invalid"` for a message of your own without
+one. `get_codes(errors)` and `get_full_details(errors)` give the codes.
+"""
+struct ErrorDetail <: AbstractString
+    string::String
+    code::Union{Nothing,String}
+end
+ErrorDetail(s::AbstractString, c = nothing; code = c) = ErrorDetail(String(s), code === nothing ? nothing : string(code))
+Base.String(d::ErrorDetail) = d.string
+Base.string(d::ErrorDetail) = d.string
+Base.ncodeunits(d::ErrorDetail) = ncodeunits(d.string)
+Base.codeunit(::ErrorDetail) = UInt8
+Base.codeunit(d::ErrorDetail, i::Integer) = codeunit(d.string, i)
+Base.isvalid(d::ErrorDetail, i::Integer) = isvalid(d.string, i)
+Base.iterate(d::ErrorDetail, i::Integer = 1) = iterate(d.string, i)
+Base.:(==)(a::ErrorDetail, b::ErrorDetail) = a.string == b.string && a.code == b.code
+Base.hash(d::ErrorDetail, h::UInt) = hash(d.string, h)
+Base.show(io::IO, d::ErrorDetail) = print(io, "ErrorDetail(string=", repr(d.string), ", code=", d.code === nothing ? "None" : repr(d.code), ")")
+JSON.lower(d::ErrorDetail) = d.string
+
+"""
+Errors with each message an `ErrorDetail` (DRF's `_get_error_details`): a plain message gets `code`, a Juango coded
+message (a field's error_messages, a model's validation) its own, in lists and Dicts as deep as they go.
+"""
+coded_errors(x, code = "invalid") =
+    x isa ErrorDetail ? x : x isa Juango.CodedMessage ? ErrorDetail(String(x), isempty(x.code) ? code : x.code) :
+    x isa AbstractString ? ErrorDetail(String(x), code) :
+    x isa AbstractDict ? Dict{keytype(x),Any}(k => coded_errors(v, code) for (k, v) in x) :
+    x isa Union{AbstractVector,Tuple} ? Any[coded_errors(v, code) for v in x] : x
+
+"""
+    get_codes(errors) / get_codes(exception)
+
+The codes of errors as their shape (DRF's `get_codes`): `Dict("char" => ["required"], "integer" => ["required"])` for
+`serializer.errors`, or for the exception `is_valid(...; raise_exception = true)` throws, or an `APIException`'s.
+"""
+get_codes(x) = x isa ErrorDetail ? x.code : x isa AbstractString ? "invalid" :
+    x isa AbstractDict ? Dict{keytype(x),Any}(k => get_codes(v) for (k, v) in x) :
+    x isa Union{AbstractVector,Tuple} ? Any[get_codes(v) for v in x] : x
+"""
+    get_full_details(errors) / get_full_details(exception)
+
+Errors with each message as `Dict("message" => ..., "code" => ...)` (DRF's `get_full_details`).
+"""
+get_full_details(x) = x isa AbstractString ? Dict{String,Any}("message" => String(x), "code" => x isa ErrorDetail ? x.code : "invalid") :
+    x isa AbstractDict ? Dict{keytype(x),Any}(k => get_full_details(v) for (k, v) in x) :
+    x isa Union{AbstractVector,Tuple} ? Any[get_full_details(v) for v in x] : x
+
 "`default = CurrentUserDefault()`: the request's user (DRF's CurrentUserDefault), from the serializer's `request`."
 struct CurrentUserDefault end
 "`default = CreateOnlyDefault(value)`: the default when an object is created, left out when one is updated (DRF's)."
@@ -145,7 +198,7 @@ end
 format_message(m::AbstractString, params) = (s = String(m); for (k, v) in pairs(params); s = replace(s, "{$k}" => string(v)); end; s)
 "Field `f`'s message for `code` (its `error_messages` first), with `{name}`s filled in."
 field_msg(f::SerializerField, code::AbstractString; params...) =
-    format_message(get(f.error_messages, code, kind_message(f.kind === :model ? model_field_kind(f) : f.kind, code)), params)
+    ErrorDetail(format_message(get(f.error_messages, code, kind_message(f.kind === :model ? model_field_kind(f) : f.kind, code)), params), String(code))
 "Fail with field `f`'s message for `code` (DRF's `self.fail`)."
 field_fail(f::SerializerField, code::AbstractString; params...) = throw(InvalidValue(Any[field_msg(f, code; params...)]))
 
@@ -599,7 +652,7 @@ end
 function related_internal(f::SerializerField, data, b)
     if get(f.opts, :many, false)
         (data isa AbstractString || !(data isa Union{AbstractVector,Tuple})) &&
-            throw(InvalidValue(Any[format_message(get(f.error_messages, "not_a_list", FIELD_MESSAGES[:many]["not_a_list"]), (input_type = json_type_name(data),))]))
+            throw(InvalidValue(Any[ErrorDetail(format_message(get(f.error_messages, "not_a_list", FIELD_MESSAGES[:many]["not_a_list"]), (input_type = json_type_name(data),)), "not_a_list")]))
         isempty(data) && !get(f.opts, :allow_empty, true) &&
             throw(InvalidValue(Any[get(f.error_messages, "empty", FIELD_MESSAGES[:many]["empty"])]))
         return Any[related_one(f, x, b) for x in data]
@@ -943,18 +996,20 @@ end
 serializer_initial(s::Serializer) = Dict{String,Any}(string(n) => field_initial(f) for (n, f) in s.fields if !f.write_only)
 
 "A Juango `ValidationError`'s messages as one field's errors (all of them), or as a serializer's (by field)."
-validation_messages(e::ValidationError) = Any[string(m) for k in sort!(collect(keys(e.errors))) for m in e.errors[k]]
+validation_messages(e::ValidationError) =
+    Any[ErrorDetail(Juango.error_text(d), something(d.code, e.code, "invalid")) for k in sort!(collect(keys(e.details))) for d in e.details[k]]
 function serializer_error_dict(e)
     e isa InvalidValue && return e.detail isa AbstractDict ? Dict{String,Any}(string(k) => v for (k, v) in e.detail) :
                                  Dict{String,Any}(non_field_key() => e.detail isa AbstractVector ? e.detail : Any[e.detail])
-    Dict{String,Any}((k === :__all__ ? non_field_key() : string(k)) => Any[string(m) for m in v] for (k, v) in e.errors)
+    Dict{String,Any}((k === :__all__ ? non_field_key() : string(k)) => Any[ErrorDetail(Juango.error_text(d), something(d.code, e.code, "invalid")) for d in v]
+                     for (k, v) in e.details)
 end
 
 "Validate a plain serializer's data (DRF's Serializer.run_validation): each field, its validate_<field>, then the validators and `validate`."
 function validate_plain!(b::BoundSerializer, s::Serializer)
     data = b.initial
-    data === nothing && return Dict{String,Any}(non_field_key() => Any["No data provided"])
-    data isa AbstractDict || return Dict{String,Any}(non_field_key() => Any[format_message(kind_message(:nested, "invalid"), (datatype = json_type_name(data),))])
+    data === nothing && return Dict{String,Any}(non_field_key() => Any[ErrorDetail("No data provided", "null")])
+    data isa AbstractDict || return Dict{String,Any}(non_field_key() => Any[ErrorDetail(format_message(kind_message(:nested, "invalid"), (datatype = json_type_name(data),)), "invalid")])
     errs = Dict{String,Any}()
     val = Dict{Symbol,Any}()
     for (n, f) in s.fields
@@ -1005,8 +1060,8 @@ function nested_internal(f::SerializerField, data, b)
     inst = nothing
     if get(f.opts, :many, false)
         (data isa AbstractString || !(data isa Union{AbstractVector,Tuple})) &&
-            throw(InvalidValue(Dict{String,Any}(non_field_key() => Any[format_message(FIELD_MESSAGES[:many]["not_a_list"], (input_type = json_type_name(data),))])))
-        isempty(data) && !get(f.opts, :allow_empty, true) && throw(InvalidValue(Dict{String,Any}(non_field_key() => Any[FIELD_MESSAGES[:many]["empty"]])))
+            throw(InvalidValue(Dict{String,Any}(non_field_key() => Any[ErrorDetail(format_message(FIELD_MESSAGES[:many]["not_a_list"], (input_type = json_type_name(data),)), "not_a_list")])))
+        isempty(data) && !get(f.opts, :allow_empty, true) && throw(InvalidValue(Dict{String,Any}(non_field_key() => Any[ErrorDetail(FIELD_MESSAGES[:many]["empty"], "empty")])))
         kids = [s(nothing; data = x, partial = bound_partial(b), context = ctx) for x in data]
         oks = [is_valid(k) for k in kids]
         all(oks) || throw(InvalidValue(Any[k.errors for k in kids]))

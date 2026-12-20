@@ -353,6 +353,7 @@ Base.codeunit(::CodedMessage) = UInt8
 Base.codeunit(m::CodedMessage, i::Integer) = codeunit(m.text, i)
 Base.isvalid(m::CodedMessage, i::Integer) = isvalid(m.text, i)
 Base.iterate(m::CodedMessage, i::Integer = 1) = iterate(m.text, i)
+JSON.lower(m::CodedMessage) = m.text      # (in JSON, the text: model_errors' messages are these, #580)
 
 """
 A message of field `f` for error `code`: its `error_messages` entry if it has one, else `default`,
@@ -368,8 +369,12 @@ function field_message(f, code::AbstractString, default::AbstractString, params 
     em = f.error_messages
     m = em !== nothing && haskey(em, code) ? em[code] : default
     text = params === nothing ? String(m) : interpolate(m, params)
-    CodedMessage(String(code), text, text, nothing)     # (it reads as the text and keeps its code: a form's errors record it, #234)
+    # (it reads as the text and keeps its code, a form's errors record it (#234), and its template and params, which a
+    # ValidationError made of it keeps, as Django's (#580))
+    params === nothing ? CodedMessage(String(code), text, text, nothing) :
+        CodedMessage(String(code), text, String(m), Dict{String,Any}(string(k) => v for (k, v) in pairs_of_params(params)))
 end
+pairs_of_params(p) = p isa AbstractDict ? p : pairs(p)
 "An error message's code (a `coded` message's, else \"\")."
 message_code(m) = m isa CodedMessage ? m.code : ""
 
