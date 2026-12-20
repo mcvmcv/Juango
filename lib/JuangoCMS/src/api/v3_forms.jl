@@ -59,7 +59,7 @@ function sv3_api_inline_panel(@nospecialize(T), ip::InlinePanel)
     C = r.model
     cps = inline_child_panels(ip, r)
     narrowed = sv3_api_panels(C, ObjectList(cps), nothing, sv3_writable_names(C))
-    InlinePanel(ip.relation_name, narrowed.children, ip.heading, ip.label, ip.min_num, ip.max_num, ip.classname, ip.help_text, nothing)
+    with_inline_panels(ip, narrowed.children, nothing)
 end
 
 """

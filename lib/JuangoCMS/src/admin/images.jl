@@ -696,6 +696,8 @@ function image_chooser_context(req)
         "collections" => length(colls) < 2 ? nothing : Any[Dict("id" => c.id, "label" => SafeString(indented_collection_name(c; html = true)),
                                                                  "selected" => c.id == cid) for c in colls],
         "results_url" => with_chooser_params(req, admin_url("image_chooser_results")),
+        # (`?multiple`: a box for each, and a button that chooses those ticked: Wagtail's multiple choice mode)
+        "multiple" => !isempty(get(req.GET, "multiple", "")), "chosen_multiple_url" => admin_url("image_chosen_multiple"),
         "prev_url" => page_obj.has_previous ? admin_url("image_chooser_results") * images_query_with(req, "p" => page_obj.number - 1) : nothing,
         "next_page_url" => page_obj.has_next ? admin_url("image_chooser_results") * images_query_with(req, "p" => page_obj.number + 1) : nothing),
         creation_form_context(req, chooser_upload_form(req)))

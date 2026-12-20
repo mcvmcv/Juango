@@ -26,11 +26,26 @@ end
     Meta(app_label = "cmstests", table = "cmstests_browserinlineitem")
 end
 JuangoCMS.content_panels(::Type{BrowserInlinePage}) = Panel[TitleFieldPanel(:title), InlinePanel(:items; label = "item", max_num = 3)]
+# (#559: a collapsed MultiFieldPanel and a MultipleChooserPanel of images)
+@model struct BrowserPanelsPage <: Page
+    intro = CharField(max_length = 255, blank = true)
+    cost = CharField(max_length = 255, blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_browserpanelspage")
+end
+@model struct BrowserGalleryImage <: Orderable
+    page = ParentalKey(BrowserPanelsPage; related_name = :gallery, on_delete = :CASCADE)
+    image = ForeignKey(Image; on_delete = :CASCADE, related_name = "+")
+    caption = CharField(max_length = 255, blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_browsergalleryimage")
+end
+JuangoCMS.content_panels(::Type{BrowserPanelsPage}) = Panel[TitleFieldPanel(:title), MultiFieldPanel([FieldPanel(:intro)]; heading = "More", classname = "collapsed"),
+                                                           FieldPanel(:cost), MultipleChooserPanel(:gallery; chooser_field_name = :image, label = "image")]
 end # module CmsBrowserTests
 
 redirect_stdout(devnull) do
-    ms = Any[CmsBrowserTests.BrowserStreamPage, CmsBrowserTests.BrowserInlinePage]
-    Juango.sync_models!(Any[ms..., CmsBrowserTests.BrowserInlineItem]); append!(PORT_MODELS, Any[ms..., CmsBrowserTests.BrowserInlineItem])
+    ms = Any[CmsBrowserTests.BrowserStreamPage, CmsBrowserTests.BrowserInlinePage, CmsBrowserTests.BrowserPanelsPage]
+    kids = Any[CmsBrowserTests.BrowserInlineItem, CmsBrowserTests.BrowserGalleryImage]
+    Juango.sync_models!(Any[ms..., kids...]); append!(PORT_MODELS, Any[ms..., kids...])
     append!(CMS_EXTRA_TYPES, ms)
 end
 
@@ -52,7 +67,10 @@ end
         try
             add = reverse_url("cmsadmin:add"; app = "cmstests", model = "browserstreampage", parent_page_id = home.id)
             add_inline = reverse_url("cmsadmin:add"; app = "cmstests", model = "browserinlinepage", parent_page_id = home.id)
-            out = read(`node --experimental-websocket $(joinpath(@__DIR__, "browser", "editor.mjs")) http://127.0.0.1:$port $(settings.SESSION_COOKIE_NAME) $key $add $add_inline`, String)
+            add_panels = reverse_url("cmsadmin:add"; app = "cmstests", model = "browserpanelspage", parent_page_id = home.id)
+            img2 = create(Image; title = "Browser puppy",
+                          file = UploadedFile("puppy.png", JuangoCMS.Imaging.save_as_png(JuangoCMS.Imaging.Raster(4, 3, (20, 100, 50, 255))); content_type = "image/png"))
+            out = read(`node --experimental-websocket $(joinpath(@__DIR__, "browser", "editor.mjs")) http://127.0.0.1:$port $(settings.SESSION_COOKIE_NAME) $key $add $add_inline $add_panels`, String)
             r = Juango.JSON.parse(strip(split(strip(out), '\n')[end]))
             (haskey(r, "error") || get(ENV, "SHOWBROWSER", "") != "") && @info "browser test" r
             @test get(r, "loaded", false) === true && get(r, "tabs", false) === true
@@ -88,6 +106,14 @@ end
                 @test [i.caption for i in items] == ["A", "B"] && [i.sort_order for i in items] == [0, 1]
                 @test items[2].body == "<p>Bee <b>body</b></p>"
             end
+            # panels (#559): the client-side API, collapsing, the formset events and a MultipleChooserPanel
+            @test get(r, "panels_api", false) === true && get(r, "panels_error", false) === true
+            @test get(r, "panels_collapsed", false) === true && get(r, "panels_expanded", false) === true
+            @test get(r, "formset_ready", false) === true && get(r, "formset_added", false) === true && get(r, "formset_removed", false) === true
+            @test get(r, "multiple_chosen", false) === true && get(r, "panels_saved", false) === true
+            ppage = get(objects(CmsBrowserTests.BrowserPanelsPage); title = "Panels page")
+            prev = latest_revision_as_object(ppage)
+            @test prev.intro == "Intro" && sort([g.image_id for g in prev.gallery]) == sort([img.id, img2.id])
         finally
             close(server)
         end

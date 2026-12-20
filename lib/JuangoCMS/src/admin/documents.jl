@@ -426,6 +426,8 @@ function document_chooser_context(req)
         "collections" => length(colls) < 2 ? nothing : Any[Dict("id" => c.id, "label" => SafeString(indented_collection_name(c; html = true)),
                                                                  "selected" => c.id == cid) for c in colls],
         "results_url" => with_chooser_params(req, admin_url("document_chooser_results")),
+        # (`?multiple`: a box for each, and a button that chooses those ticked: Wagtail's multiple choice mode)
+        "multiple" => !isempty(get(req.GET, "multiple", "")), "chosen_multiple_url" => admin_url("document_chosen_multiple"),
         "prev_url" => page_obj.has_previous ? admin_url("document_chooser_results") * images_query_with(req, "p" => page_obj.number - 1) : nothing,
         "next_page_url" => page_obj.has_next ? admin_url("document_chooser_results") * images_query_with(req, "p" => page_obj.number + 1) : nothing),
         document_creation_context(req, upload))
@@ -470,6 +472,7 @@ struct AdminDocumentChooser <: Juango.AbstractWidget
     base::Juango.TextInput
 end
 AdminDocumentChooser() = AdminDocumentChooser(Juango.TextInput())
+widget_icon(::AdminDocumentChooser) = "doc-full-inverse"
 function Juango.render(w::AdminDocumentChooser, name::AbstractString, value = nothing; attrs = nothing, renderer = nothing)
     doc = value isa Model ? value : (i = document_id_of(value); i === nothing ? nothing : first(filter(objects(get_document_model()); id = i)))
     SafeString(chooser_html("document", name, doc, gettext("Choose a document")))

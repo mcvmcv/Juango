@@ -13,12 +13,14 @@ abstract type Panel end
 
 """
     FieldPanel(field_name; widget = nothing, heading = nothing, classname = "", help_text = nothing, read_only = false,
-               required_on_save = nothing, permission = nothing)
+               required_on_save = nothing, permission = nothing, icon = nothing, attrs = nothing)
 
 A model field in the form. `read_only` shows its value without an input. A draft may be saved with the field empty
 unless `required_on_save` (by default: the title and slug, and a field that can't be NULL and isn't text or JSON).
 `permission` ("app.codename", or "superuser") limits the field to the users who have it (`panel_for_user`: every editor
-form is made for its user's panels, the page editor's, the snippets' and the settings' alike).
+form is made for its user's panels, the page editor's, the snippets' and the settings' alike). `icon` is the icon by its
+heading (`panel_icon`: by default the field type's, as Wagtail's), `attrs` the HTML attributes of its element (`true` a
+bare attribute, `false` none, as Django's widget attrs), and a `classname` with "collapsed" starts it collapsed.
 """
 struct FieldPanel <: Panel
     field_name::Symbol
@@ -30,12 +32,21 @@ struct FieldPanel <: Panel
     required_on_save::Union{Nothing,Bool}
     permission::Union{Nothing,String}
     disable_comments::Union{Nothing,Bool}
+    icon::Union{Nothing,String}
+    attrs::Dict{String,Any}
 end
+FieldPanel(field_name, widget, heading, classname, help_text, read_only, required_on_save, permission, disable_comments) =
+    FieldPanel(field_name, widget, heading, classname, help_text, read_only, required_on_save, permission, disable_comments, nothing, Dict{String,Any}())
 FieldPanel(field_name; widget = nothing, heading = nothing, classname = "", help_text = nothing, read_only::Bool = false,
-           required_on_save = nothing, permission = nothing, disable_comments = nothing) =
+           required_on_save = nothing, permission = nothing, disable_comments = nothing, icon = nothing, attrs = nothing) =
     FieldPanel(Symbol(field_name), widget, heading === nothing ? nothing : string(heading), string(classname),
                help_text === nothing ? nothing : string(help_text), read_only, required_on_save,
-               permission === nothing ? nothing : string(permission), disable_comments === nothing ? nothing : Bool(disable_comments))
+               permission === nothing ? nothing : string(permission), disable_comments === nothing ? nothing : Bool(disable_comments),
+               panel_icon_name(icon), panel_attrs(attrs))
+"A panel's `icon` option: nothing, or the icon's name."
+panel_icon_name(icon) = icon === nothing || icon == "" ? nothing : string(icon)
+"A panel's `attrs` option as a Dict of attribute names to values."
+panel_attrs(attrs) = attrs === nothing ? Dict{String,Any}() : Dict{String,Any}(string(k) => v for (k, v) in pairs(attrs))
 "A page's title, in large type (Wagtail's TitleFieldPanel)."
 TitleFieldPanel(field_name = :title; classname = "title", kw...) = FieldPanel(field_name; classname = classname, kw...)
 
@@ -55,6 +66,8 @@ end
 """
 Panels grouped under a heading (Wagtail's MultiFieldPanel); `FieldRowPanel` puts them side by side; `ObjectList` is a
 tab's. `permission` ("app.codename", or "superuser"), as a FieldPanel's, leaves the whole group out for users without it.
+`icon` is the icon by the heading, `attrs` the HTML attributes of the group's element, and a `classname` with "collapsed"
+starts it collapsed (Wagtail's panel options).
 """
 struct PanelGroup <: Panel
     kind::Symbol                       # :multifield, :fieldrow, :objectlist, :tabbed
@@ -63,31 +76,50 @@ struct PanelGroup <: Panel
     classname::String
     help_text::Union{Nothing,String}
     permission::Union{Nothing,String}
+    icon::Union{Nothing,String}
+    attrs::Dict{String,Any}
 end
 PanelGroup(kind, children, heading, classname, help_text) = PanelGroup(kind, children, heading, classname, help_text, nothing)
-group(kind, children, heading, classname, help_text, permission = nothing) =
+PanelGroup(kind, children, heading, classname, help_text, permission) =
+    PanelGroup(kind, children, heading, classname, help_text, permission, nothing, Dict{String,Any}())
+group(kind, children, heading, classname, help_text, permission = nothing, icon = nothing, attrs = nothing) =
     PanelGroup(kind, Panel[as_panel(c) for c in children], heading === nothing ? nothing : string(heading), string(classname),
-               help_text === nothing ? nothing : string(help_text), permission === nothing ? nothing : string(permission))
-MultiFieldPanel(children; heading = nothing, classname = "", help_text = nothing, permission = nothing) = group(:multifield, children, heading, classname, help_text, permission)
-FieldRowPanel(children; heading = nothing, classname = "", help_text = nothing, permission = nothing) = group(:fieldrow, children, heading, classname, help_text, permission)
-ObjectList(children; heading = nothing, classname = "", help_text = nothing, permission = nothing) = group(:objectlist, children, heading, classname, help_text, permission)
+               help_text === nothing ? nothing : string(help_text), permission === nothing ? nothing : string(permission),
+               panel_icon_name(icon), panel_attrs(attrs))
+MultiFieldPanel(children; heading = nothing, classname = "", help_text = nothing, permission = nothing, icon = nothing, attrs = nothing) =
+    group(:multifield, children, heading, classname, help_text, permission, icon, attrs)
+FieldRowPanel(children; heading = nothing, classname = "", help_text = nothing, permission = nothing, icon = nothing, attrs = nothing) =
+    group(:fieldrow, children, heading, classname, help_text, permission, icon, attrs)
+ObjectList(children; heading = nothing, classname = "", help_text = nothing, permission = nothing, icon = nothing, attrs = nothing) =
+    group(:objectlist, children, heading, classname, help_text, permission, icon, attrs)
 "Tabs, one for each of `children` (`ObjectList`s), as Wagtail's TabbedInterface."
-TabbedInterface(children; heading = nothing, classname = "", help_text = nothing, permission = nothing) = group(:tabbed, children, heading, classname, help_text, permission)
+TabbedInterface(children; heading = nothing, classname = "", help_text = nothing, permission = nothing, icon = nothing, attrs = nothing) =
+    group(:tabbed, children, heading, classname, help_text, permission, icon, attrs)
 "The go-live and expiry dates (Wagtail's PublishingPanel)."
 PublishingPanel(; heading = "Scheduled publishing", classname = "publishing", kw...) =
     MultiFieldPanel([FieldPanel(:go_live_at), FieldPanel(:expire_at)]; heading = heading, classname = classname, kw...)
 
-"Text for the editor (Wagtail's HelpPanel): `content` is HTML."
+"""
+    HelpPanel(content = ""; heading = nothing, classname = "", template = nothing, attrs = nothing, icon = nothing)
+
+Text for the editor (Wagtail's HelpPanel): `content` is HTML. `template` renders the whole panel instead (its context:
+`self`, the panel, with `content`, `heading`, `classname` and `attrs`, which the template writes as `{{ self.attrs_html }}`).
+"""
 struct HelpPanel <: Panel
     content::String
     heading::Union{Nothing,String}
     classname::String
+    template::Union{Nothing,String}
+    attrs::Dict{String,Any}
+    icon::Union{Nothing,String}
 end
-HelpPanel(content = ""; heading = nothing, classname = "") = HelpPanel(string(content), heading === nothing ? nothing : string(heading), string(classname))
-
+HelpPanel(content, heading, classname) = HelpPanel(content, heading, classname, nothing, Dict{String,Any}(), nothing)
+HelpPanel(content = ""; heading = nothing, classname = "", template = nothing, attrs = nothing, icon = nothing) =
+    HelpPanel(string(content), heading === nothing ? nothing : string(heading), string(classname),
+              template === nothing ? nothing : string(template), panel_attrs(attrs), panel_icon_name(icon))
 """
     InlinePanel(relation_name; panels = nothing, heading = "", label = "", min_num = nothing, max_num = nothing,
-                classname = "", help_text = nothing)
+                classname = "", help_text = nothing, icon = nothing, attrs = nothing)
 
 The child objects of a child relation (a `ParentalKey`'s `related_name`) edited in the page's form, each with its own
 panels (Wagtail's InlinePanel): a formset of the children, with buttons to add, delete and (for an `Orderable` child
@@ -95,7 +127,7 @@ model) move them. `panels` are the child's panels (field names stand for `FieldP
 `model_panels`, else its editable fields but the ParentalKey. An InlinePanel among a child's panels edits that child's
 own children (nested formsets). `heading` defaults to the label, else the relation's name (\"Carousel items\");
 `label` names one child (\"Add <label>\") and defaults to the child model's `verbose_name`. `min_num` and `max_num`
-limit the number of children (a draft may be saved with fewer than `min_num`).
+limit the number of children (a draft may be saved with fewer than `min_num`). `icon` and `attrs` as a FieldPanel's.
 """
 struct InlinePanel <: Panel
     relation_name::Symbol
@@ -109,17 +141,41 @@ struct InlinePanel <: Panel
     # (bound to an editor's user, `Some(user)`, when its child panels are the child model's: they're filtered for the
     # user when they're read, by `inline_child_panels`; nothing when unbound)
     for_user::Union{Nothing,Some}
+    icon::Union{Nothing,String}
+    attrs::Dict{String,Any}
+    # (a MultipleChooserPanel's: the child's ForeignKey that the "Add" button's chooser fills; nothing for an InlinePanel)
+    chooser_field_name::Union{Nothing,Symbol}
 end
 InlinePanel(rn, panels, heading, label, min_num, max_num, classname, help_text) =
     InlinePanel(rn, panels, heading, label, min_num, max_num, classname, help_text, nothing)
+InlinePanel(rn, panels, heading, label, min_num, max_num, classname, help_text, for_user) =
+    InlinePanel(rn, panels, heading, label, min_num, max_num, classname, help_text, for_user, nothing, Dict{String,Any}(), nothing)
 function InlinePanel(relation_name; panels = nothing, heading = "", label = "", min_num = nothing, max_num = nothing,
-                     classname = "", help_text = nothing)
+                     classname = "", help_text = nothing, icon = nothing, attrs = nothing, chooser_field_name = nothing)
     rn = Symbol(relation_name)
     h = !isempty(something(heading, "")) ? string(heading) : !isempty(something(label, "")) ? uppercasefirst(string(label)) :
         uppercasefirst(replace(string(rn), '_' => ' '))
     InlinePanel(rn, panels === nothing ? nothing : Panel[as_panel(x) for x in panels], h, string(something(label, "")),
-                min_num, max_num, string(classname), help_text === nothing ? nothing : string(help_text))
+                min_num, max_num, string(classname), help_text === nothing ? nothing : string(help_text), nothing,
+                panel_icon_name(icon), panel_attrs(attrs), chooser_field_name === nothing ? nothing : Symbol(chooser_field_name))
 end
+"An InlinePanel with other child panels or user (the rest kept)."
+with_inline_panels(p::InlinePanel, panels, for_user = p.for_user) =
+    InlinePanel(p.relation_name, panels, p.heading, p.label, p.min_num, p.max_num, p.classname, p.help_text, for_user, p.icon,
+                p.attrs, p.chooser_field_name)
+"""
+    MultipleChooserPanel(relation_name; chooser_field_name, panels = nothing, label = "", min_num = nothing,
+                         max_num = nothing, kw...) -> InlinePanel
+
+An InlinePanel whose children each choose an object (Wagtail's MultipleChooserPanel): its "Add" button opens the chooser
+of the child's `chooser_field_name` ForeignKey (an image, document, snippet or page chooser), where several objects may
+be chosen (images and documents; the others one at a time), and adds a child for each, its chooser filled in.
+"""
+function MultipleChooserPanel(relation_name; chooser_field_name, kw...)
+    chooser_field_name === nothing && throw(ArgumentError("MultipleChooserPanel(:$relation_name): chooser_field_name is required"))
+    InlinePanel(relation_name; chooser_field_name = chooser_field_name, kw...)
+end
+is_multiple_chooser(p::InlinePanel) = p.chooser_field_name !== nothing
 "A panel from a panel definition: a field's name stands for its `FieldPanel` (as Wagtail's panel lists)."
 as_panel(p::Panel) = p
 as_panel(p::Union{Symbol,AbstractString}) = FieldPanel(p)
@@ -179,14 +235,12 @@ function panel_for_user(p::PanelGroup, user)
     children = Panel[c for c in (panel_for_user(c, user) for c in p.children) if c !== nothing]
     # (a group none of whose panels are shown isn't shown either: Wagtail's PanelGroup.is_shown)
     isempty(children) && !isempty(p.children) && return nothing
-    PanelGroup(p.kind, children, p.heading, p.classname, p.help_text, p.permission)
+    PanelGroup(p.kind, children, p.heading, p.classname, p.help_text, p.permission, p.icon, p.attrs)
 end
 # (an InlinePanel's child panels from the child model's `model_panels` are filtered when they're read: the panel only
 # keeps the user)
-panel_for_user(p::InlinePanel, user) = p.panels === nothing ?
-    InlinePanel(p.relation_name, nothing, p.heading, p.label, p.min_num, p.max_num, p.classname, p.help_text, Some(user)) :
-    InlinePanel(p.relation_name, Panel[c for c in (panel_for_user(c, user) for c in p.panels) if c !== nothing], p.heading, p.label,
-                p.min_num, p.max_num, p.classname, p.help_text)
+panel_for_user(p::InlinePanel, user) = p.panels === nothing ? with_inline_panels(p, nothing, Some(user)) :
+    with_inline_panels(p, Panel[c for c in (panel_for_user(c, user) for c in p.panels) if c !== nothing], nothing)
 panel_for_user(p::Panel, user) = p
 "Whether a panel's `permission` lets the user see it (Wagtail's Panel.BoundPanel.is_shown): none, or a user who has it (\"superuser\": a superuser)."
 panel_permitted(permission, user) = permission === nothing || (user !== nothing && Juango.has_perm(user, permission))
@@ -198,6 +252,37 @@ field_panels(p::FieldPanel) = FieldPanel[p]
 field_panels(p::PanelGroup) = reduce(vcat, (field_panels(c) for c in p.children); init = FieldPanel[])
 field_panels(p::Panel) = FieldPanel[]
 field_panels(ps::AbstractVector) = reduce(vcat, (field_panels(c) for c in ps); init = FieldPanel[])
+"""
+    get_form_options(panel) -> Dict{String,Any}
+
+The form fields a panel adds to its form (Wagtail's `Panel.get_form_options`): `"fields"`, their names, and `"widgets"`,
+a name => widget Dict. A FieldPanel's is its field (none when it's read-only), a group's its children's; an InlinePanel's
+formset comes from `inline_panels`. A panel type of your own (`struct MyPanel <: Panel`) adds fields to the form with a
+method of it, and shows them with a method of `render_panel(p, form; instance)`:
+
+    JuangoCMS.get_form_options(p::MyPanel) = Dict{String,Any}("fields" => [:start, :end], "widgets" => Dict(:start => DateInput()))
+"""
+get_form_options(p::Panel) = Dict{String,Any}()
+get_form_options(p::FieldPanel) =
+    p.read_only ? Dict{String,Any}() :
+    Dict{String,Any}("fields" => Symbol[p.field_name], "widgets" => p.widget === nothing ? Dict{Symbol,Any}() : Dict{Symbol,Any}(p.field_name => p.widget))
+get_form_options(p::PanelGroup) = merge_form_options(p.children)
+function merge_form_options(ps)
+    fields, widgets = Symbol[], Dict{Symbol,Any}()
+    for c in ps
+        o = get_form_options(c)
+        append!(fields, Symbol[Symbol(n) for n in get(o, "fields", ())])
+        for (k, w) in get(o, "widgets", Dict())
+            widgets[Symbol(k)] = w
+        end
+    end
+    Dict{String,Any}("fields" => unique!(fields), "widgets" => widgets)
+end
+"The field names and widgets of a panel's (or panels') form: `get_form_options`'s."
+function form_fields_and_widgets(h)
+    o = h isa AbstractVector ? merge_form_options(h) : get_form_options(h)
+    Symbol[Symbol(n) for n in get(o, "fields", ())], Dict{Symbol,Any}(Symbol(k) => w for (k, w) in get(o, "widgets", Dict()))
+end
 "The InlinePanels in a panel, in order (not those nested in another InlinePanel's children)."
 inline_panels(p::InlinePanel) = InlinePanel[p]
 inline_panels(p::PanelGroup) = reduce(vcat, (inline_panels(c) for c in p.children); init = InlinePanel[])
@@ -335,8 +420,9 @@ function page_form(@nospecialize(T); data = nothing, files = nothing, instance =
     cmt = is_page_model(T) && has_comment_panel(h)            # (the comments: admin/comments.jl)
     fps = [p for p in field_panels(h) if !p.read_only]
     fc = page_form_class(T)
-    widgets = merge(fc.widgets, Dict{Symbol,Any}(p.field_name => p.widget for p in fps if p.widget !== nothing))
-    names = unique!(Symbol[p.field_name for p in fps])
+    # (the panels' fields, custom panels' too: get_form_options)
+    names, pwidgets = form_fields_and_widgets(h)
+    widgets = merge(fc.widgets, pwidgets)
     # (the form class's own fields: those a panel shows, where it shows them)
     extra = Pair{Symbol,Any}[n => f for (n, f) in fc.extra_fields if n in names]
     ips = inline_panels(h)
@@ -395,9 +481,8 @@ function inline_formset_options(@nospecialize(T), ips::Vector{InlinePanel})
     for ip in ips
         r = inline_relation(T, ip)
         cps = inline_child_panels(ip, r)
-        fps = [p for p in field_panels(cps) if !p.read_only]
-        o = Dict{Symbol,Any}(:fields => unique!(Symbol[p.field_name for p in fps]),
-                             :widgets => Dict{Symbol,Any}(p.field_name => p.widget for p in fps if p.widget !== nothing),
+        names, widgets = form_fields_and_widgets(cps)
+        o = Dict{Symbol,Any}(:fields => names, :widgets => widgets,
                              :min_num => ip.min_num, :validate_min => ip.min_num !== nothing,
                              :max_num => ip.max_num, :validate_max => ip.max_num !== nothing,
                              :extra => 0, :formfield_callback => cms_formfield)    # (no extra rows: the editor adds them)
@@ -494,6 +579,52 @@ show_schedule_publishing_toggle(form) = any(f -> f.name === :go_live_at, form.fi
 
 # --- rendering panels ----------------------------------------------------------------------------------------------
 
+# --- panel options in the HTML: icons, attrs, collapsing (Wagtail's panel `icon`, `attrs` and "collapsed") ------------
+
+"Whether a panel starts collapsed (a `classname` with \"collapsed\", as Wagtail's)."
+starts_collapsed(classname) = any(==("collapsed"), split(classname))
+"""
+The button that collapses and expands a panel (Wagtail's panel toggle): the editor's script toggles the panel's
+`collapsed` class, which hides all but its heading.
+"""
+panel_toggle_html(collapsed::Bool) =
+    "<button type=\"button\" class=\"panel-toggle\" data-panel-toggle aria-expanded=\"" * (collapsed ? "false" : "true") *
+    "\" title=\"" * hesc(gettext("Toggle section")) * "\">" * icon_html("arrow-down"; classname = "icon panel-toggle-icon").s * "</button>"
+"A panel's element's classes: its own, but \"collapsed\" (an error inside: expanded)."
+panel_classes(classname, has_errors::Bool) = has_errors ? join(filter(!=("collapsed"), split(classname)), " ") : classname
+"`<svg>` of a panel's icon, or \"\"."
+panel_icon_html(icon) = icon === nothing ? "" : icon_html(icon; classname = "icon panel-icon").s
+
+const DEFAULT_FIELD_ICONS = Dict{Symbol,String}(:date => "date", :time => "time", :datetime => "date", :url => "link-external",
+                                                :tags => "tag", :email => "mail", :text => "pilcrow", :float => "decimal",
+                                                :decimal => "decimal", :bool => "tick-inverse")
+"A chooser widget's icon (Wagtail's widget `icon`): nothing for other widgets."
+widget_icon(w) = nothing
+widget_icon(::RichTextArea) = "pilcrow"
+"""
+    panel_icon(panel, form = nothing) -> String or nothing
+
+The icon by a panel's heading (Wagtail's `BoundPanel.icon`): its `icon`, else, for a FieldPanel, its field type's (a
+date's \"date\", a URL's \"link-external\", text's \"pilcrow\"...; a ForeignKey's chooser's: \"image\" for an image).
+"""
+panel_icon(p::Panel, form = nothing) = hasproperty(p, :icon) ? p.icon : nothing
+function panel_icon(p::FieldPanel, form = nothing)
+    p.icon === nothing || return p.icon
+    form === nothing && return nothing
+    pf = plain_form(form)
+    i = findfirst(f -> f.name === p.field_name, pf.fields)
+    i === nothing && return nothing
+    fld = pf.fields[i]
+    wi = widget_icon(fld.widget)
+    (wi !== nothing || fld.kind === :fk) && return wi
+    get(DEFAULT_FIELD_ICONS, fld.kind, nothing)
+end
+"The panel's type for the editor's script (`window.wagtail.editHandler`'s panels' `type`)."
+panel_type_name(p::Panel) = string(nameof(typeof(p)))
+panel_type_name(p::PanelGroup) = p.kind === :multifield ? "MultiFieldPanel" : p.kind === :fieldrow ? "FieldRowPanel" :
+                                 p.kind === :objectlist ? "ObjectList" : "TabbedInterface"
+panel_type_name(p::InlinePanel) = is_multiple_chooser(p) ? "MultipleChooserPanel" : "InlinePanel"
+
 """
     render_panel(panel, form; instance = nothing) -> String
 
@@ -507,7 +638,8 @@ function render_panel(p::FieldPanel, form; instance = nothing)
         v = instance === nothing ? nothing : getproperty(instance, p.field_name)
         mf = Juango.findfield(modelmeta(typeof(instance)), p.field_name)
         label = something(p.heading, mf === nothing ? string(p.field_name) : uppercasefirst(string(mf.verbose_name)))
-        return "<div class=\"field read-only " * hesc(p.classname) * "\"><div class=\"field-label\">" * hesc(label) * "</div>" *
+        return "<div class=\"field read-only " * hesc(p.classname) * "\" data-w-panel=\"FieldPanel\" data-field-name=\"" * hesc(p.field_name) * "\"" *
+               Juango.flatatt(p.attrs) * "><div class=\"field-label\">" * panel_icon_html(p.icon) * hesc(label) * "</div>" *
                "<div class=\"field-content\">" * hesc(v === nothing ? "" : string(v)) * "</div></div>"
     end
     fld = form.fields[i]
@@ -516,16 +648,21 @@ function render_panel(p::FieldPanel, form; instance = nothing)
     required = !fld.blank || fld.name in get(form.initial, :__deferred_fields__, ())
     errs = get(form.errors, fld.name, String[])
     self_errors = fld.widget isa BlockWidget                     # (a stream shows its errors at its blocks)
-    cls = "field field-" * hesc(fld.name) * " " * hesc(string(fld.kind)) * (isempty(p.classname) ? "" : " " * hesc(p.classname)) *
+    pcls = panel_classes(p.classname, !isempty(errs))
+    cls = "field field-" * hesc(fld.name) * " " * hesc(string(fld.kind)) * (isempty(pcls) ? "" : " " * hesc(pcls)) *
           (required ? " required" : "") * (isempty(errs) ? "" : " error")
+    # (a FieldPanel collapses when it starts collapsed: Wagtail's panels' toggle)
+    toggle = starts_collapsed(p.classname) ? panel_toggle_html(isempty(errs)) : ""
+    icon = panel_icon_html(panel_icon(p, form))
     label = p.heading === nothing ? Juango.label_html(fld) : hesc(p.heading)
     id = Juango.html_id(form, fld)
     io = IOBuffer()
-    print(io, "<div class=\"", cls, "\">")
+    print(io, "<div class=\"", cls, "\" data-w-panel=\"FieldPanel\" data-field-name=\"", hesc(fld.name), "\"", Juango.flatatt(p.attrs), ">")
     if fld.widget isa BlockWidget
-        print(io, "<div class=\"field-label\">", label, "</div>")
+        print(io, "<div class=\"field-label\">", icon, label, toggle, "</div>")
     else
-        print(io, "<label for=\"", hesc(id), "\">", label, required ? " <span class=\"required\">*</span>" : "", "</label>")
+        # (the icon by the label, not in it: the label stays the field's name)
+        print(io, icon, "<label for=\"", hesc(id), "\">", label, required ? " <span class=\"required\">*</span>" : "", "</label>", toggle)
     end
     print(io, "<div class=\"field-content\">", Juango.widget_html(bf), "</div>")
     # (Wagtail's add comment button, on the fields that take comments of a form that has them)
@@ -540,8 +677,16 @@ function render_panel(p::FieldPanel, form; instance = nothing)
     print(io, "</div>")
     String(take!(io))
 end
-render_panel(p::HelpPanel, form; instance = nothing) =
-    "<div class=\"help-panel " * hesc(p.classname) * "\">" * (p.heading === nothing ? "" : "<h3>" * hesc(p.heading) * "</h3>") * p.content * "</div>"
+function render_panel(p::HelpPanel, form; instance = nothing)
+    if p.template !== nothing
+        # (Wagtail's HelpPanel `template`: the whole panel, from the panel's content, heading, classname and attrs)
+        me = Dict{String,Any}("content" => SafeString(p.content), "heading" => p.heading, "classname" => p.classname,
+                              "attrs" => p.attrs, "attrs_html" => SafeString(Juango.flatatt(p.attrs)), "icon" => p.icon)
+        return string(render_to_string(p.template, Dict{String,Any}("self" => me, "instance" => instance)))
+    end
+    "<div class=\"help-panel " * hesc(p.classname) * "\" data-w-panel=\"HelpPanel\"" * Juango.flatatt(p.attrs) * ">" *
+        (p.heading === nothing ? "" : "<h3>" * panel_icon_html(p.icon) * hesc(p.heading) * "</h3>") * p.content * "</div>"
+end
 "Whether any of a panel's fields has an error, or one of its InlinePanels' formsets (a child's, or the formset's own)."
 function panel_has_errors(p::Panel, form)
     pf = plain_form(form)
@@ -586,10 +731,15 @@ function render_panel(p::InlinePanel, form; instance = nothing)
         rows = sort(rows; by = cf -> something(get(cf.form.cleaned_data, :ORDER, nothing), 1), alg = MergeSort)
     end
     io = IOBuffer()
-    print(io, "<fieldset class=\"panel inline-panel", isempty(p.classname) ? "" : " " * hesc(p.classname), "\" id=\"inline_panel_", hesc(pre),
+    errs = inline_has_errors(p, form)
+    pcls = panel_classes(p.classname, errs)
+    print(io, "<fieldset class=\"panel inline-panel", isempty(pcls) ? "" : " " * hesc(pcls), "\" id=\"inline_panel_", hesc(pre),
           "\" data-inline-panel data-formset-prefix=\"", hesc(pre), "\" data-can-order=\"", fs.can_order ? "true" : "false",
-          "\" data-max-forms=\"", fs.max_num, "\">")
-    print(io, "<legend>", hesc(p.heading), "</legend>")
+          "\" data-max-forms=\"", fs.max_num, "\" data-w-panel=\"", panel_type_name(p), "\" data-field-name=\"", hesc(p.relation_name), "\"")
+    # (a MultipleChooserPanel's chooser: the child's field it fills, Wagtail's `chooserFieldName`)
+    is_multiple_chooser(p) && print(io, " data-chooser-field-name=\"", hesc(p.chooser_field_name), "\"")
+    print(io, Juango.flatatt(p.attrs), ">")
+    print(io, "<legend>", panel_icon_html(p.icon), hesc(p.heading), panel_toggle_html(starts_collapsed(pcls)), "</legend>")
     print(io, Juango.management_form(fs).s)
     nfe = Juango.non_form_errors(fs)
     isempty(nfe) || print(io, "<div class=\"error-message\">", join("<span>" * hesc(e) * "</span>" for e in nfe), "</div>")
@@ -602,8 +752,13 @@ function render_panel(p::InlinePanel, form; instance = nothing)
     print(io, "<template id=\"id_", hesc(pre), "-EMPTY_FORM_TEMPLATE\">")
     render_inline_child(io, p, cps, label, cfs, Juango.empty_form(cfs), nothing)
     print(io, "</template>")
+    add_text = hesc(Juango.interpolate(gettext("Add %(label)s"), Dict("label" => label)))
     print(io, "<div class=\"inline-panel-add\"><button type=\"button\" class=\"button button-small button-secondary inline-panel-add-button\" id=\"id_",
-          hesc(pre), "-ADD\">", hesc(Juango.interpolate(gettext("Add %(label)s"), Dict("label" => label))), "</button></div>")
+          hesc(pre), "-ADD\"", is_multiple_chooser(p) ? " hidden" : "", ">", add_text, "</button>")
+    # (a MultipleChooserPanel's "Add" opens the chooser instead, Wagtail's OPEN_MODAL button)
+    is_multiple_chooser(p) && print(io, "<button type=\"button\" class=\"button button-small button-secondary chooser__choose-button\" id=\"id_",
+                                    hesc(pre), "-OPEN_MODAL\" data-multiple-chooser-open>", icon_html(something(p.icon, "plus-inverse")).s, add_text, "</button>")
+    print(io, "</div>")
     print(io, "</fieldset>")
     String(take!(io))
 end
@@ -647,7 +802,7 @@ end
 function render_panel(p::PanelGroup, form; instance = nothing)
     io = IOBuffer()
     if p.kind === :tabbed
-        print(io, "<div class=\"tabs\" data-tabs>")
+        print(io, "<div class=\"tabs\" data-tabs data-w-panel=\"TabbedInterface\"", Juango.flatatt(p.attrs), ">")
         p.help_text === nothing || print(io, "<p class=\"help\">", hesc(p.help_text), "</p>")
         print(io, "<div class=\"tab-nav\" role=\"tablist\">")
         # (a tab's id from its heading, as Wagtail's: "tab-content", "tab-promote")
@@ -664,13 +819,15 @@ function render_panel(p::PanelGroup, form; instance = nothing)
         end
         print(io, "</div>")
     elseif p.kind === :objectlist
-        print(io, "<div class=\"object-list ", hesc(p.classname), "\">")
+        print(io, "<div class=\"object-list ", hesc(p.classname), "\" data-w-panel=\"ObjectList\"", Juango.flatatt(p.attrs), ">")
         p.help_text === nothing || print(io, "<p class=\"help\">", hesc(p.help_text), "</p>")
         foreach(c -> print(io, render_panel(c, form; instance)), p.children)
         print(io, "</div>")
     else
-        print(io, "<fieldset class=\"panel ", p.kind === :fieldrow ? "field-row " : "multi-field ", hesc(p.classname), "\">")
-        p.heading === nothing || print(io, "<legend>", hesc(p.heading), "</legend>")
+        pcls = panel_classes(p.classname, panel_has_errors(p, form))
+        print(io, "<fieldset class=\"panel ", p.kind === :fieldrow ? "field-row " : "multi-field ", hesc(pcls), "\" data-w-panel=\"",
+              panel_type_name(p), "\"", Juango.flatatt(p.attrs), ">")
+        p.heading === nothing || print(io, "<legend>", panel_icon_html(p.icon), hesc(p.heading), panel_toggle_html(starts_collapsed(pcls)), "</legend>")
         p.help_text === nothing || print(io, "<p class=\"help\">", hesc(p.help_text), "</p>")
         foreach(c -> print(io, render_panel(c, form; instance)), p.children)
         print(io, "</fieldset>")

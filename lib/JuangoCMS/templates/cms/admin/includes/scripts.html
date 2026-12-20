@@ -103,31 +103,40 @@
       if (down) down.disabled = i === kids.length - 1;
     });
   }
+  /* Wagtail's formset events: w-formset:ready (a panel), w-formset:added and w-formset:removed (a child) */
+  function formsetEvent(el, name, panel) {
+    el.dispatchEvent(new CustomEvent("w-formset:" + name, { bubbles: true, detail: { formsetPrefix: panel.dataset.formsetPrefix } }));
+  }
+  /* A new child at the end of an InlinePanel (its form from the panel's template), returned. */
+  function inlineAdd(panel) {
+    var prefix = panel.dataset.formsetPrefix;
+    var total = panel.querySelector(":scope > input[name='" + prefix + "-TOTAL_FORMS']");
+    var n = parseInt(total.value, 10) || 0;
+    var tpl = panel.querySelector(":scope > template");
+    /* "<prefix>-__prefix__" is the new child's prefix (nested panels' own "__prefix__"s are left for them) */
+    var holder = document.createElement("div");
+    holder.innerHTML = tpl.innerHTML.split(prefix + "-__prefix__").join(prefix + "-" + n);
+    var child = holder.firstElementChild;
+    panel.querySelector(":scope > .inline-panel-children").appendChild(child);
+    total.value = n + 1;
+    inlineUpdate(panel);
+    initRichText(child);
+    child.querySelectorAll("[data-inline-panel]").forEach(function (p) { inlineUpdate(p); formsetEvent(p, "ready", p); });
+    formsetEvent(child, "added", panel);
+    return child;
+  }
   document.addEventListener("click", function (e) {
     var b = e.target.closest && e.target.closest(".inline-panel-add-button, [data-inline-panel-child-move-up], [data-inline-panel-child-move-down], [data-inline-panel-child-delete]");
     if (!b) return;
     e.preventDefault();
-    var panel = b.closest("[data-inline-panel]"), prefix = panel.dataset.formsetPrefix;
-    if (b.classList.contains("inline-panel-add-button")) {
-      var total = panel.querySelector(":scope > input[name='" + prefix + "-TOTAL_FORMS']");
-      var n = parseInt(total.value, 10) || 0;
-      var tpl = panel.querySelector(":scope > template");
-      /* "<prefix>-__prefix__" is the new child's prefix (nested panels' own "__prefix__"s are left for them) */
-      var holder = document.createElement("div");
-      holder.innerHTML = tpl.innerHTML.split(prefix + "-__prefix__").join(prefix + "-" + n);
-      var child = holder.firstElementChild;
-      panel.querySelector(":scope > .inline-panel-children").appendChild(child);
-      total.value = n + 1;
-      inlineUpdate(panel);
-      initRichText(child);
-      child.querySelectorAll("[data-inline-panel]").forEach(inlineUpdate);
-      return;
-    }
+    var panel = b.closest("[data-inline-panel]");
+    if (b.classList.contains("inline-panel-add-button")) { inlineAdd(panel); return; }
     var c = b.closest("[data-inline-panel-child]");
     if (b.hasAttribute("data-inline-panel-child-delete")) {
       var del = childInput(c, panel, "DELETE");
       if (del) del.value = "1";
       c.hidden = true;
+      formsetEvent(c, "removed", panel);
     } else if (b.hasAttribute("data-inline-panel-child-move-up")) {
       var prev = c.previousElementSibling; while (prev && prev.hidden) prev = prev.previousElementSibling;
       if (prev) c.parentNode.insertBefore(c, prev);
@@ -171,6 +180,146 @@
   }
   document.addEventListener("pointerup", inlineDragEnd);
   document.addEventListener("pointercancel", inlineDragEnd);
+
+  /* --- MultipleChooserPanel: "Add" opens the chooser of the children's chooser field; a child for each object chosen --- */
+  function fillChooser(ch, o) {
+    if (!ch || !o) return;
+    ch.querySelector("input[type=hidden]").value = o.id;
+    var t = ch.querySelector(".chooser-title");
+    if (t) t.textContent = o.title || o.string || o.name || "";
+    ch.classList.remove("blank");
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-multiple-chooser-open]");
+    if (!b) return;
+    e.preventDefault();
+    var panel = b.closest("[data-inline-panel]"), prefix = panel.dataset.formsetPrefix, field = panel.dataset.chooserFieldName;
+    var input = panel.querySelector(":scope > template").content.querySelector("[name='" + prefix + "-__prefix__-" + field + "']");
+    var ch = input && input.closest(".chooser");
+    if (!ch) return;
+    function addChosen(items) {
+      (Array.isArray(items) ? items : [items]).forEach(function (o) {
+        var max = parseInt(panel.dataset.maxForms, 10);
+        if (!isNaN(max) && liveChildren(panel).length >= max) return;
+        var child = inlineAdd(panel), cp = child.id.replace(/^inline_child_/, "");
+        var ci = child.querySelector("[name='" + cp + "-" + field + "']");
+        fillChooser(ci && ci.closest(".chooser"), o);
+      });
+    }
+    var kind = ch.dataset.chooser;
+    if (kind === "image" || kind === "document") openModal((kind === "image" ? CHOOSE_IMAGE_URL : CHOOSE_DOCUMENT_URL) + "?multiple=1", addChosen);
+    else if (kind === "snippet" || kind === "task") openModal(ch.dataset.chooserUrl, addChosen);
+    else if (kind === "page") openChooser(CHOOSE_PAGE_URL + (ch.dataset.targetModels ? "?target_models=" + encodeURIComponent(ch.dataset.targetModels) : ""), addChosen);
+  });
+
+  /* --- collapsing panels (Wagtail's panel toggles): the panel's "collapsed" class hides all but its heading --- */
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("[data-panel-toggle]");
+    if (!t) return;
+    e.preventDefault();
+    var panel = t.closest("[data-w-panel]");
+    var collapsed = panel.classList.toggle("collapsed");
+    t.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  });
+
+  /* --- window.wagtail.editHandler (Wagtail's client-side panels API): the form's panels as objects --- */
+  var GROUPS = { ObjectList: 1, TabbedInterface: 1, MultiFieldPanel: 1, FieldRowPanel: 1 };
+  function childPanelEls(el) {
+    var out = [];
+    (function walk(node) {
+      Array.prototype.forEach.call(node.children, function (c) {
+        if (c.tagName === "TEMPLATE") return;
+        if (c.hasAttribute("data-w-panel")) out.push(c); else walk(c);
+      });
+    })(el);
+    return out;
+  }
+  function fieldInputs(el, name) {
+    return Array.prototype.filter.call(el.querySelectorAll("[name]"), function (i) { return i.name === name && !i.closest("template"); });
+  }
+  function streamValue(seq) {
+    var prefix = seq.dataset.prefix;
+    return children(seq).map(function (c) {
+      var i = c.dataset.index, base = prefix + "-" + i + "-value", value = null, sub = {};
+      var type = c.querySelector(":scope > input[name='" + prefix + "-" + i + "-type']");
+      var id = c.querySelector(":scope > input[name='" + prefix + "-" + i + "-id']");
+      var inner = c.querySelector(":scope > .sequence-child-body > .sequence");
+      if (inner) value = streamValue(inner);
+      else {
+        Array.prototype.forEach.call(c.querySelectorAll("[name]"), function (inp) {
+          if (inp.closest("template")) return;
+          if (inp.name === base) value = inp.type === "checkbox" ? inp.checked : inp.value;
+          else if (inp.name.indexOf(base + "-") === 0) sub[inp.name.slice(base.length + 1)] = inp.type === "checkbox" ? inp.checked : inp.value;
+        });
+        if (value === null && Object.keys(sub).length) value = sub;
+      }
+      return { type: type ? type.value : null, id: id ? id.value || null : null, value: value };
+    });
+  }
+  function boundWidget(el, name) {
+    var seq = el.querySelector(".sequence[data-prefix='" + name + "']");
+    if (seq) return { getValue: function () { return streamValue(seq); }, getState: function () { return streamValue(seq); },
+                      focus: function () { var f = seq.querySelector("input, textarea, select, [contenteditable]"); if (f) f.focus(); } };
+    var inputs = fieldInputs(el, name);
+    if (!inputs.length) return null;
+    var input = inputs[0], rt = input.closest(".richtext-editor");
+    function get() {
+      if (input.type === "checkbox" && inputs.length === 1) return input.checked;
+      if (input.type === "checkbox" || input.type === "radio") {
+        var on = inputs.filter(function (i) { return i.checked; }).map(function (i) { return i.value; });
+        return input.type === "radio" ? (on[0] === undefined ? null : on[0]) : on;
+      }
+      if (input.multiple) return Array.prototype.filter.call(input.options, function (o) { return o.selected; }).map(function (o) { return o.value; });
+      return input.value;
+    }
+    function set(v) {
+      if (input.type === "checkbox" && inputs.length === 1) input.checked = !!v;
+      else if (input.type === "checkbox" || input.type === "radio") inputs.forEach(function (i) { i.checked = Array.isArray(v) ? v.indexOf(i.value) >= 0 : i.value === String(v); });
+      else if (input.multiple) Array.prototype.forEach.call(input.options, function (o) { o.selected = (v || []).indexOf(o.value) >= 0; });
+      else { input.value = v; if (rt) rt.querySelector(".rt-content").innerHTML = v; }
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    return { input: input, getValue: get, setValue: set, getState: get, setState: set, idForLabel: input.id || null,
+             focus: function () { (rt ? rt.querySelector(".rt-content") : input).focus(); } };
+  }
+  function makePanel(el, parentPrefix, index) {
+    var type = el.getAttribute("data-w-panel"), name = el.getAttribute("data-field-name") || null;
+    var p = { type: type, prefix: parentPrefix ? parentPrefix + "-child-" + (name || index) : "panel", element: el, fieldName: name };
+    p.children = GROUPS[type] ? childPanelEls(el).map(function (c, i) { return makePanel(c, p.prefix, i); }) : [];
+    p.getPanelByName = function (n) {
+      for (var i = 0; i < p.children.length; i++) {
+        var c = p.children[i];
+        if (c.fieldName === n) return c;
+        var d = c.getPanelByName(n);
+        if (d) return d;
+      }
+      return null;
+    };
+    if (type === "FieldPanel") {
+      p.getBoundWidget = function () { return boundWidget(el, name); };
+      p.getErrorMessage = function () {
+        var e = el.querySelector(":scope > .error-message, :scope > .field-content > .error-message");
+        return e ? e.textContent.trim() || null : null;
+      };
+      p.setErrorMessage = function (message) {
+        el.querySelectorAll(":scope > .error-message").forEach(function (e) { e.remove(); });
+        el.classList.toggle("error", message != null);
+        if (message == null) return;
+        var ul = document.createElement("ul"), li = document.createElement("li");
+        ul.className = "error-message"; li.textContent = message; ul.appendChild(li);
+        el.appendChild(ul);
+      };
+    }
+    if (type === "InlinePanel" || type === "MultipleChooserPanel") p.addForm = function () { return inlineAdd(el); };
+    return p;
+  }
+  function initEditHandler() {
+    var top = Array.prototype.find.call(document.querySelectorAll("[data-w-panel]"), function (el) {
+      return !el.closest("template") && !(el.parentElement && el.parentElement.closest("[data-w-panel]"));
+    });
+    window.wagtail = window.wagtail || {};
+    window.wagtail.editHandler = top ? makePanel(top, null, 0) : null;
+  }
 
   /* --- rich text --- */
   function sync(ed) { ed.querySelector(".rt-source").value = ed.querySelector(".rt-content").innerHTML; }
@@ -509,7 +658,8 @@
 
   document.addEventListener("DOMContentLoaded", function () {
     initRichText(document);
-    document.querySelectorAll("[data-inline-panel]").forEach(function (p) { if (!p.closest("template")) inlineUpdate(p); });
+    document.querySelectorAll("[data-inline-panel]").forEach(function (p) { if (!p.closest("template")) { inlineUpdate(p); formsetEvent(p, "ready", p); } });
+    initEditHandler();
   });
 })();
 </script>

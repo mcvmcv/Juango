@@ -132,6 +132,9 @@ function Juango.render(w::AdminImageChooser, name::AbstractString, value = nothi
     SafeString(html)
 end
 
+widget_icon(::AdminImageChooser) = "image"
+widget_icon(::AdminPageChooser) = "doc-empty-inverse"
+
 """
     PageChooserPanel(field_name, page_type = nothing; can_choose_root = false, kw...) -> FieldPanel
 

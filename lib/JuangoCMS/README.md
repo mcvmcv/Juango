@@ -1282,6 +1282,23 @@ JuangoCMS.base_form_class(::Type{ValidatedPage}) = AdminFormClass(; clean_fields
 end))
 ```
 
+Panels take Wagtail's options: `icon` (by the heading; a FieldPanel's defaults to its field type's, `panel_icon(panel,
+form)`), `attrs` (the HTML attributes of the panel's element, `Dict("data-controller" => "my-controller")`; `true` a bare
+attribute) and a `classname` with "collapsed", which starts it collapsed (its heading's toggle opens it; one with an error
+starts open). `HelpPanel(content; template = "myapp/help.html")` renders the whole panel from a template (`self.content`,
+`self.heading`, `self.classname`, `self.attrs_html`). `MultipleChooserPanel(:gallery_images; chooser_field_name = :image,
+label = "image")` is an InlinePanel whose "Add" button opens the chooser of the children's ForeignKey (images and documents
+several at a time, ticked in the chooser; snippets and pages one at a time) and adds a child for each object chosen. A panel
+type of your own (`struct MyPanel <: Panel`) adds fields to the form with a method of `get_form_options(p)` (`Dict("fields"
+=> [:start, :end], "widgets" => Dict(:start => widget))`, Wagtail's) and shows itself with `render_panel(p, form; instance)`.
+
+In the browser, `window.wagtail.editHandler` is the form's panels (Wagtail's client-side panels API): each has `type`
+("TabbedInterface", "FieldPanel", "InlinePanel"...), `prefix`, `element` and `getPanelByName(name)`; groups have `children`;
+a FieldPanel has `getBoundWidget()` (`getValue()`, `setValue(v)`, `focus()`; a StreamField's `getValue()` is its blocks'
+`{type, id, value}`s), `getErrorMessage()` and `setErrorMessage(message)`; an InlinePanel has `addForm()`. InlinePanels
+dispatch Wagtail's `w-formset:ready` (the panel), `w-formset:added` and `w-formset:removed` (the child) events, with the
+formset's prefix as `event.detail.formsetPrefix`.
+
 `manage.jl check` has Wagtail's panel checks: `wagtailadmin.W002` for a model in a page's InlinePanel (or a snippet) with
 its own `content_panels`, `promote_panels` or `settings_panels` method, which have no effect there (give it `model_panels`,
 or an `edit_handler`), and `wagtailadmin.E001` for a `base_form_class` that isn't an `AdminFormClass`.

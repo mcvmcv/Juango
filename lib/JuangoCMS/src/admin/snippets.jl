@@ -177,6 +177,7 @@ struct AdminSnippetChooser <: Juango.AbstractWidget
     base::Juango.TextInput
 end
 AdminSnippetChooser(@nospecialize(model)) = AdminSnippetChooser(model, Juango.TextInput())
+widget_icon(::AdminSnippetChooser) = "snippet"
 function snippet_of_value(@nospecialize(T), value)
     value isa Model && return value
     (value === nothing || value == "") && return nothing

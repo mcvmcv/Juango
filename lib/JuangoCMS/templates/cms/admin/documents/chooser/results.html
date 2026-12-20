@@ -1,7 +1,9 @@
 {% if rows %}
-<table class="listing"><thead><tr><th>Title</th><th>File</th>{% if collections %}<th>Collection</th>{% endif %}<th>Created</th></tr></thead><tbody>
-{% for r in rows %}<tr><td class="title"><a class="document-choice" href="{{ r.chosen_url }}">{{ r.title }}</a></td>
+{% if multiple %}<form class="multiple-choice-form" data-multiple-choice-form action="{{ chosen_multiple_url }}" method="get">{% endif %}
+<table class="listing"><thead><tr>{% if multiple %}<th></th>{% endif %}<th>Title</th><th>File</th>{% if collections %}<th>Collection</th>{% endif %}<th>Created</th></tr></thead><tbody>
+{% for r in rows %}<tr>{% if multiple %}<td><input type="checkbox" name="id" value="{{ r.id }}" data-multiple-choice aria-label="{{ r.title }}"></td>{% endif %}<td class="title"><a class="document-choice" href="{{ r.chosen_url }}">{{ r.title }}</a></td>
 <td><a href="{{ r.url }}" download>{{ r.filename }}</a></td>{% if collections %}<td>{{ r.collection }}</td>{% endif %}<td>{{ r.created }}</td></tr>{% endfor %}</tbody></table>
+{% if multiple %}<button type="submit" class="button" data-multiple-choice-submit>Confirm selection</button></form>{% endif %}
 {% if page_obj.has_other_pages %}<nav class="pagination">{% if prev_url %}<a class="page-link" href="{{ prev_url }}">Previous</a>{% endif %}
 <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>{% if next_page_url %}<a class="page-link" href="{{ next_page_url }}">Next</a>{% endif %}</nav>{% endif %}
 {% elif is_searching %}<p>Sorry, no documents match "<em>{{ query_string }}</em>"</p>
