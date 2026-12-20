@@ -7,6 +7,18 @@ const AV1_EDGE0 = 17
 
 function av1_predict_intra!(d::AV1Decoder, plane::Int, x::Int, y::Int, haveLeft::Bool, haveAbove::Bool,
                             haveAboveRight::Bool, haveBelowLeft::Bool, mode::Int, log2W::Int, log2H::Int)
+    av1_intra_pred!(d, plane, x, y, haveLeft, haveAbove, haveAboveRight, haveBelowLeft, mode, log2W, log2H)
+    F = d.CurrFrame[plane+1]
+    pred = d.pred
+    @inbounds for i in 0:((1 << log2H) - 1), j in 0:((1 << log2W) - 1)
+        F[x+j+1, y+i+1] = pred[j+1, i+1]
+    end
+    nothing
+end
+
+"The intra prediction of av1_predict_intra!, left in d.pred only (the encoder's trials)."
+function av1_intra_pred!(d::AV1Decoder, plane::Int, x::Int, y::Int, haveLeft::Bool, haveAbove::Bool,
+                         haveAboveRight::Bool, haveBelowLeft::Bool, mode::Int, log2W::Int, log2H::Int)
     s = d.seq
     F = d.CurrFrame[plane+1]
     bd = s.BitDepth
@@ -90,9 +102,6 @@ function av1_predict_intra!(d::AV1Decoder, plane::Int, x::Int, y::Int, haveLeft:
             pTopLeft = abs(base - A[o-1])
             pred[j+1, i+1] = (pLeft <= pTop && pLeft <= pTopLeft) ? L[o+i] : pTop <= pTopLeft ? A[o+j] : A[o-1]
         end
-    end
-    @inbounds for i in 0:(h - 1), j in 0:(w - 1)
-        F[x+j+1, y+i+1] = pred[j+1, i+1]
     end
     nothing
 end

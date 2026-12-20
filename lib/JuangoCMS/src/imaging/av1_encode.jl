@@ -245,8 +245,6 @@ function av1e_build_forward()
     mats
 end
 const AV1E_FORWARD = av1e_build_forward()
-# (transposed, so the transforms' dot products run along columns)
-const AV1E_FORWARD_T = [[permutedims(M) for M in row] for row in AV1E_FORWARD]
 
 # --- the encoder's state -------------------------------------------------------------------------------------------
 
@@ -333,6 +331,25 @@ mutable struct AV1EncState
     lr_use::Vector{Matrix{Bool}}
     ibc::AV1EncIBC                               # the intra block copy hashes (when the frame allows it)
     txsel::Bool                                  # TX_MODE_SELECT: intra blocks choose their transform size
+    # the costs of coeff_base, coeff_br and coeff_base_eob's symbols in the CDFs as they are (av1e_coeff_costs!), laid
+    # out as the CDFs, for the search
+    cbcost::Array{Float64,4}
+    brcost::Array{Float64,4}
+    becost::Array{Float64,4}
+end
+
+"The costs of the coefficient symbols, from d.cdf as it stands, into e.cbcost, e.brcost and e.becost."
+function av1e_coeff_costs!(e::AV1EncState)
+    cdf = e.d.cdf
+    for (C, P, n) in ((e.cbcost, cdf.coeff_base, 4), (e.brcost, cdf.coeff_br, 4), (e.becost, cdf.coeff_base_eob, 3))
+        size(C) == size(P) || error("cost table size")
+        st = size(P, 1)
+        @inbounds for off in 1:st:length(P), sy in 0:(n - 1)
+            p = Int(P[off+sy]) - (sy > 0 ? Int(P[off+sy-1]) : 0)
+            C[off+sy] = AV1E_LOG2[max(p, 1)+1]
+        end
+    end
+    nothing
 end
 
 function av1e_snap(d::AV1Decoder)
@@ -635,29 +652,64 @@ function av1e_coeffs!(e::AV1EncState, plane::Int, x4::Int, y4::Int, txSz::Int, l
     stride = width + 4
     Lv = d.Levels
     fill!(view(Lv, 1:((height + 4) * stride)), 0x00)
-    for c in (eob - 1):-1:0
-        pos = Int(scan[c+1])
-        row = pos >> bwl
-        col = pos & (width - 1)
-        level = abs(Int(levels[pos+1]))
-        if c == eob - 1
-            ctx2 = c == 0 ? 0 : c <= (height << bwl) ÷ 8 ? 1 : c <= (height << bwl) ÷ 4 ? 2 : 3
-            av1e_sym!(w, cdf.coeff_base_eob, 3, min(level, 3) - 1, ctx2 + 1, ptype + 1, txSzCtx + 1)
-        else
-            ctx2 = av1_base_ctx_pad(Lv, txSz, txClass, stride, row, col)
-            av1e_sym!(w, cdf.coeff_base, 4, min(level, 3), ctx2 + 1, ptype + 1, txSzCtx + 1)
-        end
-        if level > 2
-            bctx = av1_br_ctx_pad(Lv, txClass, stride, row, col)
-            rem = level - 3
-            for _ in 1:4
-                br = min(rem, 3)
-                av1e_sym!(w, cdf.coeff_br, 4, br, bctx + 1, ptype + 1, brCtxSz + 1)
-                rem -= br
-                br < 3 && break
+    if w.costmode
+        # (the symbols' costs from the tables, added in the same order as av1e_symbol!'s)
+        bits = w.bits
+        CB = e.cbcost; CR = e.brcost; CE = e.becost
+        ob = ((txSzCtx * size(CB, 3) + ptype) * size(CB, 2)) * size(CB, 1) + 1
+        orr = ((brCtxSz * size(CR, 3) + ptype) * size(CR, 2)) * size(CR, 1) + 1
+        oe = ((txSzCtx * size(CE, 3) + ptype) * size(CE, 2)) * size(CE, 1) + 1
+        s1b = size(CB, 1); s1r = size(CR, 1); s1e = size(CE, 1)
+        @inbounds for c in (eob - 1):-1:0
+            pos = Int(scan[c+1])
+            row = pos >> bwl
+            col = pos & (width - 1)
+            level = abs(Int(levels[pos+1]))
+            if c == eob - 1
+                ctx2 = c == 0 ? 0 : c <= (height << bwl) ÷ 8 ? 1 : c <= (height << bwl) ÷ 4 ? 2 : 3
+                bits += CE[oe+ctx2*s1e+min(level, 3)-1]
+            else
+                ctx2 = av1_base_ctx_pad(Lv, txSz, txClass, stride, row, col)
+                bits += CB[ob+ctx2*s1b+min(level, 3)]
             end
+            if level > 2
+                bctx = av1_br_ctx_pad(Lv, txClass, stride, row, col)
+                rem = level - 3
+                for _ in 1:4
+                    br = min(rem, 3)
+                    bits += CR[orr+bctx*s1r+br]
+                    rem -= br
+                    br < 3 && break
+                end
+            end
+            Lv[row*stride+col+1] = min(level, 15)
         end
-        @inbounds Lv[row*stride+col+1] = min(level, 15)
+        w.bits = bits
+    else
+        for c in (eob - 1):-1:0
+            pos = Int(scan[c+1])
+            row = pos >> bwl
+            col = pos & (width - 1)
+            level = abs(Int(levels[pos+1]))
+            if c == eob - 1
+                ctx2 = c == 0 ? 0 : c <= (height << bwl) ÷ 8 ? 1 : c <= (height << bwl) ÷ 4 ? 2 : 3
+                av1e_sym!(w, cdf.coeff_base_eob, 3, min(level, 3) - 1, ctx2 + 1, ptype + 1, txSzCtx + 1)
+            else
+                ctx2 = av1_base_ctx_pad(Lv, txSz, txClass, stride, row, col)
+                av1e_sym!(w, cdf.coeff_base, 4, min(level, 3), ctx2 + 1, ptype + 1, txSzCtx + 1)
+            end
+            if level > 2
+                bctx = av1_br_ctx_pad(Lv, txClass, stride, row, col)
+                rem = level - 3
+                for _ in 1:4
+                    br = min(rem, 3)
+                    av1e_sym!(w, cdf.coeff_br, 4, br, bctx + 1, ptype + 1, brCtxSz + 1)
+                    rem -= br
+                    br < 3 && break
+                end
+            end
+            @inbounds Lv[row*stride+col+1] = min(level, 15)
+        end
     end
     culLevel = 0
     dcCategory = 0
@@ -821,22 +873,48 @@ function av1e_flip_res!(e::AV1EncState, txSz::Int, txType::Int)
     nothing
 end
 
-"The forward column transforms (`colTx` 0 DCT, 1 ADST) of the residual in e.res, into e.tmp (transposed: T[j, k])."
+"""
+`F[1:N, 1:n] * X[1:n, k]` into `O[1:N, k2]` (or `O[k2, 1:N]` with `trans`), accumulated in N locals (generated: N is
+4, 8, 16 or 32), the forward transforms' kernel.
+"""
+@generated function av1e_matvec!(::Val{N}, O::Matrix{Float64}, k2::Int, trans::Bool, F::Matrix{Float64},
+                                 X::Matrix{Float64}, k::Int, n::Int) where N
+    accs = [Symbol(:a, l) for l in 1:N]
+    init = [:($(accs[l]) = 0.0) for l in 1:N]
+    upd = [:($(accs[l]) += F[$l, j] * t) for l in 1:N]
+    st = [:(trans ? (O[k2, $l] = $(accs[l])) : (O[$l, k2] = $(accs[l]))) for l in 1:N]
+    quote
+        $(init...)
+        @inbounds for j in 1:n
+            t = X[j, k]
+            $(upd...)
+        end
+        @inbounds begin
+            $(st...)
+        end
+        nothing
+    end
+end
+
+"`av1e_matvec!` for N of 4 to 32."
+function av1e_matvec!(N::Int, O::Matrix{Float64}, k2::Int, trans::Bool, F::Matrix{Float64}, X::Matrix{Float64}, k::Int,
+                      n::Int)
+    N == 4 ? av1e_matvec!(Val(4), O, k2, trans, F, X, k, n) : N == 8 ? av1e_matvec!(Val(8), O, k2, trans, F, X, k, n) :
+    N == 16 ? av1e_matvec!(Val(16), O, k2, trans, F, X, k, n) : av1e_matvec!(Val(32), O, k2, trans, F, X, k, n)
+end
+
+"""
+The forward column transforms (`colTx` 0 DCT, 1 ADST, 2 identity) of the residual in e.res, into e.tmp (transposed:
+T[j, k], the first min(32, h) outputs of column j).
+"""
 function av1e_forward_cols!(e::AV1EncState, txSz::Int, colTx::Int)
     log2W = av1_txw_log2(txSz)
     log2H = av1_txh_log2(txSz)
     w = 1 << log2W
     h = 1 << log2H
-    th = min(32, h)
-    FcT = AV1E_FORWARD_T[log2H-1][colTx+1]
-    R = e.res
-    T = e.tmp
-    @inbounds for j in 1:w, k in 1:th
-        acc = 0.0
-        @simd for i in 1:h
-            acc += FcT[i, k] * R[i, j]
-        end
-        T[j, k] = acc
+    Fc = AV1E_FORWARD[log2H-1][colTx+1]
+    for j in 1:w
+        av1e_matvec!(min(32, h), e.tmp, j, true, Fc, e.res, j, h)
     end
     nothing
 end
@@ -851,8 +929,9 @@ function av1e_forward_rows_quantize!(e::AV1EncState, txSz::Int, rowTx::Int)
     h = 1 << log2H
     tw = min(32, w)
     th = min(32, h)
-    FrT = AV1E_FORWARD_T[log2W-1][rowTx+1]
+    Fr = AV1E_FORWARD[log2W-1][rowTx+1]
     T = e.tmp
+    C = e.coef
     rowShift = Int(AV1_Transform_Row_Shift[txSz+1])
     scale = Float64(1 << (rowShift + 4))
     abs(log2W - log2H) == 1 && (scale *= 4096 / 2896)
@@ -865,23 +944,25 @@ function av1e_forward_rows_quantize!(e::AV1EncState, txSz::Int, rowTx::Int)
     mAc = scale * dqDenom / acq
     dz = e.deadzone
     gain = 0.0
-    @inbounds for k in 1:th, l in 1:tw
-        acc = 0.0
-        @simd for j in 1:w
-            acc += T[j, k] * FrT[j, l]
+    vd = 0.0
+    @inbounds for k in 1:th
+        # (row k's outputs, into C[:, 1])
+        av1e_matvec!(tw, C, 1, false, Fr, T, k, w)
+        k == 1 && (vd = C[1, 1] * (scale * dqDenom / dcq))
+        # (the levels and their gains, vectorized; then the gains summed in order. A zero level gains a² - a², 0)
+        o = (k - 1) * tw
+        @simd ivdep for l in 1:tw
+            v = C[l, 1] * mAc
+            a = abs(v)
+            q = unsafe_trunc(Int32, min(a + dz, 1.0e9))
+            L[o+l] = v < 0 ? -q : q
+            C[l, 2] = a * a - (a - q)^2
         end
-        v = acc * mAc
-        a = abs(v)
-        q = unsafe_trunc(Int, min(a + dz, 1.0e9))
-        L[(k-1)*tw+l] = v < 0 ? -q : q
-        (q > 0 && (k > 1 || l > 1)) && (gain += a * a - (a - q)^2)
+        for l in (k == 1 ? 2 : 1):tw
+            gain += C[l, 2]
+        end
     end
     # (the DC: its own quantizer, rounded to the nearest)
-    acc = 0.0
-    @inbounds @simd for j in 1:w
-        acc += T[j, 1] * FrT[j, 1]
-    end
-    vd = acc * (scale * dqDenom / dcq)
     ad = abs(vd)
     q = unsafe_trunc(Int, min(ad + 0.5, 1.0e9))
     @inbounds L[1] = vd < 0 ? -q : q
@@ -1097,9 +1178,14 @@ function av1e_mode_satd!(e::AV1EncState, plane::Int, mode::Int)
     bdf = d.BlockDecoded
     haveAboveRight = bdf[((col & sbMask) >> subX) + stepX + 2, ((row & sbMask) >> subY) - 1 + 2, plane+1]
     haveBelowLeft = bdf[((col & sbMask) >> subX) - 1 + 2, ((row & sbMask) >> subY) + stepY + 2, plane+1]
-    av1_predict_intra!(d, plane, startX, startY, plane == 0 ? d.AvailL : d.AvailLChroma,
-                       plane == 0 ? d.AvailU : d.AvailUChroma, haveAboveRight, haveBelowLeft, mode,
-                       av1_txw_log2(txSz), av1_txh_log2(txSz))
+    # (luma's prediction isn't needed in the frame; chroma's DC is, for av1e_cfl_alpha)
+    if plane == 0
+        av1_intra_pred!(d, 0, startX, startY, d.AvailL, d.AvailU, haveAboveRight, haveBelowLeft, mode, av1_txw_log2(txSz),
+                        av1_txh_log2(txSz))
+    else
+        av1_predict_intra!(d, plane, startX, startY, d.AvailLChroma, d.AvailUChroma, haveAboveRight, haveBelowLeft, mode,
+                           av1_txw_log2(txSz), av1_txh_log2(txSz))
+    end
     S = e.src[plane+1]
     P = d.pred
     tw = av1_txw(txSz)
@@ -1131,8 +1217,8 @@ function av1e_luma_trials(e::AV1EncState, mode::Int, t1::Int, t2::Int, best::Tup
     haveAboveRight = bdf[(d.MiCol & sbMask) + stepX + 2, (d.MiRow & sbMask) - 1 + 2, 1]
     haveBelowLeft = bdf[(d.MiCol & sbMask) - 1 + 2, (d.MiRow & sbMask) + stepY + 2, 1]
     d.YMode = mode
-    av1_predict_intra!(d, 0, startX, startY, d.AvailL, d.AvailU, haveAboveRight, haveBelowLeft, mode,
-                       av1_txw_log2(txSz), av1_txh_log2(txSz))
+    av1_intra_pred!(d, 0, startX, startY, d.AvailL, d.AvailU, haveAboveRight, haveBelowLeft, mode,
+                    av1_txw_log2(txSz), av1_txh_log2(txSz))
     P = d.pred
     S = e.src[1]
     R = e.res
@@ -3478,7 +3564,8 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
                     zeros(64, 64), zeros(Int32, 1024), zeros(Int32, 1024), Vector{Int32}[], clamp(Int(speed), 0, 10),
                     Dict{NTuple{3,Int},Int}(), Dict{NTuple{3,Int},AV1EncBlock}(),
                     zeros(Int, (d.MiCols + 15) >> 4, (d.MiRows + 15) >> 4), screen, zeros(Int, np), Matrix{Bool}[],
-                    ibc ? av1e_ibc_hash(src[1], visw[1], vish[1]) : AV1EncIBC(), txsel)
+                    ibc ? av1e_ibc_hash(src[1], visw[1], vish[1]) : AV1EncIBC(), txsel, zeros(size(d.cdf.coeff_base)),
+                    zeros(size(d.cdf.coeff_br)), zeros(size(d.cdf.coeff_base_eob)))
     # the search, block by block, each superblock written as soon as it's chosen (so the symbol costs follow the
     # adapting CDFs)
     tiles = av1e_tiles!(e, true)
@@ -3583,6 +3670,7 @@ function av1e_tiles!(e::AV1EncState, search::Bool)
                     empty!(e.parts)
                     empty!(e.blocks)
                     e.w.costmode = true
+                    av1e_coeff_costs!(e)
                     av1e_search!(e, r, c, AV1_BLOCK_64X64, 0)
                     e.w.costmode = false
                     copyto!(d.AboveLevelContext, ctxsave[1]); copyto!(d.AboveDcContext, ctxsave[2])
