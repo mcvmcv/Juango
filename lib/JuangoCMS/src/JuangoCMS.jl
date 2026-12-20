@@ -350,6 +350,11 @@ include("api/media_v3.jl")                            # (the v3 images and docum
 include("api/openapi_v3.jl")                          # (the v3 API's OpenAPI schema and docs)
 include("api/misc_v3.jl")                             # (the v3 whoami, schema, sites, locales and redirects endpoints)
 include("admin/api_tokens.jl")                        # (the editor's API tokens: Wagtail's wagtail.users.views.api_tokens)
+include("testing.jl")                                 # (test helpers for page types: Wagtail's wagtail.test.utils)
+# test helpers for a project's page types (testing.jl: Wagtail's WagtailPageTestCase and wagtail.test.utils.form_data)
+export assert_can_create_at, assert_can_not_create_at, assert_can_create, assert_allowed_subpage_types, assert_allowed_parent_page_types,
+    assert_page_is_routable, assert_page_is_renderable, assert_page_is_editable, assert_page_is_previewable,
+    nested_form_data, streamfield, inline_formset, rich_text, querydict_from_html
 # the REST API (api/*.jl, the "cmsapi" app: Wagtail's wagtail.api.v2)
 export APISessionAuthentication, APITokenAuthentication, APIAllowAny, APIIsAuthenticated, APIIsAdminUser, api_authentication_classes, api_permission_classes
 export WagtailAPIRouter, register_endpoint!, get_model_endpoint, api_router_urls, BaseAPIViewSet, PagesAPIViewSet, ImagesAPIViewSet,

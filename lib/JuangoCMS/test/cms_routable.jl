@@ -2,7 +2,8 @@
 # ported: its test classes are the testsets, their test methods comments, with Wagtail's test models
 # (wagtail/test/routablepage/models.py) in module RpTests. Left out, each noted where it would be:
 # test_routable_page_can_have_instance_bound_descriptors (Python descriptors on the class). Wagtail's
-# test_page_response_variants.py's TestRoutablePageVaryHeaders is here too.
+# test_page_response_variants.py's TestRoutablePageVaryHeaders and test_page_assertions.py's TestCustomPageAssertions (the
+# page test helpers, on a RoutablePageTest) are here too: the latter's mocked Client.get/post/force_login are real requests.
 # julia --project=test lib/JuangoCMS/test/cms_routable.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -13,6 +14,12 @@ using Juango, JuangoCMS
     # (HTML by default, or Markdown when the client asks for it, so that Vary can be tried on routable pages)
     Meta(app_label = "cmstests", table = "cmstests_rproutablepagetest", template = "routablepagetests/routable_page_test.html",
          response_media_types = ["text/html", "text/markdown"])
+end
+# (Wagtail's preview modes of RoutablePageTest, for TestCustomPageAssertions: "broken" raises)
+JuangoCMS.preview_modes(::RoutablePageTest) = Tuple{String,String}[("", "Default"), ("extra", "Extra"), ("broken", "Broken")]
+function JuangoCMS.serve_preview(p::RoutablePageTest, req, mode)
+    mode == "broken" && error("Something is broken!")
+    invoke(JuangoCMS.serve_preview, Tuple{Any,Any,Any}, p, req, mode)
 end
 "For TestRoutablePageVaryHeaders' test_opt_out_for_a_route (Wagtail patches get_vary_headers for it): Accept left out of routes but the index."
 const RP_VARY_OPT_OUT = Ref(false)
@@ -333,3 +340,60 @@ end
     end
 end
 
+# --- wagtail/tests/test_page_assertions.py: TestCustomPageAssertions ---------------------------------------------------
+
+append!(CMS_TEST_USERNAMES, ["super", "bob", "assertpageiseditable", "assertpageispreviewable"])
+
+@testset "wagtail test_page_assertions: TestCustomPageAssertions" begin
+    cms_block(; ALLOWED_HOSTS = RP_HOSTS) do
+        superuser = cms_user("super"; superuser = true)
+        page = add_child!(get(objects(Page); id = 2), RpTests.RoutablePageTest(; title = "Hello world!", slug = "hello-world"))
+        @test assert_page_is_routable(page)                                         # test_is_routable
+        @test assert_page_is_routable(page, "archive/year/1984/")                   # test_is_routable_with_alternative_route
+        @test_throws AssertionError assert_page_is_routable(page, "invalid-route-path/")   # test_is_routable_fails_for_invalid_route_path
+        # test_is_renderable, test_is_renderable_for_alternative_route
+        @test assert_page_is_renderable(page)
+        @test assert_page_is_renderable(page, "archive/year/1984/")
+        # test_is_renderable_for_user (logged in for the request, out again after)
+        c = Client()
+        @test assert_page_is_renderable(page; user = superuser, client = c)
+        @test !haskey(c.cookies, Juango.settings.SESSION_COOKIE_NAME) || isempty(c.cookies[Juango.settings.SESSION_COOKIE_NAME])
+        # test_is_renderable_with_query_data, test_is_renderable_with_query_and_post_data
+        @test assert_page_is_renderable(page; query_data = Dict("p" => 1, "q" => "test"))
+        @test assert_page_is_renderable(page; query_data = Dict("p" => 1, "q" => "test"), post_data = Dict("subscribe" => true))
+        # test_is_renderable_for_invalid_route_path (a 404 passes with accept_404)
+        @test_throws AssertionError assert_page_is_renderable(page, "invalid-route-path/")
+        @test assert_page_is_renderable(page, "invalid-route-path/"; accept_404 = true)
+        # test_is_rendereable_accept_redirect
+        for route_path in ("permanant-homepage-redirect/", "temporary-homepage-redirect/")
+            @test_throws AssertionError assert_page_is_renderable(page, route_path)
+            @test assert_page_is_renderable(page, route_path; accept_redirect = true)
+        end
+        # test_is_editable, test_is_editable_always_authenticates (each logs its user in)
+        @test assert_page_is_editable(page)
+        @test assert_page_is_editable(page; user = superuser)
+        # test_is_editable_with_permission_lacking_user (no request is made)
+        bob = cms_user("bob")
+        e = try
+            assert_page_is_editable(page; user = bob); nothing
+        catch err
+            err
+        end
+        @test e isa AssertionError && occursin("insufficient permissions", e.msg)
+        # test_is_editable_with_post_data
+        @test assert_page_is_editable(page; post_data = Dict("title" => "Goodbye world?", "slug" => "goodbye-world", "content" => "goodbye"))
+        # test_is_previewable, test_is_previewable_with_post_data, test_is_previewable_with_custom_user,
+        # test_is_previewable_for_alternative_mode, test_is_previewable_for_broken_mode
+        @test assert_page_is_previewable(page)
+        @test assert_page_is_previewable(page; post_data = Dict("title" => "test", "slug" => "test"))
+        @test assert_page_is_previewable(page; user = superuser)
+        @test assert_page_is_previewable(page; mode = "extra")
+        @test_throws AssertionError assert_page_is_previewable(page; mode = "broken")
+        # test_is_routable_fails_for_draft_page, test_is_renderable_for_draft_page (a 404 passes with accept_404)
+        page.live = false
+        save!(page)
+        @test_throws AssertionError assert_page_is_routable(page)
+        @test_throws AssertionError assert_page_is_renderable(page)
+        @test assert_page_is_renderable(page; accept_404 = true)
+    end
+end

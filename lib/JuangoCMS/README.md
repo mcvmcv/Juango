@@ -1329,6 +1329,32 @@ InlinePanel; choose from popular terms in a modal), and superusers' Reports menu
 `julia manage.jl searchpromotions_garbage_collect` deletes daily hits older than `WAGTAILSEARCH_HITS_MAX_AGE` days (7)
 and the terms with neither hits nor recommendations.
 
+## Testing page types
+
+Wagtail's `WagtailPageTestCase` assertions are functions (as Juango's `assert_contains`): each returns `true` or throws
+an `AssertionError` that says what was wrong (`msg = "..."` replaces the message).
+
+```julia
+@test assert_can_create_at(BlogIndex, BlogPost)                  # also assert_can_not_create_at
+@test assert_allowed_subpage_types(BlogIndex, [BlogPost])        # exactly these (assert_allowed_parent_page_types too)
+c = Client(); force_login!(c, editor)
+@test assert_can_create(home, BlogPost, nested_form_data(Dict("title" => "Hello", "intro" => rich_text("<p>Hi</p>"),
+                        "body" => streamfield([("text", "Hello"), ("product", Dict("name" => "pegs", "price" => "1"))]),
+                        "links" => inline_formset([Dict("url" => "https://example.com/")]))); client = c)
+@test assert_page_is_routable(post)                    # assert_page_is_routable(post, "archive/2024/") for another route
+@test assert_page_is_renderable(post; query_data = Dict("p" => 2), user = nothing, accept_404 = false, accept_redirect = false)
+@test assert_page_is_editable(post)                    # the edit view's GET, then a POST of the form's own data
+@test assert_page_is_previewable(post; mode = "")      # the preview's POST and GET
+```
+
+`assert_can_create` posts to the editor's create view (publishing, unless `publish = false`) with the given client,
+logged in as someone who may add the page; its failure lists the form's errors. The others make their own requests
+(`client`: by default a new one that raises the views' exceptions), as `user` when given; `assert_page_is_editable`
+and `assert_page_is_previewable` log in a superuser otherwise ("assertpageiseditable", "assertpageispreviewable") and
+read the edit form's data with `querydict_from_html(html; form_id = "page-edit-form")`. The form data helpers are
+Wagtail's: `nested_form_data` flattens nested dicts to `parent-child` keys, `streamfield` and `inline_formset` give a
+StreamField's and an InlinePanel's data, and `rich_text(html; features)` gives rich text as the editor posts it (HTML).
+
 ## The editor
 
 `cms_admin_urls()` is the editor (Wagtail's admin for pages), with its URLs named in the `cmsadmin` namespace
