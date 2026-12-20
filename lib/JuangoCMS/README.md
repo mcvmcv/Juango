@@ -108,6 +108,8 @@ These are the blocks:
 - **Others:** `PageChooserBlock`, `StaticBlock`.
 - **Blocks of blocks:** `StructBlock` (its value is a `StructValue`, a Dict), `ListBlock` (a `ListValue`) and
   `StreamBlock` (nested streams).
+- **Tables:** `TableBlock` and `TypedTableBlock` (Wagtail's `wagtail.contrib.table_block` and `typed_table_block`; see
+  Tables below).
 
 Each block takes Wagtail's options as keywords (`required`, `default`, `label`, `help_text`, `template`,
 `icon`, `group`, `search_index`, ...), plus `get_context` and `get_template` functions to change how it renders.
@@ -139,6 +141,37 @@ Rich text is HTML stored with placeholders for what can change. A link to a page
 `{{ page.intro|richtext }}`. `register_link_handler!` and `register_embed_handler!` add other link and
 embed types: each handler gets all of a text's tags of its type together. A media embed (`<embed embedtype="media" url="..."/>`, the editor's
 "embed" feature) shows the provider's HTML when the `"cmsembeds"` app is installed (see Embeds), else nothing.
+
+### Tables
+
+```julia
+body = StreamField([
+    :table => TableBlock(table_options = Dict("startRows" => 4, "renderer" => "html")),   # over DEFAULT_TABLE_OPTIONS
+    :prices => TypedTableBlock([:item => CharBlock(), :price => DecimalBlock(), :link => PageChooserBlock()]),
+])
+```
+
+A `TableBlock` is a grid of text. Its value is the Dict the editor writes: `"data"` (rows of strings, `nothing` for an
+empty cell), `"table_header_choice"` (`"row"`, `"column"`, `"both"` or `"neither"`, which sets
+`"first_row_is_table_header"` and `"first_col_is_header"`; publishing needs one), `"table_caption"`, each cell's
+`"className"` and `"hidden"` (`"cell"`) and `"mergeCells"`. A cell's `"renderer"` is dropped when the value is read or
+saved, so that it can't run script. Cells are shown as text, unless `table_options` has `"renderer" => "html"`. The
+template `table_block/blocks/table.html` gets Wagtail's variables (`table_header`, `data`, `first_col_is_header`,
+`html_renderer`, `table_caption`, `classnames`, `hidden`, `spans`), and `{% load table_block_tags %}` has Wagtail's
+`cell_classname`, `cell_hidden` and `cell_span` tags. In the editor the table is a grid of text areas, with the
+caption, the header choice and buttons that add and delete rows and columns. The grid is written back as JSON
+into the block's hidden input. Wagtail uses Handsontable here; JuangoCMS's editor has no right-click menu, alignment
+or cell merging. A table that has them keeps them.
+
+A `TypedTableBlock`'s columns are blocks: the editor adds columns of any of its types, each with a heading, and rows.
+Its value is a `TypedTable` (`t.columns`, each a Dict of `"block"` and `"heading"`; `t.row_data`, each row's
+`"values"`; `t.caption`; `typed_table_rows(t)` gives each row as `BoundBlock`s, `{{ value.rows }}` in a template). It's
+stored as `{"columns": [{"type", "heading"}], "rows": [{"values": [...]}], "caption": ...}` and rendered with
+`typed_table_block/typed_table_block.html`. Each cell is cleaned by its column's block. A bad cell raises a
+`TypedTableBlockValidationError`, whose `cell_errors` are keyed by row and column position, from 1, as a ListBlock's
+are. The cells are searched and indexed for references, and the v3 API reads and writes a typed table in the stored
+shape, converting rich text cells from the API's formats. `clean_deferred(block, value)` cleans as when a draft is
+saved.
 
 ## Child objects (ParentalKey)
 

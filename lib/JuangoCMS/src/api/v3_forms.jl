@@ -280,6 +280,16 @@ function sv3_prep_block_value(b::StructBlock, value, prefix, warnings)
     Dict{String,Any}(name => sv3_prep_block_value(c, get(value, name, nothing), "$prefix-$name", warnings) for (name, c) in b.child_blocks)
 end
 sv3_prep_block_value(b::ImageBlock, value, prefix, warnings) = sv3_prep_block_value(b.struct_block, value, prefix, warnings)
+# (a typed table's cells, each through its column's block: rich text converted from the API's formats)
+function sv3_prep_block_value(b::TypedTableBlock, value, prefix, warnings)
+    value === nothing || value isa AbstractDict || throw(ValidationError("$prefix: value must be an object"))
+    for c in something(value === nothing ? nothing : get(value, "columns", nothing), Any[])
+        t = c isa AbstractDict ? get(c, "type", nothing) : nothing
+        (t isa AbstractString && child_block(b, t) !== nothing) ||
+            throw(ValidationError("$prefix: unrecognised column type $(sv3_py_repr(t))"))
+    end
+    map_child_values(b, value, (cb, v, path) -> sv3_prep_block_value(cb, v, "$prefix-$path", warnings))
+end
 sv3_prep_block_value(b::StaticBlock, value, prefix, warnings) = value
 function sv3_prep_block_value(b::FieldBlock, value, prefix, warnings)
     if b.kind === :richtext && value !== nothing

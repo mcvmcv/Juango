@@ -329,7 +329,7 @@ function Juango.kind_form_clean(::Val{:streamfield}, fld, raw)
     try
         return Juango.clean(b, raw), nothing
     catch e
-        e isa Union{ValidationError,BlockValidationError} || rethrow()
+        e isa Union{ValidationError,AbstractBlockValidationError} || rethrow()
         fld.widget isa BlockWidget && (fld.widget.error = e)
         ms = messages_of(e)
         return nothing, isempty(ms) ? [gettext("Validation error in StreamBlock")] : ms

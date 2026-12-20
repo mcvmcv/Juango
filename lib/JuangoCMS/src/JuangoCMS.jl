@@ -68,6 +68,8 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     Block, BlockMeta, BlockValidationError, CharBlock, TextBlock, BlockQuoteBlock, EmailBlock, URLBlock, IntegerBlock,
     FloatBlock, DecimalBlock, RegexBlock, BooleanBlock, DateBlock, TimeBlock, DateTimeBlock, ChoiceBlock,
     MultipleChoiceBlock, RichTextBlock, RawHTMLBlock, PageChooserBlock, StaticBlock, StructBlock, ListBlock, StreamBlock,
+    TableBlock, DEFAULT_TABLE_OPTIONS, get_table_options, is_html_renderer, value_for_form, value_from_form, TypedTableBlock, TypedTable,
+    typed_table_rows, TypedTableBlockValidationError, clean_deferred, map_child_values,
     StructValue, ListValue, StreamValue, StreamChild, ListChild, BoundBlock, FieldBlock, block_name, block_label,
     block_option, block_type, child_block, to_python, bulk_to_python, get_prep_value, normalize, get_default,
     get_searchable_content, get_api_representation, render_basic, block_template, render_as_block, bound_blocks,
@@ -210,6 +212,7 @@ include("documents/models.jl")
 include("privacy.jl")
 include("admin/editor_html.jl")
 include("admin/block_forms.jl")
+include("table_block/blocks.jl")                    # (TableBlock and TypedTableBlock: wagtail.contrib.table_block, typed_table_block)
 include("admin/permissions.jl")
 include("admin/policies.jl")
 include("admin/hooks.jl")
@@ -488,6 +491,7 @@ function __init__()
     init_api!()                                                           # (api/app.jl)
     init_bulk_actions!()                                                  # (admin/bulk_actions.jl)
     cms_tag_library()
+    table_block_tag_library()                                             # (table_block/blocks.jl)
     cms_userbar_tag_library()
     cms_admin_tag_library()                                               # (admin/icons.jl)
     register_hook!(register_default_icons, "register_icons")

@@ -49,6 +49,8 @@ child_pairs(children) = Pair{String,Block}[string(k) => named_copy(v, k) for (k,
 
 # --- errors ---------------------------------------------------------------------------------------------------------
 
+"The errors of a block holding others: a `BlockValidationError`, or a `TypedTableBlockValidationError` (table_block/)."
+abstract type AbstractBlockValidationError <: Exception end
 """
     BlockValidationError(; block_errors, non_block_errors)
 
@@ -56,7 +58,7 @@ The errors of a StructBlock, ListBlock or StreamBlock (Wagtail's StructBlockVali
 `block_errors` maps a child's name (a struct's) or position (a list's or stream's, from 1) to its error, a
 `ValidationError` or a `BlockValidationError`; `non_block_errors` are the block's own messages.
 """
-struct BlockValidationError <: Exception
+struct BlockValidationError <: AbstractBlockValidationError
     block_errors::Dict{Any,Any}
     non_block_errors::Vector{String}
 end
@@ -549,7 +551,7 @@ function Juango.clean(b::StructBlock, v)
         try
             push!(out, k => Juango.clean(c, get(v, k, nothing)))
         catch e
-            e isa Union{ValidationError,BlockValidationError} || rethrow()
+            e isa Union{ValidationError,AbstractBlockValidationError} || rethrow()
             errors[k] = e
         end
     end
@@ -673,7 +675,7 @@ function Juango.clean(b::ListBlock, v)
         try
             push!(out, list_child(b.child_block, Juango.clean(b.child_block, c.value), c.id))
         catch e
-            e isa Union{ValidationError,BlockValidationError} || rethrow()
+            e isa Union{ValidationError,AbstractBlockValidationError} || rethrow()
             errors[i] = e
         end
     end
@@ -874,7 +876,7 @@ function Juango.clean(b::StreamBlock, v; ignore_required_constraints::Bool = fal
         try
             push!(out, (block_type(c), Juango.clean(c.block, c.value), c.id))
         catch e
-            e isa Union{ValidationError,BlockValidationError} || rethrow()
+            e isa Union{ValidationError,AbstractBlockValidationError} || rethrow()
             errors[i] = e
         end
     end

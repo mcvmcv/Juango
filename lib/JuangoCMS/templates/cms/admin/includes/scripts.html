@@ -1,5 +1,5 @@
 <script>
-/* JuangoCMS's editor: tabs, streams and lists of blocks, the rich text editor and the choosers. The forms work without
+/* JuangoCMS's editor: tabs, streams and lists of blocks, the rich text editor, tables and the choosers. The forms work without
    it, except for adding blocks and choosing pages. */
 (function () {
   var CHOOSE_PAGE_URL = "{% url 'cmsadmin:choose_page' %}";
@@ -248,6 +248,140 @@
     });
   }
   document.addEventListener("submit", function (e) { e.target.querySelectorAll(".richtext-editor").forEach(sync); }, true);
+
+  /* --- TableBlock: a grid of cells, written back to the block's JSON (its hidden input) --- */
+  function tableSync(ed) {
+    var input = ed.querySelector("input[data-table-value]");
+    var v = {};
+    try { v = JSON.parse(input.value || "{}") || {}; } catch (err) { v = {}; }
+    var rows = ed.querySelectorAll(":scope > .table-block-grid > tbody > tr");
+    v.data = Array.prototype.map.call(rows, function (tr) {
+      return Array.prototype.map.call(tr.querySelectorAll("textarea[data-table-cell]"), function (t) { return t.value === "" ? null : t.value; });
+    });
+    var choice = ed.querySelector("[data-table-header-choice]").value;
+    v.table_header_choice = choice;
+    v.first_row_is_table_header = choice === "row" || choice === "both";
+    v.first_col_is_header = choice === "column" || choice === "both";
+    v.table_caption = ed.querySelector("[data-table-caption]").value;
+    /* cells' metadata and merges outside the grid (after a row or column went) are dropped */
+    var nr = v.data.length, nc = nr ? v.data[0].length : 0;
+    if (Array.isArray(v.cell)) v.cell = v.cell.filter(function (m) { return m.row < nr && m.col < nc; });
+    if (Array.isArray(v.mergeCells)) v.mergeCells = v.mergeCells.filter(function (m) { return m.row + m.rowspan <= nr && m.col + m.colspan <= nc; });
+    input.value = JSON.stringify(v);
+  }
+  function tableCell() {
+    var td = document.createElement("td"), t = document.createElement("textarea");
+    t.rows = 1; t.setAttribute("data-table-cell", "");
+    td.appendChild(t);
+    return td;
+  }
+  document.addEventListener("input", function (e) {
+    var ed = e.target.closest && e.target.closest("[data-table-block]");
+    if (ed) tableSync(ed);
+  });
+  document.addEventListener("change", function (e) {
+    var ed = e.target.closest && e.target.closest("[data-table-block]");
+    if (ed) tableSync(ed);
+  });
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-table-add-row], [data-table-add-column], [data-table-delete-column], [data-table-delete-row]");
+    if (!b) return;
+    var ed = b.closest("[data-table-block]");
+    if (!ed) return;
+    e.preventDefault();
+    var body = ed.querySelector(":scope > .table-block-grid > tbody");
+    var rows = Array.prototype.slice.call(body.children);
+    if (b.hasAttribute("data-table-add-row")) {
+      var last = rows[rows.length - 1], tr = document.createElement("tr");
+      var n = last ? last.querySelectorAll("textarea[data-table-cell]").length : 1;
+      for (var i = 0; i < n; i++) tr.appendChild(tableCell());
+      tr.appendChild(last ? last.lastElementChild.cloneNode(true) : document.createElement("td"));
+      body.appendChild(tr);
+    } else if (b.hasAttribute("data-table-add-column")) {
+      rows.forEach(function (tr) { tr.insertBefore(tableCell(), tr.lastElementChild); });
+    } else if (b.hasAttribute("data-table-delete-column")) {
+      rows.forEach(function (tr) { var cells = tr.querySelectorAll("textarea[data-table-cell]"); if (cells.length > 1) cells[cells.length - 1].parentNode.remove(); });
+    } else if (rows.length > 1) {
+      b.closest("tr").remove();
+    }
+    tableSync(ed);
+  });
+  document.addEventListener("submit", function (e) { e.target.querySelectorAll("[data-table-block]").forEach(function (ed) { if (!ed.closest("template")) tableSync(ed); }); }, true);
+
+  /* --- TypedTableBlock: columns of blocks; new cells come from each column type's template ("__CELL__" their prefix) --- */
+  function ttFill(el, map) {
+    Array.prototype.forEach.call(el.attributes || [], function (a) {
+      var w = a.value;
+      Object.keys(map).forEach(function (k) { w = w.split(k).join(map[k]); });
+      if (w !== a.value) el.setAttribute(a.name, w);
+    });
+    if (el.tagName === "TEMPLATE") return;           /* a nested block's own templates */
+    Array.prototype.forEach.call(el.children, function (c) { ttFill(c, map); });
+  }
+  function ttClone(tt, selector, map) {
+    var node = tt.querySelector(":scope > template[" + selector + "]").content.cloneNode(true).firstElementChild;
+    ttFill(node, map);
+    return node;
+  }
+  function ttRenumber(tt) {
+    var visible = function (el) { return !el.hidden; };
+    Array.prototype.filter.call(tt.querySelectorAll(":scope > table > thead > tr > th[data-typed-table-column]"), visible)
+      .forEach(function (th, i) { th.querySelector("input[data-order]").value = i; });
+    Array.prototype.filter.call(tt.querySelectorAll(":scope > table > tbody > tr[data-typed-table-row]"), visible)
+      .forEach(function (tr, i) { tr.querySelector(":scope > td.typed-table-row-controls > input[data-order]").value = i; });
+  }
+  function ttCell(tt, type, row, col, hidden) {
+    var td = document.createElement("td");
+    td.setAttribute("data-column", col);
+    td.hidden = hidden;
+    var tpl = tt.querySelector(":scope > template[data-typed-table-cell='" + type + "']");
+    var inner = tpl.content.cloneNode(true);
+    Array.prototype.forEach.call(inner.children, function (c) { ttFill(c, { "__CELL__": tt.dataset.prefix + "-cell-" + row + "-" + col }); });
+    td.appendChild(inner);
+    return td;
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-typed-table-add-row], [data-typed-table-add-column], [data-typed-table-delete-column], [data-typed-table-delete-row]");
+    if (!b) return;
+    var tt = b.closest("[data-typed-table]");
+    if (!tt) return;
+    e.preventDefault();
+    var prefix = tt.dataset.prefix;
+    var headRow = tt.querySelector(":scope > table > thead > tr");
+    var body = tt.querySelector(":scope > table > tbody");
+    var rows = Array.prototype.slice.call(body.querySelectorAll(":scope > tr[data-typed-table-row]"));
+    var cols = Array.prototype.slice.call(headRow.querySelectorAll(":scope > th[data-typed-table-column]"));
+    if (b.hasAttribute("data-typed-table-add-column")) {
+      var type = tt.querySelector(":scope > .typed-table-controls > select[data-typed-table-column-type]").value;
+      var cc = tt.querySelector(":scope > input[data-column-count]"), c = parseInt(cc.value, 10) || 0;
+      headRow.insertBefore(ttClone(tt, "data-typed-table-column-template='" + type + "'", { "__TABLE__": prefix, "__COLUMN__": String(c) }), headRow.lastElementChild);
+      rows.forEach(function (tr) {
+        var td = ttCell(tt, type, tr.dataset.typedTableRow, c, tr.hidden);
+        tr.insertBefore(td, tr.lastElementChild);
+        initRichText(td);
+      });
+      cc.value = c + 1;
+    } else if (b.hasAttribute("data-typed-table-add-row")) {
+      var rc = tt.querySelector(":scope > input[data-row-count]"), r = parseInt(rc.value, 10) || 0;
+      var tr = document.createElement("tr");
+      tr.setAttribute("data-typed-table-row", r);
+      cols.forEach(function (th) { tr.appendChild(ttCell(tt, th.dataset.type, r, th.dataset.typedTableColumn, th.hidden)); });
+      tr.appendChild(ttClone(tt, "data-typed-table-row-controls", { "__TABLE__": prefix, "__ROW__": String(r) }));
+      body.appendChild(tr);
+      initRichText(tr);
+      rc.value = r + 1;
+    } else if (b.hasAttribute("data-typed-table-delete-column")) {
+      var th = b.closest("th");
+      th.querySelector("input[data-deleted]").value = "1";
+      th.hidden = true;
+      rows.forEach(function (tr) { var td = tr.querySelector(":scope > td[data-column='" + th.dataset.typedTableColumn + "']"); if (td) td.hidden = true; });
+    } else {
+      var row = b.closest("tr");
+      row.querySelector(":scope > td.typed-table-row-controls > input[data-deleted]").value = "1";
+      row.hidden = true;
+    }
+    ttRenumber(tt);
+  });
 
   /* --- choosers --- */
   var chooserCallback = null;
