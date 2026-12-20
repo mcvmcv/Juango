@@ -1245,7 +1245,10 @@ A WebSocket handshake goes through the middleware like any request, so `login_re
 This is the Django template language. The tags:
 
 - `if/elif/else` (with `and or not in == != < > <= >= is`) and `for … empty` (with `forloop.*` and `reversed`)
-- `extends`/`block` (with `block.super`) and `include … with … only` (the name may be a variable)
+- `extends`/`block` (with `block.super`) and `include … with … only` (the name may be a variable). As Django's, a
+  template can extend another of its own name (a project's `admin/base_site.html` doing `{% extends "admin/base_site.html" %}`
+  gets the next one in the template directories, not itself), and `"./x.html"` / `"../x.html"` are relative to the
+  template the tag is in.
 - `with`, `url … as`, `csrf_token`, `static`, `cycle`/`resetcycle`, `firstof`, `now`, `comment`, `verbatim`, `spaceless`, `autoescape`
 - `ifchanged`, `regroup … by … as`, `widthratio`, `templatetag`, `filter`, `lorem` and `debug`
 - `querystring` (the request's query string with changes: `{% querystring page=2 sort=None %}`)

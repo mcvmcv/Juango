@@ -181,7 +181,7 @@ function render!(io::IO, n::ComponentNode, ctx::Context)
     scope["slots"] = Dict{String,Any}(k => true for k in keys(n.fills))
     scope["__component_slots__"] = ComponentSlots(n.fills, ctx.stack)
     saved_stack, saved_rc = ctx.stack, ctx.render_ctx
-    ctx.stack, ctx.render_ctx = [scope], Dict{Symbol,Any}()
+    ctx.stack, ctx.render_ctx = [scope], Dict{Symbol,Any}(:extends_history => Any[template_skip_key(t)])
     try
         run_nodes(io, t.nodes, ctx)
     catch e

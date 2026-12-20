@@ -417,6 +417,7 @@ function render!(io::IO, n::InclusionTagNode, ctx::Context)
     t = get_template(n.template)
     sub = Context(d; request = ctx.request)
     sub.autoescape = ctx.autoescape
+    sub.render_ctx[:extends_history] = Any[template_skip_key(t)]
     haskey(d, "csrf_token") || (tok = lookup(ctx, "csrf_token"); tok === UNDEF || (sub["csrf_token"] = tok))
     run_nodes(io, t.nodes, sub)
 end

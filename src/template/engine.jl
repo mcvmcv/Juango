@@ -664,7 +664,7 @@ function render(t::Template, context = Dict{String,Any}(); request = nothing, au
         end
     end
     processor_values === nothing || merge!(processor_values, base)     # (the test client's response.context)
-    ctx = Context([base, to_context_dict(context)], autoescape, Dict{Symbol,Any}(), request)
+    ctx = Context([base, to_context_dict(context)], autoescape, Dict{Symbol,Any}(:extends_history => Any[template_skip_key(t)]), request)
     rec = current_debug_record()
     rec === nothing || record_template!(rec, t.name, "render", ctx.stack)
     note_template_rendered(t, () -> flatten_context(ctx.stack))
@@ -927,14 +927,45 @@ isn't checked again.
 const TEMPLATE_BY_NAME = Dict{String,Any}()
 clear_template_cache!() = lock(() -> (empty!(TEMPLATE_CACHE); empty!(TEMPLATE_BY_NAME); empty!(MUSTACHE_CACHE); nothing), TEMPLATE_LOCK)
 push!(SETTINGS_CHANGED_HOOKS, clear_template_cache!)
-function get_template(name::AbstractString)
+function get_template(name::AbstractString; skip = nothing)
     occursin('#', name) && return partial_template(name)         # "page.html#partial"
     tried = String[]
     for e in template_engines()
-        t = engine_template(e, name, tried)
+        t = skip === nothing || isempty(skip) ? engine_template(e, name, tried) : engine_template(e, name, tried, skip)
         t === nothing || return t
     end
     throw(TemplateDoesNotExist(String(name), tried))
+end
+"""
+What identifies a template in `{% extends %}`'s history (Django's Origin, #475): a file template's path, or the
+template itself (a LocMemTemplates one: two engines may have templates of the same name).
+"""
+template_skip_key(t) = t isa Template && t.origin !== nothing && !startswith(t.origin, "locmem:") ? t.origin : t
+"""
+    engine_template(engine, name, tried, skip) -> template or nothing
+
+The template `name` from `engine` that isn't one of `skip` (`template_skip_key`s, the templates `{% extends %}` has
+been through, as Django's loaders' `skip`): how a template extends another of the same name. An engine without a
+method of its own finds its template as usual, and none if that one is skipped.
+"""
+function engine_template(e, name::AbstractString, tried, skip)
+    t = engine_template(e, name, tried)
+    (t === nothing || !(template_skip_key(t) in skip)) && return t
+    push!(tried, string(t isa Template ? something(t.origin, name) : name, " (Skipped to avoid recursion)"))
+    nothing
+end
+function engine_template(e::JuangoTemplates, name::AbstractString, tried, skip)
+    t = engine_template(e, name, String[])           # (the usual one, from the cache, unless it's skipped)
+    t === nothing && return engine_template(e, name, tried)
+    template_skip_key(t) in skip || return t
+    for d in vcat(engine_dirs(e), [BUILTIN_TEMPLATE_DIR])
+        p = normpath(joinpath(d, name))
+        within(d, p) || continue
+        isfile(p) || (push!(tried, p); continue)
+        p in skip && (push!(tried, p * " (Skipped to avoid recursion)"); continue)
+        return template_file(e, name, p)
+    end
+    nothing
 end
 function engine_template(e::JuangoTemplates, name::AbstractString, tried)
     own = own_libraries(e)
@@ -945,6 +976,13 @@ function engine_template(e::JuangoTemplates, name::AbstractString, tried)
     end
     p = find_template(name, vcat(engine_dirs(e), [BUILTIN_TEMPLATE_DIR]), tried; throw_missing = false)
     p === nothing && return nothing
+    t = template_file(e, name, p)
+    lock(() -> (TEMPLATE_BY_NAME[key] = t), TEMPLATE_LOCK)
+    t
+end
+"The template in file `p`, found as `name`: parsed once, and again when the file changes."
+function template_file(e::JuangoTemplates, name::AbstractString, p::AbstractString)
+    own = own_libraries(e)
     mt = mtime(p)
     lock(TEMPLATE_LOCK) do
         ck = own ? string(objectid(e), "|", p) : p          # (parsed with the engine's libraries)
@@ -952,7 +990,6 @@ function engine_template(e::JuangoTemplates, name::AbstractString, tried)
         c !== nothing && c[1] == mt && return c[2]
         t = with_parse_engine(() -> Template(read(p, String); name = String(name), origin = p), own ? e : nothing)
         TEMPLATE_CACHE[ck] = (mt, t)
-        TEMPLATE_BY_NAME[key] = t
         t
     end
 end

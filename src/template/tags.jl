@@ -396,10 +396,34 @@ function render_block(io::IO, n::BlockNode, ctx::Context)
 end
 render!(io::IO, n::BlockNode, ctx::Context) = render_block(io, n, ctx)
 
+"""
+    construct_relative_path(current, relative; allow_recursion = false)
+
+A `./` or `../` template name (`{% extends "./base.html" %}`, `{% include "../x.html" %}`) made relative to the
+name of the template the tag is in (`current`; `nothing` or `"<string>"` for a template made from a string), as
+Django's (#475). `relative` may be a tag's quoted argument (the result keeps its quotes); any other name comes back
+as it is.
+"""
+function construct_relative_path(current, relative::AbstractString; allow_recursion::Bool = false)
+    new = strip(relative, ['"', '\''])
+    (startswith(new, "./") || startswith(new, "../")) || return relative
+    (current === nothing || current == "<string>") &&
+        throw(TemplateSyntaxError("The relative path $relative cannot be evaluated due to an unknown template origin."))
+    cur = lstrip(current, '/')
+    new = normpath(joinpath(dirname(cur), new))
+    Sys.iswindows() && (new = replace(new, '\\' => '/'))
+    (startswith(new, "../") || new == "..") &&
+        throw(TemplateSyntaxError("The relative path '$relative' points outside the file hierarchy that template '$current' is in."))
+    !allow_recursion && cur == new &&
+        throw(TemplateSyntaxError("The relative path '$relative' was translated to template name '$current', the same template in which the tag appears."))
+    quoted = length(relative) >= 2 && relative[1] in ('"', '\'') && relative[1] == relative[end]
+    quoted ? string(relative[1], new, relative[1]) : String(new)
+end
+
 function tag_extends(p::Parser, t::Token)
     bits = split_contents(t.contents)
     length(bits) == 2 || throw(TemplateSyntaxError("'extends' takes one argument"))
-    parent = parse_filter_expr(bits[2])
+    parent = parse_filter_expr(construct_relative_path(p.name, bits[2]))
     nodes, _ = parse_nodes(p)
     any(x -> x isa ExtendsNode, nodes) && throw(TemplateSyntaxError("'extends' cannot appear more than once in the same template"))
     blocks = Dict{String,BlockNode}(b.name => b for b in nodes_of_type(BlockNode, nodes))
@@ -412,7 +436,16 @@ function render!(io::IO, n::ExtendsNode, ctx::Context)
     pname = eval_fe(n.parent, ctx)
     (pname === nothing || pname === UNDEF || (pname isa AbstractString && isempty(pname))) &&
         throw(TemplateSyntaxError("Invalid template name in 'extends' tag: ''."))           # (as Django's)
-    parent = pname isa Template ? pname : get_template(display_string(pname))
+    # (#475) the templates this chain has been through are skipped, as Django's: a template can extend another of the
+    # same name (a project's base.html extending an app's)
+    hist = get!(() -> Any[], ctx.render_ctx, :extends_history)
+    parent = if pname isa Template
+        pname
+    else
+        found = get_template(display_string(pname); skip = hist)
+        push!(hist, template_skip_key(found))
+        found
+    end
     rec = current_debug_record()
     rec === nothing || record_template!(rec, parent.name, "extends", nothing)
     note_template_rendered(parent, () -> flatten_context(ctx.stack))
@@ -428,7 +461,9 @@ struct IncludeNode <: Node
     template::FilterExpr
     extra::Vector{Tuple{String,FilterExpr}}
     only::Bool
+    origin_name::String           # the name of the template the tag is in, for a relative name from a variable
 end
+IncludeNode(template, extra, only) = IncludeNode(template, extra, only, "<string>")
 
 "Parse `a=b c=d` keyword arguments."
 function parse_kwargs(bits)
@@ -453,18 +488,18 @@ function tag_include(p::Parser, t::Token)
         length(rest) >= 2 || throw(TemplateSyntaxError("\"with\" in 'include' tag needs at least one keyword argument."))
         extra = parse_kwargs(rest[2:end])
     end
-    IncludeNode(parse_filter_expr(bits[2]), extra, only)
+    IncludeNode(parse_filter_expr(construct_relative_path(p.name, bits[2]; allow_recursion = true)), extra, only, p.name)
 end
 
 function render!(io::IO, n::IncludeNode, ctx::Context)
     name = eval_fe(n.template, ctx)
-    t = name isa Template ? name : get_template(display_string(name))
+    t = name isa Template ? name : get_template(construct_relative_path(n.origin_name, display_string(name)))
     values = Dict{String,Any}(k => eval_fe(fe, ctx) for (k, fe) in n.extra)
     rec = current_debug_record()
     rec === nothing || record_template!(rec, t.name, "include", isempty(values) ? nothing : [values])
     note_template_rendered(t, () -> merge!(flatten_context(n.only ? Dict{String,Any}[] : ctx.stack), values))
     saved_stack, saved_rc = ctx.stack, ctx.render_ctx
-    ctx.render_ctx = Dict{Symbol,Any}()
+    ctx.render_ctx = Dict{Symbol,Any}(:extends_history => Any[template_skip_key(t)])
     n.only && (ctx.stack = [Dict{String,Any}()])
     try
         with_scope(() -> run_nodes(io, t.nodes, ctx), ctx, values)

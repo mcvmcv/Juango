@@ -2348,3 +2348,106 @@ configure!(TEMPLATES = DJT_OLD_TEMPLATES)
     @test_throws Juango.TemplateDoesNotExist render_to_string(String[])                                            # test_render_to_string_with_list_empty
     @test_throws Juango.TemplateDoesNotExist render_to_string(["template_loader/unknown.html", "template_loader/missing.html"])
 end
+
+# (#475) Django's template_tests/test_extends.py (ExtendsBehaviorTests) and test_extends_relative.py, with their
+# template directories (recursive_templates, relative_templates) written out here
+const DJT_EXT_ROOT = mktempdir()
+let files = Dict(
+        "recursive/fs/extend-missing.html" => "{% extends \"missing.html\" %}",
+        "recursive/fs/one.html" => "{% extends \"two.html\" %}\n\n{% block content %}{{ block.super }} one{% endblock %}\n",
+        "recursive/fs/other-recursive.html" => "{% extends \"recursive.html\" %}\n",
+        "recursive/fs/recursive.html" => "{% extends \"recursive.html\" %}\n\n{% block content %}{{ block.super }} fs/recursive{% endblock %}\n",
+        "recursive/fs/self.html" => "{% extends \"self.html\" %}\n",
+        "recursive/fs/three.html" => "{% block content %}three{% endblock %}\n",
+        "recursive/fs/two.html" => "{% extends \"three.html\" %}\n\n{% block content %}{{ block.super }} two{% endblock %}\n",
+        "recursive/fs2/recursive.html" => "{% extends \"recursive.html\" %}\n\n{% block content %}{{ block.super }} fs2/recursive{% endblock %}\n",
+        "recursive/fs3/recursive.html" => "{% block content %}fs3/recursive{% endblock %}\n",
+        "relative/dir1/dir2/inc1.html" => "{% include \"./../../three.html\" %}\n",
+        "relative/dir1/dir2/inc2.html" => "{% include \"./include_content.html\" %}\n",
+        "relative/dir1/dir2/inc3.html" => "{% include tmpl %}\n",
+        "relative/dir1/dir2/include_content.html" => "dir2 include\n",
+        "relative/dir1/dir2/one.html" => "{% extends \"./../../one.html\" %}\n\n{% block content %}{{ block.super }} dir2 one{% endblock %}\n",
+        "relative/dir1/looped.html" => "{% extends \"./dir2/../looped.html\" %}\n\n{% block content %}{{ block.super }} dir1 three{% endblock %}\n",
+        "relative/dir1/one1.html" => "{% extends './../one.html' %}\n\n{% block content %}{{ block.super }} dir1 one{% endblock %}\n",
+        "relative/dir1/one2.html" => "{% extends '../one.html' %}\n\n{% block content %}{{ block.super }} dir1 one{% endblock %}\n",
+        "relative/dir1/one3.html" => "{% extends \"../one.html\" %}\n\n{% block content %}{{ block.super }} dir1 one{% endblock %}\n",
+        "relative/dir1/one.html" => "{% extends \"./../one.html\" %}\n\n{% block content %}{{ block.super }} dir1 one{% endblock %}\n",
+        "relative/dir1/three.html" => "{% extends \"./dir2/../../three.html\" %}\n\n{% block content %}{{ block.super }} dir1 three{% endblock %}\n",
+        "relative/dir1/two.html" => "{% extends \"./dir2/one.html\" %}\n\n{% block content %}{{ block.super }} dir1 two{% endblock %}\n",
+        "relative/error_extends.html" => "{% extends \"./../two.html\" %}\n\n{% block content %}{{ block.super }} one{% endblock %}\n",
+        "relative/error_include.html" => "{% include \"./../three.html\" %}\n",
+        "relative/one.html" => "{% extends \"./two.html\" %}\n\n{% block content %}{{ block.super }} one{% endblock %}\n",
+        "relative/one_var.html" => "{% extends tmpl %}\n\n{% block content %}{{ block.super }} one{% endblock %}\n",
+        "relative/three.html" => "{% block content %}three{% endblock %}\n",
+        "relative/two.html" => "{% extends \"./three.html\" %}\n\n{% block content %}{{ block.super }} two{% endblock %}\n")
+    for (f, src) in files
+        mkpath(dirname(joinpath(DJT_EXT_ROOT, f)))
+        write(joinpath(DJT_EXT_ROOT, f), src)
+    end
+end
+djt_engine(dirs...) = Juango.JuangoTemplates(dirs = [joinpath(DJT_EXT_ROOT, d) for d in dirs], app_dirs = false)
+# (a parent or included template is looked up in TEMPLATES, so the engine is the only one there)
+djt_get(e, name, ctx = Dict{String,Any}()) =
+    override_settings(() -> strip(render(Juango.get_template(name), ctx)); TEMPLATES = Any[e])
+djt_err(f) = try f(); nothing catch e; e end
+
+@testset "django template_tests: test_extends (ExtendsBehaviorTests)" begin
+    @test djt_get(djt_engine("recursive/fs"), "one.html") == "three two one"                              # test_normal_extend
+    rec = djt_engine("recursive/fs", "recursive/fs2", "recursive/fs3")
+    @test djt_get(rec, "recursive.html") == "fs3/recursive fs2/recursive fs/recursive"                    # test_extend_recursive
+    @test djt_get(rec, "other-recursive.html") == "fs3/recursive fs2/recursive fs/recursive"              # test_extend_cached
+    @test djt_get(rec, "recursive.html") == "fs3/recursive fs2/recursive fs/recursive"                    # (again, from the cache)
+    e = djt_err(() -> djt_get(djt_engine("recursive/fs"), "extend-missing.html"))                         # test_extend_missing
+    @test e isa Juango.TemplateDoesNotExist && e.name == "missing.html"
+    e = djt_err(() -> djt_get(djt_engine("recursive/fs"), "self.html"))                                   # test_extend_self_error
+    @test e isa Juango.TemplateDoesNotExist && e.name == "self.html" &&
+          any(t -> endswith(t, "self.html (Skipped to avoid recursion)"), e.tried)
+    # test_recursive_multiple_loaders, test_unique_history_per_loader, test_block_override_in_extended_included_template:
+    # Juango's engines (TEMPLATES) are its loaders
+    override_settings(TEMPLATES = Any[
+            Juango.LocMemTemplates(Dict(
+                "one.html" => "{% extends \"one.html\" %}{% block content %}{{ block.super }} locmem-one{% endblock %}",
+                "two.html" => "{% extends \"two.html\" %}{% block content %}{{ block.super }} locmem-two{% endblock %}",
+                "three.html" => "{% extends \"three.html\" %}{% block content %}{{ block.super }} locmem-three{% endblock %}")),
+            djt_engine("recursive/fs")]) do
+        @test strip(render(get_template("one.html"))) == "three locmem-three two locmem-two one locmem-one"
+    end
+    override_settings(TEMPLATES = Any[
+            Juango.LocMemTemplates(Dict("base.html" => "{% extends \"base.html\" %}{% block content %}{{ block.super }} loader1{% endblock %}")),
+            Juango.LocMemTemplates(Dict("base.html" => "{% block content %}loader2{% endblock %}"))]) do
+        @test strip(render(get_template("base.html"))) == "loader2 loader1"
+    end
+    override_settings(TEMPLATES = Any[
+            Juango.LocMemTemplates(Dict(
+                "base.html" => "{% extends 'base.html' %}{% block base %}{{ block.super }}2{% endblock %}",
+                "included.html" => "{% extends 'included.html' %}{% block included %}{{ block.super }}B{% endblock %}")),
+            Juango.LocMemTemplates(Dict(
+                "base.html" => "{% block base %}1{% endblock %}{% include 'included.html' %}",
+                "included.html" => "{% block included %}A{% endblock %}"))]) do
+        @test render(get_template("base.html")) == "12AB"
+    end
+end
+
+@testset "django template_tests: test_extends_relative" begin
+    rel = djt_engine("relative")
+    # ExtendsRelativeBehaviorTests
+    @test djt_get(rel, "one.html") == "three two one"                                                     # test_normal_extend
+    @test djt_get(rel, "one_var.html", Dict{String,Any}("tmpl" => "./two.html")) == "three two one"       # test_normal_extend_variable
+    @test djt_get(rel, "dir1/one.html") == "three two one dir1 one"                                       # test_dir1_extend
+    @test djt_get(rel, "dir1/one1.html") == "three two one dir1 one"                                      # test_dir1_extend1
+    @test djt_get(rel, "dir1/one2.html") == "three two one dir1 one"                                      # test_dir1_extend2
+    @test djt_get(rel, "dir1/one3.html") == "three two one dir1 one"                                      # test_dir1_extend3
+    @test djt_get(rel, "dir1/dir2/one.html") == "three two one dir2 one"                                  # test_dir2_extend
+    @test_throws "The relative path '\"./../two.html\"' points outside the file hierarchy that template 'error_extends.html' is in." djt_get(rel, "error_extends.html")
+    # IncludeRelativeBehaviorTests
+    @test djt_get(rel, "dir1/dir2/inc2.html") == "dir2 include"                                           # test_normal_include
+    @test djt_get(rel, "dir1/dir2/inc3.html", Dict{String,Any}("tmpl" => "./include_content.html")) == "dir2 include"
+    @test djt_get(rel, "dir1/dir2/inc1.html") == "three"                                                  # test_dir2_include
+    @test_throws "The relative path '\"./../three.html\"' points outside the file hierarchy that template 'error_include.html' is in." djt_get(rel, "error_include.html")
+    # ExtendsMixedBehaviorTests
+    @test djt_get(rel, "dir1/two.html") == "three two one dir2 one dir1 two"                              # test_mixing1
+    @test djt_get(rel, "dir1/three.html") == "three dir1 three"                                           # test_mixing2
+    @test_throws "The relative path '\"./dir2/../looped.html\"' was translated to template name 'dir1/looped.html', the same template in which the tag appears." djt_get(rel, "dir1/looped.html")
+    # a template made from a string has no name to be relative to
+    @test_throws "The relative path \"./two.html\" cannot be evaluated due to an unknown template origin." Template("{% extends \"./two.html\" %}")
+end
