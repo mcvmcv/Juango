@@ -223,17 +223,17 @@ end
     text = avt_text_image(256, 128)
     for (name, bytes, header, sha) in (
             ("4:2:0", AVT_IMG.save_as_avif(src; quality = 61), "45 30 8 3 0", "e5159c2400e5ccf45559ff74e3ac306c407d240a"),
-            ("4:4:4", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:4:4"), "45 30 8 1 0", "1dc2bbad21bfe1df6ca23b60dc74fe86f90393d8"),
+            ("4:4:4", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:4:4"), "45 30 8 1 0", "76b7a1732bdb4ce48ac84a9bac96b7bf99370101"),
             ("4:2:2", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:2:2"), "45 30 8 2 0", "d31dd0d71d41e39ea06c0675ba7045524b40f335"),
             ("alpha", AVT_IMG.save_as_avif(srca; quality = 50), "45 30 8 3 1", "bf814487eb287fecfea24959cfdc890bd970f1a9"),
             ("lossless", AVT_IMG.save_as_avif(srca; lossless = true), "45 30 8 1 1", "2095f1832b96c00ada7ba627be302be047aa892e"),
             ("10-bit", AVT_IMG.save_as_avif(src; quality = 61, depth = 10), "45 30 10 3 0", "9ba3ea07f7ead11178f3d26de1ff0c1bc5863a96"),
-            ("10-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 10, subsampling = "4:2:2"), "45 30 10 2 0", "98406463a5440fac377f52a3d3f796beb654512d"),
+            ("10-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 10, subsampling = "4:2:2"), "45 30 10 2 0", "8491c4085d6e21917f01a10454ac2c30ebce2ba6"),
             ("10-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 10), "45 30 10 3 1", "4f271ed3a84e2ddc35b88446f0003d072008b4c4"),
-            ("12-bit", AVT_IMG.save_as_avif(src; quality = 61, depth = 12), "45 30 12 3 0", "2f706e363a9832e0e490b7d5d8068a6f3dd5854f"),
-            ("12-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 12, subsampling = "4:2:2"), "45 30 12 2 0", "cce2e0451ebae1ca6d32d00f8b729ff9cf53a2e6"),
+            ("12-bit", AVT_IMG.save_as_avif(src; quality = 61, depth = 12), "45 30 12 3 0", "76099281650599ab87c1e54a68f4ff557f2ee12b"),
+            ("12-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 12, subsampling = "4:2:2"), "45 30 12 2 0", "d45173c8a059fcec99e6ddc66b60b7514b355643"),
             ("12-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 12), "45 30 12 3 1", "0d51ebb007fff271f84c37d019d23949d5e6302d"),
-            ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "21e171bd26bef8f68861dce24a223eb9a4525be5"),
+            ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "a0087a465622845c8427e018973314db4a67faa8"),
             ("speed 9", AVT_IMG.save_as_avif(src; quality = 61, speed = 9), "45 30 8 3 0", "b057bebf0529c282178dd75a2980d4c46ffdd7f5"),
             ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "1eeae98204a87e5923600014f3877238667c5247"),
             ("intra block copy", AVT_IMG.save_as_avif(text; quality = 61), "256 128 8 3 0", "88d1d430dcb1d0670db0ed8336447e5453108aae"),
@@ -293,7 +293,7 @@ end
     anim = AVT_IMG.save_as_avif_animated(frames, durations; loop = 3, quality = 70)
     @test String(anim[5:12]) == "ftypavis"
     @test avt_sequence_planes(anim) ==
-          ("45 30 8 3 1 5", "5e17a2694e99b82d60dea1a1de61f2bb29627dc7", "40,50,60,70,80")
+          ("45 30 8 3 1 5", "038a1b4c66a8253591a2a881daf719bacb01300b", "40,50,60,70,80")
     f2, d2, l2 = AVT_IMG.decode_avif_frames(anim)
     @test (length(f2), d2, l2, f2[1].channels) == (5, durations, 3, 4)
     @test all(avt_max_diff(f2[k], frames[k]) <= 40 for k in 1:5)

@@ -2860,7 +2860,9 @@ function av1e_lr_search!(e::AV1EncState, deb::Vector{Matrix{UInt16}}, cd::Vector
     d = e.d
     s = d.seq
     np = s.NumPlanes
-    lam = e.lambda
+    # (the units' decisions at 3λ: their error estimates are the decoder's exact ones, but on files the filters' bits
+    # pay back less than λ says)
+    lam = 3 * e.lambda
     cdfs = av1_default_cdfs(d.base_q_idx)
     empty!(e.lr_use)
     d.LrType = Matrix{UInt8}[]
