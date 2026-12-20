@@ -89,7 +89,7 @@ dma_req(path = "/"; user = nothing) = (r = Request("GET", path); user === nothin
         req = dma_req(; user = root_user())
 
         ma = dma(DmaBand)
-        @test isempty(ma.inlines) && [a.name for a in ma.actions] == ["delete_selected"]     # test_default_attributes (and Django's site-wide delete action)
+        @test isempty(ma.inlines) && [a.name for a in Admin.base_actions(ma)] == ["delete_selected"]     # test_default_attributes (and Django's site-wide delete action)
         # test_default_fields
         @test Admin.admin_fields(ma, req) == [:name, :bio, :sign_date]
         @test Admin.admin_fields(ma, req, band) == [:name, :bio, :sign_date]

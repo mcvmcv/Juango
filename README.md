@@ -2298,8 +2298,22 @@ Admin.register!(Post;
 ```
 
 - **Bulk delete** is a built-in action with a confirmation page; `delete_action = false` removes it.
+- **Actions, as Django's.** The change list's action bar shows "0 of 25 selected"; when every row of the page is
+  checked, "Select all 120 posts" runs the action on the whole list as searched and filtered (`select_across`), not
+  only on this page. `actions_on_top = true`, `actions_on_bottom = false` and `actions_selection_counter = true` place
+  the bar and its counter; `actions = nothing` takes every action away. `Admin.action(f; description,
+  description_plural, permissions = [:change], location)`: the change list shows `description_plural` (both may hold
+  `%(verbose_name_plural)s`), `permissions` offers it only to users with one of them (`:publish` asks the admin's
+  `has_publish_permission = req -> Bool`, else the model permission `app.publish_post`), and `location =
+  Admin.ActionLocation.CHANGE_FORM` (or both locations in a list) puts it on each object's change page too, run on
+  that object (Django 6.1's change form actions; `admin/change_form_actions.html`). Site-wide actions:
+  `Admin.add_action!(export_selected)` gives every model of `Admin.site` the action (`add_action!(site, f; name)` for
+  another site), `Admin.disable_action!("delete_selected")` takes one away (a ModelAdmin that names it in `actions`
+  keeps it), `Admin.get_action(site, name)`. `get_actions = (req, actions, location) -> actions` narrows them per
+  request. The bar is `admin/actions.html`, looked up per app and model as the pages are.
 - **Change history.** Every add, change and delete is recorded as a `LogEntry` with a message like "Changed title. Added comment “Nice”." Each object has a history page, and the index lists your recent actions. Record your own entries with `log_action!(user, obj, CHANGE, "Published.")`.
-- **Permissions apply** to actions (`permission = :change` by default) and to inlines (add, change and delete on the inline model).
+- **Permissions apply** to actions (their `permissions`; an action without them is offered to everyone who sees the
+  page, as Django's) and to inlines (add, change and delete on the inline model).
 
 **Filters, permissions per object, and request-dependent options:**
 

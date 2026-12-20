@@ -223,7 +223,10 @@ end
     r = get(c, "/admin/project/article/$(a.id)/change/")
     @test r.status == 200 && occursin("name=\"_save\"", text(r)) && !occursin("class=\"deletelink\"", text(r))
     @test get(c, "/admin/project/article/$(a.id)/delete/").status == 403
-    @test post(c, "/admin/project/article/", Dict("action" => "delete_selected", "_selected_action" => string(a.id))).status == 403
+    # (an action the user may not run isn't offered, nor run: with none to offer the POST is no action at all, as Django's
+    # changelist_view; with others, "No action selected.", as its test_model_admin_no_delete_permission, #528)
+    r = post(c, "/admin/project/article/", Dict("action" => "delete_selected", "_selected_action" => string(a.id)))
+    @test r.status == 200 && !occursin("name=\"_selected_action\"", text(r))
     @test exists(filter(Article; id = a.id))
 
     # (#375) delete_selected needs the delete permission for what the objects cascade to, as delete_view (Django's perms_needed)

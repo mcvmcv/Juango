@@ -24,24 +24,19 @@
     </div>
     {% endif %}
     {% endblock %}
-    <form method="post">
+    <form method="post" id="changelist-form">
       {% csrf_token %}
       {{ management_form }}
-      {% if actions %}
-      <div class="toolbar">
-        <label>{% translate "Action:" %} <select name="action"><option value="">---------</option>{% for a in actions %}<option value="{{ a.name }}">{{ a.description }}</option>{% endfor %}</select></label>
-        <button class="button secondary" type="submit" name="index" value="0">{% translate "Go" %}</button>
-      </div>
-      {% endif %}
+      {% if action_form and actions_on_top %}{% include actions_template with action_index=0 %}{% endif %}
     {% block result_list %}
       <div class="module">
       <table>
-        <thead><tr><th style="width:24px"><input type="checkbox" onclick="document.querySelectorAll('.action-select').forEach(c=>c.checked=this.checked)" aria-label="Select all"></th>{% for h in headers %}<th{% if h.sorted %} class="sorted {{ h.sorted }}"{% endif %}>{% if h.url %}<a href="{{ h.url }}">{{ h.label }}</a>{% if h.sorted %} <span class="sort-mark" title="{{ h.priority }}">{% if h.sorted == "asc" %}▲{% else %}▼{% endif %}</span>{% endif %}{% else %}{{ h.label }}{% endif %}</th>{% endfor %}</tr></thead>
+        <thead><tr><th class="action-checkbox-column" style="width:24px">{% if action_form %}<input type="checkbox" id="action-toggle" aria-label="{% translate "Select all objects on this page for an action" %}">{% endif %}</th>{% for h in headers %}<th{% if h.sorted %} class="sorted {{ h.sorted }}"{% endif %}>{% if h.url %}<a href="{{ h.url }}">{{ h.label }}</a>{% if h.sorted %} <span class="sort-mark" title="{{ h.priority }}">{% if h.sorted == "asc" %}▲{% else %}▼{% endif %}</span>{% endif %}{% else %}{{ h.label }}{% endif %}</th>{% endfor %}</tr></thead>
         <tbody>
         {% for row in rows %}
           {% if row.nonfield %}<tr><td colspan="{{ row.ncols }}">{{ row.nonfield }}</td></tr>{% endif %}
           <tr>
-            <td>{% if actions %}<input type="checkbox" class="action-select" name="_selected_action" value="{{ row.id }}" aria-label="Select row">{% endif %}{{ row.hidden }}</td>
+            <td class="action-checkbox">{% if action_form %}<input type="checkbox" class="action-select" name="_selected_action" value="{{ row.id }}" aria-label="{% translate "Select this object for an action" %}">{% endif %}{{ row.hidden }}</td>
             {% for cell in row.cells %}{% if cell.link %}<th><a href="{{ row.url }}"{% if is_popup %} data-popup-opener="{{ row.popup_value }}"{% endif %}>{{ cell.value }}</a></th>{% else %}<td>{{ cell.value }}</td>{% endif %}{% endfor %}
           </tr>
         {% empty %}
@@ -51,8 +46,40 @@
       </table>
       </div>
     {% endblock %}
+      {% if action_form and actions_on_bottom %}{% include actions_template with action_index=1 %}{% endif %}
       {% if list_editable %}<div class="submit-row"><input type="submit" name="_save" value="{% translate "Save" %}"></div>{% endif %}
     </form>
+    {% if action_form %}{% block actions_script %}<script>
+/* The action bar (Django's actions.js): the select-all box, the "0 of 25 selected" counter, and "Select all 120 ..."
+   to run the action on every object of the list (select_across), not only this page's. */
+(function () {
+  var form = document.getElementById("changelist-form");
+  if (!form) return;
+  var boxes = Array.prototype.slice.call(form.querySelectorAll("input.action-select"));
+  var toggle = document.getElementById("action-toggle");
+  function each(sel, f) { Array.prototype.forEach.call(form.querySelectorAll(sel), f); }
+  function shown(sel, on) { each(sel, function (e) { e.classList.toggle("hidden", !on); }); }
+  function across(on) {
+    each("input.select-across", function (i) { i.value = on ? 1 : 0; });
+    shown("div.actions span.all", on); shown("div.actions span.clear", on); shown("span.action-counter", !on);
+    if (on) shown("div.actions span.question", false);
+  }
+  function update() {
+    var n = 0;
+    boxes.forEach(function (b) { if (b.checked) n++; var tr = b.closest("tr"); if (tr) tr.classList.toggle("selected", b.checked); });
+    each("span.action-counter", function (e) { e.textContent = n + " of " + e.dataset.actionsIcnt + " selected"; });
+    var all = boxes.length > 0 && n === boxes.length;
+    if (toggle) toggle.checked = all;
+    across(false);
+    shown("div.actions span.question", all);
+  }
+  if (toggle) toggle.addEventListener("click", function () { boxes.forEach(function (b) { b.checked = toggle.checked; }); update(); });
+  boxes.forEach(function (b) { b.addEventListener("change", update); });
+  each("div.actions span.question a", function (a) { a.addEventListener("click", function (e) { e.preventDefault(); across(true); }); });
+  each("div.actions span.clear a", function (a) { a.addEventListener("click", function (e) {
+    e.preventDefault(); boxes.forEach(function (b) { b.checked = false; }); update(); }); });
+})();
+</script>{% endblock %}{% endif %}
     {% block pagination %}
     <p class="paginator">
       {% if prev_url %}<a href="{{ prev_url }}">‹ {% translate "previous" %}</a> · {% endif %}

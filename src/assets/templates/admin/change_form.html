@@ -5,7 +5,8 @@
 {% block content %}
 {% if form.errors %}<p class="errorlist" style="color:var(--err);font-weight:600">{% translate "Please correct the errors below." %}</p>{% endif %}
 <form method="post"{% if form_url %} action="{{ form_url }}"{% endif %}{% if has_file_field %} enctype="multipart/form-data"{% endif %}>
-  {% csrf_token %}{% block form_top %}{% endblock %}{% if is_popup %}<input type="hidden" name="_popup" value="1">{% endif %}{% if to_field %}<input type="hidden" name="_to_field" value="{{ to_field }}">{% endif %}{% if source_model %}<input type="hidden" name="_source_model" value="{{ source_model }}">{% endif %}
+  {% csrf_token %}{% block form_top %}{% endblock %}
+  {% if action_form and not is_popup %}{% include change_form_actions_template with action_index=0 %}<input type="hidden" name="_selected_action" value="{{ action_object_pk }}">{% endif %}{% if is_popup %}<input type="hidden" name="_popup" value="1">{% endif %}{% if to_field %}<input type="hidden" name="_to_field" value="{{ to_field }}">{% endif %}{% if source_model %}<input type="hidden" name="_source_model" value="{{ source_model }}">{% endif %}
   {% if save_on_top %}{% block submit_buttons_top %}{% include submit_line_template %}{% endblock %}{% endif %}
   {% block field_sets %}
   {% for group in groups %}

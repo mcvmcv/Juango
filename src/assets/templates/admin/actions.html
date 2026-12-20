@@ -1,0 +1,21 @@
+<div class="actions toolbar">
+  {% block actions %}
+    {% block actions-form %}
+    <label>{% translate "Action:" %} <select name="{{ action_prefix }}action" required><option value="" selected>---------</option>{% for a in actions %}<option value="{{ a.name }}">{{ a.description }}</option>{% endfor %}</select></label>
+    <input type="hidden" name="{{ action_prefix }}select_across" value="0" class="select-across">
+    {% endblock %}
+    {% block actions-submit %}
+    <button type="submit" class="button secondary" title="{% translate "Run the selected action" %}" name="index" value="{{ action_index|default:0 }}">{% translate "Go" %}</button>
+    {% endblock %}
+    {% block actions-counter %}
+    {% if actions_selection_counter %}
+      <span class="action-counter muted" data-actions-icnt="{{ rows|length }}" aria-live="polite" aria-atomic="true">{{ selection_note }}</span>
+      {% if result_count != rows|length %}
+      <span class="all hidden">{{ selection_note_all }}</span>
+      <span class="question hidden"><a role="button" href="#" title="{% translate "Click here to select the objects across all pages" %}">{{ select_all_label }}</a></span>
+      <span class="clear hidden"><a role="button" href="#">{% translate "Clear selection" %}</a></span>
+      {% endif %}
+    {% endif %}
+    {% endblock %}
+  {% endblock %}
+</div>

@@ -20,25 +20,56 @@ using Dates
 # --- options -----------------------------------------------------------------------------------
 
 """
-    Admin.action(f; name=string(nameof(f)), description=..., permission=:change, confirm=false)
+Where an action is offered (Django's `ActionLocation`): `Admin.ActionLocation.CHANGE_LIST` (the change list's
+action bar) and `Admin.ActionLocation.CHANGE_FORM` (an object's change page).
+"""
+const ActionLocation = (CHANGE_LIST = :CHANGE_LIST, CHANGE_FORM = :CHANGE_FORM)
 
-A change-list action. `f(admin, req, queryset)` runs on the selected objects and may return
-an `HttpResponse` (a file download, say); otherwise the change list is shown again. With
-`confirm=true` the user confirms on an intermediate page first.
+"""
+    Admin.action(f; name = string(nameof(f)), description = nothing, description_plural = nothing,
+                 permissions = nothing, location = Admin.ActionLocation.CHANGE_LIST, confirm = false)
+
+An admin action (Django's `@admin.action`). `f(admin, req, queryset)` runs on the selected objects and may return
+an `HttpResponse` (a file download, a redirect); otherwise the page is shown again.
+
+* `description`: its label (default: the name with spaces, capitalized); `description_plural` the change list's
+  label (default `description`), the change form using `description`. Both may hold `%(verbose_name)s` and
+  `%(verbose_name_plural)s`.
+* `permissions = [:change]`: offered only to users with one of them (`:view`, `:add`, `:change`, `:delete`, as the
+  ModelAdmin's `has_<p>_permission`; another name `p` asks the ModelAdmin's `has_<p>_permission = req -> Bool`, else
+  the model permission `<app>.<p>_<model>`). Without `permissions`, everyone who sees the page gets it, as Django's.
+  (`permission = :change` is the same as `permissions = [:change]`.)
+* `location`: `Admin.ActionLocation.CHANGE_LIST` (the default), `CHANGE_FORM` (an object's change page, on that
+  object), or both in a list.
+* `confirm = true`: the user confirms on an intermediate page first (Juango's own).
 """
 struct AdminAction
     name::String
     func::Function
     description::String
-    permission::Symbol
+    permissions::Union{Nothing,Vector{Symbol}}
     confirm::Bool
+    plural_description::String
+    locations::Vector{Symbol}
 end
-function action(f::Function; name = string(nameof(f)), description = nothing, permission = :change, confirm = false)
+function action(f::Function; name = string(nameof(f)), description = nothing, description_plural = nothing, permissions = nothing,
+                permission = nothing, confirm = false, location = ActionLocation.CHANGE_LIST)
+    name = string(name)
     startswith(name, "#") && throw(ArgumentError("give anonymous action functions a name: Admin.action(f; name=\"...\")"))
-    AdminAction(name, f, something(description, uppercasefirst(replace(name, '_' => ' '))), permission, confirm)
+    perms = permissions === nothing ? (permission === nothing ? nothing : [Symbol(permission)]) : Symbol[Symbol(p) for p in permissions]
+    locs = Symbol[Symbol(uppercase(string(l))) for l in (location isa Union{Symbol,AbstractString} ? (location,) : location)]
+    for l in locs
+        l in values(ActionLocation) || throw(ArgumentError("Admin.action: unknown location '$l' (Admin.ActionLocation.CHANGE_LIST or CHANGE_FORM)"))
+    end
+    desc = description === nothing ? uppercasefirst(replace(name, '_' => ' ')) : string(description)
+    AdminAction(name, f, desc, perms, confirm, description_plural === nothing ? desc : string(description_plural), locs)
 end
+"The action under another name (`AdminSite.add_action(f, name)`)."
+renamed(a::AdminAction, name) = AdminAction(string(name), a.func, a.description, a.permissions, a.confirm, a.plural_description, a.locations)
 to_action(a::AdminAction) = a
 to_action(f::Function) = action(f)
+"The built-in \"Delete selected\" action's function (defined with the change list's actions)."
+function delete_selected end
 
 """
     TabularInline(Model; fields=nothing, extra=1, can_delete=true, fk=nothing, max_num=1000, ordering=[], ...)
@@ -179,7 +210,7 @@ mutable struct ModelAdmin
     list_per_page::Int
     password_fields::Vector{Symbol}
     queryset::Any                        # nothing, or req -> QuerySet (what the admin lists and edits)
-    actions::Vector{AdminAction}
+    actions::Union{Nothing,Vector{Any}}  # AdminActions, functions and site action names; nothing: no actions at all
     inlines::Vector{InlineAdmin}
     readonly_fields::Vector{Symbol}
     fieldsets::Vector{Pair{String,Vector{Symbol}}}
@@ -299,6 +330,8 @@ mutable struct AdminSite
     each_context::Any                    # nothing, or req -> Dict: more variables for every page of the site
     get_app_list::Any                    # nothing, or (req, app_label) -> the apps and models the index and sidebar list
     get_log_entries::Any                 # nothing, or req -> the LogEntry queryset of the index's recent actions
+    actions::Vector{AdminAction}         # the site-wide actions every model gets (Django's AdminSite._actions), in order
+    global_actions::Dict{String,AdminAction}   # every action added, the disabled ones too (Django's _global_actions)
 end
 AdminSite(name::AbstractString = "admin"; site_header = nothing, site_title = nothing, index_title = nothing,
           has_permission = nothing, urls = Any[], registry = Dict{String,ModelAdmin}(), order = String[],
@@ -312,10 +345,46 @@ AdminSite(name::AbstractString = "admin"; site_header = nothing, site_title = no
                                                     :password_change => password_change_template,
                                                     :password_change_done => password_change_done_template) if v !== nothing),
               login_form, site_url === nothing ? nothing : String(site_url), enable_nav_sidebar, String(empty_value_display),
-              final_catch_all_view, password_change_form, each_context, get_app_list, get_log_entries)
+              final_catch_all_view, password_change_form, each_context, get_app_list, get_log_entries,
+              AdminAction[default_delete_action()], Dict{String,AdminAction}("delete_selected" => default_delete_action()))
+"The built-in \"Delete selected\" action, a site-wide one as Django's."
+default_delete_action() = action(delete_selected; description = "Delete selected %(verbose_name_plural)s", permissions = [:delete])
 Base.show(io::IO, st::AdminSite) = print(io, "AdminSite(name='", st.name, "')")
 "The site's template for a page, else the admin's (a name or a list of names)."
 site_template(st::AdminSite, which::Symbol, default) = get(st.templates, which, default)
+
+"""
+    Admin.add_action!(site, f; name = nothing)
+    Admin.add_action!(f; name = nothing, site = Admin.site)
+
+A site-wide action (Django's `AdminSite.add_action`): every model of the site offers it, after "Delete selected"
+and before its own actions. `f` is a function `(admin, req, queryset) -> ...` or an `Admin.action(...)`; `name`
+renames it (to disable it later, say). A ModelAdmin's own action of the same name replaces it.
+"""
+function add_action!(st::AdminSite, f; name = nothing)
+    a = to_action(f)
+    name === nothing || (a = renamed(a, name))
+    filter!(x -> x.name != a.name, st.actions)
+    push!(st.actions, a)
+    st.global_actions[a.name] = a
+    st
+end
+add_action!(f::Union{Function,AdminAction}; name = nothing, site::AdminSite = Admin.site) = add_action!(site, f; name)
+"""
+    Admin.disable_action!(site = Admin.site, name)
+
+Take a site-wide action away from every model of the site (Django's `AdminSite.disable_action`), such as
+`"delete_selected"`; one that isn't there is a `KeyError`. A ModelAdmin that names it in its `actions` still has it.
+"""
+function disable_action!(st::AdminSite, name::AbstractString)
+    i = findfirst(x -> x.name == name, st.actions)
+    i === nothing && throw(KeyError(name))
+    deleteat!(st.actions, i)
+    st
+end
+disable_action!(name::AbstractString) = disable_action!(Admin.site, name)
+"A site-wide action by name, a disabled one too (Django's `AdminSite.get_action`); a `KeyError` when there's none."
+get_action(st::AdminSite, name::AbstractString) = st.global_actions[name]
 
 """
 What the admin lists and edits (Django's `ModelAdmin.get_queryset`): the `queryset` option's, else the model's,
@@ -369,8 +438,13 @@ Expose a model in the admin.
 * `get_search_results = (req, queryset, term) -> (queryset, may_have_duplicates)`: a search of your own
   (Django's get_search_results); `Admin.search_results(Model, queryset, search_fields, term)` is the default one.
 * `date_hierarchy`: a date field to drill down by year, month and day.
-* `actions`: functions `(admin, req, queryset) -> ...` or `Admin.action(...)`; "Delete selected"
-  is built in (`delete_action=false` removes it). `Admin.export_csv` is ready to add.
+* `actions`: functions `(admin, req, queryset) -> ...`, `Admin.action(...)`s or the names of site-wide actions
+  (`Admin.add_action!`); the site's actions come first, "Delete selected" among them (`delete_action=false` leaves it
+  out, `actions = nothing` leaves out every action). `Admin.export_csv` is ready to add. `get_actions = (req, actions,
+  location) -> actions` narrows them per request (Django's `get_actions`); `actions_on_top = true`,
+  `actions_on_bottom = false` and `actions_selection_counter = true` place the action bar and its "0 of 25 selected"
+  counter, with "Select all 120 ..." to act on every page of the list. `has_<name>_permission = req -> Bool` is the
+  check of an action's custom permission `name`.
 * `inlines`: `[TabularInline(Comment), StackedInline(Photo)]`.
 * `save_as`: a "Save as new" button on the change form.
 * `add_form = (data, files) -> form`: a different form for the add page (the user admin uses
@@ -463,13 +537,17 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                    form = nothing, paginator = nothing, get_paginator = nothing, get_list_display_links = nothing,
                    get_sortable_by = nothing, get_list_select_related = nothing, get_autocomplete_fields = nothing,
                    get_inline_instances = nothing, get_changelist_form = nothing, get_changelist_formset = nothing,
-                   get_changeform_initial_data = nothing, has_module_permission = nothing)
+                   get_changeform_initial_data = nothing, has_module_permission = nothing, get_actions = nothing,
+                   actions_on_top = true, actions_on_bottom = false, actions_selection_counter = true, kw...)
     modelmeta(T)  # validates T is a model
     slug = model_name(T)
     key = admin_key(T)
-    acts = AdminAction[to_action(a) for a in actions]
-    delete_action && pushfirst!(acts, action(delete_selected; description = "Delete selected $(modelmeta(T).verbose_name_plural)",
-                                             permission = :delete))
+    # (the model's own actions; the site's, "Delete selected" first, come before them when the page asks, as Django's)
+    acts = actions === nothing ? nothing : Any[a isa Union{AbstractString,Symbol} ? string(a) : to_action(a) for a in actions]
+    for k in keys(kw)
+        occursin(r"^has_\w+_permission$", string(k)) ||
+            throw(ArgumentError("Admin.register!: unknown option '$k' (a custom action permission's check is has_<name>_permission)"))
+    end
     for f in list_editable
         Symbol(f) in Symbol.(collect(list_display)) || throw(ArgumentError("list_editable field '$f' must also be in list_display"))
     end
@@ -526,7 +604,13 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                                  :get_changelist_formset => get_changelist_formset,
                                                  :get_changeform_initial_data => get_changeform_initial_data,
                                                  :has_module_permission => has_module_permission,
+                                                 :admin_site => site, :delete_action => delete_action, :get_actions => get_actions,
+                                                 :actions_on_top => actions_on_top, :actions_on_bottom => actions_on_bottom,
+                                                 :actions_selection_counter => actions_selection_counter,
                                                  :import_export => import_export === true ? Juango.ModelResource(T) : import_export), modelmeta(T).app)
+    for (k, v) in kw          # (has_<name>_permission = req -> Bool, a custom action permission's check)
+        site.registry[key].options[k] = v
+    end
     filter!(!=(key), site.order)
     push!(site.order, key)
     any(x -> x === site, ALL_SITES) || push!(ALL_SITES, site)
@@ -1536,27 +1620,107 @@ const export_csv = action((ma, req, qs) -> begin
         r = HttpResponse(join(lines, "\r\n") * "\r\n"; content_type = "text/csv; charset=utf-8")
         Juango.setheader!(r, "Content-Disposition", "attachment; filename=\"$(ma.slug).csv\"")
         r
-    end; name = "export_csv", description = "Export selected as CSV", permission = :view)
+    end; name = "export_csv", description = "Export selected as CSV", permissions = [:view])
 
-function run_action(req, ma::ModelAdmin)
-    name = get(req.POST, "action", "")
-    i = findfirst(a -> a.name == name, ma.actions)
-    i === nothing && (message!(req, :warning, "No action selected."); return nothing)
-    a = ma.actions[i]
-    require_perm(req, ma, a.permission)
-    ids = filter(!isnothing, [Juango.parse_pk(ma.model, x) for x in Juango.getlist(req.POST, "_selected_action")])
-    if isempty(ids)
-        message!(req, :warning, "Items must be selected in order to perform actions on them. No items have been changed.")
+"The site a ModelAdmin is registered on (the current site for one made otherwise)."
+admin_site_of(ma::ModelAdmin) = something(option(ma, :admin_site), Some(current_site()))
+
+"""
+The ModelAdmin's actions for a location before the request's permissions are checked (Django's `_get_base_actions`):
+the site's actions (unless the model's own have one of the same name; "Delete selected" unless `delete_action = false`),
+then the model's own (a site action's name in `actions` brings it back, even when the site disabled it).
+"""
+function base_actions(ma::ModelAdmin, location::Symbol = ActionLocation.CHANGE_LIST)
+    st = admin_site_of(ma)
+    own = AdminAction[]
+    for x in something(ma.actions, Any[])
+        a = x isa AdminAction ? x : x isa AbstractString ? get(st.global_actions, x, nothing) : to_action(x)
+        a === nothing || location in a.locations && push!(own, a)
+    end
+    names = Set(a.name for a in own)
+    out = AdminAction[]
+    for a in st.actions
+        (a.name in names || !(location in a.locations)) && continue
+        a.name == "delete_selected" && option(ma, :delete_action, true) === false && continue
+        push!(out, a)
+    end
+    append!(out, own)
+end
+
+"""
+Whether the user may run an action (Django's `_filter_actions_by_permissions`): it has no `permissions`, or the user
+has one of them: `:view`, `:add`, `:change` and `:delete` as the ModelAdmin's permission checks (with no object),
+another `p` by the ModelAdmin's `has_<p>_permission = req -> Bool`, else the model permission `<app>.<p>_<model>`.
+"""
+function action_allowed(ma::ModelAdmin, req, a::AdminAction)
+    a.permissions === nothing && return true
+    for p in a.permissions
+        ok = p === :view ? can_view(req, ma) : p in (:add, :change, :delete) ? can(req, ma, p) :
+             (h = option(ma, Symbol(:has_, p, :_permission)); h === nothing ? Juango.has_perm(req.user, Juango.perm_name(ma.model, p)) : Bool(h(req)))
+        ok && return true
+    end
+    false
+end
+
+"""
+    Admin.get_actions(ma, req; location = Admin.ActionLocation.CHANGE_LIST) -> Vector{AdminAction}
+
+The actions the change list (or the change form, `location = CHANGE_FORM`) offers this request (Django's
+`ModelAdmin.get_actions`): none in a popup or with `actions = nothing`; else the site's and the model's, those the
+user may run, narrowed by the ModelAdmin's `get_actions = (req, actions, location) -> actions` hook.
+"""
+function get_actions(ma::ModelAdmin, req; location::Symbol = ActionLocation.CHANGE_LIST)
+    (ma.actions === nothing || is_popup(req)) && return AdminAction[]
+    acts = filter(a -> action_allowed(ma, req, a), base_actions(ma, location))
+    h = option(ma, :get_actions)
+    h === nothing && return acts
+    r = h(req, acts, location)
+    collect(AdminAction, r isa AbstractDict ? values(r) : r)
+end
+
+"An action's label where it's offered (Django's `_get_choice_description`): the plural one on the change list."
+action_label(ma::ModelAdmin, a::AdminAction, location::Symbol) =
+    (m = modelmeta(ma.model); interpolate(location === ActionLocation.CHANGE_LIST ? a.plural_description : a.description,
+                                          Dict("verbose_name" => m.verbose_name, "verbose_name_plural" => m.verbose_name_plural)))
+"The action bar's choices: `name` and `description`."
+action_choices(ma::ModelAdmin, acts, location::Symbol) =
+    [Dict{String,Any}("name" => a.name, "description" => action_label(ma, a, location)) for a in acts]
+
+"""
+Run the action a POST asks for (Django's `ModelAdmin.response_action`): the `action` of the action bar whose button
+was pressed (`index`; the change form's is `CHANGE_FORM-action`), on the `_selected_action` objects of `qs`, or on all
+of `qs` when "Select all" set `select_across` (on the change list only). Returns the action's response, a redirect
+to the page after an action that returns none, or `nothing` (with a message) when no action or object was chosen.
+"""
+Base.@nospecializeinfer function response_action(req, ma::ModelAdmin, @nospecialize(qs); location::Symbol = ActionLocation.CHANGE_LIST)
+    prefix = location === ActionLocation.CHANGE_LIST ? "" : string(location, "-")
+    index = something(tryparse(Int, get(req.POST, "index", "0")), 0)
+    names = Juango.getlist(req.POST, prefix * "action")
+    name = 0 <= index < length(names) ? names[index+1] : nothing
+    acts = get_actions(ma, req; location)
+    i = name === nothing ? nothing : findfirst(a -> a.name == name, acts)
+    i === nothing && (message!(req, :warning, gettext("No action selected.")); return nothing)
+    a = acts[i]
+    across = location === ActionLocation.CHANGE_LIST && any(v -> v in ("1", "True", "true", "on"), Juango.getlist(req.POST, prefix * "select_across"))
+    selected = Juango.getlist(req.POST, "_selected_action")
+    if isempty(selected) && !across
+        message!(req, :warning, gettext("Items must be selected in order to perform actions on them. No items have been changed."))
         return nothing
     end
-    qs = filter(admin_queryset(ma, req); pk__in = ids)
+    if !across
+        ids = Any[x for x in (Juango.parse_pk(ma.model, s) for s in selected) if x !== nothing]
+        qs = filter(qs; pk__in = ids)
+    end
     if a.confirm && get(req.POST, "post", "") != "yes"
         ctx = base_context(req, gettext("Are you sure?"))
-        merge!(ctx, Dict{String,Any}("opts" => opts(ma), "objects" => collect(qs), "action" => a.name,
-                                     "description" => a.description, "ids" => [string(x) for x in ids], "deleting" => false))
-        return render(req, "admin/action_confirmation.html", ctx)
+        objs = collect(qs)
+        merge!(ctx, Dict{String,Any}("opts" => opts(ma), "objects" => objs, "action" => a.name, "action_field" => prefix * "action",
+                                     "description" => action_label(ma, a, location), "ids" => [Juango.pk_string(o) for o in objs],
+                                     "deleting" => false))
+        return render(req, admin_template_names(ma, "action_confirmation.html"), ctx)
     end
-    a.func(ma, req, qs)
+    r = a.func(ma, req, qs)
+    r isa HttpResponse ? r : Juango.HttpResponseRedirect(req.path * (isempty(req.query_string) ? "" : "?" * req.query_string))
 end
 
 # --- change list -------------------------------------------------------------------------------------
@@ -1678,11 +1842,6 @@ function changelist_view(req::Request, ma::ModelAdmin; extra_context = nothing)
     popup = is_popup(req)
     to_field = check_to_field(ma, req)
     back = req.path * (isempty(req.query_string) ? "" : "?" * req.query_string)
-    if !popup && req.method == "POST" && haskey(req.POST, "action") && !haskey(req.POST, "_save")
-        r = run_action(req, ma)
-        r isa HttpResponse && return r
-        return Juango.HttpResponseRedirect(back)
-    end
     qs = admin_queryset(ma, req)
     q = strip(get(req.GET, "q", ""))
     sfields = search_fields(ma, req)
@@ -1731,6 +1890,19 @@ function changelist_view(req::Request, ma::ModelAdmin; extra_context = nothing)
         push!(ords, "-id")
     end
     qs = order_by(qs, ords...)
+    # A POST of the action bar (its button's `index`) or of an action's confirmation page (the objects, no `index`), as
+    # Django's changelist_view: the action runs on the chosen objects of this list, or on the whole list ("Select all")
+    acts = get_actions(ma, req)
+    if !isempty(acts) && req.method == "POST" && !haskey(req.POST, "_save") &&
+       (haskey(req.POST, "index") || haskey(req.POST, "_selected_action"))
+        if isempty(Juango.getlist(req.POST, "_selected_action"))
+            message!(req, :warning, gettext("Items must be selected in order to perform actions on them. No items have been changed."))
+        else
+            r = response_action(req, ma, qs)
+            r === nothing || return r
+        end
+        return Juango.HttpResponseRedirect(back)          # (so reloading doesn't post again)
+    end
     # Load the objects behind foreign-key columns in the same query (no query per row): list_select_related
     sr = (h = option(ma, :get_list_select_related); h === nothing ? ma.list_select_related : h(req))    # (Django's get_list_select_related)
     fks = sr === false ? Symbol[] : sr === true ? Symbol[f.name for f in meta.fields if f.kind === :fk] :
@@ -1835,7 +2007,15 @@ function changelist_view(req::Request, ma::ModelAdmin; extra_context = nothing)
         "can_add" => can(req, ma, :add), "can_delete" => can(req, ma, :delete),
         "can_import" => option(ma, :import_export) !== nothing && can(req, ma, :add) && can(req, ma, :change),
         "can_export" => option(ma, :import_export) !== nothing,
-        "actions" => popup ? Any[] : [Dict("name" => a.name, "description" => a.description) for a in ma.actions if can(req, ma, a.permission)],
+        "actions" => action_choices(ma, acts, ActionLocation.CHANGE_LIST), "action_form" => isempty(acts) ? nothing : true,
+        "actions_on_top" => option(ma, :actions_on_top, true) === true, "actions_on_bottom" => option(ma, :actions_on_bottom, false) === true,
+        "actions_selection_counter" => option(ma, :actions_selection_counter, true) === true,
+        "selection_note" => interpolate(gettext("0 of %(cnt)s selected"), Dict("cnt" => length(rows))),
+        "selection_note_all" => interpolate(p.count == 1 ? gettext("%(total_count)s selected") : gettext("All %(total_count)s selected"),
+                                            Dict("total_count" => p.count)),
+        "select_all_label" => interpolate(gettext("Select all %(total_count)s %(module_name)s"),
+                                          Dict("total_count" => p.count, "module_name" => p.count == 1 ? meta.verbose_name : meta.verbose_name_plural)),
+        "actions_template" => admin_template_names(ma, "actions.html"),
         "to_field" => to_field, "add_query" => popup ? "?" * encode_params(vcat(["_popup" => "1"], to_field === nothing ? Pair{String,String}[] : ["_to_field" => to_field])) : "",
         "list_editable" => fs !== nothing, "management_form" => fs === nothing ? "" : management_form(fs),
         "date_hierarchy" => drill,
@@ -2443,6 +2623,16 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
     popup = is_popup(req)
     to_field = check_to_field(ma, req)
     old_value = !popup || adding ? nothing : popup_value(obj, to_field)
+    # (the change form's actions, Django 6.1's ActionLocation.CHANGE_FORM: run on this object, before any save or
+    # change permission check, as Django's changeform_view)
+    cf_acts = adding || popup ? AdminAction[] : get_actions(ma, req; location = ActionLocation.CHANGE_FORM)
+    if !isempty(cf_acts) && req.method == "POST" && haskey(req.POST, "CHANGE_FORM-action") &&
+       !any(k -> haskey(req.POST, k), ("_save", "_continue", "_addanother", "_saveasnew"))
+        sel = Juango.getlist(req.POST, "_selected_action")
+        (length(sel) == 1 && sel[1] == Juango.pk_string(obj)) || throw(Juango.BadRequest("A change form's action runs on its own object."))
+        r = response_action(req, ma, admin_queryset(ma, req); location = ActionLocation.CHANGE_FORM)
+        return r === nothing ? Juango.HttpResponseRedirect(req.path * (isempty(req.query_string) ? "" : "?" * req.query_string)) : r
+    end
     editable = adding || can(req, ma, :change, obj)
     req.method == "POST" && !editable && require_perm(req, ma, :change; obj = obj)
     ro = readonly_fields(ma, req, obj)
@@ -2552,6 +2742,10 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
     end
     ctx["submit_line_template"] = admin_template_names(ma, "submit_line.html")
     ctx["form_url"] = form_url
+    merge!(ctx, Dict{String,Any}("action_form" => isempty(cf_acts) ? nothing : true, "action_prefix" => "CHANGE_FORM-",
+                                 "actions" => action_choices(ma, cf_acts, ActionLocation.CHANGE_FORM), "actions_selection_counter" => false,
+                                 "change_form_actions_template" => admin_template_names(ma, "change_form_actions.html"),
+                                 "action_object_pk" => adding ? nothing : Juango.pk_string(obj)))
     merge_extra!(ctx, extra_context)
     # (the submit row's buttons, each unless the context says false, as Django's submit_row)
     for k in ("show_save", "show_save_and_continue", "show_save_and_add_another", "show_delete")
@@ -3325,7 +3519,7 @@ Base.@nospecializeinfer function check_admin(ma::ModelAdmin)
         f.kind in (:date, :datetime) || err("The value of 'date_hierarchy' must be a DateField or DateTimeField.", "admin.E128")
     end
     # actions (E130)
-    names = [a.name for a in ma.actions]
+    names = [a.name for a in base_actions(ma)]
     for n in unique(names)
         count(==(n), names) > 1 && err("__name__ attributes of actions defined in $(admin_label(ma)) must be unique. Name '$n' is not unique.", "admin.E130")
     end
