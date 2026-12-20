@@ -53,6 +53,8 @@ mutable struct FormSet
     deletion_widget::Any         # the DELETE field's widget (nothing: a checkbox), Django's deletion_widget / get_deletion_widget()
     ordering_widget::Any         # the ORDER field's widget (nothing: a number input), Django's ordering_widget / get_ordering_widget()
     get_form_kwargs::Any         # (fs, index) -> keyword arguments of form `index` (0-based; nothing: the empty form), Django's get_form_kwargs
+    template_names::Dict{Symbol,String}   # Django's template_name, template_name_div/_p/_table/_ul (#509)
+    renderer::Any                # its FormRenderer (nothing: FORM_RENDERER's); its forms get it too
 end
 
 "The default `max_num`; `absolute_max` defaults to twice it (Django's DEFAULT_MAX_NUM)."
@@ -127,6 +129,7 @@ Whether a model formset row gets a hidden input for its object's key: for the au
 hidden_row_pk(fs::FormSet) = fs.model !== nothing && (!natural_pk(fs.model) || is_auto_field(pk_fields(fs.model)[1]))
 
 function add_formset_fields!(fs::FormSet, f::Form, i)
+    fs.renderer === nothing || f.renderer !== nothing || (f.renderer = fs.renderer)     # (Django's form_kwargs renderer)
     if hidden_row_pk(fs)                                   # (a natural key field the user types is on the form already)
         k = row_pk_name(fs)
         idf = IntegerField(blank = true, widget = :hidden, required = false)
@@ -297,11 +300,20 @@ Base.getindex(fs::FormSet, i::Integer) = build_forms!(fs)[i]
 errors(fs::FormSet) = (fs.data !== nothing && !fs.validated && is_valid(fs);
                        [f.errors for f in build_forms!(fs) if !marked_delete(fs, f)])
 
-as_p(fs::FormSet) = SafeString(management_form(fs).s * join([as_p(f).s for f in fs], "\n"))
-as_table(fs::FormSet) = SafeString(management_form(fs).s * join([as_table(f).s for f in fs], "\n"))
-as_ul(fs::FormSet) = SafeString(management_form(fs).s * join([as_ul(f).s for f in fs], "\n"))
-as_div(fs::FormSet) = SafeString(management_form(fs).s * join([as_div(f).s for f in fs], "\n"))
-__html__(fs::FormSet) = as_div(fs).s          # (as Django 5's default)
+# Juango's renderings of Django's django/forms/formsets/p.html ... (renderers.jl, unless a template replaces them)
+builtin_as_p(fs::FormSet) = SafeString(management_form(fs).s * join([as_p(f).s for f in fs], "\n"))
+builtin_as_table(fs::FormSet) = SafeString(management_form(fs).s * join([as_table(f).s for f in fs], "\n"))
+builtin_as_ul(fs::FormSet) = SafeString(management_form(fs).s * join([as_ul(f).s for f in fs], "\n"))
+builtin_as_div(fs::FormSet) = SafeString(management_form(fs).s * join([as_div(f).s for f in fs], "\n"))
+"The formset's management form and each form `as_p` (its `template_name_p`, `django/forms/formsets/p.html`)."
+as_p(fs::FormSet) = formset_layout(fs, :p)
+"The formset's management form and each form `as_table` (its `template_name_table`)."
+as_table(fs::FormSet) = formset_layout(fs, :table)
+"The formset's management form and each form `as_ul` (its `template_name_ul`)."
+as_ul(fs::FormSet) = formset_layout(fs, :ul)
+"The formset's management form and each form `as_div` (its `template_name_div`)."
+as_div(fs::FormSet) = formset_layout(fs, :div)
+__html__(fs::FormSet) = render(fs).s          # (the renderer's formset_template_name: as_div, as Django 5's default)
 
 "`fs.forms` builds the forms on first use, as Django's formset.forms does (the field holds them once built)."
 Base.getproperty(fs::FormSet, s::Symbol) = s === :forms ? build_forms!(fs) : getfield(fs, s)
@@ -319,6 +331,9 @@ function tattr(fs::FormSet, ::Val{S}) where {S}
     S === :as_table && return as_table(fs)
     S === :as_ul && return as_ul(fs)
     S === :as_div && return as_div(fs)
+    S === :render && return render(fs)
+    S === :renderer && return form_renderer(fs)
+    S === :template_name && return get(fs.template_names, :template_name, formset_template_name(form_renderer(fs)))
     S === :is_bound && return fs.data !== nothing
     S === :total_error_count && return total_error_count(fs)
     S === :can_delete && return fs.can_delete
@@ -330,7 +345,8 @@ function new_formset(make_form; prefix, data, initial, instances, extra, min_num
                      can_delete, can_order, clean, model = nothing, fk = nothing, parent = nothing, name = "FormSet",
                      auto_id = nothing, form_kwargs = nothing, error_messages = nothing, absolute_max = nothing,
                      can_delete_extra = true, edit_only::Bool = false, set_parent = nothing, deletion_widget = nothing,
-                     ordering_widget = nothing, get_form_kwargs = nothing)
+                     ordering_widget = nothing, get_form_kwargs = nothing, template_name = nothing, template_name_div = nothing,
+                     template_name_p = nothing, template_name_table = nothing, template_name_ul = nothing, renderer = nothing)
     max_num = max_num === nothing ? DEFAULT_MAX_NUM : max_num
     absolute_max = absolute_max === nothing ? max_num + DEFAULT_MAX_NUM : absolute_max
     FormSet(make_form, string(prefix), data, Dict{Symbol,Any}[Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs_of(d)) for d in initial],
@@ -338,7 +354,10 @@ function new_formset(make_form; prefix, data, initial, instances, extra, min_num
             Form[], String[], false, model, fk, parent, Any[], Any[], Any[], string(name), auto_id,
             Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs_of(something(form_kwargs, Dict()))),
             Dict{String,String}(string(k) => string(v) for (k, v) in pairs_of(something(error_messages, Dict()))),
-            absolute_max, can_delete_extra, Form[], edit_only, set_parent, deletion_widget, ordering_widget, get_form_kwargs)
+            absolute_max, can_delete_extra, Form[], edit_only, set_parent, deletion_widget, ordering_widget, get_form_kwargs,
+            Dict{Symbol,String}(k => string(v) for (k, v) in (:template_name => template_name, :div => template_name_div, :p => template_name_p,
+                                                              :table => template_name_table, :ul => template_name_ul) if v !== nothing),
+            renderer isa Type ? renderer() : renderer)
 end
 "The forms for existing objects or initial data (Django's `initial_forms`)."
 initial_forms(fs::FormSet) = (fs_ = build_forms!(fs); fs_[1:min(initial_form_count(fs), length(fs_))])
@@ -365,6 +384,8 @@ Returns `(data=nothing; initial=[], prefix="form", auto_id, form_kwargs, error_m
 type such as `HiddenInput`, or `fs -> widget`: Django's `deletion_widget` and `get_deletion_widget()`), and
 `get_form_kwargs = (fs, index) -> Dict(...)` gives each form its own keyword arguments in place of `form_kwargs`
 (`index` from 0, `nothing` for the empty form: Django's `get_form_kwargs(index)`).
+`template_name` (and `template_name_div`, `_p`, `_table`, `_ul`) and `renderer` are Django's formset attributes: the
+templates `render(fs)`/`{{ formset }}` and `as_div` ... use, and a `FormRenderer` for the formset and its forms (#509).
 `FormConstructor` is a `@form` constructor (anything callable as `F(data; prefix, initial)`, and with
 `auto_id` and `form_kwargs` as keyword arguments when they're given). `clean(fs)` may call
 `add_error!(fs, msg)` or throw a `ValidationError`. A bound formset makes at most `absolute_max`
@@ -373,7 +394,8 @@ forms.
 function formset_factory(F; extra = 1, can_delete = false, can_order = false, min_num = 0, max_num = nothing,
                          validate_min = false, validate_max = false, clean = nothing, absolute_max = nothing,
                          can_delete_extra = true, name = formset_name(F), deletion_widget = nothing, ordering_widget = nothing,
-                         get_form_kwargs = nothing)
+                         get_form_kwargs = nothing, template_name = nothing, template_name_div = nothing, template_name_p = nothing,
+                         template_name_table = nothing, template_name_ul = nothing, renderer = nothing)
     check_absolute_max(max_num, absolute_max)
     (data = nothing; initial = [], prefix = "form", auto_id = nothing, form_kwargs = nothing, error_messages = nothing) -> new_formset(
         (d, p, init, _; kw...) -> F(d; prefix = p, initial = init, kw...); prefix = prefix, data = data,
@@ -381,7 +403,8 @@ function formset_factory(F; extra = 1, can_delete = false, can_order = false, mi
         instances = [], extra = extra, min_num = min_num, max_num = max_num, validate_min = validate_min,
         validate_max = validate_max, can_delete = can_delete, can_order = can_order, clean = clean, name = name,
         auto_id = auto_id, form_kwargs = form_kwargs, error_messages = error_messages, absolute_max = absolute_max,
-        can_delete_extra = can_delete_extra, deletion_widget, ordering_widget, get_form_kwargs)
+        can_delete_extra = can_delete_extra, deletion_widget, ordering_widget, get_form_kwargs,
+        template_name, template_name_div, template_name_p, template_name_table, template_name_ul, renderer)
 end
 
 """
@@ -407,14 +430,16 @@ function modelformset_factory(T::Type; fields = nothing, exclude = Symbol[], ext
                               field_classes = Dict{Symbol,Any}(), extra_fields = Pair{Symbol,Any}[],
                               formfield_callback = nothing, error_messages = Dict{Symbol,Any}(), edit_only::Bool = false,
                               absolute_max = nothing, can_delete_extra::Bool = true, deletion_widget = nothing,
-                              ordering_widget = nothing, get_form_kwargs = nothing)
+                              ordering_widget = nothing, get_form_kwargs = nothing, template_name = nothing, template_name_div = nothing,
+                              template_name_p = nothing, template_name_table = nothing, template_name_ul = nothing, renderer = nothing)
     make = row_form(T, form; fields, exclude, widgets, labels, help_texts, field_classes, extra_fields, formfield_callback, error_messages)
     (data = nothing; queryset = objects(T), prefix = "form", initial = []) -> new_formset(
         make;
         prefix = prefix, data = data, initial = collect(initial), instances = collect(queryset), extra = extra,
         min_num = min_num, max_num = max_num, validate_min = validate_min, validate_max = validate_max,
         can_delete = can_delete, can_order = can_order, clean = clean, model = T, edit_only, absolute_max, can_delete_extra,
-        deletion_widget, ordering_widget, get_form_kwargs)
+        deletion_widget, ordering_widget, get_form_kwargs, template_name, template_name_div, template_name_p, template_name_table,
+        template_name_ul, renderer)
 end
 
 "How a model formset makes its rows: the `form` function, else a ModelForm with these options."
@@ -440,7 +465,9 @@ function inlineformset_factory(P::Type, T::Type; fk = nothing, fields = nothing,
                                help_texts = Dict{Symbol,String}(), field_classes = Dict{Symbol,Any}(),
                                extra_fields = Pair{Symbol,Any}[], formfield_callback = nothing, error_messages = Dict{Symbol,Any}(),
                                edit_only::Bool = false, absolute_max = nothing, can_delete_extra::Bool = true,
-                               deletion_widget = nothing, ordering_widget = nothing, get_form_kwargs = nothing)
+                               deletion_widget = nothing, ordering_widget = nothing, get_form_kwargs = nothing, template_name = nothing,
+                               template_name_div = nothing, template_name_p = nothing, template_name_table = nothing,
+                               template_name_ul = nothing, renderer = nothing)
     if fk !== nothing         # (Django's messages)
         g = findfield(modelmeta(T), Symbol(fk))
         g === nothing && throw(ArgumentError("'$(model_label(T))' has no field named '$fk'."))
@@ -479,7 +506,8 @@ function inlineformset_factory(P::Type, T::Type; fk = nothing, fields = nothing,
                     prefix = prefix, data = data, initial = collect(initial), instances = collect(qs), extra = extra, min_num = min_num,
                     max_num = max_num, validate_min = validate_min, validate_max = validate_max, can_delete = can_delete,
                     can_order = can_order, clean = clean, model = T, fk = fkf, parent = instance, edit_only, absolute_max,
-                    can_delete_extra, deletion_widget, ordering_widget, get_form_kwargs)
+                    can_delete_extra, deletion_widget, ordering_widget, get_form_kwargs, template_name, template_name_div,
+                    template_name_p, template_name_table, template_name_ul, renderer)
     end
 end
 

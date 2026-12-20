@@ -103,6 +103,7 @@ include("forms/formsets.jl")
 include("forms/nested.jl")
 include("forms/media.jl")
 include("forms/widgets.jl")
+include("forms/renderers.jl")
 include("forms/layout.jl")
 
 # sessions, auth and the apps they need

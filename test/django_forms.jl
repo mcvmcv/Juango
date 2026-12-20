@@ -1666,7 +1666,7 @@ end
 
 @testset "django forms_tests: test_formsets (deletion, ordering, clean)" begin
     # (Juango puts a checkbox before its label)
-    li_del(i) = "<li><input type=\"checkbox\" name=\"choices-$i-DELETE\"> Delete:</li>"
+    li_del(i) = "<li>Delete: <input type=\"checkbox\" name=\"choices-$i-DELETE\"></li>"
     li_ord(i, v = "") = "<li>Order: <input type=\"number\" name=\"choices-$i-ORDER\"" * (isempty(v) ? "" : " value=\"$v\"") * "></li>"
     init2 = [Dict(:choice => "Calexico", :votes => 100), Dict(:choice => "Fergie", :votes => 900)]
     FDel = formset_factory(DfsChoice; can_delete = true)
@@ -3282,8 +3282,7 @@ end
 mfs_author_p(i; name = nothing, id = nothing, delete = false) =
     "<p><label for=\"id_form-$i-name\">Name:</label> <input id=\"id_form-$i-name\" type=\"text\" name=\"form-$i-name\"" *
     (name === nothing ? "" : " value=\"$name\"") * " maxlength=\"100\">" *
-    # (Juango puts a checkbox before its label)
-    (delete ? "</p><p><input type=\"checkbox\" name=\"form-$i-DELETE\" id=\"id_form-$i-DELETE\"> <label for=\"id_form-$i-DELETE\">Delete:</label>" : "") *
+    (delete ? "</p><p><label for=\"id_form-$i-DELETE\">Delete:</label> <input type=\"checkbox\" name=\"form-$i-DELETE\" id=\"id_form-$i-DELETE\">" : "") *
     "<input type=\"hidden\" name=\"form-$i-id\"" * (id === nothing ? "" : " value=\"$id\"") * " id=\"id_form-$i-id\"></p>"
 
 @testset "django model_formsets: ModelFormsetTest (simple save)" begin

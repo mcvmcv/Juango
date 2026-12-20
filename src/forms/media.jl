@@ -350,10 +350,16 @@ end
 `form`, `fields`, `hidden_fields`, `errors`). Juango ships `juango/forms/div.html` and
 `juango/forms/p.html`; use your own for your site's markup. Each field in the template has
 `label_tag`, `errors_html`, `help_text` and renders its widget as `{{ field }}`.
+
+It finds templates as `TemplatesSetting` does (a project's `django/forms/...` templates replace Juango's);
+`TemplatesSetting(form_template_name = ...)` is Django's way, with Django's form context.
 """
-Base.@kwdef struct TemplateFormRenderer
+Base.@kwdef struct TemplateFormRenderer <: FormRenderer
     form_template::String = "juango/forms/div.html"
 end
+form_template_name(r::TemplateFormRenderer) = r.form_template
+formset_template_name(r::TemplateFormRenderer) = "django/forms/formsets/div.html"
+field_template_name(r::TemplateFormRenderer) = "django/forms/field.html"
 
 "Render a form with a template (default: the FORM_RENDERER's)."
 function render_form(f::Form; template = nothing)

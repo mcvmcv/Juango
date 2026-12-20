@@ -170,7 +170,7 @@ public clean, live_snapshot, header, text, render_response!, process_template_re
        FileUploadHandler, StopUpload, SkipFile, StopFutureHandlers, new_file, receive_data_chunk, file_complete, upload_complete,
        upload_interrupted, handle_raw_input, chunk_size, discard_partial!
 # templates
-public render_form, TemplateFormRenderer, JuangoTemplates, MustacheTemplates, LocMemTemplates, engine_template, from_string, EngineTemplate, engine_libraries, engine_builtins, construct_relative_path, template_skip_key
+public render_form, TemplateFormRenderer, FormRenderer, DjangoTemplates, TemplatesSetting, get_default_renderer, form_renderer, get_context, JuangoTemplates, MustacheTemplates, LocMemTemplates, engine_template, from_string, EngineTemplate, engine_libraries, engine_builtins, construct_relative_path, template_skip_key
 # the page cache
 public get_cache_key, learn_cache_key
 # models, files, querysets

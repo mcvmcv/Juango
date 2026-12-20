@@ -425,10 +425,11 @@ value_omitted_from_data(w::Widget, data, files, name) = data === nothing || !has
 
 The widget's HTML (Django's `Widget.render`), from `get_context` through its template: Juango renders
 Django's own widget templates itself; a widget whose `template_name` is another template renders with
-that template (its context has `widget`).
+that template (its context has `widget`). With `TemplatesSetting` (FORM_RENDERER, the form's, or `renderer`),
+a project's template of the same name (`django/forms/widgets/text.html` ...) replaces Juango's (#509).
 """
 render(w::AbstractWidget, name::AbstractString, value = nothing; attrs = nothing, renderer = nothing) =
-    SafeString(render_widget_context(get_context(w, name, value, attrs)["widget"]))
+    with_form_renderer(() -> SafeString(render_widget_context(get_context(w, name, value, attrs)["widget"])), renderer)
 
 """
     subwidgets(widget, name, value, attrs = nothing)
@@ -463,6 +464,11 @@ widget_truthy(v) = !(v === nothing || v === false || v == "" || (v isa AbstractV
 
 function render_widget_context(w::AbstractDict)
     tn = w["template_name"]
+    r = current_form_renderer()
+    if !(r isa DjangoTemplates)        # (#509: a project's django/forms/widgets/... template, with TemplatesSetting)
+        t = renderer_override(r, tn)
+        t === nothing || return render_override(t, Dict{String,Any}("widget" => w))
+    end
     if tn in INPUT_TEMPLATES
         v = get(w, "value", nothing)
         return "<input type=\"" * widget_esc(get(w, "type", nothing)) * "\" name=\"" * widget_esc(w["name"]) * "\"" *

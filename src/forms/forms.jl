@@ -19,6 +19,9 @@ An HTML form: a list of fields, optionally bound to submitted `data`.
 Fields are rendered with `as_div(form)` (`{{ form }}` in templates, as Django 5's default; `as_p`,
 `as_ul` and `as_table` too), or individually as `{{ form.fieldname }}`.
 """
+# (#509: the renderers are in renderers.jl)
+abstract type FormRenderer end
+
 mutable struct Form
     name::String
     fields::Vector{Field}
@@ -41,6 +44,8 @@ mutable struct Form
     required_css_class::Union{Nothing,String}   # a class on the rows and labels of required fields
     nonfield_error_messages::Dict{String,String}  # a ModelForm's Meta.error_messages[NON_FIELD_ERRORS]: code => message
     error_codes::Dict{Tuple{Symbol,String},String}  # (field, message) => the error's code ("required", "invalid", ...), #234
+    template_names::Dict{Symbol,String}   # Django's template_name, template_name_div/_p/_table/_ul/_label (#509): :template_name, :div, ...
+    renderer::Any                         # the form's FormRenderer (nothing: FORM_RENDERER's), Django's Form(renderer=...)
 end
 
 """
@@ -48,11 +53,18 @@ end
 
 `clean`, if given, is called as `clean(form)` after field validation and may call
 `add_error!(form, field_or_nothing, msg)` or modify `form.cleaned_data`.
+
+Rendering (Django's, #509): `template_name` is the template `{{ form }}` and `render(form)` use (default the
+renderer's `form_template_name`); `template_name_div`, `template_name_p`, `template_name_table`, `template_name_ul`
+those of `as_div` ... and `template_name_label` that of `label_tag`; `renderer` a `FormRenderer` in place of
+`FORM_RENDERER`'s.
 """
 function Form(fields::Vector; data = nothing, initial = Dict{Symbol,Any}(), prefix = "", clean = nothing,
               name = "Form", model = nothing, instance = nothing, files = nothing, media = nothing,
               use_required_attribute::Bool = true, field_order = nothing, auto_id = "id_%s", label_suffix = nothing,
-              empty_permitted::Bool = false, error_css_class = nothing, required_css_class = nothing, nonfield_error_messages = nothing)
+              empty_permitted::Bool = false, error_css_class = nothing, required_css_class = nothing, nonfield_error_messages = nothing,
+              template_name = nothing, template_name_div = nothing, template_name_p = nothing, template_name_table = nothing,
+              template_name_ul = nothing, template_name_label = nothing, renderer = nothing)
     empty_permitted && use_required_attribute &&
         throw(ArgumentError("The empty_permitted and use_required_attribute arguments may not both be True."))
     fs = Field[]
@@ -68,7 +80,11 @@ function Form(fields::Vector; data = nothing, initial = Dict{Symbol,Any}(), pref
                 required_css_class === nothing ? nothing : string(required_css_class),
                 nonfield_error_messages === nothing ? Dict{String,String}() :
                     Dict{String,String}(string(k) => string(v) for (k, v) in nonfield_error_messages),
-                Dict{Tuple{Symbol,String},String}())
+                Dict{Tuple{Symbol,String},String}(),
+                Dict{Symbol,String}(k => string(v) for (k, v) in (:template_name => template_name, :div => template_name_div, :p => template_name_p,
+                                                                  :table => template_name_table, :ul => template_name_ul, :label => template_name_label)
+                                    if v !== nothing),
+                renderer isa Type ? renderer() : renderer)
     field_order === nothing || order_fields!(form, field_order)
     form
 end
@@ -1415,9 +1431,14 @@ errors_as_json(e::ErrorList; escape_html::Bool = false) = JSON.json(errors_json_
 as_ul(e::ErrorList) = SafeString(errors_html(e.messages; class = e.error_class, id = e.id, safe = e.safe))
 "The errors as `* message` lines (Django's `ErrorList.as_text`)."
 errors_text(e::ErrorList) = join(("* " * m for m in e.messages), "\n")
-__html__(e::ErrorList) = as_ul(e).s
+function __html__(e::ErrorList)
+    t = error_list_template()      # (#509: a project's django/forms/errors/list/ul.html, with TemplatesSetting)
+    t === nothing && return as_ul(e).s
+    render_override(t, Dict{String,Any}("errors" => e, "error_class" => error_list_class(e)))
+end
 tattr(e::ErrorList, ::Val{S}) where {S} = S === :as_ul ? as_ul(e) : S === :as_text ? errors_text(e) : S === :as_data ? errors_as_data(e) :
-    S === :get_json_data ? errors_json_data(e) : S === :as_json ? errors_as_json(e) : NOTFOUND
+    S === :get_json_data ? errors_json_data(e) : S === :as_json ? errors_as_json(e) :
+    S === :field_id ? (e.id === nothing ? nothing : replace(e.id, r"_error$" => "")) : S === :error_class ? error_list_class(e) : NOTFOUND
 
 """
 A form's errors in a template (`{{ form.errors }}`), as Django's `ErrorDict`: a `<ul>` of the fields
@@ -1589,6 +1610,10 @@ The field's widget, with a hidden input holding its initial value after it when 
 `show_hidden_initial = true` (`initial-<name>`, compared with the data for `changed_fields`, as Django's).
 """
 function widget_html(bf::BoundField)
+    bf.form.renderer === nothing || return with_form_renderer(() -> widget_html_(bf), bf.form.renderer)
+    widget_html_(bf)
+end
+function widget_html_(bf::BoundField)
     h = form_option(bf.field, :show_hidden_initial) ? input_html(bf) * initial_hidden_html(bf) : input_html(bf)
     w = form_option(bf.field, :wrap_widget)         # (the admin's related links: `(bf, html) -> html`)
     w === false ? h : w(bf, h)
@@ -1604,6 +1629,14 @@ end
 function input_html(bf::BoundField)
     f, fld = bf.form, bf.field
     renders_itself(fld.widget) && return self_widget_html(bf)
+    if !(current_form_renderer() isa DjangoTemplates)      # (#509: a project's template for the widget, as Django's widget)
+        w = legacy_override_widget(fld, current_form_renderer())
+        if w !== nothing
+            g = deepcopy(fld)
+            g.widget = w
+            return self_widget_html(BoundField(f, g))
+        end
+    end
     fld.kind === :multi && return multi_widget_html(bf)
     widget_kind(fld.widget) === :hidden && fld.kind in MULTI_KINDS && return multiple_hidden_html(bf)
     fld.widget isa SelectDateWidget && return select_date_html(bf)
@@ -2032,16 +2065,28 @@ function label_tag(bf::BoundField, contents = nothing; attrs = nothing, label_su
     sfx = label_suffix !== nothing ? string(label_suffix) : something(form_option(fld, :label_suffix), f.label_suffix, ":")
     isempty(txt) || last(rstrip(txt)) in (':', '?', '.', '!') || (txt *= escape_html(sfx))
     id = html_id(f, fld)
-    isempty(id) && return txt
+    if isempty(id)
+        lt = label_template(f)
+        lt === nothing && return txt
+        return label_via_template(lt, bf, txt, Dict{String,Any}(), false, tag)
+    end
     a = Dict{String,Any}(string(k) => v for (k, v) in pairs_of(something(attrs, Dict())))
     if !fld.blank && f.required_css_class !== nothing
         a["class"] = haskey(a, "class") ? string(a["class"], " ", f.required_css_class) : f.required_css_class
     end
     # (a radio or checkbox group's label points at no one input, as Django's)
     forattr = tag == "label" && !uses_fieldset(fld) ? " for=\"" * escape_html(label_id(bf)) * "\"" : ""
+    lt = label_template(f)
+    if lt !== nothing          # (#509: the form's template_name_label, or a project's django/forms/label.html)
+        isempty(forattr) || (a["for"] = label_id(bf))
+        return label_via_template(lt, bf, txt, a, true, tag)
+    end
     "<$tag" * forattr * join(" " * escape_html(k) * "=\"" * escape_html(string(v)) * "\"" for (k, v) in sort!(collect(a); by = first)) *
         ">" * txt * "</$tag>"
 end
+"A label rendered with a template (Django's label.html context: `field`, `label`, `attrs`, `use_tag`, `tag`)."
+label_via_template(lt, bf::BoundField, txt, attrs, use_tag::Bool, tag) =
+    render_override(lt, Dict{String,Any}("field" => bf, "label" => SafeString(txt), "attrs" => attrs, "use_tag" => use_tag, "tag" => tag))
 "A row's label: none for a field with `label = \"\"` (Django's templates show `label_tag` only for a label)."
 row_label(bf::BoundField) = form_option(bf.field, :no_label) ? "" : label_tag(bf)
 
@@ -2094,9 +2139,16 @@ ensure_validated(f::Form) = (f.data !== nothing && !f.validated && is_valid(f); 
 is_hidden_field(fld::Field) = renders_itself(fld.widget) ? is_hidden(fld.widget) : widget_kind(fld.widget) === :hidden || (fld.widget isa MultiWidget && fld.widget.hidden)
 help_html(bf::BoundField, tag) = isempty(bf.field.help_text) ? "" :
     "<$tag class=\"helptext\"" * (isempty(html_id(bf.form, bf.field)) ? "" : id_attr(html_id(bf.form, bf.field) * "_helptext")) * ">" *
-    (bf.field.help_text isa SafeString ? bf.field.help_text.s : escape_html(bf.field.help_text)) * "</$tag>"
+    (bf.field.help_text isa SafeString ? bf.field.help_text.s : string(bf.field.help_text)) * "</$tag>"    # (not escaped, as Django's |safe)
 field_errors_html(bf::BoundField) = (id = html_id(bf.form, bf.field);
-    errors_html(get(bf.form.errors, bf.field.name, String[]); id = isempty(id) ? nothing : id * "_error"))
+    error_list_html(get(bf.form.errors, bf.field.name, String[]); id = isempty(id) ? nothing : id * "_error"))
+"Errors as Django's errors/list/ul.html: Juango's `errors_html`, or a project's template of that name (#509, TemplatesSetting)."
+function error_list_html(msgs; class = nothing, id = nothing)
+    t = error_list_template()
+    (t === nothing || isempty(msgs)) && return errors_html(msgs; class = class, id = id)
+    e = ErrorList(msgs; error_class = class, id = id)
+    render_override(t, Dict{String,Any}("errors" => e, "error_class" => error_list_class(e)))
+end
 """
     aria_describedby(bf) -> String or nothing
 
@@ -2116,18 +2168,27 @@ end
 "` aria-describedby=...`, unless empty or the widget sets its own."
 described_by(bf::BoundField) = (ids = aria_describedby(bf); ids === nothing || isempty(ids) ? "" : " aria-describedby=\"" * escape_html(ids) * "\"")
 
+"""
+Django's field.html, what `as_field_group` shows: the label (a group's legend, in a `<fieldset>`), help text,
+errors, then the widget.
+"""
+function field_group_html(bf::BoundField)
+    fld = bf.field
+    errs = field_errors_html(bf)
+    if uses_fieldset(fld)
+        lg = form_option(fld, :no_label) ? "" : legend_tag(bf)
+        return "<fieldset>" * lg * help_html(bf, "div") * errs * widget_html(bf) * "</fieldset>"
+    end
+    row_label(bf) * help_html(bf, "div") * errs * widget_html(bf)
+end
+
 function field_row(bf::BoundField; tag = "p")
     fld = bf.field
     is_hidden_field(fld) && return widget_html(bf)
+    # Django's div.html: each row is the field's as_field_group (its template_name's, or field.html)
+    tag == "div" && return "<div" * row_class(bf) * ">" * as_field_group(bf).s * "</div>"
     errs = field_errors_html(bf)
-    if tag == "div"            # Django's div.html: label (a group's legend), help text, errors, then the widget
-        if uses_fieldset(fld)
-            lg = form_option(fld, :no_label) ? "" : legend_tag(bf)
-            return "<div" * row_class(bf) * "><fieldset>" * lg * help_html(bf, "div") * errs * widget_html(bf) * "</fieldset></div>"
-        end
-        return "<div" * row_class(bf) * ">" * row_label(bf) * help_html(bf, "div") * errs * widget_html(bf) * "</div>"
-    end
-    body = fld.kind === :bool ? widget_html(bf) * " " * row_label(bf) : row_label(bf) * " " * widget_html(bf)
+    body = row_label(bf) * " " * widget_html(bf)        # (a checkbox too: after its label, as Django's p.html and ul.html)
     tag == "li" && return "<li" * row_class(bf) * ">" * errs * body * help_html(bf, "span") * "</li>"
     errs * "<$tag" * row_class(bf) * ">" * body * help_html(bf, "span") * "</$tag>"
 end
@@ -2136,7 +2197,7 @@ end
 The rows around the form's own errors: the non-field errors and each hidden field's ("(Hidden
 field name) ..."), then the visible rows with the hidden inputs inside the last one, as Django's.
 """
-function render_rows(f::Form, row, close, wrap_hidden; wrap_errors = identity)
+function render_rows(f::Form, row, close, wrap_hidden; wrap_errors = identity, hidden_with_errors::Bool = false)
     ensure_validated(f)          # (a bound form shows its errors, as Django's form.errors validates it)
     top = copy(non_field_errors(f))
     for bf in f
@@ -2146,8 +2207,13 @@ function render_rows(f::Form, row, close, wrap_hidden; wrap_errors = identity)
     end
     rows = [row(bf) for bf in f if !is_hidden_field(bf.field)]
     hidden = join([widget_html(bf) for bf in f if is_hidden_field(bf.field)])
+    errs = error_list_html(top; class = "nonfield")
     if !isempty(hidden)
-        if isempty(rows)        # (only hidden fields: bare, or in a row after the form's errors, as Django's templates)
+        # (only hidden fields: bare, or after the form's errors: in a row of their own (p.html, div.html) or in the
+        # errors' row (ul.html, table.html), as Django's templates)
+        if isempty(rows) && !isempty(errs) && hidden_with_errors
+            errs *= hidden
+        elseif isempty(rows)
             push!(rows, isempty(top) ? hidden : wrap_hidden(hidden))
         else
             last = rows[end]
@@ -2155,34 +2221,41 @@ function render_rows(f::Form, row, close, wrap_hidden; wrap_errors = identity)
             rows[end] = i === nothing ? last * hidden : last[1:prevind(last, first(i))] * hidden * last[first(i):end]
         end
     end
-    errs = errors_html(top; class = "nonfield")
     SafeString((isempty(errs) ? "" : wrap_errors(errs)) * join(rows, "\n"))
 end
 
-"Render the whole form as `<p>` rows (returns a `SafeString`)."
-as_p(f::Form) = render_rows(f, bf -> field_row(bf), "</p>", h -> "<p>" * h * "</p>")
-"The whole form as `<div>` rows, Django's default layout."
-as_div(f::Form) = render_rows(f, bf -> field_row(bf; tag = "div"), "</div>", h -> "<div>" * h * "</div>")
-"The whole form as `<li>` rows (put them in a `<ul>`)."
-as_ul(f::Form) = render_rows(f, bf -> field_row(bf; tag = "li"), "</li>", h -> "<li>" * h * "</li>"; wrap_errors = e -> "<li>" * e * "</li>")
-"The whole form as table rows (put them in a `<table>`)."
-as_table(f::Form) = render_rows(f, bf -> "<tr" * row_class(bf) * "><th>" * row_label(bf) * "</th><td>" * field_errors_html(bf) * widget_html(bf) *
+# Juango's renderings of Django's django/forms/p.html, div.html, ul.html and table.html (renderers.jl uses them
+# unless a template replaces those)
+builtin_as_p(f::Form) = render_rows(f, bf -> field_row(bf), "</p>", h -> "<p>" * h * "</p>")
+builtin_as_div(f::Form) = render_rows(f, bf -> field_row(bf; tag = "div"), "</div>", h -> "<div>" * h * "</div>")
+builtin_as_ul(f::Form) = render_rows(f, bf -> field_row(bf; tag = "li"), "</li>", h -> "<li>" * h * "</li>"; wrap_errors = e -> "<li>" * e * "</li>",
+                                    hidden_with_errors = true)
+builtin_as_table(f::Form) = render_rows(f, bf -> "<tr" * row_class(bf) * "><th>" * row_label(bf) * "</th><td>" * field_errors_html(bf) * widget_html(bf) *
                                          (isempty(bf.field.help_text) ? "" : "<br>" * help_html(bf, "span")) * "</td></tr>",
                                 "</td></tr>", h -> "<tr><td colspan=\"2\">" * h * "</td></tr>";
-                                wrap_errors = e -> "<tr><td colspan=\"2\">" * e * "</td></tr>")
+                                wrap_errors = e -> "<tr><td colspan=\"2\">" * e * "</td></tr>", hidden_with_errors = true)
 
-# {{ form }}: as `<div>` rows (Django 5's default; as_p, as_ul and as_table are there too), or the FORM_RENDERER's template
-__html__(f::Form) = get(settings, :FORM_RENDERER, nothing) isa TemplateFormRenderer ? render_form(f).s : as_div(f).s
+"Render the whole form as `<p>` rows (returns a `SafeString`), with the form's `template_name_p` (`django/forms/p.html`)."
+as_p(f::Form) = form_layout(f, :p)
+"The whole form as `<div>` rows, Django's default layout (the form's `template_name_div`, `django/forms/div.html`)."
+as_div(f::Form) = form_layout(f, :div)
+"The whole form as `<li>` rows (put them in a `<ul>`), with the form's `template_name_ul` (`django/forms/ul.html`)."
+as_ul(f::Form) = form_layout(f, :ul)
+"The whole form as table rows (put them in a `<table>`), with the form's `template_name_table` (`django/forms/table.html`)."
+as_table(f::Form) = form_layout(f, :table)
+
+# {{ form }}: the form's template (Django 5's default django/forms/div.html: as_div), or the FORM_RENDERER's
+__html__(f::Form) = render(f).s
 __html__(bf::BoundField) = widget_html(bf)
 
 """
     as_field_group(bound_field)
 
 The field's label, help text, errors and widget together, rendered with the field's
-`template_name` or `juango/forms/field.html` (Django 5's `{{ form.name.as_field_group }}`).
+`template_name`, else the renderer's `field_template_name`, `django/forms/field.html`
+(Django 5's `{{ form.name.as_field_group }}`; `render(bound_field; template_name)` takes another).
 """
-as_field_group(bf::BoundField) =
-    SafeString(render(get_template(something(bf.field.template_name, "juango/forms/field.html")), Dict{String,Any}("field" => bf)))
+as_field_group(bf::BoundField) = render(bf)
 Base.show(io::IO, bf::BoundField) = print(io, "<BoundField ", bf.field.name, ">")
 
 function tattr(f::Form, ::Val{S}) where {S}
@@ -2196,7 +2269,9 @@ function tattr(f::Form, ::Val{S}) where {S}
     S === :is_multipart && return is_multipart(f)
     S === :cleaned_data && return f.cleaned_data
     S === :media && return render_media(form_media(f))
-    S === :render && return render_form(f)
+    S === :render && return render(f)
+    S === :template_name && return get(f.template_names, :template_name, form_template_name(form_renderer(f)))
+    S === :renderer && return form_renderer(f)
     S === :instance && return f.instance
     S === :hidden_fields && return [bf for bf in f if widget_kind(bf.field.widget) === :hidden]
     S === :visible_fields && return [bf for bf in f if widget_kind(bf.field.widget) !== :hidden]
@@ -2211,6 +2286,9 @@ function tattr(bf::BoundField, ::Val{S}) where {S}
     S === :css_classes && return css_classes(bf)
     S === :aria_describedby && return aria_describedby(bf)
     S === :errors_html && return SafeString(field_errors_html(bf))
+    S === :render && return render(bf)
+    S === :form && return bf.form
+    S === :template_name && return bf.field.template_name
     S === :help_html && return SafeString(help_html(bf, "div"))
     S === :errors && return (id = html_id(bf.form, bf.field);
                              form_error_list(ensure_validated(bf.form), bf.field.name; id = isempty(id) ? nothing : id * "_error"))
