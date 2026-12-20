@@ -124,7 +124,7 @@ export User, AbstractUser, AnonymousUser, USER_MODEL, get_user_model, authentica
        validate_password, password_changed, get_user, is_password_usable, PBKDF2SHA1Hasher, UnicodeUsernameValidator, ASCIIUsernameValidator, password_validators_help_texts, password_validators_help_text_html, update_session_auth_hash!, UserCreationForm, UserChangeForm, AdminPasswordChangeForm, AllowAllUsersModelBackend, login_not_required,
        LoginRequiredMiddleware, RemoteUserMiddleware, PersistentRemoteUserMiddleware, RemoteUserBackend,
        AllowAllUsersRemoteUserBackend, AbstractRemoteUserBackend, with_perm, email_user,
-       PasswordChangeView, PasswordChangeDoneView, PasswordResetView, PasswordResetConfirmView
+       PasswordChangeView, PasswordChangeDoneView, PasswordResetView, PasswordResetConfirmView, PasswordResetDoneView, PasswordResetCompleteView
 export message!, get_messages, peek_messages, MessageMiddleware, MessageFailure, url_has_allowed_host_and_scheme, get_host, client_ip, safe_next
 export HtmxDetails, is_htmx, hx_redirect, hx_refresh, hx_location, hx_stop_polling, hx_push_url, hx_replace_url,
        hx_retarget, hx_reswap, hx_reselect, hx_trigger, form_status, HtmxMiddleware, HTMX_STOP_POLLING
@@ -189,7 +189,8 @@ public management_form, empty_form, deleted_forms, ordered_forms, clean_form
 public username_field, has_module_perms, get_all_permissions, perm_name, update_proxy_permissions!, auth_urls,
        PBKDF2Hasher, Argon2Hasher, MD5PasswordHasher, BCryptSHA256Hasher, BCryptHasher, ScryptPasswordHasher, scrypt, MinimumLengthValidator,
        NumericPasswordValidator, CommonPasswordValidator, UserAttributeSimilarityValidator,
-       password_summary, password_error, make_reset_token, check_reset_token,
+       password_summary, password_error, make_reset_token, check_reset_token, PasswordResetTokenGenerator, default_token_generator,
+       make_token, check_token, password_reset_users, logout_then_login, form_save!, SetPasswordForm, PasswordChangeForm, PasswordResetForm,
        backend_authenticate, backend_get_user, backend_has_perm, backend_get_user_permissions, backend_get_group_permissions,
        backend_get_all_permissions, backend_has_module_perms, backend_with_perm, get_user_permissions, get_group_permissions,
        remote_clean_username, remote_configure_user, remote_user_can_authenticate, normalize_email, normalize_username

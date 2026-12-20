@@ -304,6 +304,8 @@ function run_clean_field!(f::Form, fld::Field, v)
         foreach(m -> add_error!(f, fld.name, m), reduce(vcat, collect(values(coded_messages(e))); init = AbstractString[]))
     end
 end
+"`save!(form)` for a form without a model (dispatch on `Val{:FormName}`): what it does and returns; by default, an error."
+form_save!(f::Form, ::Val; kw...) = error("save! is only available for ModelForms")
 "Hook run by `save!(form)` on the instance before it is saved (dispatch on `Val{:FormName}`)."
 Base.@nospecializeinfer form_save_hook(f::Form, ::Val, @nospecialize(obj)) = nothing
 
@@ -1300,10 +1302,12 @@ non_field_errors(f::Form) = get(f.errors, :__all__, String[])
 """
     save!(form::Form; commit=true) -> instance
 
-For a `ModelForm`: copy cleaned data onto the instance and save it.
+For a `ModelForm`: copy cleaned data onto the instance and save it. Another form saves only if it has a
+`Juango.form_save!(form, ::Val{:FormName}; kw...)` method (the password forms do, as Django's `form.save()`).
 """
-function save!(f::Form; commit = true)
-    f.model === nothing && error("save! is only available for ModelForms")
+function save!(f::Form; commit = true, kw...)
+    f.model === nothing && return form_save!(f, Val(Symbol(f.name)); commit = commit, kw...)
+    isempty(kw) || throw(ArgumentError("save!(::ModelForm) takes only commit, not $(join(keys(kw), ", "))"))
     # (as Django's ValueError)
     is_valid(f) || throw(ArgumentError("The $(nameof(f.model)) could not be $(f.instance === nothing || f.instance.id === nothing ? "created" : "changed") because the data didn't validate."))
     obj = construct_instance(f, f.instance === nothing ? f.model() : f.instance)

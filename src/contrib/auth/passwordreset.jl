@@ -7,12 +7,51 @@
 const RESET_EPOCH = DateTime(2001, 1, 1)
 reset_now() = round(Int, (now(Dates.UTC) - RESET_EPOCH) / Second(1))
 
-function reset_hash(u::AbstractUser, ts::Int, secret)
+function reset_hash(u, ts::Int, secret; key_salt = "juango.passwordreset")
     isempty(string(secret)) && throw(ImproperlyConfigured("The SECRET_KEY setting must not be empty."))
     login = u.last_login === nothing ? "" : Dates.format(u.last_login, "yyyy-mm-ddTHH:MM:SS")
     value = string(u.id, u.password, login, ts, something(u.email, ""))
-    h = bytes2hex(hmac_sha256(Vector{UInt8}(codeunits("juango.passwordreset" * string(secret))), Vector{UInt8}(codeunits(value))))
+    h = bytes2hex(hmac_sha256(Vector{UInt8}(codeunits(key_salt * string(secret))), Vector{UInt8}(codeunits(value))))
     h[1:2:end]
+end
+
+"""
+    PasswordResetTokenGenerator(; secret = nothing, secret_fallbacks = nothing, key_salt = "juango.passwordreset", timeout = nothing)
+    default_token_generator
+
+Makes and checks password reset tokens (Django's): `make_token(g, user)`, `check_token(g, user, token)`. A token stops
+working when the user's password, last login or email changes, or after `timeout` seconds (`nothing`:
+PASSWORD_RESET_TIMEOUT). `secret` (`nothing`: SECRET_KEY) signs it; `secret_fallbacks` (`nothing`: SECRET_KEY_FALLBACKS)
+are also accepted. The reset views take one as `token_generator`; a value of another type with `make_token` and
+`check_token` methods works too.
+"""
+Base.@kwdef struct PasswordResetTokenGenerator
+    secret::Any = nothing
+    secret_fallbacks::Any = nothing
+    key_salt::String = "juango.passwordreset"
+    timeout::Any = nothing
+end
+const default_token_generator = PasswordResetTokenGenerator()
+
+token_secret(g::PasswordResetTokenGenerator) = something(g.secret, settings.SECRET_KEY)
+token_secrets(g::PasswordResetTokenGenerator) =
+    vcat(Any[token_secret(g)], collect(Any, something(g.secret_fallbacks, get(settings, :SECRET_KEY_FALLBACKS, String[]))))
+
+"A password reset token for `user` (Django's `token_generator.make_token(user)`)."
+make_token(g::PasswordResetTokenGenerator, u; ts = reset_now()) =
+    string(ts; base = 36) * "-" * reset_hash(u, ts, token_secret(g); key_salt = g.key_salt)
+
+"Whether `token` is a valid password reset token for `user` (Django's `token_generator.check_token(user, token)`)."
+check_token(::PasswordResetTokenGenerator, ::Nothing, token; kw...) = false
+check_token(::PasswordResetTokenGenerator, u, ::Nothing; kw...) = false
+check_token(::PasswordResetTokenGenerator, ::Nothing, ::Nothing; kw...) = false
+function check_token(g::PasswordResetTokenGenerator, u, token::AbstractString; now = reset_now())
+    parts = split(token, '-')
+    length(parts) == 2 || return false
+    ts = tryparse(Int, parts[1]; base = 36)
+    ts === nothing && return false
+    any(k -> consteq(string(parts[2]), reset_hash(u, ts, k; key_salt = g.key_salt)), token_secrets(g)) || return false
+    now - ts <= something(g.timeout, settings.PASSWORD_RESET_TIMEOUT)
 end
 
 """
@@ -20,9 +59,9 @@ end
 
 A one-time password reset token for a user (Django's PasswordResetTokenGenerator). It stops
 working when the password changes, the user logs in, the email changes, or after
-PASSWORD_RESET_TIMEOUT seconds.
+PASSWORD_RESET_TIMEOUT seconds. (`make_token(default_token_generator, user)`.)
 """
-make_reset_token(u::AbstractUser; ts = reset_now(), secret = settings.SECRET_KEY) = string(ts; base = 36) * "-" * reset_hash(u, ts, secret)
+make_reset_token(u; ts = reset_now(), secret = settings.SECRET_KEY) = make_token(PasswordResetTokenGenerator(secret = secret), u; ts = ts)
 
 """
     check_reset_token(user, token; secret = nothing) -> Bool
@@ -30,40 +69,49 @@ make_reset_token(u::AbstractUser; ts = reset_now(), secret = settings.SECRET_KEY
 Whether a password reset token is valid for the user. Made with `SECRET_KEY` or one of
 `SECRET_KEY_FALLBACKS` (or with `secret`, when given).
 """
-check_reset_token(::Nothing, token; kw...) = false
-check_reset_token(u, ::Nothing; kw...) = false
-check_reset_token(::Nothing, ::Nothing; kw...) = false
-function check_reset_token(u::AbstractUser, token::AbstractString; secret = nothing, now = reset_now())
-    parts = split(token, '-')
-    length(parts) == 2 || return false
-    ts = tryparse(Int, parts[1]; base = 36)
-    ts === nothing && return false
-    secrets = secret === nothing ? verification_keys() : [secret]
-    any(k -> consteq(string(parts[2]), reset_hash(u, ts, k)), secrets) || return false
-    now - ts <= settings.PASSWORD_RESET_TIMEOUT
-end
+check_reset_token(u, token; secret = nothing, now = reset_now()) =
+    check_token(secret === nothing ? default_token_generator : PasswordResetTokenGenerator(secret = secret, secret_fallbacks = String[]),
+                u, token; now = now)
 
 uid_encode(id) = b64url(string(id))
 uid_decode(s) = try String(b64url_decode(s)) catch; nothing end
 
 # --- forms and views -----------------------------------------------------------------------------------------
 
+"""
+    PasswordResetForm(data = nothing)
+
+Asks for an email address (Django's). Once valid, `save!(form; request, ...)` emails a reset link to each active user
+with that address and a usable password (`password_reset_users(email)`), as Django's `form.save(...)`: keywords
+`domain_override` (the domain and site name in the email, in place of the current site's), `use_https`,
+`token_generator` (`default_token_generator`), `from_email`, `subject_template_name`, `email_template_name`,
+`html_email_template_name` (also sends an HTML version), `extra_email_context` and `request`.
+"""
 @form PasswordResetForm begin
-    email = EmailField(max_length = 254)
+    email = EmailField(max_length = 254, label = "Email")
 end
 
+"""
+    SetPasswordForm(user, data = nothing)     SetPasswordForm(data = nothing)
+
+A new password twice (Django's). Given the user, the new password must pass AUTH_PASSWORD_VALIDATORS for them, and
+`save!(form)` sets and saves it. (Without one, `check_new_password!(form, user)` runs the validators.)
+"""
 @form SetPasswordForm begin
-    new_password1 = CharField(widget = :password, max_length = 4096, label = "New password")
-    new_password2 = CharField(widget = :password, max_length = 4096, label = "New password confirmation")
+    new_password1 = CharField(widget = :password, max_length = 4096, label = "New password", strip = false)
+    new_password2 = CharField(widget = :password, max_length = 4096, label = "New password confirmation", strip = false)
 end
 function clean_form(f::Form, ::Val{:SetPasswordForm})
     p1, p2 = get(f.cleaned_data, :new_password1, nothing), get(f.cleaned_data, :new_password2, nothing)
     (p1 === nothing || p2 === nothing) && return
     p1 == p2 || return add_error!(f, :new_password2, gettext("The two password fields didn’t match."))
+    # (with the user: their validators, as Django's clean_new_password2)
+    f.instance === nothing || foreach(msg -> add_error!(f, :new_password2, msg), validate_password(p2; user = f.instance))
 end
 
 "Run the password validators on a valid set-password form's new password, for `user`. Returns whether it passed."
 function check_new_password!(form::Form, user)
+    form.instance === nothing || return isempty(form.errors)          # (a form given the user validated it already)
     admin = form.name == "AdminPasswordChangeForm"
     p = get(form.cleaned_data, admin ? :password1 : :new_password1, nothing)
     p === nothing && return false
@@ -74,28 +122,98 @@ function check_new_password!(form::Form, user)
 end
 
 """
-    AdminPasswordChangeForm(data = nothing)
+    AdminPasswordChangeForm(user, data = nothing)     AdminPasswordChangeForm(data = nothing)
 
 An administrator setting someone's password (Django's): `password1` and `password2`, which must
-match and pass AUTH_PASSWORD_VALIDATORS (`check_new_password!(form, user)` runs those).
-Then `set_password!(user, form.cleaned_data[:password1]); save!(user)`.
+match and pass AUTH_PASSWORD_VALIDATORS (for the user, when it's given; else `check_new_password!(form, user)`
+runs those). Then `save!(form)` with the user, or `set_password!(user, form.cleaned_data[:password1]); save!(user)`.
 """
 @form AdminPasswordChangeForm begin
-    password1 = CharField(widget = :password, max_length = 4096, label = "Password")
-    password2 = CharField(widget = :password, max_length = 4096, label = "Password (again)")
+    password1 = CharField(widget = :password, max_length = 4096, label = "Password", strip = false)
+    password2 = CharField(widget = :password, max_length = 4096, label = "Password (again)", strip = false)
 end
 function clean_form(f::Form, ::Val{:AdminPasswordChangeForm})
     p1, p2 = get(f.cleaned_data, :password1, nothing), get(f.cleaned_data, :password2, nothing)
     (p1 === nothing || p2 === nothing) && return
     p1 == p2 || return add_error!(f, :password2, gettext("The two password fields didn’t match."))
+    f.instance === nothing || foreach(msg -> add_error!(f, :password2, msg), validate_password(p2; user = f.instance))
 end
 
+"""
+    PasswordChangeForm(user, data = nothing)     PasswordChangeForm(data = nothing)
+
+The old password and a new one twice (Django's). Given the user, the old password must be theirs and the new one
+pass AUTH_PASSWORD_VALIDATORS, and `save!(form)` sets and saves it.
+"""
 @form PasswordChangeForm begin
-    old_password = CharField(widget = :password, max_length = 4096, label = "Old password")
-    new_password1 = CharField(widget = :password, max_length = 4096, label = "New password")
-    new_password2 = CharField(widget = :password, max_length = 4096, label = "New password confirmation")
+    old_password = CharField(widget = :password, max_length = 4096, label = "Old password", strip = false)
+    new_password1 = CharField(widget = :password, max_length = 4096, label = "New password", strip = false)
+    new_password2 = CharField(widget = :password, max_length = 4096, label = "New password confirmation", strip = false)
 end
 clean_form(f::Form, ::Val{:PasswordChangeForm}) = clean_form(f, Val(:SetPasswordForm))
+function clean_field(f::Form, ::Val{:PasswordChangeForm}, ::Val{:old_password}, v)
+    f.instance === nothing || check_password(f.instance, v) ||
+        throw(ValidationError([gettext("Your old password was entered incorrectly. Please enter it again.")]))
+    v
+end
+
+# (the forms given the user first, as Django's SetPasswordForm(user, data))
+SetPasswordForm(user::AbstractUser, data = nothing; kw...) = SetPasswordForm(data; instance = user, kw...)
+PasswordChangeForm(user::AbstractUser, data = nothing; kw...) = PasswordChangeForm(data; instance = user, kw...)
+AdminPasswordChangeForm(user::AbstractUser, data = nothing; kw...) = AdminPasswordChangeForm(data; instance = user, kw...)
+
+# save!(form) for the password forms given a user: set the password (and save the user unless commit = false)
+function form_save!(f::Form, ::Union{Val{:SetPasswordForm},Val{:PasswordChangeForm},Val{:AdminPasswordChangeForm}}; commit = true)
+    u = f.instance
+    u === nothing && throw(ArgumentError("save!: this $(f.name) wasn't given the user ($(f.name)(user, data))"))
+    is_valid(f) || throw(ArgumentError("The password could not be changed because the data didn't validate."))
+    set_password!(u, f.cleaned_data[f.name == "AdminPasswordChangeForm" ? :password1 : :new_password1])
+    commit && save!(u)
+    u
+end
+
+"""
+    password_reset_users(email)
+
+The users a password reset for `email` goes to (Django's `PasswordResetForm.get_users`): active users of the
+AUTH_USER_MODEL with that email address (in any case) and a usable password.
+"""
+function password_reset_users(email)
+    U = get_user_model()
+    e = lowercase(Base.Unicode.normalize(String(email), :NFKC))
+    [u for u in filter(U; email__iexact = email, is_active = true)
+     if has_usable_password(u) && lowercase(Base.Unicode.normalize(string(something(u.email, "")), :NFKC)) == e]
+end
+
+function form_save!(f::Form, ::Val{:PasswordResetForm}; domain_override = nothing,
+                    subject_template_name = "registration/password_reset_subject.txt",
+                    email_template_name = "registration/password_reset_email.txt", use_https = false,
+                    token_generator = default_token_generator, from_email = nothing, request = nothing,
+                    html_email_template_name = nothing, extra_email_context = nothing, commit = true)
+    is_valid(f) || throw(ArgumentError("The password reset could not be sent because the data didn't validate."))
+    if domain_override === nothing
+        request === nothing && !is_installed("sites") &&
+            throw(ArgumentError("save!(::PasswordResetForm): give the request or domain_override (juango.sites isn't installed)"))
+        site = get_current_site(request)
+        domain = site.domain
+        site_name = is_installed("sites") ? site.name : settings.SITE_NAME
+    else
+        site_name = domain = string(domain_override)
+    end
+    for u in password_reset_users(f.cleaned_data[:email])
+        uid = uid_encode(u.id)
+        ctx = Dict{String,Any}("email" => u.email, "domain" => domain, "site_name" => site_name, "uid" => uid, "user" => u,
+                               "token" => make_token(token_generator, u), "protocol" => use_https ? "https" : "http")
+        extra_email_context === nothing || merge!(ctx, Dict{String,Any}(string(k) => v for (k, v) in extra_email_context))
+        # (Juango's: the whole link, for the default template)
+        path = try reverse_url("password_reset_confirm"; uidb64 = ctx["uid"], token = ctx["token"]) catch; nothing end
+        path === nothing || (ctx["reset_url"] = string(ctx["protocol"], "://", ctx["domain"], path))
+        subject = replace(strip(render_to_string(subject_template_name, ctx)), r"\s+" => " ")
+        html = html_email_template_name === nothing ? nothing : render_to_string(html_email_template_name, ctx)
+        send_mail(subject, render_to_string(email_template_name, ctx), from_email, [u.email]; html_message = html)
+    end
+    nothing
+end
 
 "The form data with its username in NFKC form (Django's UsernameField), the rest as it is."
 function normalized_username_data(data, U)
@@ -200,83 +318,120 @@ function update_session_auth_hash!(req::Request, u::AbstractUser)
 end
 
 """
-    PasswordChangeView(; template = "registration/password_change_form.html", success_url = nothing)
+The context of an auth view's template: `pairs`, then `extra_context` (a Dict, or a function of the request returning
+one), which replaces any of them, as Django's views' `extra_context`.
+"""
+function auth_view_context(req, extra_context, pairs...)
+    ctx = Dict{String,Any}(pairs...)
+    extra_context === nothing || merge!(ctx, Dict{String,Any}(string(k) => v for (k, v) in
+                                                             (extra_context isa AbstractDict ? extra_context : extra_context(req))))
+    ctx
+end
+
+"""
+    PasswordChangeView(; template = "registration/password_change_form.html", success_url = nothing,
+                       form_class = PasswordChangeForm, extra_context = nothing)
 
 For a logged-in user: the old password and the new one twice (checked by
 `AUTH_PASSWORD_VALIDATORS`). On success the user stays logged in and goes to `success_url`
-(default: the `password_change_done` URL).
+(default: the `password_change_done` URL). `form_class(user, data)` makes the form (one that `save!` saves);
+the template gets `form` and `title`, and `extra_context`. `template_name` is another name for `template`.
 """
-function PasswordChangeView(; template = "registration/password_change_form.html", success_url = nothing)
+function PasswordChangeView(; template = "registration/password_change_form.html", template_name = nothing, success_url = nothing,
+                            form_class = PasswordChangeForm, extra_context = nothing)
+    template = something(template_name, template)
     login_required(name_view!(function (req::Request; kw...)
         u = req.user
-        form = PasswordChangeForm(req.method == "POST" ? req.POST : nothing)
+        form = form_class(u, req.method == "POST" ? req.POST : nothing)
         if req.method == "POST" && is_valid(form)
-            check_password(u, form.cleaned_data[:old_password]) ||
-                add_error!(form, :old_password, gettext("Your old password was entered incorrectly. Please enter it again."))
-            if isempty(form.errors) && check_new_password!(form, u)
-                set_password!(u, form.cleaned_data[:new_password1])
-                save!(u)
-                update_session_auth_hash!(req, u)
-                return HttpResponseRedirect(something(success_url, reverse_url("password_change_done")))
-            end
+            save!(form)
+            update_session_auth_hash!(req, u)
+            return HttpResponseRedirect(success_url === nothing ? reverse_url("password_change_done") : resolve_login_url(success_url))
         end
-        render(req, template, Dict("form" => form))
+        render(req, template, auth_view_context(req, extra_context, "form" => form, "title" => gettext("Password change")))
     end, "PasswordChangeView"))
 end
 
 """
-    PasswordChangeDoneView(; template = "registration/password_change_done.html")
+    PasswordChangeDoneView(; template = "registration/password_change_done.html", extra_context = nothing)
 
 The page after a successful password change (logged-in users only).
 """
-PasswordChangeDoneView(; template = "registration/password_change_done.html") =
-    login_required(template_page(template, "PasswordChangeDoneView"))
+PasswordChangeDoneView(; template = "registration/password_change_done.html", template_name = nothing, extra_context = nothing) =
+    login_required(template_page(something(template_name, template), "PasswordChangeDoneView";
+                                 title = gettext("Password change successful"), extra_context = extra_context))
 
 """
-    PasswordResetView(; template, email_template, subject_template, from_email=nothing)
+    PasswordResetView(; template, email_template, subject_template, html_email_template_name = nothing, from_email = nothing,
+                      success_url = nothing, extra_email_context = nothing, form_class = PasswordResetForm,
+                      token_generator = default_token_generator, extra_context = nothing)
 
-Asks for an email address and mails a reset link to the active users with that address.
-Always continues to the "done" page, so it doesn't reveal which addresses exist.
+Asks for an email address and mails a reset link to the active users with that address (as Django's: `form_class(data)`
+makes the form, whose `save!(form; ...)` sends the emails; `html_email_template_name` adds an HTML version).
+Always continues to the "done" page (or `success_url`), so it doesn't reveal which addresses exist.
+`template_name`, `email_template_name` and `subject_template_name` are other names for the template options.
 """
-function PasswordResetView(; template = "registration/password_reset_form.html",
-                           email_template = "registration/password_reset_email.txt",
-                           subject_template = "registration/password_reset_subject.txt", from_email = nothing,
-                           success_url = nothing, extra_email_context = Dict{String,Any}())
+function PasswordResetView(; template = "registration/password_reset_form.html", template_name = nothing,
+                           email_template = "registration/password_reset_email.txt", email_template_name = nothing,
+                           subject_template = "registration/password_reset_subject.txt", subject_template_name = nothing,
+                           html_email_template_name = nothing, from_email = nothing, success_url = nothing,
+                           extra_email_context = nothing, form_class = PasswordResetForm,
+                           token_generator = default_token_generator, extra_context = nothing)
+    template = something(template_name, template)
+    email_template = something(email_template_name, email_template)
+    subject_template = something(subject_template_name, subject_template)
     name_view!(function (req::Request; kw...)
-        form = PasswordResetForm(req.method == "POST" ? req.POST : nothing)
+        form = form_class(req.method == "POST" ? req.POST : nothing)
         if req.method == "POST" && is_valid(form)
-            email = form.cleaned_data[:email]
-            for u in filter(get_user_model(); email__iexact = email, is_active = true)
-                has_usable_password(u) || continue
-                ctx = Dict{String,Any}("user" => u, "uid" => uid_encode(u.id), "token" => make_reset_token(u),
-                                       "protocol" => is_secure(req) ? "https" : "http", "domain" => site_domain(req), "site_name" => (is_installed("sites") ? get_current_site(req).name : get_host(req)),
-                                       "site_name" => settings.SITE_NAME, "email" => u.email)
-                merge!(ctx, Dict{String,Any}(string(k) => v for (k, v) in extra_email_context))
-                ctx["reset_url"] = ctx["protocol"] * "://" * ctx["domain"] *
-                                   reverse_url("password_reset_confirm"; uidb64 = ctx["uid"], token = ctx["token"])
-                subject = replace(strip(render_to_string(subject_template, ctx)), r"\s+" => " ")
-                send_mail(subject, render_to_string(email_template, ctx), from_email, [u.email])
-            end
+            save!(form; use_https = is_secure(req), token_generator = token_generator, from_email = from_email,
+                  email_template_name = email_template, subject_template_name = subject_template, request = req,
+                  html_email_template_name = html_email_template_name, extra_email_context = extra_email_context)
             # (the default URL only without a success_url: a site may not have it)
             return HttpResponseRedirect(success_url === nothing ? reverse_url("password_reset_done") : resolve_login_url(success_url))
         end
-        render(req, template, Dict("form" => form))
+        render(req, template, auth_view_context(req, extra_context, "form" => form, "title" => gettext("Password reset")))
     end, "PasswordResetView")
 end
 
 """
-    PasswordResetConfirmView(; template="registration/password_reset_confirm.html")
+    PasswordResetDoneView(; template = "registration/password_reset_done.html", extra_context = nothing)
 
-The page behind the emailed link: checks the token and lets the user choose a new
-password. `validlink` is false in the template when the link is invalid or used.
+The page after the reset email was sent.
 """
-function PasswordResetConfirmView(; template = "registration/password_reset_confirm.html", success_url = nothing,
-                                  post_reset_login = false, post_reset_login_backend = nothing, reset_url_token = "set-password")
+PasswordResetDoneView(; template = "registration/password_reset_done.html", template_name = nothing, extra_context = nothing) =
+    template_page(something(template_name, template), "PasswordResetDoneView"; title = gettext("Password reset sent"), extra_context = extra_context)
+
+"""
+    PasswordResetCompleteView(; template = "registration/password_reset_complete.html", extra_context = nothing)
+
+The page after a new password was set through the emailed link; the template gets `login_url` (LOGIN_URL's).
+"""
+function PasswordResetCompleteView(; template = "registration/password_reset_complete.html", template_name = nothing, extra_context = nothing)
+    template = something(template_name, template)
+    name_view!((req::Request; kw...) -> render(req, template,
+        auth_view_context(req, extra_context, "title" => gettext("Password reset complete"), "login_url" => resolve_login_url(settings.LOGIN_URL))),
+        "PasswordResetCompleteView")
+end
+
+"""
+    PasswordResetConfirmView(; template = "registration/password_reset_confirm.html", success_url = nothing,
+                             post_reset_login = false, post_reset_login_backend = nothing, reset_url_token = "set-password",
+                             form_class = SetPasswordForm, token_generator = default_token_generator, extra_context = nothing)
+
+The page behind the emailed link: checks the token (with `token_generator`) and lets the user choose a new
+password (`form_class(user, data)`, saved by `save!`). `validlink` is false in the template when the link is
+invalid or used.
+"""
+function PasswordResetConfirmView(; template = "registration/password_reset_confirm.html", template_name = nothing, success_url = nothing,
+                                  post_reset_login = false, post_reset_login_backend = nothing, reset_url_token = "set-password",
+                                  form_class = SetPasswordForm, token_generator = default_token_generator, extra_context = nothing)
+    template = something(template_name, template)
     name_view!(function (req::Request; uidb64, token, kw...)
         id = uid_decode(uidb64)
         pk = id === nothing ? nothing : parse_pk(get_user_model(), id)
         u = pk === nothing ? nothing : first(filter(get_user_model(); id = pk))
-        invalid() = render(req, template, Dict("validlink" => false, "form" => nothing))
+        invalid() = render(req, template, auth_view_context(req, extra_context, "validlink" => false, "form" => nothing,
+                                                            "title" => gettext("Password reset unsuccessful")))
         u === nothing && return invalid()
         # As Django's: the emailed link's token goes into the session and the browser to
         # .../<reset_url_token>/, so the token isn't in the address the page's resources see (Referer)
@@ -284,25 +439,25 @@ function PasswordResetConfirmView(; template = "registration/password_reset_conf
         if token == reset_url_token
             s === nothing && return invalid()
             t = get(s, "_password_reset_token", nothing)
-            (t === nothing || !check_reset_token(u, t)) && return invalid()
+            (t === nothing || !check_token(token_generator, u, t)) && return invalid()
         else
-            check_reset_token(u, token) || return invalid()
+            check_token(token_generator, u, token) || return invalid()
             if s !== nothing
                 s["_password_reset_token"] = token
                 return HttpResponseRedirect(replace(req.path, token => reset_url_token))
             end
         end
-        form = SetPasswordForm(req.method == "POST" ? req.POST : nothing)
-        if req.method == "POST" && is_valid(form) && check_new_password!(form, u)
-            set_password!(u, form.cleaned_data[:new_password1])
-            save!(u)
+        form = form_class(u, req.method == "POST" ? req.POST : nothing)
+        if req.method == "POST" && is_valid(form)
+            u = save!(form)
             s === nothing || delete!(s, "_password_reset_token")
             post_reset_login && login!(req, u; backend = post_reset_login_backend)
             return HttpResponseRedirect(success_url === nothing ? reverse_url("password_reset_complete") : resolve_login_url(success_url))
         end
-        render(req, template, Dict("validlink" => true, "form" => form))
+        render(req, template, auth_view_context(req, extra_context, "validlink" => true, "form" => form, "title" => gettext("Enter new password")))
     end, "PasswordResetConfirmView")
 end
 
-"A view that only renders a template (the reset 'done' and 'complete' pages)."
-template_page(template, label) = name_view!((req::Request; kw...) -> render(req, template), label)
+"A view that only renders a template (the reset 'done' page), with `title` and `extra_context`."
+template_page(template, label; title = nothing, extra_context = nothing) =
+    name_view!((req::Request; kw...) -> render(req, template, auth_view_context(req, extra_context, (title === nothing ? () : ("title" => title,))...)), label)

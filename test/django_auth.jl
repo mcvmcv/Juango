@@ -504,3 +504,191 @@ end
         end
     end
 end
+
+# The auth views' options (#523): Django's PasswordResetTest (mail templates, from_email, extra_email_context),
+# ChangePasswordTest, LogoutThenLoginTests, and the forms given the user (SetPasswordForm(user, data), ...).
+struct DjaAlwaysTokens end                                     # (a token generator of another type)
+Juango.make_token(::DjaAlwaysTokens, u) = "always-ok"
+Juango.check_token(::DjaAlwaysTokens, u, t) = t == "always-ok"
+
+@testset "django auth: view options (form_class, extra_context, HTML reset email, token_generator, logout_then_login)" begin
+    write(joinpath(TPL, "dja_html_reset_email.html"), "<html><a href=\"{{ protocol }}://{{ domain }}/reset/{{ uid }}/{{ token }}/\">Link</a></html>")
+    write(joinpath(TPL, "dja_reset_email.txt"), "{{ protocol }}://{{ domain }}/reset/{{ uid }}/{{ token }}/\nEmail email context: \"{{ greeting }}\"")
+    write(joinpath(TPL, "dja_ctx.html"), "title={{ title }} extra={{ extra }} site={{ site_name }}{% if login_url %} login={{ login_url }}{% endif %}")
+    port_block() do
+        old_urls, old_validators = Juango.settings.ROOT_URLCONF, get(Juango.SETTINGS, :AUTH_PASSWORD_VALIDATORS, nothing)
+        configure!(AUTH_PASSWORD_VALIDATORS = Any[])
+        sm = first(filter(User; username = "staffmember")); sm === nothing && (sm = create_user("staffmember"; password = "password", email = "staffmember@example.com"))
+        custom_form(user, data = nothing; kw...) = (f = Juango.PasswordChangeForm(user, data; kw...); f.label_suffix = "!"; f)
+        urls = Any[path("accounts/", Juango.auth_urls()),
+                   path("password_reset_from_email/", PasswordResetView(; from_email = "staffmember@example.com")),
+                   path("password_reset_extra_email_context/", PasswordResetView(; email_template_name = "dja_reset_email.txt",
+                        extra_email_context = Dict("greeting" => "Hello!", "domain" => "custom.example.com"))),
+                   path("password_reset/html_email_template/", PasswordResetView(; html_email_template_name = "dja_html_reset_email.html")),
+                   path("password_reset/ctx/", PasswordResetView(; template_name = "dja_ctx.html", extra_context = Dict("extra" => "yes"))),
+                   path("password_reset/tokens/", PasswordResetView(; token_generator = DjaAlwaysTokens(), email_template_name = "dja_reset_email.txt")),
+                   path("reset/tokens/<str:uidb64>/<str:token>/", PasswordResetConfirmView(; token_generator = DjaAlwaysTokens(), success_url = "/after/")),
+                   path("reset/ctx/<str:uidb64>/<str:token>/", PasswordResetConfirmView(; template_name = "dja_ctx.html", extra_context = Dict("extra" => "c"))),
+                   path("password_change/custom/", PasswordChangeView(; success_url = "/custom/", form_class = custom_form, template_name = "dja_ctx.html",
+                                                                     extra_context = req -> Dict("extra" => req.user.username))),
+                   path("password_change/custom/named/", PasswordChangeView(; success_url = "password_reset")),
+                   path("password_change/done/ctx/", PasswordChangeDoneView(; template_name = "dja_ctx.html", extra_context = Dict("extra" => "d"))),
+                   path("password_reset/done/ctx/", PasswordResetDoneView(; template_name = "dja_ctx.html", extra_context = Dict("title" => "Mine"))),
+                   path("reset/done/ctx/", PasswordResetCompleteView(; template_name = "dja_ctx.html")),
+                   path("login/ctx/", Juango.LoginView(; template_name = "dja_ctx.html", authentication_form = Juango.AuthenticationForm, extra_context = Dict("extra" => "l"))),
+                   path("logout/ctx/", Juango.LogoutView(; template_name = "dja_ctx.html", extra_context = Dict("extra" => "o"))),
+                   path("logout_then_login/", req -> Juango.logout_then_login(req)),
+                   path("logout_then_login/custom/", req -> Juango.logout_then_login(req; login_url = "/custom/")),
+                   path("custom/", req -> HttpResponse("custom")), path("after/", req -> HttpResponse("after"))]
+        configure!(ROOT_URLCONF = urls)
+        login(c, user = "staffmember", pw = "password") = post(c, "/accounts/login/", Dict("username" => user, "password" => pw))
+        try
+            # PasswordResetTest.test_email_found (a plain text email, from DEFAULT_FROM_EMAIL)
+            empty!(Juango.outbox)
+            @test post(Client(), "/accounts/password_reset/", Dict("email" => "staffmember@example.com")).status == 302
+            m = only(Juango.outbox)
+            @test occursin("http://", m.body) && m.from_email == Juango.settings.DEFAULT_FROM_EMAIL && isempty(m.alternatives)
+            # test_extra_email_context (its domain replaces the site's)
+            empty!(Juango.outbox)
+            @test post(Client(), "/password_reset_extra_email_context/", Dict("email" => "staffmember@example.com")).status == 302
+            @test occursin("Email email context: \"Hello!\"", only(Juango.outbox).body) && occursin("http://custom.example.com/reset/", only(Juango.outbox).body)
+            # test_html_mail_template (a text/plain body and a text/html alternative)
+            empty!(Juango.outbox)
+            @test post(Client(), "/password_reset/html_email_template/", Dict("email" => "staffmember@example.com")).status == 302
+            m = only(Juango.outbox)
+            @test length(m.alternatives) == 1 && m.alternatives[1][2] == "text/html" && occursin("<html>", m.alternatives[1][1]) && !occursin("<html>", m.body)
+            # test_email_found_custom_from
+            empty!(Juango.outbox)
+            post(Client(), "/password_reset_from_email/", Dict("email" => "staffmember@example.com"))
+            @test only(Juango.outbox).from_email == "staffmember@example.com"
+            # (the template's context: title and extra_context, Django's PasswordContextMixin)
+            r = get(Client(), "/password_reset/ctx/")
+            @test text(r) == "title=Password reset extra=yes site=" && r.context["form"].name == "PasswordResetForm"
+            @test text(get(Client(), "/password_reset/done/ctx/")) == "title=Mine extra= site="
+            @test text(get(Client(), "/reset/done/ctx/")) == "title=Password reset complete extra= site= login=/accounts/login/"
+            # token_generator: the reset and confirm views use the one given
+            empty!(Juango.outbox)
+            post(Client(), "/password_reset/tokens/", Dict("email" => "staffmember@example.com"))
+            uid = match(r"/reset/([^/]+)/always-ok/", only(Juango.outbox).body)[1]
+            c = Client()
+            r = get(c, "/reset/tokens/$uid/always-ok/")
+            @test r.status == 302 && endswith(getheader(r, "Location"), "/set-password/")
+            r = post(c, getheader(r, "Location"), Dict("new_password1" => "anewpassword", "new_password2" => "anewpassword"))
+            @test getheader(r, "Location") == "/after/" && check_password(get(User; id = sm.id), "anewpassword")
+            @test !occursin("new_password1", text(get(Client(), "/accounts/reset/$uid/always-ok/")))   # (the default generator refuses it)
+            set_password!(sm, "password"); save!(sm)
+            # test_confirm_invalid_hash, test_confirm_different_passwords, test_confirm_complete (title and extra_context too)
+            sm = get(User; id = sm.id)
+            tok = make_token(default_token_generator, sm)
+            r = get(Client(), "/reset/ctx/$uid/$(tok[1:end-3])000/")
+            @test r.context["validlink"] === false && text(r) == "title=Password reset unsuccessful extra=c site="
+            c = Client()
+            r = get(c, "/reset/ctx/$uid/$tok/")
+            r = post(c, getheader(r, "Location"), Dict("new_password1" => "anewpassword", "new_password2" => "x"))
+            @test r.context["form"].errors[:new_password2] == ["The two password fields didn’t match."] && r.context["title"] == "Enter new password"
+            # ChangePasswordTest: test_password_change_fails_with_invalid_old_password (the form checks it: Django's PasswordChangeForm)
+            set_password!(sm, "password"); save!(sm)
+            c = Client(); login(c)
+            r = post(c, "/accounts/password_change/", Dict("old_password" => "donuts", "new_password1" => "password1", "new_password2" => "password1"))
+            @test r.status == 200 && r.context["form"].errors[:old_password] == ["Your old password was entered incorrectly. Please enter it again."]
+            @test r.context["title"] == "Password change"
+            # test_password_change_fails_with_mismatched_passwords
+            r = post(c, "/accounts/password_change/", Dict("old_password" => "password", "new_password1" => "password1", "new_password2" => "donuts"))
+            @test r.context["form"].errors[:new_password2] == ["The two password fields didn’t match."]
+            # test_password_change_redirect_custom (with form_class and extra_context, a function of the request)
+            r = get(c, "/password_change/custom/")
+            @test text(r) == "title=Password change extra=staffmember site=" && r.context["form"].name == "PasswordChangeForm" && r.context["form"].label_suffix == "!"
+            r = post(c, "/password_change/custom/", Dict("old_password" => "password", "new_password1" => "password1", "new_password2" => "password1"))
+            @test getheader(r, "Location") == "/custom/"
+            # test_password_change_succeeds (still logged in: SessionAuthenticationTests), test_password_change_redirect_custom_named
+            @test get(c, "/password_change/done/ctx/").status == 200
+            @test text(get(c, "/password_change/done/ctx/")) == "title=Password change successful extra=d site="
+            @test login(Client()).status == 200 && login(Client(), "staffmember", "password1").status == 302
+            r = post(c, "/password_change/custom/named/", Dict("old_password" => "password1", "new_password1" => "password", "new_password2" => "password"))
+            @test getheader(r, "Location") == "/accounts/password_reset/"
+            # LoginTest.test_current_site_in_context_after_login (site and site_name), extra_context, authentication_form
+            r = get(Client(), "/login/ctx/")
+            @test r.context["site_name"] == "testserver" && r.context["site"].domain == "testserver" && text(r) == "title= extra=l site=testserver" && r.context["form"].name == "AuthenticationForm"
+            # LogoutView: extra_context and title in the logged-out page
+            c = Client(); login(c)
+            r = post(c, "/logout/ctx/")
+            @test text(r) == "title=Logged out extra=o site=testserver"
+            # LogoutThenLoginTests: test_default_logout_then_login, test_logout_then_login_with_custom_login, test_default_logout_then_login_get
+            c = Client(); login(c)
+            r = post(c, "/logout_then_login/")
+            @test getheader(r, "Location") == "/accounts/login/" && get(c, "/accounts/password_change/").status == 302
+            c = Client(); login(c)
+            @test getheader(post(c, "/logout_then_login/custom/"), "Location") == "/custom/"
+            c = Client(); login(c)
+            @test get(c, "/logout_then_login/").status == 405
+        finally
+            configure!(ROOT_URLCONF = old_urls)
+            old_validators === nothing ? delete!(Juango.SETTINGS, :AUTH_PASSWORD_VALIDATORS) : configure!(AUTH_PASSWORD_VALIDATORS = old_validators)
+        end
+    end
+    port_block() do
+        old_validators = get(Juango.SETTINGS, :AUTH_PASSWORD_VALIDATORS, nothing)
+        configure!(AUTH_PASSWORD_VALIDATORS = Any[UserAttributeSimilarityValidator(), MinimumLengthValidator(min_length = 12)])
+        try
+            u = create_user("testclient"; password = "password", email = "testclient@example.com")
+            # SetPasswordFormTest.test_validates_password (given the user, the form runs the validators)
+            f = Juango.SetPasswordForm(u, Dict("new_password1" => "testclient", "new_password2" => "testclient"))
+            @test !is_valid(f) && length(f.errors[:new_password2]) == 2 && "The password is too similar to the username." in f.errors[:new_password2]
+            # SetPasswordFormTest.test_success, test_password_whitespace_not_stripped (save! sets the password)
+            f = Juango.SetPasswordForm(u, Dict("new_password1" => " a long password ", "new_password2" => " a long password "))
+            @test is_valid(f) && save!(f) === u && check_password(get(User; id = u.id), " a long password ")
+            # PasswordChangeFormTest.test_incorrect_password, test_password_verification, test_success, test_field_order
+            f = Juango.PasswordChangeForm(u, Dict("old_password" => "test", "new_password1" => "abc123 long enough", "new_password2" => "abc123 long enough"))
+            @test !is_valid(f) && f.errors[:old_password] == ["Your old password was entered incorrectly. Please enter it again."]
+            f = Juango.PasswordChangeForm(u, Dict("old_password" => " a long password ", "new_password1" => "abc123 long enough", "new_password2" => "abc"))
+            @test !is_valid(f) && f.errors[:new_password2] == ["The two password fields didn’t match."]
+            f = Juango.PasswordChangeForm(u, Dict("old_password" => " a long password ", "new_password1" => "abc123 long enough", "new_password2" => "abc123 long enough"))
+            @test is_valid(f) && (save!(f); check_password(get(User; id = u.id), "abc123 long enough"))
+            @test [x.name for x in Juango.PasswordChangeForm(u).fields] == [:old_password, :new_password1, :new_password2]
+            # AdminPasswordChangeFormTest.test_success, test_validates_password
+            f = AdminPasswordChangeForm(u, Dict("password1" => "testclient", "password2" => "testclient"))
+            @test !is_valid(f) && length(f.errors[:password2]) == 2
+            f = AdminPasswordChangeForm(u, Dict("password1" => "another long one", "password2" => "another long one"))
+            @test is_valid(f) && (save!(f); check_password(get(User; id = u.id), "another long one"))
+            # (without the user, as before: check_new_password! validates, and save! can't)
+            f = Juango.SetPasswordForm(Dict("new_password1" => "testclient", "new_password2" => "testclient"))
+            @test is_valid(f) && !Juango.check_new_password!(f, u)
+            @test_throws ArgumentError save!(Juango.SetPasswordForm(Dict("new_password1" => "x", "new_password2" => "x")))
+            # PasswordResetFormTest: test_nonexistent_email, test_cleaned_data, test_custom_email_subject,
+            # test_save_plaintext_email, test_save_html_email_template_name, test_inactive_user, test_unusable_password,
+            # test_user_email_unicode_collision (domain_override, use_https, token_generator, from_email as form.save's)
+            empty!(Juango.outbox)
+            f = Juango.PasswordResetForm(Dict("email" => "foo@bar.com"))
+            @test is_valid(f) && f.cleaned_data[:email] == "foo@bar.com" && (save!(f; domain_override = "example.com"); isempty(Juango.outbox))
+            f = Juango.PasswordResetForm(Dict("email" => "testclient@example.com"))
+            @test is_valid(f)
+            save!(f; domain_override = "example.com", use_https = true, from_email = "from@example.com", email_template_name = "dja_reset_email.txt",
+                  html_email_template_name = "dja_html_reset_email.html", extra_email_context = Dict("greeting" => "Hi"))
+            m = only(Juango.outbox)
+            @test m.subject == "Password reset on example.com" && m.to == ["testclient@example.com"] && m.from_email == "from@example.com"
+            @test occursin("https://example.com/reset/", m.body) && occursin("\"Hi\"", m.body) && length(m.alternatives) == 1
+            tok = match(r"/reset/[^/]+/([^/]+)/", m.body)[1]
+            @test check_token(default_token_generator, get(User; id = u.id), tok)
+            empty!(Juango.outbox)
+            save!(f; domain_override = "example.com", token_generator = DjaAlwaysTokens(), email_template_name = "dja_reset_email.txt")
+            @test occursin("/always-ok/", only(Juango.outbox).body)
+            u.is_active = false; save!(u)
+            empty!(Juango.outbox); save!(f; domain_override = "example.com")
+            @test isempty(Juango.outbox)                                                  # test_inactive_user
+            u.is_active = true; set_unusable_password!(u); save!(u)
+            empty!(Juango.outbox); save!(f; domain_override = "example.com")
+            @test isempty(Juango.outbox)                                                  # test_unusable_password
+            # PasswordResetTokenGenerator: secret, key_salt and timeout (test_token_with_different_secret, test_timeout)
+            set_password!(u, "password"); save!(u)
+            g = PasswordResetTokenGenerator(secret = "abcdefghijkl")
+            t = make_token(g, u)
+            @test check_token(g, u, t) && !check_token(default_token_generator, u, t) && !check_token(PasswordResetTokenGenerator(secret = "abcdefghijkl", key_salt = "other"), u, t)
+            ts = Juango.reset_now()
+            t = make_token(PasswordResetTokenGenerator(timeout = 60), u; ts = ts)
+            @test check_token(PasswordResetTokenGenerator(timeout = 60), u, t; now = ts + 60) && !check_token(PasswordResetTokenGenerator(timeout = 60), u, t; now = ts + 61)
+            @test check_reset_token(u, make_token(default_token_generator, u)) && check_token(default_token_generator, u, make_reset_token(u))
+        finally
+            old_validators === nothing ? delete!(Juango.SETTINGS, :AUTH_PASSWORD_VALIDATORS) : configure!(AUTH_PASSWORD_VALIDATORS = old_validators)
+        end
+    end
+end

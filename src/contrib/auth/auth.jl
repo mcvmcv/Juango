@@ -636,14 +636,18 @@ end
 """
     LoginView(; template="registration/login.html", redirect_url=settings.LOGIN_REDIRECT_URL)
 
-A login page view. The template gets `form` and `next` (and `redirect_field_name`, the
-parameter's name: `next` unless `redirect_field_name` says otherwise). `extra_context`, a Dict or a
-function of the request returning one, adds to it (Django's `extra_context`). `form_class` is the form
-(`AuthenticationForm`; a form of your own that sets `cleaned_data[:_user]` as it does, and optionally
-`cleaned_data[:_after_login]`, a function of the request run after logging in).
+A login page view. The template gets `form`, `next` (and `redirect_field_name`, the
+parameter's name: `next` unless `redirect_field_name` says otherwise), `site` and `site_name` (the current site's).
+`extra_context`, a Dict or a function of the request returning one, adds to it (Django's `extra_context`).
+`form_class` (or Django's name, `authentication_form`) is the form (`AuthenticationForm`; a form of your own that
+sets `cleaned_data[:_user]` as it does, and optionally `cleaned_data[:_after_login]`, a function of the request run
+after logging in). `template_name` is another name for `template`.
 """
-function LoginView(; template = "registration/login.html", redirect_url = nothing, require_staff = false, redirect_field_name = "next", form_class = AuthenticationForm,
+function LoginView(; template = "registration/login.html", template_name = nothing, redirect_url = nothing, require_staff = false, redirect_field_name = "next",
+                   form_class = AuthenticationForm, authentication_form = nothing,
                    next_page = nothing, redirect_authenticated_user = false, success_url_allowed_hosts = String[], extra_context = nothing)
+    template = something(template_name, template)
+    form_class = something(authentication_form, form_class)
     target(req) = safe_next(req, something(next_page === nothing ? nothing : resolve_login_url(next_page), redirect_url, settings.LOGIN_REDIRECT_URL),
                             redirect_field_name; extra_hosts = success_url_allowed_hosts)
     login_not_required(name_view!(function (req::Request; kw...)
@@ -671,15 +675,26 @@ function LoginView(; template = "registration/login.html", redirect_url = nothin
                 return HttpResponseRedirect(target(req))
             end
         end
-        ctx = Dict{String,Any}(extra_context === nothing ? () : extra_context isa AbstractDict ? extra_context : extra_context(req))
-        merge!(ctx, Dict{String,Any}("form" => form, "next" => safe_next(req, "", redirect_field_name), "redirect_field_name" => redirect_field_name))
-        render(req, template, ctx)
+        site = auth_current_site(req)
+        render(req, template, auth_view_context(req, extra_context, "form" => form, "next" => safe_next(req, "", redirect_field_name),
+                                                "redirect_field_name" => redirect_field_name, "site" => site, "site_name" => site.name))
     end, "LoginView"))
 end
 
-"Log out (POST) and redirect to `settings.LOGOUT_REDIRECT_URL`."
-function LogoutView(; redirect_url = nothing, template = nothing, next_page = nothing, redirect_field_name = "next",
-                    success_url_allowed_hosts = String[])
+"The current site for an auth view's template: `get_current_site(req)`, or the request's host when juango.sites has no site for it."
+auth_current_site(req) = try get_current_site(req) catch e; e isa DoesNotExist ? RequestSite(req) : rethrow() end
+
+"""
+    LogoutView(; next_page = nothing, template = nothing, redirect_field_name = "next", success_url_allowed_hosts = String[],
+               extra_context = nothing)
+
+Log out (POST) and redirect: to the `next` parameter (if it's safe), `next_page` or LOGOUT_REDIRECT_URL; with
+`template` (Django's `template_name`) and none of them, render it (with `site`, `site_name`, `title` and
+`extra_context`).
+"""
+function LogoutView(; redirect_url = nothing, template = nothing, template_name = nothing, next_page = nothing, redirect_field_name = "next",
+                    success_url_allowed_hosts = String[], extra_context = nothing)
+    template = something(template_name, Some(template))
     v = function (req::Request; kw...)
         req.method == "POST" || return HttpResponseNotAllowed(["POST"])
         logout!(req)
@@ -692,10 +707,20 @@ function LogoutView(; redirect_url = nothing, template = nothing, next_page = no
         nxt = safe_next(req, nothing, redirect_field_name; extra_hosts = success_url_allowed_hosts)
         url = something(nxt, fallback, Some(nothing))
         url !== nothing && return HttpResponseRedirect(url)
-        template === nothing ? HttpResponseRedirect("/") : render(req, template)
+        template === nothing && return HttpResponseRedirect("/")
+        site = auth_current_site(req)
+        render(req, template, auth_view_context(req, extra_context, "site" => site, "site_name" => site.name, "title" => gettext("Logged out")))
     end
     name_view!(v, "LogoutView")
 end
+
+"""
+    logout_then_login(req; login_url = nothing)
+
+Log the user out (a POST) and redirect to the login page, `login_url` or LOGIN_URL (Django's view function).
+"""
+logout_then_login(req::Request; login_url = nothing, kw...) =
+    LogoutView(; next_page = resolve_login_url(something(login_url, settings.LOGIN_URL)))(req; kw...)
 
 """
 URL patterns for logging in and out and resetting passwords: `path(\"accounts/\", auth_urls())` gives
@@ -707,7 +732,7 @@ auth_urls() = (require_app("auth", "auth_urls()"); include_urls([
     path("password_change/", PasswordChangeView(); name = "password_change"),
     path("password_change/done/", PasswordChangeDoneView(); name = "password_change_done"),
     path("password_reset/", login_not_required(PasswordResetView()); name = "password_reset"),
-    path("password_reset/done/", login_not_required(template_page("registration/password_reset_done.html", "PasswordResetDoneView")); name = "password_reset_done"),
+    path("password_reset/done/", login_not_required(PasswordResetDoneView()); name = "password_reset_done"),
     path("reset/<str:uidb64>/<str:token>/", login_not_required(PasswordResetConfirmView()); name = "password_reset_confirm"),
-    path("reset/done/", login_not_required(template_page("registration/password_reset_complete.html", "PasswordResetCompleteView")); name = "password_reset_complete"),
+    path("reset/done/", login_not_required(PasswordResetCompleteView()); name = "password_reset_complete"),
 ]))
