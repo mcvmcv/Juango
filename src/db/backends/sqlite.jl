@@ -128,6 +128,54 @@ function sqlite_collect!(rows::Vector{Dict{Symbol,Any}}, q::Q) where {Q}
     rows
 end
 
+# iterator(): the statement stepped a chunk at a time, as Django's fetchmany (its own statement, not a cached one; SQLite
+# doesn't isolate it from writes on the same connection meanwhile)
+mutable struct SQLiteRowStream
+    stmt::Any
+    q::Any
+    state::Any              # nothing before the first row, then iterate's state; :done after the last
+end
+function open_row_stream(::SQLiteBackend, db, sql, params; hold::Bool = false, server_side::Bool = true)
+    stmt = DBInterface.prepare(db, String(sql))
+    q = try
+        DBInterface.execute(stmt, params)
+    catch
+        DBInterface.close!(stmt)
+        rethrow()
+    end
+    SQLiteRowStream(stmt, q, nothing)
+end
+keeps_connection(::SQLiteBackend, ::SQLiteRowStream) = true
+function next_rows!(::SQLiteBackend, db, h::SQLiteRowStream, n::Int)
+    rows = Dict{Symbol,Any}[]
+    h.state === :done && return rows
+    h.state = sqlite_collect_n!(rows, h.q, h.state, n)
+    rows
+end
+# (a function barrier, as sqlite_collect!)
+function sqlite_collect_n!(rows::Vector{Dict{Symbol,Any}}, q::Q, st, n::Int) where {Q}
+    while length(rows) < n
+        it = st === nothing ? iterate(q) : iterate(q, st)
+        it === nothing && return :done
+        r, st = it
+        d = Dict{Symbol,Any}()
+        for nm in propertynames(r)
+            v = getproperty(r, nm)
+            d[nm] = v === missing ? nothing : v
+        end
+        push!(rows, d)
+    end
+    st
+end
+function close_row_stream!(::SQLiteBackend, db, h::SQLiteRowStream)
+    try
+        DBInterface.close!(h.q)
+    finally
+        DBInterface.close!(h.stmt)
+    end
+    nothing
+end
+
 driver_rows(::SQLiteBackend, db, sql, params) = sqlite_run(db, sql, params, true)
 driver_rowcount(::SQLiteBackend, db, sql, params) =
     (sqlite_run(db, sql, params, false); Int(SQLite.C.sqlite3_changes(db.handle)))

@@ -46,6 +46,23 @@ function mysql_ping end
 driver_rows(::MySQLBackend, conn, sql, params) = mysql_exec(conn, sql, params)[1]
 driver_rowcount(::MySQLBackend, conn, sql, params) = mysql_exec(conn, sql, params)[2]
 driver_insert_id(::MySQLBackend, conn, sql, params) = Int(mysql_exec(conn, sql, params)[3])
+# iterator(): one statement whose result the driver buffers (MySQL doesn't stream it, as Django's notes), turned into
+# rows a chunk at a time; the connection goes back to the pool at once
+function mysql_open_rows end    # (conn, sql, params) -> the driver's buffered cursor
+function mysql_next_rows end    # (cursor, pos, n) -> rows pos+1 .. pos+n
+mutable struct MySQLRowStream
+    cur::Any
+    pos::Int
+end
+open_row_stream(::MySQLBackend, conn, sql, params; hold::Bool = false, server_side::Bool = true) =
+    MySQLRowStream(mysql_open_rows(conn, sql, params), 0)
+function next_rows!(::MySQLBackend, conn, h::MySQLRowStream, n::Int)
+    h.cur === nothing && return Dict{Symbol,Any}[]
+    rows = mysql_next_rows(h.cur, h.pos, n)::Vector{Dict{Symbol,Any}}
+    h.pos += length(rows)
+    rows
+end
+close_row_stream!(::MySQLBackend, conn, h::MySQLRowStream) = (h.cur = nothing; nothing)
 
 quote_name(::MySQLBackend, s) = "`" * replace(string(s), "`" => "``") * "`"
 adapt_param(::MySQLBackend, x::Bool) = Int(x)

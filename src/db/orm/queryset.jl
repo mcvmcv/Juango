@@ -1143,7 +1143,15 @@ Base.@nospecializeinfer function fetch_here(@nospecialize(qs::QuerySet))
     qs.values_fields === nothing || return fetch_values(qs)
     qs.isnone && return T[]
     sql, ps, _, related = build_select(qs)
-    rows = execute(sql, ps)
+    objects_from_rows(qs, execute(sql, ps), related)
+end
+
+"""
+The model instances of a queryset's `rows` (from its `build_select`, whose `related` are its select_related joins):
+annotations, related objects, prefetches and the fetch mode, as `fetch` gives them. `iterator` calls it per chunk.
+"""
+Base.@nospecializeinfer function objects_from_rows(@nospecialize(qs::QuerySet), rows::Vector{Dict{Symbol,Any}}, related)
+    T = model_of(qs)
     plan = row_plan(T)
     objs = Vector{T}(undef, length(rows))
     for i in eachindex(rows)
@@ -1259,6 +1267,11 @@ Base.@nospecializeinfer function fetch_values(@nospecialize(qs::QuerySet))
     T = model_of(qs)
     qs.isnone && return Dict{Symbol,Any}[]
     sql, ps, c, _ = build_select(qs)
+    values_from_rows(qs, execute(sql, ps), c)
+end
+"The rows of a `values()` queryset (`c`: its `build_select`'s compiler) as it gives them; `iterator` calls it per chunk."
+Base.@nospecializeinfer function values_from_rows(@nospecialize(qs::QuerySet), rows::Vector{Dict{Symbol,Any}}, c)
+    T = model_of(qs)
     # a union's rows: the annotations are its parts' (the first's, as the columns are)
     anns = qs.combinator === nothing ? qs.annotations : first(qs.combinator[2]).annotations
     convs = Dict{Symbol,Any}()
@@ -1272,7 +1285,7 @@ Base.@nospecializeinfer function fetch_values(@nospecialize(qs::QuerySet))
     end
     outs = Dict{Symbol,Union{Nothing,Field}}(k => typed_output(T, v) for (k, v) in anns if !is_filtered_relation(v))
     out = Dict{Symbol,Any}[]
-    for r in execute(sql, ps)
+    for r in rows
         d = Dict{Symbol,Any}()
         for f in qs.values_fields
             k = Symbol(f)

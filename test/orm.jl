@@ -1072,12 +1072,86 @@ end
     @test_throws Juango.LookupError bulk_update(objs, [:nope])
     qs = filter(Article; author = au)
 
-    # iterator: chunks of 2 -> 3 queries for 5 rows, in order
+    # iterator (#485, Django's): one query, its rows read in chunks of 2, in order
     titles, n = count_queries(() -> [a.title for a in iterator(order_by(qs, "views"); chunk_size = 2)])
-    @test titles == ["bu-$(i)!" for i in 1:5] && n == 3
+    @test titles == ["bu-$(i)!" for i in 1:5] && n == 1
     @test length(collect(iterator(qs; chunk_size = 10))) == 5
+    @test [a.title for a in iterator(qs; chunk_size = 2)] == [a.title for a in qs]            # (Meta.ordering, -id)
     @test [d[:views] for d in iterator(order_by(values(qs, :views), "-views"); chunk_size = 3)] == [50, 40, 30, 20, 10]
-    @test_throws ArgumentError iterator(order_by(qs, "?"))
+    @test collect(iterator(order_by(values_list(qs, :views; flat = true), "views"); chunk_size = 2)) == [10, 20, 30, 40, 50]
+    @test sort([a.views for a in iterator(order_by(qs, "?"); chunk_size = 2)]) == [10, 20, 30, 40, 50]     # (no pages to overlap)
+    @test [a.views for a in iterator(order_by(qs, "views")[2:3]; chunk_size = 1)] == [20, 30]
+    @test isempty(collect(iterator(none(Article))))
+    it = iterator(order_by(qs, "views"); chunk_size = 2)
+    @test [a.views for a in it] == [a.views for a in it] == [10, 20, 30, 40, 50]               # (each loop runs it again)
+    # test_iterator_invalid_chunk_size
+    for size in (0, -1)
+        e = try iterator(qs; chunk_size = size); nothing catch err; err end
+        @test e isa ArgumentError && e.msg == "Chunk size must be strictly positive."
+    end
+    # test_m2m_prefetching_iterator_with_chunks (a forward key here): the prefetch runs per chunk
+    names, n = count_queries(() -> [a.author.name for a in iterator(prefetch_related(order_by(qs, "views"), :author); chunk_size = 2)])
+    @test names == fill(au.name, 5) && n == 1 + 3
+    # test_m2m_prefetching_iterator_without_chunks_error
+    e = try iterator(prefetch_related(qs, :author)); nothing catch err; err end
+    @test e isa ArgumentError && e.msg == "chunk_size must be provided when using QuerySet.iterator() after prefetch_related()."
+    # one statement: rows written while it's read don't shift what comes next (pages did: a row could repeat or be skipped)
+    got = Int[]
+    for a in iterator(order_by(qs, "views"); chunk_size = 1)
+        push!(got, a.views)
+        length(got) == 1 && update!(filter(qs; views = 50); views = 5)     # (would move into the pages already read)
+        length(got) == 2 && create(Article; title = "bu-new", author = au, views = 15)
+    end
+    if IS_POSTGRES || IS_MYSQL
+        @test got == [10, 20, 30, 40, 50]                     # a snapshot (a cursor; MySQL's buffered result)
+    else
+        @test length(got) == length(unique(got)) && got[1:2] == [10, 20]      # (SQLite doesn't isolate it, as Django's notes)
+    end
+    delete!(filter(qs; title = "bu-new")); update!(filter(qs; views = 5); views = 50)
+    if IS_POSTGRES
+        # (the query reading pg_cursors is one too, unnamed)
+        curs() = [String(r[:name]) for r in Juango.execute("SELECT name FROM pg_cursors WHERE name <> ''")]
+        # test_server_side_cursor (in a transaction, as Django's TestCase: on its connection, not holdable)
+        atomic() do
+            st = iterate(iterator(qs; chunk_size = 2))
+            @test st !== nothing && length(curs()) == 1 && startswith(only(curs()), "_juango_curs_")
+            @test only(Juango.execute("SELECT is_holdable FROM pg_cursors WHERE name <> ''"))[:is_holdable] == false
+            while st !== nothing                 # read to the end: closed
+                st = iterate(iterator(qs; chunk_size = 2), st[2])
+            end
+            @test isempty(curs())
+            # test_server_side_cursor_many_cursors, test_values, test_values_list_flat
+            i1 = iterate(iterator(qs; chunk_size = 1))
+            i2 = iterate(iterator(values_list(qs, :title; flat = true); chunk_size = 1))
+            @test length(curs()) == 2 && i2[1] isa String
+            set_rollback!(true)
+        end
+        # outside a transaction: a holdable cursor, on a connection the iterator keeps until it's done
+        before = Juango.pool_status().in_use
+        st = iterate(iterator(qs; chunk_size = 2))
+        @test Juango.pool_status().in_use == before + 1
+        while st !== nothing
+            st = iterate(iterator(qs; chunk_size = 2), st[2])
+        end
+        @test Juango.pool_status().in_use == before
+        # test_closed_server_side_cursor: an iterator left early gives its connection back when it's collected
+        # (in a function of its own: a local of this one would stay on the stack, reachable)
+        Base.invokelatest(() -> (iterate(iterator(qs; chunk_size = 1)); @test Juango.pool_status().in_use == before + 1; nothing))
+        for _ in 1:20
+            GC.gc(); sleep(0.05)
+            Juango.pool_status().in_use == before && break
+        end
+        @test Juango.pool_status().in_use == before
+        # test_server_side_cursors_setting: DISABLE_SERVER_SIDE_CURSORS reads the rows in one go
+        override_settings(DATABASE = Dict("URL" => Juango.db_setting_url(Juango.settings.DATABASE), "DISABLE_SERVER_SIDE_CURSORS" => true)) do
+            atomic() do
+                st = iterate(iterator(qs; chunk_size = 2))
+                @test st !== nothing && isempty(curs())
+                @test length(collect(iterator(qs; chunk_size = 2))) == 5
+                set_rollback!(true)
+            end
+        end
+    end
 
     # select_for_update
     target = first(qs)

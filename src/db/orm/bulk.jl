@@ -279,33 +279,62 @@ struct QuerySetIterator
 end
 
 """
-    iterator(qs; chunk_size = 2000)
+    iterator(qs; chunk_size = nothing)
 
-Iterate over a large queryset without loading it all: rows are fetched `chunk_size` at a
-time (LIMIT/OFFSET pages, ordered with the id as a tie-breaker so pages don't overlap).
-`prefetch_related` runs per chunk.
+Iterate over a large queryset without loading it all, as Django's: one query, its rows read `chunk_size` at a
+time (2000 when not given) and made into objects as they come. On PostgreSQL that's a server-side cursor (unless the
+database's setting has `"DISABLE_SERVER_SIDE_CURSORS" => true`, for a transaction pooler); SQLite steps through the
+statement; MySQL's driver buffers the result and the rows are converted a chunk at a time. Nothing is cached on the
+queryset. `prefetch_related` runs per chunk, and then `chunk_size` must be given.
+
+Outside a transaction, the PostgreSQL cursor holds a pooled connection until the last row is read (or the iterator is
+garbage collected, if a loop leaves early). On SQLite, rows written to the table while it's read may or may not be seen.
 """
-function iterator(qs::QuerySet; chunk_size::Integer = 2000)
-    chunk_size > 0 || throw(ArgumentError("chunk_size must be positive"))
-    "?" in qs.order && throw(ArgumentError("iterator() can't page through a randomly ordered queryset"))
-    order = default_order(qs)
-    # (an ordering may hold expressions, Desc(:created): only a name can be the id, #329)
-    any(o -> o isa AbstractString && lstrip(o, '-') in ("id", "pk"), order) || (order = vcat(order, ["id"]))
-    QuerySetIterator(qs.combinator === nothing ? chain(qs; order = order) : qs, Int(chunk_size))
+Base.@nospecializeinfer function iterator(@nospecialize(qs::QuerySet); chunk_size::Union{Nothing,Integer} = nothing)
+    if chunk_size === nothing
+        isempty(qs.prefetch) ||
+            throw(ArgumentError("chunk_size must be provided when using QuerySet.iterator() after prefetch_related()."))
+        chunk_size = 2000
+    end
+    chunk_size > 0 || throw(ArgumentError("Chunk size must be strictly positive."))
+    QuerySetIterator(qs, Int(chunk_size))
 end
 Base.@nospecializeinfer iterator(@nospecialize(T::Type{<:Model}); kw...) = iterator(objects(T); kw...)
 Base.IteratorSize(::Type{QuerySetIterator}) = Base.SizeUnknown()
 Base.eltype(it::QuerySetIterator) = it.qs.values_fields === nothing ? model_of(it.qs) :
     it.qs.values_mode === :dict ? Dict{Symbol,Any} : Any
-function Base.iterate(it::QuerySetIterator, st = (Any[], 1, 0, false))
-    buf, i, pos, done = st
-    if i > length(buf)
-        done && return nothing
-        buf = fetch(it.qs[pos+1:pos+it.chunk_size])
-        isempty(buf) && return nothing
-        i, pos, done = 1, pos + length(buf), length(buf) < it.chunk_size
+"An iteration of a `QuerySetIterator`: its query's stream, the chunk of objects being handed out."
+mutable struct QuerySetIterState
+    stream::RowStream
+    compiler::Any
+    related::Any
+    buf::Vector
+    i::Int
+end
+function Base.iterate(it::QuerySetIterator)
+    qs = it.qs
+    qs.isnone && return nothing
+    st = in_db(qs) do
+        qs.for_update === nothing || in_atomic() ||
+            throw(TransactionManagementError("select_for_update cannot be used outside of a transaction."))
+        sql, ps, c, related = build_select(qs)
+        QuerySetIterState(open_stream(sql, ps, it.chunk_size), c, related, Any[], 1)
     end
-    buf[i], (buf, i + 1, pos, done)
+    iterate(it, st)
+end
+function Base.iterate(it::QuerySetIterator, st::QuerySetIterState)
+    while st.i > length(st.buf)
+        st.stream.open || return nothing
+        rows = next_chunk!(st.stream, it.chunk_size)
+        isempty(rows) && return nothing
+        qs = it.qs
+        st.buf = in_db(() -> qs.values_fields === nothing ? objects_from_rows(qs, rows, st.related) :
+                                                         values_from_rows(qs, rows, st.compiler), qs)
+        st.i = 1
+    end
+    x = st.buf[st.i]
+    st.i += 1
+    x, st
 end
 
 """

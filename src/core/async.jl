@@ -97,7 +97,9 @@ queryset's objects, fetched `chunk_size` at a time.
 
     for post in aiterator(objects(Post)) ... end
 """
-function aiterator(qs::QuerySet; chunk_size::Integer = 2000)
+function aiterator(qs::QuerySet; chunk_size::Union{Nothing,Integer} = nothing)
+    # (without a chunk_size after prefetch_related, Django's aiterator still takes 2000, with a deprecation warning)
+    chunk_size = something(chunk_size, 2000)
     if in_atomic()                             # part of the transaction: fetched now, in this task
         ch = Channel{Any}(Inf)
         foreach(x -> put!(ch, x), iterator(qs; chunk_size = chunk_size))

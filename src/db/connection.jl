@@ -117,8 +117,8 @@ end
 function database_setting_issue(d::AbstractDict)
     u = db_setting_option(d, :URL)
     u === nothing && return "a Dict setting needs a \"URL\" (a path, a URL or a DatabaseBackend)"
-    bad = [string(k) for k in keys(d) if !(string(k) in ("URL", "TIME_ZONE", "OPTIONS"))]
-    isempty(bad) || return "unknown option$(length(bad) > 1 ? "s" : "") $(join(repr.(bad), ", ")) (a Dict setting takes \"URL\", \"TIME_ZONE\" and \"OPTIONS\")"
+    bad = [string(k) for k in keys(d) if !(string(k) in ("URL", "TIME_ZONE", "OPTIONS", "DISABLE_SERVER_SIDE_CURSORS"))]
+    isempty(bad) || return "unknown option$(length(bad) > 1 ? "s" : "") $(join(repr.(bad), ", ")) (a Dict setting takes \"URL\", \"TIME_ZONE\", \"OPTIONS\" and \"DISABLE_SERVER_SIDE_CURSORS\")"
     opts = db_setting_option(d, :OPTIONS)
     if opts !== nothing && !(opts isa AbstractDict && isempty(opts))
         u isa AbstractString && database_setting_issue(u) !== nothing && return database_setting_issue(u)
@@ -685,6 +685,7 @@ discard(p::ConnectionPool, pc::PooledConnection) =
 function checkout(b::DatabaseBackend)
     p = pool(b)
     deadline = time() + settings.DATABASE_POOL_TIMEOUT
+    gc_tried = false
     while true
         pc = nothing
         create = false
@@ -734,6 +735,12 @@ function checkout(b::DatabaseBackend)
                 lock(() -> (p.total -= 1; notify(p.freed)), p.lock)
                 rethrow()
             end
+        end
+        # (iterators left before their end may hold connections until they're collected: collect them, once)
+        if OPEN_STREAMS[] > 0 && !gc_tried
+            gc_tried = true
+            GC.gc(); yield()
+            continue
         end
         time() > deadline && throw(PoolTimeout("no database connection became free within $(settings.DATABASE_POOL_TIMEOUT) seconds " *
                                                "(DATABASE_POOL_SIZE = $(settings.DATABASE_POOL_SIZE)); is a transaction being held open?"))
@@ -958,6 +965,151 @@ atomic_depth(h = commit_holder()) = h.depth - h.manual
 
 "Run a statement and return the number of rows changed."
 execute_changes(sql::AbstractString, params = Any[]) = run_driver(driver_rowcount, sql, params)::Int
+
+# --- streaming a query's rows (QuerySet iterator(), #485) ---------------------------------------------------------
+#
+# One statement, read `chunk` rows at a time, as Django's iterator(): a server-side cursor on PostgreSQL (DECLARE ...
+# FETCH), the statement stepped on SQLite, the driver's buffered result read a chunk at a time on MySQL. A backend
+# without a method of its own runs the query and hands its rows out in chunks.
+
+"Rows read in full, handed out a chunk at a time (a backend's stream without a method of its own)."
+mutable struct BufferedRows
+    rows::Vector{Dict{Symbol,Any}}
+    pos::Int
+end
+"""
+    open_row_stream(backend, conn, sql, params; hold, server_side) -> handle
+
+Start the statement on driver connection `conn`; `next_rows!` reads from the handle. `hold`: outside a transaction
+(a PostgreSQL cursor must then outlive the statement's own); `server_side`: false when the database's setting says
+DISABLE_SERVER_SIDE_CURSORS.
+"""
+open_row_stream(b::DatabaseBackend, conn, sql, params; hold::Bool = false, server_side::Bool = true) =
+    BufferedRows(driver_rows(b, conn, sql, params), 0)
+"The next `n` rows at most (fewer: the last of them)."
+function next_rows!(::DatabaseBackend, conn, h::BufferedRows, n::Int)
+    lo = h.pos + 1
+    hi = min(length(h.rows), h.pos + n)
+    h.pos = max(h.pos, hi)
+    out = h.rows[lo:hi]
+    hi == length(h.rows) && (h.rows = Dict{Symbol,Any}[])       # (handed out: not kept)
+    out
+end
+"Finish the statement (rows left unread are dropped)."
+close_row_stream!(::DatabaseBackend, conn, h::BufferedRows) = (h.rows = Dict{Symbol,Any}[]; nothing)
+"Whether the handle still needs its connection after it opened (a server-side cursor), so the stream keeps it."
+keeps_connection(::DatabaseBackend, h) = false
+
+"""
+A query's rows being read (`open_stream`): the statement's handle, the connection it's on (a pooled connection it
+borrowed, returned when it closes), and the database it belongs to.
+"""
+mutable struct RowStream
+    alias::String
+    backend::DatabaseBackend
+    conn::Any
+    pc::Union{Nothing,PooledConnection}     # borrowed from the pool for this stream (outside a transaction)
+    handle::Any
+    open::Bool
+end
+"How many streams are open (a pool that runs dry collects garbage first: an abandoned iterator's stream gives its connection back)."
+const OPEN_STREAMS = Threads.Atomic{Int}(0)
+
+"Whether the database's setting turns server-side cursors off (Django's DISABLE_SERVER_SIDE_CURSORS: a transaction pooler)."
+server_side_cursors_allowed(alias::AbstractString = current_alias()) =
+    db_setting_option(db_state(alias).setting, :DISABLE_SERVER_SIDE_CURSORS) !== true
+
+"""
+    open_stream(sql, params, chunk) -> RowStream
+
+Start `sql` on the current database and return its stream: `next_chunk!` reads it, `close_stream!` ends it (also
+done when the last rows are read, or when an abandoned stream is garbage collected). Counted and logged as one query.
+"""
+function open_stream(sql::AbstractString, params, chunk::Int)
+    check_not_broken()
+    b = backend()
+    alias = current_alias()
+    ss = server_side_cursors_allowed(alias)
+    opener = (b_, c_, s_, p_) -> open_row_stream(b_, c_, s_, p_; hold = false, server_side = ss)
+    if !supports_pooling(b)
+        return lock(DB_LOCK) do
+            conn = connection()
+            new_stream(alias, b, conn, nothing, run_on(opener, b, conn, sql, params))
+        end
+    end
+    st = task_db()
+    if st.conn !== nothing                  # inside this task's transaction: on its connection, ending with it
+        return new_stream(alias, b, st.conn.conn, nothing, run_on(opener, b, st.conn.conn, sql, params))
+    end
+    pc = checkout(b)
+    h = try
+        run_on((b_, c_, s_, p_) -> open_row_stream(b_, c_, s_, p_; hold = true, server_side = ss), b, pc.conn, sql, params)
+    catch
+        checkin(b, pc)
+        rethrow()
+    end
+    keeps_connection(b, h) || (checkin(b, pc); return new_stream(alias, b, nothing, nothing, h))
+    new_stream(alias, b, pc.conn, pc, h)
+end
+function new_stream(alias, b, conn, pc, h)
+    s = RowStream(alias, b, conn, pc, h, true)
+    Threads.atomic_add!(OPEN_STREAMS, 1)
+    # (an iterator left before its end: its statement closed, its connection returned, outside the finalizer)
+    finalizer(x -> (x.open && (@async close_stream_quietly(x)); nothing), s)
+end
+function close_stream_quietly(s::RowStream)
+    try
+        close_stream!(s)
+    catch e
+        log!("juango.db.backends", :warning, "closing an abandoned iterator's statement failed: " * sprint(showerror, e))
+    end
+end
+
+"Whether the stream's connection is still the one it was opened on (a transaction's may have ended, SQLite's closed)."
+function stream_conn_current(s::RowStream)
+    s.pc !== nothing && return true
+    s.conn === nothing && return true                    # (buffered: needs none)
+    supports_pooling(s.backend) || return db_state(s.alias).conn === s.conn
+    h = task_db(s.alias)
+    h.conn !== nothing && h.conn.conn === s.conn
+end
+
+"The stream's next `n` rows at most; fewer (or none) at the end, when it closes."
+function next_chunk!(s::RowStream, n::Int)
+    s.open || return Dict{Symbol,Any}[]
+    rows = try
+        f = () -> begin
+            stream_conn_current(s) ||
+                throw(TransactionManagementError("the transaction (or connection) this iterator was reading in has ended"))
+            next_rows!(s.backend, s.conn, s.handle, n)
+        end
+        supports_pooling(s.backend) ? f() : lock(f, DB_LOCK)
+    catch e
+        try close_stream!(s) catch end
+        e2 = translate_error(s.backend, e)
+        e2 === e ? rethrow() : throw(e2)
+    end
+    length(rows) < n && close_stream!(s)
+    rows
+end
+
+"End the stream: its statement closed, a connection it borrowed returned to the pool."
+function close_stream!(s::RowStream)
+    s.open || return nothing
+    s.open = false
+    Threads.atomic_sub!(OPEN_STREAMS, 1)
+    try
+        if stream_conn_current(s)
+            supports_pooling(s.backend) ? close_row_stream!(s.backend, s.conn, s.handle) :
+                lock(() -> close_row_stream!(s.backend, s.conn, s.handle), DB_LOCK)
+        end
+    finally
+        pc = s.pc
+        s.pc = nothing
+        pc === nothing || with_db(() -> checkin(s.backend, pc), s.alias)
+    end
+    nothing
+end
 
 "Run an INSERT built with `insert_sql` and return the new row id."
 execute_insert(sql::AbstractString, params = Any[]) = run_driver(driver_insert_id, sql, params)

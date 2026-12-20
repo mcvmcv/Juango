@@ -27,6 +27,21 @@ ping(::PostgresBackend, conn) = pg_ping(conn)
 
 driver_rows(::PostgresBackend, conn, sql, params) = pg_exec(conn, sql, params)[1]
 driver_rowcount(::PostgresBackend, conn, sql, params) = pg_exec(conn, sql, params)[2]
+# iterator(): a server-side cursor, as Django's (WITH HOLD outside a transaction, so it outlives the DECLARE's own;
+# the stream keeps its connection until it's closed); DISABLE_SERVER_SIDE_CURSORS reads the rows in one go
+struct PGCursor
+    name::String
+end
+const PG_CURSOR_SEQ = Threads.Atomic{Int}(0)
+function open_row_stream(::PostgresBackend, conn, sql, params; hold::Bool = false, server_side::Bool = true)
+    server_side || return BufferedRows(pg_exec(conn, sql, params)[1], 0)
+    name = "_juango_curs_$(Threads.atomic_add!(PG_CURSOR_SEQ, 1) + 1)"
+    pg_exec(conn, "DECLARE $name NO SCROLL CURSOR $(hold ? "WITH HOLD " : "")FOR $sql", params)
+    PGCursor(name)
+end
+keeps_connection(::PostgresBackend, ::PGCursor) = true
+next_rows!(::PostgresBackend, conn, h::PGCursor, n::Int) = pg_exec(conn, "FETCH FORWARD $n FROM $(h.name)", Any[])[1]
+close_row_stream!(::PostgresBackend, conn, h::PGCursor) = (pg_exec(conn, "CLOSE $(h.name)", Any[]); nothing)
 driver_insert_id(::PostgresBackend, conn, sql, params) = Int(only(values(only(pg_exec(conn, sql, params)[1]))))   # (the RETURNING column: id, or an AutoField's own)
 
 placeholder(::PostgresBackend, i::Int) = "\$$i"

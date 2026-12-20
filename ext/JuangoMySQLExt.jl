@@ -42,6 +42,34 @@ end
 plain(v::Date) = v
 plain(v::DateTime) = v
 
+# iterator(): the statement's result, buffered by the driver (its statement closed: the cursor no longer needs it)
+function Juango.mysql_open_rows(conn, sql::String, params::Vector{Any})
+    isempty(params) && return DBI.execute(conn, sql)
+    stmt = DBI.prepare(conn, sql)
+    try
+        return DBI.execute(stmt, Any[p === nothing ? missing : p for p in params])
+    finally
+        DBI.close!(stmt)
+    end
+end
+function Juango.mysql_next_rows(cur, pos::Int, n::Int)
+    rows = Dict{Symbol,Any}[]
+    names = cur.names
+    (names === nothing || isempty(names)) && return rows
+    i = pos + 1
+    while length(rows) < n
+        it = iterate(cur, i)
+        it === nothing && break
+        r, i = it
+        d = Dict{Symbol,Any}()
+        for nm in propertynames(r)
+            d[nm] = plain(getproperty(r, nm))
+        end
+        push!(rows, d)
+    end
+    rows
+end
+
 function Juango.mysql_exec(conn, sql::String, params::Vector{Any})
     stmt = nothing
     try
