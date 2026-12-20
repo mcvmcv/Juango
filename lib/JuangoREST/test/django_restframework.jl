@@ -34,7 +34,7 @@ drf_json(r) = Juango.JSON.parse(text(r))
 "An object permission of one's own: only the user named in the note may change it."
 struct DrfOwnNotes <: BasePermission end
 JuangoREST.has_object_permission(::DrfOwnNotes, req, view, obj) = req.method == "GET" || obj.note == req.user.username
-jpost(c, u, d) = post(c, u, d; content_type = "application/json")
+jpost(c, u, d; kw...) = post(c, u, d; content_type = "application/json", kw...)
 jput(c, u, d) = put(c, u, d; content_type = "application/json")
 jpatch(c, u, d) = patch(c, u, d; content_type = "application/json")
 
@@ -479,3 +479,130 @@ end
         end
     end
 end
+
+# --- authentication (#476): DRF's authentication classes (tests/authentication/test_authentication.py) ---------
+
+"A scheme of one's own that always fails, with no WWW-Authenticate header (DRF's IncorrectCredentialsAuth)."
+struct DrfBadCredentials <: BaseAuthentication end
+JuangoREST.authenticate_request(::DrfBadCredentials, req) = throw(AuthenticationFailed("Bad credentials"))
+"A permission that always says no, with its own message (DRF's DummyPermission)."
+struct DrfDummyPermission <: BasePermission end
+JuangoREST.has_permission(::DrfDummyPermission, req, view) = false
+JuangoREST.permission_message(::DrfDummyPermission) = "Dummy permission message"
+drf_basic(u, p) = "Basic " * Juango.Base64.base64encode("$u:$p")
+
+@testset "REST framework: authentication schemes (#476)" begin
+    old_apps = settings.INSTALLED_APPS
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juangorest.authtoken"]))
+    try
+        migrate(verbose = false)
+        port_block() do
+            u = create_user("drf_john"; password = "password")
+            tok = create(AuthToken; key = "abcd1234", user = u)
+            p = create(DrfPlate; name = "Auth Plate", slug = "authp")
+            S = ModelSerializer(DrfPlate; fields = [:id, :name, :slug])
+            # a token API: anonymous requests are anonymous, and the permissions decide (DRF's "How authentication is determined")
+            api = API(title = "Tokens"; auth = token_auth)
+            ro = ModelViewSet(DrfPlate; serializer = S, permissions = [IsAuthenticatedOrReadOnly()])
+            action!(ro, "whoami") do req
+                Dict("user" => string(req.user.username), "auth" => request_auth(req) isa AuthToken ? request_auth(req).key : nothing)
+            end
+            add_viewset!(api, "plates", ro)
+            add_viewset!(api, "open", ReadOnlyModelViewSet(DrfPlate; serializer = S, permissions = [AllowAny()]))
+            add_viewset!(api, "anonread", ModelViewSet(DrfPlate; serializer = S, permissions = [DjangoModelPermissionsOrAnonReadOnly()]))
+            add_viewset!(api, "sess", ModelViewSet(DrfPlate; serializer = S, permissions = [IsAuthenticated()],
+                                                   authentication = [SessionAuthentication()]))
+            add_viewset!(api, "badcreds", ReadOnlyModelViewSet(DrfPlate; serializer = S, permissions = [], authentication = [DrfBadCredentials()]))
+            add_viewset!(api, "noauth", ReadOnlyModelViewSet(DrfPlate; serializer = S, permissions = [DrfDummyPermission()], authentication = []))
+            get(api, "/typed") do req
+                Dict("who" => string(req.user.username))
+            end
+            basic = API(title = "Basic"; auth = [BasicAuthentication(), TokenAuthentication()])
+            add_viewset!(basic, "plates", ModelViewSet(DrfPlate; serializer = S, permissions = [IsAuthenticated()]))
+            dflt = API(title = "Default")          # (DRF's default: SessionAuthentication, then BasicAuthentication)
+            add_viewset!(dflt, "plates", ModelViewSet(DrfPlate; serializer = S, permissions = [IsAuthenticated()]))
+            override_settings(ROOT_URLCONF = [path("api/", api_urls(api)), path("basic/", api_urls(basic)), path("dflt/", api_urls(dflt))]) do
+                c = Client(; enforce_csrf = true)
+                tokh(k) = Dict("Authorization" => "Token " * k)
+                # anonymous reads: IsAuthenticatedOrReadOnly, AllowAny and DjangoModelPermissionsOrAnonReadOnly let them in
+                @test get(c, "/api/plates").status == 200
+                @test get(c, "/api/plates/$(p.id)").status == 200
+                @test get(c, "/api/open").status == 200 && get(c, "/api/anonread").status == 200
+                # anonymous writes: NotAuthenticated, 401 with the first scheme's WWW-Authenticate
+                r = jpost(c, "/api/plates", Dict("name" => "x", "slug" => "x"))
+                @test r.status == 401 && drf_json(r)["detail"] == "Authentication credentials were not provided."
+                @test getheader(r, "WWW-Authenticate") == "Token"
+                # good credentials: req.user is the token's user, request_auth(req) the token (DRF's request.user, request.auth)
+                r = jpost(c, "/api/plates", Dict("name" => "tk", "slug" => "tk"); headers = tokh("abcd1234"))
+                @test r.status == 201                                           # (no CSRF check: not the session's)
+                w = drf_json(get(c, "/api/plates/whoami"; headers = tokh("abcd1234")))
+                @test w["user"] == "drf_john" && w["auth"] == "abcd1234"
+                @test drf_json(get(c, "/api/plates/whoami"))["auth"] === nothing
+                # bad credentials fail even where no permission is needed (BaseTokenAuthTests)
+                for (h, msg) in (("Token wxyz6789", "Invalid token."), ("Token ", "Invalid token header. No credentials provided."),
+                                 ("Token foo bar", "Invalid token header. Token string should not contain spaces."),
+                                 ("Token abcd1234¸", "Invalid token header. Token string should not contain invalid characters."))
+                    r = get(c, "/api/open"; headers = Dict("Authorization" => h))
+                    @test r.status == 401 && drf_json(r)["detail"] == msg && getheader(r, "WWW-Authenticate") == "Token"
+                end
+                @test get(c, "/api/open"; headers = Dict("Authorization" => "Bearer abcd1234")).status == 200     # (another keyword: not ours)
+                v = create_user("drf_foo"; password = "baz"); v.is_active = false; save!(v)
+                create(AuthToken; key = "foobar_token", user = v)
+                r = get(c, "/api/open"; headers = tokh("foobar_token"))
+                @test r.status == 401 && drf_json(r)["detail"] == "User inactive or deleted."
+                # a viewset's own schemes: the session alone, no header, so 403; a logged-in session is used, CSRF checked
+                r = jpost(c, "/api/sess", Dict("name" => "s", "slug" => "s"))
+                @test r.status == 403 && drf_json(r)["detail"] == "Authentication credentials were not provided."
+                @test getheader(r, "WWW-Authenticate") === nothing
+                cs = Client(; enforce_csrf = true); force_login!(cs, get(User; id = u.id))
+                @test get(cs, "/api/sess").status == 200
+                r = jpost(cs, "/api/sess", Dict("name" => "s", "slug" => "s"))
+                @test r.status == 403 && startswith(drf_json(r)["detail"], "CSRF Failed")
+                ns = Client(); force_login!(ns, get(User; id = u.id))
+                @test jpost(ns, "/api/sess", Dict("name" => "s", "slug" => "s")).status == 201
+                # ...but the token API's own routes don't know the session (only its schemes authenticate)
+                @test jpost(ns, "/api/plates", Dict("name" => "s2", "slug" => "s2")).status == 401
+                # a failing scheme without a header: 403 with its message, permissions or not (IncorrectCredentialsTests)
+                r = get(c, "/api/badcreds")
+                @test r.status == 403 && drf_json(r) == Dict("detail" => "Bad credentials")
+                # no schemes at all: the permission's own message (NoAuthenticationClassesTests)
+                r = get(c, "/api/noauth")
+                @test r.status == 403 && drf_json(r) == Dict("detail" => "Dummy permission message")
+                # a typed route (django-ninja's way) still needs the credentials: 401
+                @test get(c, "/api/typed").status == 401
+                r = get(c, "/api/typed"; headers = tokh("nope"))
+                @test r.status == 401 && drf_json(r)["detail"] == "Invalid token."
+                @test drf_json(get(c, "/api/typed"; headers = tokh("abcd1234")))["who"] == "drf_john"
+                # several schemes in order (BasicAuthTests): Basic first, so its header on a 401
+                r = jpost(c, "/basic/plates", Dict("name" => "b", "slug" => "b"))
+                @test r.status == 401 && getheader(r, "WWW-Authenticate") == "Basic realm=\"api\""
+                @test jpost(c, "/basic/plates", Dict("name" => "b1", "slug" => "b1"); headers = Dict("Authorization" => drf_basic("drf_john", "password"))).status == 201
+                @test post(c, "/basic/plates", Dict("name" => "b2", "slug" => "b2"); headers = Dict("Authorization" => drf_basic("drf_john", "password"))).status == 201
+                @test jpost(c, "/basic/plates", Dict("name" => "b3", "slug" => "b3"); headers = tokh("abcd1234")).status == 201
+                for (h, msg) in ((drf_basic("drf_john", "wrong"), "Invalid username/password."),
+                                 ("Basic " * Juango.Base64.base64encode("drf_john"), "Invalid basic header. Credentials not correctly base64 encoded."),
+                                 ("Basic =a=", "Invalid basic header. Credentials not correctly base64 encoded."),
+                                 ("Basic ", "Invalid basic header. No credentials provided."),
+                                 ("Basic foo bar", "Invalid basic header. Credentials string should not contain spaces."),
+                                 (drf_basic("drf_foo", "baz"), "Invalid username/password."))
+                    r = jpost(c, "/basic/plates", Dict("name" => "bx", "slug" => "bx"); headers = Dict("Authorization" => h))
+                    @test r.status == 401 && drf_json(r)["detail"] == msg
+                end
+                create_user("walterwhité"; password = "pässwörd")
+                @test get(c, "/basic/plates"; headers = Dict("Authorization" => drf_basic("walterwhité", "pässwörd"))).status == 200
+                # the default schemes: the session (no header: 403), then Basic
+                r = get(c, "/dflt/plates")
+                @test r.status == 403 && getheader(r, "WWW-Authenticate") === nothing
+                @test get(c, "/dflt/plates"; headers = Dict("Authorization" => drf_basic("drf_john", "password"))).status == 200
+                @test get(cs, "/dflt/plates").status == 200
+                # OPTIONS sees the token's user too
+                @test haskey(drf_json(options(c, "/api/plates"; headers = tokh("abcd1234"))), "actions")
+                @test !haskey(drf_json(options(c, "/api/plates")), "actions")
+            end
+        end
+    finally
+        delete!(objects(AuthToken))
+        configure!(INSTALLED_APPS = old_apps)
+    end
+end
+

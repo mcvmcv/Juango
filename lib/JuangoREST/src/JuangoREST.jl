@@ -27,7 +27,8 @@ export API, route!, add_router!, api_urls, ModelSchema, openapi_schema, paginate
        has_object_permission, PageNumberPagination, LimitOffsetPagination, CursorPagination, APIException, BaseThrottle,
        AnonRateThrottle, UserRateThrottle, ScopedRateThrottle, throttle_wait, AuthToken, get_or_create_token, token_auth,
        obtain_auth_token, URLPathVersioning, AcceptHeaderVersioning, QueryParameterVersioning, api_version, APIRenderer,
-       JSONRenderer, BrowsableAPIRenderer
+       JSONRenderer, BrowsableAPIRenderer, BaseAuthentication, SessionAuthentication, BasicAuthentication, TokenAuthentication,
+       AuthenticationFailed, authenticate_request, authenticate_header, request_auth
 
 include("typedapi.jl")
 include("restframework.jl")

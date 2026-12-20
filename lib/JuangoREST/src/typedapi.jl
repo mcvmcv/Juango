@@ -49,8 +49,11 @@ end
 
 A typed JSON API: add routes with `get(api, path) do req, ... end`, `post`, or `route!(api,
 method, path)`, nest others with `add_router!`, and mount it with `path("api/", api_urls(api))`.
-`auth(req)` (for every route unless a route says otherwise) returns the authenticated user, or
-`nothing`/`false` for a 401: see `api_key_auth`, `bearer_auth` and `session_auth`. Routes are
+`auth` (for every route unless a route says otherwise) is a function, `auth(req)` returning the authenticated
+user or `nothing`/`false` for a 401 (see `api_key_auth`, `bearer_auth`, `session_auth` and `token_auth`), an
+authentication scheme (`TokenAuthentication()`, `BasicAuthentication()`, `SessionAuthentication()`: see
+`BaseAuthentication`), or a list of them tried in order. A typed route needs one of them to succeed; a viewset's
+routes take a request without credentials as anonymous, for their permissions to decide (DRF's way). Routes are
 CSRF-exempt unless `csrf = true` (needed when `session_auth` lets a browser's cookies in).
 `versioning` (`URLPathVersioning`, `AcceptHeaderVersioning`, `QueryParameterVersioning`) sets
 `api_version(req)`; `renderers` picks how answers are sent (`BrowsableAPIRenderer()` for browsers).
@@ -291,12 +294,12 @@ end
 
 "`auth = api_key_auth(key -> user_or_nothing; header = \"X-API-Key\")`: an API key from a header."
 api_key_auth(check; header::AbstractString = "X-API-Key") = req -> (k = Juango.header(req, lowercase(header), nothing); k === nothing ? nothing : check(k))
-"`auth = bearer_auth(token -> user_or_nothing)`: `Authorization: Bearer <token>`."
-bearer_auth(check) = req -> begin
+"`auth = bearer_auth(token -> user_or_nothing)`: `Authorization: Bearer <token>` (a 401 says `WWW-Authenticate: Bearer`)."
+bearer_auth(check) = FunctionAuthentication(req -> begin
     h = Juango.header(req, "authorization", "")
     m = match(r"^Bearer\s+(.+)$"i, h)
     m === nothing ? nothing : check(String(m[1]))
-end
+end, "Bearer")
 "`auth = session_auth`: the logged-in user of the session (use `API(...; csrf = true)` with it)."
 session_auth(req) = is_authenticated(req.user) ? req.user : nothing
 
@@ -307,13 +310,27 @@ api_error_response(errs::Vector{APIError}) =
 
 function run_route(api::API, rt::APIRoute, req::Request, pathvals)
     auth = rt.auth === :inherit ? api.auth : rt.auth
-    forced = get(req.meta, :force_auth, nothing)
-    if forced !== nothing
-        req.meta[:api_auth] = forced          # (the test client's force_authenticate!)
-    elseif auth !== nothing && auth !== false
-        who = auth(req)
-        (who === nothing || who === false) && return JsonResponse(Dict("detail" => "Not authenticated"); status = 401)
-        req.meta[:api_auth] = who
+    schemes = auth isa ViewSetAuth ? nothing : auth_schemes(auth)
+    if auth isa ViewSetAuth
+        # (a viewset's route: it authenticates itself, DRF's way)
+    elseif isempty(schemes)
+        forced = get(req.meta, :force_auth, nothing)
+        forced === nothing || set_api_user!(req, forced, nothing)          # (the test client's force_authenticate!)
+    else
+        # (django-ninja's way: the route needs credentials, so none is a 401)
+        ok = try
+            drf_authenticate!(req, schemes)
+        catch e
+            e isa AuthenticationFailed || rethrow()
+            r = JsonResponse(Dict("detail" => e.detail); status = 401)
+            (h = authenticate_header(schemes[1], req)) === nothing || setheader!(r, "WWW-Authenticate", h)
+            return r
+        end
+        if !ok
+            r = JsonResponse(Dict("detail" => "Not authenticated"); status = 401)
+            (h = authenticate_header(schemes[1], req)) === nothing || setheader!(r, "WWW-Authenticate", h)
+            return r
+        end
     end
     errs = APIError[]
     args = Any[]
@@ -486,7 +503,9 @@ function openapi_schema(api::API; base::AbstractString = "/")
         isempty(rt.params) ||
             (op["responses"]["422"] = Dict{String,Any}("description" => "Validation error",
                                                        "content" => Dict("application/json" => Dict("schema" => Dict("\$ref" => "#/components/schemas/ValidationError")))))
-        (rt.auth === :inherit ? api.auth : rt.auth) in (nothing, false) ||
+        a = rt.auth === :inherit ? api.auth : rt.auth
+        a isa ViewSetAuth && (a = a.viewset.authentication !== nothing ? a.viewset.authentication : a.api.auth)
+        a in (nothing, false) || (a isa AbstractVector && isempty(a)) ||
             (op["responses"]["401"] = Dict{String,Any}("description" => "Not authenticated"))
         get!(paths, rstrip(base, '/') * rt.path, Dict{String,Any}())[lowercase(rt.method)] = op
     end

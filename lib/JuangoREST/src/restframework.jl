@@ -457,10 +457,9 @@ struct IsAuthenticatedOrReadOnly <: BasePermission end
 struct DjangoModelPermissions <: BasePermission end
 struct DjangoModelPermissionsOrAnonReadOnly <: BasePermission end
 
-const DRF_SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
-"The request's user: the API's `auth`'s, else the session's."
+"The request's user: the one its authentication found (`req.user` after it), else the session's."
 api_user(req) = (u = get(req.meta, :api_auth, nothing); u isa AbstractUser ? u : req.user)
-api_authenticated(req) = haskey(req.meta, :api_auth) || is_authenticated(req.user)
+api_authenticated(req) = get(() -> haskey(req.meta, :api_auth) || is_authenticated(req.user), req.meta, :api_authenticated)
 
 has_permission(::IsAuthenticated, req, view) = api_authenticated(req)
 has_permission(::IsAdminUser, req, view) = (u = api_user(req); u isa AbstractUser && u.is_staff)
@@ -524,6 +523,185 @@ function guarded(f)
         r = exception_response(e)
         r === nothing && rethrow()
         r
+    end
+end
+
+# --- authentication (DRF's authentication classes, #476) -----------------------------------------------------
+
+"""
+How a request says who it is (DRF's authentication classes): `authenticate_request(scheme, req)` returns
+`nothing` when the request has no credentials for it, `(user, auth)` when they're good (`auth` is what
+`request_auth(req)` gives: a token, or `nothing`), and throws `AuthenticationFailed("...")` when they're bad.
+`authenticate_header(scheme, req)` is the `WWW-Authenticate` value of a 401, or `nothing` for a 403.
+Built in: `SessionAuthentication()`, `BasicAuthentication()` and `TokenAuthentication()`.
+
+A viewset tries its schemes in order (`authentication = [...]` on the viewset, else the API's `auth`, else
+the session, then Basic, as DRF's defaults): the first to return a user wins, and a request none of them
+recognises is anonymous, for the permissions to decide. A permission that says no to an anonymous request
+answers 401 "Authentication credentials were not provided." with the first scheme's `WWW-Authenticate`, or
+403 when it has none.
+"""
+abstract type BaseAuthentication end
+authenticate_request(::BaseAuthentication, req) = nothing
+authenticate_header(::BaseAuthentication, req) = nothing
+
+"`throw(AuthenticationFailed(\"Invalid token.\"))` from a scheme: bad credentials (DRF's AuthenticationFailed)."
+struct AuthenticationFailed <: Exception
+    detail::String
+end
+AuthenticationFailed() = AuthenticationFailed("Incorrect authentication credentials.")
+Base.showerror(io::IO, e::AuthenticationFailed) = print(io, "AuthenticationFailed: ", e.detail)
+
+"""
+DRF's SessionAuthentication: the session's logged-in user. An unsafe request it authenticates must pass the
+CSRF check (the API's routes are otherwise CSRF-exempt). No `WWW-Authenticate`: not logged in is a 403.
+"""
+struct SessionAuthentication <: BaseAuthentication end
+"DRF's BasicAuthentication: `Authorization: Basic base64(username:password)`, checked by `authenticate`."
+Base.@kwdef struct BasicAuthentication <: BaseAuthentication
+    realm::String = "api"
+end
+"DRF's TokenAuthentication: `Authorization: Token <key>` (`keyword` for another word), the key an `AuthToken`'s."
+Base.@kwdef struct TokenAuthentication <: BaseAuthentication
+    keyword::String = "Token"
+end
+"""
+A typed API's `auth` function as a scheme (`api_key_auth`, `bearer_auth`, or one of your own): what it returns is
+the user, `nothing` or `false` no credentials. Not authenticated is a 401 (django-ninja's answer).
+"""
+struct FunctionAuthentication <: BaseAuthentication
+    check::Any
+    header::Union{Nothing,String}
+end
+(f::FunctionAuthentication)(req) = f.check(req)
+
+"The request's `auth` (DRF's request.auth): the token a `TokenAuthentication` found, else `nothing`."
+request_auth(req) = get(req.meta, :request_auth, nothing)
+
+const DRF_SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+auth_header_parts(req) = split(something(header(req, "authorization", nothing), ""))
+
+function authenticate_request(::SessionAuthentication, req)
+    u = req.user
+    u isa AbstractUser && is_authenticated(u) || return nothing
+    enforce_session_csrf(req)
+    (u, nothing)
+end
+"(DRF's SessionAuthentication.enforce_csrf: when the API's dispatch hasn't checked it already)"
+function enforce_session_csrf(req)
+    req.method in DRF_SAFE_METHODS && return
+    (get(req.meta, :drf_csrf_ok, false) || haskey(req.meta, :force_auth) || get(req.meta, :dont_enforce_csrf, false)) && return
+    try
+        check_csrf(req)
+    catch e
+        e isa CsrfFailure || rethrow()
+        throw(APIException(403, "CSRF Failed: $(e.reason)"))
+    end
+    nothing
+end
+
+function authenticate_request(b::BasicAuthentication, req)
+    parts = auth_header_parts(req)
+    (isempty(parts) || lowercase(parts[1]) != "basic") && return nothing
+    length(parts) == 1 && throw(AuthenticationFailed("Invalid basic header. No credentials provided."))
+    length(parts) > 2 && throw(AuthenticationFailed("Invalid basic header. Credentials string should not contain spaces."))
+    bad = AuthenticationFailed("Invalid basic header. Credentials not correctly base64 encoded.")
+    raw = try base64decode(parts[2]) catch; throw(bad) end
+    decoded = isvalid(String, raw) ? String(raw) : String(map(Char, raw))        # (UTF-8, else Latin-1, as DRF's)
+    i = findfirst(':', decoded)
+    i === nothing && throw(bad)
+    u = authenticate(req; username = decoded[1:prevind(decoded, i)], password = decoded[nextind(decoded, i):end])
+    u === nothing && throw(AuthenticationFailed("Invalid username/password."))
+    getproperty(u, :is_active) || throw(AuthenticationFailed("User inactive or deleted."))
+    (u, nothing)
+end
+authenticate_header(b::BasicAuthentication, req) = "Basic realm=\"$(b.realm)\""
+
+function authenticate_request(t::TokenAuthentication, req)
+    parts = auth_header_parts(req)
+    (isempty(parts) || lowercase(parts[1]) != lowercase(t.keyword)) && return nothing
+    length(parts) == 1 && throw(AuthenticationFailed("Invalid token header. No credentials provided."))
+    length(parts) > 2 && throw(AuthenticationFailed("Invalid token header. Token string should not contain spaces."))
+    key = parts[2]
+    all(isascii, key) || throw(AuthenticationFailed("Invalid token header. Token string should not contain invalid characters."))
+    tk = first(filter(AuthToken; key = String(key)))
+    tk === nothing && throw(AuthenticationFailed("Invalid token."))
+    u = tk.user
+    u !== nothing && getproperty(u, :is_active) || throw(AuthenticationFailed("User inactive or deleted."))
+    (u, tk)
+end
+authenticate_header(t::TokenAuthentication, req) = t.keyword
+
+function authenticate_request(f::FunctionAuthentication, req)
+    who = f.check(req)
+    who === nothing || who === false ? nothing : (who, nothing)
+end
+authenticate_header(f::FunctionAuthentication, req) = f.header
+
+"The status for a request no scheme authenticated (or whose credentials failed): 401 with a header, else 403."
+unauthenticated_status(s::BaseAuthentication, req) = authenticate_header(s, req) === nothing ? 403 : 401
+unauthenticated_status(::FunctionAuthentication, req) = 401
+"Whether the request carries credentials for a scheme (so a later session isn't the one that authenticates it)."
+claims_request(::BaseAuthentication, req) = false
+claims_request(b::BasicAuthentication, req) = (p = auth_header_parts(req); !isempty(p) && lowercase(p[1]) == "basic")
+claims_request(t::TokenAuthentication, req) = (p = auth_header_parts(req); !isempty(p) && lowercase(p[1]) == lowercase(t.keyword))
+claims_request(::FunctionAuthentication, req) = header(req, "authorization", nothing) !== nothing
+
+"An `auth` value as a scheme: one already, `token_auth`, `session_auth`, or a function (a `FunctionAuthentication`)."
+as_scheme(s::BaseAuthentication) = s
+as_scheme(::typeof(session_auth)) = SessionAuthentication()
+as_scheme(f) = FunctionAuthentication(f, nothing)
+"An API's or a viewset's `auth`: nothing or `false` (none), a scheme or function, or a list of them, in order."
+auth_schemes(x) = x === nothing || x === false ? BaseAuthentication[] :
+                  x isa Union{AbstractVector,Tuple} ? BaseAuthentication[as_scheme(s) for s in x] : BaseAuthentication[as_scheme(x)]
+"DRF's DEFAULT_AUTHENTICATION_CLASSES: the session, then Basic."
+default_schemes() = BaseAuthentication[SessionAuthentication(), BasicAuthentication()]
+
+"The user of an authenticated request, as the API's code sees it (`req.user`, `req.meta[:api_auth]`, `request_auth`)."
+function set_api_user!(req, @nospecialize(who), @nospecialize(auth))
+    req.meta[:api_auth] = who
+    req.meta[:request_auth] = auth
+    req.meta[:api_authenticated] = true
+    who isa AbstractUser && (req.user = who)
+    nothing
+end
+
+"""
+Authenticate a request with these schemes, in order (DRF's Request._authenticate): `true` when one of them (or
+the test client's `force_authenticate!`) gives a user, `false` for an anonymous request. Bad credentials throw
+`AuthenticationFailed`. A session's user the schemes don't include is not the request's user.
+"""
+function drf_authenticate!(req, schemes)
+    forced = get(req.meta, :force_auth, nothing)
+    forced === nothing || (set_api_user!(req, forced, nothing); return true)
+    for s in schemes
+        r = authenticate_request(s, req)
+        r === nothing && continue
+        set_api_user!(req, r[1], r[2])
+        return true
+    end
+    req.meta[:api_authenticated] = false
+    is_authenticated(req.user) && (req.user = Juango.AnonymousUser())
+    false
+end
+
+"The response to bad credentials (or none, with `detail`): 401 with the first scheme's WWW-Authenticate, else 403."
+function auth_failed_response(req, schemes, detail)
+    st = isempty(schemes) ? 403 : unauthenticated_status(schemes[1], req)
+    r = drf_detail(detail, st)
+    h = isempty(schemes) ? nothing : authenticate_header(schemes[1], req)
+    st == 401 && h !== nothing && setheader!(r, "WWW-Authenticate", h)
+    r
+end
+"Authenticate for a viewset: `nothing` to go on, or the response to bad credentials."
+function viewset_authenticate(req, schemes)
+    try
+        drf_authenticate!(req, schemes)
+        nothing
+    catch e
+        e isa AuthenticationFailed || rethrow()
+        auth_failed_response(req, schemes, e.detail)
     end
 end
 
@@ -774,7 +952,7 @@ end
                  pagination = nothing, filter_queryset = nothing, get_serializer = nothing,
                  perform_create = nothing, perform_update = nothing, perform_destroy = nothing,
                  search_fields = [], ordering_fields = nothing, ordering = nothing, filterset_fields = nothing,
-                 filterset = nothing, filter_backends = [], throttles = [])
+                 filterset = nothing, filter_backends = [], throttles = [], authentication = nothing)
     ReadOnlyModelViewSet(Model; ...)      (list and retrieve)
 
 A model's REST endpoints from one declaration (DRF's ModelViewSet), mounted with `add_viewset!(api,
@@ -792,7 +970,8 @@ Filtering, as DRF's filter backends (lists, and the lookups of the object routes
 - `filter_backends = [(qs, req, viewset) -> qs]`: filters of your own, after those.
 
 `throttles = [AnonRateThrottle("100/day"), UserRateThrottle("1000/day")]` limits the request rate;
-`pagination` may also be a `CursorPagination`.
+`pagination` may also be a `CursorPagination`. `authentication = [TokenAuthentication(), SessionAuthentication()]`
+replaces the API's `auth` for this viewset (DRF's authentication_classes; see `BaseAuthentication`).
 """
 mutable struct ViewSet
     model::Any
@@ -815,12 +994,13 @@ mutable struct ViewSet
     filterset::Any
     filter_backends::Vector{Any}
     throttles::Vector{Any}
+    authentication::Any                 # nothing: the API's
 end
 function ModelViewSet(T::Type; serializer = nothing, queryset = nothing, permissions = Any[AllowAny()], lookup = :pk,
                       actions = [:list, :create, :retrieve, :update, :partial_update, :destroy], pagination = nothing,
                       filter_queryset = nothing, get_serializer = nothing, perform_create = nothing, perform_update = nothing,
                       perform_destroy = nothing, search_fields = String[], ordering_fields = nothing, ordering = nothing,
-                      filterset_fields = nothing, filterset = nothing, filter_backends = Any[], throttles = Any[])
+                      filterset_fields = nothing, filterset = nothing, filter_backends = Any[], throttles = Any[], authentication = nothing)
     for a in actions
         a in (:list, :create, :retrieve, :update, :partial_update, :destroy) || throw(ArgumentError("ModelViewSet: unknown action :$a"))
     end
@@ -831,7 +1011,8 @@ function ModelViewSet(T::Type; serializer = nothing, queryset = nothing, permiss
             get_serializer, perform_create, perform_update, perform_destroy, ExtraAction[], String[string(x) for x in search_fields],
             ordering_fields === nothing || ordering_fields === :__all__ ? ordering_fields : Symbol[Symbol(x) for x in ordering_fields],
             ordering === nothing ? nothing : String[string(x) for x in (ordering isa AbstractVector ? ordering : [ordering])],
-            filterset_fields, filterset, collect(Any, filter_backends), collect(Any, throttles))
+            filterset_fields, filterset, collect(Any, filter_backends), collect(Any, throttles),
+            authentication === nothing ? nothing : auth_schemes(authentication))
 end
 ReadOnlyModelViewSet(T::Type; kw...) = ModelViewSet(T; kw..., actions = [:list, :retrieve])
 Base.show(io::IO, v::ViewSet) = print(io, "ViewSet(", nameof(v.model), ")")
@@ -860,20 +1041,24 @@ end
 drf_json(x, status = 200) = JsonResponse(x; status = status)
 drf_detail(msg, status) = drf_json(Dict("detail" => msg), status)
 
-function deny(req, p, api_has_auth)
-    api_authenticated(req) && return drf_detail(permission_message(p), 403)
-    # not logged in: 401 when the API has an authentication scheme (DRF's WWW-Authenticate), else 403
-    drf_detail("Authentication credentials were not provided.", api_has_auth ? 401 : 403)
+"""
+A permission's no (DRF's permission_denied): 403 with its message, or for a request no scheme authenticated,
+NotAuthenticated: 401 with the first scheme's WWW-Authenticate, or 403 when it has none (with no schemes at
+all, the permission's message).
+"""
+function deny(req, p, schemes)
+    (api_authenticated(req) || isempty(schemes)) && return drf_detail(permission_message(p), 403)
+    auth_failed_response(req, schemes, "Authentication credentials were not provided.")
 end
-function check_permissions(vs, perms, req, ctx, api_has_auth)
+function check_permissions(vs, perms, req, ctx, schemes)
     for p in perms
-        has_permission(p, req, ctx) || return deny(req, p, api_has_auth)
+        has_permission(p, req, ctx) || return deny(req, p, schemes)
     end
     nothing
 end
-function check_object_permissions(vs, perms, req, ctx, obj, api_has_auth)
+function check_object_permissions(vs, perms, req, ctx, obj, schemes)
     for p in perms
-        has_object_permission(p, req, ctx, obj) || return deny(req, p, api_has_auth)
+        has_object_permission(p, req, ctx, obj) || return deny(req, p, schemes)
     end
     nothing
 end
@@ -959,12 +1144,12 @@ action_result(x) = x isa HttpResponse ? x : drf_json(to_api_json(x))
     add_viewset!(api, prefix, viewset; tags = [prefix])
 
 Mount a viewset's routes on an API (DRF's router): `prefix` (list, create), `prefix/{pk}` (retrieve,
-update, partial update, destroy) and its extra actions. The API's `auth` and CSRF setting apply, the
+update, partial update, destroy) and its extra actions. The API's `auth` (unless the viewset has its own
+`authentication`: see `BaseAuthentication`) and CSRF setting apply, the
 routes are in its OpenAPI document, and the API root (`api_urls(api)`'s empty path) lists the prefixes.
 """
 function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [strip(string(prefix), '/')])
     pre = "/" * strip(string(prefix), '/')
-    has_auth = api.auth !== nothing && api.auth !== false
     schema = ModelSchema(vs.model; fields = [n for n in vs.serializer.fields if !(n in vs.serializer.write_only) &&
                                              (n in (:id, :pk) || findfield(modelmeta(vs.model), n) !== nothing)])
     listschema = ModelSchema(schema.model, schema.fields, true)
@@ -973,7 +1158,9 @@ function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [str
     function collection(action, perms_)
         req -> guarded() do
             ctx = ViewContext(vs, action)
-            (r = check_permissions(vs, perms_, req, ctx, has_auth)) === nothing || return r
+            schemes = viewset_schemes(vs, api)
+            (r = viewset_authenticate(req, schemes)) === nothing || return r
+            (r = check_permissions(vs, perms_, req, ctx, schemes)) === nothing || return r
             (r = check_throttles(vs.throttles, req, ctx)) === nothing || return r
             action === :list ? list_view(vs, req) : create_view(vs, req)
         end
@@ -981,17 +1168,19 @@ function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [str
     function detail(action, perms_)
         (req, raw) -> guarded() do
             ctx = ViewContext(vs, action)
-            (r = check_permissions(vs, perms_, req, ctx, has_auth)) === nothing || return r
+            schemes = viewset_schemes(vs, api)
+            (r = viewset_authenticate(req, schemes)) === nothing || return r
+            (r = check_permissions(vs, perms_, req, ctx, schemes)) === nothing || return r
             (r = check_throttles(vs.throttles, req, ctx)) === nothing || return r
             obj = find_object(vs, req, raw)
             obj === nothing && return drf_detail("No $(modelmeta(vs.model).verbose_name) matches the given query.", 404)
-            (r = check_object_permissions(vs, perms_, req, ctx, obj, has_auth)) === nothing || return r
+            (r = check_object_permissions(vs, perms_, req, ctx, obj, schemes)) === nothing || return r
             action === :retrieve ? drf_json(to_representation(serializer_for(vs, req, :retrieve), obj, Dict{Symbol,Any}(:request => req))) :
             action === :update ? update_view(vs, req, obj; partial = false) :
             action === :partial_update ? update_view(vs, req, obj; partial = true) : destroy_view(vs, req, obj)
         end
     end
-    route(m, p, h, params, status, resp, summary) = push!(api.routes, APIRoute(m, p, h, params, status, resp, :inherit, summary, tg))
+    route(m, p, h, params, status, resp, summary) = push!(api.routes, APIRoute(m, p, h, params, status, resp, ViewSetAuth(vs, api), summary, tg))
     name = modelmeta(vs.model).verbose_name
     :list in vs.actions && route("GET", pre, collection(:list, vs.permissions), APIParam[], 200, listschema, "List $(name)s")
     :create in vs.actions && route("POST", pre, collection(:create, vs.permissions), APIParam[], 201, schema, "Create a $name")
@@ -1004,18 +1193,22 @@ function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [str
             if ea.detail
                 h = (req, raw) -> guarded() do
                     ctx = ViewContext(vs, act)
-                    (r = check_permissions(vs, perms_, req, ctx, has_auth)) === nothing || return r
+                    schemes = viewset_schemes(vs, api)
+                    (r = viewset_authenticate(req, schemes)) === nothing || return r
+                    (r = check_permissions(vs, perms_, req, ctx, schemes)) === nothing || return r
                     (r = check_throttles(thr, req, ctx)) === nothing || return r
                     obj = find_object(vs, req, raw)
                     obj === nothing && return drf_detail("No $(name) matches the given query.", 404)
-                    (r = check_object_permissions(vs, perms_, req, ctx, obj, has_auth)) === nothing || return r
+                    (r = check_object_permissions(vs, perms_, req, ctx, obj, schemes)) === nothing || return r
                     action_result(ea.handler(req, obj))
                 end
                 route(m, pre * "/{pk}/" * ea.url_path, h, pkparam, 200, nothing, ea.name)
             else
                 h = req -> guarded() do
                     ctx = ViewContext(vs, act)
-                    (r = check_permissions(vs, perms_, req, ctx, has_auth)) === nothing || return r
+                    schemes = viewset_schemes(vs, api)
+                    (r = viewset_authenticate(req, schemes)) === nothing || return r
+                    (r = check_permissions(vs, perms_, req, ctx, schemes)) === nothing || return r
                     (r = check_throttles(thr, req, ctx)) === nothing || return r
                     action_result(ea.handler(req))
                 end
@@ -1032,6 +1225,22 @@ function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [str
     meta[pre] = (vs, :list)
     meta[pre * "/{pk}"] = (vs, :detail)
     api
+end
+
+"""
+A viewset route's `auth`: the viewset authenticates (DRF's way: no credentials is anonymous), with its own
+`authentication`, else the `auth` of the API it was mounted on, else DRF's defaults.
+"""
+struct ViewSetAuth
+    viewset::ViewSet
+    api::API
+end
+viewset_schemes(vs::ViewSet, api::API) = vs.authentication !== nothing ? vs.authentication :
+                                         api.auth === nothing ? default_schemes() : auth_schemes(api.auth)
+"The schemes a route authenticates with (none for a public typed route)."
+function route_schemes(api, rt)
+    a = rt.auth === :inherit ? api.auth : rt.auth
+    a isa ViewSetAuth ? viewset_schemes(a.viewset, a.api) : auth_schemes(a)
 end
 
 "The prefixes of the viewsets mounted on an API, for its root view."
@@ -1069,18 +1278,13 @@ end
     auth = token_auth              # Authorization: Token <key>
     auth = token_auth("Bearer")    # another keyword
 
-The typed API's `auth` for DRF's TokenAuthentication: the active user whose token the header names.
+The typed API's `auth` for DRF's TokenAuthentication: the active user whose token the header names
+(`token_auth` is `TokenAuthentication()`, `token_auth("Bearer")` is `TokenAuthentication(keyword = "Bearer")`).
+A bad token is a 401 ("Invalid token.", "User inactive or deleted."); `request_auth(req)` is the token.
 """
-token_auth(keyword::AbstractString) = req -> token_user(req, keyword)
-token_auth(req::Request) = token_user(req, "Token")
-function token_user(req, keyword)
-    parts = split(something(header(req, "authorization", nothing), ""))
-    length(parts) == 2 && lowercase(parts[1]) == lowercase(keyword) || return nothing
-    t = first(filter(AuthToken; key = parts[2]))
-    t === nothing && return nothing
-    u = t.user
-    getproperty(u, :is_active) ? u : nothing
-end
+token_auth(keyword::AbstractString) = TokenAuthentication(; keyword = String(keyword))
+token_auth(req::Request) = (r = authenticate_request(TokenAuthentication(), req); r === nothing ? nothing : r[1])
+as_scheme(::typeof(token_auth)) = TokenAuthentication()
 
 """
     path("api-token-auth/", obtain_auth_token)
@@ -1353,6 +1557,11 @@ function options_response(api, routes, req, path)
     if meta !== nothing
         vs, kind = meta
         m = kind === :list ? "POST" : "PUT"
+        i = findfirst(rt -> rt.auth isa ViewSetAuth, routes)
+        if i !== nothing
+            schemes = route_schemes(api, routes[i])
+            (r = viewset_authenticate(req, schemes)) === nothing || return r
+        end
         if m in allow
             # (only what the user may do, as DRF's: the permissions for that method)
             saved = req.method
@@ -1375,19 +1584,29 @@ DRF's SessionAuthentication: an unsafe request that the session cookie authentic
 `auth`, which a request presents in its Authorization header) must pass the CSRF check, although the API's
 routes are CSRF-exempt. `nothing` when it passes or doesn't apply, else the 403.
 """
-function session_csrf_failure(api, req)
-    api.csrf && return nothing                                 # (the middleware checked it)
+function session_csrf_failure(api, routes, req)
+    api.csrf && (req.meta[:drf_csrf_ok] = true; return nothing)          # (the middleware checked it)
     req.method in DRF_SAFE_METHODS && return nothing
     (haskey(req.meta, :force_auth) || get(req.meta, :dont_enforce_csrf, false)) && return nothing   # (the test client's)
-    api.auth !== nothing && api.auth !== false && header(req, "authorization") !== nothing && return nothing
     is_authenticated(req.user) || return nothing
+    # (only where the session would be the one to authenticate it: a route's SessionAuthentication, before any
+    # scheme the request brings credentials for. SessionAuthentication checks again when this hasn't.)
+    any(rt -> session_authenticates(route_schemes(api, rt), req), routes) || return nothing
     try
         check_csrf(req)
+        req.meta[:drf_csrf_ok] = true
         nothing
     catch e
         e isa CsrfFailure || rethrow()
         drf_detail("CSRF Failed: $(e.reason)", 403)
     end
+end
+function session_authenticates(schemes, req)
+    for s in schemes
+        s isa SessionAuthentication && return true
+        claims_request(s, req) && return false
+    end
+    false
 end
 
 "Serve one of an API's URLs: browser forms, the renderer, the version, then the route (or OPTIONS)."
@@ -1395,7 +1614,7 @@ function api_dispatch(api, routes, req, pathvals, path)
     renderer = JSONRenderer()
     resp = guarded() do
         # (before a browser form's _method / _content turns its POST into a PUT, PATCH or DELETE)
-        r = session_csrf_failure(api, req)
+        r = session_csrf_failure(api, routes, req)
         r === nothing || return r
         browser_override!(api, req)
         renderer = negotiate_renderer(api, req)
