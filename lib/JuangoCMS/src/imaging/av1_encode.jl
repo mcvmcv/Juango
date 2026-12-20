@@ -1632,6 +1632,8 @@ const AV1E_EXT_SPEED = 2
 const AV1E_FAST_MODES = (0, 1, 2, 3, 4, 9, 10, 11, 12)
 const AV1E_DIR_NEIGHBOURS = ((), (5, 8), (6, 7), (8,), (5, 6), (), (), (), (), (), (), (), (), ())
 const AV1E_FAST_UV_MODES = (0, 1, 2, 9, 12)
+# the luma palette sizes tried (up to speed 6)
+const AV1E_PALETTE_SIZES = (8, 6, 4, 2)
 
 "Choose the modes of the block at (r, c), code it into the frame, and record it. Returns its RD cost."
 function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
@@ -1700,10 +1702,14 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             j < best[1] && (best = (j, m, AV1E_TX_TYPES[t]))
         end
     end
-    # a palette (screen content)
+    # a palette (screen content): of the block's values when at most 8, and (up to speed 6) of 6, 4 and 2 colours from
+    # k-means when it has more
     pal = AV1EncPalette()
-    if av1e_palette_ok(e, bsize) && sp <= 8
-        cols = av1e_palette_colors(e, 0, r, c, bsize, 8)
+    counts = (av1e_palette_ok(e, bsize) && sp <= 8) ? av1e_palette_counts(e, 0, r, c, bsize) : nothing
+    for nn in (sp <= 6 ? AV1E_PALETTE_SIZES : (8,))
+        counts === nothing && break
+        nn < 8 && length(counts) <= nn && continue
+        cols = av1e_palette_kmeans(counts, nn)
         if cols !== nothing
             tp = AV1EncPalette(length(cols), [x[1] for x in cols], zeros(UInt8, av1_block_width(bsize), av1_block_height(bsize)),
                                0, Int[], Int[], zeros(UInt8, 0, 0))
@@ -2812,6 +2818,12 @@ The palette for one plane (or the chroma's pairs) of the block: its distinct val
 luma; by U for chroma) or nothing.
 """
 function av1e_palette_colors(e::AV1EncState, plane::Int, r::Int, c::Int, bsize::Int, maxn::Int)
+    counts = av1e_palette_counts(e, plane, r, c, bsize)
+    counts === nothing ? nothing : av1e_palette_kmeans(counts, maxn)
+end
+
+"The counts of the block's values (luma) or U and V pairs (chroma), or nothing when over 64 or fewer than 2."
+function av1e_palette_counts(e::AV1EncState, plane::Int, r::Int, c::Int, bsize::Int)
     d = e.d
     s = d.seq
     subX = plane > 0 ? s.subsampling_x : 0
@@ -2832,31 +2844,36 @@ function av1e_palette_colors(e::AV1EncState, plane::Int, r::Int, c::Int, bsize::
         length(counts) > 64 && return nothing
     end
     length(counts) < 2 && return nothing
-    cols = sort!(collect(keys(counts)))
-    if length(cols) > maxn
-        # k-means from the commonest
-        centres = [Float64.(collect(k)) for (k, _) in sort!(collect(counts), by = x -> -x[2])[1:maxn]]
-        for _ in 1:4
-            acc = [zeros(3) for _ in 1:maxn]
-            for (k, n) in counts
-                best = 1; bd = Inf
-                for (i, ce) in enumerate(centres)
-                    dd = (k[1] - ce[1])^2 + (k[2] - ce[2])^2
-                    dd < bd && (bd = dd; best = i)
-                end
-                acc[best][1] += n * k[1]; acc[best][2] += n * k[2]; acc[best][3] += n
-            end
-            for i in 1:maxn
-                acc[i][3] > 0 && (centres[i] = [acc[i][1] / acc[i][3], acc[i][2] / acc[i][3]])
-            end
-        end
-        cols = unique!(sort!([(round(Int, ce[1]), round(Int, ce[2])) for ce in centres]))
-        length(cols) < 2 && return nothing
-    end
-    cols
+    counts
 end
 
-"The colour index map of the block's plane for the colours (the nearest), replicated past the onscreen area."
+"The palette of the values `counts` (av1e_palette_counts): as av1e_palette_colors."
+function av1e_palette_kmeans(counts::Dict{Tuple{Int,Int},Int}, maxn::Int)
+    length(counts) <= maxn && return sort!(collect(keys(counts)))
+    # k-means from the commonest (in the order counts iterates, as before)
+    kv = collect(counts)
+    seeds = sort(kv, by = x -> -x[2])
+    cu = Float64[seeds[i][1][1] for i in 1:maxn]
+    cv = Float64[seeds[i][1][2] for i in 1:maxn]
+    au = zeros(maxn); av = zeros(maxn); an = zeros(maxn)
+    for _ in 1:4
+        fill!(au, 0.0); fill!(av, 0.0); fill!(an, 0.0)
+        @inbounds for (k, n) in kv
+            best = 1; bd = Inf
+            for i in 1:maxn
+                dd = (k[1] - cu[i])^2 + (k[2] - cv[i])^2
+                dd < bd && (bd = dd; best = i)
+            end
+            au[best] += n * k[1]; av[best] += n * k[2]; an[best] += n
+        end
+        for i in 1:maxn
+            an[i] > 0 && (cu[i] = au[i] / an[i]; cv[i] = av[i] / an[i])
+        end
+    end
+    cols = unique!(sort!([(round(Int, cu[i]), round(Int, cv[i])) for i in 1:maxn]))
+    length(cols) < 2 ? nothing : cols
+end
+
 function av1e_palette_map!(e::AV1EncState, map::Matrix{UInt8}, plane::Int, cols::Vector{Tuple{Int,Int}}, r::Int, c::Int,
                            bsize::Int)
     d = e.d
