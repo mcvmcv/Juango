@@ -25,6 +25,9 @@
 
 const NO_DATA = :__no_data__
 
+"A serializer: a `ModelSerializer` or a plain `Serializer` (DRF's BaseSerializer)."
+abstract type BaseSerializer end
+
 """
     ModelSerializer(Model; fields = nothing, exclude = [], read_only = [], write_only = [], computed = (;),
                     related = (;), querysets = (;), nested = (;), validate = nothing, use_url = nothing)
@@ -56,7 +59,7 @@ fields (`auto_now`, generated) and `computed` ones are read-only.
 Call it to bind data or an instance: `S(obj)`, `S(data = d)`, `S(obj; data = d, partial = true)`,
 `S(objs; many = true)`; then `is_valid`, `.errors`, `.validated_data`, `save!(ser; extra...)` and `.data`.
 """
-struct ModelSerializer
+struct ModelSerializer <: BaseSerializer
     model::Any
     fields::Vector{Symbol}
     read_only::Set{Symbol}
@@ -99,29 +102,50 @@ function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_onl
 end
 Base.show(io::IO, s::ModelSerializer) = print(io, "ModelSerializer(", nameof(s.model), ")")
 
-"A serializer bound to an instance (or a list of them) and/or data: see `ModelSerializer`."
+"A serializer bound to an instance (or a list of them) and/or data: see `ModelSerializer` and `Serializer`."
 mutable struct BoundSerializer
-    serializer::ModelSerializer
+    serializer::BaseSerializer
     instance::Any
     initial::Any
     partial::Bool
     many::Bool
     context::Dict{Symbol,Any}
     errs::Any                        # nothing: not validated yet
-    validated::Dict{Symbol,Any}
+    validated::Any                   # a Dict{Symbol,Any}, or what a to_internal_value hook makes of it
     children::Dict{Symbol,Vector{BoundSerializer}}    # writable nested rows, validated
     items::Vector{BoundSerializer}                     # many = true with data
     exclude::Vector{Symbol}                            # (a nested child: the key to its parent)
+    opts::Dict{Symbol,Any}                             # many = true: allow_empty, max_length, min_length
 end
-(s::ModelSerializer)(instance = nothing; data = NO_DATA, partial::Bool = false, many::Bool = false, request = nothing,
-                     context = Dict{Symbol,Any}()) =
-    BoundSerializer(s, instance, data, partial, many, merge(Dict{Symbol,Any}(:request => request), Dict{Symbol,Any}(context)),
-                    nothing, Dict{Symbol,Any}(), Dict{Symbol,Vector{BoundSerializer}}(), BoundSerializer[], Symbol[])
+"""
+    S(instance = nothing; data, partial = false, many = false, request = nothing, context = Dict())
+
+Bind a serializer to an instance (or a list of them) and/or data. Unbound, with a field's options (`S(many = true,
+read_only = true)`, `S(required = false)`, `S(source = "plate")`), it's a nested serializer to declare as a field.
+With `many = true` and data, `allow_empty = false`, `max_length` and `min_length` limit the list (DRF's ListSerializer).
+"""
+function (s::BaseSerializer)(instance = nothing; data = NO_DATA, partial::Bool = false, many::Bool = false, request = nothing,
+                             context = Dict{Symbol,Any}(), kw...)
+    if instance === nothing && data === NO_DATA && !isempty(kw)
+        return nested_declaration(s, many; kw...)
+    end
+    for k in keys(kw)
+        k in (:allow_empty, :max_length, :min_length) || throw(ArgumentError("unknown keyword `$k` binding a serializer"))
+    end
+    ctx = merge(Dict{Symbol,Any}(:request => request), Dict{Symbol,Any}(context))
+    request === nothing && haskey(context, :request) && (ctx[:request] = context[:request])
+    BoundSerializer(s, instance, data, partial, many, ctx, nothing, Dict{Symbol,Any}(), Dict{Symbol,Vector{BoundSerializer}}(),
+                    BoundSerializer[], Symbol[], Dict{Symbol,Any}(pairs(kw)))
+end
+"A bound serializer that's neither bound to an instance nor data (`S(many = true)`) declared as a nested field."
+as_declared(x::BoundSerializer) = getfield(x, :instance) === nothing && getfield(x, :initial) === NO_DATA ?
+    make_field(:nested; serializer = getfield(x, :serializer), many = getfield(x, :many)) : nothing
 
 function Base.getproperty(b::BoundSerializer, s::Symbol)
     s === :data && return serializer_data(b)
     s === :errors && return serializer_errors(b)
-    s === :validated_data && return (is_valid(b); b.many ? [i.validated for i in getfield(b, :items)] : getfield(b, :validated))
+    s === :validated_data && return (is_valid(b); b.many ? (getfield(b, :errs) isa AbstractDict ? Any[] : Any[i.validated for i in getfield(b, :items)]) :
+                                     getfield(b, :validated))
     getfield(b, s)
 end
 Base.propertynames(::BoundSerializer) = (:data, :errors, :validated_data, :instance, :initial, :partial, :many, :context)
@@ -179,6 +203,7 @@ end
 
 function serializer_data(b::BoundSerializer)
     s, ctx = b.serializer, b.context
+    s isa Serializer && return plain_data(b, s)
     if b.many
         items = getfield(b, :items)
         !isempty(items) && return Any[serializer_data(i) for i in items]
@@ -281,17 +306,38 @@ function decode_field_value(f::Field, x)
     end
 end
 
+"""
+Whether text is an ISO 8601 date, datetime or time that DRF's parsing takes (Django's parse_date, parse_datetime and
+parse_time): the shape, and each part in its range (a UTC offset under 24 hours).
+"""
+function iso_temporal_ok(k::Symbol, x::AbstractString)
+    t = strip(x)
+    okdate(y, m, d) = 1 <= m <= 12 && 1 <= d <= daysinmonth(y, m)
+    oktime(h, mi, se) = h < 24 && mi < 60 && se < 60
+    if k === :date
+        m = match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", t)
+        return m !== nothing && okdate(parse(Int, m[1]), parse(Int, m[2]), parse(Int, m[3]))
+    elseif k === :time
+        m = match(r"^(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:[\.,]\d{1,6}\d*)?)?$", t)
+        return m !== nothing && oktime(parse(Int, m[1]), parse(Int, m[2]), m[3] === nothing ? 0 : parse(Int, m[3]))
+    end
+    m = match(r"^(\d{4})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:[\.,]\d{1,6}\d*)?)?\s*(Z|[+-](\d{2})(?::?(\d{2}))?)?$", t)
+    m === nothing && return false
+    okdate(parse(Int, m[1]), parse(Int, m[2]), parse(Int, m[3])) &&
+        oktime(parse(Int, m[4]), parse(Int, m[5]), m[6] === nothing ? 0 : parse(Int, m[6])) &&
+        (m[8] === nothing || (parse(Int, m[8]) < 24 && (m[9] === nothing || parse(Int, m[9]) < 60)))
+end
 const ISO_HUMAN = Dict(:date => "YYYY-MM-DD", :datetime => "YYYY-MM-DDThh:mm[:ss[.uuuuuu]][+HH:MM|-HH:MM|Z]", :time => "hh:mm[:ss[.uuuuuu]]")
 const TEMPORAL_INPUT_SETTING = Dict(:date => :DATE_INPUT_FORMATS, :datetime => :DATETIME_INPUT_FORMATS, :time => :TIME_INPUT_FORMATS)
 """
 A date, datetime or time from its text, by the DATE_INPUT_FORMATS, DATETIME_INPUT_FORMATS or TIME_INPUT_FORMATS setting
 (`"iso-8601"`, or a Dates format such as `"dd/mm/yyyy HH:MM"`), or DRF's message listing them.
 """
-function decode_temporal(f::Field, x::AbstractString)
+function decode_temporal(f::Field, x::AbstractString, fmts = api_setting(TEMPORAL_INPUT_SETTING[f.kind]))
     k = f.kind
-    fmts = api_setting(TEMPORAL_INPUT_SETTING[k])
     for fmt in fmts
         if is_iso(fmt)
+            iso_temporal_ok(k, x) || continue
             v = try value_from_json(f, x) catch; nothing end
             v === nothing || return (v, nothing)
         else
@@ -379,10 +425,22 @@ function is_valid(b::BoundSerializer; raise_exception::Bool = false)
     if getfield(b, :errs) === nothing
         b.errs = validate_bound!(b)
     end
-    ok = b.many ? all(isempty, b.errs) : isempty(b.errs)
-    ok || !raise_exception || throw(ValidationError(b.many ? Dict{Symbol,Vector{String}}() :
-                                                   Dict{Symbol,Vector{String}}(Symbol(k) => String[string(x) for x in v] for (k, v) in b.errs if v isa AbstractVector)))
+    e = b.errs
+    ok = e isa AbstractDict ? isempty(e) : all(isempty, e)
+    ok || !raise_exception || throw(serializer_exception(e))
     ok
+end
+"""
+The exception `is_valid(...; raise_exception = true)` throws: Juango's `ValidationError` when the errors are each field's
+list of messages, else (nested errors, or `many = true`'s list) an `APIException(400, errors; code = "invalid")`, which
+the exception handler answers with them as they are (DRF's ValidationError).
+"""
+function serializer_exception(e)
+    if e isa AbstractDict && all(v -> v isa AbstractVector && all(x -> x isa AbstractString, v), values(e))
+        nfk = non_field_key()
+        return ValidationError(Dict{Symbol,Vector{String}}((k == nfk ? :__all__ : Symbol(k)) => String[string(x) for x in v] for (k, v) in e))
+    end
+    APIException(400, e; code = "invalid")
 end
 function serializer_errors(b::BoundSerializer)
     getfield(b, :errs) === nothing && throw(ArgumentError("call is_valid(serializer) before reading its errors"))
@@ -394,10 +452,20 @@ function validate_bound!(b::BoundSerializer)
     data === NO_DATA && throw(ArgumentError("is_valid needs a serializer bound with data = ..."))
     s = b.serializer
     if b.many
-        data isa AbstractVector || return Any[Dict{String,Any}(non_field_key() => Any["Expected a list of items but got type \"$(json_type_name(data))\"."])]
+        o = getfield(b, :opts)
+        nfk = non_field_key()
+        data === nothing && return Dict{String,Any}(nfk => Any["No data provided"])
+        (data isa AbstractString || !(data isa Union{AbstractVector,Tuple})) &&
+            return Dict{String,Any}(nfk => Any["Expected a list of items but got type \"$(json_type_name(data))\"."])
+        isempty(data) && !get(o, :allow_empty, true) && return Dict{String,Any}(nfk => Any["This list may not be empty."])
+        (mx = get(o, :max_length, nothing)) !== nothing && length(data) > mx &&
+            return Dict{String,Any}(nfk => Any["Ensure this field has no more than $mx elements."])
+        (mn = get(o, :min_length, nothing)) !== nothing && length(data) < mn &&
+            return Dict{String,Any}(nfk => Any["Ensure this field has at least $mn elements."])
         b.items = BoundSerializer[s(nothing; data = d, partial = b.partial, context = b.context) for d in data]
         return Any[(is_valid(i); i.errs) for i in b.items]
     end
+    s isa Serializer && return validate_plain!(b, s)
     data isa AbstractDict || return Dict{String,Any}(non_field_key() => Any["Invalid data. Expected a dictionary, but got $(json_type_name(data))."])
     T = s.model
     errs = Dict{String,Any}()
@@ -526,6 +594,7 @@ children are saved with it, in one transaction.
 """
 function save!(b::BoundSerializer; attrs...)
     is_valid(b) || throw(ArgumentError("cannot save a serializer with errors; check is_valid(serializer) first"))
+    b.serializer isa Serializer && return save_plain!(b, b.serializer; attrs...)
     if b.many
         return atomic(() -> Any[save!(i; attrs...) for i in b.items])
     end

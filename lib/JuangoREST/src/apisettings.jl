@@ -52,6 +52,8 @@ const REST_DEFAULTS = Dict{Symbol,Any}(
     :TIME_FORMAT => () -> "iso-8601",
     :TIME_INPUT_FORMATS => () -> Any["iso-8601"],
     :COERCE_DECIMAL_TO_STRING => () -> true,
+    :COERCE_BIGINT_TO_STRING => () -> false,
+    :DURATION_FORMAT => () -> "django",
     :UPLOADED_FILES_USE_URL => () -> get(Juango.settings, :UPLOADED_FILES_USE_URL, true),   # (also a setting of its own)
 )
 "Settings given as lists (DRF coerces tuples to lists), and those of them whose entries are classes."
@@ -89,7 +91,8 @@ classes given as types are made (`IsAuthenticated` is `IsAuthenticated()`). Read
   `VIEW_DESCRIPTION_FUNCTION` (each takes a view with `name`, `description`, `path` and `viewset`, for OPTIONS and the
   browsable API).
 - `DATE_FORMAT`, `DATETIME_FORMAT`, `TIME_FORMAT` (`"iso-8601"`, `nothing` the same, or a `Dates` format such as
-  `"dd/mm/yyyy HH:MM"`), their `..._INPUT_FORMATS` lists, `COERCE_DECIMAL_TO_STRING` (`true`), `UPLOADED_FILES_USE_URL`.
+  `"dd/mm/yyyy HH:MM"`), their `..._INPUT_FORMATS` lists, `COERCE_DECIMAL_TO_STRING` (`true`), `COERCE_BIGINT_TO_STRING` (`false`),
+  `DURATION_FORMAT` (`"django"`, `"iso-8601"` or `nothing`), `UPLOADED_FILES_USE_URL`.
 
 A name that isn't one of these is an error, as DRF's "Invalid API setting".
 """

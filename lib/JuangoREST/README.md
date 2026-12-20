@@ -18,7 +18,7 @@ using Juango, JuangoREST
 ```
 
 Its tests run with Juango's (`julia --project=test test/runtests.jl` from Juango's root), or on their own:
-`julia --project=test lib/JuangoREST/test/django_restframework.jl` (and `typedapi.jl`).
+`julia --project=test lib/JuangoREST/test/django_restframework.jl` (and `drf_serializers.jl`, `typedapi.jl`).
 
 ## The typed API (django-ninja style)
 
@@ -72,6 +72,35 @@ urlpatterns = [path("api/", api_urls(api))]    # plus the API root (api/), opena
 ```
 
 - **Serializers** (`ModelSerializer`): called like DRF's, `S(obj)`, `S(data = d)`, `S(obj; data = d, partial = true)`, `S(objs; many = true)`; then `is_valid` (`raise_exception = true` throws), `.errors`, `.validated_data`, `save!(ser; attrs...)` and `.data`. Validation is the model's own (required, max_length, choices, validators, unique and unique_together, a foreign key's row existing) plus DRF's messages for a missing field, a null, or a value of the wrong type; errors are `{"field": ["message"]}` with `non_field_errors` for the rest. The id and non-editable fields are read-only, and so is anything in `read_only`; `write_only` fields aren't shown. Foreign keys and many-to-many fields are by primary key, by a field of the related model (`related = (; plate = :slug)`, written by it too), or `:str` (read-only). `computed` values (DRF's SerializerMethodField) take the object, or the object and the request. `nested = (; plate = PlateSerializer)` shows a related object with its serializer (read-only on a foreign key); on a reverse relation, `nested = (; samples = SampleSerializer)` writes the children too (rows with an `id` update it, rows without one are created, children left out are deleted). `validate = (attrs, instance) -> ...` checks across fields. Decimals are shown to their places (`"4.50"`). `querysets = (; plate = filter(Plate; archived = false), tags = req -> filter(Tag; owner = req.user))` limits the rows a foreign key or many-to-many field may be written with (DRF's `queryset` argument; a function takes the request, as DRF's `get_queryset`): any other is "does not exist". Without it any row of the related model may be linked.
+- **Plain serializers** (DRF's `Serializer`), with DRF's fields in the `serializers` module (`serializers.CharField`, so they
+  don't clash with Juango's model fields):
+
+  ```julia
+  CommentSerializer = Serializer(email = serializers.EmailField(), content = serializers.CharField(max_length = 200),
+                                 created = serializers.DateTimeField(read_only = true),
+                                 validate_content = v -> (occursin("spam", v) && throw(ValidationError("No spam.")); v),
+                                 create = attrs -> Comment(; attrs...), update = (c, attrs) -> (c.content = attrs[:content]; c))
+  ser = CommentSerializer(data = Dict("email" => "foobar", "content" => "x"))
+  is_valid(ser)      # false; ser.errors == Dict("email" => ["Enter a valid email address."])
+  ```
+
+  The fields: `BooleanField`, `CharField` (`max_length`, `min_length`, `allow_blank`, `trim_whitespace`), `EmailField`,
+  `RegexField(regex)`, `SlugField`, `URLField`, `IPAddressField(protocol = "both")`, `UUIDField(format)`, `IntegerField`,
+  `BigIntegerField`, `FloatField` (`max_value`, `min_value`), `DecimalField(max_digits, decimal_places, coerce_to_string)`,
+  `DateTimeField`, `DateField`, `TimeField` (`format`, `input_formats`), `DurationField`, `ChoiceField(choices)`,
+  `MultipleChoiceField(choices)`, `FilePathField(path)`, `FileField`, `ImageField`, `ListField(child)`, `DictField(child)`,
+  `HStoreField`, `JSONField(binary)`, `ReadOnlyField`, `HiddenField(default)`, `SerializerMethodField` (the serializer's
+  `get_<field> = obj -> ...`), `PrimaryKeyRelatedField(queryset)`, `SlugRelatedField(slug_field, queryset)`, `StringRelatedField`,
+  and `Field(to_representation, to_internal_value)` for one's own. Each takes DRF's `read_only`, `write_only`, `required`,
+  `default` (a value, a function, `CurrentUserDefault()`, `CreateOnlyDefault(x)`), `allow_null`, `source` (`"plate.name"`, or
+  `"*"` for the whole object), `validators`, `error_messages`, `label`, `help_text` and `initial`, with DRF's messages. A
+  serializer nests as a field (`plate = PlateSerializer`, `wells = WellSerializer(many = true, read_only = true)`). Hooks are
+  named as DRF's methods: `validate_<field>` (returns the value), `validate = (attrs, instance) -> ...` (throw a
+  `ValidationError`, or change `attrs` in place), `validators`, `create`, `update`, `to_representation = (data, obj) -> data`,
+  `to_internal_value = (attrs, data) -> attrs`, `list_create`/`list_update` for `many = true`. `Serializer(Parent; more...)`
+  inherits (`field = nothing` drops one). Errors are DRF's: `{"field": ["..."]}`, nested Dicts and lists for nested data (a
+  list's by index), `NON_FIELD_ERRORS_KEY`'s for the rest; `is_valid(ser; raise_exception = true)` throws a `ValidationError`,
+  or an `APIException(400, errors)` when they're nested, either answered with them as they are.
 - **Viewsets** (`ModelViewSet`, `ReadOnlyModelViewSet`): list, create (201), retrieve, update (PUT, every required field), partial update (PATCH) and destroy (204), with 400, 403, 404 answers in DRF's words. `queryset` may be a function of the request; `filter_queryset = (qs, req) -> qs` narrows lists and lookups; `lookup = :slug` finds objects by another field; `get_serializer = (req, action) -> serializer` picks one per action; `perform_create = (ser, req) -> save!(ser; owner = req.user)` (and `perform_update`, `perform_destroy`) replace the plain saves. `action!` adds routes (DRF's `@action`), on the list or, with `detail = true`, on one object.
 - **Files** (DRF's FileField and ImageField): a file or image field takes an upload from a multipart request (or an `UploadedFile` in the data), stored when the object is saved, with an image's `width_field`/`height_field` filled in, and DRF's messages for what isn't one ("The submitted data was not a file. Check the encoding type on the form.", "The submitted file is empty.", a name too long, "Upload a valid image. ..."). It's shown as the file's URL, absolute with a request, or `null`; `ModelSerializer(...; use_url = false)` or the `UPLOADED_FILES_USE_URL = false` setting shows the stored name.
 - **Authentication** (DRF's authentication classes): a viewset tries its schemes in order, `authentication = [...]` on the viewset, else the API's `auth`, else DRF's defaults, `SessionAuthentication()` then `BasicAuthentication()` (the `DEFAULT_AUTHENTICATION_CLASSES` setting). The first to recognise the request's credentials gives `req.user` (and `request_auth(req)`, DRF's `request.auth`: the token for `TokenAuthentication()`); a request with none is anonymous and the permissions decide, so `AllowAny`, `IsAuthenticatedOrReadOnly` and `DjangoModelPermissionsOrAnonReadOnly` serve anonymous reads under token auth too. `RemoteUserAuthentication()` takes the user a front-end server names in its `Remote-User` header (the `REMOTE_USER_HEADER` setting, or `header = "..."`), through `RemoteUserBackend()`. Bad credentials fail whatever the permissions (`"Invalid token."`, `"Invalid username/password."`, `"User inactive or deleted."`): 401 with the first scheme's `WWW-Authenticate` (`Token`, `Basic realm="api"`), or 403 when it has none. A session's user counts only where `SessionAuthentication` is among the schemes, and its unsafe requests must pass the CSRF check. Your own scheme: subtype `BaseAuthentication` and define `authenticate_request(s, req)` (`nothing`, `(user, auth)`, or `throw(AuthenticationFailed("..."))`) and optionally `authenticate_header(s, req)`.
