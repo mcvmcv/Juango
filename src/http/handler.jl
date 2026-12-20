@@ -266,6 +266,8 @@ end
 
 "Set while a `with_live_server(; static = true)` block runs: static files are served even without DEBUG."
 const LIVE_SERVER_STATIC = Ref(false)
+"runserver's static files (staticfiles' runserver options): `:debug` served with DEBUG, `:never` (--nostatic), `:always` (--insecure)."
+const RUNSERVER_STATIC = Ref(:debug)
 "Set while a `with_live_server` block runs: uploads (MEDIA_ROOT) are served, and without `static`, STATIC_ROOT (Django's LiveServerTestCase)."
 const LIVE_SERVER_RUNNING = Ref(false)
 
@@ -280,7 +282,8 @@ function handle_request_inner(req::Request)
            resolve(req.path_info) === nothing
             return serve_media(req)
         end
-        if (settings.DEBUG || LIVE_SERVER_STATIC[]) && startswith(req.path, settings.STATIC_URL) && !isempty(static_dirs())
+        if ((settings.DEBUG && RUNSERVER_STATIC[] !== :never) || RUNSERVER_STATIC[] === :always || LIVE_SERVER_STATIC[]) &&
+           startswith(req.path, settings.STATIC_URL) && !isempty(static_dirs())
             return serve_static(req)
         end
         if LIVE_SERVER_RUNNING[] && !LIVE_SERVER_STATIC[] && startswith(req.path, settings.STATIC_URL) && !isempty(string(settings.STATIC_ROOT))
@@ -388,11 +391,11 @@ function response_for_exception_(req::Request, e, bt)
     any_receivers(got_request_exception) && send_robust(got_request_exception, :handler; request = req, exception = e)
     # (a test Client with raise_request_exception: the error is the test's, not a 500 page)
     get(req.meta, :raise_request_exception, false) === true && throw(e)
+    # (DEBUG_PROPAGATE_EXCEPTIONS: to the server, as Django's: no 500 page, no log)
+    get(SETTINGS, :DEBUG_PROPAGATE_EXCEPTIONS, false) === true && throw(e)
     # logged to juango.request: Julia's logger, and mailed to ADMINS when DEBUG is false (see LOGGING)
     log!("juango.request", :error, "Internal Server Error: $(escape_log(req.path))"; exception = (e, bt), request = req, status_code = 500)
     settings.DEBUG && return technical_500_response(req, e, bt)
-    # (DEBUG_PROPAGATE_EXCEPTIONS: to the server, as Django's: no 500 page, no log)
-    get(SETTINGS, :DEBUG_PROPAGATE_EXCEPTIONS, false) === true && throw(e)
     c = custom_error_response(req, 500, e)
     c === nothing || return c
     r = try_render("500.html", Dict{String,Any}(), 500)

@@ -39,9 +39,15 @@ end
     writer = ForeignKey(DsePerson; on_delete = :CASCADE)
     Meta(table = "dse_book", app_label = "serializers")
 end
+@model struct DseSpy           # with a default queryset that hides some (Django's SpyManager)
+    name = CharField(max_length = 50)
+    cover_blown = BooleanField(default = false)
+    Meta(table = "dse_spy", app_label = "serializers")
+end
+Juango.default_queryset(::Type{DseSpy}) = filter(base_objects(DseSpy); cover_blown = false)
 Juango.natural_key(p::DsePerson) = (p.name,)
 Juango.get_by_natural_key(::Type{DsePerson}, name) = get(DsePerson; name = name)
-const DSE_MODELS = [DseCategory, DseAuthor, DseArticle, through(DseArticle, :categories), DseScore, DsePlayer, DsePerson, DseBook]
+const DSE_MODELS = [DseCategory, DseAuthor, DseArticle, through(DseArticle, :categories), DseScore, DsePlayer, DsePerson, DseBook, DseSpy]
 redirect_stdout(devnull) do
     Juango.sync_models!(DSE_MODELS); append!(PORT_MODELS, DSE_MODELS)
 end
@@ -233,10 +239,55 @@ end
                 disconnect!(pre_save, h; sender = DseCategory); disconnect!(post_save, h; sender = DseCategory)
             end
         end
+        # the commands' options (#512)
+        port_block() do
+            cmd_err(args...; kw...) = try call_command(args...; kw...); nothing catch e; e isa CommandError ? e.msg : rethrow() end
+            # test_stdin_without_format, test_loading_stdin
+            @test cmd_err("loaddata", "-") == "--format must be specified when reading from stdin."
+            call_command("loaddata", "--format=json", "-"; stdin = read(joinpath(dir, "fixture1.json"), String))
+            @test sort([a.headline for a in objects(DseArticle)]) == ["Poker has no place on ESPN", "Time to reform copyright"]
+            xml = serialize(:xml, [DseArticle(id = 5, author = get(DseAuthor; id = 1), headline = "XML identified as leading cause of cancer",
+                                              pub_date = DateTime(2006, 6, 16, 16))])
+            call_command("loaddata", "--format=xml", "-"; stdin = xml)
+            @test get(DseArticle; id = 5).headline == "XML identified as leading cause of cancer"
+            # test_dumpdata_with_pks
+            out = IOBuffer(); call_command("dumpdata", art, "--pks=2,3"; stdout = out)
+            @test [d["pk"] for d in JSON.parse(String(take!(out)))] == [2, 3]
+            out = IOBuffer(); call_command("dumpdata", art, "--pks", "2"; stdout = out)
+            @test [d["pk"] for d in JSON.parse(String(take!(out)))] == [2]
+            for args in ((lowercase(Juango.modelmeta(DseArticle).app),), (), (art, cat_))
+                @test cmd_err("dumpdata", args..., "--pks=2,3") == "You can only use --pks option with one model"
+            end
+            # test_dumpdata_with_filtering_manager: the default queryset, or every row with --all
+            paul, alex = save!(DseSpy(name = "Paul")), save!(DseSpy(name = "Alex", cover_blown = true))
+            @test [s.id for s in objects(DseSpy)] == [paul.id]
+            out = IOBuffer(); call_command("dumpdata", dse_label(DseSpy); stdout = out)
+            @test [d["pk"] for d in JSON.parse(String(take!(out)))] == [paul.id]
+            out = IOBuffer(); call_command("dumpdata", dse_label(DseSpy), "-a"; stdout = out)
+            @test [d["pk"] for d in JSON.parse(String(take!(out)))] == sort([paul.id, alex.id])
+            @test length(JSON.parse(dumpdata(dse_label(DseSpy); use_base_manager = true))) == 2
+        end
+        port_block() do
+            cmd_err(args...; kw...) = try call_command(args...; kw...); nothing catch e; e isa CommandError ? e.msg : rethrow() end
+            # test_loading_with_exclude_model / _app through the command (-e, repeatable), test_exclude_option_errors
+            call_command("loaddata", "fixture1", "-e", art, "--exclude", "auth")
+            @test !exists(objects(DseArticle)) && exists(objects(DseCategory))
+            @test cmd_err("loaddata", "fixture1", "--exclude=foo_app") == "No installed app with label 'foo_app'."
+            @test cmd_err("loaddata", "fixture1", "-e", "serializers.FooModel") == "Unknown model: serializers.FooModel"
+            # test_loaddata_app_option: --app looks in that app's fixtures/ only (FIXTURE_DIRS still)
+            @test Juango.fixture_dirs("nonexistent_app") == [abspath(dir)]
+            @test occursin("No fixture named 'not_here' found.", something(cmd_err("loaddata", "not_here", "--app", "auth"), ""))
+            # --ignorenonexistent (-i): fields and models the fixture names that are gone
+            write(joinpath(dir, "gone.json"), """[{"model": "$cat_", "pk": 7, "fields": {"name": "Kept", "removed_field": 1}},
+                                                  {"model": "serializers.removedmodel", "pk": 1, "fields": {}}]""")
+            @test_throws Juango.DeserializationError call_command("loaddata", "gone")
+            call_command("loaddata", "gone", "-i")
+            @test get(DseCategory; id = 7).name == "Kept"
+            rm(joinpath(dir, "gone.json"))
+        end
     finally
         configure!(FIXTURE_DIRS = old)
     end
-    # not translated: .zip, .bz2, .lzma and .xz fixtures (#305; .gz is above), loaddata from stdin, --app, --database,
-    # the management command's verbosity and progress output, ignorenonexistent, proxy and
-    # multi-table inheritance serialization details
+    # not translated: .zip, .bz2, .lzma and .xz fixtures (#305; .gz is above), loaddata --database,
+    # the management command's verbosity and progress output, proxy and multi-table inheritance serialization details
 end

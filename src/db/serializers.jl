@@ -437,13 +437,15 @@ end
 Serialize every object of the given apps or `\"app.Model\"`s (all apps when none are given),
 referenced models first. With `output`, also writes the file (compressed when its name ends
 with .gz, .zip, .bz2, .lzma or .xz). `primary_keys` (one model only)
-dumps just those objects (Django's `--pks`).
+dumps just those objects (Django's `--pks`). The objects are those of each model's default queryset
+(`objects`, as Django's default manager); `use_base_manager = true` dumps every row (`base_objects`, Django's `--all`).
 """
 function dumpdata(labels::AbstractString...; database = nothing, kw...)
     with_db(() -> dumpdata_here(labels...; kw...), database)
 end
 function dumpdata_here(labels::AbstractString...; format = :json, indent = nothing, exclude = String[],
-                       natural_foreign = false, natural_primary = false, output = nothing, primary_keys = nothing)
+                       natural_foreign = false, natural_primary = false, output = nothing, primary_keys = nothing,
+                       use_base_manager::Bool = false)
     primary_keys === nothing || (length(labels) == 1 && occursin('.', labels[1])) ||
         throw(ArgumentError("You can only use primary_keys with one model (\"app.Model\")"))
     models = isempty(labels) ?
@@ -457,7 +459,7 @@ function dumpdata_here(labels::AbstractString...; format = :json, indent = nothi
     objs = Any[]
     # with natural foreign keys, the objects they name first (Django's sort_dependencies, cycles allowed)
     for T in (natural_foreign ? sort_dependencies(dependency_order(models); allow_cycles = true) : dependency_order(models))
-        qs = order_by(base_objects(T), "pk")
+        qs = order_by(use_base_manager ? base_objects(T) : objects(T), "pk")
         primary_keys === nothing || (qs = filter(qs; pk__in = collect(primary_keys)))
         append!(objs, collect(qs))
     end
@@ -467,10 +469,13 @@ function dumpdata_here(labels::AbstractString...; format = :json, indent = nothi
     s
 end
 
-"Where `loaddata` looks for fixture files: FIXTURE_DIRS, then each installed app's `fixtures/`."
-fixture_dirs() = vcat(String[abspath(string(d)) for d in get(settings, :FIXTURE_DIRS, String[])], app_dirs("fixtures"))
+"Where `loaddata` looks for fixture files: FIXTURE_DIRS, then each installed app's `fixtures/` (only `app_label`'s, given one)."
+fixture_dirs(app_label = nothing) = vcat(String[abspath(string(d)) for d in get(settings, :FIXTURE_DIRS, String[])],
+    app_label === nothing ? app_dirs("fixtures") :
+    get(settings, :APP_DIRS, true) ? String[d for a in installed_apps() if a.label == app_label for d in (app_dir(a, "fixtures"),) if d !== nothing] : String[])
 
-function find_fixture(name::AbstractString, db::AbstractString = current_alias())
+function find_fixture(name::AbstractString, db::AbstractString = current_alias(); app_label = nothing)
+    dirs = fixture_dirs(app_label)
     isfile(name) && return [abspath(name)]
     exts = (".json", ".jsonl", ".yaml", ".yml", ".xml")
     found = String[]
@@ -480,7 +485,7 @@ function find_fixture(name::AbstractString, db::AbstractString = current_alias()
     zs = z === nothing ? ("", FIXTURE_COMPRESSIONS...) : (z,)
     cands = any(e -> endswith(bare, e), exts) ? [bare * z for z in zs] :
         [c * z for c in vcat([bare * e for e in exts], [bare * "." * db * e for e in exts]) for z in zs]
-    for dir in fixture_dirs()
+    for dir in dirs
         here = [joinpath(dir, c) for c in cands if isfile(joinpath(dir, c))]
         # one name in two formats in one directory: ambiguous (Django's CommandError)
         length(here) > 1 && throw(ArgumentError("Multiple fixtures named '$name' in '$dir'. Aborting."))
@@ -489,9 +494,9 @@ function find_fixture(name::AbstractString, db::AbstractString = current_alias()
     if isempty(found)
         # a name with an extension that isn't a format (Django's CommandError)
         parts = rsplit(basename(name), '.'; limit = 2)
-        length(parts) == 2 && !any(e -> e == "." * parts[2], exts) && any(d -> isfile(joinpath(d, name)), fixture_dirs()) &&
+        length(parts) == 2 && !any(e -> e == "." * parts[2], exts) && any(d -> isfile(joinpath(d, name)), dirs) &&
             throw(ArgumentError("Problem installing fixture '$(parts[1])': $(parts[2]) is not a known serialization format."))
-        throw(ArgumentError("No fixture named '$(first(splitext(basename(name))))' found. (Looked in: $(join(fixture_dirs(), ", ")))"))
+        throw(ArgumentError("No fixture named '$(first(splitext(basename(name))))' found. (Looked in: $(join(dirs, ", ")))"))
     end
     found
 end
@@ -506,7 +511,9 @@ formats in one directory is an error) in one transaction; returns the number of 
 that key. `exclude` skips apps or `"app.Model"`s (Django's `--exclude`). On PostgreSQL the id sequences of
 the models loaded move past the loaded ids, so new objects don't collide with them.
 `database` loads into that database (else the current one), with `name.<database>.json` files too, and only
-the objects of models the routers' `allow_migrate` keeps there (Django's `--database`).
+the objects of models the routers' `allow_migrate` keeps there (Django's `--database`). `app_label` looks in that
+app's `fixtures/` only (and FIXTURE_DIRS; Django's `--app`); the name `"-"` reads a fixture from `stdin`, in
+`format` (`:json`, `:xml`, ...; Django's `loaddata --format=json -`).
 """
 loaddata(names::AbstractString...; kw...) = loaddata_counts(names...; kw...)[1]
 
@@ -514,7 +521,8 @@ loaddata(names::AbstractString...; kw...) = loaddata_counts(names...; kw...)[1]
 function loaddata_counts(names::AbstractString...; database = nothing, kw...)
     with_db(() -> loaddata_here(names...; kw...), database)
 end
-function loaddata_here(names::AbstractString...; exclude = String[], ignorenonexistent::Union{Nothing,Bool} = nothing)
+function loaddata_here(names::AbstractString...; exclude = String[], ignorenonexistent::Union{Nothing,Bool} = nothing,
+                       app_label = nothing, format = nothing, stdin = Base.stdin)
     n = total = files = 0
     db = current_alias()
     excl = Set(lowercase.(string.(exclude)))
@@ -525,9 +533,12 @@ function loaddata_here(names::AbstractString...; exclude = String[], ignorenonex
             # MySQL can't defer key checks to the commit: off while loading (forward references), then checked, as Django's
             mysql && execute("SET FOREIGN_KEY_CHECKS = 0")
             try
-                for name in names, f in find_fixture(name, db)
+                for name in names, f in (name == "-" ? ["-"] : find_fixture(name, db; app_label))
                     files += 1
-                    items = serial_items(fixture_format(f), fixture_text(f); ignorenonexistent)
+                    # ("-": the fixture from stdin, in `format`, as Django's)
+                    (f == "-" && format === nothing) && throw(ArgumentError("--format must be specified when reading from stdin."))
+                    items = f == "-" ? serial_items(Symbol(format), read(stdin, String); ignorenonexistent) :
+                            serial_items(format === nothing ? fixture_format(f) : Symbol(format), fixture_text(f); ignorenonexistent)
                     here = 0
                     for item in items
                         d = deserialize_one(item; ignorenonexistent)

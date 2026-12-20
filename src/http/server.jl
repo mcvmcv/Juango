@@ -175,7 +175,8 @@ function stream_handler(stream::HTTP.Stream; secure::Bool = false)
     upgrade && (req.meta[:websocket_upgrade] = true)
     # HTTP.jl runs connections on the :interactive thread pool; views run on the :default pool so
     # slow ones don't hold up the server (start Julia with e.g. `--threads=4,1`).
-    resp = Base.fetch(Threads.@spawn :default handle_request(req))
+    # (runserver --nothreading: one request at a time, as Django's)
+    resp = RUNSERVER_THREADING[] ? Base.fetch(Threads.@spawn :default handle_request(req)) : lock(() -> handle_request(req), RUNSERVER_LOCK)
     accept = get(req.meta, :websocket_accept, nothing)
     if upgrade && accept !== nothing && resp.status == 101
         if websocket_origin_allowed(req)
@@ -212,6 +213,8 @@ end
 # code when it's dev'd) takes effect on the next request.
 
 const RELOAD = Ref(false)
+const RUNSERVER_THREADING = Ref(true)
+const RUNSERVER_LOCK = ReentrantLock()
 const RELOAD_HOOKS = Function[]
 const RELOAD_LOCK = ReentrantLock()
 
@@ -279,19 +282,24 @@ function runserver_banner(scheme, host, port)
 end
 
 """
-    runserver(host="127.0.0.1", port=8000; block=true, certfile=nothing, keyfile=nothing, reload=true)
+    runserver(host="127.0.0.1", port=8000; block=true, certfile=nothing, keyfile=nothing, reload=true, threading=true, static=:debug)
 
 Start the development server. With `block=false` the server runs in the background and the
-`HTTP.Server` is returned (stop it with `close(server)`).
+`HTTP.Server` is returned (stop it with `close(server)`). `threading = false` handles one request at a time
+(Django's `--nothreading`); `static` is `:debug` (static files served with DEBUG on), `:never` (`--nostatic`)
+or `:always` (`--insecure`: with DEBUG off too).
 
 It speaks HTTP/1.1, and HTTP/2 to clients that ask for it. Pass `certfile` and `keyfile` (PEM)
 to serve HTTPS, where browsers pick HTTP/2. Start Julia with an interactive thread, e.g.
 `julia --threads=4,1`, so the server keeps answering while views run on the other threads.
 """
 function runserver(host::AbstractString = "127.0.0.1", port::Integer = 8000; block::Bool = true, quiet = false,
-                   certfile = nothing, keyfile = nothing, reload::Bool = true)
+                   certfile = nothing, keyfile = nothing, reload::Bool = true, threading::Bool = true, static::Symbol = :debug)
     (certfile === nothing) == (keyfile === nothing) ||
         throw(ArgumentError("runserver: pass both certfile and keyfile, or neither"))
+    static in (:debug, :never, :always) || throw(ArgumentError("runserver: static must be :debug, :never or :always"))
+    RUNSERVER_THREADING[] = threading
+    RUNSERVER_STATIC[] = static
     scheme = certfile === nothing ? "http" : "https"
     if !quiet
         msgs = try run_checks() catch; CheckMessage[] end          # the system checks, as Django's runserver

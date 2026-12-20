@@ -107,22 +107,27 @@ const BOOLEAN_FLAGS = Set(["check", "plan", "noinput", "no-input", "dry-run", "p
                            "failfast", "buffer", "backwards", "run-syncdb", "clear", "link", "no-post-process", "all",
                            "ignorenonexistent", "insecure", "nostatic", "nothreading", "ipv6", "no-color", "force-color",
                            "skip-checks", "traceback", "include-stale-apps", "scriptable", "check-changes", "no-optimize",
-                           "list-tags", "verbose", "quiet", "force", "no-header", "settings-only"])
+                           "list-tags", "verbose", "quiet", "force", "no-header", "settings-only", "include-views",
+                           "include-partitions", "ipv6"])
 
 "The options every command takes, as Django's BaseCommand (Juango's commands have no use for most of them)."
 const COMMON_FLAGS = ("verbosity", "settings", "pythonpath", "traceback", "no-color", "force-color", "skip-checks")
 
 """
-    parse_flags(args, allowed) -> (positional, flags)
+    parse_flags(args, allowed; short = Dict(), repeat = ()) -> (positional, flags)
 
 A command's words: `--name=value`, `--name value` and `--flag` options (`flags`, by name) and the other words.
 An option that isn't one of `allowed` (nor of the options every command takes) raises argparse's
 "unrecognized arguments" error, as Django's commands do (#487); without `allowed`, any option is taken.
+`short` maps short options to long names (`"-e" => "exclude"`); the options in `repeat` may be given more than
+once (argparse's `action="append"`): their values are joined with commas.
 """
-function parse_flags(args, allowed = nothing)
+function parse_flags(args, allowed = nothing; short = Dict{String,String}(), repeat = ())
     flags = Dict{String,String}()
     positional = String[]
     unknown = String[]
+    set!(k, v) = (k = String(k); flags[k] = k in repeat && haskey(flags, k) ? flags[k] * "," * v : String(v))
+    args = String[haskey(short, a) ? "--" * short[a] : a for a in args]
     i = 1
     while i <= length(args)
         a = args[i]
@@ -131,12 +136,12 @@ function parse_flags(args, allowed = nothing)
             allowed === nothing || k in allowed || k in COMMON_FLAGS || push!(unknown, a)
             if occursin('=', a)
                 k, v = split(a[3:end], '='; limit = 2)
-                flags[k] = v
+                set!(k, v)
             elseif i < length(args) && !startswith(args[i+1], "--") && !(a[3:end] in BOOLEAN_FLAGS)
-                flags[a[3:end]] = args[i+1]
+                set!(a[3:end], args[i+1])
                 i += 1
             else
-                flags[a[3:end]] = "true"
+                set!(a[3:end], "true")
             end
         else
             push!(positional, a)
@@ -176,12 +181,14 @@ function parse_addrport(addrport::AbstractString = ""; use_ipv6::Bool = false, d
     (addr, port, use_ipv6, raw)
 end
 
+# runserver [addr:]port [-6/--ipv6] [--noreload] [--nothreading] [--nostatic] [--insecure] [--cert F --key F]
 function cmd_runserver(args)
     ipv6 = "-6" in args || "--ipv6" in args
-    pos, flags = parse_flags(filter(a -> !(a in ("-6", "--ipv6")), args), ("cert", "key", "noreload"))
+    pos, flags = parse_flags(filter(a -> !(a in ("-6", "--ipv6")), args), ("cert", "key", "noreload", "nothreading", "nostatic", "insecure"))
     addr, port, _, _ = parse_addrport(isempty(pos) ? "" : pos[1]; use_ipv6 = ipv6)
     runserver(addr == "0" ? "0.0.0.0" : addr, parse(Int, port); certfile = get(flags, "cert", nothing), keyfile = get(flags, "key", nothing),
-              reload = !haskey(flags, "noreload"))
+              reload = !haskey(flags, "noreload"), threading = !haskey(flags, "nothreading"),
+              static = haskey(flags, "nostatic") ? :never : haskey(flags, "insecure") ? :always : :debug)
 end
 
 function prompt(msg, default = "")
@@ -221,8 +228,10 @@ function default_superuser_username(U, system_user)
     (isempty(name) || superuser_username_error(U, name) !== nothing) ? "" : name
 end
 
+db_pinned_to(alias) = current_alias() == string(alias) && db_pinned()
+
 """
-createsuperuser [--username U] [--email E] [--noinput] [--verbosity 0]: as Django's. Interactive, it
+createsuperuser [--username U] [--email E] [--noinput] [--database DB] [--verbosity 0]: as Django's. Interactive, it
 asks for what's missing (suggesting the system user's name) and the password twice, repeats a question
 whose answer isn't valid, and offers to bypass the password validators. With `--noinput` the username,
 email and password come from the flags or JUANGO_SUPERUSER_USERNAME / _EMAIL / _PASSWORD; without a
@@ -231,7 +240,10 @@ password the user gets an unusable one.
 function cmd_createsuperuser(args)
     U = get_user_model()
     uf = username_field(U)
-    _, flags = parse_flags(args, vcat(["username", "email", "password", "noinput", "no-input", string(uf)], string.(collect(required_fields(U)))))
+    _, flags = parse_flags(args, vcat(["username", "email", "password", "noinput", "no-input", "database", string(uf)], string.(collect(required_fields(U)))))
+    # --database: the user is looked up and made there (Django's)
+    haskey(flags, "database") && !db_pinned_to(flags["database"]) &&
+        return with_db(() -> cmd_createsuperuser(args), flags["database"])
     io = command_io()
     out, err = io.stdout, io.stderr
     noinput = haskey(flags, "noinput") || haskey(flags, "no-input")
@@ -542,17 +554,26 @@ function cmd_migrate(args)
             fake_initial = !haskey(flags, "no-fake-initial"), database = get(flags, "database", nothing))
 end
 
-# makemigrations [app...] [--app NAME] [--name NAME] [--empty] [--merge] [--update] [--dry-run] [--check] [--noinput]
+# makemigrations [app...] [--app NAME] [--name NAME] [--empty] [--merge] [--update] [--dry-run] [--check] [--noinput] [--scriptable] [--no-header]
 # Without an app: the project's models and every installed app that has a directory.
 function cmd_makemigrations(args)
-    pos, flags = parse_flags(args, ("app", "name", "empty", "merge", "update", "dry-run", "check", "noinput", "no-input"))
+    pos, flags = parse_flags(args, ("app", "name", "empty", "merge", "update", "dry-run", "check", "noinput", "no-input", "scriptable", "no-header");
+                             short = Dict("-n" => "name"))
+    # --scriptable: the report to stderr, only the paths written to stdout (Django's); --no-header: no "Generated by" line
+    haskey(flags, "scriptable") || haskey(flags, "no-header") || return cmd_makemigrations_(pos, flags)
+    paths = Base.ScopedValues.with(() -> cmd_makemigrations_(pos, flags), Migrations.MIGRATION_HEADER => !haskey(flags, "no-header"),
+                                   Migrations.MIGRATION_LOG_IO => haskey(flags, "scriptable") ? cmd_stderr() : nothing)
+    haskey(flags, "scriptable") && paths isa AbstractVector && !haskey(flags, "dry-run") && foreach(p -> println(cmd_stdout(), p), paths)
+    paths
+end
+function cmd_makemigrations_(pos, flags)
     apps = !isempty(pos) ? pos : haskey(flags, "app") ? [flags["app"]] :
            unique(vcat(["project"], [a.label for a in installed_apps() if a.path !== nothing]))
     # Django's questioners (#460): interactive on a terminal, else as --noinput (not asking for a one-off default where
     # nobody can answer, as createsuperuser)
     io, dry = command_io(), haskey(flags, "dry-run")
     q = haskey(flags, "noinput") || haskey(flags, "no-input") || !io.isatty ?
-        Migrations.NonInteractiveMigrationQuestioner(; log = msg -> println(io.stdout, msg), dry_run = dry) :
+        Migrations.NonInteractiveMigrationQuestioner(; log = msg -> println(haskey(flags, "scriptable") ? io.stderr : io.stdout, msg), dry_run = dry) :
         Migrations.InteractiveMigrationQuestioner(; input = io.stdin, output = io.stdout, dry_run = dry)
     kw = (name = get(flags, "name", nothing), empty = haskey(flags, "empty"), merge = haskey(flags, "merge"),
           dry_run = haskey(flags, "dry-run"), check = haskey(flags, "check"), update = haskey(flags, "update"), questioner = q)
@@ -562,14 +583,19 @@ function cmd_makemigrations(args)
     paths
 end
 
-# dumpdata [app[.Model] ...] [--indent N] [--format json|jsonl|yaml|xml] [--exclude a,b] [--natural-foreign] [--natural-primary] [--output FILE] [--database DB]
+# dumpdata [app[.Model] ...] [--indent N] [--format json|jsonl|yaml|xml] [-e/--exclude a,b] [--natural-foreign] [--natural-primary]
+#          [-a/--all] [--pks 1,2] [-o/--output FILE] [--database DB]
 function cmd_dumpdata(args)
-    pos, flags = parse_flags(args, ("indent", "format", "exclude", "natural-foreign", "natural-primary", "output", "database"))
+    pos, flags = parse_flags(args, ("indent", "format", "exclude", "natural-foreign", "natural-primary", "output", "database", "all", "pks");
+                             short = Dict("-e" => "exclude", "-o" => "output", "-a" => "all"), repeat = ("exclude",))
     ind = get(flags, "indent", nothing)
+    pks = haskey(flags, "pks") ? String[strip(x) for x in split(flags["pks"], ',') if !isempty(strip(x))] : nothing
+    pks === nothing || (length(pos) == 1 && occursin('.', pos[1])) || throw(CommandError("You can only use --pks option with one model"))
     s = dumpdata(pos...; format = haskey(flags, "format") ? Symbol(flags["format"]) : haskey(flags, "output") ? fixture_format(flags["output"]) : :json, indent = ind === nothing ? nothing : parse(Int, ind),
                  exclude = haskey(flags, "exclude") ? split(flags["exclude"], ',') : String[],
                  natural_foreign = haskey(flags, "natural-foreign"), natural_primary = haskey(flags, "natural-primary"),
-                 output = get(flags, "output", nothing), database = get(flags, "database", nothing))
+                 output = get(flags, "output", nothing), database = get(flags, "database", nothing),
+                 primary_keys = pks, use_base_manager = haskey(flags, "all"))
     haskey(flags, "output") || print(cmd_stdout(), s)
 end
 
@@ -577,16 +603,18 @@ end
 const TEST_FLAGS = ("keepdb", "failfast", "debug-mode", "buffer", "debug-sql", "pdb", "durations", "timing", "tag", "exclude-tag",
                     "parallel", "reverse", "shuffle", "coverage", "update-snapshots", "noinput", "no-input")
 
-# flush [--noinput]
+# flush [--noinput] [--database DB]
 function cmd_flush(args)
-    _, flags = parse_flags(args, ("noinput", "no-input"))
-    if !(haskey(flags, "noinput") || haskey(flags, "no-input"))
-        println("This will delete ALL data in the database \"$(vendor(backend()))\" and return each table to an empty state.")
-        lowercase(strip(prompt("Are you sure you want to do this? Type 'yes' to continue, or 'no' to cancel: "))) == "yes" ||
-            return println("Flush cancelled.")
+    _, flags = parse_flags(args, ("noinput", "no-input", "database"))
+    with_db(get(flags, "database", nothing)) do
+        if !(haskey(flags, "noinput") || haskey(flags, "no-input"))
+            println(cmd_stdout(), "This will delete ALL data in the database \"$(current_alias())\" ($(vendor(backend()))) and return each table to an empty state.")
+            lowercase(strip(prompt("Are you sure you want to do this? Type 'yes' to continue, or 'no' to cancel: "))) == "yes" ||
+                return println(cmd_stdout(), "Flush cancelled.")
+        end
+        n = flush!()
+        println(cmd_stdout(), "Emptied $n table(s).")
     end
-    n = flush!()
-    println("Emptied $n table(s).")
 end
 
 """
@@ -862,12 +890,33 @@ function print_coverage(lcov::AbstractString; io = stdout, root = pwd())
     println(io, "(the full report is coverage/lcov.info: open it with an LCOV viewer, or `genhtml coverage/lcov.info -o coverage/html`)")
 end
 
-# loaddata fixture [fixture ...] [--database DB]
+# loaddata fixture [fixture ...] [--database DB] [-i/--ignorenonexistent] [-e/--exclude app[.Model]] [--app LABEL] [--format F]
+# (`-` reads the fixture from stdin, in --format)
 function cmd_loaddata(args)
-    pos, flags = parse_flags(args, ("database",))
+    pos, flags = parse_flags(args, ("database", "ignorenonexistent", "exclude", "app", "format");
+                             short = Dict("-i" => "ignorenonexistent", "-e" => "exclude"), repeat = ("exclude",))
     isempty(pos) && error("usage: loaddata <fixture> [fixture ...]")
+    "-" in pos && !haskey(flags, "format") && throw(CommandError("--format must be specified when reading from stdin."))
+    exclude = haskey(flags, "exclude") ? String[strip(x) for x in split(flags["exclude"], ',') if !isempty(strip(x))] : String[]
+    for x in exclude                          # (as Django's parse_apps_and_model_labels)
+        if occursin('.', x)
+            try
+                get_model(x)
+            catch
+                throw(CommandError("Unknown model: $x"))
+            end
+        else
+            any(T -> modelmeta(T).app == x, all_models()) || try
+                get_app(x)
+            catch
+                throw(CommandError("No installed app with label '$x'."))
+            end
+        end
+    end
     n, total, files = try
-        loaddata_counts(pos...; database = get(flags, "database", nothing))
+        loaddata_counts(pos...; database = get(flags, "database", nothing), exclude = exclude,
+                        ignorenonexistent = haskey(flags, "ignorenonexistent") ? true : nothing, app_label = get(flags, "app", nothing),
+                        format = haskey(flags, "format") ? Symbol(flags["format"]) : nothing, stdin = command_io().stdin)
     catch e                                   # (a fixture that isn't there, or isn't a format: Django's CommandError)
         e isa ArgumentError ? throw(CommandError(e.msg)) : rethrow()
     end
@@ -882,13 +931,19 @@ function cmd_optimizemigration(args)
     haskey(flags, "check") && changed && exit(1)
 end
 
-# squashmigrations app [start] stop [--name NAME] [--dry-run]
+# squashmigrations app [start] stop [--squashed-name NAME] [--no-optimize] [--no-header] [--dry-run]
 function cmd_squashmigrations(args)
-    pos, flags = parse_flags(args, ("name", "dry-run", "noinput", "no-input"))
-    length(pos) in (2, 3) || error("usage: squashmigrations <app> [start] <stop> [--name NAME] [--dry-run]")
+    pos, flags = parse_flags(args, ("name", "squashed-name", "dry-run", "noinput", "no-input", "no-optimize", "no-header"))
+    length(pos) in (2, 3) || error("usage: squashmigrations <app> [start] <stop> [--squashed-name NAME] [--no-optimize] [--no-header] [--dry-run]")
     app = pos[1]
     start, stop = length(pos) == 3 ? (pos[2], pos[3]) : (nothing, pos[2])
-    squashmigrations(app, stop; start = start, name = get(flags, "name", nothing), dry_run = haskey(flags, "dry-run"))
+    try
+        squashmigrations(app, stop; start = start, name = get(flags, "squashed-name", get(flags, "name", nothing)), dry_run = haskey(flags, "dry-run"),
+                         optimize = !haskey(flags, "no-optimize"), include_header = !haskey(flags, "no-header"))
+    catch e
+        e isa Migrations.MigrationError && endswith(e.msg, "Use a different name.") && throw(CommandError(e.msg))
+        rethrow()
+    end
 end
 
 # sqlmigrate [app] name [--backwards]
@@ -1026,17 +1081,27 @@ for (n, h, f) in (
     ("flush", "Delete all data from the database: flush [--noinput]", cmd_flush),
     ("dbshell", "Open the database's command-line client: dbshell [-- parameters for the client]",
      args -> dbshell(String[a for a in (!isempty(args) && first(args) == "--" ? args[2:end] : args)])),
-    ("inspectdb", "Write models for existing tables: inspectdb [table ...]", args -> (pos = first(parse_flags(args, ())); print(inspectdb(isempty(pos) ? nothing : pos)))),
+    ("inspectdb", "Write models for existing tables: inspectdb [table ...] [--include-views] [--include-partitions] [--database DB]",
+     function (args)
+         pos, f = parse_flags(args, ("include-views", "include-partitions", "database"))
+         print(cmd_stdout(), with_db(() -> inspectdb(isempty(pos) ? nothing : pos; include_views = haskey(f, "include-views"),
+                                                     include_partitions = haskey(f, "include-partitions")), get(f, "database", nothing)))
+     end),
     ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--pdb] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--parallel[=N]] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
     ("dumpdata", "Write the database's objects as a fixture: dumpdata [app[.Model] ...] [--format json|jsonl|yaml|xml] [--indent N] [--output FILE] [--database DB]", cmd_dumpdata),
     ("loaddata", "Load fixtures: loaddata <name or file> ... [--database DB]", cmd_loaddata),
     ("squashmigrations", "Combine migrations into one: squashmigrations <app> [start] <stop> [--name NAME]", cmd_squashmigrations),
     ("createsuperuser", "Create an admin user (--username, --email, --password, --noinput)", cmd_createsuperuser),
     ("showurls", "List all URL patterns", cmd_showurls),
-    ("startapp", "Create an app skeleton: startapp <name> [directory] [--dir DIR]", function (args)
-        pos, flags = parse_flags(args, ("dir",))
+    ("startapp", "Create an app skeleton: startapp <name> [directory] [--dir DIR] [--template DIR] [-e/--extension jl,txt] [-n/--name FILE] [-x/--exclude DIR]",
+     function (args)
+        pos, flags = parse_flags(args, ("dir", "template", "extension", "name", "exclude");
+                                 short = Dict("-e" => "extension", "-n" => "name", "-x" => "exclude"), repeat = ("extension", "name", "exclude"))
         isempty(pos) && throw(CommandError("usage: startapp <name> [directory]"))
-        startapp(pos[1], get(pos, 2, nothing); dir = get(flags, "dir", pwd()))
+        startapp(pos[1], get(pos, 2, nothing); dir = get(flags, "dir", pwd()), template = get(flags, "template", nothing),
+                 extensions = haskey(flags, "extension") ? split(flags["extension"], ',') : ["jl"],
+                 files = haskey(flags, "name") ? split(flags["name"], ',') : String[],
+                 exclude = haskey(flags, "exclude") ? split(flags["exclude"], ',') : nothing)
     end),
     ("collectstatic", "Copy static files from STATIC_DIRS and apps into STATIC_ROOT (--clear)",
      args -> println(collectstatic(; clear = haskey(last(parse_flags(args, ("clear", "noinput", "no-input"))), "clear")), " static files copied to ", settings.STATIC_ROOT)),
@@ -1172,7 +1237,8 @@ function juango_add_script()
 end
 
 """
-    startproject(name; dir=pwd(), target=nothing, juango_path=pkgdir(Juango), develop=nothing)
+    startproject(name; dir=pwd(), target=nothing, juango_path=pkgdir(Juango), develop=nothing, template=nothing,
+                 extensions=["jl"], files=String[], exclude=nothing)
 
 Create a new project skeleton in `dir/name` (or in `target`, an existing directory such as `"."`, as
 Django's `startproject name directory`) with `manage.jl`, settings, URLs, models, views and templates,
@@ -1183,12 +1249,23 @@ Juango is added to the new environment the way it's installed: `Pkg.develop` of 
 Juango, or, for a copy in the package store (installed with `Pkg.add`), `Pkg.add` of the same URL
 and revision (or from the registry). `develop = true` always develops `juango_path`; `develop =
 false` leaves the environment to you.
+
+`template` (a directory) makes the project from your own template instead, as Django's `--template`, with
+`extensions` (`-e`), `files` (`-n`) and `exclude` (`-x`): see `render_template_dir` (its context adds `secret_key`).
 """
-function startproject(name::AbstractString; dir = pwd(), target = nothing, juango_path = pkgdir(@__MODULE__), develop = nothing)
+function startproject(name::AbstractString; dir = pwd(), target = nothing, juango_path = pkgdir(@__MODULE__), develop = nothing,
+                      template = nothing, extensions = ["jl"], files = String[], exclude = nothing)
     occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", name) || error("'$name' is not a valid project name (use letters, digits, underscores).")
     root = target === nothing ? joinpath(dir, name) : abspath(string(target))
     target === nothing || isdir(root) || error("Destination directory '$root' does not exist, please create it first.")
     ispath(root) && !isdir(root) && error("'$root' already exists and isn't a directory")
+    if template !== nothing                           # (Django's --template, -e, -n, -x: see render_template_dir)
+        mkpath(root)
+        render_template_dir("project", name, root, template; extensions = extensions, files = files, exclude = exclude,
+                            context = Dict("secret_key" => random_string(50)))
+        println(cmd_stdout(), "Created project '$name' in $root from the template $template")
+        return root
+    end
     mkpath(joinpath(root, "templates"))
     mkpath(joinpath(root, "static"))
     secret = random_string(50)
@@ -1359,15 +1436,75 @@ const JULIA_KEYWORDS = Set(["baremodule", "begin", "break", "catch", "const", "c
 valid_app_identifier(s) = Base.isidentifier(s) && !(s in JULIA_KEYWORDS)
 
 """
-    startapp(name, target = nothing; dir = pwd()) -> path
+    render_template_dir(kind, name, top_dir, template; extensions = ["jl"], files = String[], exclude = nothing, context = Dict())
+
+startapp's and startproject's `--template` (Django's TemplateCommand): copy the directory `template` into `top_dir`,
+`<kind>_name` in file and directory names replaced by `name`, a `.jl-tpl` (or `.py-tpl`) suffix dropped, and the files
+with one of `extensions` (`-e`) or named in `files` (`-n`) rendered as templates (autoescape off) with `<kind>_name`,
+`<kind>_directory`, `camel_case_<kind>_name`, `juango_version` and `docs_version`. Directories starting with `.` and
+`__pycache__` are skipped; given `exclude` (`-x`), `.git`, `__pycache__` and those are. A file that exists is an error.
+"""
+function render_template_dir(kind::AbstractString, name::AbstractString, top_dir::AbstractString, template::AbstractString;
+                             extensions = ["jl"], files = String[], exclude = nothing, context = Dict{String,Any}())
+    tdir = abspath(expanduser(string(template)))
+    occursin(r"^(https?|ftp)://", template) &&
+        throw(CommandError("Juango's $(kind) templates are directories: download and unpack '$template' first."))
+    isdir(tdir) || throw(CommandError("couldn't handle $kind template $(template)."))
+    exts = unique([startswith(e, ".") ? String(e) : "." * e for x in extensions for e in split(string(x), ',') if !isempty(strip(e))])
+    extra = String[strip(f) for x in files for f in split(string(x), ',') if !isempty(strip(f))]
+    excluded = exclude === nothing ? nothing : vcat([".git", "__pycache__"], String[strip(string(d)) for d in exclude])
+    base = kind * "_name"
+    ctx = merge(Dict{String,Any}(base => name, kind * "_directory" => top_dir,
+                                 "camel_case_" * kind * "_name" => join(uppercasefirst.(lowercase.(split(name, '_')))),
+                                 "juango_version" => VERSION_STRING, "docs_version" => VERSION_STRING), Dict{String,Any}(string(k) => v for (k, v) in context))
+    a_or_an = kind == "app" ? "an" : "a"
+    plan = Tuple{String,String}[]                       # (template file, new path)
+    walk(d) = for e in sort(readdir(d))
+        p = joinpath(d, e)
+        if isdir(p)
+            (excluded === nothing ? (startswith(e, ".") || e == "__pycache__") : e in excluded) && continue
+            walk(p)
+        else
+            any(x -> endswith(e, x), (".pyo", ".pyc", ".py.class")) && continue
+            rel = replace(relpath(p, tdir), base => name)
+            for (old, new) in ((".jl-tpl", ".jl"), (".py-tpl", ".py"))
+                endswith(rel, old) && (rel = rel[1:end-length(old)] * new; break)
+            end
+            push!(plan, (p, joinpath(top_dir, rel)))
+        end
+    end
+    walk(tdir)
+    for (_, np) in plan
+        ispath(np) && throw(CommandError("$np already exists. Overlaying $a_or_an $kind into an existing directory won't replace conflicting files."))
+    end
+    for (op, np) in plan
+        try
+            mkpath(dirname(np))
+            if any(x -> endswith(np, x), exts) || basename(op) in extra
+                write(np, render(Template(read(op, String); name = op), ctx; autoescape = false))
+            else
+                cp(op, np)
+            end
+        catch e
+            e isa CommandError && rethrow()
+            throw(CommandError(sprint(showerror, e)))
+        end
+    end
+    top_dir
+end
+
+"""
+    startapp(name, target = nothing; dir = pwd(), template = nothing, extensions = ["jl"], files = String[], exclude = nothing) -> path
 
 Create an app skeleton in `dir/name` (or in `target`, a directory made if it doesn't exist): a module
 `Name` (in `Name.jl`) with `const APP`, models, admin, views and URLs, and `templates/name/`,
 `static/name/` and `migrations/`. As Django's, the name must be an identifier whose module (`Name`)
 isn't one that exists already (an app `dates` would hide the standard library's `Dates`), and an
-existing target directory gets the files unless one is there already.
+existing target directory gets the files unless one is there already. `template` (a directory) makes the app
+from your own template instead, as Django's `--template`, with `extensions` (`-e`), `files` (`-n`) and `exclude`
+(`-x`): see `render_template_dir` (its context adds `app_module`).
 """
-function startapp(name::AbstractString, target = nothing; dir = pwd())
+function startapp(name::AbstractString, target = nothing; dir = pwd(), template = nothing, extensions = ["jl"], files = String[], exclude = nothing)
     valid_app_identifier(name) || throw(CommandError("'$name' is not a valid app name. Please make sure the name is a valid identifier."))
     M = app_module_name(name)
     existing_module(M) && throw(CommandError("'$name' conflicts with the name of an existing Julia module ($M) and cannot be used as an app name. Please try another name."))
@@ -1385,6 +1522,13 @@ function startapp(name::AbstractString, target = nothing; dir = pwd())
         catch e
             throw(CommandError(sprint(showerror, e)))
         end
+    end
+    if template !== nothing                           # (--template: the app is the template's files)
+        target === nothing && mkpath(root)
+        render_template_dir("app", name, root, template; extensions = extensions, files = files, exclude = exclude,
+                            context = Dict("app_module" => M))
+        println(cmd_stdout(), "Created app '$name' in $root from the template $template")
+        return root
     end
     files = Dict(
         "$M.jl" => """

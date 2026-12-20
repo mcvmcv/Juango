@@ -237,7 +237,8 @@ end
     # test_invalid_choice_db_option: an alias that isn't in DATABASES fails before anything runs (#303)
     override_settings(DATABASES = Dict("default" => Juango.settings.DATABASE, "other" => Juango.settings.DATABASE)) do
         @test Juango.database_aliases() == ["default", "other"]
-        for (cmd, args) in (("check", ()), ("migrate", ()), ("dumpdata", ()), ("loaddata", ("nothing.json",)))
+        for (cmd, args) in (("check", ()), ("migrate", ()), ("dumpdata", ()), ("loaddata", ("nothing.json",)),
+                            ("flush", ("--noinput",)), ("createsuperuser", ("--noinput", "--username=x")), ("inspectdb", ()))   # (#512)
             @test_throws "Error: argument --database: invalid choice: \"deflaut\" (choose from \"default\", \"other\")" call_command(cmd, args..., "--database", "deflaut")
         end
     end
@@ -245,7 +246,7 @@ end
 
 @testset "Juango's commands refuse options they don't have (#487)" begin
     # (they were ignored: dumpdata --pks dumped every object); argparse's message, as the declared commands give
-    @test_throws "Error: unrecognized arguments: --pks=1,2" call_command("dumpdata", "auth.user", "--pks=1,2")
+    @test_throws "Error: unrecognized arguments: --pkz=1,2" call_command("dumpdata", "auth.user", "--pkz=1,2")
     @test_throws "Error: unrecognized arguments: --frobnicate" call_command("migrate", "--frobnicate")
     @test_throws "Error: unrecognized arguments: --nope --also" call_command("showmigrations", "--nope", "--also")
     @test_throws "Error: unrecognized arguments: --nope" call_command("sqlflush", "--nope")
@@ -260,4 +261,121 @@ end
     end
     # a command's own options
     @test (call_command("showmigrations", "--plan"; stdout = IOBuffer()); true)
+end
+
+# Listurls (Django 6.2's listurls, #512): routes as /a/<int:b>/, views by their qualified names, names with namespaces
+das_view_named(req) = HttpResponse("n")
+das_view_unnamed(req) = HttpResponse("u")
+@testset "django admin_scripts: Listurls (#512)" begin
+    urls = Any[path("nons/named/", das_view_named; name = "named"), path("nons/unnamed/", das_view_unnamed),
+               path("namespaced/", include_urls(Any[path("named/", das_view_named; name = "named"), path("unnamed/", das_view_unnamed)]; namespace = "ns")),
+               re_path("^\\.well-known/openid-configuration/\$", das_view_unnamed), path("articles/<int:year>/", das_view_named)]
+    override_settings(ROOT_URLCONF = urls) do
+        run(args...) = (b = IOBuffer(); call_command("listurls", args...; stdout = b); String(take!(b)))
+        out = run()                                                                          # test_default, test_tabular
+        for s in ("/namespaced/named/", "Main.das_view_named", "ns:named", "/namespaced/unnamed/", "/nons/named/", "/nons/unnamed/",
+                  "Main.das_view_unnamed", "/articles/<int:year>/")
+            @test occursin(s, out)
+        end
+        @test run("-f", "tabular") == out
+        lines = split(rstrip(out, '\n'), "\n")
+        @test issorted(lines) && startswith(first(lines), "/.well-known/openid-configuration/")   # test_urls_with_metachars (sorted by route)
+        @test occursin("/.well-known/openid-configuration/", run("--prefix", "/.well-known"))
+        st = run("-f", "stacked")                                                               # test_stacked
+        @test occursin("Route: /namespaced/named/\nView: Main.das_view_named\nName: ns:named\n" * "-"^20, st)
+        @test occursin("Route: /nons/unnamed/\nView: Main.das_view_unnamed\n" * "-"^20, st)   # (no Name line without a name)
+        js = JSON.parse(run("-f", "json"))                                                     # test_json
+        @test Dict("route" => "/namespaced/named/", "view" => "Main.das_view_named", "name" => "ns:named") in js
+        @test occursin("\"route\": \"/namespaced/named/\"", run("-f", "json"))
+        uns = JSON.parse(run("-f", "json", "--unsorted"))                                      # test_unsorted
+        @test [u["route"] for u in uns] == ["/nons/named/", "/nons/unnamed/", "/namespaced/named/", "/namespaced/unnamed/",
+                                           "/.well-known/openid-configuration/", "/articles/<int:year>/"]
+        p = run("-p", "/namespaced")                                                            # test_prefixes
+        @test occursin("/namespaced/named/", p) && occursin("ns:named", p) && !occursin("/nons/named", p)
+        @test run("-p", "/nons", "/articles") |> s -> occursin("/nons/named/", s) && occursin("/articles/", s) && !occursin("namespaced", s)
+        # test_tabular_with_color_enabled / _suppressed
+        col = (b = IOBuffer(); call_command("listurls"; stdout = b, force_color = true); String(take!(b)))
+        @test occursin("\e[", col) && occursin("das_view_named", col)
+        @test !occursin("\e[", run("--no-color"))
+        @test_throws "Error: argument --format/-f: invalid choice" run("-f", "yaml")
+    end
+    override_settings(ROOT_URLCONF = Any[]) do                                                  # test_no_urls
+        @test_throws "There are no URL patterns that match given prefixes" call_command("listurls")
+    end
+    @test Juango.simplify_route("^(?P<sport_slug>\\w+)/athletes/(?P<athlete_slug>\\w+)/\$") == "/<sport_slug>/athletes/<athlete_slug>/"
+end
+
+@testset "django admin_scripts: StartApp/StartProject --template, -e, -n, -x (#512)" begin
+    tmp = mktempdir()
+    tpl = joinpath(tmp, "app_template")
+    mkpath(joinpath(tpl, "app_name_dir")); mkpath(joinpath(tpl, ".hidden")); mkpath(joinpath(tpl, "excluded")); mkpath(joinpath(tpl, "__pycache__"))
+    write(joinpath(tpl, "app_name.jl-tpl"), "module {{ camel_case_app_name }} # {{ app_name }} in {{ app_directory }}\nend\n")
+    write(joinpath(tpl, "README.txt"), "{{ app_name }} readme")
+    write(joinpath(tpl, "Procfile"), "web: {{ app_name }}")
+    write(joinpath(tpl, "app_name_dir", "views.jl"), "# {{ app_name }} <b>")
+    write(joinpath(tpl, ".hidden", "render.jl"), "x"); write(joinpath(tpl, "excluded", "a.jl"), "x"); write(joinpath(tpl, "__pycache__", "c.jl"), "x")
+    q(f) = redirect_stdout(f, devnull)
+    # test_custom_project_template / test_template_dir_with_trailing_slash (Django's startapp --template)
+    q(() -> call_command("startapp", "my_blog", "--dir", tmp, "--template", tpl; stdout = IOBuffer()))
+    root = joinpath(tmp, "my_blog")
+    @test read(joinpath(root, "my_blog.jl"), String) == "module MyBlog # my_blog in $root\nend\n"
+    @test read(joinpath(root, "my_blog_dir", "views.jl"), String) == "# my_blog <b>"            # (autoescape off)
+    @test read(joinpath(root, "README.txt"), String) == "{{ app_name }} readme"                 # (not a .jl: copied as it is)
+    @test !ispath(joinpath(root, ".hidden")) && !ispath(joinpath(root, "__pycache__")) && isdir(joinpath(root, "excluded"))
+    # test_file_without_extension, test_custom_project_template_context_variables: -e and -n
+    q(() -> call_command("startapp", "other", "--dir", tmp, "--template", tpl, "-e", "txt,jl", "-n", "Procfile"; stdout = IOBuffer()))
+    @test read(joinpath(tmp, "other", "README.txt"), String) == "other readme"
+    @test read(joinpath(tmp, "other", "Procfile"), String) == "web: other"
+    # test_exclude_directory (and with -x, hidden directories are kept unless named, as Django's)
+    q(() -> call_command("startapp", "third", "--dir", tmp, "--template", tpl, "-x", "excluded"; stdout = IOBuffer()))
+    @test !ispath(joinpath(tmp, "third", "excluded")) && isdir(joinpath(tmp, "third", ".hidden")) && !ispath(joinpath(tmp, "third", "__pycache__"))
+    # an existing file isn't replaced
+    mkpath(joinpath(tmp, "fourth")); write(joinpath(tmp, "fourth", "README.txt"), "mine")
+    @test_throws "already exists. Overlaying an app into an existing directory won't replace conflicting files." Juango.startapp("fourth", "fourth"; dir = tmp, template = tpl)
+    @test_throws "couldn't handle app template" Juango.startapp("fifth"; dir = tmp, template = joinpath(tmp, "nope"))
+    # startproject from a template
+    ptpl = joinpath(tmp, "project_template"); mkpath(ptpl)
+    write(joinpath(ptpl, "manage.jl"), "# {{ project_name }} {{ project_directory }}")
+    q(() -> Juango.startproject("mysite"; dir = tmp, template = ptpl))
+    @test read(joinpath(tmp, "mysite", "manage.jl"), String) == "# mysite $(joinpath(tmp, "mysite"))"
+end
+
+@testset "django admin_scripts: runserver --nostatic, --insecure, --nothreading (#512)" begin
+    sdir = mktempdir(); write(joinpath(sdir, "das512.css"), "body{}")
+    old = Juango.RUNSERVER_STATIC[]
+    try
+        override_settings(STATIC_DIRS = [sdir], DEBUG = true) do
+            @test get(Client(), "/static/das512.css").status == 200
+            Juango.RUNSERVER_STATIC[] = :never                                                  # --nostatic
+            @test get(Client(), "/static/das512.css").status == 404
+        end
+        override_settings(STATIC_DIRS = [sdir], DEBUG = false, ALLOWED_HOSTS = ["testserver"]) do
+            Juango.RUNSERVER_STATIC[] = :debug
+            @test get(Client(), "/static/das512.css").status == 404
+            Juango.RUNSERVER_STATIC[] = :always                                                 # --insecure
+            @test get(Client(), "/static/das512.css").status == 200
+        end
+    finally
+        Juango.RUNSERVER_STATIC[] = old
+    end
+    s = Juango.runserver("127.0.0.1", 0; block = false, quiet = true, reload = false, threading = false, static = :never)
+    try
+        @test Juango.RUNSERVER_THREADING[] == false && Juango.RUNSERVER_STATIC[] === :never
+    finally
+        close(s)
+        Juango.RUNSERVER_THREADING[] = true; Juango.RUNSERVER_STATIC[] = :debug
+    end
+    @test_throws ArgumentError Juango.runserver("127.0.0.1", 0; block = false, quiet = true, reload = false, static = :sometimes)
+    @test_throws "unrecognized arguments: --nope" call_command("runserver", "--nope")
+    # testserver (on SQLite in memory the test database is the one the tests use: nothing is swapped)
+    if !(IS_POSTGRES || IS_MYSQL)
+        s, h = redirect_stdout(() -> Juango.testserver(; addrport = "127.0.0.1:0", block = false, verbosity = 0), devnull)
+        try
+            @test s isa Juango.HTTP.Server
+        finally
+            close(s); Juango.teardown_test_database(h)
+        end
+        @test_throws "No fixture named 'no_such_fixture' found." redirect_stdout(() -> Juango.testserver("no_such_fixture"; addrport = "127.0.0.1:0", block = false, verbosity = 0), devnull)
+    end
+    @test_throws "unrecognized arguments: --nope" call_command("testserver", "--nope")
 end
