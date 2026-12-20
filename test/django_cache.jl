@@ -311,6 +311,172 @@ end
         configure!(CACHES = old)
     end
     # not translated: memcached and Redis (they need servers), the pickling tests (Juango's JSON
-    # serializer has its own tests in services.jl), cache key warnings, the cache middleware's Vary
-    # and i18n key handling and the cache utilities (get_cache_key, learn_cache_key), CacheClosingTests
+    # serializer has its own tests in services.jl), cache key warnings, CacheClosingTests
 end
+
+# (#474) the page cache keys on the response's Vary headers, the language and the time zone, as Django's
+dcu_req(path = "/cache/test/"; method = "GET", headers = Dict{String,String}()) =
+    Request(method, path; headers = merge(Dict("host" => "www.example.com"), headers))
+dcu_vary(v) = (r = HttpResponse(); setheader!(r, "Vary", v); r)
+const DCU_URL = "18a03f9c9649f7d684af5db3524f5c99"      # md5("http://www.example.com/cache/test/")
+
+@testset "django cache: CacheUtils (get_cache_key, learn_cache_key)" begin
+    override_settings(CACHE_MIDDLEWARE_KEY_PREFIX = "settingsprefix", CACHE_MIDDLEWARE_SECONDS = 1, USE_I18N = false,
+                      CACHES = Dict("default" => Dict(:backend => :locmem, :location => "dcu-utils")), ALLOWED_HOSTS = [".example.com"]) do
+        r = dcu_req()                                                                       # test_get_cache_key
+        @test Juango.get_cache_key(r) === nothing
+        Juango.learn_cache_key(r, HttpResponse())
+        @test Juango.get_cache_key(r) == "views.decorators.cache.cache_page.settingsprefix.GET.$DCU_URL.d41d8cd98f00b204e9800998ecf8427e"
+        Juango.learn_cache_key(r, HttpResponse(); key_prefix = "localprefix")
+        @test Juango.get_cache_key(r; key_prefix = "localprefix") ==
+              "views.decorators.cache.cache_page.localprefix.GET.$DCU_URL.d41d8cd98f00b204e9800998ecf8427e"
+        rq = dcu_req("/cache/test/?test=1")                                                 # test_get_cache_key_with_query
+        @test Juango.get_cache_key(rq) === nothing
+        Juango.learn_cache_key(rq, HttpResponse())
+        @test Juango.get_cache_key(rq) ==
+              "views.decorators.cache.cache_page.settingsprefix.GET.beaf87a9a99ee81c673ea2d67ccbec2a.d41d8cd98f00b204e9800998ecf8427e"
+        r1 = dcu_req(; headers = Dict("host" => "sub-1.example.com"))                       # test_cache_key_varies_by_url
+        r2 = dcu_req(; headers = Dict("host" => "sub-2.example.com"))
+        Juango.learn_cache_key(r1, HttpResponse()); Juango.learn_cache_key(r2, HttpResponse())
+        @test Juango.get_cache_key(r1) != Juango.get_cache_key(r2)
+        rh = dcu_req(; method = "HEAD")                                                     # test_learn_cache_key
+        Juango.learn_cache_key(rh, dcu_vary("Pony"))
+        @test Juango.get_cache_key(rh) == "views.decorators.cache.cache_page.settingsprefix.GET.$DCU_URL.4792b9bac48c3f0441b0d9b0d7af8f2c"
+        ra = dcu_req(; headers = Dict("cookie" => "a=1", "x-pony" => "gold"))               # test_learn_cache_key_strips_whitespace
+        rb = dcu_req(; headers = Dict("cookie" => "a=2", "x-pony" => "gold"))
+        Juango.learn_cache_key(ra, dcu_vary(" Cookie "))
+        ka, kb = Juango.get_cache_key(ra), Juango.get_cache_key(rb)
+        @test ka !== nothing && kb !== nothing && ka != kb
+        rn, re = dcu_req(; method = "HEAD"), dcu_req(; method = "HEAD", headers = Dict("Pony" => ""))   # test_cache_key_blank_header
+        @test Juango.learn_cache_key(rn, dcu_vary("Pony")) != Juango.learn_cache_key(re, dcu_vary("Pony"))
+        @test Juango.get_cache_key(rn) != Juango.get_cache_key(re)
+        for (ha, hb) in ((Dict("X-Region" => "EU", "X-Tenant" => ""), Dict("X-Region" => "", "X-Tenant" => "EU")),   # test_learn_cache_key_no_header_collision
+                         (Dict("X-Region" => "EU"), Dict("X-Tenant" => "EU")), (Dict("X-Region" => ""), Dict{String,String}()),
+                         (Dict{String,String}(), Dict("X-Region" => "")))
+            qa, qb = dcu_req(; headers = ha), dcu_req(; headers = hb)
+            Juango.learn_cache_key(qa, dcu_vary("X-Region, X-Tenant"))
+            ka, kb = Juango.get_cache_key(qa), Juango.get_cache_key(qb)
+            @test ka !== nothing && kb !== nothing && ka != kb
+        end
+    end
+end
+
+@testset "django cache: CacheHEADTest" begin
+    override_settings(CACHES = Dict("default" => Dict(:backend => :locmem, :location => "dcu-head")), ALLOWED_HOSTS = [".example.com"]) do
+        set_cache(r, msg) = Juango.UpdateCacheMiddleware(_ -> HttpResponse(msg))(r)
+        fetch(r) = Juango.FetchFromCacheMiddleware(_ -> nothing)(r)
+        r = dcu_req("/head/"; method = "HEAD"); r.meta[:cache_update_cache] = true          # test_head_caches_correctly
+        set_cache(r, "test content")
+        h = fetch(dcu_req("/head/"; method = "HEAD"))
+        @test h !== nothing && text(h) == "test content"
+        r = dcu_req("/head-get/"); r.meta[:cache_update_cache] = true                       # test_head_with_cached_get
+        set_cache(r, "test content")
+        h = fetch(dcu_req("/head-get/"; method = "HEAD"))
+        @test h !== nothing && text(h) == "test content"
+    end
+end
+
+@testset "django cache: CacheI18nTest" begin
+    override_settings(CACHE_MIDDLEWARE_KEY_PREFIX = "settingsprefix", LANGUAGES = [("en", "English"), ("es", "Spanish")],
+                      CACHES = Dict("default" => Dict(:backend => :locmem, :location => "dcu-i18n")), ALLOWED_HOSTS = [".example.com"]) do
+        override_settings(USE_I18N = true, USE_TZ = false) do
+            r = dcu_req()                                                                   # test_cache_key_i18n_translation
+            k = Juango.learn_cache_key(r, HttpResponse())
+            @test endswith(k, "." * get_language()) && Juango.get_cache_key(r) == k
+            enc = Dict("accept-encoding" => "gzip;q=1.0, identity; q=0.5, *;q=0")           # test_cache_key_i18n_translation_accept_language
+            key = Juango.learn_cache_key(dcu_req(; headers = enc), dcu_vary("cookie, accept-encoding"))
+            @test endswith(key, "." * get_language())
+            for (al, vary) in (("en-us", "cookie, accept-language, accept-encoding"), ("en-US", "cookie, accept-encoding, accept-language"),
+                               ("en-US,en;q=0.8", "accept-encoding, accept-language, cookie"),
+                               ("ko-kr,ko;q=0.8,en-us;q=0.5,en;q=0.3 ", "accept-encoding, cookie, accept-language"),
+                               ("ko, en", "cookie, accept-encoding, accept-language"))
+                rq = dcu_req(; headers = merge(enc, Dict("accept-language" => al)))
+                @test Juango.learn_cache_key(rq, dcu_vary(vary)) == key && Juango.get_cache_key(rq) == key
+            end
+        end
+        override_settings(USE_I18N = false, USE_TZ = true) do                               # test_cache_key_i18n_timezone
+            r = dcu_req()
+            k = Juango.learn_cache_key(r, HttpResponse())
+            @test endswith(k, "." * string(Juango.TimeZones.name(Juango.get_current_timezone()))) && Juango.get_cache_key(r) == k
+        end
+        override_settings(USE_I18N = false, USE_TZ = false) do                              # test_cache_key_no_i18n
+            k = Juango.learn_cache_key(dcu_req(), HttpResponse())
+            @test endswith(k, ".d41d8cd98f00b204e9800998ecf8427e")
+        end
+        override_settings(CACHE_MIDDLEWARE_KEY_PREFIX = "test", CACHE_MIDDLEWARE_SECONDS = 60, USE_I18N = true) do   # test_middleware
+            fetch(r) = Juango.FetchFromCacheMiddleware(_ -> nothing)(r)
+            set_cache(r, lang, msg) = (activate!(lang); Juango.UpdateCacheMiddleware(_ -> HttpResponse(msg))(r))
+            try
+                r = dcu_req("/cache/test/?foo=bar&other=true"); r.meta[:cache_update_cache] = true
+                @test fetch(r) === nothing
+                Juango.UpdateCacheMiddleware(_ -> HttpResponse("Check for cache with QUERY_STRING"))(r)
+                @test text(fetch(r)) == "Check for cache with QUERY_STRING"
+                @test fetch(dcu_req("/cache/test/?foo=bar&somethingelse=true")) === nothing
+                r = dcu_req(); r.meta[:cache_update_cache] = true
+                set_cache(r, "en", "Hello world!")
+                @test text(fetch(r)) == "Hello world!"
+                r = dcu_req(); r.meta[:cache_update_cache] = true
+                set_cache(r, "es", "Hola mundo!")
+                activate!("en"); @test text(fetch(r)) == "Hello world!"
+                activate!("es"); @test text(fetch(r)) == "Hola mundo!"
+            finally
+                deactivate!()
+            end
+        end
+    end
+end
+
+@testset "django cache: CacheMiddlewareTest (keys, settings, Vary)" begin
+    override_settings(CACHE_MIDDLEWARE_KEY_PREFIX = "middlewareprefix", CACHE_MIDDLEWARE_ALIAS = "other", CACHE_MIDDLEWARE_SECONDS = 30,
+                      CACHES = Dict("default" => Dict(:backend => :locmem, :location => "dcu-mw-default"),
+                                    "other" => Dict(:backend => :locmem, :location => "dcu-mw-other", :timeout => 1)),
+                      ALLOWED_HOSTS = [".example.com"], HTMX_OOB_MESSAGES = false) do
+        n = Ref(0)
+        hello = req -> (n[] += 1; HttpResponse("Hello World $(n[])"))
+        mw = CacheMiddleware(hello)                                                         # test_middleware, test_constructor
+        @test text(mw(dcu_req("/view/"))) == "Hello World 1" && text(mw(dcu_req("/view/"))) == "Hello World 1"
+        # (in the CACHE_MIDDLEWARE_ALIAS cache, with CACHE_MIDDLEWARE_KEY_PREFIX)
+        k = Juango.get_cache_key(dcu_req("/view/"))
+        @test k !== nothing && occursin(".middlewareprefix.", k) && Juango.cache_get(k; cache_name = "other") !== nothing
+        @test Juango.cache_get(k) === nothing
+        r = mw(dcu_req("/expires/"))
+        @test getheader(r, "Cache-Control") == "max-age=30" && getheader(r, "Expires") !== nothing   # (patch_response_headers)
+        # test_cache_page_timeout / test_cache_control_max_age: a response's max-age is how long the middleware keeps it
+        maxage0 = CacheMiddleware(req -> (n[] += 1; r = HttpResponse("m$(n[])"); setheader!(r, "Cache-Control", "max-age=0"); r))
+        @test text(maxage0(dcu_req("/m0/"))) != text(maxage0(dcu_req("/m0/")))
+        # test_cache_control_not_cached, test_vary_asterisk_not_cached
+        for (h, v) in (("Cache-Control", "no-cache"), ("Cache-Control", "no-store"), ("Cache-Control", "private=\"Set-Cookie\""), ("Vary", "*"))
+            v_ = CacheMiddleware(req -> (n[] += 1; r = HttpResponse("x$(n[])"); setheader!(r, h, v); r))
+            @test text(v_(dcu_req("/nc/"))) != text(v_(dcu_req("/nc/")))
+        end
+        # the issue: a header the response varies on is part of the key
+        vary = CacheMiddleware(req -> (n[] += 1; r = HttpResponse("$(something(header(req, "x-region"), "-")) $(n[])"); setheader!(r, "Vary", "X-Region"); r))
+        eu = text(vary(dcu_req("/v/"; headers = Dict("x-region" => "EU"))))
+        us = text(vary(dcu_req("/v/"; headers = Dict("x-region" => "US"))))
+        @test startswith(eu, "EU") && startswith(us, "US")
+        @test text(vary(dcu_req("/v/"; headers = Dict("x-region" => "EU")))) == eu       # (each from the cache)
+        @test text(vary(dcu_req("/v/"; headers = Dict("x-region" => "US")))) == us
+        # LocaleMiddleware's Accept-Language (and language cookie): another visitor's language isn't served
+        lang_view = req -> (n[] += 1; HttpResponse("$(get_language()) $(n[])"))
+        for app in (CacheMiddleware(LocaleMiddleware(lang_view)),                          # (the site-wide cache in front)
+                    Juango.UpdateCacheMiddleware(LocaleMiddleware(Juango.FetchFromCacheMiddleware(lang_view))),   # (Django's pair)
+                    LocaleMiddleware(cache_page(lang_view; timeout = 30)))                  # (cache_page)
+            override_settings(MIDDLEWARE = Any[LocaleMiddleware], LANGUAGES = [("en", "English"), ("es", "Spanish")]) do
+                path = "/lang$(n[])/"
+                es = text(app(dcu_req(path; headers = Dict("accept-language" => "es"))))
+                en = text(app(dcu_req(path; headers = Dict("accept-language" => "en"))))
+                @test startswith(es, "es ") && startswith(en, "en ")
+                @test text(app(dcu_req(path; headers = Dict("accept-language" => "es")))) == es
+                @test text(app(dcu_req(path; headers = Dict("cookie" => "juango_language=es")))) |> startswith("es ")
+                @test text(app(dcu_req(path))) == en
+            end
+        end
+        # an htmx partial isn't served as the page (cache_page stores the response before HtmxMiddleware adds Vary)
+        hx_view = Juango.HtmxMiddleware(cache_page(req -> (n[] += 1; HttpResponse((req.htmx.request ? "partial " : "page ") * string(n[]))); timeout = 30))
+        page = text(hx_view(dcu_req("/hx/")))
+        part = text(hx_view(dcu_req("/hx/"; headers = Dict("HX-Request" => "true"))))
+        @test startswith(page, "page ") && startswith(part, "partial ")
+        @test text(hx_view(dcu_req("/hx/"))) == page && text(hx_view(dcu_req("/hx/"; headers = Dict("HX-Request" => "true")))) == part
+    end
+end
+

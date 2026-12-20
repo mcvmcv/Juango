@@ -63,6 +63,8 @@ function default_settings()
         :PASSWORD_MIN_LENGTH => 8,
         :CACHES => Dict("default" => Dict(:backend => :locmem)),
         :CACHE_MIDDLEWARE_SECONDS => 600,
+        :CACHE_MIDDLEWARE_KEY_PREFIX => "",
+        :CACHE_MIDDLEWARE_ALIAS => "default",
         :TEMPLATE_CACHE_CHECK_MTIME => nothing,        # read templates again when they change (nothing: only with DEBUG)
         :HTMX_OOB_MESSAGES => true,                    # after htmx requests, send queued messages as an out-of-band swap
         :ACCESS_LOG => true,                           # runserver prints a line to stderr for each request

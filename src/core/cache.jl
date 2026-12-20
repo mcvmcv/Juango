@@ -678,54 +678,151 @@ end
 decr_version(key, delta::Integer = 1; kw...) = incr_version(key, -delta; kw...)
 
 # --- whole responses ---------------------------------------------------------------------------------------
+#
+# As Django's (#474): a page is stored under a key made of the URL, the values of the request headers its
+# response's Vary names, and the language and time zone. learn_cache_key records, per URL, which headers those
+# are; get_cache_key builds a request's key from that record before the view runs (none until a response
+# taught it).
 
-cacheable(req, resp) = req.method in ("GET", "HEAD") && resp.status == 200 && isempty(resp.cookies) && !is_streaming(resp) &&
-    !occursin(r"cookie"i, something(getheader(resp, "Vary"), "")) && !occursin(r"no-store|private"i, something(getheader(resp, "Cache-Control"), ""))
-page_key(req, prefix) = "views.cache_page:" * prefix * ":" * get_host(req) * full_path(req)
-# (#345) a request with a session cookie or credentials may get a page of its own: it neither gets a cached page (the key
-# is the URL only) nor leaves one for everyone else
+# (#345) a request with a session cookie or credentials may get a page of its own: it neither gets a cached page
+# nor leaves one for everyone else
 personal_request(req) = haskey(req.COOKIES, string(settings.SESSION_COOKIE_NAME)) || header(req, "authorization") !== nothing
 
-"""
-    cache_page(view; timeout=nothing, key_prefix="", cache_name="default")
+"The language and time zone a request's page cache key ends with (Django's `_i18n_cache_key_suffix`)."
+function i18n_cache_key_suffix(req, key::AbstractString)
+    meta = getfield(req, :meta)
+    settings.USE_I18N && (key *= "." * string(something(get(meta, :cache_language, nothing), get(meta, :LANGUAGE_CODE, nothing), get_language())))
+    settings.USE_TZ && (key *= "." * string(TimeZones.name(get_current_timezone())))
+    key
+end
+# a header list entry (Django's META name, HTTP_ACCEPT_ENCODING) as a request header
+vary_header_value(req, h::AbstractString) = header(req, replace(h[6:end], '_' => '-'))
+function generate_page_cache_key(req, method, headerlist, key_prefix)
+    io = IOBuffer()
+    for h in headerlist
+        v = vary_header_value(req, h)
+        # (an absent header isn't an empty one, RFC 9111 4.1: a marker no netstring can be)
+        v === nothing ? write(io, "-,") : write(io, string(ncodeunits(v)), ":", v, ",")
+    end
+    url = md5_hex(Vector{UInt8}(codeunits(build_absolute_uri(req))))
+    i18n_cache_key_suffix(req, "views.decorators.cache.cache_page.$key_prefix.$method.$url.$(md5_hex(take!(io)))")
+end
+generate_page_cache_header_key(req, key_prefix) =
+    i18n_cache_key_suffix(req, "views.decorators.cache.cache_header.$key_prefix.$(md5_hex(Vector{UInt8}(codeunits(build_absolute_uri(req)))))")
 
-Cache a view's GET/HEAD 200 responses by URL. Responses that set cookies or vary on
-the cookie (session-dependent pages) aren't cached.
+"""
+    get_cache_key(req; key_prefix = CACHE_MIDDLEWARE_KEY_PREFIX, method = "GET", cache_name = CACHE_MIDDLEWARE_ALIAS)
+
+The page cache key of a request (Django's): its URL, the headers its URL's responses vary on, its language and
+time zone. `nothing` until `learn_cache_key` has recorded the headers for the URL.
+"""
+function get_cache_key(req::Request; key_prefix = nothing, method = "GET", cache_name = nothing)
+    prefix = string(something(key_prefix, settings.CACHE_MIDDLEWARE_KEY_PREFIX))
+    headerlist = cache_get(generate_page_cache_header_key(req, prefix); cache_name = something(cache_name, settings.CACHE_MIDDLEWARE_ALIAS))
+    headerlist === nothing ? nothing : generate_page_cache_key(req, method, headerlist, prefix)
+end
+
+"""
+    learn_cache_key(req, resp; cache_timeout = CACHE_MIDDLEWARE_SECONDS, key_prefix, cache_name) -> key
+
+Record which request headers the response varies on (its `Vary`), for its URL, and give the request's page cache
+key (Django's). With `USE_I18N` the key has the language, so `Accept-Language` isn't one of them.
+"""
+function learn_cache_key(req::Request, resp; cache_timeout = nothing, key_prefix = nothing, cache_name = nothing)
+    prefix = string(something(key_prefix, settings.CACHE_MIDDLEWARE_KEY_PREFIX))
+    headerlist = String[]
+    for h in split(something(getheader(resp, "Vary"), ""), ',')
+        h = uppercase(replace(strip(h), '-' => '_'))
+        isempty(h) || (h == "ACCEPT_LANGUAGE" && settings.USE_I18N) || push!(headerlist, "HTTP_" * h)
+    end
+    sort!(headerlist)
+    cache_set(generate_page_cache_header_key(req, prefix), headerlist;
+              timeout = something(cache_timeout, settings.CACHE_MIDDLEWARE_SECONDS), cache_name = something(cache_name, settings.CACHE_MIDDLEWARE_ALIAS))
+    generate_page_cache_key(req, req.method, headerlist, prefix)
+end
+
+# a response that may be stored for everyone (not one that sets cookies or varies on them, #345; nor a private,
+# no-cache or no-store one, nor Vary: *, as Django's)
+cacheable(req, resp) = req.method in ("GET", "HEAD") && resp.status == 200 && isempty(resp.cookies) && !is_streaming(resp) &&
+    !has_vary_header(resp, "Cookie") && !has_vary_header(resp, "*") &&
+    !occursin(r"(^|[\s,])(no-store|no-cache|private)\b"i, something(getheader(resp, "Cache-Control"), ""))
+
+# the page for a request from the cache, or nothing; marks the request for update_page_cache! on a miss
+function fetch_page_cache(req, key_prefix, cache_name)
+    meta = getfield(req, :meta)
+    if !(req.method in ("GET", "HEAD")) || personal_request(req)
+        meta[:cache_update_cache] = false
+        return nothing
+    end
+    # (a site-wide cache in front of LocaleMiddleware keys on the language that middleware will choose: the one
+    # the page will be in)
+    settings.USE_I18N && !haskey(meta, :LANGUAGE_CODE) && any(m -> m === LocaleMiddleware, settings.MIDDLEWARE) &&
+        (meta[:cache_language] = language_from_request(req))
+    k = get_cache_key(req; key_prefix, method = "GET", cache_name)
+    hit = k === nothing ? nothing : cache_get(k; cache_name)
+    if hit === nothing && k !== nothing && req.method == "HEAD"
+        hit = cache_get(get_cache_key(req; key_prefix, method = "HEAD", cache_name); cache_name)
+    end
+    meta[:cache_update_cache] = hit === nothing
+    hit
+end
+
+# store a response fetch_page_cache missed, if it may be; `page_timeout` (cache_page's) wins over the response's
+# max-age, which wins over `cache_timeout`
+function update_page_cache!(req, resp, key_prefix, cache_name, cache_timeout, page_timeout = nothing)
+    get(getfield(req, :meta), :cache_update_cache, false) === true || return resp
+    cacheable(req, resp) || return resp
+    t = page_timeout
+    if t === nothing
+        t = get_max_age(resp)
+        t === nothing ? (t = cache_timeout) : t == 0 && return resp
+    end
+    patch_response_headers!(resp; cache_timeout = t)
+    t > 0 && cache_set(learn_cache_key(req, resp; cache_timeout = t, key_prefix, cache_name), resp; timeout = t, cache_name)
+    resp
+end
+# (a view reading request.htmx: HtmxMiddleware adds Vary: HX-Request after cache_page has stored the response)
+pending_vary!(req, resp) = (get(getfield(req, :meta), :htmx_vary, false) === true && patch_vary!(resp, "HX-Request"); resp)
+
+"""
+    cache_page(view; timeout = nothing, key_prefix = "", cache_name = "default")
+
+Cache a view's GET/HEAD 200 responses (Django's `cache_page`): by URL, the request headers the response varies on
+(`Vary`), the language and the time zone. Responses that set cookies or vary on the cookie (session-dependent pages)
+aren't cached, nor are requests with a session cookie or credentials. `timeout` (else the response's max-age, else
+the cache's timeout) sets how long; the response gets `Expires` and `Cache-Control: max-age`.
 """
 function cache_page(view; timeout = nothing, key_prefix = "", cache_name = "default")
     w = function (req; kw...)
-        (req.method in ("GET", "HEAD") && !personal_request(req)) || return to_response(view(req; kw...))
-        k = page_key(req, key_prefix)
-        hit = cache_get(k; cache_name = cache_name)
+        hit = fetch_page_cache(req, key_prefix, cache_name)
         hit === nothing || return hit
-        resp = to_response(view(req; kw...))
-        if cacheable(req, resp)
-            t = something(timeout, cache(cache_name).conf.timeout, 300)
-            hasheader(resp, "Cache-Control") || setheader!(resp, "Cache-Control", "max-age=$(round(Int, t))")
-            cache_set(k, resp; timeout = t, cache_name = cache_name)
-        end
-        resp
+        resp = pending_vary!(req, to_response(view(req; kw...)))
+        update_page_cache!(req, resp, key_prefix, cache_name, something(cache(cache_name).conf.timeout, 300), timeout)
     end
     propagate_flags!(w, view)
 end
 
 """
-Per-site cache middleware: caches every cacheable GET response for
-`CACHE_MIDDLEWARE_SECONDS`. Add it near the start of `MIDDLEWARE`.
+Per-site cache middleware: caches every cacheable GET response for `CACHE_MIDDLEWARE_SECONDS` (or its max-age), in
+the `CACHE_MIDDLEWARE_ALIAS` cache with `CACHE_MIDDLEWARE_KEY_PREFIX`, keyed as `cache_page`'s. Add it near the start
+of `MIDDLEWARE`, or use Django's pair: `UpdateCacheMiddleware` first and `FetchFromCacheMiddleware` last.
 """
 function CacheMiddleware(get_response)
     function (req::Request)
-        (req.method in ("GET", "HEAD") && !personal_request(req)) || return get_response(req)
-        k = page_key(req, "site")
-        hit = cache_get(k)
+        prefix, alias = string(settings.CACHE_MIDDLEWARE_KEY_PREFIX), string(settings.CACHE_MIDDLEWARE_ALIAS)
+        hit = fetch_page_cache(req, prefix, alias)
         hit === nothing || return hit
-        resp = get_response(req)
-        if cacheable(req, resp)
-            t = settings.CACHE_MIDDLEWARE_SECONDS
-            hasheader(resp, "Cache-Control") || setheader!(resp, "Cache-Control", "max-age=$t")
-            cache_set(k, resp; timeout = t)
-        end
-        resp
+        update_page_cache!(req, get_response(req), prefix, alias, settings.CACHE_MIDDLEWARE_SECONDS)
+    end
+end
+"The first of Django's two cache middlewares: stores the responses `FetchFromCacheMiddleware` didn't find. Put it first in `MIDDLEWARE`."
+UpdateCacheMiddleware(get_response) = (req::Request) -> update_page_cache!(req, get_response(req), string(settings.CACHE_MIDDLEWARE_KEY_PREFIX),
+                                                                         string(settings.CACHE_MIDDLEWARE_ALIAS), settings.CACHE_MIDDLEWARE_SECONDS)
+"The second of Django's two cache middlewares: answers from the page cache. Put it last in `MIDDLEWARE`."
+function FetchFromCacheMiddleware(get_response)
+    function (req::Request)
+        hit = fetch_page_cache(req, string(settings.CACHE_MIDDLEWARE_KEY_PREFIX), string(settings.CACHE_MIDDLEWARE_ALIAS))
+        hit === nothing ? get_response(req) : hit
     end
 end
 

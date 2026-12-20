@@ -145,7 +145,7 @@ export gettext, ngettext, pgettext, npgettext, gettext_lazy, ngettext_lazy, pget
        deactivate_timezone!, get_current_timezone, TimezoneMiddleware
 # caching, HTTP caching and security headers
 export cache_get, cache_set, cache_add, cache_delete, cache_has, cache_clear, get_or_set, cache_get_many, cache_touch, cache_delete_many,
-       cache_set_many, cache_page, CacheMiddleware, never_cache, cache_control, vary_on_headers,
+       cache_set_many, cache_page, CacheMiddleware, UpdateCacheMiddleware, FetchFromCacheMiddleware, never_cache, cache_control, vary_on_headers,
        vary_on_cookie, condition, etag, last_modified, ConditionalGetMiddleware, GZipMiddleware,
        ContentSecurityPolicyMiddleware, CSP, csp_nonce
 # mail
@@ -169,6 +169,8 @@ public clean, live_snapshot, header, text, render_response!, process_template_re
        MemoryFileUploadHandler, TemporaryFileUploadHandler, upload_file, sse_comment, WebSocketView, is_streaming, build_absolute_uri, handle_request
 # templates
 public render_form, TemplateFormRenderer, JuangoTemplates, MustacheTemplates, LocMemTemplates, engine_template, from_string, EngineTemplate, engine_libraries, engine_builtins, construct_relative_path, template_skip_key
+# the page cache
+public get_cache_key, learn_cache_key
 # models, files, querysets
 public register_meta_options!, uuid4, FieldFile, FileSystemStorage, InMemoryStorage, storages, default_storage, save_file, delete_file, image_size, listdir, get_available_name, get_modified_time, get_created_time, filepath_to_uri,
        register_lookup, register_transform, deferred_fields, PoolTimeout, pool_status,
