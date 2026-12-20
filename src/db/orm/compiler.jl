@@ -773,8 +773,13 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
     # an object of another model, or text for a numeric key, is refused, as Django: it would compare
     # unrelated values (or none) without an error
     keymodel = f !== nothing && f.kind === :fk ? related_model(f) : f === nothing && fname == "id" ? T : nothing
-    conv(v) = v isa Model ? saved_key(f !== nothing && f.kind === :fk ? target_value(f, check_model_type(keymodel, v)) :
-                                      check_model_type(keymodel, v).id, v) :
+    # (a value of a custom key field, an object of a type of its own: through that field's get_prep_value, #494)
+    custom_key(v) = f !== nothing && f.kind === :fk && fk_to_field(f) !== nothing && !(v isa Union{Nothing,AbstractString,Number}) &&
+                    (tf = getfield_meta(related_model(f), fk_to_field(f)); field_hook(tf, :get_prep_value) !== nothing ||
+                                                                          field_hook(tf, :get_db_prep_value) !== nothing)
+    conv(v) = v isa Model ? (k = saved_key(f !== nothing && f.kind === :fk ? target_value(f, check_model_type(keymodel, v)) :
+                                           check_model_type(keymodel, v).id, v); custom_key(k) ? to_db(f, k) : k) :
+              custom_key(v) ? to_db(f, v) :
               (f === nothing || f.kind === :fk ? dbparam(check_key_value(keymodel, f, v)) : to_db(f, check_number(f, v)))
     # food__in = filter(Food; ...), for a key with a to_field: the subquery selects that field (#220)
     f !== nothing && f.kind === :fk && fk_to_field(f) !== nothing && value isa QuerySet && value.values_fields === nothing &&

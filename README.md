@@ -528,6 +528,31 @@ objects(Post) |> published |> order_by("-created")
 
 `Meta(default_related_name = "%(class)s_items")` names the reverse side of a model's relations that don't set `related_name` (and their query name), as Django's.
 
+#### Custom fields
+
+A field type of your own is a function returning a built-in field with Django's Field API methods as keywords (each a function, all optional):
+
+```julia
+struct Team
+    title::String
+end
+TeamField(; kw...) = CharField(; max_length = 100,
+    from_db_value = v -> v === nothing ? nothing : Team(v),          # a database value as yours
+    get_prep_value = v -> v isa Team ? v.title : v,                  # yours as a query or save value
+    to_python = v -> v isa Team ? v : Team(string(v)),               # full_clean and deserialization; throw ValidationError to refuse
+    value_to_string = obj -> obj.team.title,                         # what the serializers write
+    pre_save = (obj, add) -> obj.team,                               # the value to save (add: a new row), kept on the object
+    formfield = f -> CharField(max_length = 100),                    # its ModelForm field (`f` the default), or nothing for none
+    kw...)
+```
+
+- **`from_db_value(v)`** converts each value read: rows, `values`, `values_list`, aggregates such as `Max` of the field, and keys returned by an INSERT (an `AutoField` of your own).
+- **`get_prep_value(v)`** converts each value written or compared (`filter(Player; team = Team("x"))`), before the kind's own conversion; **`get_db_prep_value(v, vendor)`** replaces both, with the vendor (`"sqlite"`, `"postgresql"`, `"mysql"`), and **`get_db_prep_save(v, vendor)`** does that for writes only (save, `bulk_create`, `bulk_update`, `update!`).
+- **`pre_save(obj, add)`** runs in `save!` and `bulk_create`, for the fields being saved (not for a fixture's raw save), as `auto_now` does: a key field can make its own value (Django's custom primary key).
+- **`to_python(v)`** runs in `full_clean` (its value replaces the object's) and when deserializing; **`value_to_string(obj)`** is what `serialize` writes for a value that isn't `nothing`.
+- **`formfield(f)`** gets the form field a `ModelForm` would use and returns it (changed or not), another one (which takes the model field's name, and its label, help text and whether it's required), or `nothing` to leave the field off.
+- **`db_type = "VARCHAR(20)"`** (or a Dict of vendor => type) is the column's SQL type.
+
 #### Model inheritance
 
 ```julia

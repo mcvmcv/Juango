@@ -354,6 +354,14 @@ Base.@nospecializeinfer function fields_for_model(@nospecialize(T::Type{<:Model}
         # a default that's a function: its value is sent back in a hidden input, so has_changed compares
         # with the value the form was shown with (Django's show_hidden_initial for callable defaults)
         f.default isa Function && (f.form = something(f.form, Dict{Symbol,Any}()); f.form[:show_hidden_initial] = true)
+        # a custom model field's formfield(default) (Django's Field.formfield): its own form field, or nothing to leave it off
+        ffh = field_hook(f, :formfield)
+        if ffh !== nothing
+            g = ffh(f)
+            g === nothing && continue
+            g === f || (g = custom_form_field(g, f))
+            f = g
+        end
         if haskey(field_classes, n)                  # a different form field for it
             fc = field_classes[n]
             f = fc isa Field ? deepcopy(fc) : form_field_for(fc, f)
@@ -383,6 +391,15 @@ function localize!(f::Field)
     f
 end
 
+"A custom model field's own form field (`formfield` hook, #494), with the model field's name, and its label, help text and requiredness unless it has its own."
+function custom_form_field(g::Field, mf::Field)
+    g = deepcopy(g)
+    g.name, g.model = mf.name, mf.model
+    isempty(g.verbose_name) && (g.verbose_name = mf.verbose_name)
+    isempty(g.help_text) && (g.help_text = mf.help_text)
+    g.blank = mf.blank
+    g
+end
 # field_classes = Dict(:url => URLField): that form field, with the model field's label, help text, length and requiredness
 function form_field_for(ctor, mf::Field)
     g = ctor()

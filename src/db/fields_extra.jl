@@ -253,7 +253,20 @@ function parse_temporal_string(f::Field, s::AbstractString)
     throw(ValidationError(Dict(f.name => ["\u201c$s\u201d isn't a valid $what."])))
 end
 
+"The backend's vendor as Django's `connection.vendor`: \"sqlite\", \"postgresql\" or \"mysql\" (MariaDB's too)."
+vendor_name(b = backend()) = lowercase(vendor(b))
+"""
+A value as a write (INSERT, UPDATE, `update!`) gives it to the database: a custom field's `get_db_prep_save(v, vendor)`,
+else `to_db` (Django's `get_db_prep_save`, which defaults to `get_db_prep_value`).
+"""
+function to_db_save(f::Field, v)
+    h = field_hook(f, :get_db_prep_save)
+    h === nothing || v isa Model || return dbparam(h(v, vendor_name()))
+    to_db(f, v)
+end
 function to_db(f::Field, v)
+    dh = field_hook(f, :get_db_prep_value)               # (a custom field's own: in place of get_prep_value and the kind's)
+    dh === nothing || return dbparam(dh(v, vendor_name()))
     h = field_hook(f, :get_prep_value)
     h === nothing || (v = h(v))
     f.kind in (:file, :image) && return v === nothing ? "" : file_to_db(f, v)     # no file is stored as ''

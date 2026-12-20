@@ -21,6 +21,8 @@ function prepare_for_insert!(objs, T)
             if f.auto_now || (f.auto_now_add && get(data, a, nothing) === nothing)
                 data[a] = auto_now_value(f, ts)
             end
+            h = field_hook(f, :pre_save)               # (a custom field's, as save!'s: the object is new)
+            h === nothing || f.generated !== nothing || (data[a] = h(o, true))
         end
         data[:id] === nothing && pk_kind(T) === :uuid && (data[:id] = uuid4())
         store_uploaded_files!(o, data)
@@ -129,7 +131,7 @@ function bulk_create_here(objs::AbstractVector{T}; batch_size = nothing, ignore_
                             m, v = write_values(concrete_model(T), [f], Dict{Symbol,Any}(attname(f) => dv), true)
                             push!(marks, m[1]); append!(ps, v)
                         else
-                            push!(ps, to_db(f, dv)); push!(marks, "?")
+                            push!(ps, to_db_save(f, dv)); push!(marks, "?")
                         end
                     elseif isdef(o, f)
                         push!(marks, "DEFAULT")
@@ -138,7 +140,7 @@ function bulk_create_here(objs::AbstractVector{T}; batch_size = nothing, ignore_
                         m, v = write_values(concrete_model(T), [f], data, true)
                         push!(marks, m[1]); append!(ps, v)
                     else
-                        push!(ps, to_db(f, get(data, attname(f), nothing))); push!(marks, "?")
+                        push!(ps, to_db_save(f, get(data, attname(f), nothing))); push!(marks, "?")
                     end
                 end
                 push!(rows_sql, "(" * join(marks, ", ") * ")")
@@ -150,7 +152,7 @@ function bulk_create_here(objs::AbstractVector{T}; batch_size = nothing, ignore_
                 rows = execute(sql * " RETURNING " * qname(column(af)), ps)
                 for (o, r) in zip(batch, rows)
                     d = (getfield(o, :_data)::Dict{Symbol,Any})
-                    d[attname(af)] = d[:id] = Int(first(values(r)))
+                    d[attname(af)] = d[:id] = from_db(af, first(values(r)))     # (a custom field's from_db_value: #494)
                 end
             elseif returning
                 rows = execute(sql * " RETURNING " * qname("id"), ps)
@@ -236,7 +238,7 @@ function bulk_update_here(objs::AbstractVector{T}, fields; batch_size = nothing,
             for f in tf
                 push!(sets, qname(column(f)) * " = CASE " * qname("id") * join([" WHEN ? THEN " * cast(f) for _ in batch]) * " END")
                 for o in batch
-                    push!(ps, o.id, to_db(f, field_data(o, attname(f))))
+                    push!(ps, o.id, to_db_save(f, field_data(o, attname(f))))
                 end
             end
             append!(ps, Any[o.id for o in batch])
@@ -263,7 +265,7 @@ Base.@nospecializeinfer function bulk_update_composite!(@nospecialize(objs::Abst
         for f in flds
             push!(sets, qname(column(f)) * " = CASE" * join([" WHEN $cond THEN " * cast(f) for _ in batch]) * " END")
             for (o, k) in batch
-                append!(ps, pk_parts(k)); push!(ps, to_db(f, field_data(o, attname(f))))
+                append!(ps, pk_parts(k)); push!(ps, to_db_save(f, field_data(o, attname(f))))
             end
         end
         foreach(((_, k),) -> append!(ps, pk_parts(k)), batch)
@@ -501,7 +503,7 @@ Base.@nospecializeinfer function update_here!(@nospecialize(qs::QuerySet); kw...
             append!(ps, p)
         else
             push!(sets, qname(column(f)) * " = " * (extension_kind(f.kind) ? kind_placeholder(Val(f.kind), f, v) : "?"))
-            push!(ps, to_db(f, v))
+            push!(ps, to_db_save(f, v))
         end
     end
     isempty(sets) && return 0

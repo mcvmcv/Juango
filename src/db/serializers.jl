@@ -64,6 +64,11 @@ function serial_value(f::Field, v)
     v
 end
 
+"A field's value as serialized: a custom field's `value_to_string(obj)` for a value that isn't nothing (#494), else `serial_value`."
+Base.@nospecializeinfer function custom_serial_value(@nospecialize(obj::Model), f::Field, v)
+    h = field_hook(f, :value_to_string)
+    h === nothing || v === nothing ? serial_value(f, v) : h(obj)
+end
 "One object as Django's serialized dict."
 Base.@nospecializeinfer function serialize_object(@nospecialize(obj::Model); fields = nothing, natural_foreign = false, natural_primary = false)
     T = typeof(obj)
@@ -72,7 +77,8 @@ Base.@nospecializeinfer function serialize_object(@nospecialize(obj::Model); fie
         pk = obj.pk
         # (a composite key: its parts, each as its field writes it: a UUID or datetime as text)
         d["pk"] = multi_pk(T) ? (pk === nothing ? nothing : Any[serial_value(f, field_data(obj, attname(f))) for f in pk_fields(T)]) :
-                  pk isa Tuple ? collect(pk) : pk isa UUID ? string(pk) : pk
+                  pk isa Tuple ? collect(pk) : pk isa UUID ? string(pk) :
+                  natural_pk(T) ? custom_serial_value(obj, pk_fields(T)[1], pk) : pk
     end
     fs = JSON.Object{String,Any}()
     for f in all_fields(T)
@@ -84,7 +90,7 @@ Base.@nospecializeinfer function serialize_object(@nospecialize(obj::Model); fie
             fs[string(f.name)] = id !== nothing && natural_foreign && has_natural_key(R) ?
                 collect(natural_key(get(base_objects(R); id = id))) : serial_value(f, id)
         else
-            fs[string(f.name)] = serial_value(f, field_data(obj, attname(f)))
+            fs[string(f.name)] = custom_serial_value(obj, f, field_data(obj, attname(f)))
         end
     end
     for f in modelmeta(concrete_model(T)).m2m
@@ -172,6 +178,8 @@ resolve_ref(R::Type, v) = v isa AbstractVector && has_natural_key(R) ? get_by_na
 
 "One field's value from its serialized (JSON) form: the inverse of `serial_value`."
 function deserial_value(f::Field, v)
+    h = field_hook(f, :to_python)
+    h === nothing || return h(v)               # a custom field's to_python, as Django's deserializers (#494)
     v === nothing && return nothing
     f.kind === :fk && return pk_value(related_model(f), v)
     # (Django's fixtures give a range as JSON text, bounds as text: "{\"lower\": \"0\", ...}", "{\"empty\": true}")

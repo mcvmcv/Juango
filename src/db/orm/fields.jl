@@ -345,7 +345,8 @@ Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false
                primary_key::Bool = false, through_fields = nothing, db_constraint::Bool = true,
                strip::Bool = true, empty_value = NO_DEFAULT, disabled::Bool = false, label_suffix = nothing, initial = NO_DEFAULT,
                show_hidden_initial::Bool = false, limit_choices_to = nothing, from_db_value = nothing, get_prep_value = nothing,
-               db_type = nothing)
+               db_type = nothing, pre_save = nothing, to_python = nothing, value_to_string = nothing, formfield = nothing,
+               get_db_prep_value = nothing, get_db_prep_save = nothing)
     @nospecialize      # one compiled body, whatever the options' types: a project declares hundreds of fields (#321)
     initial === NO_DEFAULT || (default = initial)          # (a form field's initial value, Django's name for it)
     required === nothing || (blank = !required)
@@ -371,6 +372,18 @@ Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false
     # read from the database (after the kind's own conversion) and to each value before it's written or compared
     from_db_value === nothing || (fopts[:from_db_value] = from_db_value)
     get_prep_value === nothing || (fopts[:get_prep_value] = get_prep_value)
+    # the rest of Django's Field API (#494), each a function, all optional:
+    #   pre_save(obj, add) -> the value to save (and the object's value after); add: a new row
+    #   to_python(v) -> the value as the field keeps it (full_clean, deserialization); a ValidationError to refuse it
+    #   value_to_string(obj) -> the text the serializers write for the object's value
+    #   formfield(default) -> the ModelForm field (`default`: the one Juango would use), or nothing to leave it off
+    #   get_db_prep_value(v, vendor) -> the value as the database takes it, in queries and writes (in place of
+    #                                   get_prep_value and the kind's conversion); vendor "sqlite", "postgresql", "mysql"
+    #   get_db_prep_save(v, vendor) -> the same for writes only (INSERT, UPDATE, update!)
+    for (k, h) in ((:pre_save, pre_save), (:to_python, to_python), (:value_to_string, value_to_string),
+                   (:formfield, formfield), (:get_db_prep_value, get_db_prep_value), (:get_db_prep_save, get_db_prep_save))
+        h === nothing || (fopts[k] = h)
+    end
     # the column's SQL type in place of the kind's (Django's Field.db_type): a string, or a Dict of vendor
     # ("postgresql", "mysql", "sqlite") => type, the kind's own type on the others
     db_type === nothing || (fopts[:db_type] = db_type isa AbstractString ? String(db_type) :

@@ -248,14 +248,17 @@ Base.@nospecializeinfer function save_here!(@nospecialize(obj::Model), only::Uni
     data = (getfield(obj, :_data)::Dict{Symbol,Any})
     sync_related_keys!(obj, only)
     ts = timezone_now()
+    created = data[:id] === nothing
     for f in all_fields(T)
         a = attname(f)
         only === nothing || a in only || continue
         if f.auto_now || (f.auto_now_add && (data[:id] === nothing || get(data, a, missing) === nothing))
             data[a] = auto_now_value(f, ts)
         end
+        # a custom field's pre_save(obj, add): the value saved, kept on the object (not for a fixture's raw save, as Django's)
+        h = field_hook(f, :pre_save)
+        h === nothing || SAVE_RAW[] || f.generated !== nothing || (data[a] = h(obj, created))
     end
-    created = data[:id] === nothing
     has_receivers(pre_save, T) && send(pre_save, T; instance = obj, created = created, update_fields = only, raw = SAVE_RAW[], database = current_alias())
     has_receivers(pre_write, T) && send(pre_write, T; action = created ? :insert : :update, via = :save, ids = Any[data[:id]],
                                         fields = only === nothing ? nothing : collect(only), instances = [obj])
@@ -345,7 +348,7 @@ Base.@nospecializeinfer function write_values(@nospecialize(M::Type), fields, da
             isempty(c.joins) || throw(ArgumentError("Joined field references are not permitted in this query ($(f.name) = $(repr(v)))"))
             push!(phs, "($sql)"); append!(vals, ps)
         else
-            push!(phs, extension_kind(f.kind) ? kind_placeholder(Val(f.kind), f, v) : "?"); push!(vals, to_db(f, v))
+            push!(phs, extension_kind(f.kind) ? kind_placeholder(Val(f.kind), f, v) : "?"); push!(vals, to_db_save(f, v))
         end
     end
     phs, vals
@@ -420,6 +423,7 @@ Base.@nospecializeinfer function save_table!(@nospecialize(M::Type), data, root:
         ifs = [f for f in fields if f !== af]
         phs, vals = write_values(M, ifs, data, true)
         newid = execute_insert(fill_placeholders(insert_sql(backend(), tbl, [qname(column(f)) for f in ifs]; returning = column(af)), phs), vals)
+        newid = from_db(af, newid)          # (through a custom field's from_db_value, as Django's returning fields: #494)
         data[attname(af)] = newid
         data[:id] = newid
         return true
@@ -969,6 +973,19 @@ Base.@nospecializeinfer function clean_fields(@nospecialize(obj::Model); exclude
         v = getproperty(obj, attname(f))
         !f.editable && (v === nothing || isempty(v)) && continue      # (a non-editable BinaryField: only its length)
         v === DB_DEFAULT && continue                  # the database supplies it
+        # a custom field's to_python: the value as the field keeps it, set on the object (Django's Field.clean); a
+        # ValidationError it throws is the field's
+        h = field_hook(f, :to_python)
+        if h !== nothing
+            v = try
+                h(v)
+            catch err
+                err isa ValidationError || rethrow()
+                errors[f.name] = err.messages
+                continue
+            end
+            (getfield(obj, :_data)::Dict{Symbol,Any})[attname(f)] = v
+        end
         # a blank field left empty isn't validated, as Django's clean_fields (clean() may fill it)
         f.blank && (v === nothing || ((v isa AbstractString || v isa AbstractVector || v isa AbstractDict || v isa Tuple || v isa FieldFile) && isempty(v))) && continue
         # (the model's own messages, as Django's Field.validate: a form says "This field is required.")
