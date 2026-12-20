@@ -870,7 +870,7 @@ end
             r = post(c, "$DAV/davpizza/$(pizza.id)/change/", Dict("name" => "Cheese", "toppings" => string(cheese.id)))
             @test r.status == 302 && getheader(r, "Location") == "$DAV/davpizza/"
             log = first(order_by(filter(Juango.LogEntry; object_id = string(pizza.id), content_type = Juango.get_for_model(DavPizza)), "-id"))
-            @test log.change_message == "Changed Toppings."
+            @test Juango.get_change_message(log) == "Changed Toppings."
             # test_date_hierarchy_empty_queryset
             Admin.register!(DavArticle; date_hierarchy = :date)
             @test get(c, "$DAV/davarticle/").status == 200
@@ -1491,6 +1491,85 @@ end
             @test any(m -> m.id == "admin.E012", Admin.check_admin(Admin.REGISTRY[Admin.admin_key(DavActor)]))
         finally
             Admin.unregister!(DavActor)
+        end
+    end
+end
+
+@testset "django admin_utils LogEntryTests, history pagination, admin_urls, the login's and header's links (#530)" begin
+    port_block() do
+        c = dav_super("davlogentry")
+        try
+            Admin.register!(DavBook; inlines = [Admin.TabularInline(DavChapter; extra = 1)])
+            ct = Juango.get_for_model(DavBook)
+            last_entry(book) = first(order_by(filter(LogEntry; content_type = ct, object_id = string(book.id)), "-id"))
+            # test_logentry_change_message: stored as JSON (an addition with its inline's), translated when shown
+            r = post(c, "$DAV/davbook/add/", Dict("name" => "Book", "chapter_set-TOTAL_FORMS" => "1", "chapter_set-INITIAL_FORMS" => "0",
+                                                  "chapter_set-0-title" => "Ch1", "chapter_set-0-content" => "x"))
+            @test r.status == 302
+            book = get(DavBook; name = "Book")
+            e = last_entry(book)
+            @test Juango.JSON.parse(e.change_message) == [Dict("added" => Dict()), Dict("added" => Dict("name" => "dav chapter", "object" => "Ch1"))]
+            @test Juango.get_change_message(e) == "Added. Added dav chapter “Ch1”."
+            # test_logentry_change_message_formsets: a field changed, an inline row added, one changed, one deleted
+            ch1 = get(DavChapter; title = "Ch1")
+            ch2 = create(DavChapter; title = "Ch2", content = "y", book = book)
+            r = post(c, "$DAV/davbook/$(book.id)/change/", Dict("name" => "Book 2", "chapter_set-TOTAL_FORMS" => "3", "chapter_set-INITIAL_FORMS" => "2",
+                     "chapter_set-0-id" => string(ch1.id), "chapter_set-0-title" => "Ch1 changed", "chapter_set-0-content" => "x",
+                     "chapter_set-1-id" => string(ch2.id), "chapter_set-1-title" => "Ch2", "chapter_set-1-content" => "y", "chapter_set-1-DELETE" => "on",
+                     "chapter_set-2-title" => "Ch3", "chapter_set-2-content" => "z"))
+            @test r.status == 302
+            e = last_entry(book)
+            @test Juango.JSON.parse(e.change_message) == [Dict("changed" => Dict("fields" => ["Name"])),
+                                                          Dict("added" => Dict("name" => "dav chapter", "object" => "Ch3")),
+                                                          Dict("changed" => Dict("name" => "dav chapter", "object" => "Ch1 changed", "fields" => ["Title"])),
+                                                          Dict("deleted" => Dict("name" => "dav chapter", "object" => "Ch2"))]
+            @test Juango.get_change_message(e) == "Changed Name. Added dav chapter “Ch3”. Changed Title for dav chapter “Ch1 changed”. Deleted dav chapter “Ch2”."
+            @test occursin("Changed Title for dav chapter “Ch1 changed”.", text(get(c, "$DAV/davbook/$(book.id)/history/")))
+            # (nothing changed: "No fields changed.")
+            book = get(DavBook; id = book.id)
+            post(c, "$DAV/davbook/$(book.id)/change/", Dict("name" => "Book 2", "chapter_set-TOTAL_FORMS" => "0", "chapter_set-INITIAL_FORMS" => "0"))
+            @test last_entry(book).change_message == "[]" && Juango.get_change_message(last_entry(book)) == "No fields changed."
+            # test_logentry_change_message_not_json: text stays as it is
+            e = log_action!(nothing, book, CHANGE, "non-JSON string")
+            @test Juango.get_change_message(e) == "non-JSON string"
+            @test Juango.get_change_message(log_action!(nothing, book, CHANGE, "[not json")) == "[not json"
+            # test_logentry_get_edited_object, test_logentry_get_admin_url
+            @test Juango.get_edited_object(e).id == book.id
+            @test Juango.get_admin_url(e) == "$DAV/davbook/$(book.id)/change/"
+            letter = create(DavCoverLetter; author = "Candy")              # (a model not in the admin: no URL)
+            @test Juango.get_admin_url(log_action!(nothing, letter, ADDITION)) === nothing
+            @test render(Template("{{ e.get_admin_url }}|{{ e.get_change_message }}"), Dict{String,Any}("e" => e)) == "$DAV/davbook/$(book.id)/change/|non-JSON string"
+            # the history: 100 entries a page (Django's history_view paginator)
+            for i in 1:100
+                log_action!(nothing, book, CHANGE, "Change $i")
+            end
+            n = count(filter(LogEntry; content_type = ct, object_id = string(book.id)))
+            @test n > 100
+            t = text(get(c, "$DAV/davbook/$(book.id)/history/"))
+            @test occursin("$n entries", t) && occursin("<a role=\"button\" href=\"?p=2\">2</a>", t) &&
+                  occursin("<a role=\"button\" href=\"\" aria-current=\"page\">1</a>", t) && !occursin("Change 100<", t)
+            t = text(get(c, "$DAV/davbook/$(book.id)/history/?p=2"))
+            @test occursin("Change 100<", t) && !occursin("non-JSON string", t)
+            # admin_urlname / admin_urlquote ({% load admin_urls %})
+            ma = Admin.REGISTRY[Admin.admin_key(DavBook)]
+            ctx = Dict{String,Any}("opts" => Admin.opts(ma), "pk" => "a/b")
+            @test render(Template("{% load admin_urls %}{{ opts|admin_urlname:'change' }}"), ctx) == "admin:project_davbook_change"
+            @test render(Template("{% load admin_urls %}{% url opts|admin_urlname:'change' pk|admin_urlquote %}"), ctx) == "$DAV/davbook/a_2Fb/change/"
+            @test render(Template("{% load admin_urls %}{% url opts|admin_urlname:'changelist' %}"), ctx) == "$DAV/davbook/"
+            # the login page links to the password reset when the project has admin_password_reset
+            @test !occursin("password-reset-link", text(get(Client(), "$(dirname(DAV))/login/")))
+            old_urls = settings.ROOT_URLCONF
+            try
+                configure!(ROOT_URLCONF = vcat([path("admin/password_reset/", PasswordResetView(); name = "admin_password_reset")], old_urls))
+                t = text(get(Client(), "$(dirname(DAV))/login/"))
+                @test occursin("<div class=\"password-reset-link\"><a href=\"/admin/password_reset/\">Forgotten your login credentials?</a></div>", t)
+            finally
+                configure!(ROOT_URLCONF = old_urls)
+            end
+            # (no admindocs: no Documentation link; see django_admin_docs.jl for it)
+            @test !occursin(">Documentation</a>", text(get(c, "$(dirname(DAV))/")))
+        finally
+            Admin.unregister!(DavBook)
         end
     end
 end

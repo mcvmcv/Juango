@@ -2096,7 +2096,7 @@ function changelist_view(req::Request, ma::ModelAdmin; extra_context = nothing)
                         sm === nothing ? save!(o) : sm(req, o, f, true)
                         sr === nothing ? Juango.save_m2m!(f) : sr(req, f, Any[], true)
                     end
-                    log_action!(req.user, f.instance, CHANGE, "Changed " * changed_labels(f, ch) * ".")
+                    log_action!(req.user, f.instance, CHANGE, construct_change_message(f, (), false))
                 end
                 n = count(f -> !isempty(changed_fields(f)) && f.instance !== nothing && can(req, ma, :change, f.instance), fs.forms)
                 message!(req, :success, "$n $(n == 1 ? meta.verbose_name : meta.verbose_name_plural) $(n == 1 ? "was" : "were") changed successfully.")
@@ -2532,25 +2532,61 @@ function inline_context(req, ia::InlineAdmin, fs, info = (readonly = Symbol[], e
                                     for o in info.existing])
 end
 
-changed_labels(form, ch) = Juango.get_text_list([string(label(f)) for f in form.fields if f.name in ch], gettext("and"))
 "The ModelAdmin's own CSS and JavaScript (its `media = Media(...)`, Django's ModelAdmin.Media)."
 admin_media(ma::ModelAdmin) = something(option(ma, :media), Juango.Media())
 "A form's media with its widgets' (Django's `form.media`); a form of another kind has none."
 form_media_of(f) = f isa Juango.Form ? Juango.form_media(f) : Juango.Media()
 "A form set row's hidden id input (none for a model whose own primary key field is on the form: code, index)."
 hidden_id_html(f) = any(x -> x.name === :id, f.fields) ? Juango.widget_html(f[:id]) : ""
-change_message(form, inlines) = begin
-    parts = String[]
-    ch = changed_fields(form)
-    # (the fields' labels as written, "A, B and C", as Django's get_change_message)
-    isempty(ch) || push!(parts, "Changed " * changed_labels(form, ch) * ".")
-    for (ia, fs) in inlines
-        vn = inline_verbose_names(ia)[1]
-        append!(parts, ["Added $vn “$(o)”." for o in fs.new_objects])
-        append!(parts, ["Changed $vn “$(o)”." for o in fs.changed_objects])
-        append!(parts, ["Deleted $vn “$(o)”." for o in fs.deleted_objects])
+"The labels of a form's fields `names` (a name not on the form as it is), as Django's _get_changed_field_labels_from_form."
+changed_field_labels(form, names) = String[(i = findfirst(f -> f.name === n, form.fields); i === nothing ? string(n) : string(label(form.fields[i])))
+                                           for n in names]
+"Each saved inline row's changed fields' labels, by its formset and primary key (taken before the rows are saved)."
+function inline_row_changes(inlines)
+    out = Dict{Tuple{UInt,Any},Vector{String}}()
+    for e in inlines, f in Juango.build_forms!(e[2])
+        (f isa Juango.Form && f.instance !== nothing && f.instance.pk !== nothing) || continue
+        out[(objectid(e[2]), f.instance.pk)] = changed_field_labels(f, changed_fields(f))
     end
-    isempty(parts) ? "No fields changed." : join(parts, " ")
+    out
+end
+"""
+    construct_change_message(form, inlines, add::Bool) -> Vector{Dict}
+
+The change message of an admin save, as Django's (stored as JSON in the LogEntry, translated by `get_change_message`):
+`{"added": {}}` when adding, else `{"changed": {"fields": [labels]}}` when fields changed; then each inline's added,
+changed (with its fields) and deleted objects, by their model's verbose name. `inlines` are `(inline, formset)` pairs
+(or entries that start with them); `row_changes` the rows' changed fields taken before saving (`inline_row_changes`).
+"""
+function construct_change_message(form, inlines, add::Bool; row_changes = nothing)
+    msg = Dict{String,Any}[]
+    ch = changed_fields(form)
+    if add
+        push!(msg, Dict{String,Any}("added" => Dict{String,Any}()))
+    elseif !isempty(ch)
+        push!(msg, Dict{String,Any}("changed" => Dict{String,Any}("fields" => changed_field_labels(form, ch))))
+    end
+    for e in inlines
+        fs = e[2]
+        rowforms = Juango.build_forms!(fs)
+        vn(o) = string(modelmeta(typeof(o)).verbose_name)
+        for o in fs.new_objects
+            push!(msg, Dict{String,Any}("added" => Dict{String,Any}("name" => vn(o), "object" => string(o))))
+        end
+        for o in fs.changed_objects
+            fields = row_changes === nothing ? nothing : get(row_changes, (objectid(fs), o.pk), nothing)
+            if fields === nothing
+                i = findfirst(f -> f.instance === o, rowforms)
+                i === nothing && (i = findfirst(f -> f.instance !== nothing && isequal(f.instance.pk, o.pk), rowforms))
+                fields = i === nothing ? String[] : changed_field_labels(rowforms[i], changed_fields(rowforms[i]))
+            end
+            push!(msg, Dict{String,Any}("changed" => Dict{String,Any}("name" => vn(o), "object" => string(o), "fields" => fields)))
+        end
+        for o in fs.deleted_objects
+            push!(msg, Dict{String,Any}("deleted" => Dict{String,Any}("name" => vn(o), "object" => string(o))))
+        end
+    end
+    msg
 end
 
 function configure_widgets!(ma::ModelAdmin, form, req = nothing)
@@ -2884,6 +2920,8 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
     inlines = custom_add ? Any[] : inline_formsets(ma, req, obj, data; parent_editable = editable, save_as_new)
     # (the form and every inline are validated, so all their errors show at once, as Django's all_valid)
     if req.method == "POST" && (fv = is_valid(form); ivs = [inline_valid(x) for x in inlines]; fv && all(ivs))
+        # (each inline row's changed fields, before saving, for the change message: Django's formset.changed_objects)
+        row_changes = inline_row_changes(all_inline_entries(inlines))
         o = Juango.atomic() do
             o = save!(form; commit = false)
             for pf in pfs
@@ -2907,7 +2945,7 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
             foreach(save_nested_inlines!, inlines)
             o
         end
-        log_action!(req.user, o, adding ? ADDITION : CHANGE, adding ? "Added." : change_message(form, all_inline_entries(inlines)))
+        log_action!(req.user, o, adding ? ADDITION : CHANGE, construct_change_message(form, all_inline_entries(inlines), adding; row_changes))
         resp_hook = option(ma, adding ? :response_add : :response_change)
         resp_hook === nothing || return Juango.to_response(resp_hook(req, o))
         # opened from a related-object link: close, handing the object back (Django's response_add / response_change)
@@ -3011,7 +3049,7 @@ function password_change_view(req::Request; app, model, id)
     if req.method == "POST" && is_valid(form) && Juango.check_new_password!(form, obj)
         Juango.set_password!(obj, form.cleaned_data[:password1])
         save!(obj)
-        log_action!(req.user, obj, CHANGE, "Changed password.")
+        log_action!(req.user, obj, CHANGE, [Dict("changed" => Dict("fields" => ["password"]))])
         obj.id == req.user.id && Juango.update_session_auth_hash!(req, obj)       # changing your own: stay logged in
         message!(req, :success, gettext("Password changed successfully."))
         return Juango.HttpResponseRedirect(reverse_url("admin:change"; app = ma.app, model = ma.slug, id = admin_pk(obj)))
@@ -3054,6 +3092,23 @@ const UNQUOTE_RE = Regex("_(" * join(sort([hex2(c) for c in QUOTE_CHARS]), "|") 
 "The primary key from an admin URL (Django's `unquote`)."
 admin_unquote(s::AbstractString) = replace(s, UNQUOTE_RE => m -> string(Char(parse(UInt8, m[2:end]; base = 16))))
 admin_pk(@nospecialize(o)) = admin_quote(Juango.pk_string(o))
+"""
+`{{ opts|admin_urlname:'change' }}`: the per-model URL name of an admin page (Django's admin_urlname filter),
+`"admin:<app>_<model>_<action>"`, from the page's `opts` (or a model, or a model object).
+"""
+function admin_urlname(@nospecialize(opts), action)
+    app, model = if opts isa AbstractDict
+        string(opts["app_label"]), string(opts["model_name"])
+    else
+        T = opts isa Type ? opts : typeof(opts)
+        modelmeta(T).app, model_name(T)
+    end
+    "admin:" * app * "_" * model * "_" * string(action)
+end
+"`{% load admin_urls %}`: the `admin_urlname` and `admin_urlquote` filters, as Django's admin_urls library."
+const ADMIN_URLS_LIBRARY = Juango.TagLibrary("admin_urls")
+Base.filter!(ADMIN_URLS_LIBRARY, "admin_urlname", (v, arg) -> admin_urlname(v, arg))
+Base.filter!(ADMIN_URLS_LIBRARY, "admin_urlquote", (v, _) -> admin_quote(string(v)))
 "An object as the admin names it: its string, or \"-\" when that's only whitespace (Django's display_for_value)."
 object_display(@nospecialize(o)) = (t = strip(string(o)); isempty(t) ? "-" : String(t))
 Juango.tattr(@nospecialize(m::Model), ::Val{:admin_pk}) = admin_pk(m)
@@ -3228,15 +3283,24 @@ end
 "The history page's URL: the ModelAdmin's own `history_view` when it has one, else `history_view(req, ma, id)`."
 history_view(req::Request; app, model, id) = (ma = get_admin(app, model); h = option(ma, :history_view);
                                               h === nothing ? history_view(req, ma, id) : Juango.to_response(h(req, ma, id)))
+"The history page's page parameter (Django's PAGE_VAR)."
+const PAGE_VAR = "p"
 "An object's history (Django's `ModelAdmin.history_view`); see [`changelist_view`](@ref)."
 function history_view(req::Request, ma::ModelAdmin, object_id; extra_context = nothing)
     obj = admin_object(ma, req, string(object_id))
     require_perm(req, ma, :view, :change; obj = obj)
     Juango.has_history(Juango.concrete_model(ma.model)) && return admin_history_records_view(req, ma, obj; extra_context)
-    entries = collect(select_related(order_by(filter(LogEntry; content_type = get_for_model(ma.model), object_id = Juango.pk_string(obj)),
-                                              "action_time", "id"), :user))
+    qs = select_related(order_by(filter(LogEntry; content_type = get_for_model(ma.model), object_id = Juango.pk_string(obj)),
+                                 "action_time", "id"), :user)
+    # (100 entries a page, through the admin's paginator: Django's history_view, page ?p=N)
+    p = admin_paginator(ma, req, qs, 100)
+    pg = Juango.get_page(p, get(req.GET, PAGE_VAR, "1"))
     ctx = base_context(req, interpolate(gettext("Change history: %(object)s"), Dict("object" => obj)))
-    merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj), "entries" => entries))
+    merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj),
+                                 "entries" => pg.object_list, "action_list" => pg, "page_var" => PAGE_VAR,
+                                 "page_range" => Any[x isa Integer ? x : string(x) for x in Juango.get_elided_page_range(p, pg.number)],
+                                 "pagination_required" => p.count > 100, "ellipsis" => string(Juango.PAGINATOR_ELLIPSIS),
+                                 "entry_count" => p.count))
     merge_extra!(ctx, extra_context)
     render(req, admin_page_template(ma, :object_history_template, "object_history.html"), ctx)
 end

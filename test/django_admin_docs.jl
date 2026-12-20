@@ -1,7 +1,7 @@
 # Django's admin_docs tests, ported (#227): tests/admin_docs (test_views, test_middleware). Juango's admin
-# documentation reads Julia docstrings (Markdown), not reStructuredText: the docutils, rST role and directive tests,
-# and the model method tables (Julia models have no methods of their own), aren't translated. Its model URLs are
-# `models/app.model/`; its view names are `Module.name`.
+# documentation reads Julia docstrings (Markdown), not reStructuredText: the docutils and rST directive tests aren't
+# translated (Django's roles, :model:`app.model` & co., are). A model's methods are the functions of its module whose
+# first argument is the model. Its model URLs are `models/app.model/`; its view names are `Module.name`.
 # julia --project=test test/django_admin_docs.jl   (see setup.jl)
 #
 # Each test keeps its Django name in a comment.
@@ -12,6 +12,7 @@
     name = CharField(max_length = 200)
     Meta(table = "dad_company")
 end
+"A group of :model:`project.DadPerson`, shown with :template:`admin_doc/index.html`, :view:`Main.dad_xview` and :filter:`date`."
 @model struct DadGroup
     name = CharField(max_length = 200)
     Meta(table = "dad_group")
@@ -28,6 +29,17 @@ end
     groups = ManyToManyField(DadGroup; help_text = "has membership")
     Meta(table = "dad_person")
 end
+# (a model's methods, as Django's Person's: no arguments, with arguments, left out, and a computed attribute)
+"Returns the person's full name."
+dad_full_name(p::DadPerson) = p.first_name * " " * p.last_name
+"Rename the company."
+dad_rename_company(p::DadPerson, new_name) = new_name
+dad_dummy_function(p::DadPerson, baz, rox; some_kwarg = 1) = nothing
+dad_suffix_company_name(p::DadPerson; suffix = "ltd") = suffix
+get_dad_status_count(p::DadPerson) = 0
+dad_save_changes!(p::DadPerson) = nothing
+_dad_get_full_name(p::DadPerson) = ""
+Juango.tattr(p::DadPerson, ::Val{:dad_a_property}) = "a property"
 redirect_stdout(devnull) do
     ms = [DadCompany, DadGroup, DadFamily, DadPerson]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
@@ -52,6 +64,8 @@ struct DadXViewCallable end
                 r = get(c, "/admindocs/")                                                    # test_index
                 @test r.status == 200 && occursin("Documentation", text(r))
                 @test getheader(get(Client(), "/admindocs/"), "Location") |> l -> occursin("next=/admindocs/", l)
+                # (the admin's header links to the documentation, as Django's base.html with docsroot) (#530)
+                @test occursin("<a href=\"/admindocs/\">Documentation</a>", text(get(c, "/admin/")))
                 @test occursin("/admindocs/views/", text(get(c, "/admindocs/bookmarklets/")))   # test_bookmarklets
                 @test occursin("id=\"extends\"", text(get(c, "/admindocs/tags/")))              # test_templatetag_index
                 @test occursin("id=\"first\"", text(get(c, "/admindocs/filters/")))             # test_templatefilter_index
@@ -83,6 +97,22 @@ struct DadXViewCallable end
                 @test occursin("Stores information about a company.", t)                     # (the model's docstring)
                 # test_model_with_no_backward_relations_render_only_relevant_fields (related_name = "+": nothing on DadFamily)
                 @test !occursin("DadPerson", text(get(c, "/admindocs/models/project.dadfamily/")))
+                # test_method_excludes, test_methods_with_arguments(_display_arguments), test_instance_of_property_methods_are_displayed,
+                # test_method_data_types (#530)
+                t = text(get(c, "/admindocs/models/project.dadperson/"))
+                @test occursin(r"<td>dad_full_name</td><td></td><td>Returns the person(&#39;|&#x27;|')s full name.</td>", t)
+                @test !occursin("_dad_get_full_name", t) && !occursin("dad_save_changes!", t)
+                @test occursin("<h3>Methods with arguments</h3>", t) && occursin("<th scope=\"col\">Arguments</th>", t)
+                @test occursin("<tr><td>dad_rename_company</td><td>new_name</td><td>Rename the company.</td></tr>", t)
+                @test occursin("<td>dad_dummy_function</td><td>baz, rox, some_kwarg</td>", t) && occursin("<td>dad_suffix_company_name</td><td>suffix</td>", t)
+                @test occursin("<td>dad_a_property</td>", t)
+                @test occursin("<td>get_dad_status_count</td><td>Integer</td>", t)
+                # :model:, :template:, :view:, :filter: roles link to their pages (test_parse_rst, ..._view_case_sensitive)
+                t = text(get(c, "/admindocs/models/project.dadgroup/"))
+                @test occursin("<a href=\"/admindocs/models/project.dadperson/\">project.DadPerson</a>", t)
+                @test occursin("<a href=\"/admindocs/templates/admin_doc/index.html/\">admin_doc/index.html</a>", t)
+                @test occursin("<a href=\"/admindocs/views/Main.dad_xview/\">Main.dad_xview</a>", t) && occursin("<a href=\"/admindocs/filters/#date\">date</a>", t)
+                @test Juango.doc_roles(":tag:`url`") == "[url](/admindocs/tags/#url)"
                 r = get(c, "/admindocs/models/doesnotexist.person/")                        # test_app_not_found
                 @test r.status == 404
                 r = get(c, "/admindocs/models/project.doesnotexist/")                       # test_model_not_found

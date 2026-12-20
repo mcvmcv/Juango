@@ -47,7 +47,7 @@ ul.errorlist{color:var(--err);margin:0 0 6px;padding:0;list-style:none;font-weig
 .submit-row .deletelink{margin-right:auto}
 .paginator{padding:10px 0;color:var(--muted)}
 .muted{color:var(--muted)}
-.hidden{display:none}.empty-form{display:none}.add-row td,div.add-row{padding:8px 12px}.inline-deletelink{color:var(--err);margin-left:8px}
+.hidden{display:none}nav.paginator{padding:8px 12px}nav.paginator ul{display:inline-flex;gap:6px;list-style:none;margin:0 8px 0 0;padding:0}nav.paginator a[aria-current]{font-weight:700}.empty-form{display:none}.add-row td,div.add-row{padding:8px 12px}.inline-deletelink{color:var(--err);margin-left:8px}
 tr.selected td,tr.selected th{background:var(--sel,rgba(255,220,0,.12))}
 .titles-and-tools{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px}.titles-and-tools h1.page{margin:0}
 .object-tools{list-style:none;margin:0;padding:0;display:flex;gap:8px;flex-wrap:wrap}
@@ -73,6 +73,7 @@ tr.selected td,tr.selected th{background:var(--sel,rgba(255,220,0,.12))}
     {% block welcome-msg %}{% translate "Welcome," %} <strong>{% firstof user.first_name user.username %}</strong>.{% endblock %}
     {% block userlinks %}
     {% if site_url %}<a href="{{ site_url }}">{% translate "View site" %}</a> /{% endif %}
+    {% if user.is_active and user.is_staff %}{% url 'admindocs:index' as docsroot %}{% if docsroot %}<a href="{{ docsroot }}">{% translate "Documentation" %}</a> /{% endif %}{% endif %}
     {% if has_usable_password %}<a href="{% url 'admin:password_change' %}">{% translate "Change password" %}</a> /{% endif %}
     <form method="post" action="{% url 'admin:logout' %}">{% csrf_token %}<button type="submit">{% translate "Log out" %}</button></form>
     {% endblock %}

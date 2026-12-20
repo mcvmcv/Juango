@@ -213,7 +213,7 @@ public cache, incr, decr, incr_version, decr_version, create_cache_table, CacheS
        add_never_cache_headers!, patch_vary_headers!, has_vary_header,
        BrokenLinkEmailsMiddleware, is_secure, get_port, csp_override, csp_report_only_override, deploy_issues
 # admin log, contrib apps, tasks
-public LogEntry, log_action!, ADDITION, CHANGE, DELETION, admindocs_urls, XViewMiddleware, sitemap_view,
+public LogEntry, log_action!, get_change_message, get_edited_object, get_admin_url, ADDITION, CHANGE, DELETION, admindocs_urls, XViewMiddleware, sitemap_view,
        sitemap_index_view, flatpage, flatpage_urls, FlatpageFallbackMiddleware, flatpage_sitemap, add_domain, RequestSite,
        clear_site_cache!, CurrentSiteMiddleware, CurrentSiteManager, check_current_site_manager, check_site_id, create_default_site!, Redirect, RedirectFallbackMiddleware, background, TaskDef, db_worker,
        TaskError, exception_class, TaskBackend, ImmediateBackend, DummyBackend, DatabaseTaskBackend, validate_task, call_task,

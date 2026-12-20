@@ -320,8 +320,8 @@ end
             @test r.status == 302
             @test sort([x.code for x in filter(DaiSlot; rack = rack)]) == ["A1x", "A2"]
             @test [x.code for x in filter(DaiSlot; rack = get(DaiRack; label = "R2"))] == ["B1"]
-            msg = first(filter(LogEntry; object_id = string(shelf.id), action_flag = Juango.CHANGE)).change_message
-            @test occursin("Added dai rack “R2”.", msg) && occursin("Added dai slot “A2”.", msg) && occursin("Changed dai slot “A1x”.", msg)
+            msg = Juango.get_change_message(first(filter(LogEntry; object_id = string(shelf.id), action_flag = Juango.CHANGE)))
+            @test occursin("Added dai rack “R2”.", msg) && occursin("Added dai slot “A2”.", msg) && occursin("Changed Code for dai slot “A1x”.", msg)
             # a slot deleted two levels down
             a2 = get(DaiSlot; code = "A2")
             r = post(c, url, Dict("name" => "S1", "dairack_set-TOTAL_FORMS" => "1", "dairack_set-INITIAL_FORMS" => "1",

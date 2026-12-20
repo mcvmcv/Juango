@@ -18,11 +18,80 @@ function docstring(x)
     strip(join([join(string.(d.text)) for d in values(m.docs)], "\n\n"))
 end
 
-"A docstring rendered from Markdown to HTML (a `SafeString`; empty when there is none)."
+"""
+A docstring rendered from Markdown to HTML (a `SafeString`; empty when there is none), with Django's admindocs roles
+as links to their pages: :model:`app.model`, :view:`Main.article_detail`, :template:`blog/post.html`,
+:filter:`date` and :tag:`url`.
+"""
 function docstring_html(x)
     d = docstring(x)
     isempty(d) && return SafeString("")
-    SafeString(Markdown.html(Markdown.parse(d)))
+    SafeString(Markdown.html(Markdown.parse(doc_roles(d))))
+end
+
+"""
+Django's admindocs roles (`:model:`, `:view:`, `:template:`, `:filter:`, `:tag:` with the name in backquotes) as Markdown
+links under the documentation's root (Django's create_reference_role: a model's name lowercased, the others as written).
+"""
+function doc_roles(text::AbstractString)
+    occursin(r":(model|view|template|filter|tag):`", text) || return String(text)
+    root = try reverse_url("admindocs:index") catch e; e isa NoReverseMatch || rethrow(); return String(text) end
+    replace(text, r":(model|view|template|filter|tag):`([^`]+)`" => function (m)
+        mm = match(r":(\w+):`([^`]+)`", m)
+        role, name = mm[1], mm[2]
+        url = role == "model" ? root * "models/" * lowercase(name) * "/" : role == "view" ? root * "views/" * name * "/" :
+              role == "template" ? root * "templates/" * name * "/" : role == "filter" ? root * "filters/#" * name : root * "tags/#" * name
+        "[" * name * "](" * url * ")"
+    end)
+end
+
+"Names of model methods admindocs leaves out (Django's MODEL_METHODS_EXCLUDE), and Julia's mutating ones (`save!`)."
+const DOC_METHODS_EXCLUDE = ("_", "add_", "delete", "save", "set_")
+"A method's kind of result from its name, as Django's get_return_data_type: `get_..._list` a List, `get_..._count` an Integer."
+doc_return_data_type(name) = startswith(name, "get_") ? (endswith(name, "_list") ? "List" : endswith(name, "_count") ? "Integer" : "") : ""
+
+"""
+A model's methods for its documentation page, as Django's model_detail: the functions of its module with a method
+whose first argument is the model (and its computed attributes, `tattr(::T, ::Val{:name})`, as Django's properties).
+`(plain, with_arguments)`: the ones taking nothing else (shown among the fields), and the others with their arguments.
+"""
+function model_doc_methods(@nospecialize(T))
+    plain, withargs = Dict{String,Any}[], Dict{String,Any}[]
+    seen = Set{String}()
+    for m in methods(tattr)
+        sig = Base.unwrap_unionall(m.sig)
+        length(sig.parameters) == 3 && sig.parameters[2] === T || continue
+        v = sig.parameters[3]
+        (v isa DataType && v <: Val && length(v.parameters) == 1 && v.parameters[1] isa Symbol) || continue
+        n = string(v.parameters[1])
+        n in seen && continue
+        push!(seen, n)
+        push!(plain, Dict{String,Any}("name" => n, "data_type" => doc_return_data_type(n), "verbose" => ""))
+    end
+    mod = parentmodule(T)
+    for s in names(mod; all = true)
+        n = string(s)
+        (startswith(n, '#') || endswith(n, '!') || any(p -> startswith(n, p), DOC_METHODS_EXCLUDE) || n in seen) && continue
+        isdefined(mod, s) || continue
+        f = try getfield(mod, s) catch; continue end
+        (f isa Function && !(f isa Type)) || continue
+        for m in methods(f)
+            sig = Base.unwrap_unionall(m.sig)
+            length(sig.parameters) >= 2 && sig.parameters[2] === T || continue
+            argnames = string.(Base.method_argnames(m)[3:end])
+            kws = string.(Base.kwarg_decl(m))
+            push!(seen, n)
+            doc = docstring(f)
+            verbose = isempty(doc) ? "" : String(strip(first(split(doc, "\n\n"))))
+            if isempty(argnames) && isempty(kws)
+                push!(plain, Dict{String,Any}("name" => n, "data_type" => doc_return_data_type(n), "verbose" => verbose))
+            else
+                push!(withargs, Dict{String,Any}("name" => n, "arguments" => join(vcat(argnames, kws), ", "), "verbose" => verbose))
+            end
+            break
+        end
+    end
+    sort!(plain; by = d -> d["name"]), sort!(withargs; by = d -> d["name"])
 end
 
 field_type_label(f::Field) = f.kind === :fk ? "ForeignKey to " * modelmeta(related_model(f)).name :
@@ -76,9 +145,15 @@ function admindocs_model(req::Request; label, kw...)
                             "all" => SafeString("all related $(doc_model_link(M)) objects"),
                             "count" => SafeString("number of related $(doc_model_link(M)) objects"))
            for (n, M, f) in reverse_relations(T) if !endswith(string(n), "+")]     # (related_name = "+": none, as Django's)
+    plain, withargs = model_doc_methods(T)
+    for d in plain       # (methods taking nothing and computed attributes among the fields, as Django's)
+        push!(fields, Dict{String,Any}("name" => d["name"], "type" => d["data_type"], "verbose_name" => d["verbose"], "help" => "",
+                                       "null" => false, "unique" => false))
+    end
     doc_page(req, "admin_doc/model_detail.html", m.name,
              Dict("model" => Dict("label" => model_label(T), "name" => m.name, "table" => m.table, "doc" => docstring_html(T),
-                                   "verbose_name" => string(m.verbose_name)), "fields" => fields, "relations" => rel))
+                                   "verbose_name" => string(m.verbose_name)), "fields" => fields, "relations" => rel,
+                  "methods" => withargs))
 end
 label_of(f::Field) = label(f)
 

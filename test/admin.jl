@@ -104,8 +104,11 @@ end
             "articles-1-title" => "Inline two", "articles-1-status" => "p"))
         @test [x.title for x in get(Author; id = ann.id).articles] == ["Inline two"]
         e = first(order_by(filter(LogEntry; object_id = string(ann.id), content_type = ct), "-id"))
-        @test e.action_flag == CHANGE && occursin("Changed Email.", e.change_message) &&
-              occursin("Added article “Inline two”.", e.change_message) && occursin("Deleted article “Inline one”.", e.change_message)
+        # (stored as JSON, as Django's; get_change_message gives the text) (#530)
+        @test Juango.JSON.parse(e.change_message) == [Dict("changed" => Dict("fields" => ["Email"])),
+                                                      Dict("added" => Dict("name" => "article", "object" => "Inline two")),
+                                                      Dict("deleted" => Dict("name" => "article", "object" => "Inline one"))]
+        @test Juango.get_change_message(e) == "Changed Email. Added article “Inline two”. Deleted article “Inline one”."
         r = get(c, "/admin/project/author/$(ann.id)/history/")
         @test r.status == 200 && occursin("Changed Email.", text(r)) && occursin("Added.", text(r))
         @test occursin("Recent actions", text(get(c, "/admin/"))) && occursin(">Adm Ann</a>", text(get(c, "/admin/")))

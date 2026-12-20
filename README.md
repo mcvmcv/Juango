@@ -2361,7 +2361,19 @@ Admin.register!(Post;
   another site), `Admin.disable_action!("delete_selected")` takes one away (a ModelAdmin that names it in `actions`
   keeps it), `Admin.get_action(site, name)`. `get_actions = (req, actions, location) -> actions` narrows them per
   request. The bar is `admin/actions.html`, looked up per app and model as the pages are.
-- **Change history.** Every add, change and delete is recorded as a `LogEntry` with a message like "Changed title. Added comment “Nice”." Each object has a history page, and the index lists your recent actions. Record your own entries with `log_action!(user, obj, CHANGE, "Published.")`.
+- **Change history.** Every add, change and delete is recorded as a `LogEntry`. Its `change_message` is JSON, as
+  Django's (`[{"changed": {"fields": ["Title"]}}, {"added": {"name": "comment", "object": "Nice"}}]`, made by
+  `Admin.construct_change_message(form, inlines, add)`), and `Juango.get_change_message(entry)` (`{{
+  entry.get_change_message }}`) gives it as text in the active language: "Changed Title. Added comment “Nice”."
+  (Old text messages are shown as they are.) `get_edited_object(entry)` and `get_admin_url(entry)` (the change page,
+  or `nothing`) as Django's. Each object has a history page, 100 entries a page (`?p=2`), and the index lists your
+  recent actions. Record your own entries with `log_action!(user, obj, CHANGE, "Published.")` (text) or a change
+  message list.
+- **Links and URL filters.** The login page links to the password reset ("Forgotten your login credentials?") when
+  the project has a URL named `admin_password_reset` (`path("admin/password_reset/", PasswordResetView(); name =
+  "admin_password_reset")`), and the header to the documentation when `admindocs_urls()` is mounted. `{% load
+  admin_urls %}` gives Django's `admin_urlname` and `admin_urlquote` filters: `{% url opts|admin_urlname:'change'
+  object.pk|admin_urlquote %}`.
 - **Permissions apply** to actions (their `permissions`; an action without them is offered to everyone who sees the
   page, as Django's) and to inlines (add, change and delete on the inline model).
 
@@ -2490,7 +2502,7 @@ Each site has its own registry, titles, permission check and URL namespace (`"st
 
 ### Admin documentation
 
-Add `"juango.admindocs"` to `INSTALLED_APPS` and `path("admin/doc/", admindocs_urls())` before the admin's URLs. Staff then get pages listing the models (fields, relations, docstrings), the URL patterns with their views' docstrings, and the template tags and filters. Docstrings are rendered as Markdown (Django renders reStructuredText).
+Add `"juango.admindocs"` to `INSTALLED_APPS` and `path("admin/doc/", admindocs_urls())` before the admin's URLs. Staff then get pages listing the models (fields, relations, docstrings, and their methods: the functions of the model's module whose first argument is the model, those taking nothing else and computed attributes among the fields, the others under "Methods with arguments"), the URL patterns with their views' docstrings, and the template tags and filters. Docstrings are rendered as Markdown (Django renders reStructuredText), with Django's roles as links: :model:`app.model`, :view:`Main.article_detail`, :template:`blog/post.html`, :filter:`date` and :tag:`url`.
 
 ### Testing
 

@@ -20,6 +20,7 @@
     {% for f in form %}{% if f.name != "username" and f.name != "password" %}<p>{{ f.label_tag }}<br>{{ f }}</p>
     {% for e in f.errors %}<ul class="errorlist"><li>{{ e }}</li></ul>{% endfor %}{% endif %}{% endfor %}
     <input type="hidden" name="next" value="{{ next }}">
+    {% url 'admin_password_reset' as password_reset_url %}{% if password_reset_url %}<div class="password-reset-link"><a href="{{ password_reset_url }}">{% translate "Forgotten your login credentials?" %}</a></div>{% endif %}
     <p><input type="submit" value="{% translate "Log in" %}"></p>
   </form>
 </div>

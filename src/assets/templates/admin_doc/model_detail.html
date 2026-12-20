@@ -9,4 +9,7 @@
 {% if relations %}<div class="module"><h2>Related objects</h2><table><tbody>
 {% for r in relations %}<tr><td>{{ r.name }}</td><td>{{ r.all }} (via {{ r.field }})</td></tr>
 <tr><td>{{ r.name }}.count</td><td>{{ r.count }}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+{% if methods %}<div class="module"><h3>Methods with arguments</h3><table><thead><tr><th scope="col">Method</th><th scope="col">Arguments</th><th scope="col">Description</th></tr></thead><tbody>
+{% for m in methods %}<tr><td>{{ m.name }}</td><td>{{ m.arguments }}</td><td>{{ m.verbose }}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}{% endblock %}

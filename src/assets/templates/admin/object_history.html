@@ -7,11 +7,17 @@
   <thead><tr><th>{% translate "Date/time" %}</th><th>{% translate "User" %}</th><th>{% translate "Action" %}</th></tr></thead>
   <tbody>
   {% for e in entries %}
-  <tr><td>{{ e.action_time|date:"N j, Y, g:i a" }}</td><td>{% if e.user %}{{ e.user }}{% else %}-{% endif %}</td><td>{{ e.change_message }}</td></tr>
+  <tr><td>{{ e.action_time|date:"N j, Y, g:i a" }}</td><td>{% if e.user %}{{ e.user }}{% else %}-{% endif %}</td><td>{{ e.get_change_message }}</td></tr>
   {% empty %}
   <tr><td colspan="3" class="muted">{% translate "This object doesn’t have a change history. It probably wasn’t added via this admin site." %}</td></tr>
   {% endfor %}
   </tbody>
 </table>
+{% if entry_count %}<nav class="paginator" aria-labelledby="pagination">
+  {% if pagination_required %}<ul>
+  {% for i in page_range %}{% if i == ellipsis %}<li>{{ ellipsis }}</li>{% elif i == action_list.number %}<li><a role="button" href="" aria-current="page">{{ i }}</a></li>{% else %}<li><a role="button" href="?{{ page_var }}={{ i }}">{{ i }}</a></li>{% endif %}{% endfor %}
+  </ul>{% endif %}
+  {{ entry_count }} {% if entry_count == 1 %}{% translate "entry" %}{% else %}{% translate "entries" %}{% endif %}
+</nav>{% endif %}
 </div>
 {% endblock %}
