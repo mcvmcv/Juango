@@ -1145,7 +1145,8 @@ The editor's preview of an object (Wagtail's PreviewOnCreate/PreviewOnEdit): a P
 valid and answers `{is_valid, is_available}` (the last valid data stays available); a GET shows the object with that
 data, with its preview template in `?mode=`, or a page saying it's not available.
 """
-function viewset_preview_view(vs::ModelViewSet, req::Request; pk = nothing)
+viewset_preview_view(vs::ModelViewSet, req::Request; pk = nothing) = preview_frame_sameorigin(req, viewset_preview_response(vs, req; pk))
+function viewset_preview_response(vs::ModelViewSet, req::Request; pk = nothing)
     T = vs.model
     previewable_model(T) || throw(Http404("Not previewable"))
     live_obj = pk === nothing ? nothing : viewset_object(vs, req, pk)

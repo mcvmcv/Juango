@@ -122,6 +122,10 @@ end
         r = post(c, edit_url, post_data)
         @test r.status == 200 && ed_pv_json(r) == Dict("is_valid" => true, "is_available" => true)
         @test shows_beach_party(get(c, edit_url))
+        # (#582: the preview panel frames the GET, so it's SAMEORIGIN whatever X_FRAME_OPTIONS says: Wagtail's
+        # xframe_options_sameorigin_override on PreviewOnEdit.get and PreviewOnCreate.get)
+        @test Juango.getheader(get(c, add_url), "X-Frame-Options") == "SAMEORIGIN"
+        @test Juango.getheader(get(c, edit_url), "X-Frame-Options") == "SAMEORIGIN"
         update!(filter(objects(JuangoCMS.Site); id = site.id); hostname = site.hostname)
         JuangoCMS.clear_site_root_paths_cache!()
         # test_preview_on_edit_with_valid_then_invalid_data
@@ -316,7 +320,11 @@ end
             @test ed_pv_json(post(c, url, Dict("text" => "A preview"))) == Dict("is_valid" => true, "is_available" => true)
             r = delete(c, url)
             @test r.status == 200 && ed_pv_json(r) == Dict("success" => true)
-            @test ed_pv_not_available(get(c, url))
+            r = get(c, url)
+            @test ed_pv_not_available(r)
+            @test Juango.getheader(r, "X-Frame-Options") == "SAMEORIGIN"        # (#582: also the "not available" page)
+            @test ed_pv_json(post(c, url, Dict("text" => "A preview"))) == Dict("is_valid" => true, "is_available" => true)
+            @test Juango.getheader(get(c, url), "X-Frame-Options") == "SAMEORIGIN"
         end
     end
 end

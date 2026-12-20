@@ -172,7 +172,8 @@ other editors' (a POST keeps valid form data, a GET shows the setting with it, a
 renders, the setting with that data is the request's own (Wagtail's `get_extra_request_attrs`), so `{{ settings... }}`
 shows it.
 """
-function settings_preview_view(req::Request; app_name, model_name, pk)
+settings_preview_view(req::Request; app_name, model_name, pk) = preview_frame_sameorigin(req, settings_preview_response(req; app_name, model_name, pk))
+function settings_preview_response(req::Request; app_name, model_name, pk)
     require_settings_app()
     T = setting_model_from_url(app_name, model_name)
     previewable_model(T) || throw(Http404("Not previewable"))

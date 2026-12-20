@@ -22,4 +22,15 @@ function preview_panel_context(@nospecialize(obj), preview_url)
      auto_update_interval = auto_update_preview_interval())
 end
 
+"""
+A preview view's response, with `X-Frame-Options: SAMEORIGIN` on a GET whatever it had (Wagtail's
+`xframe_options_sameorigin_override` on PreviewOnEdit.get and PreviewOnCreate.get): the preview panel shows it in an
+iframe, which `X_FRAME_OPTIONS = "DENY"` (the default) would block. The page, snippet and settings preview views use it.
+"""
+function preview_frame_sameorigin(req, resp)
+    r = Juango.to_response(resp)
+    req.method == "GET" && Juango.setheader!(r, "X-Frame-Options", "SAMEORIGIN")
+    r
+end
+
 # (the preview data is kept in FormState rows: form_state.jl)

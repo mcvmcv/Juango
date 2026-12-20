@@ -84,6 +84,7 @@ for (label, T, other) in (("TestGenericSiteSettingPreview", SP20.PreviewableGene
             @test r.status == 200 && sp20_json(r) == Dict("is_valid" => false, "is_available" => true)
             r = get(c, preview_url)
             @test r.status == 200 && "tests/previewable_setting.html" in r.templates
+            @test Juango.getheader(r, "X-Frame-Options") == "SAMEORIGIN"              # (#582: framed by the preview panel)
             html = text(r)
             @test sp20_by_id(html, "current-object") == "An edited $vname"              # (the `object` variable)
             @test sp20_by_id(html, lowercase(string(nameof(T)))) == "An edited $vname"   # (the context processor's: the setting previewed)

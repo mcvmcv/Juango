@@ -1381,7 +1381,8 @@ updated a moment after each change (`WAGTAIL_AUTO_UPDATE_PREVIEW_INTERVAL` milli
 button instead), in each of its `preview_modes(obj)` (a page type's `page_preview_template(page, req, mode)` picks the
 template; `default_preview_mode`) and `preview_sizes(obj)` (Wagtail's mobile, tablet and desktop; `default_preview_size`).
 A type whose `preview_modes` is empty has no preview. The preview views take the form's data by POST
-(`{"is_valid", "is_available"}`; a page without a title or slug previews with placeholders), show it by GET (`?mode=`)
+(`{"is_valid", "is_available"}`; a page without a title or slug previews with placeholders), show it by GET (`?mode=`;
+with `X-Frame-Options: SAMEORIGIN` whatever `X_FRAME_OPTIONS` says, as Wagtail's override, for the panel's iframe)
 and forget it by DELETE; the data is kept in a `FormState` row per user and object (Wagtail's), so a signed-cookie
 session stays small; rows not updated for 24 hours are deleted when the next data is kept. A page editor also has a
 "Checks" side panel: the content checker's configuration (below) and slots for its metrics, for a project that adds

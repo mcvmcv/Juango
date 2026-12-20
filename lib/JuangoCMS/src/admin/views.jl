@@ -571,12 +571,13 @@ function preview_on_add_view(req::Request; app, model, parent_page_id)
     parent = admin_page(parent_page_id)
     can_add_subpage(page_permissions(parent, req.user)) || throw(Juango.PermissionDenied())
     T = page_type_of(app, model)
-    preview_view(req, T, T(; owner = req.user), parent, PreviewTarget(T, nothing, parent.id); editing = true)
+    preview_frame_sameorigin(req, preview_view(req, T, T(; owner = req.user), parent, PreviewTarget(T, nothing, parent.id); editing = true))
 end
 function preview_on_edit_view(req::Request; page_id)
     real = admin_page(page_id)
     can_edit(page_permissions(real, req.user)) || throw(Juango.PermissionDenied())
-    preview_view(req, typeof(real), latest_revision_as_object(real), specific(get_parent(real)), PreviewTarget(typeof(real), real.id); editing = true)
+    preview_frame_sameorigin(req, preview_view(req, typeof(real), latest_revision_as_object(real), specific(get_parent(real)),
+                                               PreviewTarget(typeof(real), real.id); editing = true))
 end
 
 """
