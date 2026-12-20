@@ -1643,8 +1643,9 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     av1e_save!(sn, e, r, c, bsize)
     lam = e.lambda
     sp = e.speed
-    # luma: the best modes by SATD, then a full RD check of them (and of the transform types of the best); the faster
-    # speeds look at fewer modes (the directional ones next to the best of the others), fewer candidates and types
+    # luma: the best modes by SATD, then a full RD check of them (and of the transform types of the best, or of all of
+    # them for screen content and graphics); the faster speeds look at fewer modes (the directional ones next to the
+    # best of the others), fewer candidates and types
     cands = Tuple{Float64,Int}[]
     fast = sp >= 6
     for m in (fast ? AV1E_FAST_MODES : 0:12)
@@ -1669,14 +1670,16 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     ntypes = (sp >= 9 || d.Lossless || txSet == AV1_TX_SET_DCTONLY) ? 1 : e.ntypes
     best = (Inf, 0, 0)
     inside = av1e_luma_inside(e)
+    # (screen content and graphics: every candidate with every type; else the first)
+    alltypes = e.ntypes == 7
     for k in 1:nbest
         m = cands[k][2]
         d.YMode = m
         if inside
-            best = av1e_luma_trials(e, m, 1, k == 1 ? ntypes : 1, best)
+            best = av1e_luma_trials(e, m, 1, (k == 1 || alltypes) ? ntypes : 1, best)
             continue
         end
-        for t in 1:(k == 1 ? ntypes : 1)
+        for t in 1:((k == 1 || alltypes) ? ntypes : 1)
             av1_is_tx_type_in_set(d, txSet, AV1E_TX_TYPES[t]) || continue
             av1e_load!(sn, e, r, c, bsize)
             sse, bits, _ = av1e_code_plane!(e, 0, m, AV1E_TX_TYPES[t], false)
@@ -1685,7 +1688,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         end
     end
     # (the best mode's other transform types, when another mode won the first round)
-    if best[2] != cands[1][2] && ntypes > 1 && sp <= 5
+    if best[2] != cands[1][2] && ntypes > 1 && sp <= 5 && !alltypes
         m = best[2]
         d.YMode = m
         inside && (best = av1e_luma_trials(e, m, 2, ntypes, best))

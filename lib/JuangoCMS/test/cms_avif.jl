@@ -249,7 +249,7 @@ end
             ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "4ac2eb6b87bb3720721b14521d1c212808551163"),
             ("speed 9", AVT_IMG.save_as_avif(src; quality = 61, speed = 9), "45 30 8 3 0", "b057bebf0529c282178dd75a2980d4c46ffdd7f5"),
             ("adaptive quantization", AVT_IMG.save_as_avif(aqimg; quality = 50, aq = true), "192 128 8 3 0", "3ec9756c73da37eda8a1d480a2e8a5a6a0c0ec4d"),
-            ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "1eeae98204a87e5923600014f3877238667c5247"),
+            ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "9f11842eb747fb3a49f2ed487b6af657dc9586c4"),
             ("intra block copy", AVT_IMG.save_as_avif(text; quality = 61), "256 128 8 3 0", "88d1d430dcb1d0670db0ed8336447e5453108aae"),
             ("lossless intra block copy", AVT_IMG.save_as_avif(text; lossless = true), "256 128 8 1 0", "ae9dad65e0dafd8b83188a2fbe508fdcba143d27"))
         @test (name, avt_decode_planes(bytes)...) == (name, header, sha)
