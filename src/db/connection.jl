@@ -662,8 +662,14 @@ mutable struct TaskDB
     depth::Int
     hooks::Vector{CommitHook}
     manual::Bool                               # set_autocommit(false): a transaction open outside atomic blocks
+    txn::Int                                   # which transaction this is (#578: an iterator's cursor belongs to one)
 end
-TaskDB(conn, depth) = TaskDB(conn, depth, CommitHook[], false)
+TaskDB(conn, depth) = TaskDB(conn, depth, CommitHook[], false, 0)
+TaskDB(conn, depth, hooks, manual) = TaskDB(conn, depth, hooks, manual, 0)
+const TXN_SEQ = Threads.Atomic{Int}(0)
+"A new transaction began on the task's connection (an outer atomic block, autocommit off, commit() or rollback() in it)."
+next_txn!(h::TaskDB) = (h.txn = Threads.atomic_add!(TXN_SEQ, 1) + 1; nothing)
+next_txn!(h) = nothing
 function task_db(alias::AbstractString = current_alias())
     d = get!(() -> Dict{String,TaskDB}(), task_local_storage(), :juango_db)::Dict{String,TaskDB}
     get!(() -> TaskDB(nothing, 0), d, alias)
@@ -1011,6 +1017,7 @@ mutable struct RowStream
     pc::Union{Nothing,PooledConnection}     # borrowed from the pool for this stream (outside a transaction)
     handle::Any
     open::Bool
+    txn::Int                                # the transaction it was opened in (0: none), whose end ends it (#578)
 end
 "How many streams are open (a pool that runs dry collects garbage first: an abandoned iterator's stream gives its connection back)."
 const OPEN_STREAMS = Threads.Atomic{Int}(0)
@@ -1039,7 +1046,7 @@ function open_stream(sql::AbstractString, params, chunk::Int)
     end
     st = task_db()
     if st.conn !== nothing                  # inside this task's transaction: on its connection, ending with it
-        return new_stream(alias, b, st.conn.conn, nothing, run_on(opener, b, st.conn.conn, sql, params))
+        return new_stream(alias, b, st.conn.conn, nothing, run_on(opener, b, st.conn.conn, sql, params), st.txn)
     end
     pc = checkout(b)
     h = try
@@ -1051,8 +1058,8 @@ function open_stream(sql::AbstractString, params, chunk::Int)
     keeps_connection(b, h) || (checkin(b, pc); return new_stream(alias, b, nothing, nothing, h))
     new_stream(alias, b, pc.conn, pc, h)
 end
-function new_stream(alias, b, conn, pc, h)
-    s = RowStream(alias, b, conn, pc, h, true)
+function new_stream(alias, b, conn, pc, h, txn::Int = 0)
+    s = RowStream(alias, b, conn, pc, h, true, txn)
     Threads.atomic_add!(OPEN_STREAMS, 1)
     # (an iterator left before its end: its statement closed, its connection returned, outside the finalizer)
     finalizer(x -> (x.open && (@async close_stream_quietly(x)); nothing), s)
@@ -1071,7 +1078,9 @@ function stream_conn_current(s::RowStream)
     s.conn === nothing && return true                    # (buffered: needs none)
     supports_pooling(s.backend) || return db_state(s.alias).conn === s.conn
     h = task_db(s.alias)
-    h.conn !== nothing && h.conn.conn === s.conn
+    # (#578) the same transaction, not only the same connection: a pooled connection is reused by the next one, where a
+    # cursor of the last one has gone (a FETCH of it would abort the new transaction, as psycopg's named cursors')
+    h.conn !== nothing && h.conn.conn === s.conn && h.txn == s.txn
 end
 
 "The stream's next `n` rows at most; fewer (or none) at the end, when it closes."
@@ -1201,7 +1210,7 @@ function atomic(f; db = nothing, durable::Bool = false, savepoint::Bool = true)
     st = task_db()
     durable && check_durable(st.depth - st.manual)
     outer = st.depth == 0
-    outer && (st.conn = checkout(b))
+    outer && (st.conn = checkout(b); next_txn!(st))
     r = try
         transaction(f, b, st)
     finally
@@ -1374,7 +1383,7 @@ function set_autocommit_here(flag::Bool)
     flag == !h.manual && return nothing
     b = backend()
     if !flag
-        supports_pooling(b) && (h.conn = checkout(b))
+        supports_pooling(b) && (h.conn = checkout(b); next_txn!(h))
         h.depth = 1; h.manual = true
         try
             execute(begin_sql(b)); after_begin!(b)
@@ -1417,6 +1426,7 @@ function commit_here()
     h.manual || return nothing                             # (autocommit: nothing pending)
     b = backend()
     execute(commit_sql(b)); clear_transaction_flags!()
+    next_txn!(h)
     execute(begin_sql(b)); after_begin!(b)
     nothing
 end
@@ -1430,6 +1440,7 @@ function rollback_here()
     h.manual || return nothing
     b = backend()
     execute(rollback_sql(b)); clear_transaction_flags!()
+    next_txn!(h)
     empty!(h.hooks)
     execute(begin_sql(b)); after_begin!(b)
     nothing

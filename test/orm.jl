@@ -1152,6 +1152,36 @@ end
             end
         end
     end
+    # (#578) an iterator left unfinished in a transaction that has ended: reading on is a clear error, and it doesn't
+    # touch the transaction now on its (pooled) connection, which a FETCH of the vanished cursor would abort
+    let it = iterator(order_by(qs, "views"); chunk_size = 1), st = nothing, pc1 = nothing
+        atomic() do
+            st = iterate(it)
+            pc1 = Juango.task_db().conn
+        end
+        @test st[1].views == 10
+        atomic() do
+            Juango.supports_pooling(Juango.backend()) && @test Juango.task_db().conn === pc1      # (the same connection again)
+            if Juango.supports_pooling(Juango.backend())
+                e = try iterate(it, st[2]); nothing catch err; err end
+                @test e isa TransactionManagementError && occursin("has ended", e.msg)
+            end
+            @test count(qs) == 5                                       # the new transaction is still usable
+        end
+        # the same after commit() with autocommit off: the transaction ends, the connection stays
+        if Juango.supports_pooling(Juango.backend())
+            set_autocommit(false)
+            try
+                st = iterate(it)
+                commit()
+                e = try iterate(it, st[2]); nothing catch err; err end
+                @test e isa TransactionManagementError
+                @test count(qs) == 5
+            finally
+                set_autocommit(true)
+            end
+        end
+    end
 
     # select_for_update
     target = first(qs)
