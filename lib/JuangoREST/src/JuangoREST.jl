@@ -13,7 +13,7 @@ import Juango: @model, AbstractUser, Admin, App, CharField, CommandError, CsrfFa
                Request, STRING_KINDS, USER_MODEL, ValidationError, all_fields, arg, atomic, attname, authenticate, base_objects,
                build_absolute_uri, cache_get, cache_set, check_csrf, client_ip, cmd_stdout, concrete_fields, concrete_model, create,
                csrf_exempt, delete, distinct, escape_html, exclude, exists, extra, fetch, field_data, findfield, full_clean, model_errors,
-               get_csrf_token, get_user_model, getheader, getlist, has_perm, header, include_urls, is_authenticated, is_installed,
+               get_csrf_token, get_user_model, getheader, getlist, has_perm, has_perms, header, include_urls, is_authenticated, is_installed,
                is_valid, lookup, model_of, modelmeta, ms, natural_pk, num, objects, order_by, page, patch, patch_vary!, path, pk_kind,
                pk_value, post, prefix, put, query_param, raw, register_command!, related_model, render, request, require_app,
                reverse_relations, root, save!, set!, setheader!, take_string!, urlencode, username_field, validate, value_from_json,
@@ -30,7 +30,8 @@ export API, route!, add_router!, api_urls, ModelSchema, openapi_schema, paginate
        JSONRenderer, BrowsableAPIRenderer, BaseAuthentication, SessionAuthentication, BasicAuthentication, TokenAuthentication,
        AuthenticationFailed, authenticate_request, authenticate_header, request_auth, api_setting, exception_handler,
        ParseError, NotAuthenticated, NotFound, MethodNotAllowed, NotAcceptable, UnsupportedMediaType, Throttled, server_error,
-       bad_request, BaseParser, JSONParser, FormParser, MultiPartParser, parser_media_type, parse_request
+       bad_request, BaseParser, JSONParser, FormParser, MultiPartParser, parser_media_type, parse_request, RemoteUserAuthentication,
+       DjangoObjectPermissions
 
 include("typedapi.jl")
 include("restframework.jl")

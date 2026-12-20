@@ -571,7 +571,8 @@ A permission of a viewset (DRF's permission classes): `has_permission(p, req, vi
 and `has_object_permission(p, req, view, obj)` for one object (retrieve, update, delete, detail actions).
 Subtype `BasePermission` and define either (both say yes by default). `view.action` is the action's name.
 Built in: `AllowAny()`, `IsAuthenticated()`, `IsAdminUser()`, `IsAuthenticatedOrReadOnly()`,
-`DjangoModelPermissions()` and `DjangoModelPermissionsOrAnonReadOnly()`.
+`DjangoModelPermissions()`, `DjangoModelPermissionsOrAnonReadOnly()` and `DjangoObjectPermissions()`.
+Combine them with `&`, `|` and `~` (DRF's operators), on instances or types: `IsAdminUser | IsAuthenticatedOrReadOnly`.
 """
 abstract type BasePermission end
 has_permission(::BasePermission, req, view) = true
@@ -583,8 +584,74 @@ struct AllowAny <: BasePermission end
 struct IsAuthenticated <: BasePermission end
 struct IsAdminUser <: BasePermission end
 struct IsAuthenticatedOrReadOnly <: BasePermission end
-struct DjangoModelPermissions <: BasePermission end
-struct DjangoModelPermissionsOrAnonReadOnly <: BasePermission end
+
+"DRF's perms_map: the model permissions each method needs (`%(app_label)s` and `%(model_name)s` filled in); none to read."
+const DRF_PERMS_MAP = Dict{String,Vector{String}}(
+    "GET" => String[], "OPTIONS" => String[], "HEAD" => String[], "POST" => ["%(app_label)s.add_%(model_name)s"],
+    "PUT" => ["%(app_label)s.change_%(model_name)s"], "PATCH" => ["%(app_label)s.change_%(model_name)s"],
+    "DELETE" => ["%(app_label)s.delete_%(model_name)s"])
+perms_map_of(m) = Dict{String,Vector{String}}(uppercase(string(k)) => String[string(p) for p in v] for (k, v) in m)
+"""
+    DjangoModelPermissions(; perms_map = <DRF's>)
+    DjangoModelPermissionsOrAnonReadOnly(; perms_map = <DRF's>)
+
+DRF's DjangoModelPermissions: an authenticated user with the model permissions the method needs (`add` to POST,
+`change` to PUT and PATCH, `delete` to DELETE, none to read). `perms_map` changes them, as a DRF subclass's:
+`Dict("GET" => ["%(app_label)s.view_%(model_name)s"], ...)`; a method it doesn't name is 405. The
+`...OrAnonReadOnly` one lets anonymous requests through where the method needs no permission.
+"""
+Base.@kwdef struct DjangoModelPermissions <: BasePermission
+    perms_map::Dict{String,Vector{String}} = DRF_PERMS_MAP
+    DjangoModelPermissions(m) = new(perms_map_of(m))
+end
+Base.@kwdef struct DjangoModelPermissionsOrAnonReadOnly <: BasePermission
+    perms_map::Dict{String,Vector{String}} = DRF_PERMS_MAP
+    DjangoModelPermissionsOrAnonReadOnly(m) = new(perms_map_of(m))
+end
+"""
+    DjangoObjectPermissions(; perms_map = <DRF's>)
+
+DRF's DjangoObjectPermissions: the model permissions (as `DjangoModelPermissions`), and for one object the same
+permissions on that object (`has_perm(user, perm; obj)`, so with an object-permission backend such as
+`ObjectPermissionBackend()`, Juango's django-guardian). Without them, a user who may read the object gets 403, and one
+who may not, 404 (it isn't shown to exist). Give `perms_map` "view" permissions for GET to hide objects from readers.
+"""
+Base.@kwdef struct DjangoObjectPermissions <: BasePermission
+    perms_map::Dict{String,Vector{String}} = DRF_PERMS_MAP
+    DjangoObjectPermissions(m) = new(perms_map_of(m))
+end
+
+"""
+    IsAuthenticated() & IsAdminUser()          # both
+    IsAdminUser | IsAuthenticatedOrReadOnly    # either (types too, as DRF's classes)
+    ~IsAuthenticated()                         # not
+
+DRF's composed permissions (its AND, OR and NOT): `&` and `|` stop at the first operand that decides; on an object,
+`|` asks each side's `has_permission` and `has_object_permission` together. A denial has the default message.
+"""
+struct AndPermission <: BasePermission
+    op1::BasePermission
+    op2::BasePermission
+end
+struct OrPermission <: BasePermission
+    op1::BasePermission
+    op2::BasePermission
+end
+struct NotPermission <: BasePermission
+    op1::BasePermission
+end
+const PermissionOperand = Union{BasePermission,Type{<:BasePermission}}
+Base.:&(a::PermissionOperand, b::PermissionOperand) = AndPermission(as_instance(a), as_instance(b))
+Base.:|(a::PermissionOperand, b::PermissionOperand) = OrPermission(as_instance(a), as_instance(b))
+Base.:~(a::PermissionOperand) = NotPermission(as_instance(a))
+has_permission(p::AndPermission, req, view) = has_permission(p.op1, req, view) && has_permission(p.op2, req, view)
+has_object_permission(p::AndPermission, req, view, obj) = has_object_permission(p.op1, req, view, obj) && has_object_permission(p.op2, req, view, obj)
+has_permission(p::OrPermission, req, view) = has_permission(p.op1, req, view) || has_permission(p.op2, req, view)
+has_object_permission(p::OrPermission, req, view, obj) =
+    (has_permission(p.op1, req, view) && has_object_permission(p.op1, req, view, obj)) ||
+    (has_permission(p.op2, req, view) && has_object_permission(p.op2, req, view, obj))
+has_permission(p::NotPermission, req, view) = !has_permission(p.op1, req, view)
+has_object_permission(p::NotPermission, req, view, obj) = !has_object_permission(p.op1, req, view, obj)
 
 "The request's user: the one its authentication found (`req.user` after it), else the session's."
 api_user(req) = (u = get(req.meta, :api_auth, nothing); u isa AbstractUser ? u : req.user)
@@ -593,27 +660,40 @@ api_authenticated(req) = get(() -> haskey(req.meta, :api_auth) || is_authenticat
 has_permission(::IsAuthenticated, req, view) = api_authenticated(req)
 has_permission(::IsAdminUser, req, view) = (u = api_user(req); u isa AbstractUser && u.is_staff)
 has_permission(::IsAuthenticatedOrReadOnly, req, view) = req.method in DRF_SAFE_METHODS || api_authenticated(req)
-"The model permission a method needs (DRF's DjangoModelPermissions.perms_map: none to read)."
-function model_perm(T, method)
-    m = modelmeta(T)
-    action = method == "POST" ? "add" : method in ("PUT", "PATCH") ? "change" : method == "DELETE" ? "delete" : nothing
-    action === nothing ? nothing : "$(m.app).$(action)_$(lowercase(m.name))"
-end
 "The model a view's model permissions are about: a viewset's; `nothing` for the API root (DRF's _ignore_model_permissions)."
 function view_model(view)
     view isa ViewContext && return view.viewset.model
     view isa RouteContext && view.route.path == "" && return nothing
     throw(ArgumentError("Cannot apply model permissions on a view that has no model: use them on a viewset"))
 end
-function has_permission(::DjangoModelPermissions, req, view)
-    api_authenticated(req) || return false
+"(DRF's get_required_permissions) The permissions a method needs on a model, by a perms_map; 405 for a method it lacks."
+function required_perms(perms_map, T, method)
+    haskey(perms_map, method) || throw(MethodNotAllowed(method))
+    m = modelmeta(T)
+    String[replace(p, "%(app_label)s" => m.app, "%(model_name)s" => lowercase(m.name)) for p in perms_map[method]]
+end
+"(DRF's DjangoModelPermissions.has_permission) The user has the method's model permissions."
+function model_permissions_ok(perms_map, req, view; authenticated_only::Bool)
+    u = api_user(req)
+    u === nothing && return false
+    authenticated_only && !api_authenticated(req) && return false
     T = view_model(view)
     T === nothing && return true
-    p = model_perm(T, req.method)
-    p === nothing || has_perm(api_user(req), p)
+    has_perms(u, required_perms(perms_map, T, req.method))
 end
-has_permission(::DjangoModelPermissionsOrAnonReadOnly, req, view) =
-    req.method in DRF_SAFE_METHODS || has_permission(DjangoModelPermissions(), req, view)
+has_permission(p::DjangoModelPermissions, req, view) = model_permissions_ok(p.perms_map, req, view; authenticated_only = true)
+has_permission(p::DjangoModelPermissionsOrAnonReadOnly, req, view) = model_permissions_ok(p.perms_map, req, view; authenticated_only = false)
+has_permission(p::DjangoObjectPermissions, req, view) = model_permissions_ok(p.perms_map, req, view; authenticated_only = true)
+function has_object_permission(p::DjangoObjectPermissions, req, view, obj)
+    u = api_user(req)
+    T = view_model(view)
+    T === nothing && return true
+    has_perms(u, required_perms(p.perms_map, T, req.method); obj = obj) && return true
+    # (no: a 403 for a user who may read it, else a 404, so its existence isn't shown)
+    req.method in DRF_SAFE_METHODS && throw(Http404())
+    has_perms(u, required_perms(p.perms_map, T, "GET"); obj = obj) || throw(Http404())
+    false
+end
 
 # --- exceptions ----------------------------------------------------------------------------------------------
 
@@ -795,6 +875,17 @@ struct SessionAuthentication <: BaseAuthentication end
 Base.@kwdef struct BasicAuthentication <: BaseAuthentication
     realm::String = "api"
 end
+"""
+    RemoteUserAuthentication(; header = settings.REMOTE_USER_HEADER)
+
+DRF's RemoteUserAuthentication: the user a front-end server authenticated, named by its `Remote-User` header
+(`header`, else the `REMOTE_USER_HEADER` setting) and checked by `authenticate(req; remote_user = name)`, so with
+`RemoteUserBackend()` in `AUTHENTICATION_BACKENDS`. An inactive or unknown user is anonymous. No `WWW-Authenticate`:
+not authenticated is a 403. The proxy must remove the header from clients' requests, or anyone can send it.
+"""
+Base.@kwdef struct RemoteUserAuthentication <: BaseAuthentication
+    header::Union{Nothing,String} = nothing
+end
 "DRF's TokenAuthentication: `Authorization: Token <key>` (`keyword` for another word), the key an `AuthToken`'s."
 Base.@kwdef struct TokenAuthentication <: BaseAuthentication
     keyword::String = "Token"
@@ -852,6 +943,14 @@ function authenticate_request(b::BasicAuthentication, req)
 end
 authenticate_header(b::BasicAuthentication, req) = "Basic realm=\"$(b.realm)\""
 
+remote_user_header(r::RemoteUserAuthentication) = something(r.header, Juango.settings.REMOTE_USER_HEADER)
+function authenticate_request(r::RemoteUserAuthentication, req)
+    name = header(req, remote_user_header(r), nothing)
+    name === nothing && return nothing
+    u = authenticate(req; remote_user = name)
+    u !== nothing && getproperty(u, :is_active) ? (u, nothing) : nothing
+end
+
 function authenticate_request(t::TokenAuthentication, req)
     parts = auth_header_parts(req)
     (isempty(parts) || lowercase(parts[1]) != lowercase(t.keyword)) && return nothing
@@ -881,6 +980,7 @@ claims_request(::BaseAuthentication, req) = false
 claims_request(b::BasicAuthentication, req) = (p = auth_header_parts(req); !isempty(p) && lowercase(p[1]) == "basic")
 claims_request(t::TokenAuthentication, req) = (p = auth_header_parts(req); !isempty(p) && lowercase(p[1]) == lowercase(t.keyword))
 claims_request(::FunctionAuthentication, req) = header(req, "authorization", nothing) !== nothing
+claims_request(r::RemoteUserAuthentication, req) = header(req, remote_user_header(r), nothing) !== nothing
 
 "An `auth` value as a scheme: one already, `token_auth`, `session_auth`, or a function (a `FunctionAuthentication`)."
 as_scheme(s::BaseAuthentication) = s

@@ -975,3 +975,188 @@ end
         @test r.status == 400 && drf_json(r) == Dict("error" => "Bad Request (400)")
     end
 end
+
+# --- #535: permission composition (DRF's PermissionsCompositionTests), DjangoObjectPermissions
+# (ObjectPermissionsIntegrationTests, with Juango's guardian), RemoteUserAuthentication (RemoteUserAuthenticationUnitTests) ---
+
+"Calls to the counting permissions below (DRF's mock.patch call counts)."
+const DRF535_CALLS = Dict{Symbol,Int}()
+struct Drf535Yes <: BasePermission end
+struct Drf535No <: BasePermission end
+JuangoREST.has_permission(::Drf535Yes, req, view) = (DRF535_CALLS[:yes] = get(DRF535_CALLS, :yes, 0) + 1; true)
+JuangoREST.has_permission(::Drf535No, req, view) = (DRF535_CALLS[:no] = get(DRF535_CALLS, :no, 0) + 1; false)
+JuangoREST.has_object_permission(::Drf535Yes, req, view, obj) = (DRF535_CALLS[:oyes] = get(DRF535_CALLS, :oyes, 0) + 1; true)
+JuangoREST.has_object_permission(::Drf535No, req, view, obj) = (DRF535_CALLS[:ono] = get(DRF535_CALLS, :ono, 0) + 1; false)
+"DRF's IsAuthenticatedUserOwner (issue 6402): authenticated, and says yes to every object."
+struct Drf535Owner <: BasePermission end
+"DRF's docs' ReadOnly permission: safe methods only."
+struct Drf535ReadOnly <: BasePermission end
+JuangoREST.has_permission(::Drf535ReadOnly, req, view) = req.method in ("GET", "HEAD", "OPTIONS")
+JuangoREST.has_permission(::Drf535Owner, req, view) = has_permission(IsAuthenticated(), req, view)
+JuangoREST.has_object_permission(::Drf535Owner, req, view, obj) = true
+
+@testset "REST framework: permission composition, DjangoObjectPermissions, RemoteUserAuthentication (#535)" begin
+    port_block() do
+        john = create_user("drf535_john"; password = "password")
+        rf = RequestFactory()
+        anon_req() = (r = get(rf, "/1"); r.user = Juango.AnonymousUser(); r)
+        john_req() = (r = get(rf, "/1"); r.user = john; r)
+        # PermissionsCompositionTests: &, |, ~ on the classes (types) or on instances
+        @test has_permission(IsAuthenticated & AllowAny, anon_req(), nothing) === false            # test_and_false
+        @test has_permission(IsAuthenticated & AllowAny, john_req(), nothing) === true             # test_and_true
+        @test has_permission(IsAuthenticated | AllowAny, anon_req(), nothing) === true             # test_or_false
+        @test has_permission(IsAuthenticated() | AllowAny(), john_req(), nothing) === true         # test_or_true
+        @test has_permission(~IsAuthenticated, anon_req(), nothing) === true                       # test_not_false
+        @test has_permission(~AllowAny(), john_req(), nothing) === false                           # test_not_true
+        @test has_permission(IsAuthenticated & IsAuthenticated & IsAuthenticated & IsAuthenticated, john_req(), nothing)
+        @test has_permission(IsAuthenticated & ~IsAdminUser & IsAuthenticated & ~(IsAdminUser & IsAdminUser), john_req(), nothing)
+        @test has_permission(IsAuthenticated & IsAuthenticated | IsAuthenticated & IsAuthenticated, john_req(), nothing)
+        @test (IsAuthenticated & IsAuthenticated | IsAdminUser) isa JuangoREST.OrPermission     # (& binds tighter than |, as Python's)
+        # laziness (test_or_laziness, test_object_or_laziness, test_and_laziness, test_object_and_laziness)
+        calls(f) = (empty!(DRF535_CALLS); r = f(); (r, get(DRF535_CALLS, :yes, 0), get(DRF535_CALLS, :no, 0),
+                                                    get(DRF535_CALLS, :oyes, 0), get(DRF535_CALLS, :ono, 0)))
+        req = anon_req()
+        @test calls(() -> has_permission(Drf535Yes | Drf535No, req, nothing)) == (true, 1, 0, 0, 0)
+        @test calls(() -> has_permission(Drf535No | Drf535Yes, req, nothing)) == (true, 1, 1, 0, 0)
+        @test calls(() -> has_object_permission(Drf535Yes | Drf535No, req, nothing, nothing)) == (true, 1, 0, 1, 0)
+        @test calls(() -> has_object_permission(Drf535No | Drf535Yes, req, nothing, nothing)) == (true, 1, 1, 1, 0)
+        @test calls(() -> has_permission(Drf535Yes & Drf535No, req, nothing)) == (false, 1, 1, 0, 0)
+        @test calls(() -> has_permission(Drf535No & Drf535Yes, req, nothing)) == (false, 0, 1, 0, 0)
+        @test calls(() -> has_object_permission(Drf535Yes & Drf535No, req, nothing, nothing)) == (false, 0, 0, 1, 1)
+        @test calls(() -> has_object_permission(Drf535No & Drf535Yes, req, nothing, nothing)) == (false, 0, 0, 0, 1)
+        @test calls(() -> has_object_permission(~Drf535No, req, nothing, nothing)) == (true, 0, 0, 0, 1)
+        # test_unimplemented_has_object_permission: OR checks each side's has_permission with its object permission
+        @test has_object_permission(Drf535Owner | IsAdminUser, anon_req(), nothing, nothing) === false
+        @test has_object_permission(Drf535Owner | IsAdminUser, john_req(), nothing, nothing) === true
+        # the operand holders compare and hash by their operator and operands (test_operand_holder_hash_*, test_filtering_permissions)
+        @test IsAuthenticated & IsAdminUser == IsAuthenticated() & IsAdminUser() && hash(IsAuthenticated & IsAdminUser) == hash(IsAuthenticated & IsAdminUser)
+        @test hash(IsAuthenticated & IsAdminUser) != hash(IsAuthenticated & AllowAny) && IsAuthenticated & IsAdminUser != IsAuthenticated | IsAdminUser
+        @test unique(Any[IsAuthenticated & IsAdminUser, IsAuthenticated & IsAdminUser, AllowAny()]) == Any[IsAuthenticated & IsAdminUser, AllowAny()]
+        # composed permissions on a viewset: staff may write, others read; denied with the default message
+        S = ModelSerializer(DrfPlate; fields = [:id, :name, :slug])
+        api = API(title = "Composed")
+        add_viewset!(api, "plates", ModelViewSet(DrfPlate; serializer = S, permissions = [IsAdminUser | (IsAuthenticated & Drf535ReadOnly())],
+                                                 authentication = [BasicAuthentication()]))
+        add_viewset!(api, "notanon", ReadOnlyModelViewSet(DrfPlate; serializer = S, permissions = [~IsAuthenticated],
+                                                          authentication = [BasicAuthentication()]))
+        override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
+            c = Client()
+            jh = Dict("Authorization" => drf_basic("drf535_john", "password"))
+            @test get(c, "/api/plates"; headers = jh).status == 200
+            r = jpost(c, "/api/plates", Dict("name" => "c1", "slug" => "c1"); headers = jh)
+            @test r.status == 403 && drf_json(r)["detail"] == "You do not have permission to perform this action."
+            r = get(c, "/api/plates")
+            @test r.status == 401 && getheader(r, "WWW-Authenticate") == "Basic realm=\"api\""
+            staff = create_user("drf535_staff"; password = "password"); staff.is_staff = true; save!(staff)
+            @test jpost(c, "/api/plates", Dict("name" => "c1", "slug" => "c1"); headers = Dict("Authorization" => drf_basic("drf535_staff", "password"))).status == 201
+            @test get(c, "/api/notanon").status == 200 && get(c, "/api/notanon"; headers = jh).status == 403
+        end
+    end
+    # ObjectPermissionsIntegrationTests: DjangoObjectPermissions with "view" permissions (DRF's ViewObjectPermissions)
+    old_apps, old_backends = settings.INSTALLED_APPS, get(settings, :AUTHENTICATION_BACKENDS, Any[ModelBackend()])
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.guardian"]),
+               AUTHENTICATION_BACKENDS = Any[ModelBackend(), ObjectPermissionBackend()])
+    try
+        migrate(verbose = false)
+        port_block() do
+            users = Dict(n => create_user("drf535_$n"; password = "password") for n in ("fullaccess", "readonly", "writeonly", "deleteonly"))
+            everyone = create(Group; name = "drf535_everyone")
+            for perm in ("view", "change", "delete")
+                assign_perm("drf.$(perm)_drfplate", everyone)
+            end
+            for u in values(users)
+                add!(u.groups, everyone)
+            end
+            readers, writers, deleters = (create(Group; name = "drf535_$n") for n in ("readers", "writers", "deleters"))
+            plate = create(DrfPlate; name = "foo", slug = "foo")
+            assign_perm("view_drfplate", readers, plate); assign_perm("change_drfplate", writers, plate)
+            assign_perm("delete_drfplate", deleters, plate)
+            for (g, ns) in ((readers, ("fullaccess", "readonly")), (writers, ("fullaccess", "writeonly")), (deleters, ("fullaccess", "deleteonly")))
+                for n in ns
+                    add!(users[n].groups, g)
+                end
+            end
+            view_map = Dict(m => ["%(app_label)s.view_%(model_name)s"] for m in ("GET", "OPTIONS", "HEAD"))
+            merge!(view_map, Dict("POST" => ["%(app_label)s.add_%(model_name)s"], "PUT" => ["%(app_label)s.change_%(model_name)s"],
+                                  "PATCH" => ["%(app_label)s.change_%(model_name)s"], "DELETE" => ["%(app_label)s.delete_%(model_name)s"]))
+            S = ModelSerializer(DrfPlate; fields = [:id, :name, :slug])
+            api = API(title = "Objects")
+            add_viewset!(api, "plates", ModelViewSet(DrfPlate; serializer = S, authentication = [BasicAuthentication()],
+                                                     permissions = [DjangoObjectPermissions(perms_map = view_map)]))
+            add_viewset!(api, "qsplates", ModelViewSet(DrfPlate; serializer = S, queryset = req -> objects(DrfPlate),
+                                                       authentication = [BasicAuthentication()],
+                                                       permissions = [DjangoObjectPermissions(perms_map = view_map)]))
+            add_viewset!(api, "plain", ReadOnlyModelViewSet(DrfPlate; serializer = S, authentication = [BasicAuthentication()],
+                                                            permissions = [DjangoObjectPermissions()]))
+            override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
+                c = Client()
+                cred(n) = Dict("Authorization" => drf_basic("drf535_$n", "password"))
+                u = "/api/plates/$(plate.id)"
+                @test Juango.delete(c, u; headers = cred("readonly")).status == 403                  # test_cannot_delete_permissions
+                r = patch(c, u, Juango.JSON.json(Dict("name" => "foobar")); content_type = "application/json", headers = cred("writeonly"))
+                @test r.status == 200 && drf_json(r)["name"] == "foobar"                              # test_can_update_permissions
+                r = patch(c, u, Juango.JSON.json(Dict("name" => "x")); content_type = "application/json", headers = cred("deleteonly"))
+                @test r.status == 404                                                                 # test_cannot_update_permissions
+                r = patch(c, "/api/plates/999999", Juango.JSON.json(Dict("name" => "x")); content_type = "application/json", headers = cred("deleteonly"))
+                @test r.status == 404                                                                 # test_cannot_update_permissions_non_existing
+                @test get(c, u; headers = cred("readonly")).status == 200                             # test_can_read_permissions
+                @test get(c, u; headers = cred("writeonly")).status == 404                            # test_cannot_read_permissions
+                @test get(c, "/api/qsplates/$(plate.id)"; headers = cred("readonly")).status == 200   # test_can_read_get_queryset_permissions
+                r = get(c, "/api/plates"; headers = cred("readonly"))
+                @test r.status == 200 && drf_json(r)[1]["id"] == plate.id                             # test_can_read_list_permissions
+                r = Juango.request(c, "TRACE", "/api/plates"; headers = cred("readonly"))
+                @test r.status == 405                                                                 # test_cannot_method_not_allowed
+                @test Juango.delete(c, u; headers = cred("deleteonly")).status == 204                 # test_can_delete_permissions
+                # the default perms_map: reading needs no permission; anonymous requests aren't let in (as DjangoModelPermissions)
+                p2 = create(DrfPlate; name = "bar", slug = "bar")
+                @test get(c, "/api/plain/$(p2.id)"; headers = cred("writeonly")).status == 200
+                @test get(c, "/api/plain/$(p2.id)").status == 401
+            end
+            # DjangoModelPermissions' perms_map too: reading needs the view permission
+            mp = API(title = "Model perms")
+            add_viewset!(mp, "plates", ReadOnlyModelViewSet(DrfPlate; serializer = S, authentication = [BasicAuthentication()],
+                                                            permissions = [DjangoModelPermissions(perms_map = view_map)]))
+            outsider = create_user("drf535_outsider"; password = "password")
+            override_settings(ROOT_URLCONF = [path("api/", api_urls(mp))]) do
+                c = Client()
+                @test get(c, "/api/plates"; headers = Dict("Authorization" => drf_basic("drf535_outsider", "password"))).status == 403
+                @test get(c, "/api/plates"; headers = Dict("Authorization" => drf_basic("drf535_readonly", "password"))).status == 200
+            end
+        end
+    finally
+        configure!(INSTALLED_APPS = old_apps, AUTHENTICATION_BACKENDS = old_backends)
+    end
+    # RemoteUserAuthenticationUnitTests: the user a front-end server names, through RemoteUserBackend
+    port_block() do
+        create_user("drf535_remote"; password = "password")
+        api = API(title = "Remote")
+        vs = ReadOnlyModelViewSet(DrfPlate; serializer = ModelSerializer(DrfPlate; fields = [:id]), permissions = [IsAuthenticated],
+                                  authentication = [RemoteUserAuthentication()])
+        action!(vs, "who"; methods = ["POST"]) do req
+            Dict("user" => string(req.user.username))
+        end
+        add_viewset!(api, "r", vs)
+        override_settings(ROOT_URLCONF = [path("api/", api_urls(api))], AUTHENTICATION_BACKENDS = Any[RemoteUserBackend()]) do
+            c = Client()
+            r = post(c, "/api/r/who", Dict{String,Any}(); headers = Dict("Remote-User" => "drf535_remote"))   # test_remote_user_works
+            @test r.status == 200 && drf_json(r)["user"] == "drf535_remote"
+            r = post(c, "/api/r/who", Dict{String,Any}())
+            @test r.status == 403 && drf_json(r)["detail"] == "Authentication credentials were not provided."
+            # an unknown name makes the user (RemoteUserBackend's create_unknown_user); an inactive one is anonymous
+            @test drf_json(post(c, "/api/r/who", Dict{String,Any}(); headers = Dict("Remote-User" => "drf535_new")))["user"] == "drf535_new"
+            v = get(User; username = "drf535_new"); v.is_active = false; save!(v)
+            @test post(c, "/api/r/who", Dict{String,Any}(); headers = Dict("Remote-User" => "drf535_new")).status == 403
+            # another header
+            api2 = API(title = "Remote2"; auth = RemoteUserAuthentication(header = "X-Proxy-User"), permissions = [IsAuthenticated])
+            get(api2, "/me") do req
+                Dict("user" => string(req.user.username))
+            end
+            add_viewset!(api2, "r", ReadOnlyModelViewSet(DrfPlate; serializer = ModelSerializer(DrfPlate; fields = [:id])))
+            override_settings(ROOT_URLCONF = [path("api/", api_urls(api2))]) do
+                @test get(c, "/api/r"; headers = Dict("X-Proxy-User" => "drf535_remote")).status == 200
+                @test get(c, "/api/r"; headers = Dict("Remote-User" => "drf535_remote")).status == 403
+                @test drf_json(get(c, "/api/me"; headers = Dict("X-Proxy-User" => "drf535_remote")))["user"] == "drf535_remote"
+            end
+        end
+    end
+end
