@@ -170,7 +170,7 @@ function client_ip(req)
 end
 
 function Request(method::AbstractString, target::AbstractString;
-                 headers = Dict{String,String}(), body = UInt8[], remote_addr = "127.0.0.1")
+                 headers = Dict{String,String}(), body = UInt8[], remote_addr = "127.0.0.1", body_file = nothing)
     p, q = occursin('?', target) ? split(target, '?'; limit = 2) : (target, "")
     hdrs = Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in pairs_of(headers))
     body = body isa AbstractString ? Vector{UInt8}(codeunits(body)) : Vector{UInt8}(body)
@@ -179,12 +179,14 @@ function Request(method::AbstractString, target::AbstractString;
     req = Request(uppercase(method), path, String(q), hdrs, body, QueryDict(q), QueryDict(),
                   parse_cookies(get(hdrs, "cookie", "")), nothing, nothing, nothing,
                   Dict{Symbol,Any}(:remote_addr => remote_addr))
+    # (a body the server spooled to a temporary file: read from there, when asked for)
+    body_file === nothing || (req.meta[:body_file] = String(body_file))
     ctype = lowercase(get(hdrs, "content-type", ""))
     if startswith(ctype, "application/x-www-form-urlencoded") ||
-       (isempty(ctype) && req.method in ("POST", "PUT", "PATCH") && !isempty(body))
-        req.POST = QueryDict(String(copy(body)))
+       (isempty(ctype) && req.method in ("POST", "PUT", "PATCH") && (!isempty(body) || body_file !== nothing))
+        body_file === nothing ? (req.POST = QueryDict(String(copy(body)))) : (req.meta[:post_pending] = :urlencoded)
     elseif startswith(ctype, "multipart/form-data")
-        req.POST = parse_multipart_fields(req)
+        req.meta[:post_pending] = :multipart          # (parsed when req.POST or req.FILES is read, as Django's)
     end
     req
 end
@@ -262,39 +264,217 @@ temporary_file_path(f::UploadedFile) = getfield(f, :path)
 Base.getproperty(f::UploadedFile, s::Symbol) = s === :size ? getfield(f, :filesize) : s === :data ? read(f) : getfield(f, s)
 Base.show(io::IO, f::UploadedFile) = print(io, "<UploadedFile ", repr(f.name), " (", f.size, " bytes", f.path === nothing ? "" : ", on disk", ")>")
 
-# --- upload handlers: what becomes of each uploaded file -----------------------------------------------
+# --- upload handlers: Django's streaming upload handler API --------------------------------------------
 #
-# FILE_UPLOAD_HANDLERS (default: MemoryFileUploadHandler(), TemporaryFileUploadHandler()) are asked in
-# turn; the first that returns an UploadedFile wins. A handler of your own is any value with a method
-# `Juango.upload_file(handler, field_name, file_name, content_type, data::Vector{UInt8})` returning an
-# UploadedFile, or `nothing` to pass it on (throw BadRequest to refuse the upload).
+# A multipart body is read a chunk at a time (64 KiB) and each file's data handed to the request's upload handlers
+# (`req.upload_handlers`, made from FILE_UPLOAD_HANDLERS for each request), as Django's MultiPartParser does: a handler
+# is a `FileUploadHandler` with methods of `new_file`, `receive_data_chunk`, `file_complete` and optionally
+# `handle_raw_input`, `upload_complete`, `upload_interrupted` and `chunk_size`. The defaults keep a request of up to
+# FILE_UPLOAD_MAX_MEMORY_SIZE bytes in memory and write the files of a bigger one to temporary files.
 
-"Keep uploads of up to `FILE_UPLOAD_MAX_MEMORY_SIZE` bytes in memory."
-struct MemoryFileUploadHandler end
-"Write uploads to a temporary file in `FILE_UPLOAD_TEMP_DIR` (removed when the request is done)."
-struct TemporaryFileUploadHandler end
-upload_file(h, field, name, content_type, data) = nothing
-upload_file(::MemoryFileUploadHandler, field, name, content_type, data) =
-    length(data) <= something(get(settings, :FILE_UPLOAD_MAX_MEMORY_SIZE, nothing), typemax(Int)) ?
-        UploadedFile(name, data; content_type = content_type) : nothing
-function upload_file(::TemporaryFileUploadHandler, field, name, content_type, data)
+"""
+    StopUpload(; connection_reset = false)
+
+Django's: thrown by an upload handler to stop the upload. The files completed so far are kept; the rest of the body
+is ignored.
+"""
+struct StopUpload <: Exception
+    connection_reset::Bool
+end
+StopUpload(; connection_reset::Bool = false) = StopUpload(connection_reset)
+Base.showerror(io::IO, e::StopUpload) =
+    print(io, e.connection_reset ? "StopUpload: Halt current upload." : "StopUpload: Consume request data, then halt.")
+"Django's SkipFile: thrown by an upload handler (from `new_file` or `receive_data_chunk`) to leave this file out."
+struct SkipFile <: Exception end
+"Django's StopFutureHandlers: thrown from `new_file` by a handler that takes the file, so the handlers after it aren't told of it."
+struct StopFutureHandlers <: Exception end
+
+"""
+    FileUploadHandler
+
+Django's upload handler base: subtype it and define (each with a fallback)
+
+- `chunk_size(h)`: the most bytes handed over at once (64 KiB; the parser uses the smallest of the handlers');
+- `handle_raw_input(h, input::IO, req, content_length, boundary, encoding)`: called first; return `(POST, FILES)` to
+  parse the body yourself, or `nothing`;
+- `new_file(h, field_name, file_name, content_type, content_length, charset, content_type_extra)`: a file starts
+  (throw `StopFutureHandlers()` to keep it from the handlers after this one, `SkipFile()` to skip it);
+- `receive_data_chunk(h, data::Vector{UInt8}, start)`: return the data for the next handler, or `nothing` to keep it;
+- `file_complete(h, file_size)`: return an `UploadedFile`, or `nothing` to let the next handler give one;
+- `upload_complete(h)`, `upload_interrupted(h)`: the body is done, or ended in the middle of a file.
+
+`throw(StopUpload())` stops the upload. A handler is made for each request: put a type (called with the request
+if it has such a method, else with nothing) or a function `req -> handler` in FILE_UPLOAD_HANDLERS, or an instance
+(copied for each request).
+"""
+abstract type FileUploadHandler end
+chunk_size(::FileUploadHandler) = 64 * 1024
+handle_raw_input(::FileUploadHandler, input, req, content_length, boundary, encoding) = nothing
+new_file(::FileUploadHandler, field_name, file_name, content_type, content_length, charset, content_type_extra) = nothing
+receive_data_chunk(h::FileUploadHandler, data, start) =
+    throw(ArgumentError("$(nameof(typeof(h))) must provide a receive_data_chunk method"))
+file_complete(h::FileUploadHandler, file_size) = throw(ArgumentError("$(nameof(typeof(h))) must provide a file_complete method"))
+upload_complete(::FileUploadHandler) = nothing
+upload_interrupted(::FileUploadHandler) = nothing
+"Drop what a handler holds of a file not handed over (a temporary file): a skipped, stopped or failed upload."
+discard_partial!(::FileUploadHandler) = nothing
+
+"The file a handler is receiving: what `new_file` was told."
+const UploadFileInfo = NamedTuple{(:field_name, :file_name, :content_type, :charset, :content_type_extra),
+                                  Tuple{String,String,String,Union{Nothing,String},Dict{String,String}}}
+upload_info(field_name, file_name, content_type, charset, extra) =
+    UploadFileInfo((String(field_name), String(file_name), String(content_type), charset === nothing ? nothing : String(charset),
+                    Dict{String,String}(extra === nothing ? () : extra)))
+
+"""
+    MemoryFileUploadHandler()
+
+Django's: keeps the files of a request of up to `FILE_UPLOAD_MAX_MEMORY_SIZE` bytes (the whole body) in memory and
+takes them from the handlers after it; a bigger request's files go on to them.
+"""
+mutable struct MemoryFileUploadHandler <: FileUploadHandler
+    activated::Bool
+    buf::IOBuffer
+    info::Union{Nothing,UploadFileInfo}
+end
+MemoryFileUploadHandler() = MemoryFileUploadHandler(false, IOBuffer(), nothing)
+function handle_raw_input(h::MemoryFileUploadHandler, input, req, content_length, boundary, encoding)
+    h.activated = content_length !== nothing && content_length <= something(get(settings, :FILE_UPLOAD_MAX_MEMORY_SIZE, nothing), typemax(Int))
+    nothing
+end
+function new_file(h::MemoryFileUploadHandler, field_name, file_name, content_type, content_length, charset, content_type_extra)
+    h.activated || return nothing
+    h.buf = IOBuffer()
+    h.info = upload_info(field_name, file_name, content_type, charset, content_type_extra)
+    throw(StopFutureHandlers())
+end
+receive_data_chunk(h::MemoryFileUploadHandler, data, start) = h.activated ? (write(h.buf, data); nothing) : data
+function file_complete(h::MemoryFileUploadHandler, file_size)
+    (h.activated && h.info !== nothing) || return nothing
+    i = h.info
+    h.info = nothing
+    UploadedFile(i.file_name, i.content_type, take!(h.buf), nothing, Int(file_size), i.charset, i.content_type_extra)
+end
+
+"""
+    TemporaryFileUploadHandler()
+
+Django's: writes each file, as it arrives, to a temporary file in `FILE_UPLOAD_TEMP_DIR` (removed when the request
+is done; `temporary_file_path(f)` gives it).
+"""
+mutable struct TemporaryFileUploadHandler <: FileUploadHandler
+    path::Union{Nothing,String}
+    io::Union{Nothing,IOStream}
+    info::Union{Nothing,UploadFileInfo}
+end
+TemporaryFileUploadHandler() = TemporaryFileUploadHandler(nothing, nothing, nothing)
+function new_file(h::TemporaryFileUploadHandler, field_name, file_name, content_type, content_length, charset, content_type_extra)
+    discard_partial!(h)
     dir = something(get(settings, :FILE_UPLOAD_TEMP_DIR, nothing), tempdir())
-    p, io = mktemp(dir; cleanup = false)
-    write(io, data); close(io)
-    TemporaryUploadedFile(name, p; content_type = content_type)
+    h.path, h.io = mktemp(dir; cleanup = false)
+    h.info = upload_info(field_name, file_name, content_type, charset, content_type_extra)
+    nothing
 end
-"Turn an uploaded part into an UploadedFile with the configured handlers."
-function handle_upload(field, name, content_type, data)
-    for h in get(settings, :FILE_UPLOAD_HANDLERS, Any[MemoryFileUploadHandler(), TemporaryFileUploadHandler()])
-        f = upload_file(h, field, name, content_type, data)
-        f === nothing || return f
+receive_data_chunk(h::TemporaryFileUploadHandler, data, start) = (h.io === nothing || write(h.io, data); nothing)
+function file_complete(h::TemporaryFileUploadHandler, file_size)
+    (h.io === nothing || h.info === nothing) && return nothing
+    close(h.io)
+    i, p = h.info, h.path
+    h.io = h.path = h.info = nothing                 # (handed over: the request removes it when it's done)
+    UploadedFile(i.file_name, i.content_type, nothing, p, Int(file_size), i.charset, i.content_type_extra)
+end
+upload_interrupted(h::TemporaryFileUploadHandler) = discard_partial!(h)
+function discard_partial!(h::TemporaryFileUploadHandler)
+    h.io === nothing || close(h.io)
+    h.path === nothing || rm(h.path; force = true)
+    h.io = h.path = h.info = nothing
+    nothing
+end
+
+# Before the handler API, a handler was any value with a method `upload_file(handler, field, name, content_type,
+# data)` given the whole file; such a handler still works: it gets the file when it's complete (in memory).
+upload_file(h, field, name, content_type, data) = nothing
+mutable struct LegacyUploadHandler <: FileUploadHandler
+    handler::Any
+    buf::IOBuffer
+    info::Union{Nothing,UploadFileInfo}
+end
+function new_file(h::LegacyUploadHandler, field_name, file_name, content_type, content_length, charset, content_type_extra)
+    h.buf = IOBuffer()
+    h.info = upload_info(field_name, file_name, content_type, charset, content_type_extra)
+    nothing
+end
+receive_data_chunk(h::LegacyUploadHandler, data, start) = (write(h.buf, data); data)
+function file_complete(h::LegacyUploadHandler, file_size)
+    i = h.info
+    i === nothing && return nothing
+    h.info = nothing
+    f = upload_file(h.handler, i.field_name, i.file_name, i.content_type, take!(h.buf))
+    f isa UploadedFile || return nothing
+    UploadedFile(getfield(f, :name), getfield(f, :content_type), getfield(f, :bytes), getfield(f, :path), getfield(f, :filesize),
+                 i.charset, i.content_type_extra)
+end
+
+const DEFAULT_UPLOAD_HANDLERS = (MemoryFileUploadHandler, TemporaryFileUploadHandler)
+"A FILE_UPLOAD_HANDLERS entry as a handler for one request."
+function make_upload_handler(h, req)
+    h isa FileUploadHandler && return deepcopy(h)
+    h isa Type && (x = applicable(h, req) ? h(req) : h(); return as_upload_handler(x))
+    h isa Function && return as_upload_handler(h(req))
+    as_upload_handler(h)
+end
+as_upload_handler(h) = h isa FileUploadHandler ? h : LegacyUploadHandler(h, IOBuffer(), nothing)
+
+"`req.upload_handlers` once the upload has been parsed: changing it is an error, as Django's ImmutableList."
+struct ProcessedUploadHandlers <: AbstractVector{Any}
+    handlers::Vector{Any}
+end
+Base.size(h::ProcessedUploadHandlers) = size(h.handlers)
+Base.getindex(h::ProcessedUploadHandlers, i::Int) = h.handlers[i]
+upload_handlers_frozen(_...) = throw(ErrorException("You cannot alter upload handlers after the upload has been processed."))
+Base.setindex!(h::ProcessedUploadHandlers, v, i::Int) = upload_handlers_frozen()
+Base.push!(h::ProcessedUploadHandlers, v...) = upload_handlers_frozen()
+Base.pushfirst!(h::ProcessedUploadHandlers, v...) = upload_handlers_frozen()
+Base.insert!(h::ProcessedUploadHandlers, i::Integer, v) = upload_handlers_frozen()
+Base.append!(h::ProcessedUploadHandlers, v) = upload_handlers_frozen()
+Base.empty!(h::ProcessedUploadHandlers) = upload_handlers_frozen()
+Base.deleteat!(h::ProcessedUploadHandlers, i) = upload_handlers_frozen()
+Base.pop!(h::ProcessedUploadHandlers) = upload_handlers_frozen()
+Base.popfirst!(h::ProcessedUploadHandlers) = upload_handlers_frozen()
+
+"""
+    req.upload_handlers
+
+The handlers this request's uploads go through (Django's `request.upload_handlers`), made from FILE_UPLOAD_HANDLERS
+when first asked for. Change it (`pushfirst!(req.upload_handlers, ProgressHandler(req))`, or assign a vector) before
+`req.POST` or `req.FILES` is read; CsrfViewMiddleware reads `req.POST`, so such a view is `csrf_exempt` and checks
+the token itself (`csrf_protect`), as in Django.
+"""
+function request_upload_handlers(r::Request)
+    meta = getfield(r, :meta)
+    hs = get(meta, :upload_handlers, nothing)
+    hs === nothing || return hs
+    hs = Any[make_upload_handler(h, r) for h in something(get(settings, :FILE_UPLOAD_HANDLERS, nothing), DEFAULT_UPLOAD_HANDLERS)]
+    meta[:upload_handlers] = hs
+end
+function set_upload_handlers!(r::Request, v)
+    get(getfield(r, :meta), :upload_handlers, nothing) isa ProcessedUploadHandlers &&
+        throw(ErrorException("You cannot set the upload handlers after the upload has been processed."))
+    getfield(r, :meta)[:upload_handlers] = Any[as_upload_handler(h) for h in v]
+end
+
+"Remove the temporary files of a request's uploads, and the spooled body."
+function cleanup_uploads(req)
+    meta = getfield(req, :meta)
+    for fs in values(get(meta, :FILES, FileDict()).data), f in fs
+        p = getfield(f, :path)
+        p === nothing || rm(p; force = true)
     end
-    UploadedFile(name, data; content_type = content_type)
-end
-"Remove the temporary files of a request's uploads."
-cleanup_uploads(req) = for fs in values(get(req.meta, :FILES, FileDict()).data), f in fs
-    p = getfield(f, :path)
+    io = get(meta, :body_io, nothing)
+    io === nothing || close(io)
+    p = get(meta, :body_file, nothing)
     p === nothing || rm(p; force = true)
+    nothing
 end
 
 "Uploaded files by field name (several per name for `multiple` inputs): `get(req.FILES, \"doc\", nothing)`, `getlist`."
@@ -315,7 +495,16 @@ struct LazyUser end
 const LAZY_USER = LazyUser()
 
 function Base.getproperty(r::Request, s::Symbol)
-    s === :FILES && return get(getfield(r, :meta), :FILES, FileDict())
+    if s === :POST
+        haskey(getfield(r, :meta), :post_pending) && load_post_and_files!(r)
+        return getfield(r, :POST)
+    end
+    if s === :FILES
+        haskey(getfield(r, :meta), :post_pending) && load_post_and_files!(r)
+        return get(getfield(r, :meta), :FILES, FileDict())
+    end
+    s === :body && return request_body(r)
+    s === :upload_handlers && return request_upload_handlers(r)
     s === :htmx && return htmx_details(r)                 # contrib/htmx.jl
     s === :site && return get(getfield(r, :meta), :site, nothing)       # CurrentSiteMiddleware
     s === :urlconf && return get(getfield(r, :meta), :urlconf, nothing)  # a URLconf for this request (Django's request.urlconf)
@@ -330,7 +519,7 @@ function Base.getproperty(r::Request, s::Symbol)
     end
     getfield(r, s)
 end
-Base.propertynames(r::Request, private::Bool = false) = (fieldnames(Request)..., :FILES, :htmx, :site, :urlconf, :script_name, :path_info)
+Base.propertynames(r::Request, private::Bool = false) = (fieldnames(Request)..., :FILES, :htmx, :site, :urlconf, :script_name, :path_info, :upload_handlers)
 
 "The sub-path the site is served under: FORCE_SCRIPT_NAME without its trailing slash (\"\" for none), as Django's get_script_name."
 # (concretely typed, no call on an Any: getproperty(::SettingsProxy) and Request's reach these, and a call on an Any
@@ -365,8 +554,12 @@ function apply_script_name!(r::Request)
     startswith(p, s) && (ncodeunits(p) == ncodeunits(s) || codeunit(p, ncodeunits(s) + 1) == UInt8('/')) || setfield!(r, :path, s * p)
     r
 end
-Base.setproperty!(r::Request, s::Symbol, v) =
-    s === :urlconf ? (getfield(r, :meta)[:urlconf] = v) : setfield!(r, s, convert(fieldtype(Request, s), v))
+function Base.setproperty!(r::Request, s::Symbol, v)
+    s === :urlconf && return (getfield(r, :meta)[:urlconf] = v)
+    s === :upload_handlers && return set_upload_handlers!(r, v)
+    s === :POST && delete!(getfield(r, :meta), :post_pending)       # (set: no longer parsed from the body)
+    setfield!(r, s, convert(fieldtype(Request, s), v))
+end
 
 # --- multipart/form-data, as Django's MultiPartParser ------------------------------------------------------
 
@@ -435,89 +628,294 @@ function sanitize_file_name(name::AbstractString)
     n
 end
 
+"A multipart body read a chunk at a time: the unread bytes are `buf[start:end]`."
+mutable struct PartReader
+    io::IO
+    buf::Vector{UInt8}
+    start::Int
+    chunk::Int
+    eof::Bool
+end
+"Read another chunk; false at the end of the body."
+function more!(r::PartReader)
+    r.eof && return false
+    d = read(r.io, r.chunk)
+    isempty(d) && (r.eof = true; return false)
+    r.start > 1 && (deleteat!(r.buf, 1:r.start-1); r.start = 1)
+    append!(r.buf, d)
+    true
+end
+avail(r::PartReader) = length(r.buf) - r.start + 1
+"At least `n` unread bytes, if the body has them."
+ensure!(r::PartReader, n) = (while avail(r) < n && more!(r) end; avail(r) >= n)
 """
-The parts of a multipart body: `(name, filename, content_type, params, data)` each, `filename === nothing`
-for a field. A part that isn't complete (a truncated body) is left out, as Django's; a part with
-`Content-Transfer-Encoding: base64` is decoded (data that isn't base64 is a BadRequest).
+Hand `sink` the bytes up to the next `delim`, a chunk at a time, and move past it: true, or false when the body ends
+first (a truncated part).
 """
-function multipart_parts(content_type::AbstractString, body::AbstractVector{UInt8})
-    _, ps = header_params(content_type)
-    boundary = get(ps, "boundary", nothing)
-    (boundary === nothing || isempty(boundary)) && throw(BadRequest("Invalid boundary in multipart: None"))
-    delim = Vector{UInt8}(codeunits("--" * boundary))
-    next_delim = Vector{UInt8}(codeunits("\r\n--" * boundary))
-    parts = Any[]
-    r = findfirst(delim, body)
-    r === nothing && return parts
-    pos = last(r) + 1
+function read_part!(sink, r::PartReader, delim::Vector{UInt8})
     while true
-        pos + 1 <= length(body) && body[pos] == UInt8('-') && body[pos+1] == UInt8('-') && break       # the closing delimiter
-        pos + 1 <= length(body) && body[pos] == UInt8('\r') && body[pos+1] == UInt8('\n') || break
-        pos += 2
-        he = findnext(Vector{UInt8}(codeunits("\r\n\r\n")), body, pos)
-        he === nothing && break
-        headers = Dict{String,String}()
-        for line in split(String(body[pos:first(he)-1]), "\r\n")
-            i = findfirst(':', line)
-            i === nothing || (headers[lowercase(strip(line[1:prevind(line, i)]))] = strip(line[nextind(line, i):end]))
+        rg = findnext(delim, r.buf, r.start)
+        if rg !== nothing
+            first(rg) > r.start && sink(r.buf[r.start:first(rg)-1])
+            r.start = last(rg) + 1
+            return true
         end
-        dstart = last(he) + 1
-        nd = findnext(next_delim, body, dstart)
-        nd === nothing && break                                 # (truncated: the part never ends)
-        data = body[dstart:first(nd)-1]
-        pos = last(nd) + 1
-        disp, dps = header_params(get(headers, "content-disposition", ""))
-        disp == "form-data" || continue
-        name = get(dps, "name", nothing)
-        name === nothing && continue
-        if lowercase(get(headers, "content-transfer-encoding", "")) == "base64"
-            data = try
-                Base64.base64decode(filter(c -> !(c in (UInt8('\r'), UInt8('\n'), UInt8(' '))), data))
-            catch
-                throw(BadRequest("Could not decode base64 data."))
-            end
-        end
-        ct, cps = header_params(get(headers, "content-type", ""))
-        push!(parts, (name = name, filename = get(dps, "filename", nothing), content_type = ct, params = cps, data = data))
+        safe = length(r.buf) - length(delim) + 1          # (the bytes that can't be the start of the delimiter)
+        safe >= r.start && (sink(r.buf[r.start:safe]); r.start = safe + 1)
+        more!(r) || return false
     end
-    parts
 end
 
-"Parse a multipart body: fields into `req.POST`, files into `req.FILES`."
-function parse_multipart_fields(req::Request)
+const MULTIPART_HEADER_END = Vector{UInt8}(codeunits("\r\n\r\n"))
+"The most bytes of a part's headers (Django's MAX_TOTAL_HEADER_SIZE is 1024; Juango allows more, then refuses)."
+const MAX_PART_HEADER_BYTES = 64 * 1024
+"Base64 data decoded in multiples of 4 bytes, the rest carried to the next chunk, as Django's parser."
+function base64_chunk(rem::Vector{UInt8}, chunk::Vector{UInt8})
+    s = vcat(rem, filter(c -> !(c in (UInt8('\r'), UInt8('\n'), UInt8(' '), UInt8('\t'))), chunk))
+    n = length(s) ÷ 4 * 4
+    n == 0 && return (UInt8[], s)
+    out = try Base64.base64decode(s[1:n]) catch; throw(BadRequest("Could not decode base64 data.")) end
+    (out, s[n+1:end])
+end
+
+"""
+Parse a multipart body from `io` as Django's MultiPartParser: fields into a QueryDict, each file's data a chunk at a
+time through `handlers` into a FileDict. A part that isn't complete (a truncated body) is left out; a part with
+`Content-Transfer-Encoding: base64` is decoded.
+"""
+function multipart_stream_parse(io::IO, boundary::AbstractString, handlers::Vector{Any})
     q = QueryDict()
     files = FileDict()
+    csize = minimum((chunk_size(h) for h in handlers); init = 64 * 1024)
+    r = PartReader(io, UInt8[], 1, max(Int(csize), 1024), false)
+    delim = Vector{UInt8}(codeunits("--" * boundary))
+    next_delim = Vector{UInt8}(codeunits("\r\n--" * boundary))
+    maxfiles = get(settings, :DATA_UPLOAD_MAX_NUMBER_FILES, nothing)
+    maxfields = get(settings, :DATA_UPLOAD_MAX_NUMBER_FIELDS, nothing)
+    maxmem = get(settings, :DATA_UPLOAD_MAX_MEMORY_SIZE, nothing)
+    nfiles = nfields = field_bytes = 0
+    interrupted = false
+    read_part!(_ -> nothing, r, delim) || return q, files          # (the preamble)
     try
-        parts = multipart_parts(something(header(req, "content-type"), ""), req.body)
-        maxfiles = get(settings, :DATA_UPLOAD_MAX_NUMBER_FILES, nothing)
-        maxfiles === nothing || count(p -> p.filename !== nothing, parts) <= maxfiles ||
-            throw(BadRequest("The number of files exceeded settings.DATA_UPLOAD_MAX_NUMBER_FILES."))
-        # (the fields, not the files, count against DATA_UPLOAD_MAX_MEMORY_SIZE, as Django's MultiPartParser)
-        limit = get(settings, :DATA_UPLOAD_MAX_MEMORY_SIZE, nothing)
-        limit === nothing || sum((ncodeunits(p.name) + 2 + length(p.data) for p in parts if p.filename === nothing); init = 0) <= limit ||
-            throw(BadRequest("Request body exceeded settings.DATA_UPLOAD_MAX_MEMORY_SIZE."))
-        for p in parts
-            if p.filename === nothing
+        while true
+            ensure!(r, 2) || break
+            r.buf[r.start] == UInt8('-') && r.buf[r.start+1] == UInt8('-') && break          # the closing delimiter
+            (r.buf[r.start] == UInt8('\r') && r.buf[r.start+1] == UInt8('\n')) || break
+            r.start += 2
+            he = findnext(MULTIPART_HEADER_END, r.buf, r.start)
+            while he === nothing
+                avail(r) > MAX_PART_HEADER_BYTES && throw(BadRequest("Request max total header size exceeded."))
+                more!(r) || break
+                he = findnext(MULTIPART_HEADER_END, r.buf, max(r.start, length(r.buf) - r.chunk - 3))
+            end
+            he === nothing && break                                   # (truncated in the headers)
+            first(he) - r.start > MAX_PART_HEADER_BYTES && throw(BadRequest("Request max total header size exceeded."))
+            headers = Dict{String,String}()
+            for line in split(String(r.buf[r.start:first(he)-1]), "\r\n")
+                i = findfirst(':', line)
+                i === nothing || (headers[lowercase(strip(line[1:prevind(line, i)]))] = strip(line[nextind(line, i):end]))
+            end
+            r.start = last(he) + 1
+            disp, dps = header_params(get(headers, "content-disposition", ""))
+            name = get(dps, "name", nothing)
+            if disp != "form-data" || name === nothing
+                read_part!(_ -> nothing, r, next_delim) || break
+                continue
+            end
+            b64 = lowercase(get(headers, "content-transfer-encoding", "")) == "base64"
+            filename = get(dps, "filename", nothing)
+            if filename === nothing                                   # a field
+                nfields += 1
+                maxfields === nothing || nfields <= maxfields ||
+                    throw(BadRequest("The number of GET/POST parameters exceeded settings.DATA_UPLOAD_MAX_NUMBER_FIELDS."))
+                buf = IOBuffer()
+                done = read_part!(r, next_delim) do d
+                    write(buf, d)
+                    maxmem === nothing || field_bytes + position(buf) <= maxmem ||
+                        throw(BadRequest("Request body exceeded settings.DATA_UPLOAD_MAX_MEMORY_SIZE."))
+                end
+                done || break                                         # (a truncated field is left out)
+                data = take!(buf)
+                field_bytes += length(data) + ncodeunits(name) + 2    # (+2: as the urlencoded check counts '&=')
+                maxmem === nothing || field_bytes <= maxmem ||
+                    throw(BadRequest("Request body exceeded settings.DATA_UPLOAD_MAX_MEMORY_SIZE."))
+                if b64
+                    data = try Base64.base64decode(filter(c -> !(c in (UInt8('\r'), UInt8('\n'), UInt8(' '))), data)) catch; data end
+                end
                 # (#359: invalid UTF-8 replaced, as urlencoded fields are, not a String that fails later)
-                push!(get!(q.data, valid_text(p.name), String[]), valid_text(String(p.data)))
-            else
-                fname = sanitize_file_name(p.filename)
-                fname === nothing && continue                  # an empty file input, or a name that's only a path
-                ctype = isempty(p.content_type) ? "application/octet-stream" : p.content_type
-                f = handle_upload(p.name, fname, ctype, p.data)
-                extra = Dict{String,String}(k => v for (k, v) in p.params if k != "charset")
-                f = UploadedFile(getfield(f, :name), getfield(f, :content_type), getfield(f, :bytes), getfield(f, :path),
-                                 getfield(f, :filesize), get(p.params, "charset", nothing), extra)
-                push!(get!(files.data, p.name, UploadedFile[]), f)
+                push!(get!(q.data, valid_text(name), String[]), valid_text(String(data)))
+                continue
+            end
+            nfiles += 1
+            maxfiles === nothing || nfiles <= maxfiles ||
+                throw(BadRequest("The number of files exceeded settings.DATA_UPLOAD_MAX_NUMBER_FILES."))
+            fname = sanitize_file_name(filename)
+            if fname === nothing                                      # an empty file input, or a name that's only a path
+                read_part!(_ -> nothing, r, next_delim) || break
+                continue
+            end
+            ct, cps = header_params(get(headers, "content-type", ""))
+            ctype = isempty(ct) ? "application/octet-stream" : ct
+            extra = Dict{String,String}(k => v for (k, v) in cps if k != "charset")
+            clen = tryparse(Int, get(headers, "content-length", ""))
+            counters = zeros(Int, length(handlers))
+            skipped = false
+            done = try
+                for h in handlers
+                    try
+                        new_file(h, valid_text(name), fname, ctype, clen, get(cps, "charset", nothing), extra)
+                    catch e
+                        e isa StopFutureHandlers || rethrow()
+                        break
+                    end
+                end
+                rem = UInt8[]
+                ok = read_part!(r, next_delim) do d
+                    if b64
+                        d, rem = base64_chunk(rem, d)
+                        isempty(d) && return
+                    end
+                    for (i, h) in enumerate(handlers)
+                        n = length(d)
+                        d = receive_data_chunk(h, d, counters[i])
+                        counters[i] += n
+                        d === nothing && break
+                    end
+                end
+                ok && b64 && !isempty(rem) && throw(BadRequest("Could not decode base64 data."))
+                ok
+            catch e
+                e isa SkipFile || rethrow()
+                foreach(discard_partial!, handlers)
+                skipped = true
+                read_part!(_ -> nothing, r, next_delim)
+            end
+            skipped && (done ? continue : break)
+            if !done                                                  # (the body ended in the middle of the file)
+                interrupted = true
+                break
+            end
+            for (i, h) in enumerate(handlers)
+                f = file_complete(h, counters[i])
+                if f isa UploadedFile
+                    push!(get!(files.data, valid_text(name), UploadedFile[]), f)
+                    foreach(discard_partial!, handlers[i+1:end])
+                    break
+                end
             end
         end
     catch e
-        e isa BadRequest || rethrow()
-        req.meta[:upload_error] = e     # an upload handler refused, or a malformed body: a 400 from the handler
+        foreach(discard_partial!, handlers)
+        e isa StopUpload || (cleanup_files!(files); rethrow())
+        interrupted = false
     end
-    req.meta[:FILES] = files
-    q
+    interrupted && foreach(upload_interrupted, handlers)
+    for h in handlers                                                 # (until one returns something, as Django's any())
+        x = upload_complete(h)
+        (x === nothing || x === false) || break
+    end
+    q, files
 end
+"Remove the temporary files of uploads parsed before an error."
+cleanup_files!(files::FileDict) = for fs in values(files.data), f in fs
+    p = getfield(f, :path)
+    p === nothing || rm(p; force = true)
+end
+
+"A `handle_raw_input`'s FILES as a FileDict."
+as_filedict(d::FileDict) = d
+function as_filedict(d)
+    fd = FileDict()
+    for (k, v) in pairs(d)
+        fd.data[string(k)] = v isa UploadedFile ? UploadedFile[v] : UploadedFile[x for x in v]
+    end
+    fd
+end
+
+"""
+The request's body as an IO (from the start): the bytes, or the temporary file a big body was spooled to.
+"""
+request_body_io(r::Request) = (p = get(getfield(r, :meta), :body_file, nothing); p === nothing ? IOBuffer(getfield(r, :body)) : open(p))
+"The length of the request's body, in memory or spooled to a file."
+request_body_length(r::Request) = (p = get(getfield(r, :meta), :body_file, nothing); p === nothing ? length(getfield(r, :body)) : filesize(p))
+
+"Parse a multipart request: `(POST, FILES)`, through its upload handlers."
+function parse_multipart_request(r::Request)
+    meta = getfield(r, :meta)
+    _, ps = header_params(something(header(r, "content-type"), ""))
+    boundary = get(ps, "boundary", nothing)
+    (boundary === nothing || isempty(boundary)) && throw(BadRequest("Invalid boundary in multipart: None"))
+    hs = request_upload_handlers(r)
+    handlers = Any[as_upload_handler(h) for h in hs]
+    meta[:upload_handlers] = ProcessedUploadHandlers(collect(Any, hs))
+    len = request_body_length(r)
+    len == 0 && return QueryDict(), FileDict()
+    io = request_body_io(r)
+    try
+        for h in handlers
+            res = handle_raw_input(h, io, r, len, boundary, "utf-8")
+            seek(io, 0)
+            res === nothing || return (res[1] isa QueryDict ? res[1] : QueryDict(res[1])), as_filedict(res[2])
+        end
+        multipart_stream_parse(io, boundary, handlers)
+    finally
+        close(io)
+    end
+end
+
+"Parse `req.POST` and `req.FILES` when first read (a multipart body, or a spooled urlencoded one), as Django's."
+function load_post_and_files!(r::Request)
+    meta = getfield(r, :meta)
+    kind = pop!(meta, :post_pending, nothing)
+    kind === nothing && return nothing
+    if kind === :multipart
+        q, files = try
+            parse_multipart_request(r)
+        catch
+            setfield!(r, :POST, QueryDict())         # (empty afterwards, and the error raised once, as Django's)
+            meta[:FILES] = FileDict()
+            rethrow()
+        end
+        setfield!(r, :POST, q)
+        meta[:FILES] = files
+    else
+        setfield!(r, :POST, QueryDict(String(request_body(r))))
+    end
+    nothing
+end
+
+"""
+    req.body
+
+The request's body as bytes. A body too big to keep in memory was spooled to a temporary file by the server; it's read
+when first asked for, and a multipart one bigger than DATA_UPLOAD_MAX_MEMORY_SIZE is refused (a 400), as Django's
+RequestDataTooBig: read `req.POST`/`req.FILES`, or the body as a stream (`read(req, n)`, `readline(req)`), instead.
+"""
+function request_body(r::Request)
+    b = getfield(r, :body)
+    meta = getfield(r, :meta)
+    p = get(meta, :body_file, nothing)
+    (p === nothing || !isempty(b)) && return b
+    lim = get(settings, :DATA_UPLOAD_MAX_MEMORY_SIZE, nothing)
+    lim === nothing || filesize(p) <= lim || throw(BadRequest("Request body exceeded settings.DATA_UPLOAD_MAX_MEMORY_SIZE."))
+    b = read(p)
+    setfield!(r, :body, b)
+    b
+end
+
+"The request's body as a stream (Django's request.read()/readline()/iteration), opened when first read."
+request_stream(r::Request) = get!(() -> request_body_io(r), getfield(r, :meta), :body_io)::IO
+"""
+    read(req)    read(req, n)    readline(req)    eachline(req)    eof(req)
+
+Read the request's body as a stream, as Django's `request.read()`, `readline()` and iteration: a big body (spooled to
+disk by the server) is read a piece at a time, without `req.body`'s limit.
+"""
+Base.read(r::Request) = read(request_stream(r))
+Base.read(r::Request, n::Integer) = read(request_stream(r), n)
+Base.readline(r::Request; keep::Bool = false) = readline(request_stream(r); keep = keep)
+Base.eachline(r::Request; keep::Bool = false) = eachline(request_stream(r); keep = keep)
+Base.eof(r::Request) = eof(request_stream(r))
 
 "Case-insensitive request header lookup."
 function header(req::Request, name::AbstractString, default = nothing)

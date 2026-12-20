@@ -1,6 +1,6 @@
 # Development server -------------------------------------------------------------------------------
 
-function from_http(hreq::HTTP.Request, remote = "127.0.0.1"; body = body_bytes(hreq.body))
+function from_http(hreq::HTTP.Request, remote = "127.0.0.1"; body = body_bytes(hreq.body), body_file = nothing)
     headers = Dict{String,String}()
     for (k, v) in hreq.headers
         lk = lowercase(k)
@@ -8,7 +8,7 @@ function from_http(hreq::HTTP.Request, remote = "127.0.0.1"; body = body_bytes(h
     end
     # HTTP/2 sends the host as the :authority pseudo-header, which HTTP.jl keeps in `host`
     haskey(headers, "host") || hreq.host === nothing || (headers["host"] = hreq.host)
-    Request(hreq.method, hreq.target; headers = headers, body = body, remote_addr = remote)
+    Request(hreq.method, hreq.target; headers = headers, body = body, remote_addr = remote, body_file = body_file)
 end
 
 "A request body (bytes or an HTTP.jl body object) as a `Vector{UInt8}`."
@@ -114,20 +114,38 @@ multipart body parsed as one: #356), `DATA_UPLOAD_MAX_MEMORY_SIZE` otherwise (`n
 body_limit(hreq) = startswith(lowercase(hreq_header(hreq, "Content-Type")), "multipart/form-data") ?
     get(settings, :FILE_UPLOAD_MAX_SIZE, nothing) : get(settings, :DATA_UPLOAD_MAX_MEMORY_SIZE, nothing)
 
-"Read the body, or return `nothing` as soon as it is longer than `limit`."
-function read_body(stream, hreq, limit)
-    limit === nothing && return read(stream)
+"""
+Read the body a chunk at a time (HTTP.jl hands the server the body as a stream): the bytes, or the path of a temporary
+file in FILE_UPLOAD_TEMP_DIR once it's longer than `spool` (FILE_UPLOAD_MAX_MEMORY_SIZE), so a big upload is never
+held in memory; `nothing` as soon as it's longer than `limit`.
+"""
+function read_body(stream, hreq, limit; spool = something(get(settings, :FILE_UPLOAD_MAX_MEMORY_SIZE, nothing), 2_621_440))
     cl = tryparse(Int, hreq_header(hreq, "Content-Length"))
-    cl !== nothing && cl > limit && return nothing          # refuse without reading it
+    limit === nothing || cl === nothing || cl <= limit || return nothing      # refuse without reading it
     out = IOBuffer()
+    file, fio = nothing, nothing
+    total = 0
     chunk = Vector{UInt8}(undef, 64 * 1024)
-    while true
-        n = readbytes!(stream, chunk, length(chunk))
-        n == 0 && break
-        write(out, view(chunk, 1:n))
-        position(out) > limit && return nothing
+    try
+        while true
+            n = readbytes!(stream, chunk, length(chunk))
+            n == 0 && break
+            total += n
+            limit === nothing || total <= limit || (fio === nothing || close(fio); file === nothing || rm(file; force = true); return nothing)
+            if fio === nothing && total > spool
+                file, fio = mktemp(something(get(settings, :FILE_UPLOAD_TEMP_DIR, nothing), tempdir()); cleanup = false)
+                write(fio, take!(out))
+            end
+            fio === nothing ? write(out, view(chunk, 1:n)) : write(fio, view(chunk, 1:n))
+        end
+    catch
+        fio === nothing || close(fio)
+        file === nothing || rm(file; force = true)
+        rethrow()
     end
-    take!(out)
+    fio === nothing && return take!(out)
+    close(fio)
+    file
 end
 
 """
@@ -150,7 +168,8 @@ function stream_handler(stream::HTTP.Stream; secure::Bool = false)
         write(stream, msg)
         return nothing
     end
-    req = from_http(hreq, remote_ip(stream); body = body)
+    req = body isa String ? from_http(hreq, remote_ip(stream); body = UInt8[], body_file = body) :
+                            from_http(hreq, remote_ip(stream); body = body)
     secure && (req.meta[:secure] = true)       # served over TLS
     upgrade = HTTP.WebSockets.isupgrade(hreq)
     upgrade && (req.meta[:websocket_upgrade] = true)

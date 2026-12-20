@@ -166,7 +166,9 @@ public RawQuerySet, log_response, escape_log, reason_phrase, FieldDoesNotExist, 
 
 # requests, responses and streaming
 public clean, live_snapshot, header, text, render_response!, process_template_response, temporary_file_path, TemporaryUploadedFile,
-       MemoryFileUploadHandler, TemporaryFileUploadHandler, upload_file, sse_comment, WebSocketView, is_streaming, build_absolute_uri, handle_request
+       MemoryFileUploadHandler, TemporaryFileUploadHandler, upload_file, sse_comment, WebSocketView, is_streaming, build_absolute_uri, handle_request,
+       FileUploadHandler, StopUpload, SkipFile, StopFutureHandlers, new_file, receive_data_chunk, file_complete, upload_complete,
+       upload_interrupted, handle_raw_input, chunk_size, discard_partial!
 # templates
 public render_form, TemplateFormRenderer, JuangoTemplates, MustacheTemplates, LocMemTemplates, engine_template, from_string, EngineTemplate, engine_libraries, engine_builtins, construct_relative_path, template_skip_key
 # the page cache

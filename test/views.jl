@@ -1138,13 +1138,14 @@ Juango.upload_file(::RefusingUploads, field, name, ctype, data) = endswith(name,
         @test occursin("Changed", text(Juango.render_response!(tr)))
         configure!(MIDDLEWARE = old[2])
 
-        # uploads: big files go to a temporary file, removed after the request
-        configure!(FILE_UPLOAD_MAX_MEMORY_SIZE = 10)
+        # uploads: the files of a big request (FILE_UPLOAD_MAX_MEMORY_SIZE: the whole body, as Django's) go to a temporary
+        # file, removed after the request
+        configure!(FILE_UPLOAD_MAX_MEMORY_SIZE = 1000)
         r = post(c, "/upload/", Dict("doc" => UploadedFile("small.txt", "tiny")))
         @test text(r) == "4 false tiny "
-        r = post(c, "/upload/", Dict("doc" => UploadedFile("big.txt", "a much longer file body")))
-        size_, ondisk, body, tmp = split(text(r), " "; limit = 4)[1], split(text(r), " ")[2], "a much longer file body", split(text(r), " ")[end]
-        @test size_ == "23" && ondisk == "true" && occursin(body, text(r)) && !isfile(tmp)
+        r = post(c, "/upload/", Dict("doc" => UploadedFile("big.txt", "a much longer file body"^100)))
+        size_, ondisk, tmp = split(text(r), " ")[1], split(text(r), " ")[2], split(text(r), " ")[end]
+        @test size_ == "2300" && ondisk == "true" && occursin("a much longer file body"^100, text(r)) && !isfile(tmp)
         configure!(FILE_UPLOAD_HANDLERS = Any[RefusingUploads(), Juango.MemoryFileUploadHandler()], FILE_UPLOAD_MAX_MEMORY_SIZE = 2_621_440)
         @test post(c, "/upload/", Dict("doc" => UploadedFile("virus.exe", "MZ"))).status == 400
         @test text(post(c, "/upload/", Dict("doc" => UploadedFile("ok.txt", "fine")))) == "4 false fine "
@@ -2608,7 +2609,6 @@ end
     # (#359) a multipart text field's invalid UTF-8 is replaced, as an urlencoded one's
     body = "--B\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\nab\xffc\r\n--B--\r\n"
     req = Request("POST", "/"; headers = Dict("content-type" => "multipart/form-data; boundary=B"), body = Vector{UInt8}(codeunits(body)))
-    Juango.parse_multipart_fields(req)
     @test isvalid(req.POST["t"]) && occursin('\ufffd', req.POST["t"])
     # (#362) one leading slash, as Django's: //x/ isn't /x/
     @test Juango.resolve("//admin/", [path("admin/", r -> HttpResponse("a"))]) === nothing

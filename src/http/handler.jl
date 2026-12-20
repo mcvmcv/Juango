@@ -258,7 +258,10 @@ function too_many_fields(req::Request)
     limit = get(settings, :DATA_UPLOAD_MAX_NUMBER_FIELDS, nothing)
     limit === nothing && return false
     # (each of the query string and the body on its own, as Django's QueryDict)
-    any(q -> sum(length, values(q.data); init = 0) > limit, (req.GET, req.POST))
+    # (a body not parsed yet, multipart or spooled, is counted when it's parsed: reading req.POST here would parse it
+    # before the view could change req.upload_handlers)
+    post = haskey(getfield(req, :meta), :post_pending) ? QueryDict() : req.POST
+    any(q -> sum(length, values(q.data); init = 0) > limit, (req.GET, post))
 end
 
 "Set while a `with_live_server(; static = true)` block runs: static files are served even without DEBUG."
@@ -287,12 +290,11 @@ function handle_request_inner(req::Request)
            !isempty(string(settings.STATIC_ROOT))
             return serve_static_root(req)                # (contrib/staticfiles.jl: hashed, cached, pre-compressed)
         end
-        haskey(req.meta, :upload_error) && throw(req.meta[:upload_error])
         too_many_fields(req) && throw(BadRequest("The number of GET/POST parameters exceeded settings.DATA_UPLOAD_MAX_NUMBER_FIELDS."))
         # (a body over DATA_UPLOAD_MAX_MEMORY_SIZE: runserver refuses it before reading, this catches the rest, as Django's
         # RequestDataTooBig; a multipart body's fields are counted when parsed)
         (lim = get(settings, :DATA_UPLOAD_MAX_MEMORY_SIZE, nothing)) === nothing ||
-            startswith(lowercase(something(header(req, "content-type"), "")), "multipart/form-data") || length(req.body) <= lim ||
+            startswith(lowercase(something(header(req, "content-type"), "")), "multipart/form-data") || request_body_length(req) <= lim ||
             throw(BadRequest("Request body exceeded settings.DATA_UPLOAD_MAX_MEMORY_SIZE."))
         req.resolver_match = resolve(req.path_info)
         req.resolver_match === nothing || req.resolver_match.language === nothing ||
