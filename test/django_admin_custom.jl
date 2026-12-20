@@ -248,6 +248,278 @@ end
     end
 end
 
+@testset "django admin_views: view overrides with extra_context (#525)" begin
+    port_block() do
+        hello = Dict("extra_var" => "Hello!")
+        # CustomArticleAdmin.changelist_view: super().changelist_view(request, extra_context={"extra_var": "Hello!"}); and the others
+        dto_custom_article_admin(changelist_view = (req, ma) -> Admin.changelist_view(req, ma; extra_context = hello),
+                                 add_view = (req, ma) -> Admin.add_view(req, ma; extra_context = hello),
+                                 change_view = (req, ma, id) -> Admin.change_view(req, ma, id; extra_context = hello, form_url = "/custom/post/"),
+                                 delete_view = (req, ma, id) -> Admin.delete_view(req, ma, id; extra_context = hello),
+                                 history_view = (req, ma, id) -> Admin.history_view(req, ma, id; extra_context = hello))
+        try
+            dto_templates(DTO_CUSTOM_ADMIN) do
+                c = dto_super("dto_super7")
+                @test occursin("var hello = 'Hello!';", text(get(c, "$DTO/dtocustomarticle/")))     # test_custom_model_admin_templates
+                @test occursin("var hello = 'Hello!';", text(get(c, "$DTO/dtocustomarticle/add/")))
+                a = create(DtoCustomArticle; content = "x")
+                t = text(get(c, "$DTO/dtocustomarticle/$(a.id)/change/"))
+                @test occursin("var hello = 'Hello!';", t) && occursin("action=\"/custom/post/\"", t)   # (form_url: the form's action)
+                @test occursin("var hello = 'Hello!';", text(get(c, "$DTO/dtocustomarticle/$(a.id)/delete/")))
+                @test occursin("var hello = 'Hello!';", text(get(c, "$DTO/dtocustomarticle/$(a.id)/history/")))
+            end
+        finally
+            Admin.unregister!(DtoCustomArticle)
+        end
+        # test_change_view_with_show_delete_extra_context (UndeletableObjectAdmin: extra_context["show_delete"] = False)
+        Admin.register!(DtoSection; change_view = (req, ma, id) -> Admin.change_view(req, ma, id; extra_context = Dict("show_delete" => false)))
+        try
+            c = dto_super("dto_super8")
+            s = create(DtoSection; name = "foo")
+            t = text(get(c, "$DTO/dtosection/$(s.id)/change/"))
+            @test !occursin("class=\"deletelink\"", t) && occursin("name=\"_save\"", t)      # (the stylesheet names the class)
+            # (and it still saves: the hook's view is the change view)
+            r = post(c, "$DTO/dtosection/$(s.id)/change/", Dict("name" => "bar"))
+            @test r.status == 302 && get(DtoSection; id = s.id).name == "bar"
+        finally
+            Admin.unregister!(DtoSection)
+        end
+        # (the other buttons, as Django's submit_row: show_save, show_save_and_continue, show_save_and_add_another)
+        Admin.register!(DtoSection; add_view = (req, ma) -> Admin.add_view(req, ma; extra_context = (show_save_and_continue = false, show_save_and_add_another = false)))
+        try
+            t = text(get(dto_super("dto_super9"), "$DTO/dtosection/add/"))
+            @test occursin("name=\"_save\"", t) && !occursin("_continue", t) && !occursin("_addanother", t)
+        finally
+            Admin.unregister!(DtoSection)
+        end
+        # (a hook may answer with a response of its own)
+        Admin.register!(DtoSection; changelist_view = (req, ma) -> HttpResponse("mine"))
+        try
+            @test text(get(dto_super("dto_super10"), "$DTO/dtosection/")) == "mine"
+        finally
+            Admin.unregister!(DtoSection)
+        end
+    end
+end
+
+@testset "django admin_views: SiteEachContextTest, AdminSite options (#525)" begin
+    port_block() do
+        Admin.register!(DtoSection)
+        try
+            u = create_superuser("dto_super11"; password = "secret")
+            req = Juango.Request("GET", "/admin/"); req.user = get(User; id = u.id)
+            ctx = Admin.each_context(req)
+            # test_each_context
+            @test ctx["site_header"] == settings.SITE_NAME * " administration" && ctx["site_title"] == settings.SITE_NAME * " site admin"
+            @test ctx["site_url"] == "/" && ctx["has_permission"] === true
+            # test_each_context_site_url_with_script_name
+            override_settings(FORCE_SCRIPT_NAME = "/my-script-name") do
+                @test Admin.each_context(req)["site_url"] == "/my-script-name/"
+            end
+            # test_available_apps: the apps by name, each model with its perms and URLs
+            apps = ctx["available_apps"]
+            auth = only(a for a in apps if a["app_label"] == "auth")
+            @test auth["app_url"] == "/admin/auth/" && auth["has_module_perms"] === true
+            user = only(m for m in auth["models"] if m["object_name"] == "User")
+            @test user["model"] === User && user["name"] == "Users"
+            @test user["perms"]["add"] === true && user["perms"]["change"] === true && user["perms"]["delete"] === true
+            @test user["admin_url"] == "/admin/auth/user/" && user["add_url"] == "/admin/auth/user/add/"
+            proj = only(a for a in apps if a["app_label"] == "project")
+            @test any(m -> m["model"] === DtoSection, proj["models"])
+            @test issorted([lowercase(a["name"]) for a in apps])
+            # (an anonymous user: no permission, nothing listed)
+            anon = Juango.Request("GET", "/admin/")
+            @test Admin.each_context(anon)["has_permission"] === false && isempty(Admin.each_context(anon)["available_apps"])
+
+            c = dto_super("dto_super12")
+            s = create(DtoSection; name = "News")
+            # site_url: the "View site" link, none with nothing
+            @test occursin("<a href=\"/\">View site</a>", text(get(c, "/admin/")))
+            Admin.site.site_url = "/home/"
+            try
+                @test occursin("<a href=\"/home/\">View site</a>", text(get(c, "/admin/")))
+                Admin.site.site_url = nothing
+                @test !occursin("View site", text(get(c, "/admin/")))
+            finally
+                Admin.site.site_url = "/"
+            end
+            # AdminSidebarTests: the sidebar on a model's pages, not on the index or the login page, the current model marked
+            t = text(get(c, "$DTO/dtosection/"))
+            @test occursin("<nav class=\"sticky\" id=\"nav-sidebar\"", t)                              # test_sidebar_aria_current_page
+            @test occursin("<a href=\"$DTO/dtosection/\" aria-current=\"page\">Dto sections</a>", t)
+            @test occursin("<tr class=\"model-dtosection current-model\">", t)
+            @test occursin("<a href=\"/admin/auth/user/\">Users</a>", t)
+            t = text(get(c, "/admin/"))
+            @test occursin("<div class=\"main\" id=\"main\">", t) && !occursin("id=\"nav-sidebar\"", t)   # test_sidebar_not_on_index
+            @test !occursin("id=\"nav-sidebar\"", text(get(Client(), "/admin/login/")))                   # test_sidebar_unauthenticated
+            Admin.site.enable_nav_sidebar = false
+            try
+                @test !occursin("id=\"nav-sidebar\"", text(get(c, "$DTO/dtosection/")))                   # test_sidebar_disabled
+            finally
+                Admin.site.enable_nav_sidebar = true
+            end
+            # each_context: more variables on every page; get_app_list: what the index and sidebar list
+            dto_templates(["admin/base_site.html" => """{% extends "admin/base.html" %}{% block footer %}<p id="foot">{{ greeting }}</p>{% endblock %}"""]) do
+                Admin.site.each_context = req -> Dict("greeting" => "Hi " * req.user.username)
+                try
+                    @test occursin("<p id=\"foot\">Hi dto_super12</p>", text(get(c, "$DTO/dtosection/")))
+                finally
+                    Admin.site.each_context = nothing
+                end
+            end
+            Admin.site.get_app_list = (req, app_label) -> [a for a in Admin.default_app_list(req, app_label) if a["app_label"] != "auth"]
+            try
+                t = text(get(c, "/admin/"))
+                @test !occursin("/admin/auth/user/", t) && occursin("$DTO/dtosection/", t)
+                @test get(c, "/admin/auth/").status == 404
+            finally
+                Admin.site.get_app_list = nothing
+            end
+            # get_log_entries: the recent actions come from it
+            post(c, "$DTO/dtosection/$(s.id)/change/", Dict("name" => "Newer"))
+            @test occursin("Newer", text(get(c, "/admin/")))
+            Admin.site.get_log_entries = req -> filter(Juango.LogEntry; object_id = "-1")
+            try
+                @test !occursin("Newer", text(get(c, "/admin/")))
+            finally
+                Admin.site.get_log_entries = nothing
+            end
+            # empty_value_display: the site's, unless the ModelAdmin's
+            create(DtoArticle; content = "x")
+            Admin.register!(DtoArticle; list_display = [:content, :section])
+            Admin.site.empty_value_display = "(none)"
+            try
+                @test occursin("(none)", text(get(c, "$DTO/dtoarticle/")))
+                Admin.register!(DtoArticle; list_display = [:content, :section], empty_value_display = "~")
+                t = text(get(c, "$DTO/dtoarticle/"))
+                @test occursin(">~<", t) && !occursin("(none)", t)
+            finally
+                Admin.site.empty_value_display = "-"
+                Admin.unregister!(DtoArticle)
+            end
+            # password_change_form: the site's "Change password" page's form
+            Admin.site.password_change_form = data -> (f = Juango.PasswordChangeForm(data); f.fields[1].label = "dto-custom-form"; f)
+            try
+                @test occursin("dto-custom-form", text(get(c, "/admin/password_change/")))
+            finally
+                Admin.site.password_change_form = nothing
+            end
+            # final_catch_all_view (AdminSiteFinalCatchAllPatternTests): a visitor is sent to log in, staff get a 404,
+            # and a missing slash is added (URLs no admin pattern has: <app>/<model>/ is any two names)
+            anonc = Client()
+            r = get(anonc, "/admin/unknown/url/x/y/")
+            @test r.status == 302 && startswith(getheader(r, "Location"), "/admin/login/")           # test_unknown_url_redirects_login_if_not_authenticated
+            r = get(anonc, "$DTO/dtosection/add")
+            @test r.status == 302 && startswith(getheader(r, "Location"), "/admin/login/")           # test_missing_slash_append_slash_true_non_staff_user
+            @test get(c, "/admin/unknown/url/x/y/").status == 404                                       # test_unknown_url_404_if_authenticated
+            r = get(c, "$DTO/dtosection/add")
+            @test r.status == 301 && getheader(r, "Location") == "$DTO/dtosection/add/"            # test_missing_slash_append_slash_true
+            r = get(c, "$DTO/dtosection/add?id=1")
+            @test r.status == 301 && getheader(r, "Location") == "$DTO/dtosection/add/?id=1"       # test_missing_slash_append_slash_true_query_string
+            @test get(c, "$DTO/dtosection/add/nope").status == 404                                 # test_..._unknown_url
+            override_settings(APPEND_SLASH = false) do
+                @test get(c, "$DTO/dtosection/add").status == 404                                  # test_missing_slash_append_slash_false
+            end
+            site2 = Admin.AdminSite("dto_admin2"; final_catch_all_view = false)
+            Admin.register!(DtoSection; site = site2)
+            override_settings(ROOT_URLCONF = vcat(Any[path("dto_admin2/", Admin.urls(site2))], settings.ROOT_URLCONF)) do
+                @test get(anonc, "/dto_admin2/unknown/url/x/y/").status == 404                          # test_unknown_url_without_final_catch_all_view
+                @test get(c, "/dto_admin2/project/dtosection/").status == 200
+            end
+            Admin.unregister!(DtoSection; site = site2)
+        finally
+            Admin.unregister!(DtoSection)
+        end
+    end
+end
+
+@testset "ModelAdmin hooks (#525)" begin
+    port_block() do
+        c = dto_super("dto_super13")
+        sec = create(DtoSection; name = "News")
+        for i in 1:3
+            create(DtoArticle; content = "c$i", title = "t$i", section = sec)
+        end
+        # has_module_permission: off the index (and the sidebar)
+        Admin.register!(DtoSection; has_module_permission = req -> false)
+        Admin.register!(DtoArticle; list_display = [:title, :content, :section],
+                        get_list_display_links = (req, cols) -> [:content],
+                        get_sortable_by = req -> [:content],
+                        get_paginator = (req, qs, per) -> Juango.Paginator(qs, 2),
+                        get_list_select_related = req -> [:section],
+                        get_changeform_initial_data = req -> Dict(:title => "From the hook"))
+        try
+            t = text(get(c, "/admin/"))
+            @test !occursin("$DTO/dtosection/", t) && occursin("$DTO/dtoarticle/", t)
+            @test get(c, "$DTO/dtosection/").status == 200          # (only the index: the pages are the permissions')
+            t = text(get(c, "$DTO/dtoarticle/"))
+            # get_list_display_links: the content column links, not the title
+            @test occursin(r"<th><a href=\"[^\"]*/change/[^\"]*\">c\d</a></th>", t) && !occursin(r"<a href=\"[^\"]*/change/[^\"]*\">t\d</a>", t)
+            # get_sortable_by: only the content header sorts
+            @test occursin("?o=2", t) && !occursin("?o=1\"", t)
+            # get_paginator: 2 to a page
+            @test occursin("Page 1 of 2", t)
+            # get_changeform_initial_data
+            @test occursin("value=\"From the hook\"", text(get(c, "$DTO/dtoarticle/add/")))
+        finally
+            Admin.unregister!(DtoSection); Admin.unregister!(DtoArticle)
+        end
+        # paginator: a paginator of its own
+        Admin.register!(DtoArticle; paginator = (qs, per) -> Juango.Paginator(qs, 1))
+        try
+            @test occursin("Page 1 of 3", text(get(c, "$DTO/dtoarticle/")))
+        finally
+            Admin.unregister!(DtoArticle)
+        end
+        # form: the ModelAdmin's ModelForm (Django's ModelAdmin.form), with a clean of its own
+        myform(; kw...) = Juango.ModelForm(DtoArticle; kw..., clean = f -> (get(f.cleaned_data, :title, "") == "bad" && Juango.add_error!(f, :title, "No bad titles.")))
+        Admin.register!(DtoArticle; form = myform, fields = [:title, :content])
+        try
+            r = post(c, "$DTO/dtoarticle/add/", Dict("title" => "bad", "content" => "x"))
+            @test r.status == 200 && occursin("No bad titles.", text(r))
+            r = post(c, "$DTO/dtoarticle/add/", Dict("title" => "good", "content" => "x"))
+            @test r.status == 302 && count(filter(DtoArticle; title = "good")) == 1
+        finally
+            Admin.unregister!(DtoArticle)
+        end
+        # get_inline_instances: no inlines on the add page (Django's docs example)
+        Admin.register!(DtoSection; inlines = [Admin.TabularInline(DtoArticle; fields = [:content])],
+                        get_inline_instances = (req, obj) -> obj === nothing ? Admin.InlineAdmin[] : Admin.InlineAdmin[Admin.TabularInline(DtoArticle; fields = [:content])])
+        try
+            @test !occursin("dtoarticle_set-TOTAL_FORMS", text(get(c, "$DTO/dtosection/add/")))
+            @test occursin("dtoarticle_set-TOTAL_FORMS", text(get(c, "$DTO/dtosection/$(sec.id)/change/")))
+        finally
+            Admin.unregister!(DtoSection)
+        end
+        # get_autocomplete_fields: the section a search box
+        Admin.register!(DtoSection; search_fields = [:name])
+        Admin.register!(DtoArticle; get_autocomplete_fields = req -> [:section])
+        try
+            @test occursin("data-autocomplete", text(get(c, "$DTO/dtoarticle/add/")))
+        finally
+            Admin.unregister!(DtoSection); Admin.unregister!(DtoArticle)
+        end
+        # get_changelist_form: list_editable rows with a form of their own
+        rowform(; kw...) = (f = Juango.ModelForm(DtoArticle; kw..., fields = [:title]); f.fields[1].help_text = "row-form-help"; f)
+        Admin.register!(DtoArticle; list_display = [:content, :title], list_editable = [:title], get_changelist_form = req -> rowform)
+        try
+            t = text(get(c, "$DTO/dtoarticle/"))
+            @test occursin("form-0-title", t) && occursin("form-TOTAL_FORMS", t)
+        finally
+            Admin.unregister!(DtoArticle)
+        end
+        # radio_fields with Admin.HORIZONTAL / Admin.VERTICAL (Django's "radiolist inline" / "radiolist")
+        Admin.register!(DtoArticle; radio_fields = Dict(:section => Admin.HORIZONTAL))
+        try
+            @test occursin("<div id=\"id_section\" class=\"radiolist inline\">", text(get(c, "$DTO/dtoarticle/add/")))
+            Admin.register!(DtoArticle; radio_fields = Dict(:section => Admin.VERTICAL))
+            @test occursin("<div id=\"id_section\" class=\"radiolist\">", text(get(c, "$DTO/dtoarticle/add/")))
+        finally
+            Admin.unregister!(DtoArticle)
+        end
+    end
+end
+
 # (the users this file made go: other files in the same process list users)
 let us = filter(User; username__startswith = "dto_")
     delete!(filter(through(User, :user_permissions); user__in = us))

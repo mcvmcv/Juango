@@ -573,9 +573,10 @@ end
         r = get(anon, "/admin/unknown/")
         @test r.status == 302 && occursin("/admin/login/", getheader(r, "Location"))       # unknown_url_redirects_login_if_not_authenticated
         @test get(su, "/admin/unknown/").status == 404                                      # unknown_url_404_if_authenticated
-        # known_url_missing_slash_redirects_login_if_not_authenticated (Juango adds the slash first, then asks to log in)
+        # known_url_missing_slash_redirects_login_if_not_authenticated (the login first, the next URL without the slash:
+        # the site's final catch-all view, #525)
         r = get(anon, "/admin/project/avarticle")
-        @test r.status == 301 && occursin("/admin/login/", getheader(get(anon, getheader(r, "Location")), "Location"))
+        @test r.status == 302 && getheader(r, "Location") == "/admin/login/?next=/admin/project/avarticle"
         r = get(su, "/admin/project/avarticle")
         @test r.status == 301 && getheader(r, "Location") == "/admin/project/avarticle/"   # missing_slash_append_slash_true
         r = get(su, "/admin/project/avarticle?id=1")

@@ -465,7 +465,8 @@ end
         @test occursin("href=\"/admin/auth/\"", t) && occursin("Authentication and Authorization", t) && occursin("href=\"/admin/dupapp/\"", t)
         @test findfirst("Authentication and Authorization", t).start < findfirst("Dupapp", t).start            # apps by name
         r = get(c, "/admin/auth/")
-        @test r.status == 200 && occursin("Users", text(r)) && occursin("Groups", text(r)) && !occursin("Articles", text(r))
+        main = text(r)[findfirst("id=\"content\"", text(r)).start:end]          # (past the sidebar, which lists every app)
+        @test r.status == 200 && occursin("Users", main) && occursin("Groups", main) && !occursin("Articles", main)
         @test occursin("Authentication and Authorization administration", text(r))
         @test get(c, "/admin/nosuchapp/").status == 404 && get(c, "/admin/dupapp/nosuch/").status == 404
         # Django's names: admin:<app>_<model>_changelist, _add, _change, _delete, _history

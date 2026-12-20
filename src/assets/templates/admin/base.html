@@ -49,6 +49,11 @@ ul.errorlist{color:var(--err);margin:0 0 6px;padding:0;list-style:none;font-weig
 .titles-and-tools{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px}.titles-and-tools h1.page{margin:0}
 .object-tools{list-style:none;margin:0;padding:0;display:flex;gap:8px;flex-wrap:wrap}
 #footer:empty{display:none}
+#main{display:flex;align-items:flex-start}#main>#content{flex:1;min-width:0}
+#nav-sidebar{width:230px;flex-shrink:0;border-right:1px solid var(--border);padding:12px 10px;font-size:13px;position:sticky;top:0;max-height:100vh;overflow-y:auto}
+#nav-sidebar .module{margin-bottom:12px}#nav-sidebar caption{text-align:left;padding:6px 8px;background:var(--primary);font-weight:600}#nav-sidebar caption a{color:#fff}
+#nav-sidebar th,#nav-sidebar td{padding:4px 8px}#nav-sidebar tr.current-model{background:var(--row)}#nav-sidebar tr.current-model a{font-weight:700}
+@media (max-width:1000px){#nav-sidebar{display:none}}
 @media (max-width:760px){.layout{flex-direction:column}#changelist-filter{width:100%}.form-row label{width:100%}input[type=text],textarea{width:100%}}
 </style>{% endblock %}
 {% block extrastyle %}{% endblock %}
@@ -60,11 +65,11 @@ ul.errorlist{color:var(--err);margin:0 0 6px;padding:0;list-style:none;font-weig
 {% block header %}<div id="header">
   <div id="branding">{% block branding %}{% endblock %}</div>
   {% block usertools %}
-  {% if user.is_authenticated and user.is_staff %}
+  {% if has_permission %}
   <div id="user-tools">
     {% block welcome-msg %}{% translate "Welcome," %} <strong>{% firstof user.first_name user.username %}</strong>.{% endblock %}
     {% block userlinks %}
-    <a href="/">{% translate "View site" %}</a> /
+    {% if site_url %}<a href="{{ site_url }}">{% translate "View site" %}</a> /{% endif %}
     {% if has_usable_password %}<a href="{% url 'admin:password_change' %}">{% translate "Change password" %}</a> /{% endif %}
     <form method="post" action="{% url 'admin:logout' %}">{% csrf_token %}<button type="submit">{% translate "Log out" %}</button></form>
     {% endblock %}
@@ -75,6 +80,8 @@ ul.errorlist{color:var(--err);margin:0 0 6px;padding:0;list-style:none;font-weig
 </div>{% endblock %}
 {% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a>{% if title %} › {{ title }}{% endif %}</div>{% endblock %}{% endif %}
 {% block messages %}{% if messages %}<ul class="messagelist">{% for message in messages %}<li class="{{ message.tags }}">{{ message }}</li>{% endfor %}</ul>{% endif %}{% endblock messages %}
+<div class="main" id="main">
+{% if not is_popup and is_nav_sidebar_enabled %}{% block nav-sidebar %}{% include "admin/nav_sidebar.html" %}{% endblock %}{% endif %}
 <div id="content" class="{% block coltype %}colM{% endblock %}">
 <div class="titles-and-tools">
   <div class="titles">{% block pretitle %}{% endblock %}{% block content_title %}{% if title %}<h1 class="page">{{ title }}</h1>{% endif %}{% endblock %}{% block content_subtitle %}{% if subtitle %}<h2>{{ subtitle }}</h2>{% endif %}{% endblock %}</div>
@@ -82,6 +89,7 @@ ul.errorlist{color:var(--err);margin:0 0 6px;padding:0;list-style:none;font-weig
 </div>
 {% block content %}{% endblock %}
 {% block sidebar %}{% endblock %}
+</div>
 </div>
 <div id="footer">{% block footer %}{% endblock %}</div>
 <script>

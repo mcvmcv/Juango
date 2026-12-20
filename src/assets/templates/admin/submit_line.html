@@ -1,12 +1,12 @@
 {% block submit-row %}
   <div class="submit-row">
-    {% if can_delete %}<a class="deletelink" href="{{ delete_url }}">{% translate "Delete" %}</a>{% endif %}
+    {% if can_delete and show_delete %}<a class="deletelink" href="{{ delete_url }}">{% translate "Delete" %}</a>{% endif %}
     {% if editable and save_as_only %}<input type="submit" name="_saveasnew" value="{% translate "Save as new" %}" class="button">
     {% elif editable %}
     {% if save_as %}<input type="submit" name="_saveasnew" value="{% translate "Save as new" %}" class="button secondary">{% endif %}
-    {% if can_add %}<input type="submit" name="_addanother" value="{% translate "Save and add another" %}" class="button secondary">{% endif %}
-    {% if not is_popup %}<input type="submit" name="_continue" value="{% translate "Save and continue editing" %}" class="button secondary">{% endif %}
-    <input type="submit" name="_save" value="{% translate "Save" %}">
+    {% if can_add and show_save_and_add_another %}<input type="submit" name="_addanother" value="{% translate "Save and add another" %}" class="button secondary">{% endif %}
+    {% if not is_popup and show_save_and_continue %}<input type="submit" name="_continue" value="{% translate "Save and continue editing" %}" class="button secondary">{% endif %}
+    {% if show_save %}<input type="submit" name="_save" value="{% translate "Save" %}">{% endif %}
     {% else %}{% if close_url and not is_popup %}<a role="button" class="closelink button secondary" href="{{ close_url }}">{% translate "Close" %}</a>{% endif %}
     {% endif %}
   </div>

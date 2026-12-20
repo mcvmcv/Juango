@@ -265,7 +265,20 @@ default one is `Admin.site`; make others for, say, a staff area with fewer model
 login and permission checks, reversed as `"staff:stats"` (or `"admin:stats"` from its pages).
 `index_template`, `app_index_template`, `login_template`, `logout_template`, `password_change_template`,
 `password_change_done_template`: the site's own templates for those pages (Django's AdminSite attributes);
-`login_form` the login page's form (`AuthenticationForm`).
+`login_form` the login page's form (`AuthenticationForm`), `password_change_form` the "Change password" page's
+(`data -> form`, a form with `old_password`, `new_password1` and `new_password2`; `PasswordChangeForm`).
+
+As Django's AdminSite attributes and methods (each can be set later too, `Admin.site.site_url = nothing`):
+* `site_url = "/"`: the "View site" link (`nothing` hides it; "/" is the script prefix under one).
+* `enable_nav_sidebar = true`: a sidebar of the site's apps and models on its pages (not the index or login).
+* `empty_value_display = "-"`: what an empty value shows as, where a ModelAdmin doesn't say.
+* `final_catch_all_view = true`: any other URL under the site sends a visitor to the login page and is a 404 for
+  staff (after adding a missing slash, with `APPEND_SLASH`), so the site's URLs don't give away its models.
+* `each_context = req -> Dict(...)`: more variables for every page of the site (Django's `each_context`;
+  `Admin.each_context(req)` is the whole set).
+* `get_app_list = (req, app_label) -> apps`: the apps and their models the index, an app's page and the sidebar
+  list (`Admin.get_app_list(req, app_label)` is the default, to reorder or filter).
+* `get_log_entries = req -> queryset`: the `LogEntry`s the index's recent actions come from (the user's own are shown).
 """
 mutable struct AdminSite
     name::String
@@ -278,17 +291,28 @@ mutable struct AdminSite
     extra_urls::Vector{Any}
     templates::Dict{Symbol,Any}          # :index, :app_index, :login, :logout: the site's own templates (Django's index_template & co.)
     login_form::Any                      # the login page's form (nothing: AuthenticationForm; Django's AdminSite.login_form)
+    site_url::Union{Nothing,String}      # the "View site" link (nothing: none)
+    enable_nav_sidebar::Bool             # the navigation sidebar of the site's models on its pages
+    empty_value_display::String          # what an empty value shows as, unless a ModelAdmin says otherwise
+    final_catch_all_view::Bool           # any other URL under the site: the login page for visitors, a 404 for staff
+    password_change_form::Any            # the "Change password" page's form (nothing: PasswordChangeForm)
+    each_context::Any                    # nothing, or req -> Dict: more variables for every page of the site
+    get_app_list::Any                    # nothing, or (req, app_label) -> the apps and models the index and sidebar list
+    get_log_entries::Any                 # nothing, or req -> the LogEntry queryset of the index's recent actions
 end
 AdminSite(name::AbstractString = "admin"; site_header = nothing, site_title = nothing, index_title = nothing,
           has_permission = nothing, urls = Any[], registry = Dict{String,ModelAdmin}(), order = String[],
           index_template = nothing, app_index_template = nothing, login_template = nothing, logout_template = nothing,
-          password_change_template = nothing, password_change_done_template = nothing, login_form = nothing) =
+          password_change_template = nothing, password_change_done_template = nothing, login_form = nothing,
+          site_url = "/", enable_nav_sidebar::Bool = true, empty_value_display = "-", final_catch_all_view::Bool = true,
+          password_change_form = nothing, each_context = nothing, get_app_list = nothing, get_log_entries = nothing) =
     AdminSite(String(name), registry, order, site_header, site_title, index_title, has_permission, collect(Any, urls),
               Dict{Symbol,Any}(k => v for (k, v) in (:index => index_template, :app_index => app_index_template,
                                                     :login => login_template, :logout => logout_template,
                                                     :password_change => password_change_template,
                                                     :password_change_done => password_change_done_template) if v !== nothing),
-              login_form)
+              login_form, site_url === nothing ? nothing : String(site_url), enable_nav_sidebar, String(empty_value_display),
+              final_catch_all_view, password_change_form, each_context, get_app_list, get_log_entries)
 Base.show(io::IO, st::AdminSite) = print(io, "AdminSite(name='", st.name, "')")
 "The site's template for a page, else the admin's (a name or a list of names)."
 site_template(st::AdminSite, which::Symbol, default) = get(st.templates, which, default)
@@ -302,6 +326,21 @@ function admin_queryset(ma::ModelAdmin, req)
     ords = ordering(ma, req)
     isempty(ords) ? qs : order_by(qs, ords...)
 end
+
+"""
+The change list's paginator (Django's `ModelAdmin.get_paginator`): the ModelAdmin's `get_paginator = (req, qs,
+per_page) -> paginator`, else its `paginator = (qs, per_page) -> paginator`, else a `Paginator`.
+"""
+function admin_paginator(ma::ModelAdmin, req, qs, per_page)
+    g = option(ma, :get_paginator)
+    g === nothing || return g(req, qs, per_page)
+    P = option(ma, :paginator)
+    P === nothing ? Paginator(qs, per_page) : P(qs, per_page)
+end
+
+"`radio_fields` layouts, as Django's `admin.HORIZONTAL` and `admin.VERTICAL`: `radio_fields = Dict(:status => Admin.HORIZONTAL)`."
+const HORIZONTAL = 1
+const VERTICAL = 2
 
 const REGISTRY = Dict{String,ModelAdmin}()
 const ORDER = String[]
@@ -373,6 +412,21 @@ Change list options:
 * `password_change_page = true` (the user admin's): the password isn't an input on the change
   page but a summary with a link to its own page (`AdminPasswordChangeForm`).
 
+Views and more hooks (Django's ModelAdmin methods):
+* `changelist_view = (req, ma) -> response`, `add_view = (req, ma) -> ...`, `change_view`, `delete_view`,
+  `history_view = (req, ma, object_id) -> ...` replace a page; they may call `Admin.changelist_view(req, ma;
+  extra_context)` & co. (see [`changelist_view`](@ref)).
+* `form = (; data, files, instance, initial, fields) -> form`: the change form (Django's `ModelAdmin.form`).
+* `paginator = (qs, per_page) -> paginator`, `get_paginator = (req, qs, per_page) -> paginator`.
+* `get_list_display_links = (req, list_display) -> columns`, `get_sortable_by = req -> names`,
+  `get_list_select_related = req -> ...`, `get_autocomplete_fields = req -> names`.
+* `get_inline_instances = (req, obj) -> inlines` (before `get_inlines`), `get_changeform_initial_data = req -> Dict`.
+* `get_changelist_form = req -> (; data, instance, prefix, initial) -> form`, `get_changelist_formset = req ->
+  factory` (the `list_editable` rows).
+* `has_module_permission = req -> Bool`: whether the model is listed on the index and the sidebar.
+* `radio_fields = Dict(:status => Admin.HORIZONTAL)` (or `Admin.VERTICAL`) lays the radio buttons out in a row.
+* `empty_value_display` defaults to the site's.
+
 Templates (Django's "Custom template options"): each page looks for `admin/<app>/<model>/<page>.html`, then
 `admin/<app>/<page>.html`, then the admin's own (`change_form.html`, `change_list.html`, `delete_confirmation.html`,
 `delete_selected_confirmation.html`, `object_history.html`, `popup_response.html`, and the included
@@ -396,7 +450,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                    response_add = nothing, response_change = nothing, response_delete = nothing, get_form = nothing, form_clean = nothing,
                    formfield_for_foreignkey = nothing, formfield_for_manytomany = nothing, formfield_for_choice_field = nothing,
                    formfield_overrides = Dict{Symbol,Any}(), radio_fields = Symbol[], list_display_links = nothing,
-                   sortable_by = nothing, empty_value_display = "-", search_help_text = nothing, save_on_top = false,
+                   sortable_by = nothing, empty_value_display = nothing, search_help_text = nothing, save_on_top = false,
                    get_fieldsets = nothing, get_inlines = nothing, get_exclude = nothing, get_prepopulated_fields = nothing,
                    list_max_show_all = 200, preserve_filters = true, password_change_page = false, show_facets = :allow,
                    filter_horizontal = Symbol[], filter_vertical = Symbol[], import_export = nothing, view_on_site = true,
@@ -404,7 +458,12 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                    save_as_continue = true, response_post_save_add = nothing, response_post_save_change = nothing,
                    add_form_template = nothing, change_form_template = nothing, change_list_template = nothing,
                    delete_confirmation_template = nothing, delete_selected_confirmation_template = nothing,
-                   object_history_template = nothing, popup_response_template = nothing)
+                   object_history_template = nothing, popup_response_template = nothing,
+                   changelist_view = nothing, add_view = nothing, change_view = nothing, delete_view = nothing, history_view = nothing,
+                   form = nothing, paginator = nothing, get_paginator = nothing, get_list_display_links = nothing,
+                   get_sortable_by = nothing, get_list_select_related = nothing, get_autocomplete_fields = nothing,
+                   get_inline_instances = nothing, get_changelist_form = nothing, get_changelist_formset = nothing,
+                   get_changeform_initial_data = nothing, has_module_permission = nothing)
     modelmeta(T)  # validates T is a model
     slug = model_name(T)
     key = admin_key(T)
@@ -432,10 +491,12 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                                  :get_form => get_form, :form_clean => form_clean, :formfield_for_foreignkey => formfield_for_foreignkey,
                                                  :formfield_for_manytomany => formfield_for_manytomany,
                                                  :formfield_for_choice_field => formfield_for_choice_field,
-                                                 :formfield_overrides => formfield_overrides, :radio_fields => Symbol.(collect(radio_fields)),
+                                                 :formfield_overrides => formfield_overrides,
+                                                 :radio_fields => radio_fields isa AbstractDict ? Symbol[Symbol(k) for k in keys(radio_fields)] : Symbol.(collect(radio_fields)),
+                                                 :radio_fields_layout => radio_fields isa AbstractDict ? Dict{Symbol,Int}(Symbol(k) => Int(v) for (k, v) in radio_fields) : Dict{Symbol,Int}(),
                                                  :list_display_links => list_display_links === nothing ? nothing : collect(Any, list_display_links),
                                                  :sortable_by => sortable_by === nothing ? nothing : Symbol.(collect(sortable_by)),
-                                                 :empty_value_display => string(empty_value_display), :search_help_text => search_help_text,
+                                                 :empty_value_display => empty_value_display === nothing ? nothing : string(empty_value_display), :search_help_text => search_help_text,
                                                  :save_on_top => save_on_top, :get_fieldsets => get_fieldsets,
                                                  :get_inlines => get_inlines, :get_exclude => get_exclude,
                                                  :get_prepopulated_fields => get_prepopulated_fields,
@@ -455,6 +516,16 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                                  :delete_selected_confirmation_template => delete_selected_confirmation_template,
                                                  :object_history_template => object_history_template,
                                                  :popup_response_template => popup_response_template,
+                                                 :changelist_view => changelist_view, :add_view => add_view, :change_view => change_view,
+                                                 :delete_view => delete_view, :history_view => history_view, :form => form,
+                                                 :paginator => paginator, :get_paginator => get_paginator,
+                                                 :get_list_display_links => get_list_display_links, :get_sortable_by => get_sortable_by,
+                                                 :get_list_select_related => get_list_select_related,
+                                                 :get_autocomplete_fields => get_autocomplete_fields,
+                                                 :get_inline_instances => get_inline_instances, :get_changelist_form => get_changelist_form,
+                                                 :get_changelist_formset => get_changelist_formset,
+                                                 :get_changeform_initial_data => get_changeform_initial_data,
+                                                 :has_module_permission => has_module_permission,
                                                  :import_export => import_export === true ? Juango.ModelResource(T) : import_export), modelmeta(T).app)
     filter!(!=(key), site.order)
     push!(site.order, key)
@@ -569,6 +640,9 @@ admin_template_names(ma::ModelAdmin, name::AbstractString) = ["admin/$(ma.app)/$
 "A page's template: the ModelAdmin's own option (`change_list_template` & co.), else the per-model and per-app lookup."
 admin_page_template(ma::ModelAdmin, key::Symbol, name::AbstractString) = something(option(ma, key), admin_template_names(ma, name))
 
+"What an empty value shows as: the ModelAdmin's `empty_value_display`, else its site's (Django's get_empty_value_display)."
+admin_empty_value(ma::ModelAdmin) = something(option(ma, :empty_value_display), current_site().empty_value_display)
+
 "An app's name as the admin shows it: its `App`'s verbose_name, else the label in title case."
 app_verbose_name(label) = (a = get(Juango.APP_DEFS, label, nothing); a === nothing ? titlecase(replace(label, '_' => ' ')) : a.verbose_name)
 
@@ -592,17 +666,79 @@ require_perm(req, ma, actions...; obj = nothing) = any(a -> can(req, ma, a, obj)
 # (a model of an app that isn't installed now, as a built-in app's whose ready hook registered it earlier in the
 # process, isn't listed: its table may not exist, and Django's admin only has installed apps' registrations)
 visible_models(req) = (st = current_site(); [s for s in st.order if Juango.model_in_use(st.registry[s].model) && listed_on_index(req, st.registry[s])])
-listed_on_index(req, ma) = can_view(req, ma) || can(req, ma, :add) || can(req, ma, :delete)
+# (a ModelAdmin's has_module_permission = req -> Bool can take a model off the index and the sidebar, as Django's)
+listed_on_index(req, ma) = (h = option(ma, :has_module_permission); h === nothing || Bool(h(req))) &&
+    (can_view(req, ma) || can(req, ma, :add) || can(req, ma, :delete))
 
-function base_context(req, title)
+"""
+    Admin.get_app_list(req, app_label = nothing)
+
+The apps and models the user may see in the current site, as Django's `AdminSite.get_app_list`: each app a Dict
+with `"name"`, `"app_label"`, `"app_url"`, `"has_module_perms"` and `"models"`, each model one with `"name"` (the
+verbose name plural), `"object_name"`, `"model"`, `"perms"` (`"add"`, `"change"`, `"delete"`, `"view"`),
+`"admin_url"`, `"add_url"` and `"view_only"`; apps by name, models in the order they were registered. With
+`app_label`, only that app's (an empty list when the user sees none of it). The site's `get_app_list` hook, when
+it has one, answers instead.
+"""
+function get_app_list(req, app_label = nothing)
     st = current_site()
-    Dict{String,Any}(
-        "title" => title, "site_header" => something(st.site_header, settings.SITE_NAME * " administration"),
+    st.get_app_list === nothing || return collect(Any, st.get_app_list(req, app_label))
+    default_app_list(req, app_label)
+end
+function default_app_list(req, app_label = nothing)
+    st = current_site()
+    models = Dict{String,Any}[]
+    for k in visible_models(req)
+        ma = st.registry[k]
+        (app_label === nothing || ma.app == app_label) || continue
+        perms = Dict{String,Any}("add" => can(req, ma, :add), "change" => can(req, ma, :change), "delete" => can(req, ma, :delete),
+                                 "view" => can_view(req, ma))
+        meta = modelmeta(ma.model)
+        push!(models, merge(opts(ma), Dict{String,Any}(
+            "name" => uppercasefirst(meta.verbose_name_plural), "object_name" => string(nameof(ma.model)), "model" => ma.model,
+            "perms" => perms, "can_add" => perms["add"], "can_view" => perms["view"], "can_change" => perms["change"],
+            "admin_url" => perms["view"] ? reverse_url("admin:changelist"; app = ma.app, model = ma.slug) : nothing,
+            "add_url" => perms["add"] ? reverse_url("admin:add"; app = ma.app, model = ma.slug) : nothing,
+            "view_only" => !perms["change"])))
+    end
+    # grouped by app: apps by name, models in the order they were registered
+    labels = unique(m["app_label"] for m in models)
+    Any[a for a in sort([Dict{String,Any}("app_label" => l, "name" => app_verbose_name(l), "app_url" => reverse_url("admin:app_list"; app = l),
+                                          "has_module_perms" => true, "models" => [m for m in models if m["app_label"] == l]) for l in labels];
+                        by = a -> lowercase(a["name"]))]
+end
+
+"The `LogEntry`s the index's recent actions come from (Django's `AdminSite.get_log_entries`): the site's hook's, else all."
+get_log_entries(req) = (st = current_site(); st.get_log_entries === nothing ? objects(LogEntry) : st.get_log_entries(req))
+
+"""
+    Admin.each_context(req)
+
+The variables every page of the current admin site has (Django's `AdminSite.each_context`): `site_title`,
+`site_header`, `site_url`, `has_permission`, `available_apps` (`get_app_list`), `is_popup`,
+`is_nav_sidebar_enabled`, then whatever the site's `each_context` hook adds.
+"""
+function each_context(req)
+    st = current_site()
+    authed = req.user isa Juango.AbstractUser && Juango.is_authenticated(req.user) && req.user.is_active
+    has_perm = authed && site_access(st, req)
+    # ("/" under a script prefix is the prefix, as Django's)
+    sn = st.site_url == "/" ? Juango.script_name_setting() : ""
+    ctx = Dict{String,Any}(
+        "site_header" => something(st.site_header, settings.SITE_NAME * " administration"),
         "site_title" => something(st.site_title, settings.SITE_NAME * " site admin"),
-        "models" => [opts(st.registry[s]) for s in visible_models(req)], "is_popup" => is_popup(req),
+        "site_url" => isempty(sn) ? st.site_url : sn * "/", "has_permission" => has_perm,
+        "available_apps" => has_perm ? get_app_list(req) : Any[],
+        "is_popup" => is_popup(req), "is_nav_sidebar_enabled" => st.enable_nav_sidebar,
         # (the user tools' "Change password" link, for a user who has a password, as Django's)
         "has_usable_password" => req.user isa Juango.AbstractUser && Juango.has_usable_password(req.user))
+    st.each_context === nothing || merge_extra!(ctx, st.each_context(req))
+    ctx
 end
+"Merge a view's `extra_context` (a Dict or NamedTuple, or `nothing`) into a page's context."
+merge_extra!(ctx, extra) = (extra === nothing || foreach(((k, v),) -> ctx[string(k)] = v, pairs(extra)); ctx)
+
+base_context(req, title) = (ctx = each_context(req); ctx["title"] = title; ctx)
 
 # --- views -------------------------------------------------------------------------------------
 
@@ -612,25 +748,20 @@ admin_url_for(e::LogEntry) = (e.content_type === nothing || e.object_id === noth
 
 function index(req::Request; app = nothing)
     st = current_site()
-    keys_ = [k for k in visible_models(req) if app === nothing || st.registry[k].app == app]
-    app === nothing || !isempty(keys_) || throw(Http404("No app '$app' in this admin"))
+    apps = get_app_list(req, app)
+    app === nothing || !isempty(apps) || throw(Http404("No app '$app' in this admin"))
     title = app === nothing ? something(st.index_title, gettext("Site administration")) :
             replace(gettext("%(app)s administration"), "%(app)s" => app_verbose_name(app))
     ctx = base_context(req, title)
-    ctx["model_list"] = [merge(opts(st.registry[s]), Dict{String,Any}(
-                             "count" => can_view(req, st.registry[s]) ? count(admin_queryset(st.registry[s], req)) : nothing,
-                             "can_add" => can(req, st.registry[s], :add), "can_view" => can_view(req, st.registry[s]),
-                             "can_change" => can(req, st.registry[s], :change)))
-                         for s in keys_]
-    # grouped by app, as Django's: apps by name, models in the order they were registered
-    labels = unique(m["app_label"] for m in ctx["model_list"])
-    ctx["app_list"] = sort([Dict{String,Any}("app_label" => l, "name" => app_verbose_name(l),
-                                             "app_url" => reverse_url("admin:app_list"; app = l),
-                                             "models" => [m for m in ctx["model_list"] if m["app_label"] == l]) for l in labels];
-                           by = a -> lowercase(a["name"]))
+    # (each model's count of objects, on the index's own copy of the list)
+    count_of(m) = (ma = m isa AbstractDict && haskey(m, "model") ? get(st.registry, admin_key(m["model"]), nothing) : nothing;
+                   ma === nothing ? m : merge(m, Dict{String,Any}("count" => can_view(req, ma) ? count(admin_queryset(ma, req)) : nothing)))
+    apps = Any[merge(a, Dict{String,Any}("models" => Any[count_of(m) for m in a["models"]])) for a in apps]
+    ctx["app_list"] = apps
+    ctx["model_list"] = Any[m for a in apps for m in a["models"]]
     ctx["app_label"] = app
     if app === nothing
-        recent = req.user isa AbstractUser ? collect(select_related(filter(LogEntry; user = req.user), :content_type)[1:10]) : LogEntry[]
+        recent = req.user isa AbstractUser ? collect(select_related(filter(get_log_entries(req); user = req.user), :content_type)[1:10]) : LogEntry[]
         ctx["recent_actions"] = [Dict{String,Any}("entry" => e, "url" => admin_url_for(e),
                                                   "type" => e.content_type === nothing ? "" : e.content_type.model) for e in recent]
     else
@@ -662,7 +793,10 @@ password and the new one twice, in the admin's look; then `password_change_done`
 """
 function admin_password_change(req::Request)
     u = req.user
-    form = Juango.PasswordChangeForm(req.method == "POST" ? req.POST : nothing)
+    # (the site's password_change_form, as Django's AdminSite.password_change_form: data -> form)
+    pcf = current_site().password_change_form
+    data = req.method == "POST" ? req.POST : nothing
+    form = pcf === nothing ? Juango.PasswordChangeForm(data) : pcf(data)
     if req.method == "POST" && is_valid(form)
         Juango.check_password(u, form.cleaned_data[:old_password]) ||
             add_error!(form, :old_password, gettext("Your old password was entered incorrectly. Please enter it again."))
@@ -769,7 +903,7 @@ Base.@nospecializeinfer function raw_cell(ma::ModelAdmin, @nospecialize(obj), co
     val
 end
 Base.@nospecializeinfer function cell_value(ma::ModelAdmin, @nospecialize(obj), col)
-    empty = col isa Display && col.empty_value !== nothing ? col.empty_value : option(ma, :empty_value_display, "-")
+    empty = col isa Display && col.empty_value !== nothing ? col.empty_value : admin_empty_value(ma)
     # a model field's value as Django's display_for_field (its choices, kind and decimal places)
     f = col isa Union{Symbol,AbstractString} && col !== :__str__ ?
         something(related_column_field(ma.model, col), findfield(modelmeta(ma.model), Symbol(col)), Some(nothing)) : nothing
@@ -782,8 +916,10 @@ Base.@nospecializeinfer function cell_value(ma::ModelAdmin, @nospecialize(obj), 
 end
 
 "The ORDER BY a list_display column sorts by (`nothing`: not sortable): a field's name, or a display's `ordering`."
-function column_ordering(ma::ModelAdmin, col)
-    sb = option(ma, :sortable_by)
+function column_ordering(ma::ModelAdmin, col, req = nothing)
+    # (get_sortable_by = req -> names, as Django's)
+    gsb = option(ma, :get_sortable_by)
+    sb = gsb === nothing || req === nothing ? option(ma, :sortable_by) : Symbol.(collect(gsb(req)))
     name = col isa Symbol ? col : col isa Display ? nothing : col isa AbstractString ? Symbol(col) : nothing
     sb !== nothing && !(name in sb) && !(col isa Display && col.ordering isa AbstractString && Symbol(lstrip(col.ordering, '-')) in sb) && return nothing
     col isa Display && return col.ordering
@@ -797,7 +933,7 @@ end
 function column_headers(req::Request, ma::ModelAdmin, cols, spec)
     out = Any[]
     for (i, c) in enumerate(cols)
-        if column_ordering(ma, c) === nothing
+        if column_ordering(ma, c, req) === nothing
             push!(out, (label = header_label(ma, c), url = nothing, sorted = nothing, priority = 0))
             continue
         end
@@ -817,15 +953,15 @@ function sort_spec(req::Request, ma::ModelAdmin, cols)
     for part in split(raw, '.'; keepempty = false)
         desc = startswith(part, "-")
         i = tryparse(Int, lstrip(part, '-'))
-        (i === nothing || !(1 <= i <= length(cols)) || column_ordering(ma, cols[i]) === nothing) && continue
+        (i === nothing || !(1 <= i <= length(cols)) || column_ordering(ma, cols[i], req) === nothing) && continue
         any(x -> x[1] == i, spec) || push!(spec, (i, desc))
     end
     spec
 end
-function spec_ordering(ma::ModelAdmin, cols, spec)
+function spec_ordering(ma::ModelAdmin, cols, spec, req = nothing)
     out = Any[]
     for (i, desc) in spec
-        o = column_ordering(ma, cols[i])
+        o = column_ordering(ma, cols[i], req)
         if o isa AbstractString
             d = startswith(o, "-")
             push!(out, (desc != d ? "-" : "") * lstrip(o, '-'))
@@ -1014,7 +1150,7 @@ struct BadFilterValue <: Exception
 end
 
 Base.@nospecializeinfer function field_list_filter(req, ma::ModelAdmin, path::String, @nospecialize(f), kind::Symbol, @nospecialize(rel), nullable::Bool, title, mode::Symbol)
-    empty_label = option(ma, :empty_value_display, "-")
+    empty_label = admin_empty_value(ma)
     P(x) = path * "__" * x
     sym(k) = Symbol(k)
     choice(l, ps...) = (string(l), Dict{String,String}(string(k) => string(v) for (k, v) in ps))
@@ -1514,8 +1650,28 @@ Base.@nospecializeinfer function search_spawns_duplicates(@nospecialize(T::Type)
     false
 end
 
+"The change list's URL: the ModelAdmin's own `changelist_view` when it has one, else `changelist_view(req, ma)`."
 function changelist(req::Request; app, model)
     ma = get_admin(app, model)
+    h = option(ma, :changelist_view)
+    h === nothing ? changelist_view(req, ma) : Juango.to_response(h(req, ma))
+end
+
+"""
+    Admin.changelist_view(req, ma; extra_context = nothing)
+
+A model's change list (Django's `ModelAdmin.changelist_view`); `extra_context` (a Dict) adds to the page's context.
+A ModelAdmin's `changelist_view = (req, ma) -> ...` replaces the view, and may call this one:
+
+    Admin.register!(Article; changelist_view = (req, ma) -> Admin.changelist_view(req, ma; extra_context = Dict("extra_var" => "Hello!")))
+
+`add_view(req, ma; form_url, extra_context)`, `change_view(req, ma, object_id; form_url, extra_context)`,
+`delete_view(req, ma, object_id; extra_context)` and `history_view(req, ma, object_id; extra_context)` are the
+others (`object_id` as in the URL), with the options of the same names. A change form's `extra_context` may hide
+its buttons: `"show_save"`, `"show_save_and_continue"`, `"show_save_and_add_another"`, `"show_delete"` => false.
+"""
+function changelist_view(req::Request, ma::ModelAdmin; extra_context = nothing)
+    app, model = ma.app, ma.slug
     T = ma.model
     meta = modelmeta(T)
     require_perm(req, ma, :view, :change)
@@ -1567,7 +1723,7 @@ function changelist(req::Request; app, model)
     append!(ords, Any[o for o in qs.order if !(o in ords)])
     spec = sort_spec(req, ma, cols)                    # clicked column headers come first
     if !isempty(spec)
-        chosen = spec_ordering(ma, cols, spec)
+        chosen = spec_ordering(ma, cols, spec, req)
         names = [lstrip(c, '-') for c in chosen if c isa AbstractString]
         ords = vcat(Any[chosen...], Any[o for o in ords if !(o isa AbstractString && lstrip(o, '-') in names)])
     end
@@ -1576,15 +1732,15 @@ function changelist(req::Request; app, model)
     end
     qs = order_by(qs, ords...)
     # Load the objects behind foreign-key columns in the same query (no query per row): list_select_related
-    sr = ma.list_select_related
+    sr = (h = option(ma, :get_list_select_related); h === nothing ? ma.list_select_related : h(req))    # (Django's get_list_select_related)
     fks = sr === false ? Symbol[] : sr === true ? Symbol[f.name for f in meta.fields if f.kind === :fk] :
           sr !== nothing ? Symbol.(collect(sr)) :
           Symbol[c for c in cols if c isa Symbol && (f = findfield(meta, c)) !== nothing && f.kind === :fk && f.name === c]
     isempty(fks) || (qs = Juango.select_related(qs, fks...))
-    p = Paginator(qs, ma.list_per_page)
+    p = admin_paginator(ma, req, qs, ma.list_per_page)
     max_all = option(ma, :list_max_show_all, 200)
     show_all = haskey(req.GET, "all") && p.count <= max_all              # "Show all": one page
-    show_all && (p = Paginator(qs, max(p.count, 1)))
+    show_all && (p = admin_paginator(ma, req, qs, max(p.count, 1)))
     # preserve_filters: the change page remembers this list's filters, search and sorting
     back_q = option(ma, :preserve_filters, true) && !isempty(req.query_string) ? "?_changelist_filters=" * Juango.urlquote(req.query_string) : ""
     pg = try
@@ -1596,7 +1752,10 @@ function changelist(req::Request; app, model)
     editable = !popup && !isempty(ma.list_editable) && can(req, ma, :change)     # (a popup picks a row: no editing, no actions)
     fs = nothing
     if editable
-        FS = modelformset_factory(T; fields = ma.list_editable, extra = 0, edit_only = true)
+        # (Django's get_changelist_formset(req) -> a form set factory, and get_changelist_form(req) -> each row's form)
+        gcfs, gcf = option(ma, :get_changelist_formset), option(ma, :get_changelist_form)
+        FS = gcfs !== nothing ? gcfs(req) :
+             modelformset_factory(T; fields = ma.list_editable, extra = 0, edit_only = true, form = gcf === nothing ? nothing : gcf(req))
         fs = FS(req.method == "POST" ? req.POST : nothing; queryset = objs)
         if req.method == "POST" && haskey(req.POST, "_save")
             if is_valid(fs)
@@ -1625,7 +1784,8 @@ function changelist(req::Request; app, model)
         end
     end
     forms = fs === nothing ? nothing : Juango.build_forms!(fs)
-    links = option(ma, :list_display_links)
+    links = (h = option(ma, :get_list_display_links); h === nothing ? option(ma, :list_display_links) :
+             (l = h(req, cols); l === nothing ? nothing : collect(Any, l)))      # (Django's get_list_display_links(req, list_display))
     linked(i, c) = links === nothing ? i == 1 : any(l -> l == c || (c isa Symbol && string(l) == string(c)), links)
     rows = Any[]
     # (each object's form: by its instance, as a posted form set may have fewer rows than the page)
@@ -1683,6 +1843,7 @@ function changelist(req::Request; app, model)
         "next_url" => pg.has_next ? query_with(req, "page" => pg.next_page_number) : nothing,
         "show_all_url" => !show_all && p.num_pages > 1 && p.count <= max_all ? query_with(req, "all" => "") : nothing))
     ctx["change_list_object_tools_template"] = admin_template_names(ma, "change_list_object_tools.html")
+    merge_extra!(ctx, extra_context)
     render(req, admin_page_template(ma, :change_list_template, "change_list.html"), ctx)
 end
 
@@ -1765,8 +1926,8 @@ Base.@nospecializeinfer function inline_formsets(ma::ModelAdmin, req, @nospecial
                                                  save_as_new::Bool = false)
     out = Any[]
     prefixes = Dict{String,Int}()
-    h = option(ma, :get_inlines)
-    for ia in (h === nothing ? ma.inlines : collect(InlineAdmin, h(req, obj)))
+    h, hi = option(ma, :get_inlines), option(ma, :get_inline_instances)
+    for ia in (hi !== nothing ? collect(InlineAdmin, hi(req, obj)) : h === nothing ? ma.inlines : collect(InlineAdmin, h(req, obj)))
         e = build_inline(ma.model, ia, req, obj, data, prefixes; parent_editable, save_as_new)
         e === nothing || push!(out, e)
     end
@@ -1995,6 +2156,9 @@ end
 function configure_widgets!(ma::ModelAdmin, form, req = nothing)
     overrides = option(ma, :formfield_overrides, Dict{Symbol,Any}())
     radios = option(ma, :radio_fields, Symbol[])
+    rdirs = option(ma, :radio_fields_layout, Dict{Symbol,Int}())
+    # (Django's get_autocomplete_fields(req))
+    auto = (h = option(ma, :get_autocomplete_fields); h === nothing || req === nothing ? ma.autocomplete_fields : Symbol.(collect(h(req))))
     for (i, f) in enumerate(form.fields)
         # formfield_for_*: the admin's hook may replace the field (keeping its name)
         hook = f.kind === :fk ? option(ma, :formfield_for_foreignkey) : f.kind === :m2m ? option(ma, :formfield_for_manytomany) :
@@ -2022,7 +2186,8 @@ function configure_widgets!(ma::ModelAdmin, form, req = nothing)
         # (a widget formfield_overrides gives wins over radio_fields, filter_*, raw_id_fields and autocomplete_fields, as Django's)
         if !any(k -> Symbol(k) === :widget, keys(ov))
             if f.name in radios
-                f.widget = :radio
+                # (radio_fields = Dict(:status => Admin.HORIZONTAL): the choices in a row, Django's "radiolist inline")
+                f.widget = Juango.Widget(:radio; attrs = Dict("class" => get(rdirs, f.name, VERTICAL) == HORIZONTAL ? "radiolist inline" : "radiolist"))
                 # (an empty choice "None" only when the field may be blank, as Django's formfield_for_choice_field; #436)
                 if f.choices !== nothing
                     f.form = something(f.form, Dict{Symbol,Any}())
@@ -2035,7 +2200,7 @@ function configure_widgets!(ma::ModelAdmin, form, req = nothing)
                     (f.widget = Juango.Widget(; attrs = Dict("data-filter-box" => dir, "data-filter-label" => string(label(f)))))
             end
             f.name in ma.raw_id_fields && (f.widget = :raw_id)
-            f.name in ma.autocomplete_fields && (f.widget = :autocomplete)
+            f.name in auto && (f.widget = :autocomplete)
             f.kind === :fk && Juango.widget_kind(f.widget) === nothing && (w = big_fk_widget(f)) !== nothing && (f.widget = w)
         end
         # the raw id box's lookup link, or the add / change / delete links beside a relation's select
@@ -2252,6 +2417,8 @@ popup_response(req, data, ma = nothing) =
 "The add form's initial values from the query string (Django's get_changeform_initial_data; many-to-many as 1,2,3)."
 function changeform_initial(ma::ModelAdmin, req::Request)
     req.method == "GET" || return Dict{Symbol,Any}()
+    h = option(ma, :get_changeform_initial_data)       # (Django's get_changeform_initial_data(req))
+    h === nothing || return Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(h(req)))
     meta = modelmeta(ma.model)
     out = Dict{Symbol,Any}()
     for (k, vs) in req.GET.data
@@ -2266,7 +2433,7 @@ function changeform_initial(ma::ModelAdmin, req::Request)
     out
 end
 
-Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nospecialize(obj))
+Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nospecialize(obj); form_url = "", extra_context = nothing)
     T = ma.model
     meta = modelmeta(T)
     save_as_new = req.method == "POST" && ma.save_as && haskey(req.POST, "_saveasnew")
@@ -2282,12 +2449,15 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
     data = req.method == "POST" ? req.POST : nothing
     custom_add = adding && ma.add_form !== nothing
     locked = adding || !Juango.is_composite(T) ? Symbol[] : Symbol[f.name for f in Juango.pk_fields(T)]   # a key can't change
-    gf = option(ma, :get_form)
+    gf, mf = option(ma, :get_form), option(ma, :form)
+    fnames = filter(!in(locked), admin_fields(ma, req, obj))
+    finitial = adding ? changeform_initial(ma, req) : Dict{Symbol,Any}()
     form = configure_widgets!(ma, custom_add ? ma.add_form(data, req.FILES) :
                                   gf !== nothing ? gf(req, obj, data, req.FILES) :
+                                  # (the ModelAdmin's form, as Django's ModelAdmin.form: a ModelForm of its own)
+                                  mf !== nothing ? mf(; data = data, files = req.FILES, instance = obj, fields = fnames, initial = finitial) :
                                   Juango.ModelForm(T; data = data, files = req.FILES, instance = obj,
-                                                   fields = filter(!in(locked), admin_fields(ma, req, obj)), clean = option(ma, :form_clean),
-                                                   initial = adding ? changeform_initial(ma, req) : Dict{Symbol,Any}()), req)
+                                                   fields = fnames, clean = option(ma, :form_clean), initial = finitial), req)
     pfs = custom_add || (!adding && option(ma, :password_change_page, false)) ? Symbol[] : ma.password_fields
     # ("Save as new": the inlines' rows are copied to the new object, and validated, as Django's save_as_new form sets)
     inlines = custom_add ? Any[] : inline_formsets(ma, req, obj, data; parent_editable = editable, save_as_new)
@@ -2381,6 +2551,12 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
         ctx["can_delete"] = false; ctx["save_as"] = false; ctx["can_add"] = false
     end
     ctx["submit_line_template"] = admin_template_names(ma, "submit_line.html")
+    ctx["form_url"] = form_url
+    merge_extra!(ctx, extra_context)
+    # (the submit row's buttons, each unless the context says false, as Django's submit_row)
+    for k in ("show_save", "show_save_and_continue", "show_save_and_add_another", "show_delete")
+        ctx[k] = get(ctx, k, true) !== false
+    end
     ctx["change_form_object_tools_template"] = admin_template_names(ma, "change_form_object_tools.html")
     # (add_form_template when adding, change_form_template when changing, as Django's render_change_form)
     render(req, something(option(ma, adding ? :add_form_template : :change_form_template), admin_template_names(ma, "change_form.html")), ctx)
@@ -2416,7 +2592,11 @@ function password_change_view(req::Request; app, model, id)
     render(req, "admin/change_password.html", ctx)
 end
 
-add_view(req::Request; app, model) = change_form(req, get_admin(app, model), nothing)
+"The add page's URL: the ModelAdmin's own `add_view` when it has one, else `add_view(req, ma)`."
+add_view(req::Request; app, model) = (ma = get_admin(app, model); h = option(ma, :add_view);
+                                      h === nothing ? add_view(req, ma) : Juango.to_response(h(req, ma)))
+"A model's add page (Django's `ModelAdmin.add_view`); see [`changelist_view`](@ref)."
+add_view(req::Request, ma::ModelAdmin; form_url = "", extra_context = nothing) = change_form(req, ma, nothing; form_url, extra_context)
 "The object with this primary key (from the URL), or a 404."
 function admin_object(ma::ModelAdmin, req, id)
     key = admin_unquote(id)
@@ -2481,10 +2661,19 @@ end
 object_redirect(req::Request; app, model, id) =
     Juango.HttpResponseRedirect(reverse_url("admin:change"; app = app, model = model, id = id))
 
-change_view(req::Request; app, model, id) = (ma = get_admin(app, model); change_form(req, ma, admin_object(ma, req, id)))
+"The change page's URL: the ModelAdmin's own `change_view` when it has one, else `change_view(req, ma, id)`."
+change_view(req::Request; app, model, id) = (ma = get_admin(app, model); h = option(ma, :change_view);
+                                             h === nothing ? change_view(req, ma, id) : Juango.to_response(h(req, ma, id)))
+"An object's change page (Django's `ModelAdmin.change_view`), `object_id` as in the URL; see [`changelist_view`](@ref)."
+change_view(req::Request, ma::ModelAdmin, object_id; form_url = "", extra_context = nothing) =
+    change_form(req, ma, admin_object(ma, req, string(object_id)); form_url, extra_context)
 
-function delete_view(req::Request; app, model, id)
-    ma = get_admin(app, model)
+"The delete page's URL: the ModelAdmin's own `delete_view` when it has one, else `delete_view(req, ma, id)`."
+delete_view(req::Request; app, model, id) = (ma = get_admin(app, model); h = option(ma, :delete_view);
+                                             h === nothing ? delete_view(req, ma, id) : Juango.to_response(h(req, ma, id)))
+"An object's delete confirmation (Django's `ModelAdmin.delete_view`); see [`changelist_view`](@ref)."
+function delete_view(req::Request, ma::ModelAdmin, object_id; extra_context = nothing)
+    id = string(object_id)
     meta = modelmeta(ma.model)
     obj = admin_object(ma, req, id)
     require_perm(req, ma, :delete; obj = obj)
@@ -2522,6 +2711,7 @@ function delete_view(req::Request; app, model, id)
                                  "show_objects" => (md = option(ma, :delete_confirmation_max_display); md === nothing || md > 0),
                                  "hide_protected" => option(ma, :delete_confirmation_max_display) == 0,
                                  "to_field" => to_field))
+    merge_extra!(ctx, extra_context)
     render(req, admin_page_template(ma, :delete_confirmation_template, "delete_confirmation.html"), ctx)
 end
 
@@ -2617,16 +2807,19 @@ function truncated_list(nodes, max_items)
     out
 end
 
-"The change history of one object."
-function history_view(req::Request; app, model, id)
-    ma = get_admin(app, model)
-    obj = admin_object(ma, req, id)
+"The history page's URL: the ModelAdmin's own `history_view` when it has one, else `history_view(req, ma, id)`."
+history_view(req::Request; app, model, id) = (ma = get_admin(app, model); h = option(ma, :history_view);
+                                              h === nothing ? history_view(req, ma, id) : Juango.to_response(h(req, ma, id)))
+"An object's history (Django's `ModelAdmin.history_view`); see [`changelist_view`](@ref)."
+function history_view(req::Request, ma::ModelAdmin, object_id; extra_context = nothing)
+    obj = admin_object(ma, req, string(object_id))
     require_perm(req, ma, :view, :change; obj = obj)
-    Juango.has_history(Juango.concrete_model(ma.model)) && return admin_history_records_view(req, ma, obj)
+    Juango.has_history(Juango.concrete_model(ma.model)) && return admin_history_records_view(req, ma, obj; extra_context)
     entries = collect(select_related(order_by(filter(LogEntry; content_type = get_for_model(ma.model), object_id = Juango.pk_string(obj)),
                                               "action_time", "id"), :user))
     ctx = base_context(req, interpolate(gettext("Change history: %(object)s"), Dict("object" => obj)))
     merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj), "entries" => entries))
+    merge_extra!(ctx, extra_context)
     render(req, admin_page_template(ma, :object_history_template, "object_history.html"), ctx)
 end
 
@@ -2640,7 +2833,7 @@ function history_changes_text(@nospecialize(h::Model), prev)
 end
 
 "The admin's history page of an object whose model has a history: its records, newest first."
-function admin_history_records_view(req::Request, ma, obj)
+function admin_history_records_view(req::Request, ma, obj; extra_context = nothing)
     recs = collect(select_related(Juango.history(obj), :history_user))
     can_revert = can(req, ma, :change, obj)
     labels = Dict(Juango.HISTORY_TYPES)
@@ -2651,6 +2844,7 @@ function admin_history_records_view(req::Request, ma, obj)
             for (i, h) in enumerate(recs)]
     ctx = base_context(req, interpolate(gettext("Change history: %(object)s"), Dict("object" => obj)))
     merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj), "rows" => rows))
+    merge_extra!(ctx, extra_context)
     render(req, something(option(ma, :object_history_template), admin_template_names(ma, "object_simple_history.html")), ctx)
 end
 
@@ -2901,7 +3095,24 @@ function urls(st::AdminSite = site)
         # (a user's password, set by another; admin:password_change is the site's own page for yours, as Django's)
         path("<slug:app>/<slug:model>/<str:id>/password/", s(password_change_view); name = "user_password_change"),
         path("<slug:app>/<slug:model>/<str:id>/", s(object_redirect)),
-    ]); namespace = st.name, app_name = "admin")
+    ],
+    # (last: any other URL, behind the site's login, as Django's final_catch_all_view)
+    st.final_catch_all_view ? Any[path("<path:url>", Juango.no_append_slash(s(catch_all_view)))] : Any[]); namespace = st.name, app_name = "admin")
+end
+
+"""
+Any other URL under an admin site (Django's `AdminSite.catch_all_view`, with `final_catch_all_view`): behind the
+site's login like its pages, so a visitor is sent to log in whatever the URL; for staff a 404, or with
+`APPEND_SLASH` a redirect to the URL with a slash when that is one of the site's.
+"""
+function catch_all_view(req::Request; url)
+    if settings.APPEND_SLASH && !endswith(url, "/")
+        m = Juango.resolve(req.path_info * "/", something(req.urlconf, Juango.current_urlconf()))
+        if m !== nothing && !haskey(Juango.NO_APPEND_SLASH, m.view)
+            return Juango.HttpResponsePermanentRedirect(Juango.redirect_path(req.path * "/") * (isempty(req.query_string) ? "" : "?" * req.query_string))
+        end
+    end
+    throw(Http404("The requested admin page does not exist."))
 end
 
 

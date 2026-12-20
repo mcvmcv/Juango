@@ -1818,7 +1818,10 @@ end
 "A radio or checkbox list (`widget = :radio` or `:checkboxes`), laid out as Django's: a div per option."
 function choice_list_html(bf::BoundField)
     io = IOBuffer()
-    print(io, "<div", id_attr(html_id(bf.form, bf.field)), ">")
+    # (the widget's class on the list too, as Django's multiple_input.html: the admin's "radiolist inline")
+    w0 = bf.field.widget
+    cls = w0 isa Widget ? get(w0.attrs, "class", nothing) : nothing
+    print(io, "<div", id_attr(html_id(bf.form, bf.field)), cls === nothing ? "" : " class=\"" * escape_html(cls) * "\"", ">")
     for w in subwidgets(bf)
         print(io, "<div>", subwidget_html(w), "</div>")
     end

@@ -1,0 +1,18 @@
+{% if app_list %}
+  {% for app in app_list %}
+    <div class="app-{{ app.app_label }} module{% if app.app_url in request.path %} current-app{% endif %}">
+      <table>
+        <caption><a href="{{ app.app_url }}" class="section">{{ app.name }}</a></caption>
+        {% for model in app.models %}
+          <tr class="model-{{ model.object_name|lower }}{% if model.admin_url and model.admin_url in request.path %} current-model{% endif %}">
+            <th scope="row" id="{{ app.app_label }}-{{ model.object_name|lower }}">{% if model.admin_url %}<a href="{{ model.admin_url }}"{% if model.admin_url in request.path %} aria-current="page"{% endif %}>{{ model.name }}</a>{% else %}{{ model.name }}{% endif %}</th>
+            {% if model.add_url %}<td><a href="{{ model.add_url }}" class="addlink" aria-describedby="{{ app.app_label }}-{{ model.object_name|lower }}">{% translate "Add" %}</a></td>{% else %}<td></td>{% endif %}
+            {% if show_changelinks %}{% if model.admin_url %}<td><a href="{{ model.admin_url }}" class="{% if model.view_only %}viewlink{% else %}changelink{% endif %}">{% if model.view_only %}{% translate "View" %}{% else %}{% translate "Change" %}{% endif %}</a></td>{% else %}<td></td>{% endif %}{% endif %}
+          </tr>
+        {% endfor %}
+      </table>
+    </div>
+  {% endfor %}
+{% else %}
+  <p>{% translate "You don’t have permission to view or edit anything." %}</p>
+{% endif %}

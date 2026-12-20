@@ -2336,6 +2336,34 @@ and `change_list_object_tools.html` (block `object-tools-items`)), so one model'
 `delete_selected_confirmation_template`, `object_history_template` and `popup_response_template` name others,
 and an inline's `template` replaces `admin/inline_group.html`.
 
+**Overriding views and more hooks.** As overriding a Django ModelAdmin's views, `changelist_view`, `add_view`,
+`change_view`, `delete_view` and `history_view` replace a page, and may call the admin's with `extra_context` for
+its template (a change form's `"show_save"`, `"show_save_and_continue"`, `"show_save_and_add_another"` and
+`"show_delete" => false` hide those buttons):
+
+```julia
+Admin.register!(Article;
+    changelist_view = (req, ma) -> Admin.changelist_view(req, ma; extra_context = Dict("extra_var" => "Hello!")),
+    change_view = (req, ma, id) -> Admin.change_view(req, ma, id; extra_context = Dict("show_delete" => false)),
+    form = (; kw...) -> ModelForm(Article; kw..., clean = check_dates),     # the change form (Django's ModelAdmin.form)
+    radio_fields = Dict(:status => Admin.HORIZONTAL),                      # or Admin.VERTICAL
+    get_changeform_initial_data = req -> Dict(:title => "Untitled"),
+    has_module_permission = req -> req.user.is_superuser)                  # listed on the index and sidebar or not
+```
+
+Also `paginator = (qs, per_page) -> ...` / `get_paginator = (req, qs, per_page) -> ...`, `get_list_display_links =
+(req, list_display) -> ...`, `get_sortable_by`, `get_list_select_related`, `get_autocomplete_fields = req -> ...`,
+`get_inline_instances = (req, obj) -> inlines` (none on the add page, say), `get_changelist_form = req -> row_form`
+and `get_changelist_formset = req -> formset_factory` (the `list_editable` rows). A site has Django's `site_url`
+(the "View site" link; `nothing` hides it), `enable_nav_sidebar` (a sidebar of the apps and models on every page
+but the index; on by default), `empty_value_display`, `final_catch_all_view` (any other URL under the site sends a
+visitor to the login page and is a 404 for staff, after adding a missing slash; on by default, so mount
+`admindocs_urls()` and other `admin/...` URLs before the admin's), `password_change_form`, and the hooks
+`each_context = req -> Dict(...)` (variables for every page; `Admin.each_context(req)` is the whole set),
+`get_app_list = (req, app_label) -> apps` (`Admin.get_app_list`, Django's structure: `name`, `app_url`,
+`models` with `perms`, `admin_url`, `add_url` ...) and `get_log_entries = req -> queryset` (the index's recent
+actions): `Admin.AdminSite("staff"; site_url = nothing)` or `Admin.site.site_url = "/home/"`.
+
 **More than one admin site:**
 
 ```julia
