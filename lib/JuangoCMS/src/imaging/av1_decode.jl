@@ -620,6 +620,7 @@ Base.@kwdef mutable struct AV1Decoder
     Mask::Matrix{Int32} = zeros(Int32, 128, 128)        # [j+1, i+1]
     obmcPred::Matrix{Int32} = zeros(Int32, 128, 128)
     interm::Matrix{Int32} = zeros(Int32, 128, 272)      # [c+1, r+1]
+    warp_interm::Matrix{Int16} = zeros(Int16, 15, 8)    # the block warp's horizontal filter output [i1+8, i2+5]
     # the frame: per plane [x+1, y+1]
     CurrFrame::Vector{Matrix{UInt16}} = Matrix{UInt16}[]
     # planes no frame refers to any more, for the next frames (av1_pool_plane), and loop restoration's buffers

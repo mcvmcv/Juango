@@ -63,6 +63,25 @@ function av1_lf_frame!(d::AV1Decoder)
     bd = s.BitDepth
     buf = zeros(Int, 32)
     lft = d.LoopfilterTxSizes
+    # (without segmentation and delta_lf, a block's level depends only on the edge's plane and direction, its reference
+    # frame and its mode type: av1_lf_level's values for those, [i+1, ref+1, modeType+1])
+    simple = !d.segmentation_enabled && !d.delta_lf_present
+    lvls = zeros(Int, 4, 8, 2)
+    if simple
+        for i in 0:3, ref in 0:7, mt in 0:1
+            lvlSeg = clamp(d.loop_filter_level[i+1], 0, 63)
+            if d.loop_filter_delta_enabled
+                nShift = lvlSeg >> 5
+                lvlSeg = ref == AV1_INTRA_FRAME ? clamp(lvlSeg + (d.loop_filter_ref_deltas[1] << nShift), 0, 63) :
+                         clamp(lvlSeg + (d.loop_filter_ref_deltas[ref+1] << nShift) + (d.loop_filter_mode_deltas[mt+1] << nShift),
+                               0, 63)
+            end
+            lvls[i+1, ref+1, mt+1] = lvlSeg
+        end
+    end
+    sharp = d.loop_filter_sharpness
+    shift = sharp > 4 ? 2 : sharp > 0 ? 1 : 0
+    intra = d.FrameIsIntra
     for plane in 0:(s.NumPlanes - 1)
         (plane == 0 || d.loop_filter_level[plane+2] != 0) || continue
         subX = plane == 0 ? 0 : s.subsampling_x
@@ -74,6 +93,7 @@ function av1_lf_frame!(d::AV1Decoder)
             dy = 1 - dx
             step = pass == 0 ? 1 : stride          # across the edge
             along = pass == 0 ? stride : 1         # along the edge
+            li = plane == 0 ? pass : plane + 1
             for row in 0:(1 << subY):(d.MiRows - 1), col in 0:(1 << subX):(d.MiCols - 1)
                 x = col * 4
                 y = row * 4
@@ -84,29 +104,28 @@ function av1_lf_frame!(d::AV1Decoder)
                 cc = col | subX
                 xP = x >> subX
                 yP = y >> subY
+                # (only the transform blocks' edges: checked first, as the cheapest)
+                txSz = Int(@inbounds lft[(cc >> subX)+1, (rr >> subY)+1, plane+1])
+                (pass == 0 ? xP % av1_txw(txSz) : yP % av1_txh(txSz)) == 0 || continue
                 prevRow = rr - (dy << subY)
                 prevCol = cc - (dx << subX)
-                txSz = Int(lft[(cc >> subX)+1, (rr >> subY)+1, plane+1])
-                prevTxSz = Int(lft[(prevCol >> subX)+1, (prevRow >> subY)+1, plane+1])
                 # (isIntra is 1 for every block of an intra frame, so there applyFilter is isTxEdge)
-                if !d.FrameIsIntra && d.Skips[cc+1, rr+1] && d.RefFrames[1, cc+1, rr+1] > AV1_INTRA_FRAME
+                if !intra && @inbounds(d.Skips[cc+1, rr+1] && d.RefFrames[1, cc+1, rr+1] > AV1_INTRA_FRAME)
                     planeSize = av1_plane_residual_size(d, Int(d.MiSizes[cc+1, rr+1]), plane)
                     isBlockEdge = pass == 0 ? xP % av1_block_width(planeSize) == 0 : yP % av1_block_height(planeSize) == 0
                     isBlockEdge || continue
                 end
-                if pass == 0
-                    xP % av1_txw(txSz) == 0 || continue
-                    baseSize = min(av1_txw(prevTxSz), av1_txw(txSz))
-                else
-                    yP % av1_txh(txSz) == 0 || continue
-                    baseSize = min(av1_txh(prevTxSz), av1_txh(txSz))
-                end
+                prevTxSz = Int(@inbounds lft[(prevCol >> subX)+1, (prevRow >> subY)+1, plane+1])
+                baseSize = pass == 0 ? min(av1_txw(prevTxSz), av1_txw(txSz)) : min(av1_txh(prevTxSz), av1_txh(txSz))
                 filterSize = plane == 0 ? min(16, baseSize) : min(8, baseSize)
-                lvl = av1_lf_level(d, rr, cc, plane, pass)
-                lvl == 0 && (lvl = av1_lf_level(d, prevRow, prevCol, plane, pass))
+                if simple
+                    lvl = av1_lf_level_simple(d, lvls, li, rr, cc)
+                    lvl == 0 && (lvl = av1_lf_level_simple(d, lvls, li, prevRow, prevCol))
+                else
+                    lvl = av1_lf_level(d, rr, cc, plane, pass)
+                    lvl == 0 && (lvl = av1_lf_level(d, prevRow, prevCol, plane, pass))
+                end
                 lvl == 0 && continue
-                sharp = d.loop_filter_sharpness
-                shift = sharp > 4 ? 2 : sharp > 0 ? 1 : 0
                 limit = sharp > 0 ? clamp(lvl >> shift, 1, 9 - sharp) : max(1, lvl >> shift)
                 blimit = 2 * (lvl + 2) + limit
                 thresh = lvl >> 4
@@ -119,6 +138,18 @@ function av1_lf_frame!(d::AV1Decoder)
         end
     end
     nothing
+end
+
+"av1_lf_level without segmentation or delta_lf: from av1_lf_frame!'s table `lvls` (`li` the level's index)."
+@inline function av1_lf_level_simple(d::AV1Decoder, lvls::Array{Int,3}, li::Int, row::Int, col::Int)
+    d.FrameIsIntra && return @inbounds lvls[li+1, AV1_INTRA_FRAME+1, 1]
+    @inbounds begin
+        ref = Int(d.RefFrames[1, col+1, row+1])
+        ref <= AV1_INTRA_FRAME && return lvls[li+1, AV1_INTRA_FRAME+1, 1]
+        mode = Int(d.YModes[col+1, row+1])
+        modeType = (mode >= AV1_NEARESTMV && mode != AV1_GLOBALMV && mode != AV1_GLOBAL_GLOBALMV) ? 1 : 0
+        lvls[li+1, ref+1, modeType+1]
+    end
 end
 
 "The sample filtering process (7.14.6) at linear index k of F, st the step across the edge."

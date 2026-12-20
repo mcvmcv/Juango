@@ -1597,8 +1597,9 @@ function av1_predict_inter!(d::AV1Decoder, plane::Int, x::Int, y::Int, w::Int, h
         pred = view(d.preds, :, :, refList+1)
         if useWarp != 0
             wp = useWarp == 1 ? d.LocalWarpParams : view(d.gm_params, :, d.RefFrame[refList+1]+1)
+            _, alpha, beta, gamma, delta = av1_setup_shear(wp)
             for i8 in 0:((h - 1) >> 3), j8 in 0:((w - 1) >> 3)
-                av1_block_warp!(d, wp, plane, slot, x, y, i8, j8, w, h, pred)
+                av1_block_warp!(d, wp, plane, slot, x, y, i8, j8, w, h, pred, (alpha, beta, gamma, delta))
             end
         else
             startX, startY, stepX, stepY = av1_mv_scaling(d, plane, slot, x, y, mv0, mv1)
@@ -1617,13 +1618,22 @@ function av1_predict_inter!(d::AV1Decoder, plane::Int, x::Int, y::Int, w::Int, h
     F = d.CurrFrame[plane+1]
     P = d.preds
     if !isCompound && !d.IsInterIntra
-        @inbounds for i in 0:(h - 1), j in 0:(w - 1)
-            F[x+j+1, y+i+1] = clamp(Int(P[j+1, i+1, 1]), 0, maxv)
+        # (in 32 bits: vectorized)
+        mv32 = Int32(maxv)
+        @inbounds for i in 0:(h - 1)
+            @simd for j in 0:(w - 1)
+                F[x+j+1, y+i+1] = clamp(P[j+1, i+1, 1], Int32(0), mv32) % UInt16
+            end
         end
     elseif ct == AV1_COMPOUND_AVERAGE
-        sh = 1 + d.InterPostRound
-        @inbounds for i in 0:(h - 1), j in 0:(w - 1)
-            F[x+j+1, y+i+1] = clamp(av1_round2(Int(P[j+1, i+1, 1]) + Int(P[j+1, i+1, 2]), sh), 0, maxv)
+        # (the sum of two predictions and the rounding fit in 32 bits)
+        sh = Int32(1 + d.InterPostRound)
+        rnd = Int32(1) << (sh - Int32(1))
+        mv32 = Int32(maxv)
+        @inbounds for i in 0:(h - 1)
+            @simd for j in 0:(w - 1)
+                F[x+j+1, y+i+1] = clamp((P[j+1, i+1, 1] + P[j+1, i+1, 2] + rnd) >> sh, Int32(0), mv32) % UInt16
+            end
         end
     elseif ct == AV1_COMPOUND_DISTANCE
         sh = 4 + d.InterPostRound
@@ -1726,9 +1736,12 @@ function av1_block_inter_prediction!(d::AV1Decoder, slot::AV1RefSlot, plane::Int
     nothing
 end
 
-"The block warp process (7.11.3.5) for the 8x8 block (i8, j8)."
+"""
+The block warp process (7.11.3.5) for the 8x8 block (i8, j8), `shear` the warp's (alpha, beta, gamma, delta) from
+av1_setup_shear.
+"""
 function av1_block_warp!(d::AV1Decoder, wp::AbstractVector{Int}, plane::Int, slot::AV1RefSlot, x::Int, y::Int,
-                         i8::Int, j8::Int, w::Int, h::Int, pred::AbstractMatrix{Int32})
+                         i8::Int, j8::Int, w::Int, h::Int, pred::AbstractMatrix{Int32}, shear::NTuple{4,Int})
     s = d.seq
     ref = slot.planes[plane+1]
     subX = plane > 0 ? s.subsampling_x : 0
@@ -1739,7 +1752,7 @@ function av1_block_warp!(d::AV1Decoder, wp::AbstractVector{Int}, plane::Int, slo
     srcY = (y + i8 * 8 + 4) << subY
     dstX = wp[3] * srcX + wp[4] * srcY + wp[1]
     dstY = wp[5] * srcX + wp[6] * srcY + wp[2]
-    _, alpha, beta, gamma, delta = av1_setup_shear(wp)
+    alpha, beta, gamma, delta = shear
     x4 = dstX >> subX
     y4 = dstY >> subY
     ix4 = x4 >> 16
@@ -1747,11 +1760,12 @@ function av1_block_warp!(d::AV1Decoder, wp::AbstractVector{Int}, plane::Int, slo
     iy4 = y4 >> 16
     sy4 = y4 & ((1 << 16) - 1)
     WF = AV1_Warped_Filters
-    T = d.interm
+    T = d.warp_interm
     r0 = d.InterRound0
     r1 = d.InterRound1
-    # (the samples read, ix4 - 7 to ix4 + 7, need no clamping when they're all inside the reference; in 32 bits; the
-    # horizontal filter's output kept transposed, T[i1 + 8, i2 + 5], for the vertical's taps)
+    # (the samples read, ix4 - 7 to ix4 + 7, need no clamping when they're all inside the reference; the products of
+    # 16-bit values summed in 32 bits, which vectorizes as multiply-adds of pairs; the horizontal filter's output, which
+    # fits in 16 bits (-6015 to 22395 at 12 bits), kept transposed, T[i1 + 8, i2 + 5], for the vertical's taps)
     inside = ix4 >= 7 && ix4 + 7 <= lastX
     rh = Int32(r0 == 0 ? 0 : 1 << (r0 - 1))
     @inbounds for i1 in -7:7
@@ -1763,7 +1777,7 @@ function av1_block_warp!(d::AV1Decoder, wp::AbstractVector{Int}, plane::Int, slo
                 b = ix4 + i2 - 2
                 sacc = Int32(0)
                 @simd for k in 0:7
-                    sacc += Int32(WF[k+1, offs]) * Int32(ref[b+k, yy])
+                    sacc += Int32(WF[k+1, offs]) * Int32(ref[b+k, yy] % Int16)
                 end
             else
                 sacc = Int32(0)
@@ -1771,7 +1785,7 @@ function av1_block_warp!(d::AV1Decoder, wp::AbstractVector{Int}, plane::Int, slo
                     sacc += Int32(WF[i3+1, offs]) * Int32(ref[clamp(ix4 + i2 - 3 + i3, 0, lastX)+1, yy])
                 end
             end
-            T[i1+8, i2+5] = (sacc + rh) >> r0
+            T[i1+8, i2+5] = ((sacc + rh) >> r0) % Int16
         end
     end
     rv = Int32(1 << (r1 - 1))
@@ -1781,7 +1795,7 @@ function av1_block_warp!(d::AV1Decoder, wp::AbstractVector{Int}, plane::Int, slo
         k = i1 + 4
         sacc = Int32(0)
         @simd for t in 1:8
-            sacc += Int32(WF[t, offs]) * T[k+t, i2+5]
+            sacc += Int32(WF[t, offs]) * Int32(T[k+t, i2+5])
         end
         pred[j8*8+i2+5, i8*8+i1+5] = (sacc + rv) >> r1
     end
