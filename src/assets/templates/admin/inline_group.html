@@ -1,5 +1,5 @@
 {# One inline group of the change form; a stacked row's nested inlines include it again. #}
-  <div class="module inline-group{% if inline.classes %} {{ inline.classes }}{% endif %}">
+  <div class="module inline-group{% if inline.classes %} {{ inline.classes }}{% endif %}" id="{{ inline.prefix }}-group" data-inline-type="{{ inline.style }}"{% if inline.empty %} data-inline-formset="{{ inline.formset_data }}"{% endif %}>
     {% if inline.collapsible %}<details><summary>{% endif %}<h2>{{ inline.verbose_name_plural|capfirst }}</h2>{% if inline.collapsible %}</summary>{% endif %}
     {{ inline.management_form }}
     {% if inline.non_form_errors %}<ul class="errorlist">{% for e in inline.non_form_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
@@ -14,21 +14,21 @@
       </tbody>
     </table>
     {% endif %}
-    {% if not inline.forms %}{% elif inline.style == "tabular" %}
+    {% if not inline.all_forms %}{% elif inline.style == "tabular" %}
     <table>
       <thead><tr><th class="original"></th>{% for h in inline.headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
       <tbody>
-      {% for f in inline.forms %}
-      <tr><td class="original">{{ f.hidden }}{% if f.title %}<p>{{ f.title }}{% if f.change_link %} <a href="{{ f.change_link }}" class="inlinechangelink">{% translate "Change" %}</a>{% endif %}{% if f.view_on_site %} <a href="{{ f.view_on_site }}" class="inlineviewlink">{% translate "View on site" %}</a>{% endif %}</p>{% endif %}</td>
+      {% for f in inline.all_forms %}
+      <tr class="form-row{% if f.has_original %} has_original{% endif %}{% if f.empty %} empty-form{% endif %}" id="{{ inline.prefix }}-{% if f.empty %}empty{% else %}{{ forloop.counter0 }}{% endif %}"><td class="original">{{ f.hidden }}{% if f.title %}<p>{{ f.title }}{% if f.change_link %} <a href="{{ f.change_link }}" class="inlinechangelink">{% translate "Change" %}</a>{% endif %}{% if f.view_on_site %} <a href="{{ f.view_on_site }}" class="inlineviewlink">{% translate "View on site" %}</a>{% endif %}</p>{% endif %}</td>
         {% for bf in f.fields %}<td class="field-{{ bf.name }}">{% if bf.errors %}<ul class="errorlist">{% for e in bf.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}{{ bf }}</td>{% endfor %}
         {% for r in f.readonly %}<td class="readonly">{{ r.value }}</td>{% endfor %}
-        {% if f.delete %}<td class="delete">{{ f.delete }}</td>{% endif %}</tr>
+        {% if f.has_delete %}<td class="delete">{% if f.delete %}{{ f.delete }}{% endif %}</td>{% endif %}</tr>
       {% endfor %}
       </tbody>
     </table>
     {% else %}
-    {% for f in inline.forms %}
-    <fieldset class="inline-related"><legend>{{ inline.verbose_name|capfirst }}: {% if f.title %}{{ f.title }}{% if f.change_link %} <a href="{{ f.change_link }}" class="inlinechangelink">{% translate "Change" %}</a>{% endif %}{% if f.view_on_site %} <a href="{{ f.view_on_site }}" class="inlineviewlink">{% translate "View on site" %}</a>{% endif %}{% else %}{% translate "New" %}{% endif %}</legend>
+    {% for f in inline.all_forms %}
+    <fieldset class="inline-related{% if f.has_original %} has_original{% endif %}{% if f.empty %} empty-form last-related{% endif %}" id="{{ inline.prefix }}-{% if f.empty %}empty{% else %}{{ forloop.counter0 }}{% endif %}"><legend>{{ inline.verbose_name|capfirst }}: {% if f.title %}{{ f.title }}{% if f.change_link %} <a href="{{ f.change_link }}" class="inlinechangelink">{% translate "Change" %}</a>{% endif %}{% if f.view_on_site %} <a href="{{ f.view_on_site }}" class="inlineviewlink">{% translate "View on site" %}</a>{% endif %}{% else %}{% translate "New" %}{% endif %}</legend>
       {{ f.hidden }}
       {% if f.fieldsets %}{% for g in f.fieldsets %}<fieldset class="module aligned{% if g.classes %} {{ g.classes }}{% endif %}">{% if g.name %}{% if g.collapsible %}<details><summary>{% endif %}<h3>{{ g.name }}</h3>{% if g.collapsible %}</summary>{% endif %}{% endif %}
       {% if g.description %}<div class="description">{{ g.description|safe }}</div>{% endif %}

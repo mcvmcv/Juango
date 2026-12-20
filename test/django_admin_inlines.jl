@@ -370,3 +370,61 @@ end
     end
 end
 
+@testset "django admin_inlines: Add another (the empty form, inlines.js's data), TestInlineMedia (#526)" begin
+    port_block() do
+        c = Client(); force_login!(c, root_user())
+        holder = create(DaiHolder2; dummy = 8)
+        inner = create(DaiInner2; dummy = 42, holder = holder)
+        url = "/admin/project/daiholder2/$(holder.id)/change/"
+        try
+            # the inline group carries inline_formset_data; the empty form (prefix __prefix__) is the last row, hidden
+            Admin.register!(DaiHolder2; inlines = [Admin.TabularInline(DaiInner2; extra = 0)])
+            t = text(get(c, url))
+            m = match(r"<div class=\"module inline-group\" id=\"daiinner2_set-group\" data-inline-type=\"tabular\" data-inline-formset=\"([^\"]*)\">", t)
+            @test m !== nothing
+            d = Juango.JSON.parse(replace(m[1], "&quot;" => "\"", "&#x27;" => "'", "&#39;" => "'", "&amp;" => "&"))
+            @test d["name"] == "#daiinner2_set" && d["options"]["prefix"] == "daiinner2_set" &&
+                  d["options"]["addText"] == "Add another Dai inner2" && d["options"]["deleteText"] == "Remove"
+            @test occursin("<tr class=\"form-row has_original\" id=\"daiinner2_set-0\">", t)
+            @test occursin("<tr class=\"form-row empty-form\" id=\"daiinner2_set-empty\">", t) && occursin("name=\"daiinner2_set-__prefix__-dummy\"", t)
+            @test dai_counts(t)["daiinner2_set"] == 1
+            # (the empty form has no Delete box; the saved row has)
+            @test occursin("name=\"daiinner2_set-0-DELETE\"", t) && !occursin("daiinner2_set-__prefix__-DELETE", t)
+            # stacked: the same, as fieldsets
+            Admin.register!(DaiHolder2; inlines = [Admin.StackedInline(DaiInner2)])
+            t = text(get(c, url))
+            @test occursin("<fieldset class=\"inline-related has_original\" id=\"daiinner2_set-0\">", t)
+            @test occursin("<fieldset class=\"inline-related\" id=\"daiinner2_set-1\">", t)
+            @test occursin("<fieldset class=\"inline-related empty-form last-related\" id=\"daiinner2_set-empty\">", t)
+            # without add permission: no empty form, nothing for the script
+            Admin.register!(DaiHolder2; inlines = [Admin.TabularInline(DaiInner2; has_add_permission = (req, obj) -> false)])
+            t = text(get(c, url))
+            @test !occursin("id=\"daiinner2_set-empty\"", t) && !occursin("data-inline-formset=\"", t)
+            # the script is on the page, with the events
+            @test occursin("formset:added", t) && occursin("formset:removed", t)
+            # test_inline_media_only_base: the ModelAdmin's Media
+            Admin.register!(DaiHolder2; media = Media(js = ["my_awesome_admin_scripts.js"]), inlines = [Admin.TabularInline(DaiInner2)])
+            t = text(get(c, url))
+            @test occursin("my_awesome_admin_scripts.js\"></script>", t)
+            @test occursin("my_awesome_admin_scripts.js", text(get(c, "/admin/project/daiholder2/"))) &&
+                  occursin("my_awesome_admin_scripts.js", text(get(c, "/admin/project/daiholder2/add/")))
+            # test_inline_media_only_inline: the inline's Media and its widgets'
+            num = (; data, instance, prefix, initial) -> ModelForm(DaiInner2; data, instance, prefix, initial, fields = [:dummy],
+                                                                   widgets = Dict(:dummy => Widget(:number; media = Media(js = ["custom_number.js"]))))
+            Admin.register!(DaiHolder2; inlines = [Admin.StackedInline(DaiInner2; media = Media(js = ["my_awesome_inline_scripts.js"]), form = num)])
+            t = text(get(c, url))
+            @test occursin("my_awesome_inline_scripts.js", t) && occursin("custom_number.js", t) && !occursin("my_awesome_admin_scripts.js", t)
+            # test_all_inline_media
+            Admin.register!(DaiHolder2; media = Media(js = ["my_awesome_admin_scripts.js"], css = Dict("all" => ["my_admin.css"])),
+                            inlines = [Admin.StackedInline(DaiInner2; media = Media(js = ["my_awesome_inline_scripts.js"]))])
+            t = text(get(c, url))
+            @test occursin("my_awesome_admin_scripts.js", t) && occursin("my_awesome_inline_scripts.js", t) &&
+                  occursin(r"<link href=\"[^\"]*my_admin.css\" media=\"all\" rel=\"stylesheet\">", t)
+            # (the form's own widgets' media too: Django's ModelAdmin.media + adminForm.media)
+            Admin.register!(DaiHolder2; formfield_for_dbfield = (req, f) -> (f.name === :dummy && (f.widget = Widget(:number; media = Media(js = ["holder_dummy.js"]))); f))
+            @test occursin("holder_dummy.js", text(get(c, url)))
+        finally
+            Admin.unregister!(DaiHolder2)
+        end
+    end
+end

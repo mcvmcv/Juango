@@ -1,4 +1,5 @@
 {% extends "admin/base_site.html" %}
+{% block extrahead %}{{ block.super }}{{ media }}{% endblock %}
 {% block bodyclass %}{{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} change-form{% endblock %}
 {% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › <a href="{% url 'admin:changelist' app=opts.app_label model=opts.slug %}">{{ opts.verbose_name_plural|capfirst }}</a> › {% if adding %}Add {{ opts.verbose_name }}{% else %}{{ object_display }}{% endif %}</div>{% endblock %}
 {% block object-tools %}{% if not adding and not is_popup %}<ul class="object-tools">{% block object-tools-items %}{% include change_form_object_tools_template %}{% endblock %}</ul>{% endif %}{% endblock %}
@@ -89,7 +90,11 @@
   // autocomplete_fields: a search box that refills the select from the admin's JSON endpoint
   var root = document.body.dataset.adminRoot;
   // filter_horizontal / filter_vertical: a many-to-many select becomes "available" and "chosen" lists
-  document.querySelectorAll("select[data-filter-box]").forEach(function (sel) {
+  // (the empty form's widgets are set up on the copies "Add another" makes, not on the template itself)
+  function each(scope, selector, f) {
+    Array.prototype.forEach.call(scope.querySelectorAll(selector), function (el) { if (!el.closest(".empty-form")) f(el); });
+  }
+  function initFilterBoxes(scope) { each(scope, "select[data-filter-box]", function (sel) {
     var name = sel.dataset.filterLabel || "";
     var wrap = document.createElement("div");
     wrap.className = "filter-box " + sel.dataset.filterBox;
@@ -131,8 +136,8 @@
     if (sel.form) sel.form.addEventListener("submit", function () {      // everything chosen is submitted
       Array.prototype.slice.call(sel.options).forEach(function (o) { o.selected = true; });
     });
-  });
-  document.querySelectorAll("select[data-autocomplete]").forEach(function (sel) {
+  }); }
+  function initAutocomplete(scope) { each(scope, "select[data-autocomplete]", function (sel) {
     var box = document.createElement("input");
     box.type = "search"; box.placeholder = "Search…"; box.style.marginRight = "6px";
     sel.parentNode.insertBefore(box, sel);
@@ -158,7 +163,101 @@
           });
       }, 250);
     });
-  });
+  }); }
+  initFilterBoxes(document);
+  initAutocomplete(document);
+  // inlines: "Add another" copies the empty form, an added row's "Remove" takes it away again, with the formset:added
+  // and formset:removed events (as Django's inlines.js, without jQuery)
+  function initInlineFormset(group) {
+    var options = JSON.parse(group.dataset.inlineFormset).options, prefix = options.prefix;
+    var total = document.getElementById("id_" + prefix + "-TOTAL_FORMS");
+    var maxForms = document.getElementById("id_" + prefix + "-MAX_NUM_FORMS");
+    var minForms = document.getElementById("id_" + prefix + "-MIN_NUM_FORMS");
+    var template = document.getElementById(prefix + "-empty");
+    if (!total || !template) return;
+    total.autocomplete = "off";
+    var container = template.parentNode, formClass = "dynamic-" + prefix;
+    var idRegex = new RegExp("(" + prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "-(\\d+|__prefix__))");
+    function updateIndex(el, ndx) {
+      var replacement = prefix + "-" + ndx;
+      ["for", "id", "name"].forEach(function (a) {
+        var v = el.getAttribute(a);
+        if (v) el.setAttribute(a, v.replace(idRegex, replacement));
+      });
+    }
+    function rows() {
+      return Array.prototype.filter.call(container.children, function (r) { return r.classList.contains(formClass); });
+    }
+    var isTable = template.tagName === "TR", addRow;
+    if (isTable) {
+      addRow = document.createElement("tr");
+      var td = document.createElement("td");
+      td.colSpan = template.children.length;
+      addRow.appendChild(td);
+      container.appendChild(addRow);
+    } else {
+      addRow = document.createElement("div");
+      template.parentNode.insertBefore(addRow, template.nextSibling);
+    }
+    addRow.className = "add-row";
+    var addButton = document.createElement("a");
+    addButton.setAttribute("role", "button"); addButton.className = "addlink"; addButton.href = "#";
+    addButton.textContent = options.addText;
+    (isTable ? addRow.firstChild : addRow).appendChild(addButton);
+    function update() {
+      var n = parseInt(total.value, 10);
+      addRow.style.display = maxForms && maxForms.value !== "" && maxForms.value - n <= 0 ? "none" : "";
+      var atMin = minForms && minForms.value !== "" && minForms.value - n >= 0;
+      Array.prototype.forEach.call(group.querySelectorAll(".inline-deletelink"), function (a) {
+        if (a.closest("[id^='" + prefix + "-']") && a.closest(".inline-group") === group) a.style.display = atMin ? "none" : "";
+      });
+    }
+    function addDeleteButton(row) {
+      var a = document.createElement("a");
+      a.setAttribute("role", "button"); a.className = "inline-deletelink"; a.href = "#"; a.textContent = options.deleteText;
+      var holder = document.createElement(isTable ? "div" : "span");
+      holder.appendChild(a);
+      (isTable ? row.lastElementChild : row.firstElementChild).appendChild(holder);
+      a.addEventListener("click", function (e) {
+        e.preventDefault();
+        var prev = row.previousElementSibling;
+        if (prev && prev.classList.contains("row-form-errors")) prev.remove();
+        row.remove();
+        document.dispatchEvent(new CustomEvent("formset:removed", {detail: {formsetName: prefix}}));
+        var forms = rows();
+        total.value = forms.length;
+        forms.forEach(function (r, i) {
+          updateIndex(r, i);
+          Array.prototype.forEach.call(r.querySelectorAll("*"), function (el) { updateIndex(el, i); });
+        });
+        update();
+      });
+    }
+    addButton.addEventListener("click", function (e) {
+      e.preventDefault();
+      var n = parseInt(total.value, 10);
+      var row = template.cloneNode(true);
+      row.classList.remove("empty-form", "last-related");
+      row.classList.add(formClass);
+      row.id = prefix + "-" + n;
+      addDeleteButton(row);
+      Array.prototype.forEach.call(row.querySelectorAll("*"), function (el) { updateIndex(el, n); });
+      container.insertBefore(row, template);
+      total.value = n + 1;
+      update();
+      initFilterBoxes(row);
+      initAutocomplete(row);
+      row.dispatchEvent(new CustomEvent("formset:added", {bubbles: true, detail: {formsetName: prefix}}));
+    });
+    // (the rows on the page: each a dynamic form; an unsaved one can be removed)
+    Array.prototype.forEach.call(container.children, function (r) {
+      if (r === template || r === addRow || !r.id || r.id.indexOf(prefix + "-") !== 0) return;
+      r.classList.add(formClass);
+      if (!r.classList.contains("has_original")) addDeleteButton(r);
+    });
+    update();
+  }
+  Array.prototype.forEach.call(document.querySelectorAll(".inline-group[data-inline-formset]"), initInlineFormset);
 })();
 </script>{% endblock %}
 <style>

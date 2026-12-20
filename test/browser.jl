@@ -81,6 +81,44 @@ end
     end
 end
 
+@testset "admin: an inline's Add another and Remove, with formset:added / formset:removed (#526)" begin
+    Admin.register!(Essay; inlines = [Admin.TabularInline(Step146; extra = 0, max_num = 2, fields = [:text])])
+    try
+        c = Client()
+        force_login!(c, root_user())
+        names = "Array.from(document.querySelectorAll('#step146_set-group tr.dynamic-step146_set input[name\$=\"-text\"]')).map(i => i.name).join(',')"
+        total = "document.getElementById('id_step146_set-TOTAL_FORMS').value"
+        add = "document.querySelector('#step146_set-group .add-row a')"
+        r = run_browser_steps(c, [
+            Dict("name" => "loaded", "navigate" => "/admin/project/essay/add/"),
+            Dict("name" => "listen", "eval" => """(() => { window.added = []; window.removed = [];
+                document.addEventListener('formset:added', e => added.push(e.detail.formsetName + ':' + e.target.id));
+                document.addEventListener('formset:removed', e => removed.push(e.detail.formsetName)); return true; })()"""),
+            Dict("name" => "addtext", "eval" => "$add.textContent"),
+            Dict("name" => "add2", "eval" => "(() => { $add.click(); $add.click(); return [$names, $total, window.added.join(',')]; })()"),
+            # (max_num 2: the add link hides)
+            Dict("name" => "maxed", "eval" => "$add.closest('.add-row').style.display"),
+            Dict("name" => "remove", "eval" => """(() => { document.querySelector('#step146_set-0 .inline-deletelink').click();
+                return [$names, $total, window.removed.join(','), $add.closest('.add-row').style.display]; })()"""),
+            Dict("name" => "fill", "eval" => """(() => { document.querySelector('input[name=title]').value = 'Browser essay';
+                document.querySelector('input[name="step146_set-0-text"]').value = 'one step';
+                document.querySelector('form input[name=_save]') ? document.querySelector('form input[name=_save]').click() : document.querySelector('#content form').submit();
+                return true; })()"""),
+            Dict("name" => "saved", "waitFor" => "location.pathname.endsWith('/essay/')"),
+        ])
+        @test get(r, "loaded", false) === true && get(r, "addtext", "") == "Add another Step146"
+        @test get(r, "add2", nothing) == ["step146_set-0-text,step146_set-1-text", "2", "step146_set:step146_set-0,step146_set:step146_set-1"]
+        @test get(r, "maxed", "") == "none"
+        @test get(r, "remove", nothing) == ["step146_set-0-text", "1", "step146_set", ""]
+        @test get(r, "saved", false) === true
+        e = get(Essay; title = "Browser essay")
+        @test [s.text for s in filter(Step146; essay = e)] == ["one step"]
+        @test isempty(get(r, "errors", ["(no results)"]))
+    finally
+        Admin.unregister!(Essay)
+    end
+end
+
 @testset "JuangoGIS: the map widget draws lines and polygons (#546)" begin
     @eval using JuangoGIS
     form() = Juango.Form([:area => JuangoGIS.PolygonField(widget = JuangoGIS.OSMWidget()),

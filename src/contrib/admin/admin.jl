@@ -110,7 +110,7 @@ struct InlineAdmin
 end
 "An admin ordering: field names as strings (\"-rank\"), expressions (`Desc(F(:rank))`) as they are."
 admin_ordering_terms(xs) = Any[x isa Union{AbstractString,Symbol} ? string(x) : x for x in xs]
-const INLINE_OPTIONS = (:exclude, :readonly_fields, :get_exclude, :get_readonly_fields, :min_num, :get_extra, :get_min_num, :get_max_num,
+const INLINE_OPTIONS = (:media, :exclude, :readonly_fields, :get_exclude, :get_readonly_fields, :min_num, :get_extra, :get_min_num, :get_max_num,
                         :verbose_name, :verbose_name_plural, :show_change_link, :classes, :view_on_site,
                         :has_view_permission, :has_add_permission, :has_change_permission, :has_delete_permission, :generic,
                         :fieldsets, :get_fieldsets, :form, :get_formset, :raw_id_fields, :autocomplete_fields, :inlines, :template)
@@ -584,7 +584,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                    get_sortable_by = nothing, get_list_select_related = nothing, get_autocomplete_fields = nothing,
                    get_inline_instances = nothing, get_changelist_form = nothing, get_changelist_formset = nothing,
                    get_changeform_initial_data = nothing, has_module_permission = nothing, get_actions = nothing,
-                   actions_on_top = true, actions_on_bottom = false, actions_selection_counter = true, kw...)
+                   actions_on_top = true, actions_on_bottom = false, actions_selection_counter = true, media = nothing, kw...)
     modelmeta(T)  # validates T is a model
     slug = model_name(T)
     key = admin_key(T)
@@ -623,6 +623,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                                  :sortable_by => sortable_by === nothing ? nothing : Symbol.(collect(sortable_by)),
                                                  :empty_value_display => empty_value_display === nothing ? nothing : string(empty_value_display), :search_help_text => search_help_text,
                                                  :save_on_top => save_on_top, :get_fieldsets => get_fieldsets,
+                                                 :media => media,
                                                  # (`fields = [(:a, :b), :c]`: a and b on one line, as Django's)
                                                  :field_lines => fields === nothing || all(x -> x isa Union{Symbol,AbstractString}, fields) ? nothing : field_lines(fields),
                                                  :get_inlines => get_inlines, :get_exclude => get_exclude,
@@ -2172,6 +2173,8 @@ function changelist_view(req::Request, ma::ModelAdmin; extra_context = nothing)
         "next_url" => pg.has_next ? query_with(req, "page" => pg.next_page_number) : nothing,
         "show_all_url" => !show_all && p.num_pages > 1 && p.count <= max_all ? query_with(req, "all" => "") : nothing))
     ctx["change_list_object_tools_template"] = admin_template_names(ma, "change_list_object_tools.html")
+    # (the admin's Media, and the list_editable forms' widgets', as Django's changelist_view)
+    ctx["media"] = fs === nothing ? admin_media(ma) : admin_media(ma) + form_media_of(Juango.empty_form(fs))
     merge_extra!(ctx, extra_context)
     render(req, admin_page_template(ma, :change_list_template, "change_list.html"), ctx)
 end
@@ -2485,6 +2488,22 @@ function inline_context(req, ia::InlineAdmin, fs, info = (readonly = Symbol[], e
                              "rows" => reduce(vcat, rls; init = Any[]))
         end
     end
+    function row(f, i; empty::Bool = false)
+        saved = f.instance !== nothing && f.instance.pk !== nothing
+        Dict{String,Any}("form" => f, "hidden" => SafeString(hidden_id_html(f)), "empty" => empty, "has_original" => saved,
+                         # (a nested inline's groups inside the row)
+                         "inlines" => empty || i > length(nested) ? Any[] : [inline_context(req, k...) for k in nested[i]],
+                         "title" => f.instance === nothing ? "" : string(f.instance),
+                         "change_link" => empty ? nothing : link(f.instance),
+                         # (a saved row's "View on site", the inline's view_on_site, as Django's)
+                         "view_on_site" => !saved ? nothing : view_on_site_link(inline_option(ia, :view_on_site, true), f.instance),
+                         "fields" => [f[n] for n in names if n !== :DELETE],
+                         "fieldsets" => groups(f),
+                         "readonly" => [Dict("label" => rofield(n), "value" => rovalue(f.instance, n)) for n in ro],
+                         # (the empty form's row has no Delete box: the script gives an added row a "Remove" link there)
+                         "has_delete" => :DELETE in names,
+                         "delete" => :DELETE in names && !empty ? f[:DELETE] : nothing)
+    end
     # (the inline's own template, Django's InlineModelAdmin.template; else the admin's)
     Dict{String,Any}("style" => string(ia.style), "verbose_name_plural" => vnp, "verbose_name" => vn,
                      "template" => something(inline_option(ia, :template), "admin/inline_group.html"),
@@ -2494,18 +2513,18 @@ function inline_context(req, ia::InlineAdmin, fs, info = (readonly = Symbol[], e
                                       all(f -> isempty(f.errors), forms),
                      "management_form" => management_form(fs), "non_form_errors" => fs.non_form_errors,
                      "headers" => headers,
-                     "forms" => [Dict{String,Any}("form" => f, "hidden" => SafeString(hidden_id_html(f)),
-                                                  # (a nested inline's groups inside the row)
-                                                  "inlines" => i > length(nested) ? Any[] : [inline_context(req, k...) for k in nested[i]],
-                                                  "title" => f.instance === nothing ? "" : string(f.instance),
-                                                  "change_link" => link(f.instance),
-                                                  # (a saved row's "View on site", the inline's view_on_site, as Django's)
-                                                  "view_on_site" => f.instance === nothing || f.instance.pk === nothing ? nothing :
-                                                                    view_on_site_link(inline_option(ia, :view_on_site, true), f.instance),
-                                                  "fields" => [f[n] for n in names if n !== :DELETE],
-                                                  "fieldsets" => groups(f),
-                                                  "readonly" => [Dict("label" => rofield(n), "value" => rovalue(f.instance, n)) for n in ro],
-                                                  "delete" => :DELETE in names ? f[:DELETE] : nothing) for (i, f) in enumerate(forms)],
+                     "forms" => Any[row(f, i) for (i, f) in enumerate(forms)],
+                     # (the row "Add another" copies, Django's empty form: none for an inline with nested inlines)
+                     "empty" => (emp = info.can_add && isempty(inline_option(ia, :inlines, InlineAdmin[])) ? row(ef, 0; empty = true) : nothing),
+                     "all_forms" => vcat(Any[row(f, i) for (i, f) in enumerate(forms)], emp === nothing ? Any[] : Any[emp]),
+                     "prefix" => fs.prefix,
+                     # (Django's inline_formset_data, for the inlines script)
+                     "formset_data" => Juango.JSON.json(Dict("name" => "#" * fs.prefix,
+                                                             "options" => Dict("prefix" => fs.prefix,
+                                                                               "addText" => interpolate(gettext("Add another %(verbose_name)s"),
+                                                                                                        Dict("verbose_name" => uppercasefirst(string(vn)))),
+                                                                               "deleteText" => gettext("Remove")))),
+                     "media" => form_media_of(ef) + inline_option(ia, :media, Juango.Media()),
                      "can_add" => info.can_add,
                      "existing_headers" => [rofield(n) for n in info.shown],
                      "existing" => [Dict{String,Any}("title" => string(o), "change_link" => link(o),
@@ -2514,6 +2533,10 @@ function inline_context(req, ia::InlineAdmin, fs, info = (readonly = Symbol[], e
 end
 
 changed_labels(form, ch) = Juango.get_text_list([string(label(f)) for f in form.fields if f.name in ch], gettext("and"))
+"The ModelAdmin's own CSS and JavaScript (its `media = Media(...)`, Django's ModelAdmin.Media)."
+admin_media(ma::ModelAdmin) = something(option(ma, :media), Juango.Media())
+"A form's media with its widgets' (Django's `form.media`); a form of another kind has none."
+form_media_of(f) = f isa Juango.Form ? Juango.form_media(f) : Juango.Media()
 "A form set row's hidden id input (none for a model whose own primary key field is on the form: code, index)."
 hidden_id_html(f) = any(x -> x.name === :id, f.fields) ? Juango.widget_html(f[:id]) : ""
 change_message(form, inlines) = begin
@@ -2932,7 +2955,9 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
                                                     "lines" => [Dict{String,Any}("rows" => [r], "multi" => false, "names" => "field-" * r["name"]) for r in rs]))] :
                     form_groups(ma, form, obj, editable; locked = locked, readonly = ro,
                                 fieldsets = admin_fieldsets(ma, req, obj), lines = admin_field_lines(ma, req, obj)),
-        "inlines" => [inline_context(req, ia, fs, info) for (ia, fs, info) in inlines],
+        "inlines" => (ictx = [inline_context(req, ia, fs, info) for (ia, fs, info) in inlines]),
+        # (the admin's Media, the form's and its widgets', each inline's: Django's media in the change form's context)
+        "media" => reduce(+, (x["media"] for x in ictx); init = admin_media(ma) + form_media_of(form)),
         # (an inline's file field makes the whole form multipart, as Django's has_file_field)
         "has_file_field" => Juango.is_multipart(form) || any(x -> Juango.is_multipart(x[2]), all_inline_entries(inlines)),
         "prepopulated" => Juango.JSON.json(prepop), "save_as" => ma.save_as && !adding && can(req, ma, :add),

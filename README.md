@@ -2337,6 +2337,16 @@ Admin.register!(Post;
   without fieldsets (`get_fields` may return lines too), and a `StackedInline` takes the same `fields` and
   `fieldsets`; an inline with `classes = ["collapse"]` folds away too. `ma.fieldsets` holds `Admin.AdminFieldset`s
   (`name`, `lines`, `classes`, `description`).
+- **Inlines: "Add another".** Each inline ends with its empty form (`__prefix__`, hidden) and Django's
+  `data-inline-formset`; the change form's script (Django's inlines.js, without jQuery) adds an "Add another …" link
+  that copies it, gives added rows a "Remove" link, keeps `TOTAL_FORMS`, `max_num` and `min_num` right, and fires
+  Django's `formset:added` (on the new row) and `formset:removed` events with `event.detail.formsetName`:
+  `document.addEventListener("formset:added", e => ...)` in a `{% block admin_change_form_document_ready %}{{
+  block.super }}...` of your own. (An inline with nested inlines has no "Add another": its extra rows are on the page.)
+- **Media.** `media = Media(js = ["admin/js/mine.js"], css = Dict("all" => ["admin/css/mine.css"]))` on
+  `register!` (Django's `ModelAdmin.Media`) and on an inline; the change form's `{{ media }}` (in its `extrahead`)
+  has the admin's, the form's widgets', and each inline's with its widgets'; the change list's has the admin's and
+  the `list_editable` widgets'.
 - **Bulk delete** is a built-in action with a confirmation page; `delete_action = false` removes it.
 - **Actions, as Django's.** The change list's action bar shows "0 of 25 selected"; when every row of the page is
   checked, "Select all 120 posts" runs the action on the whole list as searched and filtered (`select_across`), not
