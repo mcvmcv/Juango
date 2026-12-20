@@ -47,7 +47,7 @@ export
     geos, geoip_metadata, is_valid, valid_reason, make_valid, is_simple, is_ring, is_closed, num_geom, num_coords,
     line_merge, normalize_geom, point_on_surface, CircularString, CompoundCurve, CurvePolygon, MultiCurve,
     MultiSurface, has_curve, get_linear_geometry, get_curve_geometry, OGREnvelope, ll, ur, expand_to_include!,
-    Driver, driver_count, SpatialReference, SRSException, CoordTransform, auth_name, auth_code, to_esri, from_esri,
+    Driver, driver_count, SpatialReference, SRSException, CoordTransform, transform, GEOSException, juango_epsg_codes, auth_name, auth_code, to_esri, from_esri,
     OGRGeomType, ogr_geom_type, ogr_wkt, ogr_ewkt, ogr_wkb, to_multi, from_bbox, gml, from_gml, geojson_check_crs,
     hasz, hasm, equals_identical, SpatialRefSys, spatial_ref_sys, geometry_columns, area, geom_length, geom_dims,
     geom_type, centroid, envelope, convex_hull, boundary, intersects, disjoint, within, distance, simplify,
@@ -67,6 +67,7 @@ include("gis_valid.jl")       # is_valid, valid_reason, make_valid, is_simple, l
 include("gis_datasource.jl")  # shapefiles and GeoJSON, LayerMapping, ogrinspect (no GDAL)
 include("gis_ogr.jl")         # OGRGeomType, GDAL's WKT/WKB, GML, GeoJSON CRS checks
 include("gis_srs.jl")         # SpatialReference (WKT, EPSG, PROJ), CoordTransform
+include("gis_proj.jl")        # transform: projections and datum shifts in plain Julia
 include("gis_geoip2.jl")      # GeoIP2: MaxMind DB files, in plain Julia
 include("gis_raster.jl")      # in-memory rasters and RasterField (PostGIS raster)
 

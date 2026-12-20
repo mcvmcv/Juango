@@ -6,7 +6,7 @@
 # Differences: a geometry always has an SRID in Juango (0 for none; GeoJSON without a CRS is WGS 84, 4326); GDAL's
 # GDALException is a DataSourceError, Python's ValueError an ArgumentError and SuspiciousOperation a BadRequest; a
 # LINEARRING reads as a closed LineString. Not translated: mutation (add, set_3d, set_measured, close_rings, srs
-# assignment), SpatialReference/CoordTransform objects and transform (#322's test_srs), pickling, templates, and
+# assignment), pickling, templates, and
 # GEOS's refusal of curves (Juango's operations just have no methods for them). An empty collection has no dimensions of its own (MULTIPOINT Z EMPTY reads as MULTIPOINT EMPTY).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
@@ -290,4 +290,26 @@ ogr(w; srid = 0) = parse_wkt(w; srid = srid)          # (OGRGeometry(wkt): no SR
     @test half.coords[1] == (0.0, 0.0) && half.coords[end] == (2.0, 0.0) && length(half.coords) == 46 && all(p -> p[2] >= -1e-12, half.coords)
     @test geojson(ogr("CIRCULARSTRING(0 0, 1 1, 2 0)"))["type"] == "LineString"
     @test get_curve_geometry(Polygon([half.coords; [(0.0, 0.0)]]; srid = 0)) isa CurvePolygon
+end
+
+@testset "django gis_tests gdal_tests: OGRGeomTest, transform (#545)" begin
+    # test_srs_transform
+    orig = ogr("POINT (-104.609 38.255)"; srid = 4326)
+    trans = ogr("POINT (992385.4472045 481455.4944650)"; srid = 2774)
+    for p in (transform(orig, trans.srid), transform(orig, SpatialReference("EPSG:2774")),
+              transform(orig, CoordTransform(SpatialReference("WGS84"), SpatialReference(2774))))
+        @test isapprox(p.x, trans.x; atol = 1) && isapprox(p.y, trans.y; atol = 1)
+    end
+    # test_transform_dim: still 2D
+    ls_orig = ogr("LINESTRING(-104.609 38.255, -104.6 38.3)"; srid = 4326)
+    ls_trans = ogr("LINESTRING(992385.4472045 481455.4944650, 0 0)"; srid = 2774)
+    t = transform(ls_orig, SpatialReference(2774))
+    @test !hasz(t) && geom_dims(t) == 1 && isapprox(t.coords[1][1], ls_trans.coords[1][1]; atol = 1) && isapprox(t.coords[1][2], ls_trans.coords[1][2]; atol = 1)
+    # test_ogrgeometry_transform_workaround: a collection and its members keep their dimensions
+    for w in ("MULTILINESTRING ((0 0,1 1,2 2))", "MULTILINESTRING ((0 0 0,1 1 1,2 2 2))")
+        geom = transform(ogr(w; srid = 4326), 4326)
+        @test hasz(geom) == hasz(geom.geoms[1]) == occursin(" 0 0", w) && ogr_wkt(geom) == ogr_wkt(ogr(w; srid = 4326))
+        geom = transform(ogr(w; srid = 4326), 3857)
+        @test hasz(geom) == hasz(geom.geoms[1]) == occursin(" 0 0", w)
+    end
 end

@@ -101,7 +101,9 @@ srs_num(a) = a isa SRSNum ? parse(Float64, a.text) : nothing
 A coordinate reference system (Django's `gdal.SpatialReference`), from WKT (OGC or ESRI's, `ESRI::` prefixed), an EPSG
 code (`4326`, `"4326"`, `"EPSG:4326"`), a well-known name (`"WGS84"`, `"WGS72"`, `"NAD27"`, `"NAD83"`), a PROJ string
 for longitude/latitude systems, or a `SpatialRefSys`. Its fields: `wkt`, `pretty_wkt`, `proj`, `name`, `srid`,
-`projected`, `geographic`, `is_local` (Django's `local`), `angular_name`, `angular_units`, `linear_name`, `linear_units`; `srs["DATUM"]`,
+`projected`, `geographic`, `is_local` (Django's `local`), `angular_name`, `angular_units`, `linear_name`, `linear_units`,
+`axis_order` (`:traditional`, x the longitude or easting, by default; or `:authority`, the order the authority gives:
+latitude first for EPSG's geographic systems; set with `SpatialReference(4326; axis_order = :authority)`); `srs["DATUM"]`,
 `srs["SPHEROID", 1]`, `srs["PRIMEM|AUTHORITY"]` (GDAL's attr_value); `auth_name(srs, target)` and `auth_code(srs, target)`.
 """
 struct SpatialReference
@@ -118,6 +120,7 @@ struct SpatialReference
     angular_units::Float64
     linear_name::String
     linear_units::Float64
+    axis_order::Symbol
 end
 const WELL_KNOWN_SRS_WKT = Dict(
     4326 => """GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],TOWGS84[0,0,0,0,0,0,0],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.01745329251994328,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]]""",
@@ -127,9 +130,9 @@ const WELL_KNOWN_SRS_WKT = Dict(
 const WELL_KNOWN_SRS_NAMES = Dict("WGS84" => 4326, "WGS72" => 4322, "NAD27" => 4267, "NAD83" => 4269, "CRS84" => 4326)
 const PROJ_DATUMS = Dict("WGS_1984" => "WGS84", "North_American_Datum_1983" => "NAD83", "North_American_Datum_1927" => "NAD27")
 
-"The WKT of an EPSG code: Juango's own for the well-known ones, else PostGIS's spatial_ref_sys."
+"The WKT of an EPSG code: Juango's own (`juango_epsg_codes()`), else PostGIS's spatial_ref_sys."
 function epsg_wkt(code::Integer)
-    haskey(WELL_KNOWN_SRS_WKT, code) && return WELL_KNOWN_SRS_WKT[code]
+    (w = builtin_epsg_wkt(code)) === nothing || return w
     if backend() isa PostgresBackend
         rows = try
             collect(execute("SELECT srtext FROM spatial_ref_sys WHERE auth_name = 'EPSG' AND auth_srid = ?", Any[Int(code)]))
@@ -138,7 +141,7 @@ function epsg_wkt(code::Integer)
         end
         isempty(rows) || rows[1][:srtext] === nothing || return String(rows[1][:srtext])
     end
-    throw(SRSException("Unknown EPSG code: $code (Juango knows 4326, 4322, 4267 and 4269; PostGIS's spatial_ref_sys the rest)"))
+    throw(SRSException("Unknown EPSG code: $code (Juango knows WGS 84, NAD83, UTM, Web Mercator and other common systems: juango_epsg_codes(); PostGIS's spatial_ref_sys the rest)"))
 end
 "A longitude/latitude PROJ string as WKT (+proj=longlat with +datum or +ellps)."
 function proj_wkt(s::AbstractString)
@@ -158,6 +161,8 @@ function proj_wkt(s::AbstractString)
 end
 "A spatial reference's PROJ string: +proj=longlat with its datum or ellipsoid for a geographic one; projected ones as Juango can (else \"\")."
 function srs_proj(root::SRSTree)
+    ext = srs_node(root, "EXTENSION")
+    ext !== nothing && length(ext.args) >= 2 && uppercase(string(ext.args[1])) == "PROJ4" && ext.args[2] isa AbstractString && return String(ext.args[2])
     k = uppercase(root.keyword)
     datum = srs_attr(root, "DATUM", 0)
     if k in ("GEOGCS", "GEOGCRS", "GEODCRS")
@@ -184,7 +189,9 @@ function srs_proj(root::SRSTree)
     join(vcat(parts, "+no_defs"), " ")
 end
 
-function SpatialReference(root::SRSTree)
+function SpatialReference(root::SRSTree; axis_order::Symbol = :traditional)
+    axis_order in (:traditional, :authority) ||
+        throw(ArgumentError("SpatialReference.axis_order must be :traditional or :authority (Django's AxisOrder), not $(repr(axis_order))"))
     k = uppercase(root.keyword)
     geog = k in ("GEOGCS", "GEOGCRS", "GEODCRS")
     proj = k in ("PROJCS", "PROJCRS")
@@ -199,25 +206,25 @@ function SpatialReference(root::SRSTree)
     lu = proj || loc ? srs_kids(root, "UNIT") : SRSTree[]
     lin = isempty(lu) ? ("unknown", 1.0) : (String(lu[end].args[1]), srs_num(lu[end].args[2]))
     w = srs_text(root)
-    SpatialReference(root, w, srs_pretty(root), srs_proj(root), name, srid, proj, geog, loc, ang[1], ang[2], lin[1], lin[2])
+    SpatialReference(root, w, srs_pretty(root), srs_proj(root), name, srid, proj, geog, loc, ang[1], ang[2], lin[1], lin[2], axis_order)
 end
-function SpatialReference(input::AbstractString)
+function SpatialReference(input::AbstractString; axis_order::Symbol = :traditional)
     s = strip(input)
     occursin(r"^(esri::)?dict:"i, s) && throw(DataSourceError("Spatial references from dictionaries are not supported."))
     esri = occursin(r"^esri::"i, s)
     esri && (s = strip(s[7:end]))
     occursin(r"^[a-z][a-z0-9+.-]*://"i, s) && throw(DataSourceError("Spatial references from URLs aren't read (GDAL's ALLOW_NETWORK_ACCESS=NO): $s"))
     !occursin('[', s) && ((try isfile(s) catch; false end) || occursin(r"\.(prj|wkt|txt)$"i, s)) && throw(DataSourceError("Spatial references from files aren't read (GDAL's ALLOW_FILE_ACCESS=NO): $s"))
-    haskey(WELL_KNOWN_SRS_NAMES, uppercase(s)) && return SpatialReference(epsg_wkt(WELL_KNOWN_SRS_NAMES[uppercase(s)]))
-    (m = match(r"^(?:EPSG:)?(\d+)$"i, s)) !== nothing && return SpatialReference(epsg_wkt(parse(Int, m[1])))
-    startswith(s, "+") && return SpatialReference(proj_wkt(s))
-    r = SpatialReference(srs_parse_tree(s))
+    haskey(WELL_KNOWN_SRS_NAMES, uppercase(s)) && return SpatialReference(epsg_wkt(WELL_KNOWN_SRS_NAMES[uppercase(s)]); axis_order)
+    (m = match(r"^(?:EPSG:)?(\d+)$"i, s)) !== nothing && return SpatialReference(epsg_wkt(parse(Int, m[1])); axis_order)
+    startswith(s, "+") && return SpatialReference(proj_string_wkt(s); axis_order)
+    r = SpatialReference(srs_parse_tree(s); axis_order)
     esri ? from_esri(r) : r
 end
-SpatialReference(code::Integer) = SpatialReference(epsg_wkt(code))
+SpatialReference(code::Integer; axis_order::Symbol = :traditional) = SpatialReference(epsg_wkt(code); axis_order)
 SpatialReference(r::SpatialReference) = r
-SpatialReference(r::SpatialRefSys) = SpatialReference(r.wkt)
-SpatialReference(x) = throw(ArgumentError("Invalid SRS type \"$(typeof(x))\""))
+SpatialReference(r::SpatialRefSys; axis_order::Symbol = :traditional) = SpatialReference(r.wkt; axis_order)
+SpatialReference(x; axis_order = nothing) = throw(ArgumentError("Invalid SRS type \"$(typeof(x))\""))
 Base.show(io::IO, r::SpatialReference) = print(io, r.pretty_wkt)
 Base.print(io::IO, r::SpatialReference) = print(io, r.pretty_wkt)
 Base.:(==)(a::SpatialReference, b::SpatialReference) = a.wkt == b.wkt
@@ -264,7 +271,7 @@ function to_esri(r::SpatialReference)
         end
         args
     end
-    SpatialReference(srs_rename(r.root, f))
+    SpatialReference(srs_rename(r.root, f); axis_order = r.axis_order)
 end
 const ESRI_DATUM_NAMES = Dict("D_North_American_1983" => "North_American_Datum_1983", "D_North_American_1927" => "North_American_Datum_1927",
                               "D_WGS_1984" => "WGS_1984", "D_WGS_1972" => "WGS_1972")
@@ -275,17 +282,20 @@ function from_esri(r::SpatialReference)
         end
         args
     end
-    SpatialReference(srs_rename(r.root, f))
+    SpatialReference(srs_rename(r.root, f); axis_order = r.axis_order)
 end
 
 """
     CoordTransform(source, target)
 
-A transformation between two spatial references (Django's `gdal.CoordTransform`); Juango transforms geometries through
-PostGIS (`transform_geometry(g, target.srid)`), so the references need EPSG codes.
+A transformation between two spatial references (Django's `gdal.CoordTransform`): `transform(g, ct)` or `ct(g)` gives a
+geometry in `target`, computed in Julia (see `transform`). Either may be a SpatialReference or its input (an EPSG
+code, WKT, a PROJ string); one in a projection Juango doesn't do is an SRSException here.
 """
 struct CoordTransform
     source::SpatialReference
     target::SpatialReference
-    CoordTransform(a, b) = new(SpatialReference(a), SpatialReference(b))
+    src_def::Any          # (ProjDefs: gis_proj.jl)
+    dst_def::Any
+    CoordTransform(a, b) = (s = SpatialReference(a); t = SpatialReference(b); new(s, t, proj_def(s), proj_def(t)))
 end

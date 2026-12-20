@@ -1,6 +1,6 @@
 # Django's gis_tests test_geoforms.py, ported (#227): GeometryFieldTest and SpecializedFieldTest's cleaning. A geometry
 # form field is Juango's GeometryField (PointField, ...) in a Form, as any field.
-# julia --project=test lib/JuangoGIS/test/django_gis_forms.jl   (see setup.jl; the transforms need PostGIS)
+# julia --project=test lib/JuangoGIS/test/django_gis_forms.jl   (see setup.jl)
 #
 # Not translated: the OpenLayers/OSM widgets' HTML and options (Juango's widget is a textarea with a Leaflet map:
 # OSMWidgetTest, GeometryWidgetTests, test_override_attrs, test_field_string_value's markup), the custom-widget
@@ -23,16 +23,14 @@ end
     for bad in ("blah", 3, "FoO", nothing, 0)
         @test dgo_errors(fld, bad) !== nothing
     end
-    # test_srid: input without an SRID is in the field's; in another SRID, transformed to the field's (by PostGIS)
+    # test_srid: input without an SRID is in the field's; in another SRID, transformed to the field's (by PostGIS on PostgreSQL, else in Julia: #545)
     @test Juango.clean(GeometryField(srid = 4326), "POINT(5 23)").srid == 4326
     merc = "SRID=3857;POINT (-10615777.40976205 3473169.895707852)"
-    if IS_POSTGRES
-        g = Juango.clean(GeometryField(srid = 32140), merc)
-        @test g.srid == 32140 && isapprox(g, Point(951640.547328465, 4219369.26171664; srid = 32140); atol = 1)
-    else
-        @test dgo_errors(GeometryField(srid = 32140), merc) ==
-              ["An error occurred when transforming the geometry to the SRID of the geometry form field."]
-    end
+    g = Juango.clean(GeometryField(srid = 32140), merc)
+    @test g.srid == 32140 && isapprox(g, Point(951640.547328465, 4219369.26171664; srid = 32140); atol = 1)
+    # (a system Juango can't transform from: Django's transform_error)
+    @test dgo_errors(GeometryField(srid = 32140), "SRID=999999;POINT (1 2)") ==
+          ["An error occurred when transforming the geometry to the SRID of the geometry form field."]
     # test_widgets_reject_external_crs, test_nested_external_crs_rejected: GeoJSON whose CRS would make GDAL fetch or read
     # a file (a 400, Django's SuspiciousOperation), with Django's fixtures
     crsdir = joinpath(@__DIR__, "gis_data", "invalid", "external_crs")

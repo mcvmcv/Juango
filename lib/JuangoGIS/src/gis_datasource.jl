@@ -1022,7 +1022,7 @@ path; `mapping` maps model field names to the layer's field names, the geometry 
 ForeignKey to a Dict of the related model's fields to layer fields (the object found with them). Then
 `save!(lm; ...)`.
 
-- `transform`: geometries in another SRID than the field's are transformed (by PostGIS). It needs the source's
+- `transform`: geometries in another SRID than the field's are transformed (by PostGIS; in Julia on other databases). It needs the source's
   SRID: the layer's (`identify_srid` of its .prj) or `source_srs` (an EPSG code, \"NAD83\", \"WGS84\", \"EPSG:2193\",
   WKT); `transform = false` takes the coordinates as they are, in the field's SRID.
 - `unique`: a field name or names; features with the same values update one object, their geometries added to
@@ -1136,13 +1136,6 @@ add_z(g::Point) = Point(g.x, g.y, 0.0, g.srid)
 add_z(g::LineString) = LineString(g.coords, zeros(length(g.coords)), g.srid)
 add_z(g::Polygon) = Polygon(g.rings, [zeros(length(r)) for r in g.rings], g.srid)
 add_z(g::G) where {G<:Union{MultiPoint,MultiLineString,MultiPolygon,GeometryCollection}} = G(eltype(g.geoms)[add_z(x) for x in g.geoms], g.srid)
-
-"A geometry in another SRID, transformed by PostGIS."
-function transform_geometry(g::Geometry, srid::Int; db = nothing)
-    q() = execute("SELECT ST_AsEWKT(ST_Transform(ST_GeomFromEWKT(?), $(Int(srid)))) AS g", Any[ewkt(g)])
-    rows = db === nothing ? q() : with_db(q, db)
-    parse_wkt(String(rows[1][:g]); srid = srid)
-end
 
 function verify_geom(lm::LayerMapping, g::Geometry, f::Field)
     g = force_dim(g, lm.coord_dim)

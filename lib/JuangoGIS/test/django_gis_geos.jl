@@ -1,7 +1,7 @@
 # Django's gis_tests geos_tests (test_geos.py, test_io.py), ported (#227): the parts about geometry values (reading and
 # writing WKT, EWKT, WKB, HEXEWKB and GeoJSON; coordinates, points, extents, equality), with Django's geometries.json.
 # Juango's geometries are plain values; GEOS's operations (area, buffer, union, ...) are in django_gis_ops.jl, and
-# relate and transform are PostGIS's in queries (#308). No database needed.
+# relate is PostGIS's in queries (#308); transform is Julia's (#545). No database needed.
 # julia --project=test lib/JuangoGIS/test/django_gis_geos.jl   (see setup.jl)
 #
 # 3D (Z) and measured (M) geometries since #308 (the testsets below). Not translated: curves, LinearRing (Juango's polygons hold their rings),
@@ -205,3 +205,49 @@ end
     @test from_geojson(gj(198)) isa GeometryCollection && (try from_geojson(gj(199)); false catch e; e isa ArgumentError end)
 end
 
+
+@testset "django gis_tests geos_tests: GEOSTest, transform (#545)" begin
+    # test_transform: with an SRID, a SpatialReference and a CoordTransform (Juango's geometries are values: transform
+    # returns a new one, as Django's clone=True)
+    orig = parse_wkt("POINT (-104.609 38.255)"; srid = 4326)
+    trans = parse_wkt("POINT (992385.4472045 481455.4944650)"; srid = 2774)
+    t1 = transform(orig, trans.srid)
+    t2 = transform(orig, SpatialReference("EPSG:2774"))
+    t3 = transform(orig, CoordTransform(SpatialReference("WGS84"), SpatialReference(2774)))
+    @test orig == parse_wkt("POINT (-104.609 38.255)"; srid = 4326) && t1 != orig
+    for p in (t1, t2, t3)
+        @test p.srid == 2774 && isapprox(p.x, trans.x; atol = 1) && isapprox(p.y, trans.y; atol = 1)
+    end
+    # test_transform_3d
+    @test isapprox(transform(Point(5, 23, 100; srid = 4326), 2774).z, 100; atol = 1e-3)
+    # test_transform_noop
+    g = parse_wkt("POINT (-104.609 38.255)"; srid = 4326)
+    @test coords(transform(g, 4326)) == coords(g) && transform(g, 4326).srid == 4326
+    # test_transform_nosrid (no SRID is 0 in Juango)
+    for srid in (0, -1)
+        @test_throws "Calling transform() with no SRID set is not supported." transform(Point(-104.609, 38.255; srid = srid), 2774)
+        @test_throws GEOSException transform(Point(-104.609, 38.255; srid = srid), 2774)
+    end
+    # test_custom_srid: no SRID, or one GDAL doesn't know, through a CoordTransform from a PROJ string
+    for srid in (0, 999999)
+        pnt = Point(111200, 220900; srid = srid)
+        @test startswith(ewkt(pnt), "SRID=$srid;POINT(111200")
+        c2w = CoordTransform(SpatialReference("+proj=mill +lat_0=0 +lon_0=0 +x_0=0 +y_0=0 +R_A +datum=WGS84 +units=m +no_defs"),
+                             SpatialReference(4326))
+        new_pnt = transform(pnt, c2w)
+        @test new_pnt.srid == 4326 && isapprox(new_pnt.x, 1; atol = 0.05) && isapprox(new_pnt.y, 2; atol = 0.05)
+        @test c2w(pnt) == new_pnt         # (a CoordTransform is callable)
+    end
+    # (Juango's own) every kind of geometry, its Zs and Ms kept, its members in the new SRID
+    for w in ("LINESTRING (0 0, 1 1)", "POLYGON ((0 0, 1 0, 1 1, 0 0), (0.1 0.1, 0.2 0.1, 0.2 0.2, 0.1 0.1))", "MULTIPOINT (0 0, 1 1)",
+              "MULTILINESTRING ((0 0, 1 1), (2 2, 3 3))", "MULTIPOLYGON (((0 0, 1 0, 1 1, 0 0)))", "GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (0 0, 1 1))",
+              "LINESTRING Z (0 0 1, 1 1 2)", "POINT ZM (1 2 3 4)", "CIRCULARSTRING (0 0, 1 1, 2 0)", "POINT EMPTY")
+        g = parse_wkt(w; srid = 4326)
+        t = transform(g, 3857)
+        @test typeof(t) == typeof(g) && t.srid == 3857 && hasz(t) == hasz(g) && hasm(t) == hasm(g) && num_points(t) == num_points(g)
+        t isa JuangoGIS.GeomParts && @test all(x -> x.srid == 3857, t.geoms)
+        back = transform(t, 4326)
+        @test back.srid == 4326 && isapprox(back, g; atol = 1e-9)
+    end
+    @test transform(parse_wkt("POINT ZM (1 2 3 4)"), 3857).m == 4.0
+end

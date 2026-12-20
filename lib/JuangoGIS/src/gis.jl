@@ -1209,16 +1209,24 @@ function parse_geometry_input(f::Field, s::AbstractString)
     g
 end
 function form_transform(g::Geometry, srid)
-    backend() isa PostgresBackend || throw(GeometryFormError("transform_error"))
     try
         transform_geometry(g, srid)
     catch
         throw(GeometryFormError("transform_error"))
     end
 end
-"`g` in another SRID, transformed by PostGIS (Django's `geom.transform(srid, clone=True)`)."
-transform_geometry(g::Geometry, srid::Integer) = g.srid == srid ? g :
-    parse_wkt(only(collect(execute("SELECT ST_AsEWKT(ST_Transform(ST_GeomFromEWKT(?), $(Int(srid)))) AS r", Any[ewkt(g)])))[:r])
+"""
+`g` in another SRID (Django's `geom.transform(srid, clone=True)`): by PostGIS on PostgreSQL (`db`: the database's
+alias, else the current one), so with PROJ's datum grids and every system in its spatial_ref_sys; else in Julia (`transform`).
+"""
+function transform_geometry(g::Geometry, srid::Integer; db = nothing)
+    g.srid == srid && return g
+    pg = db === nothing ? backend() isa PostgresBackend : with_db(() -> backend() isa PostgresBackend, db)
+    pg || return transform(g, Int(srid))
+    q() = execute("SELECT ST_AsEWKT(ST_Transform(ST_GeomFromEWKT(?), $(Int(srid)))) AS r", Any[ewkt(g)])
+    rows = collect(db === nothing ? q() : with_db(q, db))
+    parse_wkt(String(only(rows)[:r]); srid = Int(srid))
+end
 
 const LEAFLET = "https://unpkg.com/leaflet@1.9.4/dist"
 
