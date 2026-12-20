@@ -78,6 +78,11 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     blocks_by_name, first_block_by_name, raw_data, error_json, block_check_errors, StreamField, stream_block, clean,
     BlockGroup, get_form_layout, block_preview_value, block_preview_context, block_preview_template, block_is_previewable,
     block_description, block_definition_id, grouped_child_blocks, block_summary,
+    # StreamField data migrations (blocks_migrations.jl)
+    BaseBlockOperation, apply_block_operation, operation_name_fragment, RenameStreamChildrenOperation, RenameStructChildrenOperation,
+    RemoveStreamChildrenOperation, RemoveStructChildrenOperation, StreamChildrenToListBlockOperation, StreamChildrenToStreamBlockOperation,
+    AlterBlockValueOperation, StreamChildrenToStructBlockOperation, ListChildrenToStructBlockOperation, InvalidBlockDefError,
+    formatted_list_children, map_block_value, apply_changes_to_raw_data, MigrateStreamData,
     # the image library (images/*.jl) and its imaging (imaging/*.jl)
     Imaging, Collection, get_root_collection_id, AbstractImage, AbstractRendition, Image, Rendition, get_image_model,
     get_image_model_string, rendition_model, SourceImageIOError, InvalidFilterSpecError, UnknownOutputImageFormatError,
@@ -208,6 +213,7 @@ export Workflow, CMSTask, GroupApprovalTask, WorkflowTask, WorkflowPage, Workflo
 include("richtext.jl")
 include("blocks.jl")
 include("streamfield.jl")
+include("blocks_migrations.jl")                      # (StreamField data migrations: Wagtail's wagtail.blocks.migrations)
 include("comments.jl")
 include("user_profile.jl")
 # comments on pages (comments.jl: Wagtail's Comment, CommentReply and PageSubscription; the editor's: admin/comments.jl)

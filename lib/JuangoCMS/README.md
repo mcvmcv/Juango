@@ -255,6 +255,45 @@ are. The cells are searched and indexed for references, and the v3 API reads and
 shape, converting rich text cells from the API's formats. `clean_deferred(block, value)` cleans as when a draft is
 saved.
 
+### StreamField data migrations
+
+When a StreamField's blocks change (one renamed, removed, or moved into a list or a struct), the stored JSON is changed
+by a migration with a `MigrateStreamData` operation (Wagtail's `wagtail.blocks.migrations`):
+
+```julia
+using Juango.Migrations, JuangoCMS
+Migration(
+    dependencies = [("blog", "0007_blogpage_body")],
+    operations = [
+        MigrateStreamData("blog", "BlogPage", "body", [
+            (RenameStreamChildrenOperation("field1", "block1"), ""),        # (operation, block path)
+            (AlterBlockValueOperation("foo"), "stream1.block2"),
+        ]; revisions_from = Date(2026, 7, 25)),
+    ],
+)
+```
+
+Each `(operation, block_path)` is applied in turn to the field of every row, and to the model's revisions (a page type's, or
+a `RevisionMixin` model's): all of them, or with `revisions_from` those made from then on and always the live and latest
+ones. The block path names the blocks from the top level down to the one whose value the operation gets, joined with `.`
+(`""` is the top-level stream; a ListBlock's child is `item`: `"list1.item.stream1"`). The operations are Wagtail's:
+`RenameStreamChildrenOperation(old, new)`, `RenameStructChildrenOperation(old, new)`, `RemoveStreamChildrenOperation(name)`,
+`RemoveStructChildrenOperation(name)`, `StreamChildrenToListBlockOperation(block_name, list_block_name)`,
+`StreamChildrenToStreamBlockOperation(block_names, stream_block_name)`, `StreamChildrenToStructBlockOperation(block_name,
+struct_block_name)`, `ListChildrenToStructBlockOperation(block_name)` and `AlterBlockValueOperation(new_value)`; one of your
+own is a struct `<: BaseBlockOperation` with methods of `apply_block_operation(op, raw_value)` and
+`operation_name_fragment(op)` (its part of the name `makemigrations` suggests). A ListBlock's items stored in the format
+before Wagtail 2.16 (plain values) are converted on the way. A path through a block the definition doesn't have is an
+`InvalidBlockDefError` naming the object (and the revision); in an older revision it's logged (logger
+`wagtail.blocks.migrations.migrate_operation`) and the revision left alone. Unapplying the migration doesn't change the data.
+`apply_changes_to_raw_data(raw_data, block_path, operation; streamfield = (BlogPage, :body))` applies one operation to
+stored data, outside a migration.
+
+The blocks' definitions are the field's as it is now: Juango's migration state doesn't keep a StreamField's blocks, as
+Django's historical models keep Wagtail's. A data migration that must still run after the blocks change again can give
+the definition as it was then, `stream_block = StreamBlock([...])`. Tests: `test/cms_streamfield_migrations.jl` (Wagtail's
+`wagtail/tests/streamfield_migrations`).
+
 ## Child objects (ParentalKey)
 
 JuangoCMS has django-modelcluster, which Wagtail's InlinePanel is built on: objects that belong to a parent and are
