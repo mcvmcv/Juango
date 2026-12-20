@@ -73,7 +73,18 @@ if !(IS_POSTGRES || IS_MYSQL)
 else
 redirect_stdout(devnull) do
     ms = [DgfCountry, DgfCountryWebMercator, DgfCity, DgfState, DgfTrack, DgfFeature, DgfManyPointModel]
-    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+    if IS_MYSQL
+        # (unmanaged off PostgreSQL, so another file's migrate onto a SQLite database in this process skips them;
+        # their tables made here, as sync_models! would)
+        b = Juango.backend()
+        for T in ms
+            t = Juango.table_state(T)
+            Juango.table_exists(b, t.name) || foreach(Juango.execute, first(Juango.create_table_sql(b, t; if_not_exists = true)))
+        end
+    else
+        Juango.sync_models!(ms)
+    end
+    append!(PORT_MODELS, ms)
 end
 const DGF_FIXTURES = joinpath(@__DIR__, "gis_fixtures")
 
