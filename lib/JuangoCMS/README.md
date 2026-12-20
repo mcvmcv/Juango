@@ -61,7 +61,7 @@ JuangoCMS.can_create_at(::Type{BlogPost}, parent) = ...   # default_can_create_a
 ```julia
 home = get(objects(Page); depth = 2)
 post = add_child!(home, BlogPost(title = "Hello", date = today(), body = "..."))   # the slug comes from the title
-specific(page)            # the page as its own type (cached); specific(qs) gives one query per type
+specific(page)            # the page as its own type (cached); specific(qs): lazily, one query per type
 page.url, page.full_url   # also page_url(page, req), relative_url(page, site)
 move_page!(post, other_parent); copy_page!(post; to = parent, recursive = true, update_attrs = Dict(:slug => "copy"))
 delete_page!(post)
@@ -75,6 +75,21 @@ delete_page!(post)
 - **Others:** `not_page`, `in_site(qs, site)`, `first_common_ancestor(qs)`.
 
 The `*_q` forms (for example `type_q(T)`) give a `Q` you can combine with others.
+
+`specific(qs)` is lazy, as Wagtail's `qs.specific()`: a `SpecificQuerySet`, which is still filtered, ordered, sliced and
+annotated as a queryset (`order_by(live(specific(qs)), "-first_published_at")[1:10]`), and read when it's first used
+as a vector (iterated, `length`, `sq[1]`). Reading it takes the queryset's query, then one per specific type among the
+rows, with the rows' annotations kept. `count`, `exists`, `first` and `get` query as on the queryset. A page whose
+type's model is gone stays a `Page`, and so does one whose type's row is missing, with a warning.
+
+```julia
+specific(qs; defer = true)        # one query: each page its own type, its type's fields deferred (loaded when read)
+select_related(specific(qs), :feed_image; for_specific_subqueries = true)        # in each type's query
+prefetch_related(specific(qs), "categories"; for_specific_subqueries = true)   # (`nothing` clears them)
+defer_streamfields(qs)            # StreamFields left out, in the specific types' queries too (listings, sitemaps)
+iterator(specific(qs); chunk_size = 100)       # in chunks: one query per type in each chunk
+specific_deferred(page)           # the page as its own type without a query (page.specific_deferred)
+```
 
 ## StreamField, blocks and rich text
 

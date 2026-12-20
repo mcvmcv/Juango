@@ -212,10 +212,11 @@ end
 
 """
     specific(page) -> page of its own type
-    specific(qs) -> Vector
+    specific(qs; defer = false) -> SpecificQuerySet
 
 The page as an instance of its own type (a `BlogPage` for a page created as one), loaded with one query and
-remembered on the page. For a queryset, every page of it so, one query per type, in the queryset's order.
+remembered on the page. For a queryset, a lazy `SpecificQuerySet` of every page so (one query, then one per type, in
+the queryset's order: see specific_queryset.jl).
 """
 function specific(@nospecialize(page::Model))
     C = specific_class(page)
@@ -223,22 +224,6 @@ function specific(@nospecialize(page::Model))
     get!(instance_cache(page), :_cms_specific) do
         get(base_objects(C); id = page.id)
     end
-end
-function specific(@nospecialize(qs::QuerySet))
-    rows = collect(qs)
-    isempty(rows) && return Any[]
-    bytype = Dict{Any,Vector{Any}}()
-    for p in rows
-        C = something(specific_class(p), typeof(p))
-        C === typeof(p) || push!(get!(bytype, C, Any[]), p.id)
-    end
-    loaded = Dict{Any,Any}()
-    for (C, ids) in bytype
-        for o in filter(base_objects(C); id__in = ids)
-            loaded[o.id] = o
-        end
-    end
-    Any[get(loaded, p.id, p) for p in rows]
 end
 
 # --- defaults on save: content type, slug, draft title, url_path (Wagtail's Page.save) -----------------------------

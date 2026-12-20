@@ -39,6 +39,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     clusterform_factory, childformset_factory, transientmodelformset_factory, cluster_form_isa, ClusterTaggableManager,
     ClusterTagManager, cluster_tag_relations,
     Page, Revision, is_page_model, is_page, page_models, page_option, is_subpage_model, specific, specific_class,
+    SpecificQuerySet, is_specific, defer_streamfields, specific_deferred, streamfield_names,
     allowed_subpage_models, allowed_parent_page_models, creatable_subpage_models, is_creatable, can_exist_under,
     can_create_at, can_move_to, page_template, page_type_display_name, save_page!, clean_page, slug_is_available,
     move_page!, delete_page!, copy_page!, descendant_of, not_descendant_of, child_of, not_child_of, ancestor_of,
@@ -175,6 +176,7 @@ include("cluster/tags.jl")
 include("cluster/serialize.jl")
 include("cluster/forms.jl")
 include("pages.jl")
+include("specific_queryset.jl")                    # (specific(qs): a lazy SpecificQuerySet, Wagtail's .specific())
 include("revisions.jl")
 include("aliases.jl")
 include("i18n.jl")
