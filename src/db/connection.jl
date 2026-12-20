@@ -890,6 +890,44 @@ Under `DEBUG`, the queries run so far in this task (a request's, since it starte
 """
 connection_queries() = get(task_local_storage(), :juango_queries, QueryLogEntry[])::Vector{QueryLogEntry}
 reset_queries!() = (delete!(task_local_storage(), :juango_queries); nothing)
+# capture_queries: the captures open on this task (shared with the tasks it starts with run_async, so a lock each)
+struct QueryCapture
+    alias::Union{Nothing,String}          # only this database's queries; nothing: every database's
+    queries::Vector{QueryLogEntry}
+    lock::ReentrantLock
+end
+"""
+    capture_queries(f; db = "default") -> Vector{(sql, params, time)}
+
+Run `f()` and return the SQL statements it executed on database `db` (Django's `using`; `nothing`: on every database), as Django's
+`CaptureQueriesContext`: each has its `sql`, its `params` and its `time` (seconds, as text). DEBUG needn't be on.
+Captures nest (an inner one's queries are the outer one's too); the queries of tasks `f` starts with `run_async`
+are captured, and a transaction's BEGIN, COMMIT and ROLLBACK aren't, as `count_queries`. If `f` throws, so does this.
+
+    qs = capture_queries(() -> get(Client(), "/people/1/"))
+    @test length(qs) == 1 && occursin("person", qs[1].sql)
+"""
+function capture_queries(f; db::Union{Nothing,AbstractString} = "default")
+    c = QueryCapture(db === nothing ? nothing : String(db), QueryLogEntry[], ReentrantLock())
+    tls = task_local_storage()
+    old = get(tls, :juango_query_captures, nothing)
+    tls[:juango_query_captures] = old === nothing ? QueryCapture[c] : vcat(old, QueryCapture[c])
+    try
+        f()
+    finally
+        old === nothing ? delete!(tls, :juango_query_captures) : (tls[:juango_query_captures] = old)
+    end
+    c.queries
+end
+function capture_query!(caps, sql, @nospecialize(params), seconds)
+    alias = current_alias()
+    e = (sql = String(sql), params = Any[p for p in params], time = string(round(seconds; digits = 3)))
+    for c in caps::Vector{QueryCapture}
+        (c.alias === nothing || c.alias == alias) && lock(() -> push!(c.queries, e), c.lock)
+    end
+    nothing
+end
+
 function log_query!(sql, @nospecialize(params), seconds)
     log = get!(() -> QueryLogEntry[], task_local_storage(), :juango_queries)::Vector{QueryLogEntry}
     push!(log, (sql = String(sql), params = Any[p for p in params], time = string(round(seconds; digits = 3))))
@@ -903,15 +941,18 @@ Base.@nospecializeinfer function run_on(@nospecialize(f), b, conn, sql, @nospeci
     # (a transaction's BEGIN, COMMIT and ROLLBACK aren't counted, as Django's query log leaves them out: count_queries
     # gives Django's assertNumQueries numbers whether or not the code opens a transaction; savepoints count, as in Django)
     # (SQLite's transaction_mode: BEGIN IMMEDIATE)
-    sql == "BEGIN" || sql == "COMMIT" || sql == "ROLLBACK" || startswith(sql, "BEGIN ") || Threads.atomic_add!(QUERY_COUNT, 1)
+    txsql = sql == "BEGIN" || sql == "COMMIT" || sql == "ROLLBACK" || startswith(sql, "BEGIN ")
+    txsql || Threads.atomic_add!(QUERY_COUNT, 1)
     settings.SQL_DEBUG && @info "SQL" sql params
     ps = Any[adapt_param(b, p) for p in params]
     logged = log_enabled("juango.db.backends", 10)
     rec = current_debug_record()
     dbg = settings.DEBUG === true
-    t0 = logged || dbg || rec !== nothing ? time() : 0.0
+    caps = txsql ? nothing : get(task_local_storage(), :juango_query_captures, nothing)
+    t0 = logged || dbg || rec !== nothing || caps !== nothing ? time() : 0.0
     try
         r = f(b, conn, rewrite_placeholders(b, sql), ps)
+        caps === nothing || capture_query!(caps, sql, params, time() - t0)
         dbg && log_query!(sql, params, time() - t0)
         logged && log!("juango.db.backends", :debug, "($(round((time() - t0) * 1000; digits = 3)) ms) $sql; args=$(repr(params))";
                        sql = sql, params = params, duration = time() - t0, alias = current_alias())
@@ -919,6 +960,7 @@ Base.@nospecializeinfer function run_on(@nospecialize(f), b, conn, sql, @nospeci
         r
     catch e
         e2 = translate_error(b, e)
+        caps === nothing || capture_query!(caps, sql, params, time() - t0)        # (as Django's, which logs failed ones too)
         rec === nothing || record_query!(rec, sql, params, time() - t0, sprint(showerror, e2))
         e2 === e ? rethrow() : throw(e2)
     end

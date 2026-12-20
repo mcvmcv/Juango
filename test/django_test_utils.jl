@@ -1,6 +1,7 @@
 # Django's test_utils tests, ported (#227, part): tests/test_utils (HTMLEqualTests, InHTMLTests, JSONEqualTests,
-# AssertNumQueriesTests, AssertQuerySetEqualTests), against Juango's assertions: assert_html_equal,
-# assert_in_html, assert_not_in_html, assert_json_equal, assert_num_queries, assert_queryset_equal, and
+# AssertNumQueriesTests, AssertQuerySetEqualTests, CaptureQueriesContextManagerTests, AssertNumQueriesContextManagerTests,
+# XMLEqualTests, AssertURLEqualTests), against Juango's assertions: assert_html_equal,
+# assert_in_html, assert_not_in_html, assert_json_equal, assert_num_queries, capture_queries, assert_xml_equal, assert_url_equal, assert_queryset_equal, and
 # `Juango.parse_html` (a vector of nodes: HtmlElement and text).
 # julia --project=test test/django_test_utils.jl   (see setup.jl)
 #
@@ -193,6 +194,108 @@ end
         @test_throws AssertionError assert_queryset_equal(cars, [bat, k2000]; ordered = false)
         @test assert_queryset_equal(cars, vcat(fill(bat, 2), fill(k2000, 4)); ordered = false, transform = c -> c)
     end
-    # not translated: the skipping decorators, assertTemplateUsed's context managers, XML, warnings, setup_test_environment,
+    # not translated: the skipping decorators, assertTemplateUsed's context managers, warnings, setup_test_environment,
     # assertFieldOutput/FormError (tested in django_forms.jl), DisallowedDatabaseQueries, isolate_apps, TestContextDecorator
+end
+
+dtu_get_person(req; pk) = HttpResponse(get(filter(objects(DtuPerson); pk = parse(Int, pk))).name)
+
+@testset "django test_utils: CaptureQueriesContextManagerTests, AssertNumQueriesContextManagerTests (#515)" begin
+    old_urls = Juango.settings.ROOT_URLCONF
+    configure!(ROOT_URLCONF = [path("test_utils/get_person/<pk>/", dtu_get_person), path("test_utils/no_template_used/", req -> HttpResponse(""); name = "dtu_no_template_used")])
+    try
+        port_block() do
+            pk = string(create(DtuPerson; name = "test").pk)
+            url = "/test_utils/get_person/$pk/"
+            c = Client()
+            # AssertNumQueriesTests.test_assert_num_queries_with_client
+            @test assert_num_queries(() -> get(c, url), 1)
+            @test assert_num_queries(() -> (get(c, url); get(c, url)), 2)
+            # CaptureQueriesContextManagerTests.test_simple
+            qs = capture_queries(() -> get(filter(objects(DtuPerson); pk = parse(Int, pk))))
+            @test length(qs) == 1 && (occursin(pk, qs[1].sql) || string(parse(Int, pk)) in string.(qs[1].params))
+            @test isempty(capture_queries(() -> nothing))
+            # test_nested
+            local inner
+            outer = capture_queries() do
+                count(objects(DtuPerson))
+                inner = capture_queries(() -> count(objects(DtuPerson)))
+            end
+            @test length(inner) == 1 && length(outer) == 2
+            # test_failure
+            @test_throws DomainError capture_queries(() -> throw(DomainError(1)))
+            # test_with_client
+            qs = capture_queries(() -> get(c, url))
+            @test length(qs) == 1 && occursin("dtu_person", qs[1].sql)
+            @test length(capture_queries(() -> (get(c, url); get(c, url)))) == 2
+            # test_with_client_nested
+            @test length(capture_queries(() -> (count(objects(DtuPerson)); capture_queries(() -> nothing); get(c, url)))) == 2
+            # each entry has sql, params and time, without DEBUG
+            @test qs[1].time isa String && qs[1].params isa Vector
+            override_settings(DEBUG = false) do
+                @test length(capture_queries(() -> count(objects(DtuPerson)))) == 1
+            end
+            # (Juango) a transaction's BEGIN/COMMIT aren't captured; the queries of run_async tasks are
+            @test length(capture_queries(() -> atomic(() -> count(objects(DtuPerson))))) == 1
+            @test length(capture_queries(() -> fetch(Juango.run_async(() -> count(objects(DtuPerson)))))) == 1
+            # db = another alias: none of the default database's queries
+            @test isempty(capture_queries(() -> count(objects(DtuPerson)); db = "other"))
+            @test length(capture_queries(() -> count(objects(DtuPerson)); db = nothing)) == 1
+
+            # AssertNumQueriesContextManagerTests.test_simple
+            @test assert_num_queries(() -> nothing, 0)
+            @test assert_num_queries(() -> count(objects(DtuPerson)), 1)
+            @test assert_num_queries(() -> (count(objects(DtuPerson)); count(objects(DtuPerson))), 2)
+            # test_failure: the message lists the queries
+            m = amsg(() -> assert_num_queries(() -> count(objects(DtuPerson)), 2))
+            @test startswith(m, "1 != 2 : 1 queries executed, 2 expected\nCaptured queries were:\n1.") && occursin("dtu_person", m)
+            @test_throws DomainError assert_num_queries(() -> throw(DomainError(1)), 4000)
+            # test_with_client, test_with_client_nested
+            @test assert_num_queries(() -> (count(objects(DtuPerson)); assert_num_queries(() -> nothing, 0); get(c, url)), 2)
+            @test assert_num_queries(() -> count(objects(DtuPerson)), 0; db = "other")
+        end
+        # AssertURLEqualTests
+        for (u1, u2) in [("http://example.com/?", "http://example.com/"), ("http://example.com/?x=1&", "http://example.com/?x=1"),
+                         ("http://example.com/?x=1&y=2", "http://example.com/?y=2&x=1"),
+                         ("http://example.com/?x=1&y=2&a=1&a=2", "http://example.com/?a=1&a=2&y=2&x=1"),
+                         ("/path/to/?x=1&y=2&z=3", "/path/to/?z=3&y=2&x=1"), ("?x=1&y=2&z=3", "?z=3&y=2&x=1"),
+                         ("/test_utils/no_template_used/", reverse_lazy("dtu_no_template_used"))]
+            @test assert_url_equal(u1, u2)                                                            # test_equal
+        end
+        for (u1, u2) in [("http://example.com/", "https://example.com/"), ("http://example.com/?x=1&x=2", "https://example.com/?x=2&x=1"),
+                         ("http://example.com/?x=1&y=bar&x=2", "https://example.com/?y=bar&x=2&x=1"), ("/path/to?a=1&a=2", "/path/to/?a=2&a=1")]
+            @test_throws AssertionError assert_url_equal(u1, u2)                                      # test_not_equal
+        end
+        @test occursin("Expected 'http://example.com/?x=1&x=2' to equal 'https://example.com/?x=2&x=1'",          # test_message
+                       amsg(() -> assert_url_equal("http://example.com/?x=1&x=2", "https://example.com/?x=2&x=1")))
+        @test startswith(amsg(() -> assert_url_equal("http://example.com/?x=1&x=2", "https://example.com/?x=2&x=1"; msg_prefix = "Prefix")),
+                         "Prefix: Expected 'http://example.com/?x=1&x=2' to equal 'https://example.com/?x=2&x=1'")   # test_msg_prefix
+    finally
+        configure!(ROOT_URLCONF = old_urls)
+    end
+end
+
+@testset "django test_utils: XMLEqualTests (#515)" begin
+    @test assert_xml_equal("<elem attr1='a' attr2='b' />", "<elem attr1='a' attr2='b' />")                 # test_simple_equal
+    @test assert_xml_equal("<elem attr1='a' attr2='b' />", "<elem attr2='b' attr1='a' />")                 # test_simple_equal_unordered
+    @test_throws AssertionError assert_xml_equal("<elem attr1='a' />", "<elem attr2='b' attr1='a' />")    # test_simple_equal_raise
+    m = amsg(() -> assert_xml_equal("<elem attr1='a' />", "<elem attr2='b' attr1='a' />"))                 # test_simple_equal_raises_message
+    @test startswith(m, "\"<elem attr1='a' />\" != \"<elem attr2='b' attr1='a' />\"\n- <elem attr1='a' />\n+ <elem attr2='b' attr1='a' />")
+    @test assert_xml_not_equal("<elem attr1='a' attr2='c' />", "<elem attr1='a' attr2='b' />")             # test_simple_not_equal
+    @test_throws AssertionError assert_xml_not_equal("<elem attr1='a' attr2='b' />", "<elem attr2='b' attr1='a' />")   # test_simple_not_equal_raise
+    @test_throws AssertionError assert_xml_not_equal("<elem attr1='a attr2='b' />", "<elem attr2='b' attr1='a' />")    # test_parsing_errors
+    @test startswith(amsg(() -> assert_xml_equal("<elem attr1='a attr2='b' />", "<a/>")), "First or second argument is not valid XML")
+    @test assert_xml_equal("<?xml version='1.0'?><!-- comment1 --><elem attr1='a' attr2='b' />",          # test_comment_root
+                           "<?xml version='1.0'?><!-- comment2 --><elem attr2='b' attr1='a' />")
+    @test assert_xml_equal("<elem>foo</elem> \t\n", " \t\n<elem>foo</elem>")                                # test_simple_equal_with_leading_or_trailing_whitespace
+    @test assert_xml_not_equal("<elem>foo</elem><elem>bar</elem>", "<elem>foo</elem> <elem>bar</elem>")    # test_simple_not_equal_with_whitespace_in_the_middle
+    @test assert_xml_equal("<?xml version=\"1.0\"?><!DOCTYPE root SYSTEM \"example1.dtd\"><root />",      # test_doctype_root
+                           "<?xml version=\"1.0\"?><!DOCTYPE root SYSTEM \"example2.dtd\"><root />")
+    @test assert_xml_equal("<?xml version=\"1.0\"?><?xml-model href=\"http://www.example1.com\"?><root />",  # test_processing_instruction
+                           "<?xml version=\"1.0\"?><?xml-model href=\"http://www.example2.com\"?><root />")
+    @test assert_xml_equal("<?xml-stylesheet href=\"style1.xslt\" type=\"text/xsl\"?><root />",
+                           "<?xml-stylesheet href=\"style2.xslt\" type=\"text/xsl\"?><root />")
+    # (Juango) runs of whitespace in text are one space; child order matters
+    @test assert_xml_equal("<a>x  y</a>", "<a>x\n\ny</a>")
+    @test assert_xml_not_equal("<a><b/><c/></a>", "<a><c/><b/></a>")
 end

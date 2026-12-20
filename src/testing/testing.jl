@@ -391,14 +391,118 @@ function assert_template_not_used(r::HttpResponse, name::AbstractString; msg_pre
 end
 
 """
-    assert_num_queries(f, n)
+    assert_num_queries(f, n; db = "default")
 
-`f()` runs exactly `n` SQL statements. Returns `true` (the value of `f()` is discarded).
+`f()` runs exactly `n` SQL statements on database `db` (Django's `using`; `nothing` for every database), as Django's
+`assertNumQueries`. Returns `true` (the value of `f()` is discarded). A failure lists the queries that ran, as
+Django's: `1 != 2 : 1 queries executed, 2 expected` and `Captured queries were:` with the SQL of each, numbered.
+Queries are captured as `capture_queries` does: this task's and its `run_async` tasks'.
 """
-function assert_num_queries(f, n::Integer)
-    _, got = count_queries(f)
-    got == n || fail("$got queries were run, expected $n")
+function assert_num_queries(f, n::Integer; db::Union{Nothing,AbstractString} = "default")
+    qs = capture_queries(f; db = db)
+    got = length(qs)
+    got == n || fail("$got != $n : $got queries executed, $n expected\nCaptured queries were:\n" *
+                     join(("$i. $(q.sql)" for (i, q) in enumerate(qs)), "\n"))
     true
+end
+
+"""
+    assert_url_equal(url1, url2; msg_prefix = "")
+
+The two URLs are the same, as Django's `assertURLEqual`: the query string's parameters may come in any order (but a
+repeated parameter's values in the same order), blank ones are ignored, and `/x/?` is `/x/`. The scheme, host, path
+and fragment must match. `url2` may be anything that prints as a URL (a `reverse_lazy`).
+"""
+function assert_url_equal(url1, url2; msg_prefix = "")
+    normalize_test_url(string(url1)) == normalize_test_url(string(url2)) ||
+        fail(prefix(msg_prefix) * "Expected $(pyrepr(string(url1))) to equal $(pyrepr(string(url2))).")
+    true
+end
+# (as Django's: urlparse, the query's parameters by Python's parse_qsl (blank values dropped) and sorted, urlunparse)
+function normalize_test_url(u::String)
+    frag = ""
+    k = findfirst('#', u)
+    k === nothing || (frag = u[k+1:end]; u = u[1:k-1])
+    q = ""
+    k = findfirst('?', u)
+    k === nothing || (q = u[k+1:end]; u = u[1:k-1])
+    pairs_ = Tuple{String,String}[]
+    for part in split(q, '&')
+        isempty(part) && continue
+        kv = split(part, '='; limit = 2)
+        v = length(kv) == 2 ? kv[2] : ""
+        isempty(v) && continue
+        dec(x) = URIs.unescapeuri(replace(x, '+' => ' '))
+        push!(pairs_, (dec(kv[1]), dec(v)))
+    end
+    (u, sort!(pairs_), frag)
+end
+
+"""
+    assert_xml_equal(xml1, xml2)    assert_xml_not_equal(xml1, xml2)
+
+The two XML strings are (aren't) the same document, as Django's `assertXMLEqual`: attribute order, comments,
+processing instructions, the XML declaration and DOCTYPE don't matter, nor whitespace around the document, and runs
+of whitespace in text count as one space. Both must be well-formed XML; fragments (`<a/><b/>`) compare too.
+"""
+function assert_xml_equal(a::AbstractString, b::AbstractString)
+    xml_same(a, b) || fail("$(pyrepr(a)) != $(pyrepr(b))\n" * join(vcat(["- " * l for l in split(a, '\n')], ["+ " * l for l in split(b, '\n')]), "\n"))
+    true
+end
+function assert_xml_not_equal(a::AbstractString, b::AbstractString)
+    xml_same(a, b) && fail("$(pyrepr(a)) == $(pyrepr(b))")
+    true
+end
+function xml_same(a, b)
+    try
+        xml_compare(a, b)
+    catch e
+        e isa ArgumentError || rethrow()
+        fail("First or second argument is not valid XML\n$(e.msg)")
+    end
+end
+# (Django's compare_xml: a fragment is wrapped in <root>; the elements' tags, attributes, whitespace-normalized text and
+# child elements are compared)
+function xml_compare(want::AbstractString, got::AbstractString)
+    root(s) = (s = replace(strip(s), "\\n" => "\n"); parse_xml(startswith(s, "<?xml") ? s : "<root>$s</root>"))
+    normws(t) = replace(t, r"[ \t\n][ \t\n]+" => " ")
+    check(x, y) = x.tag == y.tag && normws(xml_text(x)) == normws(xml_text(y)) && x.attrs == y.attrs &&
+        (cx = [c for c in x.children if c isa XMLElement]; cy = [c for c in y.children if c isa XMLElement];
+         length(cx) == length(cy) && all(check(p, q) for (p, q) in zip(cx, cy)))
+    check(root(want), root(got))
+end
+
+"""
+    assert_messages(resp, expected; ordered = true)
+
+The messages of the request that `resp` answered (a test client response, or a `Request`) are `expected`, a list of
+`Juango.Message`s (`Message(:info, "Saved.")`, `Message(42, "Custom.", extra_tags = "x")`), as Django's
+`MessagesTestMixin.assertMessages`: in that order, or with `ordered = false` in any order. Level, text and extra tags
+are compared.
+"""
+function assert_messages(r, expected; ordered::Bool = true)
+    req = r isa Request ? r : r isa HttpResponse ? response_request(r) : throw(ArgumentError("assert_messages needs a test client response or a request"))
+    req === nothing && throw(ArgumentError("the response didn't come from the test client, so its request isn't known"))
+    got = Any[m for m in peek_messages(req)]
+    want = collect(Any, expected)
+    if ordered
+        isequal(got, want) || fail("Lists differ: $(message_list_repr(got)) != $(message_list_repr(want))" * list_diff_detail(got, want))
+    else
+        (length(got) == length(want) && isequal(countmap_any(got), countmap_any(want))) ||
+            fail("Element counts were not equal: $(message_list_repr(got)) != $(message_list_repr(want))")
+    end
+    true
+end
+message_list_repr(xs) = "[" * join((repr(x) for x in xs), ", ") * "]"
+function list_diff_detail(got, want)
+    if length(got) > length(want)
+        "\n\nFirst list contains $(length(got) - length(want)) additional elements.\nFirst extra element $(length(want)):\n$(repr(got[length(want)+1]))"
+    elseif length(want) > length(got)
+        "\n\nSecond list contains $(length(want) - length(got)) additional elements.\nFirst extra element $(length(got)):\n$(repr(want[length(got)+1]))"
+    else
+        i = findfirst(k -> !isequal(got[k], want[k]), eachindex(got))
+        i === nothing ? "" : "\n\nFirst differing element $(i - 1):\n$(repr(got[i]))\n$(repr(want[i]))"
+    end
 end
 
 # --- HTML compared as Django's assertHTMLEqual ----------------------------------------------------

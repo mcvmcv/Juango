@@ -484,6 +484,8 @@ function parse_xml(src::AbstractString)
                 selfclose && (body = body[1:end-1])
                 m = match(r"^([\w:.-]+)", body)
                 m === nothing && throw(ArgumentError("bad XML tag <$body>"))
+                occursin(r"^(?:\s+[\w:.-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*\s*$", body[ncodeunits(m[1])+1:end]) ||
+                    throw(ArgumentError("bad XML attributes in <$body>"))
                 attrs = Dict{String,String}(String(a[1]) => xml_unescape(something(a[2], a[3]))
                                             for a in eachmatch(r"([\w:.-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", body[ncodeunits(m[1])+1:end]))
                 e = XMLElement(String(m[1]), attrs, Any[])

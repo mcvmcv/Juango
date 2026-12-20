@@ -140,6 +140,7 @@ function request(c::Client, method::AbstractString, target::AbstractString; data
     is_streaming(resp) && getheader(resp, "Content-Length") !== nothing && consume_stream!(resp)
     store_cookies!(c, resp)
     lock(() -> (RESPONSE_CLIENTS[resp] = c), RESPONSE_CLIENTS_LOCK)
+    lock(() -> (RESPONSE_REQUESTS[resp] = req), RESPONSE_REQUESTS_LOCK)
     if follow
         chain = Tuple{String,Int}[]
         path = first(split(target, '?'))
@@ -319,4 +320,14 @@ end
 const RESPONSE_CLIENTS = WeakKeyDict{HttpResponse,Client}()
 const RESPONSE_CLIENTS_LOCK = ReentrantLock()
 response_client(r::HttpResponse) = lock(() -> get(RESPONSE_CLIENTS, r, nothing), RESPONSE_CLIENTS_LOCK)
+# the request each test client response answered (Django's response.wsgi_request)
+const RESPONSE_REQUESTS = WeakKeyDict{HttpResponse,Request}()
+const RESPONSE_REQUESTS_LOCK = ReentrantLock()
+"""
+    response_request(resp) -> Request or nothing
+
+The request a test client response answered, as Django's `response.wsgi_request`: its `user`, `session` and messages
+as the view left them.
+"""
+response_request(r::HttpResponse) = lock(() -> get(RESPONSE_REQUESTS, r, nothing), RESPONSE_REQUESTS_LOCK)
 redirect_chain(r::HttpResponse) = r.context isa AbstractDict ? get(r.context, "__redirect_chain__", Tuple{String,Int}[]) : Tuple{String,Int}[]

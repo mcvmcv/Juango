@@ -2518,7 +2518,11 @@ rollback_after() do                                  # undo every change at the 
     end
 end
 @test assert_redirects(get(Client(), "/secret/"), "/accounts/login/?next=%2Fsecret%2F")
-@test assert_num_queries(() -> collect(select_related(objects(Post), :author)), 1)
+@test assert_num_queries(() -> collect(select_related(objects(Post), :author)), 1)   # a failure lists the queries; db = "other"
+qs = capture_queries(() -> get(Client(), "/posts/"))   # Django's CaptureQueriesContext: [(sql, params, time), ...]
+@test assert_messages(r, [Juango.Message(:success, "Saved.")])  # the messages the request left (ordered = false too)
+@test assert_url_equal("/x/?a=1&b=2", "/x/?b=2&a=1")     # query parameters in any order
+@test assert_xml_equal("<a x='1' y='2'/>", "<a y='2' x='1'/>")   # also assert_xml_not_equal
 @test assert_form_error(form, :title, "This field is required.")
 @test assert_html_equal(html, "<p class='a b'>Hi</p>")   # whitespace, attribute and class order ignored
 @test assert_in_html("<li>one</li>", r; count = 2)      # also assert_contains(r, ...; html = true)
@@ -2532,7 +2536,7 @@ req.user = user
 resp = post_list(req)
 ```
 
-The `assert_*` functions return `true` or throw an `AssertionError` that says what went wrong (in Django's words, after `msg_prefix = "..."` if you give one), so `@test assert_...` reports it. `assert_template_used(r, name; count = 1)` checks how often a template was rendered; `r.templates` lists the view's template and those it extends and includes, as Django's. `assert_redirects` treats `http://testserver/x/` and `/x/` as the same URL; for a response from `get(c, url; follow = true)` it checks the redirect chain, and with `client = c` it fetches the target. `load_fixtures(names...)` loads fixture files.
+The `assert_*` functions return `true` or throw an `AssertionError` that says what went wrong (in Django's words, after `msg_prefix = "..."` if you give one), so `@test assert_...` reports it. `assert_template_used(r, name; count = 1)` checks how often a template was rendered; `r.templates` lists the view's template and those it extends and includes, as Django's. `assert_num_queries` and `capture_queries` count the queries of the default database (`db = "other"` for another, `db = nothing` for all) run by the block's task and the tasks it starts with `run_async`, without a transaction's BEGIN and COMMIT, and DEBUG needn't be on. `assert_messages` takes a test client response (or a request: `response_request(r)` is the request a response answered, Django's `response.wsgi_request`) and `Juango.Message`s, compared by level, text and extra tags. `assert_redirects` treats `http://testserver/x/` and `/x/` as the same URL; for a response from `get(c, url; follow = true)` it checks the redirect chain, and with `client = c` it fetches the target. `load_fixtures(names...)` loads fixture files.
 
 Besides `get` and `post`, the client has Django's `put`, `patch`, `delete` and `options` (the body as a string or bytes with `content_type`, or a Dict sent as JSON with `content_type = "application/json"`), `head` and `trace`, and `secure = true` for an HTTPS request.
 

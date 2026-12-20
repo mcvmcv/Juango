@@ -183,3 +183,43 @@ end
     # not translated: the storages as objects (storage.add/update/used, the cookie's not-finished sentinel),
     # the legacy cookie hash formats, MessageEncoder/MessageDecoder (Juango stores dicts as JSON)
 end
+
+# AssertMessagesTest (tests/messages_tests/tests.py): assert_messages, Django's MessagesTestMixin.assertMessages (#515)
+const DMSG_ASSERT_ADD = Ref{Vector{Any}}(Any[])
+dmsg_assert_view(req) = (Juango.set_level!(req, 10); foreach(a -> message!(req, a[1], a[2]; extra_tags = get(a, 3, "")), DMSG_ASSERT_ADD[]); HttpResponse(""))
+@testset "django messages: AssertMessagesTest (#515)" begin
+    old_urls, old_mw = settings.ROOT_URLCONF, settings.MIDDLEWARE
+    configure!(ROOT_URLCONF = vcat(old_urls, [path("dmsg/assert/", dmsg_assert_view)]))
+    M = Juango.Message
+    try
+        for storage in (:session, :cookie)
+            storage === :cookie && configure!(MESSAGE_STORAGE = :cookie, MIDDLEWARE = vcat(old_mw, Any[MessageMiddleware]))
+            add_get(msgs) = (DMSG_ASSERT_ADD[] = msgs; get(Client(), "/dmsg/assert/"))
+            r = add_get(Any[(10, "DEBUG message."), (20, "INFO message."), (25, "SUCCESS message."), (30, "WARNING message."), (40, "ERROR message.")])
+            @test assert_messages(r, [M(10, "DEBUG message."), M(20, "INFO message."), M(25, "SUCCESS message."),    # test_assertion
+                                      M(30, "WARNING message."), M(40, "ERROR message.")])
+            r = add_get(Any[(:info, "INFO message.", "extra-info"), (:success, "SUCCESS message.", "extra-success"),  # test_with_tags
+                            (:warning, "WARNING message.", "extra-warning"), (:error, "ERROR message.", "extra-error")])
+            @test assert_messages(r, [M(:info, "INFO message."; extra_tags = "extra-info"), M(:success, "SUCCESS message."; extra_tags = "extra-success"),
+                                      M(:warning, "WARNING message."; extra_tags = "extra-warning"), M(:error, "ERROR message."; extra_tags = "extra-error")])
+            @test_throws AssertionError assert_messages(r, [M(:info, "INFO message."), M(:success, "SUCCESS message."; extra_tags = "extra-success"),
+                                      M(:warning, "WARNING message."; extra_tags = "extra-warning"), M(:error, "ERROR message."; extra_tags = "extra-error")])
+            override_settings(MESSAGE_TAGS = Dict(42 => "CUSTOM")) do                                                  # test_custom_levelname
+                @test assert_messages(add_get(Any[(42, "CUSTOM message.")]), [M(42, "CUSTOM message.")])
+            end
+            r = add_get(Any[(:info, "First message."), (:warning, "Second message.")])                                 # test_ordered
+            expected = [M(:warning, "Second message."), M(:info, "First message.")]
+            @test assert_messages(r, expected; ordered = false)
+            @test startswith(try assert_messages(r, expected); "" catch e; e.msg end, "Lists differ: ")
+            r = add_get(Any[(:info, "INFO message.")])                                                                 # test_mismatching_length
+            @test try assert_messages(r, []); "" catch e; e.msg end ==
+                  "Lists differ: [Message(level=20, message=\"INFO message.\")] != []\n\nFirst list contains 1 additional elements.\n" *
+                  "First extra element 0:\nMessage(level=20, message=\"INFO message.\")"
+            @test assert_messages(add_get(Any[]), [])
+            @test assert_messages(Juango.response_request(r), [M(:info, "INFO message.")])                             # (a Request too)
+        end
+        @test_throws ArgumentError assert_messages(HttpResponse(""), [])          # (not from the test client: no request)
+    finally
+        configure!(ROOT_URLCONF = old_urls, MIDDLEWARE = old_mw, MESSAGE_STORAGE = :session)
+    end
+end
