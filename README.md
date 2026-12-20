@@ -109,6 +109,8 @@ atomic() do                      # transaction; nested calls use savepoints
 end                              # delete! returns (total, counts): n, counts = delete!(qs), as Django's delete()
 ```
 
+`Meta(...)` takes the options documented below (`ordering`, `table`, `verbose_name`, `unique_together`, `constraints`, `indexes`, `get_latest_by`, ...). Any other raises an error when the model is defined, as Django's `'class Meta' got invalid attribute(s)` (`Meta(db_table = ...)` is `table` here). A package with options of its own registers them first: `Juango.register_meta_options!(@__MODULE__, :subpage_types)`, read back with `modelmeta(T).extra[:subpage_types]`.
+
 Lookups: `exact iexact contains icontains startswith istartswith endswith iendswith gt gte lt lte in isnull range year month day ne`, across relations (`author__name__iexact`) in both directions.
 
 `on_commit(f)` runs `f()` once the current transaction commits, and drops it if the transaction (or the savepoint it was registered in) rolls back. Outside a transaction `f()` runs at once. Use it to send mail or enqueue a task only when the data it needs is saved:
@@ -2453,7 +2455,7 @@ Juango.get_by_natural_key(::Type{Tag}, name) = get(Tag; name = name)
 
 ### Management commands
 
-`runserver [host:]port`, `makemigrations`, `migrate`, `showmigrations`, `sqlmigrate`, `createsuperuser`, `changepassword`, `showurls`, `sqlschema`, `check`, `clearsessions`, `dumpdata`, `loaddata`, `flush`, `dbshell`, `inspectdb`, `squashmigrations`, `optimizemigration`, `diffsettings`, `sendtestemail`, `findstatic`, `remove_stale_contenttypes`, `test`, `shell`, `help`. Add your own with `Juango.register_command!("name", "help", args -> ...)`.
+`runserver [host:]port`, `makemigrations`, `migrate`, `showmigrations`, `sqlmigrate`, `createsuperuser`, `changepassword`, `showurls`, `sqlschema`, `check`, `clearsessions`, `dumpdata`, `loaddata`, `flush`, `dbshell`, `inspectdb`, `squashmigrations`, `optimizemigration`, `diffsettings`, `sendtestemail`, `findstatic`, `remove_stale_contenttypes`, `test`, `shell`, `help`. Add your own with `Juango.register_command!("name", "help", args -> ...)`. An option a command doesn't have is refused with argparse's `Error: unrecognized arguments: --pks`, as Django's (the options every command takes, `--verbosity`, `--settings`, `--traceback`, `--no-color`, ..., are taken). `Juango.parse_flags(args, ("name", "dry-run"))` gives your own command that check.
 
 Bash can complete commands and their options: add this to `~/.bashrc` (manage.jl answers when `JUANGO_AUTO_COMPLETE` is set, as Django's `DJANGO_AUTO_COMPLETE`; Julia's start-up makes it take a second or two):
 

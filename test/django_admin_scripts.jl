@@ -242,3 +242,17 @@ end
         end
     end
 end
+
+@testset "Juango's commands refuse options they don't have (#487)" begin
+    # (they were ignored: dumpdata --pks dumped every object); argparse's message, as the declared commands give
+    @test_throws "Error: unrecognized arguments: --pks=1,2" call_command("dumpdata", "auth.user", "--pks=1,2")
+    @test_throws "Error: unrecognized arguments: --frobnicate" call_command("migrate", "--frobnicate")
+    @test_throws "Error: unrecognized arguments: --nope --also" call_command("showmigrations", "--nope", "--also")
+    @test_throws "Error: unrecognized arguments: --nope" call_command("sqlflush", "--nope")
+    @test_throws "Error: unrecognized arguments: --nope" call_command("test", "--nope")
+    @test_throws "Error: unrecognized arguments: --nope" call_command("createsuperuser", "--noinput", "--username=x", "--nope")
+    # the options every command has are taken (and the ones Juango has no use for, ignored)
+    @test call_command("check", "--verbosity", "0", "--settings=x", "--traceback", "--no-color"; stdout = IOBuffer()) isa Any
+    # a command's own options
+    @test (call_command("showmigrations", "--plan"; stdout = IOBuffer()); true)
+end

@@ -131,3 +131,37 @@ end
     # not translated: the checks Juango makes when a model is defined (CharField max_length, DecimalField digits,
     # on_delete, through models, primary keys, ...), the database-specific checks, and custom fields' checks
 end
+
+# (#487) Meta options that aren't options are refused, as Django's "'class Meta' got invalid attribute(s)" (they were
+# kept and did nothing: Meta(get_lastest_by = ...))
+@testset "Meta: invalid options (#487)" begin
+    @test_throws "DimBadMeta: 'class Meta' got invalid attribute(s): get_lastest_by" @eval @model struct DimBadMeta
+        name = CharField(max_length = 10)
+        Meta(table = "dim_bad_meta", get_lastest_by = "name")
+    end
+    @test Juango.modelmeta_or_nothing(DimBadMeta) === nothing
+    # (Django's own names that Juango spells differently, or doesn't have)
+    @test_throws "invalid attribute(s): abstract,db_table" @eval @model struct DimBadMeta2
+        name = CharField(max_length = 10)
+        Meta(db_table = "dim_bad_meta2", abstract = true)
+    end
+    @test_throws "use table" @eval @model struct DimBadMeta3
+        name = CharField(max_length = 10)
+        Meta(db_table = "dim_bad_meta3")
+    end
+    # an abstract model's options are checked in the models that inherit them
+    @eval @abstract_model struct DimBadAbstract
+        name = CharField(max_length = 10)
+        Meta(ordering = ["name"], verbose_nme = "x")
+    end
+    @test_throws "invalid attribute(s): verbose_nme" @eval @model struct DimBadMeta4 <: DimBadAbstract
+        Meta(table = "dim_bad_meta4")
+    end
+    # a package's own options (JuangoCMS's subpage_types, ...) are registered first
+    Juango.register_meta_options!(@__MODULE__, :dim_custom_option)
+    @eval @model struct DimCustomMeta
+        name = CharField(max_length = 10)
+        Meta(table = "dim_custom_meta", dim_custom_option = 3)
+    end
+    @test Juango.modelmeta(DimCustomMeta).extra[:dim_custom_option] == 3
+end

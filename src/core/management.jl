@@ -66,8 +66,9 @@ function call_command(name::AbstractString, args...; stdin = "", stdout = IOBuff
 end
 
 "makemessages/compilemessages options, repeatable as Django's: -l/--locale, -x/--exclude, -i/--ignore, -e/--extension, -a/--all, --flag[=value]."
-function i18n_command_options(args)
+function i18n_command_options(args, allowed = nothing)
     lists = Dict(k => String[] for k in ("locale", "exclude", "ignore", "extension"))
+    unknown = String[]
     short = Dict("-l" => "locale", "-x" => "exclude", "-i" => "ignore", "-e" => "extension")
     flags, all = Dict{String,String}(), false
     i = 1
@@ -85,11 +86,16 @@ function i18n_command_options(args)
                 v === nothing && i < length(args) && (v = args[i+1]; i += 1)
                 v === nothing || append!(lists[k], split(v, ','))
             else
+                allowed === nothing || k in allowed || k in COMMON_FLAGS || push!(unknown, a)
+                k in ("verbosity", "settings", "pythonpath") && v === nothing && i < length(args) && (v = args[i+1]; i += 1)
                 flags[k] = something(v, "true")
             end
+        elseif allowed !== nothing
+            push!(unknown, a)           # (an unknown -x, or a word: neither command takes one)
         end
         i += 1
     end
+    isempty(unknown) || argerror("unrecognized arguments: " * join(unknown, " "))
     (; locale = lists["locale"], exclude = lists["exclude"], ignore = lists["ignore"], extension = lists["extension"], all,
        flag = k -> haskey(flags, k), value = k -> get(flags, k, nothing))
 end
@@ -103,13 +109,26 @@ const BOOLEAN_FLAGS = Set(["check", "plan", "noinput", "no-input", "dry-run", "p
                            "skip-checks", "traceback", "include-stale-apps", "scriptable", "check-changes", "no-optimize",
                            "list-tags", "verbose", "quiet", "force", "no-header", "settings-only"])
 
-function parse_flags(args)
+"The options every command takes, as Django's BaseCommand (Juango's commands have no use for most of them)."
+const COMMON_FLAGS = ("verbosity", "settings", "pythonpath", "traceback", "no-color", "force-color", "skip-checks")
+
+"""
+    parse_flags(args, allowed) -> (positional, flags)
+
+A command's words: `--name=value`, `--name value` and `--flag` options (`flags`, by name) and the other words.
+An option that isn't one of `allowed` (nor of the options every command takes) raises argparse's
+"unrecognized arguments" error, as Django's commands do (#487); without `allowed`, any option is taken.
+"""
+function parse_flags(args, allowed = nothing)
     flags = Dict{String,String}()
     positional = String[]
+    unknown = String[]
     i = 1
     while i <= length(args)
         a = args[i]
         if startswith(a, "--")
+            k = occursin('=', a) ? String(split(a[3:end], '='; limit = 2)[1]) : a[3:end]
+            allowed === nothing || k in allowed || k in COMMON_FLAGS || push!(unknown, a)
             if occursin('=', a)
                 k, v = split(a[3:end], '='; limit = 2)
                 flags[k] = v
@@ -125,6 +144,7 @@ function parse_flags(args)
         i += 1
     end
     haskey(flags, "database") && check_database_option(flags["database"])
+    isempty(unknown) || argerror("unrecognized arguments: " * join(unknown, " "))
     positional, flags
 end
 
@@ -158,7 +178,7 @@ end
 
 function cmd_runserver(args)
     ipv6 = "-6" in args || "--ipv6" in args
-    pos, flags = parse_flags(filter(a -> !(a in ("-6", "--ipv6")), args))
+    pos, flags = parse_flags(filter(a -> !(a in ("-6", "--ipv6")), args), ("cert", "key", "noreload"))
     addr, port, _, _ = parse_addrport(isempty(pos) ? "" : pos[1]; use_ipv6 = ipv6)
     runserver(addr == "0" ? "0.0.0.0" : addr, parse(Int, port); certfile = get(flags, "cert", nothing), keyfile = get(flags, "key", nothing),
               reload = !haskey(flags, "noreload"))
@@ -206,13 +226,13 @@ email and password come from the flags or JUANGO_SUPERUSER_USERNAME / _EMAIL / _
 password the user gets an unusable one.
 """
 function cmd_createsuperuser(args)
-    _, flags = parse_flags(args)
+    U = get_user_model()
+    uf = username_field(U)
+    _, flags = parse_flags(args, vcat(["username", "email", "password", "noinput", "no-input", string(uf)], string.(collect(required_fields(U)))))
     io = command_io()
     out, err = io.stdout, io.stderr
     noinput = haskey(flags, "noinput") || haskey(flags, "no-input")
     verbosity = parse(Int, get(flags, "verbosity", "1"))
-    U = get_user_model()
-    uf = username_field(U)
     vname = string(getfield_meta(U, uf).verbose_name)
     others = [f for f in required_fields(U) if f !== uf]
     data = Dict{Symbol,Any}()
@@ -289,7 +309,7 @@ changepassword [username] [--password P]: as Django's. The username defaults to 
 password is asked for twice, up to three times if they differ or the validators refuse it.
 """
 function cmd_changepassword(args)
-    pos, flags = parse_flags(args)
+    pos, flags = parse_flags(args, ("password",))
     io = command_io()
     U = get_user_model()
     name = isempty(pos) ? io.system_user : pos[1]
@@ -324,6 +344,7 @@ function cmd_changepassword(args)
 end
 
 function cmd_showurls(args)
+    parse_flags(args, ())
     rows = all_routes()
     isempty(rows) && return println("No URL patterns configured (settings.ROOT_URLCONF is empty).")
     w = maximum(length("/" * r) for (r, _, _) in rows)
@@ -479,7 +500,7 @@ end
 
 # check [app_label ...] [--deploy] [--tag TAG,...]: prints the problems and returns them (CheckMessages)
 function cmd_check(args)
-    pos, flags = parse_flags(args)
+    pos, flags = parse_flags(args, ("tag", "deploy", "database"))
     tags = haskey(flags, "tag") ? split(flags["tag"], ',') : nothing
     deploy = haskey(flags, "deploy")
     labels = isempty(pos) ? nothing : String[string(p) for p in pos]
@@ -489,7 +510,8 @@ end
 
 # migrate [app] [target] [--fake] [--sync] [--plan] [--check] [--prune] [--no-fake-initial] [--database NAME]
 function cmd_migrate(args)
-    pos, flags = parse_flags(args)
+    # (--noinput: migrate asks nothing)
+    pos, flags = parse_flags(args, ("fake", "sync", "plan", "check", "prune", "no-fake-initial", "database", "noinput", "no-input"))
     app, target = nothing, nothing
     if length(pos) >= 2
         app, target = pos[1], pos[2]
@@ -520,7 +542,7 @@ end
 # makemigrations [app...] [--app NAME] [--name NAME] [--empty] [--merge] [--update] [--dry-run] [--check] [--noinput]
 # Without an app: the project's models and every installed app that has a directory.
 function cmd_makemigrations(args)
-    pos, flags = parse_flags(args)
+    pos, flags = parse_flags(args, ("app", "name", "empty", "merge", "update", "dry-run", "check", "noinput", "no-input"))
     apps = !isempty(pos) ? pos : haskey(flags, "app") ? [flags["app"]] :
            unique(vcat(["project"], [a.label for a in installed_apps() if a.path !== nothing]))
     # Django's questioners (#460): interactive on a terminal, else as --noinput (not asking for a one-off default where
@@ -539,7 +561,7 @@ end
 
 # dumpdata [app[.Model] ...] [--indent N] [--format json|jsonl|yaml|xml] [--exclude a,b] [--natural-foreign] [--natural-primary] [--output FILE] [--database DB]
 function cmd_dumpdata(args)
-    pos, flags = parse_flags(args)
+    pos, flags = parse_flags(args, ("indent", "format", "exclude", "natural-foreign", "natural-primary", "output", "database"))
     ind = get(flags, "indent", nothing)
     s = dumpdata(pos...; format = haskey(flags, "format") ? Symbol(flags["format"]) : haskey(flags, "output") ? fixture_format(flags["output"]) : :json, indent = ind === nothing ? nothing : parse(Int, ind),
                  exclude = haskey(flags, "exclude") ? split(flags["exclude"], ',') : String[],
@@ -548,9 +570,13 @@ function cmd_dumpdata(args)
     haskey(flags, "output") || print(cmd_stdout(), s)
 end
 
+# the options of `manage.jl test` (others are refused, #487)
+const TEST_FLAGS = ("keepdb", "failfast", "debug-mode", "buffer", "debug-sql", "pdb", "durations", "timing", "tag", "exclude-tag",
+                    "parallel", "reverse", "shuffle", "coverage", "update-snapshots", "noinput", "no-input")
+
 # flush [--noinput]
 function cmd_flush(args)
-    _, flags = parse_flags(args)
+    _, flags = parse_flags(args, ("noinput", "no-input"))
     if !(haskey(flags, "noinput") || haskey(flags, "no-input"))
         println("This will delete ALL data in the database \"$(vendor(backend()))\" and return each table to an empty state.")
         lowercase(strip(prompt("Are you sure you want to do this? Type 'yes' to continue, or 'no' to cancel: "))) == "yes" ||
@@ -596,6 +622,8 @@ function test_plan(args; root::AbstractString = ".")
             unique(vcat(test_files_in(joinpath(root, "tests")), String[f for a in project_apps(root) for f in app_test_files(a)]))
         end
     end
+    unknown = [k for k in keys(flags) if !(k in TEST_FLAGS || k in COMMON_FLAGS)]
+    isempty(unknown) || argerror("unrecognized arguments: " * join(sort!(["--" * k for k in unknown]), " "))
     isempty(patterns) || filter!(f -> any(p -> occursin(p, f), patterns), files)
     # --tag / --exclude-tag (comma-separated): a file's tags are a `# tags: slow, integration` line near its top (#304)
     tagset(v) = Set(strip.(split(v, ','; keepempty = false)))
@@ -831,7 +859,7 @@ end
 
 # loaddata fixture [fixture ...] [--database DB]
 function cmd_loaddata(args)
-    pos, flags = parse_flags(args)
+    pos, flags = parse_flags(args, ("database",))
     isempty(pos) && error("usage: loaddata <fixture> [fixture ...]")
     n, total, files = try
         loaddata_counts(pos...; database = get(flags, "database", nothing))
@@ -843,7 +871,7 @@ end
 
 # optimizemigration app name [--check]
 function cmd_optimizemigration(args)
-    pos, flags = parse_flags(args)
+    pos, flags = parse_flags(args, ("check",))
     length(pos) == 2 || error("usage: optimizemigration <app> <migration> [--check]")
     changed = optimizemigration(pos[1], pos[2]; check = haskey(flags, "check"))
     haskey(flags, "check") && changed && exit(1)
@@ -851,7 +879,7 @@ end
 
 # squashmigrations app [start] stop [--name NAME] [--dry-run]
 function cmd_squashmigrations(args)
-    pos, flags = parse_flags(args)
+    pos, flags = parse_flags(args, ("name", "dry-run", "noinput", "no-input"))
     length(pos) in (2, 3) || error("usage: squashmigrations <app> [start] <stop> [--name NAME] [--dry-run]")
     app = pos[1]
     start, stop = length(pos) == 3 ? (pos[2], pos[3]) : (nothing, pos[2])
@@ -860,7 +888,7 @@ end
 
 # sqlmigrate [app] name [--backwards]
 function cmd_sqlmigrate(args)
-    pos, flags = parse_flags(args)
+    pos, flags = parse_flags(args, ("backwards",))
     isempty(pos) && error("usage: sqlmigrate [app] <migration> [--backwards]")
     app, name = length(pos) >= 2 ? (pos[1], pos[2]) : ("project", pos[1])
     println(sqlmigrate(app, name; backwards = haskey(flags, "backwards")))
@@ -956,34 +984,34 @@ end
 for (n, h, f) in (
     ("runserver", "Start the development server: runserver [host:]port [--cert cert.pem --key key.pem] [--noreload]", cmd_runserver),
     ("migrate", "Apply migrations: migrate [app] [target|zero] [--plan] [--check] [--fake] [--no-fake-initial] [--sync] [--prune] [--database ALIAS]", cmd_migrate),
-    ("sqlflush", "Print the SQL that flush would run", _ -> foreach(s -> println(s, ";"), flush_sql())),
+    ("sqlflush", "Print the SQL that flush would run", args -> (parse_flags(args, ()); foreach(s -> println(s, ";"), flush_sql()))),
     ("sqlsequencereset", "Print the SQL that moves id sequences past the existing rows: sqlsequencereset <app> ...",
-     args -> foreach(s -> println(s, ";"), sequence_reset_sql(isempty(args) ? nothing : String.(args)))),
+     args -> (pos = first(parse_flags(args, ())); foreach(s -> println(s, ";"), sequence_reset_sql(isempty(pos) ? nothing : pos)))),
     ("optimizemigration", "Rewrite a migration with fewer operations: optimizemigration <app> <migration> [--check]", cmd_optimizemigration),
     ("makemigrations", "Write migrations for model changes (--name, --empty, --merge, --update, --dry-run, --check, --noinput, --app)", cmd_makemigrations),
     ("showmigrations", "List migrations and whether they are applied: showmigrations [app...] [--plan]",
      function (args)
-         pos, flags = parse_flags(args)
+         pos, flags = parse_flags(args, ("plan",))
          showmigrations(pos...; plan = haskey(flags, "plan"))
          nothing
      end),
     ("swap_user_model", "Move the users to a new user model before switching AUTH_USER_MODEL: swap_user_model <app.Model> [--dry-run]",
      function (args)
-         pos, flags = parse_flags(args)
+         pos, flags = parse_flags(args, ("dry-run",))
          length(pos) == 1 || error("usage: swap_user_model <app.Model> [--dry-run]")
          swap_user_model(pos[1]; dry_run = haskey(flags, "dry-run"))
          nothing
      end),
     ("deploy", "Run the deploy tasks this database hasn't run: deploy [--plan] [--fake]",
      function (args)
-         _, flags = parse_flags(args)
+         _, flags = parse_flags(args, ("plan", "fake"))
          r = run_deploy_tasks(; plan = haskey(flags, "plan"), fake = haskey(flags, "fake"))
          isempty(r.waiting) || println("$(length(r.waiting)) deploy task(s) waiting; they'll be tried again next time.")
      end),
     ("sqlmigrate", "Print the SQL for a migration: sqlmigrate [app] <name> [--backwards]", cmd_sqlmigrate),
     ("db_worker", "Run background tasks of the database backend: db_worker [--queue a,b] [--max-tasks N] [--stop-when-empty] [--stale-after SECONDS]",
      function (args)
-         _, flags = parse_flags(args)
+         _, flags = parse_flags(args, ("queue", "max-tasks", "stop-when-empty", "stale-after"))
          n = db_worker(; queues = haskey(flags, "queue") ? split(flags["queue"], ',') : nothing,
                        max_tasks = haskey(flags, "max-tasks") ? parse(Int, flags["max-tasks"]) : nothing,
                        stop_when_empty = haskey(flags, "stop-when-empty"),
@@ -993,7 +1021,7 @@ for (n, h, f) in (
     ("flush", "Delete all data from the database: flush [--noinput]", cmd_flush),
     ("dbshell", "Open the database's command-line client: dbshell [-- parameters for the client]",
      args -> dbshell(String[a for a in (!isempty(args) && first(args) == "--" ? args[2:end] : args)])),
-    ("inspectdb", "Write models for existing tables: inspectdb [table ...]", args -> print(inspectdb(isempty(first(parse_flags(args))) ? nothing : first(parse_flags(args))))),
+    ("inspectdb", "Write models for existing tables: inspectdb [table ...]", args -> (pos = first(parse_flags(args, ())); print(inspectdb(isempty(pos) ? nothing : pos)))),
     ("test", "Run the project's tests against a throwaway test database: test [--keepdb] [--failfast] [--debug-mode] [--buffer] [--debug-sql] [--pdb] [--durations[=N]] [--timing] [--tag=T] [--exclude-tag=T] [--parallel[=N]] [--reverse] [--shuffle[=SEED]] [-k PATTERN] [file ...]", cmd_test),
     ("dumpdata", "Write the database's objects as a fixture: dumpdata [app[.Model] ...] [--format json|jsonl|yaml|xml] [--indent N] [--output FILE] [--database DB]", cmd_dumpdata),
     ("loaddata", "Load fixtures: loaddata <name or file> ... [--database DB]", cmd_loaddata),
@@ -1001,17 +1029,17 @@ for (n, h, f) in (
     ("createsuperuser", "Create an admin user (--username, --email, --password, --noinput)", cmd_createsuperuser),
     ("showurls", "List all URL patterns", cmd_showurls),
     ("startapp", "Create an app skeleton: startapp <name> [directory] [--dir DIR]", function (args)
-        pos, flags = parse_flags(args)
+        pos, flags = parse_flags(args, ("dir",))
         isempty(pos) && throw(CommandError("usage: startapp <name> [directory]"))
         startapp(pos[1], get(pos, 2, nothing); dir = get(flags, "dir", pwd()))
     end),
     ("collectstatic", "Copy static files from STATIC_DIRS and apps into STATIC_ROOT (--clear)",
-     args -> println(collectstatic(; clear = haskey(last(parse_flags(args)), "clear")), " static files copied to ", settings.STATIC_ROOT)),
+     args -> println(collectstatic(; clear = haskey(last(parse_flags(args, ("clear", "noinput", "no-input"))), "clear")), " static files copied to ", settings.STATIC_ROOT)),
     ("convert_naive_datetimes", "Rewrite stored naive datetimes as UTC when turning USE_TZ on: convert_naive_datetimes [--from Europe/Berlin]",
-     args -> (f = last(parse_flags(args)); println("Converted ", convert_naive_datetimes(; from_tz = get(f, "from", settings.TIME_ZONE)), " columns."))),
+     args -> (f = last(parse_flags(args, ("from",))); println("Converted ", convert_naive_datetimes(; from_tz = get(f, "from", settings.TIME_ZONE)), " columns."))),
     ("makemessages", "Collect translatable strings: makemessages -l de [-l fr] | -a [-x de] [-e html,txt] [-i pattern] [--no-location | --add-location=file] [--no-obsolete] [--no-default-ignore]",
      function (args)
-        o = i18n_command_options(args)
+        o = i18n_command_options(args, ("no-default-ignore", "no-obsolete", "no-location", "add-location"))
         isempty(o.locale) && !o.all && error("usage: makemessages -l <locale> (or -a for all of them)")
         for p in makemessages(o.locale; all = o.all, exclude = o.exclude, extensions = isempty(o.extension) ? nothing : o.extension,
                               ignore = o.ignore, no_default_ignore = o.flag("no-default-ignore"), no_obsolete = o.flag("no-obsolete"),
@@ -1021,15 +1049,16 @@ for (n, h, f) in (
     end),
     ("compilemessages", "Compile .po translation files into .mo: compilemessages [-l de] [-x fr] [-f/--use-fuzzy] [-i pattern]",
      function (args)
-        o = i18n_command_options(args)
+        o = i18n_command_options(args, ("use-fuzzy",))
         foreach(p -> println("compiled ", p), compilemessages(; locale = isempty(o.locale) ? nothing : o.locale, exclude = o.exclude,
                                                              use_fuzzy = o.flag("use-fuzzy") || o.flag("f"), ignore = o.ignore, verbose = true))
     end),
-    ("createcachetable", "Create the table for database caches (CACHES backend :db)", _ -> foreach(create_cache_table, keys(settings.CACHES))),
-    ("sqlschema", "Print the SQL schema for all models", _ -> println(schema_sql())),
+    ("createcachetable", "Create the table for database caches (CACHES backend :db)",
+     args -> (parse_flags(args, ()); foreach(create_cache_table, keys(settings.CACHES)))),
+    ("sqlschema", "Print the SQL schema for all models", args -> (parse_flags(args, ()); println(schema_sql()))),
     ("check", "Run the system checks: check [app_label ...] [--deploy] [--tag security,models]", cmd_check),
     ("build", "Build a system image that starts fast: build [--output PATH] [--workload urls|tests|none] [--app] [--cpu-target native|generic;...] [--dry-run]", function (args)
-        _, f = parse_flags(args)
+        _, f = parse_flags(args, ("output", "workload", "dry-run", "app", "cpu-target"))
         r = build(; output = get(f, "output", nothing), workload = Symbol(get(f, "workload", "urls")), dry_run = haskey(f, "dry-run"),
                   app = haskey(f, "app"), cpu_target = get(f, "cpu-target", nothing))
         haskey(f, "dry-run") && println("JULIA_LOAD_PATH='@:$BUILD_ENV:@stdlib' ", Base.shell_escape(r.exec...))
@@ -1037,41 +1066,41 @@ for (n, h, f) in (
     end),
     ("precompile", "Recompile, once per package update, the code the project's packages invalidate and what a run of the project compiles, so commands start faster: precompile [--no-trace] [--dry-run]",
      function (args)
-        _, f = parse_flags(args)
+        _, f = parse_flags(args, ("no-trace", "dry-run"))
         r = precompile_project(; dry_run = haskey(f, "dry-run"), trace = !haskey(f, "no-trace"))
         haskey(f, "dry-run") && println(Base.shell_escape(r.exec...))
         r
     end),
     ("diffsettings", "Show the settings that differ from the defaults: diffsettings [--all] [--output hash|unified]",
      function (args)
-        _, f = parse_flags(args)
+        _, f = parse_flags(args, ("all", "output"))
         foreach(l -> println(cmd_stdout(), l), diffsettings(; all = haskey(f, "all"), output = Symbol(get(f, "output", "hash"))))
     end),
     ("sendtestemail", "Send a test email: sendtestemail [address ...] [--managers] [--admins]", function (args)
-        pos, f = parse_flags(args)
+        pos, f = parse_flags(args, ("managers", "admins"))
         n = sendtestemail(pos...; managers = haskey(f, "managers"), admins = haskey(f, "admins"))
         println(n, " message", n == 1 ? "" : "s", " sent.")
     end),
     ("findstatic", "Where static files are found: findstatic <path> ...", function (args)
-        for p in first(parse_flags(args))
+        for p in first(parse_flags(args, ()))
             found = findstatic(p)
             isempty(found) ? println("No matching file found for '$p'.") : (println("Found '$p' here:"); foreach(x -> println("  ", x), found))
         end
     end),
     ("remove_stale_contenttypes", "Delete content types of models that no longer exist: remove_stale_contenttypes [--include-stale-apps] [--noinput]",
      function (args)
-        _, f = parse_flags(args)
+        _, f = parse_flags(args, ("include-stale-apps", "noinput", "no-input"))
         remove_stale_contenttypes(; include_stale_apps = haskey(f, "include-stale-apps"),
                                   confirm = haskey(f, "noinput") || haskey(f, "no-input") ? (_ -> true) : nothing)
     end),
     ("remove_stale_defaults", "Drop the column DEFAULTs older Juango versions wrote for a field's default (only db_default is one now, #460): remove_stale_defaults [--dry-run] [--database alias]",
      function (args)
-        _, f = parse_flags(args)
+        _, f = parse_flags(args, ("dry-run", "database"))
         stmts = remove_stale_defaults(; dry_run = haskey(f, "dry-run"), database = get(f, "database", nothing))
         haskey(f, "dry-run") && foreach(x -> println(cmd_stdout(), x, ";"), stmts)
         nothing
     end),
-    ("clearsessions", "Delete expired sessions", _ -> println("Deleted ", clear_expired_sessions!(), " expired sessions.")),
+    ("clearsessions", "Delete expired sessions", args -> (parse_flags(args, ()); println("Deleted ", clear_expired_sessions!(), " expired sessions."))),
     ("changepassword", "Change a user's password: changepassword [username] (default: the system user)", cmd_changepassword),
     ("help", "Show this message", cmd_help))
     COMMANDS[n] = (h, f)

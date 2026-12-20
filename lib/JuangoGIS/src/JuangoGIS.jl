@@ -74,7 +74,8 @@ include("gis_raster.jl")      # in-memory rasters and RasterField (PostGIS raste
 const GIS_APP = App("gis"; name = "juangogis", verbose_name = "GIS", path = dirname(@__DIR__),
                     commands = Dict("ogrinspect" => ("Write a model for a shapefile or GeoJSON layer: ogrinspect <path> <ModelName> [--mapping] [--multi-geom] [--srid N] [--layer N|name] [--geom-name geom] [--name-field f] [--decimal f,g] [--blank f,g|true] [--null f,g|true] [--no-imports]",
          function (args)
-            pos, f = parse_flags([a in ("--mapping", "--multi-geom", "--no-imports") ? a * "=true" : a for a in args])   # (flags without values)
+            pos, f = parse_flags([a in ("--mapping", "--multi-geom", "--no-imports") ? a * "=true" : a for a in args],   # (flags without values)
+                                 ("mapping", "multi-geom", "srid", "layer", "geom-name", "name-field", "decimal", "blank", "null", "no-imports"))
             length(pos) == 2 || throw(CommandError("ogrinspect needs a data source and a model name: ogrinspect <path> <ModelName>"))
             lst(k) = (v = get(f, k, nothing); v === nothing ? false : v == "true" || v === true ? true : split(string(v), ","))
             lk = get(f, "layer", "1"); lk = something(tryparse(Int, string(lk)), string(lk))

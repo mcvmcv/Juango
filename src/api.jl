@@ -170,7 +170,7 @@ public clean, live_snapshot, header, text, render_response!, process_template_re
 # templates
 public render_form, TemplateFormRenderer, JuangoTemplates, MustacheTemplates, LocMemTemplates, engine_template, from_string, EngineTemplate, engine_libraries, engine_builtins, construct_relative_path, template_skip_key
 # models, files, querysets
-public uuid4, FieldFile, FileSystemStorage, InMemoryStorage, storages, default_storage, save_file, delete_file, image_size, listdir, get_available_name, get_modified_time, get_created_time, filepath_to_uri,
+public register_meta_options!, uuid4, FieldFile, FileSystemStorage, InMemoryStorage, storages, default_storage, save_file, delete_file, image_size, listdir, get_available_name, get_modified_time, get_created_time, filepath_to_uri,
        register_lookup, register_transform, deferred_fields, PoolTimeout, pool_status,
        get_for_model, get_for_id, get_for_models, clear_contenttype_cache!, content_type_name, app_labeled_name, GenericPrefetch, model_class, natural_key, get_by_natural_key, manager, default_queryset,
        DatabaseBackend, register_backend!, execute, db_for_read, db_for_write, allow_migrate, allow_relation
@@ -212,7 +212,7 @@ public LogEntry, log_action!, ADDITION, CHANGE, DELETION, admindocs_urls, XViewM
 public colorize, termcolor_style, parse_color_setting, PALETTES, Style, make_style, no_style, color_style, supports_color, cmd_write, cmd_style,
        build, build_workload, project_include, on_reload!, CheckMessage, register_check!, run_checks, in_checked_apps, checked_models, diffsettings, sendtestemail, findstatic,
        remove_stale_contenttypes, installed_apps, is_installed, get_app, model_label, model_label_lower, get_field, get_fields, RelatedObject, related_objects, app_models, static_dirs, default_settings,
-       startproject, startapp, collectstatic, register_command!, slugify, sanitize_file_name, arg, exclusive_group, cmd_stdout, cmd_stderr
+       startproject, startapp, collectstatic, register_command!, slugify, sanitize_file_name, arg, exclusive_group, cmd_stdout, cmd_stderr, parse_flags
 
 # --- Juango.Testing, Juango.Postgres ----------------------------------------------------
 

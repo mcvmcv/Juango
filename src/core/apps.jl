@@ -113,6 +113,8 @@ function register_package!(mod::Module)
             ABSTRACT_MODELS[r[2]] = (r[3], r[4])
         elseif r[1] === :model
             haskey(MODEL_REGISTRY, r[2]) || register_model!(r[2], r[3], r[4])
+        elseif r[1] === :meta_options
+            union!(MODEL_META_OPTIONS, r[2])
         else
             h = get(PACKAGE_RECORD_HANDLERS, r[1], nothing)
             h === nothing || h(r)

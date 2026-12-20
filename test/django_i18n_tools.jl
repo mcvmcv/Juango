@@ -170,6 +170,10 @@ esc() = gettext("Quote \\"inside\\"")
                                          "--no-location", "--add-location=file", "-a", "-f"])
         @test o.locale == ["de", "fr", "it"] && o.exclude == ["it"] && o.extension == ["html,txt"] && o.ignore == ["foo*", "bar"]
         @test o.all && o.flag("no-location") && o.value("add-location") == "file" && o.flag("f") && !o.flag("no-obsolete")
+        # (#487) an option the command doesn't have is refused, as argparse does
+        @test_throws "Error: unrecognized arguments: --nope -z" Juango.i18n_command_options(["-l", "de", "--nope", "-z"], ("no-location",))
+        @test_throws "Error: unrecognized arguments: --no-wrap" call_command("makemessages", "-l", "de", "--no-wrap")
+        @test Juango.i18n_command_options(["-l", "de", "--verbosity", "0"], ("no-location",)).locale == ["de"]
     end
 end
 

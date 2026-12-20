@@ -157,6 +157,13 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     latest_by_uuid_and_action, latest_uuid_for_user_revision_action, log_entry_message, log_entry_comment,
     log_entry_user_display_name, log_entry_object_verbose_name, log_entry_object_id, render_timestamp
 
+# the Meta(...) options of JuangoCMS's models (a page type's, as Wagtail's class attributes; a setting's select_related;
+# a cluster child's sort_order_field): other options are refused (Juango's #487)
+Juango.register_meta_options!(@__MODULE__, :template, :ajax_template, :context_object_name, :subpage_types, :parent_page_types,
+    :is_creatable, :max_count, :max_count_per_parent, :page_description, :allowed_http_methods, :exclude_fields_in_copy,
+    :private_page_options, :password_required_template, :landing_page_template, :admin_form_fields, :select_related,
+    :sort_order_field)
+
 include("imaging/Imaging.jl")
 include("images/odict.jl")
 include("cluster/queryset.jl")
