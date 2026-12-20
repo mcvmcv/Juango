@@ -161,6 +161,7 @@ end
 
 # --- the Storage methods -------------------------------------------------------------------------------------------
 
+allows_overwrite(s::S3Storage) = s.file_overwrite
 function save_file(s::S3Storage, name::AbstractString, data::AbstractVector{UInt8}; max_length = nothing)
     name = s3_name(name)
     isempty(name) && (name = "file")
@@ -174,6 +175,7 @@ function save_file(s::S3Storage, name::AbstractString, data::AbstractVector{UInt
     name
 end
 save_file(s::S3Storage, name::AbstractString, data::AbstractString; kw...) = save_file(s, name, Vector{UInt8}(codeunits(data)); kw...)
+save_file(s::S3Storage, name::AbstractString, data::Union{UploadedFile,IO}; kw...) = save_file(s, name, stored_bytes(data); kw...)
 function Base.read(s::S3Storage, name)
     r = s3_request(s, "GET", s3_key(s, name))
     r.status == 404 && throw(SystemError("no file '$name' in $(s)", 2))

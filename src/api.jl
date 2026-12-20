@@ -173,6 +173,7 @@ public render_form, TemplateFormRenderer, JuangoTemplates, MustacheTemplates, Lo
 public get_cache_key, learn_cache_key
 # models, files, querysets
 public register_meta_options!, uuid4, FieldFile, FileSystemStorage, InMemoryStorage, storages, default_storage, save_file, delete_file, image_size, listdir, get_available_name, get_modified_time, get_created_time, filepath_to_uri,
+       get_accessed_time, get_alternative_name, get_valid_name, generate_filename, ContentFile, chunks, multiple_chunks,
        register_lookup, register_transform, deferred_fields, PoolTimeout, pool_status,
        get_for_model, get_for_id, get_for_models, clear_contenttype_cache!, content_type_name, app_labeled_name, GenericPrefetch, model_class, natural_key, get_by_natural_key, manager, default_queryset,
        DatabaseBackend, register_backend!, execute, db_for_read, db_for_write, allow_migrate, allow_relation

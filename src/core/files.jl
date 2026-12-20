@@ -24,17 +24,35 @@ abstract type Storage end
 Base.deepcopy_internal(s::Storage, ::IdDict) = s
 
 """
-    FileSystemStorage(location=settings.MEDIA_ROOT, base_url=settings.MEDIA_URL)
+    FileSystemStorage(location = nothing, base_url = nothing; file_permissions_mode = nothing,
+                      directory_permissions_mode = nothing, allow_overwrite = false)
 
-Files on disk under `location`, with URLs under `base_url`. Names are sanitised and kept
-inside `location`; an existing name gets a random suffix instead of being overwritten.
+Files on disk under `location` (`nothing`: MEDIA_ROOT, read when used), with URLs under `base_url` (MEDIA_URL).
+Names are sanitised and kept inside `location`; an existing name gets a random suffix instead of being
+overwritten, unless `allow_overwrite = true` (Django 5.1's). `file_permissions_mode` and `directory_permissions_mode`
+are the modes saved files and the directories made for them get (`nothing`: FILE_UPLOAD_PERMISSIONS and
+FILE_UPLOAD_DIRECTORY_PERMISSIONS), as Django's options.
 """
 struct FileSystemStorage <: Storage
     location::Union{Nothing,String}
     base_url::Union{Nothing,String}
+    file_permissions_mode::Union{Nothing,Integer}
+    directory_permissions_mode::Union{Nothing,Integer}
+    allow_overwrite::Bool
 end
-FileSystemStorage(; location = nothing, base_url = nothing) = FileSystemStorage(location, base_url)
-FileSystemStorage(location::AbstractString, base_url = nothing) = FileSystemStorage(String(location), base_url)
+FileSystemStorage(location, base_url) = FileSystemStorage(location, base_url, nothing, nothing, false)
+FileSystemStorage(; location = nothing, base_url = nothing, file_permissions_mode = nothing, directory_permissions_mode = nothing,
+                  allow_overwrite::Bool = false) =
+    FileSystemStorage(location === nothing ? nothing : string(location), base_url === nothing ? nothing : string(base_url),
+                      file_permissions_mode, directory_permissions_mode, allow_overwrite)
+FileSystemStorage(location::AbstractString, base_url = nothing; kw...) = FileSystemStorage(; location = location, base_url = base_url, kw...)
+"The mode `s` gives the files it saves (`nothing`: left as the umask makes them)."
+file_permissions_mode(s::FileSystemStorage) = something(s.file_permissions_mode, Some(get(settings, :FILE_UPLOAD_PERMISSIONS, nothing)))
+"The mode `s` gives the directories it makes (`nothing`: left as the umask makes them)."
+directory_permissions_mode(s::FileSystemStorage) = something(s.directory_permissions_mode, Some(get(settings, :FILE_UPLOAD_DIRECTORY_PERMISSIONS, nothing)))
+"Whether saving to a taken name replaces that file (a FileSystemStorage's `allow_overwrite`, S3Storage's `file_overwrite`)."
+allows_overwrite(::Storage) = false
+allows_overwrite(s::FileSystemStorage) = s.allow_overwrite
 
 """
     InMemoryStorage(; base_url = settings.MEDIA_URL)
@@ -45,10 +63,11 @@ struct InMemoryStorage <: Storage
     files::Dict{String,Vector{UInt8}}
     base_url::Union{Nothing,String}
     lock::ReentrantLock
-    times::Dict{String,Tuple{Float64,Float64}}     # name => (created, modified), as Unix times
+    times::Dict{String,Tuple{Float64,Float64,Float64}}     # name => (created, modified, accessed), as Unix times
 end
-InMemoryStorage(; base_url = nothing, location = nothing) =
-    InMemoryStorage(Dict{String,Vector{UInt8}}(), base_url, ReentrantLock(), Dict{String,Tuple{Float64,Float64}}())
+# (Django's options: location and the permission modes mean nothing in memory)
+InMemoryStorage(; base_url = nothing, location = nothing, file_permissions_mode = nothing, directory_permissions_mode = nothing) =
+    InMemoryStorage(Dict{String,Vector{UInt8}}(), base_url, ReentrantLock(), Dict{String,Tuple{Float64,Float64,Float64}}())
 
 memname(name) = (n = valid_path(name); isempty(n) ? throw(ArgumentError("'$name' is not a valid file name")) : n)
 "Whether a file, or a directory (a prefix of stored names), exists (Django's `exists`)."
@@ -57,8 +76,12 @@ exists(s::InMemoryStorage, name) = lock(s.lock) do
     haskey(s.files, n) || any(k -> startswith(k, n * "/"), keys(s.files))
 end
 Base.read(s::InMemoryStorage, name) = lock(s.lock) do
+    n = memname(name)
     # (a copy: String(bytes) takes over the vector it's given, which would empty the stored file)
-    copy(get(() -> throw(SystemError("no file '$name' in InMemoryStorage", 2)), s.files, memname(name)))
+    b = copy(get(() -> throw(SystemError("no file '$name' in InMemoryStorage", 2)), s.files, n))
+    t = get(s.times, n, nothing)
+    t === nothing || (s.times[n] = (t[1], t[2], time()))
+    b
 end
 Base.size(s::InMemoryStorage, name) = length(read(s, name))
 function delete_file(s::InMemoryStorage, name)
@@ -67,6 +90,8 @@ function delete_file(s::InMemoryStorage, name)
 end
 path(::InMemoryStorage, name) = throw(ArgumentError("InMemoryStorage files have no path on disk"))
 url(s::InMemoryStorage, name) = storage_url(something(s.base_url, string(settings.MEDIA_URL)), name)
+# (Django's Storage.save takes a File: an UploadedFile, a ContentFile, a string or an IO here)
+save_file(s::InMemoryStorage, name::AbstractString, data::Union{UploadedFile,IO,AbstractString}; kw...) = save_file(s, name, stored_bytes(data); kw...)
 function save_file(s::InMemoryStorage, name::AbstractString, data::AbstractVector{UInt8}; max_length = nothing)
     name = valid_path(name)
     isempty(name) && (name = "file")
@@ -74,7 +99,7 @@ function save_file(s::InMemoryStorage, name::AbstractString, data::AbstractVecto
         candidate = get_available_name(s, name; max_length = max_length)
         s.files[candidate] = Vector{UInt8}(data)
         t = time()
-        s.times[candidate] = (get(s.times, candidate, (t, t))[1], t)
+        s.times[candidate] = (get(s.times, candidate, (t, t, t))[1], t, t)
         candidate
     end
 end
@@ -219,27 +244,68 @@ storage_url(base, name) = rstrip(base, '/') * "/" * (name === nothing ? "" : lst
 """
     get_available_name(storage, name; max_length = nothing) -> String
 
-A name not taken in the storage (Django's): `name`, or with `_` and 7 random characters before its
-extensions (`report_a8Xk2Lq.tar.gz`). With `max_length` the name's stem is shortened to fit; when nothing
-fits, an `ArgumentError` asks for a longer `max_length`.
+A name not taken in the storage (Django's): `name`, or `get_alternative_name(storage, stem, extensions)`, by default
+with `_` and 7 random characters before its extensions (`report_a8Xk2Lq.tar.gz`). With `max_length` the name's stem
+is shortened to fit; when nothing fits, an `ArgumentError` asks for a longer `max_length`. A storage that allows
+overwriting (`allow_overwrite`) gives `name` itself, its stem shortened to `max_length`. A storage of your own can
+define its own method (Django's overridable `get_available_name`).
 """
 function get_available_name(s::Storage, name::AbstractString; max_length = nothing)
     name = replace(String(name), '\\' => '/')
+    allows_overwrite(s) && return get_available_overwrite_name(name, max_length)
     dir, file = splitdir(name)
     i = findnext('.', file, nextind(file, firstindex(file)))      # (the extensions; a leading dot isn't one)
     ext = i === nothing ? "" : file[i:end]
     stem = i === nothing ? file : file[1:prevind(file, i)]
     while exists(s, name) || (max_length !== nothing && length(name) > max_length)
-        name = joinpath_(dir, stem * "_" * random_string(7) * ext)
+        name = joinpath_(dir, get_alternative_name(s, stem, ext))
         max_length === nothing && continue
         cut = length(name) - max_length
         if cut > 0
             stem = first(stem, max(0, length(stem) - cut))
             isempty(stem) && throw(ArgumentError("Storage can not find an available filename for \"$name\". Please make sure that the corresponding file field allows sufficient \"max_length\"."))
-            name = joinpath_(dir, stem * "_" * random_string(7) * ext)
+            name = joinpath_(dir, get_alternative_name(s, stem, ext))
         end
     end
     name
+end
+"""
+    get_alternative_name(storage, file_root, file_ext) -> String
+
+Another name for a file whose name is taken (Django's): `file_root * "_" * <7 random characters> * file_ext`.
+A storage of your own can define its own method.
+"""
+get_alternative_name(::Storage, file_root::AbstractString, file_ext::AbstractString) = string(file_root, "_", random_string(7), file_ext)
+"Django's get_available_overwrite_name: `name`, its stem (before the last extension) cut to fit `max_length`."
+function get_available_overwrite_name(name::AbstractString, max_length)
+    (max_length === nothing || length(name) <= max_length) && return String(name)
+    dir, file = splitdir(name)
+    stem, ext = splitext(file)
+    cut = length(name) - max_length
+    stem = first(stem, max(0, length(stem) - cut))
+    isempty(stem) && throw(ArgumentError("Storage can not find an available filename for \"$name\". Please make sure that the corresponding file field allows sufficient \"max_length\"."))
+    joinpath_(dir, stem * ext)
+end
+
+"""
+    get_valid_name(storage, name)
+
+The name a storage keeps a file under (Django's `Storage.get_valid_name`): by default `get_valid_name(name)`. A storage
+of your own can define its own method.
+"""
+get_valid_name(::Storage, name::AbstractString) = get_valid_name(name)
+"""
+    generate_filename(storage, filename) -> String
+
+Django's `Storage.generate_filename`: `filename`'s directory (refusing `..` in it) and its last part through
+`get_valid_name(storage, ...)`. A FileField's `upload_to` names go through it.
+"""
+function generate_filename(s::Storage, filename::AbstractString)
+    filename = replace(String(filename), '\\' => '/')
+    dir, file = splitdir(filename)
+    any(==(".."), split(dir, '/')) && throw(ArgumentError("Detected path traversal attempt in '$dir'"))
+    n = normpath(joinpath_(dir, get_valid_name(s, file)))
+    replace(n, '\\' => '/')
 end
 joinpath_(dir, file) = isempty(dir) ? file : dir * "/" * file
 
@@ -251,6 +317,20 @@ TIME_ZONE. (`get_created_time` is the inode change time on a FileSystemStorage, 
 """
 get_modified_time(s::FileSystemStorage, name) = storage_time(mtime(path(s, name)))
 get_created_time(s::FileSystemStorage, name) = storage_time(ctime(path(s, name)))
+"""
+    get_accessed_time(storage, name)
+
+When a stored file was last read (Django's), as `get_modified_time`. (From the file's atime on a FileSystemStorage,
+to the second; an InMemoryStorage notes each read.)
+"""
+function get_accessed_time(s::FileSystemStorage, name)
+    p = path(s, name)
+    buf = zeros(UInt8, ccall(:jl_sizeof_stat, Int32, ()))
+    ccall(:jl_stat, Int32, (Cstring, Ptr{UInt8}), p, buf) == 0 || throw(SystemError("stat $(repr(p))", Libc.ENOENT))
+    # (libuv's uv_stat_t: twelve 64-bit fields, then st_atim; Julia's StatStruct leaves it out)
+    storage_time(Float64(reinterpret(Int64, buf[97:104])[1]))
+end
+get_accessed_time(s::InMemoryStorage, name) = storage_time(in_memory_time(s, name, 3))
 get_modified_time(s::InMemoryStorage, name) = storage_time(in_memory_time(s, name, 2))
 get_created_time(s::InMemoryStorage, name) = storage_time(in_memory_time(s, name, 1))
 function storage_time(t::Real)
@@ -264,51 +344,75 @@ Store an upload: big ones are moved from their temporary file rather than read i
 """
 function save_upload(s::Storage, name::AbstractString, f; max_length = nothing)
     max_length === nothing || (name = get_available_name(s, valid_path(name); max_length = max_length))
-    save_file(s, name, read(f))
+    save_file(s, name, stored_bytes(f))
 end
-function save_upload(s::FileSystemStorage, name::AbstractString, f; max_length = nothing)
-    max_length === nothing || (name = get_available_name(s, valid_path(name); max_length = max_length))
-    temporary_file_path(f) === nothing && return save_file(s, name, read(f))
-    save_file(s, name, f)
-end
+save_upload(s::FileSystemStorage, name::AbstractString, f; max_length = nothing) = save_file(s, name, f; max_length = max_length)
+"The bytes of what a storage is given to save: bytes, a string, an `UploadedFile` (or `ContentFile`), or an IO (read from where it is)."
+stored_bytes(b::AbstractVector{UInt8}) = Vector{UInt8}(b)
+stored_bytes(s::AbstractString) = Vector{UInt8}(codeunits(s))
+stored_bytes(f::UploadedFile) = read(f)
+stored_bytes(io::IO) = read(io)
 
 """
-    save_file(storage, name, bytes) -> stored name
+    save_file(storage, name, content; max_length = nothing) -> stored name
 
-Store bytes under a sanitised version of `name` (directories allowed); a name that exists
-gets a random suffix (`report_a8Xk2Lq.pdf`).
+Store `content` (bytes, a string, an `UploadedFile` or `ContentFile`, or an IO) under a sanitised version of `name`
+(directories allowed); a name that exists gets a random suffix (`report_a8Xk2Lq.pdf`), unless the storage allows
+overwriting. With `max_length`, the stored name fits it (Django's `Storage.save`).
 """
-function save_file(s::FileSystemStorage, name::AbstractString, data)
+function save_file(s::FileSystemStorage, name::AbstractString, data; max_length = nothing)
     name = valid_path(name)
     isempty(name) && (name = "file")
-    candidate = get_available_name(s, name)
+    candidate = get_available_name(s, name; max_length = max_length)
     p = path(s, candidate)
     dir = dirname(p)
     if !isdir(dir)
+        dperm = directory_permissions_mode(s)
+        # (each directory made gets the mode, as Django's makedirs under the umask it sets; an existing file there is an error)
+        made = String[]
+        d = dir
+        while !ispath(d)
+            push!(made, d)
+            d = dirname(d)
+        end
+        isfile(d) && throw(Base.IOError("$(d) exists and is not a directory.", Base.UV_EEXIST))
         mkpath(dir)
-        dperm = get(settings, :FILE_UPLOAD_DIRECTORY_PERMISSIONS, nothing)
-        dperm === nothing || chmod(dir, dperm)
+        dperm === nothing || foreach(x -> chmod(x, dperm), made)
     end
+    isdir(dir) || throw(Base.IOError("$(dir) exists and is not a directory.", Base.UV_EEXIST))
     # (#350) the data goes to a temporary file, then takes the name with a hard link, which fails if the name was taken
     # meanwhile (two uploads of image.jpg at once): then another name, as Django's O_EXCL loop. Never one file for two.
     tmp = joinpath(dir, ".juango-upload-" * random_string(12))
-    data isa UploadedFile ? cp(temporary_file_path(data), tmp) : write(tmp, data)
+    if data isa UploadedFile && temporary_file_path(data) !== nothing
+        cp(temporary_file_path(data), tmp)
+    elseif data isa UploadedFile
+        write(tmp, read(data))
+    elseif data isa IO
+        open(io -> write(io, data), tmp, "w")
+    else
+        write(tmp, data)
+    end
     try
-        for attempt in 1:100
-            try
-                hardlink(tmp, p)
-                break
-            catch e
-                (e isa Base.IOError && e.code == Base.UV_EEXIST && attempt < 100) || rethrow()
-                candidate = get_available_name(s, joinpath_(dirname(candidate), basename(name)))
-                exists(s, candidate) && continue
-                p = path(s, candidate)
+        # (allow_overwrite: the new file replaces the old in one step, as rename does)
+        if allows_overwrite(s)
+            mv(tmp, p; force = true)
+        else
+            for attempt in 1:100
+                try
+                    hardlink(tmp, p)
+                    break
+                catch e
+                    (e isa Base.IOError && e.code == Base.UV_EEXIST && attempt < 100) || rethrow()
+                    candidate = get_available_name(s, joinpath_(dirname(candidate), basename(name)); max_length = max_length)
+                    exists(s, candidate) && continue
+                    p = path(s, candidate)
+                end
             end
         end
     finally
         rm(tmp; force = true)
     end
-    perm = get(settings, :FILE_UPLOAD_PERMISSIONS, nothing)
+    perm = file_permissions_mode(s)
     perm === nothing || chmod(p, perm)
     candidate
 end
@@ -316,13 +420,22 @@ end
 # --- field values -------------------------------------------------------------------------------------
 
 """
-The value of a file field: the stored `name`, with `url`, `size`, `path` and (for images)
-`width` and `height`. `read(f)` gives the bytes. An empty name means no file.
+The value of a file field (Django's FieldFile): the stored `name`, with `url`, `size`, `path` and (for images)
+`width` and `height`, and the `storage`, `field` and `instance` (the object) it belongs to. `read(f)` gives the
+bytes, `open(f)` an IO, `chunks(f)` the bytes a piece at a time; `save!(f, name, content)` stores a file for the
+object and `delete!(f)` removes it. An empty name means no file.
 """
-struct FieldFile
+mutable struct FieldFile
     name::String
     storage::Storage
+    field::Any          # the FileField (nothing for one made by hand)
+    instance::Any       # the object it was read from (set when read: obj.file.instance === obj, as Django's descriptor)
 end
+FieldFile(name::AbstractString, storage::Storage) = FieldFile(String(name), storage, nothing, nothing)
+# (a copied object's file isn't bound to the original: it's bound to its object when read from it)
+Base.deepcopy_internal(f::FieldFile, ::IdDict) = FieldFile(getfield(f, :name), getfield(f, :storage), getfield(f, :field), nothing)
+"Bind a file field's value to the object it was read from (the model's getproperty calls it)."
+bind_file!(f::FieldFile, obj) = (getfield(f, :instance) === obj || setfield!(f, :instance, obj); f)
 Base.show(io::IO, f::FieldFile) = print(io, f.name)
 display_string(f::FieldFile) = f.name
 truthy(f::FieldFile) = !isempty(f.name)
@@ -342,6 +455,125 @@ function Base.getproperty(f::FieldFile, s::Symbol)
     getfield(f, s)
 end
 tattr(f::FieldFile, ::Val{S}) where {S} = S in (:url, :size, :path, :width, :height, :name) ? getproperty(f, S) : NOTFOUND
+
+"Django's FieldFile._require_file: a ValueError (an ArgumentError) when there's no file."
+function require_file(f::FieldFile)
+    isempty(getfield(f, :name)) || return nothing
+    fld = getfield(f, :field)
+    throw(ArgumentError("The '$(fld === nothing ? "file" : fld.name)' attribute has no file associated with it."))
+end
+
+"""
+    save!(f::FieldFile, name, content; save = true) -> f
+
+Django's `FieldFile.save`: store `content` (bytes, a string, an `UploadedFile` or `ContentFile`, or an IO) under a
+name made from `name` by the field's `upload_to` (`generate_filename`), kept within its `max_length`, and give the
+object that name (an `ImageField`'s width and height fields too). With `save = true` the object is saved.
+"""
+function save!(f::FieldFile, name::AbstractString, content; save::Bool = true)
+    fld, obj, st = getfield(f, :field), getfield(f, :instance), getfield(f, :storage)
+    stored = fld === nothing ? save_upload(st, String(name), content) :
+        save_upload(st, generate_filename(fld, obj, name), content; max_length = fld.max_length)
+    setfield!(f, :name, stored)
+    if fld !== nothing && obj !== nothing
+        data = getfield(obj, :_data)
+        data[attname(fld)] = f
+        fld.kind === :image && update_dimension_fields!(data, fld, image_size(read(f)))
+    end
+    if save
+        obj === nothing && throw(ArgumentError("save!(file, name, content): this FieldFile belongs to no object (pass save = false)"))
+        save!(obj)
+    end
+    f
+end
+
+"""
+    delete!(f::FieldFile; save = true) -> f
+
+Django's `FieldFile.delete`: remove the file from its storage and clear the object's field (an `ImageField`'s width
+and height fields too); with `save = true` the object is saved. No file: nothing happens.
+"""
+function Base.delete!(f::FieldFile; save::Bool = true)
+    isempty(getfield(f, :name)) && return f
+    delete_file(getfield(f, :storage), getfield(f, :name))
+    setfield!(f, :name, "")
+    fld, obj = getfield(f, :field), getfield(f, :instance)
+    if fld !== nothing && obj !== nothing
+        data = getfield(obj, :_data)
+        data[attname(fld)] = f
+        fld.kind === :image && update_dimension_fields!(data, fld, (nothing, nothing))
+    end
+    save && obj !== nothing && save!(obj)
+    f
+end
+
+"A storage's open mode from Django's (\"rb\", \"wb\", ...): Julia's has no b or t."
+storage_mode(mode::AbstractString) = (m = replace(mode, r"[bt]" => ""); isempty(m) ? "r" : m)
+"""
+    open(storage, name, mode = "r") -> IO
+    open(f, storage, name, mode = "r")
+
+Django's `Storage.open`: the stored file as an IO (`"rb"` and the like are read as `"r"`). A FileSystemStorage opens
+the file itself, for writing too (`"w"`, `"a"`, `"r+"`); other storages give the bytes to read.
+"""
+function Base.open(s::FileSystemStorage, name::AbstractString, mode::AbstractString = "r")
+    m = storage_mode(mode)
+    p = path(s, name)
+    m == "r" || mkpath(dirname(p))
+    open(p, m)
+end
+function Base.open(s::Storage, name::AbstractString, mode::AbstractString = "r")
+    storage_mode(mode) == "r" || throw(ArgumentError("$(nameof(typeof(s))) files can only be opened for reading"))
+    IOBuffer(read(s, name))
+end
+Base.open(fn::Function, s::Storage, name::AbstractString, mode::AbstractString = "r") =
+    (io = open(s, name, mode); try fn(io) finally close(io) end)
+"""
+    open(f::FieldFile, mode = "r") -> IO
+    open(fn, f::FieldFile, mode = "r")
+
+The stored file as an IO, as Django's `FieldFile.open` (`open(obj.file, "w")` rewrites it on a FileSystemStorage).
+"""
+Base.open(f::FieldFile, mode::AbstractString = "r") = (require_file(f); open(getfield(f, :storage), getfield(f, :name), mode))
+Base.open(fn::Function, f::FieldFile, mode::AbstractString = "r") = (io = open(f, mode); try fn(io) finally close(io) end)
+
+"Django's File.DEFAULT_CHUNK_SIZE: 64 KiB."
+const DEFAULT_CHUNK_SIZE = 64 * 1024
+"The pieces of a file `chunks` gives: opened when first iterated, closed at the end."
+struct FileChunks
+    opener::Function
+    chunk_size::Int
+end
+Base.IteratorSize(::Type{FileChunks}) = Base.SizeUnknown()
+Base.eltype(::Type{FileChunks}) = Vector{UInt8}
+function Base.iterate(c::FileChunks, io = c.opener())
+    b = read(io, c.chunk_size)
+    isempty(b) && (close(io); return nothing)
+    (b, io)
+end
+"""
+    chunks(file; chunk_size = 65536)
+
+Django's `File.chunks`: the bytes of a `FieldFile` or `UploadedFile` (or an IO), `chunk_size` at a time, without
+reading the whole file into memory (`for b in chunks(f) write(out, b) end`).
+"""
+chunks(f::FieldFile; chunk_size::Integer = DEFAULT_CHUNK_SIZE) = (require_file(f); FileChunks(() -> open(f), Int(chunk_size)))
+function chunks(f::UploadedFile; chunk_size::Integer = DEFAULT_CHUNK_SIZE)
+    p = temporary_file_path(f)
+    FileChunks(p === nothing ? (() -> IOBuffer(getfield(f, :bytes))) : (() -> open(p)), Int(chunk_size))
+end
+chunks(io::IO; chunk_size::Integer = DEFAULT_CHUNK_SIZE) = FileChunks(() -> io, Int(chunk_size))
+"Django's `File.multiple_chunks`: whether the file is bigger than one chunk."
+multiple_chunks(f::Union{FieldFile,UploadedFile}; chunk_size::Integer = DEFAULT_CHUNK_SIZE) = f.size > chunk_size
+
+"""
+    ContentFile(content, name = "")
+
+Django's ContentFile: bytes or a string to store as a file, for `save!(obj.file, "a.txt", ContentFile("..."))`,
+`save_file(storage, name, ContentFile(...))` or a file field (`Document(file = ContentFile(b, "a.pdf"))`). It's an
+`UploadedFile`.
+"""
+ContentFile(content, name::AbstractString = "") = UploadedFile(String(name), content)
 
 # --- fields ---------------------------------------------------------------------------------------------
 
@@ -397,12 +629,27 @@ function field_storage(f::Field)
     s === nothing ? default_storage() : s isa Union{AbstractString,Symbol} ? storages(string(s)) : s
 end
 
-function upload_name(f::Field, obj, filename)
+"""
+    generate_filename(field, obj, filename) -> String
+
+Django's `FileField.generate_filename`: the name a file field stores an upload under: `upload_to(obj, filename)`, or
+`filename` in the `upload_to` directory (its date codes, `%Y/%m/%d`, filled in), then through the storage's
+`generate_filename` (its last part made valid; `..` in its directory refused).
+"""
+function generate_filename(f::Field, obj, filename::AbstractString)
     up = f.related[1]
-    up isa Function && return string(up(obj, filename))
-    dir = string(up)
-    dir = replace(dir, "%Y" => Dates.format(now(), "yyyy"), "%m" => Dates.format(now(), "mm"), "%d" => Dates.format(now(), "dd"))
-    joinpath(dir, get_valid_name(filename))
+    if up isa Function
+        name = string(up(obj, filename))
+    else
+        dir = string(up)
+        dir = replace(dir, "%Y" => Dates.format(now(), "yyyy"), "%m" => Dates.format(now(), "mm"), "%d" => Dates.format(now(), "dd"),
+                      "%H" => Dates.format(now(), "HH"), "%M" => Dates.format(now(), "MM"), "%S" => Dates.format(now(), "SS"))
+        filename = replace(String(filename), '\\' => '/')
+        name = startswith(filename, '/') ? filename : joinpath_(rstrip(dir, '/'), filename)    # (posixpath.join's)
+    end
+    any(==(".."), split(replace(name, '\\' => '/'), '/')) && throw(ArgumentError("Detected path traversal attempt in '$name'"))
+    (startswith(name, '/') || occursin(r"^[A-Za-z]:[\\/]", name)) && throw(ArgumentError("Detected path traversal attempt in '$name'"))
+    generate_filename(field_storage(f), name)
 end
 
 "Store `UploadedFile` values of an object's file fields (called by `save!`)."
@@ -411,25 +658,30 @@ function store_uploaded_files!(obj::Model, data)
         f.kind in FILE_KINDS || continue
         v = data[attname(f)]
         v isa UploadedFile || continue
+        isempty(v.name) && throw(ArgumentError("File for $(f.name) must have the name attribute specified to be saved. Pass a name to ContentFile."))
         st = field_storage(f)
-        data[attname(f)] = FieldFile(save_upload(st, upload_name(f, obj, v.name), v; max_length = f.max_length), st)
-        if f.kind === :image
-            d = image_size(read(v))
-            wf, hf = f.related[3], f.related[4]
-            d === nothing || (wf === nothing || (data[wf] = d[1]); hf === nothing || (data[hf] = d[2]))
-        end
+        data[attname(f)] = FieldFile(save_upload(st, generate_filename(f, obj, v.name), v; max_length = f.max_length), st, f, obj)
+        f.kind === :image && update_dimension_fields!(data, f, image_size(read(v)))
     end
+end
+"An ImageField's width_field and height_field set from an image's size (`(nothing, nothing)` clears them; not an image: left)."
+function update_dimension_fields!(data, f::Field, d)
+    d === nothing && return
+    wf, hf = f.related[3], f.related[4]
+    wf === nothing || (data[wf] = d[1])
+    hf === nothing || (data[hf] = d[2])
+    nothing
 end
 
 file_to_db(f::Field, v::FieldFile) = f.null && isempty(v.name) ? nothing : v.name
 file_to_db(f::Field, v::AbstractString) = String(v)
 file_to_db(f::Field, v::UploadedFile) = throw(ArgumentError("save! the object to store the uploaded file for $(f.name)"))
-file_from_db(f::Field, v) = FieldFile(string(v), field_storage(f))
+file_from_db(f::Field, v) = FieldFile(string(v), field_storage(f), f, nothing)
 """
 A file field's value with no file: an empty `FieldFile` (name `""`), as Django's descriptor gives, so `isempty(obj.image)`
 works on a new object, a loaded one and one being validated alike (#250).
 """
-empty_file(f::Field) = FieldFile("", field_storage(f))
+empty_file(f::Field) = FieldFile("", field_storage(f), f, nothing)
 
 # --- validators -------------------------------------------------------------------------------------------
 

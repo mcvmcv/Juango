@@ -812,7 +812,9 @@ Base.@nospecializeinfer deferred_fields(@nospecialize(m::Model)) = Symbol[attnam
 # values, ...) goes through `model_property`, compiled once for every model.
 function Base.getproperty(m::Model, s::Symbol)        # small: compiled per model
     v = get((getfield(m, :_data)::Dict{Symbol,Any}), s, NOTFOUND)
-    v === NOTFOUND ? model_property(m, s) : v
+    v === NOTFOUND && return model_property(m, s)
+    v isa FieldFile && bind_file!(v, m)                 # (obj.file.instance === obj, as Django's FileDescriptor)
+    v
 end
 Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symbol)
     data = (getfield(m, :_data)::Dict{Symbol,Any})
@@ -827,7 +829,9 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     T = typeof(m)
     if any(f -> attname(f) === s, all_fields(T))
         haskey(data, s) || deferred_fetch!(m, s)          # (a deferred field: the fetch mode decides)
-        return field_data(m, s)
+        v = field_data(m, s)
+        v isa FieldFile && bind_file!(v, m)
+        return v
     end
     f = findfield(modelmeta(T), s)
     if f !== nothing && f.kind === :fk
