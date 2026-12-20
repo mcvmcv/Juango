@@ -145,7 +145,8 @@ function bulk_create_here(objs::AbstractVector{T}; batch_size = nothing, ignore_
                 end
                 push!(rows_sql, "(" * join(marks, ", ") * ")")
             end
-            sql = isempty(cols) ? "$verb $tbl DEFAULT VALUES" :
+            # (no columns: MySQL has no DEFAULT VALUES; its "() VALUES ()" is the same)
+            sql = isempty(cols) ? "$verb $tbl " * (b isa MySQLBackend ? "() VALUES ()" : "DEFAULT VALUES") :
                   "$verb $tbl (" * join(cols, ", ") * ") VALUES " * join(rows_sql, ", ") * conflict
             isempty(cols) && length(batch) > 1 && (foreach(o -> save_table!(concrete_model(T), (getfield(o, :_data)::Dict{Symbol,Any}), true), batch); continue)
             if returning && af !== nothing
