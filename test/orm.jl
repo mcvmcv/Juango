@@ -1003,6 +1003,63 @@ end
     # explain
     plan = explain(filter(qs; status = "p"))
     @test plan isa String && !isempty(plan)
+    # (#498) Django's queries/test_explain.py: formats and options
+    function explained_sql(f)
+        sqls = String[]
+        r = Juango.execute_wrapper((ex, sql, ps, ctx) -> (push!(sqls, sql); ex(sql, ps))) do
+            f()
+        end
+        r, sqls
+    end
+    exerr(f) = try f(); nothing catch err; err end
+    formats = IS_POSTGRES ? ["JSON", "TEXT", "XML", "YAML"] : IS_MYSQL ? ["JSON", "TEXT", "TRADITIONAL"] : String[]
+    for q in (filter(qs; status = "p"), select_related(filter(qs; status = "p"), :author), values_list(qs, :title),
+              annotate(qs; n = Count("id")), union(order_by(qs), order_by(filter(qs; status = "p"))))
+        for fmt in vcat([nothing], formats, lowercase.(formats))                       # test_basic
+            r, sqls = explained_sql(() -> explain(q; format = fmt))
+            @test r isa String && !isempty(r) && length(sqls) == 1 && startswith(sqls[1], IS_POSTGRES || IS_MYSQL ? "EXPLAIN" : "EXPLAIN QUERY PLAN")
+            # (MariaDB's JSON plan doesn't escape the quotes of a quoted column name, "status", in attached_condition)
+            fmt !== nothing && lowercase(fmt) == "json" && @test IS_MYSQL ? startswith(r, "{") : Juango.JSON.parse(r) isa Union{AbstractDict,AbstractVector}
+            fmt !== nothing && lowercase(fmt) == "xml" && @test startswith(r, "<explain")
+        end
+    end
+    e = exerr(() -> explain(qs; TEST = 1, TEST2 = 1))                                  # test_unknown_options
+    @test e isa ArgumentError && e.msg == "Unknown options: TEST, TEST2"
+    e = exerr(() -> explain(qs; format = "does not exist"))                            # test_unknown_format
+    @test e isa ArgumentError && e.msg == "DOES NOT EXIST is not a recognized format." *
+          (isempty(formats) ? " SQLite does not support any formats." : " Allowed formats: " * join(sort(IS_MYSQL ? ["JSON", "TEXT", "TRADITIONAL"] : formats), ", "))
+    for bad in ("SUMMARY true) SELECT 1; --", "opt\"ion", "o'ption", "op`tion", "opti on", "option--", "optio\tn", "option;", "你 好", "option[")
+        e = exerr(() -> explain(qs; (Symbol(bad) => true,)...))                       # test_option_sql_injection, test_invalid_option_names
+        @test e isa ArgumentError && e.msg == "Invalid option name: '$bad'."
+    end
+    if IS_POSTGRES                                                                     # test_postgres_options
+        for opts in ((COSTS = false, BUFFERS = true, ANALYZE = true), (costs = false, buffers = true, analyze = true),
+                     (verbose = true, timing = true, analyze = true), (verbose = false, timing = false, analyze = true),
+                     (summary = true,), (settings = true,), (analyze = true, wal = true), (serialize = "text", analyze = true))
+            _, sqls = explained_sql(() -> atomic(() -> explain(filter(qs; status = "p"); format = "text", opts...)))
+            filter!(q -> startswith(q, "EXPLAIN"), sqls)                               # (not BEGIN and COMMIT)
+            @test length(sqls) == 1
+            for (k, v) in pairs(opts)
+                @test occursin(uppercase(string(k)) * " " * (v isa String ? uppercase(v) : string(v)), sqls[1])
+            end
+        end
+    end
+    if IS_MYSQL                                                                        # test_mysql_text_to_traditional, test_mysql_analyze
+        _, sqls = explained_sql(() -> explain(qs; format = "text"))
+        @test occursin("FORMAT=TRADITIONAL", only(sqls))
+        mariadb = Juango.is_mariadb(Juango.backend())
+        _, sqls = explained_sql(() -> explain(qs; analyze = true))
+        @test startswith(only(sqls), mariadb ? "ANALYZE " : "EXPLAIN ANALYZE ")
+        _, sqls = explained_sql(() -> explain(qs; analyze = true, format = "JSON"))
+        @test occursin("FORMAT=JSON", only(sqls)) == mariadb
+    end
+    # (#498) a queryset's SQL, as Django's str(qs.query) and qs.query.sql_with_params()
+    sql, ps = sql_with_params(filter(qs; status = "p"))
+    @test startswith(sql, "SELECT ") && "p" in ps && any(p -> p isa AbstractString && startswith(p, "qx-"), ps)
+    @test length(Juango.execute(sql, ps)) == 2
+    s = query_sql(filter(qs; status = "p", title = "it's"))
+    @test occursin("'p'", s) && occursin("'it''s'", s) && !occursin("?", s)
+    @test occursin(Juango.qname(Juango.modelmeta(Article).table), s)
 end
 
 @testset "bulk_create, bulk_update, iterator, select_for_update, union" begin

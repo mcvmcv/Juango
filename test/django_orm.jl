@@ -2972,6 +2972,16 @@ end
     @test r == ["Agaricales", "Diptera", "Fabales", "Primates"] && n == 5
     r, n = nq(() -> [o.genus.family.order.name for o in select_related(filter(DsSpecies; genus__name = "Amanita"), "genus__family")])
     @test r == ["Agaricales"] && n == 2
+    # (#498) test_list_with_select_related, test_select_related_no_arguments_deprecated: every non-null foreign key, 5 deep
+    msg = "Calling select_related() with no arguments is deprecated. Specify the fields to fetch instead."
+    world = @test_logs (:warn, msg) select_related(objects(DsSpecies))
+    r, n = nq(() -> sort([o.genus.family.name for o in world]))
+    @test r == fams && n == 1
+    r, n = nq(() -> [o.genus.family.order.klass.phylum.name for o in world])         # (5 deep: the phylum, not its kingdom)
+    @test length(r) == 4 && n == 1
+    r, n = nq(() -> first(world).genus.family.order.klass.phylum.kingdom.name)
+    @test n == 2
+    @test Juango.nonnull_fk_paths(DsHybridSpecies) == [[:parent_1, :genus, :family, :order, :klass], [:parent_2, :genus, :family, :order, :klass]]
     # test_field_traversal
     r, n = nq(() -> get(order_by(select_related(objects(DsSpecies), "genus__family__order"), "id")[1:1]).genus.family.order.name)
     @test r == "Diptera" && n == 1

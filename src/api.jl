@@ -51,7 +51,7 @@ export ContentType, GenericForeignKey, GenericRelation
 # querysets
 export QuerySet, objects, base_objects, Q, exclude, order_by, exists, values_list, annotate, alias, aggregate, extra,
        select_related, prefetch_related, prefetch_related_objects, Prefetch, FilteredRelation, defer, distinct, latest, earliest,
-       none, in_bulk, totally_ordered, dates, datetimes, raw, complex_filter, explain, iterator, select_for_update, intersection,
+       none, in_bulk, totally_ordered, dates, datetimes, raw, complex_filter, explain, sql_with_params, query_sql, iterator, select_for_update, intersection,
        difference, create, get_or_create, update_or_create, update!, save!, refresh!, full_clean, model_errors,
        clean_fields, validate_unique, validate_constraints, get_next_by, get_previous_by, bulk_create,
        bulk_update, add!, remove!, set!, clear!, through, atomic, advisory_lock, swap_user_model, with_nplusone_allowed, fetch_mode, FETCH_ONE, FETCH_PEERS, FETCH_RAISE, FieldFetchBlocked, deploy_task!, deploy_waiting, run_deploy_tasks, on_commit, using_db, set_rollback!, get_rollback,

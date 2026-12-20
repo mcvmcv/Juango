@@ -188,6 +188,10 @@ function select_related(@nospecialize(qs::QuerySet), paths...)
     T = model_of(qs)
     qs.values_fields === nothing || throw(ArgumentError("select_related() can't follow values() or values_list()"))
     paths == (nothing,) && return chain(qs; related = Vector{Symbol}[])      # select_related(qs, nothing) clears, as Django's None
+    if isempty(paths)                     # (#498) every non-null foreign key, 5 deep, as Django's (deprecated in Django 6.1)
+        @warn "Calling select_related() with no arguments is deprecated. Specify the fields to fetch instead."
+        return chain(qs; related = nonnull_fk_paths(T))
+    end
     rel = copy(qs.related)
     for p in paths
         segs = Symbol.(split(string(p), "__"))
@@ -215,6 +219,21 @@ function select_related(@nospecialize(qs::QuerySet), paths...)
         segs in rel || push!(rel, segs)
     end
     chain(qs; related = rel)
+end
+"""
+The chains of non-null foreign keys from `T`, `depth` deep at most (Django's max_depth, 5): what `select_related()`
+with no arguments follows. Only the longest chains are listed (each includes the ones it passes through).
+"""
+Base.@nospecializeinfer function nonnull_fk_paths(@nospecialize(T::Type), prefix::Vector{Symbol} = Symbol[],
+                                                  out::Vector{Vector{Symbol}} = Vector{Symbol}[]; depth::Int = 5)
+    for f in all_fields(T)
+        (f.kind === :fk && !f.null) || continue
+        p = vcat(prefix, f.name)
+        before = length(out)
+        length(p) < depth && nonnull_fk_paths(related_model(f), p, out; depth = depth)
+        length(out) == before && push!(out, p)
+    end
+    out
 end
 "A DISTINCT ON term: an annotation by its alias (as ORDER BY), a field through registered transforms, or a path."
 function distinct_on_sql(c, @nospecialize(T::Type), f::String)
@@ -2059,26 +2078,124 @@ complex_filter(@nospecialize(qs::QuerySet), q) = q isa AbstractDict ? filter(qs;
 complex_filter(@nospecialize(T::Type{<:Model}), q) = complex_filter(objects(T), q)
 
 """
-    explain(qs) -> String
+    explain(qs; format = nothing, options...) -> String
 
-The database's query plan for the queryset (`EXPLAIN QUERY PLAN` on SQLite, `EXPLAIN` on
-PostgreSQL and MySQL).
+The database's query plan for the queryset, as Django's `QuerySet.explain`: `EXPLAIN QUERY PLAN` on SQLite,
+`EXPLAIN` on PostgreSQL and MySQL. `format` picks the output: PostgreSQL's "TEXT", "JSON", "XML" or "YAML",
+MySQL's/MariaDB's "TEXT" (TRADITIONAL), "JSON" (and MySQL's "TREE", its default); SQLite has none. Options:
+PostgreSQL's `analyze`, `verbose`, `buffers`, `costs`, `settings`, `summary`, `timing`, `wal`, `generic_plan`,
+`memory` (true/false) and `serialize` ("TEXT"/"BINARY"); MySQL's/MariaDB's `analyze`. Unknown formats and options
+are an `ArgumentError` with Django's message. (`analyze` runs the query.)
+
+    explain(filter(Post; published = true); format = "JSON", analyze = true)
 """
-explain(qs::QuerySet) = in_db(() -> explain_here(qs), qs)
-function explain_here(qs::QuerySet)
+function explain(@nospecialize(qs::QuerySet); format = nothing, options...)
+    opts = Pair{String,Any}[string(k) => v for (k, v) in options]
+    for (k, _) in opts                                    # (the names go into the SQL: Django's check)
+        (occursin(r"^[\w-]+$", k) && !occursin("--", k)) || throw(ArgumentError("Invalid option name: '$k'."))
+    end
+    in_db(() -> explain_here(qs, format, opts), qs)
+end
+const PG_EXPLAIN_OPTIONS = ("ANALYZE", "BUFFERS", "COSTS", "GENERIC_PLAN", "MEMORY", "SETTINGS", "SERIALIZE", "SUMMARY",
+                            "TIMING", "VERBOSE", "WAL")
+"The formats `explain` takes on backend `b` (Django's supported_explain_formats)."
+explain_formats(b) = b isa PostgresBackend ? ["JSON", "TEXT", "XML", "YAML"] :
+                     b isa MySQLBackend ? (is_mariadb(b) ? ["JSON", "TEXT", "TRADITIONAL"] : ["JSON", "TEXT", "TRADITIONAL", "TREE"]) : String[]
+"The EXPLAIN prefix for a format and options on backend `b` (Django's explain_query_prefix)."
+function explain_prefix(b, format, opts::Vector{Pair{String,Any}})
+    fmt = format === nothing || isempty(string(format)) ? nothing : uppercase(string(format))
+    if fmt !== nothing && !(fmt in explain_formats(b))
+        allowed = explain_formats(b)
+        throw(ArgumentError("$fmt is not a recognized format." * (isempty(allowed) ? " $(vendor(b)) does not support any formats." :
+                                                                   " Allowed formats: $(join(sort(allowed), ", "))")))
+    end
+    unknown(rest) = isempty(rest) || throw(ArgumentError("Unknown options: " * join(sort(first.(rest)), ", ")))
+    if b isa PostgresBackend
+        extra = Pair{String,String}[]
+        rest = Pair{String,Any}[]
+        for (k, v) in opts
+            K = uppercase(k)
+            if K == "SERIALIZE"
+                v isa AbstractString && uppercase(v) in ("TEXT", "BINARY") && push!(extra, K => uppercase(v))
+            elseif K in PG_EXPLAIN_OPTIONS
+                push!(extra, K => (v === true || (v !== false && v !== nothing && v != 0) ? "true" : "false"))
+            else
+                push!(rest, K => v)
+            end
+        end
+        unknown(rest)
+        fmt === nothing || push!(extra, "FORMAT" => fmt)
+        return isempty(extra) ? "EXPLAIN" : "EXPLAIN (" * join(["$k $v" for (k, v) in extra], ", ") * ")"
+    elseif b isa MySQLBackend
+        analyze = false
+        rest = Pair{String,Any}[]
+        for (k, v) in opts
+            lowercase(k) == "analyze" ? (analyze = v === true) : push!(rest, k => v)
+        end
+        unknown(rest)
+        fmt == "TEXT" && (fmt = "TRADITIONAL")                      # (Django's alias, as the other backends' TEXT)
+        fmt === nothing && "TREE" in explain_formats(b) && (fmt = "TREE")
+        prefix = analyze ? (is_mariadb(b) ? "ANALYZE" : "EXPLAIN ANALYZE") : "EXPLAIN"
+        (fmt !== nothing && !(analyze && !is_mariadb(b))) && (prefix *= " FORMAT=$fmt")
+        return prefix
+    end
+    unknown(opts)
+    b isa SQLiteBackend ? "EXPLAIN QUERY PLAN" : "EXPLAIN"
+end
+Base.@nospecializeinfer function explain_here(@nospecialize(qs::QuerySet), format, opts::Vector{Pair{String,Any}})
+    b = backend()
+    prefix = explain_prefix(b, format, opts)
     sql, ps = select_sql(qs)
-    prefix = occursin("SQLite", vendor(backend())) ? "EXPLAIN QUERY PLAN " : "EXPLAIN "
     lines = String[]
-    for r in execute(prefix * sql, ps)
+    tostr(v) = v isa AbstractString ? String(v) : (v isa AbstractDict || v isa AbstractVector) ? JSON.json(v) : string(something(v, "NULL"))
+    for r in execute(prefix * " " * sql, ps)
         if haskey(r, :detail)
             push!(lines, string(r[:detail]))
         elseif length(r) == 1
-            push!(lines, string(first(values(r))))
+            push!(lines, tostr(first(values(r))))
         else
-            push!(lines, join(["$k=$(something(v, "NULL"))" for (k, v) in sort!(collect(r); by = first)], " "))
+            push!(lines, join(["$k=$(tostr(v))" for (k, v) in sort!(collect(r); by = first)], " "))
         end
     end
     join(lines, "\n")
+end
+
+"""
+    sql_with_params(qs) -> (sql, params)
+
+The SQL the queryset runs and its parameters, for the current database (Django's `qs.query.sql_with_params()`), with
+`?` placeholders: `execute(sql, params)` runs it.
+"""
+sql_with_params(@nospecialize(qs::QuerySet)) = in_db(() -> select_sql(qs), qs)
+"""
+    query_sql(qs) -> String
+
+The queryset's SQL with its parameters written in, for reading and debugging (Django's `str(qs.query)`; as Django's,
+not necessarily valid SQL to run: use `sql_with_params` for that).
+"""
+function query_sql(@nospecialize(qs::QuerySet))
+    sql, ps = sql_with_params(qs)
+    io = IOBuffer()
+    i, n, quote_ch, k = 1, ncodeunits(sql), nothing, 0
+    lit(v) = v === nothing ? "NULL" : v isa Bool ? (v ? "True" : "False") : v isa Real ? string(v) :
+             v isa Symbol ? String(v) : string("'", replace(string(v), "'" => "''"), "'")
+    while i <= n
+        c = sql[i]
+        if quote_ch !== nothing
+            c == quote_ch && (quote_ch = nothing)
+            print(io, c)
+        elseif c in ('\'', '"', '`')
+            quote_ch = c
+            print(io, c)
+        elseif c == '?' && k < length(ps)                      # (Juango's placeholder on every database)
+            k += 1
+            print(io, lit(ps[k]))
+        else
+            print(io, c)
+        end
+        i = nextind(sql, i)
+    end
+    String(take!(io))
 end
 
 "The multi-table child of `T` whose link is `name` (`place.restaurant`), or `nothing`."
