@@ -421,3 +421,159 @@ end
         @test_throws ArgumentError serializers.PrimaryKeyRelatedField()
     end
 end
+
+# Models for the ModelSerializer options and hooks (#538)
+@model struct DrfShouldValidate
+    should_validate_field = CharField(max_length = 255)
+    Meta(table = "drf_should_validate", app_label = "drfser")
+end
+@model struct DrfMaxValue
+    number_value = PositiveIntegerField(validators = [MaxValueValidator(100)])
+    Meta(table = "drf_max_value", app_label = "drfser")
+end
+@model struct DrfOwner
+    name = CharField(max_length = 20)
+    Meta(table = "drf_owner", app_label = "drfser")
+end
+Base.show(io::IO, o::DrfOwner) = print(io, o.name)
+@model struct DrfNote
+    title = CharField(max_length = 20)
+    body = TextField(blank = true)
+    count = IntegerField(default = 0)
+    owner = ForeignKey(DrfOwner, on_delete = :CASCADE, related_name = :notes)
+    friends = ManyToManyField(DrfOwner, blank = true, related_name = :shared_notes)
+    Meta(table = "drf_note", app_label = "drfser", unique_together = [(:owner, :title)], ordering = ["id"])
+end
+redirect_stdout(devnull) do
+    ms = [DrfShouldValidate, DrfMaxValue, DrfOwner, DrfNote, through(DrfNote, :friends)]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+end
+
+@testset "DRF ModelSerializer options and hooks (#538, test_model_serializer and test_validation)" begin
+    port_block() do
+        # test_validation: a declared field renamed onto a model field is model-validated under its own name, and its validate_<field> runs
+        SV = ModelSerializer(DrfShouldValidate; fields = [:renamed], renamed = serializers.CharField(source = "should_validate_field", required = false),
+                             validate_renamed = v -> (length(v) < 3 && throw(ValidationError("Minimum 3 characters.")); v))
+        ser = SV(data = Dict("renamed" => ""))
+        @test !is_valid(ser) && haskey(ser.errors, "renamed") && !haskey(ser.errors, "should_validate_field")
+        @test !is_valid(SV(data = Dict("renamed" => "fo"))) && is_valid(SV(data = Dict("renamed" => "foo")))
+        obj = save!((s = SV(data = Dict("renamed" => "foo")); is_valid(s); s))
+        @test obj.should_validate_field == "foo" && SV(obj).data == Dict("renamed" => "foo")
+        # the model's validators (MaxValueValidator), in the serializer's errors and a viewset's 400
+        MV = ModelSerializer(DrfMaxValue; fields = :__all__)
+        @test is_valid(MV(data = Dict("number_value" => 99)))
+        ser = MV(data = Dict("number_value" => 101))
+        @test !is_valid(ser) && ser.errors == Dict("number_value" => ["Ensure this value is less than or equal to 100."])
+        # read_only_fields; extra_kwargs: default, required, read_only, error_messages, min_length, trim_whitespace
+        alice = create(DrfOwner; name = "alice"); bob = create(DrfOwner; name = "bob")
+        NS = ModelSerializer(DrfNote; fields = [:id, :title, :body, :count, :owner], read_only_fields = [:count],
+                             extra_kwargs = (; title = (; min_length = 2, error_messages = Dict("blank" => "Name it.", "min_length" => "At least {min_length}.")),
+                                             body = (; default = "(empty)"), owner = (; required = false)))
+        @test :count in NS.read_only
+        ser = NS(data = Dict("title" => "  ", "count" => 5))
+        @test !is_valid(ser) && ser.errors == Dict("title" => ["Name it."])
+        ser = NS(data = Dict("title" => "x"))
+        @test !is_valid(ser) && ser.errors["title"] == ["At least 2."]
+        ser = NS(data = Dict("title" => "  hello  ", "owner" => alice.id))
+        @test is_valid(ser) && ser.validated_data[:title] == "hello" && ser.validated_data[:body] == "(empty)" && !haskey(ser.validated_data, :count)
+        @test ser.validated_data[:owner] isa DrfOwner && ser.validated_data[:owner].id == alice.id       # (the object, as DRF's)
+        n1 = save!(ser)
+        @test n1.title == "hello" && n1.body == "(empty)" && n1.count == 0 && n1.owner_id == alice.id
+        ser = NS(data = Dict("title" => "much too long for twenty"))
+        @test !is_valid(ser) && ser.errors["title"] == ["Ensure this field has no more than 20 characters."]
+        @test ModelSerializer(DrfNote; fields = [:title], extra_kwargs = (; title = (; trim_whitespace = false)))(data = Dict("title" => " a ")) |>
+              (b -> (is_valid(b); b.validated_data[:title] == " a "))
+        @test ModelSerializer(DrfNote; fields = [:id, :title], extra_kwargs = (; title = (; write_only = true)))(n1).data == Dict("id" => n1.id)
+        @test ModelSerializer(DrfNote; fields = [:id, :count], extra_kwargs = (; count = (; max_value = 3)))(data = Dict("count" => 4)) |>
+              (b -> (!is_valid(b) && b.errors["count"] == ["Ensure this value is less than or equal to 3."]))
+        @test ModelSerializer(DrfNote; fields = [:title, :body], extra_kwargs = (; body = (; allow_blank = false)))(data = Dict("title" => "t", "body" => "")) |>
+              (b -> (!is_valid(b) && b.errors == Dict("body" => ["This field may not be blank."])))
+        nodigits(v) = any(isdigit, v) ? "No digits." : nothing
+        ev = ModelSerializer(DrfNote; fields = [:title], extra_kwargs = (; title = (; validators = [nodigits])))(data = Dict("title" => "a1"))
+        @test !is_valid(ev) && ev.errors == Dict("title" => ["No digits."])
+        CO = ModelSerializer(DrfNote; fields = [:title, :body, :owner], body = serializers.CharField(default = serializers.CreateOnlyDefault("first")))
+        ser = CO(data = Dict("title" => "co", "owner" => alice.id))
+        @test is_valid(ser) && save!(ser).body == "first"
+        ser = CO(ser.instance; data = Dict("title" => "co2", "owner" => alice.id))
+        @test is_valid(ser) && !haskey(ser.validated_data, :body) && save!(ser).body == "first"
+        # declared fields: fields must name them (DRF's assertion); exclude may not; __all__ adds them
+        @test_throws ArgumentError ModelSerializer(DrfNote; fields = [:title], extra = serializers.CharField())
+        @test_throws ArgumentError ModelSerializer(DrfNote; exclude = [:extra], extra = serializers.CharField())
+        @test :extra in ModelSerializer(DrfNote; fields = :__all__, extra = serializers.CharField(required = false)).fields
+        @test_throws ArgumentError ModelSerializer(DrfNote; fields = [:title], nonsense = 1)
+        # dotted sources and a nested serializer on a relation (Issue7550's), SerializerMethodField with get_<field>
+        OS = ModelSerializer(DrfOwner; fields = [:id, :name])
+        DS = ModelSerializer(DrfNote; fields = [:id, :owner_name, :owner_obj, :shout, :notes_of_owner],
+                             owner_name = serializers.CharField(source = "owner.name", read_only = true),
+                             owner_obj = OS(source = "owner", read_only = true),
+                             notes_of_owner = ModelSerializer(DrfNote; fields = [:id, :title])(source = "owner.notes", many = true, read_only = true),
+                             shout = serializers.SerializerMethodField(), get_shout = o -> uppercase(o.title))
+        d = DS(n1).data
+        @test d["owner_name"] == "alice" && d["owner_obj"] == Dict("id" => alice.id, "name" => "alice") && d["shout"] == "HELLO"
+        @test d["notes_of_owner"] == [Dict("id" => x.id, "title" => x.title) for x in filter(DrfNote; owner = alice)] && length(d["notes_of_owner"]) == 2
+        # depth: relations as their objects, read-only
+        D1 = ModelSerializer(DrfNote; fields = [:id, :title, :owner, :friends], depth = 1)
+        add!(n1.friends, bob)
+        d = D1(n1).data
+        @test d["owner"] == Dict("id" => alice.id, "name" => "alice") && d["friends"] == [Dict("id" => bob.id, "name" => "bob")]
+        @test :owner in D1.read_only
+        @test_throws ArgumentError ModelSerializer(DrfNote; fields = :__all__, depth = -1)
+        # HiddenField with CurrentUserDefault-like default: saved, and seen by unique_together (the issue's save!(ser; owner) case)
+        HS = ModelSerializer(DrfNote; fields = [:id, :title, :owner], owner = serializers.HiddenField(default = () -> alice))
+        ser = HS(data = Dict("title" => "hello"))
+        @test !is_valid(ser) && haskey(ser.errors, "non_field_errors")                  # (alice has a "hello" already)
+        ser = HS(data = Dict("title" => "second"))
+        @test is_valid(ser) && save!(ser).owner_id == alice.id && !haskey(HS(ser.instance).data, "owner")
+        # CurrentUserDefault takes the request's user; CreateOnlyDefault only on create
+        u = create_user("drfser-u", nothing, "pw")
+        req = Juango.Request("POST", "/"); req.user = u
+        CU = Serializer(user = serializers.HiddenField(default = CurrentUserDefault()), title = serializers.CharField())
+        ser = CU(data = Dict("title" => "t"); request = req)
+        @test is_valid(ser) && ser.validated_data[:user].id == u.id
+        # validate_<field> on a model field (a foreign key's value is the object), validators, to_internal_value and to_representation hooks
+        HK = ModelSerializer(DrfNote; fields = [:id, :title, :owner],
+                             validate_owner = o -> (o.name == "bob" && throw(ValidationError("Not bob.")); o),
+                             validators = [attrs -> attrs[:title] == "forbidden" ? "That title is forbidden." : nothing],
+                             to_internal_value = (attrs, data) -> (attrs[:title] = lowercase(attrs[:title]); attrs),
+                             to_representation = (d, o) -> (d["title"] = uppercase(d["title"]); d))
+        ser = HK(data = Dict("title" => "X", "owner" => bob.id))
+        @test !is_valid(ser) && ser.errors == Dict("owner" => ["Not bob."])
+        ser = HK(data = Dict("title" => "forbidden", "owner" => alice.id))
+        @test !is_valid(ser) && ser.errors == Dict("non_field_errors" => ["That title is forbidden."])
+        ser = HK(data = Dict("title" => "MiXed", "owner" => alice.id))
+        @test is_valid(ser) && ser.validated_data[:title] == "mixed"
+        n2 = save!(ser)
+        @test n2.title == "mixed" && HK(n2).data["title"] == "MIXED"
+        # create and update hooks instead of the plain save (DRF's create/update overrides), with save!'s extras
+        log = String[]
+        CH = ModelSerializer(DrfNote; fields = [:title, :owner],
+                             create = attrs -> (push!(log, "create"); create(DrfNote; title = attrs[:title] * "!", owner = attrs[:owner], body = attrs[:body])),
+                             update = (inst, attrs) -> (push!(log, "update"); inst.title = attrs[:title]; save!(inst); inst))
+        ser = CH(data = Dict("title" => "hooked", "owner" => bob.id))
+        n3 = (is_valid(ser); save!(ser; body = "from save"))
+        @test n3.title == "hooked!" && n3.body == "from save" && log == ["create"]
+        ser = CH(n3; data = Dict("title" => "rehooked"), partial = true)
+        @test is_valid(ser) && save!(ser).title == "rehooked" && log == ["create", "update"]
+        # many = true: bulk create; bulk update only through list_update (DRF's ListSerializer)
+        BS = ModelSerializer(DrfNote; fields = [:id, :title, :owner])
+        ser = BS(data = [Dict("title" => "b1", "owner" => bob.id), Dict("title" => "b2", "owner" => bob.id)]; many = true)
+        @test is_valid(ser) && length(save!(ser)) == 2
+        ser = BS(filter(DrfNote; owner = bob); data = [Dict("title" => "c1", "owner" => bob.id)], many = true)
+        @test is_valid(ser)
+        @test_throws ArgumentError save!(ser)
+        BU = ModelSerializer(DrfNote; fields = [:id, :title, :owner], list_update = (insts, vals) -> length(vals))
+        ser = BU(filter(DrfNote; owner = bob); data = [Dict("title" => "c1", "owner" => bob.id)], many = true)
+        @test is_valid(ser) && save!(ser) == 1
+        # dynamic fields: one use narrowed to some fields
+        @test BS(n1; fields = [:id, :title]).data == Dict("id" => n1.id, "title" => "hello")
+        # many-to-many through validated objects, saved
+        MS = ModelSerializer(DrfNote; fields = [:title, :owner, :friends])
+        ser = MS(data = Dict("title" => "m2m", "owner" => alice.id, "friends" => [alice.id, bob.id]))
+        @test is_valid(ser) && all(x -> x isa DrfOwner, ser.validated_data[:friends])
+        @test sort([o.name for o in save!(ser).friends]) == ["alice", "bob"]
+        # OPTIONS metadata for a declared field and an extra_kwargs label
+        md = JuangoREST.serializer_metadata(ModelSerializer(DrfNote; fields = [:title, :tag], tag = serializers.ChoiceField(["a" => "A"]),
+                                                            extra_kwargs = (; title = (; label = "Heading"))))
+        @test md["tag"]["type"] == "choice" && md["tag"]["choices"] == [Dict("value" => "a", "display_name" => "A")] && md["title"]["label"] == "Heading"
+    end
+end

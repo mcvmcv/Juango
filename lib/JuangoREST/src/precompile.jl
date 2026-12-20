@@ -38,6 +38,11 @@ function rest_precompile_workload()
         Juango.request(c, "PUT", "/api/groups/1"; json = Dict("name" => "eds"))
         Juango.request(c, "PATCH", "/api/groups/1"; json = Dict("name" => "e"))
         Juango.options(c, "/api/groups"); Juango.delete(c, "/api/groups/2")
+        # a plain serializer: valid and not, shown
+        S = Serializer(name = serializers.CharField(max_length = 10), n = serializers.IntegerField(min_value = 0),
+                       when = serializers.DateTimeField(required = false))
+        s = S(data = Dict("name" => "a", "n" => 1, "when" => "2026-01-01T10:00")); is_valid(s); s.data
+        is_valid(S(data = Dict("name" => "", "n" => "x")))
     catch e
         @warn "JuangoREST precompile workload failed (please report this)" exception = (e, catch_backtrace())
     finally

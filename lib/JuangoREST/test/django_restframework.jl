@@ -79,7 +79,7 @@ jpatch(c, u, d) = patch(c, u, d; content_type = "application/json")
         @test S(data = [1]) |> (b -> (!is_valid(b) && haskey(b.errors, "non_field_errors")))
         # the model's own validation: max_length, unique_together
         long = S(data = Dict("name" => "much too long", "plate" => p1.id))
-        @test !is_valid(long) && occursin("at most 10 characters", only(long.errors["name"]))
+        @test !is_valid(long) && long.errors["name"] == ["Ensure this field has no more than 10 characters."]       # (DRF's CharField message, #538)
         dup = S(data = Dict("name" => "s1", "plate" => p1.id))
         @test !is_valid(dup) && haskey(dup.errors, "non_field_errors")
         @test is_valid(S(data = Dict("name" => "s1", "plate" => p2.id)))               # (another plate: fine)

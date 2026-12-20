@@ -145,7 +145,7 @@ end
 format_message(m::AbstractString, params) = (s = String(m); for (k, v) in pairs(params); s = replace(s, "{$k}" => string(v)); end; s)
 "Field `f`'s message for `code` (its `error_messages` first), with `{name}`s filled in."
 field_msg(f::SerializerField, code::AbstractString; params...) =
-    format_message(get(f.error_messages, code, kind_message(f.kind, code)), params)
+    format_message(get(f.error_messages, code, kind_message(f.kind === :model ? model_field_kind(f) : f.kind, code)), params)
 "Fail with field `f`'s message for `code` (DRF's `self.fail`)."
 field_fail(f::SerializerField, code::AbstractString; params...) = throw(InvalidValue(Any[field_msg(f, code; params...)]))
 
@@ -314,7 +314,8 @@ function run_validation(f::SerializerField, data = NO_VALUE, b = nothing)
         f.allow_null || field_fail(f, "null")
         f.source == "*" || return nothing
     end
-    if k in CHAR_KINDS && data isa AbstractString && (isempty(data) || (get(f.opts, :trim_whitespace, true) && isempty(strip(data))))
+    if (k in CHAR_KINDS || (k === :model && model_field_kind(f) === :char)) && data isa AbstractString &&
+       (isempty(data) || (get(f.opts, :trim_whitespace, true) && isempty(strip(data))))
         get(f.opts, :allow_blank, false) || field_fail(f, "blank")
         return ""
     end
@@ -330,7 +331,7 @@ function run_field_validators(f::SerializerField, v)
         push!(errs, String(m))
     end
     o = f.opts
-    if f.kind in CHAR_KINDS
+    if (f.kind in CHAR_KINDS || (f.kind === :model && model_field_kind(f) === :char)) && v isa AbstractString
         n = length(v)
         (mx = get(o, :max_length, nothing)) !== nothing && n > mx && push!(errs, field_msg(f, "max_length"; max_length = mx))
         (mn = get(o, :min_length, nothing)) !== nothing && n < mn && push!(errs, field_msg(f, "min_length"; min_length = mn))
@@ -488,8 +489,37 @@ function to_internal_value(f::SerializerField, data, b = nothing)
         return related_internal(f, data, b)
     elseif k === :nested
         return nested_internal(f, data, b)
+    elseif k === :model
+        mf = o[:model_field]
+        v, e = decode_field_value(mf, data)
+        e === nothing || throw(InvalidValue(Any[get(f.error_messages, "invalid", e)]))
+        return v isa AbstractString && mf.kind in STRING_KINDS && get(o, :trim_whitespace, true) ? String(strip(v)) : v
     end
     data
+end
+
+"""
+A model field as a serializer field (DRF's ModelSerializer.build_field), with `extra_kwargs`' options: required unless the
+model can do without it, null and blank as the model allows, text trimmed and limited to the model's max_length.
+"""
+function build_model_field(mf, ex::AbstractDict)
+    text = mf isa Field && mf.kind in STRING_KINDS
+    base = mf isa Field ? ser_required(mf) : false
+    req = get(ex, :required, base && !haskey(ex, :default))
+    make_field(:model; required = req, allow_null = get(ex, :allow_null, mf isa Field ? mf.null : false),
+               default = get(ex, :default, NO_VALUE), validators = get(ex, :validators, Any[]), error_messages = get(ex, :error_messages, nothing),
+               label = get(ex, :label, nothing), help_text = get(ex, :help_text, nothing),
+               model_field = mf, allow_blank = get(ex, :allow_blank, mf isa Field ? mf.blank : true), trim_whitespace = get(ex, :trim_whitespace, true),
+               max_length = get(ex, :max_length, text ? mf.max_length : nothing), min_length = get(ex, :min_length, nothing),
+               max_value = get(ex, :max_value, nothing), min_value = get(ex, :min_value, nothing))
+end
+"The kind of serializer field a model field is, for its messages: text, integer, number, decimal, a relation..."
+function model_field_kind(f::SerializerField)
+    mf = f.opts[:model_field]
+    mf isa Field || return :base
+    k = mf.kind
+    k in STRING_KINDS ? :char : k in INT_KINDS ? :int : k === :float ? :float : k === :decimal ? :decimal : k in (:fk, :o2o) ? :pk_related :
+        k in (:file, :image) ? k : k in (:date, :datetime, :time, :duration, :bool, :uuid, :json) ? k : :base
 end
 
 "Whether a value can be written as JSON: no infinities, NaNs, sets or other things JSON has no form for."
@@ -794,6 +824,8 @@ function Serializer(parents::Serializer...; kw...)
     end
     Serializer(fields, hooks)
 end
+"A narrower copy of a serializer: only the fields named (DRF's dynamic fields)."
+narrowed(s::Serializer, keep) = (k = Set{Symbol}(Symbol.(keep)); Serializer(filter(p -> p.first in k, s.fields), s.hooks))
 deepcopy_field(f::SerializerField) = SerializerField(f.kind, f.read_only, f.write_only, f.required, f.default, f.initial, f.source, f.label,
                                                      f.help_text, f.allow_null, copy(f.validators), copy(f.error_messages), copy(f.opts))
 Base.show(io::IO, s::Serializer) = print(io, "Serializer(", join(string.(first.(s.fields)), ", "), ")")

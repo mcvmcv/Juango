@@ -30,7 +30,8 @@ abstract type BaseSerializer end
 
 """
     ModelSerializer(Model; fields = nothing, exclude = [], read_only = [], write_only = [], computed = (;),
-                    related = (;), querysets = (;), nested = (;), validate = nothing, use_url = nothing)
+                    related = (;), querysets = (;), nested = (;), validate = nothing, use_url = nothing,
+                    extra_kwargs = (;), depth = 0, declared fields and hooks...)
 
 How a model is read from and written to JSON (DRF's ModelSerializer). `fields` or `exclude` is required,
 as DRF's: `fields = :__all__` (or `exclude`) is the id, the concrete fields and many-to-many fields (less
@@ -51,13 +52,35 @@ fields (`auto_now`, generated) and `computed` ones are read-only.
   are deleted.
 - `validate = (attrs, instance) -> nothing`: checks across fields after the model's. Throw a
   `ValidationError` or return a Dict of errors.
+- `extra_kwargs = (; name = (; min_length = 3, error_messages = Dict("blank" => "Name it.")), plate = (; required = false))`:
+  options for the fields made from the model (DRF's Meta.extra_kwargs): `read_only`, `write_only`, `required`, `default`,
+  `allow_null`, `allow_blank`, `trim_whitespace` (text is trimmed by default, as DRF's CharField), `max_length`,
+  `min_length`, `max_value`, `min_value`, `validators` (more of them), `error_messages` (by code: `required`, `null`,
+  `blank`, `invalid`, `max_length`, ...), `label`, `help_text`, `queryset` (as `querysets`). `read_only_fields = [...]`
+  is DRF's Meta.read_only_fields.
+- Declared fields, as a plain `Serializer`'s (keyword arguments whose values are `serializers` fields or serializers):
+  `renamed = serializers.CharField(source = "name")`, `owner = serializers.HiddenField(default = CurrentUserDefault())`,
+  `plate_name = serializers.CharField(source = "plate.name", read_only = true)`, `samples = SampleSerializer(many = true,
+  read_only = true)`. One with a model field as its source writes it (and the model's validation of it reports under the
+  declared name); a HiddenField's value is saved and checked by unique_together as the others. `fields` must name them,
+  as DRF's; `:__all__` adds them.
+- `depth = 1`: foreign keys and many-to-many fields shown as nested objects (all of the related model's fields, to
+  `depth` levels), read-only, as DRF's.
+- Hooks, by DRF's method names: `validate_<field> = value -> value` (a field's own check: return the value to keep, or
+  throw `ValidationError`; a foreign key's value is the object), `get_<field> = obj -> ...` (a `SerializerMethodField`),
+  `validators = [attrs -> ...]`, `to_internal_value = (attrs, data) -> attrs`, `to_representation = (data, obj) -> data`,
+  `create = attrs -> obj` and `update = (instance, attrs) -> obj` (instead of the plain save; `attrs` has the related
+  objects and `save!`'s extras), `list_create`/`list_update` for `many = true`. Each may take the bound serializer as a
+  last argument (`.context`, `.instance`).
 - File and image fields take an upload (`UploadedFile`, from a multipart request), stored when the object is
   saved (an image checked and its `width_field`/`height_field` filled in), and are shown as the file's URL,
   absolute with a request (DRF's FileField and ImageField), `null` without a file. `use_url = false` (or the
   `UPLOADED_FILES_USE_URL = false` setting) shows the stored name instead.
 
 Call it to bind data or an instance: `S(obj)`, `S(data = d)`, `S(obj; data = d, partial = true)`,
-`S(objs; many = true)`; then `is_valid`, `.errors`, `.validated_data`, `save!(ser; extra...)` and `.data`.
+`S(objs; many = true)`; then `is_valid`, `.errors`, `.validated_data` (foreign keys and many-to-many fields as the
+related objects), `save!(ser; extra...)` and `.data`. `S(obj; fields = [:id, :name])` narrows the fields for one use
+(DRF's dynamic fields). With `many = true`, saving updates only through a `list_update` hook, as DRF's ListSerializer.
 """
 struct ModelSerializer <: BaseSerializer
     model::Any
@@ -70,10 +93,35 @@ struct ModelSerializer <: BaseSerializer
     validate::Any
     querysets::Dict{Symbol,Any}
     use_url::Union{Nothing,Bool}
+    declared::Dict{Symbol,Any}        # declared fields (SerializerFields)
+    built::Dict{Symbol,Any}           # the model's fields as SerializerFields, extra_kwargs applied
+    hooks::Dict{Symbol,Any}           # validate_<field>, get_<field>, create, update, ...
+    depth::Int
 end
 function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_only = Symbol[], write_only = Symbol[], computed = (;),
-                         related = (;), nested = (;), validate = nothing, querysets = (;), use_url = nothing)
+                         related = (;), nested = (;), validate = nothing, querysets = (;), use_url = nothing, extra_kwargs = (;),
+                         depth::Integer = 0, read_only_fields = Symbol[], kw...)
     comp = Pair{Symbol,Any}[Symbol(k) => v for (k, v) in pairs(computed)]
+    depth < 0 && throw(ArgumentError("'depth' may not be negative."))
+    depth > 10 && throw(ArgumentError("'depth' may not be greater than 10."))
+    decl_names = Symbol[]
+    decl = Dict{Symbol,Any}()
+    hooks = Dict{Symbol,Any}()
+    for (k, v) in pairs(kw)
+        d = as_declared(v)
+        if d !== nothing
+            push!(decl_names, k); decl[k] = d
+        elseif k in SERIALIZER_HOOKS || startswith(string(k), "validate_") || startswith(string(k), "get_")
+            hooks[k] = v
+        else
+            throw(ArgumentError("ModelSerializer($(nameof(T))): $k = $(repr(v)) is neither an option, a declared field " *
+                                "(serializers.CharField(...) and the others, or a serializer to nest) nor a hook"))
+        end
+    end
+    for k in decl_names
+        Symbol(k) in Symbol.(exclude) && throw(ArgumentError(
+            "Cannot both declare the field '$k' and include it in the ModelSerializer($(nameof(T))) 'exclude' option. Remove the field."))
+    end
     fields === nothing && isempty(exclude) && throw(ArgumentError(
         "Creating a ModelSerializer without either the `fields` or the `exclude` option is disallowed (DRF's): " *
         "ModelSerializer($(nameof(T))) would show and accept every field. Name them with fields = [...], or exclude = [...]; " *
@@ -81,25 +129,67 @@ function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_onl
     fields in (:__all__, "__all__") && (fields = nothing)
     names = fields === nothing ?
         vcat([:id], Symbol[f.name for f in concrete_fields(T) if f.name !== :id], Symbol[f.name for f in modelmeta(concrete_model(T)).m2m],
-             Symbol[k for (k, _) in pairs(nested) if findfield(modelmeta(T), Symbol(k)) === nothing], first.(comp)) :
+             Symbol[k for (k, _) in pairs(nested) if findfield(modelmeta(T), Symbol(k)) === nothing], decl_names, first.(comp)) :
         vcat(Symbol.(collect(fields)), first.(comp))                  # (computed values are shown whatever `fields` says)
+    if fields !== nothing
+        for k in decl_names
+            k in names || throw(ArgumentError("The field '$k' was declared on serializer ModelSerializer($(nameof(T))), but has not been " *
+                                              "included in the 'fields' option."))
+        end
+    end
     names = unique(filter(!in(Symbol.(exclude)), names))
+    extra = Dict{Symbol,Dict{Symbol,Any}}(Symbol(k) => Dict{Symbol,Any}(Symbol(kk) => vv for (kk, vv) in pairs(v)) for (k, v) in pairs(extra_kwargs))
     ro = Set{Symbol}(Symbol.(read_only))
+    union!(ro, Symbol.(read_only_fields))
     push!(ro, :id, :pk)
+    wo = Set{Symbol}(Symbol.(write_only))
+    nest = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(nested))
+    rel = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(related))
     for n in names
+        haskey(decl, n) && continue
         f = findfield(modelmeta(T), n)
         f !== nothing && (!f.editable || f.generated !== nothing) && push!(ro, n)
+        ex = get(extra, n, nothing)
+        if ex !== nothing
+            get(ex, :read_only, false) === true && push!(ro, n)
+            get(ex, :read_only, nothing) === false && n in (:id, :pk) && delete!(ro, n)
+            get(ex, :write_only, false) === true && push!(wo, n)
+        end
+        # (depth: a relation shown as its object, all of its fields, read-only)
+        if depth > 0 && !haskey(nest, n) && !haskey(rel, n) && ((f !== nothing && f.kind in (:fk, :o2o)) || m2m_field(T, n) !== nothing)
+            R = related_model(f !== nothing ? f : m2m_field(T, n))
+            nest[n] = ModelSerializer(R; fields = :__all__, depth = depth - 1)
+            push!(ro, n)
+        end
     end
     qsets = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(querysets))
+    for (n, ex) in extra
+        haskey(ex, :queryset) && (qsets[n] = ex[:queryset])
+    end
     for n in keys(qsets)
         f = findfield(modelmeta(T), n)
         f !== nothing && f.kind in (:fk, :o2o) || m2m_field(T, n) !== nothing || throw(ArgumentError(
             "ModelSerializer($(nameof(T))): querysets names $n, which isn't a foreign key or many-to-many field"))
     end
-    ModelSerializer(T, names, ro, Set{Symbol}(Symbol.(write_only)), comp,
-                    Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(related)), Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(nested)),
-                    validate, qsets, use_url)
+    built = Dict{Symbol,Any}()
+    for n in names
+        haskey(decl, n) && continue
+        f = findfield(modelmeta(T), n)
+        f === nothing && (f = m2m_field(T, n))
+        f === nothing || (built[n] = build_model_field(f, get(extra, n, Dict{Symbol,Any}())))
+    end
+    # (a SerializerMethodField's method: its own, else the serializer's get_<field>)
+    for (n, d) in collect(decl)
+        d.kind === :method && get(d.opts, :method, nothing) === nothing && haskey(hooks, Symbol("get_", n)) || continue
+        d2 = deepcopy_field(d); d2.opts[:method] = hooks[Symbol("get_", n)]
+        decl[n] = d2
+    end
+    ModelSerializer(T, names, ro, wo, comp, rel, nest, validate, qsets, use_url, decl, built, hooks, Int(depth))
 end
+"A narrower copy of a serializer: only the fields named (DRF's dynamic fields)."
+narrowed(s::ModelSerializer, keep) = (k = Set{Symbol}(Symbol.(keep));
+    ModelSerializer(s.model, filter(in(k), s.fields), s.read_only, s.write_only, filter(c -> c.first in k, s.computed), s.related, s.nested,
+                    s.validate, s.querysets, s.use_url, s.declared, s.built, s.hooks, s.depth))
 Base.show(io::IO, s::ModelSerializer) = print(io, "ModelSerializer(", nameof(s.model), ")")
 
 "A serializer bound to an instance (or a list of them) and/or data: see `ModelSerializer` and `Serializer`."
@@ -129,13 +219,16 @@ function (s::BaseSerializer)(instance = nothing; data = NO_DATA, partial::Bool =
     if instance === nothing && data === NO_DATA && !isempty(kw)
         return nested_declaration(s, many; kw...)
     end
+    kw = Dict{Symbol,Any}(pairs(kw))
+    keep = pop!(kw, :fields, nothing)
+    keep === nothing || (s = narrowed(s, keep))
     for k in keys(kw)
         k in (:allow_empty, :max_length, :min_length) || throw(ArgumentError("unknown keyword `$k` binding a serializer"))
     end
     ctx = merge(Dict{Symbol,Any}(:request => request), Dict{Symbol,Any}(context))
     request === nothing && haskey(context, :request) && (ctx[:request] = context[:request])
     BoundSerializer(s, instance, data, partial, many, ctx, nothing, Dict{Symbol,Any}(), Dict{Symbol,Vector{BoundSerializer}}(),
-                    BoundSerializer[], Symbol[], Dict{Symbol,Any}(pairs(kw)))
+                    BoundSerializer[], Symbol[], kw)
 end
 "A bound serializer that's neither bound to an instance nor data (`S(many = true)`) declared as a nested field."
 as_declared(x::BoundSerializer) = getfield(x, :instance) === nothing && getfield(x, :initial) === NO_DATA ?
@@ -171,6 +264,19 @@ function to_representation(s::ModelSerializer, @nospecialize(o), ctx = Dict{Symb
     T = s.model
     for n in s.fields
         n in s.write_only && continue
+        df = get(s.declared, n, nothing)
+        if df !== nothing
+            df.write_only && continue
+            v = try
+                field_attribute(df, n, o, "ModelSerializer($(nameof(T)))")
+            catch e
+                e isa SkipFieldValue || rethrow()
+                SKIP_ATTRIBUTE
+            end
+            v === SKIP_ATTRIBUTE && continue
+            d[string(n)] = v === nothing ? nothing : to_representation(df, v, ctx)
+            continue
+        end
         i = findfirst(c -> c.first === n, s.computed)
         if i !== nothing
             d[string(n)] = to_api_json(call_computed(s.computed[i].second, o, ctx))
@@ -198,8 +304,10 @@ function to_representation(s::ModelSerializer, @nospecialize(o), ctx = Dict{Symb
             d[string(n)] = to_api_json(getproperty(o, n))           # (a property of the struct)
         end
     end
-    d
+    h = get(s.hooks, :to_representation, nothing)
+    h === nothing ? d : h(d, o)
 end
+const SKIP_ATTRIBUTE = :__skip_attribute__
 
 function serializer_data(b::BoundSerializer)
     s, ctx = b.serializer, b.context
@@ -212,9 +320,12 @@ function serializer_data(b::BoundSerializer)
     end
     b.instance !== nothing && return to_representation(s, b.instance, ctx)
     # (validated but not saved: the data as it would read)
-    b.errs !== nothing && isempty(b.errs) ? Dict{String,Any}(string(k) => (v isa UploadedFile ? v.name : to_api_json(v)) for (k, v) in b.validated) :
-                                             Dict{String,Any}()
+    b.errs !== nothing && isempty(b.errs) ? Dict{String,Any}(string(k) => validated_json(v) for (k, v) in b.validated) : Dict{String,Any}()
 end
+
+"A validated value as it would read before saving: an upload by its name, related objects by their keys."
+validated_json(v) = v isa UploadedFile ? v.name : v isa Model ? to_api_json(v.pk) :
+                    v isa AbstractVector && any(x -> x isa Model, v) ? Any[validated_json(x) for x in v] : to_api_json(v)
 
 """
 A plain field's value as DRF shows it: a decimal to its places (`"4.50"`, a number with COERCE_DECIMAL_TO_STRING = false),
@@ -378,8 +489,8 @@ function file_repr(s::ModelSerializer, v, ctx)
 end
 
 """
-A related object's key from its JSON: a primary key, or a `related` field's value, looked up in `qs` (the
-field's `querysets` entry, else all of the related model's rows).
+A related object from its JSON: by primary key, or a `related` field's value, looked up in `qs` (the field's
+`querysets` entry, else all of the related model's rows).
 """
 function related_key(R, spec, x, qs = base_objects(R))
     if spec === nothing || spec === :pk
@@ -387,13 +498,14 @@ function related_key(R, spec, x, qs = base_objects(R))
         v = pk_kind(R) === :uuid ? (x isa AbstractString ? tryparse(UUID, x) : nothing) :
             natural_pk(R) ? x :
             x isa Integer ? Int(x) : x isa AbstractFloat && isinteger(x) ? Int(x) : x isa AbstractString ? tryparse(Int, strip(x)) : nothing
-        (v === nothing || !exists(filter(qs, Q(:pk => v)))) && return (nothing, "Invalid pk \"$(x)\" - object does not exist.")
-        return (v, nothing)
+        o = v === nothing ? nothing : first(filter(qs, Q(:pk => v)))
+        o === nothing && return (nothing, "Invalid pk \"$(x)\" - object does not exist.")
+        return (o, nothing)
     end
     spec === :str && return (nothing, "This field is read-only.")
     x isa Union{AbstractDict,AbstractVector} && return (nothing, "Invalid value.")
     o = first(filter(qs, Q(spec => x)))
-    o === nothing ? (nothing, "Object with $(spec)=$(x) does not exist.") : (o.pk, nothing)
+    o === nothing ? (nothing, "Object with $(spec)=$(x) does not exist.") : (o, nothing)
 end
 "The rows a related field may be written with: its `querysets` entry (a function of the request), else all."
 function related_queryset(s::ModelSerializer, n::Symbol, R, ctx)
@@ -405,6 +517,7 @@ json_type_name(x) = x isa AbstractDict ? "dict" : x isa AbstractVector ? "list" 
 
 "Whether a field can be written through the serializer."
 function writable(s::ModelSerializer, n::Symbol)
+    haskey(s.declared, n) && return !s.declared[n].read_only
     (n in s.read_only || any(c -> c.first === n, s.computed)) && return false
     f = findfield(modelmeta(s.model), n)
     f !== nothing && return !(f.kind in (:fk, :o2o) && haskey(s.nested, n)) && !(get(s.related, n, nothing) === :str)
@@ -466,111 +579,87 @@ function validate_bound!(b::BoundSerializer)
         return Any[(is_valid(i); i.errs) for i in b.items]
     end
     s isa Serializer && return validate_plain!(b, s)
+    data === nothing && return Dict{String,Any}(non_field_key() => Any["No data provided"])
     data isa AbstractDict || return Dict{String,Any}(non_field_key() => Any["Invalid data. Expected a dictionary, but got $(json_type_name(data))."])
     T = s.model
     errs = Dict{String,Any}()
     val = Dict{Symbol,Any}()
-    creating = b.instance === nothing
+    errname = Dict{Symbol,Symbol}()          # a model field => the declared field that writes it (its errors go there)
     for n in s.fields
         writable(s, n) || continue
         n in b.exclude && continue
         key = string(n)
-        f = findfield(modelmeta(T), n)
-        if !haskey(data, key)
-            # (missing: required on create and full update, unless the model can do without it)
-            (b.partial || f === nothing || !ser_required(f)) && continue
-            add_ser_error!(errs, n, f.kind in (:file, :image) ? "No file was submitted." : "This field is required.")
-            continue
-        end
-        x = data[key]
-        if f !== nothing && f.kind in (:file, :image)
-            # (a form's empty file input: no file, for a field that can do without one, as DRF's)
-            x == "" && !ser_required(f) && continue
-            if x === nothing
-                f.null ? (val[n] = nothing) : add_ser_error!(errs, n, "This field may not be null.")
-                continue
-            end
-            e = upload_error(f, x)
-            e === nothing ? (val[n] = x) : add_ser_error!(errs, n, e)
-            continue
-        end
-        if f !== nothing && f.kind in (:fk, :o2o)
-            if x === nothing
-                f.null ? (val[n] = nothing) : add_ser_error!(errs, n, "This field may not be null.")
-                continue
-            end
-            R = related_model(f)
-            v, e = related_key(R, get(s.related, n, nothing), x, related_queryset(s, n, R, b.context))
-            e === nothing ? (val[n] = v) : add_ser_error!(errs, n, e)
-        elseif f !== nothing
-            if x === nothing
-                f.null ? (val[n] = nothing) : add_ser_error!(errs, n, "This field may not be null.")
-                continue
-            end
-            v, e = decode_field_value(f, x)
-            if e !== nothing
-                add_ser_error!(errs, n, e)
-            elseif v isa AbstractString && isempty(v) && !f.blank
-                add_ser_error!(errs, n, "This field may not be blank.")
+        try
+            d = get(s.declared, n, nothing)
+            if d !== nothing
+                v = run_validation(d, field_input(d, n, data, b), b)
+                h = get(s.hooks, Symbol("validate_", n), nothing)
+                h === nothing || (v = call_with_serializer(h, b, v))
+                set_source!(val, d, n, v)
+                src = d.source === nothing ? n : (d.source == "*" || occursin('.', d.source)) ? nothing : Symbol(d.source)
+                src === nothing || src === n || (errname[src] = n)
             else
-                val[n] = v
+                model_field_value!(b, s, n, data, val, errs)
+                h = get(s.hooks, Symbol("validate_", n), nothing)
+                h !== nothing && haskey(val, n) && !haskey(errs, key) && (val[n] = call_with_serializer(h, b, val[n]))
             end
-        elseif (mf = m2m_field(T, n)) !== nothing
-            x isa AbstractVector || (add_ser_error!(errs, n, "Expected a list of items but got type \"$(json_type_name(x))\"."); continue)
-            keys_ = Any[]
-            R = related_model(mf)
-            qs = related_queryset(s, n, R, b.context)
-            for item in x
-                v, e = related_key(R, get(s.related, n, nothing), item, qs)
-                e === nothing ? push!(keys_, v) : add_ser_error!(errs, n, e)
+        catch e
+            e isa SkipFieldValue && continue
+            delete!(val, n)
+            if e isa InvalidValue
+                errs[key] = e.detail
+            elseif e isa ValidationError
+                errs[key] = validation_messages(e)
+            else
+                rethrow()
             end
-            haskey(errs, key) || (val[n] = keys_)
-        else                                                         # writable nested children
-            _, M, fk = reverse_rel(T, n)
-            x isa AbstractVector || (add_ser_error!(errs, n, "Expected a list of items but got type \"$(json_type_name(x))\"."); continue)
-            sub = s.nested[n]
-            existing = creating ? Dict{Any,Any}() : Dict{Any,Any}(string(c.pk) => c for c in fetch(getproperty(b.instance, n)))
-            rows = BoundSerializer[]
-            rowerrs = Any[]
-            for item in x
-                inst = item isa AbstractDict && haskey(item, "id") && item["id"] !== nothing ? get(existing, string(item["id"]), nothing) : nothing
-                if item isa AbstractDict && haskey(item, "id") && item["id"] !== nothing && inst === nothing
-                    push!(rows, sub(nothing; data = item)); push!(rowerrs, Dict{String,Any}("id" => Any["Invalid pk \"$(item["id"])\" - object does not exist."]))
-                    continue
-                end
-                r = sub(inst; data = item, partial = b.partial && inst !== nothing, context = b.context)
-                r.exclude = [fk.name]
-                is_valid(r)
-                push!(rows, r); push!(rowerrs, r.errs)
-            end
-            any(!isempty, rowerrs) && (errs[key] = rowerrs)
-            b.children[n] = rows
         end
     end
+    if isempty(errs) && haskey(s.hooks, :to_internal_value)
+        val = call_with_serializer(s.hooks[:to_internal_value], b, val, data)
+    end
     # the model's own validation, on an instance with the values set (the instance itself is put back)
+    creating = b.instance === nothing
     work = creating ? T() : b.instance
     plain = [(n, findfield(modelmeta(T), n)) for n in keys(val) if findfield(modelmeta(T), n) !== nothing]
     old = Dict{Symbol,Any}(attname(f) => field_data(work, attname(f)) for (_, f) in plain)
     try
         for (n, f) in plain
-            setproperty!(work, attname(f), val[n])
+            setproperty!(work, attname(f), model_value(f, val[n]))
         end
-        skip = Symbol[f.name for f in all_fields(T) if !(f.name in keys(val)) && (b.partial || !creating || !(f.name in s.fields) || f.name in b.exclude)]
+        # (left out: what the data didn't give on a partial or full update, what the serializer doesn't write, and what
+        # extra_kwargs made optional)
+        skip = Symbol[f.name for f in all_fields(T) if !(f.name in keys(val)) && (b.partial || !creating || !(f.name in s.fields) || f.name in b.exclude ||
+                                                                               (haskey(s.built, f.name) && !s.built[f.name].required && ser_required(f)))]
         append!(skip, Symbol.(keys(errs)))
+        for (src, dn) in errname
+            haskey(errs, string(dn)) && push!(skip, src)
+        end
         for (k, v) in model_errors(work; exclude = skip)
-            k === :__all__ ? append!(get!(errs, non_field_key(), Any[]), v) : append!(get!(errs, string(k), Any[]), v)
+            k === :__all__ ? append!(get!(errs, non_field_key(), Any[]), v) : append!(get!(errs, string(get(errname, k, k)), Any[]), v)
         end
     finally
         creating || for (a, v) in old
             setproperty!(work, a, v)
         end
     end
+    if isempty(errs)
+        try
+            for v in get(s.hooks, :validators, Any[])
+                r = call_with_serializer(v, b, val)
+                r isa AbstractString && throw(InvalidValue(Any[r]))
+            end
+        catch e
+            e isa Union{InvalidValue,ValidationError} || rethrow()
+            merge!(errs, serializer_error_dict(e))
+        end
+    end
     if isempty(errs) && s.validate !== nothing
         r = try
-            s.validate(val, b.instance)
+            applicable(s.validate, val, b.instance, b) ? s.validate(val, b.instance, b) : s.validate(val, b.instance)
         catch e
-            e isa ValidationError || rethrow()
-            e.errors
+            e isa Union{ValidationError,InvalidValue} || rethrow()
+            e isa InvalidValue ? serializer_error_dict(e) : e.errors
         end
         if r isa AbstractDict
             for (k, v) in r
@@ -579,8 +668,87 @@ function validate_bound!(b::BoundSerializer)
             end
         end
     end
-    b.validated = val
+    b.validated = isempty(errs) ? val : Dict{Symbol,Any}()
     errs
+end
+"A validated value as the model keeps it: a related object as its key."
+model_value(f::Field, v) = v isa Model && f.kind in (:fk, :o2o) ? getproperty(v, something(f.to_field, :pk)) : v
+
+"""
+One model field's value from the data into `val` (or its errors into `errs`): files, foreign keys, plain fields through
+their serializer field (`extra_kwargs` applied), many-to-many fields and writable nested children.
+"""
+function model_field_value!(b::BoundSerializer, s::ModelSerializer, n::Symbol, data, val, errs)
+    T = s.model
+    key = string(n)
+    f = findfield(modelmeta(T), n)
+    bf = get(s.built, n, nothing)
+    creating = b.instance === nothing
+    x = input_value(data, key)
+    if x === NO_VALUE
+        # (missing: required on create and full update, unless the model can do without it)
+        (b.partial || f === nothing) && return
+        if bf !== nothing && !bf.required
+            bf.default === NO_VALUE || (val[n] = field_default(bf, b))
+            return
+        end
+        bf === nothing && !ser_required(f) && return
+        add_ser_error!(errs, n, bf !== nothing ? field_msg(bf, "required") : "This field is required.")
+        return
+    end
+    if f !== nothing && f.kind in (:file, :image)
+        # (a form's empty file input: no file, for a field that can do without one, as DRF's)
+        x == "" && !(bf === nothing ? ser_required(f) : bf.required) && return
+        if x === nothing
+            (bf === nothing ? f.null : bf.allow_null) ? (val[n] = nothing) : add_ser_error!(errs, n, field_msg(bf, "null"))
+            return
+        end
+        e = upload_error(f, x)
+        e === nothing ? (val[n] = x) : add_ser_error!(errs, n, e)
+        return
+    end
+    if f !== nothing && f.kind in (:fk, :o2o)
+        if x === nothing
+            (bf === nothing ? f.null : bf.allow_null) ? (val[n] = nothing) : add_ser_error!(errs, n, field_msg(bf, "null"))
+            return
+        end
+        R = related_model(f)
+        v, e = related_key(R, get(s.related, n, nothing), x, related_queryset(s, n, R, b.context))
+        e === nothing ? (val[n] = v) : add_ser_error!(errs, n, e)
+    elseif f !== nothing
+        val[n] = run_validation(bf, x, b)
+    elseif (mf = m2m_field(T, n)) !== nothing
+        x isa AbstractVector || (add_ser_error!(errs, n, "Expected a list of items but got type \"$(json_type_name(x))\"."); return)
+        objs = Any[]
+        R = related_model(mf)
+        qs = related_queryset(s, n, R, b.context)
+        for item in x
+            v, e = related_key(R, get(s.related, n, nothing), item, qs)
+            e === nothing ? push!(objs, v) : add_ser_error!(errs, n, e)
+        end
+        haskey(errs, key) || (val[n] = objs)
+    else                                                         # writable nested children
+        _, M, fk = reverse_rel(T, n)
+        x isa AbstractVector || (add_ser_error!(errs, n, "Expected a list of items but got type \"$(json_type_name(x))\"."); return)
+        sub = s.nested[n]
+        existing = creating ? Dict{Any,Any}() : Dict{Any,Any}(string(c.pk) => c for c in fetch(getproperty(b.instance, n)))
+        rows = BoundSerializer[]
+        rowerrs = Any[]
+        for item in x
+            inst = item isa AbstractDict && haskey(item, "id") && item["id"] !== nothing ? get(existing, string(item["id"]), nothing) : nothing
+            if item isa AbstractDict && haskey(item, "id") && item["id"] !== nothing && inst === nothing
+                push!(rows, sub(nothing; data = item)); push!(rowerrs, Dict{String,Any}("id" => Any["Invalid pk \"$(item["id"])\" - object does not exist."]))
+                continue
+            end
+            r = sub(inst; data = item, partial = b.partial && inst !== nothing, context = b.context)
+            r.exclude = [fk.name]
+            is_valid(r)
+            push!(rows, r); push!(rowerrs, r.errs)
+        end
+        any(!isempty, rowerrs) && (errs[key] = rowerrs)
+        b.children[n] = rows
+    end
+    nothing
 end
 
 # --- writing: saving -----------------------------------------------------------------------------------------
@@ -590,22 +758,38 @@ end
 
 Create the object (a serializer bound without an instance) or update it, with the validated data and
 `attrs` (DRF's `serializer.save(owner=request.user)`); many-to-many fields and writable nested
-children are saved with it, in one transaction.
+children are saved with it, in one transaction. The serializer's `create`/`update` hooks (`list_create`/`list_update`
+with `many = true`) replace the plain save, given the validated data with `attrs` merged in.
 """
 function save!(b::BoundSerializer; attrs...)
     is_valid(b) || throw(ArgumentError("cannot save a serializer with errors; check is_valid(serializer) first"))
     b.serializer isa Serializer && return save_plain!(b, b.serializer; attrs...)
-    if b.many
-        return atomic(() -> Any[save!(i; attrs...) for i in b.items])
-    end
     s = b.serializer
     T = s.model
+    if b.many
+        vals = Any[merge(getfield(i, :validated), Dict{Symbol,Any}(attrs)) for i in b.items]
+        if b.instance !== nothing
+            h = get(s.hooks, :list_update, nothing)
+            h === nothing && throw(ArgumentError("Serializers with many=true do not support multiple update by default, only multiple create. " *
+                                                 "For updates it is unclear how to deal with insertions and deletions. If you need to support " *
+                                                 "multiple update, give the serializer `list_update = (instances, attrs_list) -> objs`."))
+            return b.instance = atomic(() -> call_with_serializer(h, b, b.instance, vals))
+        end
+        h = get(s.hooks, :list_create, nothing)
+        h === nothing || return b.instance = atomic(() -> call_with_serializer(h, b, vals))
+        return b.instance = atomic(() -> Any[save!(i; attrs...) for i in b.items])
+    end
+    h = get(s.hooks, b.instance === nothing ? :create : :update, nothing)
+    if h !== nothing
+        vals = merge(b.validated, Dict{Symbol,Any}(attrs))
+        return b.instance = atomic(() -> b.instance === nothing ? call_with_serializer(h, b, vals) : call_with_serializer(h, b, b.instance, vals))
+    end
     atomic() do
         obj = b.instance === nothing ? T() : b.instance
         for (n, v) in b.validated
             f = findfield(modelmeta(T), n)
             f === nothing && continue
-            setproperty!(obj, attname(f), v)
+            setproperty!(obj, attname(f), model_value(f, v))
         end
         for (k, v) in attrs
             setproperty!(obj, k, v)
@@ -614,8 +798,7 @@ function save!(b::BoundSerializer; attrs...)
         for (n, v) in b.validated
             mf = m2m_field(T, n)
             mf === nothing && continue
-            R = related_model(mf)
-            set!(getproperty(obj, n), isempty(v) ? Any[] : collect(fetch(filter(base_objects(R), Q(:pk__in => v)))))
+            set!(getproperty(obj, n), collect(Any, v))
         end
         for (n, rows) in b.children
             _, M, fk = reverse_rel(T, n)
@@ -2036,6 +2219,7 @@ const DRF_FIELD_TYPES = Dict(:bool => "boolean", :date => "date", :datetime => "
                              :float => "float", :uuid => "uuid", :email => "email", :url => "url", :slug => "slug",
                              :duration => "duration", :json => "json", :file => "file upload", :image => "image upload")
 function field_metadata(s::ModelSerializer, n::Symbol)
+    haskey(s.declared, n) && return declared_metadata(s.declared[n], n)
     f = findfield(modelmeta(s.model), n)
     ro = !writable(s, n) || (f !== nothing && !f.editable) || n in (:id, :pk)
     d = Dict{String,Any}("read_only" => ro)
@@ -2047,13 +2231,33 @@ function field_metadata(s::ModelSerializer, n::Symbol)
     end
     d["type"] = f.choices !== nothing ? "choice" : f.kind in (:fk, :o2o, :m2m) ? "field" : f.kind in INT_KINDS ? "integer" :
                 f.kind in STRING_KINDS ? get(DRF_FIELD_TYPES, f.kind, "string") : get(DRF_FIELD_TYPES, f.kind, "field")
-    d["required"] = !ro && ser_required(f)
-    d["label"] = uppercasefirst(string(f.verbose_name))
-    isempty(string(f.help_text)) || (d["help_text"] = string(f.help_text))
+    bf = get(s.built, n, nothing)
+    d["required"] = !ro && (bf === nothing ? ser_required(f) : bf.required)
+    d["label"] = bf !== nothing && bf.label !== nothing ? bf.label : uppercasefirst(string(f.verbose_name))
+    bf !== nothing && bf.help_text !== nothing ? (d["help_text"] = bf.help_text) :
+        isempty(string(f.help_text)) || (d["help_text"] = string(f.help_text))
     f.max_length === nothing || f.kind in (:fk, :o2o) || (d["max_length"] = f.max_length)
     if f.choices isa AbstractVector
         d["choices"] = Any[Dict("value" => c.first, "display_name" => string(c.second)) for c in f.choices if c isa Pair && !(c.second isa AbstractVector)]
     end
+    d
+end
+"OPTIONS metadata for a declared field (DRF's SimpleMetadata.get_field_info)."
+function declared_metadata(f, n::Symbol)
+    t = Dict(:bool => "boolean", :char => "string", :email => "email", :regex => "regex", :slug => "slug", :url => "url", :uuid => "string",
+             :ip => "string", :int => "integer", :bigint => "integer", :float => "float", :decimal => "decimal", :datetime => "datetime",
+             :date => "date", :time => "time", :duration => "duration", :choice => "choice", :multichoice => "multiple choice",
+             :filepath => "choice", :file => "file upload", :image => "image upload", :list => "list", :dict => "nested object",
+             :hstore => "nested object", :json => "json", :nested => get(f.opts, :many, false) ? "field" : "nested object")
+    d = Dict{String,Any}("type" => get(t, f.kind, "field"), "required" => f.required, "read_only" => f.read_only,
+                         "label" => something(f.label, uppercasefirst(replace(string(n), '_' => ' '))))
+    f.help_text === nothing || (d["help_text"] = f.help_text)
+    for k in (:max_length, :min_length, :max_value, :min_value, :max_digits, :decimal_places)
+        v = get(f.opts, k, nothing)
+        v === nothing || (d[string(k)] = to_api_json(v))
+    end
+    haskey(f.opts, :choice_pairs) && !f.read_only &&
+        (d["choices"] = Any[Dict("value" => to_api_json(c.first), "display_name" => string(c.second)) for c in f.opts[:choice_pairs]])
     d
 end
 serializer_metadata(s::ModelSerializer) =
