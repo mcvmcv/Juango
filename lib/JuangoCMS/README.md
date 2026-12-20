@@ -137,7 +137,8 @@ Rich text is HTML stored with placeholders for what can change. A link to a page
 `<a linktype="page" id="3">`, so it follows the page when the page moves. A `RichTextBlock`'s value is a
 `RichText`, which shows as its expanded HTML. A `RichTextField` model field is shown with
 `{{ page.intro|richtext }}`. `register_link_handler!` and `register_embed_handler!` add other link and
-embed types: each handler gets all of a text's tags of its type together.
+embed types: each handler gets all of a text's tags of its type together. A media embed (`<embed embedtype="media" url="..."/>`, the editor's
+"embed" feature) shows the provider's HTML when the `"cmsembeds"` app is installed (see Embeds), else nothing.
 
 ## Child objects (ParentalKey)
 
@@ -596,6 +597,30 @@ CSV, TSV or XLSX file: you choose the file, then its "from" and "to" columns, th
 between the two steps in the temporary directory, or the cache with `WAGTAIL_REDIRECTS_FILE_STORAGE = "cache"`. From
 the command line: `manage.jl import_redirects --src redirects.csv [--from 0 --to 1 --site 2 --permanent false
 --format csv --offset 10 --limit 100 --dry-run --ask]`.
+
+## Embeds
+
+The `"cmsembeds"` app (Wagtail's `wagtail.embeds`) turns media URLs (a YouTube video, a tweet...) into the HTML their
+provider gives, for rich text's media embeds and `{% embed %}`:
+
+```julia
+configure!(INSTALLED_APPS = [..., "cms", "cmsembeds"])
+e = JuangoCMS.get_embed("https://www.youtube.com/watch?v=..."; max_width = 640)    # an Embed: e.html, e.title, e.width...
+```
+
+```django
+{% load wagtailembeds_tags %}{% embed page.video_url 640 %}
+```
+
+`get_embed` keeps each embed in the Embed table (by a hash of the URL and the sizes), so a provider is asked once, or
+again after the `cache_age` it gave; deleting a row has it asked again. The finders in `WAGTAILEMBEDS_FINDERS` find
+embeds, the first that takes the URL; the default is one oEmbed finder of every provider Wagtail knows
+(`JuangoCMS.OEMBED_PROVIDERS`; `Dict("class" => "oembed", "providers" => [JuangoCMS.OEMBED_YOUTUBE], "options" =>
+Dict(...))` narrows it). A finder of your own subtypes `EmbedFinder` with `JuangoCMS.finder_accept(f, url)` and
+`JuangoCMS.find_embed(f, url; max_width, max_height)`, returning a Dict of the Embed's fields. In rich text an embed is
+shown in a `<div>` (`cms/embeds/embed_frontend.html`), a box keeping its ratio with `WAGTAILEMBEDS_RESPONSIVE_HTML =
+true`; an embed no finder gets shows nothing. Not yet (#548): `EmbedBlock`, the editor's embed chooser, the Embed.ly,
+Facebook and Instagram finders, `purge_embeds`.
 
 ## Routable pages
 

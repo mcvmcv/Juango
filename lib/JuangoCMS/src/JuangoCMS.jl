@@ -116,6 +116,9 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     AdminDocumentChooser,
     # redirects (redirects/*.jl, the "cmsredirects" app; its model is JuangoCMS.Redirect)
     RedirectMiddleware, add_redirect,
+    # embeds (embeds/*.jl, the "cmsembeds" app: Wagtail's wagtail.embeds)
+    Embed, get_embed, embed_to_frontend_html, EmbedFinder, OEmbedFinder, EmbedException, EmbedNotFoundException,
+    EmbedUnsupportedProviderException,
     # settings (settings/*.jl, the "cmssettings" app: Wagtail's wagtail.contrib.settings)
     BaseSiteSetting, BaseGenericSetting, register_setting, for_site, for_request, load_setting, get_page_url,
     GroupSitePermission, grant_site_permission!, SitePermissionPolicy, sites_user_has_permission_for,
@@ -227,6 +230,11 @@ include("redirects/signal_handlers.jl")
 include("redirects/imports.jl")
 include("redirects/admin.jl")
 include("redirects/app.jl")
+include("embeds/oembed_providers.jl")                 # embeds (embeds/*.jl, the "cmsembeds" app: Wagtail's wagtail.embeds)
+include("embeds/models.jl")
+include("embeds/finders.jl")
+include("embeds/embeds.jl")
+include("embeds/app.jl")
 include("admin/viewsets.jl")
 include("admin/viewset_features.jl")
 include("admin/page_viewsets.jl")                     # (PageListingViewSet and PageViewSet: page listings of a type)
@@ -459,6 +467,7 @@ function __init__()
     register_default_reference_extractors!()          # (reference_index.jl)
     register_hook!(register_core_log_actions, "register_log_actions")      # (audit_log.jl)
     init_redirects!()
+    init_embeds!()                                                        # (embeds/app.jl)
     init_settings!()
     init_forms!()
     init_search!()

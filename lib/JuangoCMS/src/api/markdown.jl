@@ -153,9 +153,26 @@ function md_embed_entity(st::MdState, t::HTag)
         return MdEntity(:image, data)
     elseif et == "media"
         "embed" in st.features || return nothing
-        return MdEntity(:embed, Dict{String,Any}("url" => attr(t, "url")))
+        return MdEntity(:embed, md_media_data(attr(t, "url")))
     end
     nothing
+end
+
+"""
+A media embed's entity data (Wagtail's MediaEmbedElementHandler): with the "cmsembeds" app, the embed's (its title is
+the Markdown's label), else only the URL.
+"""
+function md_media_data(url)
+    d = Dict{String,Any}("url" => url)
+    (url === nothing || !Juango.is_installed("cmsembeds")) && return d
+    try
+        e = get_embed(string(url))
+        merge!(d, Dict{String,Any}("embedType" => e.type, "url" => e.url, "providerName" => e.provider_name,
+                                   "authorName" => e.author_name, "thumbnail" => e.thumbnail_url, "title" => e.title))
+    catch err
+        err isa EmbedException || rethrow()
+    end
+    d
 end
 
 function md_walk!(st::MdState, n::HText, styles, entity)
@@ -285,7 +302,8 @@ function md_atomic(e::MdEntity, resolved::Bool)
         return "![" * alt * "](" * md_wagtail_ref("image", "id" => get(e.data, "id", nothing), "format" => get(e.data, "format", nothing)) * ")"
     end
     url = string(something(get(e.data, "url", nothing), ""))
-    label = md_escape_text(string(something(get(e.data, "title", nothing), url)))
+    title = get(e.data, "title", nothing)
+    label = md_escape_text(title === nothing || isempty(string(title)) ? url : string(title))       # (Wagtail's `title or url`)
     resolved && return "[" * label * "](" * md_link_destination(url) * ")"
     "![" * label * "](" * md_wagtail_ref("media", "url" => url) * ")"
 end
