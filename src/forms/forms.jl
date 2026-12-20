@@ -81,6 +81,7 @@ struct ModelChoiceSpec
     to_field_name::Union{Nothing,Symbol}
     empty_label::Union{Nothing,String}
     label_from_instance::Any         # nothing (string(obj)) or obj -> label
+    iterator::Any                    # makes the choices from the field: ModelChoiceIterator, or a subtype of AbstractModelChoiceIterator
 end
 "A ModelChoiceField's empty choice label: its own, or the blank choice label when it's \"\"."
 empty_choice_label(s::ModelChoiceSpec) = s.empty_label == "" || s.empty_label === nothing ? get_blank_choice_label() : s.empty_label
@@ -89,20 +90,81 @@ choice_key(s::ModelChoiceSpec, o) = s.to_field_name === nothing ? pk_string(o) :
 instance_label(s::ModelChoiceSpec, o) = s.label_from_instance === nothing ? string(o) : string(s.label_from_instance(o))
 
 """
-    ModelChoiceField(queryset; to_field_name = nothing, empty_label = "", label_from_instance = nothing, kw...)
+    ModelChoiceIteratorValue(value, instance)
+
+The value of a ModelChoiceField's option (Django's): it reads, compares and hashes as `value` (the object's key, or
+its `to_field_name` field), and keeps the object as `instance`, for a widget's `create_option` to use:
+
+    Juango.create_option(w::SlugCheckboxes, name, value, label, selected, index, subindex, attrs) =
+        (o = invoke(Juango.create_option, NTuple{8,Any}, w, name, value, label, selected, index, subindex, attrs);
+         o["attrs"]["data-slug"] = value.instance.slug; o)
+"""
+struct ModelChoiceIteratorValue
+    value::Any
+    instance::Any
+end
+Base.print(io::IO, v::ModelChoiceIteratorValue) = print(io, v.value)
+Base.show(io::IO, v::ModelChoiceIteratorValue) = print(io, "ModelChoiceIteratorValue(", repr(v.value), ")")
+display_string(v::ModelChoiceIteratorValue) = display_string(v.value)
+Base.:(==)(a::ModelChoiceIteratorValue, b::ModelChoiceIteratorValue) = a.value == b.value
+Base.:(==)(a::ModelChoiceIteratorValue, b) = a.value == b
+Base.:(==)(a, b::ModelChoiceIteratorValue) = a == b.value
+Base.:(==)(::ModelChoiceIteratorValue, ::Missing) = missing
+Base.:(==)(::Missing, ::ModelChoiceIteratorValue) = missing
+Base.hash(v::ModelChoiceIteratorValue, h::UInt) = hash(v.value, h)
+
+"""
+    ModelChoiceIterator(field)
+    abstract type AbstractModelChoiceIterator
+
+A ModelChoiceField's choices (Django's `field.choices`): `(value, label)` for each object of its queryset, read afresh
+each time it is iterated, after `("", empty_label)` when it has one; `length` counts them. Each value is a
+`ModelChoiceIteratorValue`. `ModelChoiceField(qs; iterator = MyIterator)` uses a subtype of
+`AbstractModelChoiceIterator` (with a `field`) instead, whose `Juango.iterator_choice(it, obj)` may give other
+`(value, label)` pairs (Django's `iterator` and `ModelChoiceIterator.choice`).
+"""
+abstract type AbstractModelChoiceIterator end
+struct ModelChoiceIterator <: AbstractModelChoiceIterator
+    field::Field
+end
+"An object's `(value, label)` among a ModelChoiceField's choices (Django's `ModelChoiceIterator.choice`)."
+function iterator_choice(it::AbstractModelChoiceIterator, @nospecialize(o))
+    sp = it.field.related
+    v = sp.to_field_name === nothing ? (pk = o.pk; pk isa Tuple ? pk_string(o) : pk) : getproperty(o, sp.to_field_name)
+    (ModelChoiceIteratorValue(v, o), instance_label(sp, o))
+end
+function model_choice_list(it::AbstractModelChoiceIterator)
+    sp = it.field.related
+    cs = Any[iterator_choice(it, o) for o in choice_queryset(sp)]
+    it.field.kind === :modelchoice && sp.empty_label !== nothing && pushfirst!(cs, ("", empty_choice_label(sp)))
+    cs
+end
+Base.iterate(it::AbstractModelChoiceIterator, st = (model_choice_list(it), 1)) = st[2] > length(st[1]) ? nothing : (st[1][st[2]], (st[1], st[2] + 1))
+Base.length(it::AbstractModelChoiceIterator) =
+    count(choice_queryset(it.field.related)) + (it.field.kind === :modelchoice && it.field.related.empty_label !== nothing ? 1 : 0)
+Base.isempty(it::AbstractModelChoiceIterator) = length(it) == 0
+Base.eltype(::Type{<:AbstractModelChoiceIterator}) = Any
+"A ModelChoiceField's choices, from its `iterator` (Django's `field.choices`)."
+model_choices(fld::Field) = fld.related.iterator(fld)
+
+"""
+    ModelChoiceField(queryset; to_field_name = nothing, empty_label = "", label_from_instance = nothing, iterator = ModelChoiceIterator, kw...)
 
 A select of model objects for any form (a `ModelForm` makes these for foreign keys itself). The
 cleaned value is the object; `to_field_name` submits another unique field instead of the primary
 key. The queryset is read when the form is rendered and validated. `empty_label` is the empty
-choice's label: "" for `get_blank_choice_label()`, `nothing` for no empty choice.
+choice's label: "" for `get_blank_choice_label()`, `nothing` for no empty choice. `ModelChoiceIterator(field)` gives
+the choices, each value a `ModelChoiceIteratorValue` with the object (see `ModelChoiceIterator` for `iterator`).
 """
-Base.@nospecializeinfer ModelChoiceField(@nospecialize(qs); to_field_name = nothing, empty_label = "", label_from_instance = nothing, kw...) =
+Base.@nospecializeinfer ModelChoiceField(@nospecialize(qs); to_field_name = nothing, empty_label = "", label_from_instance = nothing,
+                                         iterator = ModelChoiceIterator, kw...) =
     Field(:modelchoice; related = ModelChoiceSpec(qs, to_field_name === nothing ? nothing : Symbol(to_field_name),
-                                                  empty_label === nothing ? nothing : string(empty_label), label_from_instance), kw...)
+                                                  empty_label === nothing ? nothing : string(empty_label), label_from_instance, iterator), kw...)
 "A multiple select of model objects; the cleaned value is a vector of objects."
-Base.@nospecializeinfer ModelMultipleChoiceField(@nospecialize(qs); to_field_name = nothing, label_from_instance = nothing, kw...) =
+Base.@nospecializeinfer ModelMultipleChoiceField(@nospecialize(qs); to_field_name = nothing, label_from_instance = nothing,
+                                                 iterator = ModelChoiceIterator, kw...) =
     Field(:modelmultichoice; related = ModelChoiceSpec(qs, to_field_name === nothing ? nothing : Symbol(to_field_name), nothing,
-                                                       label_from_instance), kw...)
+                                                       label_from_instance, iterator), kw...)
 
 """
     TypedChoiceField(choices; coerce = identity, empty_value = "", include_blank = false, kw...)

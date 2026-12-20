@@ -173,6 +173,35 @@ end
     @test StepValueValidator(2) == StepValueValidator(2) && StepValueValidator(2) != StepValueValidator(3)   # (Django 5's step validator)
     @test URLValidator() == URLValidator() && URLValidator(; schemes = ["http"]) != URLValidator()
     @test length(unique([MaxValueValidator(44), MaxValueValidator(44), MaxValueValidator(45)])) == 2          # (hash agrees with ==)
-    # not translated: FileExtensionValidator (forms.jl, files), the DomainNameValidator class on its own,
+    # test_domain_name_equality (#520)
+    @test DomainNameValidator() == DomainNameValidator() && DomainNameValidator() != EmailValidator()
+    @test DomainNameValidator() != DomainNameValidator(; code = "custom_code") && DomainNameValidator() != DomainNameValidator(; accept_idna = false)
+    @test DomainNameValidator(; message = "custom error message") == DomainNameValidator(; message = "custom error message")
+    @test DomainNameValidator(; message = "custom error message") != DomainNameValidator(; message = "custom error message", code = "custom_code")
+    # not translated: FileExtensionValidator (forms.jl, files),
     # validators raising ValidationError with params (Juango's give the message; see field error_messages)
+end
+
+# TEST_DATA's validate_domain_name and DomainNameValidator(accept_idna=False) cases (#520)
+@testset "django validators: DomainNameValidator (#520)" begin
+    for d in ("000000.org", "python.org", "python.co.uk", "python.tk", "domain.with.idn.tld.उदाहरण.परीक्ष", "ıçğü.com", "xn--7ca6byfyc.com",
+              "hg.python.org", "python.xyz", "djangoproject.com", "DJANGOPROJECT.COM", "spam.eggs", "python-python.com", "python.name.uk",
+              "python.tips", "例子.测试", "dashinpunytld.xn---c")
+        @test dvl_ok(validate_domain_name, d)
+    end
+    for d in ("python..org", "python-.org", "example.com\n", "example.com\r\n", "too-long-name."^20 * "com", "stupid-name试", "255.0.0.0",
+              "fe80::1", "1:2:3:4:5:6:7:8", nothing, 42)
+        @test dvl_bad(validate_domain_name, d)
+    end
+    ascii = DomainNameValidator(; accept_idna = false)
+    @test dvl_ok(ascii, "non-idna-domain-name-passes.com")
+    for d in ("domain.with.idn.tld.उदाहरण.परीक्ष", "ıçğü.com", "example.com\n", "example.com\r\n", "not-domain-name",
+              "not-domain-name, but-has-domain-name-suffix.com", "not-domain-name.com, but has domain prefix")
+        @test dvl_bad(ascii, d)
+    end
+    @test validate_domain_name("python..org") == "Enter a valid domain name."
+    @test Juango.validation_error(DomainNameValidator(; code = "bad_domain"), "x")[1] == "bad_domain"
+    # in a field's validators, with its code
+    e = try Juango.clean(Juango.CharField(validators = [validate_domain_name]), "nope"); nothing catch x; x end
+    @test e.code == "invalid" && e.messages == ["Enter a valid domain name."]
 end

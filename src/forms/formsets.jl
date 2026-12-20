@@ -50,6 +50,9 @@ mutable struct FormSet
     saved_forms::Vector{Form}    # model formsets: the forms save!(fs; commit = false) saved, for save_m2m!(fs)
     edit_only::Bool              # model formsets: save! changes existing objects but makes no new ones
     set_parent::Any              # generic inline formsets: (obj, parent) -> attach the row to the parent (nothing: the fk)
+    deletion_widget::Any         # the DELETE field's widget (nothing: a checkbox), Django's deletion_widget / get_deletion_widget()
+    ordering_widget::Any         # the ORDER field's widget (nothing: a number input), Django's ordering_widget / get_ordering_widget()
+    get_form_kwargs::Any         # (fs, index) -> keyword arguments of form `index` (0-based; nothing: the empty form), Django's get_form_kwargs
 end
 
 "The default `max_num`; `absolute_max` defaults to twice it (Django's DEFAULT_MAX_NUM)."
@@ -83,7 +86,7 @@ function build_forms!(fs::FormSet)
         j = fs.model === nothing ? i : i - n0         # (a model formset's initial: its extra forms')
         init = 0 <= j < length(fs.initial) ? fs.initial[j+1] : Dict{Symbol,Any}()
         inst = instance_for(fs, i)
-        f = make_row(fs, fs.data, "$(fs.prefix)-$i", init, inst)
+        f = make_row(fs, fs.data, "$(fs.prefix)-$i", init, inst, i)
         if f isa Form
             f.use_required_attribute = false     # as Django: an extra form left empty mustn't block submitting
             # (an extra form beyond min_num may be left empty: valid, with nothing cleaned, as Django's)
@@ -94,9 +97,10 @@ function build_forms!(fs::FormSet)
     end
     built
 end
-"A form of the formset, with the formset's `auto_id` and `form_kwargs` (when it has any)."
-function make_row(fs::FormSet, data, prefix, init, inst)
-    kw = copy(fs.form_kwargs)
+"A form of the formset, with the formset's `auto_id` and `form_kwargs` (when it has any), or its `get_form_kwargs(fs, index)`."
+function make_row(fs::FormSet, data, prefix, init, inst, index = nothing)
+    kw = fs.get_form_kwargs === nothing ? copy(fs.form_kwargs) :
+         Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs_of(something(fs.get_form_kwargs(fs, index), Dict())))
     fs.auto_id === nothing || (kw[:auto_id] = fs.auto_id)
     isempty(kw) ? fs.make_form(data, prefix, init, inst) : fs.make_form(data, prefix, init, inst; kw...)
 end
@@ -145,22 +149,28 @@ function add_formset_fields!(fs::FormSet, f::Form, i)
         pushfirst!(f.fields, ff)            # (its hidden input before the row's id, as Django's)
     end
     if fs.can_order
-        o = IntegerField(blank = true, required = false, label = "Order")
+        ow = formset_widget(fs, fs.ordering_widget)
+        o = ow === nothing ? IntegerField(blank = true, required = false, label = "Order") :
+                             IntegerField(blank = true, required = false, label = "Order", widget = ow)
         o.name = :ORDER
         i < initial_form_count(fs) && (f.initial[:ORDER] = i + 1)
         push!(f.fields, o)
     end
     if fs.can_delete && (fs.can_delete_extra || i < initial_form_count(fs))
-        d = BooleanField(label = "Delete", required = false)
+        dw = formset_widget(fs, fs.deletion_widget)
+        d = dw === nothing ? BooleanField(label = "Delete", required = false) : BooleanField(label = "Delete", required = false, widget = dw)
         d.name = :DELETE
         push!(f.fields, d)
     end
     f
 end
 
+"A formset's deletion or ordering widget: a widget, a widget type (`HiddenInput`), or a function of the formset."
+formset_widget(fs::FormSet, w) = w === nothing ? nothing : w isa Type ? w() : w isa Function ? (applicable(w, fs) ? w(fs) : w()) : deepcopy(w)
+
 "An extra form with `__prefix__` in place of the index, for adding forms with JavaScript."
 function empty_form(fs::FormSet)
-    f = make_row(fs, nothing, "$(fs.prefix)-__prefix__", Dict{Symbol,Any}(), nothing)
+    f = make_row(fs, nothing, "$(fs.prefix)-__prefix__", Dict{Symbol,Any}(), nothing, nothing)
     f isa Form && (f.use_required_attribute = false; f.empty_permitted = true)
     add_formset_fields!(fs, f, typemax(Int))
     f
@@ -319,7 +329,8 @@ end
 function new_formset(make_form; prefix, data, initial, instances, extra, min_num, max_num, validate_min, validate_max,
                      can_delete, can_order, clean, model = nothing, fk = nothing, parent = nothing, name = "FormSet",
                      auto_id = nothing, form_kwargs = nothing, error_messages = nothing, absolute_max = nothing,
-                     can_delete_extra = true, edit_only::Bool = false, set_parent = nothing)
+                     can_delete_extra = true, edit_only::Bool = false, set_parent = nothing, deletion_widget = nothing,
+                     ordering_widget = nothing, get_form_kwargs = nothing)
     max_num = max_num === nothing ? DEFAULT_MAX_NUM : max_num
     absolute_max = absolute_max === nothing ? max_num + DEFAULT_MAX_NUM : absolute_max
     FormSet(make_form, string(prefix), data, Dict{Symbol,Any}[Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs_of(d)) for d in initial],
@@ -327,7 +338,7 @@ function new_formset(make_form; prefix, data, initial, instances, extra, min_num
             Form[], String[], false, model, fk, parent, Any[], Any[], Any[], string(name), auto_id,
             Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs_of(something(form_kwargs, Dict()))),
             Dict{String,String}(string(k) => string(v) for (k, v) in pairs_of(something(error_messages, Dict()))),
-            absolute_max, can_delete_extra, Form[], edit_only, set_parent)
+            absolute_max, can_delete_extra, Form[], edit_only, set_parent, deletion_widget, ordering_widget, get_form_kwargs)
 end
 "The forms for existing objects or initial data (Django's `initial_forms`)."
 initial_forms(fs::FormSet) = (fs_ = build_forms!(fs); fs_[1:min(initial_form_count(fs), length(fs_))])
@@ -350,6 +361,10 @@ check_absolute_max(max_num, absolute_max) =
                     max_num=1000, absolute_max=max_num+1000, validate_min=false, validate_max=false, clean=nothing)
 
 Returns `(data=nothing; initial=[], prefix="form", auto_id, form_kwargs, error_messages) -> FormSet`.
+`deletion_widget` and `ordering_widget` replace the DELETE checkbox and the ORDER number input (a widget, a widget
+type such as `HiddenInput`, or `fs -> widget`: Django's `deletion_widget` and `get_deletion_widget()`), and
+`get_form_kwargs = (fs, index) -> Dict(...)` gives each form its own keyword arguments in place of `form_kwargs`
+(`index` from 0, `nothing` for the empty form: Django's `get_form_kwargs(index)`).
 `FormConstructor` is a `@form` constructor (anything callable as `F(data; prefix, initial)`, and with
 `auto_id` and `form_kwargs` as keyword arguments when they're given). `clean(fs)` may call
 `add_error!(fs, msg)` or throw a `ValidationError`. A bound formset makes at most `absolute_max`
@@ -357,7 +372,8 @@ forms.
 """
 function formset_factory(F; extra = 1, can_delete = false, can_order = false, min_num = 0, max_num = nothing,
                          validate_min = false, validate_max = false, clean = nothing, absolute_max = nothing,
-                         can_delete_extra = true, name = formset_name(F))
+                         can_delete_extra = true, name = formset_name(F), deletion_widget = nothing, ordering_widget = nothing,
+                         get_form_kwargs = nothing)
     check_absolute_max(max_num, absolute_max)
     (data = nothing; initial = [], prefix = "form", auto_id = nothing, form_kwargs = nothing, error_messages = nothing) -> new_formset(
         (d, p, init, _; kw...) -> F(d; prefix = p, initial = init, kw...); prefix = prefix, data = data,
@@ -365,7 +381,7 @@ function formset_factory(F; extra = 1, can_delete = false, can_order = false, mi
         instances = [], extra = extra, min_num = min_num, max_num = max_num, validate_min = validate_min,
         validate_max = validate_max, can_delete = can_delete, can_order = can_order, clean = clean, name = name,
         auto_id = auto_id, form_kwargs = form_kwargs, error_messages = error_messages, absolute_max = absolute_max,
-        can_delete_extra = can_delete_extra)
+        can_delete_extra = can_delete_extra, deletion_widget, ordering_widget, get_form_kwargs)
 end
 
 """
@@ -390,13 +406,15 @@ function modelformset_factory(T::Type; fields = nothing, exclude = Symbol[], ext
                               labels = Dict{Symbol,String}(), form = nothing, help_texts = Dict{Symbol,String}(),
                               field_classes = Dict{Symbol,Any}(), extra_fields = Pair{Symbol,Any}[],
                               formfield_callback = nothing, error_messages = Dict{Symbol,Any}(), edit_only::Bool = false,
-                              absolute_max = nothing, can_delete_extra::Bool = true)
+                              absolute_max = nothing, can_delete_extra::Bool = true, deletion_widget = nothing,
+                              ordering_widget = nothing, get_form_kwargs = nothing)
     make = row_form(T, form; fields, exclude, widgets, labels, help_texts, field_classes, extra_fields, formfield_callback, error_messages)
     (data = nothing; queryset = objects(T), prefix = "form", initial = []) -> new_formset(
         make;
         prefix = prefix, data = data, initial = collect(initial), instances = collect(queryset), extra = extra,
         min_num = min_num, max_num = max_num, validate_min = validate_min, validate_max = validate_max,
-        can_delete = can_delete, can_order = can_order, clean = clean, model = T, edit_only, absolute_max, can_delete_extra)
+        can_delete = can_delete, can_order = can_order, clean = clean, model = T, edit_only, absolute_max, can_delete_extra,
+        deletion_widget, ordering_widget, get_form_kwargs)
 end
 
 "How a model formset makes its rows: the `form` function, else a ModelForm with these options."
@@ -421,7 +439,8 @@ function inlineformset_factory(P::Type, T::Type; fk = nothing, fields = nothing,
                                widgets = Dict{Symbol,Symbol}(), labels = Dict{Symbol,String}(), form = nothing,
                                help_texts = Dict{Symbol,String}(), field_classes = Dict{Symbol,Any}(),
                                extra_fields = Pair{Symbol,Any}[], formfield_callback = nothing, error_messages = Dict{Symbol,Any}(),
-                               edit_only::Bool = false, absolute_max = nothing, can_delete_extra::Bool = true)
+                               edit_only::Bool = false, absolute_max = nothing, can_delete_extra::Bool = true,
+                               deletion_widget = nothing, ordering_widget = nothing, get_form_kwargs = nothing)
     if fk !== nothing         # (Django's messages)
         g = findfield(modelmeta(T), Symbol(fk))
         g === nothing && throw(ArgumentError("'$(model_label(T))' has no field named '$fk'."))
@@ -460,7 +479,7 @@ function inlineformset_factory(P::Type, T::Type; fk = nothing, fields = nothing,
                     prefix = prefix, data = data, initial = collect(initial), instances = collect(qs), extra = extra, min_num = min_num,
                     max_num = max_num, validate_min = validate_min, validate_max = validate_max, can_delete = can_delete,
                     can_order = can_order, clean = clean, model = T, fk = fkf, parent = instance, edit_only, absolute_max,
-                    can_delete_extra)
+                    can_delete_extra, deletion_widget, ordering_widget, get_form_kwargs)
     end
 end
 

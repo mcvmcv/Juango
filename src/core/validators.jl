@@ -85,6 +85,29 @@ function validation_error(v::EmailValidator, x)
 end
 
 """
+    DomainNameValidator(; accept_idna = true, message = "Enter a valid domain name.", code = "invalid")
+    validate_domain_name
+
+A domain name with a top-level domain (`python.org`, `例子.测试`, `xn--7ca6byfyc.com`), at most 255 characters, as
+Django's. `accept_idna = false` takes ASCII names only (letters, digits and hyphens).
+"""
+struct DomainNameValidator <: Validator
+    accept_idna::Bool
+    message::Any
+    code::String
+end
+DomainNameValidator(; accept_idna::Bool = true, message = nothing, code = "invalid") = DomainNameValidator(accept_idna, message, string(code))
+const ASCII_DOMAIN_RE = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.(?!-)[a-z0-9-]{1,63}(?<!-))*\\.(?!-)(?:[a-z0-9-]{2,63})(?<!-)\\.?\\z", "i")
+const IDNA_DOMAIN_RE = Regex("^" * DOMAIN_HOSTNAME_RE * DOMAIN_DOMAIN_RE * DOMAIN_TLD_RE * "\\.?\\z", "i")
+function validation_error(v::DomainNameValidator, x)
+    bad = (v.code, msg_or(v, gettext("Enter a valid domain name.")))
+    x isa AbstractString && length(x) <= 255 || return bad
+    v.accept_idna || isascii(x) || return bad
+    occursin(v.accept_idna ? IDNA_DOMAIN_RE : ASCII_DOMAIN_RE, x) ? nothing : bad
+end
+const validate_domain_name = DomainNameValidator()
+
+"""
     URLValidator(; schemes = ["http", "https", "ftp", "ftps"], message, code = "invalid")
 
 A URL with one of `schemes`, a host (a domain, `localhost` or an IP address), and an optional

@@ -1597,6 +1597,10 @@ li_choice(i; c = "", v = "") = "<li>Choice: <input type=\"text\" name=\"choices-
     @test all(f -> f.label_suffix == "!", formset_factory(DfsChoice; extra = 2)(; form_kwargs = Dict(:label_suffix => "!")))
     @test Juango.empty_form(formset_factory(DfsChoice)(; form_kwargs = Dict(:label_suffix => "!"))).label_suffix == "!"
     @test Juango.empty_form(formset_factory(DfsArticle)(; form_kwargs = Dict(:empty_permitted => false, :use_required_attribute => false))).empty_permitted
+    # test_form_kwargs_formset_dynamic (#520): get_form_kwargs(fs, index) in place of form_kwargs; nothing for the empty form
+    DynFS = formset_factory(DfsChoice; extra = 2, get_form_kwargs = (fs, i) -> Dict(:label_suffix => i === nothing ? "?" : string(i)))
+    fs = DynFS(; form_kwargs = Dict(:label_suffix => "ignored"))
+    @test [f.label_suffix for f in fs.forms] == ["0", "1"] && Juango.empty_form(fs).label_suffix == "?"
 
     fs = dfs_choices([("Calexico", "")])
     @test !is_valid(fs) && Juango.errors(fs) == [Dict(:votes => ["This field is required."])]
@@ -1685,6 +1689,23 @@ end
     fs = formset_factory(DfsDrink; can_delete = true)(Dict("form-0-name" => "", "form-0-DELETE" => "on", "form-TOTAL_FORMS" => 1,
                                                            "form-INITIAL_FORMS" => 1, "form-MIN_NUM_FORMS" => 0, "form-MAX_NUM_FORMS" => 1))
     @test is_valid(fs) && Juango.errors(fs) == [] && length(Juango.deleted_forms(fs)) == 1
+    # test_formset_with_deletion_custom_widget, test_formsets_with_ordering_custom_widget (#520): a widget type, or a function
+    # of the formset (Django's deletion_widget / get_deletion_widget())
+    art(i) = "<li>Title: <input type=\"text\" name=\"form-$i-title\"></li><li>Pub date: <input type=\"date\" name=\"form-$i-pub_date\">"     # (a date input in Juango)
+    for (opts, extra_html) in (((; can_delete = true, deletion_widget = HiddenInput), "<input type=\"hidden\" name=\"form-0-DELETE\">"),
+                               ((; can_delete = true, deletion_widget = fs -> HiddenInput(attrs = Dict("class" => "deletion"))),
+                                "<input class=\"deletion\" type=\"hidden\" name=\"form-0-DELETE\">"),
+                               ((; can_order = true, ordering_widget = HiddenInput), "<input type=\"hidden\" name=\"form-0-ORDER\">"),
+                               ((; can_order = true, ordering_widget = fs -> HiddenInput(attrs = Dict("class" => "ordering"))),
+                                "<input class=\"ordering\" type=\"hidden\" name=\"form-0-ORDER\">"))
+        fs = formset_factory(DfsArticle; opts...)(; auto_id = false)
+        got = join([as_ul(f).s for f in fs.forms], "\n")
+        @test html_eq(got, art(0) * extra_html * "</li>") || (println(got); false)
+    end
+    # a hidden DELETE still deletes
+    HFS = formset_factory(DfsArticle; can_delete = true, deletion_widget = HiddenInput)
+    fs = HFS(Dict("form-TOTAL_FORMS" => "1", "form-INITIAL_FORMS" => "1", "form-0-title" => "x", "form-0-pub_date" => "", "form-0-DELETE" => "on"))
+    @test is_valid(fs) && length(Juango.deleted_forms(fs)) == 1
 
     # ordering: ORDER fields, blank last, then by position
     FOrd = formset_factory(DfsChoice; can_order = true)
@@ -2692,6 +2713,85 @@ end
 redirect_stdout(devnull) do
     ms = [MfImprovedArticle, MfBetterWriter, MfWriterProfile, MfPublication, MfAuthor, MfAuthor1]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+end
+
+# Django's model_forms/test_modelchoicefield.py: the choices as a ModelChoiceIterator of ModelChoiceIteratorValues (#520)
+struct MfSlugCheckboxes <: Juango.AbstractWidget
+    base::CheckboxSelectMultiple
+end
+Juango.create_option(w::MfSlugCheckboxes, name, value, label, selected, index, subindex, attrs) =
+    (o = invoke(Juango.create_option, NTuple{8,Any}, w, name, value, label, selected, index, subindex, attrs);
+     o["attrs"]["data-slug"] = value.instance.slug; o)
+struct MfCustomChoiceValue
+    value::Any
+    obj::Any
+end
+Base.print(io::IO, v::MfCustomChoiceValue) = print(io, v.value)
+Juango.display_string(v::MfCustomChoiceValue) = string(v.value)
+struct MfCustomIterator <: AbstractModelChoiceIterator
+    field::Juango.Field
+end
+Juango.iterator_choice(it::MfCustomIterator, o) =
+    (c = invoke(Juango.iterator_choice, Tuple{AbstractModelChoiceIterator,Any}, it, o); (MfCustomChoiceValue(c[1].value, o), c[2]))
+struct MfCustomObjCheckboxes <: Juango.AbstractWidget
+    base::CheckboxSelectMultiple
+end
+Juango.create_option(w::MfCustomObjCheckboxes, name, value, label, selected, index, subindex, attrs) =
+    (o = invoke(Juango.create_option, NTuple{8,Any}, w, name, value, label, selected, index, subindex, attrs);
+     o["attrs"]["data-slug"] = value.obj.slug; o)
+
+@testset "django model_forms: ModelChoiceFieldTests (choices, ModelChoiceIterator, #520)" begin
+  port_block() do
+    c1 = create(MfCategory; name = "Entertainment", slug = "entertainment", url = "entertainment")
+    c2 = create(MfCategory; name = "A test", slug = "test", url = "test")
+    c3 = create(MfCategory; name = "Third", slug = "third-test", url = "third")
+    blank = ("", Juango.get_blank_choice_label())
+    # test_basics, test_overridable_choice_iterator
+    f = ModelChoiceField(objects(MfCategory))
+    @test ModelChoiceIterator(f) isa AbstractModelChoiceIterator && Juango.model_choices(f) isa ModelChoiceIterator
+    @test collect(ModelChoiceIterator(f)) == [blank, (c1.pk, "Entertainment"), (c2.pk, "A test"), (c3.pk, "Third")]
+    @test ModelChoiceField(objects(MfCategory); iterator = MfCustomIterator).related.iterator === MfCustomIterator
+    @test Juango.model_choices(ModelChoiceField(objects(MfCategory); iterator = MfCustomIterator)) isa MfCustomIterator
+    # test_choices: len() and repeated iteration; label_from_instance
+    f = ModelChoiceField(filter(objects(MfCategory); pk = c1.id); required = false)
+    @test length(ModelChoiceIterator(f)) == 2
+    it = ModelChoiceIterator(ModelChoiceField(order_by(exclude(objects(MfCategory); name = "Third"), "pk")))
+    @test collect(it)[3] == (c2.pk, "A test") && collect(it) == [blank, (c1.pk, "Entertainment"), (c2.pk, "A test")]
+    f = ModelChoiceField(order_by(objects(MfCategory), "pk"); label_from_instance = o -> "category " * string(o))
+    @test collect(ModelChoiceIterator(f)) == [blank, (c1.pk, "category Entertainment"), (c2.pk, "category A test"), (c3.pk, "category Third")]
+    # test_choices_freshness
+    f = ModelChoiceField(order_by(objects(MfCategory), "pk"))
+    @test length(ModelChoiceIterator(f)) == 4
+    c4 = create(MfCategory; name = "Fourth", slug = "4th", url = "4th")
+    @test length(ModelChoiceIterator(f)) == 5 && collect(ModelChoiceIterator(f))[end] == (c4.pk, "Fourth")
+    delete!(c4)
+    # test_choices_bool, test_choices_bool_empty_label
+    f = ModelChoiceField(objects(MfCategory); empty_label = nothing)
+    @test !isempty(ModelChoiceIterator(f)) && collect(ModelChoiceIterator(f))[1] == (c1.pk, "Entertainment")
+    @test isempty(ModelChoiceIterator(ModelChoiceField(filter(objects(MfCategory); name = "none"); empty_label = nothing)))
+    @test !isempty(ModelChoiceIterator(ModelChoiceField(filter(objects(MfCategory); name = "none"); empty_label = "--------")))
+    # test_choice_value_hash, and the value's object
+    v1, v2 = ModelChoiceIteratorValue(c1.pk, c1), ModelChoiceIteratorValue(c2.pk, c2)
+    @test hash(v1) == hash(ModelChoiceIteratorValue(c1.pk, nothing)) && hash(v1) != hash(v2)
+    @test v1 == ModelChoiceIteratorValue(c1.pk, nothing) && v1 != v2 && v1 == c1.pk && string(v1) == string(c1.pk)
+    @test collect(ModelChoiceIterator(f))[1][1].instance.slug == "entertainment"
+    @test collect(ModelChoiceIterator(ModelChoiceField(objects(MfCategory); to_field_name = :slug)))[2][1] == "entertainment"
+    # test_choice_iterator_passes_model_to_widget, test_custom_choice_iterator_passes_model_to_widget
+    for fld in (ModelMultipleChoiceField(order_by(objects(MfCategory), "pk"); widget = MfSlugCheckboxes(CheckboxSelectMultiple())),
+                ModelMultipleChoiceField(order_by(objects(MfCategory), "pk"); iterator = MfCustomIterator,
+                                         widget = MfCustomObjCheckboxes(CheckboxSelectMultiple())))
+        h = Juango.self_widget_html(Form([:name => fld]; auto_id = false)[:name])
+        for (c, slug) in ((c1, "entertainment"), (c2, "test"), (c3, "third-test"))
+            @test occursin(Regex("<input type=\"checkbox\" name=\"name\" value=\"$(c.pk)\"[^>]*data-slug=\"$slug\""), h)
+        end
+        @test occursin(r">\s*Entertainment</label>", h)
+    end
+    # a select still renders and selects by the key
+    g = Form([:cat => ModelChoiceField(objects(MfCategory); widget = Select())]; initial = Dict(:cat => c2))
+    @test occursin("<option value=\"$(c2.pk)\" selected>A test</option>", Juango.self_widget_html(g[:cat]))
+    g = Form([:cat => ModelChoiceField(objects(MfCategory); widget = Select())]; data = Dict("cat" => string(c3.pk)))
+    @test occursin("<option value=\"$(c3.pk)\" selected>Third</option>", Juango.self_widget_html(g[:cat])) && is_valid(g) && g.cleaned_data[:cat].pk == c3.pk
+  end
 end
 
 @testset "django model_forms: ModelOneToOneFieldTests, ModelToDictTests" begin

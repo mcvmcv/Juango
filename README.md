@@ -1551,7 +1551,7 @@ ModelForm(Post; field_classes = Dict(:slug => SlugField(max_length = 30)),      
 {{ form.as_div }}  {{ form.as_table }}  {{ form.as_p }}
 ```
 
-- **Model choices.** `ModelChoiceField` and `ModelMultipleChoiceField` work in any form. Their querysets are read when the form is rendered and validated, so they're always current.
+- **Model choices.** `ModelChoiceField` and `ModelMultipleChoiceField` work in any form. Their querysets are read when the form is rendered and validated, so they're always current. `ModelChoiceIterator(field)` gives the `(value, label)` choices, as Django's `field.choices`; each value is a `ModelChoiceIteratorValue` that reads as the key and keeps the object as `.instance`, so a widget's `create_option` can add attributes from it. `iterator = MyIterator` (a subtype of `AbstractModelChoiceIterator` with a `field`, and its own `Juango.iterator_choice(it, obj)`) changes them.
 - **Field groups.** `as_field_group` uses the field's `template_name`, else `juango/forms/field.html`.
 - **Other field types.** Decimal, time, duration, IP address and file path fields work in forms too.
 
@@ -1630,7 +1630,8 @@ Forms also have:
 Model and form fields take `validators = [...]`: Django's set (`RegexValidator`, `EmailValidator`,
 `URLValidator`, `MinValueValidator`, `MaxValueValidator`, `MinLengthValidator`,
 `MaxLengthValidator`, `StepValueValidator`, `DecimalValidator`, `ProhibitNullCharactersValidator`,
-`validate_slug`, `validate_ipv46_address`, `int_list_validator`, ...) or any function returning
+`DomainNameValidator(; accept_idna = true)`/`validate_domain_name`, `validate_slug`, `validate_ipv46_address`,
+`int_list_validator`, ...) or any function returning
 `nothing` when the value is fine and a message otherwise (or throwing `ValidationError(msg; code)`).
 Form fields also take `min_value`, `max_value`, `step_size` and `min_length`, which add those
 validators. They check what Django's check: `EmailValidator` takes quoted local parts and bracketed
@@ -1672,6 +1673,11 @@ is_valid(fs) && save!(fs)                   # fs.new_objects, fs.changed_objects
 CommentFormSet = inlineformset_factory(Post, Comment; fields = [:name, :body], extra = 3)
 fs = CommentFormSet(req.POST; instance = post)   # the foreign key to the post is set on save
 ```
+
+The factories also take `deletion_widget` and `ordering_widget` (a widget, a widget type such as `HiddenInput`, or
+`fs -> widget`: Django's `deletion_widget` and `get_deletion_widget()`) for the DELETE and ORDER fields, and
+`get_form_kwargs = (fs, index) -> Dict(...)`, each form's own keyword arguments in place of `form_kwargs` (`index`
+from 0, `nothing` for the empty form).
 
 ```
 <form method="post">{% csrf_token %}

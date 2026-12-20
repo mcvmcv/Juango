@@ -658,10 +658,8 @@ function field_widget_choices(fld::Field)
     elseif k === :m2m
         return Any[o.id => string(o) for o in choices_queryset(fld)]
     elseif k in (:modelchoice, :modelmultichoice)
-        sp = fld.related
-        cs = Any[choice_key(sp, o) => instance_label(sp, o) for o in choice_queryset(sp)]
-        k === :modelchoice && sp.empty_label !== nothing && pushfirst!(cs, "" => empty_choice_label(sp))
-        return cs
+        # (each value a ModelChoiceIteratorValue with its object, for the widget's create_option, as Django's)
+        return Any[c[1] => c[2] for c in model_choices(fld)]
     end
     groups = choice_groups(fld)
     groups === nothing && return nothing
