@@ -1750,26 +1750,40 @@ function av1_block_warp!(d::AV1Decoder, wp::AbstractVector{Int}, plane::Int, slo
     T = d.interm
     r0 = d.InterRound0
     r1 = d.InterRound1
+    # (the samples read, ix4 - 7 to ix4 + 7, need no clamping when they're all inside the reference; in 32 bits; the
+    # horizontal filter's output kept transposed, T[i1 + 8, i2 + 5], for the vertical's taps)
+    inside = ix4 >= 7 && ix4 + 7 <= lastX
+    rh = Int32(r0 == 0 ? 0 : 1 << (r0 - 1))
     @inbounds for i1 in -7:7
         yy = clamp(iy4 + i1, 0, lastY) + 1
         for i2 in -4:3
             sx = sx4 + alpha * i2 + beta * i1
-            offs = av1_round2(sx, 10) + 64
-            sacc = 0
-            for i3 in 0:7
-                sacc += Int(WF[i3+1, offs+1]) * Int(ref[clamp(ix4 + i2 - 3 + i3, 0, lastX)+1, yy])
+            offs = ((sx + 512) >> 10) + 65
+            if inside
+                b = ix4 + i2 - 2
+                sacc = Int32(0)
+                @simd for k in 0:7
+                    sacc += Int32(WF[k+1, offs]) * Int32(ref[b+k, yy])
+                end
+            else
+                sacc = Int32(0)
+                for i3 in 0:7
+                    sacc += Int32(WF[i3+1, offs]) * Int32(ref[clamp(ix4 + i2 - 3 + i3, 0, lastX)+1, yy])
+                end
             end
-            T[i2+5, i1+8] = av1_round2(sacc, r0)
+            T[i1+8, i2+5] = (sacc + rh) >> r0
         end
     end
+    rv = Int32(1 << (r1 - 1))
     @inbounds for i1 in -4:(min(4, h - i8 * 8 - 4) - 1), i2 in -4:(min(4, w - j8 * 8 - 4) - 1)
         sy = sy4 + gamma * i2 + delta * i1
-        offs = av1_round2(sy, 10) + 64
-        sacc = 0
-        for i3 in 0:7
-            sacc += Int(WF[i3+1, offs+1]) * Int(T[i2+5, i1+i3+5])
+        offs = ((sy + 512) >> 10) + 65
+        k = i1 + 4
+        sacc = Int32(0)
+        @simd for t in 1:8
+            sacc += Int32(WF[t, offs]) * T[k+t, i2+5]
         end
-        pred[j8*8+i2+5, i8*8+i1+5] = av1_round2(sacc, r1)
+        pred[j8*8+i2+5, i8*8+i1+5] = (sacc + rv) >> r1
     end
     nothing
 end

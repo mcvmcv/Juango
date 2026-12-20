@@ -554,7 +554,7 @@ Base.@kwdef mutable struct AV1Decoder
     PlaneTxType::Int = 0
     Quant::Vector{Int32} = zeros(Int32, 1024)
     Levels::Vector{UInt8} = zeros(UInt8, 36 * 36)   # a transform block's levels (at most 15) with 4 columns and rows of zeros after
-    Dequant::Matrix{Int32} = zeros(Int32, 64, 64)       # [j+1, i+1]
+    Dequant::Matrix{Int32} = zeros(Int32, 64, 64)       # [i+1, j+1] (a row's coefficients down a column)
     Residual::Matrix{Int32} = zeros(Int32, 64, 64)      # [j+1, i+1]
     T::Vector{Int} = zeros(Int, 64)
     copyT::Vector{Int} = zeros(Int, 64)

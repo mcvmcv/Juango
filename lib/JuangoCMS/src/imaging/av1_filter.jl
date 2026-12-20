@@ -299,6 +299,44 @@ end
     diff < 0 ? -v : v
 end
 
+@inline function av1_cdef_constrain32(diff::Int32, threshold::Int32, dampingAdj::Int32)
+    ad = abs(diff)
+    v = clamp(threshold - (ad >> dampingAdj), Int32(0), ad)
+    ifelse(threshold == Int32(0), Int32(0), ifelse(diff < Int32(0), -v, v))
+end
+
+"""
+One row (y, 0-based) of av1_cdef_filter!'s blocks away from the frame's edges, N samples from x0: the taps at the
+offsets given, the strengths, damping adjustments and taps in `T` (priStr, priAdj, secStr, secAdj, pt0, pt1, st0,
+st1), in 32 bits.
+"""
+function av1_cdef_fast_row!(src::Matrix{UInt16}, dst::Matrix{UInt16}, x0::Int, y::Int, N::Int, T::NTuple{8,Int32},
+                            px0::Int, py0::Int, px1::Int, py1::Int, ax0::Int, ay0::Int, bx0::Int, by0::Int, ax1::Int,
+                            ay1::Int, bx1::Int, by1::Int)
+    priStr, priAdj, secStr, secAdj, pt0, pt1, st0, st1 = T
+    yc = y + 1
+    @inbounds @simd ivdep for j in 1:N
+        xc = x0 + j
+        x = Int32(src[xc, yc])
+        p1 = Int32(src[xc+px0, yc+py0]); p2 = Int32(src[xc-px0, yc-py0])
+        p3 = Int32(src[xc+px1, yc+py1]); p4 = Int32(src[xc-px1, yc-py1])
+        s1 = Int32(src[xc+ax0, yc+ay0]); s2 = Int32(src[xc-ax0, yc-ay0])
+        s3 = Int32(src[xc+bx0, yc+by0]); s4 = Int32(src[xc-bx0, yc-by0])
+        s5 = Int32(src[xc+ax1, yc+ay1]); s6 = Int32(src[xc-ax1, yc-ay1])
+        s7 = Int32(src[xc+bx1, yc+by1]); s8 = Int32(src[xc-bx1, yc-by1])
+        sum = pt0 * (av1_cdef_constrain32(p1 - x, priStr, priAdj) + av1_cdef_constrain32(p2 - x, priStr, priAdj)) +
+              pt1 * (av1_cdef_constrain32(p3 - x, priStr, priAdj) + av1_cdef_constrain32(p4 - x, priStr, priAdj)) +
+              st0 * (av1_cdef_constrain32(s1 - x, secStr, secAdj) + av1_cdef_constrain32(s2 - x, secStr, secAdj) +
+                     av1_cdef_constrain32(s3 - x, secStr, secAdj) + av1_cdef_constrain32(s4 - x, secStr, secAdj)) +
+              st1 * (av1_cdef_constrain32(s5 - x, secStr, secAdj) + av1_cdef_constrain32(s6 - x, secStr, secAdj) +
+                     av1_cdef_constrain32(s7 - x, secStr, secAdj) + av1_cdef_constrain32(s8 - x, secStr, secAdj))
+        mx = max(x, p1, p2, p3, p4, s1, s2, s3, s4, s5, s6, s7, s8)
+        mn = min(x, p1, p2, p3, p4, s1, s2, s3, s4, s5, s6, s7, s8)
+        dst[xc, yc] = clamp(x + ((Int32(8) + sum - ifelse(sum < Int32(0), Int32(1), Int32(0))) >> 4), mn, mx) % UInt16
+    end
+    nothing
+end
+
 "The CDEF filter process (7.15.3) of one plane of the 8x8 block at (r, c), reading src and writing dst."
 function av1_cdef_filter!(d::AV1Decoder, src::Matrix{UInt16}, dst::Matrix{UInt16}, plane::Int, r::Int, c::Int,
                           priStr::Int, secStr::Int, damping::Int, dir::Int, coeffShift::Int)
@@ -327,25 +365,10 @@ function av1_cdef_filter!(d::AV1Decoder, src::Matrix{UInt16}, dst::Matrix{UInt16
             ay0 = Int(D[1, 1, dir2+1]); ax0 = Int(D[2, 1, dir2+1]); ay1 = Int(D[1, 2, dir2+1]); ax1 = Int(D[2, 2, dir2+1])
             by0 = Int(D[1, 1, dir6+1]); bx0 = Int(D[2, 1, dir6+1]); by1 = Int(D[1, 2, dir6+1]); bx1 = Int(D[2, 2, dir6+1])
         end
-        @inbounds for i in 0:(h - 1), j in 0:(w - 1)
-            yc = y0 + i + 1
-            xc = x0 + j + 1
-            x = Int(src[xc, yc])
-            p1 = Int(src[xc+px0, yc+py0]); p2 = Int(src[xc-px0, yc-py0])
-            p3 = Int(src[xc+px1, yc+py1]); p4 = Int(src[xc-px1, yc-py1])
-            s1 = Int(src[xc+ax0, yc+ay0]); s2 = Int(src[xc-ax0, yc-ay0])
-            s3 = Int(src[xc+bx0, yc+by0]); s4 = Int(src[xc-bx0, yc-by0])
-            s5 = Int(src[xc+ax1, yc+ay1]); s6 = Int(src[xc-ax1, yc-ay1])
-            s7 = Int(src[xc+bx1, yc+by1]); s8 = Int(src[xc-bx1, yc-by1])
-            sum = pt0 * (av1_cdef_constrain(p1 - x, priStr, priAdj) + av1_cdef_constrain(p2 - x, priStr, priAdj)) +
-                  pt1 * (av1_cdef_constrain(p3 - x, priStr, priAdj) + av1_cdef_constrain(p4 - x, priStr, priAdj)) +
-                  st0 * (av1_cdef_constrain(s1 - x, secStr, secAdj) + av1_cdef_constrain(s2 - x, secStr, secAdj) +
-                         av1_cdef_constrain(s3 - x, secStr, secAdj) + av1_cdef_constrain(s4 - x, secStr, secAdj)) +
-                  st1 * (av1_cdef_constrain(s5 - x, secStr, secAdj) + av1_cdef_constrain(s6 - x, secStr, secAdj) +
-                         av1_cdef_constrain(s7 - x, secStr, secAdj) + av1_cdef_constrain(s8 - x, secStr, secAdj))
-            mx = max(x, p1, p2, p3, p4, s1, s2, s3, s4, s5, s6, s7, s8)
-            mn = min(x, p1, p2, p3, p4, s1, s2, s3, s4, s5, s6, s7, s8)
-            dst[xc, yc] = clamp(x + ((8 + sum - (sum < 0)) >> 4), mn, mx)
+        # (in 32 bits, a row at a time: vectorized)
+        T = (Int32(priStr), Int32(priAdj), Int32(secStr), Int32(secAdj), Int32(pt0), Int32(pt1), Int32(st0), Int32(st1))
+        for i in 0:(h - 1)
+            av1_cdef_fast_row!(src, dst, x0, y0 + i, w, T, px0, py0, px1, py1, ax0, ay0, bx0, by0, ax1, ay1, bx1, by1)
         end
         return nothing
     end
@@ -466,8 +489,14 @@ function av1_lr_plane!(d::AV1Decoder, plane::Int, UC::Matrix{UInt16}, UD::Matrix
                 S = UD
             end
             row = by - ys + PAD + 1
-            for bx in -PAD:(PlaneEndX + PAD)
-                buf[bx+PAD+1, row] = S[clamp(bx, 0, PlaneEndX)+1, yy+1]
+            for bx in -PAD:-1
+                buf[bx+PAD+1, row] = S[1, yy+1]
+            end
+            @simd for bx in 0:PlaneEndX
+                buf[bx+PAD+1, row] = S[bx+1, yy+1]
+            end
+            for bx in (PlaneEndX + 1):(PlaneEndX + PAD)
+                buf[bx+PAD+1, row] = S[PlaneEndX+1, yy+1]
             end
         end
         lumaY = max(0, stripeNum * 64 - 8)
@@ -489,7 +518,7 @@ function av1_lr_plane!(d::AV1Decoder, plane::Int, UC::Matrix{UInt16}, UD::Matrix
 end
 
 struct AV1LrScratch
-    inter::Matrix{Int}   # Wiener intermediate [c+1, r+1]
+    inter::Matrix{Int32} # Wiener intermediate [c+1, r+1]
     A::Matrix{Int}       # [j+2, i+2]
     B::Matrix{Int}
     flt0::Matrix{Int}
@@ -498,7 +527,7 @@ end
 function av1_lr_scratch(unitSize::Int, stripeH::Int)
     W = 2 * unitSize + 8   # the last unit can be up to 1.5 units wide
     H = stripeH + 8
-    AV1LrScratch(zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H))
+    AV1LrScratch(zeros(Int32, W, H), zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H))
 end
 
 function av1_lr_wiener!(d::AV1Decoder, p::Int, unitRow::Int, unitCol::Int, buf::Matrix{Int32}, PAD::Int, ys::Int,
@@ -520,25 +549,26 @@ function av1_lr_wiener!(d::AV1Decoder, p::Int, unitRow::Int, unitCol::Int, buf::
     limit = (1 << (bd + 1 + 7 - r0)) - 1
     pmax = (1 << bd) - 1
     inter = sc.inter
+    # (in 32 bits, vectorized along the rows: the sums stay under 2^25)
+    h1, h2, h3, h4, h5, h6, h7 = Int32.(hf)
+    v1, v2, v3, v4, v5, v6, v7 = Int32.(vf)
+    rh = Int32(1 << (r0 - 1)); lo = Int32(-offset); hi = Int32(limit - offset)
+    rv = Int32(1 << (r1 - 1)); pm = Int32(pmax)
     @inbounds for r in 0:(h + 5)
         brow = r - 3 + PAD + 1        # buffer row of y + r - 3 (relative to ys)
-        for c in 0:(w - 1)
-            bx = xs + c - 3 + PAD + 1
-            s = 0
-            for t in 0:6
-                s += hf[t+1] * Int(buf[bx+t, brow])
-            end
-            v = (s + (1 << (r0 - 1))) >> r0
-            inter[c+1, r+1] = clamp(v, -offset, limit - offset)
+        bx = xs - 3 + PAD
+        @simd ivdep for c in 1:w
+            s = h1 * buf[bx+c, brow] + h2 * buf[bx+c+1, brow] + h3 * buf[bx+c+2, brow] + h4 * buf[bx+c+3, brow] +
+                h5 * buf[bx+c+4, brow] + h6 * buf[bx+c+5, brow] + h7 * buf[bx+c+6, brow]
+            inter[c, r+1] = clamp((s + rh) >> r0, lo, hi)
         end
     end
-    @inbounds for r in 0:(h - 1), c in 0:(w - 1)
-        s = 0
-        for t in 0:6
-            s += vf[t+1] * inter[c+1, r+t+1]
+    @inbounds for r in 0:(h - 1)
+        @simd ivdep for c in 1:w
+            s = v1 * inter[c, r+1] + v2 * inter[c, r+2] + v3 * inter[c, r+3] + v4 * inter[c, r+4] + v5 * inter[c, r+5] +
+                v6 * inter[c, r+6] + v7 * inter[c, r+7]
+            LR[xs+c, ys+r+1] = clamp((s + rv) >> r1, Int32(0), pm) % UInt16
         end
-        v = (s + (1 << (r1 - 1))) >> r1
-        LR[xs+c+1, ys+r+1] = clamp(v, 0, pmax)
     end
     nothing
 end

@@ -472,24 +472,59 @@ function av1_reconstruct!(d::AV1Decoder, plane::Int, x::Int, y::Int, txSz::Int)
     lim = 1 << (7 + bd)
     lastRow = -1        # the last row with a nonzero coefficient
     nonDc = false       # whether any coefficient but the DC is nonzero
-    @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
-        qv = Int(Quant[i*tw+j+1])
-        if qv == 0
-            Dq[j+1, i+1] = 0
-            continue
+    if useQm
+        @inbounds for i in 0:(th - 1), j in 0:(tw - 1)
+            qv = Int(Quant[i*tw+j+1])
+            if qv == 0
+                Dq[i+1, j+1] = 0
+                continue
+            end
+            lastRow = i
+            (i | j) != 0 && (nonDc = true)
+            q = (i == 0 && j == 0) ? dcq : acq
+            q = av1_round2(q * Int(qm[i*tw+j+1]), 5)
+            dq = qv * q
+            dq2 = dq < 0 ? -((-dq & 0xFFFFFF) ÷ dqDenom) : (dq & 0xFFFFFF) ÷ dqDenom
+            Dq[i+1, j+1] = clamp(dq2, -lim, lim - 1)
         end
-        lastRow = i
-        (i | j) != 0 && (nonDc = true)
-        q = (i == 0 && j == 0) ? dcq : acq
-        useQm && (q = av1_round2(q * Int(qm[i*tw+j+1]), 5))
-        dq = qv * q
-        dq2 = dq < 0 ? -((-dq & 0xFFFFFF) ÷ dqDenom) : (dq & 0xFFFFFF) ÷ dqDenom
-        Dq[j+1, i+1] = clamp(dq2, -lim, lim - 1)
+    else
+        # (without branches: a zero level dequantizes to 0; the DC done again with its own quantizer)
+        sh = dqDenom == 1 ? 0 : dqDenom == 2 ? 1 : 2
+        @inbounds for i in 0:(th - 1)
+            o = i * tw
+            any = 0
+            for j in 1:tw
+                qv = Int(Quant[o+j])
+                any |= qv
+                dq = qv * acq
+                a = (abs(dq) & 0xFFFFFF) >> sh
+                Dq[i+1, j] = clamp(ifelse(dq < 0, -a, a), -lim, lim - 1)
+            end
+            any != 0 && (lastRow = i)
+        end
+        @inbounds begin
+            dq = Int(Quant[1]) * dcq
+            a = (abs(dq) & 0xFFFFFF) >> sh
+            Dq[1, 1] = clamp(ifelse(dq < 0, -a, a), -lim, lim - 1)
+            nonDc = lastRow > 0
+            for j in 2:tw
+                Quant[j] != 0 && (nonDc = true)
+            end
+        end
     end
     av1_inverse_transform_2d!(d, txSz, log2W, log2H, w, h, lastRow, nonDc)
     F = d.CurrFrame[plane+1]
     R = d.Residual
     maxv = (1 << bd) - 1
+    if !flipLR && !flipUD
+        mv = Int32(maxv)
+        @inbounds for i in 0:(h - 1)
+            @simd ivdep for j in 1:w
+                F[x+j, y+i+1] = clamp(Int32(F[x+j, y+i+1]) + R[j, i+1], Int32(0), mv) % UInt16
+            end
+        end
+        return nothing
+    end
     @inbounds for i in 0:(h - 1), j in 0:(w - 1)
         xx = flipLR ? w - j - 1 : j
         yy = flipUD ? h - i - 1 : i
@@ -680,6 +715,101 @@ for n in 2:6
     end
 end
 
+# and the column transforms of a whole block at once, av1_idct_cols_n!(R, w, r, shift): each of R's columns
+# R[j, 1:n] (j in 1:w) transformed and rounded by `shift` in place, the columns side by side (vectorized along j, in
+# 32 bits: the column clamp is at most 18 bits, so the rotations' products stay under 2^31)
+for n in 2:6
+    n0 = 1 << n
+    v = [Symbol("t", i) for i in 0:(n0 - 1)]
+    code = Expr[]
+    for i in 0:(n0 - 1)
+        push!(code, :($(v[i+1]) = R[j, $(AV1_BREV[n][i+1] + 1)]))
+    end
+    for (op, a, b, angle, flip) in av1_inverse_dct_ops(n)
+        if op === :B
+            c = Int32(av1_cos128(angle)); sn = Int32(av1_sin128(angle))
+            x = flip ? v[b+1] : v[a+1]; y = flip ? v[a+1] : v[b+1]
+            push!(code, :(($x, $y) = (($(v[a+1]) * $c - $(v[b+1]) * $sn + Int32(2048)) >> 12,
+                                      ($(v[a+1]) * $sn + $(v[b+1]) * $c + Int32(2048)) >> 12)))
+        else
+            (a, b) = flip ? (b, a) : (a, b)
+            push!(code, :(($(v[a+1]), $(v[b+1])) = (clamp($(v[a+1]) + $(v[b+1]), lo, hi), clamp($(v[a+1]) - $(v[b+1]), lo, hi))))
+        end
+    end
+    for i in 0:(n0 - 1)
+        push!(code, :(R[j, $(i + 1)] = ($(v[i+1]) + rnd) >> sh))
+    end
+    @eval function $(Symbol("av1_idct_cols_", n0, "!"))(R::Matrix{Int32}, w::Int, r::Int, shift::Int)
+        lo = Int32(-(1 << (r - 1))); hi = Int32((1 << (r - 1)) - 1)
+        sh = Int32(shift); rnd = Int32(shift == 0 ? 0 : 1 << (shift - 1))
+        @inbounds @simd ivdep for j in 1:w
+            $(code...)
+        end
+        nothing
+    end
+end
+
+# and the row transforms of a block's first `nrows` rows at once, av1_idct_rows_n!(R, Dq, nrows, rect, r, lo2, hi2,
+# shift): the dequantized coefficients Dq[i, j] (row i), scaled by 1/√2 first when `rect`, transformed, rounded by
+# `shift` and clamped to lo2:hi2 into R[j, i], the rows side by side (in 32 bits: for depths to 10, the row clamp is at
+# most 18 bits). Only the first 32 coefficients of a 64-sample row can be nonzero.
+for n in 2:6
+    n0 = 1 << n
+    v = [Symbol("t", i) for i in 0:(n0 - 1)]
+    code = Expr[]
+    for i in 0:(n0 - 1)
+        k = AV1_BREV[n][i+1]
+        if k >= 32
+            push!(code, :($(v[i+1]) = Int32(0)))
+        else
+            push!(code, :($(v[i+1]) = Dq[i, $(k + 1)]))
+            push!(code, :($(v[i+1]) = rect ? ($(v[i+1]) * Int32(2896) + Int32(2048)) >> 12 : $(v[i+1])))
+        end
+    end
+    for (op, a, b, angle, flip) in av1_inverse_dct_ops(n)
+        if op === :B
+            c = Int32(av1_cos128(angle)); sn = Int32(av1_sin128(angle))
+            x = flip ? v[b+1] : v[a+1]; y = flip ? v[a+1] : v[b+1]
+            push!(code, :(($x, $y) = (($(v[a+1]) * $c - $(v[b+1]) * $sn + Int32(2048)) >> 12,
+                                      ($(v[a+1]) * $sn + $(v[b+1]) * $c + Int32(2048)) >> 12)))
+        else
+            (a, b) = flip ? (b, a) : (a, b)
+            push!(code, :(($(v[a+1]), $(v[b+1])) = (clamp($(v[a+1]) + $(v[b+1]), lo, hi), clamp($(v[a+1]) - $(v[b+1]), lo, hi))))
+        end
+    end
+    for j in 0:(n0 - 1)
+        push!(code, :(R[$(j + 1), i] = clamp(($(v[j+1]) + rnd) >> sh, lo2, hi2)))
+    end
+    @eval function $(Symbol("av1_idct_rows_", n0, "!"))(R::Matrix{Int32}, Dq::Matrix{Int32}, nrows::Int, rect::Bool, r::Int,
+                                                       lo2::Int32, hi2::Int32, shift::Int)
+        lo = Int32(-(1 << (r - 1))); hi = Int32((1 << (r - 1)) - 1)
+        sh = Int32(shift); rnd = Int32(shift == 0 ? 0 : 1 << (shift - 1))
+        @inbounds @simd ivdep for i in 1:nrows
+            $(code...)
+        end
+        nothing
+    end
+end
+
+"The inverse DCT of the first `nrows` rows of the dequantized coefficients (av1_idct_rows_n!)."
+function av1_inverse_dct_rows!(R::Matrix{Int32}, Dq::Matrix{Int32}, n::Int, nrows::Int, rect::Bool, r::Int, lo2::Int32,
+                               hi2::Int32, shift::Int)
+    n == 2 ? av1_idct_rows_4!(R, Dq, nrows, rect, r, lo2, hi2, shift) :
+    n == 3 ? av1_idct_rows_8!(R, Dq, nrows, rect, r, lo2, hi2, shift) :
+    n == 4 ? av1_idct_rows_16!(R, Dq, nrows, rect, r, lo2, hi2, shift) :
+    n == 5 ? av1_idct_rows_32!(R, Dq, nrows, rect, r, lo2, hi2, shift) :
+             av1_idct_rows_64!(R, Dq, nrows, rect, r, lo2, hi2, shift)
+    nothing
+end
+
+"The inverse DCT of each column of the residual (av1_idct_cols_n!)."
+function av1_inverse_dct_cols!(R::Matrix{Int32}, n::Int, w::Int, r::Int, shift::Int)
+    n == 2 ? av1_idct_cols_4!(R, w, r, shift) : n == 3 ? av1_idct_cols_8!(R, w, r, shift) :
+    n == 4 ? av1_idct_cols_16!(R, w, r, shift) : n == 5 ? av1_idct_cols_32!(R, w, r, shift) :
+             av1_idct_cols_64!(R, w, r, shift)
+    nothing
+end
+
 function av1_inverse_dct!(d::AV1Decoder, n::Int, r::Int)
     T = d.T
     n == 2 ? av1_idct4!(T, r) : n == 3 ? av1_idct8!(T, r) : n == 4 ? av1_idct16!(T, r) : n == 5 ? av1_idct32!(T, r) :
@@ -829,6 +959,13 @@ function av1_inverse_transform_2d!(d::AV1Decoder, txSz::Int, log2W::Int, log2H::
         end
         return nothing
     end
+    if !lossless && rowTx == 0 && rowClampRange <= 18
+        nrows = min(lastRow + 1, h, 32)
+        av1_inverse_dct_rows!(R, Dq, log2W, nrows, rect, rowClampRange, Int32(clo), Int32(chi), rowShift)
+        @inbounds for i in nrows:(h - 1), j in 1:w
+            R[j, i+1] = 0
+        end
+    else
     for i in 0:(h - 1)
         if i > lastRow
             # a row of zero coefficients transforms to zeros
@@ -837,7 +974,7 @@ function av1_inverse_transform_2d!(d::AV1Decoder, txSz::Int, log2W::Int, log2H::
         end
         @inbounds if i < 32
             for j in 0:(w - 1)
-                T[j+1] = j < 32 ? Int(Dq[j+1, i+1]) : 0
+                T[j+1] = j < 32 ? Int(Dq[i+1, j+1]) : 0
             end
         else
             for j in 0:(w - 1); T[j+1] = 0; end
@@ -859,6 +996,11 @@ function av1_inverse_transform_2d!(d::AV1Decoder, txSz::Int, log2W::Int, log2H::
         @inbounds for j in 0:(w - 1)
             R[j+1, i+1] = clamp(av1_round2(T[j+1], rowShift), clo, chi)
         end
+    end
+    end
+    if !lossless && colTx == 0 && colClampRange <= 18
+        av1_inverse_dct_cols!(R, log2H, w, colClampRange, colShift)
+        return nothing
     end
     for j in 0:(w - 1)
         @inbounds for i in 0:(h - 1)
