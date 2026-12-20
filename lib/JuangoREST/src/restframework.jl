@@ -1481,64 +1481,436 @@ function check_throttles(throttles, req, ctx)
     nothing
 end
 
-# --- cursor pagination ---------------------------------------------------------------------------------------
+# --- pagination (DRF's rest_framework.pagination, #541) ------------------------------------------------------
+
+"""
+    BasePagination
+
+How a list is paged (DRF's BasePagination): `PageNumberPagination`, `LimitOffsetPagination`, `CursorPagination`, or one
+of your own, a subtype of `BasePagination` that defines
+
+    JuangoREST.paginate_queryset(p::MyPagination, queryset, req, view = nothing)  # the page's rows; nothing: not paged
+    JuangoREST.get_paginated_response(p::MyPagination, data)                      # the answer for the page's data
+
+and, if it likes, `get_paginated_response_schema(p, schema)` (its OpenAPI shape), `get_html_context(p)` and `to_html(p)`
+(the browsable API's controls, shown when it has a `display_page_controls` field that is `true`). A pagination keeps
+the page it took, as DRF's does, so a view pages each request with a copy of its own (or a new one, given a type).
+A built-in one inside yours does the paging (DRF's subclassing):
+
+    struct LinkHeaderPagination <: BasePagination
+        pages::PageNumberPagination
+    end
+    LinkHeaderPagination() = LinkHeaderPagination(PageNumberPagination(page_size = 20))
+    JuangoREST.paginate_queryset(p::LinkHeaderPagination, qs, req, view = nothing) = paginate_queryset(p.pages, qs, req, view)
+    function JuangoREST.get_paginated_response(p::LinkHeaderPagination, data)
+        links = String[]
+        (u = get_next_link(p.pages)) === nothing || push!(links, "<\$u>; rel=\\"next\\"")
+        (u = get_previous_link(p.pages)) === nothing || push!(links, "<\$u>; rel=\\"prev\\"")
+        r = JsonResponse(data); isempty(links) || setheader!(r, "Link", join(links, ", ")); r
+    end
+"""
+abstract type BasePagination end
+paginate_queryset(p::BasePagination, qs, req, view = nothing) =
+    throw(ArgumentError("paginate_queryset(::$(typeof(p)), queryset, request, view) must be defined"))
+get_paginated_response(p::BasePagination, data) =
+    throw(ArgumentError("get_paginated_response(::$(typeof(p)), data) must be defined"))
+"`get_paginated_response_schema(pagination, schema)`: the OpenAPI schema of a paged answer whose results are `schema`."
+get_paginated_response_schema(p::BasePagination, schema) = schema
+"`get_html_context(pagination)`: what the browsable API's page controls show (DRF's: `previous_url`, `next_url`, `page_links`)."
+get_html_context(p::BasePagination) = Dict{String,Any}()
+"`to_html(pagination)`: the browsable API's page controls, as HTML (the pagination's `template`, else the built-in ones)."
+to_html(p::BasePagination) = ""
+page_controls_shown(p) = hasfield(typeof(p), :display_page_controls) && getfield(p, :display_page_controls) === true
+
+"""
+    PageLink(url, number, is_active, is_break)
+
+One link of the browsable API's page controls (DRF's PageLink); `PAGE_BREAK` stands for the pages left out.
+"""
+struct PageLink
+    url::Union{Nothing,String}
+    number::Union{Nothing,Int}
+    is_active::Bool
+    is_break::Bool
+end
+Base.:(==)(a::PageLink, b::PageLink) = a.url == b.url && a.number == b.number && a.is_active == b.is_active && a.is_break == b.is_break
+const PAGE_BREAK = PageLink(nothing, nothing, false, true)
+
+"""
+The page numbers the controls show around page `current` of `final`, `nothing` for a break (DRF's
+_get_displayed_page_numbers): all of them up to 5 pages, else the ends, the current page and its neighbours.
+"""
+function displayed_page_numbers(current::Integer, final::Integer)
+    1 <= current <= final || throw(ArgumentError("page $current of $final"))
+    final <= 5 && return Union{Nothing,Int}[i for i in 1:final]
+    inc = Set{Int}([1, current - 1, current, current + 1, final])
+    current <= 4 && push!(inc, 2, 3)
+    current >= final - 3 && push!(inc, final - 1, final - 2)
+    out = Union{Nothing,Int}[i for i in sort!(collect(inc)) if 0 < i <= final]
+    current > 4 && insert!(out, 2, nothing)
+    current < final - 3 && insert!(out, length(out), nothing)
+    out
+end
+page_links(numbers, current, url_of) = PageLink[n === nothing ? PAGE_BREAK : PageLink(url_of(n), n, n == current, false) for n in numbers]
+
+"""
+This request's absolute URL with some query parameters changed (DRF's replace_query_param; `nothing` removes one, as
+remove_query_param): the others are kept, blank and repeated ones too, sorted by name.
+"""
+function page_link(req, changes::Pair...)
+    q = Dict{String,Vector{String}}(string(k) => String[string(v) for v in getlist(req.GET, k)] for k in keys(req.GET))
+    for (k, v) in changes
+        v === nothing ? delete!(q, string(k)) : (q[string(k)] = [string(v)])
+    end
+    ps = Pair{String,String}[k => v for k in sort!(collect(keys(q))) for v in q[k]]
+    build_absolute_uri(req, req.path * (isempty(ps) ? "" : "?" * urlencode(ps)))
+end
+"(DRF's _positive_int) a query parameter as a whole number ≥ 0 (> 0 when `strict`), at most `cutoff`; else `nothing`."
+function positive_int(raw, strict::Bool = false, cutoff = nothing)
+    v = raw isa Integer ? Int(raw) : tryparse(Int, strip(string(raw)))
+    (v === nothing || v < 0 || (v == 0 && strict)) && return nothing
+    cutoff === nothing || cutoff == 0 ? v : min(v, cutoff)
+end
+page_count(qs) = qs isa QuerySet ? count(qs) : length(qs)
+page_slice(qs, a, b) = b < a ? Any[] : qs isa QuerySet ? collect(Any, fetch(qs[a:b])) : collect(Any, qs[a:b])
+divceil(a, b) = a ÷ b + (a % b == 0 ? 0 : 1)
+"A pagination's `template`: `:default` (the built-in controls), `nothing` (none), or a template's name."
+function pagination_html(p, builtin)
+    t = p.template
+    t === nothing && return ""
+    t isa AbstractString ? Juango.render_to_string(t, get_html_context(p); request = p.request) : builtin()
+end
+function numbers_html(ctx)
+    io = IOBuffer()
+    esc(s) = escape_html(string(s))
+    li(cls, url, label) = print(io, "<li", isempty(cls) ? "" : " class=\"$cls\"", "><a href=\"", url === nothing ? "#" : esc(url), "\">", label, "</a></li>")
+    print(io, "<nav class=\"pagination\"><ul class=\"pagination\">")
+    prev = ctx["previous_url"]
+    li(prev === nothing ? "previous disabled" : "previous", prev, "&laquo;")
+    for l in get(ctx, "page_links", PageLink[])
+        l.is_break ? li("disabled", nothing, "&hellip;") : li(l.is_active ? "active" : "", l.url, l.number)
+    end
+    nxt = ctx["next_url"]
+    li(nxt === nothing ? "next disabled" : "next", nxt, "&raquo;")
+    print(io, "</ul></nav>")
+    take_string!(io)
+end
+function previous_next_html(ctx)
+    io = IOBuffer()
+    print(io, "<nav class=\"pagination\"><ul class=\"pager\">")
+    for (k, cls, label) in (("previous_url", "previous", "&laquo; Previous"), ("next_url", "next", "Next &raquo;"))
+        u = ctx[k]
+        print(io, "<li class=\"", cls, u === nothing ? " disabled" : "", "\"><a href=\"", u === nothing ? "#" : escape_html(u), "\">", label, "</a></li>")
+    end
+    print(io, "</ul></nav>")
+    take_string!(io)
+end
+paged_schema(required, next, previous, schema; count = true) =
+    Dict{String,Any}("type" => "object", "required" => required, "properties" => merge(
+        count ? Dict{String,Any}("count" => Dict{String,Any}("type" => "integer", "example" => 123)) : Dict{String,Any}(),
+        Dict{String,Any}("next" => Dict{String,Any}("type" => "string", "nullable" => true, "format" => "uri", "example" => next),
+                         "previous" => Dict{String,Any}("type" => "string", "nullable" => true, "format" => "uri", "example" => previous),
+                         "results" => schema)))
+
+"""
+    PageNumberPagination(; page_size = nothing, page_query_param = "page", page_size_query_param = nothing,
+                         max_page_size = nothing, last_page_strings = ("last",), django_paginator_class = Paginator,
+                         invalid_page_message = "Invalid page.", template = :default)
+
+A list in numbered pages, as DRF's: `{"count", "next", "previous", "results"}` with absolute links, `?page=2`
+(`page_query_param`; `?page=last`, by `last_page_strings`), and `?page_size=` when `page_size_query_param` names it
+(at most `max_page_size`). `page_size` defaults to the `PAGE_SIZE` setting; with neither the list isn't paged.
+`django_paginator_class` is `(items, page_size) -> paginator` (Juango's `Paginator` by default, whose `page` it takes);
+`invalid_page_message` may say `{page_number}` and `{message}`. `template` draws the browsable API's controls
+(`:default`, `nothing` for none, or a template's name, given `get_html_context`). The page and the request it took are
+kept in `page` and `request`, as DRF's.
+"""
+Base.@kwdef mutable struct PageNumberPagination <: BasePagination
+    page_size::Union{Nothing,Int} = nothing
+    page_query_param::String = "page"
+    page_size_query_param::Union{Nothing,String} = nothing
+    max_page_size::Union{Nothing,Int} = nothing
+    last_page_strings::Any = ("last",)
+    django_paginator_class::Any = Juango.Paginator
+    invalid_page_message::String = "Invalid page."
+    template::Any = :default
+    request::Any = nothing
+    page::Any = nothing
+    display_page_controls::Bool = false
+end
+
+"""
+    LimitOffsetPagination(; default_limit = nothing, limit_query_param = "limit", offset_query_param = "offset",
+                          max_limit = nothing, template = :default)
+
+A list by `?limit=&offset=`, as DRF's: `{"count", "next", "previous", "results"}`. `default_limit` defaults to the
+`PAGE_SIZE` setting; with neither (and no `?limit=`) the list isn't paged. A `?limit=` above `max_limit` is cut to it;
+one that isn't a positive number is ignored, as is an `?offset=` that isn't a number.
+"""
+Base.@kwdef mutable struct LimitOffsetPagination <: BasePagination
+    default_limit::Union{Nothing,Int} = nothing
+    limit_query_param::String = "limit"
+    offset_query_param::String = "offset"
+    max_limit::Union{Nothing,Int} = nothing
+    template::Any = :default
+    request::Any = nothing
+    count::Int = 0
+    limit::Union{Nothing,Int} = nothing
+    offset::Int = 0
+    display_page_controls::Bool = false
+end
 
 """
     CursorPagination(; page_size = nothing, ordering = "-created", cursor_query_param = "cursor",
-                     page_size_query_param = nothing, max_page_size = 1000)
+                     page_size_query_param = nothing, max_page_size = nothing, invalid_cursor_message = "Invalid cursor",
+                     template = :default)
 
-A list in pages by an opaque cursor (DRF's CursorPagination): `{"next", "previous", "results"}`, with
-no count, and pages that stay put when rows are added. `ordering` is one field (`"-created"`,
-`"name"`, `"id"`), not null; the primary key breaks ties. `page_size` defaults to the `PAGE_SIZE` setting
-(neither: the list isn't paged, as DRF's).
+A list in pages by an opaque cursor (DRF's CursorPagination): `{"next", "previous", "results"}`, with no count, and
+pages that stay put when rows are added. `ordering` is a field (`"-created"`) or several (`["-created", "name"]`),
+unchanging and not null; the primary key breaks ties, so rows with equal values are neither skipped nor repeated.
+A viewset's `ordering_fields`/`ordering` (DRF's OrderingFilter) give the ordering when they're set. `page_size`
+defaults to the `PAGE_SIZE` setting (neither: the list isn't paged, as DRF's).
 """
-Base.@kwdef struct CursorPagination
+Base.@kwdef mutable struct CursorPagination <: BasePagination
     page_size::Union{Nothing,Int} = nothing
-    ordering::String = "-created"
     cursor_query_param::String = "cursor"
+    ordering::Any = "-created"
     page_size_query_param::Union{Nothing,String} = nothing
-    max_page_size::Int = 1000
+    max_page_size::Union{Nothing,Int} = nothing
+    invalid_cursor_message::String = "Invalid cursor"
+    template::Any = :default
+    request::Any = nothing
+    page::Vector{Any} = Any[]
+    next_url::Union{Nothing,String} = nothing
+    previous_url::Union{Nothing,String} = nothing
+    display_page_controls::Bool = false
 end
 
+"""
+    get_page_size(pagination, req)
+
+(DRF's get_page_size) `?page_size=` (the `page_size_query_param`) when it is a positive number, at most `max_page_size`;
+else `page_size`, else the `PAGE_SIZE` setting; `nothing`: not paged.
+"""
+function get_page_size(p::Union{PageNumberPagination,CursorPagination}, req)
+    if p.page_size_query_param !== nothing
+        raw = get(req.GET, p.page_size_query_param, nothing)
+        raw === nothing || (v = positive_int(raw, true, p.max_page_size)) === nothing || return v
+    end
+    p.page_size === nothing ? api_setting(:PAGE_SIZE) : p.page_size
+end
+
+function paginate_queryset(p::PageNumberPagination, qs, req, view = nothing)
+    p.request = req
+    p.page = nothing
+    p.display_page_controls = false
+    size = get_page_size(p, req)
+    size === nothing && return nothing
+    pgr = p.django_paginator_class(qs, size)
+    raw = string(get(req.GET, p.page_query_param, ""))
+    number = isempty(raw) ? 1 : raw in String[string(s) for s in p.last_page_strings] ? pgr.num_pages : raw
+    p.page = try
+        number == "last" && throw(Juango.PageNotAnInteger("That page number is not an integer"))
+        page(pgr, number)
+    catch e
+        e isa Juango.InvalidPage || rethrow()
+        throw(NotFound(replace(p.invalid_page_message, "{page_number}" => raw, "{message}" => e.msg)))
+    end
+    p.display_page_controls = pgr.num_pages > 1 && p.template !== nothing
+    collect(Any, p.page.object_list)
+end
+get_paginated_response(p::PageNumberPagination, data) =
+    drf_json(Dict{String,Any}("count" => p.page.paginator.count, "next" => get_next_link(p), "previous" => get_previous_link(p),
+                              "results" => data))
+"`get_next_link(pagination)`: the next page's URL, or `nothing` (after `paginate_queryset`)."
+get_next_link(p::PageNumberPagination) = p.page.has_next ? page_link(p.request, p.page_query_param => p.page.next_page_number) : nothing
+"`get_previous_link(pagination)`: the previous page's URL, or `nothing` (page 1's has no page number)."
+function get_previous_link(p::PageNumberPagination)
+    p.page.has_previous || return nothing
+    n = p.page.previous_page_number
+    page_link(p.request, p.page_query_param => (n == 1 ? nothing : n))
+end
+get_paginated_response_schema(p::PageNumberPagination, schema) =
+    paged_schema(["count", "results"], "http://api.example.org/accounts/?$(p.page_query_param)=4",
+                 "http://api.example.org/accounts/?$(p.page_query_param)=2", schema)
+function get_html_context(p::PageNumberPagination)
+    url_of(n) = page_link(p.request, p.page_query_param => (n == 1 ? nothing : n))
+    cur, fin = p.page.number, p.page.paginator.num_pages
+    Dict{String,Any}("previous_url" => get_previous_link(p), "next_url" => get_next_link(p),
+                     "page_links" => page_links(displayed_page_numbers(cur, max(fin, cur)), cur, url_of))
+end
+to_html(p::PageNumberPagination) = pagination_html(p, () -> numbers_html(get_html_context(p)))
+
+"`get_limit(pagination, req)`: `?limit=` when it is a positive number (at most `max_limit`), else `default_limit`, else PAGE_SIZE."
+function get_limit(p::LimitOffsetPagination, req)
+    raw = get(req.GET, p.limit_query_param, nothing)
+    raw === nothing || (v = positive_int(raw, true, p.max_limit)) === nothing || return v
+    p.default_limit === nothing ? api_setting(:PAGE_SIZE) : p.default_limit
+end
+"`get_offset(pagination, req)`: `?offset=` when it is a number ≥ 0, else 0."
+get_offset(p::LimitOffsetPagination, req) = (raw = get(req.GET, p.offset_query_param, nothing);
+                                             raw === nothing ? 0 : something(positive_int(raw), 0))
+function paginate_queryset(p::LimitOffsetPagination, qs, req, view = nothing)
+    p.request = req
+    p.display_page_controls = false
+    p.limit = get_limit(p, req)
+    p.limit === nothing && return nothing
+    p.count = page_count(qs)
+    p.offset = get_offset(p, req)
+    p.display_page_controls = p.count > p.limit && p.template !== nothing
+    (p.count == 0 || p.offset > p.count) && return Any[]
+    page_slice(qs, p.offset + 1, min(p.offset + p.limit, p.count))
+end
+get_paginated_response(p::LimitOffsetPagination, data) =
+    drf_json(Dict{String,Any}("count" => p.count, "next" => get_next_link(p), "previous" => get_previous_link(p), "results" => data))
+get_next_link(p::LimitOffsetPagination) = p.offset + p.limit >= p.count ? nothing :
+    page_link(p.request, p.limit_query_param => p.limit, p.offset_query_param => p.offset + p.limit)
+get_previous_link(p::LimitOffsetPagination) = p.offset <= 0 ? nothing :
+    page_link(p.request, p.limit_query_param => p.limit, p.offset_query_param => (p.offset - p.limit <= 0 ? nothing : p.offset - p.limit))
+get_paginated_response_schema(p::LimitOffsetPagination, schema) =
+    paged_schema(["count", "results"], "http://api.example.org/accounts/?$(p.offset_query_param)=400&$(p.limit_query_param)=100",
+                 "http://api.example.org/accounts/?$(p.offset_query_param)=200&$(p.limit_query_param)=100", schema)
+function get_html_context(p::LimitOffsetPagination)
+    if p.limit > 0
+        cur = divceil(p.offset, p.limit) + 1
+        fin = max(divceil(p.count - p.offset, p.limit) + divceil(p.offset, p.limit), 1)
+    else
+        cur = fin = 1
+    end
+    cur = min(cur, fin)
+    url_of(n) = n == 1 ? page_link(p.request, p.offset_query_param => nothing) :
+                         page_link(p.request, p.offset_query_param => p.offset + (n - cur) * p.limit)
+    Dict{String,Any}("previous_url" => get_previous_link(p), "next_url" => get_next_link(p),
+                     "page_links" => page_links(displayed_page_numbers(cur, fin), cur, url_of))
+end
+to_html(p::LimitOffsetPagination) = pagination_html(p, () -> numbers_html(get_html_context(p)))
+
+"""
+    get_ordering(pagination::CursorPagination, req, queryset, view = nothing) -> Vector{String}
+
+The cursor's ordering (DRF's): the view's OrderingFilter's (a viewset's `?ordering=` among its `ordering_fields`, else
+its `ordering`) when it has one, else the pagination's `ordering`.
+"""
+function get_ordering(p::CursorPagination, req, qs, view = nothing)
+    vs = view isa ViewContext ? view.viewset : view isa ViewSet ? view : nothing
+    if vs !== nothing && (vs.ordering_fields !== nothing || vs.ordering !== nothing)
+        o = requested_ordering(vs, req)
+        isempty(o) || return o
+    end
+    o = p.ordering isa Union{AbstractString,Symbol} ? String[string(p.ordering)] : String[string(x) for x in p.ordering]
+    isempty(o) && throw(ArgumentError("CursorPagination needs an `ordering`"))
+    any(x -> occursin("__", x), o) && throw(ArgumentError(
+        "Cursor pagination does not support double underscore lookups for orderings. Orderings should be an unchanging, " *
+        "unique or nearly-unique field on the model, such as \"-created\" or \"pk\"."))
+    o
+end
+"The cursor's keys: (name, descending, field or nothing for the primary key), the primary key last to break ties."
+function cursor_keys(@nospecialize(T), ords)
+    ks = Tuple{String,Bool,Any}[]
+    for o in ords
+        desc = startswith(o, '-')
+        n = String(lstrip(o, '-'))
+        f = n == "pk" ? nothing : findfield(modelmeta(T), Symbol(n))
+        f === nothing && !(n in ("pk", "id")) && throw(ArgumentError("CursorPagination: $(nameof(T)) has no field \"$n\" to order by"))
+        push!(ks, (n, desc, f))
+    end
+    any(k -> k[3] === nothing || k[3].primary_key, ks) || push!(ks, ("pk", last(ks)[2], nothing))
+    ks
+end
+function cursor_value(o, n::String)
+    o isa AbstractDict || return getproperty(o, Symbol(n))
+    for k in (n, Symbol(n), (n == "pk" ? ("id", :id) : ())...)
+        haskey(o, k) && return o[k]
+    end
+    nothing
+end
 encode_cursor(d) = base64encode(JSON.json(d))
 function decode_cursor(raw)
     d = try JSON.parse(String(base64decode(raw))) catch; nothing end
-    d isa AbstractDict && haskey(d, "r") && haskey(d, "k") ? d : nothing
+    d isa AbstractDict && haskey(d, "r") && get(d, "p", nothing) isa AbstractVector && !isempty(d["p"]) ? d : nothing
 end
-function paginate(p::CursorPagination, qs, req)
+"A row's place in the ordering, as a cursor keeps it (as many keys as the row has: a `values()` row may lack the key)."
+function cursor_position(ks, o)
+    pos = Any[]
+    for (n, _, f) in ks
+        v = cursor_value(o, n)
+        v === nothing && break
+        push!(pos, f === nothing ? (v isa UUID ? string(v) : v) : value_to_json(f, v))
+    end
+    pos
+end
+"`cursor_link(pagination, reverse, position)`: the URL of the page after (or with `reverse`, before) `position`."
+cursor_link(p::CursorPagination, rev::Bool, pos) =
+    page_link(p.request, p.cursor_query_param => encode_cursor(Dict{String,Any}("r" => rev, "p" => pos)))
+function paginate_queryset(p::CursorPagination, qs, req, view = nothing)
+    p.request = req
+    p.page = Any[]
+    p.next_url = p.previous_url = nothing
+    p.display_page_controls = false
+    size = get_page_size(p, req)
+    size === nothing && return nothing
     T = model_of(qs)
-    size = drf_page_size(p, req)
-    size === nothing && return :unpaginated
-    desc = startswith(p.ordering, '-')
-    fname = lstrip(p.ordering, '-')
-    f = fname in ("pk", "id") ? nothing : findfield(modelmeta(T), Symbol(fname))
+    ks = cursor_keys(T, get_ordering(p, req, qs, view))
     raw = get(req.GET, p.cursor_query_param, nothing)
-    rev, pos, key = false, nothing, nothing
-    if raw isa AbstractString
+    rev, pos, rawpos = false, nothing, nothing
+    if raw isa AbstractString && !isempty(raw)
         c = decode_cursor(raw)
-        c === nothing && return nothing                                    # (DRF's 404 "Invalid cursor")
-        rev, key = c["r"] === true, pk_value(T, c["k"])
-        f === nothing || haskey(c, "p") || return nothing                  # (a forged cursor without its position)
-        pos = f === nothing ? nothing : try value_from_json(f, get(c, "p", nothing)) catch; return nothing end
+        (c === nothing || length(c["p"]) > length(ks)) && throw(NotFound(p.invalid_cursor_message))
+        rev, rawpos = c["r"] === true, c["p"]
+        pos = try
+            Any[f === nothing ? pk_value(T, x) : value_from_json(f, x) for ((_, _, f), x) in zip(ks, rawpos)]
+        catch
+            throw(NotFound(p.invalid_cursor_message))
+        end
     end
-    down = desc ⊻ rev                    # walking towards smaller values
-    cmp = down ? "lt" : "gt"
     q = qs
-    if key !== nothing
-        q = filter(q, f === nothing ? Q(Symbol("pk__" * cmp) => key) :
-                      Q(Symbol(fname * "__" * cmp) => pos) | (Q(Symbol(fname) => pos) & Q(Symbol("pk__" * cmp) => key)))
+    if pos !== nothing
+        # (rows after the cursor's: a greater first key, or an equal one and a greater second, ...)
+        cond = nothing
+        for i in eachindex(pos)
+            n, desc, _ = ks[i]
+            c = Q(Symbol(n * "__" * (desc ⊻ rev ? "lt" : "gt")) => pos[i])
+            for j in 1:i-1
+                c = c & Q(Symbol(ks[j][1]) => pos[j])
+            end
+            cond = cond === nothing ? c : cond | c
+        end
+        q = filter(q, cond)
     end
-    q = f === nothing ? order_by(q, down ? "-pk" : "pk") : order_by(q, down ? "-" * fname : fname, down ? "-pk" : "pk")
-    rows = collect(fetch(q[1:size+1]))
+    q = order_by(q, String[(desc ⊻ rev ? "-" : "") * n for (n, desc, _) in ks]...)
+    rows = collect(Any, fetch(q[1:size+1]))
     more = length(rows) > size
     more && pop!(rows)
     rev && reverse!(rows)
-    has_next, has_prev = rev ? (true, more) : (more, raw isa AbstractString)
-    link(r, o) = page_link(req, p.cursor_query_param => encode_cursor(Dict{String,Any}("r" => r, "k" => o.pk isa UUID ? string(o.pk) : o.pk,
-                                                                                         "p" => f === nothing ? nothing : value_to_json(f, getproperty(o, f.name)))))
-    (nothing, rows, has_next && !isempty(rows) ? link(false, last(rows)) : nothing,
-     has_prev && !isempty(rows) ? link(true, first(rows)) : nothing)
+    has_next, has_prev = rev ? (true, more) : (more, pos !== nothing)
+    if isempty(rows)
+        # (an empty page from a cursor: the way back is from the cursor's own place)
+        rawpos === nothing || (rev ? (p.next_url = cursor_link(p, false, rawpos)) : (p.previous_url = cursor_link(p, true, rawpos)))
+    else
+        has_next && (p.next_url = cursor_link(p, false, cursor_position(ks, last(rows))))
+        has_prev && (p.previous_url = cursor_link(p, true, cursor_position(ks, first(rows))))
+    end
+    p.display_page_controls = (p.next_url !== nothing || p.previous_url !== nothing) && p.template !== nothing
+    p.page = rows
 end
+get_paginated_response(p::CursorPagination, data) =
+    drf_json(Dict{String,Any}("next" => p.next_url, "previous" => p.previous_url, "results" => data))
+get_next_link(p::CursorPagination) = p.next_url
+get_previous_link(p::CursorPagination) = p.previous_url
+get_paginated_response_schema(p::CursorPagination, schema) =
+    paged_schema(["results"], "http://api.example.org/accounts/?$(p.cursor_query_param)=cD00ODY%3D",
+                 "http://api.example.org/accounts/?$(p.cursor_query_param)=cj0xJnA9NDg3", schema; count = false)
+get_html_context(p::CursorPagination) = Dict{String,Any}("previous_url" => p.previous_url, "next_url" => p.next_url)
+to_html(p::CursorPagination) = pagination_html(p, () -> previous_next_html(get_html_context(p)))
+
+"A viewset's list route's OpenAPI answer: the pagination's shape around the list (DRF's get_paginated_response_schema)."
+function paginated_list_schema(rt, sch)
+    (rt.auth isa ViewSetAuth && rt.method == "GET" && rt.response isa ModelSchema && rt.response.many) || return sch
+    pg = viewset_pagination(rt.auth.viewset)
+    pg === nothing ? sch : get_paginated_response_schema(fresh_pagination(pg), sch)
+end
+"A pagination for one request (DRF makes one per view): a type is made, an instance copied (it keeps its page)."
+fresh_pagination(p) = p isa Type ? p() : deepcopy(p)
 
 # --- filtering -----------------------------------------------------------------------------------------------
 
@@ -1570,6 +1942,11 @@ function orderable(vs)
 end
 "DRF's OrderingFilter: `?ordering=-created,name` (the `ORDERING_PARAM` setting) among the allowed fields (others ignored), else `ordering`."
 function ordering_queryset(vs, qs, req)
+    fields = requested_ordering(vs, req)
+    isempty(fields) ? qs : order_by(qs, fields...)
+end
+"The OrderingFilter's ordering for a request (DRF's OrderingFilter.get_ordering): `?ordering=`'s allowed fields, else `ordering`."
+function requested_ordering(vs, req)
     fields = String[]
     raw = get(req.GET, string(api_setting(:ORDERING_PARAM)), nothing)
     if raw isa AbstractString && vs.ordering_fields !== nothing
@@ -1580,7 +1957,7 @@ function ordering_queryset(vs, qs, req)
         end
     end
     isempty(fields) && vs.ordering !== nothing && (fields = String[string(x) for x in vs.ordering])
-    isempty(fields) ? qs : order_by(qs, fields...)
+    fields
 end
 "django-filter's DjangoFilterBackend: `filterset_fields` (exact matches) or a `filterset`; bad values answer 400."
 function filterset_queryset(vs, qs, req)
@@ -1593,68 +1970,6 @@ function filterset_queryset(vs, qs, req)
 end
 
 # --- viewsets ------------------------------------------------------------------------------------------------
-
-"""
-    PageNumberPagination(; page_size = nothing, page_size_query_param = nothing, max_page_size = 1000)
-    LimitOffsetPagination(; default_limit = nothing, max_limit = 1000)
-
-A viewset's list in pages, as DRF's: `{"count", "next", "previous", "results"}` with absolute
-links. `?page=2` (and `?page_size=` when `page_size_query_param` names it), or `?limit=&offset=`.
-`page_size` and `default_limit` default to the `PAGE_SIZE` setting; with neither (and no `?page_size=` or
-`?limit=`) the list isn't paged, as DRF's. A viewset without `pagination` takes the `DEFAULT_PAGINATION_CLASS`
-setting's.
-"""
-Base.@kwdef struct PageNumberPagination
-    page_size::Union{Nothing,Int} = nothing
-    page_size_query_param::Union{Nothing,String} = nothing
-    max_page_size::Int = 1000
-end
-Base.@kwdef struct LimitOffsetPagination
-    default_limit::Union{Nothing,Int} = nothing
-    max_limit::Int = 1000
-end
-"(DRF's get_page_size) `?page_size=` when it names a positive number, else `page_size`, else PAGE_SIZE; `nothing`: not paged."
-function drf_page_size(p::Union{PageNumberPagination,CursorPagination}, req)
-    if p.page_size_query_param !== nothing
-        v = qint(req, p.page_size_query_param, 0)
-        v > 0 && return min(v, p.max_page_size)
-    end
-    p.page_size === nothing ? api_setting(:PAGE_SIZE) : p.page_size
-end
-
-"A link to this list with some query parameters changed (`nothing` removes one)."
-function page_link(req, changes::Pair...)
-    q = Dict{String,String}(string(k) => string(v) for (k, v) in pairs(req.GET) if !(v isa AbstractVector))
-    for (k, v) in changes
-        v === nothing ? delete!(q, k) : (q[k] = string(v))
-    end
-    build_absolute_uri(req, req.path * (isempty(q) ? "" : "?" * urlencode(sort!(collect(q)))))
-end
-qint(req, k, default) = (v = get(req.GET, k, nothing); v isa AbstractString && (i = tryparse(Int, v)) !== nothing ? i : default)
-
-function paginate(p::PageNumberPagination, qs, req)
-    size = drf_page_size(p, req)
-    size === nothing && return :unpaginated
-    n = count(qs)
-    pages = max(1, cld(n, size))
-    raw = get(req.GET, "page", "1")
-    page = raw == "last" ? pages : something(tryparse(Int, string(raw)), 0)
-    1 <= page <= pages || return nothing                                  # (DRF's 404 "Invalid page.")
-    items = n == 0 ? Any[] : collect(fetch(qs[(page-1)*size+1:min(page * size, n)]))
-    (n, items, page < pages ? page_link(req, "page" => page + 1) : nothing,
-     page > 1 ? (page == 2 ? page_link(req, "page" => nothing) : page_link(req, "page" => page - 1)) : nothing)
-end
-function paginate(p::LimitOffsetPagination, qs, req)
-    dflt = p.default_limit === nothing ? api_setting(:PAGE_SIZE) : p.default_limit
-    v = qint(req, "limit", 0)
-    v > 0 || dflt !== nothing || return :unpaginated
-    lim = clamp(v > 0 ? v : dflt, 0, p.max_limit)
-    off = max(0, qint(req, "offset", 0))
-    n = count(qs)
-    items = lim == 0 || off >= n ? Any[] : collect(fetch(qs[off+1:min(off + lim, n)]))
-    (n, items, off + lim < n ? page_link(req, "limit" => lim, "offset" => off + lim) : nothing,
-     off > 0 ? (off - lim <= 0 ? page_link(req, "limit" => lim, "offset" => nothing) : page_link(req, "limit" => lim, "offset" => off - lim)) : nothing)
-end
 
 struct ExtraAction
     name::String
@@ -1702,7 +2017,8 @@ Filtering, as DRF's filter backends (lists, and the lookups of the object routes
 - `filter_backends = [(qs, req, viewset) -> qs]`: filters of your own, after those.
 
 `throttles = [AnonRateThrottle("100/day"), UserRateThrottle("1000/day")]` limits the request rate (`throttle_scope`
-names the viewset's `ScopedRateThrottle` scope); `pagination` may also be a `CursorPagination`.
+names the viewset's `ScopedRateThrottle` scope); `pagination` is a `PageNumberPagination`, `LimitOffsetPagination`,
+`CursorPagination` or one of your own (see `BasePagination`), as an instance or a type (DRF's pagination_class).
 `authentication = [TokenAuthentication(), SessionAuthentication()]` replaces the API's `auth` for this viewset (DRF's
 authentication_classes; see `BaseAuthentication`). `basename` names its URLs (`"<basename>-list"`, `"<basename>-detail"`;
 the model's name in lower case by default, as DRF's routers).
@@ -2014,33 +2330,41 @@ function get_serializer(view::ViewContext, instance = nothing; context = nothing
 end
 get_serializer(req::Request, instance = nothing; kw...) = get_serializer(view_ctx(req), instance; kw...)
 """
+    view_pagination(req) / view_pagination(view)
+
+The pagination paging this request (DRF's `view.paginator`): the view's `pagination` (else the
+`DEFAULT_PAGINATION_CLASS` setting's), one per request, or `nothing` when the view doesn't paginate.
+"""
+function view_pagination(view::ViewContext)
+    get!(view.request.meta, :drf_paginator) do
+        pg = viewset_pagination(view.viewset)
+        pg === nothing ? nothing : fresh_pagination(pg)
+    end
+end
+view_pagination(req::Request) = view_pagination(view_ctx(req))
+"""
     paginate_queryset(req, qs) -> the page's rows, or nothing / paginate_queryset(view, qs)
 
 DRF's GenericAPIView.paginate_queryset: the page the request asks for, by the view's pagination (404 for a page that
 isn't there), or `nothing` when the view doesn't paginate. `get_paginated_response(req, data)` then answers with it.
+(`paginate_queryset(pagination, qs, req, view = nothing)` is the pagination's own.)
 """
 function paginate_queryset(view::ViewContext, qs)
-    pg = viewset_pagination(view.viewset)
+    pg = view_pagination(view)
     pg === nothing && return nothing
-    page = paginate(pg, qs, view.request)
-    page === :unpaginated && return nothing
-    page === nothing && throw(NotFound(pg isa CursorPagination ? "Invalid cursor" : "Invalid page."))
-    view.request.meta[:drf_page] = page
-    page[2]
+    paginate_queryset(pg, qs, view.request, view)
 end
 paginate_queryset(req::Request, qs) = paginate_queryset(view_ctx(req), qs)
 """
     get_paginated_response(req, data) / get_paginated_response(view, data)
 
-DRF's get_paginated_response: `{"count", "next", "previous", "results" => data}` for the page `paginate_queryset` took.
+DRF's get_paginated_response: the pagination's answer for the page `paginate_queryset` took (`{"count", "next",
+"previous", "results" => data}` for page numbers).
 """
 function get_paginated_response(view::ViewContext, data)
-    page = get(view.request.meta, :drf_page, nothing)
-    page === nothing && throw(ArgumentError("get_paginated_response: call paginate_queryset first"))
-    n, _, next, prev = page
-    d = Dict{String,Any}("next" => next, "previous" => prev, "results" => data)
-    n === nothing || (d["count"] = n)
-    drf_json(d)
+    pg = get(view.request.meta, :drf_paginator, nothing)
+    pg === nothing && throw(ArgumentError("get_paginated_response: call paginate_queryset first"))
+    get_paginated_response(pg, data)
 end
 get_paginated_response(req::Request, data) = get_paginated_response(view_ctx(req), data)
 
@@ -2717,9 +3041,14 @@ function browsable_page(api, req, resp, data, routes, path)
           "header{background:#2c3e50;color:#fff;padding:.7em 1.2em}header a{color:#fff;text-decoration:none}main{max-width:70em;margin:1em auto;padding:0 1em}",
           ".response-info{background:#fff;border:1px solid #ddd;border-radius:4px;padding:1em;overflow:auto}pre{margin:0;white-space:pre-wrap;word-break:break-word}",
           ".meta{color:#555}form{background:#fff;border:1px solid #ddd;border-radius:4px;padding:1em;margin-top:1em}textarea{width:100%;min-height:8em;font-family:monospace}",
-          "button{margin-top:.5em;padding:.4em 1em}.req{font-family:monospace;margin:.6em 0}</style></head><body>",
+          "button{margin-top:.5em;padding:.4em 1em}.req{font-family:monospace;margin:.6em 0}",
+          "nav.pagination ul{list-style:none;display:flex;gap:.3em;padding:0}nav.pagination a{display:block;padding:.2em .6em;border:1px solid #ddd;",
+          "background:#fff;text-decoration:none}nav.pagination li.active a{font-weight:bold;background:#2c3e50;color:#fff}",
+          "nav.pagination li.disabled a{color:#aaa;pointer-events:none}</style></head><body>",
           "<header><a href=\"", esc(api_base(req, path)), "\">", esc(api.title), "</a></header><main><h1>", esc(title), "</h1>")
     print(io, "<div class=\"req\"><b>", esc(req.method), "</b> ", esc(req.path), isempty(req.query_string) ? "" : "?" * esc(req.query_string), "</div>")
+    pg = get(req.meta, :drf_paginator, nothing)
+    pg !== nothing && page_controls_shown(pg) && print(io, "<div class=\"pagination-controls\">", to_html(pg), "</div>")
     print(io, "<div class=\"response-info\"><pre><span class=\"meta\"><b>HTTP ", resp.status, " ", get(STATUS_TEXT, resp.status, ""), "</b>\n",
           "<b>Allow:</b> ", esc(join(allow, ", ")), "\n<b>Content-Type:</b> application/json\n<b>Vary:</b> Accept\n")
     for (k, v) in resp.headers

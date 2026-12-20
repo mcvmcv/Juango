@@ -613,7 +613,7 @@ function openapi_schema(api::API; base::AbstractString = "/")
         end
         resp = Dict{String,Any}("description" => "OK")
         rt.response === nothing || rt.status == 204 ||
-            (resp["content"] = Dict("application/json" => Dict("schema" => json_schema(rt.response, comps))))
+            (resp["content"] = Dict("application/json" => Dict("schema" => paginated_list_schema(rt, json_schema(rt.response, comps)))))
         op["responses"][string(rt.status)] = resp
         isempty(rt.params) ||
             (op["responses"]["422"] = Dict{String,Any}("description" => "Validation error",
