@@ -29,10 +29,15 @@ end
     event_date = DateTimeField()
     Meta(table = "dgv_booksigning")
 end
+@model struct DgvPage
+    content = TextField()
+    template = CharField(max_length = 255)
+    Meta(table = "dgv_page")
+end
 Juango.get_absolute_url(a::DgvArtist) = "/detail/artist/$(a.id)/"
 
 redirect_stdout(devnull) do
-    ms = [DgvArtist, DgvAuthor, DgvBook, through(DgvBook, :authors), DgvBookSigning]
+    ms = [DgvArtist, DgvAuthor, DgvBook, through(DgvBook, :authors), DgvBookSigning, DgvPage]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 
@@ -55,6 +60,8 @@ write(joinpath(TPL, "dgvartist_list.html"), "T:dgvartist_list.html")           #
 write(joinpath(TPL, "dgv_about.html"), "T:dgv_about.html")
 write(joinpath(TPL, "dgv_simple.html"), "T:dgv_simple.html foo={{ foo }} extra={{ extra }}")
 write(joinpath(TPL, "dgv_form.html"), "T:dgv_form.html")
+write(joinpath(TPL, "dgv_page_template.html"), "T:dgv_page_template.html")
+write(joinpath(TPL, "dgv_robots.txt"), "User-Agent: *")
 
 @form DgvContactForm begin
     name = CharField(max_length = 100)
@@ -140,7 +147,7 @@ function dgv_urls()
     path("dates/books/<int:year>/week/<int:week>/", B(WeekArchiveView)),
     path("dates/books/<int:year>/week/<int:week>/allow_empty/", B(WeekArchiveView; allow_empty = true)),
     path("dates/books/<int:year>/week/<int:week>/monday/", B(WeekArchiveView; week_format = "%W")),
-    path("dates/books/<int:year>/week/<int:week>/iso/", B(WeekArchiveView; week_format = "%V")),
+    path("dates/books/<int:year>/week/<int:week>/iso/", B(WeekArchiveView; week_format = "%V", year_format = "%G")),
     path("dates/books/today/", B(TodayArchiveView)),
     path("dates/books/today/allow_empty/", B(TodayArchiveView; allow_empty = true)),
     path("dates/books/<int:year>/<str:month>/<int:day>/", B(DayArchiveView)),
@@ -477,10 +484,186 @@ dgv_get(path) = get(RequestFactory(), path)
             r = get(c, "/dates/booksignings/2008/apr/2/$(bs.id)/")                                      # test_datetime_date_detail
             @test r.status == 200 && dgv_ctx()["object"].id == bs.id
             # not translated: views built from dicts and non-model objects (Juango's take a model), the
-            # class mechanics (as_view's checks, setup(), get_context_data's kwargs, custom Paginator
-            # classes), query counts, date_list_period and date_list ordering options, year_format and
-            # day_format, ModelFormMixin's requirement of `fields` (Juango's ModelForm takes every
-            # field without them: a difference kept), and the deprecation tests
+            # class mechanics (as_view's checks, setup(), get_context_data's kwargs), query counts,
+            # ModelFormMixin's requirement of `fields` (Juango's ModelForm takes every field without them:
+            # a difference kept), and the deprecation tests. The options and hooks (#516) are tested below.
+        end
+    finally
+        configure!(ROOT_URLCONF = old_urls)
+    end
+end
+
+# The options and hooks of #516: Django's tests of them (test_base, test_list, test_detail, test_edit, test_dates), with
+# the views of generic_views/views.py they use as options and hooks here
+dgv_custom_paginator(qs, n; orphans = 0, allow_empty_first_page = true) = Paginator(qs, n; orphans = 2, allow_empty_first_page)
+dgv_custom_cname(v, obj) = "custom_" * default_hook(:get_context_object_name, v, obj)
+function dgv_urls_516()
+    B(view; kw...) = DGV(view, DgvBook; date_field = :pubdate, kw...)
+    [
+    path("template/content_type/", DGV(TemplateView, "dgv_robots.txt"; content_type = "text/plain")),
+    path("template/using/", DGV(TemplateView, "dgv_using.html"; template_engine = Juango.LocMemTemplates(Dict("dgv_using.html" => "locmem engine")))),
+    path("template/response_class/", DGV(TemplateView, "dgv_about.html"; response_class = TemplateResponse)),
+    path("list/authors/paginated/custom_class/", DGV(ListView, DgvAuthor; paginate_by = 5, paginator_class = dgv_custom_paginator)),
+    path("list/authors/paginated/custom_constructor/", DGV(ListView, DgvAuthor; paginate_by = 5,
+         get_paginator = (v, qs, n, orphans, allow_empty) -> default_hook(:get_paginator, v, qs, n, 2, allow_empty))),
+    path("list/authors/paginate_by_hook/", DGV(ListView, DgvAuthor; get_paginate_by = (v, qs) -> 3)),
+    path("list/authors/paginate_queryset_hook/", DGV(ListView, DgvAuthor; paginate_by = 3,
+         paginate_queryset = (v, qs, n) -> (r = default_hook(:paginate_queryset, v, qs, n); (r[1], r[2], reverse(r[3]), r[4])))),
+    path("list/books/get_ordering/", DGV(ListView, DgvBook; get_ordering = v -> get(v.request.GET, "o", "name"))),
+    path("list/authors/custom_cname/", DGV(ListView, DgvAuthor; get_context_object_name = dgv_custom_cname)),
+    path("detail/author/<int:pk>/custom_detail/", DGV(DetailView, DgvAuthor; get_context_object_name = dgv_custom_cname)),
+    path("detail/page/<int:pk>/field/", DGV(DetailView, DgvPage; template_name_field = "template")),
+    path("contact/prefix/", DGV(FormView, DgvContactForm; template = "dgv_form.html", success_url = "/list/authors/", prefix = "test")),
+    path("edit/authors/create/form_class/", DGV(CreateView, DgvAuthor; form_class = modelform_factory(DgvAuthor; fields = [:name]),
+         success_url = "/list/authors/", template = "dgv_form.html",
+         form_valid = (v, f) -> (f.instance.slug = "made-" * f.cleaned_data[:name]; default_hook(:form_valid, v, f)))),
+    path("edit/author/<int:pk>/update/form_kwargs/", DGV(UpdateView, DgvAuthor; fields = [:name, :slug], success_url = "/list/authors/",
+         template = "dgv_form.html", get_form_kwargs = v -> (kw = default_hook(:get_form_kwargs, v); kw[:prefix] = "upd"; kw))),
+    path("dates/books/by_month/", B(ArchiveIndexView; date_list_period = "month")),
+    path("dates/books/<str:year>/short/", B(YearArchiveView; year_format = "%y")),
+    path("dates/books/<int:year>/by_day/", B(YearArchiveView; date_list_period = "day")),
+    path("dates/books/<int:year>/week/<int:week>/invalid_iso_week_year_format/", B(WeekArchiveView; week_format = "%V")),
+    path("dates/books/<int:year>/<str:month>/<int:day>/bad_day_format/", B(DayArchiveView; day_format = "%j")),
+    path("redirect/args/<int:pk>/", RedirectView(; pattern_name = "dgv_artist_detail")),
+    ]
+end
+
+@testset "django generic_views: options and hooks (#516)" begin
+    old_urls = Juango.settings.ROOT_URLCONF
+    configure!(ROOT_URLCONF = vcat(dgv_urls_516(), dgv_urls()))
+    c = Client()
+    rf = RequestFactory()
+    try
+        port_block() do
+            # --- test_base
+            r = get(c, "/template/content_type/")                                                      # test_content_type
+            @test r.status == 200 && getheader(r, "Content-Type") == "text/plain" && dgv_body(r) == "User-Agent: *"
+            @test dgv_body(get(c, "/template/using/")) == "locmem engine"                              # test_template_engine
+            @test_throws Juango.TemplateDoesNotExist TemplateView("dgv_about.html"; template_engine = Juango.LocMemTemplates(Dict{String,String}()))(get(rf, "/"))
+            r = DGV(TemplateView, "dgv_about.html"; response_class = TemplateResponse)(get(rf, "/"))    # (response_class: a TemplateResponse)
+            @test r.deferred !== nothing && dgv_body(Juango.render_response!(r)) == "T:dgv_about.html"
+            @test dgv_body(get(c, "/template/response_class/")) == "T:dgv_about.html"
+            # RedirectViewTest
+            r = RedirectView(; url = "/bar/")(get(rf, "/foo/"))
+            @test r.status == 302 && dgv_loc(r) == "/bar/"                                             # test_default_redirect
+            @test RedirectView()(get(rf, "/foo/")).status == 410                                       # test_no_url
+            @test RedirectView(; url = "/bar/", permanent = true)(get(rf, "/foo/")).status == 301      # test_permanent_redirect
+            @test RedirectView(; url = "/bar/", permanent = false)(get(rf, "/foo/")).status == 302     # test_temporary_redirect
+            r = RedirectView(; url = "/bar/", preserve_request = true)(get(rf, "/foo/"))               # test_preserve_request_temporary_redirect
+            @test r.status == 307 && dgv_loc(r) == "/bar/"
+            r = RedirectView(; url = "/bar/", preserve_request = true, permanent = true)(get(rf, "/foo/"))   # test_preserve_request_permanent_redirect
+            @test r.status == 308 && dgv_loc(r) == "/bar/"
+            @test dgv_loc(RedirectView(; url = "/bar/")(get(rf, "/foo/?pork=spam"))) == "/bar/"         # test_include_args
+            @test dgv_loc(RedirectView(; url = "/bar/", query_string = true)(get(rf, "/foo/?pork=spam"))) == "/bar/?pork=spam"
+            r = RedirectView(; url = "/bar/%(object_id)d/")(get(rf, "/foo/42/"); object_id = 42)        # test_parameter_substitution
+            @test dgv_loc(r) == "/bar/42/"
+            r = RedirectView(; pattern_name = "dgv_artist_detail")(get(rf, "/foo/"); pk = 1)            # test_named_url_pattern
+            @test r.status == 302 && dgv_loc(r) == "/detail/artist/1/"
+            r = RedirectView(; pattern_name = "dgv_artist_detail")(get(rf, "/foo/"), 1)                 # test_named_url_pattern_using_args
+            @test r.status == 302 && dgv_loc(r) == "/detail/artist/1/"
+            @test dgv_loc(get(c, "/redirect/args/7/")) == "/detail/artist/7/"
+            for m in ("POST", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE")                              # test_redirect_POST, ..._DELETE
+                r = RedirectView(; url = "/bar/")(request(rf, m, "/foo/"))
+                @test r.status == 302 && dgv_loc(r) == "/bar/"
+            end
+            @test RedirectView(; url = "/bar/", http_method_names = ["get"])(post(rf, "/foo/")).status == 405   # (http_method_names)
+            @test RedirectView()(request(rf, "HEAD", "/foo/")).status == 410                           # test_direct_instantiation
+            mem = Juango.MemoryHandler()                                                              # test_gone_response_logged
+            override_settings(LOGGING = Dict("handlers" => Dict("mem" => Dict("class" => mem, "level" => "WARNING")),
+                                             "loggers" => Dict("juango" => Dict("handlers" => ["mem"], "level" => "WARNING", "propagate" => false)))) do
+                RedirectView()(get(rf, "/foo/"))
+                RedirectView()(get(rf, "/%1B[1;31mNOW IN RED!!!1B[0m/"))
+            end
+            @test [(r.message, r.level, get(r.data, :status_code, nothing)) for r in mem.records if r.name == "juango.request"] ==
+                  [("Gone: /foo/", 30, 410), ("Gone: /\\x1b[1;31mNOW IN RED!!!1B[0m/", 30, 410)]
+            @test dgv_loc(RedirectView(; url = "/bar/?pork=spam", query_string = true)(get(rf, "/foo"))) == "/bar/?pork=spam"   # test_redirect_with_querry_string_in_destination
+            @test dgv_loc(RedirectView(; url = "/bar/?pork=spam", query_string = true)(get(rf, "/foo/?utm_source=social"))) ==   # test_redirect_with_query_string_in_destination_and_request
+                  "/bar/?pork=spam&utm_source=social"
+            @test dgv_loc(RedirectView(; url = "/bar/?pork=spam", query_string = true)(get(rf, "/foo/?utm_source=social&pork=ham"))) ==
+                  "/bar/?pork=spam&utm_source=social&pork=ham"                                         # test_redirect_with_same_query_string_param_will_append_not_replace
+            # (get_redirect_url: Django's method of that name)
+            r = RedirectView(; get_redirect_url = (req, args, kw) -> "/to/$(kw[:pk])/")(get(rf, "/foo/"); pk = 3)
+            @test dgv_loc(r) == "/to/3/"
+            @test RedirectView(; get_redirect_url = (req, args, kw) -> nothing)(get(rf, "/foo/")).status == 410
+
+            # --- test_list
+            for i in 0:6
+                create(DgvAuthor; name = "Author " * lpad(i, 2, '0'), slug = "a$i")
+            end
+            r = get(c, "/list/authors/paginated/custom_class/")                                        # test_paginated_custom_paginator_class
+            @test r.status == 200 && dgv_ctx()["paginator"].num_pages == 1 && length(dgv_ctx()["object_list"]) == 7
+            r = get(c, "/list/authors/paginated/custom_constructor/")                                  # test_paginated_custom_paginator_constructor
+            @test r.status == 200 && length(dgv_ctx()["object_list"]) == 7
+            get(c, "/list/authors/paginate_by_hook/")                                                  # (get_paginate_by)
+            @test length(dgv_ctx()["object_list"]) == 3 && dgv_ctx()["paginator"].num_pages == 3 && dgv_ctx()["is_paginated"]
+            get(c, "/list/authors/paginate_queryset_hook/")                                            # (paginate_queryset)
+            @test dgv_names(dgv_ctx()["object_list"]) == ["Author 02", "Author 01", "Author 00"] && dgv_ctx()["dgvauthor_list"] == dgv_ctx()["object_list"]
+            get(c, "/list/authors/custom_cname/")                                                      # (get_context_object_name)
+            @test haskey(dgv_ctx(), "custom_dgvauthor_list") && !haskey(dgv_ctx(), "dgvauthor_list")
+            get(c, "/list/authors/")                                                                   # (not paginated: paginator and page_obj are nothing, as Django's)
+            @test dgv_ctx()["paginator"] === nothing && dgv_ctx()["page_obj"] === nothing
+            a1 = first(objects(DgvAuthor))
+
+            # --- test_detail
+            r = get(c, "/detail/author/$(a1.id)/custom_detail/")                                       # test_custom_detail
+            @test r.status == 200 && dgv_ctx()["custom_dgvauthor"].id == a1.id && !haskey(dgv_ctx(), "dgvauthor")
+            pg = create(DgvPage; content = "I was once bitten by a moose.", template = "dgv_page_template.html")
+            r = get(c, "/detail/page/$(pg.id)/field/")                                                 # test_template_name_field
+            @test r.status == 200 && dgv_body(r) == "T:dgv_page_template.html" && dgv_ctx()["object"].id == pg.id && dgv_ctx()["dgvpage"].id == pg.id
+            pg2 = create(DgvPage; content = "x", template = "")                                        # (an empty one: the usual names)
+            @test dgv_thrown(() -> DGV(DetailView, DgvPage; template_name_field = "template")(get(rf, "/"); pk = pg2.id)) isa Juango.TemplateDoesNotExist
+
+            # --- test_edit
+            v = Juango.ViewCall(:FormView, nothing, get(rf, "/"), Dict{Symbol,Any}(), Dict{Symbol,Any}(:form => DgvContactForm), nothing, nothing, nothing)
+            kw = default_hook(:get_form_kwargs, v)                                                     # test_get_prefix
+            @test haskey(kw, :prefix) && kw[:prefix] === nothing && kw[:initial] == Dict{Symbol,Any}() && !haskey(kw, :data)
+            v.opts[:prefix] = "test"
+            @test default_hook(:get_form_kwargs, v)[:prefix] == "test"
+            @test default_hook(:get_form, v, DgvContactForm) isa Juango.Form                           # test_get_form
+            @test default_hook(:get_form, v).prefix == "test"
+            vm = Juango.ViewCall(:CreateView, DgvAuthor, get(rf, "/"), Dict{Symbol,Any}(), Dict{Symbol,Any}(), nothing, nothing, nothing)
+            @test keys(default_hook(:get_form_kwargs, vm)) == Set([:initial, :prefix])                # test_get_form_checks_for_object
+            get(c, "/contact/prefix/")                                                                 # (prefix: the form's fields are "test-name", ...)
+            @test dgv_ctx()["form"].prefix == "test"
+            r = post(c, "/contact/prefix/", Dict("test-name" => "Me", "test-message" => "Hello"))
+            @test r.status == 302 && dgv_loc(r) == "/list/authors/"
+            @test post(c, "/contact/prefix/", Dict("name" => "Me", "message" => "Hello")).status == 200   # (unprefixed data isn't the form's)
+            get(c, "/edit/authors/create/form_class/")                                                 # (form_class: test_create_view_with_restricted_fields)
+            @test [f.name for f in dgv_ctx()["form"].fields] == [:name]
+            r = post(c, "/edit/authors/create/form_class/", Dict("name" => "Randall"))
+            @test r.status == 302 && exists(filter(DgvAuthor; name = "Randall", slug = "made-Randall"))
+            # test_define_both_fields_and_form_class
+            @test dgv_thrown(() -> DGV(CreateView, DgvAuthor; form_class = DgvContactForm, fields = [:name])(get(rf, "/"))) isa Juango.ImproperlyConfigured
+            @test occursin("Specifying both 'fields' and 'form_class' is not permitted.",
+                           sprint(showerror, dgv_thrown(() -> DGV(CreateView, DgvAuthor; form_class = DgvContactForm, fields = [:name])(get(rf, "/")))))
+            get(c, "/edit/author/$(a1.id)/update/form_kwargs/")                                        # (get_form_kwargs)
+            @test dgv_ctx()["form"].prefix == "upd" && dgv_ctx()["form"].instance.id == a1.id
+            r = post(c, "/edit/author/$(a1.id)/update/form_kwargs/", Dict("upd-name" => "Renamed", "upd-slug" => "renamed"))
+            @test r.status == 302 && get(filter(objects(DgvAuthor); pk = a1.id)).name == "Renamed"
+
+            # --- test_dates
+            create(DgvBook; name = "2066", slug = "2066", pages = 800, pubdate = Date(2008, 10, 1))
+            create(DgvBook; name = "Dreaming in Code", slug = "dreaming-in-code", pages = 300, pubdate = Date(2006, 5, 1))
+            create(DgvBook; name = "Zen", slug = "zen", pages = 350, pubdate = Date(2006, 5, 1))
+            create(DgvBook; name = "Hunting Hippos", slug = "hh", pages = 400, pubdate = Date(2006, 3, 1))
+            r = get(c, "/dates/books/by_month/")                                                       # test_archive_view_by_month
+            @test r.status == 200 && dgv_ctx()["date_list"] == [Date(2008, 10, 1), Date(2006, 5, 1), Date(2006, 3, 1)]
+            get(c, "/dates/books/")                                                                    # test_date_list_order (newest first)
+            @test dgv_ctx()["date_list"] == [Date(2008, 1, 1), Date(2006, 1, 1)]
+            get(c, "/dates/books/2006/")                                                               # (oldest first in a year)
+            @test dgv_ctx()["date_list"] == [Date(2006, 3, 1), Date(2006, 5, 1)] && dgv_ctx()["dgvbook_list"] == []
+            get(c, "/dates/books/2006/by_day/")                                                        # (date_list_period = "day")
+            @test dgv_ctx()["date_list"] == [Date(2006, 3, 1), Date(2006, 5, 1)]
+            r = get(c, "/dates/books/06/short/")                                                       # (year_format = "%y")
+            @test r.status == 200 && dgv_ctx()["year"] == Date(2006, 1, 1)
+            @test get(c, "/dates/books/2006/short/").status == 404
+            get(c, "/dates/books/2006/may/")                                                           # (the month's books as <model>_list too, as Django's)
+            @test dgv_names(dgv_ctx()["dgvbook_list"]) == ["Dreaming in Code", "Zen"] || dgv_names(dgv_ctx()["dgvbook_list"]) == ["Zen", "Dreaming in Code"]
+            r = get(c, "/dates/books/2008/week/40/iso/")                                               # test_week_iso_format (year_format = "%G")
+            @test r.status == 200 && dgv_ctx()["week"] == Date(2008, 9, 29)
+            e = dgv_thrown(() -> get(Client(; raise_request_exception = true), "/dates/books/2008/week/40/invalid_iso_week_year_format/"))   # test_incompatible_iso_week_format_view
+            @test e isa ArgumentError && e.msg == "ISO week directive '%V' is incompatible with the year directive '%Y'. Use the ISO year '%G' instead."
+            @test dgv_thrown(() -> get(Client(; raise_request_exception = true), "/dates/books/2008/oct/1/bad_day_format/")) isa ArgumentError   # (day_format: only "%d")
         end
     finally
         configure!(ROOT_URLCONF = old_urls)

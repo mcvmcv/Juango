@@ -2469,7 +2469,7 @@ const FINDER151_FILE = Ref("")
         write(joinpath(TPL, "article_archive_day.html"), "{{ day }}:{% for o in object_list %}{{ o.title }}{% endfor %}")
         old = settings.ROOT_URLCONF
         try
-            configure!(ROOT_URLCONF = vcat(old, [path("wk/<int:year>/<int:week>/", WeekArchiveView(Article; date_field = :created, week_format = "%V")),
+            configure!(ROOT_URLCONF = vcat(old, [path("wk/<int:year>/<int:week>/", WeekArchiveView(Article; date_field = :created, week_format = "%V", year_format = "%G")),
                                                  path("today151/", TodayArchiveView(Article; date_field = :created, allow_empty = true,
                                                                                     queryset = filter(Article; title = "wk151")))]))
             d = Juango.localdate()

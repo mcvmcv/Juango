@@ -16,7 +16,7 @@ function render(req::Request, template, context = Dict{String,Any}(); status = 2
         template isa AbstractString || throw(ArgumentError("render: htmx_partial needs a template name"))
         template = string(template, "#", htmx_partial)
     end
-    t = template isa Template ? template : load_template(template)
+    t = template isa Union{Template,EngineTemplate} ? template : load_template(template)     # (an EngineTemplate: one engine's)
     ctx = to_context_dict(context)
     # for the test client, response.context is what the template saw: the context processors' values, then the view's
     # (other engines' templates may not take processor_values)
@@ -303,8 +303,10 @@ truthy(pg::Page) = !isempty(pg.object_list)
 #
 # A hook gets the `ViewCall` `v` (`v.request`, `v.kwargs` from the URL, `v.object`,
 # `v.object_list`, `v.form`, `v.model`) and `default_hook(name, v, args...)` runs the built-in
-# step (like `super()` in Django). Hooks: get_queryset, get_object, get_context_data,
-# get_template_names, get_success_url, get_initial, get_form, form_valid, form_invalid.
+# step (like `super()` in Django). Hooks: get_queryset, get_ordering, get_object, get_context_object_name(v, obj),
+# get_context_data(v, ctx), get_template_names, get_success_url, get_initial, get_prefix, get_form_class,
+# get_form_kwargs, get_form, form_valid(v, form), form_invalid(v, form), get_paginate_by(v, qs),
+# get_paginator(v, qs, per_page, orphans, allow_empty_first_page), paginate_queryset(v, qs, page_size).
 # Access options on every view: login_required, permission_required, test_func (user -> Bool).
 
 "The state of one call of a generic view, passed to its hooks."
@@ -322,7 +324,8 @@ Base.getproperty(v::ViewCall, s::Symbol) = s === :req ? getfield(v, :request) : 
 Base.show(io::IO, v::ViewCall) = print(io, "<", v.kind, v.model === nothing ? "" : "($(nameof(v.model)))", ">")
 
 const HOOKS = (:get_queryset, :get_object, :get_context_data, :get_template_names, :get_success_url,
-               :get_initial, :get_form, :form_valid, :form_invalid)
+               :get_initial, :get_form, :form_valid, :form_invalid, :get_ordering, :get_context_object_name,
+               :get_prefix, :get_form_class, :get_form_kwargs, :get_paginate_by, :get_paginator, :paginate_queryset)
 const HOOK_DEFAULTS = Dict{Symbol,Function}()
 
 "Run a generic view's built-in step `name` (e.g. from inside your own hook)."
@@ -376,7 +379,8 @@ const GENERIC_OPTIONS = Set([:template, :extra_context, :queryset, :paginate_by,
     :pk_kwarg, :slug_kwarg, :slug_field, :fields, :success_url, :success_message, :initial, :login_required,
     :permission_required, :test_func, :login_url, :raise_exception, :date_field, :allow_future, :make_object_list,
     :form, :object_permission_required, :week_format, :month_format, :http_method_names, :ordering, :page_kwarg,
-    :paginate_orphans, :query_pk_and_slug, :template_name_suffix])
+    :paginate_orphans, :query_pk_and_slug, :template_name_suffix, :prefix, :form_class, :paginator_class, :date_list_period,
+    :year_format, :day_format, :template_name_field, :content_type, :response_class, :template_engine])
 
 # The methods each view answers, as Django's (HEAD with GET, and OPTIONS, are added); `http_method_names` replaces them.
 const READ_METHODS = ("GET",)
@@ -413,16 +417,31 @@ const TEMPLATE_SUFFIX = Dict(:ListView => "_list", :DetailView => "_detail", :Cr
 HOOK_DEFAULTS[:get_template_names] = function (v)
     t = opt(v, :template)
     t !== nothing && return t
-    v.model === nothing && throw(ImproperlyConfigured("$(v.kind) requires either a definition of 'template' or an implementation of 'get_template_names'"))
+    # (as Django's SingleObjectTemplateResponseMixin: the object's own template, from its template_name_field, first)
+    tf = opt(v, :template_name_field)
+    own = tf !== nothing && v.object !== nothing ? getproperty(v.object, Symbol(tf)) : nothing
+    names = own === nothing || isempty(string(own)) ? String[] : [string(own)]
+    v.model === nothing && (isempty(names) ? throw(ImproperlyConfigured("$(v.kind) requires either a definition of 'template' or an implementation of 'get_template_names'")) : return names)
     name = model_name(v.model) * string(opt(v, :template_name_suffix, TEMPLATE_SUFFIX[v.kind])) * ".html"
-    [modelmeta(v.model).app * "/" * name, name]
+    vcat(names, [modelmeta(v.model).app * "/" * name, name])
 end
 
 HOOK_DEFAULTS[:get_queryset] = function (v)
     qs = opt(v, :queryset)
     qs = qs === nothing ? objects(v.model) : resolve_value(qs, v.request)
-    o = opt(v, :ordering)                      # (Django's MultipleObjectMixin.ordering)
+    o = hook(:get_ordering, v)                 # (Django's MultipleObjectMixin.ordering)
     o === nothing ? qs : order_by(qs, (o isa AbstractString || o isa Symbol ? (o,) : o)...)
+end
+HOOK_DEFAULTS[:get_ordering] = v -> opt(v, :ordering)
+
+# (as Django's get_context_object_name: context_object_name, else the model's name for an object, and
+# "<model>_list" for a list of a model's objects; nothing when there's no model)
+const LIST_KINDS = (:ListView, :ArchiveIndexView, :YearArchiveView, :MonthArchiveView, :DayArchiveView, :WeekArchiveView, :TodayArchiveView)
+HOOK_DEFAULTS[:get_context_object_name] = function (v, obj)
+    n = opt(v, :context_object_name)
+    n === nothing || return string(n)
+    v.model === nothing && return nothing
+    obj isa Model ? model_name(v.model) : v.kind in LIST_KINDS ? model_name(v.model) * "_list" : nothing
 end
 
 # (the pk comes from pk_kwarg, or Django's `pk` or Juango's `id` when it isn't given; with both a pk
@@ -462,16 +481,43 @@ end
 HOOK_DEFAULTS[:get_initial] = v -> to_symbol_dict(resolve_value(opt(v, :initial, Dict{Symbol,Any}()), v.request))
 to_symbol_dict(d) = Dict{Symbol,Any}(Symbol(k) => x for (k, x) in pairs_of(d))
 
-HOOK_DEFAULTS[:get_form] = function (v)
-    data = v.request.method in ("POST", "PUT") ? v.request.POST : nothing
-    files = v.request.method in ("POST", "PUT") ? v.request.FILES : nothing
-    if v.kind === :FormView
-        return opt(v, :form)(data; initial = hook(:get_initial, v), files = files)
+HOOK_DEFAULTS[:get_prefix] = v -> opt(v, :prefix)
+
+# (Django's FormMixin.get_form_class: `form` (or `form_class`); ModelFormMixin's: that, or a ModelForm of the model's
+# `fields`, which can't be given with it. `nothing` here is that ModelForm.)
+HOOK_DEFAULTS[:get_form_class] = function (v)
+    fc = something(opt(v, :form_class), opt(v, :form), Some(nothing))
+    if v.kind !== :FormView && fc !== nothing && opt(v, :fields) !== nothing
+        throw(ImproperlyConfigured("Specifying both 'fields' and 'form_class' is not permitted."))
     end
-    form = ModelForm(v.model; data = data, files = files, instance = v.object, fields = opt(v, :fields), initial = hook(:get_initial, v))
+    v.kind === :FormView && fc === nothing && throw(ImproperlyConfigured("FormView needs a form (`form` or `form_class`)"))
+    fc
+end
+
+# (as Django's: initial and prefix; data and files for a POST or PUT; for the model views, the instance)
+HOOK_DEFAULTS[:get_form_kwargs] = function (v)
+    kw = Dict{Symbol,Any}(:initial => hook(:get_initial, v), :prefix => hook(:get_prefix, v))
+    if v.request.method in ("POST", "PUT")
+        kw[:data] = v.request.POST
+        kw[:files] = v.request.FILES
+    end
+    v.kind === :FormView || v.object === nothing || (kw[:instance] = v.object)
+    kw
+end
+
+HOOK_DEFAULTS[:get_form] = function (v, form_class = hook(:get_form_class, v))
+    kw = copy(hook(:get_form_kwargs, v))
+    data = pop!(kw, :data, nothing)
+    get(kw, :prefix, "") === nothing && delete!(kw, :prefix)            # (a form's own default: no prefix)
+    if form_class === nothing
+        v.kind === :FormView && throw(ImproperlyConfigured("FormView needs a form (`form` or `form_class`)"))
+        form = ModelForm(v.model; data = data, fields = opt(v, :fields), kw...)
+    else
+        form = form_class(data; kw...)
+    end
     # CreateView: an unsaved instance, so a form_valid hook can set fields the form doesn't have
     # (`form.instance.author = v.request.user`) before the default step saves it
-    form.instance === nothing && (form.instance = v.model())
+    v.kind !== :FormView && v.model !== nothing && form isa Form && form.instance === nothing && (form.instance = v.model())
     form
 end
 
@@ -504,33 +550,66 @@ function render_view(v::ViewCall, ctx::Dict{String,Any})
     base["view"] = v
     if v.object !== nothing
         base["object"] = v.object
-        v.model === nothing || (base[something(opt(v, :context_object_name), model_name(v.model))] = v.object)
+        n = hook(:get_context_object_name, v, v.object)
+        n === nothing || (base[n] = v.object)
     end
     merge!(base, ctx)
-    render(v.request, hook(:get_template_names, v), hook(:get_context_data, v, base))
+    names = hook(:get_template_names, v)
+    # (Django's TemplateResponseMixin: template_engine, the engine to find the template in; response_class, what
+    # makes the response (render, or TemplateResponse); content_type)
+    eng = opt(v, :template_engine)
+    eng === nothing || (names = engine_select_template(eng, names))
+    rc = opt(v, :response_class, render)
+    ct = opt(v, :content_type)
+    data = hook(:get_context_data, v, base)
+    ct === nothing ? rc(v.request, names, data) : rc(v.request, names, data; content_type = ct)
+end
+"The first of `names` that `engine` has (Django's `template_engine`), as a template of that engine."
+function engine_select_template(engine, names)
+    names isa AbstractString && return get_template(engine, names)
+    tried = String[]
+    for n in names
+        try
+            return get_template(engine, n)
+        catch e
+            e isa TemplateDoesNotExist || rethrow()
+            append!(tried, e.tried)
+        end
+    end
+    throw(TemplateDoesNotExist(join(names, ", "), tried))
+end
+
+HOOK_DEFAULTS[:get_paginate_by] = (v, qs) -> opt(v, :paginate_by)
+# (Django's get_paginator: paginator_class, called as Paginator is)
+HOOK_DEFAULTS[:get_paginator] = (v, qs, per_page, orphans, allow_empty_first_page) ->
+    opt(v, :paginator_class, Paginator)(qs, per_page; orphans = orphans, allow_empty_first_page = allow_empty_first_page)
+# (Django's paginate_queryset: (paginator, page, the page's objects, is_paginated); a bad page is a 404)
+HOOK_DEFAULTS[:paginate_queryset] = function (v, qs, page_size)
+    p = hook(:get_paginator, v, qs, page_size, opt(v, :paginate_orphans, 0), opt(v, :allow_empty, v.kind === :ListView))
+    pk = string(opt(v, :page_kwarg, "page"))
+    # (the page from the URL's kwargs, else the query string, as Django's)
+    raw = something(get(v.kwargs, Symbol(pk), nothing), get(v.request.GET, pk, nothing), "1")
+    pg = try
+        page(p, raw)
+    catch e
+        e isa InvalidPage || rethrow()
+        throw(Http404("Invalid page ($raw): $(e.msg)"))     # (Django's message)
+    end
+    (p, pg, pg.object_list, p.num_pages > 1)
 end
 
 "Paginate `v.object_list` into `ctx` (object_list, <model>_list, page_obj, paginator, is_paginated)."
-Base.@nospecializeinfer function list_context!(ctx, v::ViewCall, @nospecialize(objs); cname = v.model === nothing ? nothing : "$(model_name(v.model))_list")
-    n = opt(v, :paginate_by)
-    cname = something(opt(v, :context_object_name), cname, "object_list")
+Base.@nospecializeinfer function list_context!(ctx, v::ViewCall, @nospecialize(objs))
+    n = hook(:get_paginate_by, v, objs)
+    cname = hook(:get_context_object_name, v, objs)
     if n !== nothing
-        p = Paginator(objs, n; orphans = opt(v, :paginate_orphans, 0), allow_empty_first_page = opt(v, :allow_empty, true))
-        pk = string(opt(v, :page_kwarg, "page"))
-        # (the page from the URL's kwargs, else the query string, as Django's)
-        raw = something(get(v.kwargs, Symbol(pk), nothing), get(v.request.GET, pk, nothing), "1")
-        pg = try
-            page(p, raw)
-        catch e
-            e isa InvalidPage || rethrow()
-            throw(Http404("Invalid page ($raw): $(e.msg)"))     # (Django's message)
-        end
-        merge!(ctx, Dict{String,Any}("paginator" => p, "page_obj" => pg, "is_paginated" => p.num_pages > 1,
-                                     "object_list" => pg.object_list, cname => pg.object_list))
+        p, pg, list, paged = hook(:paginate_queryset, v, objs, n)
+        merge!(ctx, Dict{String,Any}("paginator" => p, "page_obj" => pg, "is_paginated" => paged, "object_list" => list))
     else
         list = collect(objs)
-        merge!(ctx, Dict{String,Any}("object_list" => list, cname => list, "is_paginated" => false))
+        merge!(ctx, Dict{String,Any}("paginator" => nothing, "page_obj" => nothing, "object_list" => list, "is_paginated" => false))
     end
+    cname === nothing || (ctx[cname] = list)
     ctx
 end
 
@@ -543,21 +622,47 @@ TemplateView(template; kw...) =
     end
 
 """
-    RedirectView(url_or_name; permanent = false, query_string = false)
+    RedirectView(url_or_name; permanent = false, query_string = false, preserve_request = false)
+    RedirectView(; url = nothing, pattern_name = nothing, permanent, query_string, preserve_request, get_redirect_url, http_method_names)
 
-As Django's: a URL (with `%(kwarg)s` placeholders filled from the URL's kwargs) or a URL name,
-reversed with them (Django's `pattern_name`); `query_string = true` keeps the request's query
-string. `RedirectView(nothing)` answers 410 Gone. Every method is redirected.
+As Django's: `url` (with `%(kwarg)s` placeholders filled from the URL's kwargs) or `pattern_name`, a URL name reversed
+with the URL's arguments. The positional form takes either: a URL when it has a `/`, else a name. `query_string = true`
+keeps the request's query string (after the URL's own, with `&`); `preserve_request = true` redirects with 307 (308
+when permanent), keeping the method and body. No URL (`RedirectView(nothing)`, or `get_redirect_url` returning
+`nothing`) answers 410 Gone, logged as a warning on `juango.request`. Every method is redirected, or those in
+`http_method_names`. `get_redirect_url = (req, args, kwargs) -> url` replaces finding the URL (Django's method of that
+name); `default_redirect_url(view_options, req, args, kwargs)` is the built-in one.
 """
-function RedirectView(to; permanent = false, query_string = false)
-    view = function (req; kw...)
-        to === nothing && return HttpResponseGone("")
-        url = to isa AbstractString && occursin('/', to) ? interpolate(to, Dict{String,Any}(string(k) => x for (k, x) in kw)) :
-              getheader(redirect(to; kw...), "Location")
-        query_string && !isempty(req.query_string) && (url *= "?" * req.query_string)
-        permanent ? HttpResponsePermanentRedirect(url) : HttpResponseRedirect(url)
+function RedirectView(to; kw...)
+    to === nothing && return RedirectView(; kw...)
+    to isa AbstractString && occursin('/', to) ? RedirectView(; url = to, kw...) : RedirectView(; pattern_name = to, kw...)
+end
+function RedirectView(; url = nothing, pattern_name = nothing, permanent::Bool = false, query_string::Bool = false,
+                      preserve_request::Bool = false, get_redirect_url = nothing, http_method_names = nothing)
+    o = (; url, pattern_name, query_string)
+    allowed = http_method_names === nothing ? nothing : String[uppercase(string(m)) for m in http_method_names]
+    view = function (req, args...; kw...)
+        allowed === nothing || req.method in allowed || return HttpResponseNotAllowed(allowed)
+        to = get_redirect_url === nothing ? default_redirect_url(o, req, args, kw) : get_redirect_url(req, args, kw)
+        if to === nothing
+            log!("juango.request", :warning, "Gone: $(escape_log(req.path))"; request = req, status_code = 410)
+            return HttpResponseGone("")
+        end
+        HttpResponseRedirect(to; status = preserve_request ? (permanent ? 308 : 307) : (permanent ? 301 : 302))
     end
-    name_view!(view, "RedirectView($(repr(to)))")
+    name_view!(view, "RedirectView($(repr(something(url, pattern_name, Some(nothing)))))")
+end
+"RedirectView's URL, as Django's `get_redirect_url`: `url` filled in, or `pattern_name` reversed; the query string if kept."
+function default_redirect_url(o, req, args, kw)
+    u = if o.url !== nothing
+        interpolate(o.url, Dict{String,Any}(string(k) => x for (k, x) in kw))
+    elseif o.pattern_name !== nothing
+        getheader(redirect(o.pattern_name, args...; kw...), "Location")
+    else
+        return nothing
+    end
+    o.query_string && !isempty(req.query_string) && (u *= (occursin('?', u) ? "&" : "?") * req.query_string)
+    u
 end
 
 """
@@ -706,6 +811,44 @@ function url_int(v::ViewCall, k)
     n === nothing ? throw(Http404("Invalid $k")) : n
 end
 
+"""
+The URL's year, as `year_format` says: Django's `"%Y"` (the default), `"%y"` (two digits: 69-99 are 1969-1999, 00-68
+2000-2068, as strptime) or `"%G"` (the ISO year, for a `WeekArchiveView` with `week_format = "%V"`).
+"""
+function url_year(v::ViewCall)
+    fmt = string(opt(v, :year_format, "%Y"))
+    fmt == "%G" && !(v.kind === :WeekArchiveView && string(opt(v, :week_format, "%U")) == "%V") &&
+        throw(ArgumentError("ISO year directive '%G' must be used with the ISO week directive '%V'"))
+    fmt in ("%Y", "%y", "%G") || throw(ArgumentError("year_format must be \"%Y\", \"%y\" or \"%G\", not $(repr(fmt))"))
+    x = get(v.kwargs, :year, nothing)
+    x === nothing && throw(Http404("No year specified"))
+    s = string(x)
+    if fmt == "%y"
+        occursin(r"^\d{1,2}$", s) || throw(Http404("Invalid date string '$s' given format '%y'"))
+        n = parse(Int, s)
+        return n < 69 ? 2000 + n : 1900 + n
+    end
+    url_int(v, :year)
+end
+"The URL's day, as `day_format` says (Django's `\"%d\"`, a day of the month: the only one Juango takes)."
+function url_day(v::ViewCall)
+    fmt = string(opt(v, :day_format, "%d"))
+    fmt == "%d" || throw(ArgumentError("day_format must be \"%d\", not $(repr(fmt))"))
+    url_int(v, :day)
+end
+
+"""
+The dates that have objects in `qs`, truncated to `date_list_period` (`"year"`, `"month"`, `"week"` (its Monday) or
+`"day"`; `default` when not given), as Django's `get_date_list`: oldest first, or newest first with `rev`.
+"""
+Base.@nospecializeinfer function date_list(v::ViewCall, @nospecialize(qs), default::AbstractString; rev::Bool = false)
+    period = string(opt(v, :date_list_period, default))
+    trunc = period == "year" ? firstdayofyear : period == "month" ? firstdayofmonth :
+            period == "week" ? (d -> d - Day(dayofweek(d) - 1)) : period == "day" ? identity :
+            throw(ArgumentError("'kind' must be one of 'year', 'month', 'week', or 'day'."))
+    sort(unique(trunc.(dates_of(v, qs))); rev = rev)
+end
+
 const MONTH_ABBRS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 """
 The URL's month: as `month_format` says, Django's `"%b"` (jan, feb, ...: Django's default) or
@@ -737,7 +880,7 @@ Base.@nospecializeinfer function archive_response(v::ViewCall, @nospecialize(obj
     nonempty = exists_any(objs)
     opt(v, :allow_empty, false) || nonempty || throw(Http404("No $(nameof(v.model)) objects available"))
     v.object_list = objs
-    render_view(v, list_context!(ctx, v, objs; cname = nothing))
+    render_view(v, list_context!(ctx, v, objs))
 end
 
 """
@@ -749,7 +892,7 @@ The latest objects, newest first. The template (`<model>_archive.html`) gets `la
 ArchiveIndexView(::Type{T}; kw...) where {T<:Model} =
     generic_view(:ArchiveIndexView, T, kw) do v
         qs = order_by(dated_queryset(v), "-" * string(date_field(v)))
-        years = sort(unique(Date.(year.(dates_of(v, qs)))); rev = true)
+        years = date_list(v, qs, "year"; rev = true)
         haskey(v.opts, :context_object_name) || (v.opts[:context_object_name] = "latest")
         archive_response(v, qs, Dict{String,Any}("date_list" => years))
     end
@@ -763,16 +906,16 @@ objects as `object_list` only with `make_object_list = true`.
 """
 YearArchiveView(::Type{T}; kw...) where {T<:Model} =
     generic_view(:YearArchiveView, T, kw) do v
-        y = period_date(v, url_int(v, :year))
+        y = period_date(v, url_year(v))
         all_ = dated_queryset(v)
         qs = order_by(in_period(v, all_, y, y + Year(1)), string(date_field(v)))
-        months = sort(unique(firstdayofmonth.(dates_of(v, qs))))
+        months = date_list(v, qs, "month")
         opt(v, :allow_empty, false) || !isempty(months) || throw(Http404("No $(nameof(v.model)) objects in $(year(y))"))
         objs = opt(v, :make_object_list, false) ? qs : Any[]
         v.object_list = objs
         render_view(v, list_context!(Dict{String,Any}("year" => y, "date_list" => months,
             "next_year" => next_period(v, all_, y + Year(1), firstdayofyear),
-            "previous_year" => previous_period(v, all_, y, firstdayofyear)), v, objs; cname = nothing))
+            "previous_year" => previous_period(v, all_, y, firstdayofyear)), v, objs))
     end
 
 """
@@ -783,10 +926,10 @@ URL kwargs `year`, `month` (a number). The template (`<model>_archive_month.html
 """
 MonthArchiveView(::Type{T}; kw...) where {T<:Model} =
     generic_view(:MonthArchiveView, T, kw) do v
-        m = period_date(v, url_int(v, :year), url_month(v))
+        m = period_date(v, url_year(v), url_month(v))
         all_ = dated_queryset(v)
         qs = order_by(in_period(v, all_, m, m + Month(1)), string(date_field(v)))
-        archive_response(v, qs, Dict{String,Any}("month" => m, "date_list" => sort(unique(dates_of(v, qs))),
+        archive_response(v, qs, Dict{String,Any}("month" => m, "date_list" => date_list(v, qs, "day"),
             "next_month" => next_period(v, all_, m + Month(1), firstdayofmonth),
             "previous_month" => previous_period(v, all_, m, firstdayofmonth)))
     end
@@ -799,7 +942,7 @@ URL kwargs `year`, `month`, `day`. The template (`<model>_archive_day.html`) get
 """
 DayArchiveView(::Type{T}; kw...) where {T<:Model} =
     generic_view(:DayArchiveView, T, kw) do v
-        d = period_date(v, url_int(v, :year), url_month(v), url_int(v, :day))
+        d = period_date(v, url_year(v), url_month(v), url_day(v))
         day_archive(v, d)
     end
 
@@ -828,8 +971,11 @@ day), `object_list` and `next_week`/`previous_week`.
 WeekArchiveView(::Type{T}; kw...) where {T<:Model} =
     generic_view(:WeekArchiveView, T, kw) do v
         fmt = string(opt(v, :week_format, "%U"))
+        yf = string(opt(v, :year_format, "%Y"))
+        # (as Django's, where strptime refuses them: an ISO week goes with the ISO year, and only it)
+        fmt == "%V" && yf != "%G" && throw(ArgumentError("ISO week directive '%V' is incompatible with the year directive '$yf'. Use the ISO year '%G' instead."))
         w = try
-            week_start(url_int(v, :year), url_int(v, :week), fmt)
+            week_start(url_year(v), url_int(v, :week), fmt)
         catch e
             e isa ArgumentError && rethrow()
             throw(Http404("Invalid week"))
@@ -870,7 +1016,7 @@ One object, found by `year`/`month`/`day` plus pk or slug: a 404 unless it is da
 """
 DateDetailView(::Type{T}; kw...) where {T<:Model} =
     generic_view(:DateDetailView, T, kw) do v
-        d = period_date(v, url_int(v, :year), url_month(v), url_int(v, :day))
+        d = period_date(v, url_year(v), url_month(v), url_day(v))
         base = get(v.opts, :get_queryset, nothing)            # v.opts is this call's own copy
         v.opts[:get_queryset] = w -> in_period(w, base === nothing ? dated_queryset_default(w) : base(w), d, d + Day(1))
         v.object = get_checked_object(v)
