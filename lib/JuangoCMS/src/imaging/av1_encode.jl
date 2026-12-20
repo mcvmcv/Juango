@@ -2019,8 +2019,11 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
     av1e_save!(sN, e, r, c, bsize)
     # (the best partition's blocks kept aside: the later trials record blocks of the same sizes and places)
     keep = Pair{NTuple{3,Int},AV1EncBlock}[]
+    # (whether the search state may have moved on from sN's: the early exits below go back to it)
+    tried = false
     # the rectangular halves (from 16×16 up: no 4-sample-wide chroma), at speed 5 and below
     if sp <= 5 && bsize >= AV1_BLOCK_16X16 && !(sp >= 4 && bsize >= AV1_BLOCK_64X64)
+        tried = true
         for part in (AV1_PARTITION_HORZ, AV1_PARTITION_VERT)
             rsub = Int(AV1_Partition_Subsize[bsize+1, part+1])
             # (4:2:2 has no chroma block for some: a 16×32's would be 8×32)
@@ -2050,6 +2053,7 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
             (e.d.seq.NumPlanes > 1 && any(b -> av1_plane_residual_size(e.d, b[3], 1) == AV1_BLOCK_INVALID, blocks)) &&
                 continue
             av1e_load!(s0, e, r, c, bsize)
+            tried = true
             J = e.lambda * av1e_partition_bits(e, r, c, bsize, part)
             for (rr, cc, sz) in blocks
                 J += av1e_block_rd!(e, rr, cc, sz)
@@ -2067,12 +2071,14 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
     # under a fraction of the quantizer's noise)
     if sp >= 7 && best == AV1_PARTITION_NONE && av1e_luma_sse(e, r, c, bsize) <=
             (sp >= 9 ? 0.3 : 0.1) * e.lambda * (av1_bw4(bsize) * av1_bh4(bsize) * 16)
+        tried && av1e_load!(sN, e, r, c, bsize)
         e.parts[(r, c, bsize)] = best
         return Jn
     end
     # (and from speed 6, a 16×16 whose cost is already under λ·1.2 a sample: its 8×8s rarely do better; but for
     # screen content at speed 6 they often do)
     if sp >= (e.screen ? 7 : 6) && bsize == AV1_BLOCK_16X16 && best == AV1_PARTITION_NONE && Jn <= 1.2 * e.lambda * 256
+        tried && av1e_load!(sN, e, r, c, bsize)
         e.parts[(r, c, bsize)] = best
         return Jn
     end
