@@ -2019,7 +2019,7 @@ const home = cache_page(home_view; timeout = 60)   # whole GET responses, keyed 
 {% cache 600 "sidebar" user.id %} ...expensive fragment... {% endcache %}
 ```
 
-`cache_delete(make_template_fragment_key("sidebar", [user.id]))` drops one such fragment when its data changes.
+`cache_delete(make_template_fragment_key("sidebar", [user.id]))` drops one such fragment when its data changes. Fragments go to the `"template_fragments"` cache if `CACHES` has one, else to `"default"`; a last `using="name"` picks another (an unknown name raises `TemplateSyntaxError`).
 
 - **Backends.** `CACHES` names one or more caches: `Dict("default" => Dict(:backend => :locmem, :max_entries => 1000, :timeout => 300))`. The backends are:
   - `:locmem` (per process, LRU; caches given the same `:location` share one store, as Django's)

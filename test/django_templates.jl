@@ -1226,7 +1226,24 @@ end
     # test_none_timeout
     @test rtn(Dict("first" => "{% load cache %}{% cache None fragment19 %}content{% endcache %}", "second" => "{% load cache %}{% cache None fragment19 %}not rendered{% endcache %}"), "first", Dict{Any,Any}()) == "content"
     @test rtn(Dict("first" => "{% load cache %}{% cache None fragment19 %}content{% endcache %}", "second" => "{% load cache %}{% cache None fragment19 %}not rendered{% endcache %}"), "second", Dict{Any,Any}()) == "content"
-    # not translated: test_cache04 (method render_to_string); test_cache07 (method render_to_string); test_cache08 (method render_to_string); test_cache_regression_20130 (call from_string); test_cache_fragment_cache (call from_string); test_cache_missing_backend (call from_string)
+    # test_cache_fragment_cache (#486): a "template_fragments" cache is used in preference to "default", and
+    # using= picks the cache (it isn't a vary-on value)
+    override_settings(CACHES = Dict("default" => Dict(:backend => :locmem, :location => "djt-default"),
+                                    "template_fragments" => Dict(:backend => :locmem, :location => "djt-fragments"))) do
+        @test rt("{% load cache %}{% cache 1 fragment %}foo{% endcache %}") == "foo"
+        @test rt("{% load cache %}{% cache 1 fragment using=\"default\" %}bar{% endcache %}") == "bar"
+        @test Juango.cache_get(Juango.make_template_fragment_key("fragment"); cache_name = "template_fragments") == "foo"
+        @test Juango.cache_get(Juango.make_template_fragment_key("fragment")) == "bar"
+        # using= takes a variable too
+        @test rt("{% load cache %}{% cache 1 fragment using=c %}baz{% endcache %}", Dict{Any,Any}("c" => "template_fragments")) == "foo"
+    end
+    # test_cache_missing_backend
+    @test_throws Juango.TemplateSyntaxError rt("{% load cache %}{% cache 1 backend using=\"unknown\" %}bar{% endcache %}")
+    # test_cache_regression_20130
+    let t = Template("{% load cache %}{% cache 1 regression_20130 %}foo{% endcache %}")
+        @test only(n for n in t.nodes if n isa Juango.CacheNode).name == "regression_20130"
+    end
+    # not translated: test_cache04 (method render_to_string); test_cache07 (method render_to_string); test_cache08 (method render_to_string)
 end
 
 @testset "django template_tests: test_comment" begin

@@ -736,13 +736,20 @@ struct CacheNode <: Node
     name::String
     vary::Vector{Any}
     nodes::Vector{Node}
+    alias::Any                      # using="alias": a filter expression, or nothing
 end
 child_nodelists(n::CacheNode) = (n.nodes,)
 function tag_cache(p::Parser, t::Token)
     bits = split_contents(t.contents)
     length(bits) >= 3 || tsyntax(p, "{% cache %} needs a timeout and a name: {% cache 600 \"sidebar\" %}")
     nodes = first(parse_nodes(p, ["endcache"]))
-    CacheNode(parse_filter_expr(bits[2]), strip(bits[3], ['"', '\'']), Any[parse_filter_expr(b) for b in bits[4:end]], nodes)
+    # (#486) a last using="alias" picks the cache, as Django's; it isn't a vary-on value
+    alias = nothing
+    if length(bits) > 3 && startswith(bits[end], "using=")
+        alias = parse_filter_expr(bits[end][7:end])
+        bits = bits[1:end-1]
+    end
+    CacheNode(parse_filter_expr(bits[2]), strip(bits[3], ['"', '\'']), Any[parse_filter_expr(b) for b in bits[4:end]], nodes, alias)
 end
 """
     make_template_fragment_key(name, vary_on = []) -> String
@@ -761,11 +768,21 @@ function render!(io::IO, n::CacheNode, ctx::Context)
     timeout = t === nothing ? nothing : t isa Integer ? t : t isa Real && isfinite(t) ? floor(Int, t) : t isa AbstractString ? tryparse(Int, t) : missing
     (timeout === missing || (t !== nothing && timeout === nothing)) &&
         throw(TemplateSyntaxError("\"cache\" tag got a non-integer timeout value: $(repr(t))"))
+    # the cache: using=, else "template_fragments" if configured, else "default" (Django's)
+    cname = if n.alias === nothing
+        haskey(settings.CACHES, "template_fragments") ? "template_fragments" : "default"
+    else
+        u = eval_fe(n.alias, ctx)
+        u isa SafeString && (u = u.s)
+        (u isa AbstractString && haskey(settings.CACHES, u)) ||
+            throw(TemplateSyntaxError("Invalid cache name specified for cache tag: $(repr(u))"))
+        String(u)
+    end
     k = make_template_fragment_key(n.name, [eval_fe(v, ctx) for v in n.vary])
-    hit = cache_get(k)
+    hit = cache_get(k; cache_name = cname)
     hit === nothing || return write(io, hit)
     s = render_nodes(n.nodes, ctx)
-    cache_set(k, s; timeout = timeout)
+    cache_set(k, s; timeout = timeout, cache_name = cname)
     write(io, s)
 end
 register_tag!("cache", tag_cache)
