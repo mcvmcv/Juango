@@ -4,8 +4,8 @@
 #
 # Not translated: the proxy and multi-table inherited models (test_proxy, test_inherited_geofields: plain Juango
 # models, nothing GIS), test_gis_query_as_string, GeoLookupUnsafeTests (rasters and external CRS: Juango has no
-# rasters; its geometries are values, not strings handed to GDAL), the tolerance of Union (Oracle's), Oracle's and
-# MySQL's differences, test_non_concrete_field. Union is GeoUnion (Julia's Union).
+# rasters; its geometries are values, not strings handed to GDAL), the tolerance of Union (Oracle's), Oracle's
+# differences (MySQL's are django_gis_mysql.jl), test_non_concrete_field. Union is GeoUnion (Julia's Union).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
 # (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)

@@ -705,7 +705,7 @@ end
 
 "Column type of a geometry column (`of` is `TYPE:SRID[:geog]`)."
 geometry_column_type(::DatabaseBackend, of) =
-    throw(ImproperlyConfigured("GIS fields need PostgreSQL with PostGIS (the current database is $(vendor(backend())))"))
+    throw(ImproperlyConfigured("GIS fields need PostgreSQL with PostGIS, MySQL or MariaDB (the current database is $(vendor(backend())))"))
 function geometry_column_type(::PostgresBackend, of)
     t, s, geog = geo_parse_of(of)
     "$(geog ? "geography" : "geometry")($t, $s)"
@@ -713,15 +713,18 @@ end
 
 decode_geometry(v::Geometry; srid = 4326) = v
 "A geometry from the database or a fixture: (E)WKB hex or (E)WKT, in `srid` unless it says (a field's SRID)."
-decode_geometry(v::AbstractString; srid = 4326) = occursin(r"^[0-9A-Fa-f]+$", v) ? parse_wkb(v; srid = srid) : parse_wkt(v; srid = srid)
+decode_geometry(v::AbstractString; srid = 4326) = occursin(r"^[0-9A-Fa-f]+$", v) ? parse_wkb(v; srid = srid) :
+    my_gis_internal(v) ? my_gis_decode(v) : parse_wkt(v; srid = srid)          # (MySQL's own value: gis_mysql.jl)
 encode_geometry(g::Geometry) = ewkt(g)
 
 "A geometry parameter in the field's SRID, as SQL."
 function geom_param(f::Field, g::Geometry)
     _, srid, _ = geo_spec(f)
+    backend() isa MySQLBackend && return my_gis_param(g, srid)
     g.srid == srid ? ("ST_GeomFromEWKT(?)", Any[ewkt(g)]) : ("ST_Transform(ST_GeomFromEWKT(?), $srid)", Any[ewkt(g)])
 end
 geometry_placeholder(f::Field, v) =
+    backend() isa MySQLBackend ? (v isa Geometry ? "ST_GeomFromWKB(UNHEX(?), $(geo_spec(f)[2]))" : "?") :
     v isa Geometry && v.srid != geo_spec(f)[2] && v.srid != 0 ? "ST_Transform(ST_GeomFromEWKT(?), $(geo_spec(f)[2]))" : "?"
 """
 Whether an SRID is geodetic (longitude/latitude, as 4326 and 4269), and the metres in one of its units (a projected
@@ -732,8 +735,9 @@ function srid_info(srid::Integer)
     srid <= 0 && return (false, 1.0)
     lock(SRID_LOCK) do
         get!(SRID_INFO, Int(srid)) do
-            rows = backend() isa PostgresBackend ?
-                collect(execute("SELECT proj4text FROM spatial_ref_sys WHERE srid = ?", Any[Int(srid)])) : []
+            # (elsewhere, Juango's own systems: gis_srs.jl)
+            backend() isa PostgresBackend || return srid_info_julia(srid)
+            rows = collect(execute("SELECT proj4text FROM spatial_ref_sys WHERE srid = ?", Any[Int(srid)]))
             p = isempty(rows) || rows[1][:proj4text] === nothing ? "" : string(rows[1][:proj4text])
             m = match(r"\+to_meter=([0-9.eE+-]+)", p)
             factor = m !== nothing ? parse(Float64, m[1]) : occursin("+units=us-ft", p) ? 1200 / 3937 :
@@ -743,6 +747,14 @@ function srid_info(srid::Integer)
     end
 end
 const SRID_INFO = Dict{Int,Tuple{Bool,Float64}}()
+function srid_info_julia(srid)
+    try
+        r = SpatialReference(Int(srid))
+        (r.geographic, r.geographic ? 1.0 : r.linear_units)
+    catch
+        (false, 1.0)
+    end
+end
 const SRID_LOCK = ReentrantLock()
 srid_is_geodetic(srid) = srid_info(srid)[1]
 "Whether a geometry field's distances and areas are on the earth (metres): a geography field, or a geodetic SRID."
@@ -776,6 +788,7 @@ function geom_rhs(c::SQLCompiler, f::Field, lookup, value)
     value isa Geometry && return geom_param(f, value)
     if value isa Union{F,OuterRef} && !geo_spec(f)[3]           # (another geometry field, maybe in another SRID)
         sql, ps = compile_expr(c, value)
+        backend() isa MySQLBackend && return sql, ps             # (MySQL can't transform: the same SRID, else no rows)
         return "ST_Transform($sql, $(geo_spec(f)[2]))", ps
     end
     value isa Expression && return compile_expr(c, value)
@@ -784,6 +797,7 @@ function geom_rhs(c::SQLCompiler, f::Field, lookup, value)
 end
 
 function spatial_lookup(c::SQLCompiler, f::Field, col, lookup, value)
+    backend() isa MySQLBackend && return my_gis_lookup(c, f, col, lookup, value)
     lookup == "exact" && value === nothing && return nothing          # (poly = nothing: IS NULL, as everywhere)
     # (geom__intersects = raster, geom__dwithin = (raster, 500): gis_raster.jl)
     (value isa Raster || value isa Tuple && !isempty(value) && value[1] isa Raster) &&
@@ -932,7 +946,8 @@ function geo_arg_sql(c::SQLCompiler, e::GeoFunc, i, a, srid)
 end
 
 function compile_expr(c::SQLCompiler, e::GeoFunc)
-    backend() isa PostgresBackend || throw(ImproperlyConfigured("GIS functions need PostgreSQL with PostGIS"))
+    backend() isa MySQLBackend && return my_gis_compile(c, e)
+    backend() isa PostgresBackend || throw(ImproperlyConfigured("GIS functions need PostgreSQL with PostGIS, MySQL or MariaDB"))
     srid = isempty(e.geoms) ? nothing : geo_arg_srid(c, e, 1, e.geoms[1])
     parts = [geo_arg_sql(c, e, i, a, srid) for (i, a) in enumerate(e.geoms)]
     for x in e.params
@@ -982,7 +997,10 @@ function geometry_expr_sql(c::SQLCompiler, f::Field, v, sql)
     s === nothing || s == geo_spec(f)[2] ? sql : "ST_Transform($sql, $(geo_spec(f)[2]))"
 end
 value_result(x::Geometry, v) = v isa Geometry ? v : decode_geometry(string(v); srid = x.srid)
-geometry_length_sql(f::Field, sql) = is_geodetic(f) ? "ST_Length(CAST($sql AS geography))" :
+geometry_length_sql(f::Field, sql) = backend() isa MySQLBackend ?
+    (is_geodetic(f) ? throw(Juango.NotSupportedError("This backend doesn't support Length on geodetic fields")) :
+     measure_scale_sql("ST_Length($sql)", srid_factor(geo_spec(f)[2]))) :
+    is_geodetic(f) ? "ST_Length(CAST($sql AS geography))" :
     measure_scale_sql("ST_Length($sql)", srid_factor(geo_spec(f)[2]))
 "The metres in one of an SRID's units (1 when it's unknown)."
 srid_factor(srid) = srid === nothing ? 1.0 : srid_info(srid)[2]
@@ -997,7 +1015,8 @@ function convert_result(e::GeoFunc, v)
     o === :distance && return D(v isa Real ? Float64(v) : parse(Float64, string(v)), "m")
     o === :area && return A(v isa Real ? Float64(v) : parse(Float64, string(v)), "sq_m")
     o === :geometry && return v isa Geometry ? v : v isa AbstractString ?
-        (occursin(r"^[0-9A-Fa-f]+$", v) ? parse_wkb(v; srid = 0) : parse_wkt(v; srid = 0)) : parse_wkb(Vector{UInt8}(v); srid = 0)
+        (occursin(r"^[0-9A-Fa-f]+$", v) ? parse_wkb(v; srid = 0) : my_gis_internal(v) ? my_gis_decode(v) : parse_wkt(v; srid = 0)) :
+        parse_wkb(Vector{UInt8}(v); srid = 0)
     o === :float && return v isa Real ? Float64(v) : parse(Float64, string(v))
     o === :int && return v isa Integer ? Int(v) : parse(Int, string(v))
     o === :bool && return v isa Bool ? v : v isa AbstractString ? v in ("t", "true", "1") : v != 0
@@ -1162,6 +1181,7 @@ MakeLine(x; filter = nothing) = Aggregate("ST_MakeLine", ref(x), false, filter)
 GeoUnion(x; filter = nothing) = Aggregate("ST_UnionAgg", ref(x), false, filter)
 
 function gis_aggregate_arg(c::SQLCompiler, a, sql)
+    backend() isa MySQLBackend && throw(Juango.NotSupportedError("Spatial aggregation (Extent, Collect, MakeLine, Union) is not supported by MySQL/MariaDB."))
     a isa F || return sql
     _, f = resolve_path(c, c.base, c.T, a.name)
     f !== nothing && f.kind === :geometry && geo_spec(f)[3] ? "CAST($sql AS geometry)" : sql
@@ -1381,12 +1401,13 @@ end
 
 # --- the geometry field kind: core's hooks (db/fieldkinds.jl) ---
 register_field_kind!(:geometry)
-kind_to_db(::Val{:geometry}, f, v) = encode_geometry(v)
+kind_to_db(::Val{:geometry}, f, v) = backend() isa MySQLBackend && v isa Geometry ? hexwkb(my_gis_in_srid(v, geo_spec(f)[2])) : encode_geometry(v)
 kind_from_db(::Val{:geometry}, f, v) = decode_geometry(v; srid = geo_spec(f)[2])
 kind_column_of(::Val{:geometry}, f) = geo_of(f)
 kind_column_type(b, ::Val{:geometry}, of) = geometry_column_type(b, of)
 # a spatial index (a 3D geometry's indexes all its dimensions, as Django's: gist_geometry_ops_nd)
 function kind_index_sql(b, ::Val{:geometry}, table, c, ine)
+    b isa MySQLBackend && return my_gis_index_sql(b, table, c, ine)
     t, _, geog = c.of === nothing ? ("", 0, false) : geo_parse_of(c.of)
     ops = !geog && endswith(t, "Z") ? " gist_geometry_ops_nd" : ""
     ["CREATE INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) USING GIST ($(quote_name(b, c.name))$ops)"]

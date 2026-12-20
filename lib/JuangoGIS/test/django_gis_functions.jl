@@ -66,8 +66,8 @@ dgf_sql(expr, gs::JuangoGIS.Geometry...) = only(collect(execute("SELECT $expr AS
 dgf_equals(a, b) = dgf_sql("ST_Equals($G, $G)", a, b) == true
 dgf_get(qs, name) = only(collect(filter(qs; name = name)))
 
-if !IS_POSTGRES
-    @testset "django gis_tests geoapp: GIS functions (PostGIS only)" begin
+if !(IS_POSTGRES || IS_MYSQL)
+    @testset "django gis_tests geoapp: GIS functions (PostGIS, MySQL or MariaDB only)" begin
         @test_throws Juango.ImproperlyConfigured JuangoGIS.geometry_column_type(Juango.backend(), :POINT)
     end
 else
@@ -77,7 +77,8 @@ redirect_stdout(devnull) do
 end
 const DGF_FIXTURES = joinpath(@__DIR__, "gis_fixtures")
 
-@testset "django gis_tests geoapp: GISFunctionsTests" begin
+# (MySQL and MariaDB: django_gis_mysql.jl)
+IS_POSTGRES && @testset "django gis_tests geoapp: GISFunctionsTests" begin
   override_settings(FIXTURE_DIRS = [DGF_FIXTURES]) do
     port_block() do
         @test loaddata("geoapp_initial") == 12                    # (a gzipped fixture, as Django's)

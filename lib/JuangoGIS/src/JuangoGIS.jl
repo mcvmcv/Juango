@@ -27,7 +27,7 @@ import Juango:
     kind_column_of, kind_column_type, kind_form_value, kind_from_db, kind_index_sql, kind_lookup, kind_path_lookup,
     kind_placeholder, kind_serial_value, kind_to_db, kind_widget, kind_widget_attrs, label, lookup, LookupError, Model, model_name,
     model_of, modelmeta, ms, name_view!, NOTFOUND, num, objects, opt, OuterRef, output_field, parse_csv, parse_xml,
-    path, PostgresBackend, prefix, QuerySet, quote_name, raw, ref, refs_columns, register_field_kind!,
+    path, PostgresBackend, MySQLBackend, prefix, QuerySet, quote_name, raw, ref, refs_columns, register_field_kind!,
     related_model, render_to_string, request, Request, resolve_path, Reverse, reverse_url, root, save!, scale,
     serialize_format, serialize_object, settings, Sitemap, Sockets, SQLCompiler, SQLite, sqlite_run, Subquery, text,
     unzip_entries, using_db, validate, Value, value_result, vendor, Widget, with_db, within, xml_elements, xml_text,
@@ -62,7 +62,7 @@ export
     InvalidString, InvalidDecimal, InvalidInteger, MissingForeignKey, ogrinspect, ogrinspect_mapping, Raster,
     RasterBand, RasterXY, RasterError, RasterField, geotransform, set_geotransform!, band_data, band_data!,
     band_statistics, from_pgraster, to_pgraster, hexpgraster, BaseGeometryWidget, OpenLayersWidget, OSMWidget, GISModelAdmin,
-    widget_serialize, widget_deserialize
+    widget_serialize, widget_deserialize, GISFeatures, gis_features, has_function
 
 include("gis.jl")
 include("gis_kml.jl")
@@ -76,6 +76,7 @@ include("gis_proj.jl")        # transform: projections and datum shifts in plain
 include("gis_geos_api.jl")    # WKT/WKB readers and writers, prepared geometries, GEOS's and OGR's smaller APIs
 include("gis_geoip2.jl")      # GeoIP2: MaxMind DB files, in plain Julia
 include("gis_raster.jl")      # in-memory rasters and RasterField (PostGIS raster)
+include("gis_mysql.jl")      # MySQL and MariaDB spatial columns, lookups and functions; gis_features()
 include("gis_widgets.jl")     # the map widgets (Django's OpenLayersWidget, OSMWidget) and GISModelAdmin
 
 "JuangoGIS's app (Django's django.contrib.gis): the KML templates (../templates) and `ogrinspect`."

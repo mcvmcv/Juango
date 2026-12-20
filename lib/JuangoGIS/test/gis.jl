@@ -28,8 +28,8 @@ IS_POSTGRES && Juango.execute("CREATE EXTENSION IF NOT EXISTS postgis")
     @test JuangoGIS.parse_geometry_input(f, "{\"type\": \"Point\", \"coordinates\": [1, 2]}") == Point(1, 2)
     @test_throws JuangoGIS.GeometryFormError JuangoGIS.parse_geometry_input(f, "LINESTRING(0 0, 1 1)")
 
-    if !IS_POSTGRES
-        @test_throws Juango.ImproperlyConfigured JuangoGIS.geometry_column_type(Juango.backend(), :POINT)
+    if !IS_POSTGRES          # (MySQL and MariaDB: django_gis_mysql.jl)
+        IS_MYSQL || @test_throws Juango.ImproperlyConfigured JuangoGIS.geometry_column_type(Juango.backend(), Symbol("POINT:4326"))
     else
         quiet(fn) = redirect_stdout(fn, devnull)
         try
