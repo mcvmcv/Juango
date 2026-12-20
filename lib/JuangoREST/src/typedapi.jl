@@ -45,7 +45,10 @@ struct APIRoute
     throttles::Union{Nothing,Vector{Any}}
     name::Union{Nothing,String}                 # the URL's name (`reverse_url`), as DRF's routers name theirs
     regexes::Dict{Symbol,String}                # path parameters' own regexes (a viewset's lookup_value_regex)
+    decorators::Vector{Any}                     # view decorators (cache_page, vary_on_headers ...), outermost first
 end
+APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles, name, regexes) =
+    APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles, name, regexes, Any[])
 APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles) =
     APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles, nothing, Dict{Symbol,String}())
 
@@ -85,28 +88,32 @@ mutable struct API
     throttles::Union{Nothing,Vector{Any}}           # nothing: DEFAULT_THROTTLE_CLASSES
     exception_handler::Any                          # nothing: EXCEPTION_HANDLER
     trailing_slash::Bool                            # viewsets' URLs end with "/" (DRF's routers' trailing_slash)
+    content_negotiation::Any                        # nothing: DEFAULT_CONTENT_NEGOTIATION_CLASS
+    metadata::Any                                   # nothing: DEFAULT_METADATA_CLASS; false: no OPTIONS
 end
 API(; title = "API", version = "1", description = "", auth = nothing, csrf::Bool = false, docs::Bool = true, versioning = nothing,
     renderers = nothing, parsers = nothing, permissions = nothing, throttles = nothing, exception_handler = nothing,
-    trailing_slash::Bool = false) =
+    trailing_slash::Bool = false, content_negotiation = nothing, metadata = nothing) =
     API(string(title), string(version), string(description), APIRoute[], auth, csrf, docs, versioning,
-        renderers === nothing ? nothing : collect(Any, renderers), parsers === nothing ? nothing : Any[as_instance(p) for p in parsers],
-        policy_list(permissions), policy_list(throttles), exception_handler, trailing_slash)
+        renderers === nothing ? nothing : Any[as_instance(r) for r in renderers], parsers === nothing ? nothing : Any[as_instance(p) for p in parsers],
+        policy_list(permissions), policy_list(throttles), exception_handler, trailing_slash, content_negotiation, metadata)
 Base.show(io::IO, a::API) = print(io, "<API ", a.title, " (", length(a.routes), " routes)>")
 
 """
     route!(handler, api, method, path; status = 200, response = nothing, auth = <the API's>, summary = "", tags = [],
-           permissions = <the API's>, throttles = <the API's>, name = nothing)
+           permissions = <the API's>, throttles = <the API's>, name = nothing, decorators = [])
 
 Add a route: see `API`. `response` (a struct type, `Vector{T}`, a `ModelSchema`) documents
 the reply, and models or querysets returned are encoded through it when it's a `ModelSchema`. `permissions` and
 `throttles` are checked after authentication (as a viewset's, with `view.route` the route: DRF's `@api_view` with
 `@permission_classes`); left out, the API's, else the `DEFAULT_PERMISSION_CLASSES` and `DEFAULT_THROTTLE_CLASSES` settings.
 `name` names its URL (`reverse_url(name; id = 1)`, or `api_reverse`, with the namespace `api_urls` mounts it in).
+`decorators` wrap it as view decorators wrap a view, the first outermost (DRF's `method_decorator`):
+`decorators = [v -> cache_page(v; timeout = 60), vary_on_headers("Authorization")]`.
 """
 function route!(handler, api::API, method::AbstractString, path::AbstractString; status::Integer = 200, response = nothing,
                 auth = :inherit, summary::AbstractString = "", tags = String[], permissions = nothing, throttles = nothing,
-                name = nothing)
+                name = nothing, decorators = Any[])
     startswith(path, "/") || (path = "/" * path)
     pnames = Set(Symbol(m[1]) for m in eachmatch(r"\{(\w+)\}", path))
     params = handler_params(handler, pnames)
@@ -116,7 +123,7 @@ function route!(handler, api::API, method::AbstractString, path::AbstractString;
     count(p -> p.where === :body, params) <= 1 || throw(ArgumentError("route $method $path: at most one body argument"))
     push!(api.routes, APIRoute(uppercase(method), path, handler, params, status, response, auth,
                                string(summary), String[string(t) for t in tags], policy_list(permissions), policy_list(throttles),
-                               name === nothing ? nothing : string(name), Dict{Symbol,String}()))
+                               name === nothing ? nothing : string(name), Dict{Symbol,String}(), collect(Any, decorators)))
     handler
 end
 Base.get(handler::Function, api::API, path::AbstractString; kw...) = route!(handler, api, "GET", path; kw...)
@@ -139,7 +146,7 @@ function add_router!(api::API, prefix::AbstractString, r::API; tags = String[])
                                    isempty(rt.tags) ? String[string(t) for t in tags] : rt.tags,
                                    rt.auth isa ViewSetAuth ? rt.permissions : something(rt.permissions, r.permissions, Some(nothing)),
                                    rt.auth isa ViewSetAuth ? rt.throttles : something(rt.throttles, r.throttles, Some(nothing)),
-                                   rt.name, rt.regexes))
+                                   rt.name, rt.regexes, rt.decorators))
     end
     api
 end
@@ -439,7 +446,7 @@ function api_urls(api::API; namespace = nothing, app_name = nothing, format_suff
         haskey(bypath, rt.path) || push!(order, rt.path)
         push!(get!(bypath, rt.path, APIRoute[]), rt)
     end
-    fmts = format_suffixes ? unique!(String[r.format for r in api_renderers(api)]) : String[]
+    fmts = format_suffixes ? unique!(String[f for r in api_renderers(api) for f in (renderer_format(r),) if f !== nothing]) : String[]
     pats = Any[]
     for p in order
         routes = bypath[p]

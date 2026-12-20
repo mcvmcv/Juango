@@ -1215,3 +1215,10 @@ function plain_data(b::BoundSerializer, s::Serializer)
     end
     out
 end
+
+# (the browsable API's forms and OPTIONS metadata for declared serializers: see restframework.jl, #543)
+form_fields(s::Serializer) = NamedTuple[declared_form_field(f, n) for (n, f) in s.fields if !f.read_only && f.kind !== :hidden]
+get_serializer_info(m::BaseMetadata, s::Serializer) =
+    Dict{String,Any}(string(n) => get_field_info(m, f, n) for (n, f) in s.fields if f.kind !== :hidden)
+"`get_field_info(metadata, field, name = nothing)`: a declared field's OPTIONS metadata (DRF's SimpleMetadata.get_field_info)."
+get_field_info(m::BaseMetadata, f::SerializerField, n = nothing) = declared_metadata(f, n === nothing ? nothing : Symbol(n))

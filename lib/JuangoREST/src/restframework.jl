@@ -1980,6 +1980,7 @@ struct ExtraAction
     handler::Any
     permissions::Union{Nothing,Vector{Any}}
     throttles::Union{Nothing,Vector{Any}}
+    decorators::Vector{Any}
 end
 
 """
@@ -2143,7 +2144,7 @@ end
 
 """
     action!(handler, viewset, name; detail = false, methods = ["GET"], url_path = name, url_name = <name with dashes>,
-            permissions = nothing, throttles = nothing)
+            permissions = nothing, throttles = nothing, decorators = [])
 
 An extra route of a viewset (DRF's @action): `handler(req)` at `prefix/url_path`, or with `detail = true`
 `handler(req, obj)` at `prefix/{pk}/url_path` (the object found as retrieve finds it, its object
@@ -2151,10 +2152,10 @@ permissions checked; a `ViewSet` without a model gets the URL's `pk`). It return
 takes. Its URL is named `"<basename>-<url_name>"`, `url_name` being the name with `_` as `-` (DRF's).
 """
 function action!(handler, vs::ViewSet, name::AbstractString; detail::Bool = false, methods = ["GET"], url_path = name, url_name = nothing,
-                 permissions = nothing, throttles = nothing)
+                 permissions = nothing, throttles = nothing, decorators = Any[])
     push!(vs.extra, ExtraAction(string(name), detail, uppercase.(string.(collect(methods))), strip(string(url_path), '/'),
                                 url_name === nothing ? replace(string(name), '_' => '-') : string(url_name), handler,
-                                policy_list(permissions), policy_list(throttles)))
+                                policy_list(permissions), policy_list(throttles), collect(Any, decorators)))
     handler
 end
 
@@ -2392,13 +2393,19 @@ function drf_body(req, ser = nothing)
     ct = lowercase(something(header(req, "content-type", nothing), ""))
     parsers = request_parsers(req)
     form = startswith(ct, "application/x-www-form-urlencoded") || startswith(ct, "multipart/form-data")
-    (form || !isempty(ct)) || isempty(req.body) || (ct = "application/json")
-    i = findfirst(p -> parser_accepts(p, ct), parsers)
-    if i === nothing
+    isempty(ct) && isempty(req.body) && return Dict{String,Any}()
+    # (a body without a Content-Type is read as JSON, when JSON is parsed; else the negotiation picks the parser)
+    p = if isempty(ct)
+        i = findfirst(p -> p isa JSONParser, parsers)
+        i === nothing ? nothing : parsers[i]
+    else
+        select_parser(request_negotiation(req), req, parsers)
+    end
+    if p === nothing
         !form && isempty(req.body) && return Dict{String,Any}()
         throw(UnsupportedMediaType(first(split(ct, ';'))))
     end
-    drf_parse(parsers[i], req, ser)
+    drf_parse(p, req, ser)
 end
 "The parsers of the API serving the request, else the DEFAULT_PARSER_CLASSES setting's."
 request_parsers(req) = (p = get(req.meta, :drf_parsers, nothing); p === nothing ? api_setting(:DEFAULT_PARSER_CLASSES) : p)
@@ -2411,7 +2418,10 @@ Content-Type, else 415. A parser of your own subtypes `BaseParser` and defines `
 and `parse_request(p, req)`, which returns the data (throw `ParseError("...")` for a bad body).
 """
 abstract type BaseParser end
-struct JSONParser <: BaseParser end
+"`JSONParser(; strict = true)`: JSON bodies; `strict = false` takes `NaN`, `Infinity` and `-Infinity`, as DRF's."
+Base.@kwdef struct JSONParser <: BaseParser
+    strict::Bool = true
+end
 struct FormParser <: BaseParser end
 struct MultiPartParser <: BaseParser end
 parser_media_type(::JSONParser) = "application/json"
@@ -2419,11 +2429,52 @@ parser_media_type(::FormParser) = "application/x-www-form-urlencoded"
 parser_media_type(::MultiPartParser) = "multipart/form-data"
 parse_request(p::BaseParser, req) = drf_parse(p, req, nothing)
 drf_parse(p::BaseParser, req, ser) = parse_request(p, req)
-function drf_parse(::JSONParser, req, ser)
+function drf_parse(p::JSONParser, req, ser)
     isempty(req.body) && return Dict{String,Any}()
-    try JSON.parse(String(copy(req.body))) catch e; throw(ParseError("JSON parse error - $(strip(first(split(sprint(showerror, e), '\n'))))")) end
+    try JSON.parse(String(copy(req.body)); allownan = !p.strict) catch e; throw(ParseError("JSON parse error - $(strip(first(split(sprint(showerror, e), '\n'))))")) end
 end
 drf_parse(::Union{FormParser,MultiPartParser}, req, ser) = form_body(req, ser)
+
+"""
+    FileUploadParser()
+
+DRF's FileUploadParser: the raw body is one file, `request_data(req)["file"]` (an `UploadedFile`), named by the URL's
+`filename` argument (`"upload/{filename}"`), else the `Content-Disposition` header's `filename` (or RFC 8187's
+`filename*`), else a 400 (`ParseError`). It takes any Content-Type, so it goes last in a list of parsers.
+"""
+struct FileUploadParser <: BaseParser end
+parser_media_type(::FileUploadParser) = "*/*"
+"`get_filename(FileUploadParser(), req)`: the upload's name (the URL's `filename`, else Content-Disposition's), or `nothing`."
+function get_filename(::FileUploadParser, req)
+    kw = get(req.meta, :drf_kwargs, Dict{Symbol,Any}())
+    haskey(kw, :filename) && return string(kw[:filename])
+    cd = something(header(req, "content-disposition", nothing), "")
+    plain, star = nothing, nothing
+    for part in split(cd, ';')[2:end]
+        occursin('=', part) || continue
+        k, v = strip.(split(part, '='; limit = 2))
+        k = lowercase(k)
+        v = length(v) >= 2 && startswith(v, '"') && endswith(v, '"') ? v[2:end-1] : v
+        if k == "filename*"
+            bits = split(v, '\''; limit = 3)
+            length(bits) == 3 && (star = Juango.percent_decode(bits[3]))
+        elseif k == "filename"
+            plain = String(v)
+        end
+    end
+    n = something(star, plain, Some(nothing))
+    n === nothing || isempty(n) ? nothing : String(n)
+end
+function parse_request(p::FileUploadParser, req)
+    name = get_filename(p, req)
+    name === nothing && throw(ParseError("Missing filename. Request should include a Content-Disposition header with a filename parameter."))
+    ct = something(header(req, "content-type", nothing), "application/octet-stream")
+    mt = Juango.MediaType(ct)
+    cs = findfirst(x -> x.first == "charset", mt.params)
+    body = copy(req.body)
+    Dict{String,Any}("file" => Juango.UploadedFile(basename(name), string(mt.main_type, "/", mt.sub_type), body, nothing, length(body),
+                                                   cs === nothing ? nothing : mt.params[cs].second, Dict{String,String}()))
+end
 "Whether a parser reads a Content-Type (JSON's takes any `...json` type, as `application/vnd.api+json`)."
 parser_accepts(p::BaseParser, ct) = (mt = lowercase(parser_media_type(p)); media_match(mt, first(split(ct, ';'))) ||
                                      startswith(ct, mt) || (p isa JSONParser && occursin("json", ct)))
@@ -2431,6 +2482,7 @@ parser_accepts(p::BaseParser, ct) = (mt = lowercase(parser_media_type(p)); media
 function form_body(req, ser)
     d = Dict{String,Any}()
     for k in keys(req.POST)
+        k in ("_method", "csrfmiddlewaretoken") && continue          # (the browsable API's form override, CSRF)
         vals = getlist(req.POST, k)
         # (the m2m fields' names compared as text: a Symbol made of each key would never be freed)
         many = ser !== nothing && any(f -> string(f.name) == k, modelmeta(concrete_model(ser.model)).m2m)
@@ -2512,7 +2564,7 @@ function viewset_call(api, vs::ViewSet, req, action::Symbol, ea::Union{Nothing,E
 end
 
 """
-    add_viewset!(api, prefix, viewset; tags = [prefix], basename = <the viewset's>)
+    add_viewset!(api, prefix, viewset; tags = [prefix], basename = <the viewset's>, decorators = [])
 
 Mount a viewset's routes on an API (DRF's router): `prefix` (list, create; named `"<basename>-list"`), `prefix/{pk}`
 (retrieve, update, partial update, destroy; `"<basename>-detail"`) and its extra actions (`"<basename>-<url_name>"`),
@@ -2520,8 +2572,11 @@ with a trailing slash when the API has `trailing_slash = true`. `basename` is th
 lower case (DRF's `queryset.model._meta.object_name.lower()`); a `ViewSet` without a model needs one. The API's `auth`
 (unless the viewset has its own `authentication`: see `BaseAuthentication`) and CSRF setting apply, the routes are in its
 OpenAPI document, and the API root (`api_urls(api)`'s empty path) lists the prefixes.
+`decorators` wrap each of its routes as view decorators wrap a view (`[v -> cache_page(v; timeout = 60)]`, DRF's
+`method_decorator` on a viewset's methods); an action's own (`action!(...; decorators)`) go inside them.
 """
-function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [strip(string(prefix), '/')], basename = nothing)
+function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [strip(string(prefix), '/')], basename = nothing,
+                      decorators = Any[])
     pfx = String(strip(string(prefix), '/'))
     pre = "/" * pfx
     bn = viewset_basename(vs, basename)
@@ -2540,9 +2595,9 @@ function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [str
     end
     tg = String[string(t) for t in tags]
     pkparam = [APIParam(lk, String, :path, NO_ARG_DEFAULT)]
-    route(m, p, h, params, status, resp, summary, nm) =
+    route(m, p, h, params, status, resp, summary, nm, decs = collect(Any, decorators)) =
         push!(api.routes, APIRoute(m, p, h, params, status, resp, ViewSetAuth(vs, api), summary, tg, nothing, nothing, nm,
-                                   params === pkparam ? regexes : Dict{Symbol,String}()))
+                                   params === pkparam ? regexes : Dict{Symbol,String}(), decs))
     name = vs.model === nothing ? bn : modelmeta(vs.model).verbose_name
     acts = vs.actions
     listp, detailp = pre * sl, dpath * sl
@@ -2554,10 +2609,10 @@ function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [str
         for m in ea.methods
             if ea.detail
                 route(m, dpath * "/" * ea.url_path * sl, (req, raw) -> viewset_call(api, vs, req, act, ea), pkparam, 200, nothing, ea.name,
-                      "$bn-$(ea.url_name)")
+                      "$bn-$(ea.url_name)", vcat(collect(Any, decorators), ea.decorators))
             else
                 route(m, pre * "/" * ea.url_path * sl, req -> viewset_call(api, vs, req, act, ea), APIParam[], 200, nothing, ea.name,
-                      "$bn-$(ea.url_name)")
+                      "$bn-$(ea.url_name)", vcat(collect(Any, decorators), ea.decorators))
             end
         end
     end
@@ -2641,7 +2696,8 @@ const GENERIC_ACTION_METHODS = Dict(:list => ("GET" => :list, "POST" => :create)
                                     :detail => ("GET" => :retrieve, "PUT" => :update, "PATCH" => :partial_update, "DELETE" => :destroy))
 function make_generic_view(@nospecialize(T), label::String, kind::Symbol, actions; get = nothing, post = nothing, put = nothing,
                            patch = nothing, delete = nothing, renderers = nothing, parsers = nothing, versioning = nothing,
-                           exception_handler = nothing, csrf::Bool = false, detail::Bool = kind === :detail, kw...)
+                           content_negotiation = nothing, metadata = nothing, exception_handler = nothing, csrf::Bool = false,
+                           detail::Bool = kind === :detail, kw...)
     kind = detail ? :detail : :list
     vs = make_viewset(T, label; actions, kw...)
     own = Dict{String,Any}()
@@ -2650,7 +2706,7 @@ function make_generic_view(@nospecialize(T), label::String, kind::Symbol, action
         vs.handlers[k] = h
         own[m] = k
     end
-    api = API(; title = label, renderers, parsers, versioning, exception_handler, csrf, docs = false)
+    api = API(; title = label, renderers, parsers, versioning, content_negotiation, metadata, exception_handler, csrf, docs = false)
     routes = APIRoute[]
     for (m, a) in GENERIC_ACTION_METHODS[kind]
         haskey(own, m) || !(a in vs.actions) || (own[m] = a)
@@ -2925,47 +2981,292 @@ end
 "The basename each viewset was mounted with, per API (for reverse_action)."
 const VIEWSET_BASENAMES = IdDict{Any,String}()
 
-# --- renderers and content negotiation -----------------------------------------------------------------------
+# --- renderers and content negotiation (#543) ----------------------------------------------------------------
 
 """
-    API(...; renderers = [JSONRenderer(), BrowsableAPIRenderer()])
-    APIRenderer(media_type, format, (data, req) -> String)       # one of your own: CSV, XML ...
+    BaseRenderer
 
-How an API's JSON answers are sent (DRF's renderers): the first renderer the Accept header wants, or the
-one `?format=` names (404 for a format the API hasn't got; 406 when nothing in Accept can be given).
-`BrowsableAPIRenderer()` gives browsers an HTML page per URL with the answer and forms for the other
-methods (DRF's browsable API). With JSON alone (the default) every answer is JSON.
+How an API's answers are sent (DRF's renderers): `JSONRenderer()`, `BrowsableAPIRenderer()`, `AdminRenderer()`,
+`TemplateHTMLRenderer()`, `StaticHTMLRenderer()`, `APIRenderer(media_type, format, (data, req) -> text)`, or one of
+your own, a subtype of `BaseRenderer` with `media_type` and `format` fields (and `charset`, `"utf-8"` when it hasn't
+one; or methods of `renderer_media_type`, `renderer_format`, `renderer_charset`) that defines
+
+    JuangoREST.render(r::MyRenderer, data, accepted_media_type, renderer_context)   # the body: text or bytes
+
+`renderer_context` has `:request`, `:response`, `:view` (`current_view(req)`), `:kwargs` and `:template_name`. `data` is
+what the view answered: the value given to `Response(data)`, else the JSON of its `JsonResponse`, parsed.
 """
-struct APIRenderer
+abstract type BaseRenderer end
+"A renderer's media type (`r.media_type`)."
+renderer_media_type(r::BaseRenderer) = string(r.media_type)
+"A renderer's format, as `?format=` and format suffixes name it (`r.format`)."
+renderer_format(r::BaseRenderer) = (f = r.format; f === nothing ? nothing : string(f))
+"A renderer's charset (`r.charset`, else \"utf-8\"; `nothing` for a binary or JSON answer)."
+renderer_charset(r::BaseRenderer) = hasfield(typeof(r), :charset) ? r.charset : "utf-8"
+render(r::BaseRenderer, data, accepted_media_type = nothing, renderer_context = Dict{Symbol,Any}()) =
+    throw(ArgumentError("Renderer class requires .render() to be implemented"))
+
+"""
+    APIRenderer(media_type, format, (data, req) -> String)
+
+A renderer from a function (CSV, XML ...): `data` is the answer, as `JSONRenderer` would send it.
+"""
+struct APIRenderer <: BaseRenderer
     media_type::String
     format::String
-    render::Any        # (data, req) -> String; nothing for JSON as it is; :browsable
+    render::Any        # (data, req) -> String
 end
-JSONRenderer() = APIRenderer("application/json", "json", nothing)
-BrowsableAPIRenderer() = APIRenderer("text/html", "api", :browsable)
+render(r::APIRenderer, data, accepted_media_type = nothing, ctx = Dict{Symbol,Any}()) =
+    string(r.render(to_api_json(data), get(ctx, :request, nothing)))
+
+"""
+    JSONRenderer(; ensure_ascii = false, compact = true)
+
+JSON (DRF's JSONRenderer). An Accept header's `indent` (`application/json; indent=4`) indents it; `ensure_ascii`
+escapes every character outside ASCII, as `UNICODE_JSON = False` does in DRF.
+"""
+Base.@kwdef struct JSONRenderer <: BaseRenderer
+    media_type::String = "application/json"
+    format::String = "json"
+    charset::Union{Nothing,String} = nothing
+    ensure_ascii::Bool = false
+    compact::Bool = true
+end
+"An Accept header's `indent=N` (0 to 8), or `nothing`."
+function accepted_indent(accepted_media_type)
+    accepted_media_type === nothing && return nothing
+    i = findfirst(p -> p.first == "indent", Juango.MediaType(accepted_media_type).params)
+    i === nothing && return nothing
+    n = tryparse(Int, Juango.MediaType(accepted_media_type).params[i].second)
+    n === nothing ? nothing : clamp(n, 0, 8)
+end
+function render(r::JSONRenderer, data, accepted_media_type = nothing, ctx = Dict{Symbol,Any}())
+    data === nothing && return ""
+    indent = something(accepted_indent(accepted_media_type), get(ctx, :indent, nothing), Some(nothing))
+    s = indent === nothing || indent == 0 ? JSON.json(to_api_json(data)) : JSON.json(to_api_json(data); pretty = indent)
+    # (DRF's: U+2028 and U+2029 are escaped, as JavaScript can't have them in strings)
+    s = replace(s, " " => "\\u2028", " " => "\\u2029")
+    r.ensure_ascii ? ascii_json(s) : s
+end
+ascii_json(s) = sprint() do io
+    for c in s
+        if isascii(c)
+            print(io, c)
+        else
+            for u in transcode(UInt16, string(c))
+                print(io, "\\u", lpad(string(u; base = 16), 4, '0'))
+            end
+        end
+    end
+end
+
+"""
+    BrowsableAPIRenderer(; template = nothing)
+
+DRF's browsable API: an HTML page per URL with the answer, its headers, breadcrumbs, the viewset's extra actions,
+the page controls, a field-by-field form and a raw-data form for each method the user may use, and links to log in
+and out when the project has a URL named `"rest_framework:login"` (or `"login"`). `template` names a template of your
+own (DRF's `rest_framework/api.html`), given `content`, `name`, `description`, `request`, `response_headers`,
+`allowed_methods`, `breadcrumblist`, `extra_actions`, `paginator`, `forms` and `api_title`.
+"""
+Base.@kwdef struct BrowsableAPIRenderer <: BaseRenderer
+    media_type::String = "text/html"
+    format::String = "api"
+    charset::String = "utf-8"
+    template::Union{Nothing,String} = nothing
+end
+"""
+    AdminRenderer()
+
+DRF's AdminRenderer: the answer as an admin-style HTML page, a table of the rows for a list (each linking to its
+`url`, when it has one) and of the fields for an object, with the browsable API's forms.
+"""
+Base.@kwdef struct AdminRenderer <: BaseRenderer
+    media_type::String = "text/html"
+    format::String = "admin"
+    charset::String = "utf-8"
+    template::Union{Nothing,String} = nothing
+end
+render(r::Union{BrowsableAPIRenderer,AdminRenderer}, data, accepted_media_type = nothing, ctx = Dict{Symbol,Any}()) =
+    browsable_page(r, ctx[:api], ctx[:request], ctx[:response], data, ctx[:routes], ctx[:path])
+
+"""
+    TemplateHTMLRenderer(; template_name = nothing, exception_template_names = ["%(status_code)s.html", "api_exception.html"])
+
+DRF's TemplateHTMLRenderer: the answer, a dict, as the context of a template, named by `Response(data; template_name)`,
+else the renderer's `template_name`. An error answer is rendered with the first of `exception_template_names` there is
+(`status_code` added to its context), else as plain text (`"404 Not Found"`).
+"""
+Base.@kwdef struct TemplateHTMLRenderer <: BaseRenderer
+    media_type::String = "text/html"
+    format::String = "html"
+    charset::String = "utf-8"
+    template_name::Union{Nothing,String} = nothing
+    exception_template_names::Vector{String} = ["%(status_code)s.html", "api_exception.html"]
+end
+"""
+    StaticHTMLRenderer()
+
+DRF's StaticHTMLRenderer: the answer is the page, a string (`Response(html)`); errors are rendered as
+`TemplateHTMLRenderer`'s.
+"""
+Base.@kwdef struct StaticHTMLRenderer <: BaseRenderer
+    media_type::String = "text/html"
+    format::String = "html"
+    charset::String = "utf-8"
+    exception_template_names::Vector{String} = ["%(status_code)s.html", "api_exception.html"]
+end
+template_exists(name) = try Juango.get_template(name); true catch e; e isa Juango.TemplateDoesNotExist || rethrow(); false end
+function exception_page(r, data, ctx)
+    resp = ctx[:response]
+    names = [replace(n, "%(status_code)s" => string(resp.status)) for n in r.exception_template_names]
+    i = findfirst(template_exists, names)
+    i === nothing && return "$(resp.status) $(get(STATUS_TEXT, resp.status, ""))"
+    c = data isa AbstractDict ? Dict{String,Any}(string(k) => v for (k, v) in data) : Dict{String,Any}("detail" => data)
+    c["status_code"] = resp.status
+    Juango.render_to_string(names[i], c; request = ctx[:request])
+end
+function render(r::TemplateHTMLRenderer, data, accepted_media_type = nothing, ctx = Dict{Symbol,Any}())
+    ctx[:response].status >= 400 && return exception_page(r, data, ctx)
+    name = something(get(ctx, :template_name, nothing), r.template_name, Some(nothing))
+    name === nothing && throw(Juango.ImproperlyConfigured(
+        "Returned a template response with no `template_name` attribute set on either the view or response"))
+    c = data isa AbstractDict ? Dict{String,Any}(string(k) => v for (k, v) in data) : Dict{String,Any}()
+    Juango.render_to_string(name, c; request = ctx[:request])
+end
+render(r::StaticHTMLRenderer, data, accepted_media_type = nothing, ctx = Dict{Symbol,Any}()) =
+    ctx[:response].status >= 400 ? exception_page(r, data, ctx) : string(something(data, ""))
+
+"""
+    Response(data = nothing; status = 200, template_name = nothing, headers = nothing, content_type = nothing)
+
+DRF's Response: an answer as data, sent by the renderer the request negotiates (JSON by default). `template_name` is
+the template `TemplateHTMLRenderer` renders it with; `content_type` replaces the renderer's. It is a `JsonResponse`
+(of `data` as JSON) for anything that isn't an API's.
+"""
+function Response(data = nothing; status::Integer = 200, template_name = nothing, headers = nothing, content_type = nothing)
+    r = data === nothing ? HttpResponse(""; status = status) : JsonResponse(to_api_json(data); status = status)
+    headers === nothing || for (k, v) in (headers isa AbstractDict ? pairs(headers) : headers)
+        setheader!(r, string(k), string(v))
+    end
+    lock(RESPONSE_INFO_LOCK) do
+        RESPONSE_INFO[r] = (data = data, template_name = template_name === nothing ? nothing : string(template_name),
+                            content_type = content_type === nothing ? nothing : string(content_type))
+    end
+    r
+end
+const RESPONSE_INFO = WeakKeyDict{HttpResponse,Any}()
+const RESPONSE_INFO_LOCK = ReentrantLock()
+response_info(r::HttpResponse) = lock(() -> get(RESPONSE_INFO, r, nothing), RESPONSE_INFO_LOCK)
+
+"""
+    BaseContentNegotiation / DefaultContentNegotiation()
+
+How a request's renderer and parser are picked (DRF's content negotiation; `API(...; content_negotiation)` or the
+`DEFAULT_CONTENT_NEGOTIATION_CLASS` setting). One of your own subtypes `BaseContentNegotiation` and defines
+`select_renderer(n, req, renderers, format_suffix = nothing)`, returning `(renderer, media_type)`, and
+`select_parser(n, req, parsers)`, a parser or `nothing` (415).
+
+`DefaultContentNegotiation` is DRF's: a format (`?format=`, the `URL_FORMAT_OVERRIDE` setting, or a format suffix)
+narrows the renderers (404 when none has it); then the Accept header's media types, the most specific first
+(`application/json; indent=4`, `application/json`, `application/*`, `*/*`; quality values aren't weighed, as DRF's),
+pick the first renderer that gives one of them (406 when none does). No Accept header is `*/*`.
+"""
+abstract type BaseContentNegotiation end
+select_parser(n::BaseContentNegotiation, req, parsers) = throw(ArgumentError(".select_parser() must be implemented"))
+select_renderer(n::BaseContentNegotiation, req, renderers, format_suffix = nothing) =
+    throw(ArgumentError(".select_renderer() must be implemented"))
+Base.@kwdef struct DefaultContentNegotiation <: BaseContentNegotiation
+    max_accept_header_length::Int = 8192
+    max_accept_tokens::Int = 64
+    max_media_type_length::Int = 256
+end
+"(DRF's _MediaType) a media type's text, as given, and its parts."
+struct NegotiatedType
+    orig::String
+    mt::Juango.MediaType
+end
+NegotiatedType(s::AbstractString) = NegotiatedType(String(s), Juango.MediaType(s))
+"(DRF's _MediaType.precedence) 0 for `*/*`, 1 for `text/*`, 2 for `text/html` (or only a q), 3 with parameters."
+mt_precedence(m::Juango.MediaType) = m.main_type == "*" ? 0 : m.sub_type == "*" ? 1 :
+                                     all(p -> p.first == "q", m.params) ? 2 : 3
+"(DRF's _MediaType.match) whether `other` satisfies `m`: `m`'s parameters (but q) are `other`'s, and the types match."
+function mt_match(m::Juango.MediaType, other::Juango.MediaType)
+    for (k, v) in m.params
+        k == "q" && continue
+        j = findfirst(p -> p.first == k, other.params)
+        (j === nothing || other.params[j].second != v) && return false
+    end
+    m.sub_type != "*" && other.sub_type != "*" && other.sub_type != m.sub_type && return false
+    m.main_type != "*" && other.main_type != "*" && other.main_type != m.main_type && return false
+    true
+end
+"(DRF's media_type_matches) whether media type `lhs` (a parser's) takes `rhs` (a request's Content-Type)."
+media_type_matches(lhs, rhs) = mt_match(Juango.MediaType(lhs), Juango.MediaType(rhs))
+"(DRF's order_parsed_by_precedence) the media types in groups, the most specific first (each once)."
+function by_precedence(types)
+    groups = [NegotiatedType[] for _ in 1:4]
+    for t in types
+        g = groups[4-mt_precedence(t.mt)]
+        any(x -> x.orig == t.orig, g) || push!(g, t)
+    end
+    filter(!isempty, groups)
+end
+"(DRF's get_accept_list) the Accept header's media types, as given (`*/*` without one), within the limits."
+function get_accept_list(n::DefaultContentNegotiation, req)
+    h = something(header(req, "accept", nothing), "*/*")
+    if length(h) > n.max_accept_header_length
+        cut = findprev(==(','), h, n.max_accept_header_length)
+        h = cut === nothing ? "" : h[1:cut]
+    end
+    toks = String[]
+    for t in split(h, ',')
+        t = strip(t)
+        (isempty(t) || length(t) > n.max_media_type_length) && continue
+        push!(toks, String(t))
+        length(toks) >= n.max_accept_tokens && break
+    end
+    toks
+end
+"(DRF's filter_renderers) the renderers of a format; 404 when there are none."
+function filter_renderers(n::BaseContentNegotiation, renderers, format)
+    rs = [r for r in renderers if renderer_format(r) == format]
+    isempty(rs) && throw(NotFound())
+    rs
+end
+function select_renderer(n::DefaultContentNegotiation, req, renderers, format_suffix = nothing)
+    fmt = format_suffix === nothing ? get(req.GET, string(api_setting(:URL_FORMAT_OVERRIDE)), nothing) : format_suffix
+    fmt === nothing || isempty(fmt) || (renderers = filter_renderers(n, renderers, fmt))
+    accepts = get!(() -> NegotiatedType[NegotiatedType(t) for t in get_accept_list(n, req)], req.meta, :drf_accept_list)
+    rts = [(r, Juango.MediaType(renderer_media_type(r))) for r in renderers]
+    for group in by_precedence(accepts), (r, rt) in rts, a in group
+        mt_match(rt, a.mt) || continue
+        # (the most specific of the two: the renderer's for */*, the client's for application/json; indent=8)
+        mt_precedence(rt) > mt_precedence(a.mt) || return (r, a.orig)
+        return (r, join([renderer_media_type(r); ["$k=$v" for (k, v) in a.mt.params]], ";"))
+    end
+    throw(NotAcceptable())
+end
+function select_parser(n::DefaultContentNegotiation, req, parsers)
+    ct = something(header(req, "content-type", nothing), "")
+    length(ct) > n.max_media_type_length && return nothing
+    i = findfirst(p -> media_type_matches(parser_media_type(p), ct) || parser_accepts(p, lowercase(ct)), parsers)
+    i === nothing ? nothing : parsers[i]
+end
 
 media_match(pat, mt) = pat == "*/*" || pat == mt || (endswith(pat, "/*") && startswith(mt, pat[1:end-1]))
 "The API's renderers, else the DEFAULT_RENDERER_CLASSES setting's."
 api_renderers(api) = api.renderers === nothing ? api_setting(:DEFAULT_RENDERER_CLASSES) : api.renderers
 "The API's versioning, else the DEFAULT_VERSIONING_CLASS setting's."
 api_versioning(api) = api.versioning === nothing ? api_setting(:DEFAULT_VERSIONING_CLASS) : api.versioning
+"The API's content negotiation, else the DEFAULT_CONTENT_NEGOTIATION_CLASS setting's."
+api_negotiation(api) = api.content_negotiation === nothing ? api_setting(:DEFAULT_CONTENT_NEGOTIATION_CLASS) : as_instance(api.content_negotiation)
+"The request's content negotiation (its API's, else the setting's)."
+request_negotiation(req) = (n = get(req.meta, :drf_negotiation, nothing); n === nothing ? api_setting(:DEFAULT_CONTENT_NEGOTIATION_CLASS) : n)
+"The renderer and the accepted media type for a request: a format suffix, else ?format=, else Accept."
 function negotiate_renderer(api, req)
-    rs = api_renderers(api)
-    # (a format suffix, `samples.json`, else ?format=)
     fmt = get(get(req.meta, :drf_kwargs, Dict{Symbol,Any}()), :format, nothing)
-    fmt === nothing && (fmt = get(req.GET, string(api_setting(:URL_FORMAT_OVERRIDE)), nothing))
-    if fmt !== nothing
-        i = findfirst(r -> r.format == fmt, rs)
-        i === nothing && throw(NotFound())
-        return rs[i]
-    end
-    length(rs) == 1 && return rs[1]
-    acc = accept_types(req)
-    isempty(acc) && return rs[1]
-    for (pat, _) in acc, r in rs
-        media_match(pat, r.media_type) && return r
-    end
-    throw(NotAcceptable())
+    select_renderer(api_negotiation(api), req, api_renderers(api), fmt === nothing ? nothing : string(fmt))
 end
 
 "The methods a URL answers, as its Allow header lists them."
@@ -2976,28 +3277,41 @@ function allowed_methods(routes)
     ms
 end
 
-function render_response(api, r::APIRenderer, req, resp, routes, path)
+"Send an answer by the negotiated renderer (a view's own HttpResponse that isn't JSON stays as it is)."
+function render_response(api, (r, accepted), req, resp, routes, path)
     length(api_renderers(api)) > 1 && patch_vary!(resp, "Accept")
-    r.render === nothing && return resp
+    info = response_info(resp)
     ct = something(getheader(resp, "Content-Type"), "")
-    startswith(ct, "application/json") || return resp            # (a view's own HttpResponse stays as it is)
-    data = isempty(resp.body) ? nothing : JSON.parse(String(copy(resp.body)))
-    out = r.render === :browsable ? browsable_page(api, req, resp, data, routes, path) : string(r.render(data, req))
-    resp.body = Vector{UInt8}(codeunits(out))
-    setheader!(resp, "Content-Type", r.media_type == "text/html" || startswith(r.media_type, "text/") ? r.media_type * "; charset=utf-8" : r.media_type)
+    info === nothing && !startswith(ct, "application/json") && return resp
+    resp.status == 204 && return resp
+    # (JSON as the view sent it, unless it's to be indented)
+    r isa JSONRenderer && !r.ensure_ascii && accepted_indent(accepted) === nothing && (info === nothing || info.content_type === nothing) &&
+        return resp
+    data = info !== nothing ? info.data : isempty(resp.body) ? nothing : JSON.parse(String(copy(resp.body)))
+    ctx = Dict{Symbol,Any}(:request => req, :response => resp, :view => current_view(req), :api => api, :routes => routes, :path => path,
+                           :kwargs => get(req.meta, :drf_kwargs, Dict{Symbol,Any}()),
+                           :template_name => info === nothing ? nothing : info.template_name)
+    out = render(r, data, accepted, ctx)
+    resp.body = out isa AbstractVector{UInt8} ? out : Vector{UInt8}(codeunits(string(out)))
+    cs = renderer_charset(r)
+    mt = renderer_media_type(r)
+    setheader!(resp, "Content-Type", info !== nothing && info.content_type !== nothing ? info.content_type :
+                                     cs === nothing ? mt : mt * "; charset=" * cs)
     setheader!(resp, "Content-Length", string(length(resp.body)))
     resp
 end
 
-# a browser's form standing in for PUT, PATCH, DELETE and a JSON body (DRF's _method, _content, _content_type)
+browsable(r) = r isa Union{BrowsableAPIRenderer,AdminRenderer}
+"A browser's form standing in for PUT, PATCH and DELETE (DRF's `_method`), and for a body (`_content`, `_content_type`)."
 function browser_override!(api, req)
-    req.method == "POST" && any(r -> r.render === :browsable, api_renderers(api)) || return
+    req.method == "POST" && any(browsable, api_renderers(api)) || return
     m = get(req.POST, "_method", nothing)
     c = get(req.POST, "_content", nothing)
     m === nothing && c === nothing && return
-    ct = get(req.POST, "_content_type", "application/json")
     m === nothing || (req.method = uppercase(m))
-    req.body = c === nothing ? UInt8[] : Vector{UInt8}(codeunits(replace(c, "\r\n" => "\n")))
+    c === nothing && return                                  # (an HTML form: its fields are the data)
+    ct = get(req.POST, "_content_type", "application/json")
+    req.body = Vector{UInt8}(codeunits(replace(c, "\r\n" => "\n")))
     req.headers["content-type"] = ct
     req.POST = QueryDict()
     nothing
@@ -3026,47 +3340,250 @@ view_description(api, routes, path) = string(api_setting(:VIEW_DESCRIPTION_FUNCT
 
 const STATUS_TEXT = Dict(200 => "OK", 201 => "Created", 204 => "No Content", 400 => "Bad Request", 401 => "Unauthorized",
                          403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable",
-                         409 => "Conflict", 415 => "Unsupported Media Type", 422 => "Unprocessable Entity", 429 => "Too Many Requests")
+                         409 => "Conflict", 415 => "Unsupported Media Type", 422 => "Unprocessable Entity", 429 => "Too Many Requests",
+                         500 => "Internal Server Error", 503 => "Service Unavailable")
 
-"DRF's browsable API page: the answer, its headers, and forms for the URL's other methods."
-function browsable_page(api, req, resp, data, routes, path)
+"""
+    render_form(serializer; data = nothing) -> String
+
+DRF's HTMLFormRenderer (and its `render_form` tag; a method of Juango's `render_form`): a serializer's writable fields as HTML inputs, one per field (a
+select for choices and relations, a checkbox for a boolean, a file input for files, a textarea for text and JSON),
+with `data`'s values (a dict, as the serializer's `.data` gives it).
+"""
+function render_form(s::BaseSerializer; data = nothing)
+    io = IOBuffer()
+    esc(x) = escape_html(string(x))
+    vals = data isa AbstractDict ? Dict{String,Any}(string(k) => v for (k, v) in data) : Dict{String,Any}()
+    for spec in form_fields(s)
+        n = spec.name
+        v = get(vals, n, nothing)
+        print(io, "<div class=\"form-group\"><label for=\"id_", esc(n), "\">", esc(spec.label), "</label>")
+        req = spec.required ? " required" : ""
+        if spec.input == "checkbox"
+            print(io, "<input type=\"checkbox\" id=\"id_", esc(n), "\" name=\"", esc(n), "\" value=\"true\"", v === true ? " checked" : "", ">")
+        elseif spec.input == "select"
+            selected = v isa AbstractVector ? Set(string.(v)) : v === nothing ? Set{String}() : Set([string(v)])
+            print(io, "<select id=\"id_", esc(n), "\" name=\"", esc(n), "\"", spec.many ? " multiple" : "", req, ">")
+            spec.many || spec.required || print(io, "<option value=\"\">---------</option>")
+            for (cv, cl) in spec.choices
+                print(io, "<option value=\"", esc(cv), "\"", string(cv) in selected ? " selected" : "", ">", esc(cl), "</option>")
+            end
+            print(io, "</select>")
+        elseif spec.input == "textarea"
+            t = v === nothing ? "" : v isa AbstractString ? v : JSON.json(v)
+            print(io, "<textarea id=\"id_", esc(n), "\" name=\"", esc(n), "\"", req, ">", esc(t), "</textarea>")
+        else
+            print(io, "<input type=\"", spec.input, "\" id=\"id_", esc(n), "\" name=\"", esc(n), "\"")
+            spec.input == "file" || v === nothing || print(io, " value=\"", esc(spec.input == "datetime-local" ? first(string(v), 19) : v), "\"")
+            spec.max_length === nothing || print(io, " maxlength=\"", spec.max_length, "\"")
+            spec.input == "number" && print(io, " step=\"any\"")
+            print(io, req, ">")
+        end
+        spec.help === nothing || print(io, "<span class=\"help-block\">", esc(spec.help), "</span>")
+        print(io, "</div>")
+    end
+    take_string!(io)
+end
+const FORM_INPUTS = Dict("boolean" => "checkbox", "choice" => "select", "multiple choice" => "select", "integer" => "number",
+                         "float" => "number", "decimal" => "number", "date" => "date", "datetime" => "datetime-local", "time" => "time",
+                         "email" => "email", "url" => "url", "file upload" => "file", "image upload" => "file", "json" => "textarea",
+                         "list" => "textarea", "nested object" => "textarea", "dict" => "textarea")
+const HTML_SELECT_CUTOFF = 1000
+"The inputs of a serializer's form: name, label, input type, required, choices, many, max_length, help."
+function form_fields(s::ModelSerializer)
+    out = NamedTuple[]
+    for n in s.fields
+        writable(s, n) || continue
+        haskey(s.declared, n) && (push!(out, declared_form_field(s.declared[n], n)); continue)
+        m = field_metadata(s, n)
+        f = findfield(modelmeta(s.model), n)
+        mf = f === nothing ? m2m_field(s.model, n) : nothing
+        rel = f !== nothing && f.kind in (:fk, :o2o) ? f : mf
+        input, choices = get(FORM_INPUTS, m["type"], "text"), Pair{String,String}[]
+        if rel !== nothing
+            input = "select"
+            spec = get(s.related, n, nothing)
+            for o in fetch(objects(related_model(rel))[1:HTML_SELECT_CUTOFF])
+                push!(choices, string(related_repr(spec, o)) => string(o))
+            end
+        elseif haskey(m, "choices")
+            choices = Pair{String,String}[string(c["value"]) => string(c["display_name"]) for c in m["choices"]]
+        elseif f !== nothing && f.kind in (:text, :json)
+            input = "textarea"
+        end
+        push!(out, (name = string(n), label = string(m["label"]), input = input, required = m["required"], choices = choices,
+                    many = mf !== nothing, max_length = get(m, "max_length", nothing), help = get(m, "help_text", nothing)))
+    end
+    out
+end
+function declared_form_field(f, n::Symbol)
+    m = declared_metadata(f, n)
+    choices = haskey(m, "choices") ? Pair{String,String}[string(c["value"]) => string(c["display_name"]) for c in m["choices"]] : Pair{String,String}[]
+    (name = string(n), label = string(m["label"]), input = get(FORM_INPUTS, m["type"], f.kind === :char && get(f.opts, :style, nothing) == "textarea" ? "textarea" : "text"),
+     required = m["required"], choices = choices, many = f.kind === :multichoice, max_length = get(m, "max_length", nothing),
+     help = get(m, "help_text", nothing))
+end
+
+"Whether the user may use a method on a viewset's URL (its permissions, as DRF's show_form_for_method)."
+function user_may(api, vs, req, m, action)
+    saved = req.method
+    req.method = m
+    try
+        all(p -> has_permission(p, req, ViewContext(vs, action)), viewset_permissions(vs, api))
+    catch e
+        e isa Union{APIException,PermissionDenied} || rethrow()
+        false
+    finally
+        req.method = saved
+    end
+end
+"The URL of a view named `name`, or `nothing` when the project has none."
+try_reverse(names...) = (for n in names; u = try reverse_url(n) catch; nothing end; u === nothing || return u; end; nothing)
+
+"DRF's browsable API page (and AdminRenderer's): the answer, its headers, and forms for the URL's other methods."
+function browsable_page(r, api, req, resp, data, routes, path)
     esc(s) = escape_html(string(s))
     title = view_name(api, routes, path)
     allow = allowed_methods(routes)
-    body = data === nothing ? "" : esc(JSON.json(data; pretty = true))
-    body = replace(body, r"&quot;(https?://[^&\s]+)&quot;" => s -> (u = s[7:end-6]; "&quot;<a href=\"$u\">$u</a>&quot;"))
+    meta = get(get(API_META, api, Dict{String,Any}()), path, nothing)
+    vs, kind = meta === nothing ? (nothing, nothing) : meta
+    base = api_base(req, path)
+    # breadcrumbs: the API root, the list of an object's page, the page
+    crumbs = Pair{String,String}[]
+    path == "" || push!(crumbs, api.title => base)
+    if kind === :detail
+        lp = rstrip(replace(rstrip(req.path, '/'), r"/[^/]*$" => ""), '/') * (api.trailing_slash ? "/" : "")
+        for (k, v) in get(API_META, api, Dict{String,Any}())
+            v == (vs, :list) && (push!(crumbs, view_name(api, routes, k) => lp); break)
+        end
+    end
+    push!(crumbs, title => req.path)
+    # the viewset's extra actions for this page
+    extra = Pair{String,String}[]
+    if vs !== nothing
+        for ea in vs.extra
+            ea.detail == (kind === :detail) || continue
+            push!(extra, titlecase(replace(ea.name, '_' => ' ')) => rstrip(req.path, '/') * "/" * ea.url_path * (api.trailing_slash ? "/" : ""))
+        end
+    end
+    pg = get(req.meta, :drf_paginator, nothing)
+    pager = pg !== nothing && page_controls_shown(pg) ? to_html(pg) : ""
+    content = data === nothing ? "" : esc(JSON.json(to_api_json(data); pretty = 4))
+    content = replace(content, r"&quot;(https?://[^&\s]+)&quot;" => s -> (u = s[7:end-6]; "&quot;<a href=\"$u\">$u</a>&quot;"))
+    headers = Pair{String,String}["Allow" => join(allow, ", "), "Content-Type" => "application/json", "Vary" => "Accept"]
+    for (k, v) in resp.headers
+        lowercase(k) in ("content-type", "content-length", "vary", "allow") || push!(headers, k => v)
+    end
+    # the forms: a field-by-field one (when the serializer is known) and the raw data, for each method the user may use
+    csrf = api.csrf ? "<input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"$(esc(get_csrf_token(req)))\">" : ""
+    action = esc(req.path)
+    forms = Pair{String,String}[]
+    for m in ("POST", "PUT", "PATCH")
+        m in allow || continue
+        act = m == "POST" ? :create : m == "PUT" ? :update : :partial_update
+        vs === nothing || user_may(api, vs, req, m, act) || continue
+        io = IOBuffer()
+        s = vs === nothing || m == "PATCH" ? nothing : serializer_for(vs, req, act)
+        if s isa BaseSerializer
+            initial = m == "PUT" && resp.status == 200 ? data : nothing
+            print(io, "<form class=\"html-form\" method=\"post\" action=\"", action, "\" enctype=\"multipart/form-data\">", csrf,
+                  m == "POST" ? "" : "<input type=\"hidden\" name=\"_method\" value=\"$m\">", "<fieldset><legend>HTML form</legend>",
+                  render_form(s; data = initial), "<button type=\"submit\">", m, "</button></fieldset></form>")
+        end
+        initial = m != "POST" && resp.status == 200 && data isa AbstractDict ? esc(JSON.json(to_api_json(data); pretty = 4)) : "{}"
+        print(io, "<form class=\"raw-form\" method=\"post\" action=\"", action, "\">", csrf, "<input type=\"hidden\" name=\"_method\" value=\"", m, "\">",
+              "<fieldset><legend>Raw data</legend><label>Media type: <select name=\"_content_type\"><option>application/json</option></select></label>",
+              "<label>Content: <textarea name=\"_content\">", initial, "</textarea></label><button type=\"submit\">", m, "</button></fieldset></form>")
+        push!(forms, m => take_string!(io))
+    end
+    if "DELETE" in allow && (vs === nothing || user_may(api, vs, req, "DELETE", :destroy))
+        push!(forms, "DELETE" => "<form class=\"delete-form\" method=\"post\" action=\"$action\">$csrf<input type=\"hidden\" name=\"_method\" value=\"DELETE\">" *
+                                 "<button type=\"submit\">DELETE</button></form>")
+    end
+    login, logout = try_reverse("rest_framework:login", "login"), try_reverse("rest_framework:logout", "logout")
+    name = view_name(api, routes, path)
+    description = view_description(api, routes, path)
+    if r.template !== nothing
+        return Juango.render_to_string(r.template, Dict{String,Any}(
+            "content" => content, "data" => data, "name" => name, "description" => description, "request" => req, "response" => resp,
+            "response_headers" => headers, "allowed_methods" => allow, "breadcrumblist" => crumbs, "extra_actions" => extra,
+            "paginator" => pager, "forms" => forms, "api_title" => api.title, "login_url" => login, "logout_url" => logout); request = req)
+    end
     io = IOBuffer()
     print(io, "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>", esc(title), " – ", esc(api.title), "</title>",
           "<meta name=\"robots\" content=\"NONE,NOARCHIVE\"><style>body{font-family:system-ui,sans-serif;margin:0;background:#f7f7f7;color:#222}",
-          "header{background:#2c3e50;color:#fff;padding:.7em 1.2em}header a{color:#fff;text-decoration:none}main{max-width:70em;margin:1em auto;padding:0 1em}",
+          "header{background:#2c3e50;color:#fff;padding:.7em 1.2em;display:flex;justify-content:space-between}header a{color:#fff;text-decoration:none}",
+          "main{max-width:70em;margin:1em auto;padding:0 1em}ul.breadcrumb{list-style:none;padding:0;display:flex;gap:.4em}ul.breadcrumb li+li:before{content:\"/ \"}",
           ".response-info{background:#fff;border:1px solid #ddd;border-radius:4px;padding:1em;overflow:auto}pre{margin:0;white-space:pre-wrap;word-break:break-word}",
           ".meta{color:#555}form{background:#fff;border:1px solid #ddd;border-radius:4px;padding:1em;margin-top:1em}textarea{width:100%;min-height:8em;font-family:monospace}",
+          "fieldset{border:0;padding:0}.form-group{margin:.4em 0}.form-group label{display:block;font-weight:bold}.help-block{color:#666}",
           "button{margin-top:.5em;padding:.4em 1em}.req{font-family:monospace;margin:.6em 0}",
           "nav.pagination ul{list-style:none;display:flex;gap:.3em;padding:0}nav.pagination a{display:block;padding:.2em .6em;border:1px solid #ddd;",
           "background:#fff;text-decoration:none}nav.pagination li.active a{font-weight:bold;background:#2c3e50;color:#fff}",
-          "nav.pagination li.disabled a{color:#aaa;pointer-events:none}</style></head><body>",
-          "<header><a href=\"", esc(api_base(req, path)), "\">", esc(api.title), "</a></header><main><h1>", esc(title), "</h1>")
+          "nav.pagination li.disabled a{color:#aaa;pointer-events:none}table.admin{border-collapse:collapse;background:#fff;width:100%}",
+          "table.admin td,table.admin th{border:1px solid #ddd;padding:.3em .6em;text-align:left}</style></head><body>",
+          "<header><a href=\"", esc(base), "\">", esc(api.title), "</a><span class=\"auth\">")
+    if is_authenticated(req.user)
+        print(io, esc(Juango.get_username(req.user)))
+        logout === nothing || print(io, " <a href=\"", esc(logout), "\">Log out</a>")
+    elseif login !== nothing
+        print(io, "<a href=\"", esc(login), "?next=", esc(urlencode_path(req.path)), "\">Log in</a>")
+    end
+    print(io, "</span></header><main><ul class=\"breadcrumb\">")
+    for (i, (t, u)) in enumerate(crumbs)
+        print(io, "<li", i == length(crumbs) ? " class=\"active\"" : "", ">", i == length(crumbs) ? esc(t) : "<a href=\"$(esc(u))\">$(esc(t))</a>", "</li>")
+    end
+    print(io, "</ul>")
+    isempty(extra) || print(io, "<div class=\"extra-actions\"><b>Extra Actions</b><ul>",
+                            join(("<li><a href=\"$(esc(u))\">$(esc(t))</a></li>" for (t, u) in extra)), "</ul></div>")
+    print(io, "<h1>", esc(title), "</h1>")
+    isempty(description) || print(io, "<div class=\"description\">", esc(description), "</div>")
     print(io, "<div class=\"req\"><b>", esc(req.method), "</b> ", esc(req.path), isempty(req.query_string) ? "" : "?" * esc(req.query_string), "</div>")
-    pg = get(req.meta, :drf_paginator, nothing)
-    pg !== nothing && page_controls_shown(pg) && print(io, "<div class=\"pagination-controls\">", to_html(pg), "</div>")
-    print(io, "<div class=\"response-info\"><pre><span class=\"meta\"><b>HTTP ", resp.status, " ", get(STATUS_TEXT, resp.status, ""), "</b>\n",
-          "<b>Allow:</b> ", esc(join(allow, ", ")), "\n<b>Content-Type:</b> application/json\n<b>Vary:</b> Accept\n")
-    for (k, v) in resp.headers
-        lowercase(k) in ("content-type", "content-length", "vary", "allow") || print(io, "<b>", esc(k), ":</b> ", esc(v), "\n")
+    isempty(pager) || print(io, "<div class=\"pagination-controls\">", pager, "</div>")
+    print(io, "<div class=\"response-info\"><pre><span class=\"meta\"><b>HTTP ", resp.status, " ", get(STATUS_TEXT, resp.status, ""), "</b>\n")
+    for (k, v) in headers
+        print(io, "<b>", esc(k), ":</b> ", esc(v), "\n")
     end
-    print(io, "</span>\n", body, "</pre></div>")
-    csrf = api.csrf ? "<input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"$(esc(get_csrf_token(req)))\">" : ""
-    action = esc(req.path)
-    for m in ("POST", "PUT", "PATCH")
-        m in allow || continue
-        initial = m != "POST" && resp.status == 200 && data isa AbstractDict ? esc(JSON.json(data; pretty = true)) : "{}"
-        print(io, "<form method=\"post\" action=\"", action, "\">", csrf, "<input type=\"hidden\" name=\"_method\" value=\"", m, "\">",
-              "<input type=\"hidden\" name=\"_content_type\" value=\"application/json\"><label><b>", m, "</b> (media type application/json)",
-              "<textarea name=\"_content\">", initial, "</textarea></label><button type=\"submit\">", m, "</button></form>")
+    print(io, "</span>\n")
+    r isa AdminRenderer ? print(io, "</pre>", admin_table(data, req), "<pre>") : print(io, content)
+    print(io, "</pre></div>")
+    for (_, f) in forms
+        print(io, f)
     end
-    "DELETE" in allow && print(io, "<form method=\"post\" action=\"", action, "\">", csrf,
-                               "<input type=\"hidden\" name=\"_method\" value=\"DELETE\"><button type=\"submit\">DELETE</button></form>")
     print(io, "</main></body></html>")
+    take_string!(io)
+end
+urlencode_path(p) = replace(p, r"[^A-Za-z0-9/._~-]" => c -> join("%" * uppercase(string(b; base = 16, pad = 2)) for b in codeunits(c)))
+"AdminRenderer's table: a list's rows (or a page's results), each linking to its `url`, or an object's fields."
+function admin_table(data, req)
+    esc(x) = escape_html(x isa AbstractString ? x : x === nothing ? "" : JSON.json(to_api_json(x)))
+    rows = data isa AbstractDict && get(data, "results", nothing) isa AbstractVector ? data["results"] : data
+    io = IOBuffer()
+    if rows isa AbstractVector
+        cols = String[]
+        for row in rows
+            row isa AbstractDict && for k in keys(row)
+                string(k) in cols || string(k) == "url" || push!(cols, string(k))
+            end
+        end
+        print(io, "<table class=\"admin\"><thead><tr>", join("<th>$(escape_html(titlecase(replace(c, '_' => ' '))))</th>" for c in cols), "<th></th></tr></thead><tbody>")
+        for row in rows
+            row isa AbstractDict || (print(io, "<tr><td>", esc(row), "</td></tr>"); continue)
+            d = Dict{String,Any}(string(k) => v for (k, v) in row)
+            print(io, "<tr>", join("<td>$(esc(get(d, c, nothing)))</td>" for c in cols))
+            u = get(d, "url", nothing)
+            print(io, "<td>", u isa AbstractString ? "<a href=\"$(escape_html(u))\">View</a>" : "", "</td></tr>")
+        end
+        print(io, "</tbody></table>")
+    elseif data isa AbstractDict
+        print(io, "<table class=\"admin\"><tbody>")
+        for (k, v) in data
+            print(io, "<tr><th>", escape_html(titlecase(replace(string(k), '_' => ' '))), "</th><td>", esc(v), "</td></tr>")
+        end
+        print(io, "</tbody></table>")
+    else
+        print(io, "<pre>", esc(data), "</pre>")
+    end
     take_string!(io)
 end
 "The API's root URL from a request to one of its paths."
@@ -3096,24 +3613,34 @@ function field_metadata(s::ModelSerializer, n::Symbol)
                 f.kind in STRING_KINDS ? get(DRF_FIELD_TYPES, f.kind, "string") : get(DRF_FIELD_TYPES, f.kind, "field")
     bf = get(s.built, n, nothing)
     d["required"] = !ro && (bf === nothing ? ser_required(f) : bf.required)
-    d["label"] = bf !== nothing && bf.label !== nothing ? bf.label : uppercasefirst(string(f.verbose_name))
+    vn = string(f.verbose_name)
+    d["label"] = bf !== nothing && bf.label !== nothing && !isempty(bf.label) ? bf.label :
+                 uppercasefirst(isempty(vn) ? replace(string(n), '_' => ' ') : vn)
     bf !== nothing && bf.help_text !== nothing ? (d["help_text"] = bf.help_text) :
         isempty(string(f.help_text)) || (d["help_text"] = string(f.help_text))
     f.max_length === nothing || f.kind in (:fk, :o2o) || (d["max_length"] = f.max_length)
+    if f.kind === :decimal
+        f.max_digits === nothing || (d["max_digits"] = f.max_digits)
+        f.decimal_places === nothing || (d["decimal_places"] = f.decimal_places)
+    end
+    for v in f.validators
+        v isa Juango.MinValueValidator && (d["min_value"] = to_api_json(v.limit))
+        v isa Juango.MaxValueValidator && (d["max_value"] = to_api_json(v.limit))
+    end
     if f.choices isa AbstractVector
         d["choices"] = Any[Dict("value" => c.first, "display_name" => string(c.second)) for c in f.choices if c isa Pair && !(c.second isa AbstractVector)]
     end
     d
 end
-"OPTIONS metadata for a declared field (DRF's SimpleMetadata.get_field_info)."
-function declared_metadata(f, n::Symbol)
+"OPTIONS metadata for a declared field (DRF's SimpleMetadata.get_field_info); `n` nothing: a list's child, without a label."
+function declared_metadata(f, n::Union{Nothing,Symbol})
     t = Dict(:bool => "boolean", :char => "string", :email => "email", :regex => "regex", :slug => "slug", :url => "url", :uuid => "string",
              :ip => "string", :int => "integer", :bigint => "integer", :float => "float", :decimal => "decimal", :datetime => "datetime",
              :date => "date", :time => "time", :duration => "duration", :choice => "choice", :multichoice => "multiple choice",
              :filepath => "choice", :file => "file upload", :image => "image upload", :list => "list", :dict => "nested object",
              :hstore => "nested object", :json => "json", :nested => get(f.opts, :many, false) ? "field" : "nested object")
-    d = Dict{String,Any}("type" => get(t, f.kind, "field"), "required" => f.required, "read_only" => f.read_only,
-                         "label" => something(f.label, uppercasefirst(replace(string(n), '_' => ' '))))
+    d = Dict{String,Any}("type" => get(t, f.kind, "field"), "required" => f.required, "read_only" => f.read_only)
+    (f.label !== nothing || n !== nothing) && (d["label"] = something(f.label, n === nothing ? "" : uppercasefirst(replace(string(n), '_' => ' '))))
     f.help_text === nothing || (d["help_text"] = f.help_text)
     for k in (:max_length, :min_length, :max_value, :min_value, :max_digits, :decimal_places)
         v = get(f.opts, k, nothing)
@@ -3121,36 +3648,92 @@ function declared_metadata(f, n::Symbol)
     end
     haskey(f.opts, :choice_pairs) && !f.read_only &&
         (d["choices"] = Any[Dict("value" => to_api_json(c.first), "display_name" => string(c.second)) for c in f.opts[:choice_pairs]])
+    # (a list's child, a nested serializer's fields: DRF's child and children)
+    c = get(f.opts, :child, nothing)
+    c isa SerializerField && (d["child"] = declared_metadata(c, nothing))
+    if f.kind === :nested && f.opts[:serializer] isa BaseSerializer
+        inner = get_serializer_info(SimpleMetadata(), f.opts[:serializer])
+        get(f.opts, :many, false) ? (d["child"] = Dict{String,Any}("type" => "nested object", "required" => f.required,
+                                                                    "read_only" => f.read_only, "children" => inner)) : (d["children"] = inner)
+    end
     d
 end
 serializer_metadata(s::ModelSerializer) =
     Dict{String,Any}(string(n) => field_metadata(s, n) for n in vcat(s.fields, Symbol[c.first for c in s.computed]) )
 
-function options_response(api, routes, req, path)
-    allow = allowed_methods(routes)
-    d = Dict{String,Any}("name" => view_name(api, routes, path), "description" => view_description(api, routes, path),
-                         "renders" => String[r.media_type for r in api_renderers(api)],
+"""
+    BaseMetadata / SimpleMetadata()
+
+How OPTIONS is answered (DRF's metadata classes): `API(...; metadata = SimpleMetadata())`, else the
+`DEFAULT_METADATA_CLASS` setting; `metadata = false` (or the setting `nothing`) answers OPTIONS with 405, as DRF's
+`metadata_class = None`. One of your own subtypes `BaseMetadata` and defines `determine_metadata(m, req, view)`,
+returning the answer's data; `view` has `name`, `description`, `path`, `viewset`, `kind` (`:list`, `:detail` or
+`nothing`), `api`, `routes` and `kwargs`.
+
+`SimpleMetadata` gives DRF's: `name`, `description`, `renders`, `parses`, and for a viewset's URL `actions`, the fields
+of what `POST` (a list) or `PUT` (an object) take, when the user may do it (`get_serializer_info(m, serializer)`, each
+field's `get_field_info(m, field)`: `type`, `required`, `read_only`, `label`, `help_text`, `min_length`/`max_length`,
+`min_value`/`max_value`, `max_digits`/`decimal_places`, `choices`, a list's `child` and a nested serializer's `children`).
+"""
+abstract type BaseMetadata end
+determine_metadata(m::BaseMetadata, req, view) = throw(ArgumentError("determine_metadata(self, request, view) must be implemented"))
+struct SimpleMetadata <: BaseMetadata end
+function determine_metadata(m::SimpleMetadata, req, view)
+    d = Dict{String,Any}("name" => view.name, "description" => view.description,
+                         "renders" => String[renderer_media_type(r) for r in api_renderers(view.api)],
                          "parses" => String[parser_media_type(p) for p in request_parsers(req)])
-    meta = get(get(API_META, api, Dict{String,Any}()), path, nothing)
-    if meta !== nothing
-        vs, kind = meta
-        m = kind === :list ? "POST" : "PUT"
-        i = findfirst(rt -> rt.auth isa ViewSetAuth, routes)
-        i === nothing || viewset_authenticate(req, route_schemes(api, routes[i]))
-        if m in allow
-            # (only what the user may do, as DRF's: the permissions for that method)
+    a = determine_actions(m, req, view)
+    isempty(a) || (d["actions"] = a)
+    d
+end
+"(DRF's determine_actions) the fields PUT and POST take, for the methods the user may use (and the object, for PUT)."
+function determine_actions(m::BaseMetadata, req, view)
+    actions = Dict{String,Any}()
+    vs = view.viewset
+    vs === nothing && return actions
+    allow = allowed_methods(view.routes)
+    for method in ("PUT", "POST")
+        method in allow || continue
+        act = method == "POST" ? :create : :update
+        user_may(view.api, vs, req, method, act) || continue
+        if method == "PUT" && view.kind === :detail && (vs.model !== nothing || vs.queryset !== nothing || vs.get_object !== nothing)
             saved = req.method
-            req.method = m
+            req.method = "PUT"
             ok = try
-                all(p -> has_permission(p, req, ViewContext(vs, kind === :list ? :create : :update)), viewset_permissions(vs, api))
+                perms = viewset_permissions(vs, view.api)
+                get_object(ViewContext(vs, act, req, view.kwargs, view.api, collect(Any, perms), collect(Any, viewset_schemes(vs, view.api))))
+                true
+            catch e
+                e isa Union{APIException,PermissionDenied,Http404} || rethrow()
+                false
             finally
                 req.method = saved
             end
-            s = ok ? serializer_for(vs, req, kind === :list ? :create : :update) : nothing
-            s isa ModelSerializer && (d["actions"] = Dict{String,Any}(m => serializer_metadata(s)))
+            ok || continue
         end
+        s = serializer_for(vs, req, act)
+        s isa BaseSerializer && (actions[method] = get_serializer_info(m, s))
     end
-    r = drf_json(d)
+    actions
+end
+"`get_serializer_info(metadata, serializer)`: each field's `get_field_info` (hidden fields left out)."
+get_serializer_info(m::BaseMetadata, s::ModelSerializer) =
+    Dict{String,Any}(string(n) => (haskey(s.declared, n) ? get_field_info(m, s.declared[n], n) : field_metadata(s, n))
+                     for n in vcat(s.fields, Symbol[c.first for c in s.computed]) if !(haskey(s.declared, n) && s.declared[n].kind === :hidden))
+
+"The API's metadata class, else DEFAULT_METADATA_CLASS's (`false`/`nothing`: OPTIONS isn't answered)."
+api_metadata(api) = api.metadata === nothing ? api_setting(:DEFAULT_METADATA_CLASS) : api.metadata === false ? nothing : as_instance(api.metadata)
+function options_response(api, routes, req, path)
+    allow = allowed_methods(routes)
+    m = api_metadata(api)
+    m === nothing && throw(MethodNotAllowed("OPTIONS"; headers = ["Allow" => join(filter(!=("OPTIONS"), allow), ", ")]))
+    meta = get(get(API_META, api, Dict{String,Any}()), path, nothing)
+    vs, kind = meta === nothing ? (nothing, nothing) : meta
+    i = findfirst(rt -> rt.auth isa ViewSetAuth, routes)
+    i === nothing || viewset_authenticate(req, route_schemes(api, routes[i]))
+    view = (name = view_name(api, routes, path), description = view_description(api, routes, path), path = path, viewset = vs,
+            kind = kind, api = api, routes = routes, kwargs = get(req.meta, :drf_kwargs, Dict{Symbol,Any}()))
+    r = drf_json(to_api_json(determine_metadata(m, req, view)))
     setheader!(r, "Allow", join(allow, ", "))
     r
 end
@@ -3187,9 +3770,10 @@ end
 
 "Serve one of an API's URLs: browser forms, the renderer, the version, then the route (or OPTIONS)."
 function api_dispatch(api, routes, req, pathvals, path)
-    renderer = JSONRenderer()
+    renderer = (JSONRenderer(), "application/json")
     req.meta[:drf_kwargs] = pathvals
     api.parsers === nothing || (req.meta[:drf_parsers] = api.parsers)
+    req.meta[:drf_negotiation] = api_negotiation(api)
     resp = guarded(req, api.exception_handler) do
         # (before a browser form's _method / _content turns its POST into a PUT, PATCH or DELETE)
         r = session_csrf_failure(api, routes, req)
@@ -3203,7 +3787,14 @@ function api_dispatch(api, routes, req, pathvals, path)
         end
         i = findfirst(r -> r.method == req.method || (req.method == "HEAD" && r.method == "GET"), routes)
         i === nothing && throw(MethodNotAllowed(req.method; headers = ["Allow" => join(allowed_methods(routes), ", ")]))
-        run_route(api, routes[i], req, pathvals)
+        rt = routes[i]
+        isempty(rt.decorators) && return run_route(api, rt, req, pathvals)
+        # (view decorators around the route, as Django's on a view: cache_page, vary_on_headers ...; outermost first)
+        view = (r; kw...) -> run_route(api, rt, r, pathvals)
+        for d in reverse(rt.decorators)
+            view = d(view)
+        end
+        Juango.to_response(view(req))
     end
     render_response(api, renderer, req, resp, routes, path)
 end
