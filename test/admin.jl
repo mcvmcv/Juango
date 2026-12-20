@@ -55,6 +55,7 @@
     @test occursin("password1", text(r)) && occursin("password2", text(r)) && !occursin("is_superuser", text(r))
     r = post(c, "/admin/auth/user/add/", Dict("username" => "newbie", "password1" => "hunter22", "password2" => "hunter23"))
     @test r.status == 200 && occursin("didn’t match", text(r))
+    @test Juango.response_request(r).meta[:sensitive_post_parameters] == Set(["password1", "password2"])     # (UserAdminTest's sensitive_post_parameters)
     r = post(c, "/admin/auth/user/add/", Dict("username" => "newbie", "password1" => "hunter22", "password2" => "hunter22"))
     nb = get(User; username = "newbie")
     @test r.status == 302 && getheader(r, "Location") == "/admin/auth/user/$(nb.id)/change/"      # then the change page
@@ -423,7 +424,7 @@ end
     r = get(c, "/admin/auth/user/$(u.id)/password/")
     @test r.status == 200 && occursin("name=\"password1\"", text(r))
     r = post(c, "/admin/auth/user/$(u.id)/password/", Dict("password1" => "New-pass-143x", "password2" => "different"))
-    @test r.status == 200 && occursin("didn’t match", text(r))
+    @test r.status == 200 && occursin("didn’t match", text(r)) && Juango.response_request(r).meta[:sensitive_post_parameters] == Set(["password1", "password2"])
     r = post(c, "/admin/auth/user/$(u.id)/password/", Dict("password1" => "New-pass-143x", "password2" => "New-pass-143x"))
     @test r.status == 302 && authenticate("pw143", "New-pass-143x") !== nothing
     @test get(c, "/admin/project/article/1/password/").status == 404                      # only where password_change_page is on
@@ -435,6 +436,7 @@ end
     @test r.status == 200 && occursin("name=\"old_password\"", text(r)) && occursin("no-store", something(getheader(r, "Cache-Control"), ""))
     @test occursin("href=\"/admin/password_change/\"", text(r)) && reverse_url("admin:password_change") == "/admin/password_change/"
     r = post(cs, "/admin/password_change/", Dict("old_password" => "wrong", "new_password1" => "New-self-295x", "new_password2" => "New-self-295x"))
+    @test Juango.response_request(r).meta[:sensitive_post_parameters] == Set(["old_password", "new_password1", "new_password2"])
     @test r.status == 200 && occursin("Your old password was entered incorrectly", text(r))
     r = post(cs, "/admin/password_change/", Dict("old_password" => "Self-pass-295", "new_password1" => "New-self-295x", "new_password2" => "New-self-295x"))
     @test r.status == 302 && getheader(r, "Location") == "/admin/password_change/done/"

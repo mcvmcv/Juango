@@ -650,7 +650,8 @@ function LoginView(; template = "registration/login.html", template_name = nothi
     form_class = something(authentication_form, form_class)
     target(req) = safe_next(req, something(next_page === nothing ? nothing : resolve_login_url(next_page), redirect_url, settings.LOGIN_REDIRECT_URL),
                             redirect_field_name; extra_hosts = success_url_allowed_hosts)
-    login_not_required(name_view!(function (req::Request; kw...)
+    # (the password masked in error reports, as Django's @sensitive_post_parameters on LoginView)
+    login_not_required(sensitive_post_parameters(name_view!(function (req::Request; kw...)
         # (redirect_authenticated_user: a logged-in user goes on, unless that's this page: a loop, as Django's)
         if redirect_authenticated_user && is_authenticated(req.user)
             t = target(req)
@@ -678,7 +679,7 @@ function LoginView(; template = "registration/login.html", template_name = nothi
         site = auth_current_site(req)
         render(req, template, auth_view_context(req, extra_context, "form" => form, "next" => safe_next(req, "", redirect_field_name),
                                                 "redirect_field_name" => redirect_field_name, "site" => site, "site_name" => site.name))
-    end, "LoginView"))
+    end, "LoginView"), "password"))
 end
 
 "The current site for an auth view's template: `get_current_site(req)`, or the request's host when juango.sites has no site for it."

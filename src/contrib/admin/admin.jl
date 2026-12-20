@@ -926,6 +926,7 @@ The site's "Change password" page for the logged-in staff user (Django's `AdminS
 password and the new one twice, in the admin's look; then `password_change_done` (#295).
 """
 function admin_password_change(req::Request)
+    req.meta[:sensitive_post_parameters] = Set(["old_password", "new_password1", "new_password2"])   # (Django's sensitive_post_parameters)
     u = req.user
     # (the site's password_change_form, as Django's AdminSite.password_change_form: data -> form)
     pcf = current_site().password_change_form
@@ -3043,6 +3044,7 @@ keep_filters(req::Request) = (f = get(req.GET, "_changelist_filters", ""); isemp
 function password_change_view(req::Request; app, model, id)
     ma = get_admin(app, model)
     option(ma, :password_change_page, false) || throw(Http404("No password page for $(ma.slug)"))
+    req.meta[:sensitive_post_parameters] = Set(["password1", "password2"])     # (Django's UserAdmin.user_change_password)
     obj = admin_object(ma, req, id)
     require_perm(req, ma, :change; obj = obj)
     form = Juango.AdminPasswordChangeForm(req.method == "POST" ? req.POST : nothing)
@@ -3060,8 +3062,13 @@ function password_change_view(req::Request; app, model, id)
 end
 
 "The add page's URL: the ModelAdmin's own `add_view` when it has one, else `add_view(req, ma)`."
-add_view(req::Request; app, model) = (ma = get_admin(app, model); h = option(ma, :add_view);
-                                      h === nothing ? add_view(req, ma) : Juango.to_response(h(req, ma)))
+function add_view(req::Request; app, model)
+    ma = get_admin(app, model)
+    # (the user admin's add page: the passwords masked in error reports, as Django's UserAdmin.add_view)
+    option(ma, :password_change_page, false) && (req.meta[:sensitive_post_parameters] = Set(["password1", "password2"]))
+    h = option(ma, :add_view)
+    h === nothing ? add_view(req, ma) : Juango.to_response(h(req, ma))
+end
 "A model's add page (Django's `ModelAdmin.add_view`); see [`changelist_view`](@ref)."
 add_view(req::Request, ma::ModelAdmin; form_url = "", extra_context = nothing) = change_form(req, ma, nothing; form_url, extra_context)
 "The object with this primary key (from the URL), or a 404."

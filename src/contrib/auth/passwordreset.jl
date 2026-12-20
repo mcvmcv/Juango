@@ -42,10 +42,8 @@ make_token(g::PasswordResetTokenGenerator, u; ts = reset_now()) =
     string(ts; base = 36) * "-" * reset_hash(u, ts, token_secret(g); key_salt = g.key_salt)
 
 "Whether `token` is a valid password reset token for `user` (Django's `token_generator.check_token(user, token)`)."
-check_token(::PasswordResetTokenGenerator, ::Nothing, token; kw...) = false
-check_token(::PasswordResetTokenGenerator, u, ::Nothing; kw...) = false
-check_token(::PasswordResetTokenGenerator, ::Nothing, ::Nothing; kw...) = false
-function check_token(g::PasswordResetTokenGenerator, u, token::AbstractString; now = reset_now())
+function check_token(g::PasswordResetTokenGenerator, u, token; now = reset_now())
+    (u === nothing || !(token isa AbstractString)) && return false
     parts = split(token, '-')
     length(parts) == 2 || return false
     ts = tryparse(Int, parts[1]; base = 36)
@@ -340,7 +338,7 @@ the template gets `form` and `title`, and `extra_context`. `template_name` is an
 function PasswordChangeView(; template = "registration/password_change_form.html", template_name = nothing, success_url = nothing,
                             form_class = PasswordChangeForm, extra_context = nothing)
     template = something(template_name, template)
-    login_required(name_view!(function (req::Request; kw...)
+    login_required(sensitive_post_parameters(name_view!(function (req::Request; kw...)
         u = req.user
         form = form_class(u, req.method == "POST" ? req.POST : nothing)
         if req.method == "POST" && is_valid(form)
@@ -349,7 +347,7 @@ function PasswordChangeView(; template = "registration/password_change_form.html
             return HttpResponseRedirect(success_url === nothing ? reverse_url("password_change_done") : resolve_login_url(success_url))
         end
         render(req, template, auth_view_context(req, extra_context, "form" => form, "title" => gettext("Password change")))
-    end, "PasswordChangeView"))
+    end, "PasswordChangeView"), "old_password", "new_password1", "new_password2"))
 end
 
 """
@@ -426,7 +424,7 @@ function PasswordResetConfirmView(; template = "registration/password_reset_conf
                                   post_reset_login = false, post_reset_login_backend = nothing, reset_url_token = "set-password",
                                   form_class = SetPasswordForm, token_generator = default_token_generator, extra_context = nothing)
     template = something(template_name, template)
-    name_view!(function (req::Request; uidb64, token, kw...)
+    sensitive_post_parameters(name_view!(function (req::Request; uidb64, token, kw...)
         id = uid_decode(uidb64)
         pk = id === nothing ? nothing : parse_pk(get_user_model(), id)
         u = pk === nothing ? nothing : first(filter(get_user_model(); id = pk))
@@ -455,7 +453,7 @@ function PasswordResetConfirmView(; template = "registration/password_reset_conf
             return HttpResponseRedirect(success_url === nothing ? reverse_url("password_reset_complete") : resolve_login_url(success_url))
         end
         render(req, template, auth_view_context(req, extra_context, "validlink" => true, "form" => form, "title" => gettext("Enter new password")))
-    end, "PasswordResetConfirmView")
+    end, "PasswordResetConfirmView"), "new_password1", "new_password2")
 end
 
 "A view that only renders a template (the reset 'done' page), with `title` and `extra_context`."
