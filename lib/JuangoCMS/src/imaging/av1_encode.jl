@@ -1558,6 +1558,8 @@ const AV1E_INTER_TX_TYPES = (AV1_DCT_DCT, 1, 2, 3, 4, 5, 6, 7, 8, AV1_IDTX, AV1_
 const AV1E_SUB8_SPEED = 4
 const AV1E_SUB8_SPEED_SCREEN = 8
 const AV1E_SUB8_COST = 2.0
+# the speeds that try the 3- and 4-way partitions (HORZ_A to VERT_4)
+const AV1E_EXT_SPEED = 2
 # the luma modes the fastest speeds try first (DC, V, H, D45, D135, SMOOTH, SMOOTH_V, SMOOTH_H, PAETH), the
 # directional modes next to each directional mode (V H D45 D135 D113 D157 D203 D67), and the chroma modes
 const AV1E_FAST_MODES = (0, 1, 2, 3, 4, 9, 10, 11, 12)
@@ -1763,8 +1765,8 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     if d.allow_intrabc
         d.TxSize = maxRect
         J += lam * av1e_ibc_flag_bits(e, false)
-        # (none below 8×8)
-        icands, p0, p1 = bsize >= AV1_BLOCK_8X8 ? av1e_ibc_candidates(e, r, c, bsize, sp <= 4 ? 3 : sp <= 6 ? 2 : 1) :
+        # (none for blocks 4 samples wide or high)
+        icands, p0, p1 = min(av1_bw4(bsize), av1_bh4(bsize)) > 1 ? av1e_ibc_candidates(e, r, c, bsize, sp <= 4 ? 3 : sp <= 6 ? 2 : 1) :
                          (Tuple{Float64,Int,Int}[], 0, 0)
         if !isempty(icands)
             sI = e.snaps[end-2]
@@ -1811,7 +1813,8 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         icur = e.cur
         ib = (J, -1, 0, 0, false)
         last = false
-        for (mode, m0, m1) in (bsize >= AV1_BLOCK_8X8 ? av1e_inter_candidates!(e, r, c, bsize) : ())
+        mcands = min(av1_bw4(bsize), av1_bh4(bsize)) > 1 ? av1e_inter_candidates!(e, r, c, bsize) : ()
+        for (mode, m0, m1) in mcands
             av1e_load!(sn, e, r, c, bsize)
             Ji, nzi = av1e_inter_trial!(e, r, c, bsize, mode, m0, m1)
             last = Ji < ib[1]
@@ -1875,6 +1878,26 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     J
 end
 
+"""
+The blocks (row, column, size) of `partition` (any but PARTITION_SPLIT) of the block at (r, c), in coding order (a 4-way
+partition's last block only when it starts inside the frame, as decode_partition reads them).
+"""
+function av1e_part_blocks(d::AV1Decoder, r::Int, c::Int, bsize::Int, partition::Int)
+    half = av1_bw4(bsize) >> 1
+    q = half >> 1
+    sub = Int(AV1_Partition_Subsize[bsize+1, partition+1])
+    sq = Int(AV1_Partition_Subsize[bsize+1, AV1_PARTITION_SPLIT+1])
+    partition == AV1_PARTITION_NONE && return [(r, c, bsize)]
+    partition == AV1_PARTITION_HORZ && return [(r, c, sub), (r + half, c, sub)]
+    partition == AV1_PARTITION_VERT && return [(r, c, sub), (r, c + half, sub)]
+    partition == AV1_PARTITION_HORZ_A && return [(r, c, sq), (r, c + half, sq), (r + half, c, sub)]
+    partition == AV1_PARTITION_HORZ_B && return [(r, c, sub), (r + half, c, sq), (r + half, c + half, sq)]
+    partition == AV1_PARTITION_VERT_A && return [(r, c, sq), (r + half, c, sq), (r, c + half, sub)]
+    partition == AV1_PARTITION_VERT_B && return [(r, c, sub), (r, c + half, sq), (r + half, c + half, sq)]
+    partition == AV1_PARTITION_HORZ_4 && return [(r + k * q, c, sub) for k in 0:3 if k < 3 || r + 3q < d.MiRows]
+    [(r, c + k * q, sub) for k in 0:3 if k < 3 || c + 3q < d.MiCols]
+end
+
 "The partition symbol's cost."
 function av1e_partition_bits(e::AV1EncState, r::Int, c::Int, bsize::Int, partition::Int)
     d = e.d
@@ -1923,6 +1946,8 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
     Jn = e.lambda * av1e_partition_bits(e, r, c, bsize, AV1_PARTITION_NONE) + av1e_block_rd!(e, r, c, bsize)
     best = AV1_PARTITION_NONE
     av1e_save!(sN, e, r, c, bsize)
+    # (the best partition's blocks kept aside: the later trials record blocks of the same sizes and places)
+    keep = Pair{NTuple{3,Int},AV1EncBlock}[]
     # the rectangular halves (from 16×16 up: no 4-sample-wide chroma), at speed 5 and below
     if sp <= 5 && bsize >= AV1_BLOCK_16X16 && !(sp >= 4 && bsize >= AV1_BLOCK_64X64)
         for part in (AV1_PARTITION_HORZ, AV1_PARTITION_VERT)
@@ -1937,6 +1962,33 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
                 Jn = J
                 best = part
                 av1e_save!(sN, e, r, c, bsize)
+                keep = [k => e.blocks[k] for k in av1e_part_blocks(e.d, r, c, bsize, part)]
+            end
+        end
+    end
+    # the 3- and 4-way partitions (AV1E_EXT_SPEED and below; not of 64×64s at speed 4 and above), each given up as soon
+    # as its blocks cost more than the best so far
+    if sp <= AV1E_EXT_SPEED && bsize >= AV1_BLOCK_16X16 && !(sp >= 4 && bsize >= AV1_BLOCK_64X64)
+        rbest = best
+        for part in AV1_PARTITION_HORZ_A:AV1_PARTITION_VERT_4
+            # (pruned: the horizontal ones only after the horizontal halves beat the whole block, the vertical ones only
+            # after the vertical halves did)
+            horz = part == AV1_PARTITION_HORZ_A || part == AV1_PARTITION_HORZ_B || part == AV1_PARTITION_HORZ_4
+            rbest != (horz ? AV1_PARTITION_HORZ : AV1_PARTITION_VERT) && continue
+            blocks = av1e_part_blocks(e.d, r, c, bsize, part)
+            (e.d.seq.NumPlanes > 1 && any(b -> av1_plane_residual_size(e.d, b[3], 1) == AV1_BLOCK_INVALID, blocks)) &&
+                continue
+            av1e_load!(s0, e, r, c, bsize)
+            J = e.lambda * av1e_partition_bits(e, r, c, bsize, part)
+            for (rr, cc, sz) in blocks
+                J += av1e_block_rd!(e, rr, cc, sz)
+                J >= Jn && break
+            end
+            if J < Jn
+                Jn = J
+                best = part
+                av1e_save!(sN, e, r, c, bsize)
+                keep = [k => e.blocks[k] for k in blocks]
             end
         end
     end
@@ -1961,6 +2013,9 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
     if Jn <= Js
         av1e_load!(sN, e, r, c, bsize)
         e.parts[(r, c, bsize)] = best
+        for (k, b) in keep
+            e.blocks[k] = b
+        end
         return Jn
     end
     e.parts[(r, c, bsize)] = AV1_PARTITION_SPLIT
@@ -3266,12 +3321,10 @@ function av1e_keep_chosen!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     partition = e.parts[(r, c, bsize)]
     e.fparts[(r, c, bsize)] = partition
     sub = Int(AV1_Partition_Subsize[bsize+1, partition+1])
-    if partition == AV1_PARTITION_NONE
-        e.fblocks[(r, c, bsize)] = e.blocks[(r, c, bsize)]
-    elseif partition == AV1_PARTITION_HORZ || partition == AV1_PARTITION_VERT
-        e.fblocks[(r, c, sub)] = e.blocks[(r, c, sub)]
-        k = partition == AV1_PARTITION_HORZ ? (r + half, c, sub) : (r, c + half, sub)
-        e.fblocks[k] = e.blocks[k]
+    if partition != AV1_PARTITION_SPLIT
+        for k in av1e_part_blocks(e.d, r, c, bsize, partition)
+            e.fblocks[k] = e.blocks[k]
+        end
     elseif bsize == AV1_BLOCK_8X8
         for (rr, cc) in ((r, c), (r, c + 1), (r + 1, c), (r + 1, c + 1))
             e.fblocks[(rr, cc, sub)] = e.blocks[(rr, cc, sub)]
@@ -3319,14 +3372,10 @@ function av1e_write_partition!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         av1e_symbol!(w, UInt16[32768 - psum, 32768, 0], 1, 2, 1, false)
     end
     sub = Int(AV1_Partition_Subsize[bsize+1, partition+1])
-    if partition == AV1_PARTITION_NONE
-        av1e_write_block!(e, r, c, bsize)
-    elseif partition == AV1_PARTITION_HORZ
-        av1e_write_block!(e, r, c, sub)
-        av1e_write_block!(e, r + half, c, sub)
-    elseif partition == AV1_PARTITION_VERT
-        av1e_write_block!(e, r, c, sub)
-        av1e_write_block!(e, r, c + half, sub)
+    if partition != AV1_PARTITION_SPLIT
+        for (rr, cc, sz) in av1e_part_blocks(e.d, r, c, bsize, partition)
+            av1e_write_block!(e, rr, cc, sz)
+        end
     elseif bsize == AV1_BLOCK_8X8
         # (4×4 blocks have no partition symbol)
         av1e_write_block!(e, r, c, sub)
