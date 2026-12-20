@@ -137,7 +137,9 @@ function richtext_editor_html(name, source, features)
     tools = String[]
     for (f, label, cmd) in (("bold", "B", "bold"), ("italic", "I", "italic"), ("h2", "H2", "h2"), ("h3", "H3", "h3"), ("h4", "H4", "h4"),
                             ("ol", "1.", "ol"), ("ul", "•", "ul"), ("link", "Link", "link"), ("link", "Page", "pagelink"),
-                            ("document-link", "Document", "documentlink"), ("image", "Image", "image"), ("hr", "―", "hr"))
+                            ("document-link", "Document", "documentlink"), ("image", "Image", "image"), ("embed", "Embed", "embed"),
+                            ("hr", "―", "hr"))
+        f == "embed" && !Juango.is_installed("cmsembeds") && continue     # (the embed chooser is the embeds app's)
         f in fs && push!(tools, "<button type=\"button\" class=\"rt-tool\" data-command=\"$cmd\" title=\"$(hesc(cmd))\">$(hesc(label))</button>")
     end
     "<div class=\"richtext-editor\" data-features=\"" * hesc(join(fs, " ")) * "\">" *

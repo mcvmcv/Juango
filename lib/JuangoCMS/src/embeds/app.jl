@@ -9,5 +9,6 @@ function init_embeds!()
     push!(Juango.INSTALL_GATED_LABELS, "cmsembeds")           # (no table until installed)
     register_embed_handler!("media", media_embed_handler)
     cms_embeds_tag_library()
+    Juango.register_command!(purge_embeds_command, "purge_embeds"; help = "Deletes all of the Embed model objects")
     nothing
 end

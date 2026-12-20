@@ -1,9 +1,10 @@
-# Embeds (#479): rich text's media embeds shown as Wagtail's with wagtail.embeds installed: the "cmsembeds" app's Embed
-# table, get_embed, the oEmbed finder and its providers, `{% embed %}`. Wagtail's tests ported:
-# wagtail/embeds/tests/test_embeds.py (TestGetFinders, TestEmbeds, TestEmbedHash, TestOembed, TestEmbedTag) and
-# test_rich_text.py (TestFrontendMediaEmbedHandler). Wagtail's mocks are a finder of the tests' own (EmDummyFinder) and
-# a stand-in for the oEmbed finder's HTTP client (JuangoCMS.OEMBED_HTTP). Not here (#548): EmbedBlock, the editor's embed
-# chooser and its editor HTML, the Embed.ly, Facebook and Instagram finders, purge_embeds. Helpers are named em_.
+# Embeds (#479, #548): rich text's media embeds shown as Wagtail's with wagtail.embeds installed: the "cmsembeds" app's
+# Embed table, get_embed, the finders (oEmbed and its providers, Embed.ly, Facebook, Instagram), `{% embed %}`,
+# EmbedBlock, the editor's embed chooser and its editor HTML, purge_embeds. Wagtail's tests ported:
+# wagtail/embeds/tests/test_embeds.py (all of it) and test_rich_text.py (TestEditorHtmlMediaEmbedHandler,
+# TestFrontendMediaEmbedHandler, TestEntityFeatureChooserUrls), and test_management_commands.py's TestPurgeEmbeds.
+# Wagtail's mocks are a finder of the tests' own (EmDummyFinder) and a stand-in for the finders' HTTP client
+# (JuangoCMS.OEMBED_HTTP: nothing here asks the network). Helpers are named em_.
 # julia --project=test lib/JuangoCMS/test/cms_embeds.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -269,5 +270,305 @@ end
     end
     em_block(; WAGTAILEMBEDS_FINDERS = Any[]) do       # (no finder gets it: the URL)
         @test conv("<embed embedtype=\"media\" url=\"https://youtu.be/abc\"/>"; resolved = true) == "[https://youtu.be/abc](https://youtu.be/abc)\n\n"
+    end
+end
+
+"Run `f` with the finders' HTTP answering `(url, headers, unredirected) -> (status, body)`; each request pushed to `asked`."
+function em_with_auth_http(f, answer; asked = Any[])
+    old = JuangoCMS.OEMBED_HTTP[]
+    JuangoCMS.OEMBED_HTTP[] = (url, headers, unredirected = Pair{String,String}[]) -> (push!(asked, (url, headers, unredirected)); answer(url))
+    try
+        f()
+    finally
+        JuangoCMS.OEMBED_HTTP[] = old
+    end
+end
+
+@testset "cms embeds: TestGetFinders (#548: Embed.ly, Instagram, Facebook)" begin
+    em_block() do
+        # test_new_find_embedly
+        override_settings(; WAGTAILEMBEDS_FINDERS = [Dict("class" => "wagtail.embeds.finders.embedly", "key" => "foo")]) do
+            fs = JuangoCMS.embed_finders()
+            @test length(fs) == 1 && fs[1] isa EmbedlyFinder && JuangoCMS.embedly_key(fs[1]) == "foo"
+        end
+        # test_find_instagram_oembed_with_options, test_find_facebook_oembed_with_options
+        for (cls, T) in (("wagtail.embeds.finders.instagram", InstagramOEmbedFinder), ("facebook", FacebookOEmbedFinder))
+            override_settings(; WAGTAILEMBEDS_FINDERS = [Dict("class" => cls, "app_id" => "1234567890", "app_secret" => "abcdefghijklmnop")]) do
+                fs = JuangoCMS.embed_finders()
+                @test length(fs) == 1 && fs[1] isa T && fs[1].app_id == "1234567890" && fs[1].app_secret == "abcdefghijklmnop"
+                @test fs[1].omitscript === false
+            end
+        end
+        override_settings(; WAGTAILEMBEDS_FINDERS = [Dict("class" => "nosuchfinder")]) do
+            @test_throws Juango.ImproperlyConfigured JuangoCMS.embed_finders()
+        end
+    end
+end
+
+@testset "cms embeds: TestEmbedly (#548)" begin
+    ep = "https://api.embed.ly/1/oembed"
+    answer(json; status = 200) = (u, h) -> (status, Juango.JSON.json(json))
+    # test_embedly_oembed_called_with_correct_arguments
+    asked = String[]
+    em_with_http(answer(Dict("type" => "photo", "url" => "http://www.example.com")); asked = asked) do
+        JuangoCMS.find_embed(EmbedlyFinder(; key = "foo"), "http://www.example.com")
+        JuangoCMS.find_embed(EmbedlyFinder(; key = "foo"), "http://www.example.com"; max_width = 100)
+    end
+    @test all(startswith(ep * "?"), asked)
+    @test em_query(asked[1]) == Dict("key" => "foo", "url" => "http://www.example.com")
+    @test em_query(asked[2]) == Dict("key" => "foo", "url" => "http://www.example.com", "maxwidth" => "100")
+    # test_embedly_401, test_embedly_403, test_embedly_404, test_embedly_other_error (the client's error_code: the status)
+    for (status, E) in ((401, AccessDeniedEmbedlyException), (403, AccessDeniedEmbedlyException), (404, EmbedNotFoundException), (999, EmbedlyException))
+        em_with_http(answer(Dict("type" => "photo", "url" => "http://www.example.com"); status = status)) do
+            @test_throws E JuangoCMS.find_embed(EmbedlyFinder(; key = "foo"), "http://www.example.com")
+        end
+    end
+    # (an error in the answer, as the client gives it)
+    em_with_http(answer(Dict("type" => "photo", "error" => true, "error_code" => 401))) do
+        @test_throws AccessDeniedEmbedlyException JuangoCMS.find_embed(EmbedlyFinder(; key = "foo"), "http://www.example.com")
+    end
+    # test_embedly_html_conversion
+    em_with_http(answer(Dict("type" => "photo", "url" => "http://www.example.com"))) do
+        @test JuangoCMS.find_embed(EmbedlyFinder(; key = "foo"), "http://www.example.com")["html"] == "<img src=\"http://www.example.com\" alt=\"\">"
+    end
+    em_with_http(answer(Dict("type" => "something else", "html" => "<foo>bar</foo>"))) do
+        @test JuangoCMS.find_embed(EmbedlyFinder(; key = "foo"), "http://www.example.com")["html"] == "<foo>bar</foo>"
+        # test_embedly_return_value
+        @test JuangoCMS.find_embed(EmbedlyFinder(; key = "foo"), "http://www.example.com") ==
+              Dict{String,Any}("title" => "", "author_name" => "", "provider_name" => "", "type" => "something else",
+                               "thumbnail_url" => nothing, "width" => nothing, "height" => nothing, "html" => "<foo>bar</foo>")
+    end
+    full = Dict("type" => "something else", "author_name" => "Alice", "provider_name" => "Bob", "title" => "foo",
+                "thumbnail_url" => "http://www.example.com", "width" => 100, "height" => 100, "html" => "<foo>bar</foo>")
+    em_with_http(answer(full)) do
+        @test JuangoCMS.find_embed(EmbedlyFinder(; key = "foo"), "http://www.example.com") == Dict{String,Any}(full)
+    end
+    @test JuangoCMS.finder_accept(EmbedlyFinder(), "anything at all")
+end
+
+@testset "cms embeds: TestInstagramOEmbed and TestFacebookOEmbed (#548)" begin
+    body(provider, cls) = Juango.JSON.json(merge(Dict("type" => "something", "url" => "http://www.example.com", "title" => "test_title",
+                                                      "author_name" => "test_author", "provider_name" => provider, "width" => "test_width",
+                                                      "height" => "test_height", "html" => "<blockquote class=\"$cls\">Content</blockquote>"),
+                                                 provider == "Instagram" ? Dict("thumbnail_url" => "test_thumbail_url") : Dict()))
+    # test_instagram_oembed_only_accepts_new_url_patterns
+    f = InstagramOEmbedFinder()
+    @test JuangoCMS.finder_accept(f, "https://www.instagram.com/p/CHeRxmnDSYe/?utm_source=ig_embed")
+    @test JuangoCMS.finder_accept(f, "https://www.instagram.com/tv/CZMkxGaIXk3/?utm_source=ig_embed")
+    @test JuangoCMS.finder_accept(f, "https://www.instagram.com/reel/CZMs3O_I22w/?utm_source=ig_embed")
+    @test !JuangoCMS.finder_accept(f, "https://instagr.am/p/CHeRxmnDSYe/?utm_source=ig_embed")
+    # test_instagram_oembed_return_values: the token sent to the endpoint only (not where it redirects)
+    asked = Any[]
+    em_with_auth_http(u -> (200, body("Instagram", "instagram-media")); asked = asked) do
+        @test JuangoCMS.find_embed(InstagramOEmbedFinder(; app_id = "123", app_secret = "abc"), "https://instagram.com/p/CHeRxmnDSYe/") ==
+              Dict{String,Any}("type" => "something", "title" => "test_title", "author_name" => "test_author", "provider_name" => "Instagram",
+                               "thumbnail_url" => "test_thumbail_url", "width" => "test_width", "height" => "test_height",
+                               "html" => "<blockquote class=\"instagram-media\">Content</blockquote>")
+    end
+    url, headers, unredirected = only(asked)
+    @test url == "https://graph.facebook.com/v11.0/instagram_oembed?url=https%3A%2F%2Finstagram.com%2Fp%2FCHeRxmnDSYe%2F&format=json"
+    @test !any(h -> first(h) == "Authorization", headers) && Dict(unredirected)["Authorization"] == "Bearer 123|abc"
+    # test_instagram_oembed_photo_embed
+    em_with_auth_http(u -> (200, """{"type":"photo","url":"http://example.com/x.jpg?tag=<img>"}""")) do
+        @test JuangoCMS.find_embed(InstagramOEmbedFinder(; app_id = "123", app_secret = "abc"), "https://instagram.com/p/CHeRxmnDSYe/")["html"] ==
+              "<img src=\"http://example.com/x.jpg?tag=&lt;img&gt;\" alt=\"\">"
+    end
+    # test_instagram_request_denied_401, test_instagram_request_not_found, test_instagram_failed_request
+    em_with_auth_http(u -> (401, "invalid credentials")) do
+        @test_throws AccessDeniedInstagramOEmbedException JuangoCMS.find_embed(InstagramOEmbedFinder(), "https://instagram.com/p/CHeRxmnDSYe/")
+    end
+    em_with_auth_http(u -> (404, "Not Found")) do
+        @test_throws EmbedNotFoundException JuangoCMS.find_embed(InstagramOEmbedFinder(), "https://instagram.com/p/CHeRxmnDSYe/")
+    end
+    em_with_auth_http(u -> error("Testing error handling")) do
+        @test_throws EmbedNotFoundException JuangoCMS.find_embed(InstagramOEmbedFinder(), "https://instagram.com/p/CHeRxmnDSYe/")
+    end
+    # (omitscript and the sizes)
+    empty!(asked)
+    em_with_auth_http(u -> (200, body("Instagram", "x")); asked = asked) do
+        JuangoCMS.find_embed(InstagramOEmbedFinder(; omitscript = true), "https://instagram.com/p/CHeRxmnDSYe/"; max_width = 300, max_height = 200)
+    end
+    @test em_query(first(only(asked))) == Dict("url" => "https://instagram.com/p/CHeRxmnDSYe/", "format" => "json", "maxwidth" => "300",
+                                               "maxheight" => "200", "omitscript" => "true")
+
+    # test_facebook_oembed_accepts_various_url_patterns
+    f = FacebookOEmbedFinder()
+    @test JuangoCMS.finder_accept(f, "https://www.facebook.com/testuser/posts/10157389310497085")
+    @test JuangoCMS.finder_accept(f, "https://fb.watch/ABC123eew/")
+    # test_facebook_oembed_return_values
+    empty!(asked)
+    em_with_auth_http(u -> (200, body("Facebook", "facebook-media")); asked = asked) do
+        @test JuangoCMS.find_embed(FacebookOEmbedFinder(; app_id = "123", app_secret = "abc"), "https://fb.watch/ABC123eew/") ==
+              Dict{String,Any}("type" => "something", "title" => "test_title", "author_name" => "test_author", "provider_name" => "Facebook",
+                               "thumbnail_url" => nothing, "width" => "test_width", "height" => "test_height",
+                               "html" => "<blockquote class=\"facebook-media\">Content</blockquote>")
+    end
+    url, headers, unredirected = only(asked)
+    @test url == "https://graph.facebook.com/v11.0/oembed_video?url=https%3A%2F%2Ffb.watch%2FABC123eew%2F&format=json"
+    @test !any(h -> first(h) == "Authorization", headers) && Dict(unredirected)["Authorization"] == "Bearer 123|abc"
+    # test_facebook_request_denied_401, test_facebook_request_not_found, test_facebook_failed_request
+    em_with_auth_http(u -> (401, "invalid credentials")) do
+        @test_throws AccessDeniedFacebookOEmbedException JuangoCMS.find_embed(FacebookOEmbedFinder(), "https://fb.watch/ABC123eew/")
+    end
+    em_with_auth_http(u -> (404, "Not Found")) do
+        @test_throws EmbedNotFoundException JuangoCMS.find_embed(FacebookOEmbedFinder(), "https://fb.watch/ABC123eew/")
+    end
+    em_with_auth_http(u -> error("Testing error handling")) do
+        @test_throws EmbedNotFoundException JuangoCMS.find_embed(FacebookOEmbedFinder(), "https://fb.watch/ABC123eew/")
+    end
+end
+
+@testset "cms embeds: TestEmbedBlock (#548)" begin
+    yt_answer = em_oembed("https://www.youtube.com/oembed", "https://www.youtube.com/watch/",
+                          Dict("type" => "something", "url" => "http://www.example.com", "title" => "test_title", "width" => "640",
+                               "height" => "480", "html" => "<h1>Hello world!</h1>"))
+    # test_deserialize
+    block = EmbedBlock(; required = false)
+    v = JuangoCMS.to_python(block, "http://www.example.com/foo")
+    @test v isa EmbedValue && v.url == "http://www.example.com/foo"
+    @test JuangoCMS.to_python(block, "") === nothing
+    # test_serialize
+    @test JuangoCMS.get_prep_value(block, EmbedValue("http://www.example.com/foo")) == "http://www.example.com/foo"
+    @test JuangoCMS.get_prep_value(block, nothing) == ""
+    em_block() do
+        em_with_http(yt_answer) do
+            # test_render
+            v = JuangoCMS.to_python(EmbedBlock(), "https://www.youtube.com/watch/")
+            @test occursin("<h1>Hello world!</h1>", render(Template("embed: {{ embed }}"), Dict{String,Any}("embed" => v)))
+            # test_render_within_structblock
+            sb = StructBlock([:title => CharBlock(), :embed => EmbedBlock()])
+            sv = JuangoCMS.to_python(sb, Dict("title" => "A test", "embed" => "https://www.youtube.com/watch/"))
+            @test occursin("<h1>Hello world!</h1>", render(Template("embed: {{ self.embed }}"), Dict{String,Any}("self" => sv)))
+            # (the block's own rendering, in a stream)
+            @test occursin("<h1>Hello world!</h1>", string(Juango.render(EmbedBlock(), v)))
+            # test_clean_required
+            b = EmbedBlock()
+            c = Juango.clean(b, JuangoCMS.normalize(b, EmbedValue("https://www.youtube.com/watch/")))
+            @test c isa EmbedValue && c.url == "https://www.youtube.com/watch/"
+            @test_throws ValidationError Juango.clean(b, JuangoCMS.normalize(b, nothing))
+            # test_clean_non_required
+            c = Juango.clean(block, JuangoCMS.normalize(block, EmbedValue("https://www.youtube.com/watch/")))
+            @test c isa EmbedValue && c.url == "https://www.youtube.com/watch/"
+            @test Juango.clean(block, JuangoCMS.normalize(block, nothing)) === nothing
+            # test_clean_invalid_url (no provider answers it)
+            @test_throws ValidationError Juango.clean(block, JuangoCMS.normalize(block, EmbedValue("http://no-oembed-here.com/something")))
+            err = try Juango.clean(b, JuangoCMS.normalize(block, EmbedValue("http://no-oembed-here.com/something"))) catch e e end
+            @test err isa ValidationError && JuangoCMS.error_messages(err) == ["Cannot find an embed for this URL."]
+            # (max_width and max_height: the sizes asked for)
+            asked = String[]
+            em_with_http(yt_answer; asked = asked) do
+                string(JuangoCMS.to_python(EmbedBlock(; max_width = 300, max_height = 200), "https://www.youtube.com/watch/?x"))
+            end
+            @test em_query(only(asked))["maxwidth"] == "300" && em_query(only(asked))["maxheight"] == "200"
+        end
+    end
+    # test_value_from_form
+    v = JuangoCMS.value_from_datadict(block, Dict("myembed" => "http://www.example.com/foo"), Dict(), "myembed")
+    @test v isa EmbedValue && v.url == "http://www.example.com/foo"
+    @test JuangoCMS.value_from_datadict(block, Dict("myembed" => ""), Dict(), "myembed") === nothing
+    # (its form: a URL input showing the URL)
+    html = Juango.render_form(block, EmbedValue("http://www.example.com/foo"), "body-0-value")
+    @test occursin("block-embed", html) && occursin("value=\"http://www.example.com/foo\"", html) && occursin("name=\"body-0-value\"", html)
+    # test_default
+    @test JuangoCMS.get_default(EmbedBlock()) === nothing
+    @test JuangoCMS.get_default(EmbedBlock(; default = "")) === nothing
+    @test JuangoCMS.get_default(EmbedBlock(; default = nothing)) === nothing
+    d = JuangoCMS.get_default(EmbedBlock(; default = "http://www.example.com/foo"))
+    @test d isa EmbedValue && d.url == "http://www.example.com/foo"
+    d = JuangoCMS.get_default(EmbedBlock(; default = EmbedValue("http://www.example.com/foo")))
+    @test d isa EmbedValue && d.url == "http://www.example.com/foo"
+    d = JuangoCMS.get_default(EmbedBlock(; default = () -> EmbedValue("http://www.example.com/foo")))
+    @test d isa EmbedValue && d.url == "http://www.example.com/foo"
+    # (in a StreamField's JSON: the URL)
+    sb = StreamBlock([:video => EmbedBlock()])
+    sv = JuangoCMS.to_python(sb, Any[Dict("type" => "video", "value" => "https://youtu.be/abc", "id" => "1")])
+    @test sv[1].value isa EmbedValue && JuangoCMS.get_prep_value(sb, sv)[1]["value"] == "https://youtu.be/abc"
+end
+
+@testset "cms embeds: TestChooser (#548)" begin
+    found = Dict{String,Any}("type" => "video", "html" => "<img src=\"http://www.example.com\" />", "title" => "An example embed")
+    em_block(; WAGTAILEMBEDS_FINDERS = Any[EmDummyFinder((u, w, h) -> u == "http://www.example.com/" ? found : throw(EmbedNotFoundException()))]) do
+        c = Client()
+        cms_login(c)
+        # test_chooser
+        r = get(c, reverse_url("cmsadmin:embeds_chooser"))
+        @test r.status == 200 && Juango.JSON.parse(text(r))["step"] == "chooser"
+        # test_chooser_with_edit_params
+        r = get(c, reverse_url("cmsadmin:embeds_chooser") * "?url=http://example2.com")
+        j = Juango.JSON.parse(text(r))
+        @test r.status == 200 && j["step"] == "chooser" && occursin("value=\"http://example2.com\"", j["html"])
+        @test occursin("name=\"embed-chooser-url\"", j["html"])
+        # test_submit_valid_embed
+        r = post(c, reverse_url("cmsadmin:embeds_chooser_upload"), Dict("embed-chooser-url" => "http://www.example.com/"))
+        j = Juango.JSON.parse(text(r))
+        @test r.status == 200 && j["step"] == "embed_chosen" && j["embed_data"]["title"] == "An example embed"
+        @test j["embed_data"]["url"] == "http://www.example.com/" && j["embed_data"]["embedType"] == "video"
+        @test occursin("<div class=\"embed-placeholder\" contenteditable=\"false\" data-embedtype=\"media\" data-url=\"http://www.example.com/\">", j["embed_html"])
+        # test_submit_unrecognised_embed
+        r = post(c, reverse_url("cmsadmin:embeds_chooser_upload"), Dict("embed-chooser-url" => "http://www.example.org/"))
+        j = Juango.JSON.parse(text(r))
+        @test r.status == 200 && j["step"] == "chooser" && occursin("Cannot find an embed for this URL.", j["html"])
+        # (not a URL)
+        r = post(c, reverse_url("cmsadmin:embeds_chooser_upload"), Dict("embed-chooser-url" => "not a url"))
+        j = Juango.JSON.parse(text(r))
+        @test j["step"] == "chooser" && occursin("Please enter a valid URL", j["html"])
+        # Embed.ly's errors
+        override_settings(; WAGTAILEMBEDS_FINDERS = Any[EmDummyFinder((u, w, h) -> throw(AccessDeniedEmbedlyException()))]) do
+            r = post(c, reverse_url("cmsadmin:embeds_chooser_upload"), Dict("embed-chooser-url" => "http://www.example.net/"))
+            @test occursin("There seems to be a problem with your embedly API key. Please check your settings.", Juango.JSON.parse(text(r))["html"])
+        end
+    end
+    # without the embeds app: no chooser
+    cms_block(; fixture = false) do
+        c = Client()
+        cms_login(c)
+        @test get(c, reverse_url("cmsadmin:embeds_chooser")).status == 404
+    end
+end
+
+@testset "cms embeds: TestEditorHtmlMediaEmbedHandler and TestEntityFeatureChooserUrls (#548)" begin
+    video = Dict{String,Any}("type" => "video", "html" => "test html", "title" => "test title", "author_name" => "test author name",
+                             "provider_name" => "test provider name", "thumbnail_url" => "http://test/thumbnail.url", "width" => 1000, "height" => 1000)
+    # test_get_db_attributes
+    conv = JuangoCMS.EditorHTMLConverter(["embed"])
+    @test JuangoCMS.to_database_format(conv, "<div data-embedtype=\"media\" data-url=\"test-url\">foo</div>") ==
+          "<embed embedtype=\"media\" url=\"test-url\"/>"
+    em_block(; WAGTAILEMBEDS_FINDERS = Any[EmDummyFinder((u, w, h) -> video)]) do
+        # test_expand_db_attributes_for_editor
+        r = JuangoCMS.media_embed_editor_html(Dict("url" => "http://www.youtube.com/watch/"))
+        @test occursin("<div class=\"embed-placeholder\" contenteditable=\"false\" data-embedtype=\"media\" data-url=\"http://www.youtube.com/watch/\">", r)
+        @test occursin("<h3>test title</h3>", r) && occursin("<p>URL: http://www.youtube.com/watch/</p>", r)
+        @test occursin("<p>Provider: test provider name</p>", r) && occursin("<p>Author: test author name</p>", r)
+        @test occursin("<img src=\"http://test/thumbnail.url\" alt=\"test title\">", r)
+        # (stored rich text in the editor, and back)
+        ed = JuangoCMS.from_database_format(conv, "<p>a</p><embed embedtype=\"media\" url=\"http://www.youtube.com/watch/\"/>")
+        @test occursin("<h3>test title</h3>", ed)
+        @test strip(JuangoCMS.to_database_format(conv, ed)) == "<p>a</p><embed embedtype=\"media\" url=\"http://www.youtube.com/watch/\"/>"
+        # test_chooser_urls_exist: the editor's embed button opens the chooser
+        @test occursin("data-command=\"embed\"", JuangoCMS.richtext_editor_html("body", "", ["embed"]))
+        @test reverse_url("cmsadmin:embeds_chooser") == "/admin/embeds/chooser/"
+    end
+    # test_expand_db_attributes_for_editor_catches_embed_not_found
+    em_block(; WAGTAILEMBEDS_FINDERS = Any[EmDummyFinder((u, w, h) -> throw(EmbedNotFoundException()))]) do
+        @test JuangoCMS.media_embed_editor_html(Dict("url" => "http://www.youtube.com/watch/")) == ""
+    end
+    # without the embeds app: no embed button
+    cms_block(; fixture = false) do
+        @test !occursin("data-command=\"embed\"", JuangoCMS.richtext_editor_html("body", "", ["embed"]))
+    end
+end
+
+@testset "cms embeds: TestPurgeEmbeds (#548)" begin
+    em_block() do
+        for i in 0:4
+            create(Embed; hash = string(i), url = "https://www.youtube.com/watch?v=Js8dIRxwSRY", max_width = nothing, type = "video",
+                   html = "test html", title = "test title", author_name = "test author name", provider_name = "test provider name",
+                   thumbnail_url = "http://test/thumbnail.url", width = 1000, height = 1000)
+        end
+        @test Juango.count(objects(Embed)) == 5
+        out = IOBuffer()
+        call_command("purge_embeds"; stdout = out)
+        @test Juango.count(objects(Embed)) == 0
+        @test occursin("Successfully deleted 5 embeds", String(take!(out)))
     end
 end

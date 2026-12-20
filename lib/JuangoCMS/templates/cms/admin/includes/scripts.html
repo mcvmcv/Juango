@@ -5,6 +5,7 @@
   var CHOOSE_PAGE_URL = "{% url 'cmsadmin:choose_page' %}";
   var CHOOSE_IMAGE_URL = "{% url 'cmsadmin:image_chooser' %}";
   var CHOOSE_DOCUMENT_URL = "{% url 'cmsadmin:document_chooser' %}";
+  var CHOOSE_EMBED_URL = "{% url 'cmsadmin:embeds_chooser' %}";
 
   /* --- tabs --- */
   function showTab(tabs, id) {
@@ -211,6 +212,15 @@
               sync(ed);
             });
           }
+          else if (c === "embed") {
+            var esel = window.getSelection(), erange = esel.rangeCount ? esel.getRangeAt(0) : null;
+            openModal(CHOOSE_EMBED_URL, function (d) {          /* (Wagtail's embed chooser: the embed's editor HTML) */
+              content.focus();
+              if (erange) { esel.removeAllRanges(); esel.addRange(erange); }
+              document.execCommand("insertHTML", false, d.embed_html);
+              sync(ed);
+            });
+          }
           else if (c === "documentlink") {
             var dsel = window.getSelection(), drange = dsel.rangeCount ? dsel.getRangeAt(0) : null;
             openModal(CHOOSE_DOCUMENT_URL, function (doc) {
@@ -284,6 +294,7 @@
   function closeModal() { if (modal) modal.remove(); modal = null; modalCallback = null; }
   function modalStep(data) {
     if (data.step === "chosen" || data.step === "task_chosen") { var cb = modalCallback; closeModal(); if (cb) cb(data.result); return; }
+    if (data.step === "embed_chosen") { var ecb = modalCallback; closeModal(); if (ecb) ecb(data); return; }
     if (data.step === "set_privacy_done") { var pcb = modalCallback; closeModal(); if (pcb) pcb(data); return; }
     if (data.step === "reshow_creation_form") {
       var cf = modal.querySelector("[data-chooser-modal-creation-form]");

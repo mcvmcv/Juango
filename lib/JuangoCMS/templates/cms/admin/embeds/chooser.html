@@ -1,0 +1,8 @@
+<div class="embed-chooser" data-chooser-modal>
+  <h2>Insert embed</h2>
+  <form class="embed-form" action="{{ upload_url }}" method="POST" novalidate>
+    {% csrf_token %}
+    {{ form_html }}
+    <button type="submit" class="button">Insert</button>
+  </form>
+</div>

@@ -117,8 +117,9 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     # redirects (redirects/*.jl, the "cmsredirects" app; its model is JuangoCMS.Redirect)
     RedirectMiddleware, add_redirect,
     # embeds (embeds/*.jl, the "cmsembeds" app: Wagtail's wagtail.embeds)
-    Embed, get_embed, embed_to_frontend_html, EmbedFinder, OEmbedFinder, EmbedException, EmbedNotFoundException,
-    EmbedUnsupportedProviderException,
+    Embed, get_embed, embed_to_frontend_html, embed_to_editor_html, EmbedFinder, OEmbedFinder, EmbedException, EmbedNotFoundException,
+    EmbedUnsupportedProviderException, EmbedBlock, EmbedValue, EmbedlyFinder, FacebookOEmbedFinder, InstagramOEmbedFinder,
+    EmbedlyException, AccessDeniedEmbedlyException, AccessDeniedFacebookOEmbedException, AccessDeniedInstagramOEmbedException,
     # settings (settings/*.jl, the "cmssettings" app: Wagtail's wagtail.contrib.settings)
     BaseSiteSetting, BaseGenericSetting, register_setting, for_site, for_request, load_setting, get_page_url,
     GroupSitePermission, grant_site_permission!, SitePermissionPolicy, sites_user_has_permission_for,
@@ -241,6 +242,8 @@ include("embeds/oembed_providers.jl")                 # embeds (embeds/*.jl, the
 include("embeds/models.jl")
 include("embeds/finders.jl")
 include("embeds/embeds.jl")
+include("embeds/blocks.jl")
+include("embeds/admin.jl")
 include("embeds/app.jl")
 include("admin/viewsets.jl")
 include("admin/viewset_features.jl")

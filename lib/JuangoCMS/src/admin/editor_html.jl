@@ -278,7 +278,7 @@ function register_default_richtext_features!()
     register_richtext_feature!("document-link", [LinkTypeRule("document", document_link_db_attributes, document_link_editor_tag)])
     register_richtext_feature!("image", [EmbedTypeRule("image", image_embed_db_attributes, image_embed_editor_html)])
     register_richtext_feature!("embed", [EmbedTypeRule("media", t -> Dict{String,String}("url" => something(attr(t, "data-url"), "")),
-                                                       a -> "<div data-embedtype=\"media\" data-url=\"" * Juango.escape_html(get(a, "url", "")) * "\"></div>")])
+                                                       a -> media_embed_editor_html(a))])
     nothing
 end
 

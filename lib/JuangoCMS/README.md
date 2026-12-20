@@ -619,8 +619,35 @@ embeds, the first that takes the URL; the default is one oEmbed finder of every 
 Dict(...))` narrows it). A finder of your own subtypes `EmbedFinder` with `JuangoCMS.finder_accept(f, url)` and
 `JuangoCMS.find_embed(f, url; max_width, max_height)`, returning a Dict of the Embed's fields. In rich text an embed is
 shown in a `<div>` (`cms/embeds/embed_frontend.html`), a box keeping its ratio with `WAGTAILEMBEDS_RESPONSIVE_HTML =
-true`; an embed no finder gets shows nothing. Not yet (#548): `EmbedBlock`, the editor's embed chooser, the Embed.ly,
-Facebook and Instagram finders, `purge_embeds`.
+true`; an embed no finder gets shows nothing. `manage.jl purge_embeds` deletes every kept embed.
+
+Besides the oEmbed finder there are Wagtail's others, named by `"class"`:
+
+```julia
+WAGTAILEMBEDS_FINDERS = [
+    Dict("class" => "facebook", "app_id" => "...", "app_secret" => "..."),     # Facebook's oEmbed endpoints, with an app's token
+    Dict("class" => "instagram", "app_id" => "...", "app_secret" => "...", "omitscript" => true),
+    Dict("class" => "embedly", "key" => "..."),                                # Embed.ly's API, for every URL
+    Dict("class" => "oembed"),
+]
+```
+
+The Facebook and Instagram finders send the token to the endpoint only (not to where it redirects); a refused token is an
+`AccessDeniedFacebookOEmbedException` or `AccessDeniedInstagramOEmbedException`, a refused Embed.ly key an
+`AccessDeniedEmbedlyException`. All finders ask through `JuangoCMS.OEMBED_HTTP[]` (`(url, headers[, unredirected]) ->
+(status, body)`), which tests replace.
+
+An `EmbedBlock` is a StreamField block holding a media URL (Wagtail's, a `URLBlock`): stored as the URL, its value an
+`EmbedValue` (`value.url`), which shows as the embed's HTML (`{{ value }}`, or `{% embed value.url 500 %}` at another
+size). `EmbedBlock(max_width = 640, max_height = 480)` asks for those sizes; a URL no finder gets isn't valid.
+
+```julia
+body = StreamField([:video => EmbedBlock(), :text => RichTextBlock()])
+```
+
+With the app installed, the rich text editor's "Embed" button (the `embed` feature) opens Wagtail's embed chooser
+(`cmsadmin:embeds_chooser`): it asks for a URL and puts the embed in the text, shown in the editor as a placeholder with
+its title, provider, author and thumbnail (`cms/embeds/embed_editor.html`; `JuangoCMS.embed_to_editor_html(url)`).
 
 ## Routable pages
 

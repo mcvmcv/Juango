@@ -980,6 +980,7 @@ function cms_admin_urls()
         cms_users_admin_urls(v)...,                   # (users.jl)
         cms_redirect_admin_urls(v)...,
         cms_search_promotions_admin_urls(v)...,       # (search_promotions/admin.jl)
+        cms_embeds_admin_urls(v)...,                  # (embeds/admin.jl: the embed chooser)
         cms_api_tokens_admin_urls(v)...,              # (api_tokens.jl: the API tokens)
         cms_settings_admin_urls(v)...,
         cms_snippet_admin_urls(v)...,
