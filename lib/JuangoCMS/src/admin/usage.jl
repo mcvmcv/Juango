@@ -24,15 +24,16 @@ function usage_rows(req, groups)
 end
 
 """
-    render_usage_view(req, obj; usage_url, title = string(obj), edit_url = nothing, breadcrumbs = Any[], header_icon = "")
+    render_usage_view(req, obj; usage_url, title = string(obj), edit_url = nothing, breadcrumbs = Any[], header_icon = "", per_page = 20)
 
-An object's usage page (Wagtail's UsageView): the objects referring to it, 20 a page, with the field each reference is in
+An object's usage page (Wagtail's UsageView): the objects referring to it, `per_page` a page (an image's:
+`WAGTAILIMAGES_USAGE_PAGE_SIZE`), with the field each reference is in
 (`?describe_on_delete=1`: and what deleting the object does to it).
 """
 function render_usage_view(req, @nospecialize(obj); usage_url, title = string(obj), edit_url = nothing, breadcrumbs = Any[],
-                           header_icon = "")
+                           header_icon = "", per_page::Integer = 20)
     describe = !isempty(get(req.GET, "describe_on_delete", ""))
-    paginator = Juango.Paginator(get_grouped_references_to(obj), 20)
+    paginator = Juango.Paginator(get_grouped_references_to(obj), per_page)
     page_obj = Juango.get_page(paginator, get(req.GET, "p", "1"))
     q(n) = usage_url * "?" * join(vcat(describe ? ["describe_on_delete=1"] : String[], ["p=$n"]), "&")
     render_admin(req, "shared/usage.html", gettext("Usage"); object = obj, subtitle = title, rows = usage_rows(req, page_obj.object_list),

@@ -200,7 +200,8 @@ end
 Serve a document (Wagtail's `serve`): 404 unless the file name matches the document's; its collection's view
 restrictions may ask for a password or a login (privacy.jl); the `before_serve_document`
 hooks may answer instead; `document_served` is sent. `WAGTAILDOCS_SERVE_METHOD` says how: `"redirect"` (and `"direct"`)
-redirect to the file's URL, `"serve_view"` streams it; by default, a storage with URLs but no local paths redirects.
+redirect to the file's URL, `"serve_view"` streams it (or hands it to the web server with a `SENDFILE_BACKEND`:
+`sendfile_response`); by default, a storage with URLs but no local paths redirects.
 Streamed files have an ETag (the file's hash, so conditional requests work), `Content-Security-Policy: default-src
 'none'` (unless `WAGTAILDOCS_BLOCK_EMBEDDED_CONTENT = false`) and `X-Content-Type-Options: nosniff`.
 """
@@ -223,7 +224,11 @@ function document_serve(req::Request; document_id, document_filename)
     method === nothing && (method = direct_url !== nothing && local_path === nothing ? "redirect" : "serve_view")
     method in ("redirect", "direct") && direct_url !== nothing && return Juango.HttpResponseRedirect(direct_url)
     serve_local = function (r; kw...)
-        resp = if local_path !== nothing
+        resp = if local_path !== nothing && get(settings, :SENDFILE_BACKEND, nothing) !== nothing
+            # (handed to the web server: Wagtail's django-sendfile backends, sendfile_response)
+            sendfile_response(req, local_path; attachment = doc.content_disposition != "inline", attachment_filename = doc.filename,
+                              mimetype = doc.content_type)
+        elseif local_path !== nothing
             Juango.FileResponse(local_path; as_attachment = doc.content_disposition != "inline", filename = doc.filename,
                                 content_type = doc.content_type)
         else

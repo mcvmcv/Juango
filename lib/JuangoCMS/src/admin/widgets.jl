@@ -184,3 +184,45 @@ function SlugInput(attrs = nothing; formatters = nothing, locale = nothing)
     Juango.TextInput(a)
 end
 
+# --- the date and time inputs and WAGTAIL_DATE_FORMAT / WAGTAIL_DATETIME_FORMAT / WAGTAIL_TIME_FORMAT --------------
+
+const ADMIN_DATE_SETTINGS = Dict(:date => (:WAGTAIL_DATE_FORMAT, "%Y-%m-%d"), :datetime => (:WAGTAIL_DATETIME_FORMAT, "%Y-%m-%d %H:%M"),
+                                 :time => (:WAGTAIL_TIME_FORMAT, "%H:%M"))
+"The admin's format for a date, date/time or time: its `WAGTAIL_*_FORMAT` setting, else Wagtail's default."
+admin_date_format(kind::Symbol) = (s = ADMIN_DATE_SETTINGS[kind]; string(something(get(settings, s[1], nothing), s[2])))
+function admin_date_attrs(attrs)
+    a = Dict{String,Any}("autocomplete" => "off")
+    attrs === nothing || for (k, v) in attrs
+        a[string(k)] = v
+    end
+    a
+end
+"""
+    AdminDateInput(attrs = nothing; format = nothing)
+    AdminDateTimeInput(attrs = nothing; format = nothing)
+    AdminTimeInput(attrs = nothing; format = nothing)
+
+Wagtail's admin date, date/time and time inputs: text inputs (`autocomplete="off"`) showing the value in `format`, by
+default the `WAGTAIL_DATE_FORMAT`, `WAGTAIL_DATETIME_FORMAT` or `WAGTAIL_TIME_FORMAT` setting (`"%Y-%m-%d"`,
+`"%Y-%m-%d %H:%M"`, `"%H:%M"`). Editor forms use them for date and time fields when that setting is given (and read
+the format back as well as the language's input formats); without it, the browser's own date inputs.
+"""
+AdminDateInput(attrs = nothing; format = nothing) = Juango.DateInput(admin_date_attrs(attrs); format = something(format, admin_date_format(:date)))
+"`AdminDateTimeInput(attrs = nothing; format = nothing)`: see `AdminDateInput`."
+AdminDateTimeInput(attrs = nothing; format = nothing) =
+    Juango.DateTimeInput(admin_date_attrs(attrs); format = something(format, admin_date_format(:datetime)))
+"`AdminTimeInput(attrs = nothing; format = nothing)`: see `AdminDateInput`."
+AdminTimeInput(attrs = nothing; format = nothing) =
+    Juango.TimeInput(admin_date_attrs(attrs); format = something(format, admin_date_format(:time)))
+
+"An editor form's date or time field: the admin's input in `WAGTAIL_*_FORMAT`, when that setting is given."
+function admin_date_widget!(f)
+    get(settings, ADMIN_DATE_SETTINGS[f.kind][1], nothing) === nothing && return f
+    fmt = admin_date_format(f.kind)
+    f.widget = f.kind === :date ? AdminDateInput() : f.kind === :datetime ? AdminDateTimeInput() : AdminTimeInput()
+    if f.related === nothing || (f.related isa NamedTuple && haskey(f.related, :input_formats) && f.related.input_formats === nothing)
+        loc = f.related isa NamedTuple ? get(f.related, :localize, false) : false
+        f.related = (input_formats = unique!(vcat(Any[fmt], Any[x for x in Juango.input_formats(f.kind)])), localize = loc)
+    end
+    f
+end

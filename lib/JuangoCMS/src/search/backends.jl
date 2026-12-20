@@ -49,9 +49,11 @@ abstract type SearchBackend end
 
 # --- the setting and the choice of backend ------------------------------------------------------------------------
 
-"`WAGTAILSEARCH_BACKENDS`, with \"default\" always there (the database backend, unless set)."
+"`WAGTAILSEARCH_BACKENDS` (else `MODELSEARCH_BACKENDS`), with \"default\" always there (the database backend, unless set)."
 function search_backend_config()
+    # (WAGTAILSEARCH_BACKENDS, else django-modelsearch's MODELSEARCH_BACKENDS: Wagtail's search is modelsearch's)
     conf = get(Juango.settings, :WAGTAILSEARCH_BACKENDS, nothing)
+    conf === nothing && (conf = get(Juango.settings, :MODELSEARCH_BACKENDS, nothing))
     d = Dict{String,Any}()
     conf === nothing || for (k, v) in conf
         d[string(k)] = Dict{String,Any}(string(a) => b for (a, b) in v)

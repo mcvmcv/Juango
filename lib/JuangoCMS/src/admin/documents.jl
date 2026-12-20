@@ -66,6 +66,18 @@ end
 "The document form's checks (and its collections): the upload's size, and the tags' lengths."
 struct DocumentFormClean
     collections::Vector{Any}
+    base::AdminFormClass
+end
+DocumentFormClean(colls) = DocumentFormClean(colls, get_document_base_form())
+"""
+    get_document_base_form() -> AdminFormClass
+
+The admin document forms' base (Wagtail's `get_document_base_form`): the `WAGTAILDOCS_DOCUMENT_FORM_BASE` setting, an
+`AdminFormClass` (see `get_image_base_form`); by default one with nothing (Wagtail's BaseDocumentForm).
+"""
+function get_document_base_form()
+    b = get(settings, :WAGTAILDOCS_DOCUMENT_FORM_BASE, nothing)
+    b === nothing || b == "" ? AdminFormClass(; name = "BaseDocumentForm") : b::AdminFormClass
 end
 function (c::DocumentFormClean)(form)
     up = get(form.cleaned_data, :file, nothing)
@@ -82,6 +94,7 @@ function (c::DocumentFormClean)(form)
         Juango.add_error!(form, :tags, fmt("Tag(s) %(value_too_long)s are over %(max_tag_length)d characters.",
                                            (; value_too_long = join([t for t in tags if length(t) > 100], ", "), max_tag_length = 100)))
     end
+    run_form_class_clean!(c.base, form)
 end
 document_form_collections(form) = form.clean isa DocumentFormClean ? form.clean.collections : Any[]
 
@@ -114,14 +127,19 @@ function document_form(@nospecialize(T) = get_document_model(); data = nothing, 
         widgets[:file] = Juango.FileInput(attrs)
     end
     length(colls) > 1 && (widgets[:collection] = CollectionSelect(colls))
+    base = get_document_base_form()                   # (WAGTAILDOCS_DOCUMENT_FORM_BASE: its widgets win, its fields are added)
+    for (k, w) in base.widgets
+        k in names && k !== :tags && (widgets[k] = w)
+    end
     # (the tags are a generic relation: a TagField, saved by save_document_form!)
     # (of the model's tag model: a custom image or document model's TaggableManager may have one of its own)
     extra = :tags in names ? Pair{Symbol,Any}[:tags => AdminTagField(blank = true, label = gettext("Tags"), tag_model = Juango.taggit_tag_model(T),
                                                                      help_text = gettext("A comma-separated list of tags."))] : Pair{Symbol,Any}[]
+    media_form_base_fields!(extra, base)
     initial = Dict{Symbol,Any}()
     instance !== nothing && instance.id !== nothing && :tags in names && (initial[:tags] = Juango.tag_names(instance))
     form = Juango.ModelForm(T; data = data, files = files, instance = instance, fields = names, widgets = widgets, prefix = prefix,
-                            clean = DocumentFormClean(colls), extra_fields = extra, initial = initial)
+                            clean = DocumentFormClean(colls, base), extra_fields = extra, initial = initial)
     for fld in form.fields
         # (a model field's label, capitalised as Django's model form fields have it)
         isempty(fld.verbose_name) || (fld.verbose_name = uppercasefirst(String(fld.verbose_name)))

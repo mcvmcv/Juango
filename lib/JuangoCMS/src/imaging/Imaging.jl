@@ -21,7 +21,7 @@ const CodecZlib = Juango.CodecZlib
 export Raster, open_image, get_size, get_frame_count, has_alpha, has_animation, image_format,
     crop, resize, auto_orient, set_background_color_rgb, save_as_png, save_as_jpeg, save_as_gif,
     save_as_webp, save_as, UnsupportedImageFormat, ImageDecodeError, decode_gif_frames, save_as_gif_animated, image_dimensions,
-    decode_webp_frames, save_as_webp_animated, save_as_avif, save_as_avif_animated, decode_avif_frames
+    decode_webp_frames, save_as_webp_animated, save_as_avif, save_as_avif_animated, decode_avif_frames, save_as_ico
 
 "An image whose format Juango's imaging can't read or write (HEIC, ICO and the rest)."
 struct UnsupportedImageFormat <: Exception
@@ -42,6 +42,7 @@ include("gif.jl")
 include("jpeg.jl")
 include("jpeg_encode.jl")
 include("resample.jl")
+include("ico.jl")
 include("webp.jl")
 include("webp_decode.jl")
 include("vp8_decode.jl")
@@ -155,6 +156,7 @@ function save_as(img::Raster, format::AbstractString; quality::Integer = 85, pro
     format == "gif" && return save_as_gif(img)
     format == "webp" && return save_as_webp(img; quality, lossless)
     format == "avif" && return save_as_avif(img; quality, lossless)
+    format == "ico" && return save_as_ico(img)
     throw(UnsupportedImageFormat(String(format)))
 end
 

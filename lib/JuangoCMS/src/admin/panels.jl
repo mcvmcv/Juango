@@ -422,6 +422,30 @@ AdminFormClass(; clean = nothing, clean_fields = Dict{Symbol,Any}(), extra_field
                    Dict{Symbol,Any}(Symbol(k) => v for (k, v) in widgets), string(name))
 Base.show(io::IO, c::AdminFormClass) = print(io, "<AdminFormClass ", c.name, ">")
 const DEFAULT_ADMIN_FORM_CLASS = AdminFormClass()
+"Runs a form class's `clean_fields` and `clean` on a form (an image or document form's base, `WAGTAILIMAGES_IMAGE_FORM_BASE`)."
+function run_form_class_clean!(c::AdminFormClass, form)
+    cd = form.cleaned_data
+    for (n, fn) in c.clean_fields
+        haskey(cd, n) || continue
+        try
+            cd[n] = fn(form, cd[n])
+        catch e
+            e isa Juango.ValidationError || rethrow()
+            for ms in values(e.errors), m in ms
+                Juango.add_error!(form, n, m)
+            end
+            delete!(cd, n)
+        end
+    end
+    c.clean === nothing && return nothing
+    try
+        c.clean(form)
+    catch e
+        e isa Juango.ValidationError || rethrow()
+        Juango.add_error!(form, nothing, e)
+    end
+    nothing
+end
 
 """
     base_form_class(T) -> AdminFormClass
@@ -511,6 +535,7 @@ end
 function cms_formfield(f)
     apply_form_field_override!(f)
     f.kind === :slug && f.widget === nothing && (f.widget = SlugInput())
+    f.kind in (:date, :datetime, :time) && f.widget === nothing && admin_date_widget!(f)
     if f.kind === :streamfield && f.form !== nothing
         f.form[:show_hidden_initial] = false
     end

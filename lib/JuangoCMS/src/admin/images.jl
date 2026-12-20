@@ -122,6 +122,24 @@ end
 "The image form's state: the user's collections, and the image's file before the form."
 struct ImageFormClean
     collections::Vector{Any}
+    base::AdminFormClass
+end
+ImageFormClean(colls) = ImageFormClean(colls, get_image_base_form())
+"""
+    get_image_base_form() -> AdminFormClass
+
+The admin image forms' base (Wagtail's `get_image_base_form`): the `WAGTAILIMAGES_IMAGE_FORM_BASE` setting, an
+`AdminFormClass` whose `extra_fields` the forms add, whose `widgets` replace theirs (the file's, the tags', a field of its
+own's) and whose `clean_fields` and `clean` run after their own checks; by default one with none (Wagtail's BaseImageForm).
+
+    configure!(WAGTAILIMAGES_IMAGE_FORM_BASE = AdminFormClass(; name = "AlternateImageForm",
+        extra_fields = [:credit => CharField(max_length = 100, required = false)],
+        clean = form -> occursin("draft", lowercase(something(get(form.cleaned_data, :title, ""), ""))) &&
+                        throw(ValidationError("No drafts, please"))))
+"""
+function get_image_base_form()
+    b = get(settings, :WAGTAILIMAGES_IMAGE_FORM_BASE, nothing)
+    b === nothing || b == "" ? AdminFormClass(; name = "BaseImageForm") : b::AdminFormClass
 end
 function (c::ImageFormClean)(form)
     up = get(form.cleaned_data, :file, nothing)
@@ -134,9 +152,24 @@ function (c::ImageFormClean)(form)
         Juango.add_error!(form, :tags, fmt("Tag(s) %(over_limit_tags)s are over %(max_tag_length)d characters",
                                            (; over_limit_tags = join([t for t in tags if length(t) > 100], ", "), max_tag_length = 100)))
     end
+    run_form_class_clean!(c.base, form)
 end
 
 image_form_collections(form) = form.clean isa ImageFormClean ? form.clean.collections : Any[]
+"A form base's extra fields added to an image or document form's (its widget for one, from the base's `widgets`)."
+function media_form_base_fields!(extra, base::AdminFormClass)
+    for (n, f) in base.extra_fields
+        f = deepcopy(f)
+        haskey(base.widgets, n) && (f.widget = base.widgets[n])
+        i = findfirst(p -> p.first === n, extra)
+        i === nothing ? push!(extra, n => f) : (extra[i] = n => f)
+    end
+    # (a widget for the tags: on the admin's tag field)
+    for (i, (n, f)) in enumerate(extra)
+        haskey(base.widgets, n) && !any(p -> p.first === n, base.extra_fields) && (f = deepcopy(f); f.widget = base.widgets[n]; extra[i] = n => f)
+    end
+    extra
+end
 
 """
     image_form(T = get_image_model(); data = nothing, files = nothing, instance = nothing, user = nothing, prefix = "",
@@ -169,14 +202,19 @@ function image_form(@nospecialize(T) = get_image_model(); data = nothing, files 
                                        "accept" => image_accept_attribute())),
         (n => Juango.HiddenInput(Dict("class" => string(n))) for n in (:focal_point_x, :focal_point_y, :focal_point_width, :focal_point_height))...)
     length(colls) > 1 && (widgets[:collection] = CollectionSelect(colls))
+    base = get_image_base_form()                      # (WAGTAILIMAGES_IMAGE_FORM_BASE: its widgets win, its fields are added)
+    for (k, w) in base.widgets
+        k in names && k !== :tags && (widgets[k] = w)
+    end
     # (the tags are a generic relation: a TagField, saved by save_image_form!)
     # (of the model's tag model: a custom image or document model's TaggableManager may have one of its own)
     extra = :tags in names ? Pair{Symbol,Any}[:tags => AdminTagField(blank = true, label = gettext("Tags"), tag_model = Juango.taggit_tag_model(T),
                                                                      help_text = gettext("A comma-separated list of tags."))] : Pair{Symbol,Any}[]
+    media_form_base_fields!(extra, base)
     initial = Dict{Symbol,Any}()
     instance !== nothing && instance.id !== nothing && :tags in names && (initial[:tags] = Juango.tag_names(instance))
     form = Juango.ModelForm(T; data = data, files = files, instance = instance, fields = names, widgets = widgets, prefix = prefix,
-                            formfield_callback = image_formfield, clean = ImageFormClean(colls), extra_fields = extra, initial = initial)
+                            formfield_callback = image_formfield, clean = ImageFormClean(colls, base), extra_fields = extra, initial = initial)
     for fld in form.fields
         if fld.name === :collection
             fld.form === nothing && (fld.form = Dict{Symbol,Any}())
@@ -457,6 +495,7 @@ function images_usage_view(req::Request; image_id)
     img = admin_image(image_id)
     require_image_permission(req, "change", img)
     render_usage_view(req, img; usage_url = images_url("usage"; image_id = img.id), title = img.title, header_icon = "image",
+                      per_page = something(get(settings, :WAGTAILIMAGES_USAGE_PAGE_SIZE, nothing), 20),
                       edit_url = images_url("edit"; image_id = img.id),
                       breadcrumbs = Any[Dict("url" => images_url("index"), "title" => gettext("Images")),
                                         Dict("url" => images_url("edit"; image_id = img.id), "title" => img.title),

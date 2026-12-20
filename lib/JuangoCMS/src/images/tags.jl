@@ -118,15 +118,54 @@ function image_url_tag(img, filter_spec, viewname = "wagtailimages_serve")
 end
 
 """
-    image_serve_view(; action="serve", key=nothing, model=get_image_model())
+    sendfile_response(req, path; backend = settings.SENDFILE_BACKEND, attachment = false, attachment_filename = nothing,
+                      mimetype = nothing) -> response
+
+A local file's response handed to the web server when it can send it (Wagtail's `wagtail.utils.sendfile`, after
+django-sendfile): `backend` is `:x_sendfile` (Apache, lighttpd: an `X-Sendfile` header with the path), `:x_accel_redirect`
+(nginx: `X-Accel-Redirect` with the path under `SENDFILE_ROOT` put under `SENDFILE_URL`, an `internal` location),
+`:simple` or nothing (the file streamed by Juango), or a function `(req, path; attachment, attachment_filename, mimetype)
+-> response` of your own. The response has the file's type (`mimetype`, else from its extension) and its
+Content-Disposition.
+"""
+function sendfile_response(req, path::AbstractString; backend = get(settings, :SENDFILE_BACKEND, nothing), attachment::Bool = false,
+                           attachment_filename = nothing, mimetype = nothing)
+    isfile(path) || throw(Http404("\"$(basename(path))\" does not exist"))
+    ct = something(mimetype, get(Juango.MIME_TYPES, lowercase(splitext(path)[2]), "application/octet-stream"))
+    fname = something(attachment_filename, basename(path))
+    backend isa Function && return backend(req, path; attachment, attachment_filename = fname, mimetype = ct)
+    if backend === :x_sendfile || backend === :x_accel_redirect || backend in ("x_sendfile", "x_accel_redirect")
+        r = HttpResponse(""; content_type = ct)
+        if Symbol(backend) === :x_sendfile
+            Juango.setheader!(r, "X-Sendfile", abspath(path))
+        else
+            root = get(settings, :SENDFILE_ROOT, nothing)
+            root === nothing && throw(ImproperlyConfigured("You must specify SENDFILE_ROOT when using the x_accel_redirect sendfile backend"))
+            rel = relpath(abspath(path), abspath(string(root)))
+            startswith(rel, "..") && throw(Juango.PermissionDenied())
+            url = rstrip(string(get(settings, :SENDFILE_URL, "/")), '/') * "/" * join(Juango.urlquote.(split(replace(rel, '\\' => '/'), '/')), "/")
+            Juango.setheader!(r, "X-Accel-Redirect", url)
+        end
+        Juango.setheader!(r, "Content-Disposition", Juango.content_disposition(fname; attachment = attachment))
+        return r
+    end
+    (backend === nothing || backend === :simple || backend == "simple") ||
+        throw(ImproperlyConfigured("SENDFILE_BACKEND: :x_sendfile, :x_accel_redirect, :simple or a function, got $(repr(backend))"))
+    Juango.FileResponse(path; as_attachment = attachment, filename = fname, content_type = ct)
+end
+
+"""
+    image_serve_view(; action="serve", key=nothing, model=get_image_model(), backend = nothing)
 
 A view for `re_path(raw"^images/(?P<signature>[^/]*)/(?P<image_id>\\d*)/(?P<filter_spec>[^/]*)/[^/]*\$", image_serve_view();
 name = "wagtailimages_serve")` (`image_serve_urls()` is that):
 checks the signature, makes (or finds) the rendition and serves its bytes (`action = "serve"`) or redirects to its
-file (`"redirect"`). A missing source file is 410, a bad spec 400, a bad signature 403.
+file (`"redirect"`), or hands its file to the web server (`"sendfile"`, Wagtail's SendFileView: `sendfile_response` with
+`backend`, by default the `SENDFILE_BACKEND` setting; `image_serve_urls(; name = "wagtailimages_sendfile", action = "sendfile")`).
+A missing source file is 410, a bad spec 400, a bad signature 403.
 """
-function image_serve_view(; action::AbstractString = "serve", key = nothing, model = nothing)
-    action in ("serve", "redirect") || throw(ImproperlyConfigured("ServeView action must be either 'serve' or 'redirect'"))
+function image_serve_view(; action::AbstractString = "serve", key = nothing, model = nothing, backend = nothing)
+    action in ("serve", "redirect", "sendfile") || throw(ImproperlyConfigured("ServeView action must be either 'serve' or 'redirect'"))
     view = function (req; signature, image_id, filter_spec, kw...)
         verify_signature(signature, image_id, filter_spec; key) || throw(Juango.PermissionDenied())
         M = model === nothing ? get_image_model() : model
@@ -140,6 +179,16 @@ function image_serve_view(; action::AbstractString = "serve", key = nothing, mod
             rethrow()
         end
         action == "redirect" && return Juango.HttpResponseRedirect(r.file.url)
+        if action == "sendfile"
+            p = storage_path_or_nothing(r.file)
+            if p !== nothing
+                resp = sendfile_response(req, p; backend = something(backend, get(settings, :SENDFILE_BACKEND, nothing), Some(nothing)),
+                                         mimetype = get(IMAGE_MIME_TYPES, String(Imaging.image_format(image_bytes(r))), nothing))
+                Juango.setheader!(resp, "Content-Security-Policy", "default-src 'none'")
+                Juango.setheader!(resp, "X-Content-Type-Options", "nosniff")
+                return resp
+            end
+        end
         bytes = image_bytes(r)
         fmt = String(Imaging.image_format(bytes))
         resp = HttpResponse(bytes; content_type = get(IMAGE_MIME_TYPES, fmt, "application/octet-stream"))

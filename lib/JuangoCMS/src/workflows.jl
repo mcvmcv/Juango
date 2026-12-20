@@ -724,6 +724,21 @@ function get_actions(@nospecialize(task::Model), obj, user)
     end
     Tuple{String,String,Bool}[]
 end
+"""
+    get_form_for_action(task, action) -> a form maker, or nothing
+
+The form an action asks for (Wagtail's `Task.get_form_for_action`): a function `(; data = nothing) -> Form`, by default
+the comment form (`task_state_comment_form`). Its cleaned data are passed to `on_action!` as keywords; `nothing` for an
+action that asks for nothing (`on_action!` gets no data). A task type's own:
+
+    JuangoCMS.get_form_for_action(t::ReviewTask, action) =
+        action == "approve" ? (; data = nothing) -> Form([:comment => CharField(required = false), :rating => IntegerField()]; data) :
+                              task_state_comment_form
+"""
+function get_form_for_action(@nospecialize(task::Model), action)
+    r = wf_dispatch(get_form_for_action, task, action)
+    r === nothing ? task_state_comment_form : something(r)
+end
 "`get_template_for_action(task, action)`: the template of the action's dialog (Wagtail's; \"\" for the default)."
 function get_template_for_action(@nospecialize(task::Model), action)
     r = wf_dispatch(get_template_for_action, task, action)

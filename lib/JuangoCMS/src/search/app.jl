@@ -4,10 +4,24 @@
 #     configure!(INSTALLED_APPS = [..., "cms", "cmssearch"])      # the database's own full-text search
 #     julia manage.jl update_index                               # index what's there already
 
+"""
+    search_auto_update(::Type{T}) -> Bool
+
+Whether saving and deleting a model's objects updates the search index (Wagtail's `search_auto_update` attribute):
+true; define a method returning false for a model you index only with `update_index`
+(`JuangoCMS.search_auto_update(::Type{EventPage}) = false`). A multi-table child takes its parent's.
+"""
+Base.@nospecializeinfer function search_auto_update(@nospecialize(T::Type))
+    T <: Model || return true
+    m = Juango.modelmeta_or_nothing(T)
+    (m === nothing || m.parent === nothing) && return true
+    search_auto_update(m.parent)
+end
+
 "Index an indexed model's object when it's saved (not by loaddata's raw saves)."
 function search_post_save(sender; instance = nothing, raw::Bool = false, update_fields = nothing, kw...)
     raw && return nothing
-    instance isa Model && class_is_indexed(typeof(instance)) || return nothing
+    instance isa Model && class_is_indexed(typeof(instance)) && search_auto_update(typeof(instance)) || return nothing
     # (a save of some fields: the object as the database has it, not the fields left unsaved, as Wagtail's)
     if update_fields !== nothing && any(b -> needs_indexing(b[2]), get_search_backends_with_name(; with_auto_update = true))
         fresh = first(filter(objects(typeof(instance)); pk = instance.pk))
@@ -17,7 +31,7 @@ function search_post_save(sender; instance = nothing, raw::Bool = false, update_
 end
 "Take an indexed model's object out of the index when it's deleted."
 function search_post_delete(sender; instance = nothing, kw...)
-    instance isa Model && class_is_indexed(typeof(instance)) || return nothing
+    instance isa Model && class_is_indexed(typeof(instance)) && search_auto_update(typeof(instance)) || return nothing
     remove_object(instance)
 end
 
@@ -118,13 +132,16 @@ Base.hash(i::SearchIndex, h::UInt) = hash(index_key(i), h)
 Base.:(==)(a::SearchIndex, b::SearchIndex) = index_key(a) == index_key(b)
 
 function register_update_index_command!()
-    Juango.register_command!("update_index"; help = "Rebuild the search indexes of the indexed models",
+    # (modelsearch's name for it, and Wagtail's other alias: the same command)
+    for name in ("update_index", "rebuild_modelsearch_index", "wagtail_update_index")
+    Juango.register_command!(name; help = "Rebuild the search indexes of the indexed models",
                              arguments = [Juango.arg("--backend"; dest = :backend_name, help = "Specify a backend to update"),
                                           Juango.arg("--schema-only"; action = :store_true, dest = :schema_only, help = "Prevents loading any data into the index"),
                                           Juango.arg("--chunk_size"; type = Int, default = DEFAULT_UPDATE_INDEX_CHUNK_SIZE,
                                                      help = "Set number of records to be fetched at once for inserting into the index")]) do opts
         update_index(; backend_name = opts.backend_name, schema_only = opts.schema_only, chunk_size = opts.chunk_size,
                      io = Juango.cmd_stdout(), verbosity = opts.verbosity)
+    end
     end
 end
 

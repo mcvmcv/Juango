@@ -240,35 +240,50 @@ function object_workflow_action(req, @nospecialize(obj), action_name, task_state
     t = workflow_action_target(req, obj, action_name, task_state_id, redirect_url, not_in_moderation)
     t isa HttpResponse && return t
     ts, task, modal, verbose = t
+    form_class = get_form_for_action(task, action_name)
     if req.method == "POST"
-        form = task_state_comment_form(; data = req.POST)
-        if Juango.is_valid(form)
-            r = on_action!(task, ts, req.user, action_name; comment = something(get(form.cleaned_data, :comment, ""), ""))
+        if form_class === nothing
+            r = on_action!(task, ts, req.user, action_name)
             r isa AbstractString && (redirect_url = r)
-        elseif modal && is_xhr(req)
-            return render_workflow_action_form(req, obj, task, action_name, verbose, ts, form, submit_url)
+        else
+            form = form_class(; data = req.POST)
+            if Juango.is_valid(form)
+                r = on_action!(task, ts, req.user, action_name; task_action_form_data(form)...)
+                r isa AbstractString && (redirect_url = r)
+            elseif modal && is_xhr(req)
+                return render_workflow_action_form(req, obj, task, action_name, verbose, ts, form, submit_url)
+            end
         end
         is_xhr(req) && return wf_json(Dict{String,Any}("step" => "success", "redirect" => redirect_url))
         return redirect_to(redirect_url)
     end
-    render_workflow_action_form(req, obj, task, action_name, verbose, ts, task_state_comment_form(), submit_url)
+    render_workflow_action_form(req, obj, task, action_name, verbose, ts, form_class === nothing ? nothing : form_class(), submit_url)
+end
+"A task action form's cleaned data as `on_action!`'s keywords (the comment \"\" when empty)."
+function task_action_form_data(form)
+    d = Pair{Symbol,Any}[k => v for (k, v) in form.cleaned_data]
+    i = findfirst(p -> p.first === :comment, d)
+    i === nothing || (d[i] = :comment => something(d[i].second, ""))
+    d
 end
 "The data of a task action, checked and given back as JSON for the editor to do it as it saves (Wagtail's CollectWorkflowActionData)."
 function object_collect_workflow_action_data(req, @nospecialize(obj), action_name, task_state_id, redirect_url, submit_url, not_in_moderation)
     t = workflow_action_target(req, obj, action_name, task_state_id, redirect_url, not_in_moderation)
     t isa HttpResponse && return t
     ts, task, modal, verbose = t
+    form_class = get_form_for_action(task, action_name)
     if req.method == "POST"
-        form = task_state_comment_form(; data = req.POST)
+        form_class === nothing && return wf_json(Dict{String,Any}("step" => "success", "cleaned_data" => Dict{String,Any}()))
+        form = form_class(; data = req.POST)
         if Juango.is_valid(form)
             return wf_json(Dict{String,Any}("step" => "success",
-                                            "cleaned_data" => Dict{String,Any}("comment" => something(get(form.cleaned_data, :comment, ""), ""))))
+                                            "cleaned_data" => Dict{String,Any}(string(k) => v for (k, v) in task_action_form_data(form))))
         elseif modal && is_xhr(req)
             return render_workflow_action_form(req, obj, task, action_name, verbose, ts, form, submit_url)
         end
         return redirect_to(redirect_url)
     end
-    render_workflow_action_form(req, obj, task, action_name, verbose, ts, task_state_comment_form(), submit_url)
+    render_workflow_action_form(req, obj, task, action_name, verbose, ts, form_class === nothing ? nothing : form_class(), submit_url)
 end
 "Whether publishing needs the workflow cancelled first (Wagtail's ConfirmWorkflowCancellation): JSON steps."
 function object_confirm_workflow_cancellation(req, @nospecialize(obj); model_name = "page")

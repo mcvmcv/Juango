@@ -423,7 +423,8 @@ workflow_in_progress(page); current_workflow_task(page); workflow_lock(page, use
 A custom task is a model `<: CMSTask` (and, if you like, its own `<: TaskState`). It adds methods to `user_can_access_editor`,
 `locked_for_user`, `user_can_lock`, `user_can_unlock`, `get_actions` (`(name, label, needs_a_form)` tuples), `on_action!`,
 `start_task!`, `task_state_model`, `task_description`, `get_task_states_user_can_moderate` and
-`get_template_for_action`. A task's own lock (Wagtail's `lock_class`): `JuangoCMS.lock_class(::MyTask) = MyLock`, with
+`get_template_for_action` and `get_form_for_action` (the form an action asks for: a `(; data) -> Form` whose cleaned
+data `on_action!` gets as keywords, `task_state_comment_form` by default, `nothing` for none). A task's own lock (Wagtail's `lock_class`): `JuangoCMS.lock_class(::MyTask) = MyLock`, with
 `struct MyLock <: AbstractWorkflowLock; object; task; end` and `JuangoCMS.lock_message(::MyLock, user)` (the editor's
 message; `lock_for_user` says whether it holds, the task's `locked_for_user` by default); anything else is a TypeError.
 Settings:
@@ -1095,7 +1096,15 @@ In templates, `{% load cms_image_tags %}` gives you `{% image page.photo fill-30
 of `image_serve_urls()`'s view, which makes the rendition on the first request; its URLs are signed with
 `SECRET_KEY`. In StreamFields, `ImageChooserBlock()` stores an image and `ImageBlock()` an image with its alt
 text (or marked decorative). Rich text embeds images as `<embed embedtype="image" id="3" format="left" alt="…">`,
-and `register_image_format!` adds formats to the default `fullwidth`, `left` and `right`.
+and `register_image_format!` adds formats to the default `fullwidth`, `left` and `right` (an `ImageFormat`, or a type
+of your own `<: AbstractImageFormat` with an `image_to_html` method for other HTML; `default_image_to_html` is the
+`<img>`). `format-ico` renditions are ICO files (the image at each icon size up to 256 pixels, as Pillow's).
+`WAGTAILIMAGES_IMAGE_FORM_BASE` and `WAGTAILDOCS_DOCUMENT_FORM_BASE` (an `AdminFormClass`: its `extra_fields`, `widgets`,
+`clean_fields` and `clean`) are the base of the admin's image and document forms (`get_image_base_form()`,
+`get_document_base_form()`); `WAGTAILIMAGES_USAGE_PAGE_SIZE` (20) is the image usage page's page size.
+`image_serve_urls(; name = "wagtailimages_sendfile", action = "sendfile", backend = ...)` hands renditions to the web
+server (Wagtail's SendFileView, `sendfile_response`). `julia manage.jl wagtail_update_image_renditions [--purge-only]
+[--chunk-size n]` deletes the renditions and makes them again.
 
 The images are decoded, resized and encoded in pure Julia (`JuangoCMS.Imaging`): PNG, GIF, JPEG, WebP, AVIF,
 BMP and TIFF in; PNG, GIF, JPEG, WebP and AVIF out (`format-avif`, `avifquality-N`, `format-avif-lossless`,
@@ -1132,7 +1141,9 @@ there. How it serves them is `WAGTAILDOCS_SERVE_METHOD`, as Wagtail's:
 - `"redirect"` redirects to the storage's URL.
 - `"direct"` makes `url` the storage's URL itself.
 
-When it isn't set, files on a local disk are streamed and other storages are redirected to. Content types in
+When it isn't set, files on a local disk are streamed and other storages are redirected to. With `SENDFILE_BACKEND`
+(`:x_sendfile`, `:x_accel_redirect` with `SENDFILE_ROOT` and `SENDFILE_URL`, or a function), local files are handed to
+the web server instead (django-sendfile's backends: `sendfile_response`). Content types in
 `WAGTAILDOCS_INLINE_CONTENT_TYPES` (default PDF) are served inline, everything else as an attachment.
 `WAGTAILDOCS_CONTENT_TYPES` maps extensions to content types. Served files get `Content-Security-Policy: default-src
 'none'` unless `WAGTAILDOCS_BLOCK_EMBEDDED_CONTENT = false`. The view also sends the `document_served` signal and runs
@@ -1260,7 +1271,10 @@ Backends come from `WAGTAILSEARCH_BACKENDS` (`get_search_backend(name)`), by def
 - `"database"`: the database's own full-text search when the "cmssearch" app is installed
   (`INSTALLED_APPS = [..., "cms", "cmssearch"]`), else the fallback. It keeps an index table (`cmssearch_indexentry`)
   that saves and deletes of indexed objects update (`AUTO_UPDATE`, default true), rebuilt with
-  `julia manage.jl update_index [--backend name] [--chunk_size n] [--schema-only]`. SQLite: FTS5, ranked by bm25, no
+  `julia manage.jl update_index [--backend name] [--chunk_size n] [--schema-only]` (also named
+  `rebuild_modelsearch_index` and `wagtail_update_index`). `MODELSEARCH_BACKENDS` is read when
+  `WAGTAILSEARCH_BACKENDS` isn't set; `JuangoCMS.search_auto_update(::Type{MyPage}) = false` stops saves and deletes
+  of a model updating the index (Wagtail's `search_auto_update = False`). SQLite: FTS5, ranked by bm25, no
   boosts. PostgreSQL: weighted tsvectors (`SEARCH_CONFIG` names the text search configuration), ranked by ts_rank with
   the fields' boosts. MySQL: FULLTEXT indexes in boolean mode (stopwords and words under 3 letters aren't indexed,
   and only committed rows are). InnoDB's relevance counts in the entries deleted or updated since its index was last
@@ -1689,3 +1703,13 @@ default, `nothing` for none: only a URL, nothing is fetched), else the default p
 `juangocms/images/default-user-avatar.png`). More panels
 from `register_account_settings_panel` hooks: `(req, user, profile) -> AccountPanel(name, title, tab, order, form; save)`.
 Tests: `test/cms_account.jl`.
+
+## Commands and a project template
+
+`julia manage.jl fixtree [--noinput] [--full] [--delete-orphans]` checks the page and collection trees (Wagtail's):
+pages missing their specific row are deleted, wrong depths and child counts fixed, orphans (with their descendants)
+deleted when you say so, and `--full` closes the holes in the paths (`renumber_tree_paths!`). `move_pages from_id to_id`
+moves a page's children under another page. `start_cms_project("mysite")` (Wagtail's `wagtail start`) makes a project
+with the CMS's apps and URLs, a `HomePage` type and its template, a search page and 404/500 templates.
+Editor forms' date and time fields use `AdminDateInput`, `AdminDateTimeInput` and `AdminTimeInput` (text inputs in that
+format, also read back) when `WAGTAIL_DATE_FORMAT`, `WAGTAIL_DATETIME_FORMAT` or `WAGTAIL_TIME_FORMAT` is set.

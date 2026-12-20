@@ -94,7 +94,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     has_focal_point, set_focal_point!, get_suggested_focal_point, default_alt_text, purge_from_cache, construct_cache_key,
     get_rendition_storage, to_svg_safe_spec, clean_filter_for_svg, generate_signature, verify_signature,
     generate_image_url, image_serve_view, image_serve_urls, ImageChooserBlock, ImageBlock, extract_references,
-    ImageFormat, register_image_format!, unregister_image_format!, get_image_formats, get_image_format, image_to_html,
+    start_cms_project, AdminDateInput, AdminDateTimeInput, AdminTimeInput, sendfile_response, rendition_progress_bar, renumber_tree_paths!, ImageFormat, AbstractImageFormat, default_image_to_html, register_image_format!, unregister_image_format!, get_image_formats, get_image_format, image_to_html,
     image_to_editor_html, editor_attributes, set_image_file_metadata!,
     # the editor (admin/*.jl): its forms, permissions, hooks, panels, views and URLs
     Whitelister, DbWhitelister, EditorHTMLConverter, DbHTMLConverter, RichTextRemoval, WhitelistRule, LinkTypeRule, EmbedTypeRule, attribute_rule,
@@ -107,7 +107,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     register_hook!, unregister_hook!, get_hooks, with_hook, run_hook, Panel, FieldPanel, TitleFieldPanel, MultiFieldPanel,
     FieldRowPanel, ObjectList, TabbedInterface, PublishingPanel, HelpPanel, InlinePanel, MultipleChooserPanel, get_form_options, panel_icon, content_panels, promote_panels, settings_panels,
     model_panels, inline_panels, get_admin_default_ordering, register_form_field_override, SlugInput, TitleSync, is_title_field_panel,
-    copy_form_initial, default_copy_form_initial, clean_copy_form!, AdminComponent, component_template_name, component_context,
+    copy_form_initial, default_copy_form_initial, clean_copy_form!, get_image_base_form, get_document_base_form, AdminComponent, component_template_name, component_context,
     component_media, render_html, AdminTable, AdminTableRow, TableColumn, NumberColumn, TitleColumn, StatusFlagColumn, StatusTagColumn,
     LiveStatusTagColumn, BooleanColumn, DateColumn, UpdatedAtColumn, UserColumn, LocaleColumn, DownloadColumn, RelatedObjectsColumn,
     BulkActionsCheckboxColumn, render_cell_html, render_header_html,
@@ -156,7 +156,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     form_page_form_clean, page_form_clean, SubmissionsListView, get_submissions_list_view_class, validate_to_address,
     # search (search/*.jl, the "cmssearch" app for the database's own full-text search: Wagtail's wagtail.search)
     search, PlainText, Phrase, Fuzzy, Boost, MatchAll, MATCH_ALL, MATCH_NONE, SearchField, AutocompleteField, FilterField,
-    RelatedFields, search_fields, get_search_backend, parse_query_string, annotate_score, SearchResults, class_is_indexed,
+    RelatedFields, search_fields, search_auto_update, get_search_backend, parse_query_string, annotate_score, SearchResults, class_is_indexed,
     get_indexed_objects, update_index, optimize_search_index,
     # search promotions (search_promotions/*.jl, the "cmssearchpromotions" app: Wagtail's wagtail.contrib.search_promotions)
     SearchPromotion, QueryDailyHits, get_promotion_query, query_hits, add_query_hit!, most_popular_queries, get_search_promotions,
@@ -201,7 +201,7 @@ export Workflow, CMSTask, GroupApprovalTask, WorkflowTask, WorkflowPage, Workflo
     is_at_final_task, cancel_workflow!, finish_workflow!, publish_workflow_state, copy_approved_task_states_to_revision!,
     workflow_state_revisions, all_tasks_with_status, all_tasks_with_state, task_state_model, task_description, task_models,
     start_task!, default_start_task!, on_action!, user_can_access_editor, locked_for_user, user_can_lock, user_can_unlock,
-    get_actions, get_template_for_action, get_task_states_user_can_moderate, task_states_reviewable_by, deactivate_task!,
+    get_actions, get_template_for_action, get_form_for_action, task_state_comment_form, get_task_states_user_can_moderate, task_states_reviewable_by, deactivate_task!,
     approve_task!, reject_task!, cancel_task!, task_type_started_at, copy_task_state, get_comment, workflow_approved,
     workflow_rejected, workflow_cancelled, workflow_submitted, task_approved, task_rejected, task_submitted, task_cancelled,
     notification_enabled
@@ -220,6 +220,8 @@ include("images/models.jl")
 include("images/tags.jl")
 include("images/blocks.jl")
 include("documents/models.jl")
+include("commands.jl")
+include("project_template.jl")
 include("privacy.jl")
 include("admin/editor_html.jl")
 include("admin/block_forms.jl")
@@ -391,6 +393,7 @@ function cms_ready()
     connect_reference_index_receivers!()              # (reference_index.jl)
     register_reference_index_commands!()
     register_revision_commands!()                     # (revisions.jl: purge_revisions)
+    register_cms_commands!()                          # (commands.jl: fixtree, move_pages, wagtail_update_image_renditions)
     register_builtin_menu_items!()                    # (admin/menu.jl: Pages, Images, Documents)
     register_collections_admin!()                     # (admin/collections.jl: its Settings menu item and describe_collection_contents hooks)
     register_api_tokens_admin!()                      # (admin/api_tokens.jl: the API tokens menu item, log actions and command)

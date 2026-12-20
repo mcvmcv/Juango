@@ -128,12 +128,29 @@ extract_references(b::ImageBlock, v) = extract_references(child_block(b.struct_b
 # --- rich text: <embed embedtype="image" id="1" format="left" alt="…"/> --------------------------------------------
 
 """
+    AbstractImageFormat
+
+A rich text image format (Wagtail's `Format`, to subclass): a type of your own with the fields `name`, `label`,
+`classname` and `filter_spec` whose `image_to_html(f, img, alt_text, extra = nothing)` gives other HTML, as Wagtail's
+subclasses overriding `image_to_html`:
+
+    struct CaptionedFormat <: AbstractImageFormat
+        name::String; label::String; classname::Union{Nothing,String}; filter_spec::String
+    end
+    JuangoCMS.image_to_html(f::CaptionedFormat, img, alt_text, extra = nothing) =
+        "<figure>" * default_image_to_html(f, img, alt_text, extra) * "<figcaption>" * Juango.escape_html(alt_text) * "</figcaption></figure>"
+    register_image_format!(CaptionedFormat("captioned", "Captioned", "richtext-image", "width-600"))
+
+`image_to_editor_html` (what the editor shows) is `image_to_html` with `editor_attributes`.
+"""
+abstract type AbstractImageFormat end
+"""
     ImageFormat(name, label, classname, filter_spec)
 
 How an image embedded in rich text is shown: a rendition by `filter_spec` with the class `classname`. Wagtail's
 `fullwidth` (width-800), `left` and `right` (width-500) are registered; add more with `register_image_format!`.
 """
-struct ImageFormat
+struct ImageFormat <: AbstractImageFormat
     name::String
     label::String
     classname::Union{Nothing,String}
@@ -142,29 +159,31 @@ end
 Base.show(io::IO, f::ImageFormat) = print(io, "Format(\"", f.name, "\", \"", f.label, "\", ", repr(f.classname), ", \"", f.filter_spec, "\")")
 
 "The attributes an image gets inside the rich text editor."
-editor_attributes(f::ImageFormat, img, alt_text) =
+editor_attributes(f::AbstractImageFormat, img, alt_text) =
     ODict{String,Any}("data-embedtype" => "image", "data-id" => img.id, "data-format" => f.name, "data-alt" => alt_text)
 
-"The `<img>` of an image in this format."
-function image_to_html(f::ImageFormat, img, alt_text, extra = nothing)
+"The `<img>` of an image in this format (a format type's own method may give other HTML: `default_image_to_html` is this)."
+image_to_html(f::AbstractImageFormat, img, alt_text, extra = nothing) = default_image_to_html(f, img, alt_text, extra)
+"An image's `<img>`: a rendition by the format's `filter_spec`, with its `classname` and the alt text (Wagtail's `Format.image_to_html`)."
+function default_image_to_html(f::AbstractImageFormat, img, alt_text, extra = nothing)
     attrs = extra === nothing ? ODict{String,Any}() : ODict{String,Any}((string(k) => v for (k, v) in extra)...)
     r = get_rendition_or_not_found(img, f.filter_spec)
     attrs["alt"] = alt_text
     isempty(something(f.classname, "")) || (attrs["class"] = f.classname)
     img_tag(r, attrs).s
 end
-image_to_editor_html(f::ImageFormat, img, alt_text) = image_to_html(f, img, alt_text, editor_attributes(f, img, alt_text))
+image_to_editor_html(f::AbstractImageFormat, img, alt_text) = image_to_html(f, img, alt_text, editor_attributes(f, img, alt_text))
 
-const IMAGE_FORMATS = ImageFormat[]
+const IMAGE_FORMATS = AbstractImageFormat[]
 "Add an image format for rich text (an existing name is a `KeyError`)."
-function register_image_format!(f::ImageFormat)
+function register_image_format!(f::AbstractImageFormat)
     any(x -> x.name == f.name, IMAGE_FORMATS) && throw(KeyError("Image format '$(f.name)' is already registered"))
     push!(IMAGE_FORMATS, f)
     nothing
 end
 "Remove an image format (by name or format)."
 function unregister_image_format!(name)
-    n = name isa ImageFormat ? name.name : string(name)
+    n = name isa AbstractImageFormat ? name.name : string(name)
     i = findfirst(x -> x.name == n, IMAGE_FORMATS)
     i === nothing && throw(KeyError("Image format '$n' is not registered"))
     deleteat!(IMAGE_FORMATS, i)

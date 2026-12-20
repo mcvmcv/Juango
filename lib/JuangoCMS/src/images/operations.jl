@@ -442,7 +442,10 @@ function run_filter(f::ImageFilter, image, source::AbstractVector{UInt8})
         anim = animation_frames(f, willow, image, source, original_format, r, t, env)
         anim === nothing || return Imaging.save_as_avif_animated(anim[1], anim[2]; loop = anim[3], lossless, quality), "avif"
         return Imaging.save_as_avif(willow; lossless, quality), "avif"
-    elseif output_format in ("heic", "ico")
+    elseif output_format == "ico"
+        # (Pillow's ICO writer, as Wagtail's: the image at each standard icon size up to its own, each a PNG)
+        return Imaging.save_as_ico(willow), "ico"
+    elseif output_format == "heic"
         throw(Imaging.UnsupportedImageFormat(output_format))
     end
     throw(UnknownOutputImageFormatError("Unknown output image format '$output_format'"))
