@@ -684,24 +684,25 @@ avif_fullbox(type::String, version::Integer, flags::Integer, payload::Vector{UIn
 avif_be(v::Integer, n::Integer) = UInt8[(v >> (8 * (n - k))) & 0xff for k in 1:n]
 
 """
-    save_as_avif(img; quality=80, subsampling="4:2:0", lossless=false, depth=8, speed=6) -> Vector{UInt8}
+    save_as_avif(img; quality=80, subsampling="4:2:0", lossless=false, depth=8, speed=6, aq=false) -> Vector{UInt8}
 
 The image as an AVIF file: one AV1 key frame (BT.601 full-range YUV, 4:2:0, 4:2:2 or 4:4:4, or monochrome for a grey
 image), with the alpha channel, if any, as an auxiliary monochrome image. `quality` (0-100) maps to the quantizer as
 libavif's does. `depth` 10 or 12 codes 10- or 12-bit samples (finer steps from the 8-bit RGB, as libavif's `--depth`;
 12 bits use AV1's professional profile).
 `lossless` codes the RGB samples themselves (8-bit 4:4:4 with the identity matrix) and the alpha exactly. `speed`
-(0-10, as libavif's) trades the encoder's search for time: 6 takes about a second for a 1920×1440 image.
+(0-10, as libavif's) trades the encoder's search for time: 6 takes about a second for a 1920×1440 image. `aq` turns on
+adaptive quantization: coarser steps in the busier 64×64s, finer in the flatter ones (better SSIM, worse PSNR).
 """
 function save_as_avif(img::Raster; quality::Integer = 80, subsampling::AbstractString = "4:2:0", lossless::Bool = false,
-                      speed::Integer = 6, depth::Integer = 8)
+                      speed::Integer = 6, depth::Integer = 8, aq::Bool = false)
     W, H = img.width, img.height
     (W >= 1 && H >= 1 && W <= 65536 && H <= 65536) || throw(ArgumentError("AVIF images are at most 65536×65536"))
     subsampling in ("4:2:0", "4:2:2", "4:4:4") ||
         throw(ArgumentError("AVIF subsampling must be \"4:2:0\", \"4:2:2\" or \"4:4:4\""))
     depth in (8, 10, 12) || throw(ArgumentError("AVIF depth must be 8, 10 or 12"))
     alpha = has_alpha(img) && any(i -> img.data[i] != 0xff, img.channels:img.channels:length(img.data))
-    items = avif_encode_raster(img, alpha; quality, subsampling, lossless, speed, depth)
+    items = avif_encode_raster(img, alpha; quality, subsampling, lossless, speed, depth, aq)
     avif_container(items, W, H)
 end
 
@@ -709,11 +710,12 @@ end
 The AV1 encodings of an image for an AVIF file: the colour image's (OBUs, sequence header OBU, profile, monochrome,
 subsampling (0 4:4:4, 1 4:2:0, 2 4:2:2), alpha, matrix, bit depth, key frame), then, when `alpha`, the alpha channel's.
 `still` false gives full sequence headers, for the frames of an image sequence; with `refs` (the colour's and the
-alpha's decoders of the frames before), inter frames from the last frame, when it's close enough.
+alpha's decoders of the frames before), inter frames from the last frame, when it's close enough. `aq`: adaptive
+quantization of the colour image's key frame.
 """
 function avif_encode_raster(img::Raster, alpha::Bool; quality::Integer = 80, subsampling::AbstractString = "4:2:0",
                             lossless::Bool = false, still::Bool = true, speed::Integer = 6, depth::Integer = 8,
-                            refs = nothing)
+                            refs = nothing, aq::Bool = false)
     W, H = img.width, img.height
     grey = img.channels <= 2
     ch = img.channels
@@ -776,7 +778,7 @@ function avif_encode_raster(img::Raster, alpha::Bool; quality::Integer = 80, sub
         append!(planes, (Y, U, V))
     end
     seq, obus, profile, e = av1_encode_planes(planes, W, H; quality, subsampling = ss, lossless, still, speed,
-                                              bitdepth = depth, ref = refs === nothing ? nothing : refs[1])
+                                              bitdepth = depth, ref = refs === nothing ? nothing : refs[1], aq)
     items = [(obus, seq, profile, grey, ss, false, (lossless && !grey) ? 0 : 6, depth, e.d.FrameIsIntra)]
     if alpha
         A = Matrix{T}(undef, W, H)

@@ -336,6 +336,41 @@ mutable struct AV1EncState
     cbcost::Array{Float64,4}
     brcost::Array{Float64,4}
     becost::Array{Float64,4}
+    sbq::Matrix{Int}                             # adaptive quantization: each 64×64's qindex (empty: none)
+end
+
+# adaptive quantization: qindex steps per unit of log2 activity above the frame's mean, and the most it moves
+const AV1E_AQ_STRENGTH = 4.0
+const AV1E_AQ_MAX = 24.0
+
+"""
+Adaptive quantization: each 64×64's qindex from its luma's activity (the mean over its 8×8s of log2(1 + variance)),
+coarser than `qindex` where it's busier than the frame's mean, finer where it's flatter, in steps of 4.
+"""
+function av1e_aq_map(Y::Matrix{Int32}, vw::Int, vh::Int, qindex::Int, bitdepth::Int)
+    sw = (vw + 63) >> 6
+    sh = (vh + 63) >> 6
+    act = zeros(sw, sh)
+    n = zeros(Int, sw, sh)
+    sc = 1 / 4.0^(bitdepth - 8)
+    for by in 0:8:(vh - 8), bx in 0:8:(vw - 8)
+        s1 = 0; s2 = 0
+        @inbounds for y in 1:8, x in 1:8
+            v = Int(Y[bx+x, by+y]); s1 += v; s2 += v * v
+        end
+        var = (s2 - s1 * s1 / 64) / 64 * sc
+        act[(bx >> 6)+1, (by >> 6)+1] += log2(1 + var)
+        n[(bx >> 6)+1, (by >> 6)+1] += 1
+    end
+    for i in eachindex(act)
+        act[i] = n[i] > 0 ? act[i] / n[i] : 0.0
+    end
+    m = sum(act) / length(act)
+    k = AV1E_AQ_STRENGTH
+    mx = AV1E_AQ_MAX
+    lo = -4 * ((qindex - 1) >> 2)
+    hi = 4 * ((255 - qindex) >> 2)
+    [qindex + clamp(4 * round(Int, clamp(k * (act[i, j] - m), -mx, mx) / 4), lo, hi) for i in 1:sw, j in 1:sh]
 end
 
 "The costs of the coefficient symbols, from d.cdf as it stands, into e.cbcost, e.brcost and e.becost."
@@ -943,7 +978,7 @@ function av1e_forward_rows_quantize!(e::AV1EncState, txSz::Int, rowTx::Int)
     abs(log2W - log2H) == 1 && (scale *= 4096 / 2896)
     dqDenom = (txSz == AV1_TX_32X32 || txSz == AV1_TX_16X32 || txSz == AV1_TX_32X16 || txSz == AV1_TX_16X64 ||
                txSz == AV1_TX_64X16) ? 2 : (txSz == AV1_TX_64X64 || txSz == AV1_TX_32X64 || txSz == AV1_TX_64X32) ? 4 : 1
-    qidx = d.base_q_idx
+    qidx = av1_get_qindex(d, false, d.segment_id)
     dcq = av1_dc_q(bd, qidx)
     acq = av1_ac_q(bd, qidx)
     L = e.levels
@@ -3287,12 +3322,25 @@ function av1e_write_segment_id!(e::AV1EncState, r::Int, c::Int, bsize::Int, skip
     nothing
 end
 
-"Write the superblock's delta_q (none) and delta_lf (the test pattern's levels), at its first block."
+"Write the superblock's delta_q (to e.sbq's qindex, or none) and delta_lf (the test pattern's levels), at its first block."
 function av1e_write_deltas!(e::AV1EncState, r::Int, c::Int, bsize::Int, skip::Bool)
     d = e.d
     w = e.w
     if d.ReadDeltas && !(bsize == AV1_BLOCK_64X64 && skip)
-        av1e_sym!(w, d.cdf.delta_q, 4, 0)
+        # the superblock's qindex (e.sbq; the decoder's CurrentQIndex before it in d.CurrentQIndex)
+        tq = isempty(e.sbq) ? d.CurrentQIndex : e.sbq[(c >> 4)+1, (r >> 4)+1]
+        reduced = (tq - d.CurrentQIndex) >> d.delta_q_res
+        a = abs(reduced)
+        av1e_sym!(w, d.cdf.delta_q, 4, min(a, 3))
+        if a >= 3
+            n = av1_floorlog2(a - 1)
+            av1e_literal!(w, n - 1, 3)
+            av1e_literal!(w, a - (1 << n) - 1, n)
+        end
+        a != 0 && av1e_literal!(w, reduced < 0 ? 1 : 0, 1)
+        d.CurrentQIndex = clamp(d.CurrentQIndex + (reduced << d.delta_q_res), 1, 255)
+    end
+    if d.ReadDeltas && d.delta_lf_present && !(bsize == AV1_BLOCK_64X64 && skip)
         for i in 1:(d.seq.NumPlanes > 1 ? 4 : 2)
             reduced = (av1e_lftest_delta(r >> 4, c >> 4, i) - d.DeltaLF[i]) >> d.delta_lf_res
             a = abs(reduced)
@@ -3307,6 +3355,7 @@ function av1e_write_deltas!(e::AV1EncState, r::Int, c::Int, bsize::Int, skip::Bo
         end
     end
     d.ReadDeltas = false
+    d.delta_lf_present || return nothing
     for y in r:(min(r + av1_bh4(bsize), d.MiRows) - 1), x in c:(min(c + av1_bw4(bsize), d.MiCols) - 1), i in 1:4
         d.DeltaLFs[i, x+1, y+1] = d.DeltaLF[i]
     end
@@ -3475,7 +3524,7 @@ end
 "The frame header (in a frame OBU), up to the tile group."
 function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::Int, lf::NTuple{4,Int}, numPlanes::Int;
                             still::Bool = true, cdef = nothing, lftest::Bool = false, screen::Bool = false, lr = nothing,
-                            intrabc::Bool = false, inter::Bool = false, txsel::Bool = false)
+                            intrabc::Bool = false, inter::Bool = false, txsel::Bool = false, deltaq::Bool = false)
     if !still
         av1e_put!(w, 0, 1)      # show_existing_frame
         av1e_put!(w, inter ? 1 : 0, 2)   # frame_type: KEY_FRAME or INTER_FRAME
@@ -3541,7 +3590,13 @@ function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::In
         av1e_put!(w, 1, 1); av1e_put!(w, 1, 2); av1e_put!(w, 1, 1)
     else
         av1e_put!(w, 0, 1)      # segmentation_enabled
-        qindex > 0 && av1e_put!(w, 0, 1)   # delta_q_present
+        if qindex > 0 && deltaq
+            # delta_q_params: present, res 2 (steps of 4); delta_lf_present 0
+            av1e_put!(w, 1, 1); av1e_put!(w, 2, 2)
+            intrabc || av1e_put!(w, 0, 1)
+        else
+            qindex > 0 && av1e_put!(w, 0, 1)   # delta_q_present
+        end
     end
     if qindex == 0
         # (coded lossless: no loop filter and no tx_mode)
@@ -3615,12 +3670,14 @@ end
 
 Encode planes of `bitdepth` (8, 10 or 12) bit samples (`[x+1, y+1]`: one plane for monochrome, or Y, U and V, the chroma
 at `(width+1)÷2` across and down when `subsampling` is 1 (4:2:0), across only when 2 (4:2:2), full size when 0
-(4:4:4)) as an AV1 key frame. `speed` (0-10) trades the search's thoroughness for time.
+(4:4:4)) as an AV1 key frame. `speed` (0-10) trades the search's thoroughness for time. `aq`: adaptive quantization
+(each 64×64's qindex from its activity, av1e_aq_map, coded as delta_q; not for lossless, inter or intra block copy
+frames).
 """
 function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::Int, height::Int; quality::Integer = 80,
                            subsampling::Int = 1, colour::Bool = true, lossless::Bool = false, rd_scale::Float64 = 0.05, deadzone::Float64 = 0.42,
                            still::Bool = true, speed::Integer = 6, bitdepth::Integer = 8, lftest::Bool = false,
-                           intrabc::Bool = true, ref::Union{Nothing,AV1Decoder} = nothing)
+                           intrabc::Bool = true, ref::Union{Nothing,AV1Decoder} = nothing, aq::Bool = false)
     mono = length(planes) == 1
     bitdepth in (8, 10, 12) || throw(ArgumentError("the AV1 encoder writes 8, 10 or 12 bits"))
     bitdepth = Int(bitdepth)
@@ -3650,9 +3707,10 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
     txsel = !lossless && speed <= 8
     usecdef &= !ibc
     uselr &= !ibc
+    deltaq = aq && !lossless && !inter && !ibc && !lftest && qindex > 0
     av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still,
                        cdef = usecdef ? (3, 0, [(0, 0)], [(0, 0)]) : nothing, lftest, screen,
-                       lr = uselr ? (zeros(Int, np), is420) : nothing, intrabc = ibc, inter, txsel)
+                       lr = uselr ? (zeros(Int, np), is420) : nothing, intrabc = ibc, inter, txsel, deltaq)
     av1e_byte_align!(hdr)
     # parse the headers with the decoder, for the frame's state
     d = AV1Decoder(data = seqpay)
@@ -3690,7 +3748,8 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
                     Dict{NTuple{3,Int},Int}(), Dict{NTuple{3,Int},AV1EncBlock}(),
                     zeros(Int, (d.MiCols + 15) >> 4, (d.MiRows + 15) >> 4), screen, zeros(Int, np), Matrix{Bool}[],
                     ibc ? av1e_ibc_hash(src[1], visw[1], vish[1]) : AV1EncIBC(), txsel, zeros(size(d.cdf.coeff_base)),
-                    zeros(size(d.cdf.coeff_br)), zeros(size(d.cdf.coeff_base_eob)))
+                    zeros(size(d.cdf.coeff_br)), zeros(size(d.cdf.coeff_base_eob)),
+                    deltaq ? av1e_aq_map(src[1], visw[1], vish[1], qindex, bitdepth) : zeros(Int, 0, 0))
     # the search, block by block, each superblock written as soon as it's chosen (so the symbol costs follow the
     # adapting CDFs)
     tiles = av1e_tiles!(e, true)
@@ -3737,7 +3796,7 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
         end
         hdr = AV1BitWriter()
         av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still, cdef = cdefp, lftest, screen,
-                           lr = uselr ? (e.lr_types, is420) : nothing, inter, txsel)
+                           lr = uselr ? (e.lr_types, is420) : nothing, inter, txsel, deltaq)
         av1e_byte_align!(hdr)
         e.parts = e.fparts
         e.blocks = e.fblocks
@@ -3781,6 +3840,8 @@ function av1e_tiles!(e::AV1EncState, search::Bool)
         for plane in 1:d.seq.NumPlanes, pass in 1:2, i in 1:3
             d.RefLrWiener[i, pass, plane] = AV1_Wiener_Taps_Mid[i]
         end
+        d.CurrentQIndex = d.base_q_idx
+        lam0 = e.lambda
         for r in d.MiRowStart:16:(d.MiRowEnd - 1)
             fill!(d.LeftLevelContext, 0)
             fill!(d.LeftDcContext, 0)
@@ -3796,7 +3857,18 @@ function av1e_tiles!(e::AV1EncState, search::Bool)
                     empty!(e.blocks)
                     e.w.costmode = true
                     av1e_coeff_costs!(e)
+                    wq = d.CurrentQIndex
+                    if !isempty(e.sbq)
+                        # (the superblock's own quantizer, and λ for it)
+                        q = e.sbq[(c >> 4)+1, (r >> 4)+1]
+                        d.CurrentQIndex = q
+                        e.lambda = lam0 * (av1_ac_q(d.seq.BitDepth, q) / av1_ac_q(d.seq.BitDepth, d.base_q_idx))^2
+                        e.lambda_sad = sqrt(e.lambda)
+                    end
                     av1e_search!(e, r, c, AV1_BLOCK_64X64, 0)
+                    d.CurrentQIndex = wq
+                    e.lambda = lam0
+                    e.lambda_sad = sqrt(lam0)
                     e.w.costmode = false
                     copyto!(d.AboveLevelContext, ctxsave[1]); copyto!(d.AboveDcContext, ctxsave[2])
                     copyto!(d.LeftLevelContext, ctxsave[3]); copyto!(d.LeftDcContext, ctxsave[4])

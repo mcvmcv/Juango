@@ -893,7 +893,9 @@ by an AV1 encoder (8, 10 or 12 bits, 4:2:0, 4:2:2, 4:4:4 or monochrome; CDEF, Wi
 rectangular partitions (and the 3- and 4-way ones up to speed 2), 8×4, 4×8 and 4×4 blocks (up to speed 4, and speed 8
 for screen content), transform sizes
 chosen per block (up to speed 8) and types per transform block (flipped ADSTs too in inter blocks), and palettes and intra block copy for screen
-content; `save_as_avif(img; speed = 0:10)`, 6 by default, as libavif's). Animated GIFs, WebPs and AVIF image sequences
+content; `save_as_avif(img; speed = 0:10)`, 6 by default, as libavif's; `aq = true` for adaptive quantization, the busier
+64×64s coarser and the flatter ones finer: about 1% smaller at the same SSIM, 0.8% bigger at the same PSNR, so off by
+default). Animated GIFs, WebPs and AVIF image sequences
 keep their animation in renditions (an AVIF one as a key frame, then inter frames from the frame before). EXIF rotation is applied, and resizing uses Lanczos. HEIC (HEVC) and feature detection aren't
 supported. `WAGTAILIMAGES_IMAGE_MODEL` names your own
 image model (`@model struct MyImage <: AbstractImage`, with a rendition model `<: AbstractRendition` whose

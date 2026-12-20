@@ -172,6 +172,16 @@ function avt_text_image(W, H)
     AVT_IMG.Raster(W, H, 3, data)
 end
 
+"A 192×128 photo-like image for adaptive quantization: smooth gradients on the left, texture on the right."
+function avt_aq_image()
+    data = UInt8[]
+    for y in 0:127, x in 0:191
+        v = x < 96 ? 60 + (x + y) ÷ 3 : (x * 7 + y * 3 + ((x * y) % 23) * 5 + ((x ÷ 9 + y ÷ 7) % 4) * 30) % 256
+        append!(data, (UInt8(v), UInt8((v + 2y) % 256), UInt8(255 - v)))
+    end
+    AVT_IMG.Raster(192, 128, 3, data)
+end
+
 "A textured plane for the loop filter test (integers only, so the same everywhere)."
 avt_lf_pattern(W, H, k) = [UInt8((x * (7 + k) + y * 3 + ((x * y) % 23) * 5 + ((x ÷ 9 + y ÷ 7 + k) % 4) * 30) % 256)
                            for x in 0:(W - 1), y in 0:(H - 1)]
@@ -181,17 +191,19 @@ avt_lf_pattern(W, H, k) = [UInt8((x * (7 + k) + y * 3 + ((x * y) % 23) * 5 + ((x
     # encoder's test pattern does (segments 1-3 with LF_Y_V, LF_Y_H, LF_U and LF_V; delta_lf_present with
     # delta_lf_multi, each superblock's four levels moving by up to 32). dav1d 1.5.1's planes of each.
     for (name, W, H, q, mono, ss, bd, sha) in (
-            ("4:2:0", 200, 136, 61, false, 1, 8, "8b8ce8dd78c48be3aa00f2c8421d872a6287bb4b"),
-            ("10-bit 4:4:4", 150, 100, 40, false, 0, 10, "6013fa5cc8f56c4d8487f1bff1e63407534cf0d8"),
-            ("monochrome", 130, 70, 55, true, 1, 8, "aec89f68dcbb086ccfcbcfc534461602a089cf7d"),
-            ("4:2:2", 140, 90, 75, false, 2, 8, "9adef7bdc6d63e1a4dc6b5d350c412483a4a604f"))
+            ("4:2:0", 200, 136, 61, false, 1, 8, "d910d61c32defa3a3fd4a03cf610f940f2a56ee8"),
+            ("10-bit 4:4:4", 150, 100, 40, false, 0, 10, "1e97d35235094148a16dd9278568036d21bdd63c"),
+            ("monochrome", 130, 70, 55, true, 1, 8, "8e7dfbd444b398926ce5f52efa4d59e4cc619c73"),
+            ("4:2:2", 140, 90, 75, false, 2, 8, "6cf9d53f367064d70c607392877fd18c22ad8db5"))
         Y = avt_lf_pattern(W, H, 0)
         cw = ss == 0 ? W : (W + 1) >> 1
         ch = ss == 1 ? (H + 1) >> 1 : H
         planes = mono ? [Y] : [Y, avt_lf_pattern(cw, ch, 1), avt_lf_pattern(cw, ch, 2)]
         bd == 10 && (planes = [UInt16.(p) .* UInt16(4) for p in planes])
-        _, obus, _, _ = AVT_IMG.av1_encode_planes(planes, W, H; quality = q, subsampling = ss, bitdepth = bd,
-                                                  lftest = true, colour = !mono)
+        _, obus, _, st = AVT_IMG.av1_encode_planes(planes, W, H; quality = q, subsampling = ss, bitdepth = bd,
+                                                   lftest = true, colour = !mono)
+        # (the encoder's reconstruction is the decoder's, before the loop filters: delta_q is on, at 0)
+        @test (name, AVT_IMG.av1_decode_frame(obus; filters = false).planes[1] == st.d.CurrFrame[1][1:W, 1:H]) == (name, true)
         d = AVT_IMG.AV1Decoder()
         out = AVT_IMG.AV1Picture[]
         AVT_IMG.av1_decode_obus!(d, obus, out)
@@ -221,6 +233,7 @@ end
     # speeds; and screen-like images (palettes, intra block copy)
     screen = avt_screen_image()
     text = avt_text_image(256, 128)
+    aqimg = avt_aq_image()
     for (name, bytes, header, sha) in (
             ("4:2:0", AVT_IMG.save_as_avif(src; quality = 61), "45 30 8 3 0", "e5159c2400e5ccf45559ff74e3ac306c407d240a"),
             ("4:4:4", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:4:4"), "45 30 8 1 0", "76b7a1732bdb4ce48ac84a9bac96b7bf99370101"),
@@ -235,6 +248,7 @@ end
             ("12-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 12), "45 30 12 3 1", "0d51ebb007fff271f84c37d019d23949d5e6302d"),
             ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "4ac2eb6b87bb3720721b14521d1c212808551163"),
             ("speed 9", AVT_IMG.save_as_avif(src; quality = 61, speed = 9), "45 30 8 3 0", "b057bebf0529c282178dd75a2980d4c46ffdd7f5"),
+            ("adaptive quantization", AVT_IMG.save_as_avif(aqimg; quality = 50, aq = true), "192 128 8 3 0", "3ec9756c73da37eda8a1d480a2e8a5a6a0c0ec4d"),
             ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "1eeae98204a87e5923600014f3877238667c5247"),
             ("intra block copy", AVT_IMG.save_as_avif(text; quality = 61), "256 128 8 3 0", "88d1d430dcb1d0670db0ed8336447e5453108aae"),
             ("lossless intra block copy", AVT_IMG.save_as_avif(text; lossless = true), "256 128 8 1 0", "ae9dad65e0dafd8b83188a2fbe508fdcba143d27"))
@@ -256,6 +270,12 @@ end
     # 10 bits: finer steps than 8, the same picture
     d10 = AVT_IMG.open_image(AVT_IMG.save_as_avif(src; quality = 90, depth = 10))
     @test psnr(d10, src) > 30 && AVT_IMG.avif_parse(AVT_IMG.save_as_avif(src; depth = 10)).items[1] !== nothing
+    # (adaptive quantization: the busier 64×64s coarser, coded as delta_q, no drift)
+    aqy = [aqimg.data[(y*192+x)*3+1] for x in 0:191, y in 0:127]
+    _, aobus, _, at = AVT_IMG.av1_encode_planes([aqy], 192, 128; quality = 50, colour = false, aq = true)
+    @test at.d.delta_q_present && at.sbq[1, 1] < at.sbq[3, 1] && !AVT_IMG.av1_encode_planes([aqy], 192, 128;
+                                                                         quality = 50, colour = false)[4].d.delta_q_present
+    @test AVT_IMG.av1_decode_frame(aobus; filters = false).planes[1] == at.d.CurrFrame[1][1:192, 1:128]
     # the same bytes each time
     @test AVT_IMG.save_as_avif(src; quality = 50) == AVT_IMG.save_as_avif(src; quality = 50)
     @test AVT_IMG.save_as(src, "avif"; quality = 50) == AVT_IMG.save_as_avif(src; quality = 50)
