@@ -317,9 +317,9 @@ function render!(io::IO, n::PartialNode, ctx::Context)
 end
 
 "`get_template(\"page.html#name\")`: just that partial of the template, as a Template."
-function partial_template(fullname::AbstractString)
+function partial_template(fullname::AbstractString, engine = nothing)
     base, part = split(fullname, '#'; limit = 2)
-    t = get_template(base)
+    t = engine === nothing ? get_template(base) : getfield(get_template(engine, base), :template)
     for d in nodes_of_type(PartialDefNode, t.nodes)
         d.name == part && return Template(String(fullname), d.body, t.origin)
     end
@@ -414,10 +414,10 @@ end
 function render!(io::IO, n::InclusionTagNode, ctx::Context)
     a, kw = eval_tag_args(ctx, n.args, n.kwargs)
     d = to_context_dict(n.takes_context ? n.f(ctx, a...; kw...) : n.f(a...; kw...))
-    t = get_template(n.template)
+    t = context_get_template(ctx, n.template)
     sub = Context(d; request = ctx.request)
     sub.autoescape = ctx.autoescape
-    sub.render_ctx[:extends_history] = Any[template_skip_key(t)]
+    sub.render_ctx = inner_render_ctx(ctx.render_ctx, t)
     haskey(d, "csrf_token") || (tok = lookup(ctx, "csrf_token"); tok === UNDEF || (sub["csrf_token"] = tok))
     run_nodes(io, t.nodes, sub)
 end

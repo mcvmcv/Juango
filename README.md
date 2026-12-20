@@ -1331,7 +1331,7 @@ configure!(TEMPLATES = [Juango.JuangoTemplates(), Juango.MustacheTemplates(dirs 
 render(req, "emails/welcome.mustache", Dict("name" => user.username))
 ```
 
-- **Engines.** `TEMPLATES` lists the engines to search, in order, and the first one that finds the name renders it. `JuangoTemplates(; dirs, app_dirs)` is Juango's own language, and the default uses `TEMPLATE_DIRS`. `MustacheTemplates(; dirs, extension = ".mustache")` uses Mustache.jl once you load it. Context processors work in both.
+- **Engines.** `TEMPLATES` lists the engines to search, in order, and the first one that finds the name renders it. `JuangoTemplates(; dirs, app_dirs)` is Juango's own language, and the default uses `TEMPLATE_DIRS`. `MustacheTemplates(; dirs, extension = ".mustache")` uses Mustache.jl once you load it. Context processors work in both. A template from one engine, `get_template(engine, name)` or `from_string(engine, src)`, renders with that engine's options and finds its `{% extends %}`, `{% include %}` and inclusion-tag templates in that engine too, as Django's.
 - **Your own engine.** Give its type a method `Juango.engine_template(engine, name, tried)` that returns a template or `nothing`. Its templates need a `name` and `render(t, context; request)`.
 
 #### HTML from users: sanitize_html

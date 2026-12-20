@@ -2451,3 +2451,28 @@ end
     # a template made from a string has no name to be relative to
     @test_throws "The relative path \"./two.html\" cannot be evaluated due to an unknown template origin." Template("{% extends \"./two.html\" %}")
 end
+
+# (#577) a template from get_template(engine, name) or from_string(engine, src) finds its parent and its includes in that
+# engine, as Django's (context.template.engine), not in TEMPLATES
+djt_eget(e, name, ctx = Dict{String,Any}()) = strip(render(Juango.get_template(e, name), ctx))
+@testset "template engines: extends and include look in the template's engine (#577)" begin
+    override_settings(TEMPLATES = Any[Juango.LocMemTemplates(Dict("three.html" => "global three", "two.html" => "global two"))]) do
+        @test djt_eget(djt_engine("recursive/fs"), "one.html") == "three two one"
+        rec = djt_engine("recursive/fs", "recursive/fs2", "recursive/fs3")
+        @test djt_eget(rec, "recursive.html") == "fs3/recursive fs2/recursive fs/recursive"
+        rel = djt_engine("relative")
+        @test djt_eget(rel, "dir1/two.html") == "three two one dir2 one dir1 two"
+        @test djt_eget(rel, "dir1/dir2/inc1.html") == "three"                       # {% include %}
+        @test djt_eget(rel, "dir1/dir2/inc3.html", Dict{String,Any}("tmpl" => "./include_content.html")) == "dir2 include"
+        @test strip(render(Juango.from_string(rel, "{% extends 'two.html' %}{% block content %}{{ block.super }} s{% endblock %}"))) == "three two s"
+        @test strip(render(Juango.from_string(rel, "{% include 'three.html' %}"))) == "three"
+        lm = Juango.LocMemTemplates(Dict("base.html" => "[{% block b %}lm{% endblock %}]",
+                                         "page.html" => "{% extends 'base.html' %}{% block b %}{{ block.super }} page {% include 'two.html' %}{% endblock %}",
+                                         "two.html" => "lm two"))
+        @test render(Juango.get_template(lm, "page.html")) == "[lm page lm two]"
+        e = djt_err(() -> djt_eget(djt_engine("recursive/fs"), "extend-missing.html"))
+        @test e isa Juango.TemplateDoesNotExist && e.name == "missing.html"
+        # a template from TEMPLATES still looks there
+        @test render(get_template("three.html")) == "global three"
+    end
+end

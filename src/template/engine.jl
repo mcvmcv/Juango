@@ -656,7 +656,7 @@ end
 Render a template. If `request` is given, context processors run as well.
 """
 function render(t::Template, context = Dict{String,Any}(); request = nothing, autoescape = true, processor_values = nothing,
-                context_processors = nothing)
+                context_processors = nothing, engine = nothing)
     base = Dict{String,Any}()
     if request !== nothing
         for cp in something(context_processors, settings.CONTEXT_PROCESSORS)
@@ -665,6 +665,7 @@ function render(t::Template, context = Dict{String,Any}(); request = nothing, au
     end
     processor_values === nothing || merge!(processor_values, base)     # (the test client's response.context)
     ctx = Context([base, to_context_dict(context)], autoescape, Dict{Symbol,Any}(:extends_history => Any[template_skip_key(t)]), request)
+    engine === nothing || (ctx.render_ctx[:engine] = engine)       # (#577) where its tags look templates up
     rec = current_debug_record()
     rec === nothing || record_template!(rec, t.name, "render", ctx.stack)
     note_template_rendered(t, () -> flatten_context(ctx.stack))
@@ -1023,8 +1024,10 @@ end
 function render(t::EngineTemplate, context = Dict{String,Any}(); request = nothing, kw...)
     context isa Context && throw(ArgumentError("context must be a dict rather than Context."))
     e = t.engine
-    e isa JuangoTemplates || return render(t.template, context; request = request, kw...)
-    render(t.template, context; request = request, autoescape = e.autoescape, context_processors = e.context_processors, kw...)
+    # (#577) the template's {% extends %} and {% include %} look in its engine, as Django's context.template.engine
+    tk = t.template isa Template ? (; engine = e) : (;)
+    e isa JuangoTemplates || return render(t.template, context; request = request, tk..., kw...)
+    render(t.template, context; request = request, autoescape = e.autoescape, context_processors = e.context_processors, tk..., kw...)
 end
 
 """

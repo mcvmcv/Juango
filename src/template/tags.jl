@@ -430,6 +430,29 @@ function tag_extends(p::Parser, t::Token)
     ExtendsNode(parent, nodes, blocks)
 end
 
+"""
+    context_get_template(ctx, name; skip = nothing)
+
+The template `name` for a tag rendering in `ctx` (`{% extends %}`, `{% include %}`, an inclusion tag): from the engine
+the template being rendered came from (`get_template(engine, name)`, `from_string(engine, src)`), as Django's
+`context.template.engine`, else from TEMPLATES (#577).
+"""
+function context_get_template(ctx::Context, name::AbstractString; skip = nothing)
+    e = get(ctx.render_ctx, :engine, nothing)
+    e === nothing && return get_template(name; skip = skip)
+    occursin('#', name) && return partial_template(name, e)
+    tried = String[]
+    t = skip === nothing || isempty(skip) ? engine_template(e, name, tried) : engine_template(e, name, tried, skip)
+    t === nothing && throw(TemplateDoesNotExist(String(name), tried))
+    t
+end
+"The render state for a template rendered inside another (an include, a component): a fresh history, the same engine."
+function inner_render_ctx(rc::Dict{Symbol,Any}, t)
+    d = Dict{Symbol,Any}(:extends_history => Any[template_skip_key(t)])
+    haskey(rc, :engine) && (d[:engine] = rc[:engine])
+    d
+end
+
 function render!(io::IO, n::ExtendsNode, ctx::Context)
     bc = get!(BlockContext, ctx.render_ctx, :block_context)
     add_blocks!(bc, n.blocks)
@@ -442,7 +465,7 @@ function render!(io::IO, n::ExtendsNode, ctx::Context)
     parent = if pname isa Template
         pname
     else
-        found = get_template(display_string(pname); skip = hist)
+        found = context_get_template(ctx, display_string(pname); skip = hist)
         push!(hist, template_skip_key(found))
         found
     end
@@ -493,13 +516,13 @@ end
 
 function render!(io::IO, n::IncludeNode, ctx::Context)
     name = eval_fe(n.template, ctx)
-    t = name isa Template ? name : get_template(construct_relative_path(n.origin_name, display_string(name)))
+    t = name isa Template ? name : context_get_template(ctx, construct_relative_path(n.origin_name, display_string(name)))
     values = Dict{String,Any}(k => eval_fe(fe, ctx) for (k, fe) in n.extra)
     rec = current_debug_record()
     rec === nothing || record_template!(rec, t.name, "include", isempty(values) ? nothing : [values])
     note_template_rendered(t, () -> merge!(flatten_context(n.only ? Dict{String,Any}[] : ctx.stack), values))
     saved_stack, saved_rc = ctx.stack, ctx.render_ctx
-    ctx.render_ctx = Dict{Symbol,Any}(:extends_history => Any[template_skip_key(t)])
+    ctx.render_ctx = inner_render_ctx(saved_rc, t)
     n.only && (ctx.stack = [Dict{String,Any}()])
     try
         with_scope(() -> run_nodes(io, t.nodes, ctx), ctx, values)
