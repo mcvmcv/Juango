@@ -11,8 +11,8 @@
 #
 # Storage (MESSAGE_STORAGE): `:session` (the default) keeps them in the session; `:cookie` in a
 # signed cookie, so no session is needed; `:fallback` (Django's default) in the cookie while they
-# fit, and the rest in the session. The cookie storages need `MessageMiddleware`, which writes the
-# cookie on the way out.
+# fit, and the rest in the session; or a project's own `MessageStorage`. All but `:session` need
+# `MessageMiddleware`, which writes the cookie (or calls the storage) on the way out.
 
 const MESSAGE_LEVELS = Dict(:debug => 10, :info => 20, :success => 25, :warning => 30, :error => 40)
 const DEFAULT_MESSAGE_TAGS = Dict(10 => "debug", 20 => "info", 25 => "success", 30 => "warning", 40 => "error")
@@ -73,7 +73,33 @@ function message_from_dict(d)
             string(get(d, "tags", "")))
 end
 
-storage_kind() = something(get(settings, :MESSAGE_STORAGE, nothing), :session)
+"""
+    MessageStorage
+
+A project's own place for messages (Django's BaseStorage subclasses), for `MESSAGE_STORAGE`: an instance of a
+subtype (or the type) with two methods:
+
+    struct HeaderStorage <: Juango.MessageStorage end
+    # the messages stored for this request (read once, when the request first asks for them)
+    Juango.message_storage_load(::HeaderStorage, req::Request) = Message[...]
+    # after the view: store `msgs`, the messages still to show (an empty vector: there are none left)
+    Juango.message_storage_store!(::HeaderStorage, req::Request, resp::HttpResponse, msgs::Vector{Message}) = ...
+
+As with the cookie storages, `MessageMiddleware` is needed; it calls `message_storage_store!` when the request read
+its messages or added some, as Django's `update`. `Juango.message_dict` and `Juango.message_from_dict` turn a
+message into a JSON-ready Dict and back.
+"""
+abstract type MessageStorage end
+function message_storage_load end
+function message_storage_store! end
+
+"MESSAGE_STORAGE: `:session`, `:cookie`, `:fallback` or a `MessageStorage`."
+function storage_kind()
+    k = something(get(settings, :MESSAGE_STORAGE, nothing), :session)
+    k isa Type && k <: MessageStorage && return k()
+    k isa AbstractString ? Symbol(k) : k
+end
+storage_label(k) = k isa Symbol ? ":$k" : repr(k)
 
 # the cookie storages: MessageMiddleware puts this in req.meta, message! and get_messages use it
 mutable struct CookieMessages
@@ -84,6 +110,8 @@ end
 
 function incoming!(req::Request, st::CookieMessages)
     st.incoming === nothing || return st.incoming
+    kind = storage_kind()
+    kind isa MessageStorage && return (st.incoming = collect(Message, message_storage_load(kind, req)))
     msgs = Message[]
     raw = get(req.COOKIES, MESSAGE_COOKIE, nothing)
     if raw !== nothing
@@ -93,7 +121,7 @@ function incoming!(req::Request, st::CookieMessages)
             e isa Union{BadSignature,SignatureExpired,ArgumentError,KeyError} || rethrow()
         end
     end
-    if storage_kind() === :fallback && req.session isa Session
+    if kind === :fallback && req.session isa Session
         append!(msgs, message_from_dict.(get(req.session, MESSAGE_SESSION_KEY, Any[])))
     end
     st.incoming = msgs
@@ -128,7 +156,7 @@ function message!(req::Request, level, text; extra_tags = "", fail_silently::Boo
         st = cookie_store(req)
         if st === nothing
             fail_silently && return nothing
-            throw(MessageFailure("You cannot add messages without installing MessageMiddleware (MESSAGE_STORAGE = :$kind)"))
+            throw(MessageFailure("You cannot add messages without installing MessageMiddleware (MESSAGE_STORAGE = $(storage_label(kind)))"))
         end
         push!(st.added, m)
     end
@@ -168,16 +196,24 @@ end
 """
     MessageMiddleware
 
-Needed for `MESSAGE_STORAGE = :cookie` or `:fallback`: writes the messages still to show into the
-signed `messages` cookie (and, for `:fallback`, what doesn't fit into the session). Put it after
-SessionMiddleware.
+Needed for `MESSAGE_STORAGE = :cookie`, `:fallback` or a `MessageStorage`: writes the messages still to show
+into the signed `messages` cookie (and, for `:fallback`, what doesn't fit into the session), or hands them to the
+storage's `message_storage_store!`. Put it after SessionMiddleware.
 """
 function MessageMiddleware(get_response)
     function (req::Request)
-        storage_kind() === :session && return get_response(req)
+        kind = storage_kind()
+        kind === :session && return get_response(req)
         st = CookieMessages(nothing, Message[], false)
         req.meta[:message_store] = st
         resp = get_response(req)
+        if kind isa MessageStorage
+            # (as Django's update: stored when they were read, or new ones added)
+            (st.used || !isempty(st.added)) || return resp
+            loaded = st.incoming === nothing ? (st.used ? Message[] : incoming!(req, st)) : st.incoming
+            message_storage_store!(kind, req, resp, vcat(loaded, st.added))
+            return resp
+        end
         had_cookie = haskey(req.COOKIES, MESSAGE_COOKIE)
         # what's left: unread incoming ones (if nothing read them) and any added since
         remaining = vcat(st.incoming === nothing ? (st.used ? Message[] : incoming!(req, st)) : st.incoming, st.added)
@@ -250,7 +286,8 @@ end
 register_check!(tags = [:messages]) do
     k = storage_kind()
     k === :session && return CheckMessage[]
-    k in (:cookie, :fallback) || return [CheckMessage(:error, "MESSAGE_STORAGE must be :session, :cookie or :fallback, not $(repr(k))."; id = "messages.E002")]
+    (k in (:cookie, :fallback) || k isa MessageStorage) ||
+        return [CheckMessage(:error, "MESSAGE_STORAGE must be :session, :cookie, :fallback or a Juango.MessageStorage, not $(repr(k))."; id = "messages.E002")]
     any(m -> m === MessageMiddleware, settings.MIDDLEWARE) ? CheckMessage[] :
-        [CheckMessage(:error, "MESSAGE_STORAGE = :$k needs MessageMiddleware in MIDDLEWARE (after SessionMiddleware)."; id = "messages.E001")]
+        [CheckMessage(:error, "MESSAGE_STORAGE = $(storage_label(k)) needs MessageMiddleware in MIDDLEWARE (after SessionMiddleware)."; id = "messages.E001")]
 end

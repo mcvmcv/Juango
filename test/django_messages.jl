@@ -21,6 +21,16 @@ dmsg_tagged(req) = (message!(req, :info, "tagged"; extra_tags = "a b"); message!
 dmsg_empty(req) = (message!(req, :info, ""); HttpResponse(""))
 dmsg_levelled(req) = (Juango.set_level!(req, 5); message!(req, 5, "five"); message!(req, :debug, "debug"); HttpResponse(""))
 
+# (#507) a project's own storage (Django's MESSAGE_STORAGE class): its own key in the session
+struct DmsgOwnStorage <: Juango.MessageStorage end
+const DMSG_OWN_CALLS = Ref(0)
+Juango.message_storage_load(::DmsgOwnStorage, req::Request) = Juango.Message[Juango.message_from_dict(d) for d in get(req.session, "_own_messages", Any[])]
+function Juango.message_storage_store!(::DmsgOwnStorage, req::Request, resp::HttpResponse, msgs::Vector{Juango.Message})
+    DMSG_OWN_CALLS[] += 1
+    isempty(msgs) ? delete!(req.session, "_own_messages") : (req.session["_own_messages"] = Any[Juango.message_dict(m) for m in msgs])
+    nothing
+end
+
 function dmsg_cycle(storage)          # BaseTests, for one storage
     @testset "BaseTests ($storage)" begin
         c = Client()
@@ -74,6 +84,26 @@ end
         dmsg_cycle(:cookie)
         configure!(MESSAGE_STORAGE = :fallback)
         dmsg_cycle(:fallback)
+        configure!(MESSAGE_STORAGE = DmsgOwnStorage())
+        dmsg_cycle(DmsgOwnStorage())
+
+        @testset "a project's own storage (#507)" begin
+            configure!(MESSAGE_STORAGE = DmsgOwnStorage)                                  # (the type will do)
+            c = Client()
+            post(c, "/dmsg/add/info/", Dict("messages" => "own"))
+            @test c.session["_own_messages"] == [Dict("level" => 20, "message" => "own")] && !haskey(c.cookies, "messages")
+            n = DMSG_OWN_CALLS[]
+            get(c, "/dmsg/empty/")                                                        # (test_no_update: nothing read or added)
+            @test DMSG_OWN_CALLS[] == n && haskey(c.session.data, "_own_messages")
+            @test text(get(c, "/dmsg/show/")) == "[info|20|own]E" && !haskey(c.session.data, "_own_messages")
+            @test isempty(filter(m -> startswith(m.id, "messages."), Juango.run_checks()))
+            configure!(MIDDLEWARE = old_mw)
+            @test "messages.E001" in [m.id for m in Juango.run_checks()]
+            @test_throws MessageFailure message!(Request("GET", "/"), :info, "x")
+            configure!(MESSAGE_STORAGE = "nonsense")
+            @test "messages.E002" in [m.id for m in Juango.run_checks()]
+            configure!(MIDDLEWARE = vcat(old_mw, Any[MessageMiddleware]))
+        end
 
         @testset "CookieTests" begin
             configure!(MESSAGE_STORAGE = :cookie)

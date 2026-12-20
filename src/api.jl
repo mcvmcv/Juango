@@ -189,8 +189,13 @@ public username_field, has_module_perms, get_all_permissions, perm_name, auth_ur
        backend_authenticate, backend_get_user, backend_has_perm, backend_get_user_permissions, backend_get_group_permissions,
        backend_get_all_permissions, backend_has_module_perms, backend_with_perm, get_user_permissions, get_group_permissions,
        remote_clean_username, remote_configure_user, remote_user_can_authenticate, normalize_email, normalize_username
+# messages
+public DEFAULT_MESSAGE_LEVELS, Message, MessageStorage, message_storage_load, message_storage_store!, message_dict, message_from_dict
+# session engines and serializers (#507)
+public SessionEngine, DatabaseSessionEngine, AbstractBaseSession, SessionRecord, session_engine, session_load, session_save!, session_delete!,
+       session_exists, session_clear_expired!, session_cookie_age, session_model, session_model_fields, session_uses_cache, get_decoded,
+       SessionSerializer, JSONSessionSerializer, session_dumps, session_loads, SessionInterrupted, clear_expired_sessions!
 # signing
-public DEFAULT_MESSAGE_LEVELS
 public signing_dumps, signing_loads, sign_value, unsign_value, BadSignature, SignatureExpired, Signer, TimestampSigner, unsign, sign_object, unsign_object,
        b62_encode, b62_decode, InvalidAlgorithm
 # signals, logging

@@ -83,8 +83,10 @@ function default_settings()
         :TEMPLATES => nothing,                         # template engines (nothing: Juango's, with TEMPLATE_DIRS)
         :TEMPLATE_STRING_IF_INVALID => "",             # what unknown variables render as ("%s" is the name)
         :SITE_ID => 1,
-        :SESSION_ENGINE => :db,
+        :SESSION_ENGINE => :db,                        # :db, :cache, :cached_db, :file, :signed_cookies or a Juango.SessionEngine
         :SESSION_FILE_PATH => nothing,
+        :SESSION_CACHE_ALIAS => "default",             # the cache of the :cache and :cached_db engines
+        :SESSION_SERIALIZER => :json,                  # :json or a Juango.SessionSerializer
         :DATABASE_ROUTERS => Any[],
         :DATABASE_POOL_SIZE => 10,
         :DATABASE_POOL_TIMEOUT => 30,
@@ -167,7 +169,7 @@ function default_settings()
         :CSRF_USE_SESSIONS => false,                        # the secret in the session instead of a cookie
         :CSRF_FAILURE_TEMPLATE_NAME => "403_csrf.html",       # the CSRF failure page's template, if the project has one
         :CSRF_FAILURE_VIEW => nothing,                      # a view (req; reason) -> response for CSRF failures (403)
-        :MESSAGE_STORAGE => :session,                       # :session, :cookie or :fallback (the cookie ones need MessageMiddleware)
+        :MESSAGE_STORAGE => :session,                       # :session, :cookie, :fallback or a Juango.MessageStorage (all but :session need MessageMiddleware)
         :MESSAGE_LEVEL => 20,                               # messages below this level (info) are dropped
         :MESSAGE_TAGS => Dict{Int,String}(),                # level => CSS tag, added to or replacing debug/info/success/warning/error
         :CSRF_TRUSTED_ORIGINS => String[],

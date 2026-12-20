@@ -1,17 +1,26 @@
 # Sessions --------------------------------------------------------------------------------------
 #
-# SESSION_ENGINE picks where session data lives:
+# SESSION_ENGINE picks where session data lives (or a project's own engine: see SessionEngine below):
 #   :db (default)      a row per session (sessions.SessionRecord)
-#   :cache             the default cache only (fast; sessions vanish with the cache)
+#   :cache             the cache only (SESSION_CACHE_ALIAS, default "default"; fast, but sessions vanish with the cache)
 #   :cached_db         the cache in front of the database
 #   :file              a file per session in SESSION_FILE_PATH
 #   :signed_cookies    the data itself, signed, in the cookie (no server storage; keep it small,
 #                      and note a session can't be revoked before it expires)
 
-@model struct SessionRecord
+"""
+    AbstractBaseSession
+
+The fields of a session row (Django's AbstractBaseSession): `session_key`, `session_data` and `expire_date`. A
+project's own session model extends it; see `SessionEngine`.
+"""
+@abstract_model struct AbstractBaseSession
     session_key = CharField(max_length = 40, unique = true)
     session_data = TextField(blank = true)
     expire_date = DateTimeField(db_index = true)
+end
+
+@model struct SessionRecord <: AbstractBaseSession
     Meta(table = "juango_session", verbose_name = "session", app_label = "sessions")
 end
 
@@ -105,7 +114,7 @@ Seconds until the session expires (Django's get_expiry_age). A session that ends
 """
 function get_expiry_age(s::Session; modification = timezone_now())
     e = parse_expiry(get(s, "_session_expiry", nothing))
-    (e === nothing || e == 0) && return settings.SESSION_COOKIE_AGE
+    (e === nothing || e == 0) && return session_cookie_age(session_engine())
     e isa Integer && return e
     m = e isa TimeZones.ZonedDateTime && !(modification isa TimeZones.ZonedDateTime) ? make_aware(modification) :
         !(e isa TimeZones.ZonedDateTime) && modification isa TimeZones.ZonedDateTime ? DateTime(modification) : modification
@@ -115,7 +124,7 @@ end
 function get_expiry_date(s::Session; modification = timezone_now())
     e = parse_expiry(get(s, "_session_expiry", nothing))
     e === nothing || e isa Integer || return e
-    modification + Second(e === nothing || e == 0 ? settings.SESSION_COOKIE_AGE : e)
+    modification + Second(e === nothing || e == 0 ? session_cookie_age(session_engine()) : e)
 end
 "Whether the session's cookie lasts only until the browser closes (Django's get_expire_at_browser_close)."
 function get_expire_at_browser_close(s::Session)
@@ -131,61 +140,276 @@ set_test_cookie!(s::Session) = (s["testcookie"] = "worked"; s)
 test_cookie_worked(s::Session) = get(s, "testcookie", nothing) == "worked"
 delete_test_cookie!(s::Session) = delete!(s, "testcookie")
 
-session_cache_key(k) = "juango.session:" * k
-cache_sessions() = settings.SESSION_ENGINE in (:cache, :cached_db)
-db_sessions() = settings.SESSION_ENGINE in (:db, :cached_db)
-file_sessions() = settings.SESSION_ENGINE === :file
-cookie_sessions() = settings.SESSION_ENGINE === :signed_cookies
+# --- serializers (SESSION_SERIALIZER) ----------------------------------------------------------------
 
+"""
+    SessionSerializer
+
+How the `:db`, `:cached_db`, `:file` and `:signed_cookies` engines turn a session's data into text and back
+(Django's SESSION_SERIALIZER). The default, `SESSION_SERIALIZER = :json`, is `JSONSessionSerializer()`. A
+project's own is a subtype with two methods, and goes in the setting as an instance (or the type):
+
+    struct TaggedJSON <: Juango.SessionSerializer end
+    Juango.session_dumps(::TaggedJSON, data::AbstractDict) = ...      # -> a String
+    Juango.session_loads(::TaggedJSON, text::AbstractString) = ...    # -> a Dict{String,Any}
+    configure!(SESSION_SERIALIZER = TaggedJSON())
+
+Text that `session_loads` can't read is an empty session, as Django's.
+"""
+abstract type SessionSerializer end
+"The default session serializer: the data as JSON (Django's JSONSerializer)."
+struct JSONSessionSerializer <: SessionSerializer end
+session_dumps(::JSONSessionSerializer, data) = JSON.json(data)
+session_loads(::JSONSessionSerializer, text::AbstractString) = (d = JSON.parse(text); d isa AbstractDict ? plainjson(d) : Dict{String,Any}())
+
+"The serializer `SESSION_SERIALIZER` names."
+function session_serializer()
+    s = get(settings, :SESSION_SERIALIZER, :json)
+    (s === nothing || s === :json || s == "json") && return JSONSessionSerializer()
+    s isa SessionSerializer && return s
+    s isa Type && s <: SessionSerializer && return s()
+    throw(ImproperlyConfigured("SESSION_SERIALIZER must be :json or a Juango.SessionSerializer, not $(repr(s))"))
+end
+"Decode stored session text with SESSION_SERIALIZER: `nothing` when it can't be read."
+session_decode(text::AbstractString) = try
+    d = session_loads(session_serializer(), text)
+    d isa AbstractDict ? plainjson(d) : nothing
+catch
+    nothing
+end
+
+# --- engines (SESSION_ENGINE) --------------------------------------------------------------------------
+
+"""
+    SessionEngine
+
+Where sessions are stored (Django's SessionStore classes). `SESSION_ENGINE` is one of the built-in names
+(`:db`, `:cache`, `:cached_db`, `:file`, `:signed_cookies`) or a project's own engine, an instance of a
+subtype (or the type), which implements:
+
+    Juango.session_load(e, key)                 # the data (a Dict{String,Any}), or nothing: no such session, or expired
+    Juango.session_save!(e, s, must_create)     # store s.data under s.key until get_expiry_date(s); when !must_create and
+                                                # the stored copy is gone, throw Juango.SessionInterrupted()
+    Juango.session_delete!(e, key)
+    Juango.session_exists(e, key)               # optional: session_load(e, key) !== nothing
+    Juango.session_clear_expired!(e)            # optional, for `clearsessions`: how many were removed
+    Juango.session_cookie_age(e)                # optional: the default expiry, SESSION_COOKIE_AGE
+
+A database engine with its own model (Django's "extending database-backed session engines") is a subtype of
+`DatabaseSessionEngine` with a model that extends `AbstractBaseSession`:
+
+    @model struct CustomSession <: Juango.AbstractBaseSession
+        account_id = IntegerField(null = true, db_index = true)
+    end
+    struct AccountSessions <: Juango.DatabaseSessionEngine end
+    Juango.session_model(::AccountSessions) = CustomSession
+    Juango.session_model_fields(::AccountSessions, data) =         # the other columns, from the data
+        (account_id = (id = get(data, "_auth_user_id", nothing); id isa Integer ? id : tryparse(Int, string(id))),)
+    configure!(SESSION_ENGINE = AccountSessions())
+
+`Juango.session_uses_cache(::AccountSessions) = true` puts the cache in front of it, as `:cached_db`.
+"""
+abstract type SessionEngine end
+"A session engine that keeps sessions in a model (`session_model`): `:db`, `:cached_db` and a project's own."
+abstract type DatabaseSessionEngine <: SessionEngine end
+"`SESSION_ENGINE = :db`: a row per session."
+struct DbSessionEngine <: DatabaseSessionEngine end
+"`SESSION_ENGINE = :cached_db`: the cache in front of the database."
+struct CachedDbSessionEngine <: DatabaseSessionEngine end
+"`SESSION_ENGINE = :cache`: the cache only (SESSION_CACHE_ALIAS)."
+struct CacheSessionEngine <: SessionEngine end
+"`SESSION_ENGINE = :file`: a file per session, in SESSION_FILE_PATH."
+struct FileSessionEngine <: SessionEngine end
+"`SESSION_ENGINE = :signed_cookies`: the data itself, signed, in the cookie."
+struct SignedCookieSessionEngine <: SessionEngine end
+
+const SESSION_ENGINE_NAMES = Dict{Symbol,Any}(:db => DbSessionEngine(), :cache => CacheSessionEngine(),
+    :cached_db => CachedDbSessionEngine(), :file => FileSessionEngine(), :signed_cookies => SignedCookieSessionEngine())
+
+"""
+    session_engine() -> SessionEngine
+
+The engine `SESSION_ENGINE` names.
+"""
+function session_engine(e = settings.SESSION_ENGINE)
+    e isa SessionEngine && return e
+    e isa Type && e <: SessionEngine && return e()
+    (e isa Symbol || e isa AbstractString) && haskey(SESSION_ENGINE_NAMES, Symbol(e)) && return SESSION_ENGINE_NAMES[Symbol(e)]
+    throw(ImproperlyConfigured("SESSION_ENGINE must be :db, :cache, :cached_db, :file, :signed_cookies or a Juango.SessionEngine, not $(repr(e))"))
+end
+
+session_exists(e::SessionEngine, key) = session_load(e, key) !== nothing
+"How many expired sessions `clearsessions` removed; `nothing` (the default): the engine can't clear them."
+session_clear_expired!(::SessionEngine) = nothing
+"The default expiry of the engine's sessions, in seconds (Django's get_session_cookie_age)."
+session_cookie_age(::SessionEngine) = settings.SESSION_COOKIE_AGE
+"Whether `key` can be a session key at all; a shorter one is a new, empty session (as Django's)."
+session_valid_key(::SessionEngine, key) = length(key) >= 8
+"Whether the engine puts the cache (SESSION_CACHE_ALIAS) in front of its store."
+session_uses_cache(::SessionEngine) = false
+session_uses_cache(::CachedDbSessionEngine) = true
+
+session_cache_key(k) = "juango.session:" * k
+session_cache_name() = string(something(get(settings, :SESSION_CACHE_ALIAS, nothing), "default"))
+# (the cache in front of a database: its failures are logged, not fatal, as Django's cached_db)
+function session_cache_try(f, what)
+    try
+        f()
+    catch e
+        log!("juango.contrib.sessions", :error, "Error $what cache ($(session_cache_name()))"; exception = (e, catch_backtrace()))
+        nothing
+    end
+end
+
+# the database engines
+"The model a database session engine stores sessions in (Django's get_model_class): `SessionRecord`."
+session_model(::DatabaseSessionEngine) = SessionRecord
+"""
+The values of a custom session model's other fields, from the session's data (Django's create_model_instance):
+a NamedTuple, empty by default. Called on every save.
+"""
+session_model_fields(::DatabaseSessionEngine, data) = NamedTuple()
+
+function session_load(e::DatabaseSessionEngine, key)
+    usecache = session_uses_cache(e)
+    if usecache
+        d = session_cache_try("reading from") do
+            cache_get(session_cache_key(key); cache_name = session_cache_name())
+        end
+        d isa AbstractDict && return plainjson(d)
+    end
+    rec = first(filter(objects(session_model(e)); session_key = key, expire_date__gt = timezone_now()))
+    rec === nothing && return nothing
+    data = something(session_decode(rec.session_data), Dict{String,Any}())
+    usecache && session_cache_try("saving to") do
+        cache_set(session_cache_key(key), data; timeout = session_cookie_age(e), cache_name = session_cache_name())
+    end
+    data
+end
+function session_exists(e::DatabaseSessionEngine, key)
+    session_uses_cache(e) && session_cache_try(() -> cache_has(session_cache_key(key); cache_name = session_cache_name()), "reading from") === true &&
+        return true
+    exists(filter(objects(session_model(e)); session_key = key))
+end
+function session_save!(e::DatabaseSessionEngine, s::Session, must_create::Bool)
+    M = session_model(e)
+    text = session_dumps(session_serializer(), s.data)
+    extra = session_model_fields(e, s.data)
+    if must_create
+        create(M; session_key = s.key, session_data = text, expire_date = get_expiry_date(s), extra...)
+    else
+        n = update!(filter(objects(M); session_key = s.key); session_data = text, expire_date = get_expiry_date(s), extra...)
+        # (MySQL counts the rows changed, not matched: 0 for an unchanged row, so whether it's there is asked)
+        if n == 0 && !exists(filter(objects(M); session_key = s.key))
+            session_uses_cache(e) && session_cache_try(() -> cache_delete(session_cache_key(s.key); cache_name = session_cache_name()), "deleting from")
+            throw(SessionInterrupted())
+        end
+    end
+    session_uses_cache(e) && session_cache_try("saving to") do
+        cache_set(session_cache_key(s.key), s.data; timeout = get_expiry_age(s), cache_name = session_cache_name())
+    end
+    nothing
+end
+function session_delete!(e::DatabaseSessionEngine, key)
+    session_uses_cache(e) && session_cache_try(() -> cache_delete(session_cache_key(key); cache_name = session_cache_name()), "deleting from")
+    delete!(filter(objects(session_model(e)); session_key = key))
+    nothing
+end
+session_clear_expired!(e::DatabaseSessionEngine) = delete!(filter(objects(session_model(e)); expire_date__lt = timezone_now()))
+
+"A stored session row's data (Django's AbstractBaseSession.get_decoded), read with SESSION_SERIALIZER."
+get_decoded(rec::AbstractBaseSession) = something(session_decode(rec.session_data), Dict{String,Any}())
+Base.show(io::IO, rec::AbstractBaseSession) = print(io, rec.session_key)       # (Django's __str__: the key)
+
+# the cache engine
+function session_load(::CacheSessionEngine, key)
+    d = cache_get(session_cache_key(key); cache_name = session_cache_name())
+    d isa AbstractDict ? plainjson(d) : nothing
+end
+session_exists(::CacheSessionEngine, key) = cache_has(session_cache_key(key); cache_name = session_cache_name())
+function session_save!(e::CacheSessionEngine, s::Session, must_create::Bool)
+    must_create || session_exists(e, s.key) || throw(SessionInterrupted())
+    cache_set(session_cache_key(s.key), s.data; timeout = get_expiry_age(s), cache_name = session_cache_name())
+    nothing
+end
+session_delete!(::CacheSessionEngine, key) = (cache_delete(session_cache_key(key); cache_name = session_cache_name()); nothing)
+session_clear_expired!(::CacheSessionEngine) = 0          # (the cache expires them itself)
+
+# the file engine
 const SESSION_SALT = "juango.sessions.signed_cookies"
 "The directory of `:file` sessions (`SESSION_FILE_PATH`, default a `juango-sessions` folder in the temp directory)."
 session_dir() = something(settings.SESSION_FILE_PATH, joinpath(tempdir(), "juango-sessions"))
 "The file of a `:file` session; `nothing` for a key that isn't one Juango makes (no path tricks)."
 session_file(key) = occursin(r"^[A-Za-z0-9]{20,64}$", key) ? joinpath(session_dir(), "juangosess" * key) : nothing
 
-function load_file_session(key)
+function session_load(::FileSessionEngine, key)
     f = session_file(key)
-    (f === nothing || !isfile(f)) && return Session()
+    (f === nothing || !isfile(f)) && return nothing
     d = try JSON.parse(read(f, String)) catch; nothing end
-    (d isa AbstractDict && get(d, "expire", 0) > time()) || return Session()
-    Session(String(key), plainjson(get(d, "data", Dict{String,Any}())), false, false)
+    (d isa AbstractDict && get(d, "expire", 0) > time()) || return nothing
+    data = get(d, "data", nothing)
+    # (the data: JSON in the file, or SESSION_SERIALIZER's text)
+    data isa AbstractString ? something(session_decode(data), Dict{String,Any}()) :
+        data isa AbstractDict ? plainjson(data) : Dict{String,Any}()
 end
-
-function save_file_session!(s::Session)
+session_exists(::FileSessionEngine, key) = (f = session_file(key); f !== nothing && isfile(f))
+function session_save!(e::FileSessionEngine, s::Session, must_create::Bool)
+    must_create || session_exists(e, s.key) || throw(SessionInterrupted())
     dir = session_dir()
     mkpath(dir)
     f = session_file(s.key)
+    ser = session_serializer()
+    data = ser isa JSONSessionSerializer ? s.data : session_dumps(ser, s.data)
     tmp = f * ".tmp" * random_string(6)
-    write(tmp, JSON.json(Dict("expire" => time() + get_expiry_age(s), "data" => s.data)))
+    write(tmp, JSON.json(Dict("expire" => time() + get_expiry_age(s), "data" => data)))
     mv(tmp, f; force = true)                     # atomic: readers never see half a file
+    nothing
+end
+function session_delete!(::FileSessionEngine, key)
+    f = session_file(key)
+    f === nothing || rm(f; force = true)
+    nothing
+end
+function session_clear_expired!(::FileSessionEngine)
+    dir = session_dir()
+    isdir(dir) || return 0
+    n = 0
+    for name in readdir(dir)
+        startswith(name, "juangosess") || continue
+        f = joinpath(dir, name)
+        d = try JSON.parse(read(f, String)) catch; nothing end
+        if !(d isa AbstractDict) || get(d, "expire", 0) <= time()
+            rm(f; force = true)
+            n += 1
+        end
+    end
+    n
 end
 
+# the signed-cookie engine: the cookie value is the data
+session_valid_key(::SignedCookieSessionEngine, key) = true
+function session_load(e::SignedCookieSessionEngine, key)
+    data = try signing_loads(key; salt = SESSION_SALT, max_age = session_cookie_age(e)) catch; nothing end
+    data isa AbstractString && !(session_serializer() isa JSONSessionSerializer) && (data = session_decode(data))
+    data isa AbstractDict ? plainjson(data) : nothing
+end
+function session_save!(::SignedCookieSessionEngine, s::Session, must_create::Bool)
+    ser = session_serializer()
+    s.key = signing_dumps(ser isa JSONSessionSerializer ? s.data : session_dumps(ser, s.data); salt = SESSION_SALT)
+    nothing
+end
+session_delete!(::SignedCookieSessionEngine, key) = nothing
+session_clear_expired!(::SignedCookieSessionEngine) = 0
+
 """
-Load a session from the store `SESSION_ENGINE` picks (see the top of sessions.jl).
+Load a session from the store `SESSION_ENGINE` picks (see `SessionEngine`).
 """
 function load_session(key::Union{Nothing,AbstractString})
     key === nothing && return Session()
-    # (a key too short to be one Juango made is a new, empty session, as Django's)
-    !cookie_sessions() && length(key) < 8 && return Session()
-    if cookie_sessions()
-        data = try signing_loads(key; salt = SESSION_SALT, max_age = settings.SESSION_COOKIE_AGE) catch; nothing end
-        return data isa AbstractDict ? Session(String(key), plainjson(data), false, false) : Session()
-    end
-    file_sessions() && return load_file_session(key)
-    if cache_sessions()
-        d = cache_get(session_cache_key(key))
-        d === nothing || return Session(String(key), d, false, false)
-        db_sessions() || return Session()
-    end
-    rec = first(filter(objects(SessionRecord); session_key = key, expire_date__gt = timezone_now()))
-    rec === nothing && return Session()
-    data = try
-        plainjson(JSON.parse(rec.session_data))
-    catch
-        Dict{String,Any}()
-    end
-    cache_sessions() && cache_set(session_cache_key(key), data; timeout = settings.SESSION_COOKIE_AGE)
-    Session(String(key), data, false, false)
+    e = session_engine()
+    session_valid_key(e, key) || return Session()
+    d = session_load(e, String(key))
+    d === nothing ? Session() : Session(String(key), d, false, false)
 end
 
 """
@@ -197,38 +421,10 @@ Base.showerror(io::IO, ::SessionInterrupted) = print(io, "SessionInterrupted: ",
 const SESSION_INTERRUPTED_MESSAGE = "The request's session was deleted before the request completed. The user may have logged out in a concurrent request, for example."
 
 function save_session!(s::Session)
-    if cookie_sessions()
-        s.key = signing_dumps(s.data; salt = SESSION_SALT)      # the cookie value is the data
-        s.modified = false
-        return s
-    end
-    if s.key === nothing
-        s.key = random_string(32)
-    end
-    stored = getfield(s, :stored)        # (a session loaded from the store updates its copy: never makes it again)
-    if file_sessions()
-        stored && (f = session_file(s.key); f === nothing || !isfile(f)) && throw(SessionInterrupted())
-        save_file_session!(s)
-        setfield!(s, :stored, true)
-        s.modified = false
-        return s
-    end
-    if cache_sessions() && !db_sessions()
-        stored && cache_get(session_cache_key(s.key)) === nothing && throw(SessionInterrupted())
-    end
-    if db_sessions()
-        if stored
-            n = update!(filter(objects(SessionRecord); session_key = s.key); session_data = JSON.json(s.data), expire_date = get_expiry_date(s))
-            # (MySQL counts the rows changed, not matched: 0 for an unchanged row, so whether it's there is asked)
-            if n == 0 && !exists(filter(objects(SessionRecord); session_key = s.key))
-                cache_sessions() && cache_delete(session_cache_key(s.key))
-                throw(SessionInterrupted())
-            end
-        else
-            create(SessionRecord; session_key = s.key, session_data = JSON.json(s.data), expire_date = get_expiry_date(s))
-        end
-    end
-    cache_sessions() && cache_set(session_cache_key(s.key), s.data; timeout = get_expiry_age(s))
+    e = session_engine()
+    s.key === nothing && (s.key = random_string(32))
+    # (a session loaded from the store updates its copy: never makes it again)
+    session_save!(e, s, !getfield(s, :stored))
     setfield!(s, :stored, true)
     s.modified = false
     s
@@ -255,33 +451,16 @@ function flush!(s::Session)
     s
 end
 
-function drop_session(key)
-    cache_sessions() && cache_delete(session_cache_key(key))
-    db_sessions() && delete!(filter(objects(SessionRecord); session_key = key))
-    if file_sessions()
-        f = session_file(key)
-        f === nothing || rm(f; force = true)
-    end
-end
+drop_session(key) = session_delete!(session_engine(), key)
 
 """
-Remove expired sessions (the `clearsessions` command) and return how many: rows for `:db`
-and `:cached_db`, files for `:file`. Cache and signed-cookie sessions expire by themselves.
+Remove expired sessions (the `clearsessions` command) and return how many: rows for `:db` and `:cached_db`
+(and a project's database engines), files for `:file`. Cache and signed-cookie sessions expire by themselves (0).
+An engine without `session_clear_expired!` is a `CommandError`, as Django's.
 """
 function clear_expired_sessions!()
-    db_sessions() && return delete!(filter(objects(SessionRecord); expire_date__lt = timezone_now()))
-    file_sessions() || return 0
-    dir = session_dir()
-    isdir(dir) || return 0
-    n = 0
-    for name in readdir(dir)
-        startswith(name, "juangosess") || continue
-        f = joinpath(dir, name)
-        d = try JSON.parse(read(f, String)) catch; nothing end
-        if !(d isa AbstractDict) || get(d, "expire", 0) <= time()
-            rm(f; force = true)
-            n += 1
-        end
-    end
+    e = session_engine()
+    n = session_clear_expired!(e)
+    n === nothing && throw(CommandError("Session engine '$(nameof(typeof(e)))' doesn't support clearing expired sessions."))
     n
 end
