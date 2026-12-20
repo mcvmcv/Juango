@@ -133,3 +133,180 @@ end
     @test haskey(g.nodes, ("auth", "0003_update_proxy_permissions"))
     @test ("contenttypes", "0001_initial") in g.nodes[("auth", "0003_update_proxy_permissions")].dependencies
 end
+
+# contenttypes_tests/models.py: objects with and without get_absolute_url, and related to Site
+@model struct DcvAuthor
+    name = CharField(max_length = 100)
+    Meta(table = "dcv_author", app_label = "contenttypes_tests")
+end
+Juango.get_absolute_url(a::DcvAuthor) = "/authors/$(a.id)/"
+@model struct DcvArticle
+    title = CharField(max_length = 100)
+    slug = SlugField()
+    author = ForeignKey(DcvAuthor, on_delete = :CASCADE)
+    date_created = DateTimeField()
+    Meta(table = "dcv_article", app_label = "contenttypes_tests")
+end
+@model struct DcvSchemeIncludedURL
+    url = URLField(max_length = 100)
+    Meta(table = "dcv_schemeincludedurl", app_label = "contenttypes_tests")
+end
+Juango.get_absolute_url(o::DcvSchemeIncludedURL) = o.url
+@model struct DcvFooWithoutUrl
+    name = CharField(max_length = 30, unique = true)
+    Meta(table = "dcv_foowithouturl", app_label = "contenttypes_tests")
+end
+@model struct DcvFooWithUrl
+    name = CharField(max_length = 30, unique = true)
+    Meta(table = "dcv_foowithurl", app_label = "contenttypes_tests")
+end
+Juango.get_absolute_url(o::DcvFooWithUrl) = "/users/$(o.name)/"
+@model struct DcvFooWithBrokenAbsoluteUrl
+    name = CharField(max_length = 30, unique = true)
+    Meta(table = "dcv_foowithbrokenabsoluteurl", app_label = "contenttypes_tests")
+end
+Juango.get_absolute_url(o::DcvFooWithBrokenAbsoluteUrl) = o.unknown_field
+@model struct DcvModelWithNullFKToSite
+    title = CharField(max_length = 200)
+    site = ForeignKey(Site, null = true, on_delete = :CASCADE)
+    Meta(table = "dcv_modelwithnullfktosite", app_label = "contenttypes_tests")
+end
+Juango.get_absolute_url(o::DcvModelWithNullFKToSite) = "/title/$(Juango.escape_uri_path(o.title))/"
+@model struct DcvModelWithM2MToSite
+    title = CharField(max_length = 200)
+    sites = ManyToManyField(Site)
+    Meta(table = "dcv_modelwithm2mtosite", app_label = "contenttypes_tests")
+end
+Juango.get_absolute_url(o::DcvModelWithM2MToSite) = "/title/$(Juango.escape_uri_path(o.title))/"
+@model struct DcvUUIDModel
+    id = UUIDField(primary_key = true, default = uuid4)
+    Meta(table = "dcv_uuidmodel", app_label = "contenttypes_tests")
+end
+Juango.get_absolute_url(o::DcvUUIDModel) = "/uuid/$(o.pk)/"
+redirect_stdout(devnull) do
+    ms = [DcvAuthor, DcvArticle, DcvSchemeIncludedURL, DcvFooWithoutUrl, DcvFooWithUrl, DcvFooWithBrokenAbsoluteUrl, DcvUUIDModel]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+end
+# (made once juango.sites is installed and migrated, in the shortcut view's tests)
+const DCX_SITE_MODELS = [DcvModelWithNullFKToSite, DcvModelWithM2MToSite, through(DcvModelWithM2MToSite, :sites)]
+dcx_req(host = "testserver") = Request("GET", "/"; headers = Dict("host" => host))
+dcx_location(r) = getheader(r, "Location")
+
+@testset "django contenttypes_tests: get_object_for_this_type (#533)" begin
+    port_block() do
+        a = create(DcvAuthor; name = "Boris")
+        ct = get_for_model(DcvAuthor)
+        # ContentTypesTests.test_get_object_for_this_type (and get_all_objects_for_this_type)
+        @test get_object_for_this_type(ct; name = "Boris") == a
+        @test get_object_for_this_type(ct; pk = a.pk).name == "Boris"
+        @test_throws Juango.DoesNotExist get_object_for_this_type(ct; name = "Nobody")
+        @test collect(get_all_objects_for_this_type(ct; name = "Boris")) == [a]
+        @test isempty(get_all_objects_for_this_type(ct; name = "Nobody"))
+        @test get_object_for_this_type(ct; db = "default", pk = a.pk) == a
+        # a content type whose model is gone has no objects
+        @test_throws Juango.DoesNotExist get_object_for_this_type(ContentType(app_label = "contenttypes_tests", model = "gone"); pk = 1)
+    end
+end
+
+@testset "django contenttypes_tests: test_views, the shortcut view (#533)" begin
+    old_apps, old_urls = settings.INSTALLED_APPS, settings.ROOT_URLCONF
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.sites"]))
+    redirect_stdout(() -> migrate(verbose = false), devnull)
+    redirect_stdout(() -> Juango.sync_models!(DCX_SITE_MODELS), devnull)
+    all(T -> T in PORT_MODELS, DCX_SITE_MODELS) || append!(PORT_MODELS, DCX_SITE_MODELS)
+    configure!(ROOT_URLCONF = [path("shortcut/<content_type_id>/<path:object_id>/", contenttypes_shortcut)])
+    try
+        port_block() do
+            delete!(objects(Site)); clear_site_cache!()
+            save!(Site(; id = settings.SITE_ID, domain = "testserver", name = "testserver"))
+            c = Client()
+            # ContentTypesViewsTests
+            author = create(DcvAuthor; name = "Boris")
+            for (t, d) in (("Old Article", DateTime(2001, 1, 1, 21, 22, 23)), ("Current Article", DateTime(2007, 9, 17, 21, 22, 23)))
+                create(DcvArticle; title = t, slug = lowercase(replace(t, " " => "_")), author = author, date_created = d)
+            end
+            schemes = [create(DcvSchemeIncludedURL; url = u) for u in ("http://test_scheme_included_http/", "https://test_scheme_included_https/",
+                                                                       "//test_default_scheme_kept/")]
+            actid = get_for_model(DcvAuthor).id
+            # test_shortcut_with_absolute_url
+            r = get(c, "/shortcut/$actid/$(author.pk)/")
+            @test r.status == 302 && dcx_location(r) == "http://testserver/authors/$(author.pk)/"
+            # test_shortcut_with_absolute_url_including_scheme
+            sct = get_for_model(DcvSchemeIncludedURL).id
+            for s in schemes
+                @test dcx_location(get(c, "/shortcut/$sct/$(s.pk)/")) == s.url
+            end
+            # test_shortcut_no_absolute_url
+            for a in objects(DcvArticle)
+                @test get(c, "/shortcut/$(get_for_model(DcvArticle).id)/$(a.pk)/").status == 404
+            end
+            @test get(c, "/shortcut/$actid/nobody/expects/").status == 404              # test_wrong_type_pk
+            @test get(c, "/shortcut/$actid/42424242/").status == 404                    # test_shortcut_bad_pk
+            @test get(c, "/shortcut/spam/$(author.pk)/").status == 404                  # test_nonint_content_type
+            @test get(c, "/shortcut/42424242/$(author.pk)/").status == 404              # test_bad_content_type
+
+            # ContentTypesViewsSiteRelTests
+            delete!(objects(Site)); clear_site_cache!()
+            site1 = save!(Site(; id = settings.SITE_ID, domain = "example.com", name = "example.com"))
+            site2 = create(Site; domain = "example2.com", name = "example2.com")
+            site3 = create(Site; domain = "example3.com", name = "example3.com")
+            # test_shortcut_view_with_null_site_fk
+            obj = create(DcvModelWithNullFKToSite; title = "title")
+            r = get(c, "/shortcut/$(get_for_model(DcvModelWithNullFKToSite).id)/$(obj.pk)/")
+            @test dcx_location(r) == "http://example.com/title/title/"
+            # (a ForeignKey to a site: that site's domain)
+            obj2 = create(DcvModelWithNullFKToSite; title = "other", site = site3)
+            @test dcx_location(get(c, "/shortcut/$(get_for_model(DcvModelWithNullFKToSite).id)/$(obj2.pk)/")) == "http://example3.com/title/other/"
+            # test_shortcut_view_with_site_m2m
+            mct = get_for_model(DcvModelWithM2MToSite).id
+            site_3_obj = create(DcvModelWithM2MToSite; title = "Not Linked to Current Site")
+            add!(site_3_obj.sites, site3)
+            override_settings(SITE_ID = site2.id) do
+                # the domain of the first site in the relation
+                @test dcx_location(get(c, "/shortcut/$mct/$(site_3_obj.pk)/")) == "http://example3.com/title/Not%20Linked%20to%20Current%20Site/"
+            end
+            obj_with_sites = create(DcvModelWithM2MToSite; title = "Linked to Current Site")
+            add!(obj_with_sites.sites, site1, site2, site3)
+            want = "http://example2.com/title/Linked%20to%20Current%20Site/"
+            override_settings(SITE_ID = site2.id) do
+                # the current site's domain, when it's one of the object's sites
+                @test dcx_location(get(c, "/shortcut/$mct/$(obj_with_sites.pk)/")) == want
+            end
+            override_settings(SITE_ID = nothing, ALLOWED_HOSTS = ["example2.com"]) do
+                # the site matching the request's host
+                @test dcx_location(get(c, "/shortcut/$mct/$(obj_with_sites.pk)/"; host = "example2.com")) == want
+            end
+
+            # ShortcutViewTests
+            override_settings(ALLOWED_HOSTS = ["example.com", "Example.com"]) do
+                req = dcx_req("Example.com")
+                fct = get_for_model(DcvFooWithUrl)
+                foo = create(DcvFooWithUrl; name = "john")
+                # test_not_dependent_on_sites_app
+                r = contenttypes_shortcut(req; content_type_id = fct.id, object_id = foo.id)
+                @test dcx_location(r) == "http://example.com/users/john/"       # (the current site's domain)
+                override_settings(INSTALLED_APPS = Juango.default_installed_apps()) do
+                    r = contenttypes_shortcut(req; content_type_id = fct.id, object_id = foo.id)
+                    @test dcx_location(r) == "http://Example.com/users/john/"
+                end
+                # test_model_without_get_absolute_url
+                nourl = create(DcvFooWithoutUrl; name = "john")
+                @test_throws Http404 contenttypes_shortcut(req; content_type_id = get_for_model(DcvFooWithoutUrl).id, object_id = nourl.id)
+                # test_model_with_broken_get_absolute_url: its error isn't caught
+                broken = create(DcvFooWithBrokenAbsoluteUrl; name = "john")
+                e = try contenttypes_shortcut(req; content_type_id = get_for_model(DcvFooWithBrokenAbsoluteUrl).id, object_id = broken.id); nothing catch err; err end
+                @test e !== nothing && !(e isa Http404)
+                # test_invalid_uuid_pk_raises_404
+                uct = get_for_model(DcvUUIDModel)
+                bad = "1234-zzzz-5678-0000-invaliduuid"
+                e = try contenttypes_shortcut(req; content_type_id = uct.id, object_id = bad); nothing catch err; err end
+                @test e isa Http404 && occursin("Content type $(uct.id) object $bad doesn’t exist", sprint(showerror, e))
+                u = create(DcvUUIDModel)
+                @test dcx_location(contenttypes_shortcut(req; content_type_id = uct.id, object_id = string(u.pk))) == "http://example.com/uuid/$(u.pk)/"
+            end
+            delete!(objects(Site)); clear_site_cache!()
+        end
+    finally
+        configure!(INSTALLED_APPS = old_apps, ROOT_URLCONF = old_urls)
+    end
+end

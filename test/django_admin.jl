@@ -766,7 +766,7 @@ end
             t = text(get(su, "/admin/project/avcity/$(c1.id)/change/"))
             @test occursin("/admin/r/$ct/$(c1.id)/", t)
             r = get(su, "/admin/r/$ct/$(c1.id)/")
-            @test r.status == 302 && getheader(r, "Location") == "/dummy/$(c1.id)/"
+            @test r.status == 302 && getheader(r, "Location") == "http://testserver/dummy/$(c1.id)/"     # (the current site's domain, as Django's shortcut)
             @test get(su, "/admin/r/$ct/999999/").status == 404
         end
         with_admin(AvCity; view_on_site = false) do

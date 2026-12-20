@@ -165,6 +165,79 @@ function model_class(ct::ContentType)
     proxy
 end
 
+"""
+    get_object_for_this_type(ct; db = nothing, lookups...)
+
+The object of `ct`'s model matching the lookups, through its base manager (Django's
+`ContentType.get_object_for_this_type`): `DoesNotExist` when there's none (or the model is gone),
+`MultipleObjectsReturned` when there are several. `db` names the database to look in.
+"""
+function get_object_for_this_type(ct::ContentType; db = nothing, kw...)
+    M = model_class(ct)
+    M === nothing && throw(DoesNotExist(ContentType, "the model of content type $(ct.app_label).$(ct.model)"))
+    db === nothing ? get(base_objects(M); kw...) : with_db(() -> get(base_objects(M); kw...), db)
+end
+"The objects of `ct`'s model matching the lookups, through its base manager (Django's `ContentType.get_all_objects_for_this_type`)."
+function get_all_objects_for_this_type(ct::ContentType; kw...)
+    M = model_class(ct)
+    M === nothing && throw(DoesNotExist(ContentType, "the model of content type $(ct.app_label).$(ct.model)"))
+    filter(base_objects(M); kw...)
+end
+
+"""
+    contenttypes_shortcut(req; content_type_id, object_id)
+
+Django's contenttypes `shortcut` view: a redirect to an object's `get_absolute_url` (or its `ABSOLUTE_URL_OVERRIDES`
+entry), found by its content type's id and its key, as `path("r/<content_type_id>/<path:object_id>/", contenttypes_shortcut)`.
+The admin's "View on site" link uses it. A URL with a scheme (or `//`) is followed as it is; otherwise the domain is the
+object's site's when it has a ManyToManyField to `Site` (the current site when it's one of them, else the first) or a
+ForeignKey to one, else the current site's (the request's host without juango.sites). 404 for an unknown content type or
+object, or a model without `get_absolute_url`.
+"""
+function contenttypes_shortcut(req; content_type_id, object_id)
+    ctid = tryparse(Int, string(content_type_id))
+    ct = ctid === nothing ? nothing : first(filter(base_objects(ContentType); id = ctid))
+    gone() = Http404(interpolate(gettext("Content type %(ct_id)s object %(obj_id)s doesn’t exist"),
+                                 Dict("ct_id" => string(content_type_id), "obj_id" => string(object_id))))
+    ct === nothing && throw(gone())
+    M = model_class(ct)
+    M === nothing && throw(Http404(interpolate(gettext("Content type %(ct_id)s object has no associated model"),
+                                               Dict("ct_id" => string(content_type_id)))))
+    pk = parse_pk(M, object_id)
+    obj = pk === nothing ? nothing : first(filter(base_objects(M); pk = pk))
+    obj === nothing && throw(gone())
+    absurl = absolute_url(obj)
+    absurl === nothing && throw(Http404(interpolate(gettext("%(ct_name)s objects don’t have a get_absolute_url() method"),
+                                                    Dict("ct_name" => content_type_name(ct)))))
+    absurl = string(absurl)
+    any(p -> startswith(absurl, p), ("http://", "https://", "//")) && return HttpResponseRedirect(absurl)
+    object_domain = try
+        string(get_current_site(req).domain)
+    catch e
+        e isa DoesNotExist || rethrow()
+        nothing
+    end
+    if is_installed("sites")
+        found = false
+        for f in modelmeta(concrete_model(M)).m2m
+            related_model(f) === Site || continue
+            sites = getproperty(obj, f.name)
+            object_domain !== nothing && exists(filter(sites; domain = object_domain)) && (found = true; break)
+            site = first(sites)                                    # (with several, the first: arbitrary, as Django's)
+            site === nothing || (object_domain = site.domain; found = true; break)
+        end
+        if !found
+            for f in all_fields(M)
+                (f.kind === :fk && related_model(f) === Site) || continue
+                site = getproperty(obj, f.name)
+                site === nothing || (object_domain = site.domain; break)
+            end
+        end
+    end
+    object_domain === nothing && return HttpResponseRedirect(absurl)
+    HttpResponseRedirect((is_secure(req) ? "https" : "http") * "://" * object_domain * absurl)
+end
+
 "Make sure every model has a content type (run by `migrate`), proxy models too (their own, as Django's since 2.2)."
 function update_contenttypes!()
     table_exists(backend(), modelmeta(ContentType).table) || return

@@ -2953,20 +2953,9 @@ Base.@nospecializeinfer function view_on_site_link(v, @nospecialize(obj))
     absolute_url(obj) === nothing && return nothing
     reverse_url("admin:view_on_site"; content_type_id = Juango.get_for_model(typeof(obj)).id, object_id = admin_pk(obj))
 end
-"`admin/r/<content type>/<id>/`: to the object's `get_absolute_url` (Django's contenttypes shortcut)."
-function view_on_site_view(req::Request; content_type_id, object_id)
-    ctid = tryparse(Int, string(content_type_id))
-    ct = ctid === nothing ? nothing : first(filter(Juango.ContentType; id = ctid))
-    ct === nothing && throw(Http404("Content type $content_type_id object has no associated model"))
-    T = Juango.model_class(ct)
-    T === nothing && throw(Http404("Content type $content_type_id object has no associated model"))
-    pk = Juango.parse_pk(T, admin_unquote(object_id))
-    o = pk === nothing ? nothing : first(filter(objects(T); pk = pk))
-    o === nothing && throw(Http404("Content type $content_type_id object $object_id doesn’t exist"))
-    url = absolute_url(o)
-    url === nothing && throw(Http404("$(modelmeta(T).verbose_name) objects don’t have a get_absolute_url() method"))
-    Juango.HttpResponseRedirect(url)
-end
+"`admin/r/<content type>/<id>/`: to the object's `get_absolute_url`, on its site's domain (Django's contenttypes shortcut)."
+view_on_site_view(req::Request; content_type_id, object_id) =
+    Juango.contenttypes_shortcut(req; content_type_id, object_id = admin_unquote(string(object_id)))
 
 "The old object URL (`.../<id>/`) goes to its change page, as Django's."
 object_redirect(req::Request; app, model, id) =

@@ -177,7 +177,7 @@ public get_cache_key, learn_cache_key
 public register_meta_options!, uuid4, FieldFile, FileSystemStorage, InMemoryStorage, storages, default_storage, save_file, delete_file, image_size, listdir, get_available_name, get_modified_time, get_created_time, filepath_to_uri,
        get_accessed_time, get_alternative_name, get_valid_name, generate_filename, ContentFile, chunks, multiple_chunks,
        register_lookup, register_transform, deferred_fields, PoolTimeout, pool_status,
-       get_for_model, get_for_id, get_for_models, clear_contenttype_cache!, content_type_name, app_labeled_name, GenericPrefetch, model_class, natural_key, get_by_natural_key, manager, default_queryset,
+       get_for_model, get_for_id, get_for_models, get_object_for_this_type, get_all_objects_for_this_type, contenttypes_shortcut, clear_contenttype_cache!, content_type_name, app_labeled_name, GenericPrefetch, model_class, natural_key, get_by_natural_key, manager, default_queryset,
        DatabaseBackend, register_backend!, execute, db_for_read, db_for_write, allow_migrate, allow_relation
 # migrations and database tools
 public showmigrations, sqlmigrate, squashmigrations, optimizemigration, flush!, inspectdb, introspect_tables, introspect_columns, introspect_constraints, introspect_relations, introspect_primary_key_column, introspect_primary_key_columns, introspect_comments, introspect_column_defaults, remove_stale_defaults, django_table_names, installed_models, dbshell_cmd, dbshell_args, dbshell,
