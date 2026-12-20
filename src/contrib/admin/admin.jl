@@ -466,7 +466,8 @@ Hooks (Django's ModelAdmin methods):
   form's own `clean` (a form-wide check, as a Django ModelAdmin's `form` with a `clean` method), on the form it builds.
 * `formfield_for_foreignkey`, `formfield_for_manytomany`, `formfield_for_choice_field =
   (req, field) -> field or nothing`: replace a field of the form, to narrow a select's queryset
-  per request (`ModelChoiceField(filter(...))`). `formfield_overrides = Dict(:text => Dict(:widget => ...))`
+  per request (`ModelChoiceField(filter(...))`). `formfield_for_dbfield = (req, field) -> field or nothing` is asked
+  first, for every field (`req` may be `nothing`). `formfield_overrides = Dict(:text => Dict(:widget => ...))`
   changes every form field of a kind. `radio_fields = [:status]` shows choices as radio buttons.
 
 Change list options:
@@ -526,6 +527,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                    save_model = nothing, save_related = nothing, delete_model = nothing, delete_queryset = nothing,
                    response_add = nothing, response_change = nothing, response_delete = nothing, get_form = nothing, form_clean = nothing,
                    formfield_for_foreignkey = nothing, formfield_for_manytomany = nothing, formfield_for_choice_field = nothing,
+                   formfield_for_dbfield = nothing,
                    formfield_overrides = Dict{Symbol,Any}(), radio_fields = Symbol[], list_display_links = nothing,
                    sortable_by = nothing, empty_value_display = nothing, search_help_text = nothing, save_on_top = false,
                    get_fieldsets = nothing, get_inlines = nothing, get_exclude = nothing, get_prepopulated_fields = nothing,
@@ -572,6 +574,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                                  :get_form => get_form, :form_clean => form_clean, :formfield_for_foreignkey => formfield_for_foreignkey,
                                                  :formfield_for_manytomany => formfield_for_manytomany,
                                                  :formfield_for_choice_field => formfield_for_choice_field,
+                                                 :formfield_for_dbfield => formfield_for_dbfield,
                                                  :formfield_overrides => formfield_overrides,
                                                  :radio_fields => radio_fields isa AbstractDict ? Symbol[Symbol(k) for k in keys(radio_fields)] : Symbol.(collect(radio_fields)),
                                                  :radio_fields_layout => radio_fields isa AbstractDict ? Dict{Symbol,Int}(Symbol(k) => Int(v) for (k, v) in radio_fields) : Dict{Symbol,Int}(),
@@ -2442,7 +2445,18 @@ function configure_widgets!(ma::ModelAdmin, form, req = nothing)
     rdirs = option(ma, :radio_fields_layout, Dict{Symbol,Int}())
     # (Django's get_autocomplete_fields(req))
     auto = (h = option(ma, :get_autocomplete_fields); h === nothing || req === nothing ? ma.autocomplete_fields : Symbol.(collect(h(req))))
+    dbhook = option(ma, :formfield_for_dbfield)
     for (i, f) in enumerate(form.fields)
+        # formfield_for_dbfield = (req, field) -> field: every field of the form first (Django's; JuangoGIS's GISModelAdmin
+        # gives geometry fields its map widget); a field it gives is a copy, keeping its name
+        if dbhook !== nothing
+            g = dbhook(req, f)
+            if g !== nothing && g !== f
+                g = deepcopy(g)
+                g.name = f.name
+                form.fields[i] = f = g
+            end
+        end
         # formfield_for_*: the admin's hook may replace the field (keeping its name)
         hook = f.kind === :fk ? option(ma, :formfield_for_foreignkey) : f.kind === :m2m ? option(ma, :formfield_for_manytomany) :
                f.choices !== nothing ? option(ma, :formfield_for_choice_field) : nothing

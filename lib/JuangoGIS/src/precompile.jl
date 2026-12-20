@@ -20,6 +20,7 @@ function gis_precompile_workload()
     f = PointField()
     parse_geometry_input(f, "POINT(1 2)"); parse_geometry_input(f, """{"type": "Point", "coordinates": [1, 2]}""")
     geometry_widget("location", "id_location", f, p)
+    Juango.render(OSMWidget(), "location", p; attrs = Dict{String,Any}("id" => "id_location", "geom_type" => "POINT"))
     nothing
 end
 

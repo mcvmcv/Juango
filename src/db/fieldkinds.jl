@@ -48,6 +48,9 @@ kind_form_value(::Val, fld, s) = NOTFOUND
 kind_form_clean(::Val, fld, raw) = NOTFOUND
 "A form field's input HTML (`val`: the bound or initial value), or nothing for a text input."
 kind_widget(::Val, name, id, fld, val) = nothing
+"""The attributes a field of the kind gives a widget that renders itself (Django's `Field.widget_attrs`; JuangoGIS: a
+map widget's `geom_type`), as a Dict, or nothing."""
+kind_widget_attrs(::Val, fld, w) = nothing
 """A serialization format from a package (`serialize(:geojson, objects; kw...)`): `Val(format)`'s method returns
 the text; the default says the format is unknown."""
 serialize_format(::Val{F}, objs; kw...) where {F} =

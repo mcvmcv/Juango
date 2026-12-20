@@ -80,3 +80,56 @@ end
         Admin.unregister!(Topic)
     end
 end
+
+@testset "JuangoGIS: the map widget draws lines and polygons (#546)" begin
+    @eval using JuangoGIS
+    form() = Juango.Form([:area => JuangoGIS.PolygonField(widget = JuangoGIS.OSMWidget()),
+                          :spots => JuangoGIS.MultiPointField(),
+                          :any => JuangoGIS.GeometryField(widget = JuangoGIS.BaseGeometryWidget())])
+    page(req) = HttpResponse("<!doctype html><html><body><form method='post'>" * Juango.as_p(form()) * "</form></body></html>")
+    old_urls = settings.ROOT_URLCONF
+    configure!(ROOT_URLCONF = [path("gismap/", page)])
+    try
+        w(id) = "JuangoMapWidget.widgets.$id"
+        click(id, lat, lng) = "$(w(id)).map.fire('click', {latlng: L.latLng($lat, $lng)})"
+        r = run_browser_steps(Client(), [
+            Dict("name" => "loaded", "navigate" => "/gismap/"),
+            Dict("name" => "leaflet", "waitFor" => "!!(window.L && window.JuangoMapWidget && $(w("id_area")))", "ms" => 15000),
+            # a polygon: three clicks and a double click; the textarea holds GeoJSON in Web Mercator (OSMWidget's)
+            Dict("name" => "polygon", "eval" => """(() => { $(click("id_area", 0, 0)); $(click("id_area", 0, 10)); $(click("id_area", 10, 10));
+                $(w("id_area")).map.fire('dblclick'); return document.getElementById('id_area').value; })()"""),
+            # one polygon only: more clicks draw nothing
+            Dict("name" => "single", "eval" => "(() => { $(click("id_area", 20, 20)); return $(w("id_area")).features.length; })()"),
+            # a midpoint dragged adds a vertex
+            Dict("name" => "midpoint", "eval" => """(() => { const m = $(w("id_area")).handles.getLayers().find(l => l.options.icon.options.className === 'geo-midpoint');
+                m.setLatLng(L.latLng(-5, 5)); m.fire('dragend'); return JSON.parse(document.getElementById('id_area').value).coordinates[0].length; })()"""),
+            # "Delete all Features" empties it
+            Dict("name" => "cleared", "eval" => """(() => { document.querySelector('#id_area_div_map .clear_features a').click();
+                return [document.getElementById('id_area').value, $(w("id_area")).features.length]; })()"""),
+            # a MultiPoint field takes several points, as EWKT (the field's own map)
+            Dict("name" => "multipoint", "eval" => """(() => { $(click("id_spots", 1, 2)); $(click("id_spots", 3, 4));
+                return document.getElementById('id_spots').value; })()"""),
+            # a GeometryField: Point, Line and Polygon buttons; a line ends on its last vertex (WKT in 4326: BaseGeometryWidget)
+            Dict("name" => "buttons", "eval" => "Array.from(document.querySelectorAll('#id_any_div_map .geo-button')).map(b => b.textContent).join(',')"),
+            Dict("name" => "line", "eval" => """(() => { const x = $(w("id_any")); x.setDrawType('LineString'); $(click("id_any", 1, 1)); $(click("id_any", 2, 3));
+                x.finish(); return document.getElementById('id_any').value; })()"""),
+        ])
+        haskey(r, "error") && println(stderr, "map widget browser test: ", r["error"])
+        if get(r, "leaflet", false) !== true
+            @info "map widget browser test skipped: Leaflet didn't load from unpkg" r
+            @test_skip false
+        else
+            poly = Juango.JSON.parse(r["polygon"])
+            @test poly["type"] == "Polygon" && length(poly["coordinates"][1]) == 4
+            @test isapprox(poly["coordinates"][1][3][1], 1113194.9; atol = 1) && isapprox(poly["coordinates"][1][3][2], 1118889.97; atol = 1)
+            @test r["single"] == 1 && r["midpoint"] == 5
+            @test r["cleared"] == ["", 0]
+            @test r["multipoint"] == "SRID=4326;MULTIPOINT((2 1), (4 3))"
+            @test r["buttons"] == "Point,Line,Polygon,Finish"
+            @test r["line"] == "LINESTRING(1 1, 3 2)"
+            @test isempty(get(r, "errors", ["(no results)"]))
+        end
+    finally
+        configure!(ROOT_URLCONF = old_urls)
+    end
+end

@@ -699,6 +699,7 @@ function field_widget_attrs(fld::Field, w)
         fld.kind === :decimal && fld.decimal_places !== nothing && (a["step"] = decimal_step(fld.decimal_places))
     end
     b isa Union{FileInput,ClearableFileInput} && fld.kind === :image && !haskey(b.attrs, "accept") && (a["accept"] = "image/*")
+    extension_kind(fld.kind) && (x = kind_widget_attrs(Val(fld.kind), fld, w)) !== nothing && merge!(a, x)
     a
 end
 

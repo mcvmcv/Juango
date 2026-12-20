@@ -3,9 +3,8 @@
 # julia --project=test lib/JuangoGIS/test/django_gis_inspect_admin.jl   (see setup.jl; inspectdb's part needs PostGIS)
 #
 # Not translated: 3D columns, test_raster_lookup_not_allowed
-# (rasters), and the OpenLayers widget's markup and logs (Juango's widget is a textarea with a Leaflet map). Juango has
-# no GISModelAdmin: a ModelAdmin's formfield_overrides give the geometry widget its attrs (Django's gis_widget_kwargs),
-# and the map starts at (0, 0), zoom 1, unless they say (GISModelAdmin's default is 47, 5, zoom 12).
+# (rasters). A plain ModelAdmin has Juango's own map (its textarea shown, in the field's SRID; formfield_overrides give
+# it attrs, and it starts at (0, 0), zoom 1, unless they say); GISModelAdmin (#546) gives Django's OSMWidget.
 # The ogrinspect tests are in django_gis_layermap.jl.
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
@@ -83,4 +82,49 @@ end
     finally
         Admin.unregister!(DgiCity)
     end
+end
+
+@testset "django gis_tests geoadmin: GISAdminTests (#546)" begin
+    Admin.register!(DgiCity; GISModelAdmin()...)
+    try
+        ma = Admin.get_admin("geoadmin", Juango.model_name(DgiCity))
+        gform(; kw...) = Admin.configure_widgets!(ma, Juango.ModelForm(DgiCity; kw...))
+        # test_default_gis_widget_kwargs
+        w = gform()[:point].field.widget
+        @test w isa OSMWidget && (w.attrs["default_lat"], w.attrs["default_lon"], w.attrs["default_zoom"]) == (47, 5, 12)
+        # test_widget_empty_string, test_widget_invalid_string: an empty textarea (the invalid one logged)
+        html = Juango.widget_html(gform(data = Dict("name" => "x", "point" => ""))[:point])
+        @test occursin("<textarea id=\"id_point\" class=\"vSerializedField required\" cols=\"150\" rows=\"10\" name=\"point\" hidden></textarea>", html)
+        html = @test_logs (:error, "Error creating geometry from value 'INVALID()' (String input unrecognized as WKT EWKT, and HEXEWKB.)") match_mode = :any Juango.widget_html(gform(data = Dict("name" => "x", "point" => "INVALID()"))[:point])
+        @test occursin("<textarea id=\"id_point\" class=\"vSerializedField required\" cols=\"150\" rows=\"10\" name=\"point\" hidden></textarea>", html)
+        # test_widget_has_changed: the map's 3857 against the field's 4326
+        initial = Point(13.4197458572965953, 52.5194108501149799)
+        changed(init, data) = :point in Juango.changed_fields(gform(data = Dict("name" => "x", "point" => data), initial = Dict{Symbol,Any}(:point => init)))
+        @test changed(nothing, "SRID=3857;POINT(1493884.0527237 6894593.8111804)")
+        @test changed(initial, "")
+        @test !changed(nothing, "")
+        @test !changed(initial, "SRID=3857;POINT(1493879.2754093995 6894592.019687599)")
+        @test !changed(initial, "SRID=3857;POINT(1493879.2754093990 6894592.019687590)")
+        @test changed(initial, "SRID=3857;POINT(1493884.0527237 6894593.8111804)")
+        # (saving what the map drew: GeoJSON in 3857)
+        f = gform(data = Dict("name" => "x", "point" => """{"type": "Point", "coordinates": [1493879.2754093995, 6894592.019687599]}"""))
+        @test is_valid(f) && isapprox(f.cleaned_data[:point], initial; atol = 1e-6) && f.cleaned_data[:point].srid == 4326
+    finally
+        Admin.unregister!(DgiCity)
+    end
+    # test_custom_gis_widget_kwargs
+    Admin.register!(DgiCity; GISModelAdmin(gis_widget_kwargs = Dict(:attrs => Dict("default_lat" => 55, "default_lon" => 37)))...)
+    try
+        ma = Admin.get_admin("geoadmin", Juango.model_name(DgiCity))
+        w = Admin.configure_widgets!(ma, Juango.ModelForm(DgiCity))[:point].field.widget
+        @test (w.attrs["default_lat"], w.attrs["default_lon"], w.attrs["default_zoom"]) == (55, 37, 12)
+    finally
+        Admin.unregister!(DgiCity)
+    end
+    # gis_widget: another widget; a 3D field keeps the default widget unless the widget supports_3d
+    hook = GISModelAdmin(gis_widget = OpenLayersWidget).formfield_for_dbfield
+    @test hook(nothing, PointField()).widget isa OpenLayersWidget
+    @test hook(nothing, PointField(dim = 3)) === nothing
+    @test hook(nothing, Juango.CharField(max_length = 3)) === nothing
+    @test GISModelAdmin(gis_widget = (; kw...) -> OSMWidget(; supports_3d = true, kw...)).formfield_for_dbfield(nothing, PointField(dim = 3)).widget isa OSMWidget
 end

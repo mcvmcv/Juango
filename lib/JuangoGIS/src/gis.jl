@@ -1192,16 +1192,19 @@ const GEOMETRY_FORM_MESSAGES = Dict("invalid_geom" => "Invalid geometry value.",
 """
 Parse form input for a geometry field: WKT, EWKT, (E)WKB hex or GeoJSON, in the field's SRID unless the input says;
 of the field's type (`GeometryFormError("invalid_geom_type")`); transformed to the field's SRID by PostGIS when it's
-in another (as Django's GeometryField.clean).
+in another (as Django's GeometryField.clean). `input_srid`: the SRID of input that doesn't give one, GeoJSON's too
+(a map widget's `map_srid`, as Django's `to_python`); by default the field's, and GeoJSON's 4326.
 """
-function parse_geometry_input(f::Field, s::AbstractString)
-    t, srid, _ = geo_spec(f)
+function parse_geometry_input(f::Field, s::AbstractString; input_srid::Union{Nothing,Integer} = nothing)
+    t, srid0, _ = geo_spec(f)
+    srid = input_srid === nothing ? srid0 : Int(input_srid)
     s = strip(s)
     g = try
         if startswith(s, "{")
             d = JSON.parse(s)
             geojson_check_crs(d)                         # (refuses an external CRS: Django's ExternalCRSBlocker)
-            from_geojson(d; max_geom_collections = geo_max_collections(f))
+            gj = from_geojson(d; max_geom_collections = geo_max_collections(f))
+            input_srid === nothing || haskey(d, "crs") ? gj : with_srid(gj, srid)
         elseif occursin(r"^[0-9A-Fa-f]+$", s)
             parse_wkb(s; srid = srid, max_geom_collections = geo_max_collections(f))
         else
@@ -1212,7 +1215,7 @@ function parse_geometry_input(f::Field, s::AbstractString)
         throw(GeometryFormError("invalid_geom"))
     end
     (geo_base_type(t) == "GEOMETRY" || geom_type(g) == geo_base_type(t)) || throw(GeometryFormError("invalid_geom_type"))
-    g.srid == srid || g.srid == 0 || (g = form_transform(g, srid))
+    g.srid == srid0 || g.srid == 0 || (g = form_transform(g, srid0))
     g
 end
 function form_transform(g::Geometry, srid)
@@ -1233,41 +1236,6 @@ function transform_geometry(g::Geometry, srid::Integer; db = nothing)
     q() = execute("SELECT ST_AsEWKT(ST_Transform(ST_GeomFromEWKT(?), $(Int(srid)))) AS r", Any[ewkt(g)])
     rows = collect(db === nothing ? q() : with_db(q, db))
     parse_wkt(String(only(rows)[:r]); srid = Int(srid))
-end
-
-const LEAFLET = "https://unpkg.com/leaflet@1.9.4/dist"
-
-"A textarea (WKT/GeoJSON) with a Leaflet map; clicking the map sets a point."
-function geometry_widget(name, id, f::Field, val)
-    t, srid, _ = geo_spec(f)
-    g = val isa Geometry ? val : nothing
-    text = g === nothing ? (val === nothing ? "" : string(val)) : ewkt(g)
-    gjs = g === nothing ? "null" : JSON.json(geojson(g))
-    # where an empty map starts: the widget's default_lat, default_lon, default_zoom attrs (Django's OSMWidget's;
-    # formfield_overrides = Dict(:geometry => Dict(:widget => Widget(attrs = Dict("default_lat" => 55, ...)))))
-    wa = f.widget isa Widget ? f.widget.attrs : Dict{String,String}()
-    num(k, d) = (v = tryparse(Float64, get(wa, k, "")); v === nothing ? d : v)
-    lat, lon, zoom = num("default_lat", 0.0), num("default_lon", 0.0), num("default_zoom", 1.0)
-    """<div class="geo-widget">
-    <div id="$(id)_map" class="geo-map" style="height:300px;margin-bottom:6px;border:1px solid var(--border, #ccc)"
-         data-geom-type="$(t)" data-srid="$(srid)" data-default-lat="$(fmtnum(lat))" data-default-lon="$(fmtnum(lon))" data-default-zoom="$(fmtnum(zoom))"></div>
-    <textarea name="$name" id="$id" rows="3" cols="60" placeholder="WKT (POINT(lon lat)) or GeoJSON">$(escape_html(text))</textarea>
-    <link rel="stylesheet" href="$LEAFLET/leaflet.css">
-    <script src="$LEAFLET/leaflet.js"></script>
-    <script>(function(){
-      var ta = document.getElementById("$id"), el = document.getElementById("$(id)_map");
-      if (!window.L) { el.style.display = "none"; return; }
-      var map = L.map(el).setView([+el.dataset.defaultLat, +el.dataset.defaultLon], +el.dataset.defaultZoom), layer = null;
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19, attribution: "&copy; OpenStreetMap"}).addTo(map);
-      function show(gj) { if (layer) map.removeLayer(layer); if (!gj) return; layer = L.geoJSON(gj).addTo(map);
-        var b = layer.getBounds(); if (b.isValid()) map.fitBounds(b, {maxZoom: 14}); }
-      show($gjs);
-      if (el.dataset.geomType === "POINT" && el.dataset.srid === "4326") {
-        map.on("click", function(e) { var x = e.latlng.lng.toFixed(6), y = e.latlng.lat.toFixed(6);
-          ta.value = "SRID=4326;POINT(" + x + " " + y + ")"; show({type: "Point", coordinates: [+x, +y]}); });
-      }
-    })();</script>
-    </div>"""
 end
 
 # --- spatial reference systems: PostGIS's spatial_ref_sys and geometry_columns (Django's SpatialRefSys, GeometryColumns) ---
@@ -1428,13 +1396,14 @@ kind_lookup(::Val{:geometry}, c, f, col, lookup, value) = spatial_lookup(c, f, c
 kind_serial_value(::Val{:geometry}, f, v) = ewkt(v)
 function kind_form_value(::Val{:geometry}, fld, s)
     try
-        return parse_geometry_input(fld, s), nothing
+        return parse_geometry_input(fld, s; input_srid = widget_input_srid(fld.widget)), nothing
     catch e
         e isa GeometryFormError || rethrow()
         return nothing, [field_message(fld, e.code, gettext(GEOMETRY_FORM_MESSAGES[e.code]))]
     end
 end
 kind_widget(::Val{:geometry}, name, id, fld, val) = geometry_widget(name, id, fld, val)
+kind_widget_attrs(::Val{:geometry}, fld, w) = w isa GeometryMapWidget ? Dict{String,Any}("geom_type" => geo_base_type(geo_spec(fld)[1])) : nothing
 
 "A geometry as GeoRSS (feeds.jl's `georss_element`): a point (W3C Geo too), a line or a polygon's outer ring."
 function georss_geometry(geom::Geometry, w3c::Bool)
