@@ -460,6 +460,9 @@ end
 dxd_create(s, e) = create(DxdDTModel; name = "$s", start_datetime = s, end_datetime = e,
                           start_date = s === nothing ? nothing : Date(DateTime(s)), start_time = s === nothing ? nothing : Time(DateTime(s)))
 dxd_throws(f, msg) = (e = try f(); nothing catch e; e end; e isa ArgumentError && occursin(msg, e.msg))
+# Django's has_zoneinfo_database: MySQL converts to a named time zone only with its time zone tables loaded (the test
+# server hasn't them); fixed offsets work without
+dxd_zoneinfo() = !IS_MYSQL || Juango.execute("SELECT CONVERT_TZ('2026-01-01 00:00:00', '+00:00', 'Australia/Melbourne') AS x")[1][:x] !== nothing
 
 @testset "django db_functions: Trunc output_field (#492)" begin
   port_block() do
@@ -509,9 +512,11 @@ end
             hour_with_delta_neg = ExtractHour(:start_datetime; tzinfo = neg),
             minute_with_delta_neg = ExtractMinute(:start_datetime; tzinfo = neg)), "start_datetime")
         m = get(qs)
-        @test (m.day, m.day_melb, m.week, m.isoyear, m.weekday, m.weekday_melb) == (15, 16, 25, 2015, 2, 3)
-        @test (m.isoweekday, m.isoweekday_melb, m.quarter, m.hour, m.hour_melb) == (1, 2, 2, 23, 9)
+        @test (m.day, m.weekday, m.isoweekday, m.hour) == (15, 2, 1, 23)
         @test (m.hour_with_delta_pos, m.hour_with_delta_neg, m.minute_with_delta_neg) == (4, 18, 47)
+        if dxd_zoneinfo()
+        @test (m.day_melb, m.week, m.isoyear, m.weekday_melb) == (16, 25, 2015, 3)
+        @test (m.isoweekday_melb, m.quarter, m.hour_melb) == (2, 2, 9)
         mm = with_timezone(melb) do
             get(qs)
         end
@@ -520,6 +525,7 @@ end
         with_timezone(melb) do
             m = get(annotate(objects(DxdDTModel); day_melb = Extract(:start_datetime, :day), day_utc = Extract(:start_datetime, :day; tzinfo = "UTC")))
             @test (m.day_melb, m.day_utc) == (16, 15)
+        end
         end
         # test_extract_invalid_field_with_timezone, test_trunc_invalid_field_with_timezone
         @test dxd_throws(() -> get(annotate(objects(DxdDTModel); d = Extract(:start_date, :day; tzinfo = melb))), "tzinfo can only be used with DateTimeField.")
@@ -531,6 +537,7 @@ end
         s = Juango.TimeZones.ZonedDateTime(DateTime(2016, 1, 1, 1, 30, 50, 321), utc)
         dxd_create(s, Juango.TimeZones.ZonedDateTime(DateTime(2016, 6, 15, 14, 10, 50, 123), utc))
         pacific = Juango.tz_named("America/Los_Angeles")
+        if dxd_zoneinfo()
         m = get(annotate(objects(DxdDTModel); melb_year = TruncYear(:start_datetime; tzinfo = melb),
                          pacific_year = TruncYear(:start_datetime; tzinfo = pacific),
                          melb_date = TruncDate(:start_datetime; tzinfo = melb), pacific_date = TruncDate(:start_datetime; tzinfo = pacific),
@@ -543,6 +550,11 @@ end
         # Trunc with output_field and tzinfo: the date in Melbourne
         @test get(annotate(objects(DxdDTModel); d = Trunc(:start_datetime, :day; output_field = DateField(), tzinfo = melb))).d == Date(2016, 1, 1)
         @test get(annotate(objects(DxdDTModel); d = Trunc(:start_datetime, :day; output_field = DateField(), tzinfo = pacific))).d == Date(2015, 12, 31)
+        end
+        # (a fixed offset: everywhere)
+        @test get(annotate(objects(DxdDTModel); d = Trunc(:start_datetime, :day; output_field = DateField(), tzinfo = Juango.TimeZones.FixedTimeZone("UTC-02:00")))).d == Date(2015, 12, 31)
+        @test get(annotate(objects(DxdDTModel); d = TruncHour(:start_datetime; tzinfo = Juango.TimeZones.FixedTimeZone("UTC+05:30")))).d ==
+              Juango.TimeZones.ZonedDateTime(DateTime(2016, 1, 1, 1, 30), utc)       # (07:00 at +05:30)
         # datetimes(tzinfo): truncated in that zone
         @test datetimes(objects(DxdDTModel), :start_datetime, :year; tzinfo = pacific) == [Juango.TimeZones.ZonedDateTime(DateTime(2015, 1, 1), pacific)]
         @test datetimes(objects(DxdDTModel), :start_datetime, :year; tzinfo = "Australia/Melbourne") == [Juango.TimeZones.ZonedDateTime(DateTime(2016, 1, 1), melb)]
