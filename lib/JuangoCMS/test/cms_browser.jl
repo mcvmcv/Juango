@@ -130,6 +130,61 @@ end
     end
 end
 
+@testset "upload titles from file names in a browser (#481)" begin
+    # (Wagtail's w-sync on the upload forms' file inputs: the title filled from the file's name, and the
+    # wagtail:images-upload / wagtail:documents-upload events that may change it or stop it)
+    cms_block(; DEBUG = true) do
+        c = Client()
+        cms_login(c)
+        dir = mktempdir()
+        png = joinpath(dir, "my-kitten_photo.png")
+        write(png, JuangoCMS.Imaging.save_as_png(JuangoCMS.Imaging.Raster(4, 3, (200, 100, 50, 255))))
+        pdf = joinpath(dir, "annual.report.pdf")
+        write(pdf, "%PDF-1.4")
+        add_image, add_doc = reverse_url("cmsadmin:images_add"), reverse_url("cmsadmin:documents_add")
+        title = "document.querySelector('#id_title').value"
+        listen(js) = "(() => { document.addEventListener('wagtail:images-upload', function (event) { $js }); return true; })()"
+        r = run_browser_steps(c, [
+            Dict("name" => "loaded", "navigate" => add_image),
+            Dict("name" => "chosen", "files" => [png], "selector" => "#id_file"),
+            Dict("name" => "filled", "waitFor" => "$title === 'my-kitten_photo'"),
+            # a listener changes the title, and sees the file's name and the title's maximum length
+            Dict("name" => "loaded2", "navigate" => add_image),
+            Dict("name" => "listening", "eval" => listen("window.seen = [event.detail.filename, event.detail.maxTitleLength, event.target.tagName]; " *
+                                                         "event.detail.data.title = event.detail.data.title.replace(/[-_]/g, ' ').toUpperCase();")),
+            Dict("name" => "chosen2", "files" => [png], "selector" => "#id_file"),
+            Dict("name" => "changed", "waitFor" => "$title === 'MY KITTEN PHOTO'"),
+            Dict("name" => "seen", "eval" => "window.seen"),
+            # a title already typed stays
+            Dict("name" => "loaded3", "navigate" => add_image),
+            Dict("name" => "typed", "eval" => "(() => { document.querySelector('#id_title').value = 'Mine'; return true; })()"),
+            Dict("name" => "chosen3", "files" => [png], "selector" => "#id_file"),
+            Dict("name" => "waited", "waitFor" => "false", "ms" => 600),
+            Dict("name" => "kept", "eval" => title),
+            # a listener preventing the event: no title
+            Dict("name" => "loaded4", "navigate" => add_image),
+            Dict("name" => "preventing", "eval" => listen("window.prevented = true; event.preventDefault();")),
+            Dict("name" => "chosen4", "files" => [png], "selector" => "#id_file"),
+            Dict("name" => "prevented", "waitFor" => "window.prevented === true"),
+            Dict("name" => "waited2", "waitFor" => "false", "ms" => 400),
+            Dict("name" => "empty", "eval" => title),
+            # documents: the same, with wagtail:documents-upload (only the last extension goes)
+            Dict("name" => "loaded5", "navigate" => add_doc),
+            Dict("name" => "doc_listening", "eval" => "(() => { document.addEventListener('wagtail:documents-upload', function (e) { window.doc_seen = e.detail.filename; }); return true; })()"),
+            Dict("name" => "chosen5", "files" => [pdf], "selector" => "#id_file"),
+            Dict("name" => "doc_filled", "waitFor" => "$title === 'annual.report'"),
+            Dict("name" => "doc_seen", "eval" => "window.doc_seen"),
+        ])
+        @test get(r, "loaded", false) === true && get(r, "chosen", false) === true
+        @test get(r, "filled", false) === true
+        @test get(r, "changed", false) === true && get(r, "seen", nothing) == Any["my-kitten_photo.png", 255, "FORM"]
+        @test get(r, "kept", "") == "Mine"
+        @test get(r, "prevented", false) === true && get(r, "empty", nothing) == ""
+        @test get(r, "doc_filled", false) === true && get(r, "doc_seen", "") == "annual.report.pdf"
+        @test isempty(get(r, "errors", ["(no results)"]))
+    end
+end
+
 @testset "the admin's icon sprite in a browser (#480)" begin
     cms_block(; DEBUG = true) do
         c = Client()

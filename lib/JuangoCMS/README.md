@@ -1275,6 +1275,10 @@ at once (each upload gets its own small form to fill in afterwards), edited (tit
 file, a focal point), deleted, and given rendition URLs with the URL generator. Image choosers in StreamFields
 (`ImageChooserBlock`, `ImageBlock`) and the rich text editor open a chooser that searches, filters by tag, and uploads.
 Uploading an image that's already in the library (the same file hash) asks whether to keep the new one.
+Choosing a file fills an empty title from its name, without the extension (Wagtail's `w-sync`). The upload form then
+gets a `wagtail:images-upload` event (`event.detail.data.title`, `filename`, `maxTitleLength`): a listener may change
+`event.detail.data.title` or call `event.preventDefault()` to leave the title empty; documents have
+`wagtail:documents-upload`, the same way.
 
 Uploads are checked as Wagtail's are: the file must decode as an image, its extension must be in
 `WAGTAILIMAGES_EXTENSIONS` (default `gif jpg jpeg png`, the formats Juango reads), and match its format, and it must

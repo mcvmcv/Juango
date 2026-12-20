@@ -1,0 +1,115 @@
+<script>
+/* Wagtail's w-sync controller (SyncController): an input whose value is applied to other inputs (`data-w-sync-target-value`,
+   a CSS selector), as its `data-action`s say ("input->w-sync#apply", "cut->w-sync#clear", "focus->w-sync#check",
+   "w-sync#ping"). Each target is sent a cancelable `w-sync:<action>` event first (detail: element, value, name); one that
+   prevents it is left alone. Values: debounce (100 ms), delay, name, normalize (a file input's name without its path and
+   extension), quiet (no `change` event on the target after), disabled. Params: bubbles, apply (a value to apply instead).
+   And the image and document upload forms' title from the file's name: an apply named `wagtail:images-upload` or
+   `wagtail:documents-upload` becomes that event on the form (detail: data.title, filename, maxTitleLength), whose
+   listeners may change `event.detail.data.title` or prevent it, and fills an empty title only. Listeners are on the
+   document, so inputs added later (a chooser's upload form) work too. */
+(function () {
+  if (window.wagtailSync) return;
+  var UPLOAD_EVENTS = ["wagtail:images-upload", "wagtail:documents-upload"];
+  var states = new WeakMap();
+  function state(el) {
+    var s = states.get(el);
+    if (!s) {
+      s = {disabled: el.dataset.wSyncDisabledValue === "true", timer: null};
+      states.set(el, s);
+      process(el, "start", {}, true);           // (Stimulus's connect: targets may disable the sync)
+    }
+    return s;
+  }
+  function values(el) {
+    var d = el.dataset, n = function (v, dflt) { var x = parseFloat(v); return isNaN(x) ? dflt : x; };
+    return {debounce: n(d.wSyncDebounceValue, 100), delay: n(d.wSyncDelayValue, 0), name: d.wSyncNameValue || "",
+            normalize: d.wSyncNormalizeValue === "true", quiet: d.wSyncQuietValue === "true", target: d.wSyncTargetValue || ""};
+  }
+  function value(el) {
+    if (!values(el).normalize) return el.value;
+    var v = el.value || "";
+    // (a browser gives a file input's value as C:\fakepath\image.jpg: the name, without its extension)
+    return el.getAttribute("type") === "file" ? (v.split("\\").pop() || "").replace(/\.[^.]+$/, "") : v;
+  }
+  function params(el) {
+    var p = {};
+    Object.keys(el.dataset).forEach(function (k) {
+      var m = k.match(/^wSync(\w+)Param$/);
+      if (!m) return;
+      var v = el.dataset[k], key = m[1].charAt(0).toLowerCase() + m[1].slice(1);
+      try { p[key] = JSON.parse(v); } catch (e) { p[key] = v; }      // (typed, as Stimulus's action params)
+    });
+    return p;
+  }
+  function process(el, name, options, reset) {
+    var s = states.get(el);
+    if (!reset && s && s.disabled) return [];
+    var v = values(el);
+    var targets = v.target ? Array.prototype.slice.call(document.querySelectorAll(v.target)) : [];
+    var kept = targets.filter(function (t) {
+      var detail = {element: el, value: value(el)};
+      if (v.name) detail.name = v.name;
+      var e = new CustomEvent("w-sync:" + name, {bubbles: !!options.bubbles, cancelable: true, detail: detail});
+      t.dispatchEvent(e);
+      return !e.defaultPrevented;
+    });
+    if (reset) { s = s || states.get(el); if (s) s.disabled = targets.length > kept.length; }
+    return kept;
+  }
+  function changed(el, t) {
+    if (!values(el).quiet) t.dispatchEvent(new CustomEvent("change", {bubbles: true, cancelable: false}));
+  }
+  var actions = {
+    apply: function (el, p) {
+      var s = state(el), v = values(el);
+      clearTimeout(s.timer);
+      s.timer = setTimeout(function () {
+        process(el, "apply", {bubbles: !!p.bubbles}).forEach(function (t) {
+          var go = function () { t.value = p.apply || value(el); changed(el, t); };
+          v.delay ? setTimeout(go, v.delay) : go();
+        });
+      }, v.debounce);
+    },
+    clear: function (el, p) {
+      state(el);
+      process(el, "clear", {bubbles: !!p.bubbles}).forEach(function (t) {
+        setTimeout(function () { t.setAttribute("value", ""); changed(el, t); }, values(el).delay);
+      });
+    },
+    check: function (el, p) { state(el); process(el, "check", {bubbles: !!p.bubbles}, true); },
+    ping: function (el, p) { state(el); process(el, "ping", {bubbles: p.bubbles === undefined ? true : !!p.bubbles}); }
+  };
+  function defaultEvent(el) {
+    var tag = el.tagName;
+    return tag === "SELECT" ? "change" : tag === "FORM" ? "submit" : (tag === "INPUT" && el.type === "submit") || tag === "BUTTON" || tag === "A" ? "click" : "input";
+  }
+  function onEvent(e) {
+    var el = e.target;
+    if (!(el instanceof Element) || !el.dataset || !el.dataset.action) return;
+    var ctl = el.closest("[data-controller~='w-sync']");
+    if (!ctl) return;
+    el.dataset.action.split(/\s+/).forEach(function (token) {
+      var m = token.match(/^(?:([\w:.-]+)->)?w-sync#(\w+)(?::\w+)*$/);
+      if (!m || (m[1] || defaultEvent(el)) !== e.type || !actions[m[2]]) return;
+      actions[m[2]](ctl, params(el));
+    });
+  }
+  ["input", "change", "cut", "paste", "focus", "blur", "keyup", "click"].forEach(function (type) {
+    document.addEventListener(type, onEvent, true);
+  });
+  document.addEventListener("w-sync:apply", function (event) {
+    var d = event.detail || {}, el = d.element, target = event.target, name = d.name || "";
+    if (UPLOAD_EVENTS.indexOf(name) < 0 || !el || !target || !("value" in target)) return;
+    var form = el.closest("form");
+    event.preventDefault();                       // (the title is filled here, not by apply)
+    if (target.value) return;                     // (what the user typed stays)
+    var data = {title: d.value};
+    var adapted = new CustomEvent(name, {bubbles: true, cancelable: true, detail: {
+      data: data, filename: el.value.split("\\").pop(), maxTitleLength: parseInt(target.getAttribute("maxLength") || "0", 10) || null}});
+    if (form && !form.dispatchEvent(adapted)) return;
+    target.value = data.title;
+  });
+  window.wagtailSync = {process: process, actions: actions};
+})();
+</script>
