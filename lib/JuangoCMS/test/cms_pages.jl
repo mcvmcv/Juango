@@ -168,12 +168,9 @@ end
         @test occursin("<h2>Simple page</h2>", text(get(c, "/old-style-route/")))
         # test_before_serve_hook
         hook = (page, req, args, kw) -> get(req.headers, "user-agent", "") == "GoogleBot" ? HttpResponse("<h1>bad googlebot no cookie</h1>") : nothing
-        push!(JuangoCMS.BEFORE_SERVE_PAGE, hook)
-        try
+        with_hook("before_serve_page", hook) do
             @test occursin("bad googlebot no cookie", text(get(c, "/events/"; headers = Dict("User-Agent" => "GoogleBot"))))
             @test !occursin("bad googlebot", text(get(c, "/events/")))
-        finally
-            filter!(h -> h !== hook, JuangoCMS.BEFORE_SERVE_PAGE)
         end
         # test_serve_with_multiple_sites
         create(JuangoCMS.Site; hostname = "events.example.com", root_page = page_at("/home/events/"))

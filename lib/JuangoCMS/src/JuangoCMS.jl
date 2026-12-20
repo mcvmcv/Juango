@@ -47,7 +47,8 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     not_exact_type, not_live, in_menu, not_in_menu, in_site, first_common_ancestor, descendant_of_q, child_of_q,
     ancestor_of_q, parent_of_q, sibling_of_q, page_q, type_q, exact_type_q, live_q, in_menu_q, root_page_of,
     default_site, find_site, site_root_url, is_site_root, page_url, page_full_url, page_url_parts, page_site,
-    RouteResult, route, default_route, default_can_create_at, default_page_url_parts, relative_url, next_siblings, prev_siblings, route_for_request, find_page_for_request, get_context, default_context, serve, serve_view, cms_urls, page_revisions, revision_page,
+    RouteResult, route, default_route, default_can_create_at, default_page_url_parts, relative_url, next_siblings, prev_siblings, route_for_request, find_page_for_request, get_context, default_context, serve, serve_view, cms_urls, response_media_types, get_response_media_type, get_vary_headers, default_vary_headers, default_serve,
+    serve_chain, get_cache_key_components, page_cache_key, make_wagtail_template_fragment_key, view_restrictions_on_serve, page_revisions, revision_page,
     revision_object, is_latest_revision, previous_revision, next_revision, page_content, with_content_json,
     latest_revision_as_object, save_revision!, publish!, unpublish!, scheduled_revision, approved_schedule, annotate_approved_schedule!, prefetch_workflow_states!,
     status_string, publish_scheduled, purge_revisions, lock_page!, unlock_page!, page_published, page_unpublished, page_slug_changed,
@@ -169,7 +170,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
 # a cluster child's sort_order_field): other options are refused (Juango's #487)
 Juango.register_meta_options!(@__MODULE__, :template, :ajax_template, :context_object_name, :subpage_types, :parent_page_types,
     :is_creatable, :max_count, :max_count_per_parent, :page_description, :allowed_http_methods, :exclude_fields_in_copy,
-    :private_page_options, :password_required_template, :landing_page_template, :admin_form_fields, :select_related,
+    :private_page_options, :password_required_template, :response_media_types, :landing_page_template, :admin_form_fields, :select_related,
     :sort_order_field)
 
 include("imaging/Imaging.jl")
@@ -463,12 +464,72 @@ function Juango.render!(io::IO, n::IncludeBlockNode, ctx::Juango.Context)
     nothing
 end
 
+# {% wagtail_site as site %}: the request's site (nothing without a request), as Wagtail's
+wagtail_site_tag(ctx) = (req = request_of(ctx); req === nothing ? nothing : find_site(req))
+
+# --- {% load wagtail_cache %}: {% wagtailcache %} and {% wagtailpagecache %} (Wagtail's wagtail_cache) --------------
+
+"""
+`{% wagtailcache timeout name [vary_on...] [using="cache"] %}...{% endwagtailcache %}`: Juango's `{% cache %}`, skipped
+(the content rendered every time) in the editor's preview and without a request. `{% wagtailpagecache %}` varies on
+the context's `page` (its `page.cache_key`) and the request's site too.
+"""
+struct WagtailCacheNode <: Juango.Node
+    cache::Juango.CacheNode
+    page::Bool
+end
+Juango.child_nodelists(n::WagtailCacheNode) = (n.cache.nodes,)
+
+"The context variable `{% wagtailpagecache %}` puts the site in while it renders (Wagtail's CACHE_SITE_TEMPLATE_VAR)."
+const CACHE_SITE_TEMPLATE_VAR = "wagtail_page_cache_site"
+
+function parse_wagtail_cache(p, t, name::String, page::Bool)
+    bits = Juango.split_contents(t.contents)
+    length(bits) >= 3 || Juango.tsyntax(p, "'$name' tag requires at least 2 arguments.")
+    nodes = first(Juango.parse_nodes(p, ["end" * name]))
+    alias = nothing
+    if length(bits) > 3 && startswith(bits[end], "using=")
+        alias = Juango.parse_filter_expr(bits[end][7:end])
+        bits = bits[1:end-1]
+    end
+    vary = Any[Juango.parse_filter_expr(b) for b in bits[4:end]]
+    page && push!(vary, Juango.parse_filter_expr("page.cache_key"), Juango.parse_filter_expr(CACHE_SITE_TEMPLATE_VAR * ".pk"))
+    WagtailCacheNode(Juango.CacheNode(Juango.parse_filter_expr(bits[2]), strip(bits[3], ['"', '\'']), vary, nodes, alias), page)
+end
+
+function Juango.render!(io::IO, n::WagtailCacheNode, ctx::Juango.Context)
+    req = ctx.request isa Request ? ctx.request : request_of(ctx)
+    # (no request: it can't tell whether this is a preview, so the cache is bypassed to be safe)
+    (req === nothing || is_preview(req)) && return Juango.render_nodes(io, n.cache.nodes, ctx)
+    n.page || return Juango.render!(io, n.cache, ctx)
+    ctx["page"] === Juango.UNDEF && throw(KeyError("page"))
+    Juango.with_scope(() -> Juango.render!(io, n.cache, ctx), ctx, Dict{String,Any}(CACHE_SITE_TEMPLATE_VAR => find_site(req)))
+end
+
+"""
+    make_wagtail_template_fragment_key(name, page, site, vary_on = []) -> String
+
+The cache key of a `{% wagtailpagecache %}` fragment (Wagtail's): `make_template_fragment_key` varying on `vary_on`,
+the page's `page_cache_key` and the site's id, to delete it when its data changes.
+"""
+make_wagtail_template_fragment_key(name, @nospecialize(page), site, vary_on = []) =
+    Juango.make_template_fragment_key(name, Any[vary_on..., page_cache_key(page), site.id])
+
+"The template library `wagtail_cache`: `{% wagtailcache %}` and `{% wagtailpagecache %}`."
+function cms_cache_tag_library()
+    lib = Juango.TagLibrary("wagtail_cache")
+    Juango.tag!(lib, "wagtailcache", (p, t) -> parse_wagtail_cache(p, t, "wagtailcache", false))
+    Juango.tag!(lib, "wagtailpagecache", (p, t) -> parse_wagtail_cache(p, t, "wagtailpagecache", true))
+    lib
+end
+
 function cms_tag_library()
     lib = Juango.TagLibrary("cms_tags")
     Juango.simple_tag!(pageurl_tag, lib, "pageurl"; takes_context = true)
     Juango.simple_tag!(fullpageurl_tag, lib, "fullpageurl"; takes_context = true)
     Juango.simple_tag!(slugurl_tag, lib, "slugurl"; takes_context = true)
     Juango.simple_tag!(wagtailuserbar_tag, lib, "wagtailuserbar"; takes_context = true)     # (admin/userbar.jl)
+    Juango.simple_tag!(wagtail_site_tag, lib, "wagtail_site"; takes_context = true)
     Juango.tag!(lib, "include_block", parse_include_block)
     filter!(lib, "richtext", richtext_filter; is_safe = true)
     lib
@@ -482,6 +543,7 @@ function __init__()
     register_cluster_checks!()
     register_panel_checks!()
     register_translatable_checks!()
+    register_response_media_types_check!()                                # (pages.jl)
     Juango.register_field_kind!(:streamfield)
     register_link_handler!("page", page_link_handler)
     register_link_handler!("document", document_link_handler)
@@ -502,6 +564,8 @@ function __init__()
     init_api!()                                                           # (api/app.jl)
     init_bulk_actions!()                                                  # (admin/bulk_actions.jl)
     cms_tag_library()
+    cms_cache_tag_library()
+    any(g -> g === view_restrictions_on_serve, get_hooks("on_serve_page")) || register_hook!(view_restrictions_on_serve, "on_serve_page")   # (privacy.jl)
     table_block_tag_library()                                             # (table_block/blocks.jl)
     cms_userbar_tag_library()
     cms_admin_tag_library()                                               # (admin/icons.jl)

@@ -122,7 +122,14 @@ JuangoCMS.admin_display_title(p::SingleEventPage) = JuangoCMS.default_admin_disp
 @model struct EventIndex <: Page
     intro = TextField(blank = true, max_length = 50)
     Meta(app_label = "cmstests", table = "cmstests_eventindex", template = "tests/event_index.html",
-         ajax_template = "tests/includes/event_listing.html", allowed_http_methods = ["GET", "OPTIONS"])
+         ajax_template = "tests/includes/event_listing.html", allowed_http_methods = ["GET", "OPTIONS"],
+         # (HTML by default, or Markdown when the client asks for it, as Wagtail's docs/advanced_topics/varying_page_responses.md)
+         response_media_types = ["text/html", "text/markdown"])
+end
+function JuangoCMS.serve(p::EventIndex, req, args...; kw...)
+    get_response_media_type(p, req) == "text/markdown" &&
+        return TemplateResponse(req, "tests/event_index.md", get_context(p, req, args...; kw...); content_type = "text/markdown; charset=utf-8")
+    default_serve(p, req, args...; kw...)
 end
 events_of(p::EventIndex) = of_type(live(child_of(objects(Page), p)), EventPage)
 # (Wagtail's EventPage.search_fields)

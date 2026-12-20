@@ -248,15 +248,23 @@ function check_view_restrictions(@nospecialize(page), req)
     nothing
 end
 
-"The page served, unless its view restrictions stop the request; a restricted page's response isn't to be cached."
-function serve_with_view_restrictions(@nospecialize(page), req, args, kwargs)
-    restricted = exists(get_view_restrictions(page))
-    if restricted
-        r = check_view_restrictions(page, req)
-        r === nothing || return r
+"""
+    view_restrictions_on_serve(next) -> serve function
+
+The `on_serve_page` hook that checks a page's view restrictions (Wagtail's `check_view_restrictions`, registered by
+JuangoCMS): the page is served by `next` unless its restrictions stop the request, and a restricted page's response
+isn't to be cached.
+"""
+function view_restrictions_on_serve(next)
+    function serve_restricted(page, req, args, kwargs)
+        restricted = exists(get_view_restrictions(page))
+        if restricted
+            r = check_view_restrictions(page, req)
+            r === nothing || return r
+        end
+        resp = next(page, req, args, kwargs)
+        restricted ? Juango.add_never_cache_headers!(Juango.to_response(resp)) : resp
     end
-    resp = serve(page, req, args...; kwargs...)
-    restricted ? Juango.add_never_cache_headers!(Juango.to_response(resp)) : resp
 end
 
 "The URL to go to after a password, when it's safe (else LOGIN_REDIRECT_URL)."

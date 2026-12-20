@@ -1,8 +1,8 @@
 # Routable pages (src/routable_page/, the "cmsroutablepage" app), with Wagtail's wagtail/contrib/routable_page/tests.py
 # ported: its test classes are the testsets, their test methods comments, with Wagtail's test models
 # (wagtail/test/routablepage/models.py) in module RpTests. Left out, each noted where it would be:
-# test_routable_page_can_have_instance_bound_descriptors (Python descriptors on the class), and the
-# `routable_resolver_match` of Wagtail's Vary-header tests (JuangoCMS has no `response_media_types`).
+# test_routable_page_can_have_instance_bound_descriptors (Python descriptors on the class). Wagtail's
+# test_page_response_variants.py's TestRoutablePageVaryHeaders is here too.
 # julia --project=test lib/JuangoCMS/test/cms_routable.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
 
@@ -10,7 +10,17 @@ module RpTests
 using Juango, JuangoCMS
 "Wagtail's RoutablePageTest."
 @model struct RoutablePageTest <: Page
-    Meta(app_label = "cmstests", table = "cmstests_rproutablepagetest", template = "routablepagetests/routable_page_test.html")
+    # (HTML by default, or Markdown when the client asks for it, so that Vary can be tried on routable pages)
+    Meta(app_label = "cmstests", table = "cmstests_rproutablepagetest", template = "routablepagetests/routable_page_test.html",
+         response_media_types = ["text/html", "text/markdown"])
+end
+"For TestRoutablePageVaryHeaders' test_opt_out_for_a_route (Wagtail patches get_vary_headers for it): Accept left out of routes but the index."
+const RP_VARY_OPT_OUT = Ref(false)
+function JuangoCMS.get_vary_headers(p::RoutablePageTest, req)
+    headers = default_vary_headers(p, req)
+    m = routable_resolver_match(req)
+    RP_VARY_OPT_OUT[] && m !== nothing && m.url_name != "index_route" && filter!(!=("Accept"), headers)
+    headers
 end
 "Wagtail's RoutablePageWithOverriddenIndexRouteTest: a route at r\"^\$\" in place of index_route."
 @model struct RoutablePageWithOverriddenIndexRouteTest <: Page
@@ -298,3 +308,28 @@ end
         end
     end
 end
+
+# --- wagtail/tests/test_page_response_variants.py: TestRoutablePageVaryHeaders ---------------------------------------
+
+@testset "wagtail test_page_response_variants: TestRoutablePageVaryHeaders" begin
+    # (TestGetVaryHeaders' test_media_types_without_ajax_template)
+    @test get_vary_headers(RpTests.RoutablePageTest(), cms_request("/")) == ["Accept"]
+    cms_block(; ALLOWED_HOSTS = RP_HOSTS) do
+        page = rp_add_routable()
+        c = Client()
+        # test_index_route_and_subroutes_vary
+        for path in ("", "archive/year/2014/", "render-method-test/")
+            r = get(c, page.url * path)
+            @test r.status == 200 && has_vary_header(r, "Accept")
+        end
+        # test_opt_out_for_a_route (the pattern documented for routes that always serve one format)
+        RpTests.RP_VARY_OPT_OUT[] = true
+        try
+            @test has_vary_header(get(c, page.url), "Accept")
+            @test !has_vary_header(get(c, page.url * "archive/year/2014/"), "Accept")
+        finally
+            RpTests.RP_VARY_OPT_OUT[] = false
+        end
+    end
+end
+

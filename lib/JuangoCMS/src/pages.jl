@@ -928,9 +928,12 @@ allowed_http_methods(@nospecialize(T)) =
 
 Respond with the page (Wagtail's `serve`): its template (`page_template`) rendered with `get_context`. Override it
 for a page type that answers forms or other requests itself. A routable page's route (a `SubpageMatch`, the first
-argument) calls the route's handler (`serve_subpage`).
+argument) calls the route's handler (`serve_subpage`). A page type's own `serve` can fall back on `default_serve`
+(Wagtail's `super().serve(request)`), for example to answer one of its `response_media_types` itself.
 """
-function serve(@nospecialize(page), req, args...; kwargs...)
+serve(@nospecialize(page), req, args...; kwargs...) = default_serve(page, req, args...; kwargs...)
+"`serve`'s default, for a page type's own `serve` to fall back on."
+function default_serve(@nospecialize(page), req, args...; kwargs...)
     !isempty(args) && args[1] isa SubpageMatch && return serve_subpage(page, req, args[1])
     TemplateResponse(req, page_template(page, req), get_context(page, req, args...; kwargs...))
 end
@@ -964,11 +967,72 @@ as_route_result(r::Tuple) = RouteResult(r[1], collect(Any, get(r, 2, ())), Dict{
 as_route_result(r) = r isa Model ? RouteResult(r) : r
 
 """
+    response_media_types(page or T) -> Vector{String}
+
+The media types a page type can respond with (Wagtail's `response_media_types`): `Meta(response_media_types = [...])`,
+`["text/html"]` by default. The first is the default; `get_response_media_type` picks one for a request.
+"""
+response_media_types(@nospecialize(T::Type)) = String[string(m) for m in page_option(T, :response_media_types, ["text/html"])]
+response_media_types(@nospecialize(page::Model)) = response_media_types(typeof(page))
+
+"""
+    get_response_media_type(page, req) -> String
+
+The item of the page's `response_media_types` that best matches the request's `Accept` header (Wagtail's): the first
+one when the client has no preference between them (`*/*`, `text/*`, a browser's header, no header) or accepts none.
+"""
+function get_response_media_type(@nospecialize(page), req)
+    types = response_media_types(page)
+    length(types) == 1 && return types[1]
+    something(req isa Request ? Juango.get_preferred_type(req, types) : nothing, types[1])
+end
+
+"""
+    get_vary_headers(page, req) -> Vector{String}
+
+The request headers the page's responses depend on, added to their `Vary` header by `serve_view` (Wagtail's):
+`X-Requested-With` for a type with an `ajax_template`, `Accept` for one with more than one of `response_media_types`.
+Override it for a page type that varies on others: `[default_vary_headers(p, req); "Cookie"]`.
+"""
+get_vary_headers(@nospecialize(page), req) = default_vary_headers(page, req)
+"`get_vary_headers`'s default, for a page type's own method to start from (Wagtail's `super().get_vary_headers(request)`)."
+function default_vary_headers(@nospecialize(page), req)
+    headers = String[]
+    page_option(typeof(page), :ajax_template, nothing) === nothing || push!(headers, "X-Requested-With")
+    length(response_media_types(page)) > 1 && push!(headers, "Accept")
+    headers
+end
+
+"""
+`response_media_types_check_errors(T)`: Wagtail's check of a page type's `response_media_types` (wagtailcore.E008): a
+non-empty list of media types without wildcards.
+"""
+function response_media_types_check_errors(@nospecialize(T))
+    out = Juango.CheckMessage[]
+    mts = page_option(T, :response_media_types, ["text/html"])
+    ok = (mts isa AbstractVector || mts isa Tuple) && !isempty(mts) &&
+         all(m -> m isa AbstractString && occursin('/', m) && !occursin('*', m), mts)
+    ok || push!(out, Juango.CheckMessage(:error, "Invalid response_media_types setting for $(modelmeta(T).app).$(nameof(T))";
+                                         hint = "response_media_types must be a non-empty list of media types without wildcards, such as [\"text/html\", \"text/markdown\"].",
+                                         id = "wagtailcore.E008"))
+    out
+end
+register_response_media_types_check!() =
+    Juango.register_check!(() -> reduce(vcat, (response_media_types_check_errors(T) for T in page_models() if Juango.in_checked_apps(T)); init = Juango.CheckMessage[]);
+                           tags = [:models])
+
+"The serve chain's last link (Wagtail's `serve_chain`): the page's own `serve`."
+serve_chain(@nospecialize(page), req, args, kwargs) = serve(page, req, args...; kwargs...)
+
+"""
     serve_view(req, path)
 
-The view of `cms_urls()`: the page the path routes to on the request's site, the `before_serve_page` hooks, and
-the page's `serve` (Wagtail's `wagtail.views.serve`). A page type's `Meta(allowed_http_methods = [...])` answers
-other methods with 405, and OPTIONS with the list.
+The view of `cms_urls()` (Wagtail's `wagtail.views.serve`): the page the path routes to on the request's site; the
+`before_serve_page` hooks (`(page, req, args, kwargs) -> response or nothing`: the first response is sent as it is);
+then the page's `serve`, wrapped by the `on_serve_page` hooks (`next -> (page, req, args, kwargs) -> response`, the
+first registered outermost; view restrictions are checked by one), and the page's `get_vary_headers` added to the
+response's `Vary`. A page type's `Meta(allowed_http_methods = [...])` answers other methods with 405, and OPTIONS
+with the list.
 """
 serve_view(req::Request; path = "") = serve_view(req, path)
 function serve_view(req::Request, path)
@@ -979,15 +1043,18 @@ function serve_view(req::Request, path)
     methods_ = allowed_http_methods(typeof(page))
     req.method in methods_ || return HttpResponseNotAllowed(methods_)
     req.method == "OPTIONS" && return HttpResponse(""; headers = ["Allow" => join(methods_, ", ")])
-    for f in BEFORE_SERVE_PAGE
-        r = f(page, req, result.args, result.kwargs)
-        r === nothing || return r
+    chain = serve_chain
+    for f in reverse(get_hooks("on_serve_page"))
+        chain = f(chain)
     end
-    serve_with_view_restrictions(page, req, result.args, result.kwargs)      # (privacy.jl)
+    r = run_hook("before_serve_page", page, req, result.args, result.kwargs)
+    r === nothing || return r
+    resp = Juango.to_response(chain(page, req, result.args, result.kwargs))
+    # (here rather than in serve, so that an overridden serve or an on_serve_page hook's response varies too)
+    vary = get_vary_headers(page, req)
+    isempty(vary) || Juango.patch_vary_headers!(resp, vary)
+    resp
 end
-
-"Functions `(page, req, args, kwargs) -> response or nothing` run before a page is served (Wagtail's before_serve_page hook): the first response wins."
-const BEFORE_SERVE_PAGE = Function[]
 
 """
     cms_urls() -> patterns
@@ -1011,3 +1078,22 @@ Juango.tattr(::Type{Page}, page, ::Val{:page_type_display_name}) = page_type_dis
 Juango.tattr(::Type{Page}, page, ::Val{:approved_schedule}) = approved_schedule(page)
 Juango.tattr(::Type{Page}, page, ::Val{:revisions}) = page_revisions(page)
 Juango.tattr(::Type{Page}, page, ::Val{:is_site_root}) = is_site_root(page)
+Juango.tattr(::Type{Page}, page, ::Val{:cache_key}) = page_cache_key(page)
+
+"""
+    get_cache_key_components(page) -> Vector
+
+What a page's `page_cache_key` is made of (Wagtail's `get_cache_key_components`): its id, URL path and when it was last
+published. Any change to a page should change one of them; a page type's own method may add others.
+"""
+get_cache_key_components(@nospecialize(page)) =
+    Any[page.id, page.url_path, page.last_published_at === nothing ? nothing : Dates.format(page.last_published_at, dateformat"yyyy-mm-ddTHH:MM:SS.sss")]
+
+"""
+    page_cache_key(page) -> String
+
+A key that identifies the page in its present state (Wagtail's `Page.cache_key`, also `page.cache_key` in templates):
+the MD5 of its `get_cache_key_components`, so it changes when the page does. `{% wagtailpagecache %}` varies on it.
+"""
+page_cache_key(@nospecialize(page)) =
+    Juango.md5_hex(Vector{UInt8}(codeunits(join((c === nothing ? "None" : string(c) for c in get_cache_key_components(page)), ""))))

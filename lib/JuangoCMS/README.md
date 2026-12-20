@@ -42,7 +42,7 @@ end
 A page type is a multi-table child of `Page`. Its options go in `Meta`:
 
 - **Tree rules:** `subpage_types`, `parent_page_types`, `max_count`, `max_count_per_parent`, `is_creatable`.
-- **Rendering:** `template`, `ajax_template`, `context_object_name`, `allowed_http_methods`.
+- **Rendering:** `template`, `ajax_template`, `context_object_name`, `allowed_http_methods`, `response_media_types`.
 - **Copying and admin:** `exclude_fields_in_copy`, `page_description`.
 
 Behaviour is overridden with methods on the page type. These take the place of Wagtail's overridden methods:
@@ -55,6 +55,46 @@ JuangoCMS.route(p::BlogIndex, req, components) = ...      # a RouteResult; defau
 JuangoCMS.page_url_parts(p::BlogPost, req) = ...          # (site_id, root_url, page_path)
 JuangoCMS.can_create_at(::Type{BlogPost}, parent) = ...   # default_can_create_at(T, parent)
 ```
+
+### Serving pages
+
+`cms_urls()`'s view (Wagtail's `wagtail.views.serve`) routes the path to a page, runs the `before_serve_page` hooks
+(`(page, req, args, kwargs) -> response or nothing`: the first response is sent as it is), then the page's `serve`
+wrapped by the `on_serve_page` hooks, and adds the page's `get_vary_headers(page, req)` to the response's `Vary`:
+`X-Requested-With` for a type with an `ajax_template`, `Accept` for one with more than one of `response_media_types`.
+An `on_serve_page` hook takes the next function of the chain and returns one in its place (the first registered is the
+outermost; JuangoCMS's own checks the view restrictions):
+
+```julia
+register_hook!("on_serve_page") do next
+    (page, req, args, kwargs) -> setheader!(Juango.to_response(next(page, req, args, kwargs)), "Custom-Header", "value")
+end
+```
+
+A page can answer in several formats (Wagtail's
+[varying page responses](https://docs.wagtail.org/en/stable/advanced_topics/varying_page_responses.html)): list them
+in `Meta(response_media_types = ["text/html", "text/markdown"])` and pick one with `get_response_media_type(page, req)`,
+which reads the `Accept` header (the first type when the client has no preference or accepts none of them):
+
+```julia
+function JuangoCMS.serve(p::BlogPage, req, args...; kw...)
+    get_response_media_type(p, req) == "text/markdown" &&
+        return TemplateResponse(req, "blog/blog_page.md", get_context(p, req, args...; kw...); content_type = "text/markdown; charset=utf-8")
+    default_serve(p, req, args...; kw...)                  # Wagtail's super().serve(request)
+end
+JuangoCMS.get_vary_headers(p::MemberPage, req) = [default_vary_headers(p, req); "Cookie"]   # varies on other headers too
+```
+
+Every response of such a page varies on `Accept`, HTML included; responses of `before_serve_page` hooks, previews and
+404s don't. `manage.jl check` reports a `response_media_types` that isn't a non-empty list of media types without
+wildcards (wagtailcore.E008).
+
+`page.cache_key` (`page_cache_key(page)`) identifies a page in its present state: an MD5 of `get_cache_key_components(page)`
+(its id, URL path and last publication, as Wagtail's; a page type's own method may add others). Fragment caching
+(`{% load wagtail_cache %}`, Wagtail's) is Juango's `{% cache %}` that's left out in the editor's preview and without
+a request: `{% wagtailcache 500 sidebar %}...{% endwagtailcache %}`; `{% wagtailpagecache 500 sidebar %}` also varies
+on the context's `page` and the request's site (its key is `make_wagtail_template_fragment_key("sidebar", page, site)`).
+`{% wagtail_site as site %}` (in `cms_tags`) gives the request's site.
 
 ## Pages
 
@@ -491,7 +531,7 @@ public(objects(Page)); private(objects(BlogPage)); not_public(qs); filter(qs, pr
 `restriction_type` is `"password"` (a shared password: a visitor who gives it passes for the rest of the session, as
 `mark_as_passed!` records), `"login"` (any logged-in user) or `"groups"` (members of its groups, and superusers);
 `accept_request(r, req)` says whether a request passes. Serving a page checks its restrictions before the page's
-`serve` (Wagtail's `before_serve_page` hook): a password page (the page type's `Meta(password_required_template = ...)`,
+`serve` (Wagtail's `check_view_restrictions`, an `on_serve_page` hook: `view_restrictions_on_serve`): a password page (the page type's `Meta(password_required_template = ...)`,
 `WAGTAIL_PASSWORD_REQUIRED_TEMPLATE`, or `cms/password_required.html`, with `form` and `action_url` and the page's own
 context) posts to `/_util/authenticate_with_password/<restriction>/<page>/`, and the others redirect to
 `WAGTAIL_FRONTEND_LOGIN_URL` (by default the CMS's own login page, `/_util/login/`, whose template is
