@@ -185,7 +185,7 @@ end
 redirect_stdout(devnull) do
     Juango.sync_models!(SRCH_MODELS)
     append!(PORT_MODELS, SRCH_MODELS)
-    push!(PORT_MODELS, JuangoCMS.IndexEntry, JuangoCMS.IndexEntryTerm)
+    push!(PORT_MODELS, JuangoCMS.IndexEntry, JuangoCMS.IndexEntryTerm, JuangoCMS.IndexEntryChange)
     # (db.jl's new in-memory database: sync_models! makes the entries' table without SQLite's FTS5 table and triggers)
     # (only there: PostgreSQL's and MySQL's full-text indexes are on the table itself, which flush! keeps)
     push!(AFTER_DB_RESET, () -> Juango.backend() isa Juango.SQLiteBackend &&
@@ -213,13 +213,17 @@ On MySQL, a new FULLTEXT index for the search index's table, when it holds no en
 word by log10(the table's rows / the entries with the word), and the count of entries with it takes in entries
 deleted since the index was last optimized, which every earlier block's leave (MySQL blocks empty the tables, they
 don't roll back). With enough of them a word's weight goes negative, and squared, ranks the commoner word higher
-(#463). TRUNCATE remakes the table and its full-text index (a DDL statement: not in a transaction).
+(#463). TRUNCATE remakes the table and its full-text index (a DDL statement: not in a transaction), and the changes
+noted since it was last optimized go with them (#472).
 """
 function srch_reset_fulltext!()
     IS_MYSQL || return nothing
     Juango.in_atomic() && return nothing
     t = Juango.qname(JuangoCMS.INDEX_TABLE)
-    Int(Juango.execute("SELECT COUNT(*) AS n FROM $t")[1][:n]) == 0 && Juango.execute("TRUNCATE TABLE $t")
+    if Int(Juango.execute("SELECT COUNT(*) AS n FROM $t")[1][:n]) == 0
+        Juango.execute("TRUNCATE TABLE $t")
+        Juango.execute("DELETE FROM $(Juango.qname(JuangoCMS.INDEX_CHANGE_TABLE))")
+    end
     nothing
 end
 

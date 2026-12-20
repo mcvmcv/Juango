@@ -115,13 +115,78 @@ srch_block(; fixture = false, backends = Dict("default" => Dict("BACKEND" => SRC
         # (the rarer word ranks the book with it first)
         @test top() == "beta ten"
         @test count(search(b, "alpha beta", SrchTests.Book; operator = "or")) == 4
-        # (and update_index optimizes it at its end)
+        # (update_index optimizes it at its end when entries were deleted or changed since, #472: none were)
         out = IOBuffer()
         call_command("update_index", "--backend", "default"; stdout = out)
-        @test occursin("default: Optimized the full-text index", String(take!(out))) == IS_MYSQL
+        @test !occursin("Optimized the full-text index", String(take!(out)))
+        # (and its writes leave InnoDB's count of the rows, which the relevance divides by: upserts took one off a row;
+        # MySQL 8's information_schema caches it)
+        IS_MYSQL && Juango.is_mariadb(Juango.backend()) && @test Int(Juango.execute("SELECT TABLE_ROWS AS n FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?",
+                                             Any[JuangoCMS.INDEX_TABLE])[1][:n]) == 8
         @test top() == "beta ten"
         # (not in a transaction, which OPTIMIZE TABLE would commit)
         @test Juango.atomic(() -> JuangoCMS.optimize_index!(b)) == false
+    end
+end
+
+# (#472: OPTIMIZE TABLE blocks writes to the index table while it copies it, so update_index runs it only when the
+# entries deleted or changed since are FULLTEXT_OPTIMIZE_RATIO of them or more, as the writes note them)
+srch_block(; fixture = false, backends = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND))) do
+    @testset "update_index optimizes only after many deletes and changes (#472)" begin
+        b = get_search_backend("default")
+        changes() = JuangoCMS.fulltext_changes()[1]
+        optimized(args...) = (out = IOBuffer(); call_command(args...; stdout = out); occursin("Optimized the full-text index", String(take!(out))))
+        book(t, i) = SrchTests.Book(; title = t, publication_date = Date(2020, 1, 1), number_of_pages = i)
+        Juango.bulk_create([book("alpha filler$i", i) for i in 1:400]; batch_size = 200)
+        srch_rebuild("default")
+        # (indexed for the first time: nothing deleted, nothing to optimize)
+        @test changes() == 0
+        @test !optimized("update_index", "--backend", "default")
+        for o in collect(objects(SrchTests.Book))
+            delete!(o)
+        end
+        @test changes() == (IS_MYSQL ? 400 : 0)
+        for (i, t) in enumerate(["alpha one", "alpha two", "alpha six", "beta ten", ("gamma$i" for i in 1:6)...])
+            save!(book(t, i))
+        end
+        top() = string(first(search(b, "alpha beta", SrchTests.Book; operator = "or")).title)
+        IS_MYSQL && @test top() != "beta ten"
+        # (many: optimized, the notes gone with what they noted)
+        @test optimized("update_index", "--backend", "default") == IS_MYSQL
+        @test top() == "beta ten"
+        @test changes() == 0
+        # (an update_index that changes no text, and saves that change none, note nothing)
+        @test !optimized("update_index", "--backend", "default")
+        foreach(save!, collect(objects(SrchTests.Book)))
+        @test changes() == 0
+        # (a delete and a changed title: 2 of 9 entries, past 0.1)
+        delete!(first(filter(objects(SrchTests.Book); title = "gamma6")))
+        g = first(filter(objects(SrchTests.Book); title = "gamma5"))
+        g.title = "gamma five"
+        save!(g)
+        @test changes() == (IS_MYSQL ? 2 : 0)
+        # (a ratio they don't reach: not optimized; the command's --if-needed as update_index, without it always)
+        override_settings(; WAGTAILSEARCH_BACKENDS = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND, "FULLTEXT_OPTIMIZE_RATIO" => 0.5))) do
+            @test !optimized("update_index", "--backend", "default")
+            @test !optimized("optimize_search_index", "--if-needed")
+            @test changes() == (IS_MYSQL ? 2 : 0)
+        end
+        @test optimized("optimize_search_index", "--if-needed") == IS_MYSQL
+        @test changes() == 0
+        @test !optimized("optimize_search_index", "--if-needed")
+        @test optimized("optimize_search_index") == IS_MYSQL
+        # (update_index's own deletes, of entries whose objects are gone, are noted)
+        Juango.execute("DELETE FROM searchtests_book WHERE title = ?", Any["gamma1"])
+        override_settings(; WAGTAILSEARCH_BACKENDS = Dict("default" => Dict("BACKEND" => SRCH_VENDOR_BACKEND, "FULLTEXT_OPTIMIZE_RATIO" => 0.5))) do
+            @test !optimized("update_index", "--backend", "default")
+        end
+        @test changes() == (IS_MYSQL ? 1 : 0)
+        # (and the migration takes the changes made before it to be every entry: the next update_index optimizes)
+        Juango.execute("DELETE FROM cmssearch_indexentrychange")
+        JuangoCMS.seed_fulltext_changes!()
+        @test changes() == (IS_MYSQL ? 8 : 0)
+        @test optimized("update_index", "--backend", "default") == IS_MYSQL
+        @test changes() == 0
     end
 end
 

@@ -67,6 +67,19 @@ and a marker row per kind (`entry` 0, the kind's name as its `term`, `word_lengt
 end
 const INDEX_TERM_TABLE = "cmssearch_indexentryterm"
 
+"""
+Index entries deleted, or whose text changed, since MySQL's FULLTEXT indexes were last rebuilt (#472; no Wagtail
+counterpart): InnoDB's relevance still counts them, so `update_index` rebuilds the indexes (`OPTIMIZE TABLE`, which
+blocks writes to the table meanwhile) only when they're many (database.jl's `fulltext_changes`). A row per write that
+changed some (`entries` of them), taken out by the optimizing; none on other databases.
+"""
+@model struct IndexEntryChange
+    entries = IntegerField(default = 1)
+    Meta(table = "cmssearch_indexentrychange", app_label = "cmssearch", verbose_name = "index entry change",
+         verbose_name_plural = "index entry changes")
+end
+const INDEX_CHANGE_TABLE = "cmssearch_indexentrychange"
+
 "The vendor's part of the index (the migration's): SQLite's FTS5 table and its triggers, MySQL's FULLTEXT indexes, PostgreSQL's GIN indexes."
 function create_vendor_index!()
     b = Juango.backend()

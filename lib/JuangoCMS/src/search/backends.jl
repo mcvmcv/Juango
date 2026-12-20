@@ -178,7 +178,7 @@ index_reset!(@nospecialize(b::SearchBackend)) = nothing
 index_add_items!(@nospecialize(b::SearchBackend), @nospecialize(T), objs) = nothing
 index_delete_item!(@nospecialize(b::SearchBackend), @nospecialize(obj)) = nothing
 "Optimize the backend's index after many changes (database.jl's, on MySQL): whether it did."
-optimize_index!(@nospecialize(b::SearchBackend)) = false
+optimize_index!(@nospecialize(b::SearchBackend); only_if_needed::Bool = false) = false
 
 """
 The rebuilder `update_index` uses for an index (`start_rebuild!` gives the index to fill, `finish_rebuild!` ends it),

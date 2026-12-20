@@ -84,9 +84,10 @@ function update_index(; backend_name = nothing, schema_only::Bool = false, chunk
         end
         isempty(groups) || push!(rebuilt, (name, b))
     end
-    # (MySQL: the full-text indexes rebuilt without the rows deleted and updated, once for the table the backends share)
+    # (MySQL: the full-text indexes rebuilt without the rows deleted and updated, once for the table the backends share,
+    # when they're many, #472: a rebuild that changed no text leaves none)
     for (name, b) in rebuilt
-        if optimize_index!(b)
+        if optimize_index!(b; only_if_needed = true)
             say("$name: Optimized the full-text index")
             break
         end
@@ -95,15 +96,17 @@ function update_index(; backend_name = nothing, schema_only::Bool = false, chunk
 end
 
 """
-    optimize_search_index(; backend_name = nothing, io = stdout, verbosity = 1)
+    optimize_search_index(; backend_name = nothing, only_if_needed = false, io = stdout, verbosity = 1)
 
 Optimize the search backends' indexes (or the one named) after many deletes and updates: on MySQL, InnoDB's FULLTEXT
-indexes rebuilt (`optimize_index!`), which restores their ranking; nothing to do on other databases.
+indexes rebuilt (`optimize_index!`), which restores their ranking; nothing to do on other databases. With
+`only_if_needed` (`--if-needed`), only when the entries deleted or changed since the last time are
+`FULLTEXT_OPTIMIZE_RATIO` of them or more, as `update_index` does.
 """
-function optimize_search_index(; backend_name = nothing, io::IO = stdout, verbosity::Int = 1)
+function optimize_search_index(; backend_name = nothing, only_if_needed::Bool = false, io::IO = stdout, verbosity::Int = 1)
     names = backend_name === nothing ? [n for (n, _) in get_search_backends_with_name()] : [String(backend_name)]
     for name in names
-        if optimize_index!(get_search_backend(name))
+        if optimize_index!(get_search_backend(name); only_if_needed)
             verbosity > 0 && println(io, "$name: Optimized the full-text index")
             return true
         end
@@ -130,8 +133,10 @@ function cms_search_ready()
     Juango.connect!(Juango.post_delete, search_post_delete; dispatch_uid = "cmssearch_post_delete")
     register_update_index_command!()
     Juango.register_command!("optimize_search_index"; help = "Optimize the search index after many deletes (MySQL's FULLTEXT indexes, for their ranking)",
-                             arguments = [Juango.arg("--backend"; dest = :backend_name, help = "Specify a backend to optimize")]) do opts
-        optimize_search_index(; backend_name = opts.backend_name, io = Juango.cmd_stdout(), verbosity = opts.verbosity)
+                             arguments = [Juango.arg("--backend"; dest = :backend_name, help = "Specify a backend to optimize"),
+                                          Juango.arg("--if-needed"; action = :store_true, dest = :if_needed,
+                                                     help = "Only when many entries were deleted or changed since the last time")]) do opts
+        optimize_search_index(; backend_name = opts.backend_name, only_if_needed = opts.if_needed, io = Juango.cmd_stdout(), verbosity = opts.verbosity)
     end
     # (PostgreSQL's extensions for Fuzzy searches: database.jl)
     Juango.register_command!(opts -> enable_trigram!(; io = Juango.cmd_stdout()), "enable_trigram";

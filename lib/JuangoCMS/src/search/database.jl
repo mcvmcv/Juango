@@ -238,18 +238,67 @@ function index_add_items!(b::IndexedSearchBackend, @nospecialize(T), objs)
     if !isempty(kinds)
         # (the entries and their fuzzy terms together: the trigrams or words of the title and body as stored)
         Juango.atomic() do
-            foreach(((sql, ps),) -> Juango.execute(sql, ps), upserts)
+            run_entry_upserts!(b, upserts)
             for part in Iterators.partition(ids, 1000)
                 write_entry_terms!(Juango.execute("SELECT id, content_type_id, title, body FROM $t WHERE content_type_id = ? AND object_id IN (" *
                                                   join(fill("?", length(part)), ", ") * ")", Any[ct, part...]), kinds)
             end
         end
     else
-        foreach(((sql, ps),) -> Juango.execute(sql, ps), upserts)
+        run_entry_upserts!(b, upserts)
         # (no backend keeps the side table's terms: they no longer follow the entries)
         table && set_fuzzy_terms_complete!(String[])
     end
     refresh_title_norms!(b; ct = ct, ids = ids)
+    nothing
+end
+
+"""
+Run the index entries' upserts (`(sql, params)`). On MySQL (`params` the content type, the object id, the title, body
+and autocomplete text) not as upserts: an INSERT ... ON DUPLICATE KEY UPDATE that finds the row takes one off InnoDB's
+estimate of the table's rows, which its full-text relevance divides by (MariaDB 11.8: an `update_index` of every entry
+left it at 0, the relevances 0 or infinite, until OPTIMIZE TABLE or ANALYZE TABLE counted them again, #472). The
+entries there are read, 500 at a time: the new ones inserted, those whose text differs updated (noted,
+`note_fulltext_changes!`), the others left alone; if another process inserted one meanwhile, the part's as upserts.
+"""
+function run_entry_upserts!(b::IndexedSearchBackend, upserts)
+    if !(b isa MySQLSearchBackend && Juango.backend() isa Juango.MySQLBackend)
+        foreach(((sql, ps),) -> Juango.execute(sql, ps), upserts)
+        return nothing
+    end
+    t = Juango.qname(INDEX_TABLE)
+    changed = 0
+    for part in Iterators.partition(upserts, 500)
+        ct = part[1][2][1]
+        have = Dict{String,Vector{Any}}()
+        for r in Juango.execute("SELECT object_id, title, body, autocomplete FROM $t WHERE content_type_id = ? AND object_id IN (" *
+                                join(fill("?", length(part)), ", ") * ")", Any[ct, (ps[2] for (_, ps) in part)...])
+            have[String(r[:object_id])] = Any[r[:title], r[:body], r[:autocomplete]]
+        end
+        new = Any[]
+        for (_, ps) in part
+            old = get(have, ps[2], nothing)
+            if old === nothing
+                push!(new, ps)
+            elseif !all(i -> old[i] isa AbstractString && String(old[i]) == ps[2 + i], 1:3)
+                Juango.execute("UPDATE $t SET title = ?, body = ?, autocomplete = ? WHERE content_type_id = ? AND object_id = ?",
+                               Any[ps[3], ps[4], ps[5], ps[1], ps[2]])
+                changed += 1
+            end
+        end
+        isempty(new) && continue
+        try
+            Juango.execute("INSERT INTO $t (content_type_id, object_id, title_norm, title, body, autocomplete, title_text, body_text, field_texts) VALUES " *
+                           join(fill("(?, ?, 1.0, ?, ?, ?, '', '', '')", length(new)), ", "), Any[x for ps in new for x in ps])
+        catch e
+            e isa Juango.IntegrityError || rethrow()
+            # (the statement undone: one by one, as upserts, which report 2 for a row they changed)
+            for (sql, ps) in part
+                ps in new && Juango.execute_changes(sql, ps) == 2 && (changed += 1)
+            end
+        end
+    end
+    note_fulltext_changes!(b, changed)
     nothing
 end
 
@@ -279,36 +328,91 @@ function index_delete_item!(b::IndexedSearchBackend, @nospecialize(obj))
     fuzzy_terms_ready(b) &&
         Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry IN (SELECT id FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id = ? AND object_id = ?)",
                        Any[ct, Juango.pk_string(obj)])
-    Juango.execute("DELETE FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id = ? AND object_id = ?", Any[ct, Juango.pk_string(obj)])
+    note_fulltext_changes!(b, Juango.execute_changes("DELETE FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id = ? AND object_id = ?",
+                                                     Any[ct, Juango.pk_string(obj)]))
     nothing
 end
 function index_reset!(b::IndexedSearchBackend)
     # (no entries, no terms: the side table stays complete for the kinds it was)
     fuzzy_terms_ready(b) && Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry <> 0")
-    Juango.execute("DELETE FROM $(Juango.qname(INDEX_TABLE))")
+    note_fulltext_changes!(b, Juango.execute_changes("DELETE FROM $(Juango.qname(INDEX_TABLE))"))
+    nothing
+end
+
+# --- MySQL: the FULLTEXT indexes rebuilt when the entries deleted or changed since are many (#467, #472) -------------
+#
+# (InnoDB's relevance counts in the documents deleted since the full-text index was last rebuilt, and an update of an
+# indexed column deletes one and adds another. OPTIMIZE TABLE rebuilds the index, but as a copy of the table, which
+# blocks writes to it meanwhile (ALTER TABLE ... LOCK=NONE isn't supported with FULLTEXT indexes, and the server's
+# innodb_optimize_fulltext_only is global). The writes here note how many entries they deleted or changed
+# (IndexEntryChange), so that update_index optimizes only when they're FULLTEXT_OPTIMIZE_RATIO of the entries or more:
+# with deleted documents D <= r N, a word's weight log10(N / (n + d)) can go below zero only for words nearly every
+# entry has (n > (1 - r) N), and then by log10(1 + r) at most: 0.0017 squared for r = 0.1, as little as such a word
+# weighs anyway. Entries deleted some other way (raw SQL, a content type's cascade) aren't noted.)
+
+const DEFAULT_FULLTEXT_OPTIMIZE_RATIO = 0.1
+"`FULLTEXT_OPTIMIZE_RATIO` (MySQL): the entries deleted or changed, over the entries, past which `update_index` optimizes (0.1)."
+fulltext_optimize_ratio(b::IndexedSearchBackend) = Float64(get(b.params, "FULLTEXT_OPTIMIZE_RATIO", DEFAULT_FULLTEXT_OPTIMIZE_RATIO))
+
+"Whether the entries' FULLTEXT changes are noted: MySQL's backend, on MySQL, the table there (cmssearch migration 0006)."
+fulltext_changes_noted(b::IndexedSearchBackend) =
+    b isa MySQLSearchBackend && Juango.backend() isa Juango.MySQLBackend && Juango.table_exists(Juango.backend(), INDEX_CHANGE_TABLE)
+
+"Note `n` index entries deleted or changed (MySQL; nothing elsewhere, or for none)."
+function note_fulltext_changes!(b::IndexedSearchBackend, n::Integer)
+    n > 0 && fulltext_changes_noted(b) || return nothing
+    Juango.execute("INSERT INTO $(Juango.qname(INDEX_CHANGE_TABLE)) (entries) VALUES (?)", Any[Int(n)])
     nothing
 end
 
 """
-    optimize_index!(b) -> Bool
+    fulltext_changes() -> (entries, last)
+
+The index entries deleted or changed since the FULLTEXT indexes were last rebuilt, as noted, and the last note's id.
+"""
+function fulltext_changes()
+    r = Juango.execute("SELECT COALESCE(SUM(entries), 0) AS n, COALESCE(MAX(id), 0) AS m FROM $(Juango.qname(INDEX_CHANGE_TABLE))")[1]
+    (Int(r[:n]), Int(r[:m]))
+end
+
+"The changes made before cmssearch migration 0006 (MySQL): taken to be every entry, so that the next update_index optimizes."
+function seed_fulltext_changes!()
+    Juango.backend() isa Juango.MySQLBackend || return nothing
+    n = Int(Juango.execute("SELECT COUNT(*) AS n FROM $(Juango.qname(INDEX_TABLE))")[1][:n])
+    n > 0 && Juango.execute("INSERT INTO $(Juango.qname(INDEX_CHANGE_TABLE)) (entries) VALUES (?)", Any[n])
+    nothing
+end
+
+"""
+    optimize_index!(b; only_if_needed = false) -> Bool
 
 On MySQL, rebuild the index table and its FULLTEXT indexes (`OPTIMIZE TABLE`), which InnoDB does as a copy of the table:
 whether it ran (not on other databases, nor in a transaction, which the statement would commit). InnoDB's relevance
 weighs a word by log10(the rows / the rows with the word), and counts in the rows deleted or updated (an update of an
 indexed column is a delete and an insert) since the index was last rebuilt or optimized. On an index with many such
-changes the weights of common words go negative, and squared, rank them above rare ones (#467). `update_index` runs
-it at its end, and `julia manage.jl optimize_search_index` on its own. (Not `innodb_optimize_fulltext_only`: a global
-server setting, and it purges only `innodb_ft_num_word_optimize` words a run.) The copy blocks writes to the table
-while it runs, about a second for 20,000 entries.
+changes the weights of common words go negative, and squared, rank them above rare ones (#467). With
+`only_if_needed`, only when the entries deleted or changed since (`fulltext_changes`) are `FULLTEXT_OPTIMIZE_RATIO` of
+the entries or more (#472): `update_index` runs it so at its end, and `julia manage.jl optimize_search_index` always
+(`--if-needed` as update_index). (Not `innodb_optimize_fulltext_only`: a global server setting, and it purges only
+`innodb_ft_num_word_optimize` words a run.) The copy blocks writes to the table while it runs, about a second for 20,000
+entries.
 """
-function optimize_index!(b::IndexedSearchBackend)
+function optimize_index!(b::IndexedSearchBackend; only_if_needed::Bool = false)
     b isa MySQLSearchBackend && Juango.backend() isa Juango.MySQLBackend || return false
     Juango.in_atomic() && return false
     needs_index_table() || return false
+    noted = fulltext_changes_noted(b)
+    n, last = noted ? fulltext_changes() : (0, 0)
+    if only_if_needed && noted
+        entries = Int(Juango.execute("SELECT COUNT(*) AS n FROM $(Juango.qname(INDEX_TABLE))")[1][:n])
+        (n == 0 || n < fulltext_optimize_ratio(b) * entries) && return false
+    end
     for row in Juango.execute("OPTIMIZE TABLE " * Juango.qname(INDEX_TABLE))
         # (its errors are rows: "Table does not support optimize, doing recreate + analyze instead" is a note)
         lowercase(string(get(row, :Msg_type, ""))) == "error" && error("OPTIMIZE TABLE $INDEX_TABLE: " * string(get(row, :Msg_text, "")))
     end
+    # (the changes noted before it, rebuilt away: writes waited for the copy, so later ones are noted after `last`)
+    noted && Juango.execute("DELETE FROM $(Juango.qname(INDEX_CHANGE_TABLE)) WHERE id <= ?", Any[last])
     true
 end
 
@@ -333,11 +437,13 @@ function delete_stale_entries!(b::IndexedSearchBackend)
         Juango.table_parent(T) === nothing || continue
         cts = descendant_content_type_ids(T)
         existing = Set(Juango.pk_string(o) for o in objects(T))
+        gone = 0
         for row in Juango.execute("SELECT id, object_id FROM $t WHERE content_type_id IN (" * join(cts, ", ") * ")")
             String(row[:object_id]) in existing && continue
             terms && Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry = ?", Any[row[:id]])
-            Juango.execute("DELETE FROM $t WHERE id = ?", Any[row[:id]])
+            gone += Juango.execute_changes("DELETE FROM $t WHERE id = ?", Any[row[:id]])
         end
+        note_fulltext_changes!(b, gone)
     end
     # (and the terms of entries gone some other way: a content type's deleted with its entries)
     terms && Juango.execute("DELETE FROM $(Juango.qname(INDEX_TERM_TABLE)) WHERE entry <> 0 AND entry NOT IN (SELECT id FROM $t)")
@@ -1004,6 +1110,18 @@ end
 # back), and only a rebuild puts them in, if no such write came while it ran (begin_entry_terms_rebuild!). A search reads
 # the table only when its kind's marker is there.
 
+# Why not fewer rows (#472): the table is an inverted index, a row per distinct (entry, trigram) or (entry, word), the
+# title's and the body's, as they are and unaccented, already one row with flags. Fewer rows means packing them:
+#   - an entry's terms left out when they're common ("the", "ing"), counted as present in every entry: the results stay
+#     (the count only grows), but k shrinks by every common trigram of the query, and short queries (k of 1 to 3) would
+#     barely narrow at all ("histroy": 8 trigrams, k = 3, and "  h", "his", "ist", "sto", "tor" are common); and which
+#     are common depends on the language;
+#   - a row per (term, block of entries) holding a bitmap of them: a save then rewrites a hundred rows it shares with
+#     its neighbours (new pages have neighbouring ids), so saves of neighbouring entries wait for each other's
+#     transactions, or deadlock, and a delete is a read-modify-write; counting k of n per entry moves into Julia;
+#   - a row per term holding its entries: a save of any entry with "the" rewrites the list of every entry with it.
+# What would cut the cost without fewer rows: the rows clustered by (entry, term, word_length), as their primary key,
+# instead of an id and a secondary index on the entry (an index fewer to fill), which needs a composite primary key.
 const FUZZY_TERM_TITLE = 1                  # (a trigram of the title)
 const FUZZY_TERM_TITLE_UNACCENT = 2         # (of the title unaccented)
 const FUZZY_TERM_BODY = 4
@@ -1353,9 +1471,11 @@ function fuzzy_candidate_rows(b::IndexedSearchBackend, q::Fuzzy, cts)
         sub = "SELECT entry FROM $tt WHERE $terms GROUP BY entry HAVING SUM(CASE WHEN (flags & $tf) <> 0 THEN 1 ELSE 0 END) >= $k" *
               " OR SUM(CASE WHEN (flags & $bf) <> 0 THEN 1 ELSE 0 END) >= $k"
     end
-    # (the candidates found first, then their entries by key: `id IN (...)` read every entry of the types on MySQL, #472)
-    Juango.execute("SELECT ie.object_id, ie.title, ie.body, ie.title_norm FROM ($sub) c JOIN $(Juango.qname(INDEX_TABLE)) ie ON ie.id = c.entry " *
-                   "WHERE ie.content_type_id IN ($cts)", ps)
+    # (the candidates found first, then their entries by key, the join's order forced (STRAIGHT_JOIN, SQLite's CROSS
+    # JOIN): with `id IN (...)`, or left to choose, MariaDB read every entry of the types and looked each up, #472)
+    order = Juango.backend() isa Juango.MySQLBackend ? "STRAIGHT_JOIN" : "CROSS JOIN"
+    Juango.execute("SELECT ie.object_id, ie.title, ie.body, ie.title_norm FROM ($sub) c $order $(Juango.qname(INDEX_TABLE)) ie " *
+                   "WHERE ie.id = c.entry AND ie.content_type_id IN ($cts)", ps)
 end
 
 # (whether fuzzy_candidate_rows weighs counting the query's trigrams per entry against scoring every entry: the tests turn
@@ -1364,12 +1484,14 @@ const FUZZY_PREFILTER_PROBE = Ref(true)
 
 """
 Whether narrowing a trigram Fuzzy search by the side table pays (#472): it reads the side table's rows of the query's
-trigrams (`terms`, its parameters `ps`), `S` of them, and counts them per entry, then fetches the candidates; scoring every
-entry (`N` of the searched types) fetches them all. At least `C = (S - (k - 1) N) / (na - k + 1)` entries have `k` of the
-`na` trigrams (each entry has each trigram once, at most), so the candidates are many when `S` is: it doesn't pay when
-`S / 4 + C >= N` (reading a row of the side table costs about a quarter of fetching an entry's text, or less). On SQLite
-`S` is counted (a fifth of the cost of counting per entry); on MySQL, where that costs more, the optimizer's estimate of
-the rows (EXPLAIN: InnoDB looks the ranges up in the index). Either way only which entries are scored differs, not the
+trigrams (`terms`, its parameters `ps`), `S` of them, and counts them per entry, then fetches and scores the candidates;
+without it every entry (`N` of the searched types) is fetched and scored. At least `C = (S - (k - 1) N) / (na - k + 1)`
+entries have `k` of the `na` trigrams (each entry has each trigram once, at most), so the candidates are many when `S`
+is: it doesn't pay when `S / 25 + C >= N` (counting a row of the side table per entry costs a 25th of fetching and
+scoring an entry, or less: 0.13 against 5 µs on SQLite, 0.3 against 6 on MariaDB). On SQLite `S` is counted (a fifth of
+the cost of counting per entry); on MySQL, where that costs more, estimated by the optimizer (EXPLAIN: InnoDB looks the
+ranges up in the index: exactly for a few pages, and for more MariaDB's estimate is twice the rows, so an estimate over
+10,000 is halved; one too low only narrows as before). Either way only which entries are scored differs, not the
 results.
 """
 function fuzzy_prefilter_pays(tt, terms, ps, cts, na::Int, k::Int)
@@ -1379,12 +1501,13 @@ function fuzzy_prefilter_pays(tt, terms, ps, cts, na::Int, k::Int)
         rows(v) = v isa Real ? Float64(v) : v isa AbstractString ? something(tryparse(Float64, v), 0.0) : 0.0
         est(sql, p) = sum((rows(r[:rows]) for r in Juango.execute("EXPLAIN " * sql, p)); init = 0.0)
         s = est("SELECT COUNT(*) FROM $tt WHERE $terms", ps)
+        s > 10_000 && (s /= 2)
         n = est("SELECT COUNT(*) FROM $t WHERE content_type_id IN ($cts)", Any[])
     else
         r = Juango.execute("SELECT (SELECT COUNT(*) FROM $tt WHERE $terms) AS s, (SELECT COUNT(*) FROM $t WHERE content_type_id IN ($cts)) AS n", ps)[1]
         s, n = Float64(r[:s]), Float64(r[:n])
     end
-    s / 4 + (s - (k - 1) * n) / (na - k + 1) < n
+    s / 25 + (s - (k - 1) * n) / (na - k + 1) < n
 end
 
 # --- fuzzy search on PostgreSQL (django-modelsearch's _build_fuzzy_queryset) -----------------------------------------

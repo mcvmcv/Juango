@@ -1047,10 +1047,17 @@ Backends come from `WAGTAILSEARCH_BACKENDS` (`get_search_backend(name)`), by def
   boosts. PostgreSQL: weighted tsvectors (`SEARCH_CONFIG` names the text search configuration), ranked by ts_rank with
   the fields' boosts. MySQL: FULLTEXT indexes in boolean mode (stopwords and words under 3 letters aren't indexed,
   and only committed rows are). InnoDB's relevance counts in the entries deleted or updated since its index was last
-  rebuilt, so on an index with many of them common words can rank above rare ones: `update_index` ends with
-  `OPTIMIZE TABLE` on the index table, and `julia manage.jl optimize_search_index [--backend name]` runs it on its own
-  (say nightly, or after deleting many objects). InnoDB does it as a copy of the table, which blocks writes to it
-  meanwhile (about a second for 20,000 entries); it isn't run in a transaction, which it would commit. `fields` narrows the search to those fields: on PostgreSQL their own text (a column's
+  rebuilt, so on an index with many of them common words can rank above rare ones: `OPTIMIZE TABLE` on the index
+  table rebuilds it, but InnoDB does that as a copy of the table, which blocks writes to it meanwhile (about a second
+  for 20,000 entries), so `update_index` runs it at its end only when the entries deleted or changed since the last
+  time are `FULLTEXT_OPTIMIZE_RATIO` (in the backend's params, 0.1) of the entries or more: the index's writes note
+  how many they deleted or changed (`cmssearch_indexentrychange`, cmssearch migration 0006, which counts every entry
+  there as changed, so the next `update_index` optimizes). An `update_index` that changes no text doesn't optimize.
+  `julia manage.jl optimize_search_index [--backend name] [--if-needed]` runs it on its own (say nightly, or after
+  deleting many objects; `--if-needed` as `update_index`). It isn't run in a transaction, which it would commit.
+  Entries deleted with raw SQL or by a content type's cascade aren't noted. (The entries are written without
+  `INSERT ... ON DUPLICATE KEY UPDATE`, which on MariaDB takes one off InnoDB's estimate of the table's rows for
+  every row it finds, and the relevance divides by that estimate: unchanged ones aren't written at all.) `fields` narrows the search to those fields: on PostgreSQL their own text (a column's
   value, or a method's in the index), on SQLite and MySQL the index's match and then the fields' text containing the
   query's words (`icontains`; a method's text is read from the matching objects).
 - `"database.fallback"`: no index; the model's own text fields among its `SearchField`s, matched with `icontains`
