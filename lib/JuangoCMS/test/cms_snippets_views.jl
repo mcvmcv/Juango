@@ -702,7 +702,8 @@ end
         r = get(c, get_url())
         @test r.status == 200 && "cms/admin/snippets/bulk_actions/confirm_bulk_delete.html" in r.templates
         @test r.context["header_icon"] == "cog"
-        @test count("icon icon-cog", sn_html(r)) == 1
+        # Wagtail's sidebar is drawn by JavaScript; JuangoCMS draws its icons into the page, so count past the sidebar
+        @test count("icon icon-cog", split(sn_html(r), "</aside>"; limit = 2)[end]) == 1
         # test_get_single_delete
         r = get(c, get_url(snippets[1:1]))
         @test r.status == 200 && occursin("<title>Delete full-featured snippet - Title-1 - JuangoCMS</title>", sn_html(r))
