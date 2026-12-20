@@ -1437,3 +1437,60 @@ let us = filter(User; username__startswith = "dav_")
     delete!(filter(through(User, :groups); user__in = us))
     delete!(us)
 end
+
+@testset "django admin_views: fieldsets' classes and description, several fields on a line (#527)" begin
+    port_block() do
+        c = dav_super("davfieldsets")
+        try
+            # TestLabelVisibility.test_all_fields_visible: fields = (("first", "second"),) puts them on one line
+            Admin.register!(DavActor; fields = [(:name, :age), :title])
+            t = text(get(c, "$DAV/davactor/add/"))
+            @test occursin("<div class=\"form-row flex-container form-multiline field-name field-age\">", t)
+            @test occursin("<div class=\"flex-container fieldBox field-name\">", t) && occursin("<div class=\"flex-container fieldBox field-age\">", t)
+            @test occursin("name=\"title\"", t) && !occursin("fieldBox field-title", t)
+            @test Admin.admin_fields(Admin.REGISTRY[Admin.admin_key(DavActor)]) == [:name, :age, :title]
+            r = post(c, "$DAV/davactor/add/", Dict("name" => "Palin", "age" => "27", "title" => ""))
+            @test r.status == 302 && exists(filter(DavActor; name = "Palin", age = 27))
+            # test_all_fields_hidden, test_mixin: a line of hidden fields is hidden, and so is each hidden field's box
+            Admin.register!(DavActor; fields = [(:name, :age), :title], formfield_for_dbfield = (req, f) -> (f.name in (:name, :age) && (f.widget = :hidden); f))
+            t = text(get(c, "$DAV/davactor/add/"))
+            @test occursin("<div class=\"form-row flex-container form-multiline hidden field-name field-age\">", t)
+            @test occursin("<div class=\"flex-container fieldBox field-name hidden\">", t)
+            Admin.register!(DavActor; fields = [(:name, :age), :title], formfield_for_dbfield = (req, f) -> (f.name === :name && (f.widget = :hidden); f))
+            t = text(get(c, "$DAV/davactor/add/"))
+            @test occursin("<div class=\"form-row flex-container form-multiline field-name field-age\">", t)
+            @test occursin("<div class=\"flex-container fieldBox field-name hidden\">", t) && occursin("<div class=\"flex-container fieldBox field-age\">", t)
+            # the get_fields hook's lines too
+            Admin.register!(DavActor; get_fields = (req, obj) -> [:title, (:age, :name)])
+            t = text(get(c, "$DAV/davactor/add/"))
+            @test occursin("form-multiline field-age field-name\"", t)
+            # fieldsets: Django's dict form, with classes and a description (test_inline_headings' top-level fieldsets)
+            Admin.register!(DavActor; fieldsets = [nothing => (fields = [:name], description = "First <em>group</em>"),
+                                                   "Advanced options" => (fields = [(:age, :title)], classes = ["wide"]),
+                                                   "More" => Dict("fields" => [:title], "classes" => ("collapse",))])
+            t = text(get(c, "$DAV/davactor/add/"))
+            @test occursin("<fieldset class=\"module aligned\">", t) && occursin("<div class=\"description\">First <em>group</em></div>", t)
+            @test occursin("<fieldset class=\"module aligned wide\">", t) && occursin("<h2>Advanced options</h2>", t)
+            @test occursin("form-multiline field-age field-title\"", t)
+            # test_collapsible_fieldset: a "collapse" fieldset folds away in a <details>
+            @test occursin("<fieldset class=\"module aligned collapse\">", t) &&
+                  occursin("<details><summary><h2>More</h2></summary>", t)
+            fsets = Admin.REGISTRY[Admin.admin_key(DavActor)].fieldsets
+            @test [f.classes for f in fsets] == [String[], ["wide"], ["collapse"]] && fsets[1].description == "First <em>group</em>"
+            @test Admin.flatten_fieldsets(fsets) == [:name, :age, :title]
+            # (Fieldset.is_collapsible: not when one of its fields has an error)
+            Admin.register!(DavActor; fieldsets = ["Main" => [:name, :title], "Numbers" => (fields = [:age], classes = ["collapse"])])
+            t = text(post(c, "$DAV/davactor/add/", Dict("name" => "Idle", "age" => "", "title" => "")))
+            @test occursin("<fieldset class=\"module aligned collapse\">", t) && !occursin("<details>", t)
+            t = text(post(c, "$DAV/davactor/add/", Dict("name" => "", "age" => "3", "title" => "")))
+            @test occursin("<details><summary>", t)
+            # (a dict fieldset needs its fields, as Django's admin.E007)
+            @test_throws ArgumentError("The value of 'fieldsets[0][1]' must contain the key 'fields'.") Admin.register!(DavActor; fieldsets = ["A" => (classes = ["wide"],)])
+            # (the checks see the fields of every line)
+            Admin.register!(DavActor; fieldsets = ["A" => [(:name, :age)], "B" => [(:title, :name)]])
+            @test any(m -> m.id == "admin.E012", Admin.check_admin(Admin.REGISTRY[Admin.admin_key(DavActor)]))
+        finally
+            Admin.unregister!(DavActor)
+        end
+    end
+end

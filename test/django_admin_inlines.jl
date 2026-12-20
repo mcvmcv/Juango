@@ -336,3 +336,37 @@ end
         end
     end
 end
+
+@testset "django admin_inlines: fieldsets' classes and description, lines, collapsed inlines (#527)" begin
+    port_block() do
+        c = Client(); force_login!(c, root_user())
+        holder = create(DaiHolder2; dummy = 7)
+        book = create(DaiBook; name = "Dubliners")
+        create(DaiCredit; note = "n", holder = holder, book = book)
+        url = "/admin/project/daiholder2/$(holder.id)/change/"
+        try
+            # test_inline_headings: a stacked inline's fieldsets, with their classes and description; "collapse" in a <details>
+            Admin.register!(DaiHolder2; inlines = [Admin.StackedInline(DaiCredit; fieldsets = [nothing => (fields = [:book], description = "First group"),
+                                                                                              "Details" => (fields = [:note], classes = ["collapse"])])])
+            t = text(get(c, url))
+            @test occursin("<div class=\"description\">First group</div>", t)
+            @test occursin("<fieldset class=\"module aligned collapse\"><details><summary><h3>Details</h3></summary>", t)
+            # test_stacked_inline_hidden_field_in_group: a stacked inline's `fields = (("a", "b"),)` share a line
+            Admin.register!(DaiHolder2; inlines = [Admin.StackedInline(DaiCredit; fields = [(:note, :book)])])
+            t = text(get(c, url))
+            @test occursin("<div class=\"form-row flex-container form-multiline field-note field-book\">", t)
+            @test occursin("<div class=\"flex-container fieldBox field-note\">", t) && occursin("name=\"daicredit_set-0-book\"", t)
+            # test_collapsed_inlines: an inline with classes = ["collapse"] folds away, unless it has errors
+            Admin.register!(DaiHolder2; inlines = [Admin.TabularInline(DaiCredit; classes = ["collapse"])])
+            t = text(get(c, url))
+            @test occursin("<details><summary><h2>Dai credits</h2></summary>", t)
+            cr = only(objects(DaiCredit))
+            r = post(c, url, Dict("dummy" => "7", "daicredit_set-TOTAL_FORMS" => "1", "daicredit_set-INITIAL_FORMS" => "1",
+                                  "daicredit_set-0-id" => string(cr.id), "daicredit_set-0-note" => "x", "daicredit_set-0-book" => ""))
+            @test r.status == 200 && !occursin("<details><summary><h2>Dai credits</h2>", text(r))
+        finally
+            Admin.unregister!(DaiHolder2)
+        end
+    end
+end
+

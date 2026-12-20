@@ -2330,6 +2330,13 @@ Admin.register!(Post;
     save_as = true)                                 # "Save as new"
 ```
 
+- **Fieldsets, as Django's.** A fieldset is `"Title" => [:title, (:slug, :status)]` (a tuple is one line: those
+  fields side by side) or `"Title" => (fields = [...], classes = ["collapse", "wide"], description = "Shown above
+  the fields (HTML)")` (a NamedTuple or a Dict, Django's dict form). A `"collapse"` fieldset folds away in a
+  `<details>` unless one of its fields has an error. `fields = [(:first, :last), :email]` puts fields on one line
+  without fieldsets (`get_fields` may return lines too), and a `StackedInline` takes the same `fields` and
+  `fieldsets`; an inline with `classes = ["collapse"]` folds away too. `ma.fieldsets` holds `Admin.AdminFieldset`s
+  (`name`, `lines`, `classes`, `description`).
 - **Bulk delete** is a built-in action with a confirmation page; `delete_action = false` removes it.
 - **Actions, as Django's.** The change list's action bar shows "0 of 25 selected"; when every row of the page is
   checked, "Select all 120 posts" runs the action on the whole list as searched and filtered (`select_across`), not

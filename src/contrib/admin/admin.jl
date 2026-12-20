@@ -130,7 +130,10 @@ Base.@nospecializeinfer function TabularInline(@nospecialize(T); fields = nothin
         Symbol(style) === :stacked || throw(ArgumentError("TabularInline: nested inlines need a StackedInline (a table row can't hold them)"))
         o[:inlines] = collect(InlineAdmin, o[:inlines])
     end
-    InlineAdmin(T, fields === nothing ? nothing : Symbol.(fields), extra, can_delete, fk === nothing ? nothing : Symbol(fk), max_num, Symbol(style),
+    if fields !== nothing && !all(x -> x isa Union{Symbol,AbstractString}, fields)
+        o[:field_lines] = field_lines(fields)     # (a stacked inline's `fields = [(:a, :b), :c]`: a and b on one line)
+    end
+    InlineAdmin(T, fields === nothing ? nothing : reduce(vcat, field_lines(fields); init = Symbol[]), extra, can_delete, fk === nothing ? nothing : Symbol(fk), max_num, Symbol(style),
                 admin_ordering_terms(ordering), o)
 end
 StackedInline(T; kw...) = TabularInline(T; kw..., style = :stacked)
@@ -145,13 +148,51 @@ GenericTabularInline(T; ct_field = :content_type, ct_fk_field = :object_id, kw..
     TabularInline(T; kw..., generic = (Symbol(ct_field), Symbol(ct_fk_field)))
 GenericStackedInline(T; kw...) = GenericTabularInline(T; kw..., style = :stacked)
 inline_option(ia::InlineAdmin, k::Symbol, default = nothing) = get(ia.options, k, default)
-"Fieldsets as `title => field names` (a `nothing` title is \"\")."
-fieldset_pairs(xs) = Pair{String,Vector{Symbol}}[string(something(k, "")) => Symbol.(collect(v)) for (k, v) in xs]
+"""
+One fieldset of a change form (an entry of Django's `ModelAdmin.fieldsets`): its title (\"\": none), its lines of
+fields (a line of several fields shows them side by side), its CSS classes (`"collapse"`, `"wide"`) and description.
+"""
+struct AdminFieldset
+    name::String
+    lines::Vector{Vector{Symbol}}
+    classes::Vector{String}
+    description::Union{Nothing,String}
+end
+"A fieldset's fields, line by line."
+fieldset_fields(fs::AdminFieldset) = reduce(vcat, fs.lines; init = Symbol[])
+"Field names as lines, as Django's `fields`: a name is a line of its own, a tuple or vector of names one line of them."
+field_lines(xs) = Vector{Symbol}[x isa Union{Symbol,AbstractString} ? [Symbol(x)] : Symbol.(collect(x)) for x in xs]
+"A fieldset's options as Django's dict (`fields`, `classes`, `description`), from a Dict or NamedTuple (Symbol or string keys)."
+function fieldset_option(v, k::Symbol, default)
+    v isa NamedTuple && return get(v, k, default)
+    haskey(v, k) ? v[k] : haskey(v, string(k)) ? v[string(k)] : default
+end
+"""
+Fieldsets as `AdminFieldset`s, from Django's forms: `title => [:a, (:b, :c)]` (a `nothing` title is \"\"; a tuple is
+one line), or `title => (fields = [...], classes = ["collapse"], description = "...")` (a NamedTuple or Dict).
+"""
+function fieldset_pairs(xs)
+    out = AdminFieldset[]
+    for (i, (k, v)) in enumerate(xs)
+        if v isa Union{NamedTuple,AbstractDict}
+            fs = fieldset_option(v, :fields, nothing)
+            fs === nothing && throw(ArgumentError("The value of 'fieldsets[$(i-1)][1]' must contain the key 'fields'."))
+            cls = fieldset_option(v, :classes, String[])
+            d = fieldset_option(v, :description, nothing)
+            push!(out, AdminFieldset(string(something(k, "")), field_lines(fs),
+                                     cls isa AbstractString ? String.(split(cls)) : String[string(c) for c in cls],
+                                     d === nothing ? nothing : string(d)))
+        else
+            push!(out, AdminFieldset(string(something(k, "")), field_lines(v), String[], nothing))
+        end
+    end
+    out
+end
 "The fields of fieldsets, each once (Django's flatten_fieldsets)."
-flatten_fieldsets(fsets) = unique!(reduce(vcat, (last(x) for x in fsets); init = Symbol[]))
+flatten_fieldsets(fsets) = unique!(reduce(vcat, (fieldset_fields(x) for x in fsets); init = Symbol[]))
 "The inline's fieldsets (Django's InlineModelAdmin.get_fieldsets): the `get_fieldsets` hook's, else `fieldsets`; empty: none."
 Base.@nospecializeinfer inline_fieldsets(ia::InlineAdmin, req, @nospecialize(obj)) =
-    (h = inline_option(ia, :get_fieldsets); h === nothing ? inline_option(ia, :fieldsets, Pair{String,Vector{Symbol}}[]) : fieldset_pairs(h(req, obj)))
+    (h = inline_option(ia, :get_fieldsets); h === nothing ? inline_option(ia, :fieldsets, AdminFieldset[]) : fieldset_pairs(h(req, obj)))
 "The inline's fields: the fieldsets' when it has fieldsets (Django's get_formset, flatten_fieldsets), else `fields` (`nothing`: the model's)."
 inline_base_fields(ia::InlineAdmin, fsets) = isempty(fsets) ? ia.fields : flatten_fieldsets(fsets)
 "The inline's verbose names, as Django's: its own, else the model's (a `verbose_name` alone gets an \"s\")."
@@ -213,7 +254,7 @@ mutable struct ModelAdmin
     actions::Union{Nothing,Vector{Any}}  # AdminActions, functions and site action names; nothing: no actions at all
     inlines::Vector{InlineAdmin}
     readonly_fields::Vector{Symbol}
-    fieldsets::Vector{Pair{String,Vector{Symbol}}}
+    fieldsets::Vector{AdminFieldset}
     prepopulated_fields::Dict{Symbol,Vector{Symbol}}
     raw_id_fields::Vector{Symbol}
     autocomplete_fields::Vector{Symbol}
@@ -517,7 +558,7 @@ model's page with `{% extends "admin/change_form.html" %}` and a block. `change_
 function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol[], list_filter = Symbol[],
                    ordering = String[], fields = nothing, exclude = Symbol[], list_per_page = 25,
                    password_fields = Symbol[], queryset = nothing, actions = Any[], delete_action = true,
-                   inlines = InlineAdmin[], readonly_fields = Symbol[], fieldsets = Pair{String,Vector{Symbol}}[],
+                   inlines = InlineAdmin[], readonly_fields = Symbol[], fieldsets = AdminFieldset[],
                    prepopulated_fields = Dict{Symbol,Vector{Symbol}}(), raw_id_fields = Symbol[],
                    autocomplete_fields = Symbol[], list_editable = Symbol[], date_hierarchy = nothing, save_as = false,
                    add_form = nothing, site::AdminSite = Admin.site, has_view_permission = nothing, has_change_permission = nothing,
@@ -558,7 +599,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
     end
     site.registry[key] = ModelAdmin(T, slug, collect(Any, list_display), Symbol.(collect(search_fields)),
                                 Any[x isa Union{AbstractString,Symbol} ? Symbol(x) : x for x in list_filter],
-                                admin_ordering_terms(ordering), fields === nothing ? nothing : Symbol.(fields),
+                                admin_ordering_terms(ordering), fields === nothing ? nothing : reduce(vcat, field_lines(fields); init = Symbol[]),
                                 Symbol.(collect(exclude)), list_per_page, Symbol.(collect(password_fields)), queryset, acts,
                                 collect(InlineAdmin, inlines), Symbol.(collect(readonly_fields)),
                                 fieldset_pairs(fieldsets),
@@ -582,6 +623,8 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                                  :sortable_by => sortable_by === nothing ? nothing : Symbol.(collect(sortable_by)),
                                                  :empty_value_display => empty_value_display === nothing ? nothing : string(empty_value_display), :search_help_text => search_help_text,
                                                  :save_on_top => save_on_top, :get_fieldsets => get_fieldsets,
+                                                 # (`fields = [(:a, :b), :c]`: a and b on one line, as Django's)
+                                                 :field_lines => fields === nothing || all(x -> x isa Union{Symbol,AbstractString}, fields) ? nothing : field_lines(fields),
                                                  :get_inlines => get_inlines, :get_exclude => get_exclude,
                                                  :get_prepopulated_fields => get_prepopulated_fields,
                                                  :list_max_show_all => list_max_show_all, :preserve_filters => preserve_filters,
@@ -2147,11 +2190,18 @@ or the model's editable fields; without the excluded, read-only and password one
 Base.@nospecializeinfer function admin_fields(ma::ModelAdmin, req = nothing, @nospecialize(obj = nothing))
     fsets = admin_fieldsets(ma, req, obj)
     fs = !isempty(fsets) ? flatten_fieldsets(fsets) :
-         ma.get_fields !== nothing ? Symbol.(collect(ma.get_fields(req, obj))) : ma.fields !== nothing ? ma.fields :
+         ma.get_fields !== nothing ? reduce(vcat, field_lines(ma.get_fields(req, obj)); init = Symbol[]) : ma.fields !== nothing ? ma.fields :
          [f.name for f in vcat(Juango.all_fields(ma.model), modelmeta(ma.model).m2m) if f.editable]
     ro = req === nothing ? ma.readonly_fields : readonly_fields(ma, req, obj)
     ex = admin_exclude(ma, req, obj)
     [f for f in fs if !(f in ro) && !(f in ex) && !(f in ma.password_fields)]
+end
+
+"The lines of `fields` (or of the `get_fields` hook's names) when one has several fields (`[(:a, :b), :c]`), else `nothing`."
+Base.@nospecializeinfer function admin_field_lines(ma::ModelAdmin, req = nothing, @nospecialize(obj = nothing))
+    ma.get_fields === nothing && return option(ma, :field_lines)
+    xs = collect(ma.get_fields(req, obj))
+    all(x -> x isa Union{Symbol,AbstractString}, xs) ? nothing : field_lines(xs)
 end
 
 Base.@nospecializeinfer admin_exclude(ma::ModelAdmin, req, @nospecialize(obj)) =
@@ -2195,17 +2245,43 @@ Base.@nospecializeinfer readonly_row(ma, @nospecialize(obj), name) = (f = findfi
 "An attribute shown read-only: a reverse one-to-one with no object is nothing, not an error."
 readonly_attr(@nospecialize(obj), name) = try getproperty(obj, name) catch e; e isa Juango.DoesNotExist ? nothing : rethrow() end
 
-"The change form as groups of rows (fieldsets), each row a bound field or a read-only value."
+"""
+The change form as groups (fieldsets, Django's helpers.Fieldset), each of lines (Fieldline) of rows, a row a bound field or
+a read-only value: `name`, `classes`, `description`, `collapsible` (a "collapse" fieldset without errors, as Django's
+is_collapsible), `lines` (each with its `rows`, and `multi` when it has several) and `rows` (all of them).
+Without fieldsets, one group: `lines` (`fields = [(:a, :b), :c]`'s) for the form's fields, else one line each.
+"""
 Base.@nospecializeinfer function form_groups(ma::ModelAdmin, form, @nospecialize(obj), editable; locked = Symbol[], readonly = ma.readonly_fields,
-                                             fieldsets = ma.fieldsets)
-    row(name) = if editable && any(f -> f.name === name, form.fields)
-        Dict{String,Any}("readonly" => false, "field" => form[name])
-    else
-        readonly_row(ma, obj, name)
+                                             fieldsets = ma.fieldsets, lines = nothing)
+    function row(name)
+        r = if editable && any(f -> f.name === name, form.fields)
+            Dict{String,Any}("readonly" => false, "field" => form[name], "hidden" => Juango.is_hidden_field(form[name].field))
+        else
+            readonly_row(ma, obj, name)
+        end
+        r["name"] = string(name)
+        r
     end
-    layout = isempty(fieldsets) ?
-        ["" => vcat(locked, [f.name for f in form.fields], readonly)] : fieldsets
-    [Dict{String,Any}("name" => name, "rows" => [row(n) for n in names]) for (name, names) in layout]
+    layout = if !isempty(fieldsets)
+        fieldsets
+    else
+        flat = vcat(locked, [f.name for f in form.fields], readonly)
+        ls = lines === nothing ? Vector{Symbol}[] : filter!(!isempty, [filter(in(flat), l) for l in lines])
+        seen = reduce(vcat, ls; init = Symbol[])
+        # (the declared lines; a field they don't name, a locked or read-only one, on a line of its own)
+        [AdminFieldset("", vcat([[n] for n in locked if !(n in seen)], ls, [[n] for n in flat if !(n in seen) && !(n in locked)]),
+                       String[], nothing)]
+    end
+    errs = form isa Juango.Form ? form.errors : Dict{Symbol,Any}()
+    map(layout) do fs
+        rls = [[row(n) for n in l] for l in fs.lines]
+        Dict{String,Any}("name" => fs.name, "classes" => join(fs.classes, " "), "description" => fs.description,
+                         "collapsible" => "collapse" in fs.classes && !any(n -> !isempty(get(errs, n, ())), fieldset_fields(fs)),
+                         "lines" => [Dict{String,Any}("rows" => r, "multi" => length(r) > 1,
+                                                      "names" => join(("field-" * x["name"] for x in r), " "),
+                                                      "hidden" => all(x -> get(x, "hidden", false) === true, r)) for r in rls],
+                         "rows" => reduce(vcat, rls; init = Any[]))
+    end
 end
 
 Base.@nospecializeinfer function inline_formsets(ma::ModelAdmin, req, @nospecialize(obj), data; parent_editable::Bool = true,
@@ -2376,7 +2452,7 @@ function inline_formfield_callback(ia::InlineAdmin, req)
 end
 
 function inline_context(req, ia::InlineAdmin, fs, info = (readonly = Symbol[], existing = Any[], shown = Symbol[], can_change = true, can_add = true,
-                                                          fieldsets = Pair{String,Vector{Symbol}}[]))
+                                                          fieldsets = AdminFieldset[]))
     forms = Juango.build_forms!(fs)
     ef = Juango.empty_form(fs)
     names = [f.name for f in ef.fields if f.name !== :id]
@@ -2391,16 +2467,31 @@ function inline_context(req, ia::InlineAdmin, fs, info = (readonly = Symbol[], e
     append!(headers, [rofield(n) for n in ro])
     :DELETE in names && push!(headers, "Delete?")
     # (a stacked inline's fieldsets: each form's rows grouped under the fieldsets' names, read-only fields among them)
-    fsets = get(info, :fieldsets, Pair{String,Vector{Symbol}}[])
+    # (`fields = [(:a, :b), :c]`: one fieldset of those lines)
+    fsets = get(info, :fieldsets, AdminFieldset[])
+    isempty(fsets) && (fl = inline_option(ia, :field_lines)) !== nothing && (fsets = [AdminFieldset("", fl, String[], nothing)])
     nested = nested_entries(info)
-    groups(f) = isempty(fsets) ? nothing :
-        [Dict{String,Any}("name" => name, "rows" => [n in ro ? Dict{String,Any}("readonly" => Dict("label" => rofield(n), "value" => rovalue(f.instance, n))) :
-                                                     Dict{String,Any}("field" => f[n]) for n in ns if n in ro || n in names])
-         for (name, ns) in fsets]
+    irow(f, n) = n in ro ? Dict{String,Any}("name" => string(n), "readonly" => Dict("label" => rofield(n), "value" => rovalue(f.instance, n))) :
+                           Dict{String,Any}("name" => string(n), "field" => f[n], "hidden" => Juango.is_hidden_field(f[n].field))
+    function groups(f)
+        isempty(fsets) && return nothing
+        map(fsets) do g
+            rls = filter!(!isempty, [[irow(f, n) for n in l if n in ro || n in names] for l in g.lines])
+            Dict{String,Any}("name" => g.name, "classes" => join(g.classes, " "), "description" => g.description,
+                             "collapsible" => "collapse" in g.classes && !any(n -> !isempty(get(f.errors, n, ())), fieldset_fields(g)),
+                             "lines" => [Dict{String,Any}("rows" => r, "multi" => length(r) > 1,
+                                                          "names" => join(("field-" * x["name"] for x in r), " "),
+                                                      "hidden" => all(x -> get(x, "hidden", false) === true, r)) for r in rls],
+                             "rows" => reduce(vcat, rls; init = Any[]))
+        end
+    end
     # (the inline's own template, Django's InlineModelAdmin.template; else the admin's)
     Dict{String,Any}("style" => string(ia.style), "verbose_name_plural" => vnp, "verbose_name" => vn,
                      "template" => something(inline_option(ia, :template), "admin/inline_group.html"),
                      "classes" => join(string.(inline_option(ia, :classes, String[])), " "),
+                     # (a "collapse" inline folds away, unless it has errors: Django's InlineAdminFormSet.is_collapsible)
+                     "collapsible" => "collapse" in string.(inline_option(ia, :classes, String[])) && isempty(fs.non_form_errors) &&
+                                      all(f -> isempty(f.errors), forms),
                      "management_form" => management_form(fs), "non_form_errors" => fs.non_form_errors,
                      "headers" => headers,
                      "forms" => [Dict{String,Any}("form" => f, "hidden" => SafeString(hidden_id_html(f)),
@@ -2836,9 +2927,11 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
     merge!(ctx, Dict{String,Any}(
         "editable" => editable, "can_delete" => !adding && can(req, ma, :delete, obj), "can_add" => can(req, ma, :add),
         "opts" => opts(ma), "form" => form, "object" => obj, "object_display" => obj === nothing ? "" : object_display(obj), "adding" => adding, "readonly" => auto_readonly,
-        "groups" => custom_add ? [Dict{String,Any}("name" => "", "rows" => [Dict{String,Any}("readonly" => false, "field" => form[f.name]) for f in form.fields])] :
+        "groups" => custom_add ? [(rs = [Dict{String,Any}("readonly" => false, "field" => form[f.name], "name" => string(f.name)) for f in form.fields];
+                                   Dict{String,Any}("name" => "", "rows" => rs, "classes" => "", "description" => nothing, "collapsible" => false,
+                                                    "lines" => [Dict{String,Any}("rows" => [r], "multi" => false, "names" => "field-" * r["name"]) for r in rs]))] :
                     form_groups(ma, form, obj, editable; locked = locked, readonly = ro,
-                                fieldsets = admin_fieldsets(ma, req, obj)),
+                                fieldsets = admin_fieldsets(ma, req, obj), lines = admin_field_lines(ma, req, obj)),
         "inlines" => [inline_context(req, ia, fs, info) for (ia, fs, info) in inlines],
         # (an inline's file field makes the whole form multipart, as Django's has_file_field)
         "has_file_field" => Juango.is_multipart(form) || any(x -> Juango.is_multipart(x[2]), all_inline_entries(inlines)),
@@ -3496,7 +3589,8 @@ Base.@nospecializeinfer function check_admin(ma::ModelAdmin)
     ma.fields !== nothing && dups(ma.fields) &&
         err("The value of 'fields' contains duplicate field(s).", "admin.E006"; hint = remove_dups_hint(duplicated(ma.fields)))
     seen = Symbol[]
-    for (i, (_, names)) in enumerate(ma.fieldsets)
+    for (i, fs) in enumerate(ma.fieldsets)
+        names = fieldset_fields(fs)
         # (as Django's: the fields seen so far more than once, that this fieldset has)
         append!(seen, names)
         d = [n for n in duplicated(seen) if n in names]
@@ -3504,7 +3598,7 @@ Base.@nospecializeinfer function check_admin(ma::ModelAdmin)
     end
     m2m_through(n) = (f = findfirst_m2m(modelmeta(T), Symbol(n)); f !== nothing && f.through !== nothing && !(Juango.through_model(f) <: Juango.AutoThrough))
     for (label, names) in vcat(ma.fields === nothing ? Pair{String,Vector{Symbol}}[] : ["fields" => ma.fields],
-                               ["fieldsets[$(i-1)][1][\"fields\"]" => last(fs) for (i, fs) in enumerate(ma.fieldsets)])
+                               ["fieldsets[$(i-1)][1][\"fields\"]" => fieldset_fields(fs) for (i, fs) in enumerate(ma.fieldsets)])
         for n in names
             m2m_through(n) && err("The value of '$label' cannot include the ManyToManyField '$n', because that field manually specifies a relationship model.", "admin.E013")
         end

@@ -10,10 +10,22 @@
   {% if save_on_top %}{% block submit_buttons_top %}{% include submit_line_template %}{% endblock %}{% endif %}
   {% block field_sets %}
   {% for group in groups %}
-  <div class="module">
-    {% if group.name %}<h2>{{ group.name }}</h2>{% endif %}
+  <fieldset class="module aligned{% if group.classes %} {{ group.classes }}{% endif %}">
+    {% if group.name %}{% if group.collapsible %}<details><summary>{% endif %}<h2>{{ group.name }}</h2>{% if group.collapsible %}</summary>{% endif %}{% endif %}
+    {% if group.description %}<div class="description">{{ group.description|safe }}</div>{% endif %}
     {% if forloop.first and form.non_field_errors %}<div class="form-row"><ul class="errorlist">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
-    {% for row in group.rows %}
+    {% for line in group.lines %}
+    {% if line.multi %}
+    <div class="form-row flex-container form-multiline{% if line.hidden %} hidden{% endif %} {{ line.names }}">
+      {% for row in line.rows %}<div class="flex-container fieldBox field-{{ row.name }}{% if row.hidden %} hidden{% endif %}">
+        {% if row.readonly %}<label>{{ row.label }}:</label><div class="readonly">{{ row.value }}</div>{% else %}
+        {{ row.field.label_tag }}
+        {% if row.field.errors %}<ul class="errorlist">{% for e in row.field.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+        {{ row.field }}
+        {% if row.field.help_text %}<div class="help">{{ row.field.help_text }}</div>{% endif %}{% endif %}
+      </div>{% endfor %}
+    </div>
+    {% else %}{% for row in line.rows %}
     {% if row.readonly %}
     <div class="form-row"><label>{{ row.label }}:</label><div>{{ row.value }}</div></div>
     {% else %}
@@ -26,6 +38,7 @@
       </div>
     </div>
     {% endif %}
+    {% endfor %}{% endif %}
     {% endfor %}
     {% if forloop.last %}
     {% if password_change %}
@@ -47,7 +60,8 @@
     <div class="form-row"><label>{{ r.label }}:</label><div>{{ r.value }}</div></div>
     {% endfor %}
     {% endif %}
-  </div>
+    {% if group.name and group.collapsible %}</details>{% endif %}
+  </fieldset>
   {% endfor %}
   {% endblock %}
   {% block after_field_sets %}{% endblock %}
