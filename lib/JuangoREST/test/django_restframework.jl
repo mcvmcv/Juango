@@ -606,3 +606,44 @@ drf_basic(u, p) = "Basic " * Juango.Base64.base64encode("$u:$p")
     end
 end
 
+# --- related fields' queryset (#478): DRF's `queryset` argument (tests/test_relations.py) ----------------------
+
+@testset "REST framework: related fields' queryset (#478)" begin
+    port_block() do
+        mine = create(DrfPlate; name = "qs-mine", slug = "qs-mine")
+        theirs = create(DrfPlate; name = "qs-theirs", slug = "qs-theirs")
+        red = create(DrfTag; label = "red")
+        blue = create(DrfTag; label = "blue")
+        # without a queryset any row may be linked
+        S0 = ModelSerializer(DrfSample; fields = [:name, :plate])
+        @test is_valid(S0(data = Dict("name" => "a", "plate" => theirs.id)))
+        # a fixed queryset (PrimaryKeyRelatedField(queryset=...)), by pk and by slug, and for many-to-many
+        S = ModelSerializer(DrfSample; fields = [:name, :plate, :tags],
+                            querysets = (; plate = filter(DrfPlate; name__startswith = "qs-mine"), tags = filter(DrfTag; label = "red")))
+        b = S(data = Dict("name" => "a", "plate" => theirs.id, "tags" => [red.id, blue.id]))
+        @test !is_valid(b) && b.errors["plate"] == ["Invalid pk \"$(theirs.id)\" - object does not exist."]
+        @test b.errors["tags"] == ["Invalid pk \"$(blue.id)\" - object does not exist."]
+        b = S(data = Dict("name" => "a", "plate" => mine.id, "tags" => [red.id]))
+        @test is_valid(b) && save!(b).plate_id == mine.id
+        SS = ModelSerializer(DrfSample; fields = [:name, :plate], related = (; plate = :slug), querysets = (; plate = filter(DrfPlate; slug = "qs-mine")))
+        b = SS(data = Dict("name" => "b", "plate" => "qs-theirs"))
+        @test !is_valid(b) && b.errors["plate"] == ["Object with slug=qs-theirs does not exist."]
+        @test is_valid(SS(data = Dict("name" => "b", "plate" => "qs-mine")))
+        # per request (DRF's get_queryset with the request in the context)
+        SR = ModelSerializer(DrfSample; fields = [:name, :plate],
+                             querysets = (; plate = req -> filter(DrfPlate; name = req === nothing ? "" : "qs-" * get(req.GET, "who", ""))))
+        rq = Juango.Request("GET", "/?who=theirs")
+        @test is_valid(SR(data = Dict("name" => "c", "plate" => theirs.id); request = rq))
+        @test !is_valid(SR(data = Dict("name" => "c", "plate" => mine.id); request = rq))
+        @test !is_valid(SR(data = Dict("name" => "c", "plate" => mine.id)))
+        @test_throws ArgumentError ModelSerializer(DrfSample; fields = [:name], querysets = (; name = objects(DrfPlate)))
+        # through a viewset
+        api = API(title = "QS")
+        add_viewset!(api, "samples", ModelViewSet(DrfSample; serializer = SR))
+        override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
+            r = jpost(Client(), "/api/samples?who=mine", Dict("name" => "d", "plate" => theirs.id))
+            @test r.status == 400 && drf_json(r)["plate"] == ["Invalid pk \"$(theirs.id)\" - object does not exist."]
+            @test jpost(Client(), "/api/samples?who=mine", Dict("name" => "d", "plate" => mine.id)).status == 201
+        end
+    end
+end

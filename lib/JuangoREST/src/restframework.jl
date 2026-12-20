@@ -27,7 +27,7 @@ const NO_DATA = :__no_data__
 
 """
     ModelSerializer(Model; fields = nothing, exclude = [], read_only = [], write_only = [], computed = (;),
-                    related = (;), nested = (;), validate = nothing)
+                    related = (;), querysets = (;), nested = (;), validate = nothing)
 
 How a model is read from and written to JSON (DRF's ModelSerializer). `fields` or `exclude` is required,
 as DRF's: `fields = :__all__` (or `exclude`) is the id, the concrete fields and many-to-many fields (less
@@ -37,6 +37,10 @@ fields (`auto_now`, generated) and `computed` ones are read-only.
 - `related = (; plate = :slug)`: a foreign key or many-to-many field by a field of the related model
   (DRF's SlugRelatedField, written by it too), or `:str` (shown as `string(obj)`, read-only). By default
   by primary key.
+- `querysets = (; plate = filter(Plate; archived = false), tags = req -> filter(Tag; owner = req.user))`:
+  the rows a foreign key or many-to-many field may be written with (DRF's `queryset` argument; a function
+  takes the request, `nothing` without one, as DRF's `get_queryset`). Others are "does not exist". By default
+  any row of the related model.
 - `computed = (; label = obj -> ...)` (or `(obj, request) -> ...`): read-only values (DRF's SerializerMethodField).
 - `nested = (; plate = PlateSerializer, wells = WellSerializer)`: a related object shown with its own
   serializer. On a foreign key it's read-only. On a reverse relation (a list of children) it's
@@ -57,9 +61,10 @@ struct ModelSerializer
     related::Dict{Symbol,Any}
     nested::Dict{Symbol,Any}
     validate::Any
+    querysets::Dict{Symbol,Any}
 end
 function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_only = Symbol[], write_only = Symbol[], computed = (;),
-                         related = (;), nested = (;), validate = nothing)
+                         related = (;), nested = (;), validate = nothing, querysets = (;))
     comp = Pair{Symbol,Any}[Symbol(k) => v for (k, v) in pairs(computed)]
     fields === nothing && isempty(exclude) && throw(ArgumentError(
         "Creating a ModelSerializer without either the `fields` or the `exclude` option is disallowed (DRF's): " *
@@ -77,9 +82,15 @@ function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_onl
         f = findfield(modelmeta(T), n)
         f !== nothing && (!f.editable || f.generated !== nothing) && push!(ro, n)
     end
+    qsets = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(querysets))
+    for n in keys(qsets)
+        f = findfield(modelmeta(T), n)
+        f !== nothing && f.kind in (:fk, :o2o) || m2m_field(T, n) !== nothing || throw(ArgumentError(
+            "ModelSerializer($(nameof(T))): querysets names $n, which isn't a foreign key or many-to-many field"))
+    end
     ModelSerializer(T, names, ro, Set{Symbol}(Symbol.(write_only)), comp,
                     Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(related)), Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(nested)),
-                    validate)
+                    validate, qsets)
 end
 Base.show(io::IO, s::ModelSerializer) = print(io, "ModelSerializer(", nameof(s.model), ")")
 
@@ -226,19 +237,29 @@ function decode_field_value(f::Field, x)
     end
 end
 
-"A related object's key from its JSON: a primary key, or a `related` field's value looked up."
-function related_key(R, spec, x)
+"""
+A related object's key from its JSON: a primary key, or a `related` field's value, looked up in `qs` (the
+field's `querysets` entry, else all of the related model's rows).
+"""
+function related_key(R, spec, x, qs = base_objects(R))
     if spec === nothing || spec === :pk
         x isa Union{AbstractDict,AbstractVector,Bool} && return (nothing, "Incorrect type. Expected pk value, received $(json_type_name(x)).")
         v = pk_kind(R) === :uuid ? (x isa AbstractString ? tryparse(UUID, x) : nothing) :
             natural_pk(R) ? x :
             x isa Integer ? Int(x) : x isa AbstractFloat && isinteger(x) ? Int(x) : x isa AbstractString ? tryparse(Int, strip(x)) : nothing
-        (v === nothing || !exists(filter(base_objects(R), Q(:pk => v)))) && return (nothing, "Invalid pk \"$(x)\" - object does not exist.")
+        (v === nothing || !exists(filter(qs, Q(:pk => v)))) && return (nothing, "Invalid pk \"$(x)\" - object does not exist.")
         return (v, nothing)
     end
     spec === :str && return (nothing, "This field is read-only.")
-    o = first(filter(base_objects(R), Q(spec => x)))
+    x isa Union{AbstractDict,AbstractVector} && return (nothing, "Invalid value.")
+    o = first(filter(qs, Q(spec => x)))
     o === nothing ? (nothing, "Object with $(spec)=$(x) does not exist.") : (o.pk, nothing)
+end
+"The rows a related field may be written with: its `querysets` entry (a function of the request), else all."
+function related_queryset(s::ModelSerializer, n::Symbol, R, ctx)
+    q = get(s.querysets, n, nothing)
+    q === nothing && return base_objects(R)
+    q isa QuerySet ? q : q(get(ctx, :request, nothing))
 end
 json_type_name(x) = x isa AbstractDict ? "dict" : x isa AbstractVector ? "list" : x isa Bool ? "bool" : x isa AbstractString ? "str" : "int"
 
@@ -305,7 +326,8 @@ function validate_bound!(b::BoundSerializer)
                 f.null ? (val[n] = nothing) : add_ser_error!(errs, n, "This field may not be null.")
                 continue
             end
-            v, e = related_key(related_model(f), get(s.related, n, nothing), x)
+            R = related_model(f)
+            v, e = related_key(R, get(s.related, n, nothing), x, related_queryset(s, n, R, b.context))
             e === nothing ? (val[n] = v) : add_ser_error!(errs, n, e)
         elseif f !== nothing
             if x === nothing
@@ -323,8 +345,10 @@ function validate_bound!(b::BoundSerializer)
         elseif (mf = m2m_field(T, n)) !== nothing
             x isa AbstractVector || (add_ser_error!(errs, n, "Expected a list of items but got type \"$(json_type_name(x))\"."); continue)
             keys_ = Any[]
+            R = related_model(mf)
+            qs = related_queryset(s, n, R, b.context)
             for item in x
-                v, e = related_key(related_model(mf), get(s.related, n, nothing), item)
+                v, e = related_key(R, get(s.related, n, nothing), item, qs)
                 e === nothing ? push!(keys_, v) : add_ser_error!(errs, n, e)
             end
             haskey(errs, key) || (val[n] = keys_)
