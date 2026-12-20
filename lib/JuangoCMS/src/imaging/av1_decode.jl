@@ -465,9 +465,11 @@ Base.@kwdef mutable struct AV1Decoder
     frame_cdf::Any = nothing                         # the frame's CDFs (AV1Cdfs), each tile starts from a copy
     saved_cdf::Any = nothing                         # the CDFs at the end of tile context_update_tile_id
     # symbol decoder
-    SymbolValue::Int = 0
+    # (SymbolValue is a window with the spec's value in its top 16 bits: see av1_init_symbol)
+    SymbolValue::UInt64 = 0
     SymbolRange::Int = 0
-    SymbolMaxBits::Int = 0
+    SymbolBits::Int = 0
+    SymbolPos::Int = 0     # the next byte to read into SymbolValue (0-based)
     symbol_end::Int = 0
     cdf::AV1Cdfs = av1_default_cdfs(0)
     # tile
@@ -677,58 +679,108 @@ av1_byte_alignment(d::AV1Decoder) = (d.bitpos = (d.bitpos + 7) & ~7; nothing)
 function av1_init_symbol(d::AV1Decoder, sz::Integer)
     sz >= 1 || av1_error("empty tile")
     d.symbol_end = d.bitpos + 8sz
-    numBits = min(sz * 8, 15)
-    buf = av1_f(d, numBits)
-    paddedBuf = buf << (15 - numBits)
-    d.SymbolValue = ((1 << 15) - 1) ⊻ paddedBuf
+    # The spec's SymbolValue is the first 15 bits, inverted, and each renormalization by `bits` shifts the next `bits`
+    # in, inverted (zeros past the tile's end, inverted to ones). Here SymbolValue is a 64-bit window: the spec's value
+    # in its top 16 bits, then the next SymbolBits bits, inverted, then zeros; renormalizing shifts it left and lowers
+    # SymbolBits, and whole bytes are read in when fewer than 16 are left.
+    d.SymbolPos = d.bitpos >> 3
+    d.SymbolValue = UInt64(0)
+    d.SymbolBits = -15
     d.SymbolRange = 1 << 15
-    d.SymbolMaxBits = 8sz - 15
+    av1_symbol_refill!(d)
     nothing
 end
 
-"read_symbol: decode a symbol with the `n`-symbol CDF at `cdf[off:off+n]` (values, then the counter), and adapt it."
-@inline function av1_read_symbol(d::AV1Decoder, cdf::Array{UInt16}, off::Int, n::Int)
-    cur = d.SymbolRange
-    rng = cur
-    val = d.SymbolValue
-    symbol = -1
-    prev = cur
-    @inbounds while true
-        symbol += 1
-        prev = cur
-        f = 32768 - Int(cdf[off+symbol])
-        cur = ((rng >> 8) * (f >> 6)) >> 1
-        cur += 4 * (n - symbol - 1)
-        val < cur || break
+"Read whole bytes (inverted) into the symbol decoder's window `D` (`k` bits valid below its top 16), up to 40; returns
+(D, k, pos)."
+@inline function av1_symbol_fill(data::Vector{UInt8}, stop::Int, D::UInt64, k::Int, pos::Int)
+    @inbounds while k <= 32
+        b = pos < stop ? data[pos+1] : 0x00
+        D |= UInt64(~b) << ((40 - k) & 63)
+        pos += 1
+        k += 8
+    end
+    (D, k, pos)
+end
+@inline function av1_symbol_refill!(d::AV1Decoder)
+    d.SymbolValue, d.SymbolBits, d.SymbolPos = av1_symbol_fill(d.data, d.symbol_end >> 3, d.SymbolValue, d.SymbolBits, d.SymbolPos)
+    nothing
+end
+
+"""
+read_symbol on the symbol decoder's state in locals (SymbolRange, SymbolValue, SymbolBits, SymbolPos as `rng`, `D`,
+`k`, `pos`; `stop` the tile's end byte): decodes a symbol with the `n`-symbol CDF at `cdf[off:off+n]`, adapts it when
+`upd`, and returns (symbol, rng, D, k, pos).
+"""
+@inline function av1_symbol_core(data::Vector{UInt8}, stop::Int, rng::Int, D::UInt64, k::Int, pos::Int, cdf::Array{UInt16},
+                                 off::Int, n::Int, upd::Bool)
+    r8 = rng >> 8
+    val = Int(D >> 48)
+    if n <= 4
+        # without branches: the bounds fall with the symbol (the last is 0), so the symbol is the number above val
+        symbol = 0
+        prev = rng
+        cur = 0
+        @inbounds for i in 0:(n - 2)
+            ci = ((r8 * ((32768 - Int(cdf[off+i])) >> 6)) >> 1) + 4 * (n - i - 1)
+            lt = val < ci
+            symbol += lt
+            prev = ifelse(lt, ci, prev)
+            cur = ifelse(lt, cur, max(cur, ci))
+        end
+    else
+        symbol = -1
+        prev = rng
+        cur = rng
+        @inbounds while true
+            symbol += 1
+            prev = cur
+            f = 32768 - Int(cdf[off+symbol])
+            cur = ((r8 * (f >> 6)) >> 1) + 4 * (n - symbol - 1)
+            val < cur || break
+        end
     end
     rng = prev - cur
-    val -= cur
-    bits = 15 - av1_floorlog2(rng)
-    if bits > 0
-        rng <<= bits
-        numBits = min(bits, max(0, d.SymbolMaxBits))
-        newData = numBits > 0 ? av1_f(d, numBits) : 0
-        paddedData = newData << (bits - numBits)
-        val = paddedData ⊻ (((val + 1) << bits) - 1)
-        d.SymbolMaxBits -= bits
-    end
-    d.SymbolRange = rng
-    d.SymbolValue = val
-    if !d.disable_cdf_update
+    bits = leading_zeros(rng) - 48
+    D = (D - (UInt64(cur) << 48)) << (bits & 63)
+    rng <<= bits & 63
+    k -= bits
+    k < 16 && ((D, k, pos) = av1_symbol_fill(data, stop, D, k, pos))
+    if upd
         @inbounds begin
             cnt = Int(cdf[off+n])
             rate = 3 + (cnt > 15) + (cnt > 31) + min(av1_floorlog2(n), 2)
             for i in 0:(n - 2)
                 c = Int(cdf[off+i])
-                if i >= symbol
-                    cdf[off+i] = c + ((32768 - c) >> rate)
-                else
-                    cdf[off+i] = c - (c >> rate)
-                end
+                cdf[off+i] = ifelse(i >= symbol, c + ((32768 - c) >> rate), c - (c >> rate)) % UInt16
             end
-            cdf[off+n] = cnt + (cnt < 32)
+            cdf[off+n] = (cnt + (cnt < 32)) % UInt16
         end
     end
+    (symbol, rng, D, k, pos)
+end
+
+"read_bool on the symbol decoder's state in locals, as av1_symbol_core: returns (bit, rng, D, k, pos)."
+@inline function av1_bool_core(data::Vector{UInt8}, stop::Int, rng::Int, D::UInt64, k::Int, pos::Int)
+    # (read_symbol with the CDF {16384, 32768}, written out)
+    cur = (((rng >> 8) * (16384 >> 6)) >> 1) + 4
+    lt = Int(D >> 48) < cur
+    symbol = Int(lt)
+    D = ifelse(lt, D, D - (UInt64(cur) << 48))
+    rng = ifelse(lt, cur, rng - cur)
+    bits = leading_zeros(rng) - 48
+    D <<= bits & 63
+    rng <<= bits & 63
+    k -= bits
+    k < 16 && ((D, k, pos) = av1_symbol_fill(data, stop, D, k, pos))
+    (symbol, rng, D, k, pos)
+end
+
+"read_symbol: decode a symbol with the `n`-symbol CDF at `cdf[off:off+n]` (values, then the counter), and adapt it."
+@inline function av1_read_symbol(d::AV1Decoder, cdf::Array{UInt16}, off::Int, n::Int)
+    symbol, d.SymbolRange, d.SymbolValue, d.SymbolBits, d.SymbolPos =
+        av1_symbol_core(d.data, d.symbol_end >> 3, d.SymbolRange, d.SymbolValue, d.SymbolBits, d.SymbolPos, cdf, off, n,
+                        !d.disable_cdf_update)
     symbol
 end
 @inline av1_sym(d::AV1Decoder, cdf::Vector{UInt16}, n::Int) = av1_read_symbol(d, cdf, 1, n)
@@ -739,26 +791,9 @@ end
     av1_read_symbol(d, cdf, (((k - 1) * size(cdf, 3) + (j - 1)) * size(cdf, 2) + (i - 1)) * size(cdf, 1) + 1, n)
 
 "read_bool: an equiprobable bit (with a fresh CDF each time)."
-function av1_read_bool(d::AV1Decoder)
-    rng = d.SymbolRange
-    val = d.SymbolValue
-    # (read_symbol with the CDF {16384, 32768}, written out)
-    cur = (((rng >> 8) * (16384 >> 6)) >> 1) + 4
-    if val < cur
-        symbol = 1; newrng = cur
-    else
-        symbol = 0; newrng = rng - cur; val -= cur
-    end
-    bits = 15 - av1_floorlog2(newrng)
-    if bits > 0
-        newrng <<= bits
-        numBits = min(bits, max(0, d.SymbolMaxBits))
-        newData = numBits > 0 ? av1_f(d, numBits) : 0
-        val = (newData << (bits - numBits)) ⊻ (((val + 1) << bits) - 1)
-        d.SymbolMaxBits -= bits
-    end
-    d.SymbolRange = newrng
-    d.SymbolValue = val
+@inline function av1_read_bool(d::AV1Decoder)
+    symbol, d.SymbolRange, d.SymbolValue, d.SymbolBits, d.SymbolPos =
+        av1_bool_core(d.data, d.symbol_end >> 3, d.SymbolRange, d.SymbolValue, d.SymbolBits, d.SymbolPos)
     symbol
 end
 function av1_read_literal(d::AV1Decoder, n::Integer)
@@ -2612,28 +2647,36 @@ function av1_coeffs!(d::AV1Decoder, plane::Int, startX::Int, startY::Int, txSz::
         stride = width + 4
         Lv = d.Levels
         fill!(view(Lv, 1:((height + 4) * stride)), 0x00)
-        for c in (eob - 1):-1:0
+        # the symbol decoder's state in locals for the coefficients
+        data = d.data; stop = d.symbol_end >> 3; upd = !d.disable_cdf_update
+        rng = d.SymbolRange; val = d.SymbolValue; kb = d.SymbolBits; bpos = d.SymbolPos
+        cb = cdf.coeff_base; cbe = cdf.coeff_base_eob; cbr = cdf.coeff_br
+        offB = ((txSzCtx * size(cb, 3) + ptype) * size(cb, 2)) * size(cb, 1) + 1
+        offE = ((txSzCtx * size(cbe, 3) + ptype) * size(cbe, 2)) * size(cbe, 1) + 1
+        offR = ((brCtxSz * size(cbr, 3) + ptype) * size(cbr, 2)) * size(cbr, 1) + 1
+        @inbounds for c in (eob - 1):-1:0
             pos = Int(scan[c+1])
             row = pos >> bwl
             col = pos & (width - 1)
             if c == eob - 1
                 # coeff_base_eob
                 ctx2 = c == 0 ? 0 : c <= (height << bwl) ÷ 8 ? 1 : c <= (height << bwl) ÷ 4 ? 2 : 3
-                level = av1_sym(d, cdf.coeff_base_eob, 3, ctx2 + 1, ptype + 1, txSzCtx + 1) + 1
+                level, rng, val, kb, bpos = av1_symbol_core(data, stop, rng, val, kb, bpos, cbe, offE + ctx2 * size(cbe, 1), 3, upd)
+                level += 1
             else
                 ctx2 = av1_base_ctx_pad(Lv, txSz, txClass, stride, row, col)
-                level = av1_sym(d, cdf.coeff_base, 4, ctx2 + 1, ptype + 1, txSzCtx + 1)
+                level, rng, val, kb, bpos = av1_symbol_core(data, stop, rng, val, kb, bpos, cb, offB + ctx2 * size(cb, 1), 4, upd)
             end
             if level > 2
                 bctx = av1_br_ctx_pad(Lv, txClass, stride, row, col)
                 for _ in 1:4
-                    coeff_br = av1_sym(d, cdf.coeff_br, 4, bctx + 1, ptype + 1, brCtxSz + 1)
+                    coeff_br, rng, val, kb, bpos = av1_symbol_core(data, stop, rng, val, kb, bpos, cbr, offR + bctx * size(cbr, 1), 4, upd)
                     level += coeff_br
                     coeff_br < 3 && break
                 end
             end
             Quant[pos+1] = level
-            @inbounds Lv[row*stride+col+1] = min(level, 15)
+            Lv[row*stride+col+1] = min(level, 15)
         end
         for c in 0:(eob - 1)
             pos = Int(scan[c+1])
@@ -2655,21 +2698,25 @@ function av1_coeffs!(d::AV1Decoder, plane::Int, startX::Int, startY::Int, txSz::
                         end
                     end
                     dctx = dcSign < 0 ? 1 : dcSign > 0 ? 2 : 0
-                    sign = av1_sym(d, cdf.dc_sign, 2, dctx + 1, ptype + 1)
+                    dcs = cdf.dc_sign
+                    sign, rng, val, kb, bpos = av1_symbol_core(data, stop, rng, val, kb, bpos, dcs,
+                                                               (ptype * size(dcs, 2) + dctx) * size(dcs, 1) + 1, 2, upd)
                 else
-                    sign = av1_read_literal(d, 1)
+                    sign, rng, val, kb, bpos = av1_bool_core(data, stop, rng, val, kb, bpos)
                 end
             end
             if q > 14
                 length = 0
                 while true
                     length += 1
-                    av1_read_literal(d, 1) == 1 && break
+                    bit, rng, val, kb, bpos = av1_bool_core(data, stop, rng, val, kb, bpos)
+                    bit == 1 && break
                     length > 32 && av1_error("invalid Golomb code")
                 end
                 x = 1
                 for _ in (length - 2):-1:0
-                    x = (x << 1) | av1_read_literal(d, 1)
+                    bit, rng, val, kb, bpos = av1_bool_core(data, stop, rng, val, kb, bpos)
+                    x = (x << 1) | bit
                 end
                 q = x + 14
             end
@@ -2677,8 +2724,9 @@ function av1_coeffs!(d::AV1Decoder, plane::Int, startX::Int, startY::Int, txSz::
             q &= 0xFFFFF
             culLevel += q
             sign == 1 && (q = -q)
-            Quant[pos+1] = q
+            @inbounds Quant[pos+1] = q
         end
+        d.SymbolRange = rng; d.SymbolValue = val; d.SymbolBits = kb; d.SymbolPos = bpos
         culLevel = min(63, culLevel)
     end
     for i in 0:(w4 - 1)
