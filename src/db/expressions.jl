@@ -868,7 +868,7 @@ function expr_kind(c, @nospecialize(e))
     end
     if e isa Func && e.name === :trunc
         ink = expr_kind(c, e.args[1])
-        return trunc_output(e.args[2], something(ink, :datetime))
+        return trunc_output_of(e, something(ink, :datetime))
     end
     # text functions give text (Concat(Value("I'm "), F(:name)) takes text lookups: trigram_similar, unaccent)
     e isa Func && (e.name in (:concat, :lower, :upper, :unaccent, :keytext) || e.name in TEXT_FUNCS) && return :text
@@ -1137,7 +1137,7 @@ function temporal_kind(c::SQLCompiler, e::F)
 end
 function temporal_kind(c::SQLCompiler, e::Func)
     e.name === :trunc || return nothing
-    trunc_output(e.args[2], something(temporal_kind(c, e.args[1]), :datetime))
+    trunc_output_of(e, something(temporal_kind(c, e.args[1]), :datetime))
 end
 temporal_kind(c::SQLCompiler, e::Value) = e.value isa Union{DateTime,TimeZones.ZonedDateTime} ? :datetime :
     e.value isa Date ? :date : e.value isa Dates.Time ? :time : e.value isa Duration ? :duration : nothing
@@ -1212,9 +1212,15 @@ function compile_expr(c::SQLCompiler, e::Func)
         tk = temporal_kind(c, e.args[1])
         tk === :duration && e.args[2] in (:year, :iso_year, :month, :week, :week_day, :iso_week_day, :quarter) &&
             throw(ArgumentError("Cannot extract component '$(e.args[2])' from DurationField '$(e.args[1] isa F ? e.args[1].name : "")'."))
-        return date_part_expr(b, e.args[2], sqls[1], something(tk, :datetime)), ps
+        tz = func_tzinfo(e)
+        tz === nothing || something(tk, :datetime) === :datetime || throw(ArgumentError("tzinfo can only be used with DateTimeField."))
+        return with_tzinfo(() -> date_part_expr(b, e.args[2], sqls[1], something(tk, :datetime)), tz), ps
     end
-    n === :trunc && return trunc_expr(b, e.args[2], sqls[1], something(temporal_kind(c, e.args[1]), :datetime)), ps
+    if n === :trunc
+        ink = something(temporal_kind(c, e.args[1]), :datetime)
+        check_trunc(c, e, ink, e.args[1] isa F ? output_field(c.T, e.args[1]) : nothing)
+        return with_tzinfo(() -> trunc_sql(b, e.args[2], sqls[1], ink, trunc_out(e)), func_tzinfo(e)), ps
+    end
     n in (:similarity, :word_similarity, :strict_word_similarity, :unaccent) &&
         return uppercase(string(n)) * "(" * join(sqls, ", ") * ")", ps
     # Reverse of a geometry field: PostGIS's ST_Reverse (Django's GIS Reverse)

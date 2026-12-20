@@ -1942,7 +1942,7 @@ function truncate_datetime(v, kind::Symbol)
     floor(dt, kind === :hour ? Dates.Hour : kind === :minute ? Dates.Minute : Dates.Second)
 end
 
-function distinct_dates(qs::QuerySet, field, kind, order, kinds, what)
+function distinct_dates(qs::QuerySet, field, kind, order, kinds, what; tzinfo = nothing)
     kind = Symbol(kind)
     kind in kinds || throw(ArgumentError("'kind' must be one of " * join(["'$k'" for k in kinds[1:end-1]], ", ") * ", or '$(kinds[end])'."))
     order = order isa AbstractString ? Symbol(lowercase(order)) : order          # (Django's "ASC"/"DESC", or :asc/:desc)
@@ -1960,8 +1960,8 @@ function distinct_dates(qs::QuerySet, field, kind, order, kinds, what)
     Symbol(field) in qs.aliases && (qs = chain(qs; aliases = setdiff(qs.aliases, [Symbol(field)])))   # (an alias: read here)
     for v in values_list(order_by(qs), field; flat = true)
         v === nothing && continue
-        if v isa TimeZones.ZonedDateTime              # aware: truncated in the current time zone, and aware (Django's)
-            z = localtime(v)
+        if v isa TimeZones.ZonedDateTime              # aware: truncated in the current time zone (or tzinfo), and aware (Django's)
+            z = tzinfo === nothing ? localtime(v) : TimeZones.astimezone(v, tzinfo isa TimeZones.TimeZone ? tzinfo : date_tz(tzinfo_name(tzinfo)))
             push!(vals, TimeZones.ZonedDateTime(truncate_datetime(DateTime(z), kind), TimeZones.timezone(z); from_utc = false))
         else
             push!(vals, truncate_datetime(v, kind))
@@ -1982,13 +1982,13 @@ dates(qs::QuerySet, field, kind = :day; order = :asc) =
 dates(@nospecialize(T::Type{<:Model}), args...; kw...) = dates(objects(T), args...; kw...)
 
 """
-    datetimes(qs, :created, :hour; order = :asc) -> Vector{DateTime}
+    datetimes(qs, :created, :hour; order = :asc, tzinfo = nothing) -> Vector{DateTime}
 
 Like `dates`, for a datetime field, truncated down to `:hour`, `:minute` or `:second` too.
-Aware values are converted to the current time zone first.
+Aware values are converted to the current time zone first, or to `tzinfo` (a `TimeZone` or a zone's name).
 """
-datetimes(qs::QuerySet, field, kind = :day; order = :asc) =
-    distinct_dates(qs, field, kind, order, DATETIME_KINDS, "datetimes")
+datetimes(qs::QuerySet, field, kind = :day; order = :asc, tzinfo = nothing) =
+    distinct_dates(qs, field, kind, order, DATETIME_KINDS, "datetimes"; tzinfo)
 datetimes(@nospecialize(T::Type{<:Model}), args...; kw...) = datetimes(objects(T), args...; kw...)
 
 """

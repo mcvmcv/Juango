@@ -1,6 +1,8 @@
 # More of Django's ORM tests, ported (#227), for the parity audit's ORM issues: refresh_from_db(from_queryset),
 # delete(keep_parents) and NotUpdated (#499; tests/basic, delete, model_inheritance, force_insert_update,
-# update_only_fields).
+# update_only_fields); several abstract bases (#493, model_inheritance); JSONArray, UUID4/UUID7, AnyValue, JSONNull and
+# ArraySubquery (#491; db_functions, aggregation, model_fields, postgres_tests); Extract/Trunc tzinfo and output_field
+# and datetimes(tzinfo) (#492; db_functions/datetime).
 # julia --project=test test/django_orm9.jl   (see setup.jl)
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
@@ -443,3 +445,108 @@ else
 end
 end
 
+# --- tests/db_functions/datetime/test_extract_trunc.py: tzinfo and output_field, datetimes(tzinfo) (#492) ----
+@model struct DxdDTModel
+    name = CharField(max_length = 32)
+    start_datetime = DateTimeField(null = true, blank = true)
+    end_datetime = DateTimeField(null = true, blank = true)
+    start_date = DateField(null = true, blank = true)
+    start_time = TimeField(null = true, blank = true)
+    Meta(table = "dxd_dtmodel")
+end
+redirect_stdout(devnull) do
+    Juango.sync_models!([DxdDTModel]); push!(PORT_MODELS, DxdDTModel)
+end
+dxd_create(s, e) = create(DxdDTModel; name = "$s", start_datetime = s, end_datetime = e,
+                          start_date = s === nothing ? nothing : Date(DateTime(s)), start_time = s === nothing ? nothing : Time(DateTime(s)))
+dxd_throws(f, msg) = (e = try f(); nothing catch e; e end; e isa ArgumentError && occursin(msg, e.msg))
+
+@testset "django db_functions: Trunc output_field (#492)" begin
+  port_block() do
+    s = DateTime(2015, 6, 15, 14, 30, 50, 321); e = DateTime(2016, 6, 15, 14, 10, 50, 123)
+    dxd_create(s, e)
+    one(x) = first(annotate(objects(DxdDTModel); t = x)).t
+    # test_trunc_func: output_field
+    @test one(Trunc(:start_datetime, :month; output_field = DateTimeField())) == DateTime(2015, 6, 1)
+    @test one(Trunc(:start_date, :year; output_field = DateField())) == Date(2015, 1, 1)
+    @test one(Trunc(:start_time, :minute; output_field = TimeField())) == Time(14, 30)
+    @test one(Trunc(:start_datetime, :hour; output_field = TimeField())) == Time(14)
+    @test one(Trunc(:start_datetime, :day; output_field = DateField())) == Date(2015, 6, 15)
+    @test one(Trunc(:start_datetime, :week; output_field = DateTimeField())) == DateTime(2015, 6, 15)
+    @test one(Trunc(:start_date, :week; output_field = DateField())) == Date(2015, 6, 15)
+    @test one(Trunc(:start_datetime, :month; output_field = DateField())) == Date(2015, 6, 1)
+    @test one(TruncSecond(:start_time)) == Time(14, 30, 50)
+    # test_trunc_invalid_arguments
+    @test_throws ArgumentError("output_field must be either DateField, TimeField, or DateTimeField") Trunc(:start_datetime, :year; output_field = IntegerField())
+    @test dxd_throws(() -> one(Trunc(:name, :year; output_field = DateTimeField())), "'name' isn't a DateField, TimeField, or DateTimeField.")
+    @test dxd_throws(() -> one(Trunc(:start_date, :second)), "Cannot truncate DateField 'start_date' to DateTimeField")
+    @test dxd_throws(() -> one(Trunc(:start_date, :month; output_field = DateTimeField())), "Cannot truncate DateField 'start_date' to DateTimeField")
+    @test dxd_throws(() -> one(Trunc(:start_time, :month)), "Cannot truncate TimeField 'start_time' to DateTimeField")
+    @test dxd_throws(() -> one(Trunc(:start_time, :second; output_field = DateTimeField())), "Cannot truncate TimeField 'start_time' to DateTimeField")
+    # test_trunc_year_func, test_trunc_time_func ...: a time by year, a date to a time
+    @test dxd_throws(() -> one(TruncYear(:start_time; output_field = TimeField())), "Cannot truncate TimeField 'start_time' to DateTimeField")
+    @test dxd_throws(() -> one(TruncTime(:start_date; output_field = DateField())), "Cannot truncate DateField 'start_date' to DateTimeField")
+    @test dxd_throws(() -> one(TruncHour(:start_date; output_field = DateField())), "Cannot truncate DateField 'start_date' to DateTimeField")
+  end
+end
+
+@testset "django db_functions: Extract/Trunc tzinfo, datetimes(tzinfo) (#492)" begin
+  override_settings(USE_TZ = true, TIME_ZONE = "UTC") do
+    utc = Juango.TimeZones.tz"UTC"
+    melb = Juango.tz_named("Australia/Melbourne")
+    port_block() do                   # DateFunctionWithTimeZoneTests.test_extract_func_with_timezone
+        s = Juango.TimeZones.ZonedDateTime(DateTime(2015, 6, 15, 23, 30, 1, 321), utc)
+        e = Juango.TimeZones.ZonedDateTime(DateTime(2015, 6, 16, 13, 11, 27, 123), utc)
+        dxd_create(s, e)
+        pos = Juango.TimeZones.FixedTimeZone("UTC+05:00"); neg = Juango.TimeZones.FixedTimeZone("UTC-04:43")
+        qs = order_by(annotate(objects(DxdDTModel);
+            day = Extract(:start_datetime, :day), day_melb = Extract(:start_datetime, :day; tzinfo = melb),
+            week = Extract(:start_datetime, :week; tzinfo = melb), isoyear = ExtractIsoYear(:start_datetime; tzinfo = melb),
+            weekday = ExtractWeekDay(:start_datetime), weekday_melb = ExtractWeekDay(:start_datetime; tzinfo = melb),
+            isoweekday = ExtractIsoWeekDay(:start_datetime), isoweekday_melb = ExtractIsoWeekDay(:start_datetime; tzinfo = melb),
+            quarter = ExtractQuarter(:start_datetime; tzinfo = melb), hour = ExtractHour(:start_datetime),
+            hour_melb = ExtractHour(:start_datetime; tzinfo = melb), hour_with_delta_pos = ExtractHour(:start_datetime; tzinfo = pos),
+            hour_with_delta_neg = ExtractHour(:start_datetime; tzinfo = neg),
+            minute_with_delta_neg = ExtractMinute(:start_datetime; tzinfo = neg)), "start_datetime")
+        m = get(qs)
+        @test (m.day, m.day_melb, m.week, m.isoyear, m.weekday, m.weekday_melb) == (15, 16, 25, 2015, 2, 3)
+        @test (m.isoweekday, m.isoweekday_melb, m.quarter, m.hour, m.hour_melb) == (1, 2, 2, 23, 9)
+        @test (m.hour_with_delta_pos, m.hour_with_delta_neg, m.minute_with_delta_neg) == (4, 18, 47)
+        mm = with_timezone(melb) do
+            get(qs)
+        end
+        @test (mm.day, mm.day_melb, mm.weekday, mm.isoweekday, mm.hour, mm.hour_melb) == (16, 16, 3, 2, 9, 9)
+        # test_extract_func_explicit_timezone_priority (a name works too)
+        with_timezone(melb) do
+            m = get(annotate(objects(DxdDTModel); day_melb = Extract(:start_datetime, :day), day_utc = Extract(:start_datetime, :day; tzinfo = "UTC")))
+            @test (m.day_melb, m.day_utc) == (16, 15)
+        end
+        # test_extract_invalid_field_with_timezone, test_trunc_invalid_field_with_timezone
+        @test dxd_throws(() -> get(annotate(objects(DxdDTModel); d = Extract(:start_date, :day; tzinfo = melb))), "tzinfo can only be used with DateTimeField.")
+        @test dxd_throws(() -> get(annotate(objects(DxdDTModel); d = Extract(:start_time, :hour; tzinfo = melb))), "tzinfo can only be used with DateTimeField.")
+        @test dxd_throws(() -> get(annotate(objects(DxdDTModel); d = Trunc(:start_date, :day; tzinfo = melb))), "tzinfo can only be used with DateTimeField.")
+        @test dxd_throws(() -> get(annotate(objects(DxdDTModel); d = Trunc(:start_time, :hour; tzinfo = melb))), "tzinfo can only be used with DateTimeField.")
+    end
+    port_block() do                   # test_trunc_timezone_applied_before_truncation
+        s = Juango.TimeZones.ZonedDateTime(DateTime(2016, 1, 1, 1, 30, 50, 321), utc)
+        dxd_create(s, Juango.TimeZones.ZonedDateTime(DateTime(2016, 6, 15, 14, 10, 50, 123), utc))
+        pacific = Juango.tz_named("America/Los_Angeles")
+        m = get(annotate(objects(DxdDTModel); melb_year = TruncYear(:start_datetime; tzinfo = melb),
+                         pacific_year = TruncYear(:start_datetime; tzinfo = pacific),
+                         melb_date = TruncDate(:start_datetime; tzinfo = melb), pacific_date = TruncDate(:start_datetime; tzinfo = pacific),
+                         melb_time = TruncTime(:start_datetime; tzinfo = melb), pacific_time = TruncTime(:start_datetime; tzinfo = pacific)))
+        ms, ps = Juango.TimeZones.astimezone(s, melb), Juango.TimeZones.astimezone(s, pacific)
+        @test m.melb_year == Juango.TimeZones.ZonedDateTime(DateTime(2016, 1, 1), melb)
+        @test m.pacific_year == Juango.TimeZones.ZonedDateTime(DateTime(2015, 1, 1), pacific)
+        @test m.melb_date == Date(DateTime(ms)) && m.pacific_date == Date(DateTime(ps))
+        @test m.melb_time == Time(DateTime(ms)) && m.pacific_time == Time(DateTime(ps))
+        # Trunc with output_field and tzinfo: the date in Melbourne
+        @test get(annotate(objects(DxdDTModel); d = Trunc(:start_datetime, :day; output_field = DateField(), tzinfo = melb))).d == Date(2016, 1, 1)
+        @test get(annotate(objects(DxdDTModel); d = Trunc(:start_datetime, :day; output_field = DateField(), tzinfo = pacific))).d == Date(2015, 12, 31)
+        # datetimes(tzinfo): truncated in that zone
+        @test datetimes(objects(DxdDTModel), :start_datetime, :year; tzinfo = pacific) == [Juango.TimeZones.ZonedDateTime(DateTime(2015, 1, 1), pacific)]
+        @test datetimes(objects(DxdDTModel), :start_datetime, :year; tzinfo = "Australia/Melbourne") == [Juango.TimeZones.ZonedDateTime(DateTime(2016, 1, 1), melb)]
+        @test Dates.year(DateTime(only(datetimes(objects(DxdDTModel), :start_datetime, :year; tzinfo = pacific)))) == 2015
+    end
+  end
+end
