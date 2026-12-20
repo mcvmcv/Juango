@@ -183,8 +183,11 @@ function column_type(::DatabaseBackend, kind::Symbol, max_length)
     kind === :duration && return "INTERVAL"
     max_length === nothing ? "TEXT" : "VARCHAR($max_length)"
 end
-"Column type of a decimal (NUMERIC(p, s) by default)."
-decimal_column_type(::DatabaseBackend, max_digits, decimal_places) = "NUMERIC($max_digits, $decimal_places)"
+"Column type of a decimal (NUMERIC(p, s) by default; a plain NUMERIC, of any precision, without them)."
+decimal_column_type(::DatabaseBackend, max_digits, decimal_places) =
+    max_digits === nothing ? "NUMERIC" : "NUMERIC($max_digits, $decimal_places)"
+"Whether a DecimalField may leave out max_digits and decimal_places (Django's `supports_no_precision_decimalfield`)."
+supports_no_precision_decimalfield(::DatabaseBackend) = true
 
 "Column type of an array of `of` values."
 array_column_type(b::DatabaseBackend, of, max_length) = column_type(b, of === :string ? :char : of, max_length) * "[]"

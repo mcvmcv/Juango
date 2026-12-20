@@ -129,7 +129,64 @@ with_dim_models() do
     @test any(m -> m.id == "fields.E304" && occursin("DimBoth.foreign", m.msg), Juango.run_checks(; tags = [:models]))
 end
     # not translated: the checks Juango makes when a model is defined (CharField max_length, DecimalField digits,
-    # on_delete, through models, primary keys, ...), the database-specific checks, and custom fields' checks
+    # on_delete, through models, primary keys, ...), the database-specific checks (but DecimalFieldTests' below),
+    # and custom fields' checks
+end
+
+# --- DecimalFieldTests (and model_fields' DecimalWithoutPrecision, inspectdb's decimal_field_no_precision) --------
+# Without max_digits and decimal_places, a DecimalField is an unconstrained NUMERIC (PostgreSQL, SQLite); MySQL has
+# none, so there the checks report fields.E130 and E132.
+@model struct DimDecimalNoPrecision
+    value = DecimalField()
+    Meta(table = "dim_decimal_no_precision")
+end
+# (MySQL can't make its table; the model is unregistered after its checks there)
+IS_MYSQL || (Juango.sync_models!([DimDecimalNoPrecision]); push!(PORT_MODELS, DimDecimalNoPrecision))
+@testset "django invalid_models_tests: DecimalFieldTests" begin
+    dec_issues(T) = [(m.id, m.msg) for m in Juango.decimal_precision_issues() if occursin("$(nameof(T)).", m.msg)]
+    # test_both_attributes_omitted
+    if IS_MYSQL
+        @test dec_issues(DimDecimalNoPrecision) ==
+              [("fields.E130", "$(DIM)DimDecimalNoPrecision.value: DecimalFields must define a 'decimal_places' attribute."),
+               ("fields.E132", "$(DIM)DimDecimalNoPrecision.value: DecimalFields must define a 'max_digits' attribute.")]
+        @test any(m -> m.id == "fields.E130", Juango.run_checks(; tags = [:models]))
+        Juango.unregister_model!(DimDecimalNoPrecision)
+    else
+        @test isempty(dec_issues(DimDecimalNoPrecision))
+        @test !any(m -> m.id in ("fields.E130", "fields.E132"), Juango.run_checks(; tags = [:models]))
+    end
+    # test_only_max_digits_defined, test_only_decimal_places_defined (fields.E135: refused when the model is made)
+    e = try
+        @eval @model struct DimDecimalOnlyDigits
+            value = DecimalField(max_digits = 13)
+        end
+        nothing
+    catch err
+        err
+    end
+    @test e isa ArgumentError && occursin("max_digits and decimal_places must both be defined or both omitted", e.msg)
+    @test_throws ArgumentError @eval @model struct DimDecimalOnlyPlaces
+        value = DecimalField(decimal_places = 5)
+    end
+end
+IS_MYSQL || @testset "django model_fields: DecimalFieldTests.test_decimalfield_without_precision" begin
+    port_block() do
+        # the column is a plain NUMERIC, of any precision
+        b = Juango.backend()
+        @test Juango.decimal_column_type(b, nothing, nothing) == "NUMERIC"
+        value = Juango.Decimal("0.99")
+        obj = create(DimDecimalNoPrecision; value = value)
+        refresh!(obj)
+        @test obj.value == value
+        big = Juango.Decimal("12345678901234.123456")
+        obj2 = create(DimDecimalNoPrecision; value = big)
+        IS_POSTGRES && (refresh!(obj2); @test obj2.value == big)     # (SQLite keeps 15 digits, as Django's)
+        # inspectdb: test_decimal_field_no_precision
+        @test occursin("value = DecimalField()", Juango.inspectdb(["dim_decimal_no_precision"]))
+    end
+end
+IS_MYSQL && @testset "django model_fields: DecimalField without precision on MySQL" begin
+    @test_throws ArgumentError Juango.decimal_column_type(Juango.backend(), nothing, nothing)
 end
 
 # (#487) Meta options that aren't options are refused, as Django's "'class Meta' got invalid attribute(s)" (they were

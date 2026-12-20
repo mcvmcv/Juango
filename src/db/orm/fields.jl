@@ -498,10 +498,10 @@ FloatField(; kw...) = Field(:float; kw...)
 An exact decimal number with at most `max_digits` digits, `decimal_places` of them after the
 point: `NUMERIC(max_digits, decimal_places)` in the database. Values are `Decimal`s, rounded to
 `decimal_places` when saved and loaded (`price = DecimalField(max_digits = 10, decimal_places = 2)`
-holds `dec"19.99"`).
+holds `dec"19.99"`). Leave both out for a plain `NUMERIC` of any precision (PostgreSQL, SQLite; not MySQL).
 """
 function DecimalField(; max_digits::Union{Nothing,Integer} = nothing, decimal_places::Union{Nothing,Integer} = nothing, kw...)
-    # (a form field may leave either out, as Django's; a model's column needs both)
+    # (a form field may leave either out, as Django's; a model's field gives both or neither)
     (max_digits === nothing || max_digits >= 1) && (decimal_places === nothing || decimal_places >= 0) ||
         throw(ArgumentError("DecimalField needs max_digits >= 1 and decimal_places >= 0"))
     max_digits === nothing || decimal_places === nothing || decimal_places <= max_digits ||

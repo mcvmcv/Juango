@@ -700,7 +700,7 @@ function field_for(col; table = nothing)
     if occursin(r"^(numeric|decimal)", t)
         m = match(r"\((\d+)\s*,\s*(\d+)\)", t)          # SQLite and MySQL spell it out in the type
         p, s = m !== nothing ? (parse(Int, m[1]), parse(Int, m[2])) : (col.precision, col.scale)
-        p === nothing ? (return "DecimalField(max_digits = 30, decimal_places = 10)", "  # TODO: max_digits and decimal_places are a guess") :
+        p === nothing ? (return "DecimalField()", "") :           # an unconstrained NUMERIC (PostgreSQL, SQLite)
                         (return "DecimalField(max_digits = $p, decimal_places = $(something(s, 0)))", "")
     end
     occursin(r"real|double|float|numeric|decimal", t) && return "FloatField()", ""

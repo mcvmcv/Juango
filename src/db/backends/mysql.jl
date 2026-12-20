@@ -76,7 +76,12 @@ end
 array_column_type(::MySQLBackend, of, max_length) = "JSON"
 encode_duration(::MySQLBackend, us::Integer) = us
 duration_param_sql(::MySQLBackend) = "?"
-decimal_column_type(::MySQLBackend, max_digits, decimal_places) = "DECIMAL($max_digits, $decimal_places)"
+function decimal_column_type(::MySQLBackend, max_digits, decimal_places)
+    max_digits === nothing &&
+        throw(ArgumentError("DecimalFields must define 'max_digits' and 'decimal_places' on MySQL, which has no numeric columns without a precision (fields.E130, E132)"))
+    "DECIMAL($max_digits, $decimal_places)"
+end
+supports_no_precision_decimalfield(::MySQLBackend) = false
 autoincrement_pk(b::MySQLBackend, int = :bigint; name = "id") = quote_name(b, name) * " " * column_type(b, int, nothing) * " NOT NULL AUTO_INCREMENT PRIMARY KEY"
 positive_check(::MySQLBackend) = false
 # PCRE (MariaDB) and ICU (MySQL) take the (?i) / (?-i) flags, whatever the column's collation

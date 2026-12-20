@@ -137,5 +137,35 @@ register_check!(tags = [:models]) do
         T <: AutoThrough && continue
         append!(out, model_check_issues(T))
     end
+    append!(out, decimal_precision_issues())
+    out
+end
+
+"""
+DecimalFields without max_digits and decimal_places on a database that needs them (MySQL), as Django's fields.E130
+and E132: for each configured database the routers migrate the model to. (No connection is opened.)
+"""
+function decimal_precision_issues()
+    out = CheckMessage[]
+    aliases = sort!(collect(keys(database_settings())))
+    for T in checked_models()
+        model_in_use(T) || continue
+        for f in modelmeta(T).fields
+            f.kind === :decimal && f.max_digits === nothing || continue
+            for db in aliases
+                b = try
+                    db_state(db).backend
+                catch
+                    continue
+                end
+                supports_no_precision_decimalfield(b) && continue
+                migrate_allowed(db, modelmeta(T).app; model = T) || continue
+                label = "$(model_check_label(T)).$(f.name)"
+                push!(out, CheckMessage(:error, "$label: DecimalFields must define a 'decimal_places' attribute."; id = "fields.E130"))
+                push!(out, CheckMessage(:error, "$label: DecimalFields must define a 'max_digits' attribute."; id = "fields.E132"))
+                break
+            end
+        end
+    end
     out
 end

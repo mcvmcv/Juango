@@ -300,9 +300,10 @@ Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields:
         f.name = name
         f.model = T
         name in (:id, :pk) && !(name === :id && f.primary_key) && error("$T: '$name' is reserved for the automatic primary key (an id field of its own must be the primary key)")
-        # (a form's DecimalField may leave these out; a column needs both, as Django's check fields.E130/E132)
-        f.kind === :decimal && (f.max_digits === nothing || f.decimal_places === nothing) &&
-            throw(ArgumentError("$T.$name: a model's DecimalField needs max_digits and decimal_places"))
+        # (both or neither, as Django's check fields.E135: without them the column is an unconstrained NUMERIC,
+        # which MySQL doesn't have: the check of fields.E130/E132 reports it there)
+        f.kind === :decimal && ((f.max_digits === nothing) != (f.decimal_places === nothing)) &&
+            throw(ArgumentError("$T.$name: DecimalField’s max_digits and decimal_places must both be defined or both omitted."))
         # related_name = "attached_%(class)s_set" (an abstract model's field): this model's name and app filled in
         for k in (:related_name, :related_query_name)
             v = getfield(f, k)
