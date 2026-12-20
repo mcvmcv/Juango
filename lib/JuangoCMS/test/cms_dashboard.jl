@@ -148,7 +148,7 @@ end
             end
             @test n <= n_two + 2               # (one more page type among five pages than among two)
             @test occursin("Ameristralia Day", html)
-            @test count("<use href=\"#icon-lock\">", html) == 2
+            @test count("<use href=\"#icon-lock\">", split(html, "</aside>"; limit = 2)[end]) == 2   # (past the sidebar's Locked pages report)
             statuses = [strip(join(m.captures[1])) for m in eachmatch(r"<span class=\"w-sr-only\">Current page status:</span>([^<]*)<", html)]
             @test statuses == ["live + draft", "live + scheduled", "live + scheduled", "in moderation", "in moderation"]
         end
