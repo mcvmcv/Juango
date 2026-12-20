@@ -6,7 +6,23 @@ alter_pk_sql(::SQLiteBackend, st, table) = String[]          # every integer is 
 datetime_add_sql(::SQLiteBackend, op, a, d) = "strftime('%Y-%m-%dT%H:%M:%f', julianday($a) $op ($d) / 86400000000.0)"
 datetime_diff_sql(::SQLiteBackend, ka, a, kb, b) = "CAST(ROUND((julianday($a) - julianday($b)) * 86400000000.0) AS INTEGER)"
 
-sqlite_json_path(keys) = "\$" * join([all(isdigit, k) ? "[$k]" : "." * "\"" * replace(k, "\"" => "\\\"") * "\"" for k in keys])
+"""
+A JSON path for SQLite and MySQL: `\$."key"`, `\$[0]`; a negative index counts from the end (`-1` is the last item:
+SQLite's `\$[#-1]`, as Django's). MySQL has no negative indexes: there it's refused (`negative = false`), as Django's
+`supports_json_negative_indexing`.
+"""
+function sqlite_json_path(keys; negative::Bool = true)
+    parts = map(keys) do k
+        k = string(k)
+        !isempty(k) && all(isdigit, k) && return "[$k]"
+        if length(k) > 1 && k[1] == '-' && all(isdigit, SubString(k, 2))
+            negative || throw(NotSupportedError("Using negative JSON array indices is not supported on this database backend."))
+            return "[#$k]"
+        end
+        "." * "\"" * replace(k, "\"" => "\\\"") * "\""
+    end
+    "\$" * join(parts)
+end
 
 encode_array(::SQLiteBackend, v, kind = nothing) = JSON.json(json_scalar_tree(collect(v)))
 encode_range(::SQLiteBackend, r::ValueRange) =

@@ -679,6 +679,7 @@ end                                                                             
 # (the migration then runs outside a transaction, as Django's atomic = False)
 
 filter(Event; data__owner__name = "Ann", data__score__gt = 5)   # JSON key paths (numbers compare as numbers)
+filter(Event; data__items__0 = "x", (Symbol("data__items__-1") => "z",)...)   # array indexes; -1 is the last (not MySQL)
 filter(Event; data__contains = Dict("active" => true), data__has_key = "owner")
 filter(Event; tags__contains = ["julia"], tags__overlap = ["a", "b"], tags__len__gte = 2, tags__0 = "x")
 filter(Event; ages__contains = 30, ages__overlap = ValueRange(20, 40))

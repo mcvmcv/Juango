@@ -28,7 +28,7 @@ encode_range(::MySQLBackend, r::ValueRange) =
     JSON.json(Dict("lower" => json_scalar(r.lower), "upper" => json_scalar(r.upper), "bounds" => r.bounds))
 
 mysql_jtext(col, path_ph = "?") = "JSON_UNQUOTE(JSON_EXTRACT($col, $path_ph))"
-json_path_sql(b::MySQLBackend, col, keys; sortable = false) = "JSON_EXTRACT($col, " * sql_string_literal(b, sqlite_json_path(keys)) * ")"
+json_path_sql(b::MySQLBackend, col, keys; sortable = false) = "JSON_EXTRACT($col, " * sql_string_literal(b, sqlite_json_path(keys; negative = false)) * ")"
 json_text_sql(b::MySQLBackend, col, keys) = "JSON_UNQUOTE(" * json_path_sql(b, col, keys) * ")"
 # MariaDB keeps JSON as text, so a plain JSON_EXTRACT sorts "10" before "2": by the number first, then the text
 function json_order_sql(b::MySQLBackend, col, keys, desc::Bool)
@@ -37,21 +37,21 @@ function json_order_sql(b::MySQLBackend, col, keys, desc::Bool)
     "CAST($x AS DOUBLE)$d, $x$d"
 end
 function json_key_sql(::MySQLBackend, col, keys, numeric::Bool; boolean = false)
-    p = Any[sqlite_json_path(keys)]
+    p = Any[sqlite_json_path(keys; negative = false)]
     boolean && return "($(mysql_jtext(col)) = 'true')", p      # JSON true/false compared with 1/0
     numeric ? ("JSON_EXTRACT($col, ?)", p) : (mysql_jtext(col), p)
 end
-json_key_isnull_sql(::MySQLBackend, col, keys) = "JSON_CONTAINS_PATH($col, 'one', ?) = 0", Any[sqlite_json_path(keys)]
+json_key_isnull_sql(::MySQLBackend, col, keys) = "JSON_CONTAINS_PATH($col, 'one', ?) = 0", Any[sqlite_json_path(keys; negative = false)]
 mysql_json_param(v) = JSON.json(json_scalar_tree(v))
 json_exact_sql(::MySQLBackend, col, v) =
     "(JSON_CONTAINS($col, ?) AND JSON_CONTAINS(?, $col))", Any[mysql_json_param(v), mysql_json_param(v)]
 json_contains_sql(::MySQLBackend, col, v) = "JSON_CONTAINS($col, ?)", Any[mysql_json_param(v)]
 json_contained_by_sql(::MySQLBackend, col, v) = "JSON_CONTAINS(?, $col)", Any[mysql_json_param(v)]
-json_has_key_sql(::MySQLBackend, col, k) = "JSON_CONTAINS_PATH($col, 'one', ?)", Any[sqlite_json_path([string(k)])]
+json_has_key_sql(::MySQLBackend, col, k) = "JSON_CONTAINS_PATH($col, 'one', ?)", Any[sqlite_json_path([string(k)]; negative = false)]
 function json_has_keys_sql(b::MySQLBackend, col, ks, all_::Bool)
     isempty(ks) && return (all_ ? sql_true(b) : sql_false(b)), Any[]
     "JSON_CONTAINS_PATH($col, '$(all_ ? "all" : "one")', $(join(fill("?", length(ks)), ", ")))",
-        Any[sqlite_json_path([string(k)]) for k in ks]
+        Any[sqlite_json_path([string(k)]; negative = false) for k in ks]
 end
 
 function array_op_sql(b::MySQLBackend, op, col, f::Field, v)

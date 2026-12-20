@@ -792,6 +792,17 @@ end
     @test ids(filter(gs; data__owner__age__in = [30, 41])) == ["Databases", "Julia web apps"]
     @test ids(filter(gs; data__active = true)) == ["Julia web apps"]
     @test ids(filter(gs; data__tags__0 = "a")) == ["Julia web apps"]
+    # a negative index counts from the end (#483; Django's test_shallow_list_negative_lookup); MySQL has none
+    neg(k, v) = filter(gs; (Symbol(k) => v,)...)
+    if IS_MYSQL
+        @test_throws Juango.NotSupportedError collect(neg("data__tags__-1", "b"))
+    else
+        @test ids(neg("data__tags__-1", "b")) == ["Julia web apps"]
+        @test ids(neg("data__tags__-2", "a")) == ["Julia web apps"]
+        @test isempty(neg("data__tags__-1", "a"))
+        @test isempty(neg("data__tags__-3", "a"))
+        @test [r[:last] for r in values(annotate(filter(gs; title = "Julia web apps"); last = KT("data__tags__-1")), :last)] == ["b"]
+    end
     @test ids(filter(gs; data__has_key = "active")) == ["Julia web apps"]
     @test ids(filter(gs; data__has_keys = ["owner", "tags"])) == ["Julia web apps"]
     @test ids(filter(gs; data__has_any_keys = ["tags", "zzz"])) == ["Julia web apps"]
