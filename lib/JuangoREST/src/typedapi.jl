@@ -41,11 +41,14 @@ struct APIRoute
     auth::Any                # nothing, false (public), or req -> anything but nothing/false
     summary::String
     tags::Vector{String}
+    permissions::Union{Nothing,Vector{Any}}     # nothing: the API's (a typed route's)
+    throttles::Union{Nothing,Vector{Any}}
 end
 
 """
     API(; title = "API", version = "1", description = "", auth = nothing, csrf = false, docs = true,
-          versioning = nothing, renderers = [JSONRenderer()])
+          versioning = nothing, renderers = nothing, parsers = nothing, permissions = nothing, throttles = nothing,
+          exception_handler = nothing)
 
 A typed JSON API: add routes with `get(api, path) do req, ... end`, `post`, or `route!(api,
 method, path)`, nest others with `add_router!`, and mount it with `path("api/", api_urls(api))`.
@@ -56,8 +59,11 @@ authentication scheme (`TokenAuthentication()`, `BasicAuthentication()`, `Sessio
 routes take a request without credentials as anonymous, for their permissions to decide (DRF's way). Routes are
 CSRF-exempt unless `csrf = true` (needed when `session_auth` lets a browser's cookies in).
 `versioning` (`URLPathVersioning`, `AcceptHeaderVersioning`, `QueryParameterVersioning`) sets
-`api_version(req)`; `renderers` picks how answers are sent (`BrowsableAPIRenderer()` for browsers).
-Every URL answers OPTIONS with DRF's metadata.
+`api_version(req)`; `renderers` picks how answers are sent (`BrowsableAPIRenderer()` for browsers), `parsers` how
+bodies are read. `permissions` and `throttles` apply to its typed routes (a route's own replace them) and to its
+viewsets that have none of their own; `exception_handler(exc, context)` answers the exceptions its routes throw.
+Left out (`nothing`), each is the `REST_FRAMEWORK` setting's (see `api_setting`). Every URL answers OPTIONS with DRF's
+metadata.
 """
 mutable struct API
     title::String
@@ -67,22 +73,31 @@ mutable struct API
     auth::Any
     csrf::Bool
     docs::Bool
-    versioning::Any
-    renderers::Vector{Any}
+    versioning::Any                  # nothing: DEFAULT_VERSIONING_CLASS
+    renderers::Union{Nothing,Vector{Any}}           # nothing: DEFAULT_RENDERER_CLASSES
+    parsers::Union{Nothing,Vector{Any}}             # nothing: DEFAULT_PARSER_CLASSES
+    permissions::Union{Nothing,Vector{Any}}         # nothing: DEFAULT_PERMISSION_CLASSES
+    throttles::Union{Nothing,Vector{Any}}           # nothing: DEFAULT_THROTTLE_CLASSES
+    exception_handler::Any                          # nothing: EXCEPTION_HANDLER
 end
 API(; title = "API", version = "1", description = "", auth = nothing, csrf::Bool = false, docs::Bool = true, versioning = nothing,
-    renderers = Any[JSONRenderer()]) =
-    API(string(title), string(version), string(description), APIRoute[], auth, csrf, docs, versioning, collect(Any, renderers))
+    renderers = nothing, parsers = nothing, permissions = nothing, throttles = nothing, exception_handler = nothing) =
+    API(string(title), string(version), string(description), APIRoute[], auth, csrf, docs, versioning,
+        renderers === nothing ? nothing : collect(Any, renderers), parsers === nothing ? nothing : Any[as_instance(p) for p in parsers],
+        policy_list(permissions), policy_list(throttles), exception_handler)
 Base.show(io::IO, a::API) = print(io, "<API ", a.title, " (", length(a.routes), " routes)>")
 
 """
-    route!(handler, api, method, path; status = 200, response = nothing, auth = <the API's>, summary = "", tags = [])
+    route!(handler, api, method, path; status = 200, response = nothing, auth = <the API's>, summary = "", tags = [],
+           permissions = <the API's>, throttles = <the API's>)
 
 Add a route: see `API`. `response` (a struct type, `Vector{T}`, a `ModelSchema`) documents
-the reply, and models or querysets returned are encoded through it when it's a `ModelSchema`.
+the reply, and models or querysets returned are encoded through it when it's a `ModelSchema`. `permissions` and
+`throttles` are checked after authentication (as a viewset's, with `view.route` the route: DRF's `@api_view` with
+`@permission_classes`); left out, the API's, else the `DEFAULT_PERMISSION_CLASSES` and `DEFAULT_THROTTLE_CLASSES` settings.
 """
 function route!(handler, api::API, method::AbstractString, path::AbstractString; status::Integer = 200, response = nothing,
-                auth = :inherit, summary::AbstractString = "", tags = String[])
+                auth = :inherit, summary::AbstractString = "", tags = String[], permissions = nothing, throttles = nothing)
     startswith(path, "/") || (path = "/" * path)
     pnames = Set(Symbol(m[1]) for m in eachmatch(r"\{(\w+)\}", path))
     params = handler_params(handler, pnames)
@@ -91,7 +106,7 @@ function route!(handler, api::API, method::AbstractString, path::AbstractString;
     end
     count(p -> p.where === :body, params) <= 1 || throw(ArgumentError("route $method $path: at most one body argument"))
     push!(api.routes, APIRoute(uppercase(method), path, handler, params, status, response, auth,
-                               string(summary), String[string(t) for t in tags]))
+                               string(summary), String[string(t) for t in tags], policy_list(permissions), policy_list(throttles)))
     handler
 end
 Base.get(handler::Function, api::API, path::AbstractString; kw...) = route!(handler, api, "GET", path; kw...)
@@ -111,7 +126,9 @@ function add_router!(api::API, prefix::AbstractString, r::API; tags = String[])
     for rt in r.routes
         push!(api.routes, APIRoute(rt.method, pre * rt.path, rt.handler, rt.params, rt.status, rt.response,
                                    rt.auth === :inherit ? (r.auth === nothing ? :inherit : r.auth) : rt.auth, rt.summary,
-                                   isempty(rt.tags) ? String[string(t) for t in tags] : rt.tags))
+                                   isempty(rt.tags) ? String[string(t) for t in tags] : rt.tags,
+                                   rt.auth isa ViewSetAuth ? rt.permissions : something(rt.permissions, r.permissions, Some(nothing)),
+                                   rt.auth isa ViewSetAuth ? rt.throttles : something(rt.throttles, r.throttles, Some(nothing))))
     end
     api
 end
@@ -308,9 +325,22 @@ session_auth(req) = is_authenticated(req.user) ? req.user : nothing
 api_error_response(errs::Vector{APIError}) =
     JsonResponse(Dict("detail" => [Dict("loc" => e.loc, "msg" => e.msg) for e in errs]); status = 422)
 
+"""
+What a typed route's permissions and throttles see as the view: `view.route` (its method, path and summary) and
+`view.action` (the method, lowercased: `:get`, `:post`).
+"""
+struct RouteContext
+    route::APIRoute
+    action::Symbol
+end
+
 function run_route(api::API, rt::APIRoute, req::Request, pathvals)
     auth = rt.auth === :inherit ? api.auth : rt.auth
     schemes = auth isa ViewSetAuth ? nothing : auth_schemes(auth)
+    if !(auth isa ViewSetAuth)
+        req.meta[:drf_view] = RouteContext(rt, Symbol(lowercase(rt.method)))
+        req.meta[:drf_schemes] = schemes
+    end
     if auth isa ViewSetAuth
         # (a viewset's route: it authenticates itself, DRF's way)
     elseif isempty(schemes)
@@ -331,6 +361,15 @@ function run_route(api::API, rt::APIRoute, req::Request, pathvals)
             (h = authenticate_header(schemes[1], req)) === nothing || setheader!(r, "WWW-Authenticate", h)
             return r
         end
+    end
+    if !(auth isa ViewSetAuth)
+        # (DRF's @permission_classes and @throttle_classes: the route's, else the API's, else the settings')
+        ctx = req.meta[:drf_view]
+        perms = rt.permissions !== nothing ? rt.permissions : api.permissions !== nothing ? api.permissions : api_setting(:DEFAULT_PERMISSION_CLASSES)
+        for p in perms
+            has_permission(p, req, ctx) || deny(req, p, schemes)
+        end
+        check_throttles(rt.throttles !== nothing ? rt.throttles : api.throttles !== nothing ? api.throttles : api_setting(:DEFAULT_THROTTLE_CLASSES), req, ctx)
     end
     errs = APIError[]
     args = Any[]
@@ -396,8 +435,9 @@ function api_urls(api::API)
     # (viewsets mounted: the API root lists them, as DRF's DefaultRouter)
     roots = get(API_ROOTS, api, String[])
     if !isempty(roots) && !any(p -> p == "/", order)
+        # (DRF's APIRootView: no authentication here, and DjangoModelPermissions don't apply to it)
         root = [APIRoute("GET", "", req -> JsonResponse(Dict{String,Any}(r => build_absolute_uri(req, req.path * r) for r in roots)),
-                         APIParam[], 200, nothing, false, "Api Root", String[])]
+                         APIParam[], 200, nothing, false, "Api Root", String[], nothing, nothing)]
         rootview = (req; kw...) -> api_dispatch(api, root, req, Dict{Symbol,Any}(k => v for (k, v) in kw), "")
         api.csrf || csrf_exempt(rootview)
         push!(pats, path("", rootview))

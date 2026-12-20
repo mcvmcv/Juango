@@ -165,10 +165,7 @@ function to_representation(s::ModelSerializer, @nospecialize(o), ctx = Dict{Symb
         elseif f !== nothing && f.kind in (:file, :image)
             d[string(n)] = file_repr(s, field_data(o, attname(f)), ctx)
         elseif f !== nothing
-            v = field_data(o, attname(f))
-            # (a decimal to its places, "4.50", as DRF's DecimalField shows it)
-            d[string(n)] = f.kind === :decimal && f.decimal_places !== nothing && v isa Decimal ? string(round(v; digits = f.decimal_places)) :
-                           value_to_json(f, v)
+            d[string(n)] = field_representation(f, field_data(o, attname(f)))
         elseif m2m_field(T, n) !== nothing || reverse_rel(T, n) !== nothing
             objs = o.pk === nothing ? Any[] : collect(fetch(getproperty(o, n)))
             d[string(n)] = sub !== nothing ? Any[to_representation(sub, x, ctx) for x in objs] :
@@ -193,6 +190,43 @@ function serializer_data(b::BoundSerializer)
     b.errs !== nothing && isempty(b.errs) ? Dict{String,Any}(string(k) => (v isa UploadedFile ? v.name : to_api_json(v)) for (k, v) in b.validated) :
                                              Dict{String,Any}()
 end
+
+"""
+A plain field's value as DRF shows it: a decimal to its places (`"4.50"`, a number with COERCE_DECIMAL_TO_STRING = false),
+dates, times and datetimes by the DATE_FORMAT, TIME_FORMAT and DATETIME_FORMAT settings (ISO 8601 by default, an aware
+datetime in the current time zone, as DRF's).
+"""
+function field_representation(f::Field, v)
+    v === nothing && return nothing
+    k = f.kind
+    if k === :decimal && v isa Decimal
+        v = f.decimal_places === nothing ? v : round(v; digits = f.decimal_places)
+        return api_setting(:COERCE_DECIMAL_TO_STRING) ? (f.decimal_places === nothing ? string(v) : decimal_string(v, f.decimal_places)) : Float64(v)
+    elseif k === :datetime && v isa Union{DateTime,Juango.TimeZones.ZonedDateTime}
+        fmt = api_setting(:DATETIME_FORMAT)
+        fmt === nothing && return Juango.serial_datetime(Juango.localtime(v))
+        is_iso(fmt) && return Juango.serial_datetime(Juango.localtime(v))
+        return Dates.format(v isa DateTime ? v : DateTime(Juango.localtime(v)), as_dateformat(fmt))
+    elseif k === :date && v isa Date
+        fmt = api_setting(:DATE_FORMAT)
+        return fmt === nothing || is_iso(fmt) ? string(v) : Dates.format(v, as_dateformat(fmt))
+    elseif k === :time && v isa Dates.Time
+        fmt = api_setting(:TIME_FORMAT)
+        return fmt === nothing || is_iso(fmt) ? value_to_json(f, v) : Dates.format(v, as_dateformat(fmt))
+    end
+    value_to_json(f, v)
+end
+"A decimal with exactly `places` digits after the point (\"4.50\")."
+function decimal_string(v::Decimal, places::Integer)
+    t = string(v)
+    places <= 0 && return t
+    i = findfirst('.', t)
+    i === nothing ? t * "." * "0"^places : t * "0"^max(0, places - (lastindex(t) - i))
+end
+is_iso(fmt) = fmt isa AbstractString && lowercase(fmt) == "iso-8601"
+as_dateformat(fmt) = fmt isa Dates.DateFormat ? fmt : Dates.DateFormat(string(fmt))
+"The key of errors that aren't one field's (the NON_FIELD_ERRORS_KEY setting, `non_field_errors` by default)."
+non_field_key() = string(api_setting(:NON_FIELD_ERRORS_KEY))
 
 # --- writing: validation -------------------------------------------------------------------------------------
 
@@ -236,6 +270,8 @@ function decode_field_value(f::Field, x)
         return v === nothing ? (nothing, type_message(f)) : (v, nothing)
     elseif k in (:json, :hstore, :array)
         return (x, nothing)
+    elseif k in (:date, :datetime, :time) && x isa AbstractString
+        return decode_temporal(f, x)
     end
     x isa Union{AbstractDict,AbstractVector} && return (nothing, type_message(f))
     try
@@ -243,6 +279,32 @@ function decode_field_value(f::Field, x)
     catch
         (nothing, type_message(f))
     end
+end
+
+const ISO_HUMAN = Dict(:date => "YYYY-MM-DD", :datetime => "YYYY-MM-DDThh:mm[:ss[.uuuuuu]][+HH:MM|-HH:MM|Z]", :time => "hh:mm[:ss[.uuuuuu]]")
+const TEMPORAL_INPUT_SETTING = Dict(:date => :DATE_INPUT_FORMATS, :datetime => :DATETIME_INPUT_FORMATS, :time => :TIME_INPUT_FORMATS)
+"""
+A date, datetime or time from its text, by the DATE_INPUT_FORMATS, DATETIME_INPUT_FORMATS or TIME_INPUT_FORMATS setting
+(`"iso-8601"`, or a Dates format such as `"dd/mm/yyyy HH:MM"`), or DRF's message listing them.
+"""
+function decode_temporal(f::Field, x::AbstractString)
+    k = f.kind
+    fmts = api_setting(TEMPORAL_INPUT_SETTING[k])
+    for fmt in fmts
+        if is_iso(fmt)
+            v = try value_from_json(f, x) catch; nothing end
+            v === nothing || return (v, nothing)
+        else
+            T = k === :date ? Date : k === :time ? Dates.Time : DateTime
+            v = tryparse(T, strip(x), as_dateformat(fmt))
+            v === nothing && continue
+            iso = k === :date ? string(v) : k === :time ? Dates.format(v, "HH:MM:SS.sss") : Dates.format(v, "yyyy-mm-ddTHH:MM:SS.sss")
+            r = try value_from_json(f, iso) catch; nothing end
+            r === nothing || return (r, nothing)
+        end
+    end
+    human = join([is_iso(fm) ? ISO_HUMAN[k] : string(fm isa Dates.DateFormat ? fm : fm) for fm in fmts], ", ")
+    (nothing, "$(k === :datetime ? "Datetime" : k === :date ? "Date" : "Time") has wrong format. Use one of these formats instead: $human.")
 end
 
 """
@@ -263,7 +325,7 @@ end
 function file_repr(s::ModelSerializer, v, ctx)
     v isa UploadedFile && return v.name
     (v === nothing || isempty(v.name)) && return nothing
-    something(s.use_url, get(Juango.settings, :UPLOADED_FILES_USE_URL, true)) || return v.name
+    something(s.use_url, api_setting(:UPLOADED_FILES_USE_URL)) || return v.name
     u = v.url
     req = get(ctx, :request, nothing)
     req === nothing ? u : build_absolute_uri(req, u)
@@ -332,11 +394,11 @@ function validate_bound!(b::BoundSerializer)
     data === NO_DATA && throw(ArgumentError("is_valid needs a serializer bound with data = ..."))
     s = b.serializer
     if b.many
-        data isa AbstractVector || return Any[Dict{String,Any}("non_field_errors" => Any["Expected a list of items but got type \"$(json_type_name(data))\"."])]
+        data isa AbstractVector || return Any[Dict{String,Any}(non_field_key() => Any["Expected a list of items but got type \"$(json_type_name(data))\"."])]
         b.items = BoundSerializer[s(nothing; data = d, partial = b.partial, context = b.context) for d in data]
         return Any[(is_valid(i); i.errs) for i in b.items]
     end
-    data isa AbstractDict || return Dict{String,Any}("non_field_errors" => Any["Invalid data. Expected a dictionary, but got $(json_type_name(data))."])
+    data isa AbstractDict || return Dict{String,Any}(non_field_key() => Any["Invalid data. Expected a dictionary, but got $(json_type_name(data))."])
     T = s.model
     errs = Dict{String,Any}()
     val = Dict{Symbol,Any}()
@@ -428,7 +490,7 @@ function validate_bound!(b::BoundSerializer)
         skip = Symbol[f.name for f in all_fields(T) if !(f.name in keys(val)) && (b.partial || !creating || !(f.name in s.fields) || f.name in b.exclude)]
         append!(skip, Symbol.(keys(errs)))
         for (k, v) in model_errors(work; exclude = skip)
-            k === :__all__ ? append!(get!(errs, "non_field_errors", Any[]), v) : append!(get!(errs, string(k), Any[]), v)
+            k === :__all__ ? append!(get!(errs, non_field_key(), Any[]), v) : append!(get!(errs, string(k), Any[]), v)
         end
     finally
         creating || for (a, v) in old
@@ -444,7 +506,7 @@ function validate_bound!(b::BoundSerializer)
         end
         if r isa AbstractDict
             for (k, v) in r
-                kk = Symbol(k) === :__all__ ? "non_field_errors" : string(k)
+                kk = Symbol(k) === :__all__ ? non_field_key() : string(k)
                 append!(get!(errs, kk, Any[]), v isa AbstractVector ? v : [v])
             end
         end
@@ -537,9 +599,17 @@ function model_perm(T, method)
     action = method == "POST" ? "add" : method in ("PUT", "PATCH") ? "change" : method == "DELETE" ? "delete" : nothing
     action === nothing ? nothing : "$(m.app).$(action)_$(lowercase(m.name))"
 end
+"The model a view's model permissions are about: a viewset's; `nothing` for the API root (DRF's _ignore_model_permissions)."
+function view_model(view)
+    view isa ViewContext && return view.viewset.model
+    view isa RouteContext && view.route.path == "" && return nothing
+    throw(ArgumentError("Cannot apply model permissions on a view that has no model: use them on a viewset"))
+end
 function has_permission(::DjangoModelPermissions, req, view)
     api_authenticated(req) || return false
-    p = model_perm(view.viewset.model, req.method)
+    T = view_model(view)
+    T === nothing && return true
+    p = model_perm(T, req.method)
     p === nothing || has_perm(api_user(req), p)
 end
 has_permission(::DjangoModelPermissionsOrAnonReadOnly, req, view) =
@@ -548,50 +618,154 @@ has_permission(::DjangoModelPermissionsOrAnonReadOnly, req, view) =
 # --- exceptions ----------------------------------------------------------------------------------------------
 
 """
-    APIException(status, detail = "A server error occurred."; headers = [])
+    APIException(status, detail = "A server error occurred."; code = "error", headers = [])
+    ParseError(detail = "Malformed request.")                          # 400
+    AuthenticationFailed(detail = "Incorrect authentication credentials.")   # 401 (403 without a WWW-Authenticate)
+    NotAuthenticated(detail = "Authentication credentials were not provided.")  # 401 (likewise)
+    NotFound(detail = "Not found.")                                    # 404
+    MethodNotAllowed(method; detail = "Method \\"<method>\\" not allowed.")  # 405
+    NotAcceptable(detail = "Could not satisfy the request Accept header.")    # 406
+    UnsupportedMediaType(media_type; detail = "Unsupported media type \\"<media_type>\\" in request.")  # 415
+    Throttled(wait = nothing; detail = nothing)                        # 429, "Request was throttled. Expected available in 3 seconds."
 
-Throw it from a viewset's code (a queryset function, a `perform_*` hook, an action, a permission, a
-filter) to answer with `status` and `{"detail": detail}`, or with `detail` as the whole body when it's
-a Dict (DRF's APIException and its subclasses: `APIException(404, "Not found.")`). A `ValidationError`
-thrown there (`is_valid(ser; raise_exception = true)`) answers 400 with its errors, `Http404` 404 and
-`PermissionDenied` 403, as DRF's exception handler does.
+DRF's exceptions: throw one from an API's code (a queryset function, a `perform_*` hook, an action, a permission,
+a filter, a typed route) to answer with its status and `{"detail": detail}`, or with `detail` as the whole body
+when it's a Dict or a list. `code` is DRF's error code (`e.code`), `headers` go on the response (`Throttled`'s
+`Retry-After` and the schemes' `WWW-Authenticate` are added for you). Each is a subtype of `APIException`, with the
+fields `status`, `detail`, `code` and `headers`; `APIException(status, detail)` is one of no particular kind.
+Juango's own `ValidationError` answers 400 with its errors, `Http404` 404 (`NotFound`) and `PermissionDenied`
+403, with their messages, as DRF's exception handler does: see `exception_handler`.
 """
-struct APIException <: Exception
+abstract type APIException <: Exception end
+"`APIException(status, detail)`: an API exception of no particular kind (DRF's APIException with a status_code)."
+mutable struct GenericAPIException <: APIException
     status::Int
     detail::Any
+    code::String
     headers::Vector{Pair{String,String}}
 end
-APIException(status::Integer, detail = "A server error occurred."; headers = Pair{String,String}[]) =
-    APIException(Int(status), detail, Pair{String,String}[string(k) => string(v) for (k, v) in headers])
-Base.showerror(io::IO, e::APIException) = print(io, "APIException(", e.status, "): ", e.detail)
+api_headers(h) = Pair{String,String}[string(k) => string(v) for (k, v) in (h isa AbstractDict ? pairs(h) : h)]
+APIException(status::Integer, detail = "A server error occurred."; code = "error", headers = Pair{String,String}[]) =
+    GenericAPIException(Int(status), detail, string(code), api_headers(headers))
+Base.showerror(io::IO, e::APIException) = print(io, nameof(typeof(e)), "(", e.status, "): ", e.detail)
 
-"The response DRF's exception handler gives for an exception, or `nothing` for one it leaves alone."
-function exception_response(e)
-    if e isa APIException
-        r = e.detail isa AbstractString ? drf_detail(e.detail, e.status) : drf_json(e.detail, e.status)
-        for (k, v) in e.headers
-            setheader!(r, k, v)
+for (T, status, msg, code) in ((:ParseError, 400, "Malformed request.", "parse_error"),
+                               (:AuthenticationFailed, 401, "Incorrect authentication credentials.", "authentication_failed"),
+                               (:NotAuthenticated, 401, "Authentication credentials were not provided.", "not_authenticated"),
+                               (:NotFound, 404, "Not found.", "not_found"),
+                               (:NotAcceptable, 406, "Could not satisfy the request Accept header.", "not_acceptable"))
+    @eval begin
+        mutable struct $T <: APIException
+            status::Int
+            detail::Any
+            code::String
+            headers::Vector{Pair{String,String}}
         end
-        r
-    elseif e isa ValidationError
-        drf_json(Dict{String,Any}((k === :__all__ ? "non_field_errors" : string(k)) => v for (k, v) in e.errors), 400)
-    elseif e isa Http404
-        drf_detail("Not found.", 404)
-    elseif e isa PermissionDenied
-        drf_detail("You do not have permission to perform this action.", 403)
-    else
-        nothing
+        $T(detail = $msg; code = $code, headers = Pair{String,String}[]) = $T($status, detail, string(code), api_headers(headers))
     end
 end
-function guarded(f)
+mutable struct MethodNotAllowed <: APIException
+    status::Int
+    detail::Any
+    code::String
+    headers::Vector{Pair{String,String}}
+end
+MethodNotAllowed(method::AbstractString; detail = "Method \"$method\" not allowed.", code = "method_not_allowed", headers = Pair{String,String}[]) =
+    MethodNotAllowed(405, detail, string(code), api_headers(headers))
+mutable struct UnsupportedMediaType <: APIException
+    status::Int
+    detail::Any
+    code::String
+    headers::Vector{Pair{String,String}}
+end
+UnsupportedMediaType(media_type::AbstractString; detail = "Unsupported media type \"$media_type\" in request.", code = "unsupported_media_type",
+                     headers = Pair{String,String}[]) = UnsupportedMediaType(415, detail, string(code), api_headers(headers))
+mutable struct Throttled <: APIException
+    status::Int
+    detail::Any
+    code::String
+    headers::Vector{Pair{String,String}}
+    wait::Union{Nothing,Int}
+end
+function Throttled(wait = nothing; detail = nothing, code = "throttled", headers = Pair{String,String}[])
+    w = wait === nothing ? nothing : ceil(Int, wait)
+    d = something(detail, "Request was throttled.")
+    w === nothing || (d *= " Expected available in $w second$(w == 1 ? "" : "s").")
+    Throttled(429, d, string(code), api_headers(headers), w)
+end
+
+const DRF_PERMISSION_DENIED = "You do not have permission to perform this action."
+
+"""
+    exception_handler(exc, context) -> response or nothing
+
+DRF's default exception handler (the `EXCEPTION_HANDLER` setting, or `API(...; exception_handler)`): an
+`APIException`'s response (`{"detail": ...}`, or its Dict or list, with its headers and `Retry-After`), `Http404` as
+`NotFound`, `PermissionDenied` as 403 and a `ValidationError` as 400 with its errors; `nothing` for anything else,
+which then goes on as a server error. `context` has the `:request`, the `:view` (a viewset's `view.viewset` and
+`view.action`, or a typed route's `view.route`) and the URL's `:kwargs`. A handler of your own takes the same
+arguments and usually starts from this one's answer:
+
+    function my_handler(exc, context)
+        r = exception_handler(exc, context)
+        r === nothing || (d = JSON.parse(String(r.body)); ...)
+        r
+    end
+"""
+function exception_handler(exc, context)
+    if exc isa Http404
+        exc = NotFound(exc.msg == Http404().msg ? "Not found." : exc.msg)
+    elseif exc isa PermissionDenied
+        exc = APIException(403, exc.msg == PermissionDenied().msg ? DRF_PERMISSION_DENIED : exc.msg; code = "permission_denied")
+    elseif exc isa ValidationError
+        nfk = string(api_setting(:NON_FIELD_ERRORS_KEY))
+        return drf_json(Dict{String,Any}((k === :__all__ ? nfk : string(k)) => v for (k, v) in exc.errors), 400)
+    end
+    exc isa APIException || return nothing
+    r = exc.detail isa Union{AbstractDict,AbstractVector} ? drf_json(exc.detail, exc.status) : drf_detail(exc.detail, exc.status)
+    for (k, v) in exc.headers
+        setheader!(r, k, v)
+    end
+    exc isa Throttled && exc.wait !== nothing && setheader!(r, "Retry-After", string(exc.wait))
+    r
+end
+
+"""
+(DRF's APIView.handle_exception) Bad credentials or none: 401 with the first scheme's `WWW-Authenticate`, or 403 when
+it has none; then the API's exception handler, else the `EXCEPTION_HANDLER` setting's.
+"""
+function handle_api_exception(e, req, handler = nothing)
+    if e isa Union{NotAuthenticated,AuthenticationFailed}
+        schemes = get(req.meta, :drf_schemes, nothing)
+        if schemes !== nothing
+            h = isempty(schemes) ? nothing : authenticate_header(schemes[1], req)
+            e.status = isempty(schemes) ? 403 : unauthenticated_status(schemes[1], req)
+            e.status == 401 && h !== nothing && !any(p -> lowercase(p.first) == "www-authenticate", e.headers) &&
+                push!(e.headers, "WWW-Authenticate" => h)
+        end
+    end
+    h = something(handler, api_setting(:EXCEPTION_HANDLER))
+    h(e, Dict{Symbol,Any}(:request => req, :view => get(req.meta, :drf_view, nothing), :kwargs => get(req.meta, :drf_kwargs, Dict{Symbol,Any}())))
+end
+"Run `f()`, answering the exceptions it throws as the exception handler says (others go on, to a 500)."
+function guarded(f, req, handler = nothing)
     try
         f()
     catch e
-        r = exception_response(e)
+        r = handle_api_exception(e, req, handler)
         r === nothing && rethrow()
         r
     end
 end
+
+"""
+    path("500", server_error)     # or as your handler500 / handler400: JSON instead of HTML
+    bad_request(req, exception = nothing)
+
+DRF's generic error views: `{"error": "Server Error (500)"}` with 500, `{"error": "Bad Request (400)"}` with 400.
+"""
+server_error(req, args...; kw...) = drf_json(Dict("error" => "Server Error (500)"), 500)
+bad_request(req, exception = nothing, args...; kw...) = drf_json(Dict("error" => "Bad Request (400)"), 400)
 
 # --- authentication (DRF's authentication classes, #476) -----------------------------------------------------
 
@@ -611,13 +785,6 @@ answers 401 "Authentication credentials were not provided." with the first schem
 abstract type BaseAuthentication end
 authenticate_request(::BaseAuthentication, req) = nothing
 authenticate_header(::BaseAuthentication, req) = nothing
-
-"`throw(AuthenticationFailed(\"Invalid token.\"))` from a scheme: bad credentials (DRF's AuthenticationFailed)."
-struct AuthenticationFailed <: Exception
-    detail::String
-end
-AuthenticationFailed() = AuthenticationFailed("Incorrect authentication credentials.")
-Base.showerror(io::IO, e::AuthenticationFailed) = print(io, "AuthenticationFailed: ", e.detail)
 
 """
 DRF's SessionAuthentication: the session's logged-in user. An unsafe request it authenticates must pass the
@@ -722,8 +889,8 @@ as_scheme(f) = FunctionAuthentication(f, nothing)
 "An API's or a viewset's `auth`: nothing or `false` (none), a scheme or function, or a list of them, in order."
 auth_schemes(x) = x === nothing || x === false ? BaseAuthentication[] :
                   x isa Union{AbstractVector,Tuple} ? BaseAuthentication[as_scheme(s) for s in x] : BaseAuthentication[as_scheme(x)]
-"DRF's DEFAULT_AUTHENTICATION_CLASSES: the session, then Basic."
-default_schemes() = BaseAuthentication[SessionAuthentication(), BasicAuthentication()]
+"The `DEFAULT_AUTHENTICATION_CLASSES` setting (DRF's default: the session, then Basic)."
+default_schemes() = auth_schemes(api_setting(:DEFAULT_AUTHENTICATION_CLASSES))
 
 "The user of an authenticated request, as the API's code sees it (`req.user`, `req.meta[:api_auth]`, `request_auth`)."
 function set_api_user!(req, @nospecialize(who), @nospecialize(auth))
@@ -749,55 +916,70 @@ function drf_authenticate!(req, schemes)
         return true
     end
     req.meta[:api_authenticated] = false
-    is_authenticated(req.user) && (req.user = Juango.AnonymousUser())
+    # (DRF's UNAUTHENTICATED_USER and UNAUTHENTICATED_TOKEN)
+    uu = api_setting(:UNAUTHENTICATED_USER)
+    req.user = uu === nothing ? nothing : uu()
+    req.meta[:request_auth] = api_setting(:UNAUTHENTICATED_TOKEN)
     false
 end
 
-"The response to bad credentials (or none, with `detail`): 401 with the first scheme's WWW-Authenticate, else 403."
-function auth_failed_response(req, schemes, detail)
-    st = isempty(schemes) ? 403 : unauthenticated_status(schemes[1], req)
-    r = drf_detail(detail, st)
-    h = isempty(schemes) ? nothing : authenticate_header(schemes[1], req)
-    st == 401 && h !== nothing && setheader!(r, "WWW-Authenticate", h)
-    r
-end
-"Authenticate for a viewset: `nothing` to go on, or the response to bad credentials."
+"Authenticate for a viewset (bad credentials throw `AuthenticationFailed`, answered with the schemes' status and header)."
 function viewset_authenticate(req, schemes)
-    try
-        drf_authenticate!(req, schemes)
-        nothing
-    catch e
-        e isa AuthenticationFailed || rethrow()
-        auth_failed_response(req, schemes, e.detail)
-    end
+    req.meta[:drf_schemes] = schemes
+    drf_authenticate!(req, schemes)
+    nothing
 end
 
 # --- throttling ----------------------------------------------------------------------------------------------
 
 """
-    AnonRateThrottle(rate)            # "100/day": anonymous requests, by client IP
-    UserRateThrottle(rate)            # "1000/hour": by user, anonymous ones by IP
-    ScopedRateThrottle(scope, rate)   # one budget per scope, by user or IP
+    AnonRateThrottle(rate = nothing)                     # "100/day": anonymous requests, by client IP
+    UserRateThrottle(rate = nothing)                     # "1000/hour": by user, anonymous ones by IP
+    ScopedRateThrottle(scope = nothing, rate = nothing)  # one budget per scope, by user or IP
 
-How often a viewset's routes may be called (DRF's throttles, `throttles = [...]` on a viewset or an
-action). A rate is `"number/period"`, the period `s`, `m`, `h` or `d` (`second`, `minute`, `hour`,
-`day`). Past it a request gets 429 with a `Retry-After` header. The history is kept in the
-cache (`CACHES["default"]`). A throttle of your own subtypes `BaseThrottle` and defines
-`throttle_wait(t, req, view)`: `nothing` to let the request through, else the seconds to wait.
+How often a viewset's routes may be called (DRF's throttles, `throttles = [...]` on a viewset, an
+action or an API, else the `DEFAULT_THROTTLE_CLASSES` setting). A rate is `"number/period"`, the period `s`, `m`,
+`h` or `d` (`second`, `minute`, `hour`, `day`); without one it's the `DEFAULT_THROTTLE_RATES` setting's for `"anon"`,
+`"user"` or the scope (none for anon or user: not throttled; none for a scope is an error). A `ScopedRateThrottle`
+without a scope takes the viewset's `throttle_scope` (none: not throttled). Past the rate a request gets 429
+(`Throttled`) with a `Retry-After` header. The history is kept in the cache (`CACHES["default"]`). A throttle of
+your own subtypes `BaseThrottle` and defines `throttle_wait(t, req, view)`: `nothing` to let the request through,
+else the seconds to wait.
 """
 abstract type BaseThrottle end
 throttle_wait(::BaseThrottle, req, view) = nothing
 
 struct AnonRateThrottle <: BaseThrottle
-    rate::String
+    rate::Union{Nothing,String}
 end
+AnonRateThrottle() = AnonRateThrottle(nothing)
 struct UserRateThrottle <: BaseThrottle
-    rate::String
+    rate::Union{Nothing,String}
 end
+UserRateThrottle() = UserRateThrottle(nothing)
 struct ScopedRateThrottle <: BaseThrottle
-    scope::String
-    rate::String
+    scope::Union{Nothing,String}
+    rate::Union{Nothing,String}
 end
+ScopedRateThrottle(scope = nothing) = ScopedRateThrottle(scope, nothing)
+
+"A rate from the DEFAULT_THROTTLE_RATES setting (`nothing`: none)."
+function default_rate(scope::AbstractString; required = false)
+    rates = api_setting(:DEFAULT_THROTTLE_RATES)
+    r = rates === nothing ? nothing : get(rates, scope, get(rates, Symbol(scope), missing))
+    r === missing && required && throw(Juango.ImproperlyConfigured("No default throttle rate set for '$scope' scope"))
+    r === missing ? nothing : r
+end
+throttle_rate(t::AnonRateThrottle, view) = t.rate === nothing ? default_rate("anon") : t.rate
+throttle_rate(t::UserRateThrottle, view) = t.rate === nothing ? default_rate("user") : t.rate
+function throttle_rate(t::ScopedRateThrottle, view)
+    t.rate === nothing || return t.rate
+    sc = throttle_scope_of(t, view)
+    sc === nothing ? nothing : default_rate(sc; required = true)
+end
+"A scoped throttle's scope: its own, else the view's (a viewset's `throttle_scope`)."
+throttle_scope_of(t::ScopedRateThrottle, view) =
+    t.scope !== nothing ? t.scope : view isa ViewContext ? view.viewset.throttle_scope : nothing
 
 "`\"100/day\"` => (100, 86400.0)."
 function parse_rate(rate::AbstractString)
@@ -815,13 +997,18 @@ user_ident(req) = (u = api_user(req); api_authenticated(req) && u isa AbstractUs
 
 throttle_key(::AnonRateThrottle, req) = user_ident(req) === nothing ? "throttle_anon_" * throttle_ident(req) : nothing
 throttle_key(::UserRateThrottle, req) = (u = user_ident(req); "throttle_user_" * something(u, throttle_ident(req)))
-throttle_key(t::ScopedRateThrottle, req) = (u = user_ident(req); "throttle_" * t.scope * "_" * something(u, throttle_ident(req)))
+throttle_key(t::ScopedRateThrottle, req, scope) = (u = user_ident(req); "throttle_" * scope * "_" * something(u, throttle_ident(req)))
+throttle_key(t, req, scope) = throttle_key(t, req)
 
 # (DRF's SimpleRateThrottle: the request times in the period, newest first)
 function throttle_wait(t::Union{AnonRateThrottle,UserRateThrottle,ScopedRateThrottle}, req, view)
-    key = throttle_key(t, req)
+    scope = t isa ScopedRateThrottle ? throttle_scope_of(t, view) : nothing
+    t isa ScopedRateThrottle && scope === nothing && return nothing
+    rate = throttle_rate(t, view)
+    rate === nothing && return nothing
+    key = throttle_key(t, req, scope)
     key === nothing && return nothing
-    num, secs = parse_rate(t.rate)
+    num, secs = parse_rate(rate)
     now = time()
     hist = filter(x -> x > now - secs, Float64[x for x in cache_get(key, Float64[])])
     if length(hist) >= num
@@ -832,31 +1019,30 @@ function throttle_wait(t::Union{AnonRateThrottle,UserRateThrottle,ScopedRateThro
     cache_set(key, hist; timeout = ceil(Int, secs))
     nothing
 end
+"DRF's check_throttles: past any of them, `Throttled` with the longest wait."
 function check_throttles(throttles, req, ctx)
     waits = Float64[]
     for t in throttles
         w = throttle_wait(t, req, ctx)
         w === nothing || push!(waits, Float64(w))
     end
-    isempty(waits) && return nothing
-    w = ceil(Int, maximum(waits))
-    r = drf_detail("Request was throttled. Expected available in $w second$(w == 1 ? "" : "s").", 429)
-    setheader!(r, "Retry-After", string(w))
-    r
+    isempty(waits) || throw(Throttled(maximum(waits)))
+    nothing
 end
 
 # --- cursor pagination ---------------------------------------------------------------------------------------
 
 """
-    CursorPagination(; page_size = 100, ordering = "-created", cursor_query_param = "cursor",
+    CursorPagination(; page_size = nothing, ordering = "-created", cursor_query_param = "cursor",
                      page_size_query_param = nothing, max_page_size = 1000)
 
 A list in pages by an opaque cursor (DRF's CursorPagination): `{"next", "previous", "results"}`, with
 no count, and pages that stay put when rows are added. `ordering` is one field (`"-created"`,
-`"name"`, `"id"`), not null; the primary key breaks ties.
+`"name"`, `"id"`), not null; the primary key breaks ties. `page_size` defaults to the `PAGE_SIZE` setting
+(neither: the list isn't paged, as DRF's).
 """
 Base.@kwdef struct CursorPagination
-    page_size::Int = 100
+    page_size::Union{Nothing,Int} = nothing
     ordering::String = "-created"
     cursor_query_param::String = "cursor"
     page_size_query_param::Union{Nothing,String} = nothing
@@ -870,7 +1056,8 @@ function decode_cursor(raw)
 end
 function paginate(p::CursorPagination, qs, req)
     T = model_of(qs)
-    size = p.page_size_query_param === nothing ? p.page_size : clamp(qint(req, p.page_size_query_param, p.page_size), 1, p.max_page_size)
+    size = drf_page_size(p, req)
+    size === nothing && return :unpaginated
     desc = startswith(p.ordering, '-')
     fname = lstrip(p.ordering, '-')
     f = fname in ("pk", "id") ? nothing : findfield(modelmeta(T), Symbol(fname))
@@ -904,10 +1091,10 @@ end
 
 # --- filtering -----------------------------------------------------------------------------------------------
 
-"DRF's SearchFilter: every term of `?search=` matches one of the fields (`^` starts with, `=` exact, `\$` regex, `@` full text)."
+"DRF's SearchFilter: every term of `?search=` (the `SEARCH_PARAM` setting) matches one of the fields (`^` starts with, `=` exact, `\$` regex, `@` full text)."
 function search_queryset(vs, qs, req)
     isempty(vs.search_fields) && return qs
-    raw = get(req.GET, "search", "")
+    raw = get(req.GET, string(api_setting(:SEARCH_PARAM)), "")
     terms = split(replace(string(raw), ',' => ' '))
     isempty(terms) && return qs
     for t in terms
@@ -930,10 +1117,10 @@ function orderable(vs)
     String[string(n) for n in s.fields if !(n in s.write_only) &&
            (n in (:id, :pk) || ((f = findfield(modelmeta(vs.model), n)) !== nothing && f.kind !== :m2m))]
 end
-"DRF's OrderingFilter: `?ordering=-created,name` among the allowed fields (others ignored), else `ordering`."
+"DRF's OrderingFilter: `?ordering=-created,name` (the `ORDERING_PARAM` setting) among the allowed fields (others ignored), else `ordering`."
 function ordering_queryset(vs, qs, req)
     fields = String[]
-    raw = get(req.GET, "ordering", nothing)
+    raw = get(req.GET, string(api_setting(:ORDERING_PARAM)), nothing)
     if raw isa AbstractString && vs.ordering_fields !== nothing
         allowed = orderable(vs)
         for t in split(raw, ',')
@@ -957,20 +1144,31 @@ end
 # --- viewsets ------------------------------------------------------------------------------------------------
 
 """
-    PageNumberPagination(; page_size = 100, page_size_query_param = nothing, max_page_size = 1000)
-    LimitOffsetPagination(; default_limit = 100, max_limit = 1000)
+    PageNumberPagination(; page_size = nothing, page_size_query_param = nothing, max_page_size = 1000)
+    LimitOffsetPagination(; default_limit = nothing, max_limit = 1000)
 
 A viewset's list in pages, as DRF's: `{"count", "next", "previous", "results"}` with absolute
 links. `?page=2` (and `?page_size=` when `page_size_query_param` names it), or `?limit=&offset=`.
+`page_size` and `default_limit` default to the `PAGE_SIZE` setting; with neither (and no `?page_size=` or
+`?limit=`) the list isn't paged, as DRF's. A viewset without `pagination` takes the `DEFAULT_PAGINATION_CLASS`
+setting's.
 """
 Base.@kwdef struct PageNumberPagination
-    page_size::Int = 100
+    page_size::Union{Nothing,Int} = nothing
     page_size_query_param::Union{Nothing,String} = nothing
     max_page_size::Int = 1000
 end
 Base.@kwdef struct LimitOffsetPagination
-    default_limit::Int = 100
+    default_limit::Union{Nothing,Int} = nothing
     max_limit::Int = 1000
+end
+"(DRF's get_page_size) `?page_size=` when it names a positive number, else `page_size`, else PAGE_SIZE; `nothing`: not paged."
+function drf_page_size(p::Union{PageNumberPagination,CursorPagination}, req)
+    if p.page_size_query_param !== nothing
+        v = qint(req, p.page_size_query_param, 0)
+        v > 0 && return min(v, p.max_page_size)
+    end
+    p.page_size === nothing ? api_setting(:PAGE_SIZE) : p.page_size
 end
 
 "A link to this list with some query parameters changed (`nothing` removes one)."
@@ -984,7 +1182,8 @@ end
 qint(req, k, default) = (v = get(req.GET, k, nothing); v isa AbstractString && (i = tryparse(Int, v)) !== nothing ? i : default)
 
 function paginate(p::PageNumberPagination, qs, req)
-    size = p.page_size_query_param === nothing ? p.page_size : clamp(qint(req, p.page_size_query_param, p.page_size), 1, p.max_page_size)
+    size = drf_page_size(p, req)
+    size === nothing && return :unpaginated
     n = count(qs)
     pages = max(1, cld(n, size))
     raw = get(req.GET, "page", "1")
@@ -995,7 +1194,10 @@ function paginate(p::PageNumberPagination, qs, req)
      page > 1 ? (page == 2 ? page_link(req, "page" => nothing) : page_link(req, "page" => page - 1)) : nothing)
 end
 function paginate(p::LimitOffsetPagination, qs, req)
-    lim = clamp(qint(req, "limit", p.default_limit), 0, p.max_limit)
+    dflt = p.default_limit === nothing ? api_setting(:PAGE_SIZE) : p.default_limit
+    v = qint(req, "limit", 0)
+    v > 0 || dflt !== nothing || return :unpaginated
+    lim = clamp(v > 0 ? v : dflt, 0, p.max_limit)
     off = max(0, qint(req, "offset", 0))
     n = count(qs)
     items = lim == 0 || off >= n ? Any[] : collect(fetch(qs[off+1:min(off + lim, n)]))
@@ -1014,12 +1216,13 @@ struct ExtraAction
 end
 
 """
-    ModelViewSet(Model; serializer, queryset = objects(Model), permissions = [AllowAny()],
+    ModelViewSet(Model; serializer, queryset = objects(Model), permissions = nothing,
                  lookup = :pk, actions = [:list, :create, :retrieve, :update, :partial_update, :destroy],
                  pagination = nothing, filter_queryset = nothing, get_serializer = nothing,
                  perform_create = nothing, perform_update = nothing, perform_destroy = nothing,
                  search_fields = [], ordering_fields = nothing, ordering = nothing, filterset_fields = nothing,
-                 filterset = nothing, filter_backends = [], throttles = [], authentication = nothing)
+                 filterset = nothing, filter_backends = nothing, throttles = nothing, throttle_scope = nothing,
+                 authentication = nothing)
     ReadOnlyModelViewSet(Model; ...)      (list and retrieve)
 
 A model's REST endpoints from one declaration (DRF's ModelViewSet), mounted with `add_viewset!(api,
@@ -1036,18 +1239,25 @@ Filtering, as DRF's filter backends (lists, and the lookups of the object routes
   `filterset = (qs, req) -> FilterSet(...; data = req.GET, queryset = qs)`: `?status=done` (DjangoFilterBackend).
 - `filter_backends = [(qs, req, viewset) -> qs]`: filters of your own, after those.
 
-`throttles = [AnonRateThrottle("100/day"), UserRateThrottle("1000/day")]` limits the request rate;
-`pagination` may also be a `CursorPagination`. `authentication = [TokenAuthentication(), SessionAuthentication()]`
-replaces the API's `auth` for this viewset (DRF's authentication_classes; see `BaseAuthentication`).
+`throttles = [AnonRateThrottle("100/day"), UserRateThrottle("1000/day")]` limits the request rate (`throttle_scope`
+names the viewset's `ScopedRateThrottle` scope); `pagination` may also be a `CursorPagination`.
+`authentication = [TokenAuthentication(), SessionAuthentication()]` replaces the API's `auth` for this viewset (DRF's
+authentication_classes; see `BaseAuthentication`).
+
+API-wide defaults: what `permissions`, `throttles`, `pagination` and `filter_backends` leave out (`nothing`) is the
+API's (`API(...; permissions, throttles)`), else the `REST_FRAMEWORK` setting's (`DEFAULT_PERMISSION_CLASSES`, AllowAny
+by default; `DEFAULT_THROTTLE_CLASSES`; `DEFAULT_PAGINATION_CLASS` with `PAGE_SIZE`; `DEFAULT_FILTER_BACKENDS`: see
+`api_setting`). `pagination = false` turns a default pagination off. Permissions and throttles may be given as types
+(`IsAuthenticated`), as DRF's classes.
 """
 mutable struct ViewSet
     model::Any
     serializer::ModelSerializer
     queryset::Any
-    permissions::Vector{Any}
+    permissions::Union{Nothing,Vector{Any}}           # nothing: the API's, else DEFAULT_PERMISSION_CLASSES
     lookup::Symbol
     actions::Vector{Symbol}
-    pagination::Any
+    pagination::Any                                   # nothing: DEFAULT_PAGINATION_CLASS; false: none
     filter_queryset::Any
     get_serializer::Any
     perform_create::Any
@@ -1059,27 +1269,32 @@ mutable struct ViewSet
     ordering::Union{Nothing,Vector{String}}
     filterset_fields::Any
     filterset::Any
-    filter_backends::Vector{Any}
-    throttles::Vector{Any}
+    filter_backends::Union{Nothing,Vector{Any}}       # nothing: DEFAULT_FILTER_BACKENDS
+    throttles::Union{Nothing,Vector{Any}}             # nothing: the API's, else DEFAULT_THROTTLE_CLASSES
     authentication::Any                 # nothing: the API's
+    throttle_scope::Union{Nothing,String}
 end
-function ModelViewSet(T::Type; serializer = nothing, queryset = nothing, permissions = Any[AllowAny()], lookup = :pk,
+"A list of permissions or throttles (DRF's classes: a type is made with no arguments), or `nothing`."
+policy_list(x) = x === nothing ? nothing : Any[as_instance(p) for p in (x isa Union{AbstractVector,Tuple} ? x : [x])]
+as_instance(x) = x isa Type ? x() : x
+function ModelViewSet(T::Type; serializer = nothing, queryset = nothing, permissions = nothing, lookup = :pk,
                       actions = [:list, :create, :retrieve, :update, :partial_update, :destroy], pagination = nothing,
                       filter_queryset = nothing, get_serializer = nothing, perform_create = nothing, perform_update = nothing,
                       perform_destroy = nothing, search_fields = String[], ordering_fields = nothing, ordering = nothing,
-                      filterset_fields = nothing, filterset = nothing, filter_backends = Any[], throttles = Any[], authentication = nothing)
+                      filterset_fields = nothing, filterset = nothing, filter_backends = nothing, throttles = nothing,
+                      throttle_scope = nothing, authentication = nothing)
     for a in actions
         a in (:list, :create, :retrieve, :update, :partial_update, :destroy) || throw(ArgumentError("ModelViewSet: unknown action :$a"))
     end
     # (as DRF's serializer_class: a ModelSerializer naming its fields, so nothing is exposed by default)
     serializer === nothing && throw(ArgumentError(
         "ModelViewSet($(nameof(T))) needs a serializer: serializer = ModelSerializer($(nameof(T)); fields = [...])"))
-    ViewSet(T, serializer, queryset, collect(Any, permissions), Symbol(lookup), Symbol.(collect(actions)), pagination, filter_queryset,
+    ViewSet(T, serializer, queryset, policy_list(permissions), Symbol(lookup), Symbol.(collect(actions)), as_instance(pagination), filter_queryset,
             get_serializer, perform_create, perform_update, perform_destroy, ExtraAction[], String[string(x) for x in search_fields],
             ordering_fields === nothing || ordering_fields === :__all__ ? ordering_fields : Symbol[Symbol(x) for x in ordering_fields],
             ordering === nothing ? nothing : String[string(x) for x in (ordering isa AbstractVector ? ordering : [ordering])],
-            filterset_fields, filterset, collect(Any, filter_backends), collect(Any, throttles),
-            authentication === nothing ? nothing : auth_schemes(authentication))
+            filterset_fields, filterset, filter_backends === nothing ? nothing : collect(Any, filter_backends), policy_list(throttles),
+            authentication === nothing ? nothing : auth_schemes(authentication), throttle_scope === nothing ? nothing : string(throttle_scope))
 end
 ReadOnlyModelViewSet(T::Type; kw...) = ModelViewSet(T; kw..., actions = [:list, :retrieve])
 Base.show(io::IO, v::ViewSet) = print(io, "ViewSet(", nameof(v.model), ")")
@@ -1094,8 +1309,7 @@ permissions checked). It returns a response, or anything `JsonResponse` takes.
 function action!(handler, vs::ViewSet, name::AbstractString; detail::Bool = false, methods = ["GET"], url_path = name, permissions = nothing,
                  throttles = nothing)
     push!(vs.extra, ExtraAction(string(name), detail, uppercase.(string.(collect(methods))), strip(string(url_path), '/'), handler,
-                                permissions === nothing ? nothing : collect(Any, permissions),
-                                throttles === nothing ? nothing : collect(Any, throttles)))
+                                policy_list(permissions), policy_list(throttles)))
     handler
 end
 
@@ -1109,32 +1323,40 @@ drf_json(x, status = 200) = JsonResponse(x; status = status)
 drf_detail(msg, status) = drf_json(Dict("detail" => msg), status)
 
 """
-A permission's no (DRF's permission_denied): 403 with its message, or for a request no scheme authenticated,
-NotAuthenticated: 401 with the first scheme's WWW-Authenticate, or 403 when it has none (with no schemes at
-all, the permission's message).
+A permission's no (DRF's permission_denied): `PermissionDenied` with its message (403), or for a request no scheme
+authenticated, `NotAuthenticated`: 401 with the first scheme's WWW-Authenticate, or 403 when it has none (with no
+schemes at all, the permission's message).
 """
 function deny(req, p, schemes)
-    (api_authenticated(req) || isempty(schemes)) && return drf_detail(permission_message(p), 403)
-    auth_failed_response(req, schemes, "Authentication credentials were not provided.")
+    (api_authenticated(req) || isempty(schemes)) && throw(PermissionDenied(permission_message(p)))
+    throw(NotAuthenticated())
 end
 function check_permissions(vs, perms, req, ctx, schemes)
     for p in perms
-        has_permission(p, req, ctx) || return deny(req, p, schemes)
+        has_permission(p, req, ctx) || deny(req, p, schemes)
     end
     nothing
 end
 function check_object_permissions(vs, perms, req, ctx, obj, schemes)
     for p in perms
-        has_object_permission(p, req, ctx, obj) || return deny(req, p, schemes)
+        has_object_permission(p, req, ctx, obj) || deny(req, p, schemes)
     end
     nothing
 end
+"The viewset's permissions, else its API's, else DEFAULT_PERMISSION_CLASSES."
+viewset_permissions(vs, api = nothing) = vs.permissions !== nothing ? vs.permissions :
+                                         api !== nothing && api.permissions !== nothing ? api.permissions : api_setting(:DEFAULT_PERMISSION_CLASSES)
+"The viewset's throttles, else its API's, else DEFAULT_THROTTLE_CLASSES."
+viewset_throttles(vs, api = nothing) = vs.throttles !== nothing ? vs.throttles :
+                                       api !== nothing && api.throttles !== nothing ? api.throttles : api_setting(:DEFAULT_THROTTLE_CLASSES)
+"The viewset's pagination (`false`: none), else DEFAULT_PAGINATION_CLASS."
+viewset_pagination(vs) = vs.pagination === false ? nothing : vs.pagination === nothing ? api_setting(:DEFAULT_PAGINATION_CLASS) : vs.pagination
 
 function base_queryset(vs::ViewSet, req)
     qs = vs.queryset === nothing ? objects(vs.model) : vs.queryset isa Function ? vs.queryset(req) : vs.queryset
     vs.filter_queryset === nothing || (qs = vs.filter_queryset(qs, req))
     qs = ordering_queryset(vs, search_queryset(vs, filterset_queryset(vs, qs, req), req), req)
-    for b in vs.filter_backends
+    for b in (vs.filter_backends === nothing ? api_setting(:DEFAULT_FILTER_BACKENDS) : vs.filter_backends)
         qs = b(qs, req, vs)
     end
     qs
@@ -1152,38 +1374,74 @@ function find_object(vs::ViewSet, req, raw)
     first(filter(qs, Q(vs.lookup => v)))
 end
 """
-The request's data (DRF's parsers): JSON, or a form (urlencoded or multipart, with its files), else 415.
-`ser` makes a form's single values lists for many-to-many fields.
+The request's data (DRF's parsers: the API's `parsers`, else the `DEFAULT_PARSER_CLASSES` setting, by default JSON
+and forms, urlencoded or multipart with their files), else 415 (`UnsupportedMediaType`). A body without a
+Content-Type is read as JSON when JSON is parsed. `ser` makes a form's single values lists for many-to-many fields.
 """
 function drf_body(req, ser = nothing)
     ct = lowercase(something(header(req, "content-type", nothing), ""))
-    if startswith(ct, "application/x-www-form-urlencoded") || startswith(ct, "multipart/form-data")
-        d = Dict{String,Any}()
-        for k in keys(req.POST)
-            vals = getlist(req.POST, k)
-            # (the m2m fields' names compared as text: a Symbol made of each key would never be freed)
-            many = ser !== nothing && any(f -> string(f.name) == k, modelmeta(concrete_model(ser.model)).m2m)
-            d[k] = many || length(vals) > 1 ? collect(Any, vals) : first(vals)
-        end
-        files = req.FILES
-        for k in keys(files)
-            vs = getlist(files, k)
-            isempty(vs) || (d[string(k)] = length(vs) == 1 ? first(vs) : collect(Any, vs))
-        end
-        return d
+    parsers = request_parsers(req)
+    form = startswith(ct, "application/x-www-form-urlencoded") || startswith(ct, "multipart/form-data")
+    (form || !isempty(ct)) || isempty(req.body) || (ct = "application/json")
+    i = findfirst(p -> parser_accepts(p, ct), parsers)
+    if i === nothing
+        !form && isempty(req.body) && return Dict{String,Any}()
+        throw(UnsupportedMediaType(first(split(ct, ';'))))
     end
+    drf_parse(parsers[i], req, ser)
+end
+"The parsers of the API serving the request, else the DEFAULT_PARSER_CLASSES setting's."
+request_parsers(req) = (p = get(req.meta, :drf_parsers, nothing); p === nothing ? api_setting(:DEFAULT_PARSER_CLASSES) : p)
+
+"""
+    API(...; parsers = [JSONParser(), FormParser(), MultiPartParser()])
+
+How a request's body is read (DRF's parsers; the `DEFAULT_PARSER_CLASSES` setting, these three by default): by its
+Content-Type, else 415. A parser of your own subtypes `BaseParser` and defines `parser_media_type(p)` (`"text/csv"`)
+and `parse_request(p, req)`, which returns the data (throw `ParseError("...")` for a bad body).
+"""
+abstract type BaseParser end
+struct JSONParser <: BaseParser end
+struct FormParser <: BaseParser end
+struct MultiPartParser <: BaseParser end
+parser_media_type(::JSONParser) = "application/json"
+parser_media_type(::FormParser) = "application/x-www-form-urlencoded"
+parser_media_type(::MultiPartParser) = "multipart/form-data"
+parse_request(p::BaseParser, req) = drf_parse(p, req, nothing)
+drf_parse(p::BaseParser, req, ser) = parse_request(p, req)
+function drf_parse(::JSONParser, req, ser)
     isempty(req.body) && return Dict{String,Any}()
-    isempty(ct) || occursin("json", ct) || throw(APIException(415, "Unsupported media type \"$(first(split(ct, ';')))\" in request."))
-    try JSON.parse(String(copy(req.body))) catch; throw(APIException(400, "JSON parse error.")) end
+    try JSON.parse(String(copy(req.body))) catch e; throw(ParseError("JSON parse error - $(strip(first(split(sprint(showerror, e), '\n'))))")) end
+end
+drf_parse(::Union{FormParser,MultiPartParser}, req, ser) = form_body(req, ser)
+"Whether a parser reads a Content-Type (JSON's takes any `...json` type, as `application/vnd.api+json`)."
+parser_accepts(p::BaseParser, ct) = (mt = lowercase(parser_media_type(p)); media_match(mt, first(split(ct, ';'))) ||
+                                     startswith(ct, mt) || (p isa JSONParser && occursin("json", ct)))
+"A form's fields and files (as `drf_body` gives them)."
+function form_body(req, ser)
+    d = Dict{String,Any}()
+    for k in keys(req.POST)
+        vals = getlist(req.POST, k)
+        # (the m2m fields' names compared as text: a Symbol made of each key would never be freed)
+        many = ser !== nothing && any(f -> string(f.name) == k, modelmeta(concrete_model(ser.model)).m2m)
+        d[k] = many || length(vals) > 1 ? collect(Any, vals) : first(vals)
+    end
+    files = req.FILES
+    for k in keys(files)
+        vs = getlist(files, k)
+        isempty(vs) || (d[string(k)] = length(vs) == 1 ? first(vs) : collect(Any, vs))
+    end
+    d
 end
 
 function list_view(vs, req)
     ser = serializer_for(vs, req, :list)
     qs = base_queryset(vs, req)
     ctx = Dict{Symbol,Any}(:request => req)
-    vs.pagination === nothing && return drf_json(Any[to_representation(ser, o, ctx) for o in fetch(qs)])
-    page = paginate(vs.pagination, qs, req)
-    page === nothing && return drf_detail(vs.pagination isa CursorPagination ? "Invalid cursor" : "Invalid page.", 404)
+    pg = viewset_pagination(vs)
+    page = pg === nothing ? :unpaginated : paginate(pg, qs, req)
+    page === :unpaginated && return drf_json(Any[to_representation(ser, o, ctx) for o in fetch(qs)])
+    page === nothing && throw(NotFound(pg isa CursorPagination ? "Invalid cursor" : "Invalid page."))
     n, items, next, prev = page
     d = Dict{String,Any}("next" => next, "previous" => prev, "results" => Any[to_representation(ser, o, ctx) for o in items])
     n === nothing || (d["count"] = n)
@@ -1224,71 +1482,65 @@ function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [str
     listschema = ModelSchema(schema.model, schema.fields, true)
     tg = String[string(t) for t in tags]
     pkparam = [APIParam(:pk, String, :path, NO_ARG_DEFAULT)]
-    function collection(action, perms_)
-        req -> guarded() do
-            ctx = ViewContext(vs, action)
-            schemes = viewset_schemes(vs, api)
-            (r = viewset_authenticate(req, schemes)) === nothing || return r
-            (r = check_permissions(vs, perms_, req, ctx, schemes)) === nothing || return r
-            (r = check_throttles(vs.throttles, req, ctx)) === nothing || return r
+    # (the request's exceptions are answered by api_dispatch's exception handling, with this view as the context)
+    function begin_view(req, act, perms_, thr)
+        ctx = ViewContext(vs, act)
+        req.meta[:drf_view] = ctx
+        schemes = viewset_schemes(vs, api)
+        viewset_authenticate(req, schemes)
+        check_permissions(vs, something(perms_, viewset_permissions(vs, api)), req, ctx, schemes)
+        check_throttles(something(thr, viewset_throttles(vs, api)), req, ctx)
+        ctx, schemes
+    end
+    function view_object(req, raw, ctx, perms_, schemes)
+        obj = find_object(vs, req, raw)
+        obj === nothing && throw(NotFound("No $(modelmeta(vs.model).verbose_name) matches the given query."))
+        check_object_permissions(vs, something(perms_, viewset_permissions(vs, api)), req, ctx, obj, schemes)
+        obj
+    end
+    function collection(action)
+        req -> begin
+            begin_view(req, action, nothing, nothing)
             action === :list ? list_view(vs, req) : create_view(vs, req)
         end
     end
-    function detail(action, perms_)
-        (req, raw) -> guarded() do
-            ctx = ViewContext(vs, action)
-            schemes = viewset_schemes(vs, api)
-            (r = viewset_authenticate(req, schemes)) === nothing || return r
-            (r = check_permissions(vs, perms_, req, ctx, schemes)) === nothing || return r
-            (r = check_throttles(vs.throttles, req, ctx)) === nothing || return r
-            obj = find_object(vs, req, raw)
-            obj === nothing && return drf_detail("No $(modelmeta(vs.model).verbose_name) matches the given query.", 404)
-            (r = check_object_permissions(vs, perms_, req, ctx, obj, schemes)) === nothing || return r
+    function detail(action)
+        (req, raw) -> begin
+            ctx, schemes = begin_view(req, action, nothing, nothing)
+            obj = view_object(req, raw, ctx, nothing, schemes)
             action === :retrieve ? drf_json(to_representation(serializer_for(vs, req, :retrieve), obj, Dict{Symbol,Any}(:request => req))) :
             action === :update ? update_view(vs, req, obj; partial = false) :
             action === :partial_update ? update_view(vs, req, obj; partial = true) : destroy_view(vs, req, obj)
         end
     end
-    route(m, p, h, params, status, resp, summary) = push!(api.routes, APIRoute(m, p, h, params, status, resp, ViewSetAuth(vs, api), summary, tg))
+    route(m, p, h, params, status, resp, summary) = push!(api.routes, APIRoute(m, p, h, params, status, resp, ViewSetAuth(vs, api), summary, tg,
+                                                                               nothing, nothing))
     name = modelmeta(vs.model).verbose_name
-    :list in vs.actions && route("GET", pre, collection(:list, vs.permissions), APIParam[], 200, listschema, "List $(name)s")
-    :create in vs.actions && route("POST", pre, collection(:create, vs.permissions), APIParam[], 201, schema, "Create a $name")
+    :list in vs.actions && route("GET", pre, collection(:list), APIParam[], 200, listschema, "List $(name)s")
+    :create in vs.actions && route("POST", pre, collection(:create), APIParam[], 201, schema, "Create a $name")
     # (extra actions before the object routes, so `prefix/total` isn't taken for an object's key)
     for ea in vs.extra
-        perms_ = something(ea.permissions, vs.permissions)
-        thr = something(ea.throttles, vs.throttles)
         act = Symbol(ea.name)
         for m in ea.methods
             if ea.detail
-                h = (req, raw) -> guarded() do
-                    ctx = ViewContext(vs, act)
-                    schemes = viewset_schemes(vs, api)
-                    (r = viewset_authenticate(req, schemes)) === nothing || return r
-                    (r = check_permissions(vs, perms_, req, ctx, schemes)) === nothing || return r
-                    (r = check_throttles(thr, req, ctx)) === nothing || return r
-                    obj = find_object(vs, req, raw)
-                    obj === nothing && return drf_detail("No $(name) matches the given query.", 404)
-                    (r = check_object_permissions(vs, perms_, req, ctx, obj, schemes)) === nothing || return r
-                    action_result(ea.handler(req, obj))
+                h = (req, raw) -> begin
+                    ctx, schemes = begin_view(req, act, ea.permissions, ea.throttles)
+                    action_result(ea.handler(req, view_object(req, raw, ctx, ea.permissions, schemes)))
                 end
                 route(m, pre * "/{pk}/" * ea.url_path, h, pkparam, 200, nothing, ea.name)
             else
-                h = req -> guarded() do
-                    ctx = ViewContext(vs, act)
-                    schemes = viewset_schemes(vs, api)
-                    (r = viewset_authenticate(req, schemes)) === nothing || return r
-                    (r = check_permissions(vs, perms_, req, ctx, schemes)) === nothing || return r
-                    (r = check_throttles(thr, req, ctx)) === nothing || return r
+                h = req -> begin
+                    begin_view(req, act, ea.permissions, ea.throttles)
                     action_result(ea.handler(req))
                 end
                 route(m, pre * "/" * ea.url_path, h, APIParam[], 200, nothing, ea.name)
             end
         end
     end
-    :retrieve in vs.actions && route("GET", pre * "/{pk}", detail(:retrieve, vs.permissions), pkparam, 200, schema, "Get a $name")
-    :update in vs.actions && route("PUT", pre * "/{pk}", detail(:update, vs.permissions), pkparam, 200, schema, "Replace a $name")
-    :partial_update in vs.actions && route("PATCH", pre * "/{pk}", detail(:partial_update, vs.permissions), pkparam, 200, schema, "Change a $name")
-    :destroy in vs.actions && route("DELETE", pre * "/{pk}", detail(:destroy, vs.permissions), pkparam, 204, nothing, "Delete a $name")
+    :retrieve in vs.actions && route("GET", pre * "/{pk}", detail(:retrieve), pkparam, 200, schema, "Get a $name")
+    :update in vs.actions && route("PUT", pre * "/{pk}", detail(:update), pkparam, 200, schema, "Replace a $name")
+    :partial_update in vs.actions && route("PATCH", pre * "/{pk}", detail(:partial_update), pkparam, 200, schema, "Change a $name")
+    :destroy in vs.actions && route("DELETE", pre * "/{pk}", detail(:destroy), pkparam, 204, nothing, "Delete a $name")
     push!(api_roots!(api), strip(string(prefix), '/'))
     meta = get!(API_META, api, Dict{String,Any}())
     meta[pre] = (vs, :list)
@@ -1363,7 +1615,7 @@ or 400 with the errors. CSRF-exempt while the app is installed.
 """
 function obtain_auth_token(req::Request)
     req.method == "POST" || return drf_json(Dict("detail" => "Method \"$(req.method)\" not allowed."), 405)
-    guarded() do
+    guarded(req) do
         d = drf_body(req)
         errs = Dict{String,Any}()
         for k in ("username", "password")
@@ -1372,7 +1624,7 @@ function obtain_auth_token(req::Request)
         end
         isempty(errs) || return drf_json(errs, 400)
         u = authenticate(req; username = d["username"], password = d["password"])
-        u === nothing && return drf_json(Dict("non_field_errors" => ["Unable to log in with provided credentials."]), 400)
+        u === nothing && return drf_json(Dict(string(api_setting(:NON_FIELD_ERRORS_KEY)) => ["Unable to log in with provided credentials."]), 400)
         drf_json(Dict("token" => get_or_create_token(u).key))
     end
 end
@@ -1401,26 +1653,31 @@ end)
 
 DRF's versioning schemes: `api_version(req)` is the request's version (`default` when it names none).
 A version not `allowed` answers 404 (406 for the Accept header). `param` renames the URL argument
-or query parameter.
+or query parameter. Left out, `allowed`, `default` and `param` are the `ALLOWED_VERSIONS`, `DEFAULT_VERSION` and
+`VERSION_PARAM` settings; an API without `versioning` takes the `DEFAULT_VERSIONING_CLASS` setting's.
 """
 Base.@kwdef struct URLPathVersioning
     allowed::Union{Nothing,Vector{String}} = nothing
     default::Union{Nothing,String} = nothing
-    param::String = "version"
+    param::Union{Nothing,String} = nothing
 end
 Base.@kwdef struct AcceptHeaderVersioning
     allowed::Union{Nothing,Vector{String}} = nothing
     default::Union{Nothing,String} = nothing
+    param::Union{Nothing,String} = nothing
 end
 Base.@kwdef struct QueryParameterVersioning
     allowed::Union{Nothing,Vector{String}} = nothing
     default::Union{Nothing,String} = nothing
-    param::String = "version"
+    param::Union{Nothing,String} = nothing
 end
+version_param(v) = v.param === nothing ? string(api_setting(:VERSION_PARAM)) : v.param
+version_default(v) = v.default === nothing ? (d = api_setting(:DEFAULT_VERSION); d === nothing ? nothing : string(d)) : v.default
+version_allowed_list(v) = v.allowed === nothing ? (a = api_setting(:ALLOWED_VERSIONS); a === nothing ? nothing : String[string(x) for x in a]) : v.allowed
 "The request's API version (its API's `versioning`), or `nothing`."
 api_version(req) = get(req.meta, :api_version, nothing)
 
-version_allowed(v, x) = v.allowed === nothing || x == v.default || x in v.allowed
+version_allowed(v, x) = (a = version_allowed_list(v); a === nothing || x == version_default(v) || x in a)
 "The Accept header's media types, most wanted first: (type, params) with q > 0."
 function accept_types(req)
     out = Tuple{String,Dict{String,String},Float64}[]
@@ -1441,23 +1698,24 @@ function accept_types(req)
 end
 determine_version(::Nothing, req, pathvals) = nothing
 function determine_version(v::URLPathVersioning, req, pathvals)
-    x = get(pathvals, Symbol(v.param), nothing)
-    x = x === nothing ? v.default : string(x)
-    version_allowed(v, x) || throw(APIException(404, "Invalid version in URL path."))
+    x = get(pathvals, Symbol(version_param(v)), nothing)
+    x = x === nothing ? version_default(v) : string(x)
+    version_allowed(v, x) || throw(NotFound("Invalid version in URL path."))
     x
 end
 function determine_version(v::QueryParameterVersioning, req, pathvals)
-    raw = get(req.GET, v.param, nothing)
-    x = raw === nothing ? v.default : string(raw)
-    version_allowed(v, x) || throw(APIException(404, "Invalid version in query parameter."))
+    raw = get(req.GET, version_param(v), nothing)
+    x = raw === nothing ? version_default(v) : string(raw)
+    version_allowed(v, x) || throw(NotFound("Invalid version in query parameter."))
     x
 end
 function determine_version(v::AcceptHeaderVersioning, req, pathvals)
-    x = v.default
+    x = version_default(v)
+    p = version_param(v)
     for (_, params) in accept_types(req)
-        haskey(params, "version") && (x = params["version"]; break)
+        haskey(params, p) && (x = params[p]; break)
     end
-    version_allowed(v, x) || throw(APIException(406, "Invalid version in \"Accept\" header."))
+    version_allowed(v, x) || throw(NotAcceptable("Invalid version in \"Accept\" header."))
     x
 end
 
@@ -1481,12 +1739,16 @@ JSONRenderer() = APIRenderer("application/json", "json", nothing)
 BrowsableAPIRenderer() = APIRenderer("text/html", "api", :browsable)
 
 media_match(pat, mt) = pat == "*/*" || pat == mt || (endswith(pat, "/*") && startswith(mt, pat[1:end-1]))
+"The API's renderers, else the DEFAULT_RENDERER_CLASSES setting's."
+api_renderers(api) = api.renderers === nothing ? api_setting(:DEFAULT_RENDERER_CLASSES) : api.renderers
+"The API's versioning, else the DEFAULT_VERSIONING_CLASS setting's."
+api_versioning(api) = api.versioning === nothing ? api_setting(:DEFAULT_VERSIONING_CLASS) : api.versioning
 function negotiate_renderer(api, req)
-    rs = api.renderers
-    fmt = get(req.GET, "format", nothing)
+    rs = api_renderers(api)
+    fmt = get(req.GET, string(api_setting(:URL_FORMAT_OVERRIDE)), nothing)
     if fmt !== nothing
         i = findfirst(r -> r.format == fmt, rs)
-        i === nothing && throw(APIException(404, "Not found."))
+        i === nothing && throw(NotFound())
         return rs[i]
     end
     length(rs) == 1 && return rs[1]
@@ -1495,7 +1757,7 @@ function negotiate_renderer(api, req)
     for (pat, _) in acc, r in rs
         media_match(pat, r.media_type) && return r
     end
-    throw(APIException(406, "Could not satisfy the request Accept header."))
+    throw(NotAcceptable())
 end
 
 "The methods a URL answers, as its Allow header lists them."
@@ -1507,7 +1769,7 @@ function allowed_methods(routes)
 end
 
 function render_response(api, r::APIRenderer, req, resp, routes, path)
-    length(api.renderers) > 1 && patch_vary!(resp, "Accept")
+    length(api_renderers(api)) > 1 && patch_vary!(resp, "Accept")
     r.render === nothing && return resp
     ct = something(getheader(resp, "Content-Type"), "")
     startswith(ct, "application/json") || return resp            # (a view's own HttpResponse stays as it is)
@@ -1521,7 +1783,7 @@ end
 
 # a browser's form standing in for PUT, PATCH, DELETE and a JSON body (DRF's _method, _content, _content_type)
 function browser_override!(api, req)
-    req.method == "POST" && any(r -> r.render === :browsable, api.renderers) || return
+    req.method == "POST" && any(r -> r.render === :browsable, api_renderers(api)) || return
     m = get(req.POST, "_method", nothing)
     c = get(req.POST, "_content", nothing)
     m === nothing && c === nothing && return
@@ -1541,6 +1803,17 @@ function route_title(api, routes, path)
     isempty(s) ? api.title : s
 end
 
+"What VIEW_NAME_FUNCTION and VIEW_DESCRIPTION_FUNCTION see: the built-in `name` and `description`, `path`, `viewset`."
+function view_info(api, routes, path)
+    meta = get(get(API_META, api, Dict{String,Any}()), path, nothing)
+    (name = route_title(api, routes, path), description = "", path = path, viewset = meta === nothing ? nothing : meta[1],
+     api = api, routes = routes)
+end
+"The view's name (DRF's VIEW_NAME_FUNCTION), for OPTIONS and the browsable API."
+view_name(api, routes, path) = string(api_setting(:VIEW_NAME_FUNCTION)(view_info(api, routes, path)))
+"The view's description (DRF's VIEW_DESCRIPTION_FUNCTION)."
+view_description(api, routes, path) = string(api_setting(:VIEW_DESCRIPTION_FUNCTION)(view_info(api, routes, path)))
+
 const STATUS_TEXT = Dict(200 => "OK", 201 => "Created", 204 => "No Content", 400 => "Bad Request", 401 => "Unauthorized",
                          403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable",
                          409 => "Conflict", 415 => "Unsupported Media Type", 422 => "Unprocessable Entity", 429 => "Too Many Requests")
@@ -1548,7 +1821,7 @@ const STATUS_TEXT = Dict(200 => "OK", 201 => "Created", 204 => "No Content", 400
 "DRF's browsable API page: the answer, its headers, and forms for the URL's other methods."
 function browsable_page(api, req, resp, data, routes, path)
     esc(s) = escape_html(string(s))
-    title = route_title(api, routes, path)
+    title = view_name(api, routes, path)
     allow = allowed_methods(routes)
     body = data === nothing ? "" : esc(JSON.json(data; pretty = true))
     body = replace(body, r"&quot;(https?://[^&\s]+)&quot;" => s -> (u = s[7:end-6]; "&quot;<a href=\"$u\">$u</a>&quot;"))
@@ -1619,24 +1892,21 @@ serializer_metadata(s::ModelSerializer) =
 
 function options_response(api, routes, req, path)
     allow = allowed_methods(routes)
-    d = Dict{String,Any}("name" => route_title(api, routes, path), "description" => "",
-                         "renders" => String[r.media_type for r in api.renderers],
-                         "parses" => ["application/json", "application/x-www-form-urlencoded", "multipart/form-data"])
+    d = Dict{String,Any}("name" => view_name(api, routes, path), "description" => view_description(api, routes, path),
+                         "renders" => String[r.media_type for r in api_renderers(api)],
+                         "parses" => String[parser_media_type(p) for p in request_parsers(req)])
     meta = get(get(API_META, api, Dict{String,Any}()), path, nothing)
     if meta !== nothing
         vs, kind = meta
         m = kind === :list ? "POST" : "PUT"
         i = findfirst(rt -> rt.auth isa ViewSetAuth, routes)
-        if i !== nothing
-            schemes = route_schemes(api, routes[i])
-            (r = viewset_authenticate(req, schemes)) === nothing || return r
-        end
+        i === nothing || viewset_authenticate(req, route_schemes(api, routes[i]))
         if m in allow
             # (only what the user may do, as DRF's: the permissions for that method)
             saved = req.method
             req.method = m
             ok = try
-                all(p -> has_permission(p, req, ViewContext(vs, kind === :list ? :create : :update)), vs.permissions)
+                all(p -> has_permission(p, req, ViewContext(vs, kind === :list ? :create : :update)), viewset_permissions(vs, api))
             finally
                 req.method = saved
             end
@@ -1681,22 +1951,20 @@ end
 "Serve one of an API's URLs: browser forms, the renderer, the version, then the route (or OPTIONS)."
 function api_dispatch(api, routes, req, pathvals, path)
     renderer = JSONRenderer()
-    resp = guarded() do
+    req.meta[:drf_kwargs] = pathvals
+    api.parsers === nothing || (req.meta[:drf_parsers] = api.parsers)
+    resp = guarded(req, api.exception_handler) do
         # (before a browser form's _method / _content turns its POST into a PUT, PATCH or DELETE)
         r = session_csrf_failure(api, routes, req)
         r === nothing || return r
         browser_override!(api, req)
         renderer = negotiate_renderer(api, req)
-        req.meta[:api_version] = determine_version(api.versioning, req, pathvals)
+        req.meta[:api_version] = determine_version(api_versioning(api), req, pathvals)
         if req.method == "OPTIONS" && !any(r -> r.method == "OPTIONS", routes)
             return options_response(api, routes, req, path)
         end
         i = findfirst(r -> r.method == req.method || (req.method == "HEAD" && r.method == "GET"), routes)
-        if i === nothing
-            r = JsonResponse(Dict("detail" => "Method not allowed"); status = 405)
-            setheader!(r, "Allow", join(allowed_methods(routes), ", "))
-            return r
-        end
+        i === nothing && throw(MethodNotAllowed(req.method; headers = ["Allow" => join(allowed_methods(routes), ", ")]))
         run_route(api, routes[i], req, pathvals)
     end
     render_response(api, renderer, req, resp, routes, path)

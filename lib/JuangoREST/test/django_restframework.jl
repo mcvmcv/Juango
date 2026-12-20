@@ -309,7 +309,7 @@ JuangoREST.throttle_wait(::DrfNeedsHeader, req, view) = Juango.header(req, "x-pa
             r = jpost(c, "/api/samples/check", Dict("name" => "x"))
             @test r.status == 400 && drf_json(r)["plate"] == ["This field is required."]
             r = post(c, "/api/samples", "{nope"; content_type = "application/json")
-            @test r.status == 400 && drf_json(r)["detail"] == "JSON parse error."
+            @test r.status == 400 && startswith(drf_json(r)["detail"], "JSON parse error - ")      # (DRF's ParseError)
             r = post(c, "/api/samples", "name=x"; content_type = "text/plain")
             @test r.status == 415 && drf_json(r)["detail"] == "Unsupported media type \"text/plain\" in request."
             # a form body (FormParser) creates as JSON does
@@ -719,5 +719,259 @@ end
             @test r.status == 400 && drf_json(r)["plate"] == ["Invalid pk \"$(theirs.id)\" - object does not exist."]
             @test jpost(Client(), "/api/samples?who=mine", Dict("name" => "d", "plate" => mine.id)).status == 201
         end
+    end
+end
+
+# --- API-wide settings (#540): DRF's tests/test_settings.py, test_views.py (TestCustomExceptionHandler,
+# TestCustomSettings), test_exceptions.py, and the settings' effects on viewsets, typed routes and serializers ----
+
+"DRF's TestCustomExceptionHandler handler: 'Error!' with 400, whatever the exception."
+drf540_error_handler(exc, context) = JsonResponse("Error!"; status = 400)
+"DRF's OverriddenSettingsView handler: {'error': 'SyntaxError'}."
+drf540_syntax_handler(exc, context) = JsonResponse(Dict("error" => "SyntaxError"); status = 400)
+"A handler of one's own that starts from the default's answer and adds the status to the body (the docs' example)."
+function drf540_status_handler(exc, context)
+    r = exception_handler(exc, context)
+    r === nothing && return nothing
+    d = drf_json(r); d["status_code"] = r.status
+    JsonResponse(d; status = r.status)
+end
+
+@testset "REST framework: API-wide settings, exception handler and exceptions (#540)" begin
+    # TestSettings / TestSettingTypes
+    @test api_setting(:PAGE_SIZE) === nothing
+    override_settings(REST_FRAMEWORK = Dict("PAGE_SIZE" => 10)) do
+        @test api_setting(:PAGE_SIZE) == 10                                         # (test_compatibility_with_override_settings)
+    end
+    @test api_setting(:PAGE_SIZE) === nothing
+    override_settings(REST_FRAMEWORK = Dict("MAX_PAGINATE_BY" => 100)) do
+        @test_throws Juango.ImproperlyConfigured api_setting(:PAGE_SIZE)           # (test_warning_raised_on_removed_setting)
+    end
+    @test_throws ArgumentError api_setting(:NOT_A_SETTING)
+    override_settings(REST_FRAMEWORK = Dict("DEFAULT_THROTTLE_CLASSES" => (DrfNeedsHeader,))) do
+        @test api_setting(:DEFAULT_THROTTLE_CLASSES) isa Vector                    # (test_settings_consistently_coerced_to_list)
+    end
+    override_settings(REST_FRAMEWORK = (DEFAULT_THROTTLE_CLASSES = (),)) do
+        @test api_setting(:DEFAULT_THROTTLE_CLASSES) == Any[]
+    end
+    w001() = filter(m -> m.id == "rest_framework.W001", JuangoREST.rest_pagination_check())
+    @test isempty(w001())                                                           # (test_pagination_settings)
+    override_settings(REST_FRAMEWORK = Dict("PAGE_SIZE" => 10)) do
+        @test length(w001()) == 1
+        @test any(m -> m.id == "rest_framework.W001", Juango.run_checks())
+    end
+    override_settings(REST_FRAMEWORK = Dict("PAGE_SIZE" => 10, "DEFAULT_PAGINATION_CLASS" => PageNumberPagination)) do
+        @test isempty(w001())
+    end
+    # the exceptions (DRF's test_exceptions.py): status, detail, code
+    @test NotFound().status == 404 && NotFound().detail == "Not found." && NotFound().code == "not_found"
+    @test MethodNotAllowed("PUT").detail == "Method \"PUT\" not allowed." && MethodNotAllowed("PUT").status == 405
+    @test UnsupportedMediaType("text/csv").detail == "Unsupported media type \"text/csv\" in request."
+    @test ParseError().detail == "Malformed request." && NotAcceptable().status == 406 && NotAuthenticated().status == 401
+    @test Throttled().detail == "Request was throttled." && Throttled(1).detail == "Request was throttled. Expected available in 1 second."
+    @test Throttled(2.2).detail == "Request was throttled. Expected available in 3 seconds." && Throttled(2.2).wait == 3
+    @test Throttled(5; detail = "Slow down.").detail == "Slow down. Expected available in 5 seconds."
+    @test AuthenticationFailed() isa APIException && APIException(409, "Busy.").status == 409 && APIException(409).code == "error"
+    port_block() do
+        p = create(DrfPlate; name = "Settings Plate", slug = "setp")
+        for i in 1:5
+            create(DrfSample; name = "z$i", plate = p, volume = Decimal(i), note = i == 3 ? "needle" : "hay")
+        end
+        S = ModelSerializer(DrfSample; fields = [:id, :name, :volume, :note, :created])
+        PS = ModelSerializer(DrfPlate; fields = [:id, :name, :slug])
+        vs = ModelViewSet(DrfSample; serializer = S, search_fields = [:note], ordering_fields = [:name])
+        for (name, exc) in (("parse", ParseError()), ("notfound", NotFound()), ("gone", NotFound("Gone.")),
+                            ("method", MethodNotAllowed("PUT")), ("media", UnsupportedMediaType("text/csv")),
+                            ("throttled", Throttled(30)), ("denied", PermissionDenied("Members only.")), ("http404", Http404()),
+                            ("plain", ErrorException("kaboom")), ("listdetail", APIException(400, ["one", "two"])))
+            action!(vs, name) do req
+                throw(exc)
+            end
+        end
+        api = API(title = "Settings")
+        add_viewset!(api, "samples", vs)
+        add_viewset!(api, "plates", ModelViewSet(DrfPlate; serializer = PS))
+        add_viewset!(api, "nopage", ModelViewSet(DrfSample; serializer = S, actions = [:list], pagination = false))
+        add_viewset!(api, "scoped", ModelViewSet(DrfSample; serializer = S, actions = [:list], throttle_scope = "burst",
+                                                 throttles = [ScopedRateThrottle]))
+        get(api, "/typed") do req
+            Dict("ok" => true)
+        end
+        get(api, "/typed-open"; permissions = [AllowAny()]) do req
+            Dict("ok" => true)
+        end
+        get(api, "/when") do req
+            Dict("ok" => true)
+        end
+        own = API(title = "Own handler"; exception_handler = drf540_syntax_handler, permissions = [IsAuthenticated])
+        add_viewset!(own, "plates", ReadOnlyModelViewSet(DrfPlate; serializer = PS))
+        get(own, "/boom") do req
+            error("SyntaxError")
+        end
+        jsononly = API(title = "JSON only"; parsers = [JSONParser])
+        add_viewset!(jsononly, "plates", ModelViewSet(DrfPlate; serializer = PS))
+        urls = [path("api/", api_urls(api)), path("own/", api_urls(own)), path("json/", api_urls(jsononly))]
+        override_settings(ROOT_URLCONF = urls) do
+            c = Client()
+            # the exceptions through DRF's default handler
+            for (u, st, body) in (("parse", 400, Dict("detail" => "Malformed request.")), ("notfound", 404, Dict("detail" => "Not found.")),
+                                  ("gone", 404, Dict("detail" => "Gone.")), ("method", 405, Dict("detail" => "Method \"PUT\" not allowed.")),
+                                  ("media", 415, Dict("detail" => "Unsupported media type \"text/csv\" in request.")),
+                                  ("throttled", 429, Dict("detail" => "Request was throttled. Expected available in 30 seconds.")),
+                                  ("denied", 403, Dict("detail" => "Members only.")), ("http404", 404, Dict("detail" => "Not found.")))
+                r = get(c, "/api/samples/$u")
+                @test r.status == st && drf_json(r) == body
+            end
+            @test getheader(get(c, "/api/samples/throttled"), "Retry-After") == "30"
+            @test drf_json(get(c, "/api/samples/listdetail")) == ["one", "two"]
+            @test get(c, "/api/samples/plain").status == 500                         # (not an API exception: a server error)
+            @test_throws ErrorException get(Client(; raise_request_exception = true), "/api/samples/plain")
+            # a method the URL hasn't got: DRF's MethodNotAllowed, with Allow
+            r = Juango.request(c, "PATCH", "/api/samples")
+            @test r.status == 405 && drf_json(r) == Dict("detail" => "Method \"PATCH\" not allowed.") && occursin("GET", getheader(r, "Allow"))
+            # TestCustomExceptionHandler: the EXCEPTION_HANDLER setting answers every exception
+            override_settings(REST_FRAMEWORK = Dict("EXCEPTION_HANDLER" => drf540_error_handler)) do
+                r = get(c, "/api/samples/plain")
+                @test r.status == 400 && drf_json(r) == "Error!"
+                @test get(c, "/api/samples/notfound").status == 400
+            end
+            override_settings(REST_FRAMEWORK = Dict("EXCEPTION_HANDLER" => drf540_status_handler)) do
+                @test drf_json(get(c, "/api/samples/gone")) == Dict("detail" => "Gone.", "status_code" => 404)
+            end
+            # TestCustomSettings: an API's own handler (DRF's get_exception_handler); its permissions for its viewsets
+            r = get(c, "/own/boom")
+            @test r.status == 400 && drf_json(r) == Dict("error" => "SyntaxError")
+            @test get(c, "/own/plates").status == 400                                   # (NotAuthenticated, through its handler)
+            # DEFAULT_PERMISSION_CLASSES: viewsets and typed routes without permissions of their own
+            @test get(c, "/api/plates").status == 200 && get(c, "/api/typed").status == 200
+            override_settings(REST_FRAMEWORK = Dict("DEFAULT_PERMISSION_CLASSES" => [IsAuthenticated])) do
+                r = get(c, "/api/plates")
+                @test r.status == 403 && drf_json(r)["detail"] == "Authentication credentials were not provided."
+                @test get(c, "/api/typed").status == 403 && get(c, "/api/typed-open").status == 200
+                @test get(c, "/api/").status == 403                                     # (the API root too, as DRF's APIRootView)
+                cs = Client(); force_login!(cs, root_user())
+                @test get(cs, "/api/plates").status == 200 && get(cs, "/api/typed").status == 200
+            end
+            # DEFAULT_AUTHENTICATION_CLASSES: Basic first, so its header on a 401
+            override_settings(REST_FRAMEWORK = Dict("DEFAULT_AUTHENTICATION_CLASSES" => [BasicAuthentication],
+                                                    "DEFAULT_PERMISSION_CLASSES" => [IsAuthenticated])) do
+                r = get(c, "/api/plates")
+                @test r.status == 401 && getheader(r, "WWW-Authenticate") == "Basic realm=\"api\""
+            end
+            # DEFAULT_PAGINATION_CLASS and PAGE_SIZE (a viewset's `pagination = false` keeps its list whole)
+            @test drf_json(get(c, "/api/samples")) isa Vector
+            override_settings(REST_FRAMEWORK = Dict("DEFAULT_PAGINATION_CLASS" => PageNumberPagination, "PAGE_SIZE" => 2)) do
+                d = drf_json(get(c, "/api/samples?ordering=name"))
+                @test d["count"] == 5 && [x["name"] for x in d["results"]] == ["z1", "z2"] && endswith(d["next"], "page=2")
+                @test drf_json(get(c, "/api/nopage")) isa Vector
+            end
+            override_settings(REST_FRAMEWORK = Dict("DEFAULT_PAGINATION_CLASS" => LimitOffsetPagination(), "PAGE_SIZE" => 3)) do
+                @test length(drf_json(get(c, "/api/samples"))["results"]) == 3
+            end
+            # PAGE_SIZE for a viewset's own pagination without a page size; neither: not paged, as DRF's
+            pv = ModelViewSet(DrfSample; serializer = S, actions = [:list], pagination = PageNumberPagination())
+            pa = API(title = "Paged"); add_viewset!(pa, "s", pv)
+            override_settings(ROOT_URLCONF = [path("p/", api_urls(pa))]) do
+                @test drf_json(get(c, "/p/s")) isa Vector
+                @test length(drf_json(get(c, "/p/s?page_size=2"))) == 5                 # (no page_size_query_param)
+                override_settings(REST_FRAMEWORK = Dict("PAGE_SIZE" => 4)) do
+                    @test length(drf_json(get(c, "/p/s"))["results"]) == 4
+                end
+            end
+            # SEARCH_PARAM, ORDERING_PARAM
+            @test [x["name"] for x in drf_json(get(c, "/api/samples?search=needle"))] == ["z3"]
+            override_settings(REST_FRAMEWORK = Dict("SEARCH_PARAM" => "q", "ORDERING_PARAM" => "sort")) do
+                @test [x["name"] for x in drf_json(get(c, "/api/samples?q=needle"))] == ["z3"]
+                @test length(drf_json(get(c, "/api/samples?search=needle"))) == 5
+                @test first(drf_json(get(c, "/api/samples?sort=-name")))["name"] == "z5"
+            end
+            # DEFAULT_THROTTLE_CLASSES and DEFAULT_THROTTLE_RATES (a scope's rate; anon without a rate: not throttled)
+            ip = Dict("X-Forwarded-For" => "10.54.$(rand(1:250)).$(rand(1:250))")
+            override_settings(NUM_PROXIES = 1, REST_FRAMEWORK = Dict("DEFAULT_THROTTLE_CLASSES" => [AnonRateThrottle],
+                                                                     "DEFAULT_THROTTLE_RATES" => Dict("anon" => "2/min", "burst" => "1/min"))) do
+                @test [get(c, "/api/plates"; headers = ip).status for _ in 1:3] == [200, 200, 429]
+                ip2 = Dict("X-Forwarded-For" => "10.55.$(rand(1:250)).$(rand(1:250))")
+                @test [get(c, "/api/scoped"; headers = ip2).status for _ in 1:2] == [200, 429]
+            end
+            override_settings(REST_FRAMEWORK = Dict("DEFAULT_THROTTLE_CLASSES" => [AnonRateThrottle])) do
+                @test all(_ -> get(c, "/api/plates"; headers = ip).status == 200, 1:3)
+            end
+            override_settings(REST_FRAMEWORK = Dict("DEFAULT_THROTTLE_RATES" => Dict("anon" => nothing))) do
+                @test_throws Juango.ImproperlyConfigured get(Client(; raise_request_exception = true), "/api/scoped")   # (no rate for its scope)
+            end
+            # NON_FIELD_ERRORS_KEY
+            US = ModelSerializer(DrfSample; fields = [:name, :plate])
+            override_settings(REST_FRAMEWORK = Dict("NON_FIELD_ERRORS_KEY" => "__all__")) do
+                b = US(data = [1])
+                @test !is_valid(b) && haskey(b.errors, "__all__")
+                b = US(data = Dict("name" => "z1", "plate" => p.id))
+                @test !is_valid(b) && haskey(b.errors, "__all__")                       # (unique_together)
+            end
+            # COERCE_DECIMAL_TO_STRING, DATETIME_FORMAT, DATE/DATETIME input formats
+            z1 = get(DrfSample; name = "z1")
+            @test S(z1).data["volume"] == "1.00"
+            override_settings(REST_FRAMEWORK = Dict("COERCE_DECIMAL_TO_STRING" => false, "DATETIME_FORMAT" => "dd/mm/yyyy")) do
+                d = S(z1).data
+                @test d["volume"] === 1.0 && occursin(r"^\d\d/\d\d/\d{4}$", d["created"])
+            end
+            override_settings(REST_FRAMEWORK = Dict("DATETIME_FORMAT" => nothing)) do
+                @test S(z1).data["created"] == Juango.value_to_json(Juango.findfield(Juango.modelmeta(DrfSample), :created), z1.created)
+            end
+            # VERSIONING: DEFAULT_VERSIONING_CLASS, DEFAULT_VERSION, ALLOWED_VERSIONS, VERSION_PARAM
+            vapi = API(title = "Versions")
+            get(vapi, "/v") do req
+                Dict("version" => api_version(req))
+            end
+            override_settings(ROOT_URLCONF = [path("v/", api_urls(vapi))],
+                              REST_FRAMEWORK = Dict("DEFAULT_VERSIONING_CLASS" => QueryParameterVersioning, "DEFAULT_VERSION" => "1",
+                                                    "ALLOWED_VERSIONS" => ["1", "2"], "VERSION_PARAM" => "v")) do
+                @test drf_json(get(c, "/v/v"))["version"] == "1" && drf_json(get(c, "/v/v?v=2"))["version"] == "2"
+                r = get(c, "/v/v?v=3")
+                @test r.status == 404 && drf_json(r)["detail"] == "Invalid version in query parameter."
+            end
+            # DEFAULT_PARSER_CLASSES and an API's parsers; the OPTIONS "parses" list
+            @test post(c, "/api/plates", Dict("name" => "Form", "slug" => "form")).status == 201
+            r = post(c, "/json/plates", Dict("name" => "Form2", "slug" => "form2"))
+            @test r.status == 415 && drf_json(r)["detail"] == "Unsupported media type \"application/x-www-form-urlencoded\" in request."
+            @test jpost(c, "/json/plates", Dict("name" => "Json2", "slug" => "json2")).status == 201
+            @test drf_json(options(c, "/json/plates"))["parses"] == ["application/json"]
+            override_settings(REST_FRAMEWORK = Dict("DEFAULT_PARSER_CLASSES" => [JSONParser])) do
+                @test post(c, "/api/plates", Dict("name" => "Form3", "slug" => "form3")).status == 415
+            end
+            # DEFAULT_RENDERER_CLASSES and URL_FORMAT_OVERRIDE
+            override_settings(REST_FRAMEWORK = Dict("DEFAULT_RENDERER_CLASSES" => [JSONRenderer(), BrowsableAPIRenderer()])) do
+                r = get(c, "/api/plates"; headers = Dict("Accept" => "text/html"))
+                @test startswith(getheader(r, "Content-Type"), "text/html")
+                @test drf_json(options(c, "/api/plates"))["renders"] == ["application/json", "text/html"]
+            end
+            override_settings(REST_FRAMEWORK = Dict("URL_FORMAT_OVERRIDE" => "fmt")) do
+                @test get(c, "/api/plates?fmt=xml").status == 404 && get(c, "/api/plates?format=xml").status == 200
+            end
+            # VIEW_NAME_FUNCTION, VIEW_DESCRIPTION_FUNCTION
+            @test drf_json(options(c, "/api/plates"))["name"] == "Drf Plate List"
+            override_settings(REST_FRAMEWORK = Dict("VIEW_NAME_FUNCTION" => v -> uppercase(v.name),
+                                                    "VIEW_DESCRIPTION_FUNCTION" => v -> v.viewset === nothing ? "" : "About $(nameof(v.viewset.model))")) do
+                d = drf_json(options(c, "/api/plates"))
+                @test d["name"] == "DRF PLATE LIST" && d["description"] == "About DrfPlate"
+            end
+            # UNAUTHENTICATED_USER and UNAUTHENTICATED_TOKEN
+            wapi = API(title = "Who")
+            wvs = ReadOnlyModelViewSet(DrfPlate; serializer = PS)
+            action!(wvs, "who") do req
+                Dict("user" => req.user === nothing ? nothing : string(nameof(typeof(req.user))), "auth" => request_auth(req))
+            end
+            add_viewset!(wapi, "p", wvs)
+            override_settings(ROOT_URLCONF = [path("w/", api_urls(wapi))]) do
+                @test drf_json(get(c, "/w/p/who")) == Dict("user" => "AnonymousUser", "auth" => nothing)
+                override_settings(REST_FRAMEWORK = Dict("UNAUTHENTICATED_USER" => nothing, "UNAUTHENTICATED_TOKEN" => "none")) do
+                    @test drf_json(get(c, "/w/p/who")) == Dict("user" => nothing, "auth" => "none")
+                end
+            end
+        end
+        # DRF's server_error and bad_request views
+        r = server_error(Juango.Request("GET", "/"))
+        @test r.status == 500 && drf_json(r) == Dict("error" => "Server Error (500)")
+        r = bad_request(Juango.Request("GET", "/"), ErrorException("x"))
+        @test r.status == 400 && drf_json(r) == Dict("error" => "Bad Request (400)")
     end
 end

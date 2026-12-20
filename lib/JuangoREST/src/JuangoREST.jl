@@ -28,10 +28,13 @@ export API, route!, add_router!, api_urls, ModelSchema, openapi_schema, paginate
        AnonRateThrottle, UserRateThrottle, ScopedRateThrottle, throttle_wait, AuthToken, get_or_create_token, token_auth,
        obtain_auth_token, URLPathVersioning, AcceptHeaderVersioning, QueryParameterVersioning, api_version, APIRenderer,
        JSONRenderer, BrowsableAPIRenderer, BaseAuthentication, SessionAuthentication, BasicAuthentication, TokenAuthentication,
-       AuthenticationFailed, authenticate_request, authenticate_header, request_auth
+       AuthenticationFailed, authenticate_request, authenticate_header, request_auth, api_setting, exception_handler,
+       ParseError, NotAuthenticated, NotFound, MethodNotAllowed, NotAcceptable, UnsupportedMediaType, Throttled, server_error,
+       bad_request, BaseParser, JSONParser, FormParser, MultiPartParser, parser_media_type, parse_request
 
 include("typedapi.jl")
 include("restframework.jl")
+include("apisettings.jl")
 include("precompile.jl")
 
 # (its App and the AuthToken model, registered again at load: see Juango.register_package!; AuthToken is in use,
@@ -39,6 +42,7 @@ include("precompile.jl")
 function __init__()
     Juango.register_package!(@__MODULE__)
     push!(Juango.INSTALL_GATED_LABELS, "authtoken")
+    Juango.register_check!(rest_pagination_check; tags = [:compatibility])
 end
 
 end # module
