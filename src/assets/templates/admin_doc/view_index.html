@@ -1,5 +1,6 @@
-{% extends "admin/base.html" %}
-{% block content %}<h1 class="page">Views</h1>
+{% extends "admin/base_site.html" %}
+{% block content_title %}<h1 class="page">Views</h1>{% endblock %}
+{% block content %}
 <div class="module"><h2>URL patterns</h2><table><thead><tr><th>URL</th><th>Name</th><th>View</th></tr></thead><tbody>
 {% for v in views %}<tr><td><code>{{ v.route }}</code></td><td>{{ v.name }}</td><td><a href="{{ v.url }}">{{ v.view }}</a>{% if v.doc %}<div class="doc">{{ v.doc }}</div>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>{% endblock %}

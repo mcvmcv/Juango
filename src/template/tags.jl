@@ -446,6 +446,18 @@ function context_get_template(ctx::Context, name::AbstractString; skip = nothing
     t === nothing && throw(TemplateDoesNotExist(String(name), tried))
     t
 end
+"The first of `names` that exists, looked up as `{% include %}` looks up one name (the engine, relative paths)."
+function context_select_template(ctx::Context, origin_name, names)
+    isempty(names) && throw(TemplateDoesNotExist("No template names provided", String[]))
+    for x in names
+        try
+            return context_get_template(ctx, construct_relative_path(origin_name, string(x)))
+        catch e
+            e isa TemplateDoesNotExist || rethrow()
+        end
+    end
+    throw(TemplateDoesNotExist(join((string(x) for x in names), ", "), String[]))
+end
 "The render state for a template rendered inside another (an include, a component): a fresh history, the same engine."
 function inner_render_ctx(rc::Dict{Symbol,Any}, t)
     d = Dict{Symbol,Any}(:extends_history => Any[template_skip_key(t)])
@@ -516,7 +528,10 @@ end
 
 function render!(io::IO, n::IncludeNode, ctx::Context)
     name = eval_fe(n.template, ctx)
-    t = name isa Template ? name : context_get_template(ctx, construct_relative_path(n.origin_name, display_string(name)))
+    # (a list of names: the first that exists, as Django's include does with select_template; looked up in
+    # the template's own engine, as a single name is)
+    t = name isa Template ? name : name isa Union{AbstractVector,Tuple} ? context_select_template(ctx, n.origin_name, name) :
+        context_get_template(ctx, construct_relative_path(n.origin_name, display_string(name)))
     values = Dict{String,Any}(k => eval_fe(fe, ctx) for (k, fe) in n.extra)
     rec = current_debug_record()
     rec === nothing || record_template!(rec, t.name, "include", isempty(values) ? nothing : [values])

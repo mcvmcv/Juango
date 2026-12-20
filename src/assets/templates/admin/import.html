@@ -1,7 +1,6 @@
-{% extends "admin/base.html" %}
+{% extends "admin/base_site.html" %}
 {% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › <a href="{% url 'admin:changelist' app=opts.app_label model=opts.slug %}">{{ opts.verbose_name_plural|capfirst }}</a> › {% translate "Import" %}</div>{% endblock %}
 {% block content %}
-<h1 class="page">{{ title }}</h1>
 {% if token %}
 <div class="module"><p>{% translate "Nothing has been changed yet. This is what importing the file will do:" %}</p>
 <form method="post">{% csrf_token %}<input type="hidden" name="confirm" value="{{ token }}"><button type="submit" class="button">{% translate "Confirm import" %}</button></form></div>

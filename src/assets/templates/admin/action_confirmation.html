@@ -1,7 +1,7 @@
-{% extends "admin/base.html" %}
+{% extends "admin/base_site.html" %}
+{% block bodyclass %}{{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} {% if deleting %}delete-confirmation delete-selected-confirmation{% else %}action-confirmation{% endif %}{% endblock %}
 {% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › <a href="{% url 'admin:changelist' app=opts.app_label model=opts.slug %}">{{ opts.verbose_name_plural|capfirst }}</a> › {% if deleting %}Delete multiple objects{% else %}{{ description }}{% endif %}</div>{% endblock %}
 {% block content %}
-<h1 class="page">{% translate "Are you sure?" %}</h1>
 {% if deleting %}
 <p>Are you sure you want to delete the selected {{ opts.verbose_name_plural }}? All of the following objects and their related items will be deleted:</p>
 {% else %}

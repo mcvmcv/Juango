@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}{{ title }} | {{ site_title }}{% endblock %}</title>
-<style>
+<title>{% block title %}{% endblock %}</title>
+{% block stylesheet %}<style>
 :root{--primary:#3a6ea5;--primary-dark:#24507d;--accent:#f5dd5d;--bg:#fff;--fg:#222;--muted:#6b7280;--border:#e5e7eb;--row:#f8fafc;--ok:#15803d;--err:#b91c1c;--warn:#a16207}
 @media (prefers-color-scheme:dark){:root{--bg:#121417;--fg:#e5e7eb;--muted:#9ca3af;--border:#2b3038;--row:#1a1d22;--primary:#5b8fc7}}
 *{box-sizing:border-box}
@@ -46,27 +46,44 @@ ul.errorlist{color:var(--err);margin:0 0 6px;padding:0;list-style:none;font-weig
 .submit-row .deletelink{margin-right:auto}
 .paginator{padding:10px 0;color:var(--muted)}
 .muted{color:var(--muted)}
+.titles-and-tools{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px}.titles-and-tools h1.page{margin:0}
+.object-tools{list-style:none;margin:0;padding:0;display:flex;gap:8px;flex-wrap:wrap}
+#footer:empty{display:none}
 @media (max-width:760px){.layout{flex-direction:column}#changelist-filter{width:100%}.form-row label{width:100%}input[type=text],textarea{width:100%}}
-</style>
+</style>{% endblock %}
+{% block extrastyle %}{% endblock %}
 {% block extrahead %}{% endblock %}
+{% block blockbots %}<meta name="robots" content="NONE,NOARCHIVE">{% endblock %}
 </head>
-<body data-admin-root="{% url 'admin:index' %}">
-{% if not is_popup %}<div id="header">
-  <h1><a href="{% url 'admin:index' %}">{{ site_header }}</a></h1>
+<body class="{% if is_popup %}popup {% endif %}{% block bodyclass %}{% endblock %}" data-admin-root="{% url 'admin:index' %}">
+{% if not is_popup %}
+{% block header %}<div id="header">
+  <div id="branding">{% block branding %}{% endblock %}</div>
+  {% block usertools %}
   {% if user.is_authenticated and user.is_staff %}
   <div id="user-tools">
-    {% translate "Welcome," %} <strong>{% firstof user.first_name user.username %}</strong>.
+    {% block welcome-msg %}{% translate "Welcome," %} <strong>{% firstof user.first_name user.username %}</strong>.{% endblock %}
+    {% block userlinks %}
     <a href="/">{% translate "View site" %}</a> /
     {% if has_usable_password %}<a href="{% url 'admin:password_change' %}">{% translate "Change password" %}</a> /{% endif %}
     <form method="post" action="{% url 'admin:logout' %}">{% csrf_token %}<button type="submit">{% translate "Log out" %}</button></form>
+    {% endblock %}
   </div>
   {% endif %}
-</div>
+  {% endblock %}
+  {% block nav-global %}{% endblock %}
+</div>{% endblock %}
 {% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a>{% if title %} › {{ title }}{% endif %}</div>{% endblock %}{% endif %}
-{% if messages %}<ul class="messagelist">{% for message in messages %}<li class="{{ message.tags }}">{{ message }}</li>{% endfor %}</ul>{% endif %}
-<div id="content">
-{% block content %}{% endblock %}
+{% block messages %}{% if messages %}<ul class="messagelist">{% for message in messages %}<li class="{{ message.tags }}">{{ message }}</li>{% endfor %}</ul>{% endif %}{% endblock messages %}
+<div id="content" class="{% block coltype %}colM{% endblock %}">
+<div class="titles-and-tools">
+  <div class="titles">{% block pretitle %}{% endblock %}{% block content_title %}{% if title %}<h1 class="page">{{ title }}</h1>{% endif %}{% endblock %}{% block content_subtitle %}{% if subtitle %}<h2>{{ subtitle }}</h2>{% endif %}{% endblock %}</div>
+  {% block object-tools %}{% endblock %}
 </div>
+{% block content %}{% endblock %}
+{% block sidebar %}{% endblock %}
+</div>
+<div id="footer">{% block footer %}{% endblock %}</div>
 <script>
 /* Related-object popups (Django's RelatedObjectLookups.js): the links beside a relation open the
    related model's pages in a popup named after the field; the popup hands the object back. */
@@ -148,5 +165,6 @@ ul.errorlist{color:var(--err);margin:0 0 6px;padding:0;list-style:none;font-weig
   };
 })();
 </script>
+{% block extrabody %}{% endblock extrabody %}
 </body>
 </html>

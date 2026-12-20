@@ -1,15 +1,13 @@
-{% extends "admin/base.html" %}
+{% extends "admin/base_site.html" %}
+{% block bodyclass %}{{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} change-form{% endblock %}
 {% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › <a href="{% url 'admin:changelist' app=opts.app_label model=opts.slug %}">{{ opts.verbose_name_plural|capfirst }}</a> › {% if adding %}Add {{ opts.verbose_name }}{% else %}{{ object_display }}{% endif %}</div>{% endblock %}
+{% block object-tools %}{% if not adding and not is_popup %}<ul class="object-tools">{% block object-tools-items %}{% include change_form_object_tools_template %}{% endblock %}</ul>{% endif %}{% endblock %}
 {% block content %}
-<div class="toolbar" style="justify-content:space-between">
-  <h1 class="page" style="margin:0">{{ title }}</h1>
-  <span>{% if history_url %}<a class="button secondary" href="{{ history_url }}">{% translate "History" %}</a>{% endif %}
-  {% if view_on_site %}<a class="button secondary" href="{{ view_on_site }}">{% translate "View on site" %} ›</a>{% endif %}</span>
-</div>
 {% if form.errors %}<p class="errorlist" style="color:var(--err);font-weight:600">{% translate "Please correct the errors below." %}</p>{% endif %}
 <form method="post"{% if has_file_field %} enctype="multipart/form-data"{% endif %}>
-  {% csrf_token %}{% if is_popup %}<input type="hidden" name="_popup" value="1">{% endif %}{% if to_field %}<input type="hidden" name="_to_field" value="{{ to_field }}">{% endif %}{% if source_model %}<input type="hidden" name="_source_model" value="{{ source_model }}">{% endif %}
-  {% if save_on_top %}{% include "admin/submit_line.html" %}{% endif %}
+  {% csrf_token %}{% block form_top %}{% endblock %}{% if is_popup %}<input type="hidden" name="_popup" value="1">{% endif %}{% if to_field %}<input type="hidden" name="_to_field" value="{{ to_field }}">{% endif %}{% if source_model %}<input type="hidden" name="_source_model" value="{{ source_model }}">{% endif %}
+  {% if save_on_top %}{% block submit_buttons_top %}{% include submit_line_template %}{% endblock %}{% endif %}
+  {% block field_sets %}
   {% for group in groups %}
   <div class="module">
     {% if group.name %}<h2>{{ group.name }}</h2>{% endif %}
@@ -50,10 +48,13 @@
     {% endif %}
   </div>
   {% endfor %}
-  {% for inline in inlines %}{% include "admin/inline_group.html" %}{% endfor %}
-  {% include "admin/submit_line.html" %}
+  {% endblock %}
+  {% block after_field_sets %}{% endblock %}
+  {% block inline_field_sets %}{% for inline in inlines %}{% include inline.template %}{% endfor %}{% endblock %}
+  {% block after_related_objects %}{% endblock %}
+  {% block submit_buttons_bottom %}{% include submit_line_template %}{% endblock %}
 </form>
-<script>
+{% block admin_change_form_document_ready %}<script>
 (function () {
   // prepopulated_fields: fill e.g. the slug from the title while typing
   var slugify = function (s) { return s.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
@@ -144,7 +145,7 @@
     });
   });
 })();
-</script>
+</script>{% endblock %}
 <style>
 .filter-box{display:flex;gap:12px;align-items:center}.filter-box.vertical{flex-direction:column;align-items:stretch}
 .filter-col{display:flex;flex-direction:column;gap:4px;min-width:14em}.filter-col select{min-height:12em}

@@ -1,12 +1,11 @@
-{% extends "admin/base.html" %}
+{% extends "admin/base_site.html" %}
+{% block bodyclass %}{{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} change-list{% endblock %}
 {% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › {{ opts.verbose_name_plural|capfirst }}</div>{% endblock %}
+{% block object-tools %}<ul class="object-tools">{% block object-tools-items %}{% include change_list_object_tools_template %}{% endblock %}</ul>{% endblock %}
 {% block content %}
-<div class="toolbar" style="justify-content:space-between">
-  <h1 class="page" style="margin:0">{{ title }}</h1>
-  <span>{% if can_import %}<a class="button secondary" href="{% url 'admin:import' app=opts.app_label model=opts.slug %}">{% translate "Import" %}</a> {% endif %}{% if can_export %}<a class="button secondary" href="{% url 'admin:export' app=opts.app_label model=opts.slug %}">{% translate "Export" %}</a> {% endif %}{% if can_add %}<a class="button" href="{% url 'admin:add' app=opts.app_label model=opts.slug %}{{ add_query }}">Add {{ opts.verbose_name }} +</a>{% endif %}</span>
-</div>
 <div class="layout">
   <div class="main">
+    {% block search %}
     {% if has_search %}
     <form method="get" class="toolbar">
       {% if is_popup %}<input type="hidden" name="_popup" value="1">{% endif %}{% if to_field %}<input type="hidden" name="_to_field" value="{{ to_field }}">{% endif %}
@@ -16,12 +15,15 @@
       {% if q %}<span class="muted">{{ result_count }} result{{ result_count|pluralize }} (<a href="?">{% if show_full_count %}{{ total }} total{% else %}Show all{% endif %}</a>)</span>{% endif %}
     </form>
     {% endif %}
+    {% endblock %}
+    {% block date_hierarchy %}
     {% if date_hierarchy %}
     <div class="toolbar date-hierarchy">
       {% if date_hierarchy.back %}<a href="{{ date_hierarchy.back.url }}">{{ date_hierarchy.back.label }}</a>{% endif %}
       {% for l in date_hierarchy.links %}<a href="{{ l.url }}">{{ l.label }}</a>{% endfor %}
     </div>
     {% endif %}
+    {% endblock %}
     <form method="post">
       {% csrf_token %}
       {{ management_form }}
@@ -31,6 +33,7 @@
         <button class="button secondary" type="submit" name="index" value="0">{% translate "Go" %}</button>
       </div>
       {% endif %}
+    {% block result_list %}
       <div class="module">
       <table>
         <thead><tr><th style="width:24px"><input type="checkbox" onclick="document.querySelectorAll('.action-select').forEach(c=>c.checked=this.checked)" aria-label="Select all"></th>{% for h in headers %}<th{% if h.sorted %} class="sorted {{ h.sorted }}"{% endif %}>{% if h.url %}<a href="{{ h.url }}">{{ h.label }}</a>{% if h.sorted %} <span class="sort-mark" title="{{ h.priority }}">{% if h.sorted == "asc" %}▲{% else %}▼{% endif %}</span>{% endif %}{% else %}{{ h.label }}{% endif %}</th>{% endfor %}</tr></thead>
@@ -47,15 +50,19 @@
         </tbody>
       </table>
       </div>
+    {% endblock %}
       {% if list_editable %}<div class="submit-row"><input type="submit" name="_save" value="{% translate "Save" %}"></div>{% endif %}
     </form>
+    {% block pagination %}
     <p class="paginator">
       {% if prev_url %}<a href="{{ prev_url }}">‹ {% translate "previous" %}</a> · {% endif %}
       Page {{ page_obj.number }} of {{ paginator.num_pages }} — {{ result_count }} {% if result_count == 1 %}{{ opts.verbose_name }}{% else %}{{ opts.verbose_name_plural }}{% endif %}
       {% if next_url %} · <a href="{{ next_url }}">{% translate "next" %} ›</a>{% endif %}
       {% if show_all_url %} · <a href="{{ show_all_url }}" class="showall">{% translate "Show all" %}</a>{% endif %}
     </p>
+    {% endblock %}
   </div>
+    {% block filters %}
   {% if filters %}
   <div id="changelist-filter">
     <strong>{% translate "Filter" %}</strong>
@@ -66,5 +73,6 @@
     {% endfor %}
   </div>
   {% endif %}
+    {% endblock %}
 </div>
 {% endblock %}

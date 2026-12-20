@@ -36,7 +36,7 @@
       {% for bf in f.fields %}<div class="form-row field-{{ bf.name }}">{{ bf.label_tag }}<div>{% if bf.errors %}<ul class="errorlist">{% for e in bf.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}{{ bf }}</div></div>{% endfor %}
       {% for r in f.readonly %}<div class="form-row"><label>{{ r.label }}:</label><div class="readonly">{{ r.value }}</div></div>{% endfor %}{% endif %}
       {% if f.delete %}<div class="form-row delete">{{ f.delete.label_tag }}<div>{{ f.delete }}</div></div>{% endif %}
-      {% for inline in f.inlines %}{% include "admin/inline_group.html" %}{% endfor %}
+      {% for inline in f.inlines %}{% include inline.template %}{% endfor %}
     </fieldset>
     {% endfor %}
     {% endif %}

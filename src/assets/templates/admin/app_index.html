@@ -1,7 +1,7 @@
-{% extends "admin/base.html" %}
+{% extends "admin/base_site.html" %}
+{% block bodyclass %}{{ block.super }} app-{{ app_label }}{% endblock %}
 {% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › {{ title }}</div>{% endblock %}
 {% block content %}
-<h1 class="page">{{ title }}</h1>
 {% for app in app_list %}
 <div class="module app-{{ app.app_label }}">
   <h2><a href="{{ app.app_url }}">{{ app.name }}</a></h2>

@@ -1,5 +1,6 @@
-{% extends "admin/base.html" %}
-{% block content %}<h1 class="page">{{ model.label }}</h1>
+{% extends "admin/base_site.html" %}
+{% block content_title %}<h1 class="page">{{ model.label }}</h1>{% endblock %}
+{% block content %}
 <p>Table <code>{{ model.table }}</code> · {{ model.verbose_name }}</p>
 {% if model.doc %}<div class="doc">{{ model.doc }}</div>{% endif %}
 <div class="module"><h2>Fields</h2><table><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody>

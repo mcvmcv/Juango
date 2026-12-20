@@ -1,3 +1,4 @@
+{% block submit-row %}
   <div class="submit-row">
     {% if can_delete %}<a class="deletelink" href="{{ delete_url }}">{% translate "Delete" %}</a>{% endif %}
     {% if editable and save_as_only %}<input type="submit" name="_saveasnew" value="{% translate "Save as new" %}" class="button">
@@ -9,3 +10,4 @@
     {% else %}{% if close_url and not is_popup %}<a role="button" class="closelink button secondary" href="{{ close_url }}">{% translate "Close" %}</a>{% endif %}
     {% endif %}
   </div>
+{% endblock %}

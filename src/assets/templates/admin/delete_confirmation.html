@@ -1,7 +1,7 @@
-{% extends "admin/base.html" %}
+{% extends "admin/base_site.html" %}
+{% block bodyclass %}{{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} delete-confirmation{% endblock %}
 {% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › <a href="{% url 'admin:changelist' app=opts.app_label model=opts.slug %}">{{ opts.verbose_name_plural|capfirst }}</a> › <a href="{% url 'admin:change' app=opts.app_label model=opts.slug id=object.admin_pk %}">{{ object_display }}</a> › Delete</div>{% endblock %}
 {% block content %}
-<h1 class="page">{{ title }}</h1>
 {% if perms_lacking %}
 <p>Deleting the {{ opts.verbose_name }} “{{ object_display }}” would result in deleting related objects, but your account doesn't have permission to delete the following types of objects:</p>
 <ul>{% for obj in perms_lacking %}<li>{{ obj }}</li>{% endfor %}</ul>

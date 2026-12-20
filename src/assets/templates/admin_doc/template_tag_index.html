@@ -1,5 +1,6 @@
-{% extends "admin/base.html" %}
-{% block content %}<h1 class="page">Template tags</h1>
+{% extends "admin/base_site.html" %}
+{% block content_title %}<h1 class="page">Template tags</h1>{% endblock %}
+{% block content %}
 <div class="module"><h2>Built-in tags</h2><table><tbody>
 {% for t in tags %}<tr><th id="{{ t.name }}">{{ t.name }}</th><td>{% if t.doc %}<div class="doc">{{ t.doc }}</div>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>

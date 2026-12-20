@@ -2319,6 +2319,23 @@ across a many-to-many or reverse relation lists each row once.
   - `save_on_top = true` repeats the save buttons above the form.
 - **Your own password.** The user tools link to `admin:password_change` (`/admin/password_change/`), where staff change their own password in the admin's look, then `admin:password_change_done`. A site's `password_change_template` and `password_change_done_template` replace the pages. The user admin's page for setting someone else's password is `admin:user_password_change`.
 
+**Templates.** The admin's pages extend `admin/base_site.html`, which extends `admin/base.html`, so a
+project's `templates/admin/base_site.html` changes every page, as in Django: `{% extends "admin/base.html" %}`
+(or `"admin/base_site.html"`, the admin's own) with Django's blocks: `title`, `branding`, `extrastyle`,
+`extrahead`, `bodyclass`, `header`, `usertools`, `welcome-msg`, `userlinks`, `nav-global`, `breadcrumbs`,
+`messages`, `pretitle`, `content_title`, `content_subtitle`, `object-tools`, `content`, `sidebar`, `footer`
+and `extrabody`. The change form adds `form_top`, `field_sets`, `after_field_sets`, `inline_field_sets`,
+`after_related_objects`, `submit_buttons_top`/`_bottom` and `admin_change_form_document_ready`; the change list
+`search`, `date_hierarchy`, `result_list`, `pagination` and `filters`. A model's pages look for
+`admin/<app>/<model>/<page>.html`, then `admin/<app>/<page>.html`, then the admin's (`change_form.html`,
+`change_list.html`, `delete_confirmation.html`, `delete_selected_confirmation.html`, `object_history.html`,
+`popup_response.html`, and the included `submit_line.html` (block `submit-row`), `change_form_object_tools.html`
+and `change_list_object_tools.html` (block `object-tools-items`)), so one model's change form is
+`templates/admin/blog/post/change_form.html` with `{% extends "admin/change_form.html" %}`. `register!`'s
+`change_form_template`, `add_form_template`, `change_list_template`, `delete_confirmation_template`,
+`delete_selected_confirmation_template`, `object_history_template` and `popup_response_template` name others,
+and an inline's `template` replaces `admin/inline_group.html`.
+
 **More than one admin site:**
 
 ```julia

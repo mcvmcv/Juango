@@ -1,0 +1,5 @@
+{% block object-tools-items %}
+{% if can_import %}<li><a class="button secondary" href="{% url 'admin:import' app=opts.app_label model=opts.slug %}">{% translate "Import" %}</a></li>{% endif %}
+{% if can_export %}<li><a class="button secondary" href="{% url 'admin:export' app=opts.app_label model=opts.slug %}">{% translate "Export" %}</a></li>{% endif %}
+{% if can_add %}<li><a class="button addlink" href="{% url 'admin:add' app=opts.app_label model=opts.slug %}{{ add_query }}">Add {{ opts.verbose_name }} +</a></li>{% endif %}
+{% endblock %}

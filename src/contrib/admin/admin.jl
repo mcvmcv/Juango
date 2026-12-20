@@ -62,7 +62,9 @@ Django's InlineModelAdmin options too:
   `get_formset = (req, obj; options...) -> formset factory` (e.g. `inlineformset_factory(Parent, Model; options..., widgets)`);
 - `raw_id_fields`, `autocomplete_fields`: foreign keys as an id box or a search box, as the change form's;
 - `inlines = [TabularInline(Well)]` (a `StackedInline` only): inlines of each row's own children, shown inside the row,
-  validated and saved with the rest, to any depth (as django-nested-admin; prefixes such as `plate_set-0-well_set-0-row`).
+  validated and saved with the rest, to any depth (as django-nested-admin; prefixes such as `plate_set-0-well_set-0-row`);
+- `template = "myapp/inline.html"`: the inline group's own template (Django's InlineModelAdmin.template), in place
+  of `admin/inline_group.html` (the context has `inline`, with `inline.forms`, `inline.management_form` ...).
 """
 struct InlineAdmin
     model::Any
@@ -80,7 +82,7 @@ admin_ordering_terms(xs) = Any[x isa Union{AbstractString,Symbol} ? string(x) : 
 const INLINE_OPTIONS = (:exclude, :readonly_fields, :get_exclude, :get_readonly_fields, :min_num, :get_extra, :get_min_num, :get_max_num,
                         :verbose_name, :verbose_name_plural, :show_change_link, :classes, :view_on_site,
                         :has_view_permission, :has_add_permission, :has_change_permission, :has_delete_permission, :generic,
-                        :fieldsets, :get_fieldsets, :form, :get_formset, :raw_id_fields, :autocomplete_fields, :inlines)
+                        :fieldsets, :get_fieldsets, :form, :get_formset, :raw_id_fields, :autocomplete_fields, :inlines, :template)
 Base.@nospecializeinfer function TabularInline(@nospecialize(T); fields = nothing, extra = 1, can_delete = true, fk = nothing, max_num = 1000,
                                                ordering = (), style = :tabular, kw...)
     for k in keys(kw)
@@ -370,6 +372,15 @@ Change list options:
   those options per request and object.
 * `password_change_page = true` (the user admin's): the password isn't an input on the change
   page but a summary with a link to its own page (`AdminPasswordChangeForm`).
+
+Templates (Django's "Custom template options"): each page looks for `admin/<app>/<model>/<page>.html`, then
+`admin/<app>/<page>.html`, then the admin's own (`change_form.html`, `change_list.html`, `delete_confirmation.html`,
+`delete_selected_confirmation.html`, `object_history.html`, `popup_response.html`, and the included
+`submit_line.html`, `change_form_object_tools.html`, `change_list_object_tools.html`), so a project overrides one
+model's page with `{% extends "admin/change_form.html" %}` and a block. `change_form_template`, `add_form_template`
+(the add page; else the change form's lookup), `change_list_template`, `delete_confirmation_template`,
+`delete_selected_confirmation_template`, `object_history_template` and `popup_response_template` name a template
+(or a list of names) instead.
 """
 function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol[], list_filter = Symbol[],
                    ordering = String[], fields = nothing, exclude = Symbol[], list_per_page = 25,
@@ -390,7 +401,10 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                    list_max_show_all = 200, preserve_filters = true, password_change_page = false, show_facets = :allow,
                    filter_horizontal = Symbol[], filter_vertical = Symbol[], import_export = nothing, view_on_site = true,
                    lookup_allowed = nothing, get_search_results = nothing, delete_confirmation_max_display = nothing,
-                   save_as_continue = true, response_post_save_add = nothing, response_post_save_change = nothing)
+                   save_as_continue = true, response_post_save_add = nothing, response_post_save_change = nothing,
+                   add_form_template = nothing, change_form_template = nothing, change_list_template = nothing,
+                   delete_confirmation_template = nothing, delete_selected_confirmation_template = nothing,
+                   object_history_template = nothing, popup_response_template = nothing)
     modelmeta(T)  # validates T is a model
     slug = model_name(T)
     key = admin_key(T)
@@ -435,6 +449,12 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                                  :delete_confirmation_max_display => delete_confirmation_max_display,
                                                  :save_as_continue => save_as_continue,
                                                  :response_post_save_add => response_post_save_add, :response_post_save_change => response_post_save_change,
+                                                 :add_form_template => add_form_template, :change_form_template => change_form_template,
+                                                 :change_list_template => change_list_template,
+                                                 :delete_confirmation_template => delete_confirmation_template,
+                                                 :delete_selected_confirmation_template => delete_selected_confirmation_template,
+                                                 :object_history_template => object_history_template,
+                                                 :popup_response_template => popup_response_template,
                                                  :import_export => import_export === true ? Juango.ModelResource(T) : import_export), modelmeta(T).app)
     filter!(!=(key), site.order)
     push!(site.order, key)
@@ -539,8 +559,16 @@ ordering(ma::ModelAdmin, req) = ma.get_ordering === nothing ? ma.ordering : admi
 Base.@nospecializeinfer readonly_fields(ma::ModelAdmin, req, @nospecialize(obj)) = ma.get_readonly_fields === nothing ? ma.readonly_fields : Symbol.(collect(ma.get_readonly_fields(req, obj)))
 
 opts(ma::ModelAdmin) = (m = modelmeta(ma.model);
-    Dict{String,Any}("slug" => ma.slug, "verbose_name" => m.verbose_name, "verbose_name_plural" => m.verbose_name_plural,
+    Dict{String,Any}("slug" => ma.slug, "model_name" => ma.slug, "verbose_name" => m.verbose_name, "verbose_name_plural" => m.verbose_name_plural,
                      "name" => m.name, "app_label" => ma.app, "app_name" => app_verbose_name(ma.app)))
+"""
+The templates a model's admin page looks for, as Django's: `admin/<app>/<model>/<name>`, then
+`admin/<app>/<name>`, then `admin/<name>` (a project overrides one model's page, or one app's).
+"""
+admin_template_names(ma::ModelAdmin, name::AbstractString) = ["admin/$(ma.app)/$(ma.slug)/$name", "admin/$(ma.app)/$name", "admin/$name"]
+"A page's template: the ModelAdmin's own option (`change_list_template` & co.), else the per-model and per-app lookup."
+admin_page_template(ma::ModelAdmin, key::Symbol, name::AbstractString) = something(option(ma, key), admin_template_names(ma, name))
+
 "An app's name as the admin shows it: its `App`'s verbose_name, else the label in title case."
 app_verbose_name(label) = (a = get(Juango.APP_DEFS, label, nothing); a === nothing ? titlecase(replace(label, '_' => ' ')) : a.verbose_name)
 
@@ -1329,7 +1357,7 @@ Base.@nospecializeinfer function delete_selected(ma::ModelAdmin, req::Request, @
         ctx = base_context(req, gettext("Are you sure?"))
         merge!(ctx, Dict{String,Any}("opts" => opts(ma), "objects" => objs, "action" => "delete_selected",
                                      "ids" => [Juango.pk_string(o) for o in objs], "deleting" => true))
-        return render(req, "admin/action_confirmation.html", ctx)
+        return render(req, admin_page_template(ma, :delete_selected_confirmation_template, "delete_selected_confirmation.html"), ctx)
     end
     # each object, and what it cascades to, needs the delete permission (the per-object has_delete_permission too), as
     # Django's delete_selected refuses when get_deleted_objects' perms_needed isn't empty
@@ -1654,7 +1682,8 @@ function changelist(req::Request; app, model)
         "prev_url" => pg.has_previous ? query_with(req, "page" => pg.previous_page_number) : nothing,
         "next_url" => pg.has_next ? query_with(req, "page" => pg.next_page_number) : nothing,
         "show_all_url" => !show_all && p.num_pages > 1 && p.count <= max_all ? query_with(req, "all" => "") : nothing))
-    render(req, "admin/change_list.html", ctx)
+    ctx["change_list_object_tools_template"] = admin_template_names(ma, "change_list_object_tools.html")
+    render(req, admin_page_template(ma, :change_list_template, "change_list.html"), ctx)
 end
 
 # --- change form ---------------------------------------------------------------------------------------
@@ -1921,7 +1950,9 @@ function inline_context(req, ia::InlineAdmin, fs, info = (readonly = Symbol[], e
         [Dict{String,Any}("name" => name, "rows" => [n in ro ? Dict{String,Any}("readonly" => Dict("label" => rofield(n), "value" => rovalue(f.instance, n))) :
                                                      Dict{String,Any}("field" => f[n]) for n in ns if n in ro || n in names])
          for (name, ns) in fsets]
+    # (the inline's own template, Django's InlineModelAdmin.template; else the admin's)
     Dict{String,Any}("style" => string(ia.style), "verbose_name_plural" => vnp, "verbose_name" => vn,
+                     "template" => something(inline_option(ia, :template), "admin/inline_group.html"),
                      "classes" => join(string.(inline_option(ia, :classes, String[])), " "),
                      "management_form" => management_form(fs), "non_form_errors" => fs.non_form_errors,
                      "headers" => headers,
@@ -2214,7 +2245,9 @@ function popup_add_data(req, ma::ModelAdmin, @nospecialize(o), to_field)
     d
 end
 "The page that closes a popup and hands its object back to the form that opened it (Django's popup_response.html)."
-popup_response(req, data) = render(req, "admin/popup_response.html", Dict{String,Any}("popup_response_data" => Juango.JSON.json(data)))
+popup_response(req, data, ma = nothing) =
+    render(req, ma === nothing ? "admin/popup_response.html" : admin_page_template(ma, :popup_response_template, "popup_response.html"),
+           Dict{String,Any}("popup_response_data" => Juango.JSON.json(data)))
 
 "The add form's initial values from the query string (Django's get_changeform_initial_data; many-to-many as 1,2,3)."
 function changeform_initial(ma::ModelAdmin, req::Request)
@@ -2289,7 +2322,7 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
         # opened from a related-object link: close, handing the object back (Django's response_add / response_change)
         haskey(req.POST, "_popup") && return popup_response(req, adding ? popup_add_data(req, ma, o, to_field) :
                                                      Dict("action" => "change", "value" => old_value, "obj" => string(o),
-                                                          "new_value" => popup_value(o, to_field)))
+                                                          "new_value" => popup_value(o, to_field)), ma)
         # (the object linked: to its change page after adding, if the user may change it; to this page after changing, as Django's)
         obj_url = reverse_url("admin:change"; app = ma.app, model = ma.slug, id = admin_pk(o))
         shown = escape_html(isempty(string(o)) ? "-" : string(o))
@@ -2347,7 +2380,10 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
     if popup        # (in a popup: Save only, as Django's submit row)
         ctx["can_delete"] = false; ctx["save_as"] = false; ctx["can_add"] = false
     end
-    render(req, "admin/change_form.html", ctx)
+    ctx["submit_line_template"] = admin_template_names(ma, "submit_line.html")
+    ctx["change_form_object_tools_template"] = admin_template_names(ma, "change_form_object_tools.html")
+    # (add_form_template when adding, change_form_template when changing, as Django's render_change_form)
+    render(req, something(option(ma, adding ? :add_form_template : :change_form_template), admin_template_names(ma, "change_form.html")), ctx)
 end
 
 "The change list to go back to: with the filters it had (`_changelist_filters`, preserve_filters)."
@@ -2465,7 +2501,7 @@ function delete_view(req::Request; app, model, id)
             end
             rd = option(ma, :response_delete)
             rd === nothing || return Juango.to_response(rd(req, name))
-            haskey(req.POST, "_popup") && return popup_response(req, Dict("action" => "delete", "value" => value))
+            haskey(req.POST, "_popup") && return popup_response(req, Dict("action" => "delete", "value" => value), ma)
             message!(req, :success, interpolate(gettext("The %(model)s “%(object)s” was deleted successfully."),
                                                 Dict("model" => meta.verbose_name, "object" => name)))
             return Juango.HttpResponseRedirect(changelist_url(ma, req))
@@ -2486,7 +2522,7 @@ function delete_view(req::Request; app, model, id)
                                  "show_objects" => (md = option(ma, :delete_confirmation_max_display); md === nothing || md > 0),
                                  "hide_protected" => option(ma, :delete_confirmation_max_display) == 0,
                                  "to_field" => to_field))
-    render(req, "admin/delete_confirmation.html", ctx)
+    render(req, admin_page_template(ma, :delete_confirmation_template, "delete_confirmation.html"), ctx)
 end
 
 """
@@ -2591,7 +2627,7 @@ function history_view(req::Request; app, model, id)
                                               "action_time", "id"), :user))
     ctx = base_context(req, interpolate(gettext("Change history: %(object)s"), Dict("object" => obj)))
     merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj), "entries" => entries))
-    render(req, "admin/object_history.html", ctx)
+    render(req, admin_page_template(ma, :object_history_template, "object_history.html"), ctx)
 end
 
 # -- models with a history (contrib/history.jl): the records, and a revert (simple-history's SimpleHistoryAdmin) --
@@ -2615,7 +2651,7 @@ function admin_history_records_view(req::Request, ma, obj)
             for (i, h) in enumerate(recs)]
     ctx = base_context(req, interpolate(gettext("Change history: %(object)s"), Dict("object" => obj)))
     merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj), "rows" => rows))
-    render(req, "admin/object_simple_history.html", ctx)
+    render(req, something(option(ma, :object_history_template), admin_template_names(ma, "object_simple_history.html")), ctx)
 end
 
 """
