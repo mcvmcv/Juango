@@ -1,0 +1,8 @@
+{% if rows %}{% if is_multiple_choice %}<form class="chooser-multiple" action="{{ chosen_multiple_url }}" method="get">{% endif %}
+<table class="listing"><thead><tr>{% if is_multiple_choice %}<th>Select</th>{% endif %}<th>Title</th></tr></thead><tbody>
+{% for r in rows %}<tr>{% if is_multiple_choice %}<td><input type="checkbox" name="id" value="{{ r.pk }}" aria-label="Select {{ r.title }}"></td><td class="title">{{ r.title }}</td>{% else %}<td class="title"><a class="model-choice" data-chooser-modal-choice href="{{ r.chosen_url }}">{{ r.title }}</a></td>{% endif %}</tr>{% endfor %}</tbody></table>
+{% if is_multiple_choice %}<button type="submit" class="button">Confirm selection</button></form>{% endif %}
+{% if results.has_other_pages %}<nav class="pagination">{% if prev_url %}<a class="page-link" href="{{ prev_url }}">Previous</a>{% endif %}
+<span>Page {{ results.number }} of {{ results.paginator.num_pages }}</span>{% if next_page_url %}<a class="page-link" href="{{ next_page_url }}">Next</a>{% endif %}</nav>{% endif %}
+{% elif is_searching %}<p>Sorry, there are no matches for "<em>{{ query_string }}</em>"</p>
+{% else %}<p>There are no {{ snippet_type_name }} to choose from.</p>{% endif %}

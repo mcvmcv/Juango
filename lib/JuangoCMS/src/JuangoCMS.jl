@@ -288,6 +288,10 @@ export ReferenceIndex, ReferenceGroups, reference_index_ignore, reference_index_
     show_references_index
 include("admin/url_finder.jl")
 include("admin/usage.jl")
+include("admin/admin_viewsets.jl")                    # (custom admin views as viewsets, ViewSetGroup and ChooserViewSet)
+# custom admin views as viewsets and a chooser for any model (admin/admin_viewsets.jl)
+export BaseAdminViewSet, AdminViewSet, ViewSetGroup, register_admin_viewset!, get_urlpatterns, viewset_url_prefix, viewset_url_namespace,
+    ChooserViewSet, AdminChooserWidget, widget_class, chooser_widget, ChooserBlock, get_block_class
 # the admin URL finder (admin/url_finder.jl) and usage views (admin/usage.jl)
 export AdminURLFinder, ModelAdminURLFinder, PageAdminURLFinder, NullAdminURLFinder, register_admin_url_finder, get_edit_url,
     usage_rows, render_usage_view, usage_summary

@@ -1,0 +1,2 @@
+<form data-chooser-modal-creation-form class="chooser-creation-form" action="{{ create_action_url }}" method="post" enctype="multipart/form-data" novalidate>{% csrf_token %}{{ creation_form }}
+  <button type="submit" class="button"{% if create_action_clicked_label %} data-clicked-label="{{ create_action_clicked_label }}"{% endif %}>{{ create_action_label }}</button></form>

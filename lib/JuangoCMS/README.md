@@ -1300,6 +1300,47 @@ Wagtail's `policy_registry`). The snippet editor's action menu takes `register_s
 `construct_snippet_action_menu` hooks (`(items, request, context)`, changing the items, the save and publish buttons
 among them). The snippets REST API is the v3 API (see the API section). Tests: `test/cms_viewset_features.jl`.
 
+### Admin views of your own, and choosers
+
+Views of your own go in the editor as a viewset (Wagtail's `ViewSet` and the `register_admin_viewset` hook; the
+`register_admin_urls` hook, see The audit log, mounts plain URL patterns):
+
+```julia
+calendar = AdminViewSet("calendar"; icon = "date", menu_label = "The Calendar", add_to_admin_menu = true,
+                        urlpatterns = [path("", calendar_index; name = "index"), path("month/", calendar_month; name = "month")])
+register_hook!(() -> calendar, "register_admin_viewset")         # or register_admin_viewset!(calendar)
+reverse_url("cmsadmin:calendar:index")                            # "/admin/calendar/": behind the editor's login
+```
+
+Its URLs go under `url_prefix` (the name), named in `url_namespace` (the name) inside `cmsadmin`; `urlpatterns` may be a
+function of the viewset. With `add_to_admin_menu` or `add_to_settings_menu` it has a menu item (`menu_label`, `menu_icon`,
+`menu_order`, `menu_name`, linking to `menu_url` or its first view), or with `menu_hook` one in another menu.
+A viewset type of your own is a struct `<: BaseAdminViewSet` with a `name` field (and those others as it likes) and a
+method of `get_urlpatterns(vs)`; its views can call functions of the viewset, so a type below an abstract one of yours
+changes a view with a method for itself (Wagtail's `inject_view_methods`). `on_register!(vs)` runs when it's registered.
+`ViewSetGroup([vs1, vs2]; menu_label, menu_icon, submenu_hook, add_to_settings_menu)` puts viewsets of any kind (these,
+`ModelViewSet`s, snippets' viewsets, choosers) under one menu item, followed by the items other code registers for its
+`submenu_hook`. The hook's functions return a viewset, a group or a vector of them, and are called when
+`cms_admin_urls()` builds the URLs (each result registered once).
+
+A chooser for any model is a `ChooserViewSet` (Wagtail's), registered the same way:
+
+```julia
+advert_chooser = ChooserViewSet(Advert; name = "advert_chooser", icon = "pick", choose_one_text = "Choose an advert",
+                                search_fields = [:text], form_fields = [:text, :url], url_filter_parameters = ["url"],
+                                preserve_url_parameters = ["multiple", "url"], get_object_list = () -> filter(objects(Advert); live = true))
+register_hook!(() -> advert_chooser, "register_admin_viewset")
+body = StreamField([:advert => ChooserBlock(advert_chooser)])    # get_block_class(advert_chooser)(; required = false)
+```
+
+Its modal lists the objects (`get_object_list`, in `ordering` or the model's, searched by `?q=` in `search_fields`,
+filtered by the request's `url_filter_parameters`, `per_page` a page), and has a "Create" tab with `creation_form_class`
+(`(; data, files) -> form`) or `form_fields` / `exclude_form_fields`, for users the model's permission policy lets add.
+Its views are `cmsadmin:<name>:choose`, `:choose_results`, `:chosen` (`{"step": "chosen", "result": {"id", "title",
+"edit_url"}}`), `:chosen_multiple` (`?multiple=1`: a checkbox for each, several chosen at once) and `:create`.
+`widget_class(vs)` (`chooser_widget(vs; linked_fields)`, an `AdminChooserWidget`) is its form widget: `linked_fields =
+Dict("url" => "#id_cool_url")` gives the modal the value of another field of the form as a parameter. With
+`register_widget` (the default) it's the editor's widget for foreign keys to the model. Tests: `test/cms_admin_viewsets.jl`.
 
 ## Search
 

@@ -1,0 +1,12 @@
+<div class="model-chooser" data-chooser-modal>
+  <h2>{% if header_icon %}<svg class="icon icon-{{ header_icon }}" aria-hidden="true"><use href="#icon-{{ header_icon }}"></use></svg> {% endif %}{{ title }}</h2>
+  {% if can_create %}<nav class="tabs" role="tablist"><a href="#tab-search" role="tab">{{ search_tab_label }}</a> <a href="#tab-create" role="tab">{{ creation_tab_label }}</a></nav>{% endif %}
+  <section id="tab-search">
+  {% if is_searchable %}<form class="chooser-search" action="{{ results_url }}" method="get" role="search">
+    <input type="text" name="q" value="{{ query_string }}" placeholder="Search" aria-label="Search term">
+    <button type="submit" class="button button-small">Search</button>
+  </form>{% endif %}
+  <div id="model-chooser-results">{% include "cms/admin/generic/chooser/model_chooser_results.html" %}</div>
+  </section>
+  {% if can_create %}<section id="tab-create">{{ creation_form_html }}</section>{% endif %}
+</div>

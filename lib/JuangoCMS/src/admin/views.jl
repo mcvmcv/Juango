@@ -974,6 +974,7 @@ prefix of your choice, e.g. `path("cms-admin/", include_urls(cms_admin_urls()))`
 """
 function cms_admin_urls()
     v(f) = cms_view(page_routed(f))                # (a page view: routed by its page type's viewset, page_viewsets.jl)
+    register_hook_admin_viewsets!()                # (admin_viewsets.jl: the register_admin_viewset hooks' viewsets)
     Juango.include_urls(Any[
         Juango.path("", v(home_view); name = "home"),
         Juango.path("sprite/", cms_view(sprite_view; public = true); name = "sprite"),          # (admin/icons.jl)

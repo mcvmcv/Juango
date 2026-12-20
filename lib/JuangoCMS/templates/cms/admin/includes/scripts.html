@@ -363,6 +363,7 @@
     var kind = ch.dataset.chooser;
     if (kind === "image" || kind === "document") openModal((kind === "image" ? CHOOSE_IMAGE_URL : CHOOSE_DOCUMENT_URL) + "?multiple=1", addChosen);
     else if (kind === "snippet" || kind === "task") openModal(ch.dataset.chooserUrl, addChosen);
+    else if (kind === "model") openModal(modelChooserUrl(ch) + (modelChooserUrl(ch).indexOf("?") >= 0 ? "&" : "?") + "multiple=1", addChosen);
     else if (kind === "page") openChooser(CHOOSE_PAGE_URL + (ch.dataset.targetModels ? "?target_models=" + encodeURIComponent(ch.dataset.targetModels) : ""), addChosen);
   });
 
@@ -714,6 +715,13 @@
       });
       return;
     }
+    if (ch.dataset.chooser === "model") {             /* (a ChooserViewSet's widget: its modal, with the linked fields' values) */
+      openModal(modelChooserUrl(ch), function (o) {
+        input.value = o.id; title.textContent = o.title; ch.classList.remove("blank");
+        b.textContent = ch.dataset.changeLabel;
+      });
+      return;
+    }
     if (ch.dataset.chooser === "image" || ch.dataset.chooser === "document") {
       openModal(ch.dataset.chooser === "image" ? CHOOSE_IMAGE_URL : CHOOSE_DOCUMENT_URL,
                 function (o) { input.value = o.id; title.textContent = o.title; ch.classList.remove("blank"); });
@@ -725,6 +733,16 @@
     if (ch.parentNode.querySelector("[data-can-choose-root]")) url += "&can_choose_root=1";
     openChooser(url, function (p) { input.value = p.id; title.textContent = p.title; ch.classList.remove("blank"); });
   });
+
+  /* A ChooserViewSet chooser's modal URL, with its linked fields' values as parameters (Wagtail's BaseChooser linkedFields) */
+  function modelChooserUrl(ch) {
+    var url = ch.dataset.chooserUrl, lf = ch.dataset.linkedFields ? JSON.parse(ch.dataset.linkedFields) : null, qs = [];
+    if (lf) Object.keys(lf).forEach(function (k) {
+      var el = document.querySelector(lf[k]);
+      if (el && el.value) qs.push(encodeURIComponent(k) + "=" + encodeURIComponent(el.value));
+    });
+    return qs.length ? url + (url.indexOf("?") >= 0 ? "&" : "?") + qs.join("&") : url;
+  }
 
   /* --- modal choosers (Wagtail's modal workflow): each response is JSON {step, html} (htmlFragment for a duplicate upload) or {step: "chosen", result} --- */
   var modal = null, modalCallback = null;
@@ -767,7 +785,7 @@
       if (!a || a.getAttribute("href").charAt(0) === "#") return;
       e.preventDefault();
       var results = a.closest("[id$=-results]");
-      modalFetch(a.href, null, a.classList.contains("image-choice") || a.classList.contains("document-choice") || a.classList.contains("snippet-choice") ? null : results);
+      modalFetch(a.href, null, a.classList.contains("image-choice") || a.classList.contains("document-choice") || a.classList.contains("snippet-choice") || a.classList.contains("model-choice") ? null : results);
     });
     modal.addEventListener("submit", function (e) {
       e.preventDefault();
