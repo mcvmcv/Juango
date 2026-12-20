@@ -1,5 +1,5 @@
 # More of Django's system checks (django/core/checks): translation settings, caches, URL settings and
-# patterns, and the CSP settings' type. `manage.jl check` runs them; each keeps Django's id.
+# patterns, the CSP settings, FILE_UPLOAD_TEMP_DIR and the static directories. `manage.jl check` runs them; each keeps Django's id.
 
 # --- translation (translation.E001-E004) ------------------------------------------------------------------
 const LANGUAGE_CODE_RE = r"^[a-z]{1,8}(?:-[a-z0-9]{1,8})*(?:@[a-z0-9]{1,20})?$"i
@@ -59,12 +59,39 @@ function cache_check_issues()
 end
 register_check!(cache_check_issues; tags = [:caches])
 
-# --- URLs (urls.E004, E006, W001, W002, W003, W005) -------------------------------------------------------
+# --- URLs (urls.E004, E006, W001, W002, W003, W005, W010) --------------------------------------------------
 describe_pattern(p) = "'" * p.route * "'" * (p isa URLPattern && p.name !== nothing ? " [name='$(p.name)']" : "")
+"Whether a pattern was made by path() (a route), not re_path() (a regex): its regex is the route's."
+function is_route_pattern(p)
+    p.lazy === nothing || return false
+    rx = try
+        compile_route(p.route; endpoint = p isa URLPattern)[1]
+    catch
+        return false
+    end
+    rx.pattern == p.regex.pattern
+end
+"urls.W010: a path() route with an unmatched '<' or '>', as Django's _check_pattern_unmatched_angle_brackets."
+function unmatched_angle_bracket_issues(p)
+    out = CheckMessage[]
+    (occursin('<', p.route) || occursin('>', p.route)) && is_route_pattern(p) || return out
+    msg(b) = CheckMessage(:warning, "Your URL pattern $(describe_pattern(p)) has an unmatched '$b' bracket."; id = "urls.W010")
+    open = 0
+    for c in p.route
+        if c == '<'
+            open += 1
+        elseif c == '>'
+            open -= 1
+            open < 0 && (push!(out, msg('>')); open = 0)
+        end
+    end
+    open > 0 && push!(out, msg('<'))
+    out
+end
 """
 The URL checks of Django's resolvers: a route starting with '/' (W002, with APPEND_SLASH), an include's
-route ending with '\$' (W001), a name with ':' (W003), an instance namespace used twice (W005) and an
-entry that isn't a pattern (E004).
+route ending with '\$' (W001), a name with ':' (W003), an instance namespace used twice (W005), a path()
+route with an unmatched angle bracket (W010) and an entry that isn't a pattern (E004).
 """
 function url_check_issues(patterns = settings.ROOT_URLCONF)
     out = CheckMessage[]
@@ -75,6 +102,7 @@ function url_check_issues(patterns = settings.ROOT_URLCONF)
             if get(settings, :APPEND_SLASH, true) && (startswith(r, "/") || startswith(r, "^/") || startswith(r, "^\\/")) && !endswith(r, "/")
                 push!(out, CheckMessage(:warning, "Your URL pattern $(describe_pattern(p)) has a route beginning with a '/'. Remove this slash as it is unnecessary. If this pattern is targeted in an include(), ensure the include() pattern has a trailing '/'."; id = "urls.W002"))
             end
+            append!(out, unmatched_angle_bracket_issues(p))
             if p isa URLPattern
                 p.name !== nothing && occursin(':', p.name) &&
                     push!(out, CheckMessage(:warning, "Your URL pattern $(describe_pattern(p)) has a name including a ':'. Remove the colon, to avoid ambiguous namespace references."; id = "urls.W003"))
@@ -115,6 +143,57 @@ register_check!(tags = [:security]) do
     [CheckMessage(:error, "The Content Security Policy setting '$name' must be a dictionary (got $(repr(v)) instead)."; id = "security.E026")
      for name in (:SECURE_CSP, :SECURE_CSP_REPORT_ONLY) for v in (get(settings, name, nothing),) if v !== nothing && !(v isa AbstractDict)]
 end
+
+# --- CSP.NONCE without the context processor (security.W027) ------------------------------------------------
+"Whether `cp_csp` is among CONTEXT_PROCESSORS or a template engine's context processors (Django's _csp_context_processor_configured)."
+function csp_context_processor_configured()
+    cp_csp in something(get(settings, :CONTEXT_PROCESSORS, nothing), Any[]) && return true
+    any(e -> e isa JuangoTemplates && e.context_processors !== nothing && cp_csp in e.context_processors, template_engines())
+end
+csp_policy_contains_nonce(policy) = policy isa AbstractDict &&
+    any(v -> v isa AbstractString ? v == CSP.NONCE : applicable(iterate, v) && any(==(CSP.NONCE), v), values(policy))
+register_check!(tags = [:security]) do
+    ContentSecurityPolicyMiddleware in settings.MIDDLEWARE &&
+        any(n -> csp_policy_contains_nonce(get(settings, n, nothing)), (:SECURE_CSP, :SECURE_CSP_REPORT_ONLY)) &&
+        !csp_context_processor_configured() || return CheckMessage[]
+    [CheckMessage(:warning, "Your Content Security Policy includes CSP.NONCE and ContentSecurityPolicyMiddleware is enabled, but the " *
+                  "csp context processor (cp_csp) is not configured. The nonce will appear in the response header but not in " *
+                  "rendered templates, so nonce-based protection will not take effect.";
+                  hint = "Add Juango.cp_csp to CONTEXT_PROCESSORS, or to the context_processors of at least one template engine.", id = "security.W027")]
+end
+
+# --- FILE_UPLOAD_TEMP_DIR (files.E001) -----------------------------------------------------------------------
+register_check!(tags = [:files]) do
+    d = get(settings, :FILE_UPLOAD_TEMP_DIR, nothing)
+    d === nothing || isempty(string(d)) || isdir(string(d)) ? CheckMessage[] :
+        [CheckMessage(:error, "The FILE_UPLOAD_TEMP_DIR setting refers to the nonexistent directory '$d'."; id = "files.E001")]
+end
+
+# --- the static directories (staticfiles.E001, E002, W004) ----------------------------------------------------
+"""
+The checks of Django's FileSystemFinder, on STATIC_DIRS (Django's STATICFILES_DIRS, checked under that name too
+when it's set): not a list (E001), one of them is STATIC_ROOT (E002), one doesn't exist (W004).
+"""
+function staticfiles_check_issues()
+    out = CheckMessage[]
+    for name in (:STATIC_DIRS, :STATICFILES_DIRS)
+        dirs = get(settings, name, nothing)
+        dirs === nothing && continue
+        if !(dirs isa Union{AbstractVector,Tuple})
+            push!(out, CheckMessage(:error, "The $name setting is not a tuple or list."; hint = "Perhaps you forgot a trailing comma?", id = "staticfiles.E001"))
+            continue
+        end
+        root = string(something(get(settings, :STATIC_ROOT, ""), ""))
+        for d in dirs
+            d = string(d isa Union{Tuple,Pair} ? last(d) : d)
+            !isempty(root) && rstrip(abspath(root), '/') == rstrip(abspath(d), '/') &&
+                push!(out, CheckMessage(:error, "The $name setting should not contain the STATIC_ROOT setting."; id = "staticfiles.E002"))
+            isdir(d) || push!(out, CheckMessage(:warning, "The directory '$d' in the $name setting does not exist."; id = "staticfiles.W004"))
+        end
+    end
+    out
+end
+register_check!(staticfiles_check_issues; tags = [:staticfiles])
 
 # --- the check command (Django's: --tag, --list-tags, --deploy, --fail-level) ---------------------------------
 const CHECK_LEVELS = Dict(:debug => 10, :info => 20, :warning => 30, :error => 40, :critical => 50)

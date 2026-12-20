@@ -88,8 +88,49 @@ nosec(mws...) = Any[m for m in Any[SessionMiddleware, CommonMiddleware, CsrfView
     sec_ids(; kw...) = override_settings(; kw...) do; [m.id for m in Juango.run_checks(tags = [:security])] end
     @test "security.E026" in sec_ids(SECURE_CSP = "default-src 'self'") && "security.E026" in sec_ids(SECURE_CSP_REPORT_ONLY = ["x"])
     @test !("security.E026" in sec_ids())
-    # not translated: CSRFFailureViewTest (Juango's CSRF_FAILURE_VIEW is a function, checked by security.E101 in views.jl),
-    # CSP.NONCE without the context processor (Juango's context processor list differs)
+    # CheckCSPNonceContextProcessorTests (#519): CSP.NONCE with the middleware but without the context processor
+    mw = Any[Juango.ContentSecurityPolicyMiddleware]
+    nonce = Dict("script-src" => [Juango.CSP.SELF, Juango.CSP.NONCE])
+    no_cp = filter(!=(Juango.cp_csp), collect(Any, settings.CONTEXT_PROCESSORS))
+    @test "security.W027" in sec_ids(MIDDLEWARE = mw, SECURE_CSP = nonce, CONTEXT_PROCESSORS = no_cp)              # test_nonce_without_context_processor
+    @test "security.W027" in sec_ids(MIDDLEWARE = mw, SECURE_CSP_REPORT_ONLY = nonce, CONTEXT_PROCESSORS = no_cp)  # ..._report_only
+    for vals in (Set([Juango.CSP.SELF, Juango.CSP.NONCE]), (v for v in [Juango.CSP.SELF, Juango.CSP.NONCE]))      # ..._iterable_values_...
+        @test "security.W027" in sec_ids(MIDDLEWARE = mw, SECURE_CSP = Dict("script-src" => vals), CONTEXT_PROCESSORS = no_cp)
+    end
+    @test !("security.W027" in sec_ids(MIDDLEWARE = mw, SECURE_CSP = Dict("upgrade-insecure-requests" => true), CONTEXT_PROCESSORS = no_cp))
+    @test !("security.W027" in sec_ids(MIDDLEWARE = mw, SECURE_CSP = nonce))                                      # test_nonce_with_context_processor
+    @test !("security.W027" in sec_ids(MIDDLEWARE = mw, SECURE_CSP = nonce, CONTEXT_PROCESSORS = no_cp,           # (in an engine's processors)
+                                       TEMPLATES = [Juango.JuangoTemplates(; context_processors = Any[Juango.cp_csp])]))
+    @test !("security.W027" in sec_ids(MIDDLEWARE = Any[], SECURE_CSP = nonce, CONTEXT_PROCESSORS = no_cp))       # test_nonce_without_middleware
+    @test !("security.W027" in sec_ids(MIDDLEWARE = mw, SECURE_CSP = Dict("script-src" => [Juango.CSP.SELF]), CONTEXT_PROCESSORS = no_cp))  # test_no_nonce
+    w = override_settings(MIDDLEWARE = mw, SECURE_CSP = nonce, CONTEXT_PROCESSORS = no_cp) do
+        only(m for m in Juango.run_checks(tags = [:security]) if m.id == "security.W027")
+    end
+    @test w.level === :warning && startswith(w.msg, "Your Content Security Policy includes CSP.NONCE") && occursin("cp_csp", w.hint)
+    # not translated: CSRFFailureViewTest (Juango's CSRF_FAILURE_VIEW is a function, checked by security.E101 in views.jl)
+end
+
+@testset "django check_framework: test_files, staticfiles_tests: test_checks (#519)" begin
+    ids(tag; kw...) = override_settings(; kw...) do; [(m.id, m.msg) for m in Juango.run_checks(tags = [tag])] end
+    # test_file_upload_temp_dir, test_file_upload_temp_dir_nonexistent
+    for d in (nothing, "", pwd())
+        @test isempty(ids(:files; FILE_UPLOAD_TEMP_DIR = d))
+    end
+    @test ids(:files; FILE_UPLOAD_TEMP_DIR = "nonexistent") ==
+          [("files.E001", "The FILE_UPLOAD_TEMP_DIR setting refers to the nonexistent directory 'nonexistent'.")]
+    # FindersCheckTests
+    mktempdir() do root
+        @test isempty(ids(:staticfiles; STATIC_DIRS = String[], STATIC_ROOT = root))                     # test_no_errors_with_test_settings
+        m = override_settings(STATIC_DIRS = "a string") do; only(Juango.run_checks(tags = [:staticfiles])) end   # test_dirs_not_tuple_or_list
+        @test (m.id, m.msg, m.hint) == ("staticfiles.E001", "The STATIC_DIRS setting is not a tuple or list.", "Perhaps you forgot a trailing comma?")
+        @test ids(:staticfiles; STATIC_DIRS = [root], STATIC_ROOT = root) ==                              # test_dirs_contains_static_root
+              [("staticfiles.E002", "The STATIC_DIRS setting should not contain the STATIC_ROOT setting.")]
+        @test ids(:staticfiles; STATIC_DIRS = String[], STATICFILES_DIRS = [("prefix", root)], STATIC_ROOT = root) ==   # ..._in_tuple
+              [("staticfiles.E002", "The STATICFILES_DIRS setting should not contain the STATIC_ROOT setting.")]
+        @test ids(:staticfiles; STATIC_DIRS = ["/fake/path"], STATICFILES_DIRS = [("prefix", "/fake/prefixed/path")]) ==   # test_nonexistent_directories
+              [("staticfiles.W004", "The directory '/fake/path' in the STATIC_DIRS setting does not exist."),
+               ("staticfiles.W004", "The directory '/fake/prefixed/path' in the STATICFILES_DIRS setting does not exist.")]
+    end
 end
 
 @testset "django check_framework: test_translation" begin
@@ -167,9 +208,17 @@ dcf_view(req) = HttpResponse("x")
     @test u(ok; STATIC_URL = "/static") == [("urls.E006", "The STATIC_URL setting must end with a slash.")]
     @test isempty(u(ok; STATIC_URL = "http://cdn.example.com//"))
     @test u(ok; MEDIA_URL = "/media") == [("urls.E006", "The MEDIA_URL setting must end with a slash.")]
+    # test_no_warnings_matched_angle_brackets, test_warning_unmatched_angle_brackets (#519)
+    @test isempty(u(Any[path("<int:a>/<str:b>/", dcf_view), re_path("^(?<=x)a<b\$", dcf_view)]))          # (a re_path regex isn't checked)
+    @test u(Any[path("beginning-with/<angle_bracket", dcf_view), path("ending-with/angle_bracket>", dcf_view),
+                path("closed_angle>/x/<opened_angle", dcf_view), path("<mixed>angle_bracket>", dcf_view)]) ==
+          [("urls.W010", "Your URL pattern 'beginning-with/<angle_bracket' has an unmatched '<' bracket."),
+           ("urls.W010", "Your URL pattern 'ending-with/angle_bracket>' has an unmatched '>' bracket."),
+           ("urls.W010", "Your URL pattern 'closed_angle>/x/<opened_angle' has an unmatched '>' bracket."),
+           ("urls.W010", "Your URL pattern 'closed_angle>/x/<opened_angle' has an unmatched '<' bracket."),
+           ("urls.W010", "Your URL pattern '<mixed>angle_bracket>' has an unmatched '>' bracket.")]
     # not translated: test_check_view_not_class (Juango's views are functions), test_no_root_urlconf_in_settings,
-    # UpdatedToPathTests and the unmatched angle brackets (Juango's path() refuses those routes when made), and
-    # CheckCustomErrorHandlersTests (urls.E007, tested in views.jl)
+    # UpdatedToPathTests, and CheckCustomErrorHandlersTests (urls.E007, tested in views.jl)
 end
 
 @testset "django check_framework: tests (MessageTests, CheckCommandTests, SilencingCheckTests)" begin
