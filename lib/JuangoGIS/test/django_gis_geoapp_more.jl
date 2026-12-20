@@ -21,18 +21,18 @@ import ..DgfModels
 @model struct PennsylvaniaCity <: DgfModels.City
     county::String = CharField(max_length = 30)
     founded = DateTimeField(null = true)
-    Meta(app_label = "geoapp", table = "dgx_pennsylvaniacity")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoapp", table = "dgx_pennsylvaniacity")
 end
 @model struct MultiFields
     name::String = CharField(max_length = 30)
     city = ForeignKey(DgfModels.City, on_delete = :CASCADE)
     point = PointField()
     poly = PolygonField()
-    Meta(app_label = "geoapp", table = "dgx_multifields")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoapp", table = "dgx_multifields")
 end
 @model struct Truth
     val::Bool = BooleanField(default = false)
-    Meta(app_label = "geoapp", table = "dgx_truth")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoapp", table = "dgx_truth")
 end
 end
 const DgxPennsylvaniaCity, DgxMultiFields, DgxTruth = DgxModels.PennsylvaniaCity, DgxModels.MultiFields, DgxModels.Truth

@@ -16,39 +16,39 @@ using Juango, JuangoGIS
 @model struct Country
     name::String = CharField(max_length = 30)
     mpoly = MultiPolygonField()
-    Meta(app_label = "geoapp", table = "dgf_country")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoapp", table = "dgf_country")
 end
 @model struct CountryWebMercator
     name::String = CharField(max_length = 30)
     mpoly = MultiPolygonField(srid = 3857)
-    Meta(app_label = "geoapp", table = "dgf_countrywm")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoapp", table = "dgf_countrywm")
 end
 @model struct City
     name::String = CharField(max_length = 30)
     point = PointField()
-    Meta(app_label = "geoapp", table = "dgf_city")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoapp", table = "dgf_city")
 end
 @model struct State
     name::String = CharField(max_length = 30)
     poly = PolygonField(null = true)
-    Meta(app_label = "geoapp", table = "dgf_state")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoapp", table = "dgf_state")
 end
 @model struct Track
     name::String = CharField(max_length = 30)
     line = LineStringField()
-    Meta(app_label = "geoapp", table = "dgf_track")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoapp", table = "dgf_track")
 end
 @model struct Feature
     name::String = CharField(max_length = 30)
     geom = GeometryField()
-    Meta(app_label = "geoapp", table = "dgf_feature")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoapp", table = "dgf_feature")
 end
 @model struct ManyPointModel
     name::String = CharField(max_length = 30)
     point1 = PointField()
     point2 = PointField()
     point3 = PointField(srid = 3857)
-    Meta(app_label = "geoapp", table = "dgf_manypoint")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoapp", table = "dgf_manypoint")
 end
 end
 # (aliases: orm.jl has its own City)

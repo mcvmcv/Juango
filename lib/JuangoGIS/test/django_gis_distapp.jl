@@ -17,12 +17,12 @@ using Juango, JuangoGIS
     name::String = CharField(max_length = 30)
     point = PointField(srid = 32140)
     radius::Int = IntegerField(default = 10000)
-    Meta(app_label = "distapp", table = "dgd_southtexascity")
+    Meta(managed = Main.IS_POSTGRES, app_label = "distapp", table = "dgd_southtexascity")
 end
 @model struct SouthTexasCityFt
     name::String = CharField(max_length = 30)
     point = PointField(srid = 2278)
-    Meta(app_label = "distapp", table = "dgd_southtexascityft")
+    Meta(managed = Main.IS_POSTGRES, app_label = "distapp", table = "dgd_southtexascityft")
 end
 @model struct AustraliaCity
     name::String = CharField(max_length = 30)
@@ -30,27 +30,27 @@ end
     radius::Int = IntegerField(default = 10000)
     allowed_distance::Float64 = FloatField(default = 0.5)
     ref_point = PointField(null = true)
-    Meta(app_label = "distapp", table = "dgd_australiacity")
+    Meta(managed = Main.IS_POSTGRES, app_label = "distapp", table = "dgd_australiacity")
 end
 @model struct CensusZipcode
     name::String = CharField(max_length = 30)
     poly = PolygonField(srid = 4269)
-    Meta(app_label = "distapp", table = "dgd_censuszipcode")
+    Meta(managed = Main.IS_POSTGRES, app_label = "distapp", table = "dgd_censuszipcode")
 end
 @model struct SouthTexasZipcode
     name::String = CharField(max_length = 30)
     poly = PolygonField(srid = 32140, null = true)
-    Meta(app_label = "distapp", table = "dgd_southtexaszipcode")
+    Meta(managed = Main.IS_POSTGRES, app_label = "distapp", table = "dgd_southtexaszipcode")
 end
 @model struct Interstate
     name::String = CharField(max_length = 30)
     path = LineStringField()
-    Meta(app_label = "distapp", table = "dgd_interstate")
+    Meta(managed = Main.IS_POSTGRES, app_label = "distapp", table = "dgd_interstate")
 end
 @model struct SouthTexasInterstate
     name::String = CharField(max_length = 30)
     path = LineStringField(srid = 32140)
-    Meta(app_label = "distapp", table = "dgd_southtexasinterstate")
+    Meta(managed = Main.IS_POSTGRES, app_label = "distapp", table = "dgd_southtexasinterstate")
 end
 end
 const DgdSTCity, DgdSTCityFt, DgdAUCity = DgdModels.SouthTexasCity, DgdModels.SouthTexasCityFt, DgdModels.AustraliaCity

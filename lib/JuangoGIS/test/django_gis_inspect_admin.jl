@@ -21,12 +21,12 @@ using Juango, JuangoGIS
     route = LineStringField(srid = 2276, null = true)
     place = PointField(geography = true, null = true)
     anything = GeometryField(null = true)
-    Meta(app_label = "inspectapp", table = "inspectapp_allogrfields")
+    Meta(managed = Main.IS_POSTGRES, app_label = "inspectapp", table = "inspectapp_allogrfields")
 end
 @model struct City
     name::String = CharField(max_length = 30)
     point = PointField()
-    Meta(app_label = "geoadmin", table = "dgi_city")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geoadmin", table = "dgi_city")
 end
 end
 const DgiAllFields, DgiCity = DgiModels.AllFields, DgiModels.City

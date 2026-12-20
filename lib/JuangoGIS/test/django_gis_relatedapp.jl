@@ -14,22 +14,22 @@ using Juango, JuangoGIS
 using Dates
 @model struct Location
     point = PointField()
-    Meta(app_label = "relatedapp", table = "dgr_location")
+    Meta(managed = Main.IS_POSTGRES, app_label = "relatedapp", table = "dgr_location")
 end
 @model struct City
     name::String = CharField(max_length = 50)
     state::String = CharField(max_length = 2)
     location = ForeignKey(Location, on_delete = :CASCADE)
-    Meta(app_label = "relatedapp", table = "dgr_city")
+    Meta(managed = Main.IS_POSTGRES, app_label = "relatedapp", table = "dgr_city")
 end
 @model struct AugmentedLocation <: Location
     extra_text::String = TextField(blank = true, default = "")
-    Meta(app_label = "relatedapp", table = "dgr_augmentedlocation")
+    Meta(managed = Main.IS_POSTGRES, app_label = "relatedapp", table = "dgr_augmentedlocation")
 end
 @model struct DirectoryEntry
     listing_text::String = CharField(max_length = 50)
     location = ForeignKey(AugmentedLocation, on_delete = :CASCADE)
-    Meta(app_label = "relatedapp", table = "dgr_directoryentry")
+    Meta(managed = Main.IS_POSTGRES, app_label = "relatedapp", table = "dgr_directoryentry")
 end
 @model struct Parcel
     name::String = CharField(max_length = 30)
@@ -38,27 +38,27 @@ end
     center2 = PointField(srid = 2276, db_column = "mycenter")     # (a curveball: another column name)
     border1 = PolygonField()
     border2 = PolygonField(srid = 2276)
-    Meta(app_label = "relatedapp", table = "dgr_parcel")
+    Meta(managed = Main.IS_POSTGRES, app_label = "relatedapp", table = "dgr_parcel")
 end
 @model struct Author
     name::String = CharField(max_length = 100)
     dob::Date = DateField()
-    Meta(app_label = "relatedapp", table = "dgr_author")
+    Meta(managed = Main.IS_POSTGRES, app_label = "relatedapp", table = "dgr_author")
 end
 @model struct Article
     title::String = CharField(max_length = 100)
     author = ForeignKey(Author, on_delete = :CASCADE, unique = true)
-    Meta(app_label = "relatedapp", table = "dgr_article")
+    Meta(managed = Main.IS_POSTGRES, app_label = "relatedapp", table = "dgr_article")
 end
 @model struct Book
     title::String = CharField(max_length = 100)
     author = ForeignKey(Author, on_delete = :SET_NULL, related_name = "books", null = true)
-    Meta(app_label = "relatedapp", table = "dgr_book")
+    Meta(managed = Main.IS_POSTGRES, app_label = "relatedapp", table = "dgr_book")
 end
 @model struct Event
     name::String = CharField(max_length = 100)
     when::DateTime = DateTimeField()
-    Meta(app_label = "relatedapp", table = "dgr_event")
+    Meta(managed = Main.IS_POSTGRES, app_label = "relatedapp", table = "dgr_event")
 end
 end
 const DgrLocation, DgrCity, DgrAugLocation, DgrDirEntry = DgrModels.Location, DgrModels.City, DgrModels.AugmentedLocation, DgrModels.DirectoryEntry

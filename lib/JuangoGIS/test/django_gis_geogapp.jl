@@ -13,24 +13,24 @@ using Juango, JuangoGIS
 @model struct City
     name::String = CharField(max_length = 30)
     point = PointField(geography = true)
-    Meta(app_label = "geogapp", table = "dgg_city")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geogapp", table = "dgg_city")
 end
 @model struct CityUnique
     name::String = CharField(max_length = 30, default = "")
     point = PointField(geography = true, unique = true)
-    Meta(app_label = "geogapp", table = "dgg_cityunique")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geogapp", table = "dgg_cityunique")
 end
 @model struct Zipcode
     name::String = CharField(max_length = 30, default = "")
     code::String = CharField(max_length = 10)
     poly = PolygonField(geography = true)
-    Meta(app_label = "geogapp", table = "dgg_zipcode")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geogapp", table = "dgg_zipcode")
 end
 @model struct County
     name::String = CharField(max_length = 30)
     state::String = CharField(max_length = 20)
     mpoly = MultiPolygonField(geography = true)
-    Meta(app_label = "geogapp", table = "dgg_county")
+    Meta(managed = Main.IS_POSTGRES, app_label = "geogapp", table = "dgg_county")
 end
 end
 const DggCity, DggCityUnique, DggZipcode, DggCounty = DggModels.City, DggModels.CityUnique, DggModels.Zipcode, DggModels.County
