@@ -2158,10 +2158,11 @@ end
         @test tok isa String && post(s, "/h148/plain/"; headers = Dict("X-CSRFToken" => tok)).status == 200
         @test post(s, "/h148/plain/"; headers = Dict("X-CSRFToken" => "x" ^ 32)).status == 403
 
-        # sensitive_post_parameters masks those fields on the error page
+        # sensitive_post_parameters marks those fields; as Django's, the filter masks them only with DEBUG off (#514: the
+        # 500 emails; django_view_tests.jl), so the DEBUG page shows them
         configure!(CSRF_USE_SESSIONS = false, CSRF_FAILURE_VIEW = nothing)
         r = @test_logs (:error,) match_mode = :any post(Client(), "/h148/secret/"; data = Dict("card" => "4111-1111", "name" => "Ann"))
-        @test occursin("<th>card</th><td><code>********************", text(r)) && occursin("<th>name</th><td><code>Ann", text(r))
+        @test occursin("<th>card</th><td><code>4111-1111", text(r)) && occursin("<th>name</th><td><code>Ann", text(r))
     finally
         configure!(ROOT_URLCONF = old_urls, MIDDLEWARE = old_mw, CSRF_HEADER_NAME = "X-CSRFToken", CSRF_COOKIE_HTTPONLY = false,
                    CSRF_COOKIE_SAMESITE = "Lax", CSRF_FAILURE_VIEW = nothing, CSRF_USE_SESSIONS = false)

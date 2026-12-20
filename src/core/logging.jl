@@ -265,8 +265,10 @@ sends through that mailer (default: "default"; nothing is sent, and no error rai
 struct MailAdminsHandler <: LogHandler
     include_html::Bool
     using_::Union{Nothing,String}
+    reporter_class::Any               # nothing: DEFAULT_EXCEPTION_REPORTER (Django's reporter_class)
 end
-MailAdminsHandler(include_html::Bool = false) = MailAdminsHandler(include_html, nothing)
+MailAdminsHandler(include_html::Bool = false) = MailAdminsHandler(include_html, nothing, nothing)
+MailAdminsHandler(include_html::Bool, using_) = MailAdminsHandler(include_html, using_, nothing)
 "A log subject on one line, as Django's format_subject."
 format_log_subject(s) = (t = replace(string(s), "\n" => "\\n", "\r" => "\\r"); length(t) > 989 ? first(t, 989) : t)
 function emit(h::MailAdminsHandler, r::LogRecord, fmt)
@@ -275,12 +277,15 @@ function emit(h::MailAdminsHandler, r::LogRecord, fmt)
         "$(level_name(r.level)) ($(get(req.meta, :remote_addr, "") in string.(something(get(settings, :INTERNAL_IPS, String[]), String[])) ? "internal" : "EXTERNAL") IP): $(r.message)" :
         "$(level_name(r.level)): $(r.message)"
     body = (req isa Request ? "$(req.method) $(full_path(req))\n\n" : "") * r.message
-    if r.exception isa Tuple && req isa Request         # a view's exception: the debug page's report, as text
-        body *= "\n\n" * exception_report_text(req, r.exception[1], r.exception[2]; chain = [r.exception])
+    html = nothing
+    if r.exception isa Tuple && req isa Request         # a view's exception: the exception reporter's report, as text
+        cls = h.reporter_class === nothing ? get_exception_reporter_class(nothing) : as_reporter_class(h.reporter_class)
+        reporter = cls(req, r.exception[1], r.exception[2]; is_email = true)
+        body *= "\n\n" * string(get_traceback_text(reporter))
+        h.include_html && (html = string(get_traceback_html(reporter)))
     elseif r.exception !== nothing
         body *= "\n\n" * exception_text(r)
     end
-    html = h.include_html && r.exception isa Tuple && req isa Request ? text(technical_500(req, r.exception[1], r.exception[2])) : nothing
     if mailers_settings() === nothing
         mail_admins(format_log_subject(subject), body; html_message = html, fail_silently = true)
     else
@@ -340,7 +345,8 @@ function make_handler(d)
     c == "file" ? FileHandler(d["filename"]) :
     c == "rotating_file" ? RotatingFileHandler(d["filename"]; max_bytes = get(d, "maxBytes", get(d, "max_bytes", 0)),
                                                backup_count = get(d, "backupCount", get(d, "backup_count", 0))) :
-    c == "null" ? NullHandler() : c == "mail_admins" ? MailAdminsHandler(get(d, "include_html", false) === true, (u = get(d, "using", nothing); u === nothing ? nothing : string(u))) :
+    c == "null" ? NullHandler() : c == "mail_admins" ? MailAdminsHandler(get(d, "include_html", false) === true, (u = get(d, "using", nothing); u === nothing ? nothing : string(u)),
+                                                                  get(d, "reporter_class", nothing)) :
     c == "memory" ? MemoryHandler() : throw(ImproperlyConfigured("LOGGING: unknown handler class '$c'"))
 end
 

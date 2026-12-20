@@ -510,6 +510,8 @@ function Base.getproperty(r::Request, s::Symbol)
     s === :urlconf && return get(getfield(r, :meta), :urlconf, nothing)  # a URLconf for this request (Django's request.urlconf)
     s === :script_name && return request_script_name(r)
     s === :path_info && return path_info(r)
+    (s === :exception_reporter_filter || s === :exception_reporter_class || s === :sensitive_post_parameters) &&
+        return get(getfield(r, :meta), s, nothing)       # debugpage.jl, as Django's request attributes
     if s === :user
         u = getfield(r, :user)
         u isa LazyUser || return u
@@ -519,7 +521,8 @@ function Base.getproperty(r::Request, s::Symbol)
     end
     getfield(r, s)
 end
-Base.propertynames(r::Request, private::Bool = false) = (fieldnames(Request)..., :FILES, :htmx, :site, :urlconf, :script_name, :path_info, :upload_handlers)
+Base.propertynames(r::Request, private::Bool = false) = (fieldnames(Request)..., :FILES, :htmx, :site, :urlconf, :script_name, :path_info, :upload_handlers,
+                                                         :exception_reporter_filter, :exception_reporter_class, :sensitive_post_parameters)
 
 "The sub-path the site is served under: FORCE_SCRIPT_NAME without its trailing slash (\"\" for none), as Django's get_script_name."
 # (concretely typed, no call on an Any: getproperty(::SettingsProxy) and Request's reach these, and a call on an Any
@@ -555,7 +558,7 @@ function apply_script_name!(r::Request)
     r
 end
 function Base.setproperty!(r::Request, s::Symbol, v)
-    s === :urlconf && return (getfield(r, :meta)[:urlconf] = v)
+    (s === :urlconf || s === :exception_reporter_filter || s === :exception_reporter_class) && return (getfield(r, :meta)[s] = v)
     s === :upload_handlers && return set_upload_handlers!(r, v)
     s === :POST && delete!(getfield(r, :meta), :post_pending)       # (set: no longer parsed from the body)
     setfield!(r, s, convert(fieldtype(Request, s), v))

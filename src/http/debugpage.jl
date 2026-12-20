@@ -14,16 +14,166 @@
 # The page is built from strings only (no templates, no queries), so it works whatever failed.
 # Julia's backtraces don't keep local variables, so unlike Django there are none.
 
-const HIDDEN_SETTINGS = r"API|TOKEN|KEY|SECRET|PASS|SIGNATURE|HTTP_COOKIE"i
+const HIDDEN_SETTINGS = r"API|AUTH|TOKEN|KEY|SECRET|PASS|SIGNATURE|HTTP_COOKIE"i
 const CLEANSED = "********************"
 
-"A setting's value for the report: masked when its name looks secret, with passwords inside URLs masked too."
-function cleanse_setting(key, @nospecialize(v))
-    occursin(HIDDEN_SETTINGS, string(key)) && return CLEANSED
-    v isa AbstractDict && return Dict(string(k) => cleanse_setting(k, x) for (k, x) in v)
-    v isa AbstractVector && eltype(v) <: Union{AbstractDict,AbstractString} && return [cleanse_setting("", x) for x in v]
+"""
+    ExceptionReporterFilter
+
+What the error reports (the DEBUG page, the 500 emails) leave out, as Django's exception reporter filters.
+`SafeExceptionReporterFilter` is the default (DEFAULT_EXCEPTION_REPORTER_FILTER); a filter of your own is a
+subtype with the same two fields (`cleansed_substitute`, `hidden_settings`) and methods for the functions it
+changes: `Juango.is_active(f, req)`, `Juango.get_post_parameters(f, req)`, `Juango.cleanse_setting(f, key, value)`,
+`Juango.get_safe_settings(f)`, `Juango.get_safe_request_meta(f, req)`, `Juango.get_safe_cookies(f, req)`.
+A view can give its request one with `req.exception_reporter_filter = MyFilter()`.
+"""
+abstract type ExceptionReporterFilter end
+
+"""
+    SafeExceptionReporterFilter(; cleansed_substitute = "********************", hidden_settings = r"API|AUTH|TOKEN|KEY|SECRET|PASS|SIGNATURE|HTTP_COOKIE"i)
+
+Django's default filter: settings, headers (by their META names, `HTTP_COOKIE`), cookies and session keys whose
+names match `hidden_settings` show as `cleansed_substitute` (the session cookie too), and, when the filter is
+active (DEBUG off), so do the POST parameters a view marked with `sensitive_post_parameters`.
+"""
+struct SafeExceptionReporterFilter <: ExceptionReporterFilter
+    cleansed_substitute::String
+    hidden_settings::Regex
+end
+SafeExceptionReporterFilter(; cleansed_substitute::AbstractString = CLEANSED, hidden_settings::Regex = HIDDEN_SETTINGS) =
+    SafeExceptionReporterFilter(String(cleansed_substitute), hidden_settings)
+
+"Whether the filter hides the marked POST parameters: when DEBUG is off (with DEBUG on the site isn't safe anyway), as Django's."
+is_active(f::ExceptionReporterFilter, req) = settings.DEBUG === false
+
+"""
+    cleanse_setting(filter, key, value)
+
+A setting's value for the report: `filter.cleansed_substitute` when the key matches `filter.hidden_settings` (or is
+the session cookie's name); dicts, vectors, tuples and named tuples are cleansed inside; passwords in URLs are masked.
+"""
+function cleanse_setting(f::ExceptionReporterFilter, @nospecialize(key), @nospecialize(v))
+    sensitive = (key isa AbstractString || key isa Symbol) &&
+                (string(key) == string(settings.SESSION_COOKIE_NAME) || occursin(f.hidden_settings, string(key)))
+    sensitive && return f.cleansed_substitute
+    v isa AbstractDict && return Dict{Any,Any}(k => cleanse_setting(f, k, x) for (k, x) in v)
+    v isa NamedTuple && return NamedTuple{keys(v)}(Tuple(cleanse_setting(f, k, x) for (k, x) in pairs(v)))
+    v isa AbstractVector && !(v isa AbstractVector{<:Number}) && return map(x -> cleanse_setting(f, "", x), v)
+    v isa Tuple && return map(x -> cleanse_setting(f, "", x), v)
     v isa AbstractString && return replace(v, r"(://[^:/@\s]*:)[^@/\s]*@" => s"\1********@")
     v
+end
+cleanse_setting(key, @nospecialize(v)) = cleanse_setting(get_default_exception_reporter_filter(), key, v)
+
+"The settings, by name, cleansed: what the report shows."
+get_safe_settings(f::ExceptionReporterFilter) = Dict{String,Any}(string(k) => cleanse_setting(f, k, v) for (k, v) in SETTINGS)
+
+"A header's name as Django's request.META has it: `X-Api-Key` → `HTTP_X_API_KEY` (`CONTENT_TYPE` and `CONTENT_LENGTH` without the prefix)."
+function meta_header_name(k::AbstractString)
+    n = uppercase(replace(k, '-' => '_'))
+    n in ("CONTENT_TYPE", "CONTENT_LENGTH") ? n : "HTTP_" * n
+end
+
+"The request's headers, by their META names (`HTTP_COOKIE`), cleansed as settings are."
+get_safe_request_meta(f::ExceptionReporterFilter, req) =
+    req isa Request ? Dict{String,Any}(meta_header_name(k) => cleanse_setting(f, meta_header_name(k), v) for (k, v) in req.headers) : Dict{String,Any}()
+
+"The request's cookies, cleansed as settings are (the session cookie always)."
+get_safe_cookies(f::ExceptionReporterFilter, req) =
+    req isa Request ? Dict{String,Any}(k => cleanse_setting(f, k, v) for (k, v) in req.COOKIES) : Dict{String,Any}()
+
+"A copy of `d` (a QueryDict) with the parameters the view marked by `sensitive_post_parameters` masked, when the filter is active."
+function get_cleansed_multivaluedict(f::ExceptionReporterFilter, req, d::QueryDict)
+    hide = req isa Request ? get(getfield(req, :meta), :sensitive_post_parameters, nothing) : nothing
+    (hide === nothing || (hide isa Set && isempty(hide)) || !is_active(f, req)) && return d
+    q = QueryDict(copy(d.data))
+    for k in keys(d.data)
+        (hide === :all || k in hide) && (q.data[k] = [f.cleansed_substitute])
+    end
+    q
+end
+
+"The request's POST parameters for the report: the marked ones masked when the filter is active, as Django's."
+get_post_parameters(f::ExceptionReporterFilter, req) =
+    req isa Request ? get_cleansed_multivaluedict(f, req, getfield(req, :POST)) : QueryDict()
+
+"A filter, an ExceptionReporterFilter type, or a dotted name (Django's paths too) of one, as a filter."
+function as_reporter_filter(@nospecialize(v))
+    v isa ExceptionReporterFilter && return v
+    if v isa AbstractString
+        v in ("django.views.debug.SafeExceptionReporterFilter", "Juango.SafeExceptionReporterFilter") && return SafeExceptionReporterFilter()
+        r = resolve_dotted(v)
+        r === nothing && throw(ImproperlyConfigured("DEFAULT_EXCEPTION_REPORTER_FILTER: can't find '$v'"))
+        return as_reporter_filter(r)
+    end
+    v isa Type && v <: ExceptionReporterFilter && return v()
+    v isa Base.Callable && return as_reporter_filter(v())
+    throw(ImproperlyConfigured("DEFAULT_EXCEPTION_REPORTER_FILTER must be an ExceptionReporterFilter, its type or its name, not $(repr(v))"))
+end
+
+"The filter DEFAULT_EXCEPTION_REPORTER_FILTER names (default: `SafeExceptionReporterFilter()`)."
+get_default_exception_reporter_filter() = as_reporter_filter(something(get(SETTINGS, :DEFAULT_EXCEPTION_REPORTER_FILTER, nothing), SafeExceptionReporterFilter()))
+
+"The request's filter (`req.exception_reporter_filter`), else the default one."
+function get_exception_reporter_filter(req)
+    f = req isa Request ? get(getfield(req, :meta), :exception_reporter_filter, nothing) : nothing
+    f === nothing ? get_default_exception_reporter_filter() : as_reporter_filter(f)
+end
+
+"""
+    AbstractExceptionReporter
+
+What makes the error reports, as Django's ExceptionReporter: `ExceptionReporter` is the default
+(DEFAULT_EXCEPTION_REPORTER). A reporter of your own is a subtype made as `MyReporter(req, exception, backtrace;
+is_email = false)` with methods for `Juango.get_traceback_html(r)` and `Juango.get_traceback_text(r)`; with a field
+`base::ExceptionReporter` the one it doesn't define falls back to the default's:
+
+    struct MyReporter <: Juango.AbstractExceptionReporter
+        base::Juango.ExceptionReporter
+    end
+    MyReporter(req, e, bt; kw...) = MyReporter(Juango.ExceptionReporter(req, e, bt; kw...))
+    Juango.get_traceback_html(r::MyReporter) = "<h1>Oh no</h1>"
+
+A view can give its request one with `req.exception_reporter_class = MyReporter`.
+"""
+abstract type AbstractExceptionReporter end
+
+"""
+    ExceptionReporter(req, exception, backtrace; is_email = false)
+
+The default exception reporter: `get_traceback_html(r)` is the DEBUG page, `get_traceback_text(r)` the report as
+text (the copy-and-paste view, the body of the 500 email). It uses the request's exception reporter filter.
+"""
+struct ExceptionReporter <: AbstractExceptionReporter
+    request::Union{Nothing,Request}
+    exception::Any
+    backtrace::Any
+    is_email::Bool
+    filter::ExceptionReporterFilter
+end
+ExceptionReporter(req, @nospecialize(e), bt; is_email::Bool = false) = ExceptionReporter(req, e, bt, is_email, get_exception_reporter_filter(req))
+
+get_traceback_html(r::AbstractExceptionReporter) = get_traceback_html(r.base)
+get_traceback_text(r::AbstractExceptionReporter) = get_traceback_text(r.base)
+get_traceback_text(r::ExceptionReporter) = exception_report_text(r.request, r.exception, r.backtrace; filter = r.filter)
+get_traceback_html(r::ExceptionReporter) =
+    r.request === nothing ? "<pre>" * escape_html(get_traceback_text(r)) * "</pre>" : technical_500_html(r.request, r.exception, r.backtrace; filter = r.filter)
+
+"A reporter, its type or a dotted name (Django's paths too), as something to call with `(req, e, bt; is_email)`."
+function as_reporter_class(@nospecialize(v))
+    if v isa AbstractString
+        v in ("django.views.debug.ExceptionReporter", "Juango.ExceptionReporter") && return ExceptionReporter
+        r = resolve_dotted(v)
+        r === nothing && throw(ImproperlyConfigured("DEFAULT_EXCEPTION_REPORTER: can't find '$v'"))
+        return r
+    end
+    v
+end
+
+"The request's reporter class (`req.exception_reporter_class`), else DEFAULT_EXCEPTION_REPORTER's."
+function get_exception_reporter_class(req)
+    c = req isa Request ? get(getfield(req, :meta), :exception_reporter_class, nothing) : nothing
+    as_reporter_class(something(c, get(SETTINGS, :DEFAULT_EXCEPTION_REPORTER, nothing), ExceptionReporter))
 end
 
 "`(exception, backtrace)` pairs, outermost (the one that reached the handler) last, as `current_exceptions()`."
@@ -133,9 +283,8 @@ function template_failure(chain)
     isempty(info.name) ? nothing : info
 end
 
-"The request, as `(label, value)` pairs per section, masked as Django's SafeExceptionReporterFilter."
-function report_request_sections(req::Request)
-    secret(k) = occursin(HIDDEN_SETTINGS, string(k))
+"The request, as `(label, value)` pairs per section, masked by the exception reporter filter (Django's SafeExceptionReporterFilter)."
+function report_request_sections(req::Request; filter::ExceptionReporterFilter = get_exception_reporter_filter(req))
     rm = req.resolver_match
     out = Pair{String,Vector{Pair{String,String}}}[]
     meta = Pair{String,String}["Method" => req.method, "URL" => build_absolute_uri(req)]
@@ -148,24 +297,25 @@ function report_request_sections(req::Request)
     u === nothing || u isa LazyUser || push!(meta, "User" => debug_repr(u))
     push!(out, "Request" => meta)
     push!(out, "GET" => [k => join(v, ", ") for (k, v) in req.GET.data])
-    hide = get(req.meta, :sensitive_post_parameters, nothing)               # sensitive_post_parameters(view, ...)
-    hidden(k) = secret(k) || hide === :all || (hide isa Set && k in hide)
-    push!(out, "POST" => [k => (hidden(k) ? CLEANSED : join(v, ", ")) for (k, v) in req.POST.data])
+    push!(out, "POST" => [k => join(v, ", ") for (k, v) in get_post_parameters(filter, req).data])   # sensitive_post_parameters
     files = get(req.meta, :FILES, nothing)
     files === nothing || push!(out, "FILES" => [string(k) => join([string(f.name, " (", f.size, " bytes)") for f in v], ", ") for (k, v) in files.data])
-    push!(out, "Cookies" => [k => (k == settings.SESSION_COOKIE_NAME || k == settings.CSRF_COOKIE_NAME || secret(k) ? CLEANSED : v)
-                             for (k, v) in req.COOKIES])
+    cookies = get_safe_cookies(filter, req)
+    push!(out, "Cookies" => [k => string(cookies[k]) for k in keys(req.COOKIES)])
     s = req.session
-    s isa Session && s.loaded && push!(out, "Session" => [k => (secret(k) ? CLEANSED : debug_repr(v)) for (k, v) in s.data])
-    push!(out, "Headers" => sort!([k => (k in ("cookie", "authorization", "proxy-authorization") || secret(k) ? CLEANSED : v)
-                                   for (k, v) in req.headers]; by = first))
+    s isa Session && s.loaded && push!(out, "Session" => [k => (cleanse_setting(filter, k, "") == filter.cleansed_substitute ? filter.cleansed_substitute : debug_repr(x))
+                                                          for (k, x) in s.data])
+    metas = get_safe_request_meta(filter, req)
+    push!(out, "Headers" => sort!([k => string(metas[meta_header_name(k)]) for k in keys(req.headers)]; by = first))
     out
 end
 
-report_settings() = sort!([string(k) => repr(cleanse_setting(k, v); context = :limit => true) for (k, v) in SETTINGS]; by = first)
+report_settings(filter::ExceptionReporterFilter = get_default_exception_reporter_filter()) =
+    sort!([k => repr(v; context = :limit => true) for (k, v) in get_safe_settings(filter)]; by = first)
 
 "The whole report as plain text: for copying into an issue, and the body of the 500 email to ADMINS."
-function exception_report_text(req::Union{Nothing,Request}, @nospecialize(e), bt; chain = exception_chain(e, bt))
+function exception_report_text(req::Union{Nothing,Request}, @nospecialize(e), bt; chain = exception_chain(e, bt),
+                               filter::ExceptionReporterFilter = get_exception_reporter_filter(req))
     io = IOBuffer()
     println(io, nameof(typeof(e)), req === nothing ? "" : " at " * req.path)
     println(io, sprint(showerror, e))
@@ -186,7 +336,7 @@ function exception_report_text(req::Union{Nothing,Request}, @nospecialize(e), bt
         end
     end
     if req !== nothing
-        for (title, ps) in report_request_sections(req)
+        for (title, ps) in report_request_sections(req; filter = filter)
             println(io, "\n", title, ":")
             isempty(ps) && println(io, "  (none)")
             for (k, v) in ps
@@ -197,7 +347,7 @@ function exception_report_text(req::Union{Nothing,Request}, @nospecialize(e), bt
     take_string!(io)
 end
 
-function technical_500(req::Request, e, bt)
+function technical_500_html(req::Request, @nospecialize(e), bt; filter::ExceptionReporterFilter = get_exception_reporter_filter(req))
     chain = exception_chain(e, bt)
     info = template_failure(chain)
     cache = Dict{String,Vector{String}}()
@@ -235,7 +385,7 @@ function technical_500(req::Request, e, bt)
 
     # request, settings and the text report
     print(io, "<h2>Request information</h2>")
-    for (title, ps) in report_request_sections(req)
+    for (title, ps) in report_request_sections(req; filter = filter)
         print(io, "<h3>", escape_html(title), "</h3>")
         if isempty(ps)
             print(io, "<p class=\"muted\">No ", escape_html(title), " data</p>")
@@ -248,18 +398,35 @@ function technical_500(req::Request, e, bt)
         end
     end
     print(io, "<details><summary><h2>Settings</h2></summary><table class=\"kv\">")
-    for (k, v) in report_settings()
+    for (k, v) in report_settings(filter)
         print(io, "<tr><th>", escape_html(k), "</th><td><code>", escape_html(v), "</code></td></tr>")
     end
     print(io, "</table></details>")
     print(io, "<details><summary><h2>Copy-and-paste view</h2></summary><textarea readonly rows=\"30\">",
-          escape_html(exception_report_text(req, e, bt; chain = chain)), "</textarea></details>")
+          escape_html(exception_report_text(req, e, bt; chain = chain, filter = filter)), "</textarea></details>")
     print(io, "<p class=\"muted\">You’re seeing this error because you have <code>DEBUG = true</code> in your settings. ",
           "Change that to <code>false</code>, and Juango will display a standard page generated by the handler for this status code.</p>",
           "</main></body></html>")
-    delete!(task_local_storage(), :juango_template_error)
-    HttpResponse(take!(io); status = 500)
+    take_string!(io)
 end
+
+"""
+    technical_500_response(req, exception, backtrace; status_code = 500)
+
+The DEBUG error page, as Django's: made by the request's exception reporter (`req.exception_reporter_class`, else
+DEFAULT_EXCEPTION_REPORTER), as HTML, or as plain text when the request doesn't accept HTML (`Accept: application/json`).
+"""
+function technical_500_response(req::Request, @nospecialize(e), bt; status_code::Integer = 500)
+    reporter = get_exception_reporter_class(req)(req, e, bt)
+    r = try
+        accepts(req, "text/html") ? HttpResponse(string(get_traceback_html(reporter)); status = status_code) :
+            HttpResponse(string(get_traceback_text(reporter)); status = status_code, content_type = "text/plain; charset=utf-8")
+    finally
+        delete!(task_local_storage(), :juango_template_error)
+    end
+    r
+end
+technical_500(req::Request, e, bt) = technical_500_response(req, e, bt)
 
 function write_source(io::IO, lo::Int, lines::Vector{String}, hl::Integer)
     print(io, "<table class=\"src\">")

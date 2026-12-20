@@ -1051,8 +1051,8 @@ several patterns tries the last first, then the one the arguments fit; a pattern
 View decorators besides `require_GET`/`require_POST`/`require_safe` and `login_required`:
 `csrf_exempt`, `csrf_protect` (for projects without the middleware), `ensure_csrf_cookie` (which also works without the middleware),
 `xframe_options_exempt`/`_deny`/`_sameorigin`, `gzip_page`, `never_cache`, `cache_page`,
-`no_append_slash` and `sensitive_post_parameters(view, "card")` (masked on the error page and in
-error emails). `set_signed_cookie!(resp, name, value)` and `get_signed_cookie(req, name; max_age)`
+`no_append_slash` and `sensitive_post_parameters(view, "card")` (masked in the error reports when DEBUG is off,
+as Django's: the 500 emails; `sensitive_variables` is accepted and does nothing, Julia's frames having no variables). `set_signed_cookie!(resp, name, value)` and `get_signed_cookie(req, name; max_age)`
 keep a cookie the client can read but not change. `HttpResponseGone`, `HttpResponseNotModified`
 and `HttpResponseServerError` complete the response shortcuts.
 
@@ -1083,10 +1083,11 @@ Juango.process_template_response(::typeof(MyMiddleware), req, resp) = (resp.cont
   - the exception and the exceptions it was raised while handling;
   - each frame, innermost first, with its argument types and the source around the line: your code open, Juango's dimmed, Base's and packages' folded;
   - for an error while rendering a template, the template and line, with the source around it;
-  - the request and the settings, with anything that looks secret masked (cookies, passwords in database URLs, settings named like KEY, TOKEN, SECRET or PASS);
-  - a copy-and-paste text version.
+  - the request and the settings, with anything that looks secret masked (the session cookie, passwords in database URLs, settings, headers, cookies and session keys named like API, AUTH, KEY, TOKEN, SECRET, PASS or SIGNATURE);
+  - a copy-and-paste text version. A request that doesn't accept HTML (`Accept: application/json`) gets that text as `text/plain`.
 
   The same text is what `mail_admins` sends for a 500 when DEBUG is off. Julia's backtraces don't keep local variables, so unlike Django's page it has none.
+- **Custom error reports.** As Django's: `DEFAULT_EXCEPTION_REPORTER_FILTER` (default `SafeExceptionReporterFilter`) decides what's masked. `SafeExceptionReporterFilter(cleansed_substitute = "XXX", hidden_settings = r"PASS|DATABASE"i)` changes the mask and the names it hides; a filter of your own subtypes `ExceptionReporterFilter` (with those two fields) and adds methods for `Juango.is_active(f, req)` (default: DEBUG is off), `Juango.get_post_parameters(f, req)`, `Juango.cleanse_setting(f, key, value)`, `Juango.get_safe_settings(f)`, `Juango.get_safe_request_meta(f, req)` or `Juango.get_safe_cookies(f, req)`. `DEFAULT_EXCEPTION_REPORTER` (default `ExceptionReporter`) makes the page and the email text: a reporter of your own subtypes `AbstractExceptionReporter`, is made as `MyReporter(req, exception, backtrace; is_email)`, and defines `Juango.get_traceback_html(r)` and `Juango.get_traceback_text(r)` (with a field `base::ExceptionReporter` the one it leaves out is the default's). Both settings take the value, its type or a dotted name (`"Main.MyReporter"`, Django's `"django.views.debug.ExceptionReporter"`). A view can set them for its request: `req.exception_reporter_filter = MyFilter()`, `req.exception_reporter_class = MyReporter`; the logging `mail_admins` handler takes `"reporter_class"`. `technical_500_response(req, exception, backtrace)` makes the page from a view of your own. `DEBUG_PROPAGATE_EXCEPTIONS = true` lets a view's exception through to the server (no 500 page, no log), as Django's.
 - **`TemplateResponse`** is rendered after the middleware's `process_template_response` methods run. Until then, `resp.template_name` and `resp.context_data` can still change.
 
 ### Generic views

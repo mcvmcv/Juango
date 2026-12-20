@@ -15,6 +15,9 @@ const SETTINGS_CHANGED_HOOKS = Function[]
 function default_settings()
     Dict{Symbol,Any}(
         :DEBUG => true,
+        :DEBUG_PROPAGATE_EXCEPTIONS => false,         # a view's exception goes to the server: no 500 page (Django's)
+        :DEFAULT_EXCEPTION_REPORTER => ExceptionReporter,                     # what makes the DEBUG page and the 500 emails
+        :DEFAULT_EXCEPTION_REPORTER_FILTER => SafeExceptionReporterFilter,    # what they leave out
         :SECRET_KEY => "juango-insecure-change-me-in-production",
         :SECRET_KEY_FALLBACKS => String[],
         # accept signed cookies made with the old, ambiguous salt (name * salt), as Django's SIGNED_COOKIE_LEGACY_SALT_FALLBACK:

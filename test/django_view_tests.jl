@@ -145,3 +145,188 @@ end
     @test getheader(HttpResponseRedirect("/café/"), "Location") == "/caf%C3%A9/"            # (redirects are ASCII)
     @test getheader(redirect("/祖/"), "Location") == "/%E7%A5%96/"
 end
+
+# tests/view_tests/tests/test_debug.py: ExceptionReporterFilterTests, CustomExceptionReporterFilterTests,
+# NonHTMLResponseExceptionReporterFilter and the reporter-class tests (#514). Julia's backtraces have no local
+# variables, so the frame-variable halves (cooked_eggs, sauce) don't apply: sensitive_variables passes the view through.
+# (the values are put together, as Django's views do, so the source lines on the error page don't show them)
+dvt_v(s) = join([s, "value"], "-")
+const DVT_BREAKFAST = Dict("sausage-key" => dvt_v("sausage"), "baked-beans-key" => dvt_v("baked-beans"),
+                           "hash-brown-key" => dvt_v("hash-brown"), "bacon-key" => dvt_v("bacon"))
+const DVT_HIDDEN = join(["should", "not", "be", "displayed"], " ")
+# (Django's views: send_log, then technical_500_response)
+function dvt_report(req; kw...)
+    try
+        get(req.meta, :dvt_key_error, false) === true ? req.POST["bar"] : error("breakfast")
+    catch e
+        bt = catch_backtrace()
+        log!("juango.request", :error, "Internal Server Error: $(req.path)"; exception = (e, bt), request = req)
+        return technical_500_response(req, e, bt)
+    end
+end
+const dvt_sensitive_view = sensitive_variables(sensitive_post_parameters(dvt_report, "bacon-key", "sausage-key"), "sauce")
+const dvt_paranoid_view = sensitive_post_parameters(dvt_report)
+const dvt_partially_sensitive_view = sensitive_variables("cooked_eggs", "sauce")(sensitive_post_parameters()(dvt_report))
+dvt_multivalue_dict_key_error(req) = (req.meta[:dvt_key_error] = true; dvt_sensitive_view(req))
+struct DvtUnsafeFilter <: ExceptionReporterFilter                       # UnsafeExceptionReporterFilter
+    cleansed_substitute::String
+    hidden_settings::Regex
+end
+DvtUnsafeFilter() = DvtUnsafeFilter("********************", r"SECRET"i)
+Juango.get_post_parameters(::DvtUnsafeFilter, req) = req.POST
+dvt_custom_filter_view(req) = (req.exception_reporter_filter = DvtUnsafeFilter(); dvt_paranoid_view(req))
+struct DvtCustomReporter <: AbstractExceptionReporter                    # CustomExceptionReporter
+    base::ExceptionReporter
+end
+DvtCustomReporter(req, e, bt; kw...) = DvtCustomReporter(ExceptionReporter(req, e, bt; kw...))
+Juango.get_traceback_html(::DvtCustomReporter) = "custom traceback text"
+Juango.get_traceback_text(::DvtCustomReporter) = "custom traceback text"
+dvt_custom_reporter_class_view(req) = (req.exception_reporter_class = DvtCustomReporter; error("boom"))
+const DVT_CUSTOM_FILTER = SafeExceptionReporterFilter(; cleansed_substitute = "XXXXXXXXXXXXXXXXXXXX", hidden_settings = r"PASS|DATABASE"i)
+
+"The response's text and the 500 email's body and HTML, for one of the views above."
+function dvt_reports(view; rf = RequestFactory())
+    empty!(Juango.outbox)
+    r = view(Juango.post(rf, "/some_url/", DVT_BREAKFAST))
+    @test r.status == 500
+    m = only(Juango.outbox)
+    [text(r), m.body, first(m.alternatives)[1]]
+end
+function dvt_verify(view, mode; email = true, rf = RequestFactory())
+    for t in (email ? dvt_reports(view; rf) : dvt_reports(view; rf)[1:1])
+        @test all(k -> occursin(k, t), keys(DVT_BREAKFAST))                    # all POST parameters' names are shown
+        if mode === :unsafe
+            @test all(v -> occursin(v, t), values(DVT_BREAKFAST))
+        elseif mode === :safe
+            @test occursin(dvt_v("baked-beans"), t) && occursin(dvt_v("hash-brown"), t)
+            @test !occursin(dvt_v("sausage"), t) && !occursin(dvt_v("bacon"), t)
+        else                                                                    # :paranoid
+            @test !any(v -> occursin(v, t), values(DVT_BREAKFAST))
+        end
+    end
+end
+
+@testset "django view_tests: ExceptionReporterFilterTests (#514)" begin
+    mail = Dict("handlers" => Dict("mail" => Dict("class" => "mail_admins", "level" => "ERROR", "include_html" => true)),
+                "loggers" => Dict("juango.request" => Dict("handlers" => ["mail"], "level" => "ERROR", "propagate" => false)))
+    override_settings(LOGGING = mail, ADMINS = [("admin", "admin@example.com")], EMAIL_BACKEND = :locmem,
+                      ROOT_URLCONF = [path("raises500/", dvt_raise), path("custom_reporter_class_view/", dvt_custom_reporter_class_view)],
+                      MIDDLEWARE = Any[]) do
+        for (view, safe) in [(dvt_report, :unsafe), (dvt_sensitive_view, :safe), (dvt_paranoid_view, :paranoid),   # test_non_sensitive_request,
+                             (dvt_partially_sensitive_view, :paranoid), (dvt_multivalue_dict_key_error, :safe),     # test_sensitive_request, ...
+                             (dvt_custom_filter_view, :unsafe)]                                                     # test_custom_exception_reporter_filter
+            override_settings(DEBUG = true) do
+                dvt_verify(view, :unsafe)                 # (with DEBUG on the filter isn't active: everything is shown)
+            end
+            override_settings(DEBUG = false) do
+                dvt_verify(view, safe)
+            end
+            # NonHTMLResponseExceptionReporterFilter: the same in the plain-text page
+            override_settings(DEBUG = false) do
+                dvt_verify(view, safe; email = false, rf = RequestFactory(; headers = Dict("accept" => "application/json")))
+            end
+        end
+        override_settings(DEBUG = true) do
+            # test_non_html_response_encoding
+            r = get(Client(), "/raises500/"; headers = Dict("Accept" => "application/json"))
+            @test r.status == 500 && getheader(r, "Content-Type") == "text/plain; charset=utf-8" && occursin("boom", text(r))
+            # test_callable_settings: a function setting isn't called
+            override_settings(FOOBAR = () -> DVT_HIDDEN, DICT42 = Dict(42 => nothing)) do
+                r = get(Client(), "/raises500/")
+                @test r.status == 500 && !occursin(DVT_HIDDEN, text(r))
+                @test occursin("DICT42", text(r))                                   # test_dict_setting_with_non_str_key
+            end
+            # test_sensitive_settings, test_settings_with_sensitive_keys
+            for s in ["SECRET_KEY", "SECRET_KEY_FALLBACKS", "PASSWORD", "API_KEY", "SOME_TOKEN", "MY_AUTH"]
+                override_settings(; Symbol(s) => DVT_HIDDEN, FOOBAR = Dict(s => DVT_HIDDEN, "recursive" => Dict(s => DVT_HIDDEN))) do
+                    r = get(Client(), "/raises500/")
+                    @test r.status == 500 && !occursin(DVT_HIDDEN, text(r))
+                end
+            end
+            # test_exception_report_uses_meta_filtering
+            secret = join(["super", "secret"], "_")
+            for h in (Dict("secret-header" => secret), Dict("secret-header" => secret, "accept" => "application/json"))
+                r = get(Client(), "/raises500/"; headers = h)
+                @test !occursin(secret, text(r))
+            end
+            # test_cleanse_session_cookie_value
+            override_settings(SESSION_COOKIE_NAME = "djangosession") do
+                c = Client()
+                c.cookies["djangosession"] = DVT_HIDDEN
+                r = get(c, "/raises500/")
+                @test r.status == 500 && !occursin(DVT_HIDDEN, text(r))
+            end
+            # test_exception_reporter_from_request, test_exception_reporter_from_settings
+            r = get(Client(), "/custom_reporter_class_view/")
+            @test r.status == 500 && text(r) == "custom traceback text"
+            for cls in (DvtCustomReporter, "Main.DvtCustomReporter")
+                override_settings(DEFAULT_EXCEPTION_REPORTER = cls) do
+                    r = get(Client(), "/raises500/")
+                    @test text(r) == "custom traceback text"
+                end
+            end
+        end
+        # logging_tests: test_custom_exception_reporter_is_used (AdminEmailHandler(reporter_class=...))
+        empty!(Juango.outbox)
+        override_settings(DEBUG = false, LOGGING = Dict("handlers" => Dict("mail" => Dict("class" => "mail_admins", "level" => "ERROR",
+                                                                                          "reporter_class" => "Main.DvtCustomReporter")),
+                                                        "loggers" => Dict("juango.request" => Dict("handlers" => ["mail"], "level" => "ERROR", "propagate" => false)))) do
+            get(Client(), "/raises500/")
+        end
+        @test endswith(only(Juango.outbox).body, "Internal Server Error: /raises500/\n\ncustom traceback text")
+        @test Juango.MailAdminsHandler().reporter_class === nothing                    # test_default_exception_reporter_class
+    end
+
+    f = SafeExceptionReporterFilter()
+    @test f.cleansed_substitute == "********************"
+    @test Juango.cleanse_setting(f, "TEST", "TEST") == "TEST"                                   # test_cleanse_setting_basic
+    @test Juango.cleanse_setting(f, "PASSWORD", "super_secret") == f.cleansed_substitute
+    @test Juango.cleanse_setting(f, "password", "super_secret") == f.cleansed_substitute      # test_cleanse_setting_ignore_case
+    @test Juango.cleanse_setting(f, "SETTING_NAME", Dict("login" => "cooper", "password" => "secret")) ==   # ..._recurses_in_dictionary
+          Dict("login" => "cooper", "password" => f.cleansed_substitute)
+    @test Juango.cleanse_setting(f, "SETTING_NAME", Dict(("localhost", 8000) => Dict("login" => "cooper", "password" => "secret"))) ==
+          Dict(("localhost", 8000) => Dict("login" => "cooper", "password" => f.cleansed_substitute))   # ..._with_non_string_key
+    initial = [Dict("login" => "cooper", "password" => "secret",
+                    "apps" => (Dict("name" => "app1", "api_key" => "a06b-c462cffae87a"), Dict("name" => "app2", "api_key" => "a9f4-f152e97ad808")),
+                    "tokens" => ["98b37c57-ec62-4e39", "8690ef7d-8004-4916"]),
+               Dict("SECRET_KEY" => "c4d77c62-6196-4f17-a06b-c462cffae87a")]
+    cleansed = [Dict("login" => "cooper", "password" => f.cleansed_substitute,
+                     "apps" => (Dict("name" => "app1", "api_key" => f.cleansed_substitute), Dict("name" => "app2", "api_key" => f.cleansed_substitute)),
+                     "tokens" => f.cleansed_substitute),
+                Dict("SECRET_KEY" => f.cleansed_substitute)]
+    @test Juango.cleanse_setting(f, "SETTING_NAME", initial) == cleansed                     # test_cleanse_setting_recurses_in_list_tuples
+    @test Juango.cleanse_setting(f, "SETTING_NAME", Tuple(initial)) == Tuple(cleansed)
+    # test_request_meta_filtering
+    headers = Dict("API_URL" => "super secret", "A_SIGNATURE_VALUE" => "super secret", "MY_KEY" => "super secret", "PASSWORD" => "super secret",
+                   "SECRET_VALUE" => "super secret", "SOME_TOKEN" => "super secret", "THE_AUTH" => "super secret")
+    req = get(RequestFactory(), "/"; headers = merge(headers, Dict("Cookie" => "a=b")))
+    meta = Juango.get_safe_request_meta(f, req)
+    @test all(h -> meta["HTTP_" * h] == f.cleansed_substitute, keys(headers))
+    @test meta["HTTP_COOKIE"] == f.cleansed_substitute
+    @test Juango.is_active(f, req) == !Juango.settings.DEBUG
+
+    # CustomExceptionReporterFilterTests: DEFAULT_EXCEPTION_REPORTER_FILTER, a filter, its type or its name
+    @test get_default_exception_reporter_filter() isa SafeExceptionReporterFilter
+    override_settings(DEFAULT_EXCEPTION_REPORTER_FILTER = DVT_CUSTOM_FILTER) do
+        rf = get_default_exception_reporter_filter()
+        @test rf === DVT_CUSTOM_FILTER                                                         # test_setting_allows_custom_subclass
+        @test Juango.cleanse_setting(rf, "password", "super_secret") == "XXXXXXXXXXXXXXXXXXXX"  # test_cleansed_substitute_override
+        @test Juango.cleanse_setting(rf, "database_url", "super_secret") == "XXXXXXXXXXXXXXXXXXXX"   # test_hidden_settings_override
+        @test Juango.cleanse_setting(rf, "API_KEY", "shown") == "shown"
+    end
+    for v in (DvtUnsafeFilter, "Main.DvtUnsafeFilter", "django.views.debug.SafeExceptionReporterFilter")
+        override_settings(DEFAULT_EXCEPTION_REPORTER_FILTER = v) do
+            @test get_default_exception_reporter_filter() isa (v isa String && startswith(v, "django") ? SafeExceptionReporterFilter : DvtUnsafeFilter)
+        end
+    end
+end
+
+@testset "DEBUG_PROPAGATE_EXCEPTIONS (#514)" begin
+    override_settings(ROOT_URLCONF = [path("raises500/", dvt_raise)], MIDDLEWARE = Any[]) do
+        @test (get(Client(), "/raises500/")).status == 500
+        override_settings(DEBUG_PROPAGATE_EXCEPTIONS = true) do
+            @test_throws ErrorException get(Client(), "/raises500/")
+            @test get(Client(), "/nope/").status == 404                     # (only uncaught exceptions: a 404 is still a 404)
+        end
+    end
+end

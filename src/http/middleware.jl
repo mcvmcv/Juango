@@ -262,9 +262,9 @@ end
 """
     sensitive_post_parameters(view, names...)
 
-Mask these POST parameters (all of them when no names are given) in the DEBUG error page and the
-error emails, as Django's decorator: `sensitive_post_parameters(signup, "password", "card")`.
-Parameters whose names look secret (password, token, key...) are masked anyway.
+Mask these POST parameters (all of them when no names are given) in the error reports, as Django's
+decorator: `sensitive_post_parameters(signup, "password", "card")`. As Django's, the default exception
+reporter filter masks them only when it's active (DEBUG off: the 500 emails, `technical_500_response`).
 """
 function sensitive_post_parameters(view, names::AbstractString...)
     hide = isempty(names) ? :all : Set(String.(collect(names)))
@@ -272,6 +272,15 @@ function sensitive_post_parameters(view, names::AbstractString...)
     propagate_flags!(w, view)
 end
 sensitive_post_parameters(names::AbstractString...) = view -> sensitive_post_parameters(view, names...)
+
+"""
+    sensitive_variables(f, names...)
+
+Django's decorator, for code ported from Django: it returns `f` as it is. Julia's backtraces don't keep local
+variables, so Juango's error reports never show them, sensitive or not.
+"""
+sensitive_variables(f::Base.Callable, names::AbstractString...) = f
+sensitive_variables(names::AbstractString...) = identity
 
 const LOGIN_NOT_REQUIRED = IdDict{Any,Bool}()
 """
