@@ -43,7 +43,11 @@ struct APIRoute
     tags::Vector{String}
     permissions::Union{Nothing,Vector{Any}}     # nothing: the API's (a typed route's)
     throttles::Union{Nothing,Vector{Any}}
+    name::Union{Nothing,String}                 # the URL's name (`reverse_url`), as DRF's routers name theirs
+    regexes::Dict{Symbol,String}                # path parameters' own regexes (a viewset's lookup_value_regex)
 end
+APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles) =
+    APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles, nothing, Dict{Symbol,String}())
 
 """
     API(; title = "API", version = "1", description = "", auth = nothing, csrf = false, docs = true,
@@ -63,7 +67,8 @@ CSRF-exempt unless `csrf = true` (needed when `session_auth` lets a browser's co
 bodies are read. `permissions` and `throttles` apply to its typed routes (a route's own replace them) and to its
 viewsets that have none of their own; `exception_handler(exc, context)` answers the exceptions its routes throw.
 Left out (`nothing`), each is the `REST_FRAMEWORK` setting's (see `api_setting`). Every URL answers OPTIONS with DRF's
-metadata.
+metadata. `trailing_slash = true` gives its viewsets DRF's default URLs (`samples/`, `samples/1/`); without it they have no
+trailing slash (`samples`, `samples/1`).
 """
 mutable struct API
     title::String
@@ -79,25 +84,29 @@ mutable struct API
     permissions::Union{Nothing,Vector{Any}}         # nothing: DEFAULT_PERMISSION_CLASSES
     throttles::Union{Nothing,Vector{Any}}           # nothing: DEFAULT_THROTTLE_CLASSES
     exception_handler::Any                          # nothing: EXCEPTION_HANDLER
+    trailing_slash::Bool                            # viewsets' URLs end with "/" (DRF's routers' trailing_slash)
 end
 API(; title = "API", version = "1", description = "", auth = nothing, csrf::Bool = false, docs::Bool = true, versioning = nothing,
-    renderers = nothing, parsers = nothing, permissions = nothing, throttles = nothing, exception_handler = nothing) =
+    renderers = nothing, parsers = nothing, permissions = nothing, throttles = nothing, exception_handler = nothing,
+    trailing_slash::Bool = false) =
     API(string(title), string(version), string(description), APIRoute[], auth, csrf, docs, versioning,
         renderers === nothing ? nothing : collect(Any, renderers), parsers === nothing ? nothing : Any[as_instance(p) for p in parsers],
-        policy_list(permissions), policy_list(throttles), exception_handler)
+        policy_list(permissions), policy_list(throttles), exception_handler, trailing_slash)
 Base.show(io::IO, a::API) = print(io, "<API ", a.title, " (", length(a.routes), " routes)>")
 
 """
     route!(handler, api, method, path; status = 200, response = nothing, auth = <the API's>, summary = "", tags = [],
-           permissions = <the API's>, throttles = <the API's>)
+           permissions = <the API's>, throttles = <the API's>, name = nothing)
 
 Add a route: see `API`. `response` (a struct type, `Vector{T}`, a `ModelSchema`) documents
 the reply, and models or querysets returned are encoded through it when it's a `ModelSchema`. `permissions` and
 `throttles` are checked after authentication (as a viewset's, with `view.route` the route: DRF's `@api_view` with
 `@permission_classes`); left out, the API's, else the `DEFAULT_PERMISSION_CLASSES` and `DEFAULT_THROTTLE_CLASSES` settings.
+`name` names its URL (`reverse_url(name; id = 1)`, or `api_reverse`, with the namespace `api_urls` mounts it in).
 """
 function route!(handler, api::API, method::AbstractString, path::AbstractString; status::Integer = 200, response = nothing,
-                auth = :inherit, summary::AbstractString = "", tags = String[], permissions = nothing, throttles = nothing)
+                auth = :inherit, summary::AbstractString = "", tags = String[], permissions = nothing, throttles = nothing,
+                name = nothing)
     startswith(path, "/") || (path = "/" * path)
     pnames = Set(Symbol(m[1]) for m in eachmatch(r"\{(\w+)\}", path))
     params = handler_params(handler, pnames)
@@ -106,7 +115,8 @@ function route!(handler, api::API, method::AbstractString, path::AbstractString;
     end
     count(p -> p.where === :body, params) <= 1 || throw(ArgumentError("route $method $path: at most one body argument"))
     push!(api.routes, APIRoute(uppercase(method), path, handler, params, status, response, auth,
-                               string(summary), String[string(t) for t in tags], policy_list(permissions), policy_list(throttles)))
+                               string(summary), String[string(t) for t in tags], policy_list(permissions), policy_list(throttles),
+                               name === nothing ? nothing : string(name), Dict{Symbol,String}()))
     handler
 end
 Base.get(handler::Function, api::API, path::AbstractString; kw...) = route!(handler, api, "GET", path; kw...)
@@ -128,7 +138,8 @@ function add_router!(api::API, prefix::AbstractString, r::API; tags = String[])
                                    rt.auth === :inherit ? (r.auth === nothing ? :inherit : r.auth) : rt.auth, rt.summary,
                                    isempty(rt.tags) ? String[string(t) for t in tags] : rt.tags,
                                    rt.auth isa ViewSetAuth ? rt.permissions : something(rt.permissions, r.permissions, Some(nothing)),
-                                   rt.auth isa ViewSetAuth ? rt.throttles : something(rt.throttles, r.throttles, Some(nothing))))
+                                   rt.auth isa ViewSetAuth ? rt.throttles : something(rt.throttles, r.throttles, Some(nothing)),
+                                   rt.name, rt.regexes))
     end
     api
 end
@@ -412,12 +423,15 @@ function run_route(api::API, rt::APIRoute, req::Request, pathvals)
 end
 
 """
-    api_urls(api) -> Include
+    api_urls(api; namespace = nothing, app_name = nothing) -> Include
 
 The API's URL patterns, for `path("api/", api_urls(api))`: its routes (405 for a method a path
-doesn't have), `openapi.json` (the OpenAPI 3.1 document) and `docs` (Swagger UI).
+doesn't have), the API root (`"api-root"`, when viewsets are mounted), `openapi.json` (the OpenAPI 3.1 document) and
+`docs` (Swagger UI). Routes are named as DRF's routers name them (a viewset's `"<basename>-list"`, `"<basename>-detail"`,
+`"<basename>-<url_name>"` for its actions; a typed route's `name`), in `namespace` when given (DRF's
+`include(router.urls, namespace = ...)`).
 """
-function api_urls(api::API)
+function api_urls(api::API; namespace = nothing, app_name = nothing)
     bypath = Dict{String,Vector{APIRoute}}()
     order = String[]
     for rt in api.routes
@@ -427,26 +441,45 @@ function api_urls(api::API)
     pats = Any[]
     for p in order
         routes = bypath[p]
-        juango_route = replace(lstrip(p, '/'), r"\{(\w+)\}" => s"<str:\1>")
+        i = findfirst(rt -> rt.name !== nothing, routes)
         view = (req; kw...) -> api_dispatch(api, routes, req, Dict{Symbol,Any}(k => v for (k, v) in kw), p)
         api.csrf || csrf_exempt(view)
-        push!(pats, path(juango_route, view))
+        pat = api_pattern(p, view, i === nothing ? nothing : routes[i].name, merge(Dict{Symbol,String}(), (rt.regexes for rt in routes)...))
+        push!(pats, pat)
     end
     # (viewsets mounted: the API root lists them, as DRF's DefaultRouter)
-    roots = get(API_ROOTS, api, String[])
+    roots = get(API_ROOTS, api, Pair{String,String}[])
     if !isempty(roots) && !any(p -> p == "/", order)
         # (DRF's APIRootView: no authentication here, and DjangoModelPermissions don't apply to it)
-        root = [APIRoute("GET", "", req -> JsonResponse(Dict{String,Any}(r => build_absolute_uri(req, req.path * r) for r in roots)),
-                         APIParam[], 200, nothing, false, "Api Root", String[], nothing, nothing)]
+        root = [APIRoute("GET", "", req -> begin
+                             base = req.path
+                             endswith(base, "/") || (base *= "/")
+                             JsonResponse(Dict{String,Any}(k => build_absolute_uri(req, base * v) for (k, v) in roots))
+                         end, APIParam[], 200, nothing, false, "Api Root", String[], nothing, nothing, "api-root", Dict{Symbol,String}())]
         rootview = (req; kw...) -> api_dispatch(api, root, req, Dict{Symbol,Any}(k => v for (k, v) in kw), "")
         api.csrf || csrf_exempt(rootview)
-        push!(pats, path("", rootview))
+        push!(pats, path("", rootview; name = "api-root"))
     end
     if api.docs
         push!(pats, path("openapi.json", req -> JsonResponse(openapi_schema(api; base = req.path[1:end-length("openapi.json")]))))
         push!(pats, path("docs", req -> HttpResponse(swagger_page(api, req.path[1:end-length("docs")] * "openapi.json"))))
     end
-    include_urls(pats)
+    include_urls(pats; namespace, app_name)
+end
+
+"A route's URL pattern: `path` with `<str:...>` parameters, or a `re_path` when parameters have regexes of their own."
+function api_pattern(p::AbstractString, view, name, regexes::Dict{Symbol,String})
+    isempty(regexes) && return path(replace(lstrip(p, '/'), r"\{(\w+)\}" => s"<str:\1>"), view; name)
+    io = IOBuffer()
+    print(io, "^")
+    last = 1
+    s = String(lstrip(p, '/'))
+    for m in eachmatch(r"\{(\w+)\}", s)
+        print(io, Juango.regex_escape(s[last:prevind(s, m.offset)]), "(?P<", m[1], ">", get(regexes, Symbol(m[1]), "[^/]+"), ")")
+        last = m.offset + ncodeunits(m.match)
+    end
+    print(io, Juango.regex_escape(s[last:end]), "\$")
+    Juango.re_path(take_string!(io), view; name)
 end
 
 # --- the OpenAPI document ---

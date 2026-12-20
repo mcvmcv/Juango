@@ -916,7 +916,13 @@ has_permission(::IsAdminUser, req, view) = (u = api_user(req); u isa AbstractUse
 has_permission(::IsAuthenticatedOrReadOnly, req, view) = req.method in DRF_SAFE_METHODS || api_authenticated(req)
 "The model a view's model permissions are about: a viewset's; `nothing` for the API root (DRF's _ignore_model_permissions)."
 function view_model(view)
-    view isa ViewContext && return view.viewset.model
+    if view isa ViewContext
+        vs = view.viewset
+        vs.model === nothing || return vs.model
+        q = vs.queryset isa Function && view.request !== nothing ? vs.queryset(view.request) : vs.queryset
+        q isa QuerySet && return model_of(q)
+        throw(ArgumentError("Cannot apply DjangoModelPermissions on a view that does not set `.queryset` or have a `.get_queryset()` method."))
+    end
     view isa RouteContext && view.route.path == "" && return nothing
     throw(ArgumentError("Cannot apply model permissions on a view that has no model: use them on a viewset"))
 end
@@ -1573,6 +1579,7 @@ struct ExtraAction
     detail::Bool
     methods::Vector{String}
     url_path::String
+    url_name::String
     handler::Any
     permissions::Union{Nothing,Vector{Any}}
     throttles::Union{Nothing,Vector{Any}}
@@ -1580,19 +1587,29 @@ end
 
 """
     ModelViewSet(Model; serializer, queryset = objects(Model), permissions = nothing,
-                 lookup = :pk, actions = [:list, :create, :retrieve, :update, :partial_update, :destroy],
-                 pagination = nothing, filter_queryset = nothing, get_serializer = nothing,
+                 lookup = :pk, lookup_url_kwarg = nothing, lookup_value_regex = nothing, basename = nothing,
+                 actions = [:list, :create, :retrieve, :update, :partial_update, :destroy],
+                 pagination = nothing, filter_queryset = nothing, get_serializer = nothing, get_object = nothing,
                  perform_create = nothing, perform_update = nothing, perform_destroy = nothing,
                  search_fields = [], ordering_fields = nothing, ordering = nothing, filterset_fields = nothing,
                  filterset = nothing, filter_backends = nothing, throttles = nothing, throttle_scope = nothing,
-                 authentication = nothing)
+                 authentication = nothing, list = nothing, create = nothing, retrieve = nothing, update = nothing,
+                 partial_update = nothing, destroy = nothing)
     ReadOnlyModelViewSet(Model; ...)      (list and retrieve)
 
 A model's REST endpoints from one declaration (DRF's ModelViewSet), mounted with `add_viewset!(api,
 prefix, viewset)`. `queryset` may be a function of the request (`req -> filter(Sample; owner = req.user)`);
 `filter_queryset = (qs, req) -> qs` narrows lists and lookups; `get_serializer = (req, action) -> serializer`
-picks one per action. `perform_create = (ser, req) -> save!(ser; owner = req.user)` (and `perform_update`,
-`perform_destroy = (obj, req) -> ...`) replace the plain saves. Add more routes with `action!`.
+picks one per action (DRF's get_serializer_class). `perform_create = (ser, req) -> save!(ser; owner = req.user)` (and
+`perform_update`, `perform_destroy = (obj, req) -> ...`) replace the plain saves. Add more routes with `action!`.
+
+An object is found by `lookup` (DRF's lookup_field) from the URL's `{lookup_url_kwarg}` (`lookup` by default), whose
+values match `lookup_value_regex` (any text without a slash by default); `get_object = view -> obj` finds it your own way
+(DRF's get_object). An action of your own replaces the built-in one (DRF's overridden methods): `list = req -> ...`,
+`create = req -> ...`, `retrieve = (req, pk) -> ...` (and `update`, `partial_update`, `destroy`), returning a response
+or anything `JsonResponse` takes; in them, `get_object(req)`, `get_queryset(req)`, `filter_queryset(req, qs)`,
+`get_serializer(req, obj; data = request_data(req))`, `paginate_queryset(req, qs)` and `get_paginated_response(req, data)`
+are DRF's GenericAPIView methods, and `current_view(req)` is DRF's `self` (`.action`, `.kwargs`, `.viewset`).
 
 Filtering, as DRF's filter backends (lists, and the lookups of the object routes):
 - `search_fields = [:name, "plate__name", "^code"]`: `?search=a b` (SearchFilter).
@@ -1605,17 +1622,21 @@ Filtering, as DRF's filter backends (lists, and the lookups of the object routes
 `throttles = [AnonRateThrottle("100/day"), UserRateThrottle("1000/day")]` limits the request rate (`throttle_scope`
 names the viewset's `ScopedRateThrottle` scope); `pagination` may also be a `CursorPagination`.
 `authentication = [TokenAuthentication(), SessionAuthentication()]` replaces the API's `auth` for this viewset (DRF's
-authentication_classes; see `BaseAuthentication`).
+authentication_classes; see `BaseAuthentication`). `basename` names its URLs (`"<basename>-list"`, `"<basename>-detail"`;
+the model's name in lower case by default, as DRF's routers).
 
 API-wide defaults: what `permissions`, `throttles`, `pagination` and `filter_backends` leave out (`nothing`) is the
 API's (`API(...; permissions, throttles)`), else the `REST_FRAMEWORK` setting's (`DEFAULT_PERMISSION_CLASSES`, AllowAny
 by default; `DEFAULT_THROTTLE_CLASSES`; `DEFAULT_PAGINATION_CLASS` with `PAGE_SIZE`; `DEFAULT_FILTER_BACKENDS`: see
 `api_setting`). `pagination = false` turns a default pagination off. Permissions and throttles may be given as types
 (`IsAuthenticated`), as DRF's classes.
+
+See also `GenericViewSet` (the actions you pick), `ViewSet` (no model: your own handlers) and the generic views
+(`ListCreateAPIView` and the others).
 """
 mutable struct ViewSet
-    model::Any
-    serializer::ModelSerializer
+    model::Any                                        # nothing: a viewset of its own handlers (DRF's ViewSet)
+    serializer::Any                                   # a ModelSerializer or Serializer, or nothing
     queryset::Any
     permissions::Union{Nothing,Vector{Any}}           # nothing: the API's, else DEFAULT_PERMISSION_CLASSES
     lookup::Symbol
@@ -1636,51 +1657,124 @@ mutable struct ViewSet
     throttles::Union{Nothing,Vector{Any}}             # nothing: the API's, else DEFAULT_THROTTLE_CLASSES
     authentication::Any                 # nothing: the API's
     throttle_scope::Union{Nothing,String}
+    handlers::Dict{Symbol,Any}                        # own actions (list, create, retrieve, ...) and a generic view's methods
+    get_object::Any                                   # view -> obj (DRF's overridden get_object), or nothing
+    basename::Union{Nothing,String}
+    lookup_url_kwarg::Union{Nothing,Symbol}
+    lookup_value_regex::Union{Nothing,String}
+    label::String                                     # "ModelViewSet", "ListAPIView", ... (for messages)
 end
 "A list of permissions or throttles (DRF's classes: a type is made with no arguments), or `nothing`."
 policy_list(x) = x === nothing ? nothing : Any[as_instance(p) for p in (x isa Union{AbstractVector,Tuple} ? x : [x])]
 as_instance(x) = x isa Type ? x() : x
-function ModelViewSet(T::Type; serializer = nothing, queryset = nothing, permissions = nothing, lookup = :pk,
-                      actions = [:list, :create, :retrieve, :update, :partial_update, :destroy], pagination = nothing,
-                      filter_queryset = nothing, get_serializer = nothing, perform_create = nothing, perform_update = nothing,
-                      perform_destroy = nothing, search_fields = String[], ordering_fields = nothing, ordering = nothing,
-                      filterset_fields = nothing, filterset = nothing, filter_backends = nothing, throttles = nothing,
-                      throttle_scope = nothing, authentication = nothing)
-    for a in actions
-        a in (:list, :create, :retrieve, :update, :partial_update, :destroy) || throw(ArgumentError("ModelViewSet: unknown action :$a"))
+
+const VIEWSET_ACTIONS = (:list, :create, :retrieve, :update, :partial_update, :destroy)
+const DETAIL_ACTIONS = (:retrieve, :update, :partial_update, :destroy)
+
+"A viewset of any kind (see `ModelViewSet`): `T` the model, or `nothing` (taken from a `queryset` when it's one)."
+function make_viewset(@nospecialize(T), label::AbstractString; serializer = nothing, queryset = nothing, permissions = nothing,
+                      lookup = :pk, actions = Symbol[], pagination = nothing, filter_queryset = nothing, get_serializer = nothing,
+                      perform_create = nothing, perform_update = nothing, perform_destroy = nothing, search_fields = String[],
+                      ordering_fields = nothing, ordering = nothing, filterset_fields = nothing, filterset = nothing,
+                      filter_backends = nothing, throttles = nothing, throttle_scope = nothing, authentication = nothing,
+                      get_object = nothing, basename = nothing, lookup_url_kwarg = nothing, lookup_value_regex = nothing,
+                      list = nothing, create = nothing, retrieve = nothing, update = nothing, partial_update = nothing,
+                      destroy = nothing)
+    handlers = Dict{Symbol,Any}()
+    for (k, h) in ((:list, list), (:create, create), (:retrieve, retrieve), (:update, update), (:partial_update, partial_update),
+                   (:destroy, destroy))
+        h === nothing || (handlers[k] = h)
     end
-    # (as DRF's serializer_class: a ModelSerializer naming its fields, so nothing is exposed by default)
-    serializer === nothing && throw(ArgumentError(
-        "ModelViewSet($(nameof(T))) needs a serializer: serializer = ModelSerializer($(nameof(T)); fields = [...])"))
-    ViewSet(T, serializer, queryset, policy_list(permissions), Symbol(lookup), Symbol.(collect(actions)), as_instance(pagination), filter_queryset,
+    acts = Symbol[Symbol(a) for a in actions]
+    for a in acts
+        a in VIEWSET_ACTIONS || throw(ArgumentError("$label: unknown action :$a"))
+    end
+    for a in VIEWSET_ACTIONS
+        haskey(handlers, a) && !(a in acts) && push!(acts, a)
+    end
+    T === nothing && queryset isa QuerySet && (T = model_of(queryset))
+    if T === nothing && queryset === nothing
+        for a in acts
+            haskey(handlers, a) && continue
+            need = a === :list ? "a model or a queryset" : a === :create ? (serializer === nothing ? "a serializer" : nothing) :
+                   (get_object === nothing ? "a model, a queryset or get_object" : nothing)
+            need === nothing || throw(ArgumentError("$label: the action :$a needs $need, or a handler of its own ($a = ...)"))
+        end
+    end
+    ViewSet(T, serializer, queryset, policy_list(permissions), Symbol(lookup), acts, as_instance(pagination), filter_queryset,
             get_serializer, perform_create, perform_update, perform_destroy, ExtraAction[], String[string(x) for x in search_fields],
             ordering_fields === nothing || ordering_fields === :__all__ ? ordering_fields : Symbol[Symbol(x) for x in ordering_fields],
             ordering === nothing ? nothing : String[string(x) for x in (ordering isa AbstractVector ? ordering : [ordering])],
             filterset_fields, filterset, filter_backends === nothing ? nothing : collect(Any, filter_backends), policy_list(throttles),
-            authentication === nothing ? nothing : auth_schemes(authentication), throttle_scope === nothing ? nothing : string(throttle_scope))
+            authentication === nothing ? nothing : auth_schemes(authentication), throttle_scope === nothing ? nothing : string(throttle_scope),
+            handlers, get_object, basename === nothing ? nothing : string(basename), lookup_url_kwarg === nothing ? nothing : Symbol(lookup_url_kwarg),
+            lookup_value_regex === nothing ? nothing : string(lookup_value_regex), String(label))
+end
+function ModelViewSet(T::Type; serializer = nothing, actions = [:list, :create, :retrieve, :update, :partial_update, :destroy], kw...)
+    # (as DRF's serializer_class: a ModelSerializer naming its fields, so nothing is exposed by default)
+    serializer === nothing && throw(ArgumentError(
+        "ModelViewSet($(nameof(T))) needs a serializer: serializer = ModelSerializer($(nameof(T)); fields = [...])"))
+    make_viewset(T, "ModelViewSet"; serializer, actions, kw...)
 end
 ReadOnlyModelViewSet(T::Type; kw...) = ModelViewSet(T; kw..., actions = [:list, :retrieve])
-Base.show(io::IO, v::ViewSet) = print(io, "ViewSet(", nameof(v.model), ")")
+"""
+    GenericViewSet(Model; actions = [], serializer = nothing, ..., list = nothing, retrieve = nothing, ...)
+    GenericViewSet(; queryset, ...)
+
+DRF's GenericViewSet with the mixins you choose: `actions = [:list, :retrieve]` are the built-in ones (DRF's
+ListModelMixin, RetrieveModelMixin, ...), and an action given as a handler (`list = req -> ...`, `retrieve = (req, pk)
+-> ...`) is your own. Takes `ModelViewSet`'s options; the serializer is needed only by the built-in actions.
+"""
+GenericViewSet(T::Type; actions = Symbol[], kw...) = make_viewset(T, "GenericViewSet"; actions, kw...)
+GenericViewSet(; actions = Symbol[], kw...) = make_viewset(nothing, "GenericViewSet"; actions, kw...)
+"""
+    ViewSet(; list = nothing, create = nothing, retrieve = nothing, update = nothing, partial_update = nothing,
+            destroy = nothing, basename = nothing, lookup = :pk, lookup_value_regex = nothing, permissions = nothing,
+            authentication = nothing, throttles = nothing, throttle_scope = nothing, serializer = nothing)
+
+DRF's ViewSet: a viewset of your own handlers, without a model: `list = req -> ...` and `create = req -> ...` at
+`prefix`, `retrieve = (req, pk) -> ...` (and `update`, `partial_update`, `destroy`) at `prefix/{pk}`, each returning a
+response or anything `JsonResponse` takes. `action!` adds more (a detail action's handler gets the URL's `pk`). Mount it
+with `add_viewset!(api, prefix, viewset; basename = "...")` (DRF's router needs a basename without a queryset). The
+request's data is `request_data(req)`; authentication, permissions and throttles are a viewset's.
+"""
+ViewSet(; kw...) = make_viewset(nothing, "ViewSet"; kw...)
+function Base.show(io::IO, v::ViewSet)
+    print(io, v.label == "ModelViewSet" || v.label == "ViewSet" ? "ViewSet" : v.label, "(", v.model === nothing ? something(v.basename, "") : nameof(v.model), ")")
+end
 
 """
-    action!(handler, viewset, name; detail = false, methods = ["GET"], url_path = name, permissions = nothing, throttles = nothing)
+    action!(handler, viewset, name; detail = false, methods = ["GET"], url_path = name, url_name = <name with dashes>,
+            permissions = nothing, throttles = nothing)
 
 An extra route of a viewset (DRF's @action): `handler(req)` at `prefix/url_path`, or with `detail = true`
 `handler(req, obj)` at `prefix/{pk}/url_path` (the object found as retrieve finds it, its object
-permissions checked). It returns a response, or anything `JsonResponse` takes.
+permissions checked; a `ViewSet` without a model gets the URL's `pk`). It returns a response, or anything `JsonResponse`
+takes. Its URL is named `"<basename>-<url_name>"`, `url_name` being the name with `_` as `-` (DRF's).
 """
-function action!(handler, vs::ViewSet, name::AbstractString; detail::Bool = false, methods = ["GET"], url_path = name, permissions = nothing,
-                 throttles = nothing)
-    push!(vs.extra, ExtraAction(string(name), detail, uppercase.(string.(collect(methods))), strip(string(url_path), '/'), handler,
+function action!(handler, vs::ViewSet, name::AbstractString; detail::Bool = false, methods = ["GET"], url_path = name, url_name = nothing,
+                 permissions = nothing, throttles = nothing)
+    push!(vs.extra, ExtraAction(string(name), detail, uppercase.(string.(collect(methods))), strip(string(url_path), '/'),
+                                url_name === nothing ? replace(string(name), '_' => '-') : string(url_name), handler,
                                 policy_list(permissions), policy_list(throttles)))
     handler
 end
 
-"What a permission check sees as the view: the viewset and the action's name."
+"""
+What a viewset's (or generic view's) code sees as the view, DRF's `self`: `view.viewset`, `view.action` (the action's
+name: `:list`, `:retrieve`, an extra action's, or a generic view's method, `:get`), `view.request`, `view.kwargs` (the
+URL's), and the permissions and authentication schemes in force. `current_view(req)` gives it.
+"""
 struct ViewContext
     viewset::ViewSet
     action::Symbol
+    request::Any
+    kwargs::Dict{Symbol,Any}
+    api::Any
+    permissions::Vector{Any}
+    schemes::Vector{Any}
 end
+ViewContext(vs::ViewSet, action::Symbol) = ViewContext(vs, action, nothing, Dict{Symbol,Any}(), nothing, Any[], Any[])
 
 drf_json(x, status = 200) = JsonResponse(x; status = status)
 drf_detail(msg, status) = drf_json(Dict("detail" => msg), status)
@@ -1715,8 +1809,17 @@ viewset_throttles(vs, api = nothing) = vs.throttles !== nothing ? vs.throttles :
 "The viewset's pagination (`false`: none), else DEFAULT_PAGINATION_CLASS."
 viewset_pagination(vs) = vs.pagination === false ? nothing : vs.pagination === nothing ? api_setting(:DEFAULT_PAGINATION_CLASS) : vs.pagination
 
-function base_queryset(vs::ViewSet, req)
-    qs = vs.queryset === nothing ? objects(vs.model) : vs.queryset isa Function ? vs.queryset(req) : vs.queryset
+viewset_label(vs::ViewSet) = vs.model === nothing ? vs.label : vs.label * "(" * string(nameof(vs.model)) * ")"
+"(DRF's get_queryset) The viewset's `queryset` (a function of the request called), else all of its model's rows."
+function viewset_queryset(vs::ViewSet, req)
+    vs.queryset isa Function && return vs.queryset(req)
+    vs.queryset === nothing || return vs.queryset
+    vs.model === nothing && throw(Juango.ImproperlyConfigured(
+        "'$(viewset_label(vs))' should either include a `queryset` attribute, or override the `get_queryset()` method."))
+    objects(vs.model)
+end
+"(DRF's filter_queryset) `filter_queryset`, then the filter backends."
+function apply_filters(vs::ViewSet, qs, req)
     vs.filter_queryset === nothing || (qs = vs.filter_queryset(qs, req))
     qs = ordering_queryset(vs, search_queryset(vs, filterset_queryset(vs, qs, req), req), req)
     for b in (vs.filter_backends === nothing ? api_setting(:DEFAULT_FILTER_BACKENDS) : vs.filter_backends)
@@ -1724,11 +1827,12 @@ function base_queryset(vs::ViewSet, req)
     end
     qs
 end
+base_queryset(vs::ViewSet, req) = apply_filters(vs, viewset_queryset(vs, req), req)
 serializer_for(vs::ViewSet, req, action) = vs.get_serializer === nothing ? vs.serializer : vs.get_serializer(req, action)
 function find_object(vs::ViewSet, req, raw)
     qs = base_queryset(vs, req)
+    T = model_of(qs)
     v = if vs.lookup in (:pk, :id)
-        T = vs.model
         pk_kind(T) === :uuid ? tryparse(UUID, raw) : natural_pk(T) ? raw : tryparse(Int, raw)
     else
         raw
@@ -1736,6 +1840,143 @@ function find_object(vs::ViewSet, req, raw)
     v === nothing && return nothing
     first(filter(qs, Q(vs.lookup => v)))
 end
+
+# --- DRF's GenericAPIView methods, for actions and handlers of your own ----------------------------------------
+
+"""
+    current_view(req) -> ViewContext or nothing
+
+The view handling the request (DRF's `self` in a view's method): a viewset's or generic view's `ViewContext`, a typed
+route's `RouteContext`, or `nothing`.
+"""
+current_view(req) = get(req.meta, :drf_view, nothing)
+view_ctx(v::ViewContext) = v
+function view_ctx(req::Request)
+    v = current_view(req)
+    v isa ViewContext || throw(ArgumentError("the request isn't being handled by a viewset or a generic view"))
+    v
+end
+
+"""
+    get_queryset(req) / get_queryset(view)
+
+DRF's GenericAPIView.get_queryset: the view's `queryset` (a function of the request called), else all of its model's
+rows, before filtering.
+"""
+Juango.get_queryset(view::ViewContext) = viewset_queryset(view.viewset, view.request)
+Juango.get_queryset(req::Request) = Juango.get_queryset(view_ctx(req))
+"""
+    filter_queryset(req, qs) / filter_queryset(view, qs)
+
+DRF's GenericAPIView.filter_queryset: the view's `filter_queryset` and filter backends (search, ordering, filterset, your own).
+"""
+filter_queryset(view::ViewContext, qs) = apply_filters(view.viewset, qs, view.request)
+filter_queryset(req::Request, qs) = filter_queryset(view_ctx(req), qs)
+
+lookup_kwarg(vs::ViewSet) = something(vs.lookup_url_kwarg, vs.lookup)
+"The URL's lookup value (`{pk}`, or the view's `lookup_url_kwarg`) as text, or `nothing`."
+lookup_value(view::ViewContext) = (v = get(view.kwargs, lookup_kwarg(view.viewset), nothing); v === nothing ? nothing : string(v))
+"""
+    get_object(req) / get_object(view)
+
+DRF's GenericAPIView.get_object: the object the URL names (its `lookup` field matching the URL's `lookup_url_kwarg`, in
+the filtered queryset), or the view's own `get_object = view -> obj`; 404 when there's none. Its object permissions are
+checked.
+"""
+function get_object(view::ViewContext)
+    vs = view.viewset
+    obj = if vs.get_object !== nothing
+        vs.get_object(view)
+    else
+        k = lookup_kwarg(vs)
+        haskey(view.kwargs, k) || throw(Juango.ImproperlyConfigured(
+            "Expected view $(viewset_label(vs)) to be called with a URL keyword argument named \"$k\". Fix your URL conf, or set the " *
+            "`lookup_url_kwarg` attribute on the view correctly."))
+        o = find_object(vs, view.request, string(view.kwargs[k]))
+        o === nothing && throw(NotFound("No $(object_name(vs, view.request)) matches the given query."))
+        o
+    end
+    check_object_permissions(vs, view.permissions, view.request, view, obj, view.schemes)
+    obj
+end
+get_object(req::Request) = get_object(view_ctx(req))
+"The model's name, as Django's get_object_or_404 says it (its object_name)."
+function object_name(vs::ViewSet, req)
+    T = vs.model !== nothing ? vs.model : vs.queryset isa QuerySet ? model_of(vs.queryset) : nothing
+    T === nothing ? "object" : string(nameof(T))
+end
+
+"(DRF's get_serializer_class) The view's serializer for its action."
+function serializer_class(view::ViewContext)
+    vs = view.viewset
+    s = vs.get_serializer === nothing ? vs.serializer : vs.get_serializer(view.request, view.action)
+    s === nothing && throw(Juango.ImproperlyConfigured(
+        "'$(viewset_label(vs))' should either include a `serializer`, or a `get_serializer = (req, action) -> serializer`."))
+    s
+end
+"(DRF's get_serializer_context) The request, the view and the URL's format."
+serializer_context(view::ViewContext) = Dict{Symbol,Any}(:request => view.request, :view => view, :format => get(view.kwargs, :format, nothing))
+"""
+    get_serializer(req, instance = nothing; data, partial, many, context) / get_serializer(view, ...)
+
+DRF's GenericAPIView.get_serializer: the view's serializer for its action, bound with the request, the view and the
+format in its context (`context` adds to them).
+"""
+function get_serializer(view::ViewContext, instance = nothing; context = nothing, kw...)
+    s = serializer_class(view)
+    ctx = serializer_context(view)
+    context === nothing || for (k, v) in pairs(context)
+        ctx[Symbol(k)] = v
+    end
+    s(instance; context = ctx, kw...)
+end
+get_serializer(req::Request, instance = nothing; kw...) = get_serializer(view_ctx(req), instance; kw...)
+"""
+    paginate_queryset(req, qs) -> the page's rows, or nothing / paginate_queryset(view, qs)
+
+DRF's GenericAPIView.paginate_queryset: the page the request asks for, by the view's pagination (404 for a page that
+isn't there), or `nothing` when the view doesn't paginate. `get_paginated_response(req, data)` then answers with it.
+"""
+function paginate_queryset(view::ViewContext, qs)
+    pg = viewset_pagination(view.viewset)
+    pg === nothing && return nothing
+    page = paginate(pg, qs, view.request)
+    page === :unpaginated && return nothing
+    page === nothing && throw(NotFound(pg isa CursorPagination ? "Invalid cursor" : "Invalid page."))
+    view.request.meta[:drf_page] = page
+    page[2]
+end
+paginate_queryset(req::Request, qs) = paginate_queryset(view_ctx(req), qs)
+"""
+    get_paginated_response(req, data) / get_paginated_response(view, data)
+
+DRF's get_paginated_response: `{"count", "next", "previous", "results" => data}` for the page `paginate_queryset` took.
+"""
+function get_paginated_response(view::ViewContext, data)
+    page = get(view.request.meta, :drf_page, nothing)
+    page === nothing && throw(ArgumentError("get_paginated_response: call paginate_queryset first"))
+    n, _, next, prev = page
+    d = Dict{String,Any}("next" => next, "previous" => prev, "results" => data)
+    n === nothing || (d["count"] = n)
+    drf_json(d)
+end
+get_paginated_response(req::Request, data) = get_paginated_response(view_ctx(req), data)
+
+"""
+    request_data(req)
+
+The request's body as data (DRF's `request.data`): JSON, or a form's fields and files, by the API's parsers (415 for a
+Content-Type none of them reads, 400 for a body that doesn't parse). Read once and kept.
+"""
+function request_data(req)
+    get!(req.meta, :drf_data) do
+        v = current_view(req)
+        s = v isa ViewContext ? (try serializer_class(v) catch e; e isa Juango.ImproperlyConfigured || rethrow(); nothing end) : nothing
+        drf_body(req, s isa ModelSerializer ? s : nothing)
+    end
+end
+"`query_params(req)`: the query string's parameters (DRF's `request.query_params`, Django's `request.GET`)."
+query_params(req) = req.GET
 """
 The request's data (DRF's parsers: the API's `parsers`, else the `DEFAULT_PARSER_CLASSES` setting, by default JSON
 and forms, urlencoded or multipart with their files), else 415 (`UnsupportedMediaType`). A body without a
@@ -1797,118 +2038,143 @@ function form_body(req, ser)
     d
 end
 
-function list_view(vs, req)
-    ser = serializer_for(vs, req, :list)
-    qs = base_queryset(vs, req)
-    ctx = Dict{Symbol,Any}(:request => req)
-    pg = viewset_pagination(vs)
-    page = pg === nothing ? :unpaginated : paginate(pg, qs, req)
-    page === :unpaginated && return drf_json(Any[to_representation(ser, o, ctx) for o in fetch(qs)])
-    page === nothing && throw(NotFound(pg isa CursorPagination ? "Invalid cursor" : "Invalid page."))
-    n, items, next, prev = page
-    d = Dict{String,Any}("next" => next, "previous" => prev, "results" => Any[to_representation(ser, o, ctx) for o in items])
-    n === nothing || (d["count"] = n)
-    drf_json(d)
+# (DRF's mixins: the actions a model viewset or generic view does by itself)
+function list_view(view::ViewContext)
+    qs = filter_queryset(view, Juango.get_queryset(view))
+    page = paginate_queryset(view, qs)
+    page === nothing && return drf_json(get_serializer(view, qs; many = true).data)
+    get_paginated_response(view, get_serializer(view, page; many = true).data)
 end
-function create_view(vs, req)
-    s = serializer_for(vs, req, :create)
-    ser = s(; data = drf_body(req, s), request = req)
+function create_view(view::ViewContext)
+    req = view.request
+    ser = get_serializer(view; data = request_data(req))
     is_valid(ser) || return drf_json(ser.errors, 400)
+    vs = view.viewset
     vs.perform_create === nothing ? save!(ser) : vs.perform_create(ser, req)
     drf_json(ser.data, 201)
 end
-function update_view(vs, req, obj; partial)
-    s = serializer_for(vs, req, partial ? :partial_update : :update)
-    ser = s(obj; data = drf_body(req, s), partial = partial, request = req)
+function update_view(view::ViewContext; partial::Bool)
+    req = view.request
+    ser = get_serializer(view, get_object(view); data = request_data(req), partial = partial)
     is_valid(ser) || return drf_json(ser.errors, 400)
+    vs = view.viewset
     vs.perform_update === nothing ? save!(ser) : vs.perform_update(ser, req)
     drf_json(ser.data)
 end
-function destroy_view(vs, req, obj)
-    vs.perform_destroy === nothing ? delete!(obj) : vs.perform_destroy(obj, req)
+function destroy_view(view::ViewContext)
+    obj = get_object(view)
+    vs = view.viewset
+    vs.perform_destroy === nothing ? delete!(obj) : vs.perform_destroy(obj, view.request)
     HttpResponse(""; status = 204)
+end
+function default_action(view::ViewContext, action::Symbol)
+    action === :list && return list_view(view)
+    action === :create && return create_view(view)
+    action === :retrieve && return drf_json(get_serializer(view, get_object(view)).data)
+    action === :update && return update_view(view; partial = false)
+    action === :partial_update && return update_view(view; partial = true)
+    action === :destroy && return destroy_view(view)
+    throw(MethodNotAllowed(view.request.method))
 end
 action_result(x) = x isa HttpResponse ? x : drf_json(to_api_json(x))
 
 """
-    add_viewset!(api, prefix, viewset; tags = [prefix])
-
-Mount a viewset's routes on an API (DRF's router): `prefix` (list, create), `prefix/{pk}` (retrieve,
-update, partial update, destroy) and its extra actions. The API's `auth` (unless the viewset has its own
-`authentication`: see `BaseAuthentication`) and CSRF setting apply, the
-routes are in its OpenAPI document, and the API root (`api_urls(api)`'s empty path) lists the prefixes.
+Run one of a viewset's actions for a request (DRF's ViewSetMixin and APIView.initial): the view (`current_view(req)`),
+authentication, permissions and throttles, then the action's handler of its own, else the built-in one. `ea` is an
+extra action (`action!`).
 """
-function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [strip(string(prefix), '/')])
-    pre = "/" * strip(string(prefix), '/')
-    schema = ModelSchema(vs.model; fields = [n for n in vs.serializer.fields if !(n in vs.serializer.write_only) &&
-                                             (n in (:id, :pk) || findfield(modelmeta(vs.model), n) !== nothing)])
-    listschema = ModelSchema(schema.model, schema.fields, true)
+function viewset_call(api, vs::ViewSet, req, action::Symbol, ea::Union{Nothing,ExtraAction} = nothing)
+    kwargs = get(req.meta, :drf_kwargs, Dict{Symbol,Any}())
+    schemes = viewset_schemes(vs, api)
+    perms = ea === nothing || ea.permissions === nothing ? viewset_permissions(vs, api) : ea.permissions
+    view = ViewContext(vs, action, req, kwargs, api, collect(Any, perms), collect(Any, schemes))
+    req.meta[:drf_view] = view
+    viewset_authenticate(req, schemes)
+    check_permissions(vs, perms, req, view, schemes)
+    check_throttles(ea === nothing || ea.throttles === nothing ? viewset_throttles(vs, api) : ea.throttles, req, view)
+    if ea !== nothing
+        ea.detail || return action_result(ea.handler(req))
+        return action_result(ea.handler(req, vs.model === nothing && vs.queryset === nothing && vs.get_object === nothing ?
+                                             lookup_value(view) : get_object(view)))
+    end
+    h = get(vs.handlers, action, nothing)
+    h === nothing && return default_action(view, action)
+    action in DETAIL_ACTIONS && return action_result(h(req, lookup_value(view)))
+    action in VIEWSET_ACTIONS && return action_result(h(req))
+    # (a generic view's method handler: DRF's get(self, request, *args, **kwargs))
+    action_result(isempty(kwargs) ? h(req) : h(req; kwargs...))
+end
+
+"""
+    add_viewset!(api, prefix, viewset; tags = [prefix], basename = <the viewset's>)
+
+Mount a viewset's routes on an API (DRF's router): `prefix` (list, create; named `"<basename>-list"`), `prefix/{pk}`
+(retrieve, update, partial update, destroy; `"<basename>-detail"`) and its extra actions (`"<basename>-<url_name>"`),
+with a trailing slash when the API has `trailing_slash = true`. `basename` is the viewset's, else its model's name in
+lower case (DRF's `queryset.model._meta.object_name.lower()`); a `ViewSet` without a model needs one. The API's `auth`
+(unless the viewset has its own `authentication`: see `BaseAuthentication`) and CSRF setting apply, the routes are in its
+OpenAPI document, and the API root (`api_urls(api)`'s empty path) lists the prefixes.
+"""
+function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [strip(string(prefix), '/')], basename = nothing)
+    pfx = String(strip(string(prefix), '/'))
+    pre = "/" * pfx
+    bn = viewset_basename(vs, basename)
+    # (DRF's router: one viewset per basename, else their URLs' names would clash)
+    any(rt -> rt.name in ("$bn-list", "$bn-detail"), api.routes) && throw(Juango.ImproperlyConfigured(
+        "Router with basename \"$bn\" is already registered. Please provide a unique basename for viewset \"$vs\""))
+    sl = api.trailing_slash ? "/" : ""
+    lk = lookup_kwarg(vs)
+    dpath = pre * "/{" * string(lk) * "}"
+    regexes = vs.lookup_value_regex === nothing ? Dict{Symbol,String}() : Dict{Symbol,String}(lk => vs.lookup_value_regex)
+    schema = listschema = nothing
+    if vs.model !== nothing && vs.serializer isa ModelSerializer
+        schema = ModelSchema(vs.model; fields = [n for n in vs.serializer.fields if !(n in vs.serializer.write_only) &&
+                                                 (n in (:id, :pk) || findfield(modelmeta(vs.model), n) !== nothing)])
+        listschema = ModelSchema(schema.model, schema.fields, true)
+    end
     tg = String[string(t) for t in tags]
-    pkparam = [APIParam(:pk, String, :path, NO_ARG_DEFAULT)]
-    # (the request's exceptions are answered by api_dispatch's exception handling, with this view as the context)
-    function begin_view(req, act, perms_, thr)
-        ctx = ViewContext(vs, act)
-        req.meta[:drf_view] = ctx
-        schemes = viewset_schemes(vs, api)
-        viewset_authenticate(req, schemes)
-        check_permissions(vs, something(perms_, viewset_permissions(vs, api)), req, ctx, schemes)
-        check_throttles(something(thr, viewset_throttles(vs, api)), req, ctx)
-        ctx, schemes
-    end
-    function view_object(req, raw, ctx, perms_, schemes)
-        obj = find_object(vs, req, raw)
-        obj === nothing && throw(NotFound("No $(modelmeta(vs.model).verbose_name) matches the given query."))
-        check_object_permissions(vs, something(perms_, viewset_permissions(vs, api)), req, ctx, obj, schemes)
-        obj
-    end
-    function collection(action)
-        req -> begin
-            begin_view(req, action, nothing, nothing)
-            action === :list ? list_view(vs, req) : create_view(vs, req)
-        end
-    end
-    function detail(action)
-        (req, raw) -> begin
-            ctx, schemes = begin_view(req, action, nothing, nothing)
-            obj = view_object(req, raw, ctx, nothing, schemes)
-            action === :retrieve ? drf_json(to_representation(serializer_for(vs, req, :retrieve), obj, Dict{Symbol,Any}(:request => req))) :
-            action === :update ? update_view(vs, req, obj; partial = false) :
-            action === :partial_update ? update_view(vs, req, obj; partial = true) : destroy_view(vs, req, obj)
-        end
-    end
-    route(m, p, h, params, status, resp, summary) = push!(api.routes, APIRoute(m, p, h, params, status, resp, ViewSetAuth(vs, api), summary, tg,
-                                                                               nothing, nothing))
-    name = modelmeta(vs.model).verbose_name
-    :list in vs.actions && route("GET", pre, collection(:list), APIParam[], 200, listschema, "List $(name)s")
-    :create in vs.actions && route("POST", pre, collection(:create), APIParam[], 201, schema, "Create a $name")
+    pkparam = [APIParam(lk, String, :path, NO_ARG_DEFAULT)]
+    route(m, p, h, params, status, resp, summary, nm) =
+        push!(api.routes, APIRoute(m, p, h, params, status, resp, ViewSetAuth(vs, api), summary, tg, nothing, nothing, nm,
+                                   params === pkparam ? regexes : Dict{Symbol,String}()))
+    name = vs.model === nothing ? bn : modelmeta(vs.model).verbose_name
+    acts = vs.actions
+    listp, detailp = pre * sl, dpath * sl
+    :list in acts && route("GET", listp, req -> viewset_call(api, vs, req, :list), APIParam[], 200, listschema, "List $(name)s", "$bn-list")
+    :create in acts && route("POST", listp, req -> viewset_call(api, vs, req, :create), APIParam[], 201, schema, "Create a $name", "$bn-list")
     # (extra actions before the object routes, so `prefix/total` isn't taken for an object's key)
     for ea in vs.extra
         act = Symbol(ea.name)
         for m in ea.methods
             if ea.detail
-                h = (req, raw) -> begin
-                    ctx, schemes = begin_view(req, act, ea.permissions, ea.throttles)
-                    action_result(ea.handler(req, view_object(req, raw, ctx, ea.permissions, schemes)))
-                end
-                route(m, pre * "/{pk}/" * ea.url_path, h, pkparam, 200, nothing, ea.name)
+                route(m, dpath * "/" * ea.url_path * sl, (req, raw) -> viewset_call(api, vs, req, act, ea), pkparam, 200, nothing, ea.name,
+                      "$bn-$(ea.url_name)")
             else
-                h = req -> begin
-                    begin_view(req, act, ea.permissions, ea.throttles)
-                    action_result(ea.handler(req))
-                end
-                route(m, pre * "/" * ea.url_path, h, APIParam[], 200, nothing, ea.name)
+                route(m, pre * "/" * ea.url_path * sl, req -> viewset_call(api, vs, req, act, ea), APIParam[], 200, nothing, ea.name,
+                      "$bn-$(ea.url_name)")
             end
         end
     end
-    :retrieve in vs.actions && route("GET", pre * "/{pk}", detail(:retrieve), pkparam, 200, schema, "Get a $name")
-    :update in vs.actions && route("PUT", pre * "/{pk}", detail(:update), pkparam, 200, schema, "Replace a $name")
-    :partial_update in vs.actions && route("PATCH", pre * "/{pk}", detail(:partial_update), pkparam, 200, schema, "Change a $name")
-    :destroy in vs.actions && route("DELETE", pre * "/{pk}", detail(:destroy), pkparam, 204, nothing, "Delete a $name")
-    push!(api_roots!(api), strip(string(prefix), '/'))
+    for (a, m, st, verb) in ((:retrieve, "GET", 200, "Get"), (:update, "PUT", 200, "Replace"), (:partial_update, "PATCH", 200, "Change"),
+                             (:destroy, "DELETE", 204, "Delete"))
+        a in acts && route(m, detailp, (req, raw) -> viewset_call(api, vs, req, a), pkparam, st, a === :destroy ? nothing : schema,
+                           "$verb a $name", "$bn-detail")
+    end
+    (:list in acts || :create in acts) && push!(api_roots!(api), pfx => pfx * sl)
+    VIEWSET_BASENAMES[(api, vs)] = bn
     meta = get!(API_META, api, Dict{String,Any}())
-    meta[pre] = (vs, :list)
-    meta[pre * "/{pk}"] = (vs, :detail)
+    meta[listp] = (vs, :list)
+    meta[detailp] = (vs, :detail)
     api
+end
+"A viewset's basename (DRF's router: the model's name in lower case when it isn't given)."
+function viewset_basename(vs::ViewSet, basename)
+    basename === nothing || return string(basename)
+    vs.basename === nothing || return vs.basename
+    T = vs.model !== nothing ? vs.model : vs.queryset isa QuerySet ? model_of(vs.queryset) : nothing
+    T === nothing && throw(ArgumentError("`basename` argument not specified, and could not automatically determine the name from the " *
+                                         "viewset, as it does not have a `.queryset` attribute."))
+    lowercase(string(nameof(T)))
 end
 
 """
@@ -1927,9 +2193,87 @@ function route_schemes(api, rt)
     a isa ViewSetAuth ? viewset_schemes(a.viewset, a.api) : auth_schemes(a)
 end
 
-"The prefixes of the viewsets mounted on an API, for its root view."
-const API_ROOTS = IdDict{API,Vector{String}}()
-api_roots!(api::API) = get!(API_ROOTS, api, String[])
+"The viewsets mounted on an API, for its root view: prefix => the list's path."
+const API_ROOTS = IdDict{API,Vector{Pair{String,String}}}()
+api_roots!(api::API) = get!(API_ROOTS, api, Pair{String,String}[])
+
+# --- generic views (DRF's generics) --------------------------------------------------------------------------
+
+"""
+    ListAPIView(Model; serializer, queryset, ...)                 # GET: list
+    CreateAPIView(Model; ...)                                     # POST: create
+    ListCreateAPIView(Model; ...)                                 # GET, POST
+    RetrieveAPIView(Model; ...)                                   # GET: retrieve
+    UpdateAPIView(Model; ...)                                     # PUT, PATCH
+    DestroyAPIView(Model; ...)                                    # DELETE
+    RetrieveUpdateAPIView(Model; ...), RetrieveDestroyAPIView(Model; ...), RetrieveUpdateDestroyAPIView(Model; ...)
+    GenericAPIView(Model; get = req -> ..., post = req -> ..., ...)   # methods of your own
+    GenericAPIView(; get = req -> ..., ...)                          # no model (DRF's APIView)
+
+DRF's generic views: Juango views for `urlpatterns` (`path("samples/", ListCreateAPIView(Sample; serializer = S))`,
+`path("samples/<int:pk>/", RetrieveUpdateDestroyAPIView(Sample; serializer = S))`), the model given or taken from a
+`queryset`. They take `ModelViewSet`'s options (`queryset`, `serializer`, `get_serializer`, `lookup`,
+`lookup_url_kwarg`, `get_object`, `filter_queryset`, `filter_backends`, `pagination`, `permissions`, `authentication`,
+`throttles`, `perform_create`, ...; an action of your own as `list = req -> ...`, `retrieve = (req, pk) -> ...`), a
+method of your own (`get`, `post`, `put`, `patch`, `delete`: `req -> ...`, given the URL's arguments as keywords when it
+has any), and an API's `renderers`, `parsers`, `versioning`, `exception_handler` and `csrf` (else the `REST_FRAMEWORK`
+settings'). A method the view hasn't got is 405; an object view's object is found by the URL's `pk` (or
+`lookup_url_kwarg`). In a handler, `get_object(req)`, `get_serializer(req, ...)` and the other GenericAPIView methods work
+as in a viewset's.
+"""
+struct GenericAPIView
+    viewset::ViewSet
+    api::API
+    routes::Vector{APIRoute}
+    kind::Symbol                                      # :list (a collection's URL) or :detail (an object's)
+end
+Base.show(io::IO, v::GenericAPIView) = print(io, v.viewset.label, v.viewset.model === nothing ? "()" : "($(nameof(v.viewset.model)))")
+(v::GenericAPIView)(req::Request; kw...) = api_dispatch(v.api, v.routes, req, Dict{Symbol,Any}(kw), "")
+
+const GENERIC_METHODS = (:get => "GET", :post => "POST", :put => "PUT", :patch => "PATCH", :delete => "DELETE")
+const GENERIC_ACTION_METHODS = Dict(:list => ("GET" => :list, "POST" => :create),
+                                    :detail => ("GET" => :retrieve, "PUT" => :update, "PATCH" => :partial_update, "DELETE" => :destroy))
+function make_generic_view(@nospecialize(T), label::String, kind::Symbol, actions; get = nothing, post = nothing, put = nothing,
+                           patch = nothing, delete = nothing, renderers = nothing, parsers = nothing, versioning = nothing,
+                           exception_handler = nothing, csrf::Bool = false, detail::Bool = kind === :detail, kw...)
+    kind = detail ? :detail : :list
+    vs = make_viewset(T, label; actions, kw...)
+    own = Dict{String,Any}()
+    for ((k, m), h) in zip(GENERIC_METHODS, (get, post, put, patch, delete))
+        h === nothing && continue
+        vs.handlers[k] = h
+        own[m] = k
+    end
+    api = API(; title = label, renderers, parsers, versioning, exception_handler, csrf, docs = false)
+    routes = APIRoute[]
+    for (m, a) in GENERIC_ACTION_METHODS[kind]
+        haskey(own, m) || !(a in vs.actions) || (own[m] = a)
+    end
+    for (_, m) in GENERIC_METHODS
+        haskey(own, m) || continue
+        a = own[m]
+        push!(routes, APIRoute(m, "", req -> viewset_call(api, vs, req, a), APIParam[], 200, nothing, ViewSetAuth(vs, api), label,
+                               String[], nothing, nothing))
+    end
+    isempty(routes) && throw(ArgumentError("$label: no method to answer: give it actions or a handler (get = req -> ...)"))
+    get!(API_META, api, Dict{String,Any}())[""] = (vs, kind)
+    v = GenericAPIView(vs, api, routes, kind)
+    csrf || csrf_exempt(v)
+    v
+end
+GenericAPIView(T::Type; kw...) = make_generic_view(T, "GenericAPIView", :list, Symbol[]; kw...)
+GenericAPIView(; kw...) = make_generic_view(nothing, "GenericAPIView", :list, Symbol[]; kw...)
+for (name, kind, acts) in ((:ListAPIView, :list, [:list]), (:CreateAPIView, :list, [:create]), (:ListCreateAPIView, :list, [:list, :create]),
+                           (:RetrieveAPIView, :detail, [:retrieve]), (:UpdateAPIView, :detail, [:update, :partial_update]),
+                           (:DestroyAPIView, :detail, [:destroy]), (:RetrieveUpdateAPIView, :detail, [:retrieve, :update, :partial_update]),
+                           (:RetrieveDestroyAPIView, :detail, [:retrieve, :destroy]),
+                           (:RetrieveUpdateDestroyAPIView, :detail, [:retrieve, :update, :partial_update, :destroy]))
+    @eval begin
+        $name(T::Type; kw...) = make_generic_view(T, $(string(name)), $(QuoteNode(kind)), $acts; kw...)
+        $name(; kw...) = make_generic_view(nothing, $(string(name)), $(QuoteNode(kind)), $acts; kw...)
+        @doc $("    $name(Model; serializer, ...)\n\nDRF's $name: see `GenericAPIView`.") $name
+    end
+end
 
 # --- token authentication (DRF's rest_framework.authtoken) ---------------------------------------------------
 #
@@ -2082,6 +2426,9 @@ function determine_version(v::AcceptHeaderVersioning, req, pathvals)
     x
 end
 
+"The basename each viewset was mounted with, per API (for reverse_action)."
+const VIEWSET_BASENAMES = IdDict{Any,String}()
+
 # --- renderers and content negotiation -----------------------------------------------------------------------
 
 """
@@ -2160,7 +2507,9 @@ end
 
 function route_title(api, routes, path)
     meta = get(get(API_META, api, Dict{String,Any}()), path, nothing)
-    meta === nothing || return titlecase(string(modelmeta(meta[1].model).verbose_name)) * (meta[2] === :list ? " List" : " Instance")
+    meta === nothing || return (meta[1].model === nothing ?
+                                titlecase(replace(something(get(VIEWSET_BASENAMES, (api, meta[1]), nothing), meta[1].basename, meta[1].label), r"[-_]" => " ")) :
+                                titlecase(string(modelmeta(meta[1].model).verbose_name))) * (meta[2] === :list ? " List" : " Instance")
     path == "" && return "Api Root"
     s = first(routes).summary
     isempty(s) ? api.title : s
@@ -2294,7 +2643,8 @@ function options_response(api, routes, req, path)
             finally
                 req.method = saved
             end
-            ok && (d["actions"] = Dict{String,Any}(m => serializer_metadata(serializer_for(vs, req, kind === :list ? :create : :update))))
+            s = ok ? serializer_for(vs, req, kind === :list ? :create : :update) : nothing
+            s isa ModelSerializer && (d["actions"] = Dict{String,Any}(m => serializer_metadata(s)))
         end
     end
     r = drf_json(d)

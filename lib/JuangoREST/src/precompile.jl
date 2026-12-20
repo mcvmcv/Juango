@@ -48,7 +48,7 @@ function rest_precompile_workload()
     finally
         Juango.close_connection!()
         Juango.reset_settings!()
-        empty!(API_ROOTS); empty!(API_META)
+        empty!(API_ROOTS); empty!(API_META); empty!(VIEWSET_BASENAMES)
     end
     nothing
 end

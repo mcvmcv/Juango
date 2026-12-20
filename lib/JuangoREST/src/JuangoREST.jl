@@ -9,7 +9,7 @@ module JuangoREST
 
 using Juango
 import Juango: @model, AbstractUser, Admin, App, CharField, CommandError, CsrfFailure, DateTimeField, Decimal, Field, FilterSet,
-               Http404, HttpResponse, INT_KINDS, JsonResponse, NO_DEFAULT, OneToOneField, PermissionDenied, Q, QueryDict, QuerySet,
+               Http404, HttpResponse, INT_KINDS, get_queryset, JsonResponse, NO_DEFAULT, OneToOneField, PermissionDenied, Q, QueryDict, QuerySet,
                Request, STRING_KINDS, USER_MODEL, ValidationError, all_fields, arg, atomic, attname, authenticate, base_objects,
                build_absolute_uri, cache_get, cache_set, check_csrf, client_ip, cmd_stdout, concrete_fields, concrete_model, create,
                csrf_exempt, delete, distinct, escape_html, exclude, exists, extra, fetch, field_data, findfield, full_clean, model_errors,
@@ -31,7 +31,10 @@ export API, route!, add_router!, api_urls, ModelSchema, openapi_schema, paginate
        AuthenticationFailed, authenticate_request, authenticate_header, request_auth, api_setting, exception_handler,
        ParseError, NotAuthenticated, NotFound, MethodNotAllowed, NotAcceptable, UnsupportedMediaType, Throttled, server_error,
        bad_request, BaseParser, JSONParser, FormParser, MultiPartParser, parser_media_type, parse_request, RemoteUserAuthentication,
-       DjangoObjectPermissions, Serializer, serializers, CurrentUserDefault, CreateOnlyDefault, get_codes, get_full_details
+       DjangoObjectPermissions, Serializer, serializers, CurrentUserDefault, CreateOnlyDefault, get_codes, get_full_details,
+       ViewSet, GenericViewSet, GenericAPIView, ListAPIView, CreateAPIView, ListCreateAPIView, RetrieveAPIView, UpdateAPIView,
+       DestroyAPIView, RetrieveUpdateAPIView, RetrieveDestroyAPIView, RetrieveUpdateDestroyAPIView, get_object, get_queryset,
+       filter_queryset, get_serializer, paginate_queryset, get_paginated_response, request_data, query_params, current_view
 
 include("typedapi.jl")
 include("restframework.jl")

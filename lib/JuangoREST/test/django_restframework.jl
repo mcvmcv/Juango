@@ -161,8 +161,8 @@ end
         @test JuangoREST.decode_value(Int8, 300, Any["q"], errs) === nothing && length(errs) == 1
         @test JuangoREST.decode_value(Int8, 1e30, Any["q"], errs) === nothing && JuangoREST.decode_value(Int8, 12, Any["q"], errs) === Int8(12)
         api = API(title = "Lab")
-        add_viewset!(api, "samples", samples)
-        add_viewset!(api, "plates", plates)
+        add_viewset!(api, "samples", samples; basename = "samples")
+        add_viewset!(api, "plates", plates; basename = "plates")
         override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
             anon = Client()
             c = Client(); force_login!(c, root_user())
@@ -224,7 +224,7 @@ end
         # DjangoModelPermissions and an object permission of one's own
         guarded = ModelViewSet(DrfSample; serializer = S, permissions = [DjangoModelPermissions(), DrfOwnNotes()])
         api2 = API(title = "Guarded")
-        add_viewset!(api2, "samples", guarded)
+        add_viewset!(api2, "samples", guarded; basename = "samples")
         override_settings(ROOT_URLCONF = [path("api/", api_urls(api2))]) do
             u = create_user("drf_plain"; password = "pw12345")
             c = Client(); force_login!(c, get(User; id = u.id))
@@ -241,7 +241,7 @@ end
         end
         # an API with its own authentication: not logged in is 401
         api3 = API(title = "Keys"; auth = api_key_auth(k -> k == "sekret" ? root_user() : nothing))
-        add_viewset!(api3, "samples", ModelViewSet(DrfSample; serializer = S, permissions = [IsAuthenticated()],
+        add_viewset!(api3, "samples", ModelViewSet(DrfSample; basename = "samples", serializer = S, permissions = [IsAuthenticated()],
                                                    pagination = LimitOffsetPagination(default_limit = 1)))
         override_settings(ROOT_URLCONF = [path("api/", api_urls(api3))]) do
             @test get(Client(), "/api/samples").status == 401
@@ -281,7 +281,7 @@ JuangoREST.throttle_wait(::DrfNeedsHeader, req, view) = Juango.header(req, "x-pa
         cur = ModelViewSet(DrfSample; serializer = S, actions = [:list], pagination = CursorPagination(page_size = 2, ordering = "-volume"))
         curid = ModelViewSet(DrfSample; serializer = S, actions = [:list], pagination = CursorPagination(page_size = 3, ordering = "id"))
         api = API(title = "Filters")
-        add_viewset!(api, "samples", vs); add_viewset!(api, "thr", thr); add_viewset!(api, "cur", cur); add_viewset!(api, "curid", curid)
+        add_viewset!(api, "samples", vs; basename = "samples"); add_viewset!(api, "thr", thr; basename = "thr"); add_viewset!(api, "cur", cur; basename = "cur"); add_viewset!(api, "curid", curid; basename = "curid")
         override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
             c = Client()
             names(u) = [d["name"] for d in drf_json(get(c, u))]
@@ -350,7 +350,7 @@ JuangoREST.throttle_wait(::DrfNeedsHeader, req, view) = Juango.header(req, "x-pa
         end
         # force_authenticate!: the API's own authentication is skipped
         api2 = API(title = "Keys"; auth = api_key_auth(k -> nothing))
-        add_viewset!(api2, "samples", ModelViewSet(DrfSample; serializer = S, permissions = [IsAdminUser()], actions = [:list]))
+        add_viewset!(api2, "samples", ModelViewSet(DrfSample; basename = "samples", serializer = S, permissions = [IsAdminUser()], actions = [:list]))
         override_settings(ROOT_URLCONF = [path("api/", api_urls(api2))]) do
             c = Client()
             @test get(c, "/api/samples").status == 401
@@ -371,7 +371,7 @@ end
         u = create_user("drf_tok"; password = "tok-pass-1")
         S = ModelSerializer(DrfPlate; fields = [:id, :name])
         api = API(title = "Tokens"; auth = token_auth)
-        add_viewset!(api, "plates", ReadOnlyModelViewSet(DrfPlate; serializer = S, permissions = [IsAuthenticated()]))
+        add_viewset!(api, "plates", ReadOnlyModelViewSet(DrfPlate; basename = "plates", serializer = S, permissions = [IsAuthenticated()]))
         override_settings(ROOT_URLCONF = [path("api/", api_urls(api)), path("api-token-auth/", obtain_auth_token)]) do
             c = Client(; enforce_csrf = true)
             r = jpost(c, "/api-token-auth/", Dict("username" => "drf_tok", "password" => "wrong"))
@@ -388,7 +388,7 @@ end
             @test get(c, "/api/plates"; headers = Dict("Authorization" => "Token nope")).status == 401
             @test get(c, "/api/plates"; headers = Dict("Authorization" => "Bearer $key")).status == 401
             api_b = API(title = "Bearer"; auth = token_auth("Bearer"))
-            add_viewset!(api_b, "plates", ReadOnlyModelViewSet(DrfPlate; serializer = S))
+            add_viewset!(api_b, "plates", ReadOnlyModelViewSet(DrfPlate; basename = "plates", serializer = S))
             override_settings(ROOT_URLCONF = [path("b/", api_urls(api_b))]) do
                 @test get(c, "/b/plates"; headers = Dict("Authorization" => "Bearer $key")).status == 200
             end
@@ -418,15 +418,15 @@ end
         end
         # URLPathVersioning
         apiu = API(title = "V"; versioning = URLPathVersioning(allowed = ["v1", "v2"]))
-        add_viewset!(apiu, "samples", vs)
+        add_viewset!(apiu, "samples", vs; basename = "samples")
         # AcceptHeaderVersioning and QueryParameterVersioning
         apia = API(title = "A"; versioning = AcceptHeaderVersioning(allowed = ["1.0", "2.0"], default = "1.0"))
-        add_viewset!(apia, "samples", vs)
+        add_viewset!(apia, "samples", vs; basename = "samples")
         apiq = API(title = "Q"; versioning = QueryParameterVersioning(allowed = ["1", "2"]))
-        add_viewset!(apiq, "samples", vs)
+        add_viewset!(apiq, "samples", vs; basename = "samples")
         csv = APIRenderer("text/csv", "csv", (data, req) -> join([d["name"] for d in data], "\n"))
         apib = API(title = "Lab API"; renderers = [JSONRenderer(), BrowsableAPIRenderer(), csv])
-        add_viewset!(apib, "samples", vs)
+        add_viewset!(apib, "samples", vs; basename = "samples")
         s = create(DrfSample; name = "vr1", plate = p, note = "http://example.com/x")
         override_settings(ROOT_URLCONF = [path("u/<str:version>/", api_urls(apiu)), path("a/", api_urls(apia)),
                                           path("q/", api_urls(apiq)), path("b/", api_urls(apib))]) do
@@ -516,20 +516,20 @@ drf_basic(u, p) = "Basic " * Juango.Base64.base64encode("$u:$p")
             action!(ro, "whoami") do req
                 Dict("user" => string(req.user.username), "auth" => request_auth(req) isa AuthToken ? request_auth(req).key : nothing)
             end
-            add_viewset!(api, "plates", ro)
-            add_viewset!(api, "open", ReadOnlyModelViewSet(DrfPlate; serializer = S, permissions = [AllowAny()]))
-            add_viewset!(api, "anonread", ModelViewSet(DrfPlate; serializer = S, permissions = [DjangoModelPermissionsOrAnonReadOnly()]))
-            add_viewset!(api, "sess", ModelViewSet(DrfPlate; serializer = S, permissions = [IsAuthenticated()],
+            add_viewset!(api, "plates", ro; basename = "plates")
+            add_viewset!(api, "open", ReadOnlyModelViewSet(DrfPlate; basename = "open", serializer = S, permissions = [AllowAny()]))
+            add_viewset!(api, "anonread", ModelViewSet(DrfPlate; basename = "anonread", serializer = S, permissions = [DjangoModelPermissionsOrAnonReadOnly()]))
+            add_viewset!(api, "sess", ModelViewSet(DrfPlate; basename = "sess", serializer = S, permissions = [IsAuthenticated()],
                                                    authentication = [SessionAuthentication()]))
-            add_viewset!(api, "badcreds", ReadOnlyModelViewSet(DrfPlate; serializer = S, permissions = [], authentication = [DrfBadCredentials()]))
-            add_viewset!(api, "noauth", ReadOnlyModelViewSet(DrfPlate; serializer = S, permissions = [DrfDummyPermission()], authentication = []))
+            add_viewset!(api, "badcreds", ReadOnlyModelViewSet(DrfPlate; basename = "badcreds", serializer = S, permissions = [], authentication = [DrfBadCredentials()]))
+            add_viewset!(api, "noauth", ReadOnlyModelViewSet(DrfPlate; basename = "noauth", serializer = S, permissions = [DrfDummyPermission()], authentication = []))
             get(api, "/typed") do req
                 Dict("who" => string(req.user.username))
             end
             basic = API(title = "Basic"; auth = [BasicAuthentication(), TokenAuthentication()])
-            add_viewset!(basic, "plates", ModelViewSet(DrfPlate; serializer = S, permissions = [IsAuthenticated()]))
+            add_viewset!(basic, "plates", ModelViewSet(DrfPlate; basename = "plates", serializer = S, permissions = [IsAuthenticated()]))
             dflt = API(title = "Default")          # (DRF's default: SessionAuthentication, then BasicAuthentication)
-            add_viewset!(dflt, "plates", ModelViewSet(DrfPlate; serializer = S, permissions = [IsAuthenticated()]))
+            add_viewset!(dflt, "plates", ModelViewSet(DrfPlate; basename = "plates", serializer = S, permissions = [IsAuthenticated()]))
             override_settings(ROOT_URLCONF = [path("api/", api_urls(api)), path("basic/", api_urls(basic)), path("dflt/", api_urls(dflt))]) do
                 c = Client(; enforce_csrf = true)
                 tokh(k) = Dict("Authorization" => "Token " * k)
@@ -661,7 +661,7 @@ const DRF_PNG = vcat(UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0,
             @test String(read(get(DrfDoc; id = d.id).attachment)) == "new"
             # through a viewset: multipart in, absolute URLs out
             api = API(title = "Docs")
-            add_viewset!(api, "docs", ModelViewSet(DrfDoc; serializer = S))
+            add_viewset!(api, "docs", ModelViewSet(DrfDoc; basename = "docs", serializer = S))
             override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
                 c = Client()
                 r = post(c, "/api/docs", Dict("title" => "up", "attachment" => UploadedFile("up.txt", "uploaded"), "picture" => ""))
@@ -713,7 +713,7 @@ end
         @test_throws ArgumentError ModelSerializer(DrfSample; fields = [:name], querysets = (; name = objects(DrfPlate)))
         # through a viewset
         api = API(title = "QS")
-        add_viewset!(api, "samples", ModelViewSet(DrfSample; serializer = SR))
+        add_viewset!(api, "samples", ModelViewSet(DrfSample; basename = "samples", serializer = SR))
         override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
             r = jpost(Client(), "/api/samples?who=mine", Dict("name" => "d", "plate" => theirs.id))
             @test r.status == 400 && drf_json(r)["plate"] == ["Invalid pk \"$(theirs.id)\" - object does not exist."]
@@ -789,10 +789,10 @@ end
             end
         end
         api = API(title = "Settings")
-        add_viewset!(api, "samples", vs)
-        add_viewset!(api, "plates", ModelViewSet(DrfPlate; serializer = PS))
-        add_viewset!(api, "nopage", ModelViewSet(DrfSample; serializer = S, actions = [:list], pagination = false))
-        add_viewset!(api, "scoped", ModelViewSet(DrfSample; serializer = S, actions = [:list], throttle_scope = "burst",
+        add_viewset!(api, "samples", vs; basename = "samples")
+        add_viewset!(api, "plates", ModelViewSet(DrfPlate; basename = "plates", serializer = PS))
+        add_viewset!(api, "nopage", ModelViewSet(DrfSample; basename = "nopage", serializer = S, actions = [:list], pagination = false))
+        add_viewset!(api, "scoped", ModelViewSet(DrfSample; basename = "scoped", serializer = S, actions = [:list], throttle_scope = "burst",
                                                  throttles = [ScopedRateThrottle]))
         get(api, "/typed") do req
             Dict("ok" => true)
@@ -804,12 +804,12 @@ end
             Dict("ok" => true)
         end
         own = API(title = "Own handler"; exception_handler = drf540_syntax_handler, permissions = [IsAuthenticated])
-        add_viewset!(own, "plates", ReadOnlyModelViewSet(DrfPlate; serializer = PS))
+        add_viewset!(own, "plates", ReadOnlyModelViewSet(DrfPlate; basename = "plates", serializer = PS))
         get(own, "/boom") do req
             error("SyntaxError")
         end
         jsononly = API(title = "JSON only"; parsers = [JSONParser])
-        add_viewset!(jsononly, "plates", ModelViewSet(DrfPlate; serializer = PS))
+        add_viewset!(jsononly, "plates", ModelViewSet(DrfPlate; basename = "plates", serializer = PS))
         urls = [path("api/", api_urls(api)), path("own/", api_urls(own)), path("json/", api_urls(jsononly))]
         override_settings(ROOT_URLCONF = urls) do
             c = Client()
@@ -870,7 +870,7 @@ end
             end
             # PAGE_SIZE for a viewset's own pagination without a page size; neither: not paged, as DRF's
             pv = ModelViewSet(DrfSample; serializer = S, actions = [:list], pagination = PageNumberPagination())
-            pa = API(title = "Paged"); add_viewset!(pa, "s", pv)
+            pa = API(title = "Paged"); add_viewset!(pa, "s", pv; basename = "s")
             override_settings(ROOT_URLCONF = [path("p/", api_urls(pa))]) do
                 @test drf_json(get(c, "/p/s")) isa Vector
                 @test length(drf_json(get(c, "/p/s?page_size=2"))) == 5                 # (no page_size_query_param)
@@ -960,7 +960,7 @@ end
             action!(wvs, "who") do req
                 Dict("user" => req.user === nothing ? nothing : string(nameof(typeof(req.user))), "auth" => request_auth(req))
             end
-            add_viewset!(wapi, "p", wvs)
+            add_viewset!(wapi, "p", wvs; basename = "p")
             override_settings(ROOT_URLCONF = [path("w/", api_urls(wapi))]) do
                 @test drf_json(get(c, "/w/p/who")) == Dict("user" => "AnonymousUser", "auth" => nothing)
                 override_settings(REST_FRAMEWORK = Dict("UNAUTHENTICATED_USER" => nothing, "UNAUTHENTICATED_TOKEN" => "none")) do
@@ -1035,9 +1035,9 @@ JuangoREST.has_object_permission(::Drf535Owner, req, view, obj) = true
         # composed permissions on a viewset: staff may write, others read; denied with the default message
         S = ModelSerializer(DrfPlate; fields = [:id, :name, :slug])
         api = API(title = "Composed")
-        add_viewset!(api, "plates", ModelViewSet(DrfPlate; serializer = S, permissions = [IsAdminUser | (IsAuthenticated & Drf535ReadOnly())],
+        add_viewset!(api, "plates", ModelViewSet(DrfPlate; basename = "plates", serializer = S, permissions = [IsAdminUser | (IsAuthenticated & Drf535ReadOnly())],
                                                  authentication = [BasicAuthentication()]))
-        add_viewset!(api, "notanon", ReadOnlyModelViewSet(DrfPlate; serializer = S, permissions = [~IsAuthenticated],
+        add_viewset!(api, "notanon", ReadOnlyModelViewSet(DrfPlate; basename = "notanon", serializer = S, permissions = [~IsAuthenticated],
                                                           authentication = [BasicAuthentication()]))
         override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
             c = Client()
@@ -1081,12 +1081,12 @@ JuangoREST.has_object_permission(::Drf535Owner, req, view, obj) = true
                                   "PATCH" => ["%(app_label)s.change_%(model_name)s"], "DELETE" => ["%(app_label)s.delete_%(model_name)s"]))
             S = ModelSerializer(DrfPlate; fields = [:id, :name, :slug])
             api = API(title = "Objects")
-            add_viewset!(api, "plates", ModelViewSet(DrfPlate; serializer = S, authentication = [BasicAuthentication()],
+            add_viewset!(api, "plates", ModelViewSet(DrfPlate; basename = "plates", serializer = S, authentication = [BasicAuthentication()],
                                                      permissions = [DjangoObjectPermissions(perms_map = view_map)]))
-            add_viewset!(api, "qsplates", ModelViewSet(DrfPlate; serializer = S, queryset = req -> objects(DrfPlate),
+            add_viewset!(api, "qsplates", ModelViewSet(DrfPlate; basename = "qsplates", serializer = S, queryset = req -> objects(DrfPlate),
                                                        authentication = [BasicAuthentication()],
                                                        permissions = [DjangoObjectPermissions(perms_map = view_map)]))
-            add_viewset!(api, "plain", ReadOnlyModelViewSet(DrfPlate; serializer = S, authentication = [BasicAuthentication()],
+            add_viewset!(api, "plain", ReadOnlyModelViewSet(DrfPlate; basename = "plain", serializer = S, authentication = [BasicAuthentication()],
                                                             permissions = [DjangoObjectPermissions()]))
             override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
                 c = Client()
@@ -1114,7 +1114,7 @@ JuangoREST.has_object_permission(::Drf535Owner, req, view, obj) = true
             end
             # DjangoModelPermissions' perms_map too: reading needs the view permission
             mp = API(title = "Model perms")
-            add_viewset!(mp, "plates", ReadOnlyModelViewSet(DrfPlate; serializer = S, authentication = [BasicAuthentication()],
+            add_viewset!(mp, "plates", ReadOnlyModelViewSet(DrfPlate; basename = "plates", serializer = S, authentication = [BasicAuthentication()],
                                                             permissions = [DjangoModelPermissions(perms_map = view_map)]))
             outsider = create_user("drf535_outsider"; password = "password")
             override_settings(ROOT_URLCONF = [path("api/", api_urls(mp))]) do
@@ -1138,7 +1138,7 @@ JuangoREST.has_object_permission(::Drf535Owner, req, view, obj) = true
         action!(vs, "who"; methods = ["POST"]) do req
             Dict("user" => string(req.user.username))
         end
-        add_viewset!(api, "r", vs)
+        add_viewset!(api, "r", vs; basename = "r")
         override_settings(ROOT_URLCONF = [path("api/", api_urls(api))], AUTHENTICATION_BACKENDS = Any[RemoteUserBackend()]) do
             c = Client()
             r = post(c, "/api/r/who", Dict{String,Any}(); headers = Dict("Remote-User" => "drf535_remote"))   # test_remote_user_works
@@ -1154,7 +1154,7 @@ JuangoREST.has_object_permission(::Drf535Owner, req, view, obj) = true
             get(api2, "/me") do req
                 Dict("user" => string(req.user.username))
             end
-            add_viewset!(api2, "r", ReadOnlyModelViewSet(DrfPlate; serializer = ModelSerializer(DrfPlate; fields = [:id])))
+            add_viewset!(api2, "r", ReadOnlyModelViewSet(DrfPlate; basename = "r", serializer = ModelSerializer(DrfPlate; fields = [:id])))
             override_settings(ROOT_URLCONF = [path("api/", api_urls(api2))]) do
                 @test get(c, "/api/r"; headers = Dict("X-Proxy-User" => "drf535_remote")).status == 200
                 @test get(c, "/api/r"; headers = Dict("Remote-User" => "drf535_remote")).status == 403
