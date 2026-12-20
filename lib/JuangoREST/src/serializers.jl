@@ -928,6 +928,7 @@ function Serializer(parents::Serializer...; kw...)
             any(x -> x.first === n, fields) || push!(fields, n => f)
         end
         for (k, v) in p.hooks
+            k === :component_name && continue                       # (a name of its own: the parent's isn't inherited)
             haskey(hooks, k) || (hooks[k] = v)
         end
     end
@@ -943,6 +944,8 @@ function Serializer(parents::Serializer...; kw...)
             i === nothing ? push!(fields, k => d) : (fields[i] = k => d)
         elseif k in SERIALIZER_HOOKS || startswith(string(k), "validate_") || startswith(string(k), "get_")
             hooks[k] = v
+        elseif k === :component_name
+            hooks[k] = string(v)
         else
             throw(ArgumentError("Serializer: $k = $(repr(v)) is neither a field (serializers.CharField(...) and the others, or a serializer " *
                                 "to nest) nor a hook ($(join(SERIALIZER_HOOKS, ", ")), validate_<field>, get_<field>)"))

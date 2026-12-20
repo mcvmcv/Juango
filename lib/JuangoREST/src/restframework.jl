@@ -113,6 +113,8 @@ function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_onl
             push!(decl_names, k); decl[k] = d
         elseif k in SERIALIZER_HOOKS || startswith(string(k), "validate_") || startswith(string(k), "get_")
             hooks[k] = v
+        elseif k === :component_name
+            hooks[k] = string(v)
         else
             throw(ArgumentError("ModelSerializer($(nameof(T))): $k = $(repr(v)) is neither an option, a declared field " *
                                 "(serializers.CharField(...) and the others, or a serializer to nest) nor a hook"))
@@ -1903,12 +1905,6 @@ get_paginated_response_schema(p::CursorPagination, schema) =
 get_html_context(p::CursorPagination) = Dict{String,Any}("previous_url" => p.previous_url, "next_url" => p.next_url)
 to_html(p::CursorPagination) = pagination_html(p, () -> previous_next_html(get_html_context(p)))
 
-"A viewset's list route's OpenAPI answer: the pagination's shape around the list (DRF's get_paginated_response_schema)."
-function paginated_list_schema(rt, sch)
-    (rt.auth isa ViewSetAuth && rt.method == "GET" && rt.response isa ModelSchema && rt.response.many) || return sch
-    pg = viewset_pagination(rt.auth.viewset)
-    pg === nothing ? sch : get_paginated_response_schema(fresh_pagination(pg), sch)
-end
 "A pagination for one request (DRF makes one per view): a type is made, an instance copied (it keeps its page)."
 fresh_pagination(p) = p isa Type ? p() : deepcopy(p)
 
@@ -2062,6 +2058,7 @@ mutable struct ViewSet
     lookup_url_kwarg::Union{Nothing,Symbol}
     lookup_value_regex::Union{Nothing,String}
     label::String                                     # "ModelViewSet", "ListAPIView", ... (for messages)
+    schema::Any                                       # its OpenAPI inspector (DRF's `schema`): nothing for AutoSchema(), false: left out
 end
 "A list of permissions or throttles (DRF's classes: a type is made with no arguments), or `nothing`."
 policy_list(x) = x === nothing ? nothing : Any[as_instance(p) for p in (x isa Union{AbstractVector,Tuple} ? x : [x])]
@@ -2078,7 +2075,7 @@ function make_viewset(@nospecialize(T), label::AbstractString; serializer = noth
                       filter_backends = nothing, throttles = nothing, throttle_scope = nothing, authentication = nothing,
                       get_object = nothing, basename = nothing, lookup_url_kwarg = nothing, lookup_value_regex = nothing,
                       list = nothing, create = nothing, retrieve = nothing, update = nothing, partial_update = nothing,
-                      destroy = nothing)
+                      destroy = nothing, schema = nothing)
     handlers = Dict{Symbol,Any}()
     for (k, h) in ((:list, list), (:create, create), (:retrieve, retrieve), (:update, update), (:partial_update, partial_update),
                    (:destroy, destroy))
@@ -2107,7 +2104,7 @@ function make_viewset(@nospecialize(T), label::AbstractString; serializer = noth
             filterset_fields, filterset, filter_backends === nothing ? nothing : collect(Any, filter_backends), policy_list(throttles),
             authentication === nothing ? nothing : auth_schemes(authentication), throttle_scope === nothing ? nothing : string(throttle_scope),
             handlers, get_object, basename === nothing ? nothing : string(basename), lookup_url_kwarg === nothing ? nothing : Symbol(lookup_url_kwarg),
-            lookup_value_regex === nothing ? nothing : string(lookup_value_regex), String(label))
+            lookup_value_regex === nothing ? nothing : string(lookup_value_regex), String(label), schema)
 end
 function ModelViewSet(T::Type; serializer = nothing, actions = [:list, :create, :retrieve, :update, :partial_update, :destroy], kw...)
     # (as DRF's serializer_class: a ModelSerializer naming its fields, so nothing is exposed by default)
@@ -2595,31 +2592,33 @@ function add_viewset!(api::API, prefix::AbstractString, vs::ViewSet; tags = [str
     end
     tg = String[string(t) for t in tags]
     pkparam = [APIParam(lk, String, :path, NO_ARG_DEFAULT)]
-    route(m, p, h, params, status, resp, summary, nm, decs = collect(Any, decorators)) =
+    route(m, p, h, params, status, resp, summary, nm, decs = collect(Any, decorators); view = nothing) =
         push!(api.routes, APIRoute(m, p, h, params, status, resp, ViewSetAuth(vs, api), summary, tg, nothing, nothing, nm,
-                                   params === pkparam ? regexes : Dict{Symbol,String}(), decs))
+                                   params === pkparam ? regexes : Dict{Symbol,String}(), decs, view))
     name = vs.model === nothing ? bn : modelmeta(vs.model).verbose_name
     acts = vs.actions
     listp, detailp = pre * sl, dpath * sl
-    :list in acts && route("GET", listp, req -> viewset_call(api, vs, req, :list), APIParam[], 200, listschema, "List $(name)s", "$bn-list")
-    :create in acts && route("POST", listp, req -> viewset_call(api, vs, req, :create), APIParam[], 201, schema, "Create a $name", "$bn-list")
+    :list in acts && route("GET", listp, req -> viewset_call(api, vs, req, :list), APIParam[], 200, listschema, "List $(name)s", "$bn-list";
+                           view = (vs, :list, nothing))
+    :create in acts && route("POST", listp, req -> viewset_call(api, vs, req, :create), APIParam[], 201, schema, "Create a $name", "$bn-list";
+                             view = (vs, :create, nothing))
     # (extra actions before the object routes, so `prefix/total` isn't taken for an object's key)
     for ea in vs.extra
         act = Symbol(ea.name)
         for m in ea.methods
             if ea.detail
                 route(m, dpath * "/" * ea.url_path * sl, (req, raw) -> viewset_call(api, vs, req, act, ea), pkparam, 200, nothing, ea.name,
-                      "$bn-$(ea.url_name)", vcat(collect(Any, decorators), ea.decorators))
+                      "$bn-$(ea.url_name)", vcat(collect(Any, decorators), ea.decorators); view = (vs, act, ea))
             else
                 route(m, pre * "/" * ea.url_path * sl, req -> viewset_call(api, vs, req, act, ea), APIParam[], 200, nothing, ea.name,
-                      "$bn-$(ea.url_name)", vcat(collect(Any, decorators), ea.decorators))
+                      "$bn-$(ea.url_name)", vcat(collect(Any, decorators), ea.decorators); view = (vs, act, ea))
             end
         end
     end
     for (a, m, st, verb) in ((:retrieve, "GET", 200, "Get"), (:update, "PUT", 200, "Replace"), (:partial_update, "PATCH", 200, "Change"),
                              (:destroy, "DELETE", 204, "Delete"))
         a in acts && route(m, detailp, (req, raw) -> viewset_call(api, vs, req, a), pkparam, st, a === :destroy ? nothing : schema,
-                           "$verb a $name", "$bn-detail")
+                           "$verb a $name", "$bn-detail"; view = (vs, a, nothing))
     end
     (:list in acts || :create in acts) && push!(api_roots!(api), pfx => pfx * sl)
     VIEWSET_BASENAMES[(api, vs)] = bn
@@ -2715,7 +2714,7 @@ function make_generic_view(@nospecialize(T), label::String, kind::Symbol, action
         haskey(own, m) || continue
         a = own[m]
         push!(routes, APIRoute(m, "", req -> viewset_call(api, vs, req, a), APIParam[], 200, nothing, ViewSetAuth(vs, api), label,
-                               String[], nothing, nothing))
+                               String[], nothing, nothing, nothing, Dict{Symbol,String}(), Any[], (vs, a, nothing)))
     end
     isempty(routes) && throw(ArgumentError("$label: no method to answer: give it actions or a handler (get = req -> ...)"))
     get!(API_META, api, Dict{String,Any}())[""] = (vs, kind)

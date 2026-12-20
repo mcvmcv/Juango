@@ -46,7 +46,10 @@ struct APIRoute
     name::Union{Nothing,String}                 # the URL's name (`reverse_url`), as DRF's routers name theirs
     regexes::Dict{Symbol,String}                # path parameters' own regexes (a viewset's lookup_value_regex)
     decorators::Vector{Any}                     # view decorators (cache_page, vary_on_headers ...), outermost first
+    view::Any                                   # a viewset's route: (viewset, action, extra action or nothing), for the schema
 end
+APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles, name, regexes, decorators) =
+    APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles, name, regexes, decorators, nothing)
 APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles, name, regexes) =
     APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles, name, regexes, Any[])
 APIRoute(method, path, handler, params, status, response, auth, summary, tags, permissions, throttles) =
@@ -146,7 +149,7 @@ function add_router!(api::API, prefix::AbstractString, r::API; tags = String[])
                                    isempty(rt.tags) ? String[string(t) for t in tags] : rt.tags,
                                    rt.auth isa ViewSetAuth ? rt.permissions : something(rt.permissions, r.permissions, Some(nothing)),
                                    rt.auth isa ViewSetAuth ? rt.throttles : something(rt.throttles, r.throttles, Some(nothing)),
-                                   rt.name, rt.regexes, rt.decorators))
+                                   rt.name, rt.regexes, rt.decorators, rt.view))
     end
     api
 end
@@ -328,7 +331,11 @@ end
 # --- authentication helpers ---
 
 "`auth = api_key_auth(key -> user_or_nothing; header = \"X-API-Key\")`: an API key from a header."
-api_key_auth(check; header::AbstractString = "X-API-Key") = req -> (k = Juango.header(req, lowercase(header), nothing); k === nothing ? nothing : check(k))
+function api_key_auth(check; header::AbstractString = "X-API-Key")
+    f = req -> (k = Juango.header(req, lowercase(header), nothing); k === nothing ? nothing : check(k))
+    API_KEY_HEADERS[f] = String(header)               # (for the OpenAPI document's securitySchemes)
+    f
+end
 "`auth = bearer_auth(token -> user_or_nothing)`: `Authorization: Bearer <token>` (a 401 says `WWW-Authenticate: Bearer`)."
 bearer_auth(check) = FunctionAuthentication(req -> begin
     h = Juango.header(req, "authorization", "")
@@ -452,6 +459,7 @@ function api_urls(api::API; namespace = nothing, app_name = nothing, format_suff
         routes = bypath[p]
         i = findfirst(rt -> rt.name !== nothing, routes)
         view = (req; kw...) -> api_dispatch(api, routes, req, Dict{Symbol,Any}(k => v for (k, v) in kw), p)
+        API_ROUTE_VIEWS[view] = (api, routes, p)
         api.csrf || csrf_exempt(view)
         pat = api_pattern(p, view, i === nothing ? nothing : routes[i].name, merge(Dict{Symbol,String}(), (rt.regexes for rt in routes)...))
         # (the suffixed one first: `samples/1.json` would otherwise be the object "1.json")
@@ -474,7 +482,7 @@ function api_urls(api::API; namespace = nothing, app_name = nothing, format_suff
         push!(pats, pat)
     end
     if api.docs
-        push!(pats, path("openapi.json", req -> JsonResponse(openapi_schema(api; base = req.path[1:end-length("openapi.json")]))))
+        push!(pats, path("openapi.json", req -> JsonResponse(openapi_schema(api; base = req.path[1:end-length("openapi.json")], request = req))))
         push!(pats, path("docs", req -> HttpResponse(swagger_page(api, req.path[1:end-length("docs")] * "openapi.json"))))
     end
     include_urls(pats; namespace, app_name)
@@ -589,53 +597,6 @@ function model_schema_json(s::ModelSchema, comps)
         comps[name] = Dict{String,Any}("type" => "object", "properties" => props, "required" => string.(s.fields))
     end
     Dict{String,Any}("\$ref" => "#/components/schemas/" * name)
-end
-
-"""
-    openapi_schema(api; base = "/") -> Dict
-
-The OpenAPI 3.1 document for the API (served at `openapi.json`): every route with its
-parameters, body and reply schemas, and the 422 error format.
-"""
-function openapi_schema(api::API; base::AbstractString = "/")
-    comps = Dict{String,Any}()
-    paths = Dict{String,Any}()
-    for rt in api.routes
-        op = Dict{String,Any}("operationId" => lowercase(rt.method) * replace(rt.path, r"[^A-Za-z0-9]+" => "_"),
-                              "responses" => Dict{String,Any}())
-        isempty(rt.summary) || (op["summary"] = rt.summary)
-        isempty(rt.tags) || (op["tags"] = rt.tags)
-        ps = Any[]
-        for p in rt.params
-            p.where === :body && continue
-            push!(ps, Dict{String,Any}("name" => string(p.name), "in" => string(p.where),
-                                       "required" => p.where === :path || p.default === NO_ARG_DEFAULT,
-                                       "schema" => json_schema(nonnothing(p.type), comps)))
-        end
-        isempty(ps) || (op["parameters"] = ps)
-        b = findfirst(p -> p.where === :body, rt.params)
-        if b !== nothing
-            op["requestBody"] = Dict{String,Any}("required" => rt.params[b].default === NO_ARG_DEFAULT,
-                                                 "content" => Dict("application/json" => Dict("schema" => json_schema(rt.params[b].type, comps))))
-        end
-        resp = Dict{String,Any}("description" => "OK")
-        rt.response === nothing || rt.status == 204 ||
-            (resp["content"] = Dict("application/json" => Dict("schema" => paginated_list_schema(rt, json_schema(rt.response, comps)))))
-        op["responses"][string(rt.status)] = resp
-        isempty(rt.params) ||
-            (op["responses"]["422"] = Dict{String,Any}("description" => "Validation error",
-                                                       "content" => Dict("application/json" => Dict("schema" => Dict("\$ref" => "#/components/schemas/ValidationError")))))
-        a = rt.auth === :inherit ? api.auth : rt.auth
-        a isa ViewSetAuth && (a = a.viewset.authentication !== nothing ? a.viewset.authentication : a.api.auth)
-        a in (nothing, false) || (a isa AbstractVector && isempty(a)) ||
-            (op["responses"]["401"] = Dict{String,Any}("description" => "Not authenticated"))
-        get!(paths, rstrip(base, '/') * rt.path, Dict{String,Any}())[lowercase(rt.method)] = op
-    end
-    comps["ValidationError"] = Dict{String,Any}("type" => "object", "properties" => Dict("detail" => Dict("type" => "array",
-        "items" => Dict("type" => "object", "properties" => Dict("loc" => Dict("type" => "array"), "msg" => Dict("type" => "string"))))))
-    Dict{String,Any}("openapi" => "3.1.0",
-                     "info" => Dict{String,Any}("title" => api.title, "version" => api.version, "description" => api.description),
-                     "paths" => paths, "components" => Dict{String,Any}("schemas" => comps))
 end
 
 swagger_page(api::API, schema_url) = """<!doctype html><html><head><meta charset="utf-8"><title>$(escape_html(api.title))</title>

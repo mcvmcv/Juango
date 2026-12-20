@@ -32,6 +32,7 @@ const REST_DEFAULTS = Dict{Symbol,Any}(
     :DEFAULT_PAGINATION_CLASS => () -> nothing,
     :DEFAULT_CONTENT_NEGOTIATION_CLASS => () -> DefaultContentNegotiation(),
     :DEFAULT_METADATA_CLASS => () -> SimpleMetadata(),
+    :DEFAULT_SCHEMA_CLASS => () -> AutoSchema(),
     :DEFAULT_FILTER_BACKENDS => () -> Any[],
     :DEFAULT_THROTTLE_RATES => () -> Dict{String,Any}("user" => nothing, "anon" => nothing),
     :PAGE_SIZE => () -> nothing,
@@ -88,7 +89,7 @@ classes given as types are made (`IsAuthenticated` is `IsAuthenticated()`). Read
   viewsets leave out.
 - `DEFAULT_PAGINATION_CLASS` (none) and `PAGE_SIZE`; `DEFAULT_FILTER_BACKENDS`; `SEARCH_PARAM`, `ORDERING_PARAM`.
 - `DEFAULT_VERSIONING_CLASS`, `DEFAULT_VERSION`, `ALLOWED_VERSIONS`, `VERSION_PARAM`.
-- `DEFAULT_RENDERER_CLASSES` (JSON), `DEFAULT_PARSER_CLASSES` (JSON, form, multipart), `DEFAULT_CONTENT_NEGOTIATION_CLASS` (`DefaultContentNegotiation()`), `DEFAULT_METADATA_CLASS` (`SimpleMetadata()`; `nothing`: OPTIONS gives 405), `URL_FORMAT_OVERRIDE` (`format`), `URL_FIELD_NAME` (`url`).
+- `DEFAULT_RENDERER_CLASSES` (JSON), `DEFAULT_PARSER_CLASSES` (JSON, form, multipart), `DEFAULT_CONTENT_NEGOTIATION_CLASS` (`DefaultContentNegotiation()`), `DEFAULT_METADATA_CLASS` (`SimpleMetadata()`; `nothing`: OPTIONS gives 405), `DEFAULT_SCHEMA_CLASS` (`AutoSchema()`: what describes viewsets in the OpenAPI document), `URL_FORMAT_OVERRIDE` (`format`), `URL_FIELD_NAME` (`url`).
 - `UNAUTHENTICATED_USER` (`AnonymousUser`; a function or type called for it, or `nothing`), `UNAUTHENTICATED_TOKEN`.
 - `EXCEPTION_HANDLER` (`exception_handler`), `NON_FIELD_ERRORS_KEY` (`non_field_errors`), `VIEW_NAME_FUNCTION` and
   `VIEW_DESCRIPTION_FUNCTION` (each takes a view with `name`, `description`, `path` and `viewset`, for OPTIONS and the
@@ -118,7 +119,8 @@ function api_setting(name)
     end
     if k in REST_LIST_SETTINGS && v !== nothing
         v = Any[k in REST_CLASS_LIST_SETTINGS ? as_instance(x) : x for x in (v isa Union{AbstractVector,Tuple} ? v : [v])]
-    elseif k in (:DEFAULT_PAGINATION_CLASS, :DEFAULT_VERSIONING_CLASS, :DEFAULT_CONTENT_NEGOTIATION_CLASS, :DEFAULT_METADATA_CLASS)
+    elseif k in (:DEFAULT_PAGINATION_CLASS, :DEFAULT_VERSIONING_CLASS, :DEFAULT_CONTENT_NEGOTIATION_CLASS, :DEFAULT_METADATA_CLASS,
+                 :DEFAULT_SCHEMA_CLASS)
         v = as_instance(v)
     end
     v
