@@ -314,7 +314,7 @@ end
         form = page_form(CT.EventPage; for_user = nothing).form
         w = gt_field(form, :date_from).widget
         @test w isa Juango.DateInput && w.format == "%d.%m.%Y"
-        html = string(Juango.BoundField(form, gt_field(form, :date_from)))
+        html = string(Juango.__html__(Juango.BoundField(form, gt_field(form, :date_from))))
         @test occursin("autocomplete=\"off\"", html)
         f = page_form(CT.EventPage; for_user = nothing, data = Dict("title" => "E", "slug" => "e", "date_from" => "25.12.2026", "audience" => "public",
                                                                      "location" => "x", "cost" => "free")).form
