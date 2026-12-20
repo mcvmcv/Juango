@@ -457,7 +457,7 @@ function dialog_context(d)
     d
 end
 "`{% dialog_toggle dialog_id=... classname=... text=... %}` (Wagtail's): a button that opens the dialog."
-function dialog_toggle_tag(dialog_id = nothing; classname = "", text = nothing)
+function dialog_toggle_tag(id = nothing; dialog_id = id, classname = "", text = nothing)
     (dialog_id === nothing || dialog_id == "") && throw(ArgumentError("You must supply the dialog ID"))
     SafeString("<button type=\"button\" class=\"" * hesc(classname) * "\" data-a11y-dialog-show=\"" * hesc(dialog_id) * "\">" *
                hesc(something(text, "")) * "</button>")

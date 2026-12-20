@@ -26,7 +26,7 @@
     document.querySelectorAll("[data-controller~='w-dropdown']").forEach(function (dr) {
       var content = dr.querySelector("[data-w-dropdown-target='content']");
       if (!content) return;
-      // (only the dropdowns that start hidden, as the {% dropdown %} tag's: the others are always shown)
+      // (only the dropdowns that start hidden, as the dropdown tag's: the others are always shown)
       if (content.hasAttribute("hidden")) content.dataset.wDropdownJs = "1";
       if (!content.dataset.wDropdownJs) return;
       if (toggle && dr.contains(toggle)) {

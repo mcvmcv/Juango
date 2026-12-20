@@ -717,14 +717,15 @@ function post_delete_file_cleanup(sender; instance, kw...)
 end
 post_delete_purge_rendition_cache(sender; instance, kw...) = purge_from_cache(instance)
 
-# An SVG's width and height (which Juango's image field doesn't read).
+# An SVG's or ICO's width and height (which Juango's image field doesn't read).
 function pre_save_svg_size(sender; instance, kw...)
     instance isa AbstractImage || instance isa AbstractRendition || return
     v = getfield(instance, :_data)[:file]
     v isa Juango.UploadedFile || return
     b = read(v)
-    Imaging.image_format(b) === :svg || return
-    sz = svg_size(b)
+    fmt = Imaging.image_format(b)
+    fmt in (:svg, :ico) || return
+    sz = fmt === :svg ? svg_size(b) : Imaging.image_dimensions(b)     # (an ICO rendition: its largest icon's)
     sz === nothing && return
     instance.width = round(Int, sz[1]); instance.height = round(Int, sz[2])
 end

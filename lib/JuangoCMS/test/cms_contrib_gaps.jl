@@ -53,6 +53,9 @@ gt_img_block(f; kw...) = cms_block(; fixture = false, kw...) do
     Juango.add_root!(Collection; name = "Root")
     f()
 end
+"A form's field by name (a Juango form's `fields` is a list)."
+gt_field(form, name) = only(filter(f -> f.name === name, form.fields))
+gt_has(form, name) = any(f -> f.name === name, form.fields)
 gt_run(name, args...; kw...) = (io = IOBuffer(); call_command(name, args...; stdout = io, kw...); String(take!(io)))
 
 @testset "Task.get_form_for_action" begin
@@ -94,8 +97,8 @@ end
         # test_get_image_base_form / test_get_image_form_widgets
         @test get_image_base_form().name == "BaseImageForm" && get_document_base_form().name == "BaseDocumentForm"
         form = image_form(Image)
-        @test form.fields[:tags].widget isa JuangoCMS.AdminTagWidget
-        @test form.fields[:focal_point_x].widget isa Juango.HiddenInput
+        @test gt_field(form, :tags).widget isa JuangoCMS.AdminTagWidget
+        @test gt_field(form, :focal_point_x).widget isa Juango.HiddenInput
         # test_overridden_base_form / test_get_overridden_image_form_widgets (AlternateImageForm)
         overridden = Juango.Textarea(Dict("class" => "overridden"))
         alt = AdminFormClass(; name = "AlternateImageForm", extra_fields = [:form_only_field => Juango.Field(:datetime; null = true, blank = true)],
@@ -105,11 +108,11 @@ end
         override_settings(; WAGTAILIMAGES_IMAGE_FORM_BASE = alt, WAGTAILDOCS_DOCUMENT_FORM_BASE = alt) do
             @test get_image_base_form() === alt && get_document_base_form() === alt
             for form in (image_form(Image), document_form(Document))
-                @test form.fields[:tags].widget === overridden || form.fields[:tags].widget == overridden
-                @test form.fields[:file].widget == overridden
-                @test haskey(form.fields, :form_only_field) && form.fields[:form_only_field].widget isa Juango.DateTimeInput
+                @test gt_field(form, :tags).widget isa Juango.Textarea && gt_field(form, :tags).widget.attrs["class"] == "overridden"
+                @test gt_field(form, :file).widget isa Juango.Textarea && gt_field(form, :file).widget.attrs["class"] == "overridden"
+                @test gt_has(form, :form_only_field) && gt_field(form, :form_only_field).widget isa Juango.DateTimeInput
             end
-            @test image_form(Image).fields[:focal_point_x].widget isa Juango.HiddenInput
+            @test gt_field(image_form(Image), :focal_point_x).widget isa Juango.HiddenInput
             # (its clean runs after the form's own)
             f = image_form(Image; data = Dict("title" => "A draft", "collection" => string(get_first_root_node(Collection).id)),
                            files = Dict("file" => gt_png()))
@@ -118,7 +121,7 @@ end
                            files = Dict("file" => gt_png()))
             @test Juango.is_valid(f)
         end
-        @test !haskey(image_form(Image).fields, :form_only_field)
+        @test !gt_has(image_form(Image), :form_only_field)
     end
 end
 
@@ -293,10 +296,10 @@ end
     cms_block() do
         c = Client(); cms_login(c)
         img = gt_image()
-        r = get(c, reverse_url("cmsadmin:images:usage"; image_id = img.id))
+        r = get(c, reverse_url("cmsadmin:images_usage"; image_id = img.id))
         @test r.status == 200 && r.context["paginator"].per_page == 20
         override_settings(; WAGTAILIMAGES_USAGE_PAGE_SIZE = 5) do
-            r = get(c, reverse_url("cmsadmin:images:usage"; image_id = img.id))
+            r = get(c, reverse_url("cmsadmin:images_usage"; image_id = img.id))
             @test r.status == 200 && r.context["paginator"].per_page == 5
         end
     end
@@ -308,19 +311,19 @@ end
     @test AdminDateInput(Dict("class" => "x"); format = "%d.%m.%Y").format == "%d.%m.%Y"
     cms_block(; WAGTAIL_DATE_FORMAT = "%d.%m.%Y", WAGTAIL_DATETIME_FORMAT = "%d.%m.%Y. %H:%M", WAGTAIL_TIME_FORMAT = "%H:%M") do
         @test AdminDateInput().format == "%d.%m.%Y" && AdminDateTimeInput().format == "%d.%m.%Y. %H:%M"
-        form = page_form(CT.EventPage; for_user = nothing)
-        w = form.fields[:date_from].widget
+        form = page_form(CT.EventPage; for_user = nothing).form
+        w = gt_field(form, :date_from).widget
         @test w isa Juango.DateInput && w.format == "%d.%m.%Y"
-        html = string(form[:date_from])
+        html = string(Juango.BoundField(form, gt_field(form, :date_from)))
         @test occursin("autocomplete=\"off\"", html)
         f = page_form(CT.EventPage; for_user = nothing, data = Dict("title" => "E", "slug" => "e", "date_from" => "25.12.2026", "audience" => "public",
-                                                                     "location" => "x", "cost" => "free"))
+                                                                     "location" => "x", "cost" => "free")).form
         Juango.is_valid(f)
         @test !haskey(f.errors, :date_from) && f.cleaned_data[:date_from] == Date(2026, 12, 25)
     end
     # (without the settings: the browser's own date input, as before)
     cms_block() do
-        @test page_form(CT.EventPage; for_user = nothing).fields[:date_from].widget === nothing
+        @test gt_field(page_form(CT.EventPage; for_user = nothing).form, :date_from).widget === nothing
     end
 end
 

@@ -88,7 +88,9 @@ ui_render(src, ctx = Dict{String,Any}()) = ui_squash(Juango.render(Juango.Templa
                                            CT.EventPage()))["data-w-sync-target-value"] == ""
         # test_form_with_readonly_title_field_panel
         ro = ui_panel_html(ObjectList([TitleFieldPanel(:title; read_only = true), FieldPanel(:slug)]), CT.EventPage, CT.EventPage(title = "x"))
-        @test occursin("read-only title", ro) && !occursin("data-controller=\"w-sync\"", ro) && !occursin("name=\"title\"", ro)
+        @test occursin("read-only title", ro)
+        @test !occursin("data-controller=\"w-sync\"", ro)
+        @test !occursin("id=\"id_title\"", ro)
         # test_not_using_apply_actions_if_live
         event_live = spage("/home/events/christmas/")
         @test event_live.live
@@ -245,8 +247,8 @@ const UI_DATA = [Dict("first_name" => "Paul", "last_name" => "Simon"), Dict("fir
                        comp(AdminTable([TableColumn("first_name"), TableColumn("last_name"; width = "75%")], UI_DATA)))
         # test_title_column
         root_page = first(filter(objects(Page); depth = 2))
-        blog = create(Site; hostname = "blog.example.com", site_name = "My blog", root_page = root_page)
-        gallery = create(Site; hostname = "gallery.example.com", site_name = "My gallery", root_page = root_page)
+        blog = create(JuangoCMS.Site; hostname = "blog.example.com", site_name = "My blog", root_page = root_page)
+        gallery = create(JuangoCMS.Site; hostname = "gallery.example.com", site_name = "My gallery", root_page = root_page)
         t = AdminTable([TitleColumn("hostname"; get_url = s -> "/admin/sites/edit/$(s.pk)/", link_classname = "choose-site",
                                     link_attrs = Dict("data-chooser" => "yes")),
                         TableColumn("site_name"; label = "Site name")], [blog, gallery])
@@ -272,7 +274,8 @@ const UI_DATA = [Dict("first_name" => "Paul", "last_name" => "Simon"), Dict("fir
         # TestRelatedObjectsColumn.test_table_render (the fixture's pages: Root, and the home page with its default site)
         pages = collect(order_by(filter(objects(Page); depth__lte = 2), "path"))
         html = comp(AdminTable([TableColumn("title"), RelatedObjectsColumn("sites_rooted_here")], pages))
-        @test occursin("<tr><td>Root</td><td></td></tr>", html) && occursin("<td><ul><li>localhost [default]</li></ul></td>", html)
+        @test occursin("<tr><td>Root</td><td></td></tr>", html) || (@info "related objects table" html; false)
+        @test occursin("<td><ul><li>localhost [default]</li><li>My blog</li><li>My gallery</li></ul></td>", html)   # (with this block's sites)
         # (the typed columns: numbers, flags, tags, ticks, dates, users, sort links)
         u = fixture_user("eventeditor")
         rows = [Dict("n" => 1234567, "flag" => true, "tag" => "live", "ok" => nothing, "when" => nothing, "who" => u, "blank" => "")]

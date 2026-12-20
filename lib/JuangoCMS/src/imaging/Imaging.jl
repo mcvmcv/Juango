@@ -134,6 +134,12 @@ function image_dimensions(b::AbstractVector{UInt8})
         end
         return nothing
     end
+    if fmt === :ico
+        # (the largest icon's size, as Pillow's: each 16-byte ICONDIRENTRY starts with its width and height, 0 for 256)
+        n = length(b) >= 6 ? Int(b[5]) | Int(b[6]) << 8 : 0
+        sizes = [(b[7+16i] == 0 ? 256 : Int(b[7+16i]), b[8+16i] == 0 ? 256 : Int(b[8+16i])) for i in 0:n-1 if 8 + 16i <= length(b)]
+        return isempty(sizes) ? nothing : sizes[argmax(map(x -> x[1] * x[2], sizes))]
+    end
     fmt in (:png, :gif, :jpeg, :webp, :bmp, :tiff) || return nothing
     try
         get_size(open_image(b))
