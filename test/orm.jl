@@ -2102,7 +2102,7 @@ Juango.tattr!(b::EcBlock, ::Val{:well}, v) = (b.position = (findfirst(v[1], EC_R
             save!(a; update_fields = [:author_id])
             @test_throws ArgumentError save!(Article(title = "new", author = au); update_fields = [:title])
             gone = get(Article; id = a.id); delete!(get(Article; id = a.id))
-            @test_throws Juango.DatabaseError save!(gone; update_fields = [:views])     # no row (Django's DatabaseError)
+            @test_throws ObjectNotUpdated save!(gone; update_fields = [:views])     # no row (Django's NotUpdated)
         finally
             disconnect!(pre_save, rec; sender = Article)
         end

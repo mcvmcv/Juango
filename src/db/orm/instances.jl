@@ -14,8 +14,8 @@ an unknown name is an error, and so is a row that no longer exists. `pre_save` a
 `post_save` receive `update_fields` (a `Set{Symbol}`, or `nothing`).
 
 `force_insert = true` INSERTs even when the object has a primary key (an IntegrityError if the row
-exists); `force_update = true` UPDATEs, and it's a `DatabaseError` ("Forced update did not affect any
-rows.") if no row was there to update (Django's `save(force_insert=..., force_update=...)`). For a
+exists); `force_update = true` UPDATEs, and it's an `ObjectNotUpdated` ("Forced update did not affect any
+rows."; Django's `Model.NotUpdated`, also what `update_fields` throws for a missing row) if no row was there to update (Django's `save(force_insert=..., force_update=...)`). For a
 multi-table child, as Django: `force_insert = true` INSERTs the child's own table, and a parent's only
 when a table above it was inserted (else UPDATE, then INSERT if there was no row); a tuple of parents
 (`force_insert = (Counter,)`, or `(Juango.Model,)` for all) INSERTs into those tables without trying an
@@ -274,8 +274,8 @@ Base.@nospecializeinfer function save_here!(@nospecialize(obj::Model), only::Uni
         # only the tables with a listed field; the row must be there
         tables = [M for M in chain_ if any(f -> attname(f) in only, modelmeta(M).fields)]
         # one table: one UPDATE, no transaction around it (as Django)
-        length(tables) == 1 ? mark_for_rollback_on_error(() -> update_columns!(tables[1], data, only)) :
-            atomic(() -> foreach(M -> update_columns!(M, data, only), tables); savepoint = false)
+        length(tables) == 1 ? mark_for_rollback_on_error(() -> update_columns!(tables[1], data, only, T)) :
+            atomic(() -> foreach(M -> update_columns!(M, data, only, T), tables); savepoint = false)
     else
         if length(chain_) == 1
             mark_for_rollback_on_error(() -> save_table!(chain_[1], data, true, fresh))
@@ -373,7 +373,7 @@ Base.@nospecializeinfer function row_where(@nospecialize(M::Type), id)
 end
 
 "UPDATE some columns of one table's row for `save!(...; update_fields)`; the row must exist."
-Base.@nospecializeinfer function update_columns!(@nospecialize(M::Type), data, only::Set{Symbol})
+Base.@nospecializeinfer function update_columns!(@nospecialize(M::Type), data, only::Set{Symbol}, @nospecialize(O::Type) = M)
     keyparts = is_composite(M) ? pk_fields(M) : Field[]          # (the row is found by a composite key's parts: not SET)
     fields = [f for f in modelmeta(M).fields if attname(f) in only && haskey(data, attname(f)) &&     # (not deferred)
                                                f.generated === nothing && data[attname(f)] !== DB_DEFAULT &&
@@ -387,8 +387,8 @@ Base.@nospecializeinfer function update_columns!(@nospecialize(M::Type), data, o
     else
         n = execute_changes("UPDATE $(qname(modelmeta(M).table)) SET $sets WHERE $(qname("id")) = ?", vcat(vals, data[:id]))
     end
-    # (Django's DatabaseError and messages)
-    n == 0 && throw(DatabaseError(FORCED_UPDATE[] ? "Forced update did not affect any rows." : "Save with update_fields did not affect any rows.", ""))
+    # (Django's NotUpdated and messages)
+    n == 0 && throw(ObjectNotUpdated(O, FORCED_UPDATE[] ? "Forced update did not affect any rows." : "Save with update_fields did not affect any rows."))
     nothing
 end
 
@@ -471,8 +471,13 @@ Base.@nospecializeinfer function save_table!(@nospecialize(M::Type), data, root:
     true
 end
 
-"Delete the object (and cascade to related objects)."
-Base.@nospecializeinfer function Base.delete!(@nospecialize(obj::Model); db = nothing)
+"""
+    delete!(obj; db = nothing, keep_parents = false)
+
+Delete the object (and cascade to related objects). `keep_parents = true` deletes only a multi-table child's own
+row, keeping its parents' rows and what refers to them (Django's `delete(keep_parents=True)`).
+"""
+Base.@nospecializeinfer function Base.delete!(@nospecialize(obj::Model); db = nothing, keep_parents::Bool = false)
     T = typeof(obj)
     id = set_pk(obj)
     # (as Django's ValueError; a composite key needs all its parts)
@@ -480,7 +485,7 @@ Base.@nospecializeinfer function Base.delete!(@nospecialize(obj::Model); db = no
     # nothing to cascade to: one DELETE, no transaction (Django's fast delete)
     r = with_delete_counts() do
         with_db(() -> fast_deletable(T) ? delete_ids!(T, [id]) :
-                      Base.ScopedValues.with(() -> atomic(() -> delete_rows!(T, [id]); savepoint = false), DELETE_ORIGIN => obj),
+                      Base.ScopedValues.with(() -> atomic(() -> delete_rows!(T, [id]; keep_parents); savepoint = false), DELETE_ORIGIN => obj),
                 write_db(obj, db))
     end
     (getfield(obj, :_data)::Dict{Symbol,Any})[:id] = nothing
@@ -488,14 +493,30 @@ Base.@nospecializeinfer function Base.delete!(@nospecialize(obj::Model); db = no
 end
 
 """
-    refresh!(obj; fields = nothing, db = nothing)
+    refresh!(obj; fields = nothing, db = nothing, from_queryset = nothing)
 
 Reload field values from the database: the object's own (where it was loaded from or saved to), or `db`'s, which
-it then belongs to (Django's `refresh_from_db(using=...)`).
+it then belongs to (Django's `refresh_from_db(using=...)`). Fields left deferred (`only`/`defer`) stay deferred;
+`fields` reloads just those (a reverse or many-to-many relation's name forgets its cached rows).
+
+`from_queryset` reloads through that queryset (Django's `refresh_from_db(from_queryset=...)`): under
+`select_for_update` to lock the row, with `select_related` to load related objects in the same query, or with
+`only` to leave fields as they are. `fields` and `db` override the queryset's `only` and database.
 """
-Base.@nospecializeinfer function refresh!(@nospecialize(obj::Model); fields = nothing, db = nothing)
+Base.@nospecializeinfer function refresh!(@nospecialize(obj::Model); fields = nothing, db = nothing, @nospecialize(from_queryset = nothing))
     T = typeof(obj)
-    db = something(db, Some(instance_db(obj)))
+    data = (getfield(obj, :_data)::Dict{Symbol,Any})
+    cache = (getfield(obj, :_cache)::Dict{Symbol,Any})
+    if from_queryset === nothing
+        qs = base_objects(T)
+        db = something(db, Some(instance_db(obj)))
+    else
+        from_queryset isa QuerySet || throw(ArgumentError("refresh!: from_queryset must be a QuerySet"))
+        qs = from_queryset
+        db === nothing || (qs = using_db(qs, db))        # (db overrides the queryset's own, as Django's using)
+        db = db !== nothing ? db : from_queryset.db !== nothing ? from_queryset.db : instance_db(obj)
+    end
+    qs = filter(qs; id = obj.id)
     if fields !== nothing                     # only these fields (Django's refresh_from_db(fields=...))
         names = Symbol.(collect(fields))
         any(n -> occursin("__", string(n)), names) &&
@@ -505,21 +526,52 @@ Base.@nospecializeinfer function refresh!(@nospecialize(obj::Model); fields = no
         foreach(n -> forget_prefetched!(obj, n), rels)
         names = setdiff(names, rels)
         isempty(names) && return obj
-        atts = [attname(getfield_meta(T, n)) for n in names]
-        row = with_db(() -> only(values(filter(base_objects(T); id = obj.id), String.(atts)...)), db)
-        data = (getfield(obj, :_data)::Dict{Symbol,Any})
-        cache = (getfield(obj, :_cache)::Dict{Symbol,Any})
-        for (n, a) in zip(names, atts)
-            data[a] = row[a]
-            delete!(cache, n)                 # a related object loaded through this field
+        fs = [getfield_meta(T, n) for n in names]
+        if from_queryset === nothing          # (a plain SELECT of the columns)
+            atts = [attname(f) for f in fs]
+            row = with_db(() -> only(values(qs, String.(atts)...)), db)
+            for (n, a) in zip(names, atts)
+                data[a] = row[a]
+                delete!(cache, n)             # a related object loaded through this field
+            end
+        else
+            fresh = with_db(() -> get(only(qs, names[1], names[2:end]...)), db)
+            fdata = getfield(fresh, :_data)::Dict{Symbol,Any}
+            for f in fs
+                haskey(fdata, attname(f)) && (data[attname(f)] = fdata[attname(f)])
+            end
+            copy_related_cache!(T, cache, getfield(fresh, :_cache)::Dict{Symbol,Any}, names)
         end
         return obj
     end
-    fresh = with_db(() -> get(base_objects(T); id = obj.id), db)
-    merge!((getfield(obj, :_data)::Dict{Symbol,Any}), (getfield(fresh, :_data)::Dict{Symbol,Any}))
-    empty!((getfield(obj, :_cache)::Dict{Symbol,Any}))
+    # fields left deferred stay so (Django reloads only the loaded ones)
+    deferred = Set(deferred_fields(obj))
+    if !isempty(deferred)
+        keep = Symbol[f.name for f in all_fields(T) if !(attname(f) in deferred)]
+        isempty(keep) || (qs = only(qs, keep[1], keep[2:end]...))
+    end
+    fresh = with_db(() -> get(qs), db)
+    fdata = getfield(fresh, :_data)::Dict{Symbol,Any}
+    fcache = getfield(fresh, :_cache)::Dict{Symbol,Any}
+    merge!(data, fdata)
+    mode = get(cache, :__fetch_mode, nothing)        # (the object's own fetch mode stays, as Django's _state)
+    empty!(cache)
+    mode === nothing || (cache[:__fetch_mode] = mode)
+    copy_related_cache!(T, cache, fcache)
     set_instance_db!(obj, db)
     obj
+end
+"Related objects the reloaded copy holds (a `select_related` of `refresh!`'s `from_queryset`): the object takes them."
+Base.@nospecializeinfer function copy_related_cache!(@nospecialize(T::Type), cache::Dict{Symbol,Any}, fcache::Dict{Symbol,Any}, only_names = nothing)
+    for f in all_fields(T)
+        only_names === nothing || f.name in only_names || continue
+        if haskey(fcache, f.name) && f.kind in (:fk, :fobj)
+            cache[f.name] = fcache[f.name]
+        else
+            only_names === nothing || delete!(cache, f.name)
+        end
+    end
+    nothing
 end
 
 """

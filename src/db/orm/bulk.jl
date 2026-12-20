@@ -409,6 +409,21 @@ struct MultipleObjectsReturned <: Exception
     lookup::String
 end
 Base.showerror(io::IO, e::MultipleObjectsReturned) = print(io, nameof(e.model), ".MultipleObjectsReturned: more than one object matches ", e.lookup)
+"""
+    ObjectNotUpdated(model, msg)
+
+A save that had to UPDATE a row found none: `save!(obj; force_update = true)` ("Forced update did not affect any
+rows.") or `save!(obj; update_fields = ...)` ("Save with update_fields did not affect any rows."). Django's
+`ObjectNotUpdated` and `Model.NotUpdated` (`NotUpdated` is the same type); `model` is the object's model, so a
+handler for a parent model checks `Place in Juango.lineage(e.model)`. (Django's is also a
+`DatabaseError`; before #499 Juango threw a plain `DatabaseError`.)
+"""
+struct ObjectNotUpdated <: Exception
+    model::Any
+    msg::String
+end
+const NotUpdated = ObjectNotUpdated
+Base.showerror(io::IO, e::ObjectNotUpdated) = print(io, nameof(e.model), ".NotUpdated: ", e.msg)
 
 """
     get(qs_or_Model; lookups...)
@@ -561,7 +576,7 @@ Every row a deletion reaches through cascades (model => keys), and the `:RESTRIC
 meets on the way. As in Django, a restricted row may be deleted only when the rows pointing at it
 are deleted by the same operation.
 """
-Base.@nospecializeinfer function deletion_closure!(seen::IdDict{Any,Set{Any}}, restricts, @nospecialize(T), ids)
+Base.@nospecializeinfer function deletion_closure!(seen::IdDict{Any,Set{Any}}, restricts, @nospecialize(T), ids; keep_parents::Bool = false)
     T = concrete_model(T)
     new = setdiff(Set{Any}(ids), get!(Set{Any}, seen, T))
     isempty(new) && return
@@ -589,14 +604,14 @@ Base.@nospecializeinfer function deletion_closure!(seen::IdDict{Any,Set{Any}}, r
             f.on_delete === :RESTRICT && push!(restricts, (T, M, f, rel))
     end
     P = table_parent(T)
-    P === nothing || deletion_closure!(seen, restricts, P, v)
+    P === nothing || keep_parents || deletion_closure!(seen, restricts, P, v)
     nothing
 end
 
 "Raise `RestrictedError` if deleting these rows would orphan rows behind a `:RESTRICT` key."
-Base.@nospecializeinfer function check_restricted(@nospecialize(T), ids)
+Base.@nospecializeinfer function check_restricted(@nospecialize(T), ids; keep_parents::Bool = false)
     seen, restricts = IdDict{Any,Set{Any}}(), Any[]
-    deletion_closure!(seen, restricts, T, ids)
+    deletion_closure!(seen, restricts, T, ids; keep_parents)
     for (R, M, f, rel) in restricts
         left = setdiff(Set{Any}(row_keys(rel)), get(seen, concrete_model(M), Set{Any}()))
         isempty(left) || throw(RestrictedError("cannot delete some $(nameof(R)) objects because they are referenced through restricted foreign key $(nameof(M)).$(f.name)",
@@ -626,8 +641,12 @@ function with_delete_counts(f)
     (total = sum(values(c); init = 0), counts = c)
 end
 
-"Delete rows by key, with `on_delete` handling: the entry point of `delete!`."
-Base.@nospecializeinfer delete_rows!(@nospecialize(T), ids) = ((isempty(ids) || !any_restrict()) || check_restricted(T, ids); delete_ids!(T, ids))
+"""
+Delete rows by key, with `on_delete` handling: the entry point of `delete!`. `keep_parents` keeps a multi-table
+child's parent rows (and what refers to them), as Django's `delete(keep_parents=True)`.
+"""
+Base.@nospecializeinfer delete_rows!(@nospecialize(T), ids; keep_parents::Bool = false) =
+    ((isempty(ids) || !any_restrict()) || check_restricted(T, ids; keep_parents); delete_ids!(T, ids; keep_parents))
 "Whether any relation uses `on_delete = :RESTRICT` (otherwise deleting needs no look-ahead)."
 any_restrict() = cached_relations(:any_restrict, Model) do _
     any(f -> f.kind in (:fk, :fobj) && f.on_delete === :RESTRICT, (f for M in MODEL_LIST for f in vcat(all_fields(M), foreign_objects(M))))
@@ -642,7 +661,7 @@ end
 "The rows whose foreign key `f` points at the rows with these ids (through the related table with a `to_field`)."
 referrers_q(f::Field, ids) = fk_to_field(f) === nothing ? Q(Symbol(attname(f), "__in") => ids) : Q(Symbol(f.name, "__id__in") => ids)
 
-Base.@nospecializeinfer function delete_ids!(@nospecialize(T::Type), ids::Vector)
+Base.@nospecializeinfer function delete_ids!(@nospecialize(T::Type), ids::Vector; keep_parents::Bool = false)
     isempty(ids) && return 0
     T = concrete_model(T)
     delete_fobj_refs!(T, ids)
@@ -686,7 +705,7 @@ Base.@nospecializeinfer function delete_ids!(@nospecialize(T::Type), ids::Vector
     foreach(o -> send(post_delete, T; instance = o, origin = DELETE_ORIGIN[], database = current_alias()), doomed)
     n > 0 && has_receivers(post_write, T) && send(post_write, T; action = :delete, via = :delete, ids = collect(Any, ids), fields = nothing, instances = nothing)
     P = table_parent(T)
-    P === nothing || delete_ids!(P, ids)     # the parent rows these rows extend
+    P === nothing || keep_parents || delete_ids!(P, ids)     # the parent rows these rows extend
     n
 end
 

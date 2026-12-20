@@ -656,7 +656,7 @@ end
     @test_throws Juango.IntegrityError atomic(() -> save!(c; force_insert = true))
     obj = DfiWithCustomPK(name = 1, value = 1)
     e = try atomic(() -> save!(obj; force_update = true)); nothing catch e; e end
-    @test e isa Juango.DatabaseError && e.msg == "Forced update did not affect any rows."
+    @test e isa ObjectNotUpdated && e.msg == "Forced update did not affect any rows."
   end
   port_block() do                     # InheritanceTests
     a = DfiInheritedCounter(name = "count", value = 1, tag = "spam"); save!(a); save!(a; force_update = true)

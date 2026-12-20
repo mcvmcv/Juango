@@ -22,7 +22,7 @@ const FILES = [
     "../lib/JuangoGIS/test/django_gis_functions", "../lib/JuangoGIS/test/django_gis_geoapp", "../lib/JuangoGIS/test/django_gis_distapp", "../lib/JuangoGIS/test/django_gis_geogapp", "../lib/JuangoGIS/test/django_gis_relatedapp", "../lib/JuangoGIS/test/django_gis_migrations", "../lib/JuangoGIS/test/django_gis_forms", "../lib/JuangoGIS/test/django_gis_inspect_admin",
     "../lib/JuangoGIS/test/django_gis_geos", "../lib/JuangoGIS/test/django_gis_geoapp_more", "../lib/JuangoGIS/test/django_gis_3d", "../lib/JuangoGIS/test/django_gis_ops", "../lib/JuangoGIS/test/django_gis_layermap", "../lib/JuangoGIS/test/django_gis_mysql", "templates", "forms", "django_orm",
     "django_humanize", "django_validators", "django_mail", "django_cache", "django_sitemaps", "django_syndication", "django_decorators", "django_file_storage",
-    "django_s3storage", "django_i18n_tools", "django_orm2", "django_orm3", "django_orm4", "django_orm7", "django_orm8", "django_forms2",
+    "django_s3storage", "django_i18n_tools", "django_orm2", "django_orm3", "django_orm4", "django_orm7", "django_orm8", "django_orm9", "django_forms2",
     "django_widgets", "django_forms_renderers", "django_test_utils", "django_check_framework", "django_settings_tests", "django_staticfiles", "django_requests", "django_logging", "django_invalid_models",
     "django_utils_html", "django_utils_text", "django_utils_timesince", "django_utils_dateparse", "django_utils_http", "django_utils_crypto", "django_utils_dateformat", "django_utils_encoding",
     "django_utils_safestring", "django_utils_lorem", "django_utils_csp", "django_utils_os", "django_utils_feedgenerator", "django_utils_decorators", "django_files", "django_test_exceptions",

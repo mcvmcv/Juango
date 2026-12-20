@@ -97,6 +97,8 @@ order_by(objects(Post))          # no ordering at all, not even Meta.ordering (a
 contains(qs, post); post in qs     # one EXISTS query (none if qs was already fetched)
 update_or_create(Post; slug = "x", defaults = Dict(:title => "new"), create_defaults = Dict(:title => "first"))
 refresh!(post; fields = [:views])  # reload just these
+refresh!(post; from_queryset = select_for_update(objects(Post)))   # through a queryset: lock it, select_related, only
+delete!(restaurant; keep_parents = true)   # a multi-table child's own row only: its Place row stays
 annotate(qs; card = JSONObject(title = :title, who = "author__name"))   # a Dict per row
 values_list(Event, :data__run; flat = true)                        # a key inside a JSON field (also values, order_by)
 exclude(Post; status="d")[1:10]  # slicing → LIMIT/OFFSET
@@ -241,7 +243,7 @@ post.get_next_by_created                      # Django's get_next_by_FOO, for no
       b.first > b.last && throw(ValidationError("The first number comes after the last."))
   end
   ```
-- **Partial saves.** `save!(obj; update_fields = [:status, :approved_at])` writes only those columns, so another request's change to a different field isn't overwritten. `auto_now` fields are written with them (Django leaves them out; `touch_auto_now = false` does too), an empty list saves nothing, and `pre_save`/`post_save` get `update_fields` (a `Set`, or `nothing`).
+- **Partial saves.** `save!(obj; update_fields = [:status, :approved_at])` writes only those columns, so another request's change to a different field isn't overwritten. `auto_now` fields are written with them (Django leaves them out; `touch_auto_now = false` does too), an empty list saves nothing, and `pre_save`/`post_save` get `update_fields` (a `Set`, or `nothing`). When the row is gone (or `force_update = true` finds none), it's an `ObjectNotUpdated` (alias `NotUpdated`, Django's `Model.NotUpdated`; `e.model` is the object's model), no longer a `DatabaseError`.
 - **`get_next_by` and `get_previous_by`** break ties by primary key, and throw `DoesNotExist` at the end.
 
 #### Choices
