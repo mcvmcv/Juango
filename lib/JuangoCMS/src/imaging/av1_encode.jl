@@ -790,8 +790,35 @@ squared error, estimated in the transform domain (the forward transforms are ort
 """
 function av1e_forward_quantize!(e::AV1EncState, plane::Int, txSz::Int, txType::Int)
     e.d.Lossless && (av1e_forward_wht!(e); return 0.0)
+    av1e_flip_res!(e, txSz, txType)
     av1e_forward_cols!(e, txSz, AV1_COL_TX[txType+1])
+    av1e_flip_res!(e, txSz, txType)
     av1e_forward_rows_quantize!(e, txSz, AV1_ROW_TX[txType+1])
+end
+
+"Whether a transform type flips its block upside down, and left to right (as av1_reconstruct! reads them)."
+av1e_flip_ud(t::Int) = t == 4 || t == 8 || t == AV1_V_FLIPADST || t == 6
+av1e_flip_lr(t::Int) = t == 5 || t == 7 || t == AV1_H_FLIPADST || t == 6
+
+"Flip the residual in e.res as `txType`'s inverse flips its output (the same again flips it back)."
+function av1e_flip_res!(e::AV1EncState, txSz::Int, txType::Int)
+    ud = av1e_flip_ud(txType)
+    lr = av1e_flip_lr(txType)
+    (ud || lr) || return nothing
+    R = e.res
+    w = av1_txw(txSz)
+    h = av1_txh(txSz)
+    if ud
+        @inbounds for i in 1:(h >> 1), j in 1:w
+            R[i, j], R[h+1-i, j] = R[h+1-i, j], R[i, j]
+        end
+    end
+    if lr
+        @inbounds for i in 1:h, j in 1:(w >> 1)
+            R[i, j], R[i, w+1-j] = R[i, w+1-j], R[i, j]
+        end
+    end
+    nothing
 end
 
 "The forward column transforms (`colTx` 0 DCT, 1 ADST) of the residual in e.res, into e.tmp (transposed: T[j, k])."
@@ -1020,14 +1047,23 @@ function av1e_tx_type_search(e::AV1EncState, txSz::Int, x4::Int, y4::Int, ssez::
     w = e.w
     set = av1_get_tx_set(d, txSz)
     (d.Lossless || set == AV1_TX_SET_DCTONLY || e.speed >= 9) && return AV1_DCT_DCT
-    ntypes = e.screen ? 7 : 4
+    types = d.is_inter ? AV1E_INTER_TX_TYPES : AV1E_TX_TYPES
+    ntypes = d.is_inter ? length(types) : e.screen ? 7 : 4
     best = (Inf, AV1_DCT_DCT)
     done = -1
     for colTx in 0:2, t in 1:ntypes
-        tt = AV1E_TX_TYPES[t]
+        tt = types[t]
         (AV1_COL_TX[tt+1] != colTx || !av1_is_tx_type_in_set(d, set, tt)) && continue
-        done == colTx || av1e_forward_cols!(e, txSz, colTx)
-        done = colTx
+        flip = av1e_flip_ud(tt) || av1e_flip_lr(tt)
+        if flip
+            av1e_flip_res!(e, txSz, tt)
+            av1e_forward_cols!(e, txSz, colTx)
+            av1e_flip_res!(e, txSz, tt)
+            done = -1
+        else
+            done == colTx || av1e_forward_cols!(e, txSz, colTx)
+            done = colTx
+        end
         gain = av1e_forward_rows_quantize!(e, txSz, AV1_ROW_TX[tt+1])
         eob = av1e_eob(d, e.levels, txSz, tt)
         j = ssez + e.lambda * zbits
@@ -1422,6 +1458,9 @@ av1e_cfl_allowed(d::AV1Decoder) = d.Lossless ? av1_plane_residual_size(d, d.MiSi
 
 # DCT_DCT, ADST_DCT, DCT_ADST, ADST_ADST; and for screen content the identity, V_DCT and H_DCT (those of the set)
 const AV1E_TX_TYPES = (AV1_DCT_DCT, 1, 2, 3, AV1_IDTX, AV1_V_DCT, AV1_H_DCT)
+# the inter (and intra block copy) blocks' types: those and the flipped ADSTs (FLIPADST_DCT, DCT_FLIPADST,
+# FLIPADST_FLIPADST, ADST_FLIPADST, FLIPADST_ADST)
+const AV1E_INTER_TX_TYPES = (AV1_DCT_DCT, 1, 2, 3, 4, 5, 6, 7, 8, AV1_IDTX, AV1_V_DCT, AV1_H_DCT)
 # the luma modes the fastest speeds try first (DC, V, H, D45, D135, SMOOTH, SMOOTH_V, SMOOTH_H, PAETH), the
 # directional modes next to each directional mode (V H D45 D135 D113 D157 D203 D67), and the chroma modes
 const AV1E_FAST_MODES = (0, 1, 2, 3, 4, 9, 10, 11, 12)
@@ -1634,9 +1673,9 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             icur = e.cur
             ib = (J, 0, 0, 0, false)
             last = false
-            for (k, (_, dy, dx)) in enumerate(icands), tt in (AV1_DCT_DCT, AV1_IDTX)
-                # (the identity: the inter sets have it up to 32×32)
-                (tt == AV1_IDTX && (k > 1 || d.Lossless || AV1_Tx_Size_Sqr_Up[d.TxSize+1] > AV1_TX_32X32)) && continue
+            for (k, (_, dy, dx)) in enumerate(icands), tt in (AV1_DCT_DCT, -1)
+                # (the best candidate's transform types too: each transform block's by av1e_tx_type_search)
+                (tt == -1 && (k > 1 || d.Lossless)) && continue
                 av1e_load!(sn, e, r, c, bsize)
                 Ji, nzi = av1e_ibc_trial!(e, dy, dx, p0, p1, tt)
                 last = Ji < ib[1]
@@ -2426,7 +2465,7 @@ function av1e_inter_trial!(e::AV1EncState, r::Int, c::Int, bsize::Int, mode::Int
     bits = av1e_inter_mode_bits(e, mode, m0, m1)
     nz = false
     for plane in 0:(d.HasChroma ? 2 : 0)
-        s1, b1, z1 = av1e_code_plane!(e, plane, AV1_DC_PRED, AV1_DCT_DCT, true)
+        s1, b1, z1 = av1e_code_plane!(e, plane, AV1_DC_PRED, -1, true)
         sse += s1
         bits += b1
         nz |= z1

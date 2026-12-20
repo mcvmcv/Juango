@@ -293,7 +293,7 @@ end
     anim = AVT_IMG.save_as_avif_animated(frames, durations; loop = 3, quality = 70)
     @test String(anim[5:12]) == "ftypavis"
     @test avt_sequence_planes(anim) ==
-          ("45 30 8 3 1 5", "038a1b4c66a8253591a2a881daf719bacb01300b", "40,50,60,70,80")
+          ("45 30 8 3 1 5", "fe20345990f03b84f3240118ca915d9c670ecf92", "40,50,60,70,80")
     f2, d2, l2 = AVT_IMG.decode_avif_frames(anim)
     @test (length(f2), d2, l2, f2[1].channels) == (5, durations, 3, 4)
     @test all(avt_max_diff(f2[k], frames[k]) <= 40 for k in 1:5)
@@ -311,7 +311,7 @@ end
     moving = [AVT_IMG.Raster(96, 64, 3, vcat([UInt8[big[x+1+3k, y+1+2k], big[x+1+3k, y+1+2k] ÷ 2, 255 - big[x+1+3k, y+1+2k]]
                                               for y in 0:63 for x in 0:95]...)) for k in 0:3]
     inter = AVT_IMG.save_as_avif_animated(moving, [100, 100, 100, 100]; quality = 61)
-    @test avt_sequence_planes(inter) == ("96 64 8 3 0 4", "d0f2ff585bf5674df21e3ffc2b548ccc952c1c72", "100,100,100,100")
+    @test avt_sequence_planes(inter) == ("96 64 8 3 0 4", "ab96210cb65ab894ff11b7385e8a8b5dc15ba17d", "100,100,100,100")
     keyonly = sum(length(AVT_IMG.avif_encode_raster(f, false; quality = 61, still = false)[1][1]) for f in moving)
     @test length(inter) < 0.8keyonly
     i = findfirst(codeunits("stss"), inter)
