@@ -1167,7 +1167,7 @@ function sync_models!(models; verbose = true)
             t = table_state(T)
             if !table_exists(b, t.name)
                 stmts, f = create_table_sql(b, t; if_not_exists = true)
-                foreach(execute, stmts)
+                foreach(execute_schema, stmts)
                 append!(fks, f)
                 log("  Creating table $(t.name)... OK")
                 changed = true
@@ -1178,7 +1178,7 @@ function sync_models!(models; verbose = true)
                     # (the temporary default that filled the rows goes again, as a migration's AddField; SQLite can't
                     # drop it with ALTER TABLE, nor make the table again here without losing the columns kept below,
                     # so there it stays: editing the stored definition through writable_schema risks the database, #469)
-                    foreach(execute, added_column_sql(b, t.name, c, sync_fill_value(c)))
+                    foreach(execute_schema, added_column_sql(b, t.name, c, sync_fill_value(c)))
                     append!(fks, fk_sql(b, t.name, c))
                     log("  Adding column $(t.name).$(c.name)... OK")
                     changed = true
@@ -1187,16 +1187,26 @@ function sync_models!(models; verbose = true)
                     log("  Note: column $(t.name).$c is no longer used by $(t.model) (not dropped)")
                 end
                 for c in t.columns
-                    foreach(execute, index_sql(b, t.name, c))
+                    foreach(execute_schema, index_sql(b, t.name, c))
                 end
                 for u in t.unique_together
-                    execute(unique_together_sql(b, t.name, u; if_not_exists = true))
+                    execute_schema(unique_together_sql(b, t.name, u; if_not_exists = true))
                 end
             end
         end
-        foreach(execute, fks)
+        foreach(execute_schema, fks)
     end
     changed
+end
+
+"""
+Run a schema statement (a migration's, or `sync_models!`'s), logging it first to `juango.db.backends.schema`
+at DEBUG with `sql` and `params`, as Django's schema editor logs to `django.db.backends.schema`.
+"""
+function execute_schema(sql::AbstractString)
+    log_enabled("juango.db.backends.schema", 10) &&
+        log!("juango.db.backends.schema", :debug, "$sql; (params nothing)"; sql = String(sql), params = nothing)
+    execute(sql)
 end
 
 "The full schema SQL for all registered models (like `sqlmigrate` for the whole project)."

@@ -14,10 +14,17 @@
 #         "root" => Dict("handlers" => ["console"], "level" => "WARNING")))
 #
 # Handler classes: "julia" (Julia's logging, so @info-style output and your logger of choice),
-# "console" (stderr, or "stream" => io), "file", "mail_admins", "memory" (keeps records; for
-# tests), or a handler value of your own (`emit(handler, record)`). Juango logs to:
+# "console" (stderr, or "stream" => io), "file", "rotating_file" ("maxBytes", "backupCount"),
+# "null", "mail_admins", "memory" (keeps records; for tests), Python's and Django's class paths
+# ("logging.handlers.RotatingFileHandler", ...), or a handler value of your own (`emit(handler, record, formatter)`).
+# A handler's "formatter" names one of "formatters" ("format", "style" '{' '%' or '$', "datefmt", "()"),
+# or it gives its own "format". "disable_existing_loggers" => false keeps the default loggers LOGGING
+# doesn't name. Juango logs to:
 #   juango.request      5xx errors (ERROR, with the exception) and 4xx responses (WARNING)
+#   juango.server       runserver's access log (INFO; 4xx WARNING, 5xx ERROR)
+#   juango.template     variables that don't resolve (DEBUG)
 #   juango.db.backends  each SQL statement and its duration (DEBUG)
+#   juango.db.backends.schema  each migration (schema) statement (DEBUG)
 #   juango.security     CSRF failures and disallowed hosts (WARNING)
 #
 #     log!("myapp.payments", :info, "charged"; amount = 10)
@@ -44,23 +51,136 @@ abstract type LogHandler end
 "Write a record (define for your own handler types)."
 function emit end
 
+const DEFAULT_LOG_FORMAT = "[{asctime}] {levelname} {name}: {message}"
+
+"""
+    LoggingFormatter(format = DEFAULT_LOG_FORMAT; style = '{', datefmt = nothing, server = false, callback = nothing, colors = nothing)
+
+How a handler writes a record (LOGGING's "formatters", Python's `logging.Formatter`): `format` in
+`style` `'{'` (`"{levelname} {message}"`, `{name!r}` and `{name:<8}` too), `'%'` (`"%(levelname)-8s %(message)s"`)
+or `'\$'` (`"\$levelname \${message}"`), with the record's `asctime` (`datefmt`, a strftime format), `levelname`,
+`levelno`, `name`, `message`, `created`, `msecs`, `process`, `thread` and its data (`status_code`, ...).
+`server` is Django's ServerFormatter (runserver's access log): the message colored by its `status_code` (with
+`colors`, a termcolors style; by default the stream's), and `server_time`. `callback` (LOGGING's `"()" => f`)
+is a function of the record giving the whole line instead.
+"""
+struct LoggingFormatter
+    fmt::String
+    style::Char
+    datefmt::Union{Nothing,String}
+    server::Bool
+    callback::Any
+    colors::Any
+end
+LoggingFormatter(fmt::AbstractString = DEFAULT_LOG_FORMAT; style = '{', datefmt = nothing, server::Bool = false, callback = nothing, colors = nothing) =
+    LoggingFormatter(string(fmt), first(string(style)), datefmt === nothing ? nothing : string(datefmt), server, callback, colors)
+
 mutable struct HandlerConf
     handler::Any
     level::Int
     filters::Vector{String}
-    format::String
+    format::LoggingFormatter
 end
+HandlerConf(handler, level, filters, format::AbstractString) = HandlerConf(handler, level, filters, LoggingFormatter(format))
 
-const DEFAULT_LOG_FORMAT = "[{asctime}] {levelname} {name}: {message}"
-
-function format_record(fmt::AbstractString, r::LogRecord)
-    s = replace(fmt, "{asctime}" => Dates.format(r.time, "yyyy-mm-dd HH:MM:SS"), "{levelname}" => level_name(r.level),
-                "{name}" => r.name, "{message}" => r.message)
-    for (k, v) in r.data
-        s = replace(s, "{$k}" => string(v))
+const STRFTIME_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+"A time in a strftime format (`%Y-%m-%d %H:%M:%S`, `%d/%b/%Y`, ...), for a formatter's `datefmt`."
+function log_strftime(fmt::AbstractString, t::DateTime)
+    io = IOBuffer()
+    chars = collect(fmt)
+    i = 1
+    p2(x) = lpad(x, 2, '0')
+    while i <= length(chars)
+        c = chars[i]
+        if c != '%' || i == length(chars)
+            print(io, c); i += 1; continue
+        end
+        d = chars[i+1]
+        i += 2
+        d == 'Y' ? print(io, Dates.year(t)) : d == 'm' ? print(io, p2(Dates.month(t))) : d == 'd' ? print(io, p2(Dates.day(t))) :
+        d == 'H' ? print(io, p2(Dates.hour(t))) : d == 'M' ? print(io, p2(Dates.minute(t))) : d == 'S' ? print(io, p2(Dates.second(t))) :
+        d == 'y' ? print(io, p2(Dates.year(t) % 100)) : d == 'b' ? print(io, Dates.monthabbr(t)) : d == 'B' ? print(io, Dates.monthname(t)) :
+        d == 'a' ? print(io, first(STRFTIME_DAYS[Dates.dayofweek(t)], 3)) : d == 'A' ? print(io, STRFTIME_DAYS[Dates.dayofweek(t)]) :
+        d == 'j' ? print(io, lpad(Dates.dayofyear(t), 3, '0')) : d == 'f' ? print(io, lpad(Dates.millisecond(t) * 1000, 6, '0')) :
+        d == 'I' ? print(io, p2(mod1(Dates.hour(t), 12))) : d == 'p' ? print(io, Dates.hour(t) < 12 ? "AM" : "PM") :
+        d == '%' ? print(io, '%') : print(io, '%', d)
     end
-    s
+    take_string!(io)
 end
+
+# a record's value for a format's field (nothing: no such field; the placeholder is left as it is)
+function record_attr(f::LoggingFormatter, r::LogRecord, k::AbstractString)
+    k == "asctime" && return f.datefmt === nothing ? Dates.format(r.time, "yyyy-mm-dd HH:MM:SS") : log_strftime(f.datefmt, r.time)
+    k == "levelname" && return level_name(r.level)
+    k == "levelno" && return r.level
+    k == "name" && return r.name
+    k == "message" && return r.message
+    k == "created" && return Dates.datetime2unix(r.time)
+    k == "msecs" && return Dates.millisecond(r.time)
+    k == "process" && return getpid()
+    k == "thread" && return Threads.threadid()
+    v = get(r.data, Symbol(k), nothing)
+    v === nothing || return v
+    # (ServerFormatter: the time, as Django's default_time_format, unless the record has one)
+    k == "server_time" && f.server && return log_strftime(something(f.datefmt, "%d/%b/%Y %H:%M:%S"), r.time)
+    nothing
+end
+
+# Python's format-spec alignment: "<8", ">8", "^8", "8" ('{' style), "-8" (left) or "8" (right, '%' style)
+function spec_pad(s::AbstractString, spec::AbstractString; percent::Bool = false)
+    m = match(r"^([<>^-])?0?(\d+)", spec)
+    m === nothing && return s
+    w = parse(Int, m[2])
+    a = m[1] === nothing ? (percent ? ">" : "<") : m[1] == "-" ? "<" : m[1]
+    a == "<" ? rpad(s, w) : a == ">" ? lpad(s, w) : (n = max(0, w - length(s)); " "^(n ÷ 2) * s * " "^(n - n ÷ 2))
+end
+log_repr(v) = v isa AbstractString ? "'" * replace(v, "\\" => "\\\\", "'" => "\\'") * "'" : repr(v)
+
+"The ServerFormatter's role for a status code (Django's)."
+server_status_role(st::Integer) = 200 <= st < 300 ? "HTTP_SUCCESS" : 100 <= st < 200 ? "HTTP_INFO" : st == 304 ? "HTTP_NOT_MODIFIED" :
+    300 <= st < 400 ? "HTTP_REDIRECT" : st == 404 ? "HTTP_NOT_FOUND" : 400 <= st < 500 ? "HTTP_BAD_REQUEST" : "HTTP_SERVER_ERROR"
+
+"""
+    format_record(formatter, record; io = nothing) -> String
+
+A record as `formatter` (a `LoggingFormatter`, or a '{'-style format string) writes it; `io` is the stream it's
+for, which decides the server formatter's colors.
+"""
+function format_record(f::LoggingFormatter, r::LogRecord; io = nothing)
+    f.callback === nothing || return string(f.callback(r))
+    msg = r.message
+    if f.server
+        st = get(r.data, :status_code, nothing)
+        if st isa Integer && st != 0
+            style = something(f.colors, color_style(; io = something(io, stderr)))
+            msg = style.roles[server_status_role(st)](msg)
+        end
+    end
+    val(k) = k == "message" ? msg : record_attr(f, r, k)
+    if f.style == '%'
+        return replace(f.fmt, r"%%|%\((\w+)\)([-#0 +]*\d*(?:\.\d+)?)([sdrfi])" => function (t)
+            t == "%%" && return "%"
+            m = match(r"^%\((\w+)\)([-#0 +]*\d*(?:\.\d+)?)([sdrfi])$", t)
+            v = val(m[1])
+            v === nothing && return t
+            spec_pad(m[3] == "r" ? log_repr(v) : string(v), m[2]; percent = true)
+        end)
+    elseif f.style == '\$'
+        return replace(f.fmt, r"\$\{(\w+)\}|\$(\w+)" => function (t)
+            m = match(r"^\$(?:\{(\w+)\}|(\w+))$", t)
+            v = val(something(m[1], m[2]))
+            v === nothing ? t : string(v)
+        end)
+    end
+    replace(f.fmt, r"\{(\w+)(?:!([rsa]))?(?::([^{}]*))?\}" => function (t)
+        m = match(r"^\{(\w+)(?:!([rsa]))?(?::([^{}]*))?\}$", t)
+        v = val(m[1])
+        v === nothing && return t
+        str = m[2] == "r" ? log_repr(v) : string(v)
+        m[3] === nothing ? str : spec_pad(str, m[3])
+    end)
+end
+format_record(fmt::AbstractString, r::LogRecord; io = nothing) = format_record(LoggingFormatter(fmt), r; io = io)
 exception_text(r::LogRecord) = r.exception === nothing ? "" :
     (r.exception isa Tuple ? sprint(showerror, r.exception[1], r.exception[2]) : sprint(showerror, r.exception))
 
@@ -77,14 +197,15 @@ function emit(::JuliaHandler, r::LogRecord, fmt)
     end
 end
 
-"Writes formatted records to a stream (stderr by default)."
+"Writes formatted records to a stream (`nothing`: stderr, as it is when the record is written)."
 struct StreamHandler <: LogHandler
-    io::IO
+    io::Union{Nothing,IO}
 end
 function emit(h::StreamHandler, r::LogRecord, fmt)
-    println(h.io, format_record(fmt, r))
-    r.exception === nothing || println(h.io, exception_text(r))
-    flush(h.io)
+    io = something(h.io, stderr)
+    println(io, format_record(fmt, r; io = io))
+    r.exception === nothing || println(io, exception_text(r))
+    flush(io)
 end
 
 "Appends formatted records to a file."
@@ -101,6 +222,39 @@ function emit(h::FileHandler, r::LogRecord, fmt)
         end
     end
 end
+
+"""
+Appends formatted records to a file, starting a new one when it would grow past `max_bytes`: the old file
+becomes `filename.1` (and `.1` `.2`, ... up to `backup_count`, the oldest dropped), as Python's
+RotatingFileHandler (LOGGING: `"class" => "rotating_file"`, `"maxBytes"`, `"backupCount"`). With either 0,
+it never rotates.
+"""
+struct RotatingFileHandler <: LogHandler
+    filename::String
+    max_bytes::Int
+    backup_count::Int
+    lock::ReentrantLock
+end
+RotatingFileHandler(f; max_bytes::Integer = 0, backup_count::Integer = 0) = RotatingFileHandler(string(f), Int(max_bytes), Int(backup_count), ReentrantLock())
+function emit(h::RotatingFileHandler, r::LogRecord, fmt)
+    line = format_record(fmt, r) * "\n" * (r.exception === nothing ? "" : exception_text(r) * "\n")
+    lock(h.lock) do
+        if h.max_bytes > 0 && h.backup_count > 0 && isfile(h.filename) && filesize(h.filename) > 0 &&
+           filesize(h.filename) + sizeof(line) >= h.max_bytes
+            for i in h.backup_count-1:-1:1
+                src = "$(h.filename).$i"
+                isfile(src) && mv(src, "$(h.filename).$(i + 1)"; force = true)
+            end
+            mv(h.filename, "$(h.filename).1"; force = true)
+        end
+        open(io -> write(io, line), h.filename, "a")
+    end
+    nothing
+end
+
+"Drops every record (Python's NullHandler; LOGGING: `\"class\" => \"null\"`)."
+struct NullHandler <: LogHandler end
+emit(::NullHandler, r::LogRecord, fmt) = nothing
 
 """
 Emails records to ADMINS, as Django's AdminEmailHandler: the subject is the level, whether the request came from
@@ -162,26 +316,101 @@ end
 LoggingConfig(handlers, loggers, root, filters = Dict{String,Any}()) = LoggingConfig(handlers, loggers, root, Dict{String,Int}(), ReentrantLock(), filters)
 
 default_logging() = Dict(
+    "formatters" => Dict("juango.server" => Dict("()" => "server", "format" => "[{server_time}] {message}", "style" => "{")),
     "handlers" => Dict("julia" => Dict("class" => "julia", "level" => "ERROR"),
+                       "juango.server" => Dict("class" => "console", "level" => "INFO", "formatter" => "juango.server"),
                        "mail_admins" => Dict("class" => "mail_admins", "level" => "ERROR", "filters" => ["require_debug_false"])),
-    "loggers" => Dict("juango.request" => Dict("handlers" => ["mail_admins"], "level" => "WARNING", "propagate" => true)),
+    "loggers" => Dict("juango.request" => Dict("handlers" => ["mail_admins"], "level" => "WARNING", "propagate" => true),
+                      "juango.server" => Dict("handlers" => ["juango.server"], "level" => "INFO", "propagate" => false)),
     "root" => Dict("handlers" => ["julia"], "level" => "WARNING"))
+
+# Python's and Django's class paths, for LOGGING copied from a Django project
+const LOG_HANDLER_CLASSES = Dict("logging.StreamHandler" => "console", "logging.FileHandler" => "file",
+    "logging.handlers.RotatingFileHandler" => "rotating_file", "logging.NullHandler" => "null",
+    "django.utils.log.AdminEmailHandler" => "mail_admins")
+log_stream(s) = s == "ext://sys.stdout" ? stdout : s == "ext://sys.stderr" ? stderr : s
+log_get(d, k, default) = haskey(d, k) ? d[k] : haskey(d, Symbol(k)) ? d[Symbol(k)] : default
 
 function make_handler(d)
     d isa AbstractDict || return d                       # a handler value
     c = get(d, "class", "console")
     c isa AbstractString || return c
-    c == "julia" ? JuliaHandler() : c == "console" ? StreamHandler(get(d, "stream", stderr)) :
-    c == "file" ? FileHandler(d["filename"]) : c == "mail_admins" ? MailAdminsHandler(get(d, "include_html", false) === true, (u = get(d, "using", nothing); u === nothing ? nothing : string(u))) :
+    c = get(LOG_HANDLER_CLASSES, c, c)
+    c == "julia" ? JuliaHandler() : c == "console" ? StreamHandler(log_stream(get(d, "stream", nothing))) :
+    c == "file" ? FileHandler(d["filename"]) :
+    c == "rotating_file" ? RotatingFileHandler(d["filename"]; max_bytes = get(d, "maxBytes", get(d, "max_bytes", 0)),
+                                               backup_count = get(d, "backupCount", get(d, "backup_count", 0))) :
+    c == "null" ? NullHandler() : c == "mail_admins" ? MailAdminsHandler(get(d, "include_html", false) === true, (u = get(d, "using", nothing); u === nothing ? nothing : string(u))) :
     c == "memory" ? MemoryHandler() : throw(ImproperlyConfigured("LOGGING: unknown handler class '$c'"))
 end
 
+"""
+A formatter from LOGGING's "formatters": `"format"`, `"style"` ('{' by default), `"datefmt"`; `"()"` =>
+"server" (or Django's "django.utils.log.ServerFormatter") for the access log's, or a function of the record.
+"""
+function make_formatter(d)
+    d isa LoggingFormatter && return d
+    d isa AbstractString && return LoggingFormatter(d)
+    d isa Function && return LoggingFormatter(; callback = d)
+    d isa AbstractDict || throw(ImproperlyConfigured("LOGGING: a formatter is a Dict (\"format\", \"style\", \"datefmt\", \"()\"), not $(repr(d))"))
+    factory = log_get(d, "()", nothing)
+    server = factory in ("server", "django.utils.log.ServerFormatter")
+    factory === nothing || server || factory isa Function ||
+        throw(ImproperlyConfigured("LOGGING: unknown formatter factory $(repr(factory)) (\"server\", or a function of the record)"))
+    style = string(log_get(d, "style", "{"))
+    style in ("{", "%", "\$") || throw(ImproperlyConfigured("LOGGING: a formatter's style must be '{', '%' or '\$', not $(repr(style))"))
+    LoggingFormatter(string(log_get(d, "format", server ? "{message}" : DEFAULT_LOG_FORMAT)); style = style,
+                     datefmt = log_get(d, "datefmt", nothing), server = server, callback = factory isa Function ? factory : nothing)
+end
+
+"""
+LOGGING with `"disable_existing_loggers" => false`: the default configuration's loggers the setting doesn't name
+(juango.server's access log, juango.request's mail to ADMINS) and the root, when it has none, are kept, as Django
+applies its DEFAULT_LOGGING before LOGGING. Without it (true, dictConfig's default), LOGGING is the whole configuration.
+"""
+function merge_default_logging(conf)
+    get(conf, "disable_existing_loggers", true) === false || return conf
+    def = default_logging()
+    out = Dict{String,Any}(string(k) => v for (k, v) in pairs(conf))
+    handlers = Dict{String,Any}(string(k) => v for (k, v) in pairs(get(conf, "handlers", Dict())))
+    formatters = Dict{String,Any}(string(k) => v for (k, v) in pairs(get(conf, "formatters", Dict())))
+    loggers = Dict{String,Any}(string(k) => v for (k, v) in pairs(get(conf, "loggers", Dict())))
+    # (a default handler keeps its own definition: renamed when LOGGING has one of that name)
+    hname(n) = haskey(get(conf, "handlers", Dict()), n) ? "juango.default." * n : n
+    fname(n) = haskey(get(conf, "formatters", Dict()), n) ? "juango.default." * n : n
+    use(lg) = for h in get(lg, "handlers", String[])
+        hd = copy(def["handlers"][h])
+        haskey(hd, "formatter") && (formatters[fname(hd["formatter"])] = def["formatters"][hd["formatter"]]; hd["formatter"] = fname(hd["formatter"]))
+        handlers[hname(h)] = hd
+    end
+    for (n, lg) in def["loggers"]
+        haskey(loggers, n) && continue
+        use(lg)
+        loggers[n] = merge(lg, Dict("handlers" => [hname(h) for h in lg["handlers"]]))
+    end
+    if !haskey(conf, "root")
+        use(def["root"])
+        out["root"] = merge(def["root"], Dict("handlers" => [hname(h) for h in def["root"]["handlers"]]))
+    end
+    out["handlers"], out["formatters"], out["loggers"] = handlers, formatters, loggers
+    out
+end
+
 function parse_logging(conf)
+    conf = merge_default_logging(conf)
+    fmts = Dict{String,LoggingFormatter}(string(n) => make_formatter(d) for (n, d) in pairs(get(conf, "formatters", Dict())))
     hs = Dict{String,HandlerConf}()
     for (n, d) in pairs(get(conf, "handlers", Dict()))
         dd = d isa AbstractDict ? d : Dict("class" => d)
+        fmt = if haskey(dd, "formatter")
+            f = get(fmts, string(dd["formatter"]), nothing)
+            f === nothing && throw(ImproperlyConfigured("LOGGING: handler '$n' names no formatter: '$(dd["formatter"])'"))
+            f
+        else
+            LoggingFormatter(string(get(dd, "format", DEFAULT_LOG_FORMAT)))
+        end
         hs[string(n)] = HandlerConf(make_handler(dd), log_level(get(dd, "level", 0)),
-                                    String[string(f) for f in get(dd, "filters", String[])], string(get(dd, "format", DEFAULT_LOG_FORMAT)))
+                                    String[string(f) for f in get(dd, "filters", String[])], fmt)
     end
     lc(d) = LoggerConf(String[string(h) for h in get(d, "handlers", String[])],
                        haskey(d, "level") ? log_level(d["level"]) : nothing, get(d, "propagate", true))

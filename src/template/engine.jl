@@ -406,7 +406,31 @@ function resolve_var(v::Variable, ctx::Context)
         val = getattr(val, v.parts[i], v.syms[i], v.vals[i], v.idx[i])
         val === UNDEF && break
     end
+    val === UNDEF && note_undefined_var(v, ctx)
     val
+end
+
+# (#513) juango.template: a variable that doesn't resolve is logged at DEBUG, as Django's django.template logs
+# "Exception while resolving variable 'author' in template 'name'." (whether the logger wants DEBUG is kept
+# here, recomputed when settings change, so a miss costs a load when nobody listens)
+const TEMPLATE_VAR_LOGGING = Ref{Int8}(-1)
+push!(SETTINGS_CHANGED_HOOKS, () -> (TEMPLATE_VAR_LOGGING[] = -1))
+function note_undefined_var(v::Variable, ctx::Context)
+    flag = TEMPLATE_VAR_LOGGING[]
+    flag == -1 && (flag = TEMPLATE_VAR_LOGGING[] = log_enabled("juango.template", 10) ? Int8(1) : Int8(0))
+    flag == 1 || return nothing
+    bit = v.parts[1]                        # the part that failed
+    val = lookup(ctx, bit)
+    for i in 2:length(v.parts)
+        val === UNDEF && break
+        bit = v.parts[i]
+        val = getattr(val, v.parts[i], v.syms[i], v.vals[i], v.idx[i])
+    end
+    name = get(ctx.render_ctx, :template_name, nothing)
+    name = name === nothing || isempty(string(name)) ? "unknown" : string(name)
+    log!("juango.template", :debug, "Exception while resolving variable '$bit' in template '$name'.";
+         variable = join(v.parts, '.'), template_name = name)
+    nothing
 end
 resolve_var(l::Literal, ::Context) = l.value isa Translated ? SafeString(gettext(l.value.msgid)) : l.value
 
@@ -664,7 +688,7 @@ function render(t::Template, context = Dict{String,Any}(); request = nothing, au
         end
     end
     processor_values === nothing || merge!(processor_values, base)     # (the test client's response.context)
-    ctx = Context([base, to_context_dict(context)], autoescape, Dict{Symbol,Any}(:extends_history => Any[template_skip_key(t)]), request)
+    ctx = Context([base, to_context_dict(context)], autoescape, Dict{Symbol,Any}(:extends_history => Any[template_skip_key(t)], :template_name => t.name), request)
     engine === nothing || (ctx.render_ctx[:engine] = engine)       # (#577) where its tags look templates up
     rec = current_debug_record()
     rec === nothing || record_template!(rec, t.name, "render", ctx.stack)
@@ -820,12 +844,12 @@ gen_var(l::Literal) = l.value isa Translated ? :($(GlobalRef(@__MODULE__, :SafeS
                       QuoteNode(l.value)
 function gen_var(v::Variable)
     ex = :($(GlobalRef(_M, :lookup))(ctx, $(v.parts[1])))
-    length(v.parts) == 1 && return ex
     val = gensym("v")
     body = Any[:($val = $ex)]
     for i in 2:length(v.parts)
         push!(body, :($val === $(GlobalRef(_M, :UNDEF)) || ($val = $(GlobalRef(_M, :getattr))($val, $(v.parts[i]), $(QuoteNode(v.syms[i])), $(v.vals[i]), $(v.idx[i])))))
     end
+    push!(body, :($val === $(GlobalRef(_M, :UNDEF)) && $(GlobalRef(_M, :note_undefined_var))($(QuoteNode(v)), ctx)))
     push!(body, val)
     Expr(:let, Expr(:block), Expr(:block, body...))
 end

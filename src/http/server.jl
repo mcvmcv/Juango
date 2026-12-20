@@ -31,15 +31,18 @@ end
 server_timeouts() = (read_header_timeout = settings.SERVER_READ_HEADER_TIMEOUT, idle_timeout = settings.SERVER_IDLE_TIMEOUT,
                      read_timeout = settings.SERVER_READ_TIMEOUT)
 
+"""
+The access log line of a request, to the `juango.server` logger (Django's `django.server`): INFO, WARNING for
+4xx and ERROR for 5xx, with `request`, `status_code` and `server_time`. The default LOGGING writes it to
+stderr as `[server_time] "GET /path HTTP/1.1" 200 1234`, colored by status (ServerFormatter).
+"""
 function log_request(req::Request, resp::HttpResponse)
     settings.ACCESS_LOG === false && return
-    ts = Dates.format(now(), "dd/u/yyyy HH:MM:SS")
     size = is_streaming(resp) ? something(getheader(resp, "Content-Length"), "-") : string(length(resp.body))
     # (#361: the path escaped, as the other loggers do: a %0A in it would forge a line, a %1B drive the terminal)
-    line = "[$ts] \"$(escape_log(req.method)) $(escape_log(full_path(req))) HTTP/1.1\" $(resp.status) $size"
-    color = resp.status >= 500 ? :red : resp.status >= 400 ? :yellow : resp.status >= 300 ? :cyan : :normal
-    printstyled(stderr, line, "\n"; color = color)
-    flush(stderr)
+    line = "\"$(escape_log(req.method)) $(escape_log(full_path(req))) HTTP/1.1\" $(resp.status) $size"
+    level = resp.status >= 500 ? :error : resp.status >= 400 ? :warning : :info
+    log!("juango.server", level, line; request = req, status_code = resp.status, server_time = Dates.format(now(), "dd/u/yyyy HH:MM:SS"))
 end
 
 "Request handler suitable for `HTTP.serve` (buffers streaming responses; `runserver` uses `stream_handler`)."

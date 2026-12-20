@@ -164,3 +164,122 @@ end
     @test reason_phrase(404) == "Not Found" && reason_phrase(599) == "Unknown Status Code"
     @test Juango.escape_log(String(UInt8[0x2f, 0xed, 0x2f])) == "/\\xed/"                              # (not UTF-8: the bytes)
 end
+
+# (#513) juango.server, juango.template, juango.db.backends.schema, formatters, a rotating file handler,
+# disable_existing_loggers ----------------------------------------------------------------------------------
+
+@testset "django logging_tests: LogFormattersTests (#513)" begin
+    style = Juango.make_style("")
+    f = Juango.LoggingFormatter("{message}"; server = true, colors = style)              # test_server_formatter_styles
+    rec(; kw...) = Juango.LogRecord("juango.server", 20, "log message", DateTime(2026, 11, 27, 10, 20, 30), Dict{Symbol,Any}(kw), nothing)
+    for (st, role) in [(200, "HTTP_SUCCESS"), (100, "HTTP_INFO"), (304, "HTTP_NOT_MODIFIED"), (300, "HTTP_REDIRECT"),
+                       (404, "HTTP_NOT_FOUND"), (400, "HTTP_BAD_REQUEST"), (500, "HTTP_SERVER_ERROR")]
+        @test Juango.format_record(f, rec(status_code = st)) == style.roles[role]("log message")
+    end
+    @test Juango.format_record(f, rec()) == "log message"
+    # test_server_formatter_server_time_all_styles
+    for (st, fmt, expected) in [('%', "[%(server_time)s] %(message)s", "[27/Nov/2026 10:20:30] log message"),
+                                ('%', "[%(server_time)-22s] %(message)s", "[27/Nov/2026 10:20:30  ] log message"),
+                                ('{', "[{server_time}] {message}", "[27/Nov/2026 10:20:30] log message"),
+                                ('{', "[{server_time!r}] {message}", "['27/Nov/2026 10:20:30'] log message"),
+                                ('$', "[\$server_time] \$message", "[27/Nov/2026 10:20:30] log message"),
+                                ('$', "[\${server_time}] \$message", "[27/Nov/2026 10:20:30] log message")]
+        @test Juango.format_record(Juango.LoggingFormatter(fmt; style = st, server = true), rec()) == expected
+    end
+    @test Juango.format_record(Juango.LoggingFormatter("%(message)s"; style = '%', server = true), rec()) == "log message"   # test_server_formatter_no_server_time_in_format
+    @test Juango.format_record(Juango.LoggingFormatter("[%(server_time)s] %(message)s"; style = '%', server = true),   # test_server_formatter_keeps_existing_server_time
+                               rec(server_time = "2026-11-27 10:20:30")) == "[2026-11-27 10:20:30] log message"
+    # (formats: levelname padded, datefmt, %%)
+    f = Juango.LoggingFormatter("%(asctime)s %(levelname)-8s|%(name)s 100%% %(nope)s"; style = '%', datefmt = "%Y/%m/%d %H.%M")
+    @test Juango.format_record(f, rec()) == "2026/11/27 10.20 INFO    |juango.server 100% %(nope)s"
+    @test Juango.format_record(Juango.LoggingFormatter("{levelname:>8} {message}"), rec()) == "    INFO log message"
+
+    # test_server_formatter_default_format: the default LOGGING's juango.server handler
+    path, io = mktemp()
+    redirect_stderr(io) do
+        override_settings(DEBUG = false) do             # (the logging configuration is made again, with this stderr)
+            log!("juango.server", :info, "log message"; server_time = "2016-09-25 10:20:30")
+            log!("juango.server", :info, "log message")
+        end
+    end
+    close(io)
+    out = split(read(path, String), '\n')
+    @test out[1] == "[2016-09-25 10:20:30] log message" && occursin(r"^\[[/:,\w\s\d]+\] log message$", out[2])
+end
+
+@testset "django servers: WSGIRequestHandlerTestCase (#513)" begin
+    req = Juango.Request("GET", "/")
+    for (level, codes) in [(20, [200, 301, 304]), (30, [400, 403, 404]), (40, [500, 503])]          # test_log_message
+        for st in codes
+            rs = dlg_records(() -> Juango.log_request(req, HttpResponse("x"; status = st)))
+            r = only(filter(r -> r.name == "juango.server", rs))
+            @test r.level == level && r.message == "\"GET / HTTP/1.1\" $st 1" && r.data[:status_code] == st && haskey(r.data, :server_time)
+        end
+    end
+    rs = dlg_records(() -> Juango.log_request(Juango.Request("GET", "/\e[31mALERT\e[0m"), HttpResponse(""; status = 404)))   # test_log_message_escapes_control_sequences
+    @test !occursin("\e[31m", only(rs).message) && occursin("\\x1b[31mALERT\\x1b[0m", only(rs).message)
+    @test isempty(override_settings(() -> dlg_records(() -> Juango.log_request(req, HttpResponse("x"))), ACCESS_LOG = false))   # (ACCESS_LOG = false: none)
+end
+
+@testset "django template_tests: VariableResolveLoggingTests (#513)" begin
+    tmsgs(src, ctx) = [r.message for r in dlg_records(() -> Juango.render(Juango.Template(src), ctx)) if r.name == "juango.template"]
+    for compile in (false, :eager)
+        override_settings(TEMPLATE_COMPILE = compile) do
+            @test tmsgs("{{ article.author }}", Dict("article" => Dict("section" => "News"))) ==   # test_log_on_variable_does_not_exist_not_silent
+                  ["Exception while resolving variable 'author' in template '<string>'."]
+            @test tmsgs("{{ article.section }}", Dict("article" => Dict("section" => "News"))) == String[]   # test_no_log_when_variable_exists
+            @test tmsgs("{% if nope %}x{% endif %}", Dict()) == ["Exception while resolving variable 'nope' in template '<string>'."]
+        end
+    end
+    @test isempty([r for r in dlg_records(() -> Juango.render(Juango.Template("{{ nope }}"), Dict()); level = "INFO") if r.name == "juango.template"])   # (DEBUG only)
+end
+
+@testset "django schema: logging (#513)" begin
+    rs = dlg_records(() -> (Juango.execute_schema("CREATE TABLE log513 (id integer)"); Juango.execute_schema("DROP TABLE log513")))
+    @test [r.message for r in rs if r.name == "juango.db.backends.schema"] ==
+          ["CREATE TABLE log513 (id integer); (params nothing)", "DROP TABLE log513; (params nothing)"]
+    @test only(r for r in rs if r.name == "juango.db.backends.schema" && startswith(r.message, "CREATE")).data[:sql] == "CREATE TABLE log513 (id integer)"
+end
+
+@testset "django logging: formatters, rotating files, disable_existing_loggers (#513)" begin
+    io = IOBuffer()
+    conf = Dict("version" => 1,
+                "formatters" => Dict("verbose" => Dict("format" => "%(levelname)s %(name)s: %(message)s", "style" => "%"),
+                                     "own" => Dict("()" => r -> "OWN " * r.message)),
+                "handlers" => Dict("s" => Dict("class" => "logging.StreamHandler", "stream" => io, "formatter" => "verbose"),
+                                   "o" => Dict("class" => "console", "stream" => io, "formatter" => "own")),
+                "loggers" => Dict("myapp" => Dict("handlers" => ["s", "o"], "level" => "INFO", "propagate" => false)))
+    override_settings(LOGGING = conf) do
+        log!("myapp.views", :info, "hello")
+    end
+    @test String(take!(io)) == "INFO myapp.views: hello\nOWN hello\n"
+    bad = Dict("handlers" => Dict("s" => Dict("class" => "console", "formatter" => "nope")))
+    @test_throws Juango.ImproperlyConfigured override_settings(() -> log!("x", :error, "y"), LOGGING = bad)
+
+    dir = mktempdir(); fn = joinpath(dir, "site.log")                                     # RotatingFileHandler
+    conf = Dict("handlers" => Dict("r" => Dict("class" => "logging.handlers.RotatingFileHandler", "filename" => fn,
+                                               "maxBytes" => 60, "backupCount" => 2, "format" => "{message}")),
+                "loggers" => Dict("rot" => Dict("handlers" => ["r"], "level" => "INFO")))
+    override_settings(LOGGING = conf) do
+        for i in 1:10
+            log!("rot", :warning, "line $(i) " * "x"^20)
+        end
+    end
+    @test sort(readdir(dir)) == ["site.log", "site.log.1", "site.log.2"]
+    @test all(f -> filesize(joinpath(dir, f)) <= 60, readdir(dir))
+    @test occursin("line 10 ", read(fn, String)) && !occursin("line 1 ", read(joinpath(dir, "site.log.2"), String))
+    override_settings(LOGGING = Dict("handlers" => Dict("n" => Dict("class" => "logging.NullHandler")),
+                                     "loggers" => Dict("rot" => Dict("handlers" => ["n"])))) do
+        @test log!("rot", :error, "gone") === nothing
+    end
+
+    mem = Juango.MemoryHandler()                                                          # disable_existing_loggers
+    mine = Dict("handlers" => Dict("console" => Dict("class" => mem)), "loggers" => Dict("myapp" => Dict("handlers" => ["console"], "level" => "INFO")))
+    cfg = override_settings(Juango.logging_config, LOGGING = mine)
+    @test !haskey(cfg.loggers, "juango.server") && !haskey(cfg.loggers, "juango.request")
+    cfg = override_settings(Juango.logging_config, LOGGING = merge(mine, Dict("disable_existing_loggers" => false)))
+    @test haskey(cfg.loggers, "juango.server") && haskey(cfg.loggers, "juango.request") && haskey(cfg.loggers, "myapp")
+    @test cfg.handlers["console"].handler === mem                                          # (LOGGING's own "console" kept; the default's renamed)
+    @test cfg.handlers[only(cfg.loggers["juango.server"].handlers)].format.server
+    @test cfg.root.handlers == ["julia"]
+end

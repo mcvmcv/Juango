@@ -1,6 +1,6 @@
 # --- executing ----------------------------------------------------------------------------------
 
-run_action(a::AbstractString) = execute(a)
+run_action(a::AbstractString) = Juango.execute_schema(a)
 run_action(f::Function) = Base.invokelatest(f)   # defined in a migration file loaded after this code was compiled
 run_action(a::NotInTransaction) = Juango.in_atomic() &&
     throw(Juango.NotSupportedError("The $(a.op) operation cannot be executed inside a transaction (set atomic = False on the migration)."))
