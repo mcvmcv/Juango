@@ -252,7 +252,12 @@ end
     @test_throws "Error: unrecognized arguments: --nope" call_command("test", "--nope")
     @test_throws "Error: unrecognized arguments: --nope" call_command("createsuperuser", "--noinput", "--username=x", "--nope")
     # the options every command has are taken (and the ones Juango has no use for, ignored)
-    @test call_command("check", "--verbosity", "0", "--settings=x", "--traceback", "--no-color"; stdout = IOBuffer()) isa Any
+    # (only the options matter here: the checks themselves may find problems other test files left registered)
+    @test try
+        call_command("check", "--verbosity", "0", "--settings=x", "--traceback", "--no-color"; stdout = IOBuffer()); true
+    catch e
+        e isa Juango.CommandError && occursin("SystemCheckError", sprint(showerror, e))
+    end
     # a command's own options
     @test (call_command("showmigrations", "--plan"; stdout = IOBuffer()); true)
 end
