@@ -1432,6 +1432,7 @@ function fuzzy_candidate_rows(b::IndexedSearchBackend, q::Fuzzy, cts)
     fuzzy_terms_ready(b) && fuzzy_terms_complete(fuzzy_term_kind(b)) || return nothing
     s = q.unaccent ? fuzzy_unaccent(q.query_string) : q.query_string
     tt = Juango.qname(INDEX_TERM_TABLE)
+    few = false             # (whether the candidates are known to be few: below)
     if fuzzy_algorithm(b) == "levenshtein"
         flag = q.unaccent ? FUZZY_TERM_WORD_UNACCENT : FUZZY_TERM_WORD
         lq, qlen = FuzzyLevenshteinQuery(s), length(s)
@@ -1466,16 +1467,25 @@ function fuzzy_candidate_rows(b::IndexedSearchBackend, q::Fuzzy, cts)
         (na == 0 || k === nothing) && return nothing
         ps = Any[a...]
         terms = "word_length = 0 AND term IN (" * join(fill("?", na), ", ") * ") AND ctype IN ($cts) AND (flags & $(tf | bf)) <> 0"
-        # (a query whose trigrams most entries have, "the": counting them per entry costs more than it saves, #472)
-        FUZZY_PREFILTER_PROBE[] && !fuzzy_prefilter_pays(tt, terms, ps, cts, na, k) && return nothing
+        if FUZZY_PREFILTER_PROBE[]
+            # (a query whose trigrams most entries have, "the": counting them per entry costs more than it saves, #472)
+            S, N = fuzzy_term_rows(tt, terms, ps, cts)
+            fuzzy_prefilter_pays(S, N, na, k) || return nothing
+            # (at most S / k candidates)
+            few = S / k < N / 2
+        end
         sub = "SELECT entry FROM $tt WHERE $terms GROUP BY entry HAVING SUM(CASE WHEN (flags & $tf) <> 0 THEN 1 ELSE 0 END) >= $k" *
               " OR SUM(CASE WHEN (flags & $bf) <> 0 THEN 1 ELSE 0 END) >= $k"
     end
-    # (the candidates found first, then their entries by key, the join's order forced (STRAIGHT_JOIN, SQLite's CROSS
-    # JOIN): with `id IN (...)`, or left to choose, MariaDB read every entry of the types and looked each up, #472)
+    t = Juango.qname(INDEX_TABLE)
+    # (MariaDB, with `id IN (...)` or a join, reads every entry of the types and looks each up among the candidates,
+    # which costs less than looking them up by key when they're many, more when few: the candidates first, then their
+    # entries by key (STRAIGHT_JOIN) when there are at most half as many, #472)
+    Juango.backend() isa Juango.MySQLBackend && !few &&
+        return Juango.execute("SELECT object_id, title, body, title_norm FROM $t WHERE content_type_id IN ($cts) AND id IN ($sub)", ps)
+    # (SQLite's CROSS JOIN keeps the order too)
     order = Juango.backend() isa Juango.MySQLBackend ? "STRAIGHT_JOIN" : "CROSS JOIN"
-    Juango.execute("SELECT ie.object_id, ie.title, ie.body, ie.title_norm FROM ($sub) c $order $(Juango.qname(INDEX_TABLE)) ie " *
-                   "WHERE ie.id = c.entry AND ie.content_type_id IN ($cts)", ps)
+    Juango.execute("SELECT ie.object_id, ie.title, ie.body, ie.title_norm FROM ($sub) c $order $t ie WHERE ie.id = c.entry AND ie.content_type_id IN ($cts)", ps)
 end
 
 # (whether fuzzy_candidate_rows weighs counting the query's trigrams per entry against scoring every entry: the tests turn
@@ -1483,8 +1493,10 @@ end
 const FUZZY_PREFILTER_PROBE = Ref(true)
 
 """
+    fuzzy_prefilter_pays(S, N, na, k) -> Bool
+
 Whether narrowing a trigram Fuzzy search by the side table pays (#472): it reads the side table's rows of the query's
-trigrams (`terms`, its parameters `ps`), `S` of them, and counts them per entry, then fetches and scores the candidates;
+trigrams, `S` of them (`fuzzy_term_rows`), and counts them per entry, then fetches and scores the candidates;
 without it every entry (`N` of the searched types) is fetched and scored. At least `C = (S - (k - 1) N) / (na - k + 1)`
 entries have `k` of the `na` trigrams (each entry has each trigram once, at most), so the candidates are many when `S`
 is: it doesn't pay when `S / 25 + C >= N` (counting a row of the side table per entry costs a 25th of fetching and
@@ -1494,7 +1506,15 @@ ranges up in the index: exactly for a few pages, and for more MariaDB's estimate
 10,000 is halved; one too low only narrows as before). Either way only which entries are scored differs, not the
 results.
 """
-function fuzzy_prefilter_pays(tt, terms, ps, cts, na::Int, k::Int)
+fuzzy_prefilter_pays(S::Real, N::Real, na::Int, k::Int) = S / 25 + (S - (k - 1) * N) / (na - k + 1) < N
+
+"""
+    fuzzy_term_rows(tt, terms, ps, cts) -> (S, N)
+
+The side table's rows of a query's trigrams (`terms`, its parameters `ps`), and the index entries of the searched types:
+counted on SQLite, estimated on MySQL (`fuzzy_prefilter_pays`).
+"""
+function fuzzy_term_rows(tt, terms, ps, cts)
     t = Juango.qname(INDEX_TABLE)
     if Juango.backend() isa Juango.MySQLBackend
         # (the driver gives EXPLAIN's rows as text)
@@ -1507,7 +1527,7 @@ function fuzzy_prefilter_pays(tt, terms, ps, cts, na::Int, k::Int)
         r = Juango.execute("SELECT (SELECT COUNT(*) FROM $tt WHERE $terms) AS s, (SELECT COUNT(*) FROM $t WHERE content_type_id IN ($cts)) AS n", ps)[1]
         s, n = Float64(r[:s]), Float64(r[:n])
     end
-    s / 25 + (s - (k - 1) * n) / (na - k + 1) < n
+    (s, n)
 end
 
 # --- fuzzy search on PostgreSQL (django-modelsearch's _build_fuzzy_queryset) -----------------------------------------

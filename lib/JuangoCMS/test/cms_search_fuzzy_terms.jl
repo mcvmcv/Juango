@@ -542,6 +542,10 @@ const SP_FC_QUERIES = ["the", "th", "xylophon", "pythn", "gardn river", "ecole",
         cts = tg_trgm_cts()
         if !IS_POSTGRES
             @testset "a query most entries match isn't narrowed by the side table; a rare one is" begin
+                # ("the" over 20,000 entries: 76,409 rows of its 4 trigrams; "pythn", 6 of them: 47,687; "qqqzzz": 9,917)
+                @test !JuangoCMS.fuzzy_prefilter_pays(76_409, 20_000, 4, 2)
+                @test JuangoCMS.fuzzy_prefilter_pays(47_687, 20_000, 6, 2)
+                @test JuangoCMS.fuzzy_prefilter_pays(9_917, 20_000, 7, 3) && JuangoCMS.fuzzy_prefilter_pays(0, 0, 1, 1) == false
                 b = tg_trgm_backend(Dict())
                 @test JuangoCMS.fuzzy_candidate_rows(b, Fuzzy("the"), cts) === nothing
                 rows = JuangoCMS.fuzzy_candidate_rows(b, Fuzzy("xylophon"), cts)
