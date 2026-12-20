@@ -188,3 +188,82 @@ end
     @test e isa NotUpdated && e.model === DxaRestaurant && DxaPlace in Juango.lineage(e.model)
   end
 end
+
+# --- tests/model_inheritance/test_abstract_inheritance.py: several abstract bases (#493) -----------------
+# (Django's class Child(ParentA, ParentB): Juango's `@model struct Child <: ParentA` takes the first base, and
+# Meta(mixins = [...]) the others, or all of them)
+@abstract_model struct DxbParentA
+    name = CharField(max_length = 255)
+end
+@abstract_model struct DxbParentB
+    name = IntegerField()
+end
+@model struct DxbChild
+    Meta(mixins = [DxbParentA, DxbParentB], table = "dxb_child")
+end
+@abstract_model struct DxbRoot
+    name = CharField(max_length = 255)
+end
+@abstract_model struct DxbRootA <: DxbRoot
+end
+@abstract_model struct DxbRootB <: DxbRoot
+    name = IntegerField()
+end
+@model struct DxbDiamond <: DxbRootA
+    Meta(mixins = [DxbRootB], table = "dxb_diamond")
+end
+@model struct DxbPushedDown <: DxbRootA
+    name = IntegerField()
+    Meta(mixins = [DxbRootB], table = "dxb_pusheddown")
+end
+# the issue's case: fields from both TimeStamped and SoftDeletable
+@abstract_model struct DxbTimeStamped
+    created = DateTimeField(auto_now_add = true)
+    modified = DateTimeField(auto_now = true)
+    Meta(ordering = ["-created"])
+end
+@abstract_model struct DxbSoftDeletable
+    deleted_at = DateTimeField(null = true, blank = true)
+    Meta(ordering = ["deleted_at"], verbose_name = "soft thing")
+end
+@abstract_model struct DxbOwned
+    owner = ForeignKey(DxaPerson; on_delete = :CASCADE, related_name = "%(class)s_set")
+    Meta(mixins = [DxbSoftDeletable])                   # (a mixin with mixins of its own)
+end
+@model struct DxbNote <: DxbTimeStamped
+    text = CharField(max_length = 50)
+    Meta(mixins = [DxbSoftDeletable], table = "dxb_note")
+end
+@model struct DxbTicket
+    title = CharField(max_length = 50)
+    Meta(mixins = [DxbOwned, DxbTimeStamped], table = "dxb_ticket")
+end
+
+redirect_stdout(devnull) do
+    ms = [DxbChild, DxbDiamond, DxbPushedDown, DxbNote, DxbTicket]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+end
+
+@testset "django model_inheritance: several abstract bases (#493)" begin
+    gf(T, n) = Juango.getfield_meta(T, n)
+    # test_multiple_inheritance_allows_inherited_field: the first base's field
+    @test gf(DxbChild, :name).kind === :char && gf(DxbChild, :name).max_length == 255
+    # test_diamond_shaped_multiple_inheritance_is_depth_first: Root's, through the first base
+    @test gf(DxbDiamond, :name).kind === :char && gf(DxbDiamond, :name).max_length == 255
+    # test_target_field_may_be_pushed_down
+    @test gf(DxbPushedDown, :name).kind === :int
+    # fields from every base, Meta options from the first base that sets them
+    @test [f.name for f in Juango.modelmeta(DxbNote).fields] == [:created, :modified, :deleted_at, :text]
+    @test Juango.modelmeta(DxbNote).ordering == ["-created"] && Juango.modelmeta(DxbNote).verbose_name == "soft thing"
+    @test Set(f.name for f in Juango.modelmeta(DxbTicket).fields) == Set([:owner, :deleted_at, :created, :modified, :title])
+    @test Juango.modelmeta(DxbTicket).ordering == ["deleted_at"]
+    @test DxbNote <: DxbTimeStamped && !(DxbNote <: DxbSoftDeletable)
+    port_block() do
+        n = create(DxbNote; text = "hi")
+        @test refresh!(n).created !== nothing && n.deleted_at === nothing
+        p = create(DxaPerson; name = "Ann")
+        t = create(DxbTicket; title = "t", owner = p)
+        @test collect(p.dxbticket_set) == [t]
+    end
+    @test_throws ArgumentError Juango.mixins_of(DxbNote, (mixins = [DxaPerson],))
+end

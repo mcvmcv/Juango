@@ -587,7 +587,7 @@ end
 end
 ```
 
-- **Abstract models** can extend each other.
+- **Abstract models** can extend each other, and a model (or abstract model) can take several: `@model struct Note <: TimeStamped ... Meta(mixins = [SoftDeletable]) end`, or `Meta(mixins = [TimeStamped, SoftDeletable])` without a supertype (Django's `class Note(TimeStamped, SoftDeletable)`). As in Django, the first base that has a field gives it (each base resolved through its own bases first), the model's own fields replace inherited ones, and each `Meta` option comes from the first base that sets it (Django takes the first base's whole `Meta`). A model is a Julia subtype of its supertype only, so methods written for a mixin's type don't apply to it.
 - **Multi-table children:** saving writes every table in one transaction, deleting a child removes its parent row too, and `update!` splits across the tables. Reverse relations and lookups of the parent work from the child.
 - **Migrations** create child tables with `parent = "place"`.
 - **Trees** (django-treebeard's materialized paths). A model `<: MPNode` gets `path`, `depth` and `numchild`, and is ordered by path, so each part of a tree is one query:

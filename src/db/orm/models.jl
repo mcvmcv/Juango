@@ -77,7 +77,9 @@ model_supertype(S::Type) = isabstracttype(S) ? (S <: Model ? S : error("$S is no
     end
 
 An abstract base model: no table, just fields and `Meta` options that models declared
-with `@model struct Post <: TimeStamped` inherit. Abstract models can extend each other.
+with `@model struct Post <: TimeStamped` inherit. Abstract models can extend each other, and `Meta(mixins = [...])`
+(on a model or an abstract model) takes the fields and options of more of them (Django's multiple inheritance:
+the first base with a field gives it, and each option comes from the first base that sets it).
 
 An abstract model may also extend a concrete model (Django's abstract subclass of a concrete model, as Wagtail's
 `AbstractForm(Page)`): `@abstract_model struct AbstractForm <: Page ... end`. A model declared `<: AbstractForm` is then
@@ -124,6 +126,46 @@ end
 
 "`(_parent = S,)` for an abstract model declared below a concrete model `S`, else no options."
 abstract_parent_meta(S::Type) = isabstracttype(S) ? NamedTuple() : (_parent = S,)
+
+"`Meta(mixins = [...])`'s abstract models (checked)."
+Base.@nospecializeinfer function mixins_of(@nospecialize(T::Type), @nospecialize(meta::NamedTuple))
+    ms = get(meta, :mixins, nothing)
+    ms === nothing && return Any[]
+    ms = ms isa Type ? Any[ms] : Any[m for m in ms]
+    for M in ms
+        M isa Type && haskey(ABSTRACT_MODELS, M) || throw(ArgumentError("$T: Meta(mixins = ...) takes abstract models (@abstract_model), not $(repr(M))"))
+        get(ABSTRACT_MODELS[M][2], :_parent, nothing) === nothing ||
+            throw(ArgumentError("$T: mixin $M extends a concrete model; give it as the supertype (struct $T <: $M) instead"))
+    end
+    ms
+end
+"""
+The fields and Meta options an abstract model gives the models below it: its supertype chain's and its own
+mixins', then its own fields (which replace inherited ones of the same name) and options.
+"""
+Base.@nospecializeinfer function abstract_resolved(@nospecialize(S::Type))
+    fsS, metaS = ABSTRACT_MODELS[S]
+    P = supertype(S)
+    fs, meta = inherited_abstract(haskey(ABSTRACT_MODELS, P) ? P : nothing, mixins_of(S, metaS))
+    filter!(p -> !any(q -> q.first === p.first, fsS), fs)
+    append!(fs, fsS)
+    # (verbose names are inherited too, as Django's abstract Meta: Meta(verbose_name_plural = "Audits"))
+    fs, merge(meta, Base.structdiff(metaS, NamedTuple{(:table, :name, :mixins, :_parent)}))
+end
+"""
+What a model (or abstract model) inherits from its abstract supertype `S` (or `nothing`) and its mixins: as with
+Django's multiple inheritance, the first base that has a field gives it (each base resolved depth-first, its own
+bases included), and a Meta option comes from the first base that sets it.
+"""
+Base.@nospecializeinfer function inherited_abstract(@nospecialize(S), mixins::Vector{Any})
+    fs, meta = Pair{Symbol,Any}[], NamedTuple()
+    for B in (S === nothing ? mixins : vcat(Any[S], mixins))
+        fsB, metaB = abstract_resolved(B)
+        append!(fs, [p for p in fsB if !any(q -> q.first === p.first, fs)])
+        meta = merge(metaB, meta)
+    end
+    fs, meta
+end
 
 "Abstract models above `T`, outermost first."
 Base.@nospecializeinfer function abstract_bases(@nospecialize(T::Type))
@@ -231,7 +273,7 @@ end
 const MODEL_META_OPTIONS = Set{Symbol}([
     :table, :name, :verbose_name, :verbose_name_plural, :ordering, :app_label, :unique_together, :proxy, :constraints,
     :indexes, :pk, :order_with_respect_to, :default_related_name, :get_latest_by, :history, :managed, :db_table_comment,
-    :permissions, :default_permissions,
+    :permissions, :default_permissions, :mixins,
     :_parent])                                  # (set by @model for a subtype)
 # Django's options that Juango spells differently or doesn't have, for the error message
 const META_OPTION_HINTS = Dict{Symbol,String}(
@@ -262,15 +304,11 @@ Base.@nospecializeinfer function check_meta_options(@nospecialize(T::Type), @nos
 end
 
 Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields::Vector, @nospecialize(meta::NamedTuple = NamedTuple()))
-    # inherited from abstract models: their fields come first, their Meta options are defaults
-    inherited = Pair{Symbol,Any}[]
-    for S in abstract_bases(T)
-        fsS, metaS = ABSTRACT_MODELS[S]
-        filter!(p -> !any(q -> q.first === p.first, fsS), inherited)
-        append!(inherited, fsS)
-        # (verbose names are inherited too, as Django's abstract Meta: Meta(verbose_name_plural = "Audits"))
-        meta = merge(Base.structdiff(metaS, NamedTuple{(:table, :name)}), meta)
-    end
+    # inherited from abstract models (the Julia supertype's chain, then Meta(mixins = [...])): their fields come
+    # first, their Meta options are defaults
+    S0 = supertype(T)
+    inherited, imeta = inherited_abstract(haskey(ABSTRACT_MODELS, S0) ? S0 : nothing, mixins_of(T, meta))
+    meta = merge(imeta, Base.structdiff(meta, NamedTuple{(:mixins,)}))
     fields = vcat(filter(p -> !any(q -> q.first === p.first, fields), inherited), fields)
     check_meta_options(T, meta)
     parent = get(meta, :_parent, nothing)
