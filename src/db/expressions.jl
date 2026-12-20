@@ -2078,7 +2078,7 @@ function default_alias(e::Aggregate)
     e.arg isa F || throw(ArgumentError("Complex aggregates require an alias: give $(repr(e)) a name (name = ...)"))
     f = Dict("STDDEV_POP" => "stddev", "STDDEV_SAMP" => "stddev", "VAR_POP" => "variance", "VAR_SAMP" => "variance",
              "GROUP_CONCAT" => "stringagg", "STRING_AGG" => "stringagg", "ARRAY_AGG" => "arrayagg",
-             "ST_Extent" => "extent", "ST_Collect" => "collect", "ST_MakeLine" => "makeline", "ST_UnionAgg" => "union")
+             "ST_Extent" => "extent", "ST_3DExtent" => "extent3d", "ST_Collect" => "collect", "ST_MakeLine" => "makeline", "ST_UnionAgg" => "union")
     # (a project's aggregate: its name, as Django's `name.lower()`)
     Symbol(replace(e.arg.name, "." => "__"), "__", e.template === nothing ? get(f, e.func, lowercase(e.func)) : lowercase(e.template.name))
 end

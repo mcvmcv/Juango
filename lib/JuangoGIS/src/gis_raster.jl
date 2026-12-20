@@ -51,7 +51,9 @@ mutable struct RasterBand
     pixels::Vector                    # row by row, as GDAL and PostGIS hold them
     nodata_value::Union{Nothing,Real}
     description::String
+    metadata::Dict{String,Dict{String,String}}
 end
+RasterBand(dt, w, h, px, nd, desc) = RasterBand(dt, w, h, px, nd, desc, Dict{String,Dict{String,String}}())
 
 """
     Raster(Dict("srid" => 4326, "width" => 5, "height" => 5, "bands" => [Dict("data" => 0:24)], ...))
@@ -72,7 +74,11 @@ mutable struct Raster
     bands::Vector{RasterBand}
     name::String
     driver::String
+    metadata::Dict{String,Dict{String,String}}
 end
+# (an in-memory raster's metadata, as GDAL's MEM driver gives it)
+Raster(w, h, srid, origin, scale, skew, bands, name, driver) =
+    Raster(w, h, srid, origin, scale, skew, bands, name, driver, Dict("IMAGE_STRUCTURE" => Dict("INTERLEAVE" => "BAND")))
 
 Base.show(io::IO, r::Raster) = print(io, "Raster(", r.width, "x", r.height, ", srid=", r.srid, ", ", length(r.bands), " band",
                                      length(r.bands) == 1 ? "" : "s", ")")
@@ -149,7 +155,8 @@ end
 "A copy of a raster, with a new name (Django's `clone()`)."
 function Base.copy(r::Raster)
     Raster(r.width, r.height, r.srid, RasterXY(r.origin.x, r.origin.y), RasterXY(r.scale.x, r.scale.y), RasterXY(r.skew.x, r.skew.y),
-           [RasterBand(b.datatype, b.width, b.height, copy(b.pixels), b.nodata_value, b.description) for b in r.bands], raster_name(), r.driver)
+           [RasterBand(b.datatype, b.width, b.height, copy(b.pixels), b.nodata_value, b.description, deepcopy(b.metadata)) for b in r.bands],
+           raster_name(), r.driver, deepcopy(r.metadata))
 end
 clone(r::Raster) = copy(r)
 
@@ -484,3 +491,29 @@ function kind_form_value(::Val{:raster}, fld, s)
         return nothing, [field_message(fld, "invalid", gettext("Enter a valid raster."))]
     end
 end
+
+"""
+    set_metadata!(raster_or_band, Dict("DEFAULT" => Dict("OWNER" => "me", "OLD" => nothing)))
+
+Set metadata items (Django's `GDALRaster.metadata = ...`, `GDALBand.metadata = ...`): by domain (\"DEFAULT\", ...), each
+item set, or removed when its value is `nothing`; other items and domains are kept. `r.metadata` reads it.
+"""
+function set_metadata!(x::Union{Raster,RasterBand}, value::AbstractDict)
+    for (domain, items) in value
+        d = get!(Dict{String,String}, x.metadata, string(domain))
+        for (k, v) in items
+            v === nothing || v == "" ? delete!(d, string(k)) : (d[string(k)] = string(v))
+        end
+    end
+    x
+end
+"A band's number of pixels, width × height (Django's `GDALBand.pixel_count`)."
+pixel_count(b::RasterBand) = b.width * b.height
+const GDAL_COLOR_INTERPS = ("GCI_Undefined", "GCI_GrayIndex", "GCI_PaletteIndex", "GCI_RedBand", "GCI_GreenBand", "GCI_BlueBand", "GCI_AlphaBand")
+"""
+    color_interp(band; as_string = false)
+
+A band's colour interpretation (Django's `GDALBand.color_interp`): GDAL's number, or its name with `as_string`. An in-memory
+band's is undefined (0, \"GCI_Undefined\"), as GDAL's MEM driver's.
+"""
+color_interp(b::RasterBand; as_string::Bool = false) = as_string ? GDAL_COLOR_INTERPS[1] : 0

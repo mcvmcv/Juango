@@ -5,7 +5,7 @@
 #
 # Differences: a geometry always has an SRID in Juango (0 for none; GeoJSON without a CRS is WGS 84, 4326); GDAL's
 # GDALException is a DataSourceError, Python's ValueError an ArgumentError and SuspiciousOperation a BadRequest; a
-# LINEARRING reads as a closed LineString. Not translated: mutation (add, set_3d, set_measured, close_rings, srs
+# LINEARRING reads as a closed LineString; set_3d, set_measured and close_rings return new geometries. Not translated: mutation (add, srs
 # assignment), pickling, templates, and
 # GEOS's refusal of curves (Juango's operations just have no methods for them). An empty collection has no dimensions of its own (MULTIPOINT Z EMPTY reads as MULTIPOINT EMPTY).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
@@ -312,4 +312,32 @@ end
         geom = transform(ogr(w; srid = 4326), 3857)
         @test hasz(geom) == hasz(geom.geoms[1]) == occursin(" 0 0", w)
     end
+end
+
+@testset "django gis_tests gdal_tests: OGRGeomTest, smaller APIs (#547)" begin
+    # test_is_3d_and_set_3d (values: set_3d returns a new geometry)
+    geom = ogr("POINT (1 2)")
+    @test !hasz(geom) && hasz(set_3d(geom, true)) && set_3d(geom, true).z == 0.0 && !hasz(set_3d(set_3d(geom, true), false))
+    @test_throws "Input to 'set_3d' must be a boolean, got 'nothing'." set_3d(geom, nothing)
+    # test_is_measured_and_set_measured
+    @test !hasm(geom) && hasm(set_measured(geom, true)) && !hasm(set_measured(set_measured(geom, true), false))
+    @test_throws "Input to 'set_measured' must be a boolean, got 'nothing'." set_measured(geom, nothing)
+    for w in ("LINESTRING (1 2, 3 4)", "POLYGON ((0 0, 1 0, 1 1, 0 0))", "MULTIPOINT (1 2, 3 4)", "GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (0 0, 1 1))")
+        g = ogr(w)
+        g3 = set_measured(set_3d(g, true), true)
+        @test hasz(g3) && hasm(g3)
+        @test equals_identical(set_measured(set_3d(g3, false), false), g)
+    end
+    # test_closepolygons
+    poly = ogr("POLYGON((0 0, 5 0, 5 5, 0 5), (1 1, 2 1, 2 2, 2 1))")
+    @test point_count(poly) == 8
+    closed = close_rings(poly)
+    @test point_count(closed) == 10 && centroid(closed) == Point(2.5, 2.5; srid = 0)
+    @test close_rings(closed) == closed && close_rings(ogr("POINT (1 2)")) == ogr("POINT (1 2)")
+    # point_count, geom_count, wkb_size
+    for p in DGG["polygons"]
+        g = ogr(p["wkt"])
+        @test point_count(g) == p["n_p"] && geom_count(g) == p["n_i"] + 1 && wkb_size(g) == length(ogr_wkb(g))
+    end
+    @test geom_count(ogr("MULTIPOINT (1 2, 3 4)")) == 2 && geom_count(ogr("POINT (1 2)")) == 0 && wkb_size(ogr("POINT (1 2)")) == 21
 end

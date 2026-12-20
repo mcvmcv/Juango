@@ -345,3 +345,22 @@ end
     end
 end
 end
+
+@testset "django gis_tests gdal_tests: GDALRasterTests, metadata, pixel_count, color_interp (#547)" begin
+    # test_raster_metadata_property (an in-memory raster's: GDAL's MEM driver's)
+    source = Raster(Dict("datatype" => 1, "width" => 2, "height" => 2, "srid" => 4326, "bands" => [Dict("data" => 0:3, "nodata_value" => 99)]))
+    @test source.metadata["IMAGE_STRUCTURE"] == Dict("INTERLEAVE" => "BAND") && !haskey(source.metadata, "DEFAULT")
+    metadata = Dict("DEFAULT" => Dict("OWNER" => "Django", "VERSION" => "1.0", "AREA_OR_POINT" => "Point"))
+    set_metadata!(source, metadata)
+    set_metadata!(source.bands[1], metadata)
+    @test source.metadata["DEFAULT"] == metadata["DEFAULT"] && source.bands[1].metadata["DEFAULT"] == metadata["DEFAULT"]
+    set_metadata!(source, Dict("DEFAULT" => Dict("VERSION" => "2.0")))
+    @test source.metadata["DEFAULT"]["VERSION"] == "2.0" && source.metadata["DEFAULT"]["OWNER"] == "Django"
+    set_metadata!(source, Dict("DEFAULT" => Dict("OWNER" => nothing)))
+    @test !haskey(source.metadata["DEFAULT"], "OWNER")
+    @test copy(source).metadata == source.metadata && copy(source).metadata !== source.metadata
+    # GDALBand.pixel_count, color_interp
+    band = source.bands[1]
+    @test pixel_count(band) == 4 && pixel_count(Raster(Dict("width" => 3, "height" => 5, "srid" => 4326, "nr_of_bands" => 1)).bands[1]) == 15
+    @test color_interp(band) == 0 && color_interp(band; as_string = true) == "GCI_Undefined"
+end

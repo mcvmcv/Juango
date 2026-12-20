@@ -102,7 +102,8 @@ A coordinate reference system (Django's `gdal.SpatialReference`), from WKT (OGC 
 code (`4326`, `"4326"`, `"EPSG:4326"`), a well-known name (`"WGS84"`, `"WGS72"`, `"NAD27"`, `"NAD83"`), a PROJ string
 for longitude/latitude systems, or a `SpatialRefSys`. Its fields: `wkt`, `pretty_wkt`, `proj`, `name`, `srid`,
 `projected`, `geographic`, `is_local` (Django's `local`), `angular_name`, `angular_units`, `linear_name`, `linear_units`,
-`axis_order` (`:traditional`, x the longitude or easting, by default; or `:authority`, the order the authority gives:
+`semi_major`, `semi_minor`, `inverse_flattening` and `ellipsoid` (the three; nothing without a spheroid), `units`
+(`(linear_units, linear_name)` for a projected or local system, the angular ones for a geographic one), `axis_order` (`:traditional`, x the longitude or easting, by default; or `:authority`, the order the authority gives:
 latitude first for EPSG's geographic systems; set with `SpatialReference(4326; axis_order = :authority)`); `srs["DATUM"]`,
 `srs["SPHEROID", 1]`, `srs["PRIMEM|AUTHORITY"]` (GDAL's attr_value); `auth_name(srs, target)` and `auth_code(srs, target)`.
 """
@@ -120,6 +121,11 @@ struct SpatialReference
     angular_units::Float64
     linear_name::String
     linear_units::Float64
+    semi_major::Union{Nothing,Float64}
+    semi_minor::Union{Nothing,Float64}
+    inverse_flattening::Union{Nothing,Float64}
+    ellipsoid::Union{Nothing,NTuple{3,Float64}}
+    units::Tuple{Float64,String}
     axis_order::Symbol
 end
 const WELL_KNOWN_SRS_WKT = Dict(
@@ -206,7 +212,14 @@ function SpatialReference(root::SRSTree; axis_order::Symbol = :traditional)
     lu = proj || loc ? srs_kids(root, "UNIT") : SRSTree[]
     lin = isempty(lu) ? ("unknown", 1.0) : (String(lu[end].args[1]), srs_num(lu[end].args[2]))
     w = srs_text(root)
-    SpatialReference(root, w, srs_pretty(root), srs_proj(root), name, srid, proj, geog, loc, ang[1], ang[2], lin[1], lin[2], axis_order)
+    sph = srs_node(root, "SPHEROID")
+    sph === nothing && (sph = srs_node(root, "ELLIPSOID"))
+    a, invf = sph === nothing || length(sph.args) < 3 ? (nothing, nothing) : (srs_num(sph.args[2]), srs_num(sph.args[3]))
+    b = a === nothing || invf === nothing ? nothing : invf == 0 ? a : a * (1 - 1 / invf)
+    ell = a === nothing || b === nothing ? nothing : (a, b, invf)
+    units = proj || loc ? (lin[2], lin[1]) : (ang[2], ang[1])
+    SpatialReference(root, w, srs_pretty(root), srs_proj(root), name, srid, proj, geog, loc, ang[1], ang[2], lin[1], lin[2],
+                     a, b, invf, ell, units, axis_order)
 end
 function SpatialReference(input::AbstractString; axis_order::Symbol = :traditional)
     s = strip(input)
@@ -249,6 +262,20 @@ function auth_code(r::SpatialReference, target = nothing)
     n === nothing && return nothing
     a = srs_kids(n, "AUTHORITY")
     isempty(a) || length(a[1].args) < 2 ? nothing : string(a[1].args[2])
+end
+"""
+    identify_epsg(srs) -> SpatialReference
+
+The reference with its EPSG code found and added as its AUTHORITY (GDAL's AutoIdentifyEPSG, Django's `identify_epsg`;
+see `identify_srid`), or as it was when none is found. A new reference: Juango's don't change.
+"""
+function identify_epsg(r::SpatialReference)
+    r.srid === nothing || return r
+    code = identify_srid(r.wkt)
+    code === nothing && return r
+    args = Any[a for a in r.root.args if !(a isa SRSTree && uppercase(a.keyword) == "AUTHORITY")]
+    push!(args, SRSTree("AUTHORITY", Any["EPSG", string(code)]))
+    SpatialReference(SRSTree(r.root.keyword, args); axis_order = r.axis_order)
 end
 "A copy (Django's `clone`); SpatialReference values don't change, so it's the same one."
 clone(r::SpatialReference) = r

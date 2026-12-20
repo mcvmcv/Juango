@@ -143,4 +143,25 @@ end
         @test [x.srid for x in spatial_ref_sys(auth_name = "EPSG", auth_srid = 32140)] == [32140]
     end
 end
+
+@testset "GIS 3D on PostGIS: Extent3D and num_dimensions (#547)" begin
+    port_block() do
+        for (n, x, y, z) in (("Houston", -95.363151, 29.763374, 18), ("Dallas", -96.801611, 32.782057, 147), ("Wellington", 174.783117, -41.315268, 14),
+                             ("Victoria", -123.305196, 48.462611, 1433))
+            create(Gis3dCity; name = n, point = Point(x, y, z))
+        end
+        # geo3d's test_extent and test_extent3d_filter
+        ext = aggregate(objects(Gis3dCity), Extent3D(:point))[:point__extent3d]
+        @test all(isapprox.(ext, (-123.305196, -41.315268, 14, 174.783117, 48.462611, 1433); atol = 1e-6))
+        @test aggregate(Juango.none(objects(Gis3dCity)), Extent3D(:point))[:point__extent3d] === nothing
+        ll = aggregate(objects(Gis3dCity); ll_cities = Extent3D(:point; filter = Q(name__contains = "ll")))[:ll_cities]
+        @test all(isapprox.(ll, (-96.801611, -41.315268, 14.0, 174.783117, 32.782057, 147.0); atol = 1e-6))
+        # geoapp's test_num_dimensions: the function, and the lookup (a transform, Django 6.1's num_dimensions)
+        @test all(c -> c.n == 3, annotate(objects(Gis3dCity); n = NumDimensions(:point)))
+        @test all(c -> c.n == 3, annotate(objects(Gis3dCity); n = F("point__num_dimensions")))
+        @test count(filter(Gis3dCity; point__num_dimensions = 3)) == 4 && count(filter(Gis3dCity; point__num_dimensions__lt = 3)) == 0
+        create(Gis3dRoute; name = "flat", flat = Point(1, 2))
+        @test count(filter(Gis3dRoute; flat__num_dimensions = 2)) == 1 && count(filter(Gis3dRoute; flat__num_dimensions__gt = 2)) == 0
+    end
+end
 end

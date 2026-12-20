@@ -186,3 +186,18 @@ end
     @test utm.projected && utm["PROJECTION"] == "Transverse_Mercator" && utm.linear_units == 1.0 && occursin("+proj=tmerc", utm.proj)
     @test SpatialReference(3857).name == "WGS 84 / Pseudo-Mercator" && SpatialReference(3857).srid == 3857 && SpatialReference(32759).name == "WGS 84 / UTM zone 59S"
 end
+
+@testset "django gis_tests gdal_tests: SpatialReference's ellipsoid, identify_epsg (#547)" begin
+    wgs = SpatialReference("WGS84")
+    @test wgs.semi_major == 6378137.0 && isapprox(wgs.semi_minor, 6356752.314245179; atol = 1e-6) && wgs.inverse_flattening == 298.257223563
+    @test wgs.ellipsoid == (wgs.semi_major, wgs.semi_minor, wgs.inverse_flattening)
+    @test wgs.units == (wgs.angular_units, "degree")
+    tx = SpatialReference(SRS_LIST[3].wkt)
+    @test tx.units[2] == "US survey foot" && isapprox(tx.units[1], 0.3048006096012192; atol = 1e-12) && tx.semi_major == 6378137.0
+    local_cs = SpatialReference(SRS_LIST[4].wkt)
+    @test local_cs.units == (1.0, "Meter") && local_cs.semi_major === nothing && local_cs.ellipsoid === nothing
+    # identify_epsg: a reference without its authority gets its EPSG code
+    bare = SpatialReference(replace(SRS_LIST[1].wkt, r",AUTHORITY\[\"EPSG\",\"4326\"\]\]$" => "]"))
+    @test bare.srid === nothing && JuangoGIS.identify_epsg(bare).srid == 4326 && auth_name(JuangoGIS.identify_epsg(bare)) == "EPSG"
+    @test JuangoGIS.identify_epsg(SpatialReference(SRS_LIST[4].wkt)).srid === nothing
+end

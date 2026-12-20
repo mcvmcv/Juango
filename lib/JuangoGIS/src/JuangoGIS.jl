@@ -47,7 +47,11 @@ export
     geos, geoip_metadata, is_valid, valid_reason, make_valid, is_simple, is_ring, is_closed, num_geom, num_coords,
     line_merge, normalize_geom, point_on_surface, CircularString, CompoundCurve, CurvePolygon, MultiCurve,
     MultiSurface, has_curve, get_linear_geometry, get_curve_geometry, OGREnvelope, ll, ur, expand_to_include!,
-    Driver, driver_count, SpatialReference, SRSException, CoordTransform, transform, GEOSException, juango_epsg_codes, auth_name, auth_code, to_esri, from_esri,
+    Driver, driver_count, SpatialReference, SRSException, CoordTransform, transform, GEOSException, juango_epsg_codes,
+    identify_epsg, WKTReader, WKBReader, WKTWriter, WKBWriter, write_hex, PreparedGeometry, prepared, contains_properly, fromfile,
+    LinearRing, is_counterclockwise, num_interior_rings, exterior_ring, interior_ring, geom_typeid, geom_srs, set_3d, set_measured,
+    close_rings, geom_count, point_count, wkb_size, field_widths, field_precisions, test_capability, Extent3D, set_metadata!,
+    pixel_count, color_interp, auth_name, auth_code, to_esri, from_esri,
     OGRGeomType, ogr_geom_type, ogr_wkt, ogr_ewkt, ogr_wkb, to_multi, from_bbox, gml, from_gml, geojson_check_crs,
     hasz, hasm, equals_identical, SpatialRefSys, spatial_ref_sys, geometry_columns, area, geom_length, geom_dims,
     geom_type, centroid, envelope, convex_hull, boundary, intersects, disjoint, within, distance, simplify,
@@ -68,6 +72,7 @@ include("gis_datasource.jl")  # shapefiles and GeoJSON, LayerMapping, ogrinspect
 include("gis_ogr.jl")         # OGRGeomType, GDAL's WKT/WKB, GML, GeoJSON CRS checks
 include("gis_srs.jl")         # SpatialReference (WKT, EPSG, PROJ), CoordTransform
 include("gis_proj.jl")        # transform: projections and datum shifts in plain Julia
+include("gis_geos_api.jl")    # WKT/WKB readers and writers, prepared geometries, GEOS's and OGR's smaller APIs
 include("gis_geoip2.jl")      # GeoIP2: MaxMind DB files, in plain Julia
 include("gis_raster.jl")      # in-memory rasters and RasterField (PostGIS raster)
 
@@ -94,6 +99,8 @@ function __init__()
     # (registries in Juango filled while JuangoGIS precompiles aren't saved: fill them at load time)
     register_field_kind!(:geometry)
     register_field_kind!(:raster)
+    # geom__num_dimensions (Django 6.1's NumDimensions transform): 2, 3 or 4
+    Juango.register_transform(lhs -> "ST_NDims($lhs)", "num_dimensions"; kinds = [:geometry], output = :int)
     Juango.register_package!(@__MODULE__)
 end
 

@@ -1152,6 +1152,8 @@ GeoUnion(a, b) = GeoFunc("Union", "ST_Union", [a, b])
 
 "`Extent(:point)`: the bounding box of the geometries, `(xmin, ymin, xmax, ymax)` (an aggregate; `nothing` for no rows)."
 Extent(x; filter = nothing) = Aggregate("ST_Extent", ref(x), false, filter)
+"`Extent3D(:point)`: the 3D bounding box of the geometries, `(xmin, ymin, zmin, xmax, ymax, zmax)` (an aggregate; `nothing` for no rows)."
+Extent3D(x; filter = nothing) = Aggregate("ST_3DExtent", ref(x), false, filter)
 "`Collect(:point)`: the geometries together, as one (a MultiPoint, ...; an aggregate)."
 Collect(x; filter = nothing) = Aggregate("ST_Collect", ref(x), false, filter)
 "`MakeLine(:point)`: a line through the points, in the rows' order (an aggregate)."
@@ -1168,6 +1170,11 @@ function gis_aggregate_value(e::Aggregate, v)
     if e.func == "ST_Extent"
         m = match(r"BOX\(([-+0-9.eE]+) ([-+0-9.eE]+),([-+0-9.eE]+) ([-+0-9.eE]+)\)", string(v))
         m === nothing && throw(ArgumentError("unexpected extent $(repr(v))"))
+        return Tuple(parse.(Float64, m.captures))
+    end
+    if e.func == "ST_3DExtent"
+        m = match(r"BOX3D\(([-+0-9.eE]+) ([-+0-9.eE]+) ([-+0-9.eE]+),\s*([-+0-9.eE]+) ([-+0-9.eE]+) ([-+0-9.eE]+)\)", string(v))
+        m === nothing && throw(ArgumentError("unexpected 3D extent $(repr(v))"))
         return Tuple(parse.(Float64, m.captures))
     end
     v isa Geometry ? v : v isa AbstractString ?

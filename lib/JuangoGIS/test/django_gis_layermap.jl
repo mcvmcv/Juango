@@ -603,3 +603,12 @@ quiet(f) = redirect_stdout(f, devnull)
     end
 end
 end
+
+@testset "django gis_tests gdal_tests: DataSource layers' field widths, precisions and capabilities (#547)" begin
+    layer = DataSource(joinpath(LM_DATA, "cities", "cities.shp"))[1]
+    @test field_names(layer) == ["Name", "Population", "Density", "Created"]
+    @test field_widths(layer)[1:3] == [80, 11, 24] && length(field_widths(layer)) == 4
+    @test field_precisions(layer)[1:3] == [0, 0, 15]
+    @test test_capability(layer, "RandomRead") && test_capability(layer, "FastFeatureCount") && !test_capability(layer, "SequentialWrite")
+    @test !test_capability(layer, "CreateField") && !test_capability(layer, "nonesuch")
+end

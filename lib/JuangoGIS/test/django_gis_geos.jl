@@ -4,9 +4,9 @@
 # relate is PostGIS's in queries (#308); transform is Julia's (#545). No database needed.
 # julia --project=test lib/JuangoGIS/test/django_gis_geos.jl   (see setup.jl)
 #
-# 3D (Z) and measured (M) geometries since #308 (the testsets below). Not translated: curves, LinearRing (Juango's polygons hold their rings),
-# mutation and the mutable-list protocol, prepared geometries, pickling, KML/GML output (AsKML and AsGML are PostGIS's),
-# test_io's reader/writer objects (byte order and dimension options).
+# 3D (Z) and measured (M) geometries since #308 (the testsets below); test_io's readers and writers, prepared geometries
+# and LinearRing (a closed LineString in Juango) since #547. Not translated: curves, mutation and the mutable-list
+# protocol, pickling, KML/GML output (AsKML and AsGML are PostGIS's).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
 # (PostGIS in the throwaway database, whichever file runs first: Juango creates it with the first geometry table)
@@ -250,4 +250,143 @@ end
         @test back.srid == 4326 && isapprox(back, g; atol = 1e-9)
     end
     @test transform(parse_wkt("POINT ZM (1 2 3 4)"), 3857).m == 4.0
+end
+
+@testset "django gis_tests geos_tests: GEOSIOTest, readers and writers (#547)" begin
+    # test01_wktreader (no SRID, as GEOS's reader)
+    wkt_r = WKTReader()
+    ref = parse_wkt("POINT (5 23)"; srid = 0)
+    @test read(wkt_r, "POINT (5 23)") == ref && read(wkt_r, Vector{UInt8}("POINT (5 23)")) == ref
+    for bad in (1, 5.23, nothing, false)
+        @test_throws "'wkt' must be bytes or str (got $(repr(bad)) instead)." read(wkt_r, bad)
+    end
+    # test02_wktwriter, test_wktwriter_constructor_arguments
+    @test write(WKTWriter(), parse_wkt("POINT (5 23)")) == "POINT (5.0000000000000000 23.0000000000000000)"
+    @test write(WKTWriter(dim = 3, trim = true, precision = 3), parse_wkt("POINT (5.34562 23 1.5)")) == "POINT Z (5.346 23 1.5)"
+    # test03_wkbreader: bytes, hex as bytes, hex text
+    wkb_r = WKBReader()
+    hex = "000000000140140000000000004037000000000000"
+    ref = parse_wkb(hex; srid = 0)
+    @test read(wkb_r, hex2bytes(hex)) == ref && read(wkb_r, Vector{UInt8}(hex)) == ref && read(wkb_r, hex) == ref
+    for bad in (1, 5.23, nothing, false)
+        @test_throws "'wkb' must be bytes, str or memoryview (got $(repr(bad)) instead)." read(wkb_r, bad)
+    end
+    # test04_wkbwriter: byte order, output dimension, SRID
+    wkb_w = WKBWriter()
+    g = parse_wkt("POINT (5 23)")
+    hex1, hex2 = "010100000000000000000014400000000000003740", "000000000140140000000000004037000000000000"
+    @test write_hex(wkb_w, g) == uppercase(hex1) && write(wkb_w, g) == hex2bytes(hex1)
+    for bad in (-1, 2, 523, "foo", nothing)
+        wkb_w.byteorder = bad
+        @test_throws "Byte order parameter must be 0 (Big Endian) or 1 (Little Endian)." write(wkb_w, g)
+    end
+    wkb_w.byteorder = 0
+    @test write_hex(wkb_w, g) == uppercase(hex2) && write(wkb_w, g) == hex2bytes(hex2)
+    wkb_w.byteorder = 1
+    g = Point(5, 23, 17; srid = 4326)
+    hex3d, hex3d_srid = "0101000080000000000000144000000000000037400000000000003140", "01010000A0E6100000000000000000144000000000000037400000000000003140"
+    for bad in (-1, 0, 1, 4, 423, "foo", nothing)
+        wkb_w.outdim = bad
+        @test_throws "WKB output dimension must be 2 or 3" write(wkb_w, g)
+    end
+    wkb_w.outdim = 3
+    @test write_hex(wkb_w, g) == hex3d && write(wkb_w, g) == hex2bytes(hex3d)
+    wkb_w.srid = true
+    @test write_hex(wkb_w, g) == hex3d_srid && write(wkb_w, g) == hex2bytes(hex3d_srid)
+    # test_wkt_writer_trim
+    wkt_w = WKTWriter()
+    @test !wkt_w.trim && write(wkt_w, Point(1, 1)) == "POINT (1.0000000000000000 1.0000000000000000)"
+    wkt_w.trim = true
+    @test write(wkt_w, Point(1, 1)) == "POINT (1 1)" && write(wkt_w, Point(1.1, 1)) == "POINT (1.1 1)" &&
+          write(wkt_w, Point(1 / 3, 1)) == "POINT (0.3333333333333333 1)"
+    wkt_w.trim = false
+    @test write(wkt_w, Point(1, 1)) == "POINT (1.0000000000000000 1.0000000000000000)"
+    # test_wkt_writer_precision
+    wkt_w = WKTWriter()
+    @test wkt_w.precision === nothing && write(wkt_w, Point(1 / 3, 2 / 3)) == "POINT (0.3333333333333333 0.6666666666666666)"
+    wkt_w.precision = 1
+    @test write(wkt_w, Point(1 / 3, 2 / 3)) == "POINT (0.3 0.7)"
+    wkt_w.precision = 0
+    @test write(wkt_w, Point(1 / 3, 2 / 3)) == "POINT (0 1)"
+    wkt_w.precision = nothing
+    @test write(wkt_w, Point(1 / 3, 2 / 3)) == "POINT (0.3333333333333333 0.6666666666666666)"
+    wkt_w.precision = "potato"
+    @test_throws "WKT output rounding precision must be " write(wkt_w, Point(1, 2))
+    # test_empty_point_wkb
+    p = parse_wkt("POINT EMPTY"; srid = 4326)
+    wkb_w = WKBWriter()
+    @test_throws "Empty point is not representable in WKB." write(wkb_w, p)
+    @test_throws "Empty point is not representable in WKB." write_hex(wkb_w, p)
+    wkb_w.srid = true
+    for (byteorder, h) in enumerate(["0020000001000010E67FF80000000000007FF8000000000000", "0101000020E6100000000000000000F87F000000000000F87F"])
+        wkb_w.byteorder = byteorder - 1
+        @test write_hex(wkb_w, p) == h && parse_wkb(write_hex(wkb_w, p)) == p && parse_wkb(write(wkb_w, p)) == p
+    end
+    # test_empty_polygon_wkb
+    p = Polygon(Vector{Tuple{Float64,Float64}}[]; srid = 4326)
+    for (byteorder, hexes) in enumerate([("000000000300000000", "0020000003000010E600000000"), ("010300000000000000", "0103000020E610000000000000")])
+        wkb_w.byteorder = byteorder - 1
+        for (srid, h) in enumerate(hexes)
+            wkb_w.srid = srid == 2
+            @test write_hex(wkb_w, p) == h && parse_wkb(write(wkb_w, p); srid = 0).srid == (srid == 2 ? 4326 : 0)
+        end
+    end
+    # (Juango's own) GEOS's WKT for the other kinds
+    w = WKTWriter(trim = true)
+    @test write(w, parse_wkt("MULTIPOINT (0 0, 1 1)")) == "MULTIPOINT ((0 0), (1 1))"
+    @test write(w, parse_wkt("POLYGON ((0 0, 1 0, 1 1, 0 0))")) == "POLYGON ((0 0, 1 0, 1 1, 0 0))"
+    @test write(w, parse_wkt("GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (0 0, 1 1))")) == "GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (0 0, 1 1))"
+    @test write(w, parse_wkt("LINESTRING Z (0 0 1, 1 1 2)")) == "LINESTRING (0 0, 1 1)" && write(WKTWriter(trim = true, dim = 3), parse_wkt("LINESTRING Z (0 0 1, 1 1 2)")) == "LINESTRING Z (0 0 1, 1 1 2)"
+    @test write(w, parse_wkt("POINT EMPTY")) == "POINT EMPTY"
+end
+
+@testset "django gis_tests geos_tests: GEOSTest, prepared geometries and smaller APIs (#547)" begin
+    # test_prepared
+    mpoly = parse_wkt("MULTIPOLYGON(((0 0,0 5,5 5,5 0,0 0)),((5 5,5 10,10 10,10 5,5 5)))")
+    prep = prepared(mpoly)
+    for pnt in (Point(5, 5), Point(7.5, 7.5), Point(2.5, 7.5))
+        @test contains(mpoly, pnt) == contains(prep, pnt) && intersects(mpoly, pnt) == intersects(prep, pnt) && covers(mpoly, pnt) == covers(prep, pnt)
+    end
+    @test crosses(prep, parse_wkt("LINESTRING(1 1, 15 15)")) && disjoint(prep, Point(-5, -5))
+    @test overlaps(prep, Polygon([(-1, -1), (1, 1), (1, 0), (-1, -1)])) && touches(prep, Polygon([(-5, 0), (-5, 5), (0, 5), (-5, 0)]))
+    @test within(prep, Polygon([(-1, -1), (-1, 11), (11, 11), (11, -1), (-1, -1)])) && covers(prep, Point(5, 5))
+    @test contains_properly(prep, Point(1, 1)) && !contains_properly(prep, Point(0, 1))
+    # test_fromfile: WKT and WKB
+    ref_pnt = parse_geometry("POINT(5 23)")
+    @test fromfile(IOBuffer(wkt(ref_pnt))) == ref_pnt && fromfile(IOBuffer(wkb(ref_pnt))) == ref_pnt
+    mktempdir() do d
+        f = joinpath(d, "p.wkt"); write(f, wkt(ref_pnt))
+        @test fromfile(f) == ref_pnt
+    end
+    # test_is_counterclockwise
+    lr = LinearRing((0, 0), (1, 0), (0, 1), (0, 0))
+    @test is_counterclockwise(lr) === true && is_counterclockwise(LinearRing(reverse(lr.coords))) === false
+    @test_throws "Orientation of an empty LinearRing cannot be determined." is_counterclockwise(LinearRing())
+    # test_linearring (a closed LineString in Juango)
+    for rr in DGO_DATA["linearrings"]
+        l = parse_wkt(rr["wkt"])
+        @test l isa LineString && num_points(l) == rr["n_p"] && is_valid(l) && !isempty(l)
+        @test LinearRing(l.coords) == l && LinearRing(l.coords...) == l && LinearRing([collect(c) for c in l.coords]) == l
+    end
+    @test_throws "LinearRing requires at least 4 points, got 3." LinearRing((0, 0), (1, 1), (0, 0))
+    @test_throws "LinearRing requires at least 4 points, got 1." LinearRing([(0, 0)])
+    @test geojson(LinearRing((0, 0), (0, 1), (1, 1), (0, 0))) == Dict("type" => "LineString", "coordinates" => [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.0, 0.0]])
+    # test_polygons: geom_typeid, num_interior_rings, the rings
+    for p in DGO_DATA["polygons"]
+        poly = parse_wkt(p["wkt"])
+        @test geom_typeid(poly) == 3 && num_interior_rings(poly) == p["n_i"]
+        ring = exterior_ring(poly)
+        @test ring isa LineString && is_closed(ring)
+        p["ext_ring_cs"] isa AbstractVector && !isempty(p["ext_ring_cs"]) && @test [collect(c) for c in ring.coords] == [collect(Float64.(c)) for c in p["ext_ring_cs"]]
+        for i in 1:num_interior_rings(poly)
+            @test interior_ring(poly, i).coords == poly.rings[i + 1]
+        end
+        @test_throws BoundsError interior_ring(poly, num_interior_rings(poly) + 1)
+    end
+    @test geom_typeid(Point(1, 2)) == 0 && geom_typeid(LineString([(0, 0), (1, 1)])) == 1 && geom_typeid(parse_wkt("MULTIPOINT (0 0)")) == 4 &&
+          geom_typeid(parse_wkt("MULTILINESTRING ((0 0, 1 1))")) == 5 && geom_typeid(parse_wkt("MULTIPOLYGON (((0 0, 1 0, 1 1, 0 0)))")) == 6 &&
+          geom_typeid(parse_wkt("GEOMETRYCOLLECTION (POINT (1 2))")) == 7
+    # test_srs (geom.srs): None without an SRID, or for one GDAL doesn't know
+    @test geom_srs(Point(1, 2; srid = 4326)).name == "WGS 84" && geom_srs(Point(1, 2; srid = 32140)).srid == 32140
+    @test geom_srs(Point(1, 2; srid = 0)) === nothing && geom_srs(Point(1, 2; srid = 999999)) === nothing
 end
