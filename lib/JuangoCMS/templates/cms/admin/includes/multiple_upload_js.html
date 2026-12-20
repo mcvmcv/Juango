@@ -1,0 +1,188 @@
+<style>
+.drop-zone{border:2px dashed var(--border);border-radius:6px;padding:16px 24px;margin-bottom:16px;text-align:center}.drop-zone.hovered{border-color:var(--teal);background:var(--row)}
+.upload-list{list-style:none;padding:0}.upload-list>li{display:flex;gap:16px;padding:1em;border:1px solid var(--border);border-radius:6px;margin:0 0 12px}
+.upload-list .left{width:180px;flex-shrink:0;text-align:center;word-break:break-all}.upload-list .right{flex:1;min-width:0}
+.upload-list .thumb img{max-width:150px;max-height:150px}.upload-list .progress{height:6px;background:var(--row);border-radius:3px;margin-top:6px}
+.upload-list .progress .bar{height:100%;width:0;background:var(--teal);border-radius:3px;font-size:0}
+.upload-list .status-msg{display:none}.upload-list .upload-complete .progress{opacity:0}
+.upload-list .upload-success .status-msg.success,.upload-list .upload-duplicate .status-msg.warning,.upload-list .upload-failure .status-msg.failure,
+.upload-list .upload-server-error .status-msg.server-error{display:block}
+.upload-list .upload-failure,.upload-list .upload-server-error{border-color:var(--err)}.upload-list .upload-failure .thumb{display:none}
+</style>
+<script>
+/* Wagtail's add-multiple.js (wagtailimages / wagtaildocs), in plain JS: each chosen (or dropped) file is uploaded in
+   turn, with a title from its name that a `{{ upload_event }}` listener may change (or, preventing the event, leave to
+   the server: the file's whole name); its edit form is shown when it's uploaded, and that form saves and deletes it. */
+(function () {
+  var form = document.querySelector("form.multiple-upload"), input = document.getElementById("fileupload");
+  var list = document.getElementById("upload-list"), template = document.getElementById("upload-list-item");
+  if (!form || !input || !list || !template) return;
+  var eventName = "{{ upload_event|escapejs }}";
+  function decode(s) { try { return JSON.parse('"' + (s || "") + '"'); } catch (e) { return s || ""; } }   /* (escapejs'd values) */
+  function intOrNull(s) { var n = parseInt(s, 10); return isNaN(n) ? null : n; }
+  var maxFileSize = intOrNull(form.dataset.maxFileSize), maxTitleLength = intOrNull(form.dataset.maxTitleLength);
+  var extensions = (form.dataset.allowedExtensions || "").split(",").filter(Boolean).map(function (e) { return e.toLowerCase(); });
+  var queue = Promise.resolve();
+
+  function find(li, selector) { return li.querySelector(selector); }
+  function fail(li, message) {
+    li.classList.remove("upload-uploading");
+    li.classList.add("upload-failure", "upload-complete");
+    if (message) find(li, ".error_messages").textContent = message;
+  }
+  function removeItem(li) { li.parentNode && li.parentNode.removeChild(li); }
+  function appendHTML(el, html) {
+    var box = document.createElement("div");
+    box.innerHTML = html;
+    while (box.firstChild) el.appendChild(box.firstChild);
+  }
+  function csrfToken(el) { var i = el.querySelector("input[name=csrfmiddlewaretoken]") || form.querySelector("input[name=csrfmiddlewaretoken]"); return i ? i.value : ""; }
+  function post(url, data, onProgress) {
+    return new Promise(function (resolve) {
+      var xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
+      if (onProgress && xhr.upload) xhr.upload.onprogress = function (e) { if (e.lengthComputable) onProgress(Math.floor(e.loaded / e.total * 100)); };
+      xhr.onload = function () {
+        var json = null;
+        try { json = JSON.parse(xhr.responseText); } catch (e) {}
+        resolve({ status: xhr.status, statusText: xhr.statusText, json: xhr.status === 200 ? json : null });
+      };
+      xhr.onerror = function () { resolve({ status: 0, statusText: "Network error", json: null }); };
+      xhr.send(data);
+    });
+  }
+
+  function validate(file) {
+    if (extensions.length) {
+      var m = /\.([^.]+)$/.exec(file.name);
+      if (!m || extensions.indexOf(m[1].toLowerCase()) < 0) return decode(form.dataset.errorAcceptedFileTypes);
+    }
+    if (maxFileSize !== null && file.size > maxFileSize) return decode(form.dataset.errorMaxFileSize);
+    return null;
+  }
+
+  function upload(file, li) {
+    var data = new FormData();
+    Array.prototype.forEach.call(form.elements, function (el) {
+      if (el.name && el.type !== "file" && !el.disabled && el.tagName !== "BUTTON") data.append(el.name, el.value);
+    });
+    var detail = { data: { title: file.name.replace(/\.[^.]+$/, "") }, filename: file.name, maxTitleLength: maxTitleLength };
+    var useTitle = form.dispatchEvent(new CustomEvent(eventName, { bubbles: true, cancelable: true, detail: detail }));
+    if (useTitle) data.append("title", detail.data.title);
+    data.append("files[]", file, file.name);
+    var bar = find(li, ".progress .bar");
+    return post(form.action, data, function (p) { if (bar) { bar.style.width = p + "%"; bar.textContent = p + "%"; } }).then(function (r) {
+      li.classList.remove("upload-uploading");
+      li.classList.add("upload-complete");
+      var response = r.json;
+      if (!response) {
+        var error = find(li, ".server-error");
+        if (error) {
+          find(error, ".error-text").textContent = r.statusText;
+          find(error, ".error-code").textContent = r.status;
+          li.classList.add("upload-server-error");
+        } else {
+          fail(li, "");
+        }
+      } else if (response.success) {
+        var right = find(li, ".right");
+        if (response.duplicate) {
+          li.classList.add("upload-duplicate");
+          appendHTML(right, response.confirm_duplicate_upload);
+          var keep = find(li, ".confirm-duplicate-upload .confirm-upload");
+          if (keep) keep.addEventListener("click", function (e) {
+            e.preventDefault();
+            removeItem(find(li, ".confirm-duplicate-upload"));
+            li.classList.remove("upload-duplicate");
+            li.classList.add("upload-success");
+            appendHTML(right, response.form);
+          });
+        } else {
+          li.classList.add("upload-success");
+          appendHTML(right, response.form);
+        }
+      } else {
+        fail(li, response.error_message);
+      }
+    });
+  }
+
+  function addFile(file) {
+    var li = template.content.firstElementChild.cloneNode(true);
+    li.classList.add("upload-uploading");
+    list.appendChild(li);
+    find(li, ".left").appendChild(document.createTextNode(file.name));
+    var thumb = find(li, ".thumb");
+    if (thumb && /^image\//.test(file.type) && window.URL && URL.createObjectURL) {
+      var img = document.createElement("img");
+      img.src = URL.createObjectURL(file);
+      img.alt = "";
+      thumb.innerHTML = "";
+      thumb.appendChild(img);
+      thumb.parentNode.classList.add("hasthumb");
+    }
+    var error = validate(file);
+    if (error) { fail(li, error); return; }
+    queue = queue.then(function () { return upload(file, li); });   /* (one at a time, as Wagtail's sequentialUploads) */
+  }
+  function addFiles(files) { Array.prototype.forEach.call(files, addFile); }
+
+  input.addEventListener("change", function () { addFiles(input.files); input.value = ""; });
+  var zone = document.querySelector(".drop-zone");
+  document.addEventListener("dragover", function (e) { e.preventDefault(); });
+  document.addEventListener("drop", function (e) { e.preventDefault(); });
+  if (zone) {
+    zone.addEventListener("dragover", function () { zone.classList.add("hovered"); });
+    ["dragleave", "dragend"].forEach(function (t) { zone.addEventListener(t, function () { zone.classList.remove("hovered"); }); });
+    zone.addEventListener("drop", function (e) { zone.classList.remove("hovered"); if (e.dataTransfer) addFiles(e.dataTransfer.files); });
+  }
+
+  /* the uploaded files' forms: saved (or shown again with their errors) and deleted without leaving the page */
+  function showMessage(text) {
+    var messages = document.querySelector("ul.messages");
+    if (!messages) {
+      messages = document.createElement("ul");
+      messages.className = "messages";
+      var content = document.getElementById("content");
+      content.parentNode.insertBefore(messages, content);
+    }
+    messages.innerHTML = "";
+    var item = document.createElement("li");
+    item.className = "success";
+    item.textContent = text;
+    messages.appendChild(item);
+    document.dispatchEvent(new CustomEvent("w-messages:add", { detail: { clear: true, text: text, type: "success" } }));
+  }
+  list.addEventListener("submit", function (e) {
+    var f = e.target, li = f.closest("#upload-list > li");
+    if (!li) return;
+    e.preventDefault();
+    post(f.action, new FormData(f)).then(function (r) {
+      var data = r.json;
+      if (!data) return;
+      if (data.success) {
+        if (f.closest(".confirm-duplicate-upload") === null) {
+          var msg = find(li, ".status-msg.update-success");
+          if (msg) showMessage(msg.textContent.trim());
+        }
+        removeItem(li);
+      } else if (data.form) {
+        var box = document.createElement("div");
+        box.innerHTML = data.form;
+        f.parentNode.replaceChild(box.firstElementChild || box, f);
+      }
+    });
+  });
+  list.addEventListener("click", function (e) {
+    var button = e.target.closest(".delete");
+    if (!button || !list.contains(button)) return;
+    var li = button.closest("#upload-list > li"), url = button.getAttribute("data-delete-action") || button.getAttribute("href");
+    if (!li || !url) return;
+    e.preventDefault();
+    var data = new FormData();
+    data.append("csrfmiddlewaretoken", csrfToken(button.closest("form") || li));
+    post(url, data).then(function (r) { if (r.json && r.json.success) removeItem(li); });
+  });
+})();
+</script>

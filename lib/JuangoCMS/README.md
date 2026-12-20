@@ -1305,6 +1305,13 @@ gets a `wagtail:images-upload` event (`event.detail.data.title`, `filename`, `ma
 `event.detail.data.title` or call `event.preventDefault()` to leave the title empty; documents have
 `wagtail:documents-upload`, the same way.
 
+On the "Add images" and "Add documents" pages for several files (Wagtail's add-multiple), each file chosen or dropped
+on the page is checked (its extension and size), then uploaded in turn, with a progress bar. Its title comes from its
+name without the extension, by way of the same `wagtail:images-upload` / `wagtail:documents-upload` event (sent from the
+page's form): a listener changes `event.detail.data.title`, or calls `event.preventDefault()` to have the file's whole
+name as the title. Each uploaded file then shows its edit form, which saves it or deletes it without leaving the page; an
+image that's already in the library asks first whether to keep it.
+
 Uploads are checked as Wagtail's are: the file must decode as an image, its extension must be in
 `WAGTAILIMAGES_EXTENSIONS` (default `gif jpg jpeg png`, the formats Juango reads), and match its format, and it must
 fit `WAGTAILIMAGES_MAX_UPLOAD_SIZE` (10 MB) and `WAGTAILIMAGES_MAX_IMAGE_PIXELS` (128 million, counting each frame of a

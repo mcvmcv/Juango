@@ -185,6 +185,68 @@ end
     end
 end
 
+@testset "multiple uploads in a browser (#576)" begin
+    # (Wagtail's add-multiple.js: each chosen file uploaded in turn, titled from its name by way of the
+    # wagtail:images-upload event, then its edit form shown, which saves and deletes it without leaving the page)
+    cms_block(; DEBUG = true) do
+        c = Client()
+        cms_login(c)
+        dir = mktempdir()
+        a_bytes = JuangoCMS.Imaging.save_as_png(JuangoCMS.Imaging.Raster(4, 3, (200, 100, 50, 255)))
+        existing = create(Image; title = "Existing kitten", file = UploadedFile("existing.png", a_bytes; content_type = "image/png"))
+        JuangoCMS.get_file_hash(existing)          # (so the same file uploaded again is a duplicate)
+        before = Set(i.title for i in objects(Image))
+        a, b, bad = joinpath(dir, "again.png"), joinpath(dir, "second_photo.png"), joinpath(dir, "notes.txt")
+        write(a, a_bytes)
+        write(b, JuangoCMS.Imaging.save_as_png(JuangoCMS.Imaging.Raster(5, 2, (10, 20, 30, 255))))
+        write(bad, "not an image")
+        pdf = joinpath(dir, "annual.report.pdf")
+        write(pdf, "%PDF-1.4")
+        item(name) = "[...document.querySelectorAll('#upload-list > li')].find(li => li.querySelector('.left').textContent.includes('$name'))"
+        r = run_browser_steps(c, [
+            Dict("name" => "loaded", "navigate" => reverse_url("cmsadmin:images_add_multiple")),
+            Dict("name" => "listening", "eval" => "(() => { window.seen = []; document.addEventListener('wagtail:images-upload', function (e) { " *
+                                                  "window.seen.push(e.detail.filename); if (e.detail.filename === 'second_photo.png') e.detail.data.title = 'SECOND'; }); return true; })()"),
+            Dict("name" => "chosen", "files" => [a, b, bad], "selector" => "#fileupload"),
+            Dict("name" => "uploaded", "waitFor" => "document.querySelectorAll('#upload-list > li.upload-complete').length === 3 && " *
+                                                    "document.querySelectorAll('#upload-list form').length === 2", "ms" => 15000),
+            Dict("name" => "seen", "eval" => "window.seen"),
+            Dict("name" => "states", "eval" => "['again.png', 'second_photo.png', 'notes.txt'].map(n => { const li = [...document.querySelectorAll('#upload-list > li')].find(l => l.querySelector('.left').textContent.includes(n)); " *
+                                               "return ['upload-success', 'upload-duplicate', 'upload-failure'].filter(c => li.classList.contains(c)).join(); })"),
+            Dict("name" => "bad_message", "eval" => "$(item("notes.txt")).querySelector('.error_messages').textContent"),
+            Dict("name" => "second_title", "eval" => "$(item("second_photo")).querySelector('input[name\$=\"-title\"]').value"),
+            # a duplicate: kept, its edit form shown
+            Dict("name" => "kept", "eval" => "(() => { $(item("again.png")).querySelector('.confirm-upload').click(); " *
+                                             "return $(item("again.png")).querySelector('input[name\$=\"-title\"]') !== null; })()"),
+            # the second renamed and saved: it's taken off the list, with a message
+            Dict("name" => "renamed", "eval" => "(() => { const f = $(item("second_photo")).querySelector('form'); " *
+                                                "f.querySelector('input[name\$=\"-title\"]').value = 'Renamed'; f.requestSubmit(); return true; })()"),
+            Dict("name" => "saved", "waitFor" => "document.querySelectorAll('#upload-list > li').length === 2 && " *
+                                                 "(document.querySelector('ul.messages') || {}).textContent === 'Image updated.'"),
+            # the duplicate deleted
+            Dict("name" => "deleting", "eval" => "(() => { $(item("again.png")).querySelector('.delete').click(); return true; })()"),
+            Dict("name" => "deleted", "waitFor" => "document.querySelectorAll('#upload-list > li').length === 1"),
+            # documents: the same script, with wagtail:documents-upload
+            Dict("name" => "doc_loaded", "navigate" => reverse_url("cmsadmin:documents_add_multiple")),
+            Dict("name" => "doc_listening", "eval" => "(() => { document.addEventListener('wagtail:documents-upload', function (e) { window.doc_seen = e.detail.filename; }); return true; })()"),
+            Dict("name" => "doc_chosen", "files" => [pdf], "selector" => "#fileupload"),
+            Dict("name" => "doc_uploaded", "waitFor" => "document.querySelector('#upload-list > li.upload-success form') !== null", "ms" => 15000),
+            Dict("name" => "doc_seen", "eval" => "window.doc_seen"),
+        ])
+        @test get(r, "loaded", false) === true && get(r, "chosen", false) === true
+        @test get(r, "uploaded", false) === true
+        @test get(r, "seen", nothing) == Any["again.png", "second_photo.png"]     # (not the file refused before uploading)
+        @test get(r, "states", nothing) == Any["upload-duplicate", "upload-success", "upload-failure"]
+        @test occursin("Not a supported image format", get(r, "bad_message", ""))
+        @test get(r, "second_title", "") == "SECOND"
+        @test get(r, "kept", false) === true && get(r, "saved", false) === true && get(r, "deleted", false) === true
+        @test get(r, "doc_uploaded", false) === true && get(r, "doc_seen", "") == "annual.report.pdf"
+        @test isempty(get(r, "errors", ["(no results)"]))
+        @test setdiff(Set(i.title for i in objects(Image)), before) == Set(["Renamed"]) && "Existing kitten" in before
+        @test [d.title for d in objects(Document)] == ["annual.report"]
+    end
+end
+
 @testset "the admin's icon sprite in a browser (#480)" begin
     cms_block(; DEBUG = true) do
         c = Client()

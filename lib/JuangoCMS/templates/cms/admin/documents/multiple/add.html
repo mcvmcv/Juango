@@ -1,13 +1,29 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
+<div class="drop-zone">
+<p>Drag and drop documents into this area to upload immediately.</p>
 <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" class="multiple-upload" data-max-file-size="{{ max_filesize|default_if_none:"" }}"
-      data-max-title-length="{{ max_title_length }}" data-error-max-file-size="{{ error_max_file_size|escapejs }}">
+      data-max-title-length="{{ max_title_length|default_if_none:"" }}" data-error-max-file-size="{{ error_max_file_size|escapejs }}">
   {% csrf_token %}
   {% if help_text %}<p class="help">{{ help_text }}</p>{% endif %}
   {% if collections %}<div class="w-field"><label class="w-field__label" for="id_adddocument_collection">Add to collection:</label>
     <select name="collection" id="id_adddocument_collection">{% for c in collections %}<option value="{{ c.id }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></div>{% endif %}
+  <label class="field-label" for="fileupload">Or choose from your computer</label>
   <input type="file" name="files[]" multiple id="fileupload">
   <noscript><button type="submit" class="button">Upload</button></noscript>
 </form>
-<ul id="upload-list" class="upload-list"></ul>
+</div>
+<ul id="upload-list" class="upload-list multiple"></ul>
+<template id="upload-list-item">
+  <li class="row">
+    <div class="left col3"><div class="preview"><div class="progress"><div class="bar"></div></div></div></div>
+    <div class="right col9">
+      <p class="status-msg success">Upload successful. Please update this document with a more appropriate title, if necessary. You may also delete the document completely if the upload wasn't required.</p>
+      <p class="status-msg failure">Sorry, upload failed.</p>
+      <p class="status-msg update-success">Document updated.</p>
+      <p class="status-msg failure error_messages"></p>
+    </div>
+  </li>
+</template>
 {% endblock %}
+{% block extrajs %}{% include "cms/admin/includes/multiple_upload_js.html" with upload_event="wagtail:documents-upload" %}{% endblock %}

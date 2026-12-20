@@ -1,14 +1,32 @@
 {% extends "cms/admin/base.html" %}
 {% block content %}
-<form method="post" action="{{ upload_url }}" enctype="multipart/form-data" class="multiple-upload" data-max-file-size="{{ max_filesize }}"
-      data-max-title-length="{{ max_title_length }}" data-allowed-extensions="{{ allowed_extensions|join:"," }}"
-      data-error-max-file-size="{{ error_max_file_size }}" data-error-accepted-file-types="{{ error_accepted_file_types }}">
+<div class="drop-zone">
+<p>Drag and drop images into this area to upload immediately.</p>
+<form method="post" action="{{ upload_url }}" enctype="multipart/form-data" class="multiple-upload" data-max-file-size="{{ max_filesize|default_if_none:"" }}"
+      data-max-title-length="{{ max_title_length|default_if_none:"" }}" data-allowed-extensions="{{ allowed_extensions|join:"," }}"
+      data-error-max-file-size="{{ error_max_file_size|escapejs }}" data-error-accepted-file-types="{{ error_accepted_file_types|escapejs }}">
   {% csrf_token %}
   <p class="help">{{ help_text }}</p>
-  {% if collections %}<div class="w-field"><label class="w-field__label" for="id_adddocument_collection">Add to collection:</label>
-    <select name="collection" id="id_adddocument_collection">{% for c in collections %}<option value="{{ c.id }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></div>{% endif %}
+  {% if collections %}<div class="w-field"><label class="w-field__label" for="id_addimage_collection">Add to collection:</label>
+    <select name="collection" id="id_addimage_collection">{% for c in collections %}<option value="{{ c.id }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></div>{% endif %}
+  <label class="field-label" for="fileupload">Or choose from your computer</label>
   <input type="file" name="files[]" multiple accept="{{ accept_attributes }}" id="fileupload">
   <noscript><button type="submit" class="button">Upload</button></noscript>
 </form>
-<ul id="upload-list" class="upload-list"></ul>
+</div>
+<ul id="upload-list" class="upload-list multiple"></ul>
+<template id="upload-list-item">
+  <li class="row">
+    <div class="left col3"><div class="preview"><div class="thumb"></div><div class="progress"><div class="bar"></div></div></div></div>
+    <div class="right col9">
+      <p class="status-msg success">Upload successful. Please update this image with a more appropriate title, if necessary. You may also delete the image completely if the upload wasn't required.</p>
+      <p class="status-msg warning">Upload successful. However, your new image seems to be a duplicate of this existing image. You may delete it if it wasn't required.</p>
+      <p class="status-msg failure">Sorry, upload failed.</p>
+      <p class="status-msg server-error"><strong>Server Error</strong> Report this error to your website administrator with the following information:<br><span class="error-text"></span> - <span class="error-code"></span></p>
+      <p class="status-msg update-success">Image updated.</p>
+      <p class="status-msg failure error_messages"></p>
+    </div>
+  </li>
+</template>
 {% endblock %}
+{% block extrajs %}{% include "cms/admin/includes/multiple_upload_js.html" with upload_event="wagtail:images-upload" %}{% endblock %}
