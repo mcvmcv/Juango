@@ -199,6 +199,13 @@ BitAnd(x; filter = nothing, default = nothing) = Aggregate("BIT_AND", ref(x), fa
 BitOr(x; filter = nothing, default = nothing) = Aggregate("BIT_OR", ref(x), false, filter; default = default)
 "Bitwise exclusive OR of the values."
 BitXor(x; filter = nothing, default = nothing) = Aggregate("BIT_XOR", ref(x), false, filter; default = default)
+"""
+    AnyValue(x; filter = nothing, default = nothing)
+
+Any one of the group's values, which the database picks (Django's `AnyValue`, SQL's `ANY_VALUE`): for a column
+that is the same in every row of a group but isn't grouped by. PostgreSQL 16+, MySQL and SQLite; not MariaDB.
+"""
+AnyValue(x; filter = nothing, default = nothing, output_field = nothing) = Aggregate("ANY_VALUE", ref(x), false, filter; default, output = output_field)
 
 # --- a project's own SQL functions and aggregates: Django's Func(...) and Aggregate(...) (#490) ----------------------
 
@@ -1100,7 +1107,7 @@ function integer_expr(c::SQLCompiler, e::F)
     f = try last(resolve_path(c, c.base, c.T, e.name)) catch; nothing end
     f isa Field && (f.kind in INT_KINDS || f.kind === :fk)
 end
-integer_expr(c::SQLCompiler, e::Aggregate) = e.func == "COUNT" || (e.func in ("SUM", "MIN", "MAX") && e.arg !== nothing && integer_expr(c, e.arg))
+integer_expr(c::SQLCompiler, e::Aggregate) = e.func == "COUNT" || (e.func in ("SUM", "MIN", "MAX", "ANY_VALUE") && e.arg !== nothing && integer_expr(c, e.arg))
 integer_expr(c::SQLCompiler, e::CombinedExpression) = e.op in ("+", "-", "*", "/") && integer_expr(c, e.lhs) && integer_expr(c, e.rhs)
 "Integer division, truncating (MySQL's `/` gives a decimal: it has `DIV`)."
 int_div_sql(::DatabaseBackend, a, b) = "($a / $b)"
@@ -1137,7 +1144,7 @@ temporal_kind(c::SQLCompiler, e::Value) = e.value isa Union{DateTime,TimeZones.Z
 function temporal_kind(c::SQLCompiler, e::Aggregate)
     e.arg === nothing && return nothing
     k = temporal_kind(c, e.arg)
-    k === :duration && e.func in ("SUM", "AVG", "MIN", "MAX") ? k : k !== nothing && e.func in ("MIN", "MAX") ? k : nothing
+    k === :duration && e.func in ("SUM", "AVG", "MIN", "MAX") ? k : k !== nothing && e.func in ("MIN", "MAX", "ANY_VALUE") ? k : nothing
 end
 function temporal_kind(c::SQLCompiler, e::CombinedExpression)
     ka, kb = temporal_kind(c, e.lhs), temporal_kind(c, e.rhs)
@@ -1184,6 +1191,14 @@ function compile_expr(c::SQLCompiler, e::Func)
         return "$(length_function(b))($(sqls[1]))", ps
     end
     n === :coalesce && return "COALESCE($(join(sqls, ", ")))", ps
+    if n === :jsonarray                                # (PostgreSQL can't type a bare text parameter here: cast)
+        b isa PostgresBackend && (sqls = [a isa Value && s == "?" ? "CAST(? AS TEXT)" : s for (a, s) in zip(e.args, sqls)])
+        return (b isa PostgresBackend ? "JSON_BUILD_ARRAY(" : "JSON_ARRAY(") * join(sqls, ", ") * ")", ps
+    end
+    if n === :arraysubquery                            # contrib.postgres' ArraySubquery
+        b isa PostgresBackend || throw(NotSupportedError("ArraySubquery is only supported on PostgreSQL."))
+        return "ARRAY" * sqls[1], ps
+    end
     if n === :jsonobject                               # keys are literals (PostgreSQL can't type a parameter here)
         keys_ = [sql_string_literal(b, string(e.args[i])) for i in 1:2:length(e.args)]
         items = join([k * ", " * v for (k, v) in zip(keys_, sqls)], ", ")
@@ -1345,6 +1360,7 @@ function aggregate_sql(::DatabaseBackend, func, arg, order, e; filt = "")
     "$func($arg)"
 end
 function aggregate_sql(::MySQLBackend, func, arg, order, e; filt = "")
+    func == "ANY_VALUE" && is_mariadb(backend()) && throw(NotSupportedError("ANY_VALUE is not supported on this database backend."))
     func == "ARRAY_AGG" && return "JSON_ARRAYAGG($arg$(is_mariadb(backend()) ? obsql(order) : ""))"
     func == "STRING_AGG" && return "GROUP_CONCAT($arg$(obsql(order)) SEPARATOR $(sql_string_literal(e.delimiter)))"
     func == "BOOL_AND" && return "MIN($arg)"
@@ -1356,7 +1372,7 @@ function aggregate_sql(::SQLiteBackend, func, arg, order, e; filt = "")
     func == "STRING_AGG" && return "GROUP_CONCAT($arg, $(sql_string_literal(e.delimiter))$(obsql(order)))"
     func == "BOOL_AND" && return "MIN($arg)"
     func == "BOOL_OR" && return "MAX($arg)"
-    func in ("STDDEV_POP", "STDDEV_SAMP", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR") && return "juango_$(lowercase(func))($arg)"
+    func in ("STDDEV_POP", "STDDEV_SAMP", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR", "ANY_VALUE") && return "juango_$(lowercase(func))($arg)"
     "$func($arg)"
 end
 
@@ -1781,7 +1797,7 @@ const DATETIME_RESULT = Field(:datetime)       # converts computed datetimes lik
 Base.@nospecializeinfer decimal_source(@nospecialize(T), e) = nothing
 Base.@nospecializeinfer decimal_source(@nospecialize(T), e::F) =
     (f = output_field(T, e); f !== nothing && f.kind === :decimal ? f : nothing)
-Base.@nospecializeinfer decimal_source(@nospecialize(T), e::Aggregate) = e.func in ("SUM", "MIN", "MAX", "AVG") && e.arg !== nothing ? decimal_source(T, e.arg) : nothing
+Base.@nospecializeinfer decimal_source(@nospecialize(T), e::Aggregate) = e.func in ("SUM", "MIN", "MAX", "AVG", "ANY_VALUE") && e.arg !== nothing ? decimal_source(T, e.arg) : nothing
 Base.@nospecializeinfer decimal_source(@nospecialize(T), e::CombinedExpression) = something(decimal_source(T, e.lhs), decimal_source(T, e.rhs), Some(nothing))
 
 """
@@ -1805,7 +1821,7 @@ end
 Base.@nospecializeinfer function output_field(@nospecialize(T), e::Aggregate)
     e.output isa Field && return e.output                       # (output_field = ..., #490)
     e.template === nothing || return sources_output_field(T, aggregate_args(e))
-    e.func in ("MIN", "MAX") && e.arg !== nothing ? output_field(T, e.arg) : nothing
+    e.func in ("MIN", "MAX", "ANY_VALUE") && e.arg !== nothing ? output_field(T, e.arg) : nothing
 end
 Base.@nospecializeinfer output_field(@nospecialize(T), e::Value) = e.output isa Field ? e.output : nothing
 """
@@ -1930,7 +1946,7 @@ Base.@nospecializeinfer function expr_value(@nospecialize(T), e, v, of::Union{No
     end
     e isa Aggregate && startswith(e.func, "ST_") && return gis_aggregate_value(e, v)
     of === nothing || return from_db(of, v)
-    e isa Func && e.name === :jsonobject && return v isa AbstractString ? JSON.parse(v) : v
+    e isa Func && e.name in (:jsonobject, :jsonarray) && return v isa AbstractString ? JSON.parse(v) : v
     if e isa Union{CombinedExpression,Aggregate} || (e isa Func && e.name === :trunc)
         k = try temporal_kind(SQLCompiler(T), e) catch; nothing end
         k === :duration && return to_duration(v)

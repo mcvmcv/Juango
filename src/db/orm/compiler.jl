@@ -711,6 +711,8 @@ Base.@nospecializeinfer function compile_lookup(c::SQLCompiler, alias, @nospecia
             if f.kind === :hstore && length(rest) == 1 && !(rest[1] in ("keys", "values")) && lookup != "isnull"
                 value = value isa Number ? string(value) : value isa AbstractVector ? Any[x isa Number ? string(x) : x for x in value] : value
             end
+            # data__key = JSONNull(): the key holds JSON null
+            f.kind === :json && lookup == "exact" && value isa JSONNull && return json_key_null_sql(backend(), qcol(alias, column(f)), rest)
             tr = transform_column(f, qcol(alias, column(f)), rest, lookup, value)
             tr === nothing && throw(LookupError("unsupported lookup '$(join(rest, "__"))' on $(f.kind) field '$fname'"))
             col, colps = tr

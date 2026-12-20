@@ -817,6 +817,11 @@ Base.@nospecializeinfer function special_lookup(c::SQLCompiler, f::Field, col, l
         return "(" * join(first.(parts), lookup == "has_keys" ? " AND " : " OR ") * ")", reduce(vcat, last.(parts))
     elseif k === :json || k === :hstore
         k === :hstore && value isa AbstractDict && (value = hstore_dict(value))
+        k === :json && lookup == "exact" && value isa JSONNull && return json_null_sql(b, col)
+        if k === :json && lookup == "in" && value isa Union{AbstractVector,Tuple} && any(x -> x isa JSONNull, value)
+            parts = [x isa JSONNull ? json_null_sql(b, col) : x === nothing ? ("$col IS NULL", Any[]) : json_exact_sql(b, col, x) for x in value]
+            return "(" * join(first.(parts), " OR ") * ")", reduce(vcat, last.(parts); init = Any[])
+        end
         lookup == "exact" && value !== nothing && return json_exact_sql(b, col, value)
         lookup == "contains" && return json_contains_sql(b, col, value)
         lookup == "contained_by" && return json_contained_by_sql(b, col, value)
@@ -1162,5 +1167,44 @@ TrigramStrictWordDistance(text, x) = CombinedExpression("<<<->", lit_expr(text),
 TransactionNow() = Func(:transaction_now, Any[])
 "`gen_random_uuid()`: a random version-4 UUID per row (PostgreSQL 13+; `UUID()` on MySQL)."
 RandomUUID() = Func(:random_uuid, Any[])
+"""
+    ArraySubquery(qs; output_field = nothing)
+
+A subquery's values as an array, PostgreSQL's `ARRAY(SELECT ...)` (Django's contrib.postgres `ArraySubquery`):
+`annotate(Author; titles = ArraySubquery(values(filter(Book; author = OuterRef(:pk)) |> order_by("title"), :title)))`.
+The queryset selects one field (`values`); its values come back as a `Vector`, as an `ArrayField` of that field's.
+"""
+function ArraySubquery(qs; output_field = nothing)
+    if output_field === nothing && qs isa QuerySet && qs.values_fields !== nothing && length(qs.values_fields) == 1
+        bf = findfield(modelmeta(model_of(qs)), Symbol(qs.values_fields[1]))
+        bf === nothing || bf.kind === :fk || (output_field = ArrayField(deepcopy(bf)))
+    end
+    with_output(Func(:arraysubquery, Any[Subquery(qs)]), something(output_field, ArrayField(TextField())))
+end
+
+"""
+    JSONNull()
+
+JSON's scalar `null` in a JSONField (Django's `JSONNull()`), as opposed to SQL `NULL` (what `nothing` stores):
+`create(Dog; data = JSONNull())` stores JSON null, `filter(Dog; data = JSONNull())` finds it (and `data__key =
+JSONNull()` a key holding null), while `filter(Dog; data__isnull = true)` and `data = nothing` find SQL NULL. Read
+back, both are `nothing`.
+"""
+struct JSONNull <: Expression end
+Base.show(io::IO, ::JSONNull) = print(io, "JSONNull()")
+dj_repr(::JSONNull) = "JSONNull()"
+compile_expr(c::SQLCompiler, ::JSONNull) = json_null_literal(backend()), Any[]
+json_null_literal(::DatabaseBackend) = "CAST('null' AS JSONB)"
+json_null_literal(::SQLiteBackend) = "'null'"
+json_null_literal(b::MySQLBackend) = is_mariadb(b) ? "'null'" : "CAST('null' AS JSON)"
+"A JSON column holding JSON null (not SQL NULL)."
+json_null_sql(::DatabaseBackend, col) = "$col = CAST('null' AS JSONB)", Any[]
+json_null_sql(::SQLiteBackend, col) = "json_type($col) = 'null'", Any[]
+json_null_sql(::MySQLBackend, col) = "JSON_TYPE($col) = 'NULL'", Any[]
+"A JSON key path holding JSON null (`data__key = JSONNull()`)."
+json_key_null_sql(::DatabaseBackend, col, keys) = "($col #> CAST(? AS TEXT[])) = CAST('null' AS JSONB)", Any[pg_array_literal(keys)]
+json_key_null_sql(::SQLiteBackend, col, keys) = "json_type($col, ?) = 'null'", Any[sqlite_json_path(keys)]
+json_key_null_sql(::MySQLBackend, col, keys) = "JSON_TYPE(JSON_EXTRACT($col, ?)) = 'NULL'", Any[sqlite_json_path(keys; negative = false)]
+
 "`UNACCENT(field)`: text without accents (PostgreSQL `unaccent`)."
 Unaccent(x) = Func(:unaccent, [ref(x)])

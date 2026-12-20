@@ -103,6 +103,38 @@ Degrees(x) = fn(:degrees, ref(x))
 Radians(x) = fn(:radians, ref(x))
 Pi() = fn(:pi)
 """
+    JSONArray(exprs...)
+
+A JSON array of the values (Django's `JSONArray`): `annotate(qs; arr = JSONArray(Value("name"), :name, Lower(:alias)))`
+gives `["name", "Ann", "ann"]` per row; a NULL is JSON null, and a nested JSONArray or JSONObject stays JSON.
+"""
+JSONArray(xs...) = Func(:jsonarray, Any[ref(x) for x in xs])
+"""
+    UUID4()
+
+A random version-4 UUID per row (Django's `UUID4`): `update!(qs; uuid = UUID4())`. PostgreSQL
+(`gen_random_uuid()`), SQLite (a function Juango registers) and MariaDB 11.7+ (`UUID_V4()`); MySQL has none.
+"""
+UUID4() = with_output(Func(:uuid4, Any[]), output_of(:uuid))
+"""
+    UUID7(shift = nothing)
+
+A time-ordered version-7 UUID per row (Django's `UUID7`): PostgreSQL 18+ (`uuidv7()`, and only there with `shift`,
+an interval such as `Minute(1)` or a DurationField, which moves its timestamp), SQLite (a function Juango registers)
+and MariaDB 11.7+ (`UUID_V7()`).
+"""
+UUID7(shift = nothing) = with_output(Func(:uuid7, shift === nothing ? Any[] : Any[ref(shift)]), output_of(:uuid))
+
+"A version-7 UUID: the Unix time in milliseconds, then random bits (RFC 9562), for SQLite's UUID7."
+function new_uuid7()
+    ms = UInt128(floor(Int64, time() * 1000)) & ((UInt128(1) << 48) - 1)
+    u = (ms << 80) | (rand(UInt128) & ((UInt128(1) << 80) - 1))
+    u = (u & ~(UInt128(0xf) << 76)) | (UInt128(0x7) << 76)        # version 7
+    u = (u & ~(UInt128(0x3) << 62)) | (UInt128(0x2) << 62)        # the RFC variant
+    UUID(u)
+end
+
+"""
     SQLFunction(name, args...)
 
 A call of an SQL function Juango has no wrapper for (Django's `Func(function = "...")`), e.g. PostgreSQL's
@@ -133,6 +165,11 @@ function function_sql(b::DatabaseBackend, n::Symbol, sqls, e)
     n === :random && return "RANDOM()"
     n === :transaction_now && return "CURRENT_TIMESTAMP"
     n === :random_uuid && return "gen_random_uuid()"
+    n === :uuid4 && return "gen_random_uuid()"
+    if n === :uuid7
+        b isa PostgresBackend && pg_server_version(b) >= 180000 || throw(NotSupportedError("UUID7 requires PostgreSQL version 18 or later."))
+        return "uuidv7(" * join(sqls, ", ") * ")"
+    end
     n === :ord && return "ASCII($(sqls[1]))"
     n === :round && return "ROUND(CAST($(sqls[1]) AS NUMERIC), $(e.args[2]))"
     n === :log && return "LOG(CAST($(sqls[1]) AS NUMERIC), CAST($(sqls[2]) AS NUMERIC))"
@@ -146,6 +183,13 @@ function function_sql(b::MySQLBackend, n::Symbol, sqls, e)
     n in (:sha224, :sha384, :sha512) && return "SHA2($(sqls[1]), $(string(n)[4:end]))"
     n === :random && return "RAND()"
     n === :random_uuid && return "UUID()"
+    if n in (:uuid4, :uuid7)
+        v = uppercase(string(n)[1:4]) * string(n)[5]           # UUID4, UUID7
+        is_mariadb(b) || throw(NotSupportedError("$v is not supported on MySQL."))
+        mysql_version_tuple(b) >= (11, 7, 0) || throw(NotSupportedError("$v requires MariaDB version 11.7 or later."))
+        isempty(sqls) || throw(NotSupportedError("The shift argument to UUID7 is not supported on this database backend."))
+        return n === :uuid4 ? "UUID_V4()" : "UUID_V7()"
+    end
     n === :ord && return "ORD($(sqls[1]))"
     n === :chr && return "CHAR($(sqls[1]) USING utf8mb4)"
     n === :round && return "ROUND($(sqls[1]), $(e.args[2]))"
@@ -168,6 +212,7 @@ function function_sql(b::SQLiteBackend, n::Symbol, sqls, e)
     end
     n in (:nullif, :replace, :trim, :ltrim, :rtrim, :abs, :substr) && return uppercase(string(n)) * "(" * join(sqls, ", ") * ")"
     n === :pi && return "juango_pi()"
+    n === :uuid7 && !isempty(sqls) && throw(NotSupportedError("The shift argument to UUID7 is not supported on this database backend."))
     "juango_$n(" * join(sqls, ", ") * ")"                 # registered below
 end
 
@@ -199,7 +244,12 @@ function register_sqlite_extras!(db)
         SQLite.register(db, nomiss(f); nargs = first(methods(f)).nargs - 1, name = "juango_" * name)
     end
     SQLite.register(db, () -> Float64(pi); nargs = 0, name = "juango_pi")
-    SQLite.register(db, () -> rand(); nargs = 0, name = "juango_random")
+    # (not deterministic: SQLite would otherwise call them once per statement, the same value for every row)
+    SQLite.register(db, () -> rand(); nargs = 0, name = "juango_random", isdeterm = false)
+    SQLite.register(db, () -> string(uuid4()); nargs = 0, name = "juango_uuid4", isdeterm = false)
+    SQLite.register(db, () -> string(new_uuid7()); nargs = 0, name = "juango_uuid7", isdeterm = false)
+    # ANY_VALUE: a value of the group's (its first that isn't NULL)
+    SQLite.register(db, missing, (a, x) -> a === missing ? x : a; nargs = 1, name = "juango_any_value")
     SQLite.register(db, (p, s) -> (p === missing || s === missing) ? missing : occursin(Regex(string(p)), string(s)); nargs = 2, name = "regexp")
     # variance and standard deviation (population and sample), and bitwise and/or
     for (name, final) in (("var_pop", v -> v[1] < 1 ? missing : v[3] / v[1]), ("var_samp", v -> v[1] < 2 ? missing : v[3] / (v[1] - 1)),

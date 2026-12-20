@@ -267,3 +267,179 @@ end
     end
     @test_throws ArgumentError Juango.mixins_of(DxbNote, (mixins = [DxaPerson],))
 end
+
+# --- tests/db_functions (json/test_json_array.py, test_uuid.py), aggregation AnyValue, model_fields JSONNull,
+# postgres_tests ArraySubquery (#491) -----------------------------------------------------------------------
+@model struct DxcAuthor
+    name = CharField(max_length = 50)
+    alias = CharField(max_length = 50, null = true, blank = true)
+    goes_by = CharField(max_length = 50, null = true, blank = true)
+    age = PositiveSmallIntegerField(default = 30)
+    Meta(table = "dxc_author")
+end
+@model struct DxcArticle
+    authors = ManyToManyField(DxcAuthor; related_name = "articles")
+    title = CharField(max_length = 50)
+    text = TextField()
+    written = DateTimeField()
+    Meta(table = "dxc_article")
+end
+@model struct DxcBook
+    author = ForeignKey(DxcAuthor; on_delete = :CASCADE)
+    title = CharField(max_length = 50)
+    pages = IntegerField(default = 10)
+    Meta(table = "dxc_book")
+end
+@model struct DxcUUIDModel
+    uuid = UUIDField(null = true)
+    shift = DurationField(null = true)
+    Meta(table = "dxc_uuidmodel")
+end
+@model struct DxcJSONModel
+    value = JSONField()
+    Meta(table = "dxc_jsonmodel")
+end
+@model struct DxcNullableJSONModel
+    value = JSONField(null = true, blank = true)
+    Meta(table = "dxc_nullablejsonmodel")
+end
+
+redirect_stdout(devnull) do
+    ms = [DxcAuthor, DxcArticle, through(DxcArticle, :authors), DxcBook, DxcUUIDModel, DxcJSONModel, DxcNullableJSONModel]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+end
+dxc_mariadb() = IS_MYSQL && Juango.is_mariadb(Juango.backend())
+dxc_uuid_fn() = !IS_MYSQL || (dxc_mariadb() && Juango.mysql_version_tuple(Juango.backend()) >= (11, 7, 0))
+dxc_uuid7() = IS_POSTGRES ? Juango.pg_server_version(Juango.backend()) >= 180000 : dxc_uuid_fn()
+
+@testset "django db_functions: JSONArray (#491)" begin
+  port_block() do
+    create(DxcAuthor; name = "Ivan Ivanov", alias = "iivanov")
+    # test_empty
+    @test first(annotate(objects(DxcAuthor); json_array = JSONArray())).json_array == []
+    # test_basic
+    @test first(annotate(objects(DxcAuthor); json_array = JSONArray(Value("name"), F(:name)))).json_array == ["name", "Ivan Ivanov"]
+    # test_expressions
+    o = first(annotate(objects(DxcAuthor); json_array = JSONArray(Lower(:name), F(:alias), F(:goes_by), Value(30000.15), F(:age) * 2)))
+    @test o.json_array == ["ivan ivanov", "iivanov", nothing, 30000.15, 60]
+    # test_nested_json_array, test_nested_empty_json_array
+    @test first(annotate(objects(DxcAuthor); json_array = JSONArray(F(:name), JSONArray(F(:alias), F(:age))))).json_array == ["Ivan Ivanov", ["iivanov", 30]]
+    @test first(annotate(objects(DxcAuthor); json_array = JSONArray(F(:name), JSONArray()))).json_array == ["Ivan Ivanov", []]
+    # JSONArrayObjectTests: test_nested_json_array_object, test_nested_json_object_array
+    o = first(annotate(objects(DxcAuthor); json_array = JSONArray(JSONObject(name1 = "name", nested_json_object1 = JSONObject(alias1 = "alias", age1 = "age")))))
+    @test o.json_array == [Dict("name1" => "Ivan Ivanov", "nested_json_object1" => Dict("alias1" => "iivanov", "age1" => 30))]
+    o = first(annotate(objects(DxcAuthor); json_object = JSONObject(name = "name", nested_json_array = JSONArray(JSONObject(alias1 = "alias", age1 = "age")))))
+    @test o.json_object == Dict("name" => "Ivan Ivanov", "nested_json_array" => [Dict("alias1" => "iivanov", "age1" => 30)])
+    # test_textfield
+    create(DxcArticle; title = "The Title", text = "x"^4000, written = DateTime(2024, 1, 1))
+    @test first(annotate(objects(DxcArticle); json_array = JSONArray(F(:text)))).json_array == ["x"^4000]
+  end
+end
+
+@testset "django db_functions: UUID4, UUID7 (#491)" begin
+  port_block() do
+    if dxc_uuid_fn()
+        # test_uuid4
+        m1 = create(DxcUUIDModel); m2 = create(DxcUUIDModel)
+        update!(objects(DxcUUIDModel); uuid = UUID4())
+        refresh!(m1); refresh!(m2)
+        @test m1.uuid isa Juango.UUID && Int((m1.uuid.value >> 76) & 0xf) == 4 && m1.uuid != m2.uuid
+        # test_uuid4_lookup
+        m = create(DxcUUIDModel; uuid = UUID4())
+        @test get(DxcUUIDModel; uuid = m.uuid) == m
+    else
+        # test_uuid4_unsupported
+        @test_throws NotSupportedError(dxc_mariadb() ? "UUID4 requires MariaDB version 11.7 or later." : "UUID4 is not supported on MySQL.") update!(objects(DxcUUIDModel); uuid = UUID4())
+    end
+    if dxc_uuid7()
+        # test_uuid7
+        m1 = create(DxcUUIDModel); m2 = create(DxcUUIDModel)
+        update!(objects(DxcUUIDModel); uuid = UUID7())
+        refresh!(m1); refresh!(m2)
+        @test m1.uuid isa Juango.UUID && Int((m1.uuid.value >> 76) & 0xf) == 7 && m1.uuid != m2.uuid
+        if !IS_POSTGRES                # test_uuid7_shift_unsupported
+            @test_throws NotSupportedError("The shift argument to UUID7 is not supported on this database backend.") update!(objects(DxcUUIDModel); uuid = UUID7(Hour(12)))
+        else                           # test_uuid7_shift
+            m = create(DxcUUIDModel; uuid = UUID7(Minute(1)))
+            ts = Int(m.uuid.value >> 80) / 1000
+            @test abs(ts - (time() + 60)) < 5
+        end
+    else
+        # test_uuid7_unsupported
+        msg = IS_POSTGRES ? "UUID7 requires PostgreSQL version 18 or later." :
+              dxc_mariadb() ? "UUID7 requires MariaDB version 11.7 or later." : "UUID7 is not supported on MySQL."
+        @test_throws NotSupportedError(msg) update!(objects(DxcUUIDModel); uuid = UUID7())
+    end
+    u = Juango.new_uuid7()                   # (SQLite's: RFC 9562's layout)
+    @test Int((u.value >> 76) & 0xf) == 7 && Int((u.value >> 62) & 0x3) == 2 && abs(Int(u.value >> 80) / 1000 - time()) < 5
+  end
+end
+
+@testset "django aggregation: AnyValue (#491)" begin
+  port_block() do
+    a1 = create(DxcAuthor; name = "a1", age = 30); a2 = create(DxcAuthor; name = "a2", age = 40)
+    create(DxcBook; author = a1, title = "b1", pages = 100); create(DxcBook; author = a1, title = "b2", pages = 100)
+    create(DxcBook; author = a2, title = "b3", pages = 300)
+    if dxc_mariadb()
+        @test_throws NotSupportedError("ANY_VALUE is not supported on this database backend.") aggregate(objects(DxcBook); x = AnyValue(:pages))
+    else
+        # test_any_value: one of the values
+        @test aggregate(objects(DxcBook); x = AnyValue(:pages))[:x] in (100, 300)
+        # test_any_value_aggregate_clause: per group
+        rows = collect(order_by(annotate(values(objects(DxcBook), :author), pages = AnyValue(:pages)), "author"))
+        @test [r[:pages] for r in rows] == [100, 300]
+        # with a filter
+        @test aggregate(objects(DxcBook); x = AnyValue(:pages; filter = Q(title = "b3")))[:x] == 300
+    end
+  end
+end
+
+@testset "django model_fields: JSONNull (#491)" begin
+  port_block() do
+    @test repr(JSONNull()) == "JSONNull()"                                          # test_repr
+    obj = DxcJSONModel(value = JSONNull()); save!(obj)                              # test_save_load
+    @test obj.value === nothing
+    @test create(DxcJSONModel; value = JSONNull()).value === nothing                # test_create
+    obj = create(DxcJSONModel; value = Dict("key" => "value"))                      # test_update
+    update!(objects(DxcJSONModel); value = JSONNull())
+    @test refresh!(obj).value === nothing
+    @test count(filter(DxcJSONModel; value = JSONNull())) == 3
+    # test_filter
+    json_null = create(DxcNullableJSONModel; value = JSONNull())
+    sql_null = create(DxcNullableJSONModel; value = nothing)
+    @test collect(filter(DxcNullableJSONModel; value = JSONNull())) == [json_null]
+    @test collect(filter(DxcNullableJSONModel; value__isnull = true)) == [sql_null]
+    @test collect(filter(DxcNullableJSONModel; value = nothing)) == [sql_null]      # (nothing is SQL NULL: Django after its deprecation)
+    @test collect(exclude(DxcNullableJSONModel; value = JSONNull())) == [sql_null] || collect(exclude(DxcNullableJSONModel; value = JSONNull())) == []
+    # test_filter_in
+    obj2 = create(DxcNullableJSONModel; value = [1])
+    @test Set(o.pk for o in filter(DxcNullableJSONModel; value__in = [JSONNull(), [1], "foo"])) == Set([json_null.pk, obj2.pk])
+    # test_key_transform_exact_filter
+    o = create(DxcNullableJSONModel; value = Dict("key" => nothing))
+    create(DxcNullableJSONModel; value = Dict("other" => 1))
+    @test collect(filter(DxcNullableJSONModel; value__key = JSONNull())) == [o]
+    # test_case_expression_with_jsonnull_then
+    obj = create(DxcJSONModel; value = Dict("key" => "value"))
+    update!(filter(DxcJSONModel; pk = obj.pk); value = Case(When(Q(pk = obj.pk); then = JSONNull())))
+    @test refresh!(obj).value === nothing
+  end
+end
+
+if IS_POSTGRES
+@testset "django postgres_tests: ArraySubquery (#491)" begin
+  port_block() do
+    a = create(DxcAuthor; name = "a"); create(DxcAuthor; name = "empty")
+    create(DxcBook; author = a, title = "b", pages = 2); create(DxcBook; author = a, title = "a", pages = 1)
+    qs = order_by(annotate(objects(DxcAuthor); titles = ArraySubquery(order_by(values(filter(DxcBook; author = OuterRef(:pk)), :title), "title")),
+                                              pages = ArraySubquery(order_by(values(filter(DxcBook; author = OuterRef(:pk)), :pages), "pages"))), "name")
+    rows = collect(qs)
+    @test rows[1].titles == ["a", "b"] && rows[1].pages == [1, 2]
+    @test rows[2].titles == [] && rows[2].pages == []
+  end
+end
+else
+@testset "django postgres_tests: ArraySubquery elsewhere (#491)" begin
+    @test_throws NotSupportedError collect(annotate(objects(DxcAuthor); t = ArraySubquery(values(filter(DxcBook; author = OuterRef(:pk)), :title))))
+end
+end
+

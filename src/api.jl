@@ -68,7 +68,7 @@ export F, Value, Count, Sum, Avg, Min, Max, Lower, Upper, Length, Coalesce, Conc
        TruncQuarter, TruncMonth, TruncWeek, TruncDay, TruncDate, TruncTime, TruncHour, TruncMinute,
        TruncSecond, When, Case, OuterRef, Subquery, Exists, RawSQL, ExpressionWrapper, Exact, IExact, GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual, In, Range, IsNull,
        Contains, IContains, StartsWith, IStartsWith, EndsWith, IEndsWith, Window, Asc, Desc, RowRange, FirstValue, LastValue, NthValue,
-       Ntile, PercentRank, CumeDist, JSONObject,
+       Ntile, PercentRank, CumeDist, JSONObject, JSONArray, JSONNull, UUID4, UUID7, AnyValue, ArraySubquery,
        RowNumber, Rank, DenseRank, Lag, Lead, Func, Aggregate
 # migrations
 export migrate, makemigrations
@@ -263,20 +263,20 @@ using ..Juango: Lower, Upper, Length, Coalesce, Concat, Cast, Now, Greatest, Lea
     Substr, Left, Right, Trim, LTrim, RTrim, LPad, RPad, Repeat, Reverse, StrIndex, MD5, SHA256, SHA1, SHA224, SHA384, SHA512, Random, Chr, Ord, Abs,
     Round, Ceil, Floor, Mod, Power, Sqrt, Sign, Ln, Log, Exp, Sin, Cos, Tan, Cot, ASin, ACos, ATan, ATan2,
     Degrees, Radians, Pi, StdDev, Variance, ArrayAgg, JSONBAgg, StringAgg, BoolAnd, BoolOr, BitAnd, BitOr, BitXor,
-    StatAggregate, Corr, CovarPop, RegrAvgX, RegrAvgY, RegrCount, RegrIntercept, RegrR2, RegrSlope, RegrSXX, RegrSXY, RegrSYY, SQLFunction
+    StatAggregate, Corr, CovarPop, RegrAvgX, RegrAvgY, RegrCount, RegrIntercept, RegrR2, RegrSlope, RegrSXX, RegrSXY, RegrSYY, SQLFunction, JSONArray, UUID4, UUID7, AnyValue
 export Lower, Upper, Length, Coalesce, Concat, Cast, Now, Greatest, Least, NullIf, Collate, Replace,
     Substr, Left, Right, Trim, LTrim, RTrim, LPad, RPad, Repeat, Reverse, StrIndex, MD5, SHA256, SHA1, SHA224, SHA384, SHA512, Random, Chr, Ord, Abs,
     Round, Ceil, Floor, Mod, Power, Sqrt, Sign, Ln, Log, Exp, Sin, Cos, Tan, Cot, ASin, ACos, ATan, ATan2,
     Degrees, Radians, Pi, StdDev, Variance, ArrayAgg, JSONBAgg, StringAgg, BoolAnd, BoolOr, BitAnd, BitOr, BitXor,
-    StatAggregate, Corr, CovarPop, RegrAvgX, RegrAvgY, RegrCount, RegrIntercept, RegrR2, RegrSlope, RegrSXX, RegrSXY, RegrSYY, SQLFunction
+    StatAggregate, Corr, CovarPop, RegrAvgX, RegrAvgY, RegrCount, RegrIntercept, RegrR2, RegrSlope, RegrSXX, RegrSXY, RegrSYY, SQLFunction, JSONArray, UUID4, UUID7, AnyValue
 end
 
 module Postgres
 using ..Juango: HStoreField, OpClass, RangeOperators, RangeBoundary, CICharField, SearchVector, SearchQuery, SearchRank, SearchHeadline, SearchConfig, SearchVectorField, Lexeme, quote_lexeme, TrigramSimilarity,
-    TrigramWordSimilarity, TrigramStrictWordSimilarity, TrigramDistance, TrigramWordDistance, TrigramStrictWordDistance, TransactionNow, RandomUUID, Unaccent,
+    TrigramWordSimilarity, TrigramStrictWordSimilarity, TrigramDistance, TrigramWordDistance, TrigramStrictWordDistance, TransactionNow, RandomUUID, Unaccent, ArraySubquery,
     ExclusionConstraint, GinIndex, GistIndex, BrinIndex, SpGistIndex, HashIndex, BloomIndex, BTreeIndex
 export HStoreField, OpClass, RangeOperators, RangeBoundary, CICharField, SearchVector, SearchQuery, SearchRank, SearchHeadline, SearchConfig, SearchVectorField, Lexeme, quote_lexeme, TrigramSimilarity,
-    TrigramWordSimilarity, TrigramStrictWordSimilarity, TrigramDistance, TrigramWordDistance, TrigramStrictWordDistance, TransactionNow, RandomUUID, Unaccent,
+    TrigramWordSimilarity, TrigramStrictWordSimilarity, TrigramDistance, TrigramWordDistance, TrigramStrictWordDistance, TransactionNow, RandomUUID, Unaccent, ArraySubquery,
     ExclusionConstraint, GinIndex, GistIndex, BrinIndex, SpGistIndex, HashIndex, BloomIndex, BTreeIndex
 end
 

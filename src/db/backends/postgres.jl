@@ -14,6 +14,14 @@ end
 
 vendor(::PostgresBackend) = "PostgreSQL"
 
+# The server's version number (170004 for 17.4), asked once per database URL.
+const PG_SERVER_VERSION = Dict{String,Int}()
+const PG_SERVER_VERSION_LOCK = ReentrantLock()
+"PostgreSQL's `server_version_num` (`170004`), as Django's `connection.pg_version`."
+pg_server_version(b::PostgresBackend) = lock(PG_SERVER_VERSION_LOCK) do
+    get!(() -> parse(Int, string(execute("SHOW server_version_num")[1][:server_version_num])), PG_SERVER_VERSION, b.url)
+end
+
 # The driver (libpq.jl):
 #   pg_connect(url) -> PGConn
 #   pg_close(conn)
