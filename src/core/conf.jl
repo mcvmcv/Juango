@@ -45,6 +45,9 @@ function default_settings()
         :EMAIL_USE_TLS => false,
         :EMAIL_USE_SSL => false,
         :EMAIL_TIMEOUT => nothing,
+        :EMAIL_SSL_CERTFILE => nothing,              # SMTP client certificate (a PEM chain), for servers that ask for one
+        :EMAIL_SSL_KEYFILE => nothing,               # its private key (nothing: in EMAIL_SSL_CERTFILE)
+        :EMAIL_USE_LOCALTIME => false,               # the Date header in local time (false: UTC)
         :EMAIL_FILE_PATH => "",
         :EMAIL_SUBJECT_PREFIX => "[Juango] ",
         :DEFAULT_FROM_EMAIL => "webmaster@localhost",
@@ -217,7 +220,7 @@ end
 
 "Settings Juango reads that have no default (it looks them up with `get(settings, ...)`)."
 const OPTIONAL_SETTINGS = Set([:AUTHENTICATION_BACKENDS, :AUTH_PASSWORD_VALIDATORS, :AUTH_USER_MODEL, :DATABASES,
-    :FILE_UPLOAD_HANDLERS, :FIXTURE_DIRS, :FORM_RENDERER, :LOGGING, :PASSWORD_HASHERS, :STATICFILES_FINDERS,
+    :FILE_UPLOAD_HANDLERS, :FIXTURE_DIRS, :FORM_RENDERER, :LOGGING, :MAILERS, :PASSWORD_HASHERS, :STATICFILES_FINDERS,
     :STATICFILES_STORAGE, :STORAGES, :TASKS, :EXTRA_SETTINGS, :PDF_ENGINE, :PDF_TIMEOUT])
 "Settings declared by apps and libraries (`declare_settings!`, `App(...; settings = ...)`): name => default."
 const DECLARED_SETTINGS = Dict{Symbol,Any}()

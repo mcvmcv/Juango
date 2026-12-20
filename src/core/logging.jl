@@ -105,12 +105,14 @@ end
 """
 Emails records to ADMINS, as Django's AdminEmailHandler: the subject is the level, whether the request came from
 an INTERNAL_IPS address, and the message (newlines escaped, at most 989 characters); the body adds the request
-and the traceback. `"include_html" => true` attaches the debug page as HTML.
+and the traceback. `"include_html" => true` attaches the debug page as HTML; with MAILERS, `"using" => "alias"`
+sends through that mailer (default: "default"; nothing is sent, and no error raised, when it isn't configured).
 """
 struct MailAdminsHandler <: LogHandler
     include_html::Bool
+    using_::Union{Nothing,String}
 end
-MailAdminsHandler() = MailAdminsHandler(false)
+MailAdminsHandler(include_html::Bool = false) = MailAdminsHandler(include_html, nothing)
 "A log subject on one line, as Django's format_subject."
 format_log_subject(s) = (t = replace(string(s), "\n" => "\\n", "\r" => "\\r"); length(t) > 989 ? first(t, 989) : t)
 function emit(h::MailAdminsHandler, r::LogRecord, fmt)
@@ -125,7 +127,15 @@ function emit(h::MailAdminsHandler, r::LogRecord, fmt)
         body *= "\n\n" * exception_text(r)
     end
     html = h.include_html && r.exception isa Tuple && req isa Request ? text(technical_500(req, r.exception[1], r.exception[2])) : nothing
-    mail_admins(format_log_subject(subject), body; html_message = html, fail_silently = true)
+    if mailers_settings() === nothing
+        mail_admins(format_log_subject(subject), body; html_message = html, fail_silently = true)
+    else
+        try
+            mail_admins(format_log_subject(subject), body; html_message = html, mailer = something(h.using_, "default"))
+        catch e
+            e isa MailerDoesNotExist || rethrow()
+        end
+    end
 end
 
 "Keeps the records it gets (`handler.records`); useful in tests."
@@ -162,7 +172,7 @@ function make_handler(d)
     c = get(d, "class", "console")
     c isa AbstractString || return c
     c == "julia" ? JuliaHandler() : c == "console" ? StreamHandler(get(d, "stream", stderr)) :
-    c == "file" ? FileHandler(d["filename"]) : c == "mail_admins" ? MailAdminsHandler(get(d, "include_html", false) === true) :
+    c == "file" ? FileHandler(d["filename"]) : c == "mail_admins" ? MailAdminsHandler(get(d, "include_html", false) === true, (u = get(d, "using", nothing); u === nothing ? nothing : string(u))) :
     c == "memory" ? MemoryHandler() : throw(ImproperlyConfigured("LOGGING: unknown handler class '$c'"))
 end
 

@@ -150,7 +150,7 @@ export cache_get, cache_set, cache_add, cache_delete, cache_has, cache_clear, ge
        ContentSecurityPolicyMiddleware, CSP, csp_nonce
 # mail
 export send_mail, mail_admins, mail_managers, EmailMessage, EmailMultiAlternatives, send!, attach!, attach_file,
-       send_mass_mail, get_connection, send_messages,
+       send_mass_mail, get_connection, send_messages, mailers, MailerDoesNotExist, MIMEPart, make_msgid,
        XlsxResponse, write_xlsx, xlsx_bytes, csv_field,
        attach_alternative!
 # apps, contrib apps, tasks

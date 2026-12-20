@@ -219,3 +219,252 @@ end
     # quoted-printable and 7bit/8bit body encodings (Juango sends base64), RFC 2231 attachment file names,
     # punycode for non-ASCII domains, lazy strings, EMAIL_USE_LOCALTIME and DNS_NAME
 end
+
+# (#506) MAILERS, inline parts, SMTP AUTH mechanisms and client certificates ------------------------------
+
+@testset "django mail: MAILERS (#506)" begin
+    two = Dict("default" => Dict("BACKEND" => "django.core.mail.backends.locmem.EmailBackend"),
+               "custom" => Dict("BACKEND" => :locmem))
+    override_settings(MAILERS = two) do
+        empty!(outbox)                                                                    # EmailMessageTestsWithMailers: test_send_using
+        m = EmailMessage("S", "C"; to = ["to@example.com"])
+        send!(m); @test only(outbox).sent_using == "default"
+        empty!(outbox); send!(m; mailer = "custom"); @test only(outbox).sent_using == "custom"
+        e = try send!(m; mailer = "custom", connection = get_connection()) catch e; e end   # test_send_using_conflicts_with_connection
+        @test e isa ArgumentError && e.msg == "'connection' is not compatible with 'mailer'."
+        e = try send!(m; mailer = "custom", fail_silently = true) catch e; e end          # test_send_using_conflicts_with_fail_silently
+        @test e isa ArgumentError && e.msg == "'fail_silently' is not compatible with 'mailer'."
+        empty!(outbox)                                                                    # SendMailTestsWithMailers: test_using_arg
+        send_mail("Subject", "Content", "from@example.com", ["to@example.com"]; mailer = "custom")
+        @test only(outbox).sent_using == "custom"
+        @test_throws ArgumentError send_mail("s", "b", "f@example.com", ["to@example.com"]; fail_silently = true, mailer = "default")
+        empty!(outbox)                                                                    # SendMassMailTestsWithMailers: test_using_arg
+        @test send_mass_mail([("S1", "C1", "f@example.com", ["a@example.com"]), ("S2", "C2", "f@example.com", ["b@example.com"])]; mailer = "custom") == 2
+        @test [m.sent_using for m in outbox] == ["custom", "custom"]
+        override_settings(ADMINS = ["admin@example.com"], MANAGERS = ["manager@example.com"]) do   # MailAdminsAndManagersTestsWithMailers: test_using_arg
+            for f in (mail_admins, mail_managers)
+                empty!(outbox); f("Subject", "Content"; mailer = "custom")
+                @test only(outbox).sent_using == "custom"
+            end
+        end
+        e = try send!(m; mailer = "nope") catch e; e end                                  # (an alias not configured)
+        @test e isa MailerDoesNotExist && sprint(showerror, e) == "The mailer 'nope' is not configured."
+        @test "custom" in mailers && !("nope" in mailers) && collect(mailers) == ["custom", "default"]
+        @test get(mailers, "nope", :none) === :none && mailers["custom"].alias == "custom"   # SharedEmailBackendTests: test_create_from_mailers
+    end
+    empty!(outbox)                                                                        # LocmemBackendTests: test_adds_sent_using_attribute
+    m = EmailMessage("S", "C"; to = ["to@example.com"])
+    send_messages(Juango.MailConnection(Juango.email_backend(:locmem; alias = "custom"), false, "custom"), [m])
+    @test only(outbox).sent_using == "custom"
+    empty!(outbox)
+    send_messages(get_connection(:locmem), [EmailMessage("S", "C"; to = ["to@example.com"])])
+    @test only(outbox).sent_using === nothing
+
+    # GetConnectionTests: test_mailers_compatibility
+    override_settings(MAILERS = Dict("default" => Dict("BACKEND" => "django.core.mail.backends.smtp.EmailBackend",
+                                                       "OPTIONS" => Dict("host" => "mail.example.com")),
+                                     "custom" => Dict("BACKEND" => "django.core.mail.backends.locmem.EmailBackend"))) do
+        c = get_connection()
+        @test c.alias == "default" && !c.fail_silently
+        @test get_connection(; fail_silently = true).fail_silently
+        @test settings.MAILERS["default"]["OPTIONS"] == Dict("host" => "mail.example.com")
+        e = try get_connection(:dummy) catch e; e end
+        @test e isa ErrorException && e.msg == "get_connection(backend, ...) is not supported with MAILERS."
+    end
+    override_settings(MAILERS = Dict("custom" => Dict("BACKEND" => :locmem))) do         # test_mailers_compatibility_no_default_mailer
+        e = try get_connection() catch e; e end
+        @test e isa MailerDoesNotExist && occursin("The mailer 'default' is not configured.", sprint(showerror, e))
+    end
+    # without MAILERS, "default" is EMAIL_BACKEND and no other alias exists
+    override_settings(EMAIL_BACKEND = :locmem) do
+        @test "default" in mailers && !("custom" in mailers)
+        @test_throws MailerDoesNotExist mailers["custom"]
+        empty!(outbox); send!(EmailMessage("S", "C"; to = ["to@example.com"]); mailer = "default"); @test length(outbox) == 1
+    end
+
+    # backend options, checked as Django's (InvalidMailer: Juango's ImproperlyConfigured)
+    errmsg(conf) = try override_settings(() -> mailers["x"], MAILERS = Dict("x" => conf)); "" catch e; e isa Juango.ImproperlyConfigured ? e.msg : string(e) end
+    @test errmsg(Dict("BACKEND" => :smtp)) == "MAILERS['x']: OPTIONS must define 'host'."                     # test_host_option_required
+    @test errmsg(Dict()) == "MAILERS['x']: OPTIONS must define 'host'."                                       # (BACKEND defaults to SMTP)
+    @test errmsg(Dict("BACKEND" => :smtp, "OPTIONS" => Dict("host" => "h", "use_ssl" => true, "use_tls" => true))) ==   # test_ssl_tls_mutually_exclusive
+          "MAILERS['x']: The 'use_ssl' and 'use_tls' OPTIONS are incompatible. Set at most one of them to True."
+    @test errmsg(Dict("BACKEND" => :file)) == "MAILERS['x']: OPTIONS must define 'file_path'."                # test_file_path_option_required
+    @test errmsg(Dict("BACKEND" => :locmem, "OPTIONS" => Dict("foo" => 1, "bar" => 2))) == "MAILERS['x']: Unknown options 'bar', 'foo'."   # test_unknown_kwargs_error
+    @test errmsg(Dict("BACKEND" => :locmem, "OPTIONS" => Dict("alias" => "y"))) == "MAILERS['x']: OPTIONS must not define 'alias'."
+    @test errmsg(Dict("BACKEND" => "myapp.NoSuchBackend")) == "MAILERS['x']: Could not find BACKEND 'myapp.NoSuchBackend'."
+    @test override_settings(() -> mailers["x"].fail_silently, MAILERS = Dict("x" => Dict("BACKEND" => :dummy, "OPTIONS" => Dict("fail_silently" => true))))
+
+    dir = mktempdir()                                                                     # FileBackendTests: test_create_from_mailers (file_path option)
+    override_settings(MAILERS = Dict("default" => Dict("BACKEND" => "django.core.mail.backends.filebased.EmailBackend",
+                                                       "OPTIONS" => Dict("file_path" => dir))), EMAIL_FILE_PATH = "/this/path/does/not/exist") do
+        @test send_mail("Subject", "Content", "from@example.com", ["to@example.com"]) == 1
+        @test length(readdir(dir)) == 1
+    end
+    io = IOBuffer()                                                                       # ConsoleBackendTests: test_console_stream_kwarg (stream option)
+    override_settings(MAILERS = Dict("default" => Dict("BACKEND" => :console, "OPTIONS" => Dict("stream" => io)))) do
+        send_mail("Subject", "Content", "from@example.com", ["to@example.com"])
+    end
+    @test occursin("Subject: Subject\r\n", String(take!(io)))
+    sent = Any[]                                                                          # (a backend function of your own gets its OPTIONS as keywords)
+    custom(msgs; region = "us") = (push!(sent, (length(msgs), region)); length(msgs))
+    override_settings(MAILERS = Dict("default" => Dict("BACKEND" => custom, "OPTIONS" => Dict("region" => "eu")))) do
+        send_mail("S", "C", "f@example.com", ["to@example.com"])
+    end
+    @test sent == [(1, "eu")]
+
+    # the test Client keeps mail that would go out (SMTP, console) in the outbox, as Django's test runner
+    override_settings(MAILERS = Dict("default" => Dict("BACKEND" => :smtp, "OPTIONS" => Dict("host" => "mail.invalid")),
+                                     "files" => Dict("BACKEND" => :file, "OPTIONS" => Dict("file_path" => dir)))) do
+        Client()
+        @test settings.MAILERS["default"] == Dict("BACKEND" => :locmem) && settings.MAILERS["files"]["BACKEND"] === :file
+        empty!(outbox); send_mail("S", "C", "f@example.com", ["to@example.com"]); @test length(outbox) == 1
+    end
+
+    # AdminEmailHandlerTest: test_sends_using_default_mailer, test_using_arg, test_no_error_when_email_not_configured
+    handler_records(using_) = override_settings(ADMINS = ["admin@example.com"], MAILERS = two,
+            LOGGING = Dict("handlers" => Dict("mail" => merge(Dict{String,Any}("class" => "mail_admins"), using_ === nothing ? Dict() : Dict("using" => using_))),
+                           "loggers" => Dict("juango.test506" => Dict("handlers" => ["mail"], "level" => "ERROR", "propagate" => false)))) do
+        empty!(outbox); log!("juango.test506", :error, "message"); [m.sent_using for m in outbox]
+    end
+    @test handler_records(nothing) == ["default"]
+    @test handler_records("custom") == ["custom"]
+    @test handler_records("nope") == String[]
+end
+
+@testset "django mail: inline parts, Date (#506)" begin
+    m = EmailMessage("Subject", "Content"; to = ["to@example.com"])                       # test_attach_mime_part
+    attach!(m, MIMEPart(b"GIF89a...", "image/gif"; disposition = "inline", cid = "<content-id@example.org>"))
+    s = Juango.message_string(m)
+    part = s[findfirst("Content-Type: image/gif", s)[1]:end]
+    head = part[1:findfirst("\r\n\r\n", part)[end]]
+    @test occursin("Content-Disposition: inline\r\n", head) && occursin("Content-ID: <content-id@example.org>\r\n", head)
+    @test !occursin("filename", head) && occursin(Juango.base64encode(b"GIF89a..."), part) && occursin("multipart/mixed", s)
+    m = EmailMessage("S", "C"; to = ["to@example.com"],                                   # (in the constructor, with a file name and headers)
+                     attachments = [MIMEPart("x", "text/plain"; disposition = "attachment", filename = "a.txt", headers = ["X-Extra" => "1"])])
+    s = Juango.message_string(m)
+    @test occursin("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"a.txt\"\r\nX-Extra: 1\r\n", s)
+    e = try attach!(m, MIMEPart("x"), "content") catch e; e end                           # (content with a MIMEPart: refused, as Django's)
+    @test e isa ArgumentError && e.msg == "content and mimetype must not be given when a MIMEPart instance is provided."
+    @test_throws BadHeaderError Juango.message_string(EmailMessage("S", "C"; to = ["t@example.com"], attachments = [MIMEPart("x"; cid = "<a>\r\nBcc: x")]))
+    cid = make_msgid(; domain = "example.org")
+    @test occursin(r"^<[^<>@]+@example\.org>$", cid) && cid != make_msgid(; domain = "example.org")
+
+    m = EmailMessage("S", "C"; to = ["to@example.com"])                                   # test_localtime_formatting (EMAIL_USE_LOCALTIME)
+    @test endswith(dml_get(dml_headers(m), "Date"), " +0000")
+    off = round(Int, Dates.value(now() - now(Dates.UTC)) / 60_000)
+    want = string(off < 0 ? "-" : "+", lpad(abs(off) ÷ 60, 2, '0'), lpad(abs(off) % 60, 2, '0'))
+    @test override_settings(() -> endswith(dml_get(dml_headers(m), "Date"), " " * want), EMAIL_USE_LOCALTIME = true)
+end
+
+"A fake SMTP server for one connection: it offers `auth` (\"CRAM-MD5 PLAIN LOGIN\"), takes user u / password p; `tls` serves implicit TLS."
+function dml_fake_smtp(; auth = "PLAIN", tls = nothing)
+    TCP, TLS = Juango.TCP, Juango.TLS
+    listener = TCP.listen(TCP.loopback_addr(0))
+    lines = String[]
+    task = @async begin
+        conn = TCP.accept(listener)
+        io = conn
+        try
+            tls === nothing || (io = TLS.server(conn, tls); TLS.handshake!(io))
+            write(io, "220 fake ESMTP\r\n")
+            indata, state = false, nothing
+            while true
+                l = readline(io)
+                push!(lines, l)
+                isempty(l) && eof(io) && break
+                if indata
+                    l == "." && (indata = false; write(io, "250 queued\r\n"))
+                elseif state == :cram
+                    user, digest = split(String(Juango.base64decode(l)), ' ')
+                    ok = user == "u" && digest == bytes2hex(Juango.hmac_md5(Vector{UInt8}("p"), Vector{UInt8}("<1896.697170952@fake>")))
+                    write(io, ok ? "235 ok\r\n" : "535 bad\r\n"); state = nothing
+                elseif state == :login_user
+                    write(io, String(Juango.base64decode(l)) == "u" ? "334 UGFzc3dvcmQ6\r\n" : "535 bad\r\n"); state = :login_pass
+                elseif state == :login_pass
+                    write(io, String(Juango.base64decode(l)) == "p" ? "235 ok\r\n" : "535 bad\r\n"); state = nothing
+                elseif startswith(l, "EHLO")
+                    write(io, auth === nothing ? "250 fake\r\n" : "250-fake\r\n250 AUTH $auth\r\n")
+                elseif l == "AUTH CRAM-MD5"
+                    write(io, "334 " * Juango.base64encode("<1896.697170952@fake>") * "\r\n"); state = :cram
+                elseif l == "AUTH LOGIN"
+                    write(io, "334 VXNlcm5hbWU6\r\n"); state = :login_user
+                elseif startswith(l, "AUTH PLAIN ")
+                    write(io, l == "AUTH PLAIN " * Juango.base64encode("\0u\0p") ? "235 ok\r\n" : "535 bad\r\n")
+                elseif startswith(l, "DATA")
+                    indata = true; write(io, "354 go\r\n")
+                elseif startswith(l, "QUIT")
+                    write(io, "221 bye\r\n"); break
+                else
+                    write(io, "250 ok\r\n")
+                end
+            end
+        catch
+        finally
+            close(io); close(listener)
+        end
+    end
+    Int(TCP.addr(listener).port), lines, task
+end
+
+@testset "django mail: SMTP AUTH and client certificates (#506)" begin
+    smtp_mailer(port; kw...) = Dict("default" => Dict("BACKEND" => :smtp, "OPTIONS" => Dict{String,Any}("host" => "127.0.0.1", "port" => port,
+                                                                                                      "timeout" => 10, (string(k) => v for (k, v) in kw)...)))
+    # smtplib's order: CRAM-MD5, then PLAIN, then LOGIN, of what the server offers
+    for (offered, used) in [("CRAM-MD5 PLAIN LOGIN", "AUTH CRAM-MD5"), ("LOGIN PLAIN", "AUTH PLAIN "), ("LOGIN", "AUTH LOGIN")]
+        port, lines, task = dml_fake_smtp(; auth = offered)
+        n = override_settings(MAILERS = smtp_mailer(port; username = "u", password = "p")) do
+            send_mail("AUTH test", "hello", "from@x.io", ["to@x.io"])
+        end
+        wait(task)
+        @test n == 1 && any(startswith(used), lines) && "Subject: AUTH test" in lines
+        @test count(l -> startswith(l, "AUTH"), lines) == 1
+    end
+    port, lines, task = dml_fake_smtp(; auth = "CRAM-MD5 LOGIN")                          # (a wrong password: every offered mechanism is tried, then the error)
+    @test_throws ErrorException override_settings(() -> send_mail("S", "C", "f@x.io", ["t@x.io"]), MAILERS = smtp_mailer(port; username = "u", password = "wrong"))
+    wait(task)
+    @test any(==("AUTH CRAM-MD5"), lines) && any(==("AUTH LOGIN"), lines) && !("DATA" in lines)
+    port, lines, task = dml_fake_smtp(; auth = nothing)                                   # (no AUTH extension: an error, as smtplib's)
+    e = try override_settings(() -> send_mail("S", "C", "f@x.io", ["t@x.io"]), MAILERS = smtp_mailer(port; username = "u", password = "p")) catch e; e end
+    wait(task)
+    @test e isa ErrorException && e.msg == "SMTP AUTH extension not supported by server."
+    port, lines, task = dml_fake_smtp(; auth = "LOGIN")                                   # (the EMAIL_* settings without MAILERS)
+    override_settings(EMAIL_BACKEND = :smtp, EMAIL_HOST = "127.0.0.1", EMAIL_PORT = port, EMAIL_HOST_USER = "u", EMAIL_HOST_PASSWORD = "p", EMAIL_TIMEOUT = 10) do
+        @test send_mail("S", "C", "f@x.io", ["t@x.io"]) == 1
+    end
+    wait(task)
+    @test "AUTH LOGIN" in lines
+    @test override_settings(EMAIL_BACKEND = :smtp, EMAIL_USE_TLS = true, EMAIL_USE_SSL = true) do   # test_ssl_tls_settings_mutually_exclusive
+        try send_mail("S", "C", "f@x.io", ["t@x.io"]); false catch e; e isa ArgumentError && occursin("mutually exclusive", e.msg) end
+    end
+    @test bytes2hex(Juango.hmac_md5(Vector{UInt8}("key"), Vector{UInt8}("The quick brown fox jumps over the lazy dog"))) ==
+          "80070713463e7749b90c2dc24911e275"                                              # (HMAC-MD5's known answer)
+
+    # ssl_certfile / ssl_keyfile: a client certificate, for a server that requires one
+    if Sys.which("openssl") !== nothing
+        TLS = Juango.TLS
+        dir = mktempdir()
+        cert, key = joinpath(dir, "cert.pem"), joinpath(dir, "key.pem")
+        run(pipeline(`openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1
+                      -addext subjectAltName=IP:127.0.0.1 -keyout $key -out $cert`; stderr = devnull))
+        both = joinpath(dir, "both.pem"); write(both, read(cert, String) * read(key, String))
+        server_tls = TLS.Config(; cert_file = cert, key_file = key, client_auth = TLS.ClientAuthMode.RequireAnyClientCert)
+        withenv("JULIA_SSL_CA_ROOTS_PATH" => cert) do
+            port, lines, task = dml_fake_smtp(; auth = nothing, tls = server_tls)        # (no client certificate: refused)
+            @test_throws Exception override_settings(() -> send_mail("S", "C", "f@x.io", ["t@x.io"]), MAILERS = smtp_mailer(port; use_ssl = true))
+            wait(task)
+            @test !("DATA" in lines)
+            for opts in ((ssl_certfile = cert, ssl_keyfile = key), (ssl_certfile = both,))   # (the key in the chain file: ssl_keyfile left out)
+                port, lines, task = dml_fake_smtp(; auth = nothing, tls = server_tls)
+                @test override_settings(() -> send_mail("Cert test", "C", "f@x.io", ["t@x.io"]), MAILERS = smtp_mailer(port; use_ssl = true, opts...)) == 1
+                wait(task)
+                @test "Subject: Cert test" in lines
+            end
+            port, lines, task = dml_fake_smtp(; auth = nothing, tls = server_tls)        # (EMAIL_SSL_CERTFILE / EMAIL_SSL_KEYFILE, without MAILERS)
+            override_settings(EMAIL_BACKEND = :smtp, EMAIL_HOST = "127.0.0.1", EMAIL_PORT = port, EMAIL_USE_SSL = true, EMAIL_TIMEOUT = 10,
+                              EMAIL_SSL_CERTFILE = cert, EMAIL_SSL_KEYFILE = key) do
+                @test send_mail("S", "C", "f@x.io", ["t@x.io"]) == 1
+            end
+            wait(task)
+        end
+    end
+end

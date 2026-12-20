@@ -697,8 +697,9 @@ function cmd_test(args)
     configure!(MEDIA_ROOT = media)
     # as Django's runner: DEBUG off whatever the settings say (--debug-mode keeps it, #249), and mail kept in
     # `outbox` whatever the backend (#254); both restored afterwards
-    debug_before, email_before = settings.DEBUG, settings.EMAIL_BACKEND
+    debug_before, email_before, mailers_before = settings.DEBUG, settings.EMAIL_BACKEND, get(SETTINGS, :MAILERS, nothing)
     configure!(DEBUG = haskey(flags, "debug-mode") ? debug_before : false, EMAIL_BACKEND = :locmem)
+    locmem_mailers!(; all = true)
     failed = String[]
     durations = Pair{String,Float64}[]
     buffer, debug_sql = haskey(flags, "buffer"), haskey(flags, "debug-sql")
@@ -745,6 +746,7 @@ function cmd_test(args)
         t_teardown = @elapsed teardown_test_database(db; verbose = true)
         media_before === nothing ? delete!(SETTINGS, :MEDIA_ROOT) : configure!(MEDIA_ROOT = media_before)
         configure!(DEBUG = debug_before, EMAIL_BACKEND = email_before)
+        mailers_before === nothing ? delete!(SETTINGS, :MAILERS) : configure!(MAILERS = mailers_before)
         rm(media; recursive = true, force = true)
     end
     # --durations=N: the slowest files (0: all); --timing: the database's setup and teardown, as Django's

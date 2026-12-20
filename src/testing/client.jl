@@ -26,6 +26,7 @@ function Client(; enforce_csrf = false, host = "testserver", headers = Dict{Stri
     # tests shouldn't send real mail, or print it: like Django's test runner, collect it in `Juango.outbox`
     # (a project's `debug ? :console : :smtp` too, #254; manage.jl test sets :locmem for any backend)
     settings.EMAIL_BACKEND in (:smtp, :console) && configure!(EMAIL_BACKEND = :locmem)
+    locmem_mailers!()
     Client(Dict{String,String}(), enforce_csrf, host, Dict{String,String}(string(k) => string(v) for (k, v) in headers), raise_request_exception, nothing)
 end
 # c.session: the session of the client's cookie, or a new saved one whose cookie the client now has (Django's)
