@@ -185,7 +185,7 @@ public showmigrations, sqlmigrate, squashmigrations, optimizemigration, flush!, 
 # forms
 public management_form, empty_form, deleted_forms, ordered_forms, clean_form
 # auth
-public username_field, has_module_perms, get_all_permissions, perm_name, auth_urls,
+public username_field, has_module_perms, get_all_permissions, perm_name, update_proxy_permissions!, auth_urls,
        PBKDF2Hasher, Argon2Hasher, MD5PasswordHasher, BCryptSHA256Hasher, BCryptHasher, ScryptPasswordHasher, scrypt, MinimumLengthValidator,
        NumericPasswordValidator, CommonPasswordValidator, UserAttributeSimilarityValidator,
        password_summary, password_error, make_reset_token, check_reset_token,

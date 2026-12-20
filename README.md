@@ -614,7 +614,7 @@ create(Comment; content_object = post, text = "Nice")
 Juango.get_for_model(Post), Juango.model_class(ct)   # ContentType <-> model
 ```
 
-- **Content types:** `migrate` fills the `ContentType` table, whose migration ships with Juango.
+- **Content types:** `migrate` fills the `ContentType` table, whose migration ships with Juango. Proxy models get rows of their own (`get_for_model(BigPlace; for_concrete_model = false)`), though `get_for_model(BigPlace)` and generic keys use the concrete model's.
 - **`GenericRelation`** supports lookups (the join also matches the content type), `Count(:comments)`, `prefetch_related(:comments)`, and deleting the object deletes its comments. `prefetch_related(:content_object)` loads mixed targets with one query per model.
 - **Tags on any model** (django-taggit). Add `"juango.taggit"` to `INSTALLED_APPS` (then migrate) and `tags = TaggableManager()` to a model. It's a GenericRelation to `TaggitItem` rows (Django's `TaggedItem`), each pointing at a `TaggitTag` (Django's `Tag`: a unique name and slug), so one set of tags serves every model.
   - **Tagging:** `add_tags!(post, "julia", "web")`, `remove_tags!`, `set_tags!(post, ["julia"])` (or a string such as `julia, "web frameworks"`) and `clear_tags!`. New names make tags, with unique slugs (`web_1` when `web` is taken).
@@ -1973,6 +1973,7 @@ const edit_post = permission_required("project.change_post")(edit_post_view)   #
 
 - **Superusers and inactive users.** Active superusers have every permission, and inactive users have none.
 - **Caching.** Permissions are cached on the user object, so reload the user after changing them.
+- **Proxy models** get their own content type and permissions, as in Django 2.2+: `BigPlace`'s are `project.add_bigplace` and so on, under BigPlace's content type and app label (`get_for_model(BigPlace; for_concrete_model = false)`), and the admin of a proxy checks them. Juango's auth migration `0003_update_proxy_permissions` moves the permissions of proxies made before this from the concrete model's content type to the proxy's (Django's `0011_update_proxy_permissions`; `Juango.update_proxy_permissions!(reverse = true)` moves them back). When the proxy already has a permission with the same codename, nothing is moved and a warning asks you to check them.
 - **Admin.** The admin follows these permissions:
   - Staff only see models they have permissions for.
   - With only `view_` permission, a user sees a read-only page.

@@ -35,16 +35,22 @@ get_by_natural_key(::Type{Group}, name) = get(Group; name = name)
 
 const DEFAULT_PERMISSIONS = ("add", "change", "delete", "view")
 
-"The permission string for an action on a model: `perm_name(Post, :change) == \"project.change_post\"`."
-perm_name(T::Type, action) = (m = modelmeta(T); "$(modelmeta(concrete_model(T)).app).$(action)_$(lowercase(m.name))")
+"""
+The permission string for an action on a model: `perm_name(Post, :change) == \"project.change_post\"`. A proxy
+model's uses its own app label and name, as its permissions are under its own content type (Django 2.2+).
+"""
+perm_name(T::Type, action) = (m = modelmeta(T); "$(m.app).$(action)_$(lowercase(m.name))")
 
-"Create missing permissions for every model (run by `migrate`), or for these models."
+"""
+Create missing permissions for every model (run by `migrate`), or for these models. A proxy model's permissions
+are under its own content type (`get_for_model(T; for_concrete_model = false)`), as Django's since 2.2.
+"""
 function update_permissions!(models = MODEL_LIST)
     table_exists(backend(), modelmeta(Permission).table) || return
     for T in models
         (T <: AutoThrough || !model_in_use(T)) && continue
         m = modelmeta(T)
-        ct = get_for_model(T)
+        ct = get_for_model(T; for_concrete_model = false)
         actions = String.(collect(get(m.extra, :default_permissions, DEFAULT_PERMISSIONS)))    # Meta(default_permissions = (...))
         wanted = [(a * "_" * lowercase(m.name), "Can $a $(m.verbose_name)") for a in actions]
         append!(wanted, [(string(c), string(n)) for (c, n) in get(m.extra, :permissions, [])])
@@ -53,6 +59,47 @@ function update_permissions!(models = MODEL_LIST)
             code in have && continue
             create(Permission; content_type = ct, codename = code, name = name)
             push!(have, code)
+        end
+    end
+end
+
+"""
+    update_proxy_permissions!(; reverse = false, io = stdout)
+
+Move proxy models' permissions from their concrete model's content type to their own (Django's auth migration
+0011_update_proxy_permissions; Juango's auth migration 0003 runs it): the default permissions (`add_<proxy>`, ...)
+and the proxy's `Meta(permissions = ...)` (codename and name). `reverse = true` moves them back. When the proxy
+already has a permission with the same codename the model's aren't moved, and a warning asks to audit them.
+"""
+function update_proxy_permissions!(; reverse::Bool = false, io::IO = stdout)
+    (table_exists(backend(), modelmeta(Permission).table) && table_exists(backend(), modelmeta(ContentType).table)) || return
+    for T in MODEL_LIST
+        m = modelmeta(T)
+        (m.proxy && model_in_use(T)) || continue
+        actions = String.(collect(get(m.extra, :default_permissions, DEFAULT_PERMISSIONS)))
+        q = Q(codename__in = [a * "_" * lowercase(m.name) for a in actions])
+        for (c, n) in get(m.extra, :permissions, [])
+            q = q | Q(codename = string(c), name = string(n))
+        end
+        concrete = get_for_model(T)
+        own = get_for_model(T; for_concrete_model = false)
+        old, new = reverse ? (own, concrete) : (concrete, own)
+        old.id == new.id && continue
+        try
+            atomic() do
+                update!(filter(base_objects(Permission), q; content_type = old); content_type = new)
+            end
+        catch e
+            e isa IntegrityError || rethrow()
+            print(io, """
+
+                A problem arose migrating proxy model permissions for $(old.app_label)_$(old.model) to $(new.app_label)_$(new.model).
+
+                  Permission(s) for $(new.app_label)_$(new.model) already existed.
+                  Codenames Q: $q
+
+                Ensure to audit ALL permissions for $(old.app_label)_$(old.model) and $(new.app_label)_$(new.model).
+            """)
         end
     end
 end

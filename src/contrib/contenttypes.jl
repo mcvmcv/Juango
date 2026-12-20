@@ -165,12 +165,12 @@ function model_class(ct::ContentType)
     proxy
 end
 
-"Make sure every model has a content type (run by `migrate`)."
+"Make sure every model has a content type (run by `migrate`), proxy models too (their own, as Django's since 2.2)."
 function update_contenttypes!()
     table_exists(backend(), modelmeta(ContentType).table) || return
     for T in MODEL_LIST
-        (modelmeta(T).proxy || T <: AutoThrough || !model_in_use(T)) && continue
-        get_for_model(T)
+        (T <: AutoThrough || !model_in_use(T)) && continue
+        get_for_model(T; for_concrete_model = false)
     end
 end
 
