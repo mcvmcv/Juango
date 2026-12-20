@@ -2064,8 +2064,9 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
         e.parts[(r, c, bsize)] = best
         return Jn
     end
-    # (and from speed 6, a 16×16 whose cost is already under λ·1.2 a sample: its 8×8s rarely do better)
-    if sp >= 6 && bsize == AV1_BLOCK_16X16 && best == AV1_PARTITION_NONE && Jn <= 1.2 * e.lambda * 256
+    # (and from speed 6, a 16×16 whose cost is already under λ·1.2 a sample: its 8×8s rarely do better; but for
+    # screen content at speed 6 they often do)
+    if sp >= (e.screen ? 7 : 6) && bsize == AV1_BLOCK_16X16 && best == AV1_PARTITION_NONE && Jn <= 1.2 * e.lambda * 256
         e.parts[(r, c, bsize)] = best
         return Jn
     end
