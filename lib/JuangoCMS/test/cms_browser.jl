@@ -129,3 +129,23 @@ end
         end
     end
 end
+
+@testset "the admin's icon sprite in a browser (#480)" begin
+    cms_block(; DEBUG = true) do
+        c = Client()
+        cms_login(c)
+        home = reverse_url("cmsadmin:home")
+        r = run_browser_steps(c, [
+            Dict("name" => "loaded", "navigate" => home),
+            Dict("name" => "sprite", "waitFor" => "document.querySelector('[data-sprite] symbol#icon-folder-open-inverse') !== null"),
+            # an icon is drawn: its <use> finds the symbol, and it's 1em square
+            Dict("name" => "drawn", "eval" => "(() => { const u = document.querySelector('#sidebar svg.icon'); const b = u.getBoundingClientRect(); " *
+                                               "return b.width > 0 && b.width < 40 && u.querySelector('use').getAttribute('href') !== null; })()"),
+            # the next page has it from the browser's store at once
+            Dict("name" => "stored", "eval" => "localStorage.getItem('wagtail:spriteRevision') === $(Juango.JSON.json(JuangoCMS.icon_sprite_url()))"),
+        ])
+        @test get(r, "loaded", false) === true && get(r, "sprite", false) === true
+        @test get(r, "drawn", false) === true && get(r, "stored", false) === true
+        @test isempty(get(r, "errors", ["(no results)"]))
+    end
+end

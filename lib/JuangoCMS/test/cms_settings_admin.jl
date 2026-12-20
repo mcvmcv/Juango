@@ -467,7 +467,7 @@ end
         @test item.icon_name == "tag"
         @test item.classname == "test-class"
         # (JuangoCMS: no Settings menu at all for a user who may change none of them)
-        @test !occursin("<summary>Settings</summary>", st_html(r))
+        @test !occursin(">Settings</summary>", st_html(r))          # (after its icon)
     end
 end
 

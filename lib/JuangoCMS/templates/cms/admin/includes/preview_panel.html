@@ -4,7 +4,7 @@
     {% for size in preview_sizes %}<label class="w-preview__size-button"><input type="radio" class="w-preview__proxy" name="preview-size" value="{{ size.name }}" data-w-preview-target="size" aria-label="{{ size.label }}" data-device-width="{{ size.device_width }}"{% if size.name == default_preview_size %} checked{% endif %}>{{ size.name }}</label>
     {% endfor %}<a href="{{ preview_url }}?mode={{ default_preview_mode|urlencode }}" target="_blank" rel="noreferrer" class="w-preview__size-button" data-w-preview-target="newTab" aria-label="Preview in new tab">New tab</a>
   </div>
-  {% if auto_update_interval %}<div class="w-preview__spinner" data-w-preview-target="spinner" hidden><svg class="icon icon-spinner default" aria-hidden="true"></svg><span class="w-sr-only">Loading</span></div>
+  {% if auto_update_interval %}<div class="w-preview__spinner" data-w-preview-target="spinner" hidden><svg class="icon icon-spinner default" aria-hidden="true"><use href="#icon-spinner"></use></svg><span class="w-sr-only">Loading</span></div>
   {% else %}<button type="button" class="button button-small button-secondary w-preview__refresh-button" data-controller="w-progress" data-w-preview-target="refresh"><em class="w-sr-only" data-w-progress-target="label">Refresh</em></button>{% endif %}
   <div class="w-preview__area">
     <div class="w-preview__controls{% if has_multiple_modes %} w-preview__controls--multiple{% endif %}">

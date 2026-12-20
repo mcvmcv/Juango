@@ -943,6 +943,7 @@ function cms_admin_urls()
     v(f) = cms_view(page_routed(f))                # (a page view: routed by its page type's viewset, page_viewsets.jl)
     Juango.include_urls(Any[
         Juango.path("", v(home_view); name = "home"),
+        Juango.path("sprite/", cms_view(sprite_view; public = true); name = "sprite"),          # (admin/icons.jl)
         Juango.path("login/", cms_view(login_view; public = true); name = "login"),
         Juango.path("logout/", cms_view(logout_view; public = true); name = "logout"),
         cms_password_reset_urls()...,                   # (account.jl)

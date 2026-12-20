@@ -1200,6 +1200,13 @@ need. `DismissibleMenuItem` and `DismissibleSubmenuMenuItem` (Help and the Edito
 them: the sidebar then PATCHes `cmsadmin:dismissibles` (`{"editor-guide": true}`), which keeps them in their profile's
 `dismissibles` (a GET gives them back).
 
+The editor's icons are Wagtail's (its SVG set, Font Awesome's free icons): a sprite of `<symbol id="icon-<name>">`s that
+each admin page loads from `cmsadmin:sprite` (kept in the browser's local storage, its URL carrying a hash of it) and that
+`{% load wagtailadmin_tags %}{% icon name="lock" classname="..." title="..." %}` draws. The `register_icons` hook
+changes the set: `register_hook!(icons -> vcat(icons, ["myapp/toucan.svg"]), "register_icons")`, each a template of an
+`<svg id="icon-toucan" xmlns="http://www.w3.org/2000/svg" viewBox="...">` (removing one of `cms/admin/icons/*.svg`
+takes it away). A menu item's or button's `icon_name` is one of these names.
+
 The explorer searches below the page it shows (or the whole site), and filters, as Wagtail's PageFilterSet, by page type,
 date updated, owner, editor, site, locale and whether a page has children; `cmsadmin:search` is the admin's page search,
 with a count of the results by page type (`WAGTAILADMIN_PAGE_SEARCH_FILTER_BY_PERMISSIONS = false` shows every page
