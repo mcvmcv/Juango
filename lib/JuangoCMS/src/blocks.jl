@@ -457,7 +457,82 @@ struct StructBlock <: Block
     child_blocks::Vector{Pair{String,Block}}
     meta::BlockMeta
 end
-StructBlock(children = Pair[]; kw...) = StructBlock(child_pairs(children), BlockMeta(kw))
+"""
+    BlockGroup(children = []; settings = [], heading = "Group", classname = "", help_text = "", icon = "placeholder",
+               attrs = Dict(), label_format = nothing)
+
+How a StructBlock's form lays its children out (Wagtail's BlockGroup, the StructBlock's `form_layout`): `children` (block
+names, or BlockGroups nested, each a collapsible section with its `heading`, `icon`, `help_text`, `attrs` and
+`classname`, \"collapsed\" to start collapsed), then `settings`, behind a \"Settings\" toggle. `label_format` is a nested
+group's summary when it's collapsed (`"{surname}, {first_name}"`). The children are put in the layout's order.
+
+    StructBlock([:title => CharBlock(), :link => URLBlock(), :new_tab => BooleanBlock(required = false)];
+                form_layout = BlockGroup([:link, :title]; settings = [:new_tab]))
+"""
+struct BlockGroup
+    children::Vector{Any}
+    settings::Vector{Any}
+    heading::String
+    classname::String
+    help_text::String
+    icon::String
+    attrs::Dict{String,Any}
+    label_format::Union{Nothing,String}
+end
+block_group_item(x::BlockGroup) = x
+block_group_item(x) = string(x)
+function BlockGroup(ch = nothing; children = nothing, settings = nothing, heading = "", classname = "", help_text = "", icon = "placeholder",
+                    attrs = nothing, label_format = nothing)
+    BlockGroup(Any[block_group_item(x) for x in something(ch, children, Any[])], Any[block_group_item(x) for x in something(settings, Any[])],
+               isempty(something(heading, "")) ? gettext("Group") : string(heading), string(something(classname, "")),
+               string(something(help_text, "")), string(something(icon, "placeholder")),
+               attrs === nothing ? Dict{String,Any}() : Dict{String,Any}(string(k) => v for (k, v) in pairs(attrs)),
+               label_format === nothing ? nothing : string(label_format))
+end
+Base.:(==)(a::BlockGroup, b::BlockGroup) = all(getfield(a, f) == getfield(b, f) for f in fieldnames(BlockGroup))
+"A BlockGroup's name made from its heading (Wagtail's `clean_name`, `safe_snake_case`)."
+block_group_clean_name(g::BlockGroup) = (n = lowercase(replace(strip(replace(g.heading, r"[^\w\s]" => "")), r"\s+" => "_")); isempty(n) ? "group" : n)
+"Every block name in a BlockGroup and the groups in it, in its order (Wagtail's `get_sorted_block_names`)."
+block_group_names(g::BlockGroup) =
+    reduce(vcat, (x isa BlockGroup ? block_group_names(x) : String[x] for x in vcat(g.children, g.settings)); init = String[])
+"""
+A BlockGroup's children and settings, each with a name unique among them (Wagtail's `unique_children_and_settings`):
+a group's is its clean name, with a number after it when another has it.
+"""
+function block_group_unique(g::BlockGroup)
+    used = Set{String}()
+    function uniq(xs)
+        out = Tuple{Any,String}[]
+        for x in xs
+            base = x isa BlockGroup ? block_group_clean_name(x) : x
+            cand, n = base, 0
+            while cand in used
+                n += 1
+                cand = base * string(n)
+            end
+            push!(out, (x, cand)); push!(used, cand)
+        end
+        out
+    end
+    c = uniq(g.children)
+    c, uniq(g.settings)
+end
+function StructBlock(children = Pair[]; kw...)
+    kids = child_pairs(children)
+    m = BlockMeta(kw)
+    fl = get(m.opts, :form_layout, nothing)
+    if fl !== nothing
+        # (a list of names is a BlockGroup of them; the children go in the layout's order, the others after them)
+        layout = fl isa BlockGroup ? fl : BlockGroup(collect(Any, fl))
+        m.opts[:form_layout] = layout
+        order = block_group_names(layout)
+        kids = vcat(Pair{String,Block}[kids[i] for n in order for i in findall(p -> p.first == n, kids)],
+                    Pair{String,Block}[p for p in kids if !(p.first in order)])
+    end
+    StructBlock(kids, m)
+end
+"A StructBlock's form layout (Wagtail's `get_form_layout`): its `form_layout`, else a BlockGroup of its children."
+get_form_layout(b::StructBlock) = something(block_option(b, :form_layout), BlockGroup(child_names(b)))
 "A child block of a StructBlock or StreamBlock by name, or nothing."
 function child_block(b::Union{StructBlock,Block}, name)
     n = string(name)
@@ -970,5 +1045,10 @@ function block_check_errors(b::Block, path = "")
         append!(out, block_check_errors(c))
     end
     b isa ListBlock && append!(out, block_check_errors(b.child_block))
+    # (wagtailcore.E007: a custom form_template can't show nested BlockGroups)
+    if b isa StructBlock && block_option(b, :form_template) !== nothing &&
+       any(x -> x isa BlockGroup, (l = get_form_layout(b); vcat(l.children, l.settings)))
+        push!(out, "StructBlock.Meta.form_layout cannot have nested BlockGroups when using a custom form_template.")
+    end
     out
 end

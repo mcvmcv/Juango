@@ -75,6 +75,8 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     block_option, block_type, child_block, to_python, bulk_to_python, get_prep_value, normalize, get_default,
     get_searchable_content, get_api_representation, render_basic, block_template, render_as_block, bound_blocks,
     blocks_by_name, first_block_by_name, raw_data, error_json, block_check_errors, StreamField, stream_block, clean,
+    BlockGroup, get_form_layout, block_preview_value, block_preview_context, block_preview_template, block_is_previewable,
+    block_description, block_definition_id, grouped_child_blocks, block_summary,
     # the image library (images/*.jl) and its imaging (imaging/*.jl)
     Imaging, Collection, get_root_collection_id, AbstractImage, AbstractRendition, Image, Rendition, get_image_model,
     get_image_model_string, rendition_model, SourceImageIOError, InvalidFilterSpecError, UnknownOutputImageFormatError,
@@ -222,6 +224,7 @@ include("admin/menu.jl")
 include("admin/panels.jl")
 include("admin/comments.jl")
 include("admin/views.jl")
+include("admin/block_previews.jl")                     # (the block picker's previews: Wagtail's StreamFieldBlockPreview)
 include("admin/icons.jl")                            # (the admin's icon sprite, {% icon %} and register_icons)
 include("admin/explorer.jl")
 include("admin/choose_parent.jl")                     # (the parent page chooser of a page type: Wagtail's ChooseParentView)

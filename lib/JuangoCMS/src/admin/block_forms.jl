@@ -93,6 +93,175 @@ function value_from_datadict(b::StreamBlock, data, files, prefix)
 end
 value_omitted_from_data(b::StreamBlock, data, files, prefix) = !data_has(data, "$prefix-count")
 
+# --- previews and descriptions in the block picker (Wagtail's Block.get_preview_value and the others) ----------------
+
+const BLOCK_DEFINITIONS = Dict{String,Block}()                # (a definition's id => the block: the preview view's lookup)
+const BLOCK_DEFINITION_IDS = IdDict{Any,String}()
+const BLOCK_DEFINITIONS_LOCK = ReentrantLock()
+"""
+    block_definition_id(block) -> String
+
+A block definition's id in this process (Wagtail's `definition_prefix`), for its preview (`cmsadmin:block_preview`,
+`?id=`): the same block keeps its id.
+"""
+function block_definition_id(b::Block)
+    lock(BLOCK_DEFINITIONS_LOCK) do
+        get!(BLOCK_DEFINITION_IDS, b) do
+            id = "blockdef-" * string(length(BLOCK_DEFINITION_IDS) + 1)
+            BLOCK_DEFINITIONS[id] = b
+            id
+        end
+    end
+end
+"The block a definition id names, or nothing."
+block_definition(id) = lock(() -> get(BLOCK_DEFINITIONS, string(id), nothing), BLOCK_DEFINITIONS_LOCK)
+
+"""
+    block_preview_value(block)
+
+The value a block's preview shows (Wagtail's `get_preview_value`): its `preview_value` option (a function is called),
+else its default. A method for a block type of your own gives it another.
+"""
+function block_preview_value(b::Block)
+    haskey(block_meta(b).opts, :preview_value) || return get_default(b)
+    v = block_meta(b).opts[:preview_value]
+    normalize(b, v isa Function ? v() : v)
+end
+"""
+    block_preview_context(block, value, parent_context) -> Dict
+
+The preview template's variables (Wagtail's `get_preview_context`): `parent_context` has `request`, `block_def`,
+`block_class`, `bound_block` and `page_title`; a `get_preview_context` option (`(block, value, ctx) -> Dict`) or a method
+changes them.
+"""
+function block_preview_context(b::Block, value, parent_context)
+    h = block_option(b, :get_preview_context)
+    h === nothing ? parent_context : h(b, value, parent_context)
+end
+"The project's own template for every block's preview (Wagtail's global preview template), when it has one."
+const GLOBAL_BLOCK_PREVIEW_TEMPLATE = "wagtailcore/shared/block_preview.html"
+const DEFAULT_BLOCK_PREVIEW_TEMPLATE = "cms/shared/block_preview.html"
+has_global_block_preview_template() =
+    try
+        Juango.get_template(GLOBAL_BLOCK_PREVIEW_TEMPLATE); true
+    catch e
+        e isa Juango.TemplateDoesNotExist || rethrow()
+        false
+    end
+"""
+    block_preview_template(block, value, context) -> template name
+
+The template a block's preview page is rendered with (Wagtail's `get_preview_template`): its `preview_template` option,
+else the project's `wagtailcore/shared/block_preview.html`, else JuangoCMS's (the block, in a `div.block-<name>`).
+"""
+block_preview_template(b::Block, value, context) =
+    something(block_option(b, :preview_template), has_global_block_preview_template() ? GLOBAL_BLOCK_PREVIEW_TEMPLATE : DEFAULT_BLOCK_PREVIEW_TEMPLATE)
+"""
+    block_is_previewable(block) -> Bool
+
+Whether the block picker shows a preview of the block (Wagtail's `is_previewable`): it has a `preview_template`, or a
+`preview_value` (or a default) and the project has a global preview template. `is_previewable = true/false` decides.
+"""
+function block_is_previewable(b::Block)
+    o = block_meta(b).opts
+    haskey(o, :is_previewable) && return o[:is_previewable] === true
+    haskey(o, :preview_template) && return true
+    (haskey(o, :preview_value) || get(o, :default, nothing) !== nothing || haskey(o, :get_preview_context)) && has_global_block_preview_template()
+end
+"""
+    block_description(block) -> String
+
+A block's description in the block picker (Wagtail's `get_description`): its `description`, else a field block's
+`help_text`.
+"""
+block_description(b::Block) = string(something(block_option(b, :description), ""))
+block_description(b::FieldBlock) = string(something(block_option(b, :description), block_option(b, :help_text), ""))
+
+"""
+    block_summary(block, value) -> String
+
+A block's value in a word or two, shown by its label when it's collapsed in the editor (Wagtail's summary label): a
+field's text (rich text without its tags), a chosen object's title; a StructBlock's `label_format` (`"{surname},
+{first_name}"`, its children's summaries; "" for none), else its first child's; a list's or stream's first child's.
+"""
+function block_summary(b::Block, value)
+    value === nothing && return ""
+    t = value isa RichText ? value.source : value isa SafeString ? value.s : string(value)
+    t = strip(replace(replace(t, r"<[^>]*>" => " "), r"\s+" => " "))
+    length(t) > 80 ? first(t, 79) * "…" : t
+end
+block_summary(b::StaticBlock, value) = ""
+function block_summary(b::StructBlock, value)
+    value === nothing && return ""
+    lf = block_option(b, :label_format)
+    if lf !== nothing
+        return replace(string(lf), r"\{(\w+)\}" => m -> (k = m[2:end-1]; c = child_block(b, k);
+                                                     c === nothing ? m : block_summary(c, get(value, k, nothing))))
+    end
+    for (k, c) in b.child_blocks
+        s = block_summary(c, get(value, k, nothing))
+        isempty(s) || return s
+    end
+    ""
+end
+function block_summary(b::ListBlock, value)
+    l = value isa ListValue ? value : value === nothing ? nothing : normalize(b, value)
+    l === nothing || isempty(l.children) ? "" : block_summary(b.child_block, l.children[1].value)
+end
+function block_summary(b::StreamBlock, value)
+    s = value isa StreamValue ? value : value === nothing ? nothing : normalize(b, value)
+    (s === nothing || isempty(s)) ? "" : block_summary(s[1].block, s[1].value)
+end
+
+"""
+    grouped_child_blocks(stream_block) -> [group => [name => block, ...], ...]
+
+A stream's block types in the block picker's groups (Wagtail's `grouped_child_blocks`): by their `group` option (\"\"
+for none), the groups in the order their first block comes.
+"""
+function grouped_child_blocks(b::StreamBlock)
+    groups = Pair{String,Vector{Pair{String,Block}}}[]
+    for (k, c) in b.child_blocks
+        g = string(something(block_option(c, :group), ""))
+        i = findfirst(p -> p.first == g, groups)
+        i === nothing ? push!(groups, g => Pair{String,Block}[k => c]) : push!(groups[i].second, k => c)
+    end
+    groups
+end
+"A block's preview page's URL, or nothing where the editor's URLs aren't installed."
+function block_preview_url(b::Block)
+    try
+        admin_url("block_preview") * "?id=" * block_definition_id(b)
+    catch e
+        e isa Juango.NoReverseMatch || rethrow()
+        nothing
+    end
+end
+"""
+The block picker of a stream (Wagtail's BlockChooser): its block types in their groups, each with its icon
+(\"placeholder\" by default), label and description, and a preview (`cmsadmin:block_preview`) of those that have one.
+"""
+function block_picker_html(b::StreamBlock)
+    io = IOBuffer()
+    print(io, "<div class=\"block-picker\" data-block-picker hidden role=\"menu\"><div class=\"block-picker-groups\">")
+    for (g, kids) in grouped_child_blocks(b)
+        print(io, "<div class=\"block-picker-group\" data-block-picker-group=\"", hesc(g), "\">")
+        isempty(g) || print(io, "<h4 class=\"block-picker-group-heading\">", hesc(g), "</h4>")
+        for (k, c) in kids
+            desc = block_description(c)
+            print(io, "<button type=\"button\" class=\"block-picker-item sequence-add-button\" role=\"menuitem\" data-type=\"", hesc(k), "\"")
+            isempty(desc) || print(io, " data-description=\"", hesc(desc), "\"")
+            url = block_is_previewable(c) ? block_preview_url(c) : nothing
+            url === nothing || print(io, " data-preview-url=\"", hesc(url), "\"")
+            print(io, ">", icon_html(string(something(block_option(c, :icon), "placeholder"))).s, "<span class=\"block-picker-label\">",
+                  hesc(block_label(c)), "</span>", isempty(desc) ? "" : "<span class=\"block-picker-description\">" * hesc(desc) * "</span>", "</button>")
+        end
+        print(io, "</div>")
+    end
+    print(io, "</div><div class=\"block-picker-preview\" data-block-picker-preview hidden></div></div>")
+    String(take!(io))
+end
+
 # --- rendering a block's form -------------------------------------------------------------------------------------
 
 "An error's messages for the form (a block error's own ones)."
@@ -107,6 +276,8 @@ child_error(e, k) = nothing
 
 errors_html(e) = (ms = messages_of(e); isempty(ms) ? "" :
     "<ul class=\"error-message\">" * join("<li>" * hesc(m) * "</li>" for m in ms) * "</ul>")
+"A block's `form_attrs` (Wagtail's: HTML attributes of its form), as attributes."
+form_attrs_html(b::Block) = (a = block_option(b, :form_attrs); a === nothing ? "" : Juango.flatatt(a))
 help_html(b::Block) = (h = block_option(b, :help_text); h === nothing || h == "" ? "" : "<p class=\"help\">" * hesc(h) * "</p>")
 
 # render_form(block, value, prefix; errors = nothing) -> String: the block's form (Wagtail's block widget), its inputs
@@ -118,7 +289,7 @@ function Juango.render_form(b::FieldBlock, value, prefix; errors = nothing)
     cls = "block-field block-" * string(b.kind) * (errors === nothing ? "" : " error")
     fc = block_option(b, :form_classname)
     fc === nothing || (cls *= " " * string(fc))
-    print(io, "<div class=\"", hesc(cls), "\">")
+    print(io, "<div class=\"", hesc(cls), "\"", form_attrs_html(b), ">")
     if b.kind === :richtext
         print(io, richtext_editor_html(prefix, value isa RichText ? value.source : something(value, ""), block_option(b, :features)))
     else
@@ -190,16 +361,73 @@ block_form_html(b::Block, value, prefix, cp; errors = nothing) = Juango.render_f
 child_path(cp, k) = cp === nothing || k === nothing ? nothing : cp * "." * string(k)
 
 Juango.render_form(b::StructBlock, value, prefix; errors = nothing) = block_form_html(b, value, prefix, nothing; errors = errors)
+# One child of a StructBlock's form: its label, comment button and form.
+function struct_child_html(b::StructBlock, k, value, prefix, cp, errors)
+    c = child_block(b, k)
+    c === nothing && return ""
+    v = value === nothing ? get_default(c) : get(value, k, get_default(c))
+    ccp = child_path(cp, k)
+    button = ccp === nothing || c isa Union{StructBlock,ListBlock,StreamBlock} ? "" : block_comment_button(ccp, is_richtext_block(c))
+    "<div class=\"block-struct-field\" data-struct-child=\"" * hesc(k) * "\"><label for=\"" * hesc("$prefix-$k") * "\">" * hesc(block_label(c)) *
+        (block_required(c) ? " <span class=\"required\">*</span>" : "") * "</label>" * button *
+        block_form_html(c, v, "$prefix-$k", ccp; errors = child_error(errors, k)) * "</div>"
+end
+"Whether an error is in one of a BlockGroup's blocks (a collapsed group with one opens)."
+group_has_errors(g::BlockGroup, errors) =
+    errors isa BlockValidationError && any(n -> child_error(errors, n) !== nothing, block_group_names(g))
+# A BlockGroup's items (block names or nested groups) in a StructBlock's form (Wagtail's BlockGroup in its StructBlock form).
+function layout_items_html(io::IO, b::StructBlock, items, value, prefix, cp, errors)
+    for x in items
+        if x isa BlockGroup
+            collapsed = starts_collapsed(x.classname) && !group_has_errors(x, errors)
+            cls = join(filter(!=("collapsed"), split(x.classname)), " ")
+            print(io, "<section class=\"block-group", isempty(cls) ? "" : " " * hesc(cls), collapsed ? " collapsed" : "", "\" data-block-group=\"",
+                  hesc(block_group_clean_name(x)), "\"", x.label_format === nothing ? "" : " data-label-format=\"" * hesc(x.label_format) * "\"",
+                  Juango.flatatt(x.attrs), "><div class=\"block-group-header\">", icon_html(x.icon; classname = "icon block-group-icon").s,
+                  "<span class=\"block-group-heading\">", hesc(x.heading), "</span><span class=\"block-group-summary\" data-block-summary></span>",
+                  "<button type=\"button\" class=\"block-group-toggle\" data-block-group-toggle aria-expanded=\"", collapsed ? "false" : "true",
+                  "\" title=\"", hesc(gettext("Toggle section")), "\">", icon_html("arrow-down"; classname = "icon").s, "</button></div>")
+            isempty(x.help_text) || print(io, "<p class=\"help\">", hesc(x.help_text), "</p>")
+            print(io, "<div class=\"block-group-content\">")
+            layout_items_html(io, b, x.children, value, prefix, cp, errors)
+            isempty(x.settings) || settings_html(io, b, x.settings, value, prefix, cp, errors)
+            print(io, "</div></section>")
+        else
+            print(io, struct_child_html(b, x, value, prefix, cp, errors))
+        end
+    end
+end
+# A BlockGroup's settings: behind a "Settings" toggle, shown when one has an error.
+function settings_html(io::IO, b::StructBlock, items, value, prefix, cp, errors)
+    open = errors isa BlockValidationError && any(n -> child_error(errors, n) !== nothing,
+                                                  reduce(vcat, (x isa BlockGroup ? block_group_names(x) : String[x] for x in items); init = String[]))
+    print(io, "<div class=\"block-settings\"><button type=\"button\" class=\"button button-small button-secondary block-settings-toggle\" data-block-settings-toggle aria-expanded=\"",
+          open ? "true" : "false", "\">", icon_html("cog"; classname = "icon").s, hesc(gettext("Settings")), "</button>",
+          "<div class=\"block-settings-content\" data-block-settings", open ? "" : " hidden", ">")
+    layout_items_html(io, b, items, value, prefix, cp, errors)
+    print(io, "</div></div>")
+end
 function block_form_html(b::StructBlock, value, prefix, cp; errors = nothing)
     io = IOBuffer()
-    print(io, "<div class=\"block-struct\">", errors_html(errors))
-    for (k, c) in b.child_blocks
-        v = value === nothing ? get_default(c) : get(value, k, get_default(c))
-        ccp = child_path(cp, k)
-        button = ccp === nothing || c isa Union{StructBlock,ListBlock,StreamBlock} ? "" : block_comment_button(ccp, is_richtext_block(c))
-        print(io, "<div class=\"block-struct-field\"><label for=\"", hesc("$prefix-$k"), "\">", hesc(block_label(c)),
-              block_required(c) ? " <span class=\"required\">*</span>" : "", "</label>", button,
-              block_form_html(c, v, "$prefix-$k", ccp; errors = child_error(errors, k)), "</div>")
+    lf = block_option(b, :label_format)
+    fc = block_option(b, :form_classname)
+    print(io, "<div class=\"block-struct", fc === nothing ? "" : " " * hesc(fc), "\"", lf === nothing ? "" : " data-label-format=\"" * hesc(lf) * "\"",
+          form_attrs_html(b), ">", errors_html(errors))
+    layout = get_form_layout(b)
+    ft = block_option(b, :form_template)
+    if ft !== nothing
+        # (Wagtail's form_template: the children's and settings' forms by name, `{{ children.title.render_form }}`)
+        bound(items) = Dict{String,Any}(string(k) => Dict{String,Any}("render_form" => SafeString(struct_child_html(b, k, value, prefix, cp, errors)),
+                                                                        "block" => child_block(b, k), "label" => block_label(child_block(b, k)),
+                                                                        "value" => value === nothing ? nothing : get(value, k, nothing))
+                                        for k in items if !(k isa BlockGroup) && child_block(b, k) !== nothing)
+        ctx = Dict{String,Any}("children" => bound(layout.children), "settings" => bound(layout.settings), "prefix" => prefix,
+                               "block_definition" => b, "help_text" => block_option(b, :help_text), "classname" => something(fc, "struct-block"),
+                               "value" => value)
+        print(io, string(render_to_string(string(ft), ctx)))
+    else
+        layout_items_html(io, b, layout.children, value, prefix, cp, errors)
+        isempty(layout.settings) || settings_html(io, b, layout.settings, value, prefix, cp, errors)
     end
     print(io, "</div>")
     String(take!(io))
@@ -210,39 +438,56 @@ end
 
 "The hidden inputs and controls of a list's or stream's child at position `i` (from 0)."
 # (`comment_path`: the child's content path, which takes comments: Wagtail's block comment button, shown by the editor's
-# script when the form has comments; `richtext`: a rich text block's, commenting on its selected passage)
-function sequence_child_html(prefix, i, label, type, id, inner; comment_path = nothing, richtext::Bool = false)
-    "<div class=\"sequence-child\" data-index=\"$i\">" *
+# script when the form has comments; `richtext`: a rich text block's, commenting on its selected passage. `collapsed`:
+# the child starts collapsed, its `summary` by its label; `icon`, its block's icon)
+function sequence_child_html(prefix, i, label, type, id, inner; comment_path = nothing, richtext::Bool = false, collapsed::Bool = false,
+                             summary = "", icon = nothing)
+    "<div class=\"sequence-child" * (collapsed ? " collapsed" : "") * "\" data-index=\"$i\">" *
         (type === nothing ? "" : "<input type=\"hidden\" name=\"$(hesc(prefix))-$i-type\" value=\"$(hesc(type))\">") *
         "<input type=\"hidden\" name=\"$(hesc(prefix))-$i-deleted\" value=\"\">" *
         "<input type=\"hidden\" name=\"$(hesc(prefix))-$i-order\" value=\"$i\">" *
         "<input type=\"hidden\" name=\"$(hesc(prefix))-$i-id\" value=\"$(hesc(something(id, "")))\">" *
-        "<div class=\"sequence-child-header\"><span class=\"sequence-child-label\">$(hesc(label))</span>" *
+        "<div class=\"sequence-child-header\">" *
+        "<button type=\"button\" class=\"sequence-toggle\" data-sequence-toggle aria-expanded=\"" * (collapsed ? "false" : "true") * "\" title=\"" *
+        hesc(gettext("Toggle section")) * "\">" * icon_html("arrow-down"; classname = "icon").s * "</button>" *
+        (icon === nothing ? "" : icon_html(string(icon); classname = "icon sequence-child-icon").s) *
+        "<span class=\"sequence-child-label\">$(hesc(label))</span>" *
+        "<span class=\"sequence-child-summary\" data-block-summary>" * hesc(summary) * "</span>" *
         "<span class=\"sequence-controls\"><button type=\"button\" class=\"button button-small sequence-up\" title=\"$(hesc(gettext("Move up")))\">↑</button>" *
         "<button type=\"button\" class=\"button button-small sequence-down\" title=\"$(hesc(gettext("Move down")))\">↓</button>" *
+        "<button type=\"button\" class=\"button button-small sequence-duplicate\" title=\"$(hesc(gettext("Duplicate")))\">" * icon_html("copy"; classname = "icon").s * "</button>" *
         "<button type=\"button\" class=\"button button-small button-secondary sequence-delete\" title=\"$(hesc(gettext("Delete")))\">✕</button>" *
         (comment_path === nothing ? "" : block_comment_button(comment_path, richtext)) *
         "</span></div>" *
-        "<div class=\"sequence-child-body\">" * inner * "</div></div>"
+        "<div class=\"sequence-child-body\">" * inner * "</div>" * sequence_insert_html() * "</div>"
 end
+"The button between a stream's or list's children that inserts one there (Wagtail's insert button, \"+\")."
+sequence_insert_html() = "<button type=\"button\" class=\"sequence-insert\" data-sequence-insert title=\"" * hesc(gettext("Insert a block")) * "\">" *
+                         icon_html("plus"; classname = "icon").s * "</button>"
+"Whether a stream's or list's children start collapsed (the block's `collapsed`, or the child block's own)."
+child_collapsed(parent::Block, child::Block, err) =
+    err === nothing && (block_option(parent, :collapsed, false) === true || block_option(child, :collapsed, false) === true)
 
 Juango.render_form(b::ListBlock, value, prefix; errors = nothing) = block_form_html(b, value, prefix, nothing; errors = errors)
 function block_form_html(b::ListBlock, value, prefix, cp; errors = nothing)
     l = value === nothing ? ListValue(b) : value isa ListValue ? value : normalize(b, value)
     io = IOBuffer()
-    print(io, "<div class=\"block-list sequence\" data-prefix=\"", hesc(prefix), "\">")
+    print(io, "<div class=\"block-list sequence\" data-prefix=\"", hesc(prefix), "\"", form_attrs_html(b), ">")
     print(io, "<input type=\"hidden\" name=\"", hesc(prefix), "-count\" value=\"", length(l.children), "\" data-count>", errors_html(errors))
-    print(io, "<div class=\"sequence-children\">")
+    print(io, sequence_insert_html(), "<div class=\"sequence-children\">")
+    cb = b.child_block
     for (i, c) in enumerate(l.children)
         ccp = child_path(cp, c.id)
-        print(io, sequence_child_html(prefix, i - 1, block_label(b.child_block), nothing, c.id,
-                                      block_form_html(b.child_block, c.value, "$prefix-$(i - 1)-value", ccp; errors = child_error(errors, i));
-                                      comment_path = ccp, richtext = is_richtext_block(b.child_block)))
+        err = child_error(errors, i)
+        print(io, sequence_child_html(prefix, i - 1, block_label(cb), nothing, c.id,
+                                      block_form_html(cb, c.value, "$prefix-$(i - 1)-value", ccp; errors = err);
+                                      comment_path = ccp, richtext = is_richtext_block(cb), collapsed = child_collapsed(b, cb, err),
+                                      summary = block_summary(cb, c.value), icon = block_option(cb, :icon)))
     end
     print(io, "</div>")
     print(io, "<template data-child-template=\"item\">",
-          sequence_child_html("__PREFIX__", "__INDEX__", block_label(b.child_block), nothing, nothing,
-                              Juango.render_form(b.child_block, get_default(b.child_block), "__PREFIX__-__INDEX__-value")), "</template>")
+          sequence_child_html("__PREFIX__", "__INDEX__", block_label(cb), nothing, nothing,
+                              Juango.render_form(cb, get_default(cb), "__PREFIX__-__INDEX__-value"); icon = block_option(cb, :icon)), "</template>")
     print(io, "<div class=\"sequence-add\"><button type=\"button\" class=\"button button-small sequence-add-button\" data-type=\"item\">+ ",
           hesc(gettext("Add")), "</button></div></div>")
     String(take!(io))
@@ -254,26 +499,27 @@ Juango.render_form(b::StreamBlock, value, prefix; errors = nothing) =
 function block_form_html(b::StreamBlock, value, prefix, cp; errors = nothing)
     s = value === nothing ? StreamValue(b) : value isa StreamValue ? value : normalize(b, value)
     io = IOBuffer()
-    print(io, "<div class=\"block-stream sequence\" data-prefix=\"", hesc(prefix), "\">")
+    print(io, "<div class=\"block-stream sequence\" data-prefix=\"", hesc(prefix), "\"", form_attrs_html(b), ">")
     print(io, "<input type=\"hidden\" name=\"", hesc(prefix), "-count\" value=\"", length(s), "\" data-count>", errors_html(errors))
-    print(io, "<div class=\"sequence-children\">")
+    print(io, sequence_insert_html(), "<div class=\"sequence-children\">")
     for (i, c) in enumerate(s)
         ccp = child_path(cp, c.id)
+        err = child_error(errors, i)
         print(io, sequence_child_html(prefix, i - 1, block_label(c.block), block_type(c), c.id,
-                                      block_form_html(c.block, c.value, "$prefix-$(i - 1)-value", ccp; errors = child_error(errors, i));
-                                      comment_path = ccp, richtext = is_richtext_block(c.block)))
+                                      block_form_html(c.block, c.value, "$prefix-$(i - 1)-value", ccp; errors = err);
+                                      comment_path = ccp, richtext = is_richtext_block(c.block), collapsed = child_collapsed(b, c.block, err),
+                                      summary = block_summary(c.block, c.value), icon = something(block_option(c.block, :icon), "placeholder")))
     end
     print(io, "</div>")
     for (k, c) in b.child_blocks
         print(io, "<template data-child-template=\"", hesc(k), "\">",
-              sequence_child_html("__PREFIX__", "__INDEX__", block_label(c), k, nothing, Juango.render_form(c, get_default(c), "__PREFIX__-__INDEX__-value")),
+              sequence_child_html("__PREFIX__", "__INDEX__", block_label(c), k, nothing, Juango.render_form(c, get_default(c), "__PREFIX__-__INDEX__-value");
+                                  icon = something(block_option(c, :icon), "placeholder")),
               "</template>")
     end
-    print(io, "<div class=\"sequence-add\">")
-    for (k, c) in b.child_blocks
-        print(io, "<button type=\"button\" class=\"button button-small sequence-add-button\" data-type=\"", hesc(k), "\">+ ", hesc(block_label(c)), "</button> ")
-    end
-    print(io, "</div></div>")
+    # (the block picker: the "+ Add" button opens it, as each insert button does at its place)
+    print(io, "<div class=\"sequence-add\"><button type=\"button\" class=\"button button-small sequence-picker-toggle\" data-block-picker-toggle aria-expanded=\"false\">+ ",
+          hesc(gettext("Add")), "</button>", block_picker_html(b), "</div></div>")
     String(take!(io))
 end
 

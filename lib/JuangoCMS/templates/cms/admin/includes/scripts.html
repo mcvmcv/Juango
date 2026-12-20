@@ -28,22 +28,176 @@
       if (order) order.value = i;
     });
   }
+  /* A new child of a stream or list (its type's template), after `after` (a child; null: first; undefined: last). */
+  function sequenceAdd(seq, type, after) {
+    var tpl = seq.querySelector(":scope > template[data-child-template='" + type + "']");
+    var count = seq.querySelector(":scope > input[data-count]");
+    var n = parseInt(count.value, 10) || 0;
+    /* placeholders: "__PREFIX__" is this sequence's prefix, "__INDEX__" the new child's position */
+    var child = tpl.content.cloneNode(true).firstElementChild;
+    fix(child, seq.dataset.prefix, n);
+    var box = seq.querySelector(":scope > .sequence-children");
+    if (after === undefined) box.appendChild(child);
+    else box.insertBefore(child, after ? after.nextSibling : box.firstChild);
+    count.value = n + 1;
+    renumber(seq);
+    initRichText(child);
+    return child;
+  }
+  /* A copy of a child after it (Wagtail's duplicate): its inputs renamed to a new position, its ids (and its blocks') left
+     empty for new ones. */
+  function sequenceDuplicate(seq, c) {
+    var count = seq.querySelector(":scope > input[data-count]");
+    var n = parseInt(count.value, 10) || 0, prefix = seq.dataset.prefix;
+    var from = prefix + "-" + c.dataset.index, to = prefix + "-" + n;
+    var copy = c.cloneNode(true);
+    (function rename(el) {
+      ["name", "id", "for", "data-prefix", "aria-controls", "aria-describedby"].forEach(function (at) {
+        var v = el.getAttribute(at);
+        if (v != null && (v === from || v.indexOf(from + "-") === 0)) el.setAttribute(at, to + v.slice(from.length));
+      });
+      Array.prototype.forEach.call(el.children, rename);
+    })(copy);
+    copy.setAttribute("data-index", n);
+    copy.querySelector(":scope > input[name$='-order']").value = n;
+    copy.querySelectorAll(".sequence-child > input[name$='-id']").forEach(function (i) { i.value = ""; });
+    copy.querySelector(":scope > input[name$='-id']").value = "";
+    copy.querySelectorAll(".richtext-editor").forEach(function (ed) { delete ed.dataset.ready; });
+    /* (a select's choice isn't copied with it) */
+    var src = c.querySelectorAll("select"), dst = copy.querySelectorAll("select");
+    for (var i = 0; i < src.length; i++) dst[i].value = src[i].value;
+    c.parentNode.insertBefore(copy, c.nextSibling);
+    count.value = n + 1;
+    renumber(seq);
+    initRichText(copy);
+    return copy;
+  }
+  /* The block picker: "+ Add" opens it at the end, an insert button where it is; choosing a type adds a block there */
+  function closePicker(picker) {
+    picker.hidden = true;
+    var seq = picker.closest(".sequence"), home = seq.querySelector(":scope > .sequence-add");
+    if (picker.parentNode !== home) home.appendChild(picker);
+    home.querySelector(":scope > [data-block-picker-toggle]").setAttribute("aria-expanded", "false");
+    picker._at = undefined;
+    var pv = picker.querySelector("[data-block-picker-preview]");
+    if (pv) { pv.hidden = true; pv.innerHTML = ""; }
+  }
+  function openPicker(seq, at) {
+    var picker = seq.querySelector(":scope > .sequence-add > [data-block-picker]") || pickerOf(seq);
+    if (!picker) return;
+    if (!picker.hidden && (picker._at === at)) { closePicker(picker); return; }
+    document.querySelectorAll("[data-block-picker]").forEach(function (p) { if (!p.hidden && p !== picker) closePicker(p); });
+    picker._at = at;
+    if (at === undefined) {
+      seq.querySelector(":scope > .sequence-add").appendChild(picker);
+      seq.querySelector(":scope > .sequence-add > [data-block-picker-toggle]").setAttribute("aria-expanded", "true");
+    } else at.button.parentNode.insertBefore(picker, at.button.nextSibling);
+    picker.hidden = false;
+    var first = picker.querySelector(".block-picker-item");
+    if (first) first.focus();
+  }
+  function pickerOf(seq) {
+    return Array.prototype.find.call(seq.querySelectorAll("[data-block-picker]"), function (p) { return p.closest(".sequence") === seq; });
+  }
   document.addEventListener("click", function (e) {
-    var b = e.target.closest && e.target.closest(".sequence-add-button, .sequence-up, .sequence-down, .sequence-delete");
+    var t = e.target.closest && e.target.closest("[data-block-picker-toggle], [data-sequence-insert]");
+    if (!t) return;
+    e.preventDefault();
+    var seq = sequenceOf(t);
+    var child = t.parentNode.classList.contains("sequence-child") ? t.parentNode : null;
+    var picker = pickerOf(seq);
+    if (!picker) {
+      /* a list: one type, added at once */
+      sequenceAdd(seq, "item", t.hasAttribute("data-sequence-insert") ? child : undefined);
+      return;
+    }
+    openPicker(seq, t.hasAttribute("data-sequence-insert") ? { button: t, after: child } : undefined);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    document.querySelectorAll("[data-block-picker]").forEach(function (p) { if (!p.hidden) closePicker(p); });
+  });
+  /* the picker's preview: the block's preview page in an iframe, and its description, as an item is hovered or focused */
+  function showPreview(item) {
+    var picker = item.closest("[data-block-picker]"), pv = picker && picker.querySelector("[data-block-picker-preview]");
+    if (!pv) return;
+    var url = item.dataset.previewUrl, desc = item.dataset.description;
+    if (!url && !desc) { pv.hidden = true; pv.innerHTML = ""; return; }
+    if (pv.dataset.for === item.dataset.type && !pv.hidden) return;
+    pv.dataset.for = item.dataset.type;
+    pv.innerHTML = "";
+    if (url) { var f = document.createElement("iframe"); f.src = url; f.title = item.textContent; f.className = "block-picker-preview-frame"; pv.appendChild(f); }
+    if (desc) { var d = document.createElement("p"); d.className = "block-picker-preview-description"; d.textContent = desc; pv.appendChild(d); }
+    pv.hidden = false;
+  }
+  document.addEventListener("mouseover", function (e) { var i = e.target.closest && e.target.closest(".block-picker-item"); if (i) showPreview(i); });
+  document.addEventListener("focusin", function (e) { var i = e.target.closest && e.target.closest(".block-picker-item"); if (i) showPreview(i); });
+  /* collapsing a block (its toggle), a BlockGroup and a StructBlock's settings */
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("[data-sequence-toggle], [data-block-group-toggle], [data-block-settings-toggle]");
+    if (!t) return;
+    e.preventDefault();
+    if (t.hasAttribute("data-block-settings-toggle")) {
+      var box = t.parentNode.querySelector(":scope > [data-block-settings]");
+      box.hidden = !box.hidden;
+      t.setAttribute("aria-expanded", box.hidden ? "false" : "true");
+      return;
+    }
+    var el = t.hasAttribute("data-sequence-toggle") ? t.closest(".sequence-child") : t.closest("[data-block-group]");
+    var collapsed = el.classList.toggle("collapsed");
+    t.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    if (collapsed) updateSummary(el);
+  });
+  /* A block's summary by its label when collapsed (Wagtail's): its StructBlock's label_format with the children's
+     values ("{name}"), else the first value it has. */
+  function inputText(inp) {
+    if (!inp) return "";
+    var ch = inp.closest(".chooser");
+    if (ch && inp.type === "hidden") { var t = ch.querySelector(".chooser-title"); return t ? t.textContent : ""; }
+    var ed = inp.closest(".richtext-editor");
+    if (ed) return ed.querySelector(".rt-content").textContent;
+    if (inp.tagName === "SELECT") { var o = inp.options[inp.selectedIndex]; return o && o.value !== "" ? o.textContent : ""; }
+    if (inp.type === "checkbox") return "";
+    return inp.value || "";
+  }
+  function summaryOf(el, body) {
+    var fmt = el.hasAttribute("data-label-format") ? el : body.querySelector(":scope > .block-struct[data-label-format]");
+    if (fmt) {
+      var first = fmt.querySelector("[data-struct-child]");
+      var prefix = first ? first.querySelector(":scope > label").htmlFor.slice(0, -(first.dataset.structChild.length + 1)) : "";
+      return fmt.getAttribute("data-label-format").replace(/\{(\w+)\}/g, function (m, k) {
+        return inputText(fmt.querySelector("[name='" + prefix + "-" + k + "']"));
+      });
+    }
+    var inputs = body.querySelectorAll("input:not([type=hidden]):not([type=checkbox]), textarea, select, .chooser > input[type=hidden]");
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].closest("template")) continue;
+      var t = inputText(inputs[i]).replace(/\s+/g, " ").trim();
+      if (t) return t.length > 80 ? t.slice(0, 79) + "\u2026" : t;
+    }
+    return "";
+  }
+  function updateSummary(el) {
+    var target = el.querySelector(":scope > .sequence-child-header > [data-block-summary], :scope > .block-group-header > [data-block-summary]");
+    var body = el.querySelector(":scope > .sequence-child-body, :scope > .block-group-content");
+    if (target && body) target.textContent = summaryOf(el, body);
+  }
+  document.addEventListener("input", function (e) {
+    var c = e.target.closest && e.target.closest(".sequence-child, [data-block-group]");
+    if (c) updateSummary(c);
+  });
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest(".sequence-add-button, .sequence-up, .sequence-down, .sequence-delete, .sequence-duplicate");
     if (!b) return;
     e.preventDefault();
     var seq = sequenceOf(b);
     if (b.classList.contains("sequence-add-button")) {
-      var tpl = seq.querySelector(":scope > template[data-child-template='" + b.dataset.type + "']");
-      var count = seq.querySelector(":scope > input[data-count]");
-      var n = parseInt(count.value, 10) || 0;
-      /* placeholders: "__PREFIX__" is this sequence's prefix, "__INDEX__" the new child's position */
-      var child = tpl.content.cloneNode(true).firstElementChild;
-      fix(child, seq.dataset.prefix, n);
-      seq.querySelector(":scope > .sequence-children").appendChild(child);
-      count.value = n + 1;
-      renumber(seq);
-      initRichText(child);
+      var picker = b.closest("[data-block-picker]");
+      var at = picker && picker._at;
+      sequenceAdd(seq, b.dataset.type, at ? at.after : undefined);
+      if (picker) closePicker(picker);
+    } else if (b.classList.contains("sequence-duplicate")) {
+      sequenceDuplicate(seq, b.closest(".sequence-child"));
     } else {
       var c = b.closest(".sequence-child");
       if (b.classList.contains("sequence-delete")) {

@@ -1,4 +1,5 @@
-# The CMS editor's script in a browser (blocks added, moved and deleted, rich text, nested streams, tabs, the image
+# The CMS editor's script in a browser (blocks added, moved, deleted, inserted, duplicated and collapsed with the block
+# picker and its previews (#552), panels' client-side API, collapsing and MultipleChooserPanel (#559), rich text, nested streams, tabs, the image
 # and document choosers, a snippet chooser, an InlinePanel's children added, moved, dragged and deleted) and the editing
 # sessions' script (browser/sessions.mjs): headless
 # Chromium driven over the DevTools protocol by browser/editor.mjs. Opt-in (it needs chromium and node): JUANGO_BROWSER_TESTS=1.
@@ -40,10 +41,18 @@ end
 end
 JuangoCMS.content_panels(::Type{BrowserPanelsPage}) = Panel[TitleFieldPanel(:title), MultiFieldPanel([FieldPanel(:intro)]; heading = "More", classname = "collapsed"),
                                                            FieldPanel(:cost), MultipleChooserPanel(:gallery; chooser_field_name = :image, label = "image")]
+# (#552: the stream editor)
+@model struct BrowserBlocksPage <: Page
+    body = StreamField([:heading => CharBlock(group = "Text", icon = "title"), :para => CharBlock(group = "Text"),
+                        :person => StructBlock([:first_name => CharBlock(), :surname => CharBlock(), :email => EmailBlock(required = false)];
+                                               label_format = "{surname}, {first_name}", form_layout = BlockGroup([:first_name, :surname]; settings = [:email])),
+                        :quote => CharBlock(preview_template = "tests/custom_block_preview.html", preview_value = "Hmm", description = "A quote")]; blank = true)
+    Meta(app_label = "cmstests", table = "cmstests_browserblockspage")
+end
 end # module CmsBrowserTests
 
 redirect_stdout(devnull) do
-    ms = Any[CmsBrowserTests.BrowserStreamPage, CmsBrowserTests.BrowserInlinePage, CmsBrowserTests.BrowserPanelsPage]
+    ms = Any[CmsBrowserTests.BrowserStreamPage, CmsBrowserTests.BrowserInlinePage, CmsBrowserTests.BrowserPanelsPage, CmsBrowserTests.BrowserBlocksPage]
     kids = Any[CmsBrowserTests.BrowserInlineItem, CmsBrowserTests.BrowserGalleryImage]
     Juango.sync_models!(Any[ms..., kids...]); append!(PORT_MODELS, Any[ms..., kids...])
     append!(CMS_EXTRA_TYPES, ms)
@@ -68,9 +77,10 @@ end
             add = reverse_url("cmsadmin:add"; app = "cmstests", model = "browserstreampage", parent_page_id = home.id)
             add_inline = reverse_url("cmsadmin:add"; app = "cmstests", model = "browserinlinepage", parent_page_id = home.id)
             add_panels = reverse_url("cmsadmin:add"; app = "cmstests", model = "browserpanelspage", parent_page_id = home.id)
+            add_blocks = reverse_url("cmsadmin:add"; app = "cmstests", model = "browserblockspage", parent_page_id = home.id)
             img2 = create(Image; title = "Browser puppy",
                           file = UploadedFile("puppy.png", JuangoCMS.Imaging.save_as_png(JuangoCMS.Imaging.Raster(4, 3, (20, 100, 50, 255))); content_type = "image/png"))
-            out = read(`node --experimental-websocket $(joinpath(@__DIR__, "browser", "editor.mjs")) http://127.0.0.1:$port $(settings.SESSION_COOKIE_NAME) $key $add $add_inline $add_panels`, String)
+            out = read(`node --experimental-websocket $(joinpath(@__DIR__, "browser", "editor.mjs")) http://127.0.0.1:$port $(settings.SESSION_COOKIE_NAME) $key $add $add_inline $add_panels $add_blocks`, String)
             r = Juango.JSON.parse(strip(split(strip(out), '\n')[end]))
             (haskey(r, "error") || get(ENV, "SHOWBROWSER", "") != "") && @info "browser test" r
             @test get(r, "loaded", false) === true && get(r, "tabs", false) === true
@@ -114,6 +124,16 @@ end
             ppage = get(objects(CmsBrowserTests.BrowserPanelsPage); title = "Panels page")
             prev = latest_revision_as_object(ppage)
             @test prev.intro == "Intro" && sort([g.image_id for g in prev.gallery]) == sort([img.id, img2.id])
+            # the stream editor (#552): the picker, inserting, duplicating, collapsing, a struct's settings, a preview
+            @test get(r, "picker_open", false) === true && get(r, "picker_closed", false) === true && get(r, "picker_at_insert", false) === true
+            @test get(r, "inserted", false) === true && get(r, "duplicated", false) === true && get(r, "inserted_top", false) === true
+            @test get(r, "settings_hidden", false) === true && get(r, "settings_shown", false) === true && get(r, "collapsed", false) === true
+            haskey(r, "preview_debug") && @info "block preview in the browser" r["preview_debug"]
+            @test get(r, "previewed", false) === true && get(r, "blocks_saved", false) === true
+            bbody = latest_revision_as_object(get(objects(CmsBrowserTests.BrowserBlocksPage); title = "Blocks page")).body
+            @test [(block_type(ch), ch.value isa AbstractDict ? ch.value["surname"] : ch.value) for ch in bbody] ==
+                  [("heading", "Top"), ("heading", "A"), ("para", "B"), ("para", "B"), ("para", "C"), ("person", "Lovelace")]
+            @test bbody[6].value["email"] == "ada@example.com" && length(unique([ch.id for ch in bbody])) == 6
         finally
             close(server)
         end

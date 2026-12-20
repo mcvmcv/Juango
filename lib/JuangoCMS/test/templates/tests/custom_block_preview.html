@@ -1,0 +1,5 @@
+{% extends "cms/shared/block_preview.html" %}
+{% load cms_tags %}
+{% block css %}<link rel="stylesheet" href="/static/css/custom.css">{% endblock %}
+{% block content %}<div class="my-preview-wrapper">{% include_block bound_block %}</div>{% endblock %}
+{% block js %}<script src="/static/js/custom.js"></script>{% endblock %}

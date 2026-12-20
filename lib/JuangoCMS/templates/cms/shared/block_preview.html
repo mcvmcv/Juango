@@ -1,0 +1,25 @@
+{% load i18n cms_tags %}{% get_current_language as LANGUAGE_CODE %}{% get_current_language_bidi as LANGUAGE_BIDI %}<!DOCTYPE html>
+<html lang="{{ LANGUAGE_CODE }}" dir="{% if LANGUAGE_BIDI %}rtl{% else %}ltr{% endif %}">
+    <head>
+        {% block head %}
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <meta name="robots" content="noindex" />
+            <title>{{ page_title }}</title>
+            {% block css %}{% endblock %}
+        {% endblock %}
+    </head>
+    <body>
+        {% block body %}
+            <main>
+                {% block content %}
+                    {# (a stream renders each child in a div of its type's class: here too, for styles that use it) #}
+                    <div class="w-block-{{ block_def_name }} block-{{ block_def_name }}">
+                        {% include_block bound_block %}
+                    </div>
+                {% endblock %}
+            </main>
+            {% block js %}{% endblock %}
+        {% endblock %}
+    </body>
+</html>

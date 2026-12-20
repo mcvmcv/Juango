@@ -161,6 +161,28 @@ Rich text is HTML stored with placeholders for what can change. A link to a page
 embed types: each handler gets all of a text's tags of its type together. A media embed (`<embed embedtype="media" url="..."/>`, the editor's
 "embed" feature) shows the provider's HTML when the `"cmsembeds"` app is installed (see Embeds), else nothing.
 
+### The StreamField editor
+
+A stream's "+ Add" button, and the "+" between its blocks (and before the first), open its block picker: the block types
+in their `group`s (in the order their first block comes, as Wagtail's `grouped_child_blocks`), each with its `icon`
+(\"placeholder\" by default), label and `description` (a field block's `help_text` when it has none). A block with a
+preview shows it there: `block_preview_value(block)` (its `preview_value`, a function called each time, else its default)
+rendered with `block_preview_template(block, value, ctx)` (its `preview_template`, else the project's
+`wagtailcore/shared/block_preview.html`, else JuangoCMS's `cms/shared/block_preview.html`) and `block_preview_context`, as
+a page of its own (`cmsadmin:block_preview`, `?id=` of `block_definition_id(block)`; Wagtail's StreamFieldBlockPreview).
+`block_is_previewable(block)` is Wagtail's rule (a `preview_template`, or a preview value and the project's global preview
+template; `is_previewable = true/false` decides); a block type of your own gives these functions methods.
+
+Each block in a stream or list can be moved, deleted, duplicated (a copy after it, with new ids) and collapsed: its
+header then shows a summary, `block_summary(block, value)` (a StructBlock's `label_format`, `"{surname}, {first_name}"`,
+else its first value). `collapsed = true` on a StreamBlock or ListBlock starts its blocks collapsed, and on a block in one
+(a StructBlock, say) starts that block collapsed (one with an error starts open). A StructBlock's `form_layout` lays its form out (Wagtail's BlockGroup): `BlockGroup([:link, :title];
+settings = [:open_in_new_tab])` puts the settings behind a "Settings" toggle, and a nested `BlockGroup([...]; heading,
+icon, help_text, classname = "collapsed", attrs, label_format)` is a collapsible section; a list of names is a BlockGroup
+of them, and the children are put in the layout's order. `form_template` renders a StructBlock's form with a template of
+your own (`{{ children.title.render_form }}`, `settings`, `prefix`, `block_definition`, `help_text`; it can't show nested
+BlockGroups, `block_check_errors`' wagtailcore.E007), and `form_attrs` are the HTML attributes of a block's form.
+
 ### Tables
 
 ```julia

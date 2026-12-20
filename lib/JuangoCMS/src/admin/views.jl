@@ -973,6 +973,7 @@ function cms_admin_urls()
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/revert/", v(revisions_revert_view); name = "revisions_revert"),
         cms_history_admin_urls(v)...,                  # (history.jl: history, compare, unschedule, the site history)
         Juango.path("choose-page/", v(choose_page_view); name = "choose_page"),
+        Juango.path("block-preview/", v(Juango.xframe_options_sameorigin(block_preview_view)); name = "block_preview"),   # (block_previews.jl; framed by the picker, as Wagtail's xframe_options_sameorigin_override)
         cms_tag_admin_urls(v)...,                      # (tags.jl: the tag autocomplete)
         cms_image_admin_urls(v)...,
         cms_document_admin_urls(v)...,
