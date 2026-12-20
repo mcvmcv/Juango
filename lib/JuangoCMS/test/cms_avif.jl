@@ -183,8 +183,8 @@ avt_lf_pattern(W, H, k) = [UInt8((x * (7 + k) + y * 3 + ((x * y) % 23) * 5 + ((x
     for (name, W, H, q, mono, ss, bd, sha) in (
             ("4:2:0", 200, 136, 61, false, 1, 8, "8b8ce8dd78c48be3aa00f2c8421d872a6287bb4b"),
             ("10-bit 4:4:4", 150, 100, 40, false, 0, 10, "6013fa5cc8f56c4d8487f1bff1e63407534cf0d8"),
-            ("monochrome", 130, 70, 55, true, 1, 8, "895f4a1ed6c52e3a74e52c88ab194669e8f2b365"),
-            ("4:2:2", 140, 90, 75, false, 2, 8, "0b9d4de34c2c2a8fba48b124e7308e2380d1931e"))
+            ("monochrome", 130, 70, 55, true, 1, 8, "aec89f68dcbb086ccfcbcfc534461602a089cf7d"),
+            ("4:2:2", 140, 90, 75, false, 2, 8, "9adef7bdc6d63e1a4dc6b5d350c412483a4a604f"))
         Y = avt_lf_pattern(W, H, 0)
         cw = ss == 0 ? W : (W + 1) >> 1
         ch = ss == 1 ? (H + 1) >> 1 : H
@@ -222,18 +222,18 @@ end
     screen = avt_screen_image()
     text = avt_text_image(256, 128)
     for (name, bytes, header, sha) in (
-            ("4:2:0", AVT_IMG.save_as_avif(src; quality = 61), "45 30 8 3 0", "67d152fac1ab3ab7895b1f637f3b860dd7832824"),
-            ("4:4:4", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:4:4"), "45 30 8 1 0", "03e9054cedd8bf39effd995dfeae555c80aa8e2d"),
-            ("4:2:2", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:2:2"), "45 30 8 2 0", "dc7837c773833495a31118836a0b669fbf3c6841"),
-            ("alpha", AVT_IMG.save_as_avif(srca; quality = 50), "45 30 8 3 1", "dd9f3cf3d190f7c0917470bc8a10c9141e2bbb26"),
+            ("4:2:0", AVT_IMG.save_as_avif(src; quality = 61), "45 30 8 3 0", "e5159c2400e5ccf45559ff74e3ac306c407d240a"),
+            ("4:4:4", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:4:4"), "45 30 8 1 0", "1dc2bbad21bfe1df6ca23b60dc74fe86f90393d8"),
+            ("4:2:2", AVT_IMG.save_as_avif(src; quality = 61, subsampling = "4:2:2"), "45 30 8 2 0", "d31dd0d71d41e39ea06c0675ba7045524b40f335"),
+            ("alpha", AVT_IMG.save_as_avif(srca; quality = 50), "45 30 8 3 1", "bf814487eb287fecfea24959cfdc890bd970f1a9"),
             ("lossless", AVT_IMG.save_as_avif(srca; lossless = true), "45 30 8 1 1", "2095f1832b96c00ada7ba627be302be047aa892e"),
-            ("10-bit", AVT_IMG.save_as_avif(src; quality = 61, depth = 10), "45 30 10 3 0", "e955f89fec821730cec9934cc3de62ca8e7cc72d"),
-            ("10-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 10, subsampling = "4:2:2"), "45 30 10 2 0", "93468b567dd5b9fe2cf9f539e44e6b195dccd460"),
-            ("10-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 10), "45 30 10 3 1", "33701cada544bca2efb70791a64a83e436df5d43"),
-            ("12-bit", AVT_IMG.save_as_avif(src; quality = 61, depth = 12), "45 30 12 3 0", "e300eecde63ba66cf02ff2e6ca6cd314496fd9bf"),
-            ("12-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 12, subsampling = "4:2:2"), "45 30 12 2 0", "e26e21afd59be82dacadfb21188132f6e80af475"),
-            ("12-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 12), "45 30 12 3 1", "69091a1ed19094cde3ffec51205fc7a3fe83887c"),
-            ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "38bf7bdcbc93060f09063a467ba4f85a076486bb"),
+            ("10-bit", AVT_IMG.save_as_avif(src; quality = 61, depth = 10), "45 30 10 3 0", "9ba3ea07f7ead11178f3d26de1ff0c1bc5863a96"),
+            ("10-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 10, subsampling = "4:2:2"), "45 30 10 2 0", "98406463a5440fac377f52a3d3f796beb654512d"),
+            ("10-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 10), "45 30 10 3 1", "4f271ed3a84e2ddc35b88446f0003d072008b4c4"),
+            ("12-bit", AVT_IMG.save_as_avif(src; quality = 61, depth = 12), "45 30 12 3 0", "2f706e363a9832e0e490b7d5d8068a6f3dd5854f"),
+            ("12-bit 4:2:2", AVT_IMG.save_as_avif(src; quality = 61, depth = 12, subsampling = "4:2:2"), "45 30 12 2 0", "cce2e0451ebae1ca6d32d00f8b729ff9cf53a2e6"),
+            ("12-bit alpha", AVT_IMG.save_as_avif(srca; quality = 50, depth = 12), "45 30 12 3 1", "0d51ebb007fff271f84c37d019d23949d5e6302d"),
+            ("speed 2", AVT_IMG.save_as_avif(src; quality = 61, speed = 2), "45 30 8 3 0", "21e171bd26bef8f68861dce24a223eb9a4525be5"),
             ("speed 9", AVT_IMG.save_as_avif(src; quality = 61, speed = 9), "45 30 8 3 0", "b057bebf0529c282178dd75a2980d4c46ffdd7f5"),
             ("screen", AVT_IMG.save_as_avif(screen; quality = 61), "64 48 8 3 0", "1eeae98204a87e5923600014f3877238667c5247"),
             ("intra block copy", AVT_IMG.save_as_avif(text; quality = 61), "256 128 8 3 0", "88d1d430dcb1d0670db0ed8336447e5453108aae"),
@@ -293,7 +293,7 @@ end
     anim = AVT_IMG.save_as_avif_animated(frames, durations; loop = 3, quality = 70)
     @test String(anim[5:12]) == "ftypavis"
     @test avt_sequence_planes(anim) ==
-          ("45 30 8 3 1 5", "ad23aa75f3d85554fdb1c41fb3de8e50a5d623b6", "40,50,60,70,80")
+          ("45 30 8 3 1 5", "5e17a2694e99b82d60dea1a1de61f2bb29627dc7", "40,50,60,70,80")
     f2, d2, l2 = AVT_IMG.decode_avif_frames(anim)
     @test (length(f2), d2, l2, f2[1].channels) == (5, durations, 3, 4)
     @test all(avt_max_diff(f2[k], frames[k]) <= 40 for k in 1:5)
@@ -311,7 +311,7 @@ end
     moving = [AVT_IMG.Raster(96, 64, 3, vcat([UInt8[big[x+1+3k, y+1+2k], big[x+1+3k, y+1+2k] ÷ 2, 255 - big[x+1+3k, y+1+2k]]
                                               for y in 0:63 for x in 0:95]...)) for k in 0:3]
     inter = AVT_IMG.save_as_avif_animated(moving, [100, 100, 100, 100]; quality = 61)
-    @test avt_sequence_planes(inter) == ("96 64 8 3 0 4", "348c3257252c4e19d52629b5fea9a079a25b11db", "100,100,100,100")
+    @test avt_sequence_planes(inter) == ("96 64 8 3 0 4", "d0f2ff585bf5674df21e3ffc2b548ccc952c1c72", "100,100,100,100")
     keyonly = sum(length(AVT_IMG.avif_encode_raster(f, false; quality = 61, still = false)[1][1]) for f in moving)
     @test length(inter) < 0.8keyonly
     i = findfirst(codeunits("stss"), inter)

@@ -332,6 +332,7 @@ mutable struct AV1EncState
     lr_types::Vector{Int}                        # loop restoration: each plane's type, and whether each unit uses it
     lr_use::Vector{Matrix{Bool}}
     ibc::AV1EncIBC                               # the intra block copy hashes (when the frame allows it)
+    txsel::Bool                                  # TX_MODE_SELECT: intra blocks choose their transform size
 end
 
 function av1e_snap(d::AV1Decoder)
@@ -387,6 +388,7 @@ function av1e_save!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
         sn.mi[x+1, y+1, 3] = d.MiSizes[cc, rr]
         sn.mi[x+1, y+1, 4] = d.TxSizes[cc, rr]
         sn.mi[x+1, y+1, 5] = d.TxTypes[cc, rr]
+        sn.mi[x+1, y+1, 6] = d.InterTxSizes[cc, rr]
         sn.skips[x+1, y+1] = d.Skips[cc, rr]
         for p in 1:3
             sn.lft[x+1, y+1, p] = d.LoopfilterTxSizes[cc, rr, p]
@@ -438,6 +440,7 @@ function av1e_load!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
         d.MiSizes[cc, rr] = sn.mi[x+1, y+1, 3]
         d.TxSizes[cc, rr] = sn.mi[x+1, y+1, 4]
         d.TxTypes[cc, rr] = sn.mi[x+1, y+1, 5]
+        d.InterTxSizes[cc, rr] = sn.mi[x+1, y+1, 6]
         d.Skips[cc, rr] = sn.skips[x+1, y+1]
         for p in 1:3
             d.LoopfilterTxSizes[cc, rr, p] = sn.lft[x+1, y+1, p]
@@ -903,16 +906,18 @@ function av1e_code_plane!(e::AV1EncState, plane::Int, mode::Int, txType::Int, re
             R[i+1, j+1] = r
             (startX + j < vw && startY + i < vh) && (ssez += r * r)
         end
-        tt = plane == 0 ? txType : av1_compute_tx_type(d, plane, txSz, startX >> 2, startY >> 2)
-        av1e_forward_quantize!(e, plane, txSz, tt)
-        L = e.levels
-        eob = av1e_eob(d, L, txSz, tt)
         x4 = startX >> 2
         y4 = startY >> 2
         txSzCtx = (Int(AV1_Tx_Size_Sqr[txSz+1]) + Int(AV1_Tx_Size_Sqr_Up[txSz+1]) + 1) >> 1
         zctx = av1e_txb_ctx(d, plane, x4, y4, txSz)
         o = (txSzCtx * size(d.cdf.txb_skip, 2) + zctx) * size(d.cdf.txb_skip, 1) + 1
         zbits = AV1E_LOG2[max(1, 32768 - Int(d.cdf.txb_skip[o]))+1]
+        # (a negative txType: each transform block's own type, by av1e_tx_type_search)
+        tt = plane > 0 ? av1_compute_tx_type(d, plane, txSz, x4, y4) :
+             txType >= 0 ? txType : av1e_tx_type_search(e, txSz, x4, y4, ssez, zbits)
+        av1e_forward_quantize!(e, plane, txSz, tt)
+        L = e.levels
+        eob = av1e_eob(d, L, txSz, tt)
         jz = ssez + e.lambda * zbits
         cul = 0; dcc = 0
         chosen_sse = ssez
@@ -969,6 +974,40 @@ function av1e_code_plane!(e::AV1EncState, plane::Int, mode::Int, txType::Int, re
         end
     end
     (sse, bits, nonzero)
+end
+
+"""
+The luma transform type of one transform block (its residual in e.res, d.YMode set) by rate and distortion, the
+distortion estimated in the transform domain (as av1e_luma_trials): the frame's types for the block's set
+(AV1E_TX_TYPES, the identity and 1-D ones for screen content), DCT_DCT alone when it quantizes to nothing.
+"""
+function av1e_tx_type_search(e::AV1EncState, txSz::Int, x4::Int, y4::Int, ssez::Float64, zbits::Float64)
+    d = e.d
+    w = e.w
+    set = av1_get_tx_set(d, txSz)
+    (d.Lossless || set == AV1_TX_SET_DCTONLY || e.speed >= 9) && return AV1_DCT_DCT
+    ntypes = e.screen ? 7 : 4
+    best = (Inf, AV1_DCT_DCT)
+    done = -1
+    for colTx in 0:2, t in 1:ntypes
+        tt = AV1E_TX_TYPES[t]
+        (AV1_COL_TX[tt+1] != colTx || !av1_is_tx_type_in_set(d, set, tt)) && continue
+        done == colTx || av1e_forward_cols!(e, txSz, colTx)
+        done = colTx
+        gain = av1e_forward_rows_quantize!(e, txSz, AV1_ROW_TX[tt+1])
+        eob = av1e_eob(d, e.levels, txSz, tt)
+        j = ssez + e.lambda * zbits
+        if eob > 0
+            b0 = w.bits
+            av1e_coeffs!(e, 0, x4, y4, txSz, e.levels, tt, eob)
+            cbits = w.bits - b0
+            w.bits = b0
+            j = min(j, max(ssez - gain, 0.0) + e.lambda * cbits)
+        end
+        j < best[1] && (best = (j, tt))
+        (eob == 0 && tt == AV1_DCT_DCT) && return AV1_DCT_DCT
+    end
+    best[2]
 end
 
 "The SATD (4×4 Hadamard) of the prediction error of the first transform block of `plane` with `mode`."
@@ -1197,6 +1236,78 @@ function av1e_mode_bits(e::AV1EncState, ymode::Int, uvmode::Int, which::Int)
     bits
 end
 
+"""
+Write (or cost) an intra block's tx_depth (read_tx_size, with TX_MODE_SELECT): d.TxSize is the block's largest
+transform size split `depth` times.
+"""
+function av1e_tx_depth!(w::AV1SymWriter, d::AV1Decoder, depth::Int)
+    (d.TxMode != AV1_TX_MODE_SELECT || d.Lossless || d.MiSize <= AV1_BLOCK_4X4) && return nothing
+    maxRect = Int(AV1_Max_Tx_Size_Rect[d.MiSize+1])
+    maxTxDepth = Int(AV1_Max_Tx_Depth[d.MiSize+1])
+    r, c = d.MiRow, d.MiCol
+    aboveW = (d.AvailU && d.IsInters[c+1, r]) ? av1_block_width(d.MiSizes[c+1, r]) :
+             d.AvailU ? av1_get_above_tx_width(d, r, c) : 0
+    leftH = (d.AvailL && d.IsInters[c, r+1]) ? av1_block_height(d.MiSizes[c, r+1]) :
+            d.AvailL ? av1_get_left_tx_height(d, r, c) : 0
+    ctx = (aboveW >= av1_txw(maxRect)) + (leftH >= av1_txh(maxRect))
+    cdf = d.cdf
+    if maxTxDepth == 4
+        av1e_sym!(w, cdf.tx_64x64, 3, depth, ctx + 1)
+    elseif maxTxDepth == 3
+        av1e_sym!(w, cdf.tx_32x32, 3, depth, ctx + 1)
+    elseif maxTxDepth == 2
+        av1e_sym!(w, cdf.tx_16x16, 3, depth, ctx + 1)
+    else
+        av1e_sym!(w, cdf.tx_8x8, 2, depth, ctx + 1)
+    end
+    nothing
+end
+
+function av1e_tx_depth_bits(e::AV1EncState, depth::Int)
+    b0 = e.w.bits
+    av1e_tx_depth!(e.w, e.d, depth)
+    bits = e.w.bits - b0
+    e.w.bits = b0
+    bits
+end
+
+"""
+Write (or cost) an inter (or intra block copy) block's transform sizes with TX_MODE_SELECT (read_var_tx_size): every
+largest transform unsplit. Sets InterTxSizes as the decoder does.
+"""
+function av1e_var_tx!(w::AV1SymWriter, d::AV1Decoder)
+    maxTx = Int(AV1_Max_Tx_Size_Rect[d.MiSize+1])
+    bw4 = av1_bw4(d.MiSize)
+    bh4 = av1_bh4(d.MiSize)
+    txW4 = av1_txw(maxTx) >> 2
+    txH4 = av1_txh(maxTx) >> 2
+    sz = min(64, max(av1_block_width(d.MiSize), av1_block_height(d.MiSize)))
+    maxTxSz = av1_find_tx_size(sz, sz)
+    for row in d.MiRow:txH4:(d.MiRow + bh4 - 1), col in d.MiCol:txW4:(d.MiCol + bw4 - 1)
+        (row >= d.MiRows || col >= d.MiCols) && continue
+        if maxTx != AV1_TX_4X4
+            above = av1_get_above_tx_width(d, row, col) < av1_txw(maxTx)
+            left = av1_get_left_tx_height(d, row, col) < av1_txh(maxTx)
+            ctx = (Int(AV1_Tx_Size_Sqr_Up[maxTx+1]) != maxTxSz) * 3 + (4 - maxTxSz) * 6 + above + left
+            av1e_sym!(w, d.cdf.txfm_split, 2, 0, ctx + 1)
+        end
+        for i in 0:(txH4 - 1), j in 0:(txW4 - 1)
+            (row + i < d.MiRows && col + j < d.MiCols) && (d.InterTxSizes[col+j+1, row+i+1] = maxTx)
+        end
+    end
+    nothing
+end
+
+function av1e_var_tx_bits(e::AV1EncState)
+    d = e.d
+    d.TxMode == AV1_TX_MODE_SELECT || return 0.0
+    b0 = e.w.bits
+    av1e_var_tx!(e.w, d)
+    bits = e.w.bits - b0
+    e.w.bits = b0
+    bits
+end
+
 function av1e_skip_bits(e::AV1EncState, skip::Bool)
     d = e.d
     ctx = 0
@@ -1365,12 +1476,37 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     end
     ymode = best[2]
     ytx = best[3]
+    # the transform size (TX_MODE_SELECT): the largest split once or twice, each transform block with its own type
+    maxRect = d.TxSize
+    txd = 0
+    if e.txsel && pal.ny == 0 && !d.Lossless && AV1_Max_Tx_Depth[bsize+1] > 0 &&
+            best[1] > (sp >= 6 ? 2.0 : 0.0) * lam * av1_block_width(bsize) * av1_block_height(bsize)
+        mb = av1e_mode_bits(e, ymode, 0, 1)
+        jt = best[1] + lam * av1e_tx_depth_bits(e, 0)
+        ts = maxRect
+        for depth in 1:min(sp <= 5 ? 2 : 1, Int(AV1_Max_Tx_Depth[bsize+1]))
+            ts = Int(AV1_Split_Tx_Size[ts+1])
+            d.TxSize = ts
+            av1e_load!(sn, e, r, c, bsize)
+            d.YMode = ymode
+            sse, bits, _ = av1e_code_plane!(e, 0, ymode, -1, false)
+            j = sse + lam * (bits + mb + av1e_tx_depth_bits(e, depth))
+            j < jt || break
+            jt = j
+            txd = depth
+        end
+        d.TxSize = maxRect
+        for _ in 1:txd
+            d.TxSize = Int(AV1_Split_Tx_Size[d.TxSize+1])
+        end
+    end
     av1e_load!(sn, e, r, c, bsize)
     d.YMode = ymode
     av1e_use_palette!(d, pal)
     e.cur = Vector{Int32}[]
-    sseY, bitsY, nzY = av1e_code_plane!(e, 0, ymode, ytx, true)
-    J = sseY + lam * (bitsY + (pal.ny > 0 ? av1e_palette_bits(e, pal, 0, r, c, bsize) : av1e_mode_bits(e, ymode, 0, 1)))
+    sseY, bitsY, nzY = av1e_code_plane!(e, 0, ymode, txd > 0 ? -1 : ytx, true)
+    J = sseY + lam * (bitsY + (pal.ny > 0 ? av1e_palette_bits(e, pal, 0, r, c, bsize) : av1e_mode_bits(e, ymode, 0, 1)) +
+                      av1e_tx_depth_bits(e, txd))
     nonzero = nzY
     uvmode = AV1_DC_PRED
     cflu = 0; cflv = 0
@@ -1453,7 +1589,9 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     J += lam * av1e_skip_bits(e, skip)
     # intra block copy (screen content): the best few vectors, each with the DCT and the identity transform
     ibc = false; mvr = 0; mvc = 0
+    itx = d.TxSize
     if d.allow_intrabc
+        d.TxSize = maxRect
         J += lam * av1e_ibc_flag_bits(e, false)
         icands, p0, p1 = av1e_ibc_candidates(e, r, c, bsize, sp <= 4 ? 3 : sp <= 6 ? 2 : 1)
         if !isempty(icands)
@@ -1488,10 +1626,12 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             d.use_intrabc = false
             d.is_inter = false
         end
+        ibc || (d.TxSize = itx)
     end
     # inter frames: NEARESTMV, NEARMV, GLOBALMV and NEWMV (a motion search) from LAST_FRAME
     inter = false; imode = 0
     if !d.FrameIsIntra
+        d.TxSize = maxRect
         av1e_inter_setup!(d)
         J += lam * av1e_is_inter_bits(e, false)
         sI = e.snaps[end-2]
@@ -1520,6 +1660,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         else
             av1e_load!(sI, e, r, c, bsize)
             e.cur = icur
+            d.TxSize = itx
         end
         d.is_inter = false
     end
@@ -1533,6 +1674,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         d.Skips[cc, rr] = skip
         d.MiSizes[cc, rr] = bsize
         d.TxSizes[cc, rr] = d.TxSize
+        d.InterTxSizes[cc, rr] = d.TxSize
         d.IsInters[cc, rr] = ibc || inter
         if d.allow_intrabc
             d.RefWritten[cc, rr] = true
@@ -1660,6 +1802,8 @@ function av1e_write_block!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     s = d.seq
     b = e.blocks[(r, c, bsize)]
     av1e_setup_block!(d, r, c, bsize)
+    maxRect = d.TxSize
+    d.TxSize = Int(d.TxSizes[c+1, r+1])
     cdf = d.cdf
     ctx = 0
     d.AvailU && (ctx += d.Skips[c+1, r])
@@ -1729,6 +1873,18 @@ function av1e_write_block!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     end
     d.YMode = b.ymode
     d.UVMode = b.uvmode
+    # read_block_tx_size
+    if b.ibc || b.inter
+        (d.TxMode == AV1_TX_MODE_SELECT && !b.skip && !d.Lossless) && av1e_var_tx!(w, d)
+    else
+        depth = 0
+        t = maxRect
+        while t != d.TxSize
+            t = Int(AV1_Split_Tx_Size[t+1])
+            depth += 1
+        end
+        av1e_tx_depth!(w, d, depth)
+    end
     if b.skip
         av1_reset_block_context!(d, av1_bw4(bsize), av1_bh4(bsize))
         return nothing
@@ -1751,7 +1907,7 @@ function av1e_write_block!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             L = b.coefs[k]
             x4 = (baseX >> 2) + x
             y4 = (baseY >> 2) + y
-            tt = plane == 0 ? b.ytx : av1_compute_tx_type(d, plane, txSz, x4, y4)
+            tt = plane == 0 ? Int(d.TxTypes[x4+1, y4+1]) : av1_compute_tx_type(d, plane, txSz, x4, y4)
             eob = isempty(L) ? 0 : av1e_eob(d, L, txSz, tt)
             cul, dcc = av1e_coeffs!(e, plane, x4, y4, txSz, L, tt, eob)
             av1e_set_txb_ctx!(d, plane, x4, y4, txSz, cul, dcc)
@@ -2001,6 +2157,7 @@ function av1e_ibc_trial!(e::AV1EncState, dy::Int, dx::Int, p0::Int, p1::Int, tt:
         bits += b1
         nz |= z1
     end
+    nz && (bits += av1e_var_tx_bits(e))
     (sse + e.lambda * (bits + av1e_skip_bits(e, !nz)), nz)
 end
 
@@ -2240,6 +2397,7 @@ function av1e_inter_trial!(e::AV1EncState, r::Int, c::Int, bsize::Int, mode::Int
         bits += b1
         nz |= z1
     end
+    nz && (bits += av1e_var_tx_bits(e))
     (sse + e.lambda * (bits + av1e_skip_bits(e, !nz)), nz)
 end
 
@@ -3031,7 +3189,7 @@ end
 "The frame header (in a frame OBU), up to the tile group."
 function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::Int, lf::NTuple{4,Int}, numPlanes::Int;
                             still::Bool = true, cdef = nothing, lftest::Bool = false, screen::Bool = false, lr = nothing,
-                            intrabc::Bool = false, inter::Bool = false)
+                            intrabc::Bool = false, inter::Bool = false, txsel::Bool = false)
     if !still
         av1e_put!(w, 0, 1)      # show_existing_frame
         av1e_put!(w, inter ? 1 : 0, 2)   # frame_type: KEY_FRAME or INTER_FRAME
@@ -3143,7 +3301,7 @@ function av1e_frame_header!(w::AV1BitWriter, width::Int, height::Int, qindex::In
             (is420 && any(!=(AV1_RESTORE_NONE), types[2:end])) && av1e_put!(w, 0, 1)   # lr_uv_shift
         end
     end
-    av1e_put!(w, 0, 1)          # tx_mode_select: TX_MODE_LARGEST
+    av1e_put!(w, txsel ? 1 : 0, 1)   # tx_mode_select: TX_MODE_SELECT or TX_MODE_LARGEST
     inter && av1e_put!(w, 0, 1) # reference_select
     av1e_put!(w, 0, 1)          # reduced_tx_set
     inter && av1e_put!(w, 0, 7) # global motion: is_global 0 for each reference
@@ -3203,11 +3361,12 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
     screen = !inter && speed <= 7 && av1e_is_screen_content(planes[1], width, height)
     ibc = intrabc && screen && !lftest
     sfilters = usecdef || uselr
+    txsel = !lossless && speed <= 8
     usecdef &= !ibc
     uselr &= !ibc
     av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still,
                        cdef = usecdef ? (3, 0, [(0, 0)], [(0, 0)]) : nothing, lftest, screen,
-                       lr = uselr ? (zeros(Int, np), is420) : nothing, intrabc = ibc, inter)
+                       lr = uselr ? (zeros(Int, np), is420) : nothing, intrabc = ibc, inter, txsel)
     av1e_byte_align!(hdr)
     # parse the headers with the decoder, for the frame's state
     d = AV1Decoder(data = seqpay)
@@ -3244,7 +3403,7 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
                     zeros(64, 64), zeros(Int32, 1024), zeros(Int32, 1024), Vector{Int32}[], clamp(Int(speed), 0, 10),
                     Dict{NTuple{3,Int},Int}(), Dict{NTuple{3,Int},AV1EncBlock}(),
                     zeros(Int, (d.MiCols + 15) >> 4, (d.MiRows + 15) >> 4), screen, zeros(Int, np), Matrix{Bool}[],
-                    ibc ? av1e_ibc_hash(src[1], visw[1], vish[1]) : AV1EncIBC())
+                    ibc ? av1e_ibc_hash(src[1], visw[1], vish[1]) : AV1EncIBC(), txsel)
     # the search, block by block, each superblock written as soon as it's chosen (so the symbol costs follow the
     # adapting CDFs)
     tiles = av1e_tiles!(e, true)
@@ -3291,7 +3450,7 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
         end
         hdr = AV1BitWriter()
         av1e_frame_header!(hdr, width, height, qindex, (lvl, lvl, lvlc, lvlc), np; still, cdef = cdefp, lftest, screen,
-                           lr = uselr ? (e.lr_types, is420) : nothing, inter)
+                           lr = uselr ? (e.lr_types, is420) : nothing, inter, txsel)
         av1e_byte_align!(hdr)
         e.parts = e.fparts
         e.blocks = e.fblocks
