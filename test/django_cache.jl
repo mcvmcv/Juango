@@ -20,7 +20,7 @@ end
 dch_custom_key(key, prefix, version) = "CUSTOM-" * join([prefix, string(version), key], "-")
 
 "BaseCacheTests for one backend: `opts` are the backend's options, the aliases are prefixed with `n`."
-function dch_base(n, opts)
+function dch_base(n, opts; cull::Bool = true, expire = 0.4)       # (memcached: whole seconds, and no culling)
     D, P, V2, CK, CULL, ZERO = n, n * "_prefix", n * "_v2", n * "_custom", n * "_cull", n * "_zero"
     g(k, d = nothing; c = D, kw...) = cache_get(k, d; cache_name = c, kw...)
     s(k, v; c = D, kw...) = cache_set(k, v; cache_name = c, kw...)
@@ -127,11 +127,11 @@ function dch_base(n, opts)
         @test cache_touch("expire1"; timeout = 0, cache_name = D) && g("expire1") === nothing
         @test !cache_touch("nonexistent"; cache_name = D)
 
-        s("expire1", "very quickly"; timeout = 0.4)                                       # test_expiration, test_set_many_expiration
-        s("expire2", "very quickly"; timeout = 0.4)
-        s("expire3", "very quickly"; timeout = 0.4)
-        cache_set_many(Dict("many1" => "x", "many2" => "y"); cache_name = D, timeout = 0.4)
-        sleep(0.6)
+        s("expire1", "very quickly"; timeout = expire)                                    # test_expiration, test_set_many_expiration
+        s("expire2", "very quickly"; timeout = expire)
+        s("expire3", "very quickly"; timeout = expire)
+        cache_set_many(Dict("many1" => "x", "many2" => "y"); cache_name = D, timeout = expire)
+        sleep(expire < 1 ? 0.6 : expire + 1)
         @test g("expire1") === nothing && g("many1") === nothing && g("many2") === nothing
         @test cache_add("expire2", "newvalue"; cache_name = D) && g("expire2") == "newvalue"
         @test !cache_has("expire3"; cache_name = D)
@@ -185,7 +185,7 @@ function dch_base(n, opts)
         @test g("answer2"; c = CK) == 42 && g("answer2") === nothing
         @test Juango.make_key(cache(CK), "answer2", nothing) == "CUSTOM--1-answer2"
 
-        for (name, final) in ((CULL, n == "dc_db" ? 29 : 29), (ZERO, n == "dc_db" ? 18 : 19))   # test_cull, test_zero_cull
+        cull && for (name, final) in ((CULL, n == "dc_db" ? 29 : 29), (ZERO, n == "dc_db" ? 18 : 19))   # test_cull, test_zero_cull
             for i in 1:49
                 s("cull$i", "value"; c = name, timeout = 1000)
             end
@@ -310,8 +310,8 @@ end
     finally
         configure!(CACHES = old)
     end
-    # not translated: memcached and Redis (they need servers), the pickling tests (Juango's JSON
-    # serializer has its own tests in services.jl), cache key warnings, CacheClosingTests
+    # not translated: the pickling tests (Juango's JSON serializer has its own tests in services.jl), cache key warnings
+    # (memcached and Redis run against fake servers below, #508)
 end
 
 # (#474) the page cache keys on the response's Vary headers, the language and the time zone, as Django's
@@ -480,3 +480,227 @@ end
     end
 end
 
+# --- (#508) a project's own backend, several servers, rediss:// and ACL users ------------------------------------
+
+# cache/liberal_backend.py and closeable_cache.py: a project's own backend, around a :locmem one, that keeps keys as
+# given (Django's validate_key mixin) and records closing; cache/failing_cache.py: one whose writes fail
+mutable struct DchOwnCache <: Juango.CacheBackend
+    conf::Juango.CacheConfig
+    inner::Juango.CacheBackend
+    options::Any
+    closed::Bool
+end
+DchOwnCache(conf::Juango.CacheConfig, options) = DchOwnCache(conf, Juango.make_cache(Dict(:backend => :locmem)), options, false)
+Juango.raw_get(c::DchOwnCache, k) = Juango.raw_get(c.inner, k)
+Juango.raw_set(c::DchOwnCache, k, v, exp) = Juango.raw_set(c.inner, k, v, exp)
+Juango.raw_delete(c::DchOwnCache, k) = Juango.raw_delete(c.inner, k)
+Juango.raw_clear(c::DchOwnCache) = Juango.raw_clear(c.inner)
+Juango.close_cache(c::DchOwnCache) = (c.closed = true; nothing)
+Juango.make_key(c::DchOwnCache, key, version) = string(key)          # (no key validation, no prefix)
+struct DchFailingCache <: Juango.CacheBackend
+    conf::Juango.CacheConfig
+    inner::Juango.CacheBackend
+end
+DchFailingCache(conf::Juango.CacheConfig, options) = DchFailingCache(conf, Juango.make_cache(Dict(:backend => :locmem)))
+Juango.raw_get(c::DchFailingCache, k) = Juango.raw_get(c.inner, k)
+Juango.raw_set(c::DchFailingCache, k, v, exp) = error("Faked exception saving to cache")
+Juango.raw_delete(c::DchFailingCache, k) = error("Faked exception deleting from cache")
+Juango.raw_clear(c::DchFailingCache) = Juango.raw_clear(c.inner)
+
+"A fake Redis server (or several sharing one store: a leader and its replicas): GET, SET [PX], DEL, FLUSHDB, AUTH, SELECT."
+function dch_fake_redis(store, log; tls = nothing)
+    TCP, TLS = Juango.TCP, Juango.TLS
+    listener = TCP.listen(TCP.loopback_addr(0))
+    bulk(v) = v === nothing ? "\$-1\r\n" : string("\$", ncodeunits(v), "\r\n", v, "\r\n")
+    task = @async while true
+        conn = try TCP.accept(listener) catch; break end
+        @async begin
+            io = conn
+            try
+                tls === nothing || (io = TLS.server(conn, tls))
+                while !eof(io)
+                    args = Juango.resp_read(io)
+                    cmd = uppercase(args[1])
+                    push!(log, join(args[1:(cmd == "SET" ? 2 : end)], " "))
+                    if cmd == "GET"
+                        e = get(store, args[2], nothing)
+                        e !== nothing && e[2] !== nothing && e[2] <= time() && (delete!(store, args[2]); e = nothing)
+                        write(io, bulk(e === nothing ? nothing : e[1]))
+                    elseif cmd == "SET"
+                        store[args[2]] = (args[3], length(args) >= 5 ? time() + parse(Int, args[5]) / 1000 : nothing)
+                        write(io, "+OK\r\n")
+                    elseif cmd == "DEL"
+                        write(io, string(":", pop!(store, args[2], nothing) === nothing ? 0 : 1, "\r\n"))
+                    elseif cmd == "FLUSHDB"
+                        empty!(store); write(io, "+OK\r\n")
+                    elseif cmd == "AUTH"
+                        write(io, args[end] == "secret" ? "+OK\r\n" : "-WRONGPASS invalid username-password pair\r\n")
+                    else
+                        write(io, "+OK\r\n")
+                    end
+                end
+            catch
+            finally
+                try close(io) catch end
+            end
+        end
+    end
+    Int(TCP.addr(listener).port), listener
+end
+
+"A fake memcached server: get, set (with an expiry time), delete, flush_all."
+function dch_fake_memcached(store)
+    server = Juango.Sockets.listen(Juango.Sockets.localhost, 0)
+    port = Int(Juango.Sockets.getsockname(server)[2])
+    @async while true
+        sock = try Juango.Sockets.accept(server) catch; break end
+        @async try
+            while isopen(sock) && !eof(sock)
+                parts = split(readline(sock))
+                cmd = parts[1]
+                if cmd == "get"
+                    e = get(store, parts[2], nothing)
+                    e !== nothing && e[2] !== nothing && e[2] <= time() && (delete!(store, parts[2]); e = nothing)
+                    e === nothing || write(sock, "VALUE $(parts[2]) 0 $(ncodeunits(e[1]))\r\n$(e[1])\r\n")
+                    write(sock, "END\r\n")
+                elseif cmd == "set"
+                    data = String(read(sock, parse(Int, parts[5]))); read(sock, 2)
+                    t = parse(Int, parts[4])
+                    store[parts[2]] = (data, t == 0 ? nothing : t > 2592000 ? Float64(t) : time() + t)
+                    write(sock, "STORED\r\n")
+                elseif cmd == "delete"
+                    write(sock, pop!(store, parts[2], nothing) === nothing ? "NOT_FOUND\r\n" : "DELETED\r\n")
+                elseif cmd == "flush_all"
+                    empty!(store); write(sock, "OK\r\n")
+                end
+            end
+        catch
+        finally
+            close(sock)
+        end
+    end
+    port, server
+end
+
+"The aliases dch_base uses, for one backend's options."
+dch_aliases(n, o) = Dict{String,Any}(n => o, n * "_prefix" => merge(o, Dict(:key_prefix => "cacheprefix")), n * "_v2" => merge(o, Dict(:version => 2)),
+                                     n * "_custom" => merge(o, Dict(:key_function => dch_custom_key)))
+
+@testset "django cache: a project's own backend (#508)" begin
+    old = settings.CACHES
+    try
+        # CustomCacheKeyValidationTests.test_custom_key_validation
+        configure!(CACHES = Dict("default" => Dict(:backend => DchOwnCache, :flavour => "liberal")))
+        c = cache()
+        @test c isa DchOwnCache && c.options[:flavour] == "liberal"
+        key = "some key with spaces"^15
+        cache_set(key, "a value")
+        @test cache_get(key) == "a value" && haskey(c.inner.store, key)          # (stored as given, not hashed)
+        # CacheClosingTests.test_close: a backend is closed when the settings change
+        configure!(CACHES = Dict("default" => Dict(:backend => :locmem)))
+        @test c.closed
+        @test_throws Juango.ImproperlyConfigured (configure!(CACHES = Dict("default" => Dict(:backend => Int))); cache())
+
+        # sessions_tests CacheDBSessionTests.test_cache_set_failure_non_fatal, test_cache_delete_failure_non_fatal
+        configure!(CACHES = Dict("default" => Dict(:backend => DchFailingCache)), SESSION_ENGINE = :cached_db)
+        mem = Juango.MemoryHandler()
+        override_settings(LOGGING = Dict("handlers" => Dict("mem" => Dict("class" => mem, "level" => "ERROR")),
+                                         "loggers" => Dict("juango.contrib.sessions" => Dict("handlers" => ["mem"], "level" => "ERROR")))) do
+            s = Juango.Session(); s["key"] = "val"
+            Juango.save_session!(s)
+            @test !isempty(mem.records) && mem.records[end].message == "Error saving to cache (default)"
+            @test sprint(showerror, mem.records[end].exception[1]) == "Faked exception saving to cache"
+            @test Juango.load_session(s.key)["key"] == "val"                      # (from the database)
+            Juango.drop_session(s.key)
+            @test mem.records[end].message == "Error deleting from cache (default)" && isempty(Juango.load_session(s.key))
+        end
+    finally
+        configure!(CACHES = old, SESSION_ENGINE = :db)
+    end
+end
+
+@testset "django cache: Memcached and Redis, several servers, rediss:// (#508)" begin
+    old = settings.CACHES
+    listeners = Any[]
+    try
+        # BaseMemcachedTests.test_location_multiple_servers
+        for loc in (["server1.tld", "server2:11211"], "server1.tld;server2:11211", "server1.tld,server2:11211")
+            configure!(CACHES = Dict("default" => Dict(:backend => :memcached, :location => loc)))
+            @test cache().servers == [("server1.tld", 11211), ("server2", 11211)]
+        end
+        # (Redis too: the first takes the writes, the others the reads; RedisCacheTests.test_get_connection_pool_index)
+        configure!(CACHES = Dict("default" => Dict(:backend => :redis, :location => "redis://leader:6379/1,redis://replica:6380/1")))
+        c = cache()
+        @test [(s.host, s.port, s.db) for s in c.servers] == [("leader", 6379, 1), ("replica", 6380, 1)]
+        @test Juango.redis_server_index(c, true) == 1 && Juango.redis_server_index(c, false) == 2
+        # rediss:// and the ACL user name, as redis-py's from_url
+        s = Juango.parse_redis_url("rediss://app%40x:p%3Ass@cache.example.com:6380/2")
+        @test (s.host, s.port, s.db, s.username, s.password, s.tls) == ("cache.example.com", 6380, 2, "app@x", "p:ss", true)
+        s = Juango.parse_redis_url("redis://:pw@[::1]")
+        @test (s.host, s.port, s.db, s.username, s.password, s.tls) == ("::1", 6379, 0, nothing, "pw", false)
+        s = Juango.parse_redis_url("redis://localhost/", Dict(:db => 5, :username => "u", :password => "p"))      # test_redis_pool_options
+        @test (s.db, s.username, s.password) == (5, "u", "p")
+        @test_throws Juango.ImproperlyConfigured Juango.parse_redis_url("http://localhost")
+
+        # BaseCacheTests against two fake memcached servers (each key on one of them)
+        stores = [Dict{String,Any}(), Dict{String,Any}()]
+        ports = Int[]
+        for st in stores
+            p, l = dch_fake_memcached(st); push!(ports, p); push!(listeners, l)
+        end
+        mopts = Dict{Symbol,Any}(:backend => :memcached, :location => ["127.0.0.1:$p" for p in ports])
+        configure!(CACHES = merge(old, dch_aliases("dc_memcached", mopts)))
+        dch_base("dc_memcached", mopts; cull = false, expire = 1)
+        for i in 1:20
+            cache_set("spread$i", i; cache_name = "dc_memcached")
+        end
+        @test !isempty(stores[1]) && !isempty(stores[2])
+        @test all(i -> cache_get("spread$i"; cache_name = "dc_memcached") == i, 1:20)
+        cache_clear(; cache_name = "dc_memcached")
+        @test isempty(stores[1]) && isempty(stores[2])
+
+        # RedisCacheTests: BaseCacheTests against a fake leader and replica (one store), with an ACL user
+        store, logs = Dict{String,Any}(), [String[], String[]]
+        rports = Int[]
+        for lg in logs
+            p, l = dch_fake_redis(store, lg); push!(rports, p); push!(listeners, l)
+        end
+        ropts = Dict{Symbol,Any}(:backend => :redis, :location => ["redis://app:secret@127.0.0.1:$p/3" for p in rports])
+        configure!(CACHES = merge(old, dch_aliases("dc_redis", ropts)))
+        dch_base("dc_redis", ropts; cull = false)
+        @test all(l -> l[1] == "AUTH app secret" && l[2] == "SELECT 3", logs)
+        @test any(startswith("SET "), logs[1]) && !any(startswith("SET "), logs[2]) && !any(startswith("DEL "), logs[2])   # (writes: the leader)
+        @test any(startswith("GET "), logs[2])                                                                    # (reads: the replica)
+        n = count(startswith("GET "), logs[1])
+        cache_set("number", 42; cache_name = "dc_redis"); incr("number"; cache_name = "dc_redis")                # test_incr_write_connection
+        @test count(startswith("GET "), logs[1]) > n
+        # a wrong password is refused
+        configure!(CACHES = Dict("default" => Dict(:backend => :redis, :location => "redis://app:wrong@127.0.0.1:$(rports[1])")))
+        @test_throws ErrorException cache_get("x")
+
+        # rediss://, against a fake server with a self-signed certificate
+        if Sys.which("openssl") !== nothing
+            dir = mktempdir()
+            cert, key = joinpath(dir, "cert.pem"), joinpath(dir, "key.pem")
+            run(pipeline(`openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1
+                          -addext subjectAltName=IP:127.0.0.1 -keyout $key -out $cert`; stderr = devnull))
+            tstore, tlog = Dict{String,Any}(), String[]
+            tp, tl = dch_fake_redis(tstore, tlog; tls = Juango.TLS.Config(; cert_file = cert, key_file = key))
+            push!(listeners, tl)
+            configure!(CACHES = Dict("default" => Dict(:backend => :redis, :location => "rediss://:secret@127.0.0.1:$tp/1",
+                                                       :options => Dict(:ssl_ca_certs => cert))))
+            cache_set("tls", [1, 2])
+            @test cache_get("tls") == [1, 2] && tlog[1] == "AUTH secret" && haskey(tstore, ":1:tls")
+            # (an untrusted certificate is refused; ssl_cert_reqs = "none" skips the check, as redis-py's)
+            configure!(CACHES = Dict("default" => Dict(:backend => :redis, :location => "rediss://:secret@127.0.0.1:$tp/1")))
+            @test_throws Exception cache_get("tls")
+            configure!(CACHES = Dict("default" => Dict(:backend => :redis, :location => "rediss://:secret@127.0.0.1:$tp/1",
+                                                       :options => Dict(:ssl_cert_reqs => "none"))))
+            @test cache_get("tls") == [1, 2]
+            rm(dir; recursive = true)
+        end
+    finally
+        configure!(CACHES = old)
+        foreach(l -> try close(l) catch end, listeners)
+    end
+end

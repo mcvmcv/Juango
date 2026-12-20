@@ -205,6 +205,7 @@ public send_robust, has_receivers, DeserializationError, MiddlewareNotUsed, numb
 public set_language, number_format, localize, language_name, makemessages, compilemessages,
        is_aware, convert_naive_datetimes, JavaScriptCatalog, JSONCatalog
 # caching, HTTP caching, security
+public CacheBackend, CacheConfig, make_cache, raw_get, raw_set, raw_delete, raw_clear, close_cache, make_key
 public cache, incr, decr, incr_version, decr_version, create_cache_table, CacheSerializationError, patch_cache_control!, get_max_age, patch_response_headers!,
        add_never_cache_headers!, patch_vary_headers!, has_vary_header,
        BrokenLinkEmailsMiddleware, is_secure, get_port, csp_override, csp_report_only_override, deploy_issues

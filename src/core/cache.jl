@@ -11,8 +11,8 @@
 #                              "shared"  => Dict(:backend => :redis, :location => "redis://localhost:6379/0")))
 #
 # Backends: :locmem (per process, LRU), :db (a table; run `manage.jl createcachetable`),
-# :file (a directory, `:location`), :redis and :memcached (small built-in clients) and :dummy
-# (stores nothing). :db and :redis store JSON
+# :file (a directory, `:location`), :redis and :memcached (small built-in clients, for one server or
+# several), :dummy (stores nothing), or a project's own CacheBackend type (see make_cache). :db and :redis store JSON
 # (see "serializers" below); `:serializer => :serialization` stores any Julia value instead.
 
 abstract type CacheBackend end
@@ -43,15 +43,6 @@ struct DatabaseCache <: CacheBackend
     table::String
     max_entries::Int
 end
-mutable struct RedisCache <: CacheBackend
-    conf::CacheConfig
-    host::String
-    port::Int
-    db::Int
-    password::Union{Nothing,String}
-    sock::Any
-    lock::ReentrantLock
-end
 
 const CACHE_INSTANCES = Dict{String,CacheBackend}()
 const CACHE_INSTANCES_LOCK = ReentrantLock()
@@ -59,10 +50,25 @@ const CACHE_INSTANCES_LOCK = ReentrantLock()
 const LOCMEM_STORES = Dict{String,Any}()
 push!(SETTINGS_CHANGED_HOOKS, () -> lock(() -> (foreach(close_cache, values(CACHE_INSTANCES)); empty!(CACHE_INSTANCES)), CACHE_INSTANCES_LOCK))
 close_cache(::CacheBackend) = nothing
-close_cache(c::RedisCache) = (c.sock === nothing || try close(c.sock) catch end; c.sock = nothing)
 
 opt(d, k, default) = haskey(d, k) ? d[k] : haskey(d, string(k)) ? d[string(k)] : default
 
+"""
+    make_cache(options) -> CacheBackend
+
+The cache a `CACHES` entry describes. `:backend` is one of the built-in names, or a project's own backend (Django's
+BACKEND class): a subtype of `Juango.CacheBackend` with a `conf::Juango.CacheConfig` field (the options every cache
+takes), made with `MyCache(conf, options)`, which implements
+
+    Juango.raw_get(c, key) -> (found::Bool, value)
+    Juango.raw_set(c, key, value, expires)       # expires: a Unix time, or nothing for never
+    Juango.raw_delete(c, key) -> Bool            # whether it was there
+    Juango.raw_clear(c)
+
+and optionally `Juango.close_cache(c)` (called when the settings change) and `Juango.make_key(c, key, version)` (the
+stored key; the default adds the prefix and version, and hashes what memcached couldn't take). It can wrap a built-in
+one, made with `make_cache(Dict(:backend => :locmem))`.
+"""
 function make_cache(d)
     t = opt(d, :timeout, 300)
     ser = Symbol(opt(d, :serializer, :json))
@@ -71,7 +77,12 @@ function make_cache(d)
     cf >= 0 || throw(ImproperlyConfigured("cache :cull_frequency must be 0 or more"))
     conf = CacheConfig(t === nothing ? nothing : Float64(t), string(opt(d, :key_prefix, "")), Int(opt(d, :version, 1)), ser,
                        cf, opt(d, :key_function, nothing))
-    b = Symbol(opt(d, :backend, :locmem))
+    b = opt(d, :backend, :locmem)
+    if b isa Type
+        b <: CacheBackend || throw(ImproperlyConfigured("cache backend $b isn't a Juango.CacheBackend"))
+        return b(conf, d)
+    end
+    b = Symbol(b)
     if b === :locmem
         # caches with the same :location share one store (Django's LOCATION); without one, each has its own
         loc = opt(d, :location, nothing)
@@ -83,16 +94,17 @@ function make_cache(d)
     b === :db && return DatabaseCache(conf, string(opt(d, :location, "juango_cache")), Int(opt(d, :max_entries, 300)))
     b === :file && return FileBasedCache(conf, abspath(string(opt(d, :location, joinpath(tempdir(), "juango_cache")))),
                                          Int(opt(d, :max_entries, 300)), ReentrantLock())
+    # (several servers: a vector, or a string of them separated by `,` or `;`, as Django's LOCATION)
     if b === :memcached
-        m = match(r"^(?:memcached://)?([^:/]+)(?::(\d+))?/?$", string(opt(d, :location, "127.0.0.1:11211")))
-        m === nothing && throw(ImproperlyConfigured("bad Memcached location; use host:port"))
-        return MemcachedCache(conf, m[1], m[2] === nothing ? 11211 : parse(Int, m[2]), nothing, ReentrantLock())
+        servers = [parse_memcached_location(l) for l in cache_locations(opt(d, :location, "127.0.0.1:11211"))]
+        isempty(servers) && throw(ImproperlyConfigured("no Memcached server in :location"))
+        return MemcachedCache(conf, servers, Any[nothing for _ in servers], ReentrantLock())
     end
     if b === :redis
-        m = match(r"^redis://(?::([^@]*)@)?([^:/]+)(?::(\d+))?(?:/(\d+))?$", string(opt(d, :location, "redis://127.0.0.1:6379/0")))
-        m === nothing && throw(ImproperlyConfigured("bad Redis location; use redis://[:password@]host[:port][/db]"))
-        return RedisCache(conf, m[2], m[3] === nothing ? 6379 : parse(Int, m[3]), m[4] === nothing ? 0 : parse(Int, m[4]),
-                          m[1], nothing, ReentrantLock())
+        options = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(something(opt(d, :options, nothing), Dict{Symbol,Any}())))
+        servers = [parse_redis_url(l, options) for l in cache_locations(opt(d, :location, "redis://127.0.0.1:6379/0"))]
+        isempty(servers) && throw(ImproperlyConfigured("no Redis server in :location"))
+        return RedisCache(conf, servers, options, ReentrantLock())
     end
     throw(ImproperlyConfigured("unknown cache backend $(repr(b))"))
 end
@@ -159,6 +171,8 @@ raw_delete(c::LocMemCache, k) = lock(() -> (delete!(c.stamps, k); pop!(c.store, 
 raw_clear(c::LocMemCache) = lock(() -> (empty!(c.store); empty!(c.stamps); nothing), c.lock)
 
 raw_get(::DummyCache, k) = (false, nothing)
+"`raw_get` before a write (add, touch, incr): from the server that takes the writes (Redis's leader, not a replica)."
+raw_get_leader(c::CacheBackend, k) = raw_get(c, k)
 raw_set(::DummyCache, k, v, exp) = nothing
 raw_delete(::DummyCache, k) = false
 raw_clear(::DummyCache) = nothing
@@ -429,35 +443,100 @@ function resp_read(io)
     t == '*' && (n = parse(Int, rest); return n < 0 ? nothing : Any[resp_read(io) for _ in 1:n])
     throw(ErrorException("bad Redis reply: $l"))
 end
-function redis(c::RedisCache, args...)
+
+"One Redis server of a cache: where it is, how to log in, and its connection."
+mutable struct RedisServer
+    host::String
+    port::Int
+    db::Int
+    username::Union{Nothing,String}
+    password::Union{Nothing,String}
+    tls::Bool
+    sock::Any
+end
+const REDIS_URL = r"^(rediss?)://(?:([^:@/]*)(?::([^@/]*))?@)?(\[[^\]/]+\]|[^:/@?\[]+)(?::(\d+))?(?:/(\d*))?$"
+"""
+A Redis server from its URL, as redis-py's `from_url`: `redis://[[username]:password@]host[:port][/db]`, and `rediss://`
+for TLS. The user name and password may be %-encoded; `:options` (`db`, `username`, `password`) override the URL's.
+"""
+function parse_redis_url(url::AbstractString, options = Dict{Symbol,Any}())
+    m = match(REDIS_URL, strip(url))
+    m === nothing && throw(ImproperlyConfigured("bad Redis location $(repr(url)); use redis[s]://[[username]:password@]host[:port][/db]"))
+    user = m[2] === nothing || isempty(m[2]) ? nothing : URIs.unescapeuri(m[2])
+    pass = m[3] === nothing ? nothing : URIs.unescapeuri(m[3])
+    host = startswith(m[4], "[") ? m[4][2:end-1] : m[4]
+    db = m[6] === nothing || isempty(m[6]) ? 0 : parse(Int, m[6])
+    o(k, d) = (v = opt(options, k, nothing); v === nothing ? d : v)
+    pw = o(:password, pass)
+    RedisServer(String(host), m[5] === nothing ? 6379 : parse(Int, m[5]), Int(o(:db, db)),
+                (u = o(:username, user); u === nothing ? nothing : string(u)), pw === nothing ? nothing : string(pw),
+                m[1] == "rediss", nothing)
+end
+"A cache's servers, as Django's: a vector, or a string of them separated by `,` or `;`."
+cache_locations(loc) = loc isa AbstractVector ? String[string(strip(string(l))) for l in loc] :
+                       String[string(strip(l)) for l in split(string(loc), r"[;,]") if !isempty(strip(l))]
+
+mutable struct RedisCache <: CacheBackend
+    conf::CacheConfig
+    servers::Vector{RedisServer}       # the first takes the writes; reads go to one of the others (replicas), as Django's
+    options::Dict{Symbol,Any}          # ssl_ca_certs, ssl_cert_reqs (:none), ssl_certfile, ssl_keyfile: redis-py's names
+    lock::ReentrantLock
+end
+close_cache(c::RedisCache) = foreach(c.servers) do s
+    s.sock === nothing || try close(s.sock) catch end
+    s.sock = nothing
+end
+"The server for a command (Django's _get_connection_pool_index): the first for writes, one of the others for reads."
+redis_server_index(c::RedisCache, write::Bool) = write || length(c.servers) == 1 ? 1 : rand(2:length(c.servers))
+
+function redis_connect(c::RedisCache, s::RedisServer)
+    s.tls || return Sockets.connect(s.host, s.port)
+    tcp = TCP.connect((occursin(':', s.host) ? "[$(s.host)]" : s.host) * ":$(s.port)")
+    try
+        o(k) = (v = opt(c.options, k, nothing); v === nothing ? nothing : string(v))
+        verify = lowercase(something(o(:ssl_cert_reqs), "required")) != "none"
+        conn = TLS.client(tcp, TLS.Config(; server_name = s.host, verify_peer = verify, ca_file = o(:ssl_ca_certs),
+                                          cert_file = o(:ssl_certfile), key_file = o(:ssl_keyfile)))
+        TLS.handshake!(conn)
+        conn
+    catch
+        close(tcp)
+        rethrow()
+    end
+end
+function redis(c::RedisCache, args...; write::Bool = true)
     lock(c.lock) do
+        s = c.servers[redis_server_index(c, write)]
         # (#353) the connection is kept only once AUTH and SELECT worked (a failed SELECT would otherwise leave it on db 0), and
         # dropped when a command fails half-way (a reply left unread would answer the next command)
-        if c.sock === nothing || !isopen(c.sock)
-            sock = Sockets.connect(c.host, c.port)
+        if s.sock === nothing || !isopen(s.sock)
+            sock = redis_connect(c, s)
             try
-                c.password === nothing || (write(sock, resp_encode(["AUTH", c.password])); resp_read(sock))
-                c.db == 0 || (write(sock, resp_encode(["SELECT", c.db])); resp_read(sock))
+                # (AUTH user password: a Redis 6 ACL user)
+                s.password === nothing || (Base.write(sock, resp_encode(s.username === nothing ? ["AUTH", s.password] : ["AUTH", s.username, s.password]));
+                                           resp_read(sock))
+                s.db == 0 || (Base.write(sock, resp_encode(["SELECT", s.db])); resp_read(sock))
             catch
                 close(sock)
                 rethrow()
             end
-            c.sock = sock
+            s.sock = sock
         end
         try
-            write(c.sock, resp_encode(collect(args)))
-            resp_read(c.sock)
+            Base.write(s.sock, resp_encode(collect(args)))
+            resp_read(s.sock)
         catch
-            try close(c.sock) catch end
-            c.sock = nothing
+            try close(s.sock) catch end
+            s.sock = nothing
             rethrow()
         end
     end
 end
-function raw_get(c::RedisCache, k)
-    v = redis(c, "GET", k)
+function raw_get(c::RedisCache, k; write::Bool = false)
+    v = redis(c, "GET", k; write = write)
     v === nothing ? (false, nothing) : read_entry(c, k, v)
 end
+raw_get_leader(c::RedisCache, k) = raw_get(c, k; write = true)
 function raw_set(c::RedisCache, k, v, exp)
     s = serialize_value(c, v)
     exp === nothing ? redis(c, "SET", k, s) :
@@ -512,26 +591,38 @@ end
 # Memcached: just enough of the text protocol
 mutable struct MemcachedCache <: CacheBackend
     conf::CacheConfig
-    host::String
-    port::Int
-    sock::Any
+    servers::Vector{Tuple{String,Int}}     # each key lives on one of them, picked by its hash
+    socks::Vector{Any}
     lock::ReentrantLock
 end
-close_cache(c::MemcachedCache) = (c.sock === nothing || try close(c.sock) catch end; c.sock = nothing)
-function memcached(f, c::MemcachedCache)
+function parse_memcached_location(loc::AbstractString)
+    m = match(r"^(?:memcached://)?(\[[^\]/]+\]|[^:/\[]+)(?::(\d+))?/?$", loc)
+    m === nothing && throw(ImproperlyConfigured("bad Memcached location $(repr(loc)); use host:port"))
+    (String(startswith(m[1], "[") ? m[1][2:end-1] : m[1]), m[2] === nothing ? 11211 : parse(Int, m[2]))
+end
+close_cache(c::MemcachedCache) = for i in eachindex(c.socks)
+    c.socks[i] === nothing || try close(c.socks[i]) catch end
+    c.socks[i] = nothing
+end
+"The server a key lives on: always the same one for a key, in every process."
+memcached_server(c::MemcachedCache, k) =
+    length(c.servers) == 1 ? 1 : 1 + Int(mod(ntoh(reinterpret(UInt32, sha1(k)[1:4])[1]), length(c.servers)))
+function memcached(f, c::MemcachedCache, i::Integer = 1)
     lock(c.lock) do
-        (c.sock === nothing || !isopen(c.sock)) && (c.sock = Sockets.connect(c.host, c.port))
+        sock = c.socks[i]
+        (sock === nothing || !isopen(sock)) && (sock = c.socks[i] = Sockets.connect(c.servers[i]...))
         try
-            f(c.sock)
+            f(sock)
         catch
-            close_cache(c)              # a broken connection is opened again next time
+            try close(sock) catch end           # a broken connection is opened again next time
+            c.socks[i] = nothing
             rethrow()
         end
     end
 end
 mc_line(io) = (l = readline(io); isempty(l) && !isopen(io) ? throw(ErrorException("memcached connection closed")) : l)
 function raw_get(c::MemcachedCache, k)
-    data = memcached(c) do io
+    data = memcached(c, memcached_server(c, k)) do io
         write(io, "get $k\r\n")
         l = mc_line(io)
         l == "END" && return nothing
@@ -546,15 +637,15 @@ end
 function raw_set(c::MemcachedCache, k, v, exp)
     s = serialize_value(c, v)
     ttl = exp === nothing ? 0 : max(1, round(Int, exp))       # an absolute Unix time (memcached reads big numbers so)
-    memcached(c) do io
+    memcached(c, memcached_server(c, k)) do io
         write(io, "set $k 0 $ttl $(ncodeunits(s))\r\n", s, "\r\n")
         r = mc_line(io)
         r == "STORED" || throw(ErrorException("memcached: $r"))
     end
     nothing
 end
-raw_delete(c::MemcachedCache, k) = memcached(io -> (write(io, "delete $k\r\n"); mc_line(io) == "DELETED"), c)
-raw_clear(c::MemcachedCache) = (memcached(io -> (write(io, "flush_all\r\n"); mc_line(io)), c); nothing)
+raw_delete(c::MemcachedCache, k) = memcached(io -> (write(io, "delete $k\r\n"); mc_line(io) == "DELETED"), c, memcached_server(c, k))
+raw_clear(c::MemcachedCache) = (foreach(i -> memcached(io -> (write(io, "flush_all\r\n"); mc_line(io)), c, i), eachindex(c.servers)); nothing)
 
 # --- the API --------------------------------------------------------------------------------------------------
 
@@ -582,8 +673,9 @@ end
 function cache_add(key, value; timeout = :default, version = nothing, cache_name = "default")
     c = cache(cache_name)
     k = make_key(c, key, version)
-    first(raw_get(c, k)) && return false
-    raw_set(c, k, value, expiry(c, timeout))
+    first(raw_get_leader(c, k)) && return false
+    # (a zero timeout: added, and gone at once; not sent to a server, whose expiry is only to the second or millisecond)
+    timeout == 0 || raw_set(c, k, value, expiry(c, timeout))
     true
 end
 
@@ -602,8 +694,8 @@ function cache_touch(key; timeout = :default, version = nothing, cache_name = "d
             true
         end
     end
-    found, v = raw_get(c, k)
-    found && raw_set(c, k, v, expiry(c, timeout))
+    found, v = raw_get_leader(c, k)
+    found && (timeout == 0 ? raw_delete(c, k) : raw_set(c, k, v, expiry(c, timeout)))
     found
 end
 
@@ -651,9 +743,9 @@ Add to a cached number (it must exist). Atomic on :locmem; on the other caches, 
 function incr(key, delta::Integer = 1; version = nothing, cache_name = "default")
     c = cache(cache_name)
     k = make_key(c, key, version)
-    c isa RedisCache && first(raw_get(c, k)) == false && throw(KeyError(key))
+    c isa RedisCache && first(raw_get_leader(c, k)) == false && throw(KeyError(key))
     lock(c isa LocMemCache ? c.lock : CACHE_INCR_LOCK) do
-        found, v = raw_get(c, k)
+        found, v = raw_get_leader(c, k)
         found || throw(KeyError(key))
         nv = v + delta
         exp = c isa LocMemCache ? c.store[k][2] : expiry(c, :default)
@@ -668,7 +760,7 @@ decr(key, delta::Integer = 1; kw...) = incr(key, -delta; kw...)
 function incr_version(key, delta::Integer = 1; version = nothing, cache_name = "default")
     c = cache(cache_name)
     v = something(version, c.conf.version)
-    found, val = raw_get(c, make_key(c, key, v))
+    found, val = raw_get_leader(c, make_key(c, key, v))
     found || throw(KeyError(key))
     raw_set(c, make_key(c, key, v + delta), val, expiry(c, :default))
     raw_delete(c, make_key(c, key, v))
