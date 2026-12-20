@@ -452,9 +452,14 @@ end
             @test occursin("Sample List</h1>", h)
             @test occursin("HTTP 200 OK", h) && occursin("<b>Allow:</b> GET, POST, HEAD, OPTIONS", h) && occursin("&quot;vr1&quot;", h)
             @test occursin("<a href=\"http://example.com/x\">http://example.com/x</a>", h)
+            # (no forms for methods the user may not use: DRF's show_form_for_method, #543)
+            @test !occursin("name=\"_method\"", h)
+            force_login!(c, root_user())
+            h = text(get(c, "/b/samples"; headers = browser))
             @test occursin("name=\"_method\" value=\"POST\"", h) && !occursin("value=\"DELETE\"", h)
             hd = text(get(c, "/b/samples/$(s.id)"; headers = browser))
             @test occursin("value=\"PUT\"", hd) && occursin("value=\"PATCH\"", hd) && occursin("value=\"DELETE\"", hd) && occursin("Instance</h1>", hd)
+            logout!(c)
             @test occursin("Api Root</h1>", text(get(c, "/b/"; headers = browser)))
             @test startswith(getheader(get(c, "/b/samples?format=json"; headers = browser), "Content-Type"), "application/json")
             r = get(c, "/b/samples?format=csv")
@@ -462,8 +467,9 @@ end
             @test get(c, "/b/samples?format=xml").status == 404
             r = get(c, "/b/samples"; headers = Dict("Accept" => "application/xml"))
             @test r.status == 406 && drf_json(r)["detail"] == "Could not satisfy the request Accept header."
-            # a JSON-only API answers JSON whatever the Accept header says
-            @test get(c, "/q/samples"; headers = Dict("Accept" => "application/xml")).status == 200
+            # a JSON-only API refuses an Accept header it can't satisfy, as DRF's (#543)
+            @test get(c, "/q/samples"; headers = Dict("Accept" => "application/xml")).status == 406
+            @test get(c, "/q/samples"; headers = Dict("Accept" => "application/xml, */*;q=0.1")).status == 200
             # the browsable API's forms: _method, _content and _content_type
             force_login!(c, root_user())
             r = post(c, "/b/samples/$(s.id)", Dict("_method" => "PATCH", "_content_type" => "application/json", "_content" => "{\"note\": \"edited\"}");
