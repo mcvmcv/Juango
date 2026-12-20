@@ -387,10 +387,11 @@ function av1e_save!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
         sx = p == 1 ? 0 : s.subsampling_x
         sy = p == 1 ? 0 : s.subsampling_y
         F = d.CurrFrame[p]
-        x0 = (c * 4) >> sx
-        y0 = (r * 4) >> sy
+        # (a 4-sample-wide or -high block's chroma: the 4×4 it shares with its neighbour)
+        x0 = (c >> sx) * 4
+        y0 = (r >> sy) * 4
         G = sn.frame[p]
-        @inbounds for y in 0:(((h4 * 4) >> sy) - 1), x in 0:(((w4 * 4) >> sx) - 1)
+        @inbounds for y in 0:(max(4, (h4 * 4) >> sy) - 1), x in 0:(max(4, (w4 * 4) >> sx) - 1)
             G[x+1, y+1] = F[x0+x+1, y0+y+1]
         end
     end
@@ -439,10 +440,11 @@ function av1e_load!(sn::AV1EncSnap, e::AV1EncState, r::Int, c::Int, bsize::Int)
         sx = p == 1 ? 0 : s.subsampling_x
         sy = p == 1 ? 0 : s.subsampling_y
         F = d.CurrFrame[p]
-        x0 = (c * 4) >> sx
-        y0 = (r * 4) >> sy
+        # (a 4-sample-wide or -high block's chroma: the 4×4 it shares with its neighbour)
+        x0 = (c >> sx) * 4
+        y0 = (r >> sy) * 4
         G = sn.frame[p]
-        @inbounds for y in 0:(((h4 * 4) >> sy) - 1), x in 0:(((w4 * 4) >> sx) - 1)
+        @inbounds for y in 0:(max(4, (h4 * 4) >> sy) - 1), x in 0:(max(4, (w4 * 4) >> sx) - 1)
             F[x0+x+1, y0+y+1] = G[x+1, y+1]
         end
     end
@@ -494,11 +496,15 @@ function av1e_setup_block!(d::AV1Decoder, r::Int, c::Int, bsize::Int)
     d.MiRow = r
     d.MiCol = c
     d.MiSize = bsize
-    d.HasChroma = s.NumPlanes > 1
+    # (as decode_block: a 4-sample-wide or -high block's chroma is coded with its right or bottom one)
+    bw4 = av1_bw4(bsize)
+    bh4 = av1_bh4(bsize)
+    d.HasChroma = s.NumPlanes > 1 && !((bh4 == 1 && s.subsampling_y == 1 && (r & 1) == 0) ||
+                                       (bw4 == 1 && s.subsampling_x == 1 && (c & 1) == 0))
     d.AvailU = av1_is_inside(d, r - 1, c)
     d.AvailL = av1_is_inside(d, r, c - 1)
-    d.AvailUChroma = d.HasChroma && d.AvailU
-    d.AvailLChroma = d.HasChroma && d.AvailL
+    d.AvailUChroma = d.HasChroma && (s.subsampling_y == 1 && bh4 == 1 ? av1_is_inside(d, r - 2, c) : d.AvailU)
+    d.AvailLChroma = d.HasChroma && (s.subsampling_x == 1 && bw4 == 1 ? av1_is_inside(d, r, c - 2) : d.AvailL)
     d.skip = false
     d.is_inter = false
     d.use_intrabc = false
@@ -1547,6 +1553,11 @@ const AV1E_TX_TYPES = (AV1_DCT_DCT, 1, 2, 3, AV1_IDTX, AV1_V_DCT, AV1_H_DCT)
 # the inter (and intra block copy) blocks' types: those and the flipped ADSTs (FLIPADST_DCT, DCT_FLIPADST,
 # FLIPADST_FLIPADST, ADST_FLIPADST, FLIPADST_ADST)
 const AV1E_INTER_TX_TYPES = (AV1_DCT_DCT, 1, 2, 3, 4, 5, 6, 7, 8, AV1_IDTX, AV1_V_DCT, AV1_H_DCT)
+# the speeds that try an 8×8's 8×4, 4×8 and 4×4 blocks (photos, screen content), and the cost (λ a sample) under which
+# they don't
+const AV1E_SUB8_SPEED = 4
+const AV1E_SUB8_SPEED_SCREEN = 8
+const AV1E_SUB8_COST = 2.0
 # the luma modes the fastest speeds try first (DC, V, H, D45, D135, SMOOTH, SMOOTH_V, SMOOTH_H, PAETH), the
 # directional modes next to each directional mode (V H D45 D135 D113 D157 D203 D67), and the chroma modes
 const AV1E_FAST_MODES = (0, 1, 2, 3, 4, 9, 10, 11, 12)
@@ -1752,7 +1763,9 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     if d.allow_intrabc
         d.TxSize = maxRect
         J += lam * av1e_ibc_flag_bits(e, false)
-        icands, p0, p1 = av1e_ibc_candidates(e, r, c, bsize, sp <= 4 ? 3 : sp <= 6 ? 2 : 1)
+        # (none below 8×8)
+        icands, p0, p1 = bsize >= AV1_BLOCK_8X8 ? av1e_ibc_candidates(e, r, c, bsize, sp <= 4 ? 3 : sp <= 6 ? 2 : 1) :
+                         (Tuple{Float64,Int,Int}[], 0, 0)
         if !isempty(icands)
             sI = e.snaps[end-2]
             av1e_save!(sI, e, r, c, bsize)
@@ -1798,7 +1811,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         icur = e.cur
         ib = (J, -1, 0, 0, false)
         last = false
-        for (mode, m0, m1) in av1e_inter_candidates!(e, r, c, bsize)
+        for (mode, m0, m1) in (bsize >= AV1_BLOCK_8X8 ? av1e_inter_candidates!(e, r, c, bsize) : ())
             av1e_load!(sn, e, r, c, bsize)
             Ji, nzi = av1e_inter_trial!(e, r, c, bsize, mode, m0, m1)
             last = Ji < ib[1]
@@ -1899,7 +1912,8 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
         return J
     end
     sp = e.speed
-    if bsize == AV1_BLOCK_8X8 || (bsize == AV1_BLOCK_16X16 && sp >= 9)
+    bsize == AV1_BLOCK_8X8 && return av1e_search8!(e, r, c, depth)
+    if bsize == AV1_BLOCK_16X16 && sp >= 9
         e.parts[(r, c, bsize)] = AV1_PARTITION_NONE
         return e.lambda * av1e_partition_bits(e, r, c, bsize, AV1_PARTITION_NONE) + av1e_block_rd!(e, r, c, bsize)
     end
@@ -1942,6 +1956,56 @@ function av1e_search!(e::AV1EncState, r::Int, c::Int, bsize::Int, depth::Int)
     Js = e.lambda * av1e_partition_bits(e, r, c, bsize, AV1_PARTITION_SPLIT)
     for (rr, cc) in ((r, c), (r, c + half), (r + half, c), (r + half, c + half))
         Js += av1e_search!(e, rr, cc, sub, depth + 1)
+        Js > Jn && break
+    end
+    if Jn <= Js
+        av1e_load!(sN, e, r, c, bsize)
+        e.parts[(r, c, bsize)] = best
+        return Jn
+    end
+    e.parts[(r, c, bsize)] = AV1_PARTITION_SPLIT
+    Js
+end
+
+"""
+An 8×8's partition: whole, or (at AV1E_SUB8_SPEED and below, AV1E_SUB8_SPEED_SCREEN for screen content, when whole
+costs over AV1E_SUB8_COST·λ a sample) its 8×4 or 4×8 halves or 4×4 quarters, intra blocks only (no intra block copy or
+inter prediction below 8×8).
+"""
+function av1e_search8!(e::AV1EncState, r::Int, c::Int, depth::Int)
+    d = e.d
+    bsize = AV1_BLOCK_8X8
+    lam = e.lambda
+    if e.speed > (e.screen ? AV1E_SUB8_SPEED_SCREEN : AV1E_SUB8_SPEED) || d.Lossless
+        e.parts[(r, c, bsize)] = AV1_PARTITION_NONE
+        return lam * av1e_partition_bits(e, r, c, bsize, AV1_PARTITION_NONE) + av1e_block_rd!(e, r, c, bsize)
+    end
+    s0 = e.snaps[2depth+1]
+    sN = e.snaps[2depth+2]
+    av1e_save!(s0, e, r, c, bsize)
+    Jn = lam * av1e_partition_bits(e, r, c, bsize, AV1_PARTITION_NONE) + av1e_block_rd!(e, r, c, bsize)
+    best = AV1_PARTITION_NONE
+    if Jn <= AV1E_SUB8_COST * lam * 64
+        e.parts[(r, c, bsize)] = best
+        return Jn
+    end
+    av1e_save!(sN, e, r, c, bsize)
+    for part in (AV1_PARTITION_HORZ, AV1_PARTITION_VERT)
+        rsub = Int(AV1_Partition_Subsize[bsize+1, part+1])
+        (d.seq.NumPlanes > 1 && av1_plane_residual_size(d, rsub, 1) == AV1_BLOCK_INVALID) && continue
+        av1e_load!(s0, e, r, c, bsize)
+        J = lam * av1e_partition_bits(e, r, c, bsize, part) + av1e_block_rd!(e, r, c, rsub)
+        J < Jn && (J += part == AV1_PARTITION_HORZ ? av1e_block_rd!(e, r + 1, c, rsub) : av1e_block_rd!(e, r, c + 1, rsub))
+        if J < Jn
+            Jn = J
+            best = part
+            av1e_save!(sN, e, r, c, bsize)
+        end
+    end
+    av1e_load!(s0, e, r, c, bsize)
+    Js = lam * av1e_partition_bits(e, r, c, bsize, AV1_PARTITION_SPLIT)
+    for (rr, cc) in ((r, c), (r, c + 1), (r + 1, c), (r + 1, c + 1))
+        Js += av1e_block_rd!(e, rr, cc, AV1_BLOCK_4X4)
         Js > Jn && break
     end
     if Jn <= Js
@@ -2013,14 +2077,16 @@ function av1e_write_block!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         else
             av1e_sym!(w, cdf.y_mode, 13, b.ymode, Int(AV1_Size_Group[bsize+1]) + 1)
         end
-        (AV1_V_PRED <= b.ymode <= AV1_D67_PRED) && av1e_sym!(w, cdf.angle_delta, 7, 3, b.ymode - AV1_V_PRED + 1)
+        (bsize >= AV1_BLOCK_8X8 && AV1_V_PRED <= b.ymode <= AV1_D67_PRED) &&
+            av1e_sym!(w, cdf.angle_delta, 7, 3, b.ymode - AV1_V_PRED + 1)
         if d.HasChroma
             if av1e_cfl_allowed(d)
                 av1e_sym!(w, cdf.uv_mode_cfl_allowed, 14, b.uvmode, b.ymode + 1)
             else
                 av1e_sym!(w, cdf.uv_mode_cfl_not_allowed, 13, b.uvmode, b.ymode + 1)
             end
-            (AV1_V_PRED <= b.uvmode <= AV1_D67_PRED) && av1e_sym!(w, cdf.angle_delta, 7, 3, b.uvmode - AV1_V_PRED + 1)
+            (bsize >= AV1_BLOCK_8X8 && AV1_V_PRED <= b.uvmode <= AV1_D67_PRED) &&
+                av1e_sym!(w, cdf.angle_delta, 7, 3, b.uvmode - AV1_V_PRED + 1)
             b.uvmode == AV1_UV_CFL_PRED && av1e_cfl_alphas!(w, d, b.cflu, b.cflv)
         end
         if av1e_palette_ok(e, bsize)
@@ -3206,6 +3272,10 @@ function av1e_keep_chosen!(e::AV1EncState, r::Int, c::Int, bsize::Int)
         e.fblocks[(r, c, sub)] = e.blocks[(r, c, sub)]
         k = partition == AV1_PARTITION_HORZ ? (r + half, c, sub) : (r, c + half, sub)
         e.fblocks[k] = e.blocks[k]
+    elseif bsize == AV1_BLOCK_8X8
+        for (rr, cc) in ((r, c), (r, c + 1), (r + 1, c), (r + 1, c + 1))
+            e.fblocks[(rr, cc, sub)] = e.blocks[(rr, cc, sub)]
+        end
     else
         for (rr, cc) in ((r, c), (r, c + half), (r + half, c), (r + half, c + half))
             av1e_keep_chosen!(e, rr, cc, sub)
@@ -3257,6 +3327,12 @@ function av1e_write_partition!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     elseif partition == AV1_PARTITION_VERT
         av1e_write_block!(e, r, c, sub)
         av1e_write_block!(e, r, c + half, sub)
+    elseif bsize == AV1_BLOCK_8X8
+        # (4×4 blocks have no partition symbol)
+        av1e_write_block!(e, r, c, sub)
+        av1e_write_block!(e, r, c + 1, sub)
+        av1e_write_block!(e, r + 1, c, sub)
+        av1e_write_block!(e, r + 1, c + 1, sub)
     else
         av1e_write_partition!(e, r, c, sub)
         av1e_write_partition!(e, r, c + half, sub)

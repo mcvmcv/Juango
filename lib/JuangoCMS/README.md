@@ -890,7 +890,8 @@ BMP and TIFF in; PNG, GIF, JPEG, WebP and AVIF out (`format-avif`, `avifquality-
 `WAGTAILIMAGES_AVIF_QUALITY`). AVIF is read by a pure-Julia AV1 decoder (8 to 12 bits, 4:2:0, 4:2:2, 4:4:4
 and monochrome, alpha, grids, rotation and mirroring, film grain, and the inter frames of image sequences) and written
 by an AV1 encoder (8, 10 or 12 bits, 4:2:0, 4:2:2, 4:4:4 or monochrome; CDEF, Wiener restoration, chroma from luma,
-rectangular partitions, transform sizes chosen per block (up to speed 8) and types per transform block (flipped ADSTs too in inter blocks), and palettes and intra block copy for screen
+rectangular partitions, 8×4, 4×8 and 4×4 blocks (up to speed 4, and speed 8 for screen content), transform sizes
+chosen per block (up to speed 8) and types per transform block (flipped ADSTs too in inter blocks), and palettes and intra block copy for screen
 content; `save_as_avif(img; speed = 0:10)`, 6 by default, as libavif's). Animated GIFs, WebPs and AVIF image sequences
 keep their animation in renditions (an AVIF one as a key frame, then inter frames from the frame before). EXIF rotation is applied, and resizing uses Lanczos. HEIC (HEVC) and feature detection aren't
 supported. `WAGTAILIMAGES_IMAGE_MODEL` names your own
