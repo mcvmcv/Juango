@@ -314,7 +314,7 @@ end
 function av1_motion_field_estimation!(d::AV1Decoder)
     w8 = d.MiCols >> 1
     h8 = d.MiRows >> 1
-    d.MotionFieldMvs = fill(Int16(-32768), 2, 7, w8, h8)
+    d.MotionFieldMvs = av1_refill(d.MotionFieldMvs, Int16, -32768, 2, 7, w8, h8)
     lastIdx = d.ref_frame_idx[1]
     curGoldOrderHint = d.OrderHints[AV1_GOLDEN_FRAME+1]
     lastAltOrderHint = av1_ref_slot(d, lastIdx).saved_order_hints[AV1_ALTREF_FRAME+1]
@@ -1851,14 +1851,12 @@ function av1_warp_estimation!(d::AV1Decoder)
         divFactor = divFactor << (-divShift)
         divShift = 0
     end
-    @inline nondiag(v) = clamp(av1_round2signed(Int128(v) * divFactor, divShift), -(1 << 13) + 1, (1 << 13) - 1)
-    @inline diag(v) = clamp(av1_round2signed(Int128(v) * divFactor, divShift), (1 << 16) - (1 << 13) + 1,
-                            (1 << 16) + (1 << 13) - 1)
     P = d.LocalWarpParams
-    P[3] = Int(diag(A11 * Bx0 - A01 * Bx1))
-    P[4] = Int(nondiag(-A01 * Bx0 + A00 * Bx1))
-    P[5] = Int(nondiag(A11 * By0 - A01 * By1))
-    P[6] = Int(diag(-A01 * By0 + A00 * By1))
+    dlo = (1 << 16) - (1 << 13) + 1; dhi = (1 << 16) + (1 << 13) - 1
+    P[3] = Int(clamp(av1_round2signed(Int128(A11 * Bx0 - A01 * Bx1) * divFactor, divShift), dlo, dhi))
+    P[4] = Int(clamp(av1_round2signed(Int128(-A01 * Bx0 + A00 * Bx1) * divFactor, divShift), -(1 << 13) + 1, (1 << 13) - 1))
+    P[5] = Int(clamp(av1_round2signed(Int128(A11 * By0 - A01 * By1) * divFactor, divShift), -(1 << 13) + 1, (1 << 13) - 1))
+    P[6] = Int(clamp(av1_round2signed(Int128(-A01 * By0 + A00 * By1) * divFactor, divShift), dlo, dhi))
     vx = d.Mv[2] * (1 << 13) - (midX * (P[3] - (1 << 16)) + midY * P[4])
     vy = d.Mv[1] * (1 << 13) - (midX * P[5] + midY * (P[6] - (1 << 16)))
     P[1] = clamp(vx, -(1 << 23), (1 << 23) - 1)
@@ -2120,14 +2118,30 @@ function av1_decode_frame_wrapup!(d::AV1Decoder, out::Vector{AV1Picture}; filter
         d.frame_cdf = d.saved_cdf
     end
     # (a reduced still picture header has no further frames to refer to this one)
+    old = Any[]
     if d.refresh_frame_flags != 0 && !s.reduced_still_picture_header
         slot = av1_make_ref_slot(d)
         for i in 0:7
-            ((d.refresh_frame_flags >> i) & 1) == 1 && (d.refs[i+1] = slot)
+            if ((d.refresh_frame_flags >> i) & 1) == 1
+                push!(old, d.refs[i+1])
+                d.refs[i+1] = slot
+            end
         end
     end
     d.show_frame && push!(out, av1_picture(d; film_grain))
+    # the planes no reference slot holds any more (the pictures are copies) are free for the next frames
+    av1_pool_give!(d, av1_unreferenced_planes(d, d.CurrFrame))
+    for o in old
+        o isa AV1RefSlot && av1_pool_give!(d, av1_unreferenced_planes(d, o.planes))
+    end
     nothing
+end
+
+"The planes of `planes` that no reference slot holds."
+function av1_unreferenced_planes(d::AV1Decoder, planes::Vector{Matrix{UInt16}})
+    filter(planes) do m
+        !any(r -> r isa AV1RefSlot && any(x -> x === m, r.planes), d.refs)
+    end
 end
 
 function av1_make_ref_slot(d::AV1Decoder)

@@ -622,6 +622,10 @@ Base.@kwdef mutable struct AV1Decoder
     interm::Matrix{Int32} = zeros(Int32, 128, 272)      # [c+1, r+1]
     # the frame: per plane [x+1, y+1]
     CurrFrame::Vector{Matrix{UInt16}} = Matrix{UInt16}[]
+    # planes no frame refers to any more, for the next frames (av1_pool_plane), and loop restoration's buffers
+    plane_pool::Vector{Matrix{UInt16}} = Matrix{UInt16}[]
+    lr_bufs::Vector{Matrix{Int32}} = Matrix{Int32}[]
+    lr_scratch::Vector{Any} = Any[]
 end
 
 av1_default_gm_params() = repeat([0, 0, 1 << 16, 0, 0, 1 << 16], 1, 8)
@@ -1416,43 +1420,68 @@ end
 
 # --- frame setup -----------------------------------------------------------------------------------------------------
 
+"""
+`A` zeroed (filled with `v`) when it's an array of `T` of size `dims`, or a new one: a sequence's frames reuse the
+previous frame's arrays.
+"""
+function av1_refill(A::Array, ::Type{T}, v, dims::Int...) where {T}
+    (A isa Array{T} && size(A) == dims) ? fill!(A::Array{T,length(dims)}, T(v)) : fill(T(v), dims...)
+end
+
+"A `w`×`h` plane from the decoder's pool (its samples left as they were), or a new one."
+function av1_pool_plane(d::AV1Decoder, w::Int, h::Int)
+    pool = d.plane_pool
+    for i in eachindex(pool)
+        size(pool[i]) == (w, h) && return popat!(pool, i)
+    end
+    Matrix{UInt16}(undef, w, h)
+end
+"Give the planes back to the decoder's pool (at most 12 kept)."
+function av1_pool_give!(d::AV1Decoder, planes::Vector{Matrix{UInt16}})
+    for m in planes
+        any(x -> x === m, d.plane_pool) && continue
+        length(d.plane_pool) < 12 && push!(d.plane_pool, m)
+    end
+    nothing
+end
+
 function av1_setup_frame!(d::AV1Decoder)
     s = d.seq
     mc, mr = d.MiCols, d.MiRows
-    d.YModes = zeros(UInt8, mc, mr)
-    d.UVModes = zeros(UInt8, mc, mr)
-    d.IsInters = zeros(Bool, mc, mr)
-    d.Skips = zeros(Bool, mc, mr)
-    d.TxSizes = zeros(UInt8, mc, mr)
-    d.InterTxSizes = zeros(UInt8, mc, mr)
-    d.MiSizes = zeros(UInt8, mc, mr)
-    d.SegmentIds = zeros(UInt8, mc, mr)
-    d.PaletteSizes = zeros(UInt8, mc, mr, 2)
+    d.YModes = av1_refill(d.YModes, UInt8, 0, mc, mr)
+    d.UVModes = av1_refill(d.UVModes, UInt8, 0, mc, mr)
+    d.IsInters = av1_refill(d.IsInters, Bool, false, mc, mr)
+    d.Skips = av1_refill(d.Skips, Bool, false, mc, mr)
+    d.TxSizes = av1_refill(d.TxSizes, UInt8, 0, mc, mr)
+    d.InterTxSizes = av1_refill(d.InterTxSizes, UInt8, 0, mc, mr)
+    d.MiSizes = av1_refill(d.MiSizes, UInt8, 0, mc, mr)
+    d.SegmentIds = av1_refill(d.SegmentIds, UInt8, 0, mc, mr)
+    d.PaletteSizes = av1_refill(d.PaletteSizes, UInt8, 0, mc, mr, 2)
     # (the palette colours, the loop filter deltas and the block copy vectors only when the frame can have them)
-    d.PaletteColors = d.allow_screen_content_tools ? zeros(UInt16, 8, mc, mr, 2) : zeros(UInt16, 8, 1, 1, 2)
-    d.DeltaLFs = d.delta_lf_present ? zeros(Int8, 4, mc, mr) : zeros(Int8, 4, 1, 1)
-    d.TxTypes = zeros(UInt8, mc, mr)
+    d.PaletteColors = d.allow_screen_content_tools ? av1_refill(d.PaletteColors, UInt16, 0, 8, mc, mr, 2) : zeros(UInt16, 8, 1, 1, 2)
+    d.DeltaLFs = d.delta_lf_present ? av1_refill(d.DeltaLFs, Int8, 0, 4, mc, mr) : zeros(Int8, 4, 1, 1)
+    d.TxTypes = av1_refill(d.TxTypes, UInt8, 0, mc, mr)
     inter = !d.FrameIsIntra
-    d.Mvs = (inter || d.allow_intrabc) ? zeros(Int16, 2, 2, mc, mr) : zeros(Int16, 2, 2, 1, 1)
+    d.Mvs = (inter || d.allow_intrabc) ? av1_refill(d.Mvs, Int16, 0, 2, 2, mc, mr) : zeros(Int16, 2, 2, 1, 1)
     d.RefWritten = d.allow_intrabc ? zeros(Bool, mc, mr) : zeros(Bool, 1, 1)
     # (the inter frame arrays only in inter frames: intra frames have only INTRA_FRAME blocks)
-    d.RefFrames = inter ? fill(AV1_NOT_WRITTEN, 2, mc, mr) : zeros(Int8, 2, 1, 1)
-    d.InterpFilters = inter ? zeros(UInt8, 2, mc, mr) : zeros(UInt8, 2, 1, 1)
-    d.CompGroupIdxs = inter ? zeros(UInt8, mc, mr) : zeros(UInt8, 1, 1)
-    d.CompoundIdxs = inter ? zeros(UInt8, mc, mr) : zeros(UInt8, 1, 1)
-    d.SkipModes = inter ? zeros(Bool, mc, mr) : zeros(Bool, 1, 1)
+    d.RefFrames = inter ? av1_refill(d.RefFrames, Int8, AV1_NOT_WRITTEN, 2, mc, mr) : zeros(Int8, 2, 1, 1)
+    d.InterpFilters = inter ? av1_refill(d.InterpFilters, UInt8, 0, 2, mc, mr) : zeros(UInt8, 2, 1, 1)
+    d.CompGroupIdxs = inter ? av1_refill(d.CompGroupIdxs, UInt8, 0, mc, mr) : zeros(UInt8, 1, 1)
+    d.CompoundIdxs = inter ? av1_refill(d.CompoundIdxs, UInt8, 0, mc, mr) : zeros(UInt8, 1, 1)
+    d.SkipModes = inter ? av1_refill(d.SkipModes, Bool, false, mc, mr) : zeros(Bool, 1, 1)
     d.AboveSegPredContext = zeros(UInt8, mc + 32)
     d.LeftSegPredContext = zeros(UInt8, mr + 32)
     # load_previous_segment_ids
-    d.PrevSegmentIds = zeros(UInt8, mc, mr)
+    d.PrevSegmentIds = av1_refill(d.PrevSegmentIds, UInt8, 0, mc, mr)
     if d.primary_ref_frame != AV1_PRIMARY_REF_NONE && d.segmentation_enabled
         prev = d.refs[d.ref_frame_idx[d.primary_ref_frame+1]+1]
         if prev.mi_cols == mc && prev.mi_rows == mr
             copyto!(d.PrevSegmentIds, prev.segment_ids)
         end
     end
-    d.cdef_idx = fill(Int8(-1), mc + 32, mr + 32)
-    d.LoopfilterTxSizes = zeros(UInt8, mc, mr, 3)
+    d.cdef_idx = av1_refill(d.cdef_idx, Int8, -1, mc + 32, mr + 32)
+    d.LoopfilterTxSizes = av1_refill(d.LoopfilterTxSizes, UInt8, 0, mc, mr, 3)
     d.AboveLevelContext = zeros(UInt8, mc + 32, 3)
     d.AboveDcContext = zeros(UInt8, mc + 32, 3)
     d.LeftLevelContext = zeros(UInt8, mr + 32, 3)
@@ -1462,7 +1491,7 @@ function av1_setup_frame!(d::AV1Decoder)
         sx = p == 1 ? 0 : s.subsampling_x
         sy = p == 1 ? 0 : s.subsampling_y
         # room for whole superblocks and their 64-sample transform blocks past the frame's edge
-        push!(d.CurrFrame, zeros(UInt16, ((mc * 4) >> sx) + 160, ((mr * 4) >> sy) + 160))
+        push!(d.CurrFrame, fill!(av1_pool_plane(d, ((mc * 4) >> sx) + 160, ((mr * 4) >> sy) + 160), 0x0000))
     end
     d.LrType = Matrix{UInt8}[]
     d.LrWiener = Array{Int16,4}[]

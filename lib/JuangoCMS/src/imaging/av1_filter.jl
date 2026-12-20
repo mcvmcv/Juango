@@ -23,6 +23,10 @@ function av1_postprocess!(d::AV1Decoder)
     end
     # 5. loop restoration
     d.CurrFrame = d.UsesLr ? av1_lr_frame(d, upCurr, upCdef) : upCdef
+    # (the deblocked planes the final frame doesn't use are free for the next frames)
+    if !d.use_superres
+        av1_pool_give!(d, filter(m -> !any(x -> x === m, d.CurrFrame), curr))
+    end
     nothing
 end
 
@@ -209,7 +213,7 @@ function av1_cdef_frame(d::AV1Decoder)
     any_str || return d.CurrFrame
     any(!=(-1), d.cdef_idx) || return d.CurrFrame
     src = d.CurrFrame
-    dst = [copy(m) for m in src]
+    dst = [copyto!(av1_pool_plane(d, size(m)...), m) for m in src]
     bd = s.BitDepth
     coeffShift = bd - 8
     cost = zeros(Int, 8)
@@ -443,12 +447,19 @@ end
 
 # --- loop restoration (7.17) -----------------------------------------------------------------------------------------
 
+"""
+Loop restoration of the CDEF output `cdef` (with the deblocked `curr` for the stripes' edges): in place, the stripes'
+filters reading only their own rows of it (from the stripe buffer, or before writing them), unless the plane is the
+deblocked plane itself (no CDEF), whose rows above a stripe the stripe needs as they were.
+"""
 function av1_lr_frame(d::AV1Decoder, curr::Vector{Matrix{UInt16}}, cdef::Vector{Matrix{UInt16}})
     s = d.seq
-    lr = [copy(m) for m in cdef]
+    lr = copy(cdef)
     for plane in 0:(s.NumPlanes - 1)
         d.FrameRestorationType[plane+1] == AV1_RESTORE_NONE && continue
-        av1_lr_plane!(d, plane, curr[plane+1], cdef[plane+1], lr[plane+1])
+        p = plane + 1
+        curr[p] === cdef[p] && (lr[p] = copyto!(av1_pool_plane(d, size(cdef[p])...), cdef[p]))
+        av1_lr_plane!(d, plane, curr[p], cdef[p], lr[p])
     end
     lr
 end
@@ -469,8 +480,15 @@ function av1_lr_plane!(d::AV1Decoder, plane::Int, UC::Matrix{UInt16}, UD::Matrix
     PAD = 4
     maxStripeH = 64 >> subY
     # the stripe's source samples (get_source_sample), columns -PAD..PlaneEndX+PAD, rows ys-PAD..ye+PAD
-    buf = zeros(Int32, planeW + 2PAD, maxStripeH + 2PAD)
-    scratch = av1_lr_scratch(unitSize, maxStripeH)
+    # (the buffers kept for the plane's next frames)
+    while length(d.lr_bufs) < p
+        push!(d.lr_bufs, zeros(Int32, 0, 0)); push!(d.lr_scratch, nothing)
+    end
+    size(d.lr_bufs[p]) == (planeW + 2PAD, maxStripeH + 2PAD) || (d.lr_bufs[p] = zeros(Int32, planeW + 2PAD, maxStripeH + 2PAD))
+    buf = d.lr_bufs[p]
+    sc = d.lr_scratch[p]
+    scratch = (sc isa AV1LrScratch && size(sc.A) == (2 * unitSize + 8, maxStripeH + 8)) ? sc : av1_lr_scratch(unitSize, maxStripeH)
+    d.lr_scratch[p] = scratch
     stripeNum = 0
     while true
         StripeStartY = (-8 + stripeNum * 64) >> subY
