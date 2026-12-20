@@ -395,11 +395,99 @@ end
 
 api_response(data; status = 200) = HttpResponse(Juango.JSON.json(data); status = status, content_type = "application/json")
 
+# --- per-endpoint authentication and permissions (DRF's authentication_classes and permission_classes) -----------------
+
+"How an endpoint authenticates a request (DRF's authentication classes): `APISessionAuthentication`, `APITokenAuthentication`."
+abstract type APIAuthentication end
+"The session's user (DRF's SessionAuthentication; an endpoint's default)."
+struct APISessionAuthentication <: APIAuthentication end
 """
-Answer a request to an endpoint (DRF's dispatch with Wagtail's `handle_exception`): `Http404` and `BadRequestError` as
-`{\"message\": ...}` with 404 and 400.
+The CMS's API tokens (`create_api_token!`, as the v3 API's): `Authorization: Bearer <token>` (DRF's TokenAuthentication,
+with the CMS's tokens); an unknown or revoked token is a 401 (`Invalid token.`), and a refused anonymous request a 401 with
+`WWW-Authenticate: Bearer`.
+"""
+struct APITokenAuthentication <: APIAuthentication end
+"Who a request is, or `nothing` when the authentication doesn't apply; throws `APIAuthenticationFailed`."
+api_authenticate(::APISessionAuthentication, req, session_user) = Juango.is_authenticated(session_user) ? session_user : nothing
+function api_authenticate(::APITokenAuthentication, req, session_user)
+    h = Juango.header(req, "authorization")
+    (h === nothing || match(r"^\s*Bearer(\s|$)"i, h) === nothing) && return nothing
+    tok = api_bearer_authenticate!(req)
+    tok === nothing && throw(APIAuthenticationFailed("Invalid token."))
+    req.user
+end
+"The `WWW-Authenticate` challenge of a 401 (DRF's `authenticate_header`), or `nothing` (a 403 then)."
+api_authenticate_header(::APIAuthentication) = nothing
+api_authenticate_header(::APITokenAuthentication) = "Bearer"
+"A failed authentication (DRF's AuthenticationFailed)."
+struct APIAuthenticationFailed <: Exception
+    detail::String
+end
+
+"Who may use an endpoint (DRF's permission classes): `APIAllowAny`, `APIIsAuthenticated`, `APIIsAdminUser`, or a function `(req) -> Bool`."
+abstract type APIPermission end
+struct APIAllowAny <: APIPermission end
+struct APIIsAuthenticated <: APIPermission end
+"Staff only (DRF's IsAdminUser)."
+struct APIIsAdminUser <: APIPermission end
+api_has_permission(::APIAllowAny, req) = true
+api_has_permission(::APIIsAuthenticated, req) = Juango.is_authenticated(req.user)
+api_has_permission(::APIIsAdminUser, req) = Juango.is_authenticated(req.user) && req.user.is_staff === true
+api_has_permission(f::Function, req) = f(req) === true
+
+"""
+    api_authentication_classes(::Type{<:BaseAPIViewSet}) -> Vector
+    api_permission_classes(::Type{<:BaseAPIViewSet}) -> Vector
+
+An endpoint's authentications and permissions (DRF's `authentication_classes` and `permission_classes`, which Wagtail's
+docs set on a subclass of `PagesAPIViewSet`): the session, and anyone, by default. Define them for an endpoint type:
+
+    abstract type PrivatePagesAPIViewSet <: PagesAPIViewSet end
+    JuangoCMS.api_permission_classes(::Type{PrivatePagesAPIViewSet}) = [APIIsAuthenticated()]
+    JuangoCMS.api_authentication_classes(::Type{PrivatePagesAPIViewSet}) = [APITokenAuthentication(), APISessionAuthentication()]
+"""
+api_authentication_classes(@nospecialize(V::Type)) = Any[APISessionAuthentication()]
+"An endpoint's permissions: see `api_authentication_classes`."
+api_permission_classes(@nospecialize(V::Type)) = Any[APIAllowAny()]
+
+"""
+Authenticate a request to an endpoint and check its permissions (DRF's `initial`): `nothing`, or the refusal: a 401
+(`Invalid token.`; or no credentials, when the first authentication has a challenge), else a 403.
+"""
+function api_check_access!(@nospecialize(V::Type), req)
+    auths = api_authentication_classes(V)
+    session_user = req.user
+    req.user = Juango.AnonymousUser()
+    try
+        for a in auths
+            u = api_authenticate(a, req, session_user)
+            u === nothing || (req.user = u; break)
+        end
+    catch e
+        e isa APIAuthenticationFailed || rethrow()
+        return api_refusal(auths, e.detail, true)
+    end
+    for p in api_permission_classes(V)
+        api_has_permission(p, req) && continue
+        authed = Juango.is_authenticated(req.user)
+        return api_refusal(auths, authed ? "You do not have permission to perform this action." : "Authentication credentials were not provided.", !authed)
+    end
+    nothing
+end
+function api_refusal(auths, detail, unauthenticated)
+    challenge = (unauthenticated && !isempty(auths)) ? api_authenticate_header(first(auths)) : nothing
+    r = api_response(ODict{String,Any}("detail" => detail); status = challenge === nothing ? 403 : 401)
+    challenge === nothing || Juango.setheader!(r, "WWW-Authenticate", challenge)
+    r
+end
+
+"""
+Answer a request to an endpoint (DRF's dispatch with Wagtail's `handle_exception`): the endpoint's authentication and
+permissions first (`api_permission_classes`), then `Http404` and `BadRequestError` as `{\"message\": ...}` with 404 and 400.
 """
 function dispatch_api_view(@nospecialize(V::Type), router, action::Symbol, req; kwargs...)
+    refusal = api_check_access!(V, req)
+    refusal === nothing || return refusal
     view = APIView{V}(req, router, action; kwargs...)
     try
         req.method in ("GET", "HEAD", "OPTIONS") || return api_response(ODict{String,Any}("detail" => "Method \"$(req.method)\" not allowed."); status = 405)

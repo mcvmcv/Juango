@@ -825,6 +825,20 @@ words (400, 404). A page type's `api_fields` are fields, properties, child relat
 StreamFields show their blocks' `get_api_representation`. An endpoint of your own is a subtype of one of the viewsets
 (`endpoint_model`, `body_fields`, `meta_fields`, `listing_default_fields`, ... are methods of its type). URLs are made
 absolute with `WAGTAILAPI_BASE_URL` (else the site's root URL); `WAGTAILAPI_SEARCH_ENABLED = false` turns search off.
+An endpoint's authentication and permissions are methods of its type too (DRF's `authentication_classes` and
+`permission_classes`, as Wagtail's docs set them on a `PagesAPIViewSet` subclass): `api_permission_classes(V)` (default
+`[APIAllowAny()]`; `APIIsAuthenticated()`, `APIIsAdminUser()` or a function `req -> Bool`) and
+`api_authentication_classes(V)` (default `[APISessionAuthentication()]`; `APITokenAuthentication()` takes the CMS's API
+tokens as `Authorization: Bearer <token>`). A refused request is DRF's: 401 `{"detail": "Authentication credentials were
+not provided."}` with `WWW-Authenticate: Bearer` when the first authentication is the token's (else 403), 401 `Invalid
+token.` for a bad token, 403 for a user without the permission:
+
+```julia
+abstract type PrivatePagesAPIViewSet <: PagesAPIViewSet end
+JuangoCMS.api_permission_classes(::Type{PrivatePagesAPIViewSet}) = [APIIsAuthenticated()]
+JuangoCMS.api_authentication_classes(::Type{PrivatePagesAPIViewSet}) = [APITokenAuthentication(), APISessionAuthentication()]
+register_endpoint!(API, "pages", PrivatePagesAPIViewSet)
+```
 With `WAGTAILAPI_USE_FRONTENDCACHE` and the `"cmsfrontendcache"` app, publishing, unpublishing or deleting a page, and
 saving or deleting an image or document, purges its detail URL. The API answers JSON only (there's no browsable API).
 Markdown goes both ways: `markdown_from_database_format(html; resolved, features)` makes it, and
@@ -903,6 +917,21 @@ files); a path is under `STATIC_URL` (put `swagger-ui-bundle.js` and `swagger-ui
 package there to serve them yourself), a URL is used as it is. `WAGTAILAPI_SWAGGER_UI_SETTINGS` (a Dict) is merged into
 `SwaggerUIBundle`'s options.
 
+The v3 API also has (Wagtail's routers): `whoami/` (the token's user: `{"user": {"id", "username", "email", "first_name",
+"last_name", "is_superuser"}, "profile": {"avatar_url"}, "groups": [...]}`); `schema/` (the content types it serves:
+`{"types": [{"name": "app.Model", "label"}]}`: page types, snippets with `api_fields`, the image and document models) and
+`schema/<app.Model>/` (the type's `read`, `create` and `patch` JSON schemas, each with its own `$defs`; the base `Page`'s
+create and patch are `{"description": "Not available."}`); `sites/` and `sites/<id>/` (list, create, show, replace with
+PUT, delete: `id`, `hostname`, `port`, `site_name`, `root_page_id`, `is_default_site`; the Site permissions; the site
+form's checks: a lowercased hostname, unique hostname and port, one default site, a root page that exists); `locales/`
+and `locales/<id>/` (with `"cmslocales"`: `meta.type`, `id`, `language_code`, `display_name`, `is_bidi`, `is_default`;
+created from `{"language_code"}` with the locale form's choices; a locale in use or the last one can't be deleted, 422);
+`redirects/`, `redirects/find/` and `redirects/<id>/` (with `"cmsredirects"`: reads open to anyone, filtered by a field's
+exact value and ordered with `order=`; `find/?html_path=` (as the middleware matches it) or `?id=` redirects to the
+detail; writes with a token and the Redirect permissions, through the redirect form: `old_path` normalised, `site`,
+`is_permanent`, `redirect_page_id`, `redirect_page_route_path`, `redirect_link`; each item has its `location`). Each write
+is logged (`wagtail.create`, `wagtail.edit`, `wagtail.delete`); `openapi.json` describes them.
+
 The editor's Settings menu has "API tokens" (`cmsadmin:api_tokens_*`, Wagtail's token views): the tokens the user may
 manage, filtered by owner, creation and last use dates and being revoked; a new token (its plaintext shown once, on the
 response); renaming; revoking (the row is kept, logged as `wagtail.apitoken.revoke`); history. It takes the APIToken
@@ -910,7 +939,7 @@ model's permissions (`cms.add_apitoken`, ...): a user manages their own tokens, 
 change permission, and a superuser's only as a superuser (`user_can_manage_token`, `get_manageable_token_owners`). The
 `api_tokens` command does the same from a shell: `juango api_tokens create --user alice --name CI [--json]`, `list
 [--user] [--include-revoked]`, `revoke (--id | --user [--prefix])`. Tests: `cms_api_snippets.jl`, `cms_api_v3_writes.jl`,
-`cms_api_v3_pages.jl`, `cms_api_v3_media.jl`, `cms_api_tokens_admin.jl`.
+`cms_api_v3_pages.jl`, `cms_api_v3_media.jl`, `cms_api_v3_misc.jl`, `cms_api_tokens_admin.jl`.
 
 ## Settings
 

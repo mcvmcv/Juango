@@ -896,8 +896,8 @@ sv3_view(f; anonymous::Bool = false, kw...) = Juango.csrf_exempt((req; k...) -> 
 """
     cms_api_v3_urls() -> Include
 
-The v3 API's URLs (namespace \"cmsapi_v3\"): snippets, pages, images, documents, the OpenAPI schema (`openapi.json`) and
-its docs (`docs/`). Mount them with `path(\"api/v3/\", cms_api_v3_urls())`.
+The v3 API's URLs (namespace \"cmsapi_v3\"): snippets, pages, images, documents, sites, locales, redirects, `whoami/`,
+`schema/`, the OpenAPI schema (`openapi.json`) and its docs (`docs/`). Mount them with `path(\"api/v3/\", cms_api_v3_urls())`.
 """
 function cms_api_v3_urls()
     list = sv3_view(sv3_listing_or_create)
@@ -927,5 +927,6 @@ function cms_api_v3_urls()
     append!(pats, pv3_urlpatterns())        # (pages_v3.jl)
     append!(pats, mv3_urlpatterns())        # (media_v3.jl)
     append!(pats, oa3_urlpatterns())        # (openapi_v3.jl: openapi.json, docs/)
+    append!(pats, xv3_urlpatterns())        # (misc_v3.jl: whoami/, schema/, sites/, locales/, redirects/)
     Juango.include_urls(pats; namespace = "cmsapi_v3")
 end

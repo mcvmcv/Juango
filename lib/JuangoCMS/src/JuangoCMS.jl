@@ -347,8 +347,10 @@ include("api/v3_forms.jl")                            # (the v3 API's writes: Wa
 include("api/pages_v3.jl")                            # (the v3 pages endpoints)
 include("api/media_v3.jl")                            # (the v3 images and documents endpoints)
 include("api/openapi_v3.jl")                          # (the v3 API's OpenAPI schema and docs)
+include("api/misc_v3.jl")                             # (the v3 whoami, schema, sites, locales and redirects endpoints)
 include("admin/api_tokens.jl")                        # (the editor's API tokens: Wagtail's wagtail.users.views.api_tokens)
 # the REST API (api/*.jl, the "cmsapi" app: Wagtail's wagtail.api.v2)
+export APISessionAuthentication, APITokenAuthentication, APIAllowAny, APIIsAuthenticated, APIIsAdminUser, api_authentication_classes, api_permission_classes
 export WagtailAPIRouter, register_endpoint!, get_model_endpoint, api_router_urls, BaseAPIViewSet, PagesAPIViewSet, ImagesAPIViewSet,
     DocumentsAPIViewSet, APIView, APIField, api_fields, api_meta_fields, APISerializerField, ImageRenditionField, BadRequestError,
     parse_fields_parameter, parse_boolean, get_base_url, get_full_url, markdown_from_database_format, serialize_rich_text,

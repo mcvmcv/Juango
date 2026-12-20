@@ -182,6 +182,19 @@ oa3_listing_params(extra = String[]) =
         [oa3_param(n, "query", oa3_str(); required = false) for n in extra]]
 
 """
+A page's `meta` as the read schemas describe it (Wagtail's PageMetaSchema): its type, URLs, slug, locale, first publication,
+parent and alias, the promote tab's fields, and the warnings of a write.
+"""
+function oa3_page_meta_props()
+    ref_or_null(n) = oa3_nullable(ODict{String,Any}("type" => "object"))
+    ODict{String,Any}("type" => oa3_str(), "warnings" => oa3_nullable(ODict{String,Any}("type" => "array", "items" => ODict{String,Any}())),
+                      "detail_url" => oa3_nullable(oa3_str()), "html_url" => oa3_nullable(oa3_str()), "slug" => oa3_str(),
+                      "first_published_at" => oa3_nullable(ODict{String,Any}("type" => "string", "format" => "date-time")),
+                      "locale" => oa3_nullable(oa3_str()), "parent" => ref_or_null("parent"), "alias_of" => ref_or_null("alias_of"),
+                      "show_in_menus" => ODict{String,Any}("type" => "boolean"), "seo_title" => oa3_str(), "search_description" => oa3_str())
+end
+
+"""
     cms_api_v3_openapi(req = nothing) -> Dict
 
 The v3 API's OpenAPI 3.1 schema (`openapi.json`): its endpoints and the schemas of the models it serves. `req` makes the
@@ -259,8 +272,7 @@ function cms_api_v3_openapi(req = nothing)
     end
 
     # --- pages
-    page_meta = merge(meta_type, ODict{String,Any}("html_url" => oa3_nullable(oa3_str()), "locale" => oa3_nullable(oa3_str()), "slug" => oa3_str(),
-                                                   "first_published_at" => oa3_nullable(ODict{String,Any}("type" => "string", "format" => "date-time"))))
+    page_meta = oa3_page_meta_props()
     schemas["BasePageSchema"] = ODict{String,Any}("type" => "object", "title" => "BasePageSchema", "required" => ["id", "title", "meta"],
                                                   "properties" => ODict{String,Any}("id" => oa3_int(), "title" => oa3_str(),
                                                                                     "meta" => ODict{String,Any}("type" => "object", "properties" => page_meta)))
@@ -343,6 +355,58 @@ function cms_api_v3_openapi(req = nothing)
         add!("$(name)s/{$(name)_id}/", "patch", oa3_operation("$(name)s_update", "Update $name", "$(name)s"; params = Any[idp], body = oa3_ref(Nm * "PatchSchema"),
                                                               responses = Dict(200 => oa3_ref(Nm * "Schema"))))
         add!("$(name)s/{$(name)_id}/", "delete", oa3_operation("$(name)s_delete", "Delete $name", "$(name)s"; params = Any[idp], responses = Dict(204 => nothing)))
+    end
+
+    # --- whoami, schema discovery, sites, locales and redirects (misc_v3.jl)
+    o(props...; required = String[]) = ODict{String,Any}("type" => "object", "properties" => ODict{String,Any}(props...), "required" => required)
+    nstr, nint, bool = oa3_nullable(oa3_str()), oa3_nullable(oa3_int()), ODict{String,Any}("type" => "boolean")
+    schemas["WhoAmISchema"] = merge(o("user" => o("id" => oa3_str(), "username" => oa3_str(), "email" => oa3_str(), "first_name" => oa3_str(),
+                                                  "last_name" => oa3_str(), "is_superuser" => bool),
+                                      "profile" => o("avatar_url" => nstr), "groups" => ODict{String,Any}("type" => "array", "items" => oa3_str());
+                                      required = ["user", "profile", "groups"]), ODict{String,Any}("title" => "WhoAmISchema"))
+    add!("whoami/", "get", oa3_operation("whoami", "Current API user", "auth"; responses = Dict(200 => oa3_ref("WhoAmISchema"))))
+    add!("schema/", "get", oa3_operation("schema_list", "List registered content types", "schema";
+                                         responses = Dict(200 => o("types" => ODict{String,Any}("type" => "array", "items" => o("name" => oa3_str(), "label" => oa3_str()))))))
+    add!("schema/{type_name}/", "get", oa3_operation("schema_detail", "Schemas for a content type", "schema";
+                                                     params = Any[oa3_param("type_name", "path", oa3_str())],
+                                                     responses = Dict(200 => o("read" => ODict{String,Any}(), "create" => ODict{String,Any}(), "patch" => ODict{String,Any}()))))
+    schemas["SiteSchema"] = merge(o("id" => oa3_int(), "hostname" => oa3_str(), "port" => oa3_int(), "site_name" => oa3_str(), "root_page_id" => oa3_int(),
+                                    "is_default_site" => bool; required = ["id", "hostname", "port", "site_name", "root_page_id", "is_default_site"]),
+                                  ODict{String,Any}("title" => "SiteSchema"))
+    schemas["SiteInputSchema"] = merge(o("hostname" => oa3_str(), "port" => oa3_int(), "site_name" => oa3_str(), "root_page_id" => oa3_int(),
+                                         "is_default_site" => bool; required = ["hostname", "root_page_id"]), ODict{String,Any}("title" => "SiteInputSchema"))
+    schemas["LocaleSchema"] = merge(o("meta" => o("type" => oa3_str()), "id" => oa3_int(), "language_code" => oa3_str(), "display_name" => oa3_str(),
+                                      "is_bidi" => bool, "is_default" => bool; required = ["meta", "id", "language_code", "display_name", "is_bidi", "is_default"]),
+                                    ODict{String,Any}("title" => "LocaleSchema"))
+    schemas["LocaleInputSchema"] = merge(o("language_code" => oa3_str(); required = ["language_code"]), ODict{String,Any}("title" => "LocaleInputSchema"))
+    schemas["RedirectSchema"] = merge(o("id" => oa3_int(), "old_path" => oa3_str(), "site_id" => nint, "is_permanent" => bool, "redirect_page_id" => nint,
+                                        "redirect_page_route_path" => oa3_str(), "redirect_link" => oa3_str(), "automatically_created" => bool,
+                                        "created_at" => oa3_nullable(ODict{String,Any}("type" => "string", "format" => "date-time")), "location" => nstr;
+                                        required = ["id", "old_path", "site_id", "is_permanent", "redirect_page_id", "redirect_page_route_path",
+                                                    "redirect_link", "automatically_created", "created_at"]), ODict{String,Any}("title" => "RedirectSchema"))
+    schemas["RedirectInputSchema"] = merge(o("old_path" => oa3_str(), "site" => nint, "is_permanent" => bool, "redirect_page_id" => nint,
+                                             "redirect_page_route_path" => oa3_str(), "redirect_link" => oa3_str(); required = ["old_path"]),
+                                           ODict{String,Any}("title" => "RedirectInputSchema"))
+    crud = [("site", "sites", true)]
+    Juango.is_installed("cmslocales") && push!(crud, ("locale", "locales", true))
+    Juango.is_installed("cmsredirects") && push!(crud, ("redirect", "redirects", false))
+    for (name, plural, private) in crud
+        Nm = uppercasefirst(name)
+        idp = oa3_param("$(name)_id", "path", oa3_int())
+        listing_params = name == "redirect" ? Any[oa3_listing_params()[1:3]...] : Any[oa3_listing_params()[1:2]...]
+        add!("$plural/", "get", oa3_operation("$(plural)_list", "List $plural", plural; anonymous = !private, params = listing_params,
+                                              responses = Dict(200 => oa3_paged(oa3_ref(Nm * "Schema")))))
+        add!("$plural/", "post", oa3_operation("$(plural)_create", "Create $name", plural; body = oa3_ref(Nm * "InputSchema"),
+                                               responses = Dict(201 => oa3_ref(Nm * "Schema"))))
+        name == "redirect" && add!("redirects/find/", "get", oa3_operation("redirects_find", "Find redirect", "redirects"; anonymous = true,
+                                                                           params = Any[oa3_param("id", "query", oa3_int(); required = false),
+                                                                                        oa3_param("html_path", "query", oa3_str(); required = false)],
+                                                                           responses = Dict(200 => oa3_ref("RedirectSchema"), 302 => nothing)))
+        add!("$plural/{$(name)_id}/", "get", oa3_operation("$(plural)_detail", "$Nm detail", plural; anonymous = !private, params = Any[idp],
+                                                           responses = Dict(200 => oa3_ref(Nm * "Schema"))))
+        add!("$plural/{$(name)_id}/", "put", oa3_operation("$(plural)_update", "Update $name", plural; params = Any[idp], body = oa3_ref(Nm * "InputSchema"),
+                                                           responses = Dict(200 => oa3_ref(Nm * "Schema"))))
+        add!("$plural/{$(name)_id}/", "delete", oa3_operation("$(plural)_delete", "Delete $name", plural; params = Any[idp], responses = Dict(204 => nothing)))
     end
 
     ODict{String,Any}("openapi" => "3.1.0",
