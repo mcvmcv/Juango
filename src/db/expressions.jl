@@ -1174,6 +1174,11 @@ function compile_expr(c::SQLCompiler, e::Func)
     any(a -> cpk_arg(c, a), e.args) && cpk_refuse(c, e, uppercasefirst(string(e.name)))
     b = backend()
     e.name === :keytext && return keytext_sql(c, e.args[1]::F)
+    if e.name === :arraysubquery                       # contrib.postgres' ArraySubquery: its ordering kept, as Django's
+        b isa PostgresBackend || throw(NotSupportedError("ArraySubquery is only supported on PostgreSQL."))
+        sql, ps = subquery_sql(c, (e.args[1]::Subquery).qs; ordered = true)
+        return "ARRAY($sql)", ps
+    end
     parts = [compile_expr(c, a) for a in e.args if a isa Expression]
     sqls, ps = first.(parts), reduce(vcat, last.(parts); init = Any[])
     n = e.name
@@ -1194,10 +1199,6 @@ function compile_expr(c::SQLCompiler, e::Func)
     if n === :jsonarray                                # (PostgreSQL can't type a bare text parameter here: cast)
         b isa PostgresBackend && (sqls = [a isa Value && s == "?" ? "CAST(? AS TEXT)" : s for (a, s) in zip(e.args, sqls)])
         return (b isa PostgresBackend ? "JSON_BUILD_ARRAY(" : "JSON_ARRAY(") * join(sqls, ", ") * ")", ps
-    end
-    if n === :arraysubquery                            # contrib.postgres' ArraySubquery
-        b isa PostgresBackend || throw(NotSupportedError("ArraySubquery is only supported on PostgreSQL."))
-        return "ARRAY" * sqls[1], ps
     end
     if n === :jsonobject                               # keys are literals (PostgreSQL can't type a parameter here)
         keys_ = [sql_string_literal(b, string(e.args[i])) for i in 1:2:length(e.args)]
@@ -1407,13 +1408,13 @@ unless it's sliced (then the order decides which rows are in it) or uses DISTINC
 model's Meta.ordering would otherwise add columns under DISTINCT (#186). A `values`/`values_list`
 query selects only its named columns, even when it has other annotations (they still filter).
 """
-function subquery_sql(c::SQLCompiler, qs::QuerySet; columns = nothing, idonly = false)
+function subquery_sql(c::SQLCompiler, qs::QuerySet; columns = nothing, idonly = false, ordered::Bool = false)
     # a queryset of another database can't be a subquery here (Django's message); a relation's queryset that routers
     # place (its owner's database only a hint, as Django's) follows the outer query
     qs.db === nothing || qs.db == current_alias() || (!isempty(routers()) && rel_instance(qs) !== nothing) ||
         throw(ArgumentError("Subqueries aren't allowed across different databases. Force the inner query to be evaluated using `list(inner_query)`."))
     unsliced = qs.limit === nothing && qs.offset == 0
-    keep_order = !unsliced || (qs.distinct_fields !== nothing && !isempty(qs.distinct_fields))
+    keep_order = ordered || !unsliced || (qs.distinct_fields !== nothing && !isempty(qs.distinct_fields))
     keep_order || (qs = chain(qs; order = Any[NO_ORDER]))
     # distinct, ordered and sliced: the ordering's columns are selected too (DISTINCT needs them), so the
     # subquery is wrapped to select only its one column
