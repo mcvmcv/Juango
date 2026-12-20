@@ -1231,11 +1231,7 @@ function av1e_mode_satd!(e::AV1EncState, plane::Int, mode::Int)
     P = d.pred
     tw = av1_txw(txSz)
     th = av1_txh(txSz)
-    total = 0
-    @inbounds for by in 0:4:(th - 1), bx in 0:4:(tw - 1)
-        total += av1e_satd4x4(S, P, startX + bx, startY + by, bx, by)
-    end
-    total
+    av1e_satd_block(S, P, e.work, startX, startY, tw, th)
 end
 
 """
@@ -1399,6 +1395,39 @@ end
         s += abs(a0 + a2) + abs(a1 + a3) + abs(a0 - a2) + abs(a1 - a3)
     end
     s >> 1
+end
+
+"""
+The sum of av1e_satd4x4 over the tw×th block S[x0+1.., y0+1..] - P[1.., 1..], 4 rows at a time: the columns'
+transforms first, across the row (vectorized, in V, at least 4·tw long), then each 4×4's rows' (the same sums: the
+transform is separable).
+"""
+function av1e_satd_block(S::Matrix{Int32}, P::Matrix{Int}, V::Vector{Int32}, x0::Int, y0::Int, tw::Int, th::Int)
+    total = 0
+    @inbounds for by in 0:4:(th - 1)
+        @simd ivdep for x in 1:tw
+            a0 = S[x0+x, y0+by+1] - P[x, by+1] % Int32
+            a1 = S[x0+x, y0+by+2] - P[x, by+2] % Int32
+            a2 = S[x0+x, y0+by+3] - P[x, by+3] % Int32
+            a3 = S[x0+x, y0+by+4] - P[x, by+4] % Int32
+            s0 = a0 + a1; d0 = a0 - a1; s1 = a2 + a3; d1 = a2 - a3
+            V[x] = s0 + s1
+            V[tw+x] = d0 + d1
+            V[2tw+x] = s0 - s1
+            V[3tw+x] = d0 - d1
+        end
+        for bx in 0:4:(tw - 1)
+            s = 0
+            for j in 0:3
+                o = j * tw + bx
+                b0 = Int(V[o+1]); b1 = Int(V[o+2]); b2 = Int(V[o+3]); b3 = Int(V[o+4])
+                s0 = b0 + b1; d0 = b0 - b1; s1 = b2 + b3; d1 = b2 - b3
+                s += abs(s0 + s1) + abs(d0 + d1) + abs(s0 - s1) + abs(d0 - d1)
+            end
+            total += s >> 1
+        end
+    end
+    total
 end
 
 "The cost in bits of the mode info of the current block (skip flag excluded)."
@@ -1627,8 +1656,9 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
             push!(cands, (sad + e.lambda_sad * av1e_mode_bits(e, m, 0, 1), m))
         end
     end
-    sort!(cands)
     nbest = min(length(cands), sp <= 2 ? 4 : sp <= 4 ? 3 : sp <= 6 ? 2 : 1)
+    # (the best nbest in order: the costs and modes are distinct, so as sort! orders them)
+    partialsort!(cands, 1:nbest)
     bsize >= AV1_BLOCK_64X64 && (nbest = min(nbest, 2))
     txSz = d.TxSize
     txSet = av1_get_tx_set(d, txSz)
