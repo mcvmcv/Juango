@@ -46,3 +46,37 @@ end
         rm(joinpath(TPL, "live_browser.html"); force = true)
     end
 end
+
+@testset "admin: a many-to-many autocomplete keeps earlier choices (#488)" begin
+    Admin.register!(Topic; search_fields = [:name])
+    Admin.register!(Essay; autocomplete_fields = [:topics])
+    try
+        jl, py = create(Topic; name = "Julia"), create(Topic; name = "Python")
+        create(Topic; name = "Rust")
+        essay = create(Essay; title = "Languages")
+        add!(essay.topics, jl)
+        c = Client()
+        force_login!(c, root_user())
+        sel = "document.querySelector('select[name=topics]')"
+        search(term) = Dict("name" => "search_" * term, "eval" => """(() => { const b = $sel.previousElementSibling;
+            b.value = $(Juango.JSON.json(term)); b.dispatchEvent(new Event("input")); return true; })()""")
+        chosen = "Array.from($sel.selectedOptions).map(o => o.text).sort().join(',')"
+        r = run_browser_steps(c, [
+            Dict("name" => "loaded", "navigate" => "/admin/project/essay/$(essay.id)/change/"),
+            Dict("name" => "initial", "eval" => chosen),
+            search("pyth"),
+            Dict("name" => "found", "waitFor" => "Array.from($sel.options).some(o => o.text === 'Python')"),
+            Dict("name" => "pick", "eval" => "(() => { Array.from($sel.options).find(o => o.text === 'Python').selected = true; return true; })()"),
+            search("rus"),
+            Dict("name" => "found2", "waitFor" => "Array.from($sel.options).some(o => o.text === 'Rust')"),
+            Dict("name" => "kept", "eval" => chosen),
+        ])
+        @test get(r, "loaded", false) === true && get(r, "initial", "") == "Julia"
+        @test get(r, "found", false) === true && get(r, "found2", false) === true
+        @test get(r, "kept", "") == "Julia,Python"          # (the earlier choices stay chosen while searching again)
+        @test isempty(get(r, "errors", ["(no results)"]))
+    finally
+        Admin.unregister!(Essay)
+        Admin.unregister!(Topic)
+    end
+end

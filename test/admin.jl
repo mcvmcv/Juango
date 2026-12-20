@@ -141,13 +141,13 @@ end
         Admin.register!(Article; list_display = [:title, :author], readonly_fields = [:views], date_hierarchy = :created,
                         prepopulated_fields = Dict(:slug => [:title]), autocomplete_fields = [:author])
         r = get(c, "/admin/project/article/add/")
-        @test occursin("\"target\":\"id_slug\"", text(r)) && occursin("data-autocomplete=\"project/author\"", text(r))
+        @test occursin("\"target\":\"id_slug\"", text(r)) && occursin("data-autocomplete=\"project/author\" data-app-label=\"project\" data-model-name=\"article\" data-field-name=\"author\"", text(r))
         @test !occursin("name=\"views\"", text(r))
         a2 = only(get(Author; id = ann.id).articles)
         r = get(c, "/admin/project/article/$(a2.id)/change/")
         @test occursin("Views:", text(r)) && !occursin("name=\"views\"", text(r)) && !occursin("\"target\"", text(r))
         @test occursin("<option value=\"$(ann.id)\" selected>Adm Ann</option>", text(r))
-        js = Juango.JSON.parse(text(get(c, "/admin/project/author/autocomplete/?term=adm+a")))
+        js = Juango.JSON.parse(text(get(c, "/admin/autocomplete/?term=adm+ann&app_label=project&model_name=article&field_name=author")))
         @test [x["text"] for x in js["results"]] == ["Adm Ann"]
         r = get(c, "/admin/project/article/")
         y = year(now())

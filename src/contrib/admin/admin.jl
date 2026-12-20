@@ -322,8 +322,8 @@ Expose a model in the admin.
 * `fieldsets`: `["Title" => [:a, :b], "Advanced" => [:c]]` groups the change form.
 * `readonly_fields`: shown as values, not editable.
 * `prepopulated_fields`: `Dict(:slug => [:title])` fills the slug while typing (when adding).
-* `raw_id_fields` / `autocomplete_fields`: foreign keys as an id box / a search box, for big tables
-  (autocomplete needs the related model registered with `search_fields`).
+* `raw_id_fields` / `autocomplete_fields`: relations as an id box / a search box, for big tables
+  (autocomplete needs the related model registered with `search_fields`; its searches go to `autocomplete_view`).
 * `list_editable`: fields edited directly in the change list.
 * `get_search_results = (req, queryset, term) -> (queryset, may_have_duplicates)`: a search of your own
   (Django's get_search_results); `Admin.search_results(Model, queryset, search_fields, term)` is the default one.
@@ -2650,17 +2650,58 @@ function history_revert_view(req::Request; app, model, id, hid)
     render(req, "admin/history_revert.html", ctx)
 end
 
-"JSON search for autocomplete widgets: `?term=...` over the model's search_fields."
-function autocomplete_view(req::Request; app, model)
-    ma = get_admin(app, model)
-    require_perm(req, ma, :view, :change)
-    sfields = search_fields(ma, req)
-    isempty(sfields) && throw(Http404("$(ma.slug) has no search_fields for autocomplete"))
-    term = strip(get(req.GET, "term", ""))
-    qs = admin_queryset(ma, req)
-    isempty(term) || (qs = filter(qs, reduce(|, [Q(Symbol(f, "__icontains") => term) for f in sfields])))
-    Dict("results" => [Dict("id" => Juango.pk_string(o), "text" => string(o)) for o in qs[1:20]])
+"""
+The autocomplete widgets' JSON search (Django's AutocompleteJsonView): `?app_label=&model_name=&field_name=`
+name the relation being filled (a foreign key or many-to-many field of any model), `term` the search, `page`
+the page of 20. The related model's admin searches its queryset (its `get_search_results`, else its
+`search_fields` as the change list's, `^`/`=`/`@` included), narrowed by the field's `limit_choices_to`;
+each result is `{"id": <the field's to_field value>, "text": string(obj)}`, with
+`"pagination": {"more": <another page>}`. A malformed request, a relation to a model not in this admin, a
+`to_field` the admin doesn't allow, or a user without view or change permission on the related model is
+refused (403); a related admin without search fields is a 404.
+"""
+function autocomplete_view(req::Request)
+    term = get(req.GET, "term", "")
+    app, mname, fname = get(req.GET, "app_label", nothing), get(req.GET, "model_name", nothing), get(req.GET, "field_name", nothing)
+    (app === nothing || mname === nothing || fname === nothing) && throw(Juango.PermissionDenied())
+    S = try
+        Juango.get_model(app * "." * mname)
+    catch e
+        e isa Juango.ImproperlyConfigured || rethrow()
+        throw(Juango.PermissionDenied())
+    end
+    smeta = modelmeta(S)
+    sf = Juango.findfield(smeta, Symbol(fname))
+    sf === nothing && (sf = findfirst_m2m(smeta, Symbol(fname)))
+    (sf === nothing || !(sf.kind in (:fk, :o2o, :m2m))) && throw(Juango.PermissionDenied())
+    R = related_model(sf)
+    rma = get(current_site().registry, admin_key(R), nothing)
+    rma === nothing && throw(Juango.PermissionDenied())
+    isempty(search_fields(rma, req)) && throw(Http404("$(admin_label(rma)) must have search_fields for the autocomplete_view."))
+    to_field = related_to_field(sf)
+    to_field_allowed(rma, string(to_field)) || throw(Juango.PermissionDenied())
+    can_view(req, rma) || throw(Juango.PermissionDenied())
+    qs = admin_queryset(rma, req)
+    l = limit_choices_of(sf)
+    if l !== nothing
+        l isa Function && (l = l())
+        qs = l isa Q ? filter(qs, l) : filter(qs; (Symbol(k) => v for (k, v) in pairs(l))...)
+    end
+    gsr = option(rma, :get_search_results)
+    qs, dups = gsr === nothing ? search_results(rma.model, qs, search_fields(rma, req), term) : gsr(req, qs, term)
+    dups && (qs = distinct(qs))
+    page = tryparse(Int, get(req.GET, "page", "1"))
+    (page === nothing || page < 1) && throw(Http404("Invalid page."))
+    per = AUTOCOMPLETE_PAGE_SIZE
+    objs = collect(qs[(page - 1) * per + 1:page * per + 1])
+    page > 1 && isempty(objs) && throw(Http404("Invalid page."))
+    more = length(objs) > per
+    more && pop!(objs)
+    Dict("results" => [Dict("id" => popup_value(o, to_field), "text" => string(o)) for o in objs],
+         "pagination" => Dict("more" => more))
 end
+"The results on a page of the autocomplete search (Django's AutocompleteJsonView.paginate_by)."
+const AUTOCOMPLETE_PAGE_SIZE = 20
 
 """
 A view of `site`: runs with the site as the current one (its registry, titles, and `admin:` URL
@@ -2809,12 +2850,12 @@ function urls(st::AdminSite = site)
         path("logout/", site_view(st, admin_logout; public = true); name = "logout"),
         path("password_change/", s(admin_password_change); name = "password_change"),
         path("password_change/done/", s(admin_password_change_done); name = "password_change_done"),
+        path("autocomplete/", s(autocomplete_view); name = "autocomplete"),
         path("r/<path:content_type_id>/<path:object_id>/", s(view_on_site_view); name = "view_on_site")],     # (any ids, as Django's)
         Any[wrap(p) for p in st.extra_urls], custom, Any[
         path("<slug:app>/", s(app_index); name = "app_list"),
         path("<slug:app>/<slug:model>/", s(changelist); name = "changelist"),
         path("<slug:app>/<slug:model>/add/", s(add_view); name = "add"),
-        path("<slug:app>/<slug:model>/autocomplete/", s(autocomplete_view); name = "autocomplete"),
         path("<slug:app>/<slug:model>/import/", s(import_view); name = "import"),
         path("<slug:app>/<slug:model>/export/", s(export_view); name = "export"),
         path("<slug:app>/<slug:model>/<str:id>/change/", s(change_view); name = "change"),

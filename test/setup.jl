@@ -481,4 +481,32 @@ function port_block(f)
     err === nothing || throw(err[1])
 end
 
+"""
+    run_browser_steps(client, steps) -> Dict
+
+Runs a server on a free port and drives headless Chromium through `steps` there (test/browser/steps.mjs: each a Dict
+with "name" and "navigate", "eval", "waitFor" or "files"), logged in as `client` is (its session cookie). The results by
+step name, with "errors" (the page's uncaught exceptions) or "error". Browser tests only (JUANGO_BROWSER_TESTS=1).
+"""
+function run_browser_steps(client, steps)
+    port = let s = Juango.Sockets.listen(Juango.Sockets.localhost, 0)
+        p = Int(Juango.Sockets.getsockname(s)[2]); close(s); p
+    end
+    file = tempname() * ".json"
+    write(file, Juango.JSON.json(steps))
+    server = runserver("127.0.0.1", port; block = false, quiet = true)
+    try
+        cookies = getfield(client, :cookies)
+        key = get(cookies, settings.SESSION_COOKIE_NAME, nothing)
+        args = key === nothing ? String[] : String[settings.SESSION_COOKIE_NAME, key]
+        out = read(`node --experimental-websocket $(joinpath(@__DIR__, "browser", "steps.mjs")) http://127.0.0.1:$port $file $args`, String)
+        r = Juango.JSON.parse(strip(split(strip(out), '\n')[end]))
+        (haskey(r, "error") || get(ENV, "SHOWBROWSER", "") != "") && @info "browser test" r
+        r
+    finally
+        close(server)
+        rm(file; force = true)
+    end
+end
+
 const TEST_SETUP_DONE = true

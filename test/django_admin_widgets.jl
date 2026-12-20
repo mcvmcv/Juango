@@ -310,3 +310,111 @@ end
     # horizontal/vertical filter, the popups clicked through), AdminFormfieldForDBFieldWithRequestTests (formfield_for_foreignkey
     # is tested in admin.jl), test_changelist_ForeignKey
 end
+
+# Django's admin_views/test_autocomplete_view.py (AutocompleteJsonViewTests) and admin_widgets/test_autocomplete_widget.py,
+# ported (#488): the admin's autocomplete endpoint names the relation it fills (app_label, model_name, field_name), as Django's
+"The autocomplete endpoint's JSON (status, parsed body) for a relation and a term."
+function daw_ac(c, model, field; term = "", page = nothing)
+    q = "term=" * Juango.urlquote(term) * "&app_label=project&model_name=$model&field_name=$field" * (page === nothing ? "" : "&page=$page")
+    r = get(c, "/admin/autocomplete/?" * q)
+    r.status, r.status == 200 ? Juango.JSON.parse(text(r)) : nothing
+end
+daw_ac_texts(d) = [x["text"] for x in d["results"]]
+
+@testset "django admin_views: AutocompleteJsonViewTests (#488)" begin
+    port_block() do
+        daw_with(; band = (; search_fields = [:name], ordering = [:id]), album = (; autocomplete_fields = [:band]),
+                   inventory = (; search_fields = [:name], autocomplete_fields = [:parent]),
+                   unsafe = (; autocomplete_fields = [:band])) do
+            c = daw_staff("dawacsuper"; superuser = true)
+            lp = create(DawBand; name = "Linkin Park", style = "rock")
+            # test_success
+            @test daw_ac(c, "dawalbum", "band"; term = "lin") ==
+                  (200, Dict("results" => Any[Dict("id" => string(lp.id), "text" => "Linkin Park")], "pagination" => Dict("more" => false)))
+            # test_custom_to_field: the value is the relation's to_field (Inventory.parent points at barcode)
+            create(DawInventory; barcode = 86, name = "Apple")
+            @test daw_ac(c, "dawinventory", "parent"; term = "app")[2]["results"] == Any[Dict("id" => "86", "text" => "Apple")]
+            # test_field_does_not_exist, test_field_no_related_field, malformed requests: refused
+            @test daw_ac(c, "dawalbum", "does_not_exist")[1] == 403
+            @test daw_ac(c, "dawalbum", "name")[1] == 403
+            @test daw_ac(c, "nomodel", "band")[1] == 403
+            @test get(c, "/admin/autocomplete/?term=lin&app_label=project&model_name=dawalbum").status == 403
+            # a relation to a model that isn't in this admin
+            @test daw_ac(c, "dawbee", "honeycomb")[1] == 403
+            # test_limit_choices_to: the field's limit_choices_to narrows the results
+            create(DawBand; name = "\"&><escapeme", style = "x")
+            @test daw_ac_texts(daw_ac(c, "dawalbum", "band")[2]) == ["Linkin Park", "\"&><escapeme"]
+            @test daw_ac_texts(daw_ac(c, "dawunsafe", "band")[2]) == ["\"&><escapeme"]
+            # test_must_be_logged_in
+            @test get(Client(), "/admin/autocomplete/?term=&app_label=project&model_name=dawalbum&field_name=band").status == 302
+            # test_has_view_or_change_permission_required (on the related model)
+            @test daw_ac(daw_staff("dawacnone"), "dawalbum", "band")[1] == 403
+            @test daw_ac(daw_staff("dawacview", "view_dawband"), "dawalbum", "band")[1] == 200
+            @test daw_ac(daw_staff("dawacchange", "change_dawband"), "dawalbum", "band")[1] == 200
+            @test daw_ac(daw_staff("dawacalbum", "change_dawalbum", "add_dawalbum"), "dawalbum", "band")[1] == 403
+            # test_missing_search_fields
+            Admin.register!(DawBand)
+            @test daw_ac(c, "dawalbum", "band")[1] == 404
+            # test_search_use_distinct: a search across a many-to-many relation doesn't repeat rows
+            Admin.register!(DawBand; search_fields = [:name, :members__name], ordering = [:id])
+            for n in ("Mike", "Mikey")
+                add!(lp.members, create(DawMember; name = n))
+            end
+            @test daw_ac_texts(daw_ac(c, "dawalbum", "band"; term = "mike")[2]) == ["Linkin Park"]
+            # ^, = and @ search fields (istartswith, iexact, search), as the change list's
+            Admin.register!(DawBand; search_fields = ["^name", "=style"], ordering = [:id])
+            @test daw_ac_texts(daw_ac(c, "dawalbum", "band"; term = "linkin")[2]) == ["Linkin Park"]
+            @test isempty(daw_ac(c, "dawalbum", "band"; term = "park")[2]["results"])
+            @test daw_ac_texts(daw_ac(c, "dawalbum", "band"; term = "ROCK")[2]) == ["Linkin Park"]
+            @test isempty(daw_ac(c, "dawalbum", "band"; term = "roc")[2]["results"])
+            # the related admin's get_search_results
+            Admin.register!(DawBand; search_fields = [:name], ordering = [:id],
+                            get_search_results = (req, qs, term) -> (filter(qs; style = term), false))
+            @test daw_ac_texts(daw_ac(c, "dawalbum", "band"; term = "x")[2]) == ["\"&><escapeme"]
+            # test_get_paginator: 20 to a page, with "more"
+            Admin.register!(DawBand; search_fields = [:name], ordering = [:id])
+            for i in 1:28
+                create(DawBand; name = "Band $i", style = "s")
+            end
+            s, d = daw_ac(c, "dawalbum", "band")
+            @test length(d["results"]) == 20 && d["pagination"] == Dict("more" => true)
+            @test daw_ac_texts(d) == [b.name for b in order_by(objects(DawBand), :id)[1:20]]
+            s, d = daw_ac(c, "dawalbum", "band"; page = 2)
+            @test daw_ac_texts(d) == [b.name for b in order_by(objects(DawBand), :id)[21:30]] && d["pagination"] == Dict("more" => false)
+            @test daw_ac(c, "dawalbum", "band"; page = 9)[1] == 404
+        end
+    end
+end
+
+@testset "django admin_widgets: AutocompleteMixinTests (#488)" begin
+    port_block() do
+        daw_with(; band = (; search_fields = [:name], autocomplete_fields = [:members]), album = (; autocomplete_fields = [:band]),
+                   inventory = (; search_fields = [:name], autocomplete_fields = [:parent])) do
+            Admin.register!(DawMember; search_fields = [:name])
+            c = daw_staff("dawacwsuper"; superuser = true)
+            # the select names the relation it fills (Django's data-app-label, data-model-name, data-field-name)
+            t = daw_field(text(get(c, "$DAW_ADMIN/dawalbum/add/")), "band")
+            @test occursin("data-app-label=\"project\" data-model-name=\"dawalbum\" data-field-name=\"band\"", t)
+            @test Juango.widget_type(daw_formfield(DawBand, :members; search_fields = [:name], autocomplete_fields = [:members])) ==
+                  "autocompleteselectmultiple"
+            Admin.register!(DawBand; search_fields = [:name], autocomplete_fields = [:members])
+            # a many-to-many autocomplete: a multiple select of the chosen members only (test_render_options_not_required_field)
+            a, b, x = create(DawMember; name = "Ann"), create(DawMember; name = "Bob"), create(DawMember; name = "Xan")
+            band = create(DawBand; name = "Muse", style = "rock")
+            add!(band.members, a, b)
+            t = daw_field(text(get(c, "$DAW_ADMIN/dawband/$(band.id)/change/")), "members")
+            @test occursin("multiple data-autocomplete=\"project/dawmember\" data-app-label=\"project\" data-model-name=\"dawband\" data-field-name=\"members\"", t)
+            @test occursin("<option value=\"$(a.id)\" selected>Ann</option>", t) && occursin("<option value=\"$(b.id)\" selected>Bob</option>", t)
+            @test !occursin(">Xan<", t)
+            # several chosen are saved, and the search finds members for the relation
+            r = post(c, "$DAW_ADMIN/dawband/$(band.id)/change/", Dict("name" => "Muse", "style" => "rock", "members" => [string(a.id), string(x.id)]))
+            @test r.status == 302 && Set(m.name for m in get(DawBand; id = band.id).members) == Set(["Ann", "Xan"])
+            @test daw_ac_texts(daw_ac(c, "dawband", "members"; term = "x")[2]) == ["Xan"]
+            # a to_field relation's chosen option has that field's value (test_render_options_fk_as_pk / to_field)
+            p = create(DawInventory; barcode = 77, name = "Pear")
+            ch = create(DawInventory; barcode = 78, name = "Stalk", parent = p)
+            t = daw_field(text(get(c, "$DAW_ADMIN/dawinventory/$(ch.id)/change/")), "parent")
+            @test occursin("<option value=\"77\" selected>Pear</option>", t)
+        end
+    end
+end

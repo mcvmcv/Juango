@@ -124,13 +124,21 @@
     box.addEventListener("input", function () {
       clearTimeout(timer);
       timer = setTimeout(function () {
-        fetch(root + sel.dataset.autocomplete + "/autocomplete/?term=" + encodeURIComponent(box.value), {credentials: "same-origin"})
+        // (the relation being filled, as Django's AutocompleteJsonView reads it)
+        var url = root + "autocomplete/?term=" + encodeURIComponent(box.value) +
+          "&app_label=" + encodeURIComponent(sel.dataset.appLabel || "") +
+          "&model_name=" + encodeURIComponent(sel.dataset.modelName || "") +
+          "&field_name=" + encodeURIComponent(sel.dataset.fieldName || "");
+        fetch(url, {credentials: "same-origin"})
           .then(function (r) { return r.json(); })
           .then(function (d) {
-            var keep = sel.value;
-            sel.innerHTML = '<option value="">---------</option>';
-            d.results.forEach(function (o) { var opt = new Option(o.text, o.id); sel.add(opt); });
-            if (keep) sel.value = keep;
+            // the chosen options stay (all of a many-to-many select's); the others become the results
+            Array.prototype.slice.call(sel.options).forEach(function (o) {
+              if (!o.selected && o.value !== "") sel.removeChild(o);
+            });
+            var have = {};
+            Array.prototype.slice.call(sel.options).forEach(function (o) { have[o.value] = true; });
+            d.results.forEach(function (o) { if (!have[o.id]) sel.add(new Option(o.text, o.id)); });
           });
       }, 250);
     });

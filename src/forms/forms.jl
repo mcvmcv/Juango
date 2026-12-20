@@ -1441,6 +1441,18 @@ function raw_id_input(bf::BoundField; class = nothing)
     "<input type=\"text\"" * a * (class === nothing ? "" : " class=\"" * escape_html(class) * "\"") *
         (isempty(v) ? "" : " value=\"" * escape_html(v) * "\"") * described_by(bf) * ">"
 end
+"""
+An autocomplete select's attributes for the admin's script (Django's AutocompleteMixin): `data-autocomplete`
+(the related model, `app/model`) and the relation it fills, which the admin's search endpoint reads
+(`data-app-label`, `data-model-name`, `data-field-name`; left out on a form without a model).
+"""
+function autocomplete_attrs(f::Form, fld::Field)
+    R = related_model(fld)
+    s = " data-autocomplete=\"" * escape_html(modelmeta(R).app * "/" * model_name(R)) * "\""
+    f.model isa Type || return s
+    s * " data-app-label=\"" * escape_html(modelmeta(f.model).app) * "\" data-model-name=\"" * escape_html(model_name(f.model)) *
+        "\" data-field-name=\"" * escape_html(string(fld.name)) * "\""
+end
 "The object a foreign key's raw id box names (by its `to_field`, through the base manager, as Django's label lookup), or `nothing`."
 function raw_id_current(bf::BoundField)
     fld = bf.field
@@ -1503,9 +1515,10 @@ function input_html(bf::BoundField)
         if widget_kind(fld.widget) === :raw_id     # an id box, with the current object's name (Django's ForeignKeyRawIdWidget)
             return raw_id_input(bf) * (cur === nothing ? "" : "&nbsp;<strong>" * escape_html(string(cur)) * "</strong>")
         end
-        # autocomplete: a select holding the current choice, filled by searching (admin JavaScript)
-        opt = cur === nothing ? "" : "<option value=\"$(escape_html(string(cur.id)))\" selected>$(escape_html(string(cur)))</option>"
-        return "<select$attrs data-autocomplete=\"$(modelmeta(R).app)/$(model_name(R))\"><option value=\"\">" * escape_html(get_blank_choice_label()) * "</option>$opt</select>"
+        # autocomplete: a select holding the current choice (by its to_field), filled by searching (admin JavaScript)
+        tf = something(fk_to_field(fld), :pk)
+        opt = cur === nothing ? "" : "<option value=\"$(escape_html(string(getproperty(cur, tf))))\" selected>$(escape_html(string(cur)))</option>"
+        return "<select$attrs$(autocomplete_attrs(f, fld))><option value=\"\">" * escape_html(get_blank_choice_label()) * "</option>$opt</select>"
     elseif fld.kind in FILE_KINDS
         cur = initial_for(f, fld)
         io = IOBuffer()
@@ -1528,8 +1541,11 @@ function input_html(bf::BoundField)
     elseif fld.kind === :m2m
         chosen = Set(string(x isa Model ? x.id : x) for x in (val isa AbstractVector ? val : Any[]))
         io = IOBuffer()
-        print(io, "<select$attrs multiple>")
-        for o in choices_queryset(fld)
+        ac = widget_kind(fld.widget) === :autocomplete
+        print(io, "<select$attrs multiple", ac ? autocomplete_attrs(f, fld) : "", ">")
+        # (an autocomplete select holds only the chosen objects, as Django's AutocompleteMixin.optgroups)
+        for o in (ac ? filter(choices_queryset(fld); id__in = Any[x isa Model ? x.id : x for x in (val isa AbstractVector ? val : Any[])]) :
+                  choices_queryset(fld))
             sel = string(o.id) in chosen ? " selected" : ""
             print(io, "<option value=\"", escape_html(string(o.id)), "\"", sel, ">", escape_html(string(o)), "</option>")   # (#365: a text key escaped)
         end
@@ -1632,7 +1648,7 @@ function widget_type(fld::Field)
     wk === :multi && return "multi"
     wk === :radio && return "radioselect"
     wk === :checkboxes && return "checkboxselectmultiple"
-    wk === :autocomplete && return "autocompleteselect"
+    wk === :autocomplete && return fld.kind === :m2m ? "autocompleteselectmultiple" : "autocompleteselect"
     wk === :raw_id && return fld.kind === :m2m ? "manytomanyrawid" : "foreignkeyrawid"
     wk in (:hidden, :password, :textarea) && return string(wk)
     k = fld.kind
