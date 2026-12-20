@@ -1062,10 +1062,15 @@ Backends come from `WAGTAILSEARCH_BACKENDS` (`get_search_backend(name)`), by def
 Levenshtein distance with `FUZZY_ALGORITHM = "levenshtein"` in the backend's params. `FUZZY_SIMILARITY_THRESHOLD` (0.3)
 and `FUZZY_PREFIX_BOOST` tune it, `Fuzzy(q; unaccent = true)` ignores accents. On PostgreSQL it runs in the database:
 `julia manage.jl enable_trigram` first (the pg_trgm extension and its indexes), `enable_fuzzystrmatch` for Levenshtein,
-`enable_unaccent` for accents. On SQLite and MySQL the same similarities are computed in Julia, over only the index
+`enable_unaccent` for accents. A trigram match there is pg_trgm's `<%` operator (the title's first, then the body's),
+which its GIN indexes narrow, with `pg_trgm.word_similarity_threshold` set to `FUZZY_SIMILARITY_THRESHOLD` for the
+query (`set_config(..., true)` in a transaction of its own, set back after; a threshold outside 0 to 1 compares the
+similarities as they are). On SQLite and MySQL the same similarities are computed in Julia, over only the index
 entries that can reach the threshold: a side table (`cmssearch_indexentryterm`, kept with the index, filled from the entries there by cmssearch
 migration 0004 and rebuilt by `update_index`) holds each entry's trigrams or words, and the search reads the entries sharing enough trigrams with
 the query (or, for Levenshtein, a word close enough to it), with the same results and scores as scoring every entry.
+A query whose trigrams most entries have ("the") skips the table and scores every entry, which costs less than counting
+them per entry: the side table's rows of its trigrams are counted first (on MySQL, estimated by `EXPLAIN`).
 The table keeps only what the configured backends search by: the trigrams, or the words of a backend with
 `FUZZY_ALGORITHM = "levenshtein"` (both when two backends differ), and nothing when every backend has
 `FUZZY_PREFILTER = false` (which also scores every entry): indexing then costs what it did without the table, so a site

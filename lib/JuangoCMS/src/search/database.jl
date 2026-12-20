@@ -452,7 +452,7 @@ end
 const SEARCH_SCORE = :_search_score
 
 Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::SearchQueryCompiler, start::Int, stop, score_field;
-                                                 fuzzy_ranks::Union{Nothing,Int} = nothing)
+                                                 fuzzy_ranks::Union{Nothing,Int} = nothing, pg_operators::Bool = false)
     qs = c.queryset
     T = Juango.model_of(qs)
     q = c.query
@@ -469,9 +469,8 @@ Base.@nospecializeinfer function search_queryset(b::IndexedSearchBackend, c::Sea
     if match_all
     elseif q isa Fuzzy
         if b isa PostgresSearchBackend
-            raw, raw_ps, score_sql, score_ps = pg_fuzzy_sql(b, q)
-            qs = filter(qs, RawSQL("$key IN (SELECT ie.object_id FROM $t ie WHERE ie.content_type_id IN ($cts) AND ($raw) >= $(repr(fuzzy_threshold(b))))",
-                                   raw_ps; output = :bool))
+            m, m_ps, score_sql, score_ps = pg_fuzzy_sql(b, q; operators = pg_operators)
+            qs = filter(qs, RawSQL("$key IN (SELECT ie.object_id FROM $t ie WHERE ie.content_type_id IN ($cts) AND $m)", m_ps; output = :bool))
         else
             # (SQLite, MySQL: the entries scored here, their keys and ranks put in a temporary table for the query, its
             # search `fuzzy_ranks`: with_search_queryset's)
@@ -632,6 +631,10 @@ end
 
 Base.@nospecializeinfer function with_search_queryset(f, b::IndexedSearchBackend, c::SearchQueryCompiler, start::Int, stop, score_field)
     q = c.query
+    if q isa Fuzzy && b isa PostgresSearchBackend && pg_trgm_operators(b)
+        # (pg_trgm's operators, the threshold set for them while the query runs, #472)
+        return with_pg_trgm_threshold(() -> f(search_queryset(b, c, start, stop, score_field; pg_operators = true)), b)
+    end
     (q isa Fuzzy && !(b isa PostgresSearchBackend)) || return f(search_queryset(b, c, start, stop, score_field))
     cts = join(descendant_content_type_ids(Juango.model_of(c.queryset)), ", ")
     with_fuzzy_ranks(b, fuzzy_entry_ranks(b, q, cts); int_key = fuzzy_int_key(Juango.model_of(c.queryset))) do search
@@ -1300,8 +1303,8 @@ end
 
 """
 `fuzzy_candidate_rows(b, q, cts)`: the index entries (of these content types) a Fuzzy query could match, as rows of
-`object_id, title, body, title_norm`, by the side table (the reasoning is above); `nothing` when it can't narrow them
-and every entry must be scored.
+`object_id, title, body, title_norm`, by the side table (the reasoning is above); `nothing` when it can't narrow them,
+or narrowing them costs more than it saves (`fuzzy_prefilter_pays`), and every entry is scored.
 """
 function fuzzy_candidate_rows(b::IndexedSearchBackend, q::Fuzzy, cts)
     get(b.params, "FUZZY_PREFILTER", true) === false && return nothing
@@ -1344,11 +1347,44 @@ function fuzzy_candidate_rows(b::IndexedSearchBackend, q::Fuzzy, cts)
         k = findfirst(i -> i / na >= threshold, 1:na)
         (na == 0 || k === nothing) && return nothing
         ps = Any[a...]
-        sub = "SELECT entry FROM $tt WHERE word_length = 0 AND term IN (" * join(fill("?", na), ", ") * ") AND ctype IN ($cts)" *
-              " AND (flags & $(tf | bf)) <> 0 GROUP BY entry HAVING SUM(CASE WHEN (flags & $tf) <> 0 THEN 1 ELSE 0 END) >= $k" *
+        terms = "word_length = 0 AND term IN (" * join(fill("?", na), ", ") * ") AND ctype IN ($cts) AND (flags & $(tf | bf)) <> 0"
+        # (a query whose trigrams most entries have, "the": counting them per entry costs more than it saves, #472)
+        FUZZY_PREFILTER_PROBE[] && !fuzzy_prefilter_pays(tt, terms, ps, cts, na, k) && return nothing
+        sub = "SELECT entry FROM $tt WHERE $terms GROUP BY entry HAVING SUM(CASE WHEN (flags & $tf) <> 0 THEN 1 ELSE 0 END) >= $k" *
               " OR SUM(CASE WHEN (flags & $bf) <> 0 THEN 1 ELSE 0 END) >= $k"
     end
-    Juango.execute("SELECT object_id, title, body, title_norm FROM $(Juango.qname(INDEX_TABLE)) WHERE content_type_id IN ($cts) AND id IN ($sub)", ps)
+    # (the candidates found first, then their entries by key: `id IN (...)` read every entry of the types on MySQL, #472)
+    Juango.execute("SELECT ie.object_id, ie.title, ie.body, ie.title_norm FROM ($sub) c JOIN $(Juango.qname(INDEX_TABLE)) ie ON ie.id = c.entry " *
+                   "WHERE ie.content_type_id IN ($cts)", ps)
+end
+
+# (whether fuzzy_candidate_rows weighs counting the query's trigrams per entry against scoring every entry: the tests turn
+# it off, to compare the two ways)
+const FUZZY_PREFILTER_PROBE = Ref(true)
+
+"""
+Whether narrowing a trigram Fuzzy search by the side table pays (#472): it reads the side table's rows of the query's
+trigrams (`terms`, its parameters `ps`), `S` of them, and counts them per entry, then fetches the candidates; scoring every
+entry (`N` of the searched types) fetches them all. At least `C = (S - (k - 1) N) / (na - k + 1)` entries have `k` of the
+`na` trigrams (each entry has each trigram once, at most), so the candidates are many when `S` is: it doesn't pay when
+`S / 4 + C >= N` (reading a row of the side table costs about a quarter of fetching an entry's text, or less). On SQLite
+`S` is counted (a fifth of the cost of counting per entry); on MySQL, where that costs more, the optimizer's estimate of
+the rows (EXPLAIN: InnoDB looks the ranges up in the index). Either way only which entries are scored differs, not the
+results.
+"""
+function fuzzy_prefilter_pays(tt, terms, ps, cts, na::Int, k::Int)
+    t = Juango.qname(INDEX_TABLE)
+    if Juango.backend() isa Juango.MySQLBackend
+        # (the driver gives EXPLAIN's rows as text)
+        rows(v) = v isa Real ? Float64(v) : v isa AbstractString ? something(tryparse(Float64, v), 0.0) : 0.0
+        est(sql, p) = sum((rows(r[:rows]) for r in Juango.execute("EXPLAIN " * sql, p)); init = 0.0)
+        s = est("SELECT COUNT(*) FROM $tt WHERE $terms", ps)
+        n = est("SELECT COUNT(*) FROM $t WHERE content_type_id IN ($cts)", Any[])
+    else
+        r = Juango.execute("SELECT (SELECT COUNT(*) FROM $tt WHERE $terms) AS s, (SELECT COUNT(*) FROM $t WHERE content_type_id IN ($cts)) AS n", ps)[1]
+        s, n = Float64(r[:s]), Float64(r[:n])
+    end
+    s / 4 + (s - (k - 1) * n) / (na - k + 1) < n
 end
 
 # --- fuzzy search on PostgreSQL (django-modelsearch's _build_fuzzy_queryset) -----------------------------------------
@@ -1380,11 +1416,15 @@ function pg_word_levenshtein_sql(field, q, qlen)
 end
 
 """
-A Fuzzy query as SQL over an index entry (`ie`): `(similarity, its parameters, rank, its parameters)`. The similarity
-(the title's or the body's, the greater) is what the threshold is compared with; the rank weights the title's by the
-entry's title_norm and boosts titles starting with the query.
+    pg_fuzzy_sql(b, q; operators = false) -> (match, its parameters, rank, its parameters)
+
+A Fuzzy query as SQL over an index entry (`ie`). The match: the title's or the body's similarity at least the threshold,
+the title's first (short, so the body's often isn't computed); with `operators`, by trigrams, as pg_trgm's `<%`
+(`word_similarity(a, b) >= pg_trgm.word_similarity_threshold`), which its GIN indexes narrow, the setting the threshold
+(`with_search_queryset`'s, #472: it compared `GREATEST` of both, computing both for every entry of the types). The rank
+weights the title's by the entry's title_norm and boosts titles starting with the query.
 """
-function pg_fuzzy_sql(b::PostgresSearchBackend, q::Fuzzy)
+function pg_fuzzy_sql(b::PostgresSearchBackend, q::Fuzzy; operators::Bool = false)
     s = q.query_string
     title, body = q.unaccent ? ("f_unaccent(ie.title_text)", "f_unaccent(ie.body_text)") : ("ie.title_text", "ie.body_text")
     if fuzzy_algorithm(b) == "levenshtein"
@@ -1397,7 +1437,8 @@ function pg_fuzzy_sql(b::PostgresSearchBackend, q::Fuzzy)
         tsim, bsim = "word_similarity($qv, $title)", "word_similarity($qv, $body)"
         tps, bps = Any[s], Any[s]
     end
-    raw = "GREATEST($tsim, $bsim)"
+    thr = repr(fuzzy_threshold(b))
+    m = operators && fuzzy_algorithm(b) != "levenshtein" ? "($qv <% $title OR $qv <% $body)" : "(($tsim) >= $thr OR ($bsim) >= $thr)"
     rank = "GREATEST(($tsim) * ie.title_norm, $bsim)"
     rank_ps = Any[tps..., bps...]
     pb = fuzzy_prefix_boost(b)
@@ -1405,7 +1446,35 @@ function pg_fuzzy_sql(b::PostgresSearchBackend, q::Fuzzy)
         rank = "($rank) * (CASE WHEN ie.title_text ILIKE ? THEN $(repr(1.0 + pb)) ELSE 1.0 END)"
         push!(rank_ps, Juango.escape_like(s) * "%")
     end
-    raw, Any[tps..., bps...], rank, rank_ps
+    m, Any[tps..., bps...], rank, rank_ps
+end
+
+"""
+Whether a Fuzzy search on PostgreSQL matches by pg_trgm's operators (`pg_fuzzy_sql`): by trigrams, its threshold one
+`pg_trgm.word_similarity_threshold` takes (0 to 1).
+"""
+pg_trgm_operators(b::PostgresSearchBackend) = fuzzy_algorithm(b) != "levenshtein" && 0.0 < fuzzy_threshold(b) <= 1.0
+
+const PG_TRGM_THRESHOLD = "pg_trgm.word_similarity_threshold"
+
+"""
+`f()` with pg_trgm's word similarity threshold set to the backend's, in a transaction (`set_config(..., true)`, as SET
+LOCAL), for `pg_fuzzy_sql`'s operators; set back after, in an enclosing transaction. (A query that fails rolls the
+setting back with the savepoint.)
+"""
+function with_pg_trgm_threshold(f, b::PostgresSearchBackend)
+    Juango.atomic() do
+        old = Juango.execute("SELECT current_setting('$PG_TRGM_THRESHOLD', true) AS v, set_config('$PG_TRGM_THRESHOLD', ?, true) AS x",
+                             Any[repr(fuzzy_threshold(b))])[1][:v]
+        out = f()
+        if old isa AbstractString && !isempty(old)
+            Juango.execute("SELECT set_config('$PG_TRGM_THRESHOLD', ?, true) AS x", Any[String(old)])
+        else
+            # (not set before: pg_trgm's default, now that it's loaded)
+            Juango.execute("SELECT set_config('$PG_TRGM_THRESHOLD', COALESCE((SELECT boot_val FROM pg_settings WHERE name = '$PG_TRGM_THRESHOLD'), '0.6'), true) AS x")
+        end
+        out
+    end
 end
 
 """
@@ -1415,7 +1484,7 @@ A PostgreSQL error from a Fuzzy search as a NotSupportedError saying which exten
 function pg_missing_extension_error(e)
     msg = lowercase(sprint(showerror, e))
     if occursin("does not exist", msg)
-        occursin("similarity", msg) &&
+        (occursin("similarity", msg) || occursin("<%", msg)) &&
             throw(Juango.NotSupportedError("Fuzzy search requires the PostgreSQL pg_trgm extension. Enable it by running: julia manage.jl enable_trigram"))
         occursin("levenshtein", msg) &&
             throw(Juango.NotSupportedError("Levenshtein fuzzy search requires the PostgreSQL fuzzystrmatch extension. Enable it by running: julia manage.jl enable_fuzzystrmatch"))

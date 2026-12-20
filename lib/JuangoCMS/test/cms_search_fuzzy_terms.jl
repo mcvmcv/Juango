@@ -512,3 +512,125 @@ end
         end
     end
 end
+
+# --- #472: fetching a Fuzzy search's candidates faster, with the same results ----------------------------------------
+# (helpers named sp_fc_)
+
+"Index `n` books, every one with \"the\" in its summary (a query most entries match) and now and then a rare word."
+function sp_fc_corpus!(n::Int)
+    r = TgTrgmRng(472)
+    Juango.bulk_create([SrchTests.Book(; title = tg_trgm_text(r, 1 + tg_trgm_next!(r, 3)),
+                                       summary = "the " * tg_trgm_text(r, 3 + tg_trgm_next!(r, 10)) * (i % 50 == 0 ? " xylophone" : ""),
+                                       publication_date = Date(2020, 1, 1), number_of_pages = i) for i in 1:n]; batch_size = 500)
+    srch_rebuild("default")
+end
+"A search's results in order, as `(key, score)`."
+sp_fc_results(b, q) = [(string(r.pk), Float64(r._score)) for r in annotate_score(search(b, q, SrchTests.Book), :_score)]
+"Whether `(key, score)` results come by score, then by key, down (integer keys)."
+sp_fc_ordered(rs) = all(i -> rs[i][2] > rs[i + 1][2] || (rs[i][2] == rs[i + 1][2] && parse(Int, rs[i][1]) > parse(Int, rs[i + 1][1])), 1:(length(rs) - 1))
+
+const SP_FC_QUERIES = ["the", "th", "xylophon", "pythn", "gardn river", "ecole", "histroy", "zzzq", "the garden"]
+
+@testset "Fuzzy candidates: the same results, fetched faster (#472, $(SRCH_VENDOR_BACKEND))" begin
+    srch_block(; fixture = false, backends = sp_tm_backends()) do
+        IS_POSTGRES && redirect_stdout(devnull) do
+            call_command("enable_unaccent")
+            call_command("enable_trigram")
+            call_command("enable_fuzzystrmatch")
+        end
+        sp_fc_corpus!(600)
+        cts = tg_trgm_cts()
+        if !IS_POSTGRES
+            @testset "a query most entries match isn't narrowed by the side table; a rare one is" begin
+                b = tg_trgm_backend(Dict())
+                @test JuangoCMS.fuzzy_candidate_rows(b, Fuzzy("the"), cts) === nothing
+                rows = JuangoCMS.fuzzy_candidate_rows(b, Fuzzy("xylophon"), cts)
+                @test rows !== nothing && 0 < length(rows) < 60
+                # (counted per entry anyway, it gives nearly every entry)
+                JuangoCMS.FUZZY_PREFILTER_PROBE[] = false
+                try
+                    @test length(JuangoCMS.fuzzy_candidate_rows(b, Fuzzy("the"), cts)) > 550
+                finally
+                    JuangoCMS.FUZZY_PREFILTER_PROBE[] = true
+                end
+            end
+            @testset "the same ranks, narrowed or not, whichever way it's decided" begin
+                n = 0
+                for algorithm in ["trigram", "levenshtein"], threshold in [0.3, 0.2, 0.6, 1.0], unaccent in [false, true]
+                    params = Dict("FUZZY_ALGORITHM" => algorithm, "FUZZY_SIMILARITY_THRESHOLD" => threshold)
+                    on, off = tg_trgm_backend(params), tg_trgm_backend(merge(params, Dict("FUZZY_PREFILTER" => false)))
+                    for s in SP_FC_QUERIES
+                        q = Fuzzy(s; unaccent)
+                        expected = JuangoCMS.fuzzy_entry_ranks(off, q, cts)
+                        @test JuangoCMS.fuzzy_entry_ranks(on, q, cts) == expected
+                        JuangoCMS.FUZZY_PREFILTER_PROBE[] = false
+                        try
+                            @test JuangoCMS.fuzzy_entry_ranks(on, q, cts) == expected
+                        finally
+                            JuangoCMS.FUZZY_PREFILTER_PROBE[] = true
+                        end
+                        n += length(expected)
+                    end
+                end
+                @test n > 5000
+            end
+        end
+        @testset "the results in order, as the query before #472 gives them" begin
+            for (params, s, unaccent) in [(Dict(), "the", false), (Dict(), "xylophon", false), (Dict(), "gardn river", false),
+                                          (Dict(), "ecole", true), (Dict("FUZZY_SIMILARITY_THRESHOLD" => 0.6), "histroy", false),
+                                          (Dict("FUZZY_PREFIX_BOOST" => 0.5), "the garden", false),
+                                          (Dict("FUZZY_ALGORITHM" => "levenshtein"), "kiten", false),
+                                          (Dict("FUZZY_ALGORITHM" => "levenshtein", "FUZZY_SIMILARITY_THRESHOLD" => 0.5), "cafe", true)]
+                b = tg_trgm_backend(params)
+                q = Fuzzy(s; unaccent)
+                rs = sp_fc_results(b, q)
+                @test sp_fc_ordered(rs)
+                if IS_POSTGRES
+                    # (the matches and ranks of the old match, GREATEST of the two similarities, computed for every entry)
+                    sim, sim_ps, rank, rank_ps = JuangoCMS.pg_fuzzy_sql(b, q)
+                    tsim, bsim = if get(params, "FUZZY_ALGORITHM", "") == "levenshtein"
+                        qv = unaccent ? "LOWER(f_unaccent(CAST(? AS TEXT)))" : "CAST(? AS TEXT)"
+                        tf, bf = unaccent ? ("f_unaccent(ie.title_text)", "f_unaccent(ie.body_text)") : ("ie.title_text", "ie.body_text")
+                        JuangoCMS.pg_word_levenshtein_sql(tf, qv, length(s)), JuangoCMS.pg_word_levenshtein_sql(bf, qv, length(s))
+                    else
+                        qv = unaccent ? "f_unaccent(CAST(? AS TEXT))" : "CAST(? AS TEXT)"
+                        tf, bf = unaccent ? ("f_unaccent(ie.title_text)", "f_unaccent(ie.body_text)") : ("ie.title_text", "ie.body_text")
+                        "word_similarity($qv, $tf)", "word_similarity($qv, $bf)"
+                    end
+                    old = Juango.execute("SELECT ie.object_id, $rank AS r FROM cmssearch_indexentry ie WHERE ie.content_type_id IN ($cts) AND " *
+                                         "GREATEST($tsim, $bsim) >= $(repr(JuangoCMS.fuzzy_threshold(b)))", Any[rank_ps..., sim_ps...])
+                    expected = sort!([(String(r[:object_id]), Float64(r[:r])) for r in old]; by = x -> (x[2], parse(Int, x[1])), rev = true)
+                else
+                    expected = sort!([(id, r) for (id, r) in JuangoCMS.fuzzy_entry_ranks(tg_trgm_backend(merge(params, Dict("FUZZY_PREFILTER" => false))), q, cts)];
+                                     by = x -> (x[2], parse(Int, x[1])), rev = true)
+                end
+                @test rs == expected
+                @test !isempty(rs)
+                @test count(search(b, q, SrchTests.Book)) == length(expected)
+                @test [string(r.pk) for r in search(b, q, SrchTests.Book)[11:30]] == [k for (k, _) in expected[11:min(30, end)]]
+            end
+        end
+        if IS_POSTGRES
+            @testset "pg_trgm's threshold set for the query, and back after" begin
+                b = tg_trgm_backend(Dict("FUZZY_SIMILARITY_THRESHOLD" => 0.25))
+                setting() = String(Juango.execute("SELECT current_setting('pg_trgm.word_similarity_threshold') AS v")[1][:v])
+                before = setting()
+                @test !isempty(collect(search(b, Fuzzy("xylophon"), SrchTests.Book)))
+                @test setting() == before
+                Juango.atomic() do
+                    Juango.execute("SELECT set_config('pg_trgm.word_similarity_threshold', '0.45', true) AS x")
+                    @test !isempty(collect(search(b, Fuzzy("xylophon"), SrchTests.Book)))
+                    @test setting() == "0.45"
+                end
+                @test setting() == before
+                # (a threshold the setting can't take: the similarities compared as they are)
+                @test !JuangoCMS.pg_trgm_operators(tg_trgm_backend(Dict("FUZZY_SIMILARITY_THRESHOLD" => 1.5)))
+                @test isempty(collect(search(tg_trgm_backend(Dict("FUZZY_SIMILARITY_THRESHOLD" => 1.5)), Fuzzy("xylophon"), SrchTests.Book)))
+                @test JuangoCMS.pg_fuzzy_sql(b, Fuzzy("x"); operators = true)[1] == "(CAST(? AS TEXT) <% ie.title_text OR CAST(? AS TEXT) <% ie.body_text)"
+                # (pg_trgm missing: the operator's error says so)
+                e = try JuangoCMS.pg_missing_extension_error(ErrorException("operator does not exist: text <% text")) catch x x end
+                @test e isa Juango.NotSupportedError && occursin("enable_trigram", sprint(showerror, e))
+            end
+        end
+    end
+end
