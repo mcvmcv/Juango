@@ -122,6 +122,19 @@ end
     @test Juango.column_state(Juango.getfield_meta(DgfManyPointModel, :point3)).of == Symbol("POINT:3857")
 end
 
+# (MySQL: the tables made directly, as django_gis_functions.jl does, so deleting a DgfCity in
+# django_gis_mysql.jl can cascade to PennsylvaniaCity's table)
+if IS_MYSQL
+    redirect_stdout(devnull) do
+        b = Juango.backend()
+        for T in (DgxPennsylvaniaCity, DgxMultiFields, DgxTruth)
+            t = Juango.table_state(T)
+            Juango.table_exists(b, t.name) || foreach(Juango.execute, first(Juango.create_table_sql(b, t; if_not_exists = true)))
+        end
+        append!(PORT_MODELS, [DgxPennsylvaniaCity, DgxMultiFields, DgxTruth])
+    end
+end
+
 if IS_POSTGRES
 redirect_stdout(devnull) do
     ms = [DgxPennsylvaniaCity, DgxMultiFields, DgxTruth]
