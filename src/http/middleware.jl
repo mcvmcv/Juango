@@ -612,6 +612,13 @@ Base.print(io::IO, t::LazyCsrfToken) = print(io, mask_csrf(get_csrf_token(t.req)
 cp_csrf(req) = Dict("csrf_token" => LazyCsrfToken(req))
 cp_messages(req) = Dict("messages" => LazyMessages(req, nothing), "DEFAULT_MESSAGE_LEVELS" => DEFAULT_MESSAGE_LEVELS)
 cp_static(req) = Dict("STATIC_URL" => settings.STATIC_URL, "DEBUG" => settings.DEBUG)
+"""
+Django's i18n context processor (not on by default; add `Juango.cp_i18n` to CONTEXT_PROCESSORS): `LANGUAGES` (the
+setting), `LANGUAGE_CODE` (the active language) and `LANGUAGE_BIDI` (whether it's written right to left).
+"""
+cp_i18n(req) = Dict{String,Any}("LANGUAGES" => settings.LANGUAGES, "LANGUAGE_CODE" => get_language(), "LANGUAGE_BIDI" => get_language_bidi())
+"Django's media context processor (not on by default; add `Juango.cp_media`): `MEDIA_URL`."
+cp_media(req) = Dict{String,Any}("MEDIA_URL" => settings.MEDIA_URL)
 
 tattr(req::Request, ::Val{:get_full_path}) = full_path(req)
 

@@ -404,6 +404,39 @@ function simple_tag!(f::Function, lib::TagLibrary, name; takes_context = false)
     tag!(lib, name, (p, t) -> SimpleTagNode(f, takes_context, parse_tag_args(split_contents(t.contents)[2:end])...))
 end
 
+struct SimpleBlockTagNode <: Node
+    f::Function
+    takes_context::Bool
+    nodes::Vector{Node}
+    args::Vector{FilterExpr}
+    kwargs::Vector{Tuple{String,FilterExpr}}
+    asvar::Union{Nothing,String}
+end
+child_nodelists(n::SimpleBlockTagNode) = (n.nodes,)
+function render!(io::IO, n::SimpleBlockTagNode, ctx::Context)
+    content = SafeString(render_nodes(n.nodes, ctx))
+    a, kw = eval_tag_args(ctx, n.args, n.kwargs)
+    v = n.takes_context ? n.f(ctx, content, a...; kw...) : n.f(content, a...; kw...)
+    n.asvar === nothing ? write(io, ctx.autoescape ? conditional_escape(v) : display_string(v)) : (ctx[n.asvar] = v; nothing)
+end
+
+"""
+    simple_block_tag!(f, lib, name; takes_context = false, end_name = "end" * name)
+
+`{% name arg1 key=value [as var] %}...{% endname %}` calls `f(content, arg1; key=value)` with the rendered
+content between the tags (a `SafeString`; the template `Context` comes first when `takes_context`) and outputs the
+result, escaped unless it's a `SafeString` (Django 5.2's `simple_block_tag`); `as var` stores it instead.
+`end_name` names the closing tag.
+"""
+function simple_block_tag!(f::Function, lib::TagLibrary, name; takes_context = false, end_name = nothing)
+    endn = end_name === nothing ? "end" * string(name) : string(end_name)
+    tag!(lib, name, (p, t) -> begin
+        args, kwargs, asvar = parse_tag_args(split_contents(t.contents)[2:end])
+        nodes, _ = parse_nodes(p, [endn])
+        SimpleBlockTagNode(f, takes_context, nodes, args, kwargs, asvar)
+    end)
+end
+
 struct InclusionTagNode <: Node
     f::Function
     template::String

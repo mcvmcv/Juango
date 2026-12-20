@@ -32,7 +32,7 @@ export post, put, patch, delete
 export path, re_path, include_urls, reverse_url, reverse_lazy, resolve, get_script_prefix, set_script_prefix, override_script_prefix
 # templates
 export Template, render_to_string, get_template, mark_safe, SafeString, escape_html, sanitize_html, format_html, format_html_join, tattr, tattr!, instance_cache,
-       register_filter!, register_tag!, TagLibrary, simple_tag!, inclusion_tag!, tag!, TemplateSyntaxError
+       register_filter!, register_tag!, TagLibrary, simple_tag!, simple_block_tag!, inclusion_tag!, tag!, TemplateSyntaxError
 # models and fields
 export Model, @model, @abstract_model, Field, CharField, TextField, EmailField, SlugField, URLField,
        IntegerField, BigIntegerField, SmallIntegerField, PositiveIntegerField, PositiveBigIntegerField,

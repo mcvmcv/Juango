@@ -84,3 +84,20 @@ const DCP_URLS = Any[path("request_attrs/", req -> render(req, "dcp_request_attr
         end
     end
 end
+
+write(joinpath(TPL, "dcp_i18n.html"), "{{ LANGUAGE_CODE }}|{{ LANGUAGE_BIDI }}|{% for code, name in LANGUAGES %}{{ code }}={{ name }};{% endfor %}|{{ MEDIA_URL }}")
+@testset "the i18n and media context processors (Django's, #510)" begin
+    req = get(RequestFactory(), "/")
+    override_settings(CONTEXT_PROCESSORS = Any[Juango.cp_i18n, Juango.cp_media], LANGUAGES = [("en", "English"), ("he", "Hebrew")],
+                      MEDIA_URL = "/uploads/") do
+        @test render(get_template("dcp_i18n.html"), Dict{String,Any}(); request = req) == "en|False|en=English;he=Hebrew;|/uploads/"
+        with_language("he") do
+            @test render(get_template("dcp_i18n.html"), Dict{String,Any}(); request = req) == "he|True|en=English;he=Hebrew;|/uploads/"
+        end
+        d = Juango.cp_i18n(req)
+        @test d["LANGUAGE_CODE"] == "en" && d["LANGUAGE_BIDI"] === false && d["LANGUAGES"] == [("en", "English"), ("he", "Hebrew")]
+        @test Juango.cp_media(req) == Dict{String,Any}("MEDIA_URL" => "/uploads/")
+    end
+    # not on by default, as Django's
+    @test !(Juango.cp_i18n in settings.CONTEXT_PROCESSORS) && !(Juango.cp_media in settings.CONTEXT_PROCESSORS)
+end

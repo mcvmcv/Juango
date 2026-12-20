@@ -24,13 +24,20 @@ Media(; css = Dict{String,Vector{String}}(), js = String[]) =
 Base.:+(a::Media, b::Media) = Media(unique(vcat(a.css, b.css)), unique(vcat(a.js, b.js)))
 Base.isempty(m::Media) = isempty(m.css) && isempty(m.js)
 media_url(p) = occursin(r"^(/|https?://)", p) ? p : static_url(p)
-function render_media(m::Media)
+"""
+    render_media(media; attrs = nothing) -> SafeString
+
+The media's `<link>` and `<script>` tags (Django's `Media.render`), each with `attrs` too (`{% csp_nonce_attr media %}`
+gives them the request's nonce).
+"""
+function render_media(m::Media; attrs = nothing)
+    extra = attrs === nothing ? "" : join(" " * escape_html(string(k)) * "=\"" * escape_html(string(v)) * "\"" for (k, v) in sort!(collect(pairs(attrs)); by = p -> string(p.first)))
     tags = String[]
     for (kind, p) in m.css
-        push!(tags, "<link href=\"$(escape_html(media_url(p)))\" media=\"$(escape_html(kind))\" rel=\"stylesheet\">")
+        push!(tags, "<link href=\"$(escape_html(media_url(p)))\" media=\"$(escape_html(kind))\" rel=\"stylesheet\"$extra>")
     end
     for p in m.js
-        push!(tags, "<script src=\"$(escape_html(media_url(p)))\"></script>")
+        push!(tags, "<script src=\"$(escape_html(media_url(p)))\"$extra></script>")
     end
     SafeString(join(tags, "\n"))
 end

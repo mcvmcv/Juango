@@ -638,6 +638,27 @@ function render!(io::IO, n::StaticNode, ctx::Context)
     n.asvar === nothing ? write(io, escape_html(url)) : (ctx[n.asvar] = url)
 end
 
+# {% csp_nonce_attr %} and {% csp_nonce_attr media %} (Django 6, #510): ` nonce="..."` from the context's `csp_nonce`
+# (nothing without one), or a form's media with the nonce on each <link> and <script>
+struct CspNonceAttrNode <: Node
+    media::Union{Nothing,FilterExpr}
+end
+function tag_csp_nonce_attr(p, t)
+    bits = split_contents(t.contents)
+    length(bits) <= 2 || throw(TemplateSyntaxError("'csp_nonce_attr' received too many positional arguments"))
+    CspNonceAttrNode(length(bits) == 2 ? parse_filter_expr(bits[2]) : nothing)
+end
+function render!(io::IO, n::CspNonceAttrNode, ctx::Context)
+    nonce = lookup(ctx, "csp_nonce")
+    nonce = nonce === UNDEF || nonce === nothing ? nothing : display_string(nonce)
+    if n.media !== nothing
+        m = eval_fe(n.media, ctx)
+        truthy(m) && return write(io, render_media(m; attrs = nonce === nothing ? nothing : Dict("nonce" => nonce)).s)
+    end
+    nonce === nothing || write(io, "nonce=\"", escape_html(nonce), "\"")
+    nothing
+end
+
 # {% get_static_prefix %} and {% get_media_prefix %} (or `... as name`): STATIC_URL and MEDIA_URL
 struct PrefixNode <: Node
     setting::Symbol
@@ -815,6 +836,6 @@ for (name, f) in (
     "static" => tag_static, "get_static_prefix" => prefix_tag(:STATIC_URL), "get_media_prefix" => prefix_tag(:MEDIA_URL),
     "load" => tag_load, "comment" => tag_comment, "verbatim" => tag_verbatim,
     "spaceless" => tag_spaceless, "autoescape" => tag_autoescape, "cycle" => tag_cycle,
-    "firstof" => tag_firstof, "now" => tag_now)
+    "firstof" => tag_firstof, "now" => tag_now, "csp_nonce_attr" => tag_csp_nonce_attr)
     TAGS[name] = f
 end

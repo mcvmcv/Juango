@@ -614,7 +614,84 @@ Django's: `DATE_FORMAT`, `DATETIME_FORMAT`, `SHORT_DATE_FORMAT`, `SHORT_DATETIME
 any other name comes back as it is.
 """
 get_format(lang = get_language()) = is_format_name(lang) ? get_format(lang, get_language()) :
-    get(FORMATS, format_locale(lang), settings_formats())
+    get(settings, :FORMAT_MODULE_PATH, nothing) === nothing ? get(FORMATS, format_locale(lang), settings_formats()) : custom_format_set(lang)
+
+# --- FORMAT_MODULE_PATH (#510) ------------------------------------------------------------------------------
+#
+# A project's own formats for a language, before Juango's (Django's FORMAT_MODULE_PATH): a module (or a list of
+# them) with a submodule per locale holding the format constants, or a dict of locale => Dict(name => format):
+#
+#     module MyFormats
+#         module de
+#             const DATE_FORMAT = "d.m.Y"
+#             const CUSTOM_DAY_FORMAT = "d/m/Y CUSTOM"
+#         end
+#     end
+#     configure!(FORMAT_MODULE_PATH = MyFormats)         # or Dict("de" => Dict("DATE_FORMAT" => "d.m.Y"))
+#
+# Locales are Django's names (`de`, `pt_BR`, `en_GB`): a country's first, then its language's.
+
+const NO_CUSTOM_FORMAT = :__no_custom_format__
+const CUSTOM_FORMATS_CACHE = Ref(Dict{Tuple{String,String},Any}())
+const CUSTOM_FORMAT_SETS = Ref(Dict{String,Any}())
+push!(SETTINGS_CHANGED_HOOKS, () -> (CUSTOM_FORMATS_CACHE[] = Dict{Tuple{String,String},Any}(); CUSTOM_FORMAT_SETS[] = Dict{String,Any}()))
+"A format module's (or dict's) entry for one locale: a module, a dict, or `nothing`."
+function format_module_locale(m, loc::AbstractString)
+    if m isa Module
+        s = Symbol(loc)
+        isdefined(m, s) || return nothing
+        sub = getfield(m, s)
+        return sub isa Module || sub isa AbstractDict ? sub : nothing
+    elseif m isa AbstractDict
+        for k in (loc, lowercase(replace(loc, '_' => '-')))
+            haskey(m, k) && return m[k]
+            haskey(m, Symbol(k)) && return m[Symbol(k)]
+        end
+    end
+    nothing
+end
+function format_module_value(sub, name::AbstractString)
+    if sub isa Module
+        s = Symbol(name)
+        return isdefined(sub, s) ? getfield(sub, s) : nothing
+    end
+    haskey(sub, name) ? sub[name] : haskey(sub, Symbol(name)) ? sub[Symbol(name)] : nothing
+end
+"""
+    custom_format(name, lang) -> value or nothing
+
+The format `name` from the project's FORMAT_MODULE_PATH for `lang` (its country's locale, then its
+language's), as Django's `get_format` looks in the project's format modules before its own.
+"""
+function custom_format(name::AbstractString, lang)
+    paths = get(settings, :FORMAT_MODULE_PATH, nothing)
+    paths === nothing && return nothing
+    key = (String(name), string(lang))
+    cache = CUSTOM_FORMATS_CACHE[]
+    v = get(cache, key, nothing)
+    v === nothing || return v === NO_CUSTOM_FORMAT ? nothing : v
+    loc = to_locale(lang)
+    locales = unique([loc, lowercase(first(split(loc, '_')))])
+    for m in (paths isa Union{Module,AbstractDict} ? (paths,) : paths), l in locales
+        sub = format_module_locale(m, l)
+        sub === nothing && continue
+        v = format_module_value(sub, name)
+        v === nothing || break
+    end
+    length(cache) < 4096 && lock(() -> (new = copy(CUSTOM_FORMATS_CACHE[]); new[key] = something(v, NO_CUSTOM_FORMAT); CUSTOM_FORMATS_CACHE[] = new), LANG_BASES_LOCK)
+    v
+end
+"A language's formats (the separators and date formats) with FORMAT_MODULE_PATH's over Juango's."
+function custom_format_set(lang)
+    k = string(lang)
+    f = get(CUSTOM_FORMAT_SETS[], k, nothing)
+    f === nothing || return f
+    f = FormatSet((string(get_format("DECIMAL_SEPARATOR", lang)), string(get_format("THOUSAND_SEPARATOR", lang)),
+                   string(get_format("DATE_FORMAT", lang)), string(get_format("DATETIME_FORMAT", lang)),
+                   string(get_format("SHORT_DATE_FORMAT", lang))))
+    lock(() -> (new = copy(CUSTOM_FORMAT_SETS[]); new[k] = f; CUSTOM_FORMAT_SETS[] = new), LANG_BASES_LOCK)
+    f
+end
 "Whether `s` is one of Django's format names (`DATE_FORMAT`): more than three of A-Z and `_`."
 function is_format_name(s)
     s isa AbstractString || return false
@@ -671,6 +748,10 @@ function settings_formats()
 end
 function get_format(name::AbstractString, lang)
     is_format_name(name) || return get_format(name)
+    if !endswith(name, "_INPUT_FORMATS")       # (a project's input formats: input_formats, which adds ISO 8601's)
+        c = custom_format(name, lang)
+        c === nothing || return c
+    end
     name in FORMAT_SETTINGS || return name
     f = locale_entry(FORMATS, lang)
     ex = locale_entry(FORMAT_EXTRAS, lang)
@@ -762,14 +843,18 @@ The strftime input formats for `kind` (:date, :datetime, :time) in the active la
 function input_formats(kind::Symbol; parsing::Bool = true)
     lang = get_language()
     # (a country's own lists where Juango has them, pt-br's, else its language's)
-    dates = something(locale_entry(LOCALE_DATE_INPUT, lang), String.(something(get(settings, :DATE_INPUT_FORMATS, nothing), EN_DATE_INPUT)))
-    times = something(locale_entry(LOCALE_TIME_INPUT, lang), String.(something(get(settings, :TIME_INPUT_FORMATS, nothing), TIME_INPUT)))
+    cd, ct = custom_format("DATE_INPUT_FORMATS", lang), custom_format("TIME_INPUT_FORMATS", lang)     # (FORMAT_MODULE_PATH's first)
+    dates = cd !== nothing ? String.(collect(cd)) :
+            something(locale_entry(LOCALE_DATE_INPUT, lang), String.(something(get(settings, :DATE_INPUT_FORMATS, nothing), EN_DATE_INPUT)))
+    times = ct !== nothing ? String.(collect(ct)) :
+            something(locale_entry(LOCALE_TIME_INPUT, lang), String.(something(get(settings, :TIME_INPUT_FORMATS, nothing), TIME_INPUT)))
     # (ISO 8601's added where the list hasn't them, as Django's get_format adds ISO_INPUT_FORMATS)
     kind === :date && return union(dates, ["%Y-%m-%d"])
     kind === :time && return union(times, ["%H:%M:%S", "%H:%M:%S.%f", "%H:%M"])
     custom = get(settings, :DATETIME_INPUT_FORMATS, nothing)
     # (the setting's default is Django's global one, which is English's list)
-    own = locale_entry(LOCALE_DATETIME_INPUT, lang)
+    cdt = custom_format("DATETIME_INPUT_FORMATS", lang)
+    own = cdt !== nothing ? String.(collect(cdt)) : locale_entry(LOCALE_DATETIME_INPUT, lang)
     dts = own !== nothing ? own : custom !== nothing ? String.(custom) : LOCALE_DATETIME_INPUT["en"]
     iso = union(dts, ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M", "%Y-%m-%d"])
     parsing || return iso

@@ -301,6 +301,58 @@
     end
     # zh-hant's DATETIME_INPUT_FORMATS are Django's, typo and all ("%H:%n" for the minutes, still on Django's main)
     @test Juango.get_format("DATETIME_INPUT_FORMATS", "zh-hant")[end-1:end] == ["%Y年%n月%j日 %H:%n:%S.%f", "%Y-%m-%d"]
-    # not translated: Django's 90-odd locale format modules (FORMAT_MODULE_PATH, iter_format_modules), the
+    # not translated: Django's 90-odd locale format modules (iter_format_modules), the
     # USE_L10N deprecation tests, the admin's JavaScript input formats, localized form widgets (forms tests)
+end
+
+# tests/i18n/other/locale and other2/locale's format modules, as Julia modules (FORMAT_MODULE_PATH, #510)
+module DifOtherLocale
+    module fr
+        const CUSTOM_DAY_FORMAT = "d/m/Y CUSTOM"
+    end
+    module de
+        const DATE_FORMAT = "d.m.Y"
+        const DECIMAL_SEPARATOR = "!"
+        const DATE_INPUT_FORMATS = ["%d/%m/%Y!"]
+    end
+end
+module DifOther2Locale
+    module de
+        const DATE_FORMAT = "Y-m-d"
+        const SHORT_DATE_FORMAT = "d.m.y"
+    end
+    module pt_BR
+        const DATE_FORMAT = "j/n/Y BR"
+    end
+end
+
+@testset "django i18n: FORMAT_MODULE_PATH (#510)" begin
+    # test_get_custom_format
+    override_settings(FORMAT_MODULE_PATH = DifOtherLocale) do
+        with_language("fr") do
+            @test Juango.get_format("CUSTOM_DAY_FORMAT") == "d/m/Y CUSTOM"
+        end
+        @test Juango.get_format("CUSTOM_DAY_FORMAT", "en") == "CUSTOM_DAY_FORMAT"      # (not the language's: the name back)
+    end
+    # test_iter_format_modules: the project's modules first, in order, then Juango's own
+    override_settings(FORMAT_MODULE_PATH = [DifOtherLocale, DifOther2Locale]) do
+        with_language("de-at") do
+            @test Juango.get_format("DATE_FORMAT") == "d.m.Y"                       # (other's, the first)
+            @test Juango.get_format("SHORT_DATE_FORMAT") == "d.m.y"                # (other2's: other has none)
+            @test Juango.get_format("THOUSAND_SEPARATOR") == "."                          # (Juango's de)
+            @test Juango.get_format("DECIMAL_SEPARATOR") == "!"
+            # numbers and dates shown, and the input formats (with ISO 8601's added, as Django's)
+            @test Juango.number_format(1.5) == "1!5"
+            @test Juango.get_format("DATE_INPUT_FORMATS") == ["%d/%m/%Y!", "%Y-%m-%d"]
+            @test Juango.localize(Date(2009, 12, 31)) == "31.12.2009"
+        end
+        # a country's module before its language's
+        @test Juango.get_format("DATE_FORMAT", "pt-br") == "j/n/Y BR" && Juango.get_format("DATE_FORMAT", "pt") == Juango.get_format("DATE_FORMAT", "pt") != "j/n/Y BR"
+    end
+    # a dict works as well
+    override_settings(FORMAT_MODULE_PATH = Dict("de" => Dict("DATE_FORMAT" => "Y|m|d"))) do
+        @test Juango.get_format("DATE_FORMAT", "de") == "Y|m|d" && Juango.get_format("DECIMAL_SEPARATOR", "de") == ","
+    end
+    # and without one, Juango's (test_iter_format_modules' default)
+    @test Juango.get_format("DATE_FORMAT", "de") == "j. F Y" && Juango.get_format("CUSTOM_DAY_FORMAT", "fr") == "CUSTOM_DAY_FORMAT"
 end

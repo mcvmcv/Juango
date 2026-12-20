@@ -1292,9 +1292,134 @@ end
     # not translated: test_tags_without_spaces (for body)
 end
 
-@testset "django template_tests: test_csp_nonce_attr" begin
+@testset "django template_tests: test_csp_nonce_attr (#510)" begin
+    override_settings(STATIC_URL = "/static/") do
+        # CspNonceTagTests
+        @test rt("<script {% csp_nonce_attr %}></script>", Dict{Any,Any}("csp_nonce" => "abc123")) == "<script nonce=\"abc123\"></script>"   # test_with_nonce_in_context
+        @test rt("<script {% csp_nonce_attr %}></script>") == "<script ></script>"                    # test_without_csp_nonce_in_context
+        @test rt("<script {% csp_nonce_attr %}></script>", Dict{Any,Any}("csp_nonce" => nothing)) == "<script ></script>"   # test_with_csp_nonce_none
+        out = rt("<script {% csp_nonce_attr %}></script>", Dict{Any,Any}("csp_nonce" => "<script>\""))              # test_nonce_is_escaped
+        @test occursin("&lt;", out) && !occursin("<script>", out)
+        # CspNonceTagWithMediaTests
+        media = Media(js = ["/path/to/js"])
+        @test html_eq(rt("{% csp_nonce_attr media %}", Dict{Any,Any}("media" => media, "csp_nonce" => "abc123")),
+                      "<script src=\"/path/to/js\" nonce=\"abc123\"></script>")                                   # test_with_nonce_in_context
+        @test html_eq(rt("{% csp_nonce_attr media %}", Dict{Any,Any}("media" => media)), "<script src=\"/path/to/js\"></script>")   # test_without_csp_nonce_in_context
+        @test html_eq(rt("{% csp_nonce_attr media %}", Dict{Any,Any}("media" => media, "csp_nonce" => nothing)), "<script src=\"/path/to/js\"></script>")   # test_with_csp_nonce_none
+        both = Media(css = Dict("all" => ["/path/to/css"]), js = ["/path/to/js"])                             # test_css_and_js
+        @test html_eq(rt("{% csp_nonce_attr media %}", Dict{Any,Any}("media" => both, "csp_nonce" => "abc123")),
+                      "<link href=\"/path/to/css\" media=\"all\" nonce=\"abc123\" rel=\"stylesheet\">\n<script src=\"/path/to/js\" nonce=\"abc123\"></script>")
+        out = rt("{% csp_nonce_attr media %}", Dict{Any,Any}("media" => media, "csp_nonce" => "abc123"))     # test_output_is_safe
+        @test occursin("<script", out) && !occursin("&lt;", out)
+        # (the request's nonce, from the csp context processor: made when the tag uses it)
+        req = get(RequestFactory(), "/")
+        out = render(Template("<script {% csp_nonce_attr %}></script>"), Dict{String,Any}(); request = req, context_processors = Any[Juango.cp_csp])
+        @test occursin("nonce=\"" * Juango.csp_nonce(req) * "\"", out)
+    end
+    # not translated: test_with_script_object, test_script_with_conflicting_nonce_raises (Juango's Media has no Script objects)
+end
 
-    # not translated: test_with_nonce_in_context (call Template); test_without_csp_nonce_in_context (call Template); test_with_csp_nonce_none (call Template); test_nonce_is_escaped (call Template); test_with_nonce_in_context (call keywords); test_without_csp_nonce_in_context (call keywords); test_with_csp_nonce_none (call keywords); test_css_and_js (call keywords); test_with_script_object (call keywords); test_output_is_safe (call keywords); test_script_with_conflicting_nonce_raises (call keywords)
+# Django's template_tests/templatetags/custom.py block tags, for SimpleBlockTagTests (#510)
+let custom = Juango.TAG_LIBRARIES["custom"]
+    Juango.simple_block_tag!((content; id = "test") -> format_html("<div id='{}'>{}</div>", id, content), custom, "div")
+    Juango.simple_block_tag!(content -> format_html("<div>{}</div>", content), custom, "div_custom_end"; end_name = "divend")
+    Juango.simple_block_tag!((content, arg) -> "one_param_block - Expected result: $arg with content $content", custom, "one_param_block")
+    Juango.simple_block_tag!((content, arg) -> "explicit_no_context_block - Expected result: $arg with content $content", custom,
+                             "explicit_no_context_block"; takes_context = false)
+    Juango.simple_block_tag!((ctx, content) -> "no_params_with_context_block - Expected result (context value: $(ctx["value"])) (content value: $content)",
+                             custom, "no_params_with_context_block"; takes_context = true)
+    Juango.simple_block_tag!((ctx, content, arg) -> "params_and_context_block - Expected result (context value: $(ctx["value"])) (content value: $content): $arg",
+                             custom, "params_and_context_block"; takes_context = true)
+    Juango.simple_block_tag!((content, one, two) -> "simple_two_params_block - Expected result (content value: $content): $one, $two", custom, "simple_two_params_block")
+    Juango.simple_block_tag!((content; kwarg) -> "simple_keyword_only_param_block - Expected result (content value: $content): $kwarg", custom,
+                             "simple_keyword_only_param_block")
+    Juango.simple_block_tag!((content; kwarg = 42) -> "simple_keyword_only_default_block - Expected result (content value: $content): $kwarg", custom,
+                             "simple_keyword_only_default_block")
+    Juango.simple_block_tag!((content, one = nothing, two = "hi"; kw...) -> begin
+                                 one === nothing && (one = kw[:one]; two = get(kw, :two, two))
+                                 haskey(kw, :two) && (two = kw[:two])
+                                 "simple_one_default_block - Expected result (content value: $content): $one, $two"
+                             end, custom, "simple_one_default_block")
+    Juango.simple_block_tag!((content, one, two = "hi", args...) -> "simple_unlimited_args_block - Expected result (content value: $content): " *
+                                                                    join(string.([one, two, args...]), ", "), custom, "simple_unlimited_args_block")
+    Juango.simple_block_tag!((content, args...) -> "simple_only_unlimited_args_block - Expected result (content value: $content): " * join(string.(args), ", "),
+                             custom, "simple_only_unlimited_args_block")
+    Juango.simple_block_tag!((content, one, two = "hi", args...; kwargs...) -> "simple_unlimited_args_kwargs_block - Expected result (content value: $content): " *
+                                 join(string.([one, two, args...]), ", ") * " / " * join(("$k=$v" for (k, v) in kwargs), ", "),
+                             custom, "simple_unlimited_args_kwargs_block")
+    Juango.simple_block_tag!((ctx, content) -> "Hello $(ctx["name"]): $(content)!", custom, "escape_naive_block"; takes_context = true)
+    Juango.simple_block_tag!((ctx, content) -> mark_safe(escape_html("Hello $(ctx["name"]): $(content)!")), custom, "escape_explicit_block"; takes_context = true)   # (Django's escape() is safe)
+    Juango.simple_block_tag!((ctx, content) -> format_html("Hello {}: {}!", ctx["name"], content), custom, "escape_format_html_block"; takes_context = true)
+end
+
+@testset "django template_tests: test_custom SimpleBlockTagTests (#510)" begin
+    c = Dict{Any,Any}("value" => 42)
+    # test_simple_block_tags
+    for (src, want) in [
+            ("{% load custom %}{% div %}content{% enddiv %}", "<div id='test'>content</div>"),
+            ("{% load custom %}{% one_param_block 37 %}inner{% endone_param_block %}", "one_param_block - Expected result: 37 with content inner"),
+            ("{% load custom %}{% explicit_no_context_block 37 %}inner{% endexplicit_no_context_block %}",
+             "explicit_no_context_block - Expected result: 37 with content inner"),
+            ("{% load custom %}{% no_params_with_context_block %}inner{% endno_params_with_context_block %}",
+             "no_params_with_context_block - Expected result (context value: 42) (content value: inner)"),
+            ("{% load custom %}{% params_and_context_block 37 %}inner{% endparams_and_context_block %}",
+             "params_and_context_block - Expected result (context value: 42) (content value: inner): 37"),
+            ("{% load custom %}{% simple_two_params_block 37 42 %}inner{% endsimple_two_params_block %}",
+             "simple_two_params_block - Expected result (content value: inner): 37, 42"),
+            ("{% load custom %}{% simple_keyword_only_param_block kwarg=37 %}thirty seven{% endsimple_keyword_only_param_block %}",
+             "simple_keyword_only_param_block - Expected result (content value: thirty seven): 37"),
+            ("{% load custom %}{% simple_keyword_only_default_block %}forty two{% endsimple_keyword_only_default_block %}",
+             "simple_keyword_only_default_block - Expected result (content value: forty two): 42"),
+            ("{% load custom %}{% simple_keyword_only_default_block kwarg=37 %}thirty seven{% endsimple_keyword_only_default_block %}",
+             "simple_keyword_only_default_block - Expected result (content value: thirty seven): 37"),
+            ("{% load custom %}{% simple_one_default_block 37 %}inner{% endsimple_one_default_block %}",
+             "simple_one_default_block - Expected result (content value: inner): 37, hi"),
+            ("{% load custom %}{% simple_one_default_block 37 two=\"hello\" %}inner{% endsimple_one_default_block %}",
+             "simple_one_default_block - Expected result (content value: inner): 37, hello"),
+            ("{% load custom %}{% simple_one_default_block one=99 two=\"hello\" %}inner{% endsimple_one_default_block %}",
+             "simple_one_default_block - Expected result (content value: inner): 99, hello"),
+            ("{% load custom %}{% simple_one_default_block 37 42 %}inner{% endsimple_one_default_block %}",
+             "simple_one_default_block - Expected result (content value: inner): 37, 42"),
+            ("{% load custom %}{% simple_unlimited_args_block 37 %}thirty seven{% endsimple_unlimited_args_block %}",
+             "simple_unlimited_args_block - Expected result (content value: thirty seven): 37, hi"),
+            ("{% load custom %}{% simple_unlimited_args_block 37 42 56 89 %}numbers{% endsimple_unlimited_args_block %}",
+             "simple_unlimited_args_block - Expected result (content value: numbers): 37, 42, 56, 89"),
+            ("{% load custom %}{% simple_only_unlimited_args_block %}inner{% endsimple_only_unlimited_args_block %}",
+             "simple_only_unlimited_args_block - Expected result (content value: inner): "),
+            ("{% load custom %}{% simple_only_unlimited_args_block 37 42 56 89 %}numbers{% endsimple_only_unlimited_args_block %}",
+             "simple_only_unlimited_args_block - Expected result (content value: numbers): 37, 42, 56, 89"),
+            ("{% load custom %}{% simple_unlimited_args_kwargs_block 37 40|add:2 56 eggs=\"scrambled\" four=1|add:3 %}inner content{% endsimple_unlimited_args_kwargs_block %}",
+             "simple_unlimited_args_kwargs_block - Expected result (content value: inner content): 37, 42, 56 / eggs=scrambled, four=4")]
+        @test (src, rt(src, c)) == (src, want)
+    end
+    # test_simple_block_tag_errors (those Juango checks when it parses: the closing tag, positional after keyword arguments)
+    @test_throws Juango.TemplateSyntaxError Template("{% load custom %}{% div %}Some content")
+    @test_throws Juango.TemplateSyntaxError Template("{% load custom %}{% simple_one_default_block %}Some content")
+    @test_throws Juango.TemplateSyntaxError Template("{% load custom %}{% simple_unlimited_args_kwargs_block 37 40|add:2 eggs=\"scrambled\" 56 four=1|add:3 %}{% endsimple_unlimited_args_kwargs_block %}")
+    # test_simple_block_tag_escaping_autoescape_off
+    @test rt("{% autoescape off %}{% load custom %}{% escape_naive_block %}{{ name }} again{% endescape_naive_block %}{% endautoescape %}",
+             Dict{Any,Any}("name" => "Jack & Jill")) == "Hello Jack & Jill: Jack & Jill again!"
+    # test_simple_block_tag_naive_escaping
+    @test rt("{% load custom %}{% escape_naive_block %}{{ name }} again{% endescape_naive_block %}", Dict{Any,Any}("name" => "Jack & Jill")) ==
+          "Hello Jack &amp; Jill: Jack &amp;amp; Jill again!"
+    # test_simple_block_tag_explicit_escaping, test_simple_block_tag_format_html_escaping
+    @test rt("{% load custom %}{% escape_explicit_block %}again{% endescape_explicit_block %}", Dict{Any,Any}("name" => "Jack & Jill")) == "Hello Jack &amp; Jill: again!"
+    @test rt("{% load custom %}{% escape_format_html_block %}again{% endescape_format_html_block %}", Dict{Any,Any}("name" => "Jack & Jill")) == "Hello Jack &amp; Jill: again!"
+    # test_simple_block_gets_context
+    @test rt("{% load custom %}{% div %}{{ name }}{% enddiv %}", Dict{Any,Any}("name" => "Jack & Jill")) == "<div id='test'>Jack &amp; Jill</div>"
+    # test_simple_block_capture_as
+    @test rt("{% load custom %}{% div as div_content %}{{ name }}{% enddiv %}My div is: {{ div_content }}", Dict{Any,Any}("name" => "Jack & Jill")) ==
+          "My div is: <div id='test'>Jack &amp; Jill</div>"
+    # test_simple_block_nested
+    @test rt("{% load custom %}Start{% div id='outer' %}Before{% div id='inner' %}{{ name }}{% enddiv %}After{% enddiv %}End", Dict{Any,Any}("name" => "Jack & Jill")) ==
+          "Start<div id='outer'>Before<div id='inner'>Jack &amp; Jill</div>After</div>End"
+    # test_different_simple_block_nested
+    @test rt("{% load custom %}Start{% div id='outer' %}Before{% simple_keyword_only_default_block %}Inner{% endsimple_keyword_only_default_block %}After{% enddiv %}End") ==
+          "Start<div id='outer'>Before" * "simple_keyword_only_default_block - Expected result (content value: Inner): 42After</div>End"
+    # test_custom_end_tag
+    @test rt("{% load custom %}{% div_custom_end %}{{ name }}{% divend %}", Dict{Any,Any}("name" => "Jack & Jill")) == "<div>Jack &amp; Jill</div>"
+    # not translated: the argument checks Django makes from the function's signature when it parses (Julia reports them
+    # when the tag renders) and the missing context/content parameter checks
 end
 
 @testset "django template_tests: test_cycle" begin
