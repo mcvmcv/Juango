@@ -337,6 +337,7 @@ mutable struct AV1EncState
     brcost::Array{Float64,4}
     becost::Array{Float64,4}
     sbq::Matrix{Int}                             # adaptive quantization: each 64×64's qindex (empty: none)
+    ntypes::Int                                  # the intra transform types tried (AV1E_TX_TYPES[1:ntypes])
 end
 
 # adaptive quantization: qindex steps per unit of log2 activity above the frame's mean, and the most it moves
@@ -1162,7 +1163,8 @@ end
 """
 The luma transform type of one transform block (its residual in e.res, d.YMode set) by rate and distortion, the
 distortion estimated in the transform domain (as av1e_luma_trials): the frame's types for the block's set
-(AV1E_TX_TYPES, the identity and 1-D ones for screen content), DCT_DCT alone when it quantizes to nothing.
+(AV1E_TX_TYPES[1:e.ntypes]: the identity and 1-D ones too for screen content and graphics), DCT_DCT alone when it
+quantizes to nothing.
 """
 function av1e_tx_type_search(e::AV1EncState, txSz::Int, x4::Int, y4::Int, ssez::Float64, zbits::Float64)
     d = e.d
@@ -1170,7 +1172,7 @@ function av1e_tx_type_search(e::AV1EncState, txSz::Int, x4::Int, y4::Int, ssez::
     set = av1_get_tx_set(d, txSz)
     (d.Lossless || set == AV1_TX_SET_DCTONLY || e.speed >= 9) && return AV1_DCT_DCT
     types = d.is_inter ? AV1E_INTER_TX_TYPES : AV1E_TX_TYPES
-    ntypes = d.is_inter ? length(types) : e.screen ? 7 : 4
+    ntypes = d.is_inter ? length(types) : e.ntypes
     best = (Inf, AV1_DCT_DCT)
     done = -1
     for colTx in 0:2, t in 1:ntypes
@@ -1612,7 +1614,8 @@ end
 av1e_cfl_allowed(d::AV1Decoder) = d.Lossless ? av1_plane_residual_size(d, d.MiSize, 1) == AV1_BLOCK_4X4 :
                                                max(av1_block_width(d.MiSize), av1_block_height(d.MiSize)) <= 32
 
-# DCT_DCT, ADST_DCT, DCT_ADST, ADST_ADST; and for screen content the identity, V_DCT and H_DCT (those of the set)
+# DCT_DCT, ADST_DCT, DCT_ADST, ADST_ADST; and for screen content and graphics (av1e_flat_runs) the identity, V_DCT and
+# H_DCT (those of the set)
 const AV1E_TX_TYPES = (AV1_DCT_DCT, 1, 2, 3, AV1_IDTX, AV1_V_DCT, AV1_H_DCT)
 # the inter (and intra block copy) blocks' types: those and the flipped ADSTs (FLIPADST_DCT, DCT_FLIPADST,
 # FLIPADST_FLIPADST, ADST_FLIPADST, FLIPADST_ADST)
@@ -1663,7 +1666,7 @@ function av1e_block_rd!(e::AV1EncState, r::Int, c::Int, bsize::Int)
     txSz = d.TxSize
     txSet = av1_get_tx_set(d, txSz)
     # (lossless: the Walsh-Hadamard transform, the type isn't coded)
-    ntypes = (sp >= 9 || d.Lossless || txSet == AV1_TX_SET_DCTONLY) ? 1 : e.screen ? 7 : 4
+    ntypes = (sp >= 9 || d.Lossless || txSet == AV1_TX_SET_DCTONLY) ? 1 : e.ntypes
     best = (Inf, 0, 0)
     inside = av1e_luma_inside(e)
     for k in 1:nbest
@@ -2754,6 +2757,19 @@ av1e_palette_ok(e::AV1EncState, bsize::Int) =
     e.screen && bsize >= AV1_BLOCK_8X8 && av1_block_width(bsize) <= 64 && av1_block_height(bsize) <= 64
 
 """
+The fraction of the luma's samples equal to the one on their left: over 0.75 for screenshots and graphics (also those
+av1e_is_screen_content doesn't take for screen content, such as small ones of antialiased text), under 0.2 for photos.
+"""
+function av1e_flat_runs(Y::AbstractMatrix, width::Int, height::Int)
+    width < 2 && return 0.0
+    n = 0
+    @inbounds for y in 1:height, x in 1:(width - 1)
+        Y[x, y] == Y[x+1, y] && (n += 1)
+    end
+    n / ((width - 1) * height)
+end
+
+"""
 Screen content, as libaom judges it: many 16×16 luma blocks of 2 to 4 values (text, lines, flat graphics).
 """
 function av1e_is_screen_content(Y::AbstractMatrix, width::Int, height::Int)
@@ -3780,7 +3796,8 @@ function av1_encode_planes(planes::Vector{<:AbstractMatrix{<:Unsigned}}, width::
                     zeros(Int, (d.MiCols + 15) >> 4, (d.MiRows + 15) >> 4), screen, zeros(Int, np), Matrix{Bool}[],
                     ibc ? av1e_ibc_hash(src[1], visw[1], vish[1]) : AV1EncIBC(), txsel, zeros(size(d.cdf.coeff_base)),
                     zeros(size(d.cdf.coeff_br)), zeros(size(d.cdf.coeff_base_eob)),
-                    deltaq ? av1e_aq_map(src[1], visw[1], vish[1], qindex, bitdepth) : zeros(Int, 0, 0))
+                    deltaq ? av1e_aq_map(src[1], visw[1], vish[1], qindex, bitdepth) : zeros(Int, 0, 0),
+                    (screen || av1e_flat_runs(planes[1], width, height) > 0.5) ? 7 : 4)
     # the search, block by block, each superblock written as soon as it's chosen (so the symbol costs follow the
     # adapting CDFs)
     tiles = av1e_tiles!(e, true)
