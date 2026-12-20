@@ -126,7 +126,7 @@ end
 The filters in use (Wagtail's ActiveFilter pills): each filter with a value, `"Label: value"` (a range `"min - max"`), and
 the results URL without it (`remove_url`).
 """
-function active_filters(vs::ModelViewSet, req, fs, results_url = "")
+function active_filters(vs, req, fs, results_url = "")   # (vs: a ModelViewSet, or nothing for a report)
     form = fs.form
     out = Any[]
     for (name, f) in fs.filters

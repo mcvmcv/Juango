@@ -139,6 +139,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     SnippetChooserBlock, ListingButton, ButtonWithDropdown, BulkAction, BulkActionView, bulk_actions_for_model, page_filter_search,
     ModelViewSetGroup, register_viewset_group!, register_permission_policy, permission_policy_for, ActionMenuItem,
     HomepagePanel, SearchArea, ButtonWithDropdownFromHook, admin_search_areas, hook_output,
+    ReportView, PageReportView, report_view, report_urls, PAGE_REPORT_LIST_EXPORT, PAGE_REPORT_EXPORT_HEADINGS, PageTypeUsage,
     # form pages (forms/*.jl, the "cmsforms" app: Wagtail's wagtail.contrib.forms)
     AbstractFormField, AbstractFormSubmission, FormSubmission, AbstractForm, AbstractEmailForm, FORM_FIELD_CHOICES,
     cautious_slugify, safe_snake_case, get_field_clean_name, get_data, default_get_data, get_form_fields, get_data_fields,
@@ -287,6 +288,7 @@ include("admin/content_checker.jl")                   # (the userbar's "Checks" 
 include("admin/site_summary.jl")
 include("admin/compare.jl")
 include("admin/history.jl")
+include("admin/reports.jl")                           # (ReportView and the locked pages, aging pages and page types usage reports)
 include("admin/workflows.jl")
 include("admin/editing_sessions.jl")                  # (who else has an editor open: Wagtail's EditingSession)
 include("settings/models.jl")

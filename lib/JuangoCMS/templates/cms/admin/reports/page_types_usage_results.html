@@ -1,0 +1,13 @@
+{% extends "cms/admin/reports/base_report_results.html" %}
+{% load humanize %}
+{% block results %}<table class="listing">
+  <thead><tr class="table-headers"><th class="title">Type</th><th class="app-label">App</th><th class="count">Pages</th><th class="last-edited-page">Last edited page</th><th class="last-edited-at">Last edit</th></tr></thead>
+  <tbody>{% for r in page_types %}<tr>
+    <td class="page-type" valign="top" data-listing-page-type>{{ r.page_type.name|title }}</td>
+    <td class="app-label" valign="top">{{ r.page_type.app_label }}.{{ r.page_type.model }}</td>
+    <td class="count" valign="top">{% if r.type_use_url %}<a href="{{ r.type_use_url }}">{{ r.page_type.count|intcomma }}</a>{% else %}{{ r.page_type.count|intcomma }}{% endif %}</td>
+    <td class="last-edited-page" valign="top">{% if r.last_edited_title %}{% if r.last_edited_url %}<a href="{{ r.last_edited_url }}">{{ r.last_edited_title }}</a>{% else %}<p>{{ r.last_edited_title }}</p>{% endif %}{% if r.locale %} <span class="w-status w-status--label">{{ r.locale }}</span>{% endif %}{% else %}-{% endif %}</td>
+    <td class="last-edited-at" valign="top">{% if r.last_edited_at %}{{ r.last_edited_at|date:"j M Y H:i" }}{% else %}-{% endif %}</td>
+  </tr>{% endfor %}</tbody>
+</table>{% endblock %}
+{% block no_results_message %}<p>No page types found.</p>{% endblock %}

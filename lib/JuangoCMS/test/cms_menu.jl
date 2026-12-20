@@ -145,15 +145,16 @@ end
         req = mn_request(admin)
         sub(name) = (i = findfirst(d -> d["name"] == name, menu_items_for_request(JuangoCMS.ADMIN_MENU, req)); i === nothing ? nothing :
                      [x["name"] for x in menu_items_for_request(JuangoCMS.ADMIN_MENU, req)[i]["children"]])
-        # (the Reports menu, in Wagtail's order: the workflow reports, then the site history)
-        @test sub("reports") == ["workflows", "workflow-tasks", "site-history"]
+        # (the Reports menu, in Wagtail's order: locked pages, the workflow reports, the site history, aging pages, page types usage)
+        @test sub("reports") == ["locked-pages", "workflows", "workflow-tasks", "site-history", "aging-pages", "page-types-usage"]
         # construct_reports_menu removes or reorders the Reports menu's items
         no_history = (request, items) -> filter!(i -> i["name"] != "site-history", items)
-        @test with_hook(() -> sub("reports"), "construct_reports_menu", no_history) == ["workflows", "workflow-tasks"]
-        @test with_hook(() -> sub("reports"), "construct_reports_menu", (request, items) -> reverse!(items)) == ["site-history", "workflow-tasks", "workflows"]
+        @test with_hook(() -> sub("reports"), "construct_reports_menu", no_history) == ["locked-pages", "workflows", "workflow-tasks", "aging-pages", "page-types-usage"]
+        @test with_hook(() -> sub("reports"), "construct_reports_menu", (request, items) -> reverse!(items)) ==
+              ["page-types-usage", "aging-pages", "site-history", "workflow-tasks", "workflows", "locked-pages"]
         # (a report of a project's own, from register_reports_menu_item)
         @test with_hook(() -> sub("reports"), "register_reports_menu_item", mn_hook("My report", "/my-report/"; order = 1)) ==
-              ["my-report", "workflows", "workflow-tasks", "site-history"]
+              ["my-report", "locked-pages", "workflows", "workflow-tasks", "site-history", "aging-pages", "page-types-usage"]
         # construct_help_menu changes the Help menu; without items it's gone
         @test sub("help") == ["editor-guide"]
         @test with_hook(() -> sub("help"), "register_help_menu_item", mn_hook("Our guide", "/our-guide/")) == ["our-guide", "editor-guide"]

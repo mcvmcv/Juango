@@ -1,0 +1,12 @@
+{% extends "cms/admin/reports/base_page_report_results.html" %}
+{% block results %}<table class="listing">
+  <thead><tr><th class="title">Title</th><th class="status">Status</th><th class="updated">Last published</th><th>Last published by</th><th class="type">Type</th></tr></thead>
+  <tbody>{% for r in page_rows %}<tr>
+    <td class="title" valign="top"><a href="{{ r.edit_url }}">{{ r.title }}</a></td>
+    <td class="status" valign="top"><span class="status{% if r.live %} live{% endif %}">{{ r.status }}</span></td>
+    <td class="updated" valign="top">{{ r.page.last_published_at|date:"j M Y H:i" }}</td>
+    <td valign="top">{{ r.page.last_published_by_user }}</td>
+    <td valign="top">{{ r.type }}</td>
+  </tr>{% endfor %}</tbody>
+</table>{% endblock %}
+{% block no_results_message %}<p>No pages found.</p>{% endblock %}

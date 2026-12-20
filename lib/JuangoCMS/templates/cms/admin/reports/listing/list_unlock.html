@@ -1,0 +1,6 @@
+{% extends "cms/admin/reports/listing/list_page_report.html" %}
+{% block extra_columns %}<th>Locking status</th>{% endblock %}
+{% block extra_page_data %}<td valign="top">
+  <p>{% if r.locked_at %}{% if page.locked_by_id %}{% if r.locked_by_you %}Locked by <b>you</b> at <b>{{ r.locked_at|date:"j M Y H:i" }}</b>{% else %}Locked by <b>{{ page.locked_by }}</b> at <b>{{ r.locked_at|date:"j M Y H:i" }}</b>{% endif %}{% else %}Locked at <b>{{ r.locked_at|date:"j M Y H:i" }}</b>{% endif %}{% else %}Locked{% endif %}</p>
+  {% if r.can_unlock %}<form action="{% url 'cmsadmin:unlock' page_id=page.id %}" method="post">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button type="submit" class="button button-secondary button-small">Unlock</button></form>{% endif %}
+</td>{% endblock %}

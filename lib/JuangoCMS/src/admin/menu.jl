@@ -204,7 +204,8 @@ function register_builtin_menu_items!()
                        (settings_menu_item, 10000), (help_menu_item, 11000))
         any(g -> g === f, get_hooks("register_admin_menu_item")) || register_hook!(f, "register_admin_menu_item"; order = order)
     end
-    for (f, order) in ((workflows_report_menu_item, 800), (workflow_tasks_report_menu_item, 900), (site_history_menu_item, 1000),
+    for (f, order) in ((locked_pages_menu_item, 700), (workflows_report_menu_item, 800), (workflow_tasks_report_menu_item, 900),
+                       (site_history_menu_item, 1000), (aging_pages_menu_item, 1100), (page_types_usage_menu_item, 1200),
                        (search_terms_report_menu_item, 1300))
         any(g -> g === f, get_hooks("register_reports_menu_item")) || register_hook!(f, "register_reports_menu_item"; order = order)
     end

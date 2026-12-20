@@ -1,0 +1,6 @@
+{% extends "cms/admin/base.html" %}
+{% block header_actions %}<div id="w-slim-header-buttons">{% include "cms/admin/reports/report_header_buttons.html" %}</div>{% endblock %}
+{% block content %}
+{% if filters_html %}{% include "cms/admin/reports/report_filters.html" %}{% endif %}
+<div id="listing-results">{% include results_template %}</div>
+{% endblock %}

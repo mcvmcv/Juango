@@ -339,6 +339,22 @@ they may explore, the models they have a permission of; deleted pages' for super
 root), filtered by name, type, action, user and date, and downloads as CSV or XLSX. The generic model admin's
 "Updated" column of a model without revisions is its latest log entry's time (sortable, as Wagtail's).
 
+Reports (Wagtail's `wagtail.admin.views.reports`): Reports > Locked pages (`cmsadmin:locked_pages`, for users who may
+unlock: the locked pages they may change, and those locked by them; filtered by who locked them, when and whether they're
+live; an Unlock button where they may), Aging pages (`cmsadmin:aging_pages`, with `WAGTAIL_AGING_PAGES_ENABLED`, on by
+default: live pages by when they were last published and by whom, filtered by status, date and page type) and Page types
+usage (`cmsadmin:page_types_usage`: each page type's page count and last edited page, filtered by locale with i18n on and
+by site when there are several). Each has a results view (`..._results`) and downloads as XLSX or CSV (POSTed for locked
+pages). A report of your own is a `ReportView` (Wagtail's `ReportView` with `SpreadsheetExportMixin`): its `queryset`
+(`req -> qs`), `filterset` (FilterSet filters, or `(req, qs) -> FilterSet`), `list_export` (field paths, or `name =>
+f(obj)`), `export_headings`, `custom_value_preprocess` (`DateTime => Dict("csv" => f, "xlsx" => f)`),
+`custom_field_preprocess`, `export_filename`, `paginate_by`, `results_template_name` and `has_permission`;
+`PageReportView(; ...)` adds the page columns (Title, Updated, Status, Type) and `cms/admin/reports/base_page_report_results.html`
+(`listing/list_page_report.html` to extend: blocks `extra_columns`, `extra_page_data`, ...). `report_urls(rv, "reports/mine/";
+name = "my_report")` gives its two URLs, for the new `register_admin_urls` hook (`() -> [path(...)]`, mounted under the
+admin and wrapped as its views), and a `register_reports_menu_item` hook adds it to the menu. Tests: `cms_reports.jl`
+(Wagtail's test_reports_views.py).
+
 ## Workflows
 
 Pages and snippets can go through moderation before they're published, as with Wagtail's workflows (`src/workflows.jl`,
@@ -1375,8 +1391,8 @@ The sidebar is a menu (Wagtail's `wagtail.admin.menu`): the `register_admin_menu
 `MenuItem(label, url; name, icon_name, order, is_shown = req -> ...)`, an `AdminOnlyMenuItem`, a `SubmenuMenuItem(label,
 Menu("my_submenu_hook"))` or a Dict, shown in order to the users they're for, then changed by `construct_main_menu`
 hooks (`(req, items) -> ...`). The Settings submenu is the `register_settings_menu_item` hook's items (Collections, the
-settings' items...), changed by `construct_settings_menu` hooks; the Reports submenu (Workflows, Workflow tasks, Site
-history) the `register_reports_menu_item` hook's, changed by `construct_reports_menu`; the Help submenu (the Editor Guide)
+settings' items...), changed by `construct_settings_menu` hooks; the Reports submenu (Locked pages, Workflows, Workflow tasks,
+Site history, Aging pages, Page types usage, Search terms) the `register_reports_menu_item` hook's, changed by `construct_reports_menu`; the Help submenu (the Editor Guide)
 the `register_help_menu_item` hook's, changed by `construct_help_menu`. Pages, Images, Documents, Snippets, Reports,
 Workflows, Settings (and each of its items), Redirects, Locales and Forms are hidden from users without a permission they
 need. `DismissibleMenuItem` and `DismissibleSubmenuMenuItem` (Help and the Editor Guide) are marked until the user opens

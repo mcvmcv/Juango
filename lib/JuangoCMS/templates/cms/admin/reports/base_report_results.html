@@ -1,0 +1,15 @@
+{% if results_only %}<template data-controller="w-teleport" data-w-teleport-target-value="#w-slim-header-buttons" data-w-teleport-mode-value="innerHTML">{% include "cms/admin/reports/report_header_buttons.html" %}</template>
+{% if filters_html %}<template data-controller="w-teleport" data-w-teleport-target-value="#filters-drilldown" data-w-teleport-mode-value="innerHTML">{% include "cms/admin/reports/report_filters.html" %}</template>{% endif %}
+{% endif %}{% if active_filters %}<div class="w-active-filters">{% for f in active_filters %}<span class="w-pill"><span class="w-pill__content">{{ f.label }}: {{ f.value }}</span> <a class="w-pill__remove" href="{{ f.remove_url }}" data-w-swap-src-value="{{ f.swap_url }}" data-w-swap-reflect-value="true" aria-label="Clear filter">×</a></span> {% endfor %}</div>{% endif %}
+{% if object_list %}
+{% if is_filtering %}<h2 role="alert" class="w-sr-only">{% if items_count == 1 %}There is 1 match{% else %}There are {{ items_count }} matches{% endif %}</h2>{% endif %}
+{% block results %}<table class="listing">
+  <thead><tr>{% for c in columns %}<th>{{ c.label }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for r in rows %}<tr>{% for cell in r.cells %}<td{% if forloop.first %} class="title"{% endif %}>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table>{% endblock %}
+{% if page_obj.has_other_pages %}<nav class="pagination" aria-label="Pagination">
+  {% if prev_url %}<a href="{{ prev_url }}">Previous</a>{% endif %}
+  <span>Page {{ page_obj.number }} of {{ paginator.num_pages }}</span>
+  {% if next_page_url %}<a href="{{ next_page_url }}">Next</a>{% endif %}
+</nav>{% endif %}
+{% else %}{% block no_results_message %}<p>There are no results.</p>{% endblock %}{% endif %}

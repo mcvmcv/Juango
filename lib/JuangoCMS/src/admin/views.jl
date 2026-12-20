@@ -978,6 +978,7 @@ function cms_admin_urls()
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/view/", v(revisions_view_view); name = "revisions_view"),
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/revert/", v(revisions_revert_view); name = "revisions_revert"),
         cms_history_admin_urls(v)...,                  # (history.jl: history, compare, unschedule, the site history)
+        cms_reports_admin_urls(v)...,                  # (reports.jl: locked pages, aging pages, page types usage)
         Juango.path("choose-page/", v(choose_page_view); name = "choose_page"),
         Juango.path("block-preview/", v(Juango.xframe_options_sameorigin(block_preview_view)); name = "block_preview"),   # (block_previews.jl; framed by the picker, as Wagtail's xframe_options_sameorigin_override)
         cms_tag_admin_urls(v)...,                      # (tags.jl: the tag autocomplete)
@@ -997,5 +998,6 @@ function cms_admin_urls()
         cms_locale_admin_urls(v)...,
         cms_simple_translation_admin_urls(v)...,
         cms_admin_api_urls()...,                       # (api/admin.jl: the admin API)
+        hook_admin_urls()...,                          # (reports.jl: the register_admin_urls hooks' URLs)
     ]; namespace = "cmsadmin", app_name = "cmsadmin")
 end

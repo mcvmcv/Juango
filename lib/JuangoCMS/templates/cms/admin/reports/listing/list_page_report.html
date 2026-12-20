@@ -1,0 +1,10 @@
+<table class="listing {% block table_classname %}{% endblock %}">
+  <thead>{% block post_parent_page_headers %}<tr class="table-headers"><th class="title">Title</th><th class="updated">Updated</th><th class="type">Type</th><th class="status">Status</th>{% block extra_columns %}{% endblock %}</tr>{% endblock %}</thead>
+  <tbody>{% for r in page_rows %}{% with page=r.page %}<tr class="{% if not r.live %}unpublished{% endif %} {% block page_row_classname %}{% endblock %}">
+    <td class="title" valign="top" data-listing-page-title>{% block page_title %}{% if r.can_edit %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}{% if r.locked %} <span class="indicator{% if not r.locked_by_you %} indicator--is-dimmed{% endif %}" title="{% if r.locked_by_you %}This page is locked, by you, to further editing{% else %}This page is locked to further editing{% endif %}"><svg class="icon icon-lock initial" aria-hidden="true"><use href="#icon-lock"></use></svg></span>{% endif %}{% endblock %}</td>
+    <td class="updated" valign="top">{% if r.updated %}{{ r.updated|date:"j M Y H:i" }}{% endif %}</td>
+    <td class="type" valign="top">{{ r.type }}</td>
+    <td class="status" valign="top"><span class="status{% if r.live %} live{% endif %}">{{ r.status }}</span></td>
+    {% block extra_page_data %}{% endblock %}
+  </tr>{% endwith %}{% endfor %}</tbody>
+</table>
