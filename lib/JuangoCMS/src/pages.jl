@@ -72,6 +72,7 @@ const PAGE_MODEL_LOCK = ReentrantLock()
 function is_page_model(@nospecialize(T))
     T isa Type && T <: Model || return false
     T === Page && return true
+    isabstracttype(T) && return false              # (an abstract model below Page, a base of page types: not one itself)
     lock(PAGE_MODEL_LOCK) do
         get!(PAGE_MODEL_CACHE, T) do
             P = modelmeta(T).parent
@@ -84,6 +85,42 @@ is_page(@nospecialize(obj)) = obj isa Model && is_page_model(typeof(obj))
 
 "`page_models()`: `Page` and every page type, in the order they were defined (Wagtail's get_page_models)."
 page_models() = Any[T for T in all_models() if is_page_model(T)]
+
+# --- the base page model (Wagtail's WAGTAIL_PAGE_MODEL and swapper.load_model("wagtailcore", "Page")) ------------------
+
+"""
+    get_page_model_string() -> String
+
+The label of the base page model (Wagtail's `swapper.get_model_name("wagtailcore", "Page")`): the `WAGTAIL_PAGE_MODEL`
+setting, `"cms.Page"` by default.
+"""
+get_page_model_string() = string(something(get(settings, :WAGTAIL_PAGE_MODEL, nothing), "cms.Page"))
+
+"""
+    get_page_model() -> Page
+
+The base page model (Wagtail's `swapper.load_model("wagtailcore", "Page")`), for code that shouldn't name `Page`: always
+JuangoCMS's `Page`. Wagtail 8 lets a project put a model of its own in its place (`WAGTAIL_PAGE_MODEL`, a subclass of
+`AbstractPage`); JuangoCMS can't (its models refer to `Page`'s table, and Julia types are fixed when the package is
+compiled), so a `WAGTAIL_PAGE_MODEL` naming another model is an `ImproperlyConfigured` error (and the `cms.E001` check's).
+Fields every page type shares go in an abstract model below `Page` (`@abstract_model struct BasePage <: Page`).
+"""
+function get_page_model()
+    label = get_page_model_string()
+    page_model_label_ok(label) || throw(ImproperlyConfigured(page_model_swap_message(label)))
+    Page
+end
+page_model_label_ok(label) = lowercase(label) == "cms.page"
+page_model_swap_message(label) =
+    "WAGTAIL_PAGE_MODEL = \"$label\": JuangoCMS's base page model can't be swapped; it must be \"cms.Page\" (or unset)."
+"The `cms.E001` check: `WAGTAIL_PAGE_MODEL` names a model other than `cms.Page`."
+function page_model_check_errors()
+    label = get_page_model_string()
+    page_model_label_ok(label) && return Juango.CheckMessage[]
+    Juango.CheckMessage[Juango.CheckMessage(:error, page_model_swap_message(label); id = "cms.E001",
+        hint = "Give the fields every page type shares to an abstract model below Page (@abstract_model struct BasePage <: Page ... end) and declare the page types below it.")]
+end
+register_page_model_check!() = Juango.register_check!(page_model_check_errors)
 
 "`page_option(T, name, default)`: a page type's own option from its `Meta(...)` (template, subpage_types, max_count, ...)."
 page_option(@nospecialize(T), k::Symbol, default) = get(modelmeta(T).extra, k, default)

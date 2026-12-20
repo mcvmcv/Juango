@@ -56,6 +56,29 @@ JuangoCMS.page_url_parts(p::BlogPost, req) = ...          # (site_id, root_url, 
 JuangoCMS.can_create_at(::Type{BlogPost}, parent) = ...   # default_can_create_at(T, parent)
 ```
 
+### A base page of your own
+
+Wagtail 8 can swap its `Page` for a model of the project's (`WAGTAIL_PAGE_MODEL = "basepage.BasePage"`, a subclass of
+`AbstractPage`), so that fields every page shares are in the page table itself. JuangoCMS's `Page` can't be swapped: its
+own models (sites, permissions, revisions, the audit log...) refer to `Page`'s table, and a Julia type is fixed when the
+package is compiled. `get_page_model()` (Wagtail's `swapper.load_model("wagtailcore", "Page")`) is always `Page`, and
+`get_page_model_string()` the setting (`"cms.Page"` by default); a `WAGTAIL_PAGE_MODEL` naming another model is an
+`ImproperlyConfigured` error and the `cms.E001` check's. What JuangoCMS has in its place is an abstract model below `Page`
+for the project's page types to share (as Wagtail's advice for reusable apps, a mixin and a `Page` subclass):
+
+```julia
+@abstract_model struct BasePage <: Page
+    category = CharField(max_length = 100, blank = true)
+    review_date = DateField(blank = true, null = true)
+end
+JuangoCMS.promote_panels(T::Type{<:BasePage}) =
+    vcat(invoke(JuangoCMS.promote_panels, Tuple{Any}, T), Panel[FieldPanel(:category), FieldPanel(:review_date)])
+@model struct HomePage <: BasePage end          # a page type, with category and review_date in its own table
+```
+
+Each page type below it has the fields (in its own table, so they're queried on its own type: `filter(objects(HomePage);
+category = "news")`, not on `objects(Page)`) and the methods written for `BasePage`. Tests: `test/cms_base_page.jl`.
+
 ### Serving pages
 
 `cms_urls()`'s view (Wagtail's `wagtail.views.serve`) routes the path to a page, runs the `before_serve_page` hooks
@@ -1276,6 +1299,7 @@ Wagtail's `policy_registry`). The snippet editor's action menu takes `register_s
 (`model -> ActionMenuItem(label, name; icon_name, classname, order, url, js, css)` or nothing) and
 `construct_snippet_action_menu` hooks (`(items, request, context)`, changing the items, the save and publish buttons
 among them). The snippets REST API is the v3 API (see the API section). Tests: `test/cms_viewset_features.jl`.
+
 
 ## Search
 

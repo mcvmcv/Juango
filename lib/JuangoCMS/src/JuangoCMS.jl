@@ -38,7 +38,7 @@ export # clusters (cluster/*.jl): child objects kept in memory with their parent
     copy_all_child_relations, copy_cluster, ClusterForm, ClusterFormClass, ChildFormSet, ChildFormSetClass,
     clusterform_factory, childformset_factory, transientmodelformset_factory, cluster_form_isa, ClusterTaggableManager,
     ClusterTagManager, cluster_tag_relations,
-    Page, Revision, is_page_model, is_page, page_models, page_option, is_subpage_model, specific, specific_class,
+    Page, Revision, is_page_model, is_page, page_models, get_page_model, get_page_model_string, page_option, is_subpage_model, specific, specific_class,
     SpecificQuerySet, is_specific, defer_streamfields, specific_deferred, streamfield_names,
     allowed_subpage_models, allowed_parent_page_models, creatable_subpage_models, is_creatable, can_exist_under,
     can_create_at, can_move_to, page_template, page_type_display_name, save_page!, clean_page, slug_is_available,
@@ -563,6 +563,7 @@ function __init__()
     register_panel_checks!()
     register_translatable_checks!()
     register_response_media_types_check!()                                # (pages.jl)
+    register_page_model_check!()                                          # (pages.jl: WAGTAIL_PAGE_MODEL)
     Juango.register_field_kind!(:streamfield)
     register_link_handler!("page", page_link_handler)
     register_link_handler!("document", document_link_handler)
