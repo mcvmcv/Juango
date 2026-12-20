@@ -1,0 +1,8 @@
+{# (a dashboard panel: admin_hooks.jl's homepage_panels) #}
+{% if locked_pages %}
+<h2>Your locked pages</h2>
+<table class="listing"><thead><tr><th>Title</th><th>Locked at</th><th></th></tr></thead><tbody>
+{% for r in locked_pages %}<tr><td class="title"><a href="{{ r.edit_url }}">{{ r.title }}</a></td><td>{{ r.locked_at|date:"j M Y H:i" }}</td>
+<td><form method="post" action="{{ r.unlock_url }}">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button type="submit" class="button button-small button-secondary">Unlock</button></form></td></tr>{% endfor %}
+</tbody></table>
+{% endif %}

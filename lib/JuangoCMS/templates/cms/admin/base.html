@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}{{ title }} - JuangoCMS{% endblock %}</title>
+<title>{% block title %}{{ title }} - {% block branding_title %}JuangoCMS{% endblock %}{% endblock %}</title>
+{% block branding_favicon %}{% endblock %}
 <style>
 .cms-modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-start;justify-content:center;z-index:100;overflow:auto}
 .cms-modal-dialog{position:relative;background:#fff;margin:40px 16px;padding:24px;border-radius:6px;width:min(960px,100%)}
@@ -81,6 +82,7 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
 .w-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 #sidebar nav .icon{margin-inline-end:8px}
 </style>
+{% hook_output "insert_global_admin_css" %}
 {% block extrahead %}{% endblock %}
 </head>
 <body class="no-js{% if sidebar_collapsed %} sidebar-collapsed{% endif %}">
@@ -100,7 +102,7 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
 </script>{% endblock %}
 {% block sidebar %}{% if user.is_authenticated %}
 <aside id="sidebar">
-  <a class="brand" href="{{ admin_home_url }}">JuangoCMS</a>
+  <a class="brand" href="{{ admin_home_url }}">{% block branding_logo %}JuangoCMS{% endblock %}</a>
   <nav>
     <a href="{{ admin_home_url }}">Dashboard</a>
     {% for item in admin_menu_items %}{% if item.children %}<details class="submenu" data-menu="{{ item.name }}"{{ item.attrs_html }}><summary>{% if item.icon_name %}{% icon name=item.icon_name %}{% endif %}{{ item.label }}</summary>{% for c in item.children %}<a href="{{ c.url }}" class="{{ c.classname }}" data-icon="{{ c.icon }}"{{ c.attrs_html }}>{% if c.icon_name %}{% icon name=c.icon_name %}{% endif %}{{ c.label }}</a>{% endfor %}</details>{% else %}<a href="{{ item.url }}"{{ item.attrs_html }}>{% if item.icon_name %}{% icon name=item.icon_name %}{% endif %}{{ item.label }}</a>{% endif %}{% endfor %}
@@ -134,6 +136,7 @@ fieldset.field-row{display:flex;gap:16px;flex-wrap:wrap}fieldset.field-row>.fiel
 </main>
 {% include "cms/admin/includes/sync_js.html" %}
 {% include "cms/admin/includes/scripts.html" %}
+{% hook_output "insert_global_admin_js" %}
 {% block extrajs %}{% endblock %}
 </body>
 </html>

@@ -1,0 +1,7 @@
+{# (a dashboard panel: admin_hooks.jl's homepage_panels) #}
+{% if objects_in_workflow %}
+<h2>Your pages and snippets in a workflow</h2>
+<table class="listing workflow-objects-in-moderation"><thead><tr><th>Title</th><th>Task</th><th>Status</th></tr></thead><tbody>
+{% for r in objects_in_workflow %}<tr><td class="title">{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</td><td>{{ r.task.name }}</td><td><span class="status">{{ r.status }}</span></td></tr>{% endfor %}
+</tbody></table>
+{% endif %}

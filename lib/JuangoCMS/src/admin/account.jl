@@ -191,7 +191,8 @@ function account_view(req::Request)
         end
     end
     render_admin(req, "account/account.html", gettext("Account"); panels = panels, panels_by_tab = account_panels_by_tab(panels),
-                 breadcrumbs = Any[Dict{String,Any}("url" => "", "title" => gettext("Account"))], action_url = admin_url("account"))
+                 breadcrumbs = Any[Dict{String,Any}("url" => "", "title" => gettext("Account"))], action_url = admin_url("account"),
+                 menu_items = account_menu_items(req))                    # (admin_hooks.jl: the register_account_menu_item hooks')
 end
 
 # --- resetting a forgotten password (Wagtail's wagtailadmin_password_reset views) ---------------------------------------------
@@ -212,7 +213,7 @@ username unless it's the email); then the done page, whether or not the address 
 """
 function password_reset_view(req::Request)
     require_password_reset()
-    form = Juango.PasswordResetForm(req.method == "POST" ? req.POST : nothing)
+    form = password_reset_form_class()(req.method == "POST" ? req.POST : nothing)     # (WAGTAILADMIN_USER_PASSWORD_RESET_FORM)
     if req.method == "POST" && Juango.is_valid(form)
         U = Juango.get_user_model()
         base = get(Juango.settings, :WAGTAILADMIN_BASE_URL, nothing)

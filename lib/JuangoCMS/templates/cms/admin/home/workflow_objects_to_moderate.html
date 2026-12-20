@@ -1,0 +1,11 @@
+{# (a dashboard panel: admin_hooks.jl's homepage_panels) #}
+{% if objects_to_moderate %}
+<h2>Awaiting your review</h2>
+<table class="listing workflow-objects-to-moderate"><thead><tr><th>Title</th><th>Task</th><th>Actions</th></tr></thead><tbody>
+{% for r in objects_to_moderate %}<tr><td class="title">{% if r.edit_url %}<a href="{{ r.edit_url }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}
+  {% if r.compare_live_url %}<a href="{{ r.compare_live_url }}">Compare with live version</a>{% endif %}
+  {% if r.compare_previous_url %}<a href="{{ r.compare_previous_url }}">Compare with previous version</a>{% endif %}</td>
+  <td>{{ r.task.name }}</td>
+  <td>{% for a in r.actions %}{% if a.url %}<a class="button button-small" href="{{ a.url }}" data-workflow-action-url="{{ a.url }}">{{ a.label }}</a> {% endif %}{% endfor %}{% if r.preview_url %}<a href="{{ r.preview_url }}">Preview</a>{% endif %}</td></tr>{% endfor %}
+</tbody></table>
+{% endif %}

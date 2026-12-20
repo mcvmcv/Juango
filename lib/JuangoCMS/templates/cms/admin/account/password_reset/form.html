@@ -5,9 +5,14 @@
 <main class="content-wrapper" id="main" style="max-width:420px;margin:64px auto">
   <h1>Reset your password</h1>
   {% if form.non_field_errors %}<ul class="error-message">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {% block above_form %}{% endblock %}
   <form method="post" novalidate>{% csrf_token %}
     <div class="field"><label for="id_email">Email address</label>{{ form.email }}{% for e in form.errors.email %}<p class="error-message">{{ e }}</p>{% endfor %}</div>
-    <footer class="form-actions"><button type="submit" class="button">Reset password</button></footer>
+    {% block extra_fields %}{% for field in form %}{% if field.name != "email" %}
+    <div class="field">{{ field.label_tag }}{{ field }}{% if field.help_text %}<p class="help" id="{{ field.auto_id }}-helptext">{{ field.help_text }}</p>{% endif %}{% for e in field.errors %}<p class="error-message">{{ e }}</p>{% endfor %}</div>
+    {% endif %}{% endfor %}{% endblock extra_fields %}
+    <footer class="form-actions">{% block submit_buttons %}<button type="submit" class="button">Reset password</button>{% endblock %}</footer>
   </form>
+  {% block below_form %}{% endblock %}
 </main>
 {% endblock %}

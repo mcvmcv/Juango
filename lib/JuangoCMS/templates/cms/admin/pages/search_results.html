@@ -1,3 +1,4 @@
+{% load wagtailadmin_tags %}{% if query_string %}{% search_other %}{% endif %}{# (the other search areas: admin_hooks.jl) #}
 {% if content_types %}<nav class="w-filter-button-group" aria-label="Page types"><h2>Page types</h2><ul>
   <li><a href="{{ all_url }}"{% if not selected_content_type %} class="active"{% endif %}>All ({{ all_pages_count }})</a></li>
   {% for ct in content_types %}<li><a href="{{ ct.url }}"{% if ct.selected %} class="active"{% endif %}>{{ ct.label }} ({{ ct.count }})</a></li>{% endfor %}

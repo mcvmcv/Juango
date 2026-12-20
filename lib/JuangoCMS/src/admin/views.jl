@@ -146,7 +146,7 @@ function page_row(req, p)
                      "can_move" => can_move(perms), "can_copy" => can_copy(perms), "can_unpublish" => can_unpublish(perms),
                      "has_children" => p.numchild > 0, "locked" => p.locked, "live" => p.live,
                      "is_private" => exists(get_view_restrictions(p)), "is_alias" => p.alias_of_id !== nothing,
-                     "more_buttons" => page_listing_more_buttons(req, p))         # (i18n.jl)
+                     "listing_buttons" => SafeString(buttons_html(page_listing_buttons(req, p), req)))   # (admin_hooks.jl: the hooks' buttons)
 end
 
 # --- the dashboard ---------------------------------------------------------------------------------------------
@@ -192,7 +192,7 @@ function home_view(req::Request)
     root = explorable_root_page(req.user)
     # (Wagtail's LockedPagesPanel: the pages the user has locked)
     locked = collect(order_by(filter(objects(Page); locked = true, locked_by = req.user.id), "-locked_at"))
-    render_admin(req, "home.html", gettext("Dashboard"); last_edits = recent_edit_rows(req, recent_edits(req.user)),
+    render_admin(req, "home.html", gettext("Dashboard"); homepage_panels_context(req)..., last_edits = recent_edit_rows(req, recent_edits(req.user)),
                  locked_pages = Any[merge!(page_row(req, specific(p)), Dict{String,Any}("locked_at" => p.locked_at,
                                                                                        "unlock_url" => admin_url("unlock"; page_id = p.id)))
                                     for p in locked],
@@ -208,6 +208,7 @@ function login_view(req::Request)
         return redirect_to(something(next_url(req), admin_url("home")))
     end
     Juango.LoginView(template = ADMIN_TEMPLATES * "login.html", redirect_url = admin_url("home"),
+                     form_class = login_form_class(),                    # (admin_hooks.jl: WAGTAILADMIN_USER_LOGIN_FORM)
                      extra_context = r -> merge!(admin_context(r, gettext("Sign in")),
                                                  Dict{String,Any}("password_reset_url" => password_reset_enabled() ? admin_url("password_reset") : nothing)))(req)
 end
@@ -365,7 +366,8 @@ function render_edit_form(req, template, form, T, page, parent; nxt = nothing, h
     preview_url = creating ? admin_url("preview_on_add"; app = modelmeta(T).app, model = lowercase(string(nameof(T))), parent_page_id = parent.id) :
                              admin_url("preview_on_edit"; page_id = page.id)
     latest = creating ? nothing : latest_revision_of(get(objects(Page); id = page.id))      # (autosave.jl: the form's loaded revision)
-    render_admin(req, template, title; form = form, page = page, parent_page = parent,
+    menu = page_action_menu_context(req, page, parent, creating, merge(Dict{Symbol,Any}(kw), Dict{Symbol,Any}(:can_publish => can_pub)))   # (admin_hooks.jl)
+    render_admin(req, template, title; form = form, page = page, parent_page = parent, menu...,
                  preview_panel_context(page, preview_url)...,                               # (previews.jl)
                  autosave_enabled = autosave_enabled(), autosave_interval = autosave_interval(),
                  loaded_revision_id = latest === nothing ? nothing : latest.id, loaded_revision_created_at = revision_created_at_iso(latest),
@@ -917,8 +919,11 @@ function choose_page_view(req::Request)
     q = strip(get(req.GET, "q", ""))
     parent = chosen_page(get(req.GET, "parent", nothing))
     parent === nothing && (parent = specific(get(objects(Page); depth = 1)))
-    pages = isempty(q) ? collect(order_by(child_of(objects(Page), parent), "path")) :
-                         collect(Iterators.take(order_by(search_filter(objects(Page), q; autocomplete = true), "path"), 50))
+    qs = isempty(q) ? order_by(child_of(objects(Page), parent), "path") : order_by(search_filter(objects(Page), q; autocomplete = true), "path")
+    for f in get_hooks("construct_page_chooser_queryset")             # (Wagtail's: `(pages, request) -> pages`)
+        qs = f(qs, req)
+    end
+    pages = isempty(q) ? collect(qs) : collect(Iterators.take(qs, 50))
     row(p) = Dict{String,Any}("id" => p.id, "title" => admin_display_title(p), "url" => something(page_url(p), ""),
                               "type" => page_type_display_name(p), "status" => status_string(p),
                               "choosable" => choosable(p), "has_children" => p.numchild > 0, "parent_id" => p.depth > 1 ? get_parent(p).id : nothing,

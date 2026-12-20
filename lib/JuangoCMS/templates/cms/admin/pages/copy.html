@@ -18,4 +18,5 @@
     <p class="help">Keep the new pages updated with future changes</p></div>{% endif %}
   <button type="submit" class="button">Copy this page</button>
 </form>
+{% load wagtailadmin_tags %}{% hook_output "insert_editor_js" %}
 {% endblock %}

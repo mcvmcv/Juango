@@ -29,3 +29,4 @@ document.querySelectorAll("button.workflow-action").forEach(function (b) {
 </script>{% endif %}
 {% include "cms/admin/includes/autosave.html" %}
 {% for c in action_menu_css %}<link rel="stylesheet" href="{{ c }}">{% endfor %}{% for j in action_menu_js %}<script src="{{ j }}"></script>{% endfor %}
+{% load wagtailadmin_tags %}{% hook_output "insert_editor_js" %}

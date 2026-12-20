@@ -1,0 +1,14 @@
+{# (a dashboard panel: admin_hooks.jl's homepage_panels) #}
+{% if last_edits %}
+<section class="w-panel w-panel--dashboard" id="recent-edits" aria-labelledby="recent-edits-heading">
+<h2 id="recent-edits-heading">Your most recent edits</h2>
+<table class="listing listing--dashboard listing-page"><thead class="w-sr-only"><tr><th class="title">Title</th><th>Language</th><th>Privacy and access</th><th>Status</th><th>Date</th><th aria-hidden="true"></th></tr></thead><tbody>
+{% for r in last_edits %}<tr><td class="title"><div class="title-wrapper"><a href="{{ r.edit_url }}" title="Edit this page">{{ r.title }}</a></div></td>
+<td>{% if r.locale %}<span class="w-status w-status--label">{{ r.locale }}</span>{% endif %}</td>
+<td>{% if r.is_private %}<span class="indicator privacy-indicator" title="This page is protected from public view"><svg class="icon icon-lock-open" aria-hidden="true"><use href="#icon-lock-open"></use></svg></span>{% endif %}{% if r.locked %}<span class="indicator locked-indicator" title="This page is locked"><svg class="icon icon-lock" aria-hidden="true"><use href="#icon-lock"></use></svg></span>{% endif %}</td>
+<td>{% if r.live_url %}<a href="{{ r.live_url }}" class="w-status w-status--primary" target="_blank" rel="noreferrer" title="Visit the live page"><span class="w-sr-only">Current page status:</span>{{ r.status }}</a>{% else %}<span class="w-status{% if r.live %} w-status--primary{% endif %}"><span class="w-sr-only">Current page status:</span>{{ r.status }}</span>{% endif %}</td>
+<td><time datetime="{{ r.last_edited_at|date:"c" }}">{{ r.last_edited_at|date:"j M Y H:i" }}</time></td>
+<td class="actions-container"><ul class="actions"><li><a href="{{ r.edit_url }}">Edit</a>{% if r.draft_url %} <a href="{{ r.draft_url }}" target="_blank" rel="noreferrer">Draft</a>{% endif %}{% if r.live_url %} <a href="{{ r.live_url }}" target="_blank" rel="noreferrer">Live</a>{% endif %}</li></ul></td></tr>{% endfor %}
+</tbody></table>
+</section>
+{% endif %}

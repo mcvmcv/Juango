@@ -3,14 +3,24 @@
 {% block header %}{% endblock %}
 {% block content %}
 <div style="max-width:420px;margin:64px auto">
-  <h1>Sign in to JuangoCMS</h1>
+  <h1>{% block branding_login %}Sign in to JuangoCMS{% endblock %}</h1>
   {% if form.errors %}<p class="error-message">{% for e in form.non_field_errors %}{{ e }} {% empty %}Your username and password didn't match. Please try again.{% endfor %}</p>{% endif %}
-  <form method="post">{% csrf_token %}
+  {% block above_login %}{% endblock %}
+  <form method="post" class="login-form">
+    {% block login_form %}{% csrf_token %}
     <input type="hidden" name="next" value="{{ next }}">
+    {% block fields %}
     <div class="field"><label for="id_username">Username</label>{{ form.username }}</div>
     <div class="field"><label for="id_password">Password</label>{{ form.password }}</div>
-    <button type="submit" class="button">Sign in</button>
+    {% block extra_fields %}{% for field in form %}{% if field.name != "username" and field.name != "password" %}
+    <div class="field">{{ field.label_tag }}{{ field }}{% if field.help_text %}<p class="help" id="{{ field.auto_id }}-helptext">{{ field.help_text }}</p>{% endif %}{% for e in field.errors %}<p class="error-message">{{ e }}</p>{% endfor %}</div>
+    {% endif %}{% endfor %}{% endblock extra_fields %}
+    {% endblock fields %}
+    {% endblock login_form %}
+    {% block submit_buttons %}<button type="submit" class="button">Sign in</button>{% endblock %}
   </form>
   {% if password_reset_url %}<p><a href="{{ password_reset_url }}">Forgotten password?</a></p>{% endif %}
+  {% block below_login %}{% endblock %}
+  {% block branding_logo %}{% endblock %}
 </div>
 {% endblock %}

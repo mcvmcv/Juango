@@ -137,7 +137,8 @@ end
             end
             req = cms_request("/admin/")
             req.user = bob
-            panel_html() = text(JuangoCMS.render_admin(req, "home.html", "Dashboard"; last_edits = JuangoCMS.recent_edit_rows(req, recent_edits(bob))))
+            panel_html() = text(JuangoCMS.render_admin(req, "home.html", "Dashboard"; JuangoCMS.homepage_panels_context(req)...,
+                                                                 last_edits = JuangoCMS.recent_edit_rows(req, recent_edits(bob))))
             html = panel_html()                     # (warm up the caches)
             n = nq(panel_html)
             # (Wagtail's: 5 queries. JuangoCMS's: the log entries, the pages and their types, the schedules, the workflow states,

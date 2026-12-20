@@ -1,0 +1,6 @@
+{% extends "cms/admin/login.html" %}
+{% block branding_login %}Sign in to Frank's Site{% endblock %}
+{% block above_login %}If you are not Frank you should not be here!{% endblock %}
+{% block below_login %}<p>below</p>{% endblock %}
+{% block fields %}{{ block.super }}<input type="text" name="two_factor">{% endblock %}
+{% block submit_buttons %}{{ block.super }}<a href="/sso/">SSO</a>{% endblock %}

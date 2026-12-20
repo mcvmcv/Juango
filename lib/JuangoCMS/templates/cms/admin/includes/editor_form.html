@@ -8,6 +8,9 @@
   {{ panels }}
   {% if comments_panel %}{{ comments_panel }}{% endif %}
   <div class="footer-actions">
+    {% if action_menu_on %}{{ action_menu }}{# (the action menu's items, with its hooks: admin_hooks.jl) #}
+    {% if workflow_actions and not revision and not locked_for_user %}<input type="hidden" name="workflow-action-name" value=""><input type="hidden" name="workflow-task-state-id" value="{{ current_task_state.id }}">{% endif %}
+    {% else %}
     {% if locked_for_user %}<span class="help">This page is locked{% if locked_by %} by {{ locked_by }}{% endif %}: it can't be saved.</span>{% else %}
     <button type="submit" class="button" name="action-save" value="save">{% if revision %}Replace current draft{% else %}Save draft{% endif %}</button>
     {% if can_publish %}<button type="submit" class="button" name="action-publish" value="action-publish"{% if publishing_will_cancel_workflow %} data-workflow-cancel-confirm{% endif %}>{% if revision %}Publish this version{% else %}Publish{% endif %}</button>{% endif %}
@@ -19,6 +22,7 @@
     {% endif %}
     {% endif %}
     {% if can_cancel_workflow and not revision %}<button type="submit" class="button button-secondary" name="action-cancel-workflow" value="True">Cancel workflow</button>{% endif %}
+    {% endif %}
     {% if autosave_enabled %}<span id="w-autosave-indicator" class="help" aria-live="polite"></span>{% endif %}
   </div>
 </form>
@@ -28,3 +32,5 @@ document.querySelectorAll("button.workflow-action").forEach(function (b) {
 });
 </script>
 {% include "cms/admin/includes/autosave.html" %}
+{% for c in action_menu_css %}<link rel="stylesheet" href="{{ c }}">{% endfor %}{% for j in action_menu_js %}<script src="{{ j }}"></script>{% endfor %}
+{% load wagtailadmin_tags %}{% hook_output "insert_editor_js" %}

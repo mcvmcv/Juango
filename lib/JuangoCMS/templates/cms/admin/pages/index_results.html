@@ -29,8 +29,7 @@
       {% if r.can_copy %}<a href="{% if r.copy_url %}{{ r.copy_url }}{% else %}{% url 'cmsadmin:copy' page_id=r.id %}{% endif %}">Copy</a>{% endif %}
       {% if r.can_delete %}<a href="{% url 'cmsadmin:delete' page_id=r.id %}{% if listing_next %}?next={{ listing_next|urlencode }}{% endif %}">Delete</a>{% endif %}
       {% if r.can_unpublish %}<a href="{% url 'cmsadmin:unpublish' page_id=r.id %}">Unpublish</a>{% endif %}
-      {% for b in r.more_buttons %}<a href="{{ b.url }}"{% if b.classname %} class="{{ b.classname }}"{% endif %}>{% if b.icon_name %}<svg class="icon icon-{{ b.icon_name }}" aria-hidden="true"><use href="#icon-{{ b.icon_name }}"></use></svg>{% endif %}{{ b.label }}</a>{% endfor %}
-    </div></td>
+    </div>{{ r.listing_buttons }}</td>
   {% if not hidden_columns.updated %}<td>{{ r.updated|date:"j M Y H:i" }}</td>{% endif %}
   {% if not hidden_columns.type %}<td>{{ r.type }}</td>{% endif %}
   {% if not hidden_columns.status %}<td><span class="status{% if r.live %} live{% endif %}">{{ r.status }}</span></td>{% endif %}

@@ -3,7 +3,7 @@
 <form method="post" action="{{ action_url }}" enctype="multipart/form-data" novalidate>
   {% csrf_token %}
   <div class="w-tabs" data-controller="w-tabs">
-    <div role="tablist" class="w-tabs__list">{% for tab in panels_by_tab %}<a id="tab-label-{{ tab.name }}" href="#tab-{{ tab.name }}" role="tab" class="w-tabs__tab">{{ tab.title }}</a> {% endfor %}</div>
+    <div role="tablist" class="w-tabs__list">{% for tab in panels_by_tab %}<a id="tab-label-{{ tab.name }}" href="#tab-{{ tab.name }}" role="tab" class="w-tabs__tab">{{ tab.title }}</a> {% endfor %}{% if menu_items %}<a id="tab-label-actions" href="#tab-actions" role="tab" class="w-tabs__tab">More actions</a>{% endif %}</div>
     {% for tab in panels_by_tab %}<section id="tab-{{ tab.name }}" class="w-tabs__panel" role="tabpanel" aria-labelledby="tab-label-{{ tab.name }}">
       {% for panel in tab.panels %}<section class="w-panel" id="panel-{{ panel.name }}" aria-labelledby="panel-{{ panel.name }}-heading">
         <h2 id="panel-{{ panel.name }}-heading">{{ panel.title }}</h2>
@@ -11,6 +11,9 @@
         {{ panel.form_html }}
       </section>{% endfor %}
     </section>{% endfor %}
+    {% if menu_items %}<section id="tab-actions" class="w-tabs__panel" role="tabpanel" aria-labelledby="tab-label-actions"><ul class="listing">
+      {% for item in menu_items %}<li class="row row-flush"><div class="col6"><a href="{{ item.url }}" class="button button-primary">{{ item.label }}</a></div><small class="col6">{{ item.help_text }}</small></li>{% endfor %}
+    </ul></section>{% endif %}
   </div>
   <div class="footer-actions"><button type="submit" class="button">Save</button></div>
 </form>

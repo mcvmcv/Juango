@@ -1328,6 +1328,46 @@ or an `edit_handler`), and `wagtailadmin.E001` for a `base_form_class` that isn'
 Wagtail's hooks are there: `register_hook!("before_edit_page") do req, page ... end` (or `with_hook` in tests). A hook
 that returns a response replaces the view's. The hooks are `before_`/`after_` + `create_page`, `edit_page`,
 `publish_page`, `delete_page`, `unpublish_page`, `move_page` and `copy_page`, and `construct_explorer_page_queryset`.
+
+Wagtail's hooks that extend the admin are there too (`src/admin/admin_hooks.jl`; tests: `test/cms_admin_hooks.jl`):
+
+- the page editor's action menu: `register_page_action_menu_item` hooks give an `ActionMenuItem` (or nothing; no
+  arguments), `construct_page_action_menu` hooks get `(items, request, context)` and change the list in place, the first
+  item being the default action. The built-in items are `ActionMenuItem`s named as Wagtail's (`action-save-draft`,
+  `action-publish`, `action-submit`, `action-restart-workflow`, `action-cancel-workflow`, `action-page-locked`, the
+  workflow task's actions), ordered 0 to 10000; the context has `"view"` (`create`, `edit` or `revisions_revert`),
+  `"page"`, `"parent_page"`, `"request"`, `"locked_for_user"` and `"user_page_permissions_tester"`. An item's `js` and
+  `css` are put in the page. (Snippets have `register_snippet_action_menu_item` and `construct_snippet_action_menu`.)
+- the dashboard's panels: `construct_homepage_panels` hooks get `(request, panels)`, `HomepagePanel(name; order, html,
+  template, js, css)`s (a template sees the dashboard's context and `panel`); the built-in ones are
+  `user_objects_in_workflow_moderation` (210), `workflow_objects_to_moderate` (220), `recent_edits` (250) and
+  `locked_pages` (300), each a template in `cms/admin/home/`.
+- `construct_page_chooser_queryset` hooks get `(pages, request)` and return the page chooser's pages (browsing or searching).
+- the explorer's rows: `register_page_listing_buttons` hooks (`(page, user, next_url) -> buttons`: `ListingButton`s,
+  `ButtonWithDropdown`s, `ButtonWithDropdownFromHook(label; hook_name, page, user, next_url)`s of a hook of your own),
+  `register_page_listing_more_buttons` hooks (`Button`s in a "More" menu) and `construct_page_listing_buttons` hooks
+  (`(buttons, page, user, context)`, in place), after the row's own links. A two-argument hook (`(page, user)`) works too.
+- the admin's search areas: `register_admin_search_area` hooks give a `SearchArea(label, url; name, classname, icon_name,
+  attrs, order, is_shown = request -> ..., is_active = (request, current) -> ...)`, after the built-in Pages (100), Images
+  (200), Documents (400) and Users (600), each for those who may use it; `construct_search` hooks (`(request, areas)`)
+  change the list. `{% search_other %}` (`{% load wagtailadmin_tags %}`, `current="name"` optional) shows them as "Other
+  searches", with the request's `?q=`; the page search's results have it.
+- `register_account_menu_item` hooks (`request -> Dict("url", "label", "help_text")` or nothing) add a "More actions" tab
+  to the account page.
+- `insert_global_admin_css` (in the head of every admin page), `insert_global_admin_js` (at its end) and
+  `insert_editor_js` (the page, snippet and viewset editors and the page copy view) hooks return HTML (`() -> html`);
+  `{% hook_output "name" %}` puts a hook's in a template. (Wagtail 6 removed `insert_editor_css`: use
+  `insert_global_admin_css`.)
+
+The admin's templates have Wagtail's branding blocks, for a template of your own that extends them: `branding_title`
+(after the page's title, "JuangoCMS"), `branding_favicon` and `branding_logo` (the sidebar's) in `cms/admin/base.html`,
+`branding_welcome` in `cms/admin/home.html`, `branding_login`, `above_login`, `below_login`, `login_form`, `fields`,
+`extra_fields` and `submit_buttons` in `cms/admin/login.html` (`branding_logo` too, empty), and `above_form`,
+`below_form`, `extra_fields` and `submit_buttons` in `cms/admin/account/password_reset/form.html`.
+`WAGTAILADMIN_USER_LOGIN_FORM` is the sign-in form (a form type: Juango's `AuthenticationForm` by default; give it
+`username` and `password`, and a `clean_form` method that calls `AuthenticationForm`'s) and
+`WAGTAILADMIN_USER_PASSWORD_RESET_FORM` the password reset form (`PasswordResetForm`, with `email`); their other fields
+are shown after the built-in ones, as Wagtail's `extra_fields`.
 `register_richtext_feature!` adds features to the rich text editor's cleaning (the defaults are Wagtail's:
 `h2 h3 h4 ol ul bold italic link document-link image embed`), and `RichTextField(features = [...])` limits a field.
 
