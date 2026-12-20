@@ -571,8 +571,12 @@ function build_model_field(mf, ex::AbstractDict)
                label = get(ex, :label, nothing), help_text = get(ex, :help_text, nothing),
                model_field = mf, allow_blank = get(ex, :allow_blank, mf isa Field ? mf.blank : true), trim_whitespace = get(ex, :trim_whitespace, true),
                max_length = get(ex, :max_length, text ? mf.max_length : nothing), min_length = get(ex, :min_length, nothing),
-               max_value = get(ex, :max_value, nothing), min_value = get(ex, :min_value, nothing))
+               max_value = get(ex, :max_value, nothing), min_value = get(ex, :min_value, nothing),
+               # (extra_kwargs' validators replace the model field's, as DRF's: the model field is checked without its own)
+               model_field_unvalidated = mf isa Field && haskey(ex, :validators) ? unvalidated_field(mf) : nothing)
 end
+"A copy of a model field without its validators, for extra_kwargs' validators to replace them."
+unvalidated_field(mf::Field) = (g = deepcopy(mf); empty!(g.validators); g)
 "The kind of serializer field a model field is, for its messages: text, integer, number, decimal, a relation..."
 function model_field_kind(f::SerializerField)
     mf = f.opts[:model_field]
@@ -856,6 +860,10 @@ function to_representation(f::SerializerField, v, ctx = Dict{Symbol,Any}())
         s = o[:serializer]
         get(o, :many, false) || return to_representation(s, v, ctx)
         return Any[to_representation(s, x, ctx) for x in items_of(v)]
+    end
+    if k === :model                                     # (a model field's, by extra_kwargs' source: shown as the model shows it)
+        mf = o[:model_field]
+        return mf isa Field ? field_representation(mf, v) : to_api_json(v)
     end
     to_api_json(v)
 end
@@ -1148,7 +1156,7 @@ function nested_internal(f::SerializerField, data, b)
         isempty(data) && !get(f.opts, :allow_empty, true) && throw(InvalidValue(Dict{String,Any}(non_field_key() => Any[ErrorDetail(FIELD_MESSAGES[:many]["empty"], "empty")])))
         kids = [s(nothing; data = x, partial = bound_partial(b), context = ctx) for x in data]
         oks = [is_valid(k) for k in kids]
-        all(oks) || throw(InvalidValue(Any[k.errors for k in kids]))
+        all(oks) || throw(InvalidValue(list_errors(Any[k.errors for k in kids])))
         return Any[getfield(k, :validated) for k in kids]
     end
     kid = s(nothing; data = data, partial = bound_partial(b), context = ctx)

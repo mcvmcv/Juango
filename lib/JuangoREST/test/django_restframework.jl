@@ -129,7 +129,7 @@ jpatch(c, u, d) = patch(c, u, d; content_type = "application/json")
         save!(ed)
         @test [x.name for x in filter(DrfSample; plate = p3)] == ["a2", "c"]            # a renamed, b deleted, c added
         bn = PN(p3; data = Dict("name" => "Plate 3", "slug" => "p3", "samples" => [Dict("name" => "far too long a name"), Dict("id" => 999999, "name" => "z")]))
-        @test !is_valid(bn) && haskey(bn.errors["samples"][1], "name") && haskey(bn.errors["samples"][2], "id")
+        @test !is_valid(bn) && haskey(bn.errors["samples"][0], "name") && haskey(bn.errors["samples"][1], "id")
         @test [x.name for x in filter(DrfSample; plate = p3)] == ["a2", "c"]
     end
 end

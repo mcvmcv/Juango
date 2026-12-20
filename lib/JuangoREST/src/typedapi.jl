@@ -104,7 +104,7 @@ Base.show(io::IO, a::API) = print(io, "<API ", a.title, " (", length(a.routes), 
 
 """
     route!(handler, api, method, path; status = 200, response = nothing, auth = <the API's>, summary = "", tags = [],
-           permissions = <the API's>, throttles = <the API's>, name = nothing, decorators = [])
+           permissions = <the API's>, throttles = <the API's>, name = nothing, decorators = [], body = nothing)
 
 Add a route: see `API`. `response` (a struct type, `Vector{T}`, a `ModelSchema`) documents
 the reply, and models or querysets returned are encoded through it when it's a `ModelSchema`. `permissions` and
@@ -113,13 +113,25 @@ the reply, and models or querysets returned are encoded through it when it's a `
 `name` names its URL (`reverse_url(name; id = 1)`, or `api_reverse`, with the namespace `api_urls` mounts it in).
 `decorators` wrap it as view decorators wrap a view, the first outermost (DRF's `method_decorator`):
 `decorators = [v -> cache_page(v; timeout = 60), vary_on_headers("Authorization")]`.
+`body = CommentSerializer` (a `Serializer` or `ModelSerializer`) reads the body as DRF's views do: the request's data by
+the API's parsers (JSON or a form), bound to the serializer and validated (its errors answer 400, as DRF's); the
+handler's argument after `req` is the bound serializer (`ser.validated_data`, `save!(ser)`): `post(api, "/comments"; body
+= CommentSerializer) do req, ser ... end`. `response = CommentSerializer` shows what the handler returns through it
+(a Dict as it is), and both are its component in the OpenAPI document.
 """
 function route!(handler, api::API, method::AbstractString, path::AbstractString; status::Integer = 200, response = nothing,
                 auth = :inherit, summary::AbstractString = "", tags = String[], permissions = nothing, throttles = nothing,
-                name = nothing, decorators = Any[])
+                name = nothing, decorators = Any[], body = nothing)
     startswith(path, "/") || (path = "/" * path)
     pnames = Set(Symbol(m[1]) for m in eachmatch(r"\{(\w+)\}", path))
     params = handler_params(handler, pnames)
+    if body !== nothing
+        # (a plain Serializer or ModelSerializer as the body: the handler's argument after `req` is the bound, valid serializer)
+        body isa BaseSerializer || throw(ArgumentError("route $method $path: body = $(repr(body)) isn't a serializer"))
+        (isempty(params) || params[1].where === :path) && throw(ArgumentError(
+            "route $method $path: with body = serializer, the handler takes the validated serializer after req: (req, ser, ...) -> ..."))
+        params[1] = APIParam(params[1].name, body, :body, NO_ARG_DEFAULT)
+    end
     for n in pnames
         any(p -> p.name === n && p.where === :path, params) || throw(ArgumentError("route $method $path: the handler has no argument '$n'"))
     end
@@ -304,7 +316,9 @@ to_api_json(x::Union{Nothing,Missing,AbstractString,Number,AbstractChar}, schema
 to_api_json(x::Union{Date,DateTime,UUID,Symbol}, schema = nothing) = string(x)
 to_api_json(x::Decimal, schema = nothing) = string(x)          # (a Real, but exact: as a string)
 to_api_json(x::Enum, schema = nothing) = string(x)
-to_api_json(x::AbstractFloat, schema = nothing) = isfinite(x) ? x : nothing
+to_api_json(x::AbstractFloat, schema = nothing) = isfinite(x) || KEEP_NONFINITE[] ? x : nothing
+"Within `with(KEEP_NONFINITE => true)`, NaN and infinities are kept (STRICT_JSON = false), else they're null."
+const KEEP_NONFINITE = Base.ScopedValues.ScopedValue(false)
 to_api_json(x::AbstractDict, schema = nothing) = Dict{String,Any}(string(k) => to_api_json(v, schema isa ModelSchema ? schema : nothing) for (k, v) in x)
 to_api_json(x::NamedTuple, schema = nothing) = Dict{String,Any}(string(k) => to_api_json(v) for (k, v) in pairs(x))
 to_api_json(x::Union{AbstractVector,Tuple}, schema = nothing) = Any[to_api_json(v, schema isa Type && schema <: AbstractVector ? eltype(schema) : schema) for v in x]
@@ -399,7 +413,7 @@ function run_route(api::API, rt::APIRoute, req::Request, pathvals)
     errs = APIError[]
     args = Any[]
     body = nothing
-    if any(p -> p.where === :body, rt.params)
+    if any(p -> p.where === :body && !(p.type isa BaseSerializer), rt.params)
         body = try
             isempty(req.body) ? nothing : JSON.parse(String(copy(req.body)))
         catch
@@ -409,6 +423,11 @@ function run_route(api::API, rt::APIRoute, req::Request, pathvals)
     for p in rt.params
         if p.where === :path
             push!(args, decode_value(p.type, pathvals[p.name], Any["path", string(p.name)], errs))
+        elseif p.where === :body && p.type isa BaseSerializer
+            # (DRF's way: the request's data by the parsers, bound and validated; its errors answer 400)
+            ser = p.type(nothing; data = request_data(req), request = req)
+            is_valid(ser; raise_exception = true)
+            push!(args, ser)
         elseif p.where === :body
             if body === nothing
                 p.default === :has_default && break                  # it and the rest take their defaults
@@ -432,6 +451,10 @@ function run_route(api::API, rt::APIRoute, req::Request, pathvals)
     isempty(errs) || return api_error_response(errs)
     out = rt.handler(req, args...)
     out isa HttpResponse && return out
+    # (a serializer as the reply: the objects returned shown by it, data as it is)
+    if rt.response isa BaseSerializer && out !== nothing && !(out isa Union{AbstractDict,NamedTuple})
+        out = (out isa Union{AbstractVector,QuerySet} ? rt.response(out; many = true) : rt.response(out)).data
+    end
     rt.status == 204 && return HttpResponse(""; status = 204)
     JsonResponse(to_api_json(out, rt.response); status = rt.status)
 end

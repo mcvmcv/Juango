@@ -298,7 +298,7 @@ end
     ser = S(data = [Dict("char" => "a", "integer" => 1), Dict("char" => "b", "integer" => 2)]; many = true)
     @test is_valid(ser) && ser.validated_data == [Dict(:char => "a", :integer => 1), Dict(:char => "b", :integer => 2)]
     ser = S(data = [Dict("char" => "a", "integer" => 1), Dict("char" => "b")]; many = true)
-    @test !is_valid(ser) && ser.errors == [Dict(), Dict("integer" => ["This field is required."])]
+    @test !is_valid(ser) && ser.errors == Dict(1 => Dict("integer" => ["This field is required."]))   # (LIST_SERIALIZER_ERRORS_AS_DICT)
     ser = S(data = Dict("char" => "a"); many = true)
     @test !is_valid(ser) && ser.errors == Dict("non_field_errors" => ["Expected a list of items but got type \"dict\"."])
     @test !is_valid(S(data = []; many = true, allow_empty = false))
@@ -357,7 +357,7 @@ end
     @test_throws APIException is_valid(ser; raise_exception = true)
     Many = Serializer(rows = Serializer(x = serializers.IntegerField())(many = true))
     ser = Many(data = Dict("rows" => [Dict("x" => 1), Dict("x" => "a")]))
-    @test !is_valid(ser) && ser.errors == Dict("rows" => [Dict(), Dict("x" => ["A valid integer is required."])])
+    @test !is_valid(ser) && ser.errors == Dict("rows" => Dict(1 => Dict("x" => ["A valid integer is required."])))
     ser = Many(data = Dict("rows" => [Dict("x" => 1)]))
     @test is_valid(ser) && ser.validated_data == Dict(:rows => [Dict(:x => 1)])
     @test Many(Dict("rows" => [Dict("x" => 5)])).data == Dict("rows" => [Dict("x" => 5)])
@@ -624,7 +624,7 @@ drf580_codes_handler(exc, context) = JsonResponse(get_codes(exc); status = 400)
     @test ser.errors["name"] == [ED("Short names only.", "max_length")]
     # many = true and nested
     ser = S(data = [Dict("char" => "a"), Dict("integer" => 1)]; many = true); is_valid(ser)
-    @test get_codes(ser.errors) == [Dict("integer" => ["required"]), Dict("char" => ["required"])]
+    @test get_codes(ser.errors) == Dict(0 => Dict("integer" => ["required"]), 1 => Dict("char" => ["required"]))
     # the exception is_valid(...; raise_exception = true) throws, and the model's own validation
     e = try is_valid(S(data = Dict{String,Any}()); raise_exception = true) catch x; x end
     @test get_codes(e) == Dict("char" => ["required"], "integer" => ["required"])

@@ -58,6 +58,12 @@ const REST_DEFAULTS = Dict{Symbol,Any}(
     :COERCE_DECIMAL_TO_STRING => () -> true,
     :COERCE_BIGINT_TO_STRING => () -> false,
     :DURATION_FORMAT => () -> "django",
+    :UNICODE_JSON => () -> true,
+    :COMPACT_JSON => () -> true,
+    :STRICT_JSON => () -> true,
+    :LIST_SERIALIZER_ERRORS_AS_DICT => () -> true,
+    :HTML_SELECT_CUTOFF => () -> 1000,
+    :HTML_SELECT_CUTOFF_TEXT => () -> "More than {count} items...",
     :UPLOADED_FILES_USE_URL => () -> get(Juango.settings, :UPLOADED_FILES_USE_URL, true),   # (also a setting of its own)
 )
 "Settings given as lists (DRF coerces tuples to lists), and those of them whose entries are classes."
@@ -97,6 +103,13 @@ classes given as types are made (`IsAuthenticated` is `IsAuthenticated()`). Read
 - `DATE_FORMAT`, `DATETIME_FORMAT`, `TIME_FORMAT` (`"iso-8601"`, `nothing` the same, or a `Dates` format such as
   `"dd/mm/yyyy HH:MM"`), their `..._INPUT_FORMATS` lists, `COERCE_DECIMAL_TO_STRING` (`true`), `COERCE_BIGINT_TO_STRING` (`false`),
   `DURATION_FORMAT` (`"django"`, `"iso-8601"` or `nothing`), `UPLOADED_FILES_USE_URL`.
+- `UNICODE_JSON` (`true`; `false` escapes non-ASCII), `COMPACT_JSON` (`true`; `false` writes `", "` and `": "`),
+  `STRICT_JSON` (`true`: NaN and infinities are written as null and refused by the JSON parser; `false` writes and reads
+  `NaN`, `Infinity`, `-Infinity`): `JSONRenderer` and `JSONParser`'s defaults.
+- `LIST_SERIALIZER_ERRORS_AS_DICT` (`true`: a `many = true` serializer's errors are a Dict by the failing items' indexes,
+  from 0; `false`: a list with an empty Dict for each valid item).
+- `HTML_SELECT_CUTOFF` (1000; `nothing` for no limit) and `HTML_SELECT_CUTOFF_TEXT` (`"More than {count} items..."`): the
+  browsable API's selects for relations.
 
 A name that isn't one of these is an error, as DRF's "Invalid API setting".
 """

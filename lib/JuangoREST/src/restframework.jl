@@ -173,6 +173,23 @@ function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_onl
         f !== nothing && f.kind in (:fk, :o2o) || m2m_field(T, n) !== nothing || throw(ArgumentError(
             "ModelSerializer($(nameof(T))): querysets names $n, which isn't a foreign key or many-to-many field"))
     end
+    # (extra_kwargs' `source`: a field named apart from the model field it reads and writes, as a declared field)
+    for n in names
+        ex = get(extra, n, nothing)
+        (ex === nothing || !haskey(ex, :source) || haskey(decl, n)) && continue
+        src = Symbol(ex[:source])
+        mf = findfield(modelmeta(T), src)
+        (mf === nothing || mf.kind in (:fk, :o2o)) && throw(ArgumentError(
+            "ModelSerializer($(nameof(T))): extra_kwargs gives $n the source \"$src\", which isn't a plain field of the model " *
+            "(declare a field for a relation: $n = serializers.PrimaryKeyRelatedField(source = \"$src\", queryset = ...))"))
+        d = build_model_field(mf, ex)
+        d.source = string(src)
+        get(ex, :read_only, false) === true && (d.read_only = true; d.required = false)
+        get(ex, :write_only, false) === true && (d.write_only = true)
+        (!mf.editable || mf.generated !== nothing) && (d.read_only = true; d.required = false)
+        decl[n] = d
+        delete!(ro, n); delete!(wo, n)
+    end
     built = Dict{Symbol,Any}()
     for n in names
         haskey(decl, n) && continue
@@ -321,7 +338,7 @@ as_declared(x::BoundSerializer) = getfield(x, :instance) === nothing && getfield
 function Base.getproperty(b::BoundSerializer, s::Symbol)
     s === :data && return serializer_data(b)
     s === :errors && return serializer_errors(b)
-    s === :validated_data && return (is_valid(b); b.many ? (getfield(b, :errs) isa AbstractDict ? Any[] : Any[i.validated for i in getfield(b, :items)]) :
+    s === :validated_data && return (is_valid(b); b.many ? ((getfield(b, :errs) isa AbstractDict && !(keytype(getfield(b, :errs)) <: Integer)) ? Any[] : Any[i.validated for i in getfield(b, :items)]) :
                                      getfield(b, :validated))
     getfield(b, s)
 end
@@ -662,7 +679,7 @@ function validate_bound!(b::BoundSerializer)
         (mn = get(o, :min_length, nothing)) !== nothing && length(data) < mn &&
             return Dict{String,Any}(nfk => Any[ErrorDetail("Ensure this field has at least $mn elements.", "min_length")])
         b.items = BoundSerializer[s(nothing; data = d, partial = b.partial, context = b.context) for d in data]
-        return Any[(is_valid(i); i.errs) for i in b.items]
+        return list_errors(Any[(is_valid(i); i.errs) for i in b.items])
     end
     s isa Serializer && return validate_plain!(b, s)
     data === nothing && return Dict{String,Any}(non_field_key() => Any[ErrorDetail("No data provided", "null")])
@@ -721,6 +738,19 @@ function validate_bound!(b::BoundSerializer)
         for (src, dn) in errname
             haskey(errs, string(dn)) && push!(skip, src)
         end
+        # (extra_kwargs' validators replaced these fields' own: checked here without them, and not for uniqueness, as DRF's
+        # UniqueValidator is one of the validators they replace)
+        for (n, f) in plain
+            n in skip && continue
+            bf = model_built_field(s, n, errname)
+            g = bf === nothing ? nothing : get(bf.opts, :model_field_unvalidated, nothing)
+            g === nothing && continue
+            push!(skip, n)
+            v = field_data(work, attname(f))
+            (v === nothing && (f.null || f.blank)) || (v isa AbstractString && isempty(v) && f.blank) && continue
+            fe = Juango.validate_field(g, v)
+            isempty(fe) || append!(get!(errs, string(get(errname, n, n)), Any[]), fe)
+        end
         for (k, v) in model_errors(work; exclude = skip)
             k === :__all__ ? append!(get!(errs, non_field_key(), Any[]), v) : append!(get!(errs, string(get(errname, k, k)), Any[]), v)
         end
@@ -756,6 +786,18 @@ function validate_bound!(b::BoundSerializer)
     end
     b.validated = isempty(errs) ? val : Dict{Symbol,Any}()
     errs
+end
+"""
+A list serializer's errors from each item's (DRF's ListSerializer): with `LIST_SERIALIZER_ERRORS_AS_DICT` (the default) a
+Dict of the failing items' errors by their indexes, from 0; else the list, an empty Dict for each valid item.
+"""
+list_errors(errs::AbstractVector) =
+    api_setting(:LIST_SERIALIZER_ERRORS_AS_DICT) ? Dict{Int,Any}(i - 1 => e for (i, e) in enumerate(errs) if !isempty(e)) : errs
+"The serializer field built from model field `n` (its own, or the declared one an extra_kwargs `source` made)."
+function model_built_field(s::ModelSerializer, n::Symbol, errname)
+    haskey(s.built, n) && return s.built[n]
+    dn = get(errname, n, nothing)
+    dn === nothing ? nothing : (d = get(s.declared, dn, nothing); d isa SerializerField && d.kind === :model ? d : nothing)
 end
 "A validated value as the model keeps it: a related object as its key."
 model_value(f::Field, v) = v isa Model && f.kind in (:fk, :o2o) ? getproperty(v, something(f.to_field, :pk)) : v
@@ -831,7 +873,7 @@ function model_field_value!(b::BoundSerializer, s::ModelSerializer, n::Symbol, d
             is_valid(r)
             push!(rows, r); push!(rowerrs, r.errs)
         end
-        any(!isempty, rowerrs) && (errs[key] = rowerrs)
+        any(!isempty, rowerrs) && (errs[key] = list_errors(rowerrs))
         b.children[n] = rows
     end
     nothing
@@ -2415,9 +2457,12 @@ Content-Type, else 415. A parser of your own subtypes `BaseParser` and defines `
 and `parse_request(p, req)`, which returns the data (throw `ParseError("...")` for a bad body).
 """
 abstract type BaseParser end
-"`JSONParser(; strict = true)`: JSON bodies; `strict = false` takes `NaN`, `Infinity` and `-Infinity`, as DRF's."
+"""
+`JSONParser(; strict = <STRICT_JSON>)`: JSON bodies; `strict = false` (or the `STRICT_JSON = false` setting) takes
+`NaN`, `Infinity` and `-Infinity`, as DRF's.
+"""
 Base.@kwdef struct JSONParser <: BaseParser
-    strict::Bool = true
+    strict::Union{Nothing,Bool} = nothing
 end
 struct FormParser <: BaseParser end
 struct MultiPartParser <: BaseParser end
@@ -2428,7 +2473,7 @@ parse_request(p::BaseParser, req) = drf_parse(p, req, nothing)
 drf_parse(p::BaseParser, req, ser) = parse_request(p, req)
 function drf_parse(p::JSONParser, req, ser)
     isempty(req.body) && return Dict{String,Any}()
-    try JSON.parse(String(copy(req.body)); allownan = !p.strict) catch e; throw(ParseError("JSON parse error - $(strip(first(split(sprint(showerror, e), '\n'))))")) end
+    try JSON.parse(String(copy(req.body)); allownan = !something(p.strict, api_setting(:STRICT_JSON))) catch e; throw(ParseError("JSON parse error - $(strip(first(split(sprint(showerror, e), '\n'))))")) end
 end
 drf_parse(::Union{FormParser,MultiPartParser}, req, ser) = form_body(req, ser)
 
@@ -3019,18 +3064,22 @@ render(r::APIRenderer, data, accepted_media_type = nothing, ctx = Dict{Symbol,An
     string(r.render(to_api_json(data), get(ctx, :request, nothing)))
 
 """
-    JSONRenderer(; ensure_ascii = false, compact = true)
+    JSONRenderer(; ensure_ascii = !<UNICODE_JSON>, compact = <COMPACT_JSON>, strict = <STRICT_JSON>)
 
 JSON (DRF's JSONRenderer). An Accept header's `indent` (`application/json; indent=4`) indents it; `ensure_ascii`
-escapes every character outside ASCII, as `UNICODE_JSON = False` does in DRF.
+escapes every character outside ASCII; `compact = false` writes `", "` and `": "` between items; `strict = false` writes
+NaN and infinities as `NaN`, `Infinity` and `-Infinity` (strict JSON has none: they're written as null). Left out, they
+are the `UNICODE_JSON`, `COMPACT_JSON` and `STRICT_JSON` settings', as DRF's.
 """
 Base.@kwdef struct JSONRenderer <: BaseRenderer
     media_type::String = "application/json"
     format::String = "json"
     charset::Union{Nothing,String} = nothing
-    ensure_ascii::Bool = false
-    compact::Bool = true
+    ensure_ascii::Union{Nothing,Bool} = nothing          # nothing: !UNICODE_JSON
+    compact::Union{Nothing,Bool} = nothing               # nothing: COMPACT_JSON
+    strict::Union{Nothing,Bool} = nothing                # nothing: STRICT_JSON
 end
+renderer_ensure_ascii(r::JSONRenderer) = something(r.ensure_ascii, !api_setting(:UNICODE_JSON))
 "An Accept header's `indent=N` (0 to 8), or `nothing`."
 function accepted_indent(accepted_media_type)
     accepted_media_type === nothing && return nothing
@@ -3042,10 +3091,34 @@ end
 function render(r::JSONRenderer, data, accepted_media_type = nothing, ctx = Dict{Symbol,Any}())
     data === nothing && return ""
     indent = something(accepted_indent(accepted_media_type), get(ctx, :indent, nothing), Some(nothing))
-    s = indent === nothing || indent == 0 ? JSON.json(to_api_json(data)) : JSON.json(to_api_json(data); pretty = indent)
+    strict = something(r.strict, api_setting(:STRICT_JSON))
+    j = strict ? to_api_json(data) : Base.ScopedValues.with(() -> to_api_json(data), KEEP_NONFINITE => true)
+    s = indent !== nothing && indent != 0 ? JSON.json(j; pretty = indent, allownan = !strict) :
+        something(r.compact, api_setting(:COMPACT_JSON)) ? JSON.json(j; allownan = !strict) : sprint(long_json, j)
     # (DRF's: U+2028 and U+2029 are escaped, as JavaScript can't have them in strings)
     s = replace(s, " " => "\\u2028", " " => "\\u2029")
-    r.ensure_ascii ? ascii_json(s) : s
+    renderer_ensure_ascii(r) ? ascii_json(s) : s
+end
+"JSON with DRF's long separators (`COMPACT_JSON = false`): `\", \"` between items, `\": \"` after keys."
+function long_json(io::IO, x)
+    if x isa AbstractDict
+        print(io, '{')
+        for (i, (k, v)) in enumerate(x)
+            i > 1 && print(io, ", ")
+            print(io, JSON.json(string(k)), ": ")
+            long_json(io, v)
+        end
+        print(io, '}')
+    elseif x isa Union{AbstractVector,Tuple}
+        print(io, '[')
+        for (i, v) in enumerate(x)
+            i > 1 && print(io, ", ")
+            long_json(io, v)
+        end
+        print(io, ']')
+    else
+        print(io, JSON.json(x; allownan = true))
+    end
 end
 ascii_json(s) = sprint() do io
     for c in s
@@ -3284,7 +3357,8 @@ function render_response(api, (r, accepted), req, resp, routes, path)
     info === nothing && !startswith(ct, "application/json") && return resp
     resp.status == 204 && return resp
     # (JSON as the view sent it, unless it's to be indented)
-    r isa JSONRenderer && !r.ensure_ascii && accepted_indent(accepted) === nothing && (info === nothing || info.content_type === nothing) &&
+    r isa JSONRenderer && !renderer_ensure_ascii(r) && something(r.compact, api_setting(:COMPACT_JSON)) && accepted_indent(accepted) === nothing &&
+        (info === nothing || info.content_type === nothing) &&
         return resp
     data = info !== nothing ? info.data : isempty(resp.body) ? nothing : JSON.parse(String(copy(resp.body)))
     ctx = Dict{Symbol,Any}(:request => req, :response => resp, :view => current_view(req), :api => api, :routes => routes, :path => path,
@@ -3365,6 +3439,8 @@ function render_form(s::BaseSerializer; data = nothing)
             print(io, "<select id=\"id_", esc(n), "\" name=\"", esc(n), "\"", spec.many ? " multiple" : "", req, ">")
             spec.many || spec.required || print(io, "<option value=\"\">---------</option>")
             for (cv, cl) in spec.choices
+                # (DRF's cutoff option: disabled, past HTML_SELECT_CUTOFF)
+                cv === SELECT_CUTOFF_VALUE && (print(io, "<option value=\"n/a\" disabled>", esc(cl), "</option>"); continue)
                 print(io, "<option value=\"", esc(cv), "\"", string(cv) in selected ? " selected" : "", ">", esc(cl), "</option>")
             end
             print(io, "</select>")
@@ -3387,7 +3463,49 @@ const FORM_INPUTS = Dict("boolean" => "checkbox", "choice" => "select", "multipl
                          "float" => "number", "decimal" => "number", "date" => "date", "datetime" => "datetime-local", "time" => "time",
                          "email" => "email", "url" => "url", "file upload" => "file", "image upload" => "file", "json" => "textarea",
                          "list" => "textarea", "nested object" => "textarea", "dict" => "textarea")
-const HTML_SELECT_CUTOFF = 1000
+"The value of a select's cutoff option (DRF's `Option(value = 'n/a', disabled = True)`)."
+const SELECT_CUTOFF_VALUE = "n/a"
+"""
+    select_options(field) -> Vector{Pair{String,String}}
+
+The options of a field's select in the browsable API's form (DRF's iter_options): a relation's rows (value => text) or
+a choice field's choices, at most `html_cutoff` of them (a relation's default: the `HTML_SELECT_CUTOFF` setting; a choice
+field's: none), then a disabled option saying so (`html_cutoff_text`, else `HTML_SELECT_CUTOFF_TEXT`, with `{count}`).
+"""
+function select_options(f)
+    k, o = f.kind, f.opts
+    rel = k in (:pk_related, :slug_related, :hyperlinked_related)
+    cutoff = haskey(o, :html_cutoff) ? o[:html_cutoff] : rel ? api_setting(:HTML_SELECT_CUTOFF) : nothing
+    text = something(get(o, :html_cutoff_text, nothing), rel ? api_setting(:HTML_SELECT_CUTOFF_TEXT) : "More than {count} items...")
+    out = Pair{String,String}[]
+    if rel
+        qs = get(o, :queryset, nothing)
+        qs isa QuerySet || return out
+        rows = cutoff === nothing ? fetch(qs) : fetch(qs[1:Int(cutoff)])
+        for r in rows
+            v = k === :slug_related ? getproperty(r, Symbol(o[:slug_field])) : r.pk
+            push!(out, string(v) => string(r))
+        end
+        cutoff !== nothing && length(rows) >= cutoff && push!(out, SELECT_CUTOFF_VALUE => replace(string(text), "{count}" => string(cutoff)))
+    elseif haskey(o, :choice_pairs)
+        cs = o[:choice_pairs]
+        for (i, (v, l)) in enumerate(cs)
+            cutoff !== nothing && i > cutoff && (push!(out, SELECT_CUTOFF_VALUE => replace(string(text), "{count}" => string(cutoff))); break)
+            push!(out, string(v) => string(l))
+        end
+    end
+    out
+end
+"A ModelSerializer relation's select: the related rows, cut off at `HTML_SELECT_CUTOFF` (DRF's)."
+function relation_select_options(R, spec)
+    cutoff = api_setting(:HTML_SELECT_CUTOFF)
+    qs = objects(R)
+    rows = cutoff === nothing ? fetch(qs) : fetch(qs[1:Int(cutoff)])
+    out = Pair{String,String}[string(related_repr(spec, o)) => string(o) for o in rows]
+    cutoff !== nothing && length(rows) >= cutoff &&
+        push!(out, SELECT_CUTOFF_VALUE => replace(string(api_setting(:HTML_SELECT_CUTOFF_TEXT)), "{count}" => string(cutoff)))
+    out
+end
 "The inputs of a serializer's form: name, label, input type, required, choices, many, max_length, help."
 function form_fields(s::ModelSerializer)
     out = NamedTuple[]
@@ -3401,10 +3519,7 @@ function form_fields(s::ModelSerializer)
         input, choices = get(FORM_INPUTS, m["type"], "text"), Pair{String,String}[]
         if rel !== nothing
             input = "select"
-            spec = get(s.related, n, nothing)
-            for o in fetch(objects(related_model(rel))[1:HTML_SELECT_CUTOFF])
-                push!(choices, string(related_repr(spec, o)) => string(o))
-            end
+            choices = relation_select_options(related_model(rel), get(s.related, n, nothing))
         elseif haskey(m, "choices")
             choices = Pair{String,String}[string(c["value"]) => string(c["display_name"]) for c in m["choices"]]
         elseif f !== nothing && f.kind in (:text, :json)
@@ -3417,9 +3532,12 @@ function form_fields(s::ModelSerializer)
 end
 function declared_form_field(f, n::Symbol)
     m = declared_metadata(f, n)
-    choices = haskey(m, "choices") ? Pair{String,String}[string(c["value"]) => string(c["display_name"]) for c in m["choices"]] : Pair{String,String}[]
-    (name = string(n), label = string(m["label"]), input = get(FORM_INPUTS, m["type"], f.kind === :char && get(f.opts, :style, nothing) == "textarea" ? "textarea" : "text"),
-     required = m["required"], choices = choices, many = f.kind === :multichoice, max_length = get(m, "max_length", nothing),
+    rel = f.kind in (:pk_related, :slug_related) && !f.read_only
+    choices = rel || haskey(f.opts, :choice_pairs) ? select_options(f) : Pair{String,String}[]
+    input = rel ? "select" : get(FORM_INPUTS, m["type"], f.kind === :char && get(f.opts, :style, nothing) == "textarea" ? "textarea" : "text")
+    (name = string(n), label = string(m["label"]), input = input,
+     required = m["required"], choices = choices, many = f.kind === :multichoice || (rel && get(f.opts, :many, false)),
+     max_length = get(m, "max_length", nothing),
      help = get(m, "help_text", nothing))
 end
 
