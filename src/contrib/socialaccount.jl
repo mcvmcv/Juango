@@ -21,7 +21,11 @@ const SOCIALACCOUNT_SETTINGS = [:SOCIALACCOUNT_PROVIDERS => Dict{String,Any}(), 
                                 :SOCIALACCOUNT_EMAIL_REQUIRED => false, :SOCIALACCOUNT_EMAIL_AUTHENTICATION => false,
                                 :SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT => false, :SOCIALACCOUNT_STORE_TOKENS => false,
                                 :SOCIALACCOUNT_LOGIN_ON_GET => false, :SOCIALACCOUNT_REQUESTS_TIMEOUT => 5,
-                                :SOCIALACCOUNT_STATE_TTL => 600]
+                                :SOCIALACCOUNT_STATE_TTL => 600, :SOCIALACCOUNT_ADAPTER => nothing,
+                                :SOCIALACCOUNT_EMAIL_VERIFICATION => "optional", :SOCIALACCOUNT_FORMS => Dict{String,Any}(),
+                                :SOCIALACCOUNT_ONLY => false, :SOCIALACCOUNT_QUERY_EMAIL => false,
+                                :SOCIALACCOUNT_REAUTHENTICATION_REQUIRED => false, :SOCIALACCOUNT_REAUTHENTICATION_TIMEOUT => 300,
+                                :SOCIALACCOUNT_OPENID_CONNECT_URL_PREFIX => "oidc", :SOCIALACCOUNT_STR => nothing]
 sa_setting(k) = get(settings, k, Dict(SOCIALACCOUNT_SETTINGS)[k])
 
 sa_empty_dict() = Dict{String,Any}()
@@ -51,7 +55,8 @@ Base.show(io::IO, a::SocialApp) = print(io, a.name)
     Meta(table = "juango_socialaccount_socialaccount", app_label = "socialaccount", unique_together = [(:provider, :uid)],
          verbose_name = "social account", verbose_name_plural = "social accounts")
 end
-Base.show(io::IO, a::SocialAccount) = print(io, a.provider, ": ", a.uid)
+# (SOCIALACCOUNT_STR: a function of the account; otherwise the provider's to_str: the email, username, ...)
+Base.show(io::IO, a::SocialAccount) = print(io, sa_account_str(a))
 
 @model struct SocialToken
     app = ForeignKey(SocialApp; null = true, blank = true, on_delete = :SET_NULL)
@@ -112,6 +117,31 @@ const social_account_added = Signal("social_account_added")
 const social_account_updated = Signal("social_account_updated")
 const social_account_removed = Signal("social_account_removed")
 
+# --- the adapter (SOCIALACCOUNT_ADAPTER) ---------------------------------------------------------------------
+
+"""
+    SocialAccountAdapter
+
+How social logins behave, as allauth's SOCIALACCOUNT_ADAPTER: subtype `DefaultSocialAccountAdapter` (or this),
+set `SOCIALACCOUNT_ADAPTER = MyAdapter()`, and define the methods to change: `is_open_for_signup(a, req, sl)`,
+`is_auto_signup_allowed(a, req, sl)`, `new_user(a, req, sl)`, `populate_user(a, req, sl, data)`,
+`save_user(a, req, sl; form = nothing)`, `adapter_pre_social_login(a, req, sl)` (allauth's `pre_social_login`), `validate_disconnect(a, account, accounts)`
+(throw a ValidationError to refuse), `get_connect_redirect_url(a, req, account)`,
+`on_authentication_error(a, req, app; error, exception, extra_context)` (return an HttpResponse to answer with
+it), `is_email_verified(a, app, email)` and `can_authenticate_by_email(a, sl, email)`.
+"""
+abstract type SocialAccountAdapter end
+"`DefaultSocialAccountAdapter()`: allauth's default behaviour (the adapter when SOCIALACCOUNT_ADAPTER is unset)."
+struct DefaultSocialAccountAdapter <: SocialAccountAdapter end
+"The configured SOCIALACCOUNT_ADAPTER."
+function get_social_adapter()
+    a = sa_setting(:SOCIALACCOUNT_ADAPTER)
+    a === nothing && return DefaultSocialAccountAdapter()
+    a isa SocialAccountAdapter && return a
+    a isa Type && a <: SocialAccountAdapter && return a()
+    throw(ImproperlyConfigured("SOCIALACCOUNT_ADAPTER must be a SocialAccountAdapter"))
+end
+
 # --- providers ----------------------------------------------------------------------------------------------
 
 """
@@ -140,6 +170,9 @@ Base.@kwdef struct SocialProvider
     extract_common_fields::Function = sa_oidc_common_fields
     extract_email_addresses::Function = sa_oidc_emails
     fetch_extra::Union{Nothing,Function} = nothing
+    email_scope::Vector{String} = String[]  # (added to the scope with SOCIALACCOUNT_QUERY_EMAIL)
+    to_str::Union{Nothing,Function} = nothing   # (an account's name: extra_data -> String, or nothing for the default)
+    form_post::Bool = false                 # (the provider POSTs the callback: Apple's response_mode=form_post)
 end
 Base.show(io::IO, p::SocialProvider) = print(io, "SocialProvider(\"", p.id, "\")")
 
@@ -219,6 +252,108 @@ register_provider!(SocialProvider(id = "gitlab", name = "GitLab", pkce = true,
         e = sa_str(d, "email")
         isempty(e) ? Tuple{String,Bool,Bool}[] : [(e, get(d, "confirmed_at", nothing) !== nothing, true)]
     end))
+
+sa_email_list(e, verified) = isempty(e) ? Tuple{String,Bool,Bool}[] : [(String(e), verified, true)]
+sa_common(; kw...) = Dict{Symbol,Any}(:username => "", :email => "", :first_name => "", :last_name => "", :name => "",
+                                      (k => (v === nothing ? "" : string(v)) for (k, v) in kw)...)
+# (a profile whose answer wraps the user: {"data": {...}} or {"data": [{...}]})
+sa_unwrap_data(p, app, token, d) = (x = get(d, "data", nothing); x isa AbstractVector && !isempty(x) && (x = x[1]);
+                                    x isa AbstractDict ? merge(d, Dict{String,Any}(x)) : d)
+
+register_provider!(SocialProvider(id = "apple", name = "Apple", oidc = true, form_post = true,
+    authorize_url = "https://appleid.apple.com/auth/authorize", access_token_url = "https://appleid.apple.com/auth/token",
+    issuer = "https://appleid.apple.com", jwks_uri = "https://appleid.apple.com/auth/keys", scope = ["name", "email"],
+    # (Apple has no userinfo endpoint: who the user is comes from the ID token, and the name from the first callback's `user`)
+    extract_common_fields = function (d)
+        n = get(d, "name", nothing)
+        sa_common(; email = sa_str(d, "email"), first_name = n isa AbstractDict ? sa_str(n, "firstName") : "",
+                  last_name = n isa AbstractDict ? sa_str(n, "lastName") : "")
+    end,
+    extract_email_addresses = d -> sa_email_list(sa_str(d, "email"), sa_truthy(get(d, "email_verified", false)))))
+register_provider!(SocialProvider(id = "facebook", name = "Facebook",
+    authorize_url = "https://www.facebook.com/v19.0/dialog/oauth", access_token_url = "https://graph.facebook.com/v19.0/oauth/access_token",
+    profile_url = "https://graph.facebook.com/v19.0/me?fields=id,email,name,first_name,last_name,short_name,picture",
+    scope = ["email", "public_profile"], extract_uid = d -> string(d["id"]),
+    extract_common_fields = d -> sa_common(; email = sa_str(d, "email"), username = sa_str(d, "username"), first_name = sa_str(d, "first_name"),
+                                          last_name = sa_str(d, "last_name"), name = sa_str(d, "name")),
+    # (as allauth: Facebook's "verified" doesn't mean the address is)
+    extract_email_addresses = d -> sa_email_list(sa_str(d, "email"), false),
+    to_str = d -> (u = sa_str(d, "username"); isempty(u) ? sa_str(d, "name") : u)))
+register_provider!(SocialProvider(id = "discord", name = "Discord",
+    authorize_url = "https://discord.com/api/oauth2/authorize", access_token_url = "https://discord.com/api/oauth2/token",
+    profile_url = "https://discord.com/api/users/@me", scope = ["identify"], email_scope = ["email"],
+    extract_uid = d -> string(d["id"]),
+    extract_common_fields = d -> sa_common(; email = sa_str(d, "email"), username = sa_str(d, "username"), name = sa_str(d, "username")),
+    extract_email_addresses = d -> sa_truthy(get(d, "verified", false)) ? sa_email_list(sa_str(d, "email"), true) : Tuple{String,Bool,Bool}[],
+    to_str = function (d)
+        g = sa_str(d, "global_name")
+        !isempty(g) && return g
+        disc = sa_str(d, "discriminator")
+        isempty(disc) || disc == "0" ? sa_str(d, "username") : sa_str(d, "username") * "#" * disc
+    end))
+register_provider!(SocialProvider(id = "slack", name = "Slack", oidc = true,
+    authorize_url = "https://slack.com/openid/connect/authorize", access_token_url = "https://slack.com/api/openid.connect.token",
+    profile_url = "https://slack.com/api/openid.connect.userInfo", issuer = "https://slack.com", jwks_uri = "https://slack.com/openid/connect/keys",
+    scope = ["openid", "profile", "email"],
+    extract_uid = function (d)
+        t, u = sa_str(d, "https://slack.com/team_id"), sa_str(d, "https://slack.com/user_id")
+        if isempty(t) || isempty(u)
+            t, u = sa_str(get(d, "team", Dict()), "id"), sa_str(get(d, "user", Dict()), "id")
+        end
+        t * "_" * u
+    end,
+    extract_common_fields = d -> sa_common(; name = sa_str(d, "name"), email = sa_str(d, "email"), first_name = sa_str(d, "given_name"),
+                                          last_name = sa_str(d, "family_name")),
+    extract_email_addresses = d -> sa_email_list(sa_str(d, "email"), sa_truthy(get(d, "email_verified", false)))))
+register_provider!(SocialProvider(id = "linkedin", name = "LinkedIn", oidc = true,
+    authorize_url = "https://www.linkedin.com/oauth/v2/authorization", access_token_url = "https://www.linkedin.com/oauth/v2/accessToken",
+    profile_url = "https://api.linkedin.com/v2/userinfo", issuer = "https://www.linkedin.com/oauth",
+    jwks_uri = "https://www.linkedin.com/oauth/openid/jwks", scope = ["openid", "profile", "email"]))
+register_provider!(SocialProvider(id = "twitter_oauth2", name = "X", pkce = true, token_auth = :basic,
+    authorize_url = "https://twitter.com/i/oauth2/authorize", access_token_url = "https://api.twitter.com/2/oauth2/token",
+    profile_url = "https://api.twitter.com/2/users/me?user.fields=created_at,profile_image_url,verified", scope = ["users.read", "tweet.read"],
+    extract_uid = d -> string(d["id"]), fetch_extra = sa_unwrap_data,
+    extract_common_fields = d -> sa_common(; name = sa_str(d, "name"), username = sa_str(d, "username")),
+    extract_email_addresses = d -> Tuple{String,Bool,Bool}[], to_str = d -> sa_str(d, "username")))
+register_provider!(SocialProvider(id = "twitch", name = "Twitch", token_auth = :post,
+    authorize_url = "https://id.twitch.tv/oauth2/authorize", access_token_url = "https://id.twitch.tv/oauth2/token",
+    profile_url = "https://api.twitch.tv/helix/users", scope = ["user:read:email"], fetch_extra = sa_unwrap_data,
+    extract_uid = d -> string(d["id"]),
+    extract_common_fields = d -> sa_common(; username = sa_str(d, "login"), name = sa_str(d, "display_name"), email = sa_str(d, "email")),
+    extract_email_addresses = d -> sa_email_list(sa_str(d, "email"), false), to_str = d -> sa_str(d, "login")))
+register_provider!(SocialProvider(id = "reddit", name = "Reddit", token_auth = :basic,
+    authorize_url = "https://www.reddit.com/api/v1/authorize", access_token_url = "https://www.reddit.com/api/v1/access_token",
+    profile_url = "https://oauth.reddit.com/api/v1/me", scope = ["identity"], extract_uid = d -> string(d["name"]),
+    extract_common_fields = d -> sa_common(; username = sa_str(d, "name")), extract_email_addresses = d -> Tuple{String,Bool,Bool}[],
+    to_str = d -> sa_str(d, "name")))
+register_provider!(SocialProvider(id = "spotify", name = "Spotify",
+    authorize_url = "https://accounts.spotify.com/authorize", access_token_url = "https://accounts.spotify.com/api/token",
+    profile_url = "https://api.spotify.com/v1/me", email_scope = ["user-read-email"], extract_uid = d -> string(d["id"]),
+    extract_common_fields = d -> sa_common(; name = sa_str(d, "display_name"), email = sa_str(d, "email")),
+    extract_email_addresses = d -> sa_email_list(sa_str(d, "email"), false)))
+register_provider!(SocialProvider(id = "dropbox", name = "Dropbox", pkce = true,
+    authorize_url = "https://www.dropbox.com/oauth2/authorize", access_token_url = "https://api.dropboxapi.com/oauth2/token",
+    profile_url = "https://api.dropboxapi.com/2/users/get_current_account", extract_uid = d -> string(d["account_id"]),
+    extract_common_fields = d -> sa_common(; name = sa_str(get(d, "name", Dict()), "display_name"), email = sa_str(d, "email")),
+    extract_email_addresses = d -> sa_email_list(sa_str(d, "email"), sa_truthy(get(d, "email_verified", false)))))
+register_provider!(SocialProvider(id = "bitbucket_oauth2", name = "Bitbucket", token_auth = :basic,
+    authorize_url = "https://bitbucket.org/site/oauth2/authorize", access_token_url = "https://bitbucket.org/site/oauth2/access_token",
+    profile_url = "https://api.bitbucket.org/2.0/user", scope = ["account"], email_scope = ["email"], extract_uid = d -> string(d["account_id"]),
+    extract_common_fields = d -> sa_common(; email = sa_str(d, "email"), username = sa_str(d, "username"), name = sa_str(d, "display_name")),
+    extract_email_addresses = d -> sa_email_list(sa_str(d, "email"), false)))
+register_provider!(SocialProvider(id = "okta", name = "Okta", oidc = true, pkce = true,
+    authorize_url = "{domain}/oauth2/v1/authorize", access_token_url = "{domain}/oauth2/v1/token", profile_url = "{domain}/oauth2/v1/userinfo",
+    issuer = "{domain}", jwks_uri = "{domain}/oauth2/v1/keys", scope = ["openid", "profile", "email", "offline_access"],
+    extract_common_fields = function (d)
+        c = sa_common(; email = sa_str(d, "email"), last_name = sa_str(d, "family_name"), first_name = sa_str(d, "given_name"))
+        pu = sa_str(d, "preferred_username")
+        isempty(pu) || (c[:username] = first(split(pu, '@')))
+        c
+    end))
+register_provider!(SocialProvider(id = "auth0", name = "Auth0", oidc = true, pkce = true,
+    authorize_url = "{domain}/authorize", access_token_url = "{domain}/oauth/token", profile_url = "{domain}/userinfo",
+    issuer = "{domain}/", jwks_uri = "{domain}/.well-known/jwks.json", scope = ["openid", "profile", "email"],
+    extract_common_fields = d -> sa_common(; email = sa_str(d, "email"), username = sa_str(d, "username"), name = sa_str(d, "name"))))
 
 # --- apps: a provider with its client id and secret, from settings or a SocialApp row ------------------------
 
@@ -310,7 +445,10 @@ function sa_endpoint(a::ResolvedApp, which::Symbol)
         return sa_str(d, k)
     end
     v = string(getfield(a.provider, which))
-    replace(v, "{tenant}" => string(get(s, :TENANT, get(s, :tenant, "common"))))
+    # (Microsoft's tenant; Okta's and Auth0's domain: OKTA_BASE_URL / AUTH0_URL, or :DOMAIN)
+    dom = string(something(get(s, :DOMAIN, nothing), get(s, :OKTA_BASE_URL, nothing), get(s, :AUTH0_URL, nothing), ""))
+    dom = isempty(dom) || startswith(dom, "http") ? rstrip(dom, '/') : "https://" * rstrip(dom, '/')
+    replace(v, "{tenant}" => string(get(s, :TENANT, get(s, :tenant, "common"))), "{domain}" => dom)
 end
 
 # --- HTTP, JWTs and RS256 -----------------------------------------------------------------------------------
@@ -423,8 +561,10 @@ function social_login_redirect(req::Request, a::ResolvedApp; process = "login", 
     state = random_string(32)
     st = Dict{String,Any}("provider" => a.key, "process" => string(process), "next" => next, "time" => time())
     q = Pair{String,String}["response_type" => "code", "client_id" => a.client_id, "redirect_uri" => sa_callback_url(req, a)]
-    sc = something(scope, get(a.settings, :SCOPE, nothing), a.provider.scope)
+    sc = collect(String, something(scope, get(a.settings, :SCOPE, nothing), a.provider.scope))
+    get(a.settings, :QUERY_EMAIL, sa_setting(:SOCIALACCOUNT_QUERY_EMAIL)) === true && union!(sc, a.provider.email_scope)
     isempty(sc) || push!(q, "scope" => join(sc, a.provider.scope_delimiter))
+    a.provider.form_post && push!(q, "response_mode" => "form_post")
     push!(q, "state" => state)
     if get(a.settings, :OAUTH_PKCE_ENABLED, a.provider.pkce) === true
         v = random_string(64)
@@ -517,6 +657,68 @@ mutable struct SocialLogin
 end
 Base.show(io::IO, s::SocialLogin) = print(io, "<SocialLogin: ", s.app.key, " ", s.uid, ">")
 
+# the adapter's default methods
+
+"Whether new users may sign up through a social login (false: the signup-closed page)."
+is_open_for_signup(::SocialAccountAdapter, req, sl) = true
+"Whether a new user is signed up without the signup form: SOCIALACCOUNT_AUTO_SIGNUP, an email that's free (and given, when required)."
+function is_auto_signup_allowed(::SocialAccountAdapter, req, sl)
+    sa_setting(:SOCIALACCOUNT_AUTO_SIGNUP) === true || return false
+    email = sa_primary_email(sl)
+    sa_email_taken(email) && return false
+    !(sa_setting(:SOCIALACCOUNT_EMAIL_REQUIRED) === true && isempty(email))
+end
+"A new, unsaved user (the user model's)."
+new_user(::SocialAccountAdapter, req, sl) = get_user_model()()
+"Fill in a new user from what the provider says (`data`: its common fields): username, email, first and last name."
+function populate_user(ad::SocialAccountAdapter, req, sl, data)
+    u = sl.user === nothing ? new_user(ad, req, sl) : sl.user
+    U = typeof(u)
+    un = string(get(data, :username, ""))
+    isempty(un) || setproperty!(u, Symbol(username_field(U)), un)
+    em = string(get(data, :email, ""))
+    isempty(em) || (u.email = em)
+    fn, ln = string(get(data, :first_name, "")), string(get(data, :last_name, ""))
+    if isempty(fn) && isempty(ln) && !isempty(string(get(data, :name, "")))
+        fn, ln = sa_split_name(string(data[:name]))
+    end
+    u.first_name = first(fn, 150)
+    u.last_name = first(ln, 150)
+    u
+end
+"Save a new user (no usable password) and the social account; returns the user."
+function save_user(ad::SocialAccountAdapter, req, sl; form = nothing)
+    u = sl.user
+    set_unusable_password!(u)
+    save!(u)
+    sa_save_account!(sl, u)
+    u
+end
+"(allauth's adapter.pre_social_login) Called before the `pre_social_login` signal is sent: may change the login, or throw `ImmediateHttpResponse`."
+adapter_pre_social_login(::SocialAccountAdapter, req, sl) = nothing
+"Refuse (with a ValidationError) to remove `account` from the user's `accounts`: by default the last way to log in without a password."
+function validate_disconnect(::SocialAccountAdapter, account, accounts)
+    u = account.user
+    if !has_usable_password(u) && length(accounts) <= 1
+        throw(ValidationError("Your account has no password set up."))
+    end
+    nothing
+end
+"Where to go after connecting an account."
+get_connect_redirect_url(::SocialAccountAdapter, req, account) = reverse_url("socialaccount_connections")
+"A social login failed: return an HttpResponse to answer with, or `nothing` for the error page."
+on_authentication_error(::SocialAccountAdapter, req, app; error = nothing, exception = nothing, extra_context = nothing) = nothing
+"Whether to take an address as verified though the provider doesn't say so."
+is_email_verified(::SocialAccountAdapter, app, email) = false
+"Whether a social login may log into the user with this verified address (EMAIL_AUTHENTICATION, the provider's or global)."
+can_authenticate_by_email(::SocialAccountAdapter, sl, email) =
+    get(sl.app.settings, :EMAIL_AUTHENTICATION, sa_setting(:SOCIALACCOUNT_EMAIL_AUTHENTICATION)) === true
+
+"Throw it from an adapter method (or a `pre_social_login` receiver) to answer the request with `response` (allauth's ImmediateHttpResponse)."
+struct ImmediateHttpResponse <: Exception
+    response::HttpResponse
+end
+
 sa_verified_emails(sl::SocialLogin) = [e for (e, v, _) in sl.emails if v && !isempty(e)]
 function sa_primary_email(sl::SocialLogin)
     for (e, v, p) in sl.emails
@@ -531,8 +733,14 @@ function sa_from_pending(d)
     a = get_social_app(string(d["provider"]))
     a === nothing && return nothing
     data = Dict{String,Any}(d["extra_data"])
-    SocialLogin(a, string(d["uid"]), data, a.provider.extract_common_fields(data), a.provider.extract_email_addresses(data),
+    SocialLogin(a, string(d["uid"]), data, a.provider.extract_common_fields(data), sa_extract_emails(a, data),
                 Dict{String,Any}(d["token"]), string(d["process"]), d["next"] === nothing ? nothing : string(d["next"]), nothing, nothing)
+end
+"The provider's addresses, verified when it says so or the adapter's `is_email_verified` does (or the provider's VERIFIED_EMAIL setting)."
+function sa_extract_emails(a::ResolvedApp, data)
+    ad = get_social_adapter()
+    trust = get(a.settings, :VERIFIED_EMAIL, false) === true
+    [(e, v || trust || (!isempty(e) && is_email_verified(ad, a, e)), p) for (e, v, p) in a.provider.extract_email_addresses(data)]
 end
 
 function sa_store_token!(sl::SocialLogin, acct::SocialAccount)
@@ -551,11 +759,42 @@ function sa_store_token!(sl::SocialLogin, acct::SocialAccount)
     save!(row)
 end
 
-"Log in `u` after a social login: the next page, or the inactive-account page."
+"Log in `u` after a social login: the next page, the inactive-account page, or (SOCIALACCOUNT_EMAIL_VERIFICATION = \"mandatory\") the verification page."
 function sa_login_user(req, sl::SocialLogin, u)
     user_is_active(u) || return render(req, "socialaccount/account_inactive.html", Dict{String,Any}("provider" => sl.app))
+    if sa_setting(:SOCIALACCOUNT_EMAIL_VERIFICATION) == "mandatory" && !isempty(string(u.email)) &&
+       !exists(filter(EmailAddress; user = u, email__iexact = string(u.email), verified = true))
+        return sa_send_verification(req, sl, u)
+    end
     login!(req, u; backend = user_loading_backend(u))
     sa_redirect_next(req, sl)
+end
+
+"Mail the user a link that verifies their address (and logs them in), and say so."
+function sa_send_verification(req, sl, u)
+    key = signing_dumps(Dict("u" => string(u.pk), "e" => string(u.email), "n" => something(sl.next, "")); salt = "juango.socialaccount.verify")
+    url = build_absolute_uri(req, reverse_url("socialaccount_verify_email"; key = key))
+    send_mail("Please Confirm Your Email Address",
+              "Hello,\n\nTo confirm this is correct, go to $url\n", nothing, [string(u.email)]; fail_silently = true)
+    render(req, "socialaccount/verification_sent.html", Dict{String,Any}("email" => string(u.email), "provider" => sl.app))
+end
+
+"`/accounts/social/confirm-email/<key>/`: the link in the verification email: the address is verified and the user logged in."
+function social_verify_email_view(req::Request; key)
+    d = try
+        signing_loads(string(key); salt = "juango.socialaccount.verify", max_age = 3 * 86400)
+    catch e
+        e isa Union{BadSignature,SignatureExpired} || rethrow()
+        return render(req, "socialaccount/authentication_error.html", Dict{String,Any}("error" => "This email confirmation link expired or is invalid."); status = 400)
+    end
+    U = get_user_model()
+    u = first(filter(U; pk = d["u"]))
+    (u === nothing || lowercase(string(u.email)) != lowercase(string(d["e"]))) &&
+        return render(req, "socialaccount/authentication_error.html", Dict{String,Any}("error" => "This email confirmation link expired or is invalid."); status = 400)
+    verify_email!(u, string(u.email); primary = true)
+    u.is_active || return render(req, "socialaccount/account_inactive.html", Dict{String,Any}())
+    login!(req, u; backend = user_loading_backend(u))
+    HttpResponseRedirect(isempty(d["n"]) ? resolve_login_url(settings.LOGIN_REDIRECT_URL) : string(d["n"]))
 end
 sa_redirect_next(req, sl) = HttpResponseRedirect(something(sl.next, resolve_login_url(settings.LOGIN_REDIRECT_URL)))
 
@@ -589,14 +828,13 @@ end
 
 sa_email_taken(email) = !isempty(email) && exists(filter(get_user_model(); email__iexact = email))
 
-"Create the user (no usable password) and the account, then log in."
-function sa_signup!(req, sl::SocialLogin; username, email)
-    U = get_user_model()
-    u = U(; username_field(U) => username, :email => email, :first_name => first(string(get(sl.common, :first_name, "")), 150),
-          :last_name => first(string(get(sl.common, :last_name, "")), 150))
-    set_unusable_password!(u)
-    save!(u)
-    sa_save_account!(sl, u)
+"Create the user (no usable password) and the account (the adapter's populate_user and save_user), then log in."
+function sa_signup!(req, sl::SocialLogin; username, email, form = nothing)
+    ad = get_social_adapter()
+    sl.user = nothing
+    data = merge(sl.common, Dict{Symbol,Any}(:username => username, :email => email))
+    sl.user = populate_user(ad, req, sl, data)
+    u = save_user(ad, req, sl; form = form)
     # (an address typed into the signup form that the provider didn't give: the user's, not verified)
     !isempty(email) && !exists(filter(EmailAddress; user = u, email__iexact = email)) &&
         create(EmailAddress; user = u, email = email, verified = false, primary = true)
@@ -612,11 +850,21 @@ data), connect the account (?process=connect), log in a user with the same verif
 (SOCIALACCOUNT_EMAIL_AUTHENTICATION), sign a new user up, or send them to the signup form.
 """
 function complete_social_login(req::Request, sl::SocialLogin)
+    try
+        sa_complete(req, sl)
+    catch e
+        e isa ImmediateHttpResponse || rethrow()
+        e.response
+    end
+end
+function sa_complete(req::Request, sl::SocialLogin)
     acct = first(filter(SocialAccount; provider = sl.app.key, uid = sl.uid))
     sl.account = acct
     U = get_user_model()
+    ad = get_social_adapter()
     if sl.process == "connect"
         is_authenticated(req.user) || return sa_error(req, sl.app, "You must be logged in to connect an account.")
+        sa_needs_reauthentication(req) && return redirect_to_login(req, settings.LOGIN_URL)
         if acct !== nothing
             if acct.user_id != req.user.id
                 message!(req, :error, "The third-party account is already connected to a different account."; fail_silently = true)
@@ -625,11 +873,12 @@ function complete_social_login(req::Request, sl::SocialLogin)
             end
             return HttpResponseRedirect(something(sl.next, reverse_url("socialaccount_connections")))
         end
-        sa_save_account!(sl, req.user)
+        a2 = sa_save_account!(sl, req.user)
         has_receivers(social_account_added, U) && send(social_account_added, U; request = req, sociallogin = sl)
         message!(req, :success, "The third-party account has been connected."; fail_silently = true)
-        return HttpResponseRedirect(something(sl.next, reverse_url("socialaccount_connections")))
+        return HttpResponseRedirect(something(sl.next, get_connect_redirect_url(ad, req, a2)))
     end
+    adapter_pre_social_login(ad, req, sl)
     has_receivers(pre_social_login, U) && send(pre_social_login, U; request = req, sociallogin = sl)
     if acct !== nothing
         acct.extra_data = sl.extra_data
@@ -639,8 +888,8 @@ function complete_social_login(req::Request, sl::SocialLogin)
         return sa_login_user(req, sl, acct.user)
     end
     # a user with the same verified email
-    if get(sl.app.settings, :EMAIL_AUTHENTICATION, sa_setting(:SOCIALACCOUNT_EMAIL_AUTHENTICATION)) === true
-        for e in sa_verified_emails(sl)
+    for e in sa_verified_emails(sl)
+        if can_authenticate_by_email(ad, sl, e)
             # (a user whose address is verified here: a local account's email field could be anyone's, #384)
             ea = first(filter(EmailAddress; email__iexact = e, verified = true))
             u = ea === nothing ? nothing : ea.user
@@ -652,17 +901,19 @@ function complete_social_login(req::Request, sl::SocialLogin)
             return sa_login_user(req, sl, u)
         end
     end
-    email = sa_primary_email(sl)
-    if sa_setting(:SOCIALACCOUNT_AUTO_SIGNUP) === true && !sa_email_taken(email) &&
-       !(sa_setting(:SOCIALACCOUNT_EMAIL_REQUIRED) === true && isempty(email))
-        return sa_signup!(req, sl; username = sa_unique_username(sl), email = email)
+    is_open_for_signup(ad, req, sl) || return render(req, "socialaccount/signup_closed.html", Dict{String,Any}("provider" => sl.app))
+    if is_auto_signup_allowed(ad, req, sl)
+        return sa_signup!(req, sl; username = sa_unique_username(sl), email = sa_primary_email(sl))
     end
     req.session[SA_PENDING] = sa_pending_dict(sl)
     HttpResponseRedirect(reverse_url("socialaccount_signup"))
 end
 
-function sa_error(req, a, msg; status = 200, template = "socialaccount/authentication_error.html")
-    render(req, template, Dict{String,Any}("provider" => a, "error" => msg); status = status)
+function sa_error(req, a, msg; status = 200, template = "socialaccount/authentication_error.html", error = "unknown", exception = nothing)
+    ctx = Dict{String,Any}("provider" => a, "error" => msg)
+    r = on_authentication_error(get_social_adapter(), req, a; error = error, exception = exception, extra_context = ctx)
+    r isa HttpResponse && return r
+    render(req, template, ctx; status = status)
 end
 
 # --- views --------------------------------------------------------------------------------------------------
@@ -689,31 +940,37 @@ end
 "`/accounts/<provider>/login/callback/`: the provider sends the browser back here with a code (or an error)."
 function social_callback_view(req::Request; provider = nothing, provider_id = nothing)
     a = sa_app_or_404(something(provider_id, provider))
-    err = get(req.GET, "error", "")
-    state_key = get(req.GET, "state", "")
+    params = req.method == "POST" ? req.POST : req.GET          # (a form_post provider, Apple, POSTs it)
+    err = get(params, "error", "")
+    state_key = get(params, "state", "")
     states = Dict{String,Any}(get(req.session, SA_STATES, Dict{String,Any}()))
     st = pop!(states, state_key, nothing)
     req.session[SA_STATES] = states
     if !isempty(err)
         err == "access_denied" && return render(req, "socialaccount/login_cancelled.html", Dict{String,Any}("provider" => a, "login_url" => provider_login_url(a.key)))
-        return sa_error(req, a, string(err, " ", get(req.GET, "error_description", "")))
+        return sa_error(req, a, string(err, " ", get(params, "error_description", "")); error = err)
     end
     (st isa AbstractDict && st["provider"] == a.key && time() - st["time"] < sa_setting(:SOCIALACCOUNT_STATE_TTL)) ||
         return sa_error(req, a, "The login could not be checked (its state is missing or expired). Please try again.")
-    code = get(req.GET, "code", "")
+    code = get(params, "code", "")
     isempty(code) && return sa_error(req, a, "The provider sent no authorization code.")
     try
         tok = sa_exchange_code(req, a, code, get(st, "verifier", nothing))
         data = sa_fetch_user(a, tok, get(st, "nonce", nothing))
+        # (Apple sends the user's name only once, in the first callback's `user`)
+        if haskey(params, "user") && !haskey(data, "name")
+            ud = try JSON.parse(string(params["user"])) catch; nothing end
+            ud isa AbstractDict && haskey(ud, "name") && (data["name"] = ud["name"])
+        end
         uid = a.provider.extract_uid(data)
         isempty(uid) && throw(SocialLoginError("the provider gave no user id"))
-        sl = SocialLogin(a, uid, data, a.provider.extract_common_fields(data), a.provider.extract_email_addresses(data), tok,
+        sl = SocialLogin(a, uid, data, a.provider.extract_common_fields(data), sa_extract_emails(a, data), tok,
                          string(st["process"]), st["next"] === nothing ? nothing : string(st["next"]), nothing, nothing)
         complete_social_login(req, sl)
     catch e
         e isa SocialLoginError || rethrow()
         @warn "Social login with $(a.key) failed" exception = e
-        sa_error(req, a, e.msg)
+        sa_error(req, a, e.msg; exception = e)
     end
 end
 
@@ -727,14 +984,22 @@ function social_signup_view(req::Request)
     fields = Pair{Symbol,Any}[:username => CharField(max_length = 150, label = "Username"),
                               :email => EmailField(label = "Email", blank = sa_setting(:SOCIALACCOUNT_EMAIL_REQUIRED) !== true)]
     initial = Dict{Symbol,Any}(:username => sa_unique_username(sl), :email => sa_primary_email(sl))
-    form = Form(fields; data = req.method == "POST" ? req.POST : nothing, initial = initial)
+    custom = get(sa_setting(:SOCIALACCOUNT_FORMS), "signup", get(sa_setting(:SOCIALACCOUNT_FORMS), :signup, nothing))
+    # (SOCIALACCOUNT_FORMS["signup"]: a function (fields; data, initial, sociallogin) -> Form, with username and email among its fields)
+    form = custom === nothing ? Form(fields; data = req.method == "POST" ? req.POST : nothing, initial = initial) :
+                                custom(fields; data = req.method == "POST" ? req.POST : nothing, initial = initial, sociallogin = sl)
     if req.method == "POST" && is_valid(form)
         un, em = form.cleaned_data[:username], something(form.cleaned_data[:email], "")
         exists(filter(U; Dict(Symbol(string(uf) * "__iexact") => un)...)) && add_error!(form, :username, "A user with that username already exists.")
         sa_email_taken(em) && add_error!(form, :email, "A user is already registered with this email address.")
         if isempty(form.errors)
             delete!(req.session, SA_PENDING)
-            return sa_signup!(req, sl; username = un, email = em)
+            return try
+                sa_signup!(req, sl; username = un, email = em, form = form)
+            catch e
+                e isa ImmediateHttpResponse || rethrow()
+                e.response
+            end
         end
     end
     render(req, "socialaccount/signup.html", Dict{String,Any}("form" => form, "provider" => sl.app,
@@ -746,12 +1011,20 @@ function social_connections_view(req::Request)
     is_authenticated(req.user) || return redirect_to_login(req, settings.LOGIN_URL)
     U = typeof(req.user)
     if req.method == "POST"
+        sa_needs_reauthentication(req) && return redirect_to_login(req, settings.LOGIN_URL)
         acct = first(filter(SocialAccount; id = tryparse(Int, get(req.POST, "account", "")), user_id = req.user.id))
+        refused = acct === nothing ? nothing : try
+            # (allauth's validate_disconnect: by default the last way to log in can't go)
+            validate_disconnect(get_social_adapter(), acct, collect(filter(SocialAccount; user_id = req.user.id)))
+            nothing
+        catch e
+            e isa ValidationError || rethrow()
+            join(reduce(vcat, collect(values(e.errors)); init = String[]), " ")
+        end
         if acct === nothing
             message!(req, :error, "No such account."; fail_silently = true)
-        elseif !has_usable_password(req.user) && count(filter(SocialAccount; user_id = req.user.id)) <= 1
-            # (allauth's validate_disconnect: the last way to log in can't go)
-            message!(req, :error, "Your account has no password set up."; fail_silently = true)
+        elseif refused !== nothing
+            message!(req, :error, refused; fail_silently = true)
         else
             delete!(acct)
             has_receivers(social_account_removed, U) && send(social_account_removed, U; request = req, socialaccount = acct)
@@ -767,8 +1040,32 @@ function social_connections_view(req::Request)
                                             "name" => something((p.name for p in apps if p.key == x.provider), Some(x.provider)),
                                             "display" => sa_account_display(x)) for x in accts]))
 end
+"""
+With SOCIALACCOUNT_REAUTHENTICATION_REQUIRED: whether the user logged in too long ago (SOCIALACCOUNT_REAUTHENTICATION_TIMEOUT
+seconds, 300) to connect or disconnect an account without logging in again.
+"""
+function sa_needs_reauthentication(req)
+    sa_setting(:SOCIALACCOUNT_REAUTHENTICATION_REQUIRED) === true || return false
+    ll = req.user.last_login
+    ll === nothing && return true
+    t = ll isa TimeZones.ZonedDateTime ? DateTime(ll, UTC) : ll
+    now_ = settings.USE_TZ ? now(UTC) : now()
+    (now_ - t) > Second(sa_setting(:SOCIALACCOUNT_REAUTHENTICATION_TIMEOUT))
+end
+
+"An account's name: SOCIALACCOUNT_STR(account), else the provider's to_str, else its email, username or uid."
+function sa_account_str(x::SocialAccount)
+    f = sa_setting(:SOCIALACCOUNT_STR)
+    f === nothing || return string(f(x))
+    sa_account_display(x)
+end
 function sa_account_display(x::SocialAccount)
     d = x.extra_data
+    p = get(SOCIAL_PROVIDERS, x.provider, nothing)
+    if p !== nothing && p.to_str !== nothing
+        v = try p.to_str(d) catch; nothing end
+        v isa AbstractString && !isempty(v) && return v
+    end
     for k in ("email", "preferred_username", "login", "username", "userPrincipalName", "name")
         v = get(d, k, nothing)
         v isa AbstractString && !isempty(v) && return v
@@ -794,17 +1091,47 @@ end
 
 """
 URL patterns for social login: `path("accounts/", socialaccount_urls())` gives `<provider>/login/`,
-`<provider>/login/callback/`, `oidc/<provider_id>/login/` and its callback, `social/signup/` and
-`social/connections/`.
+`<provider>/login/callback/`, `oidc/<provider_id>/login/` (SOCIALACCOUNT_OPENID_CONNECT_URL_PREFIX) and its callback,
+`social/signup/`, `social/confirm-email/<key>/` and `social/connections/`.
 """
 socialaccount_urls() = (require_app("socialaccount", "socialaccount_urls()"); include_urls([
-    path("oidc/<str:provider_id>/login/", login_not_required(social_login_view); name = "openid_connect_login"),
-    path("oidc/<str:provider_id>/login/callback/", login_not_required(social_callback_view); name = "openid_connect_callback"),
+    path(sa_setting(:SOCIALACCOUNT_OPENID_CONNECT_URL_PREFIX) * "/<str:provider_id>/login/", login_not_required(social_login_view); name = "openid_connect_login"),
+    path(sa_setting(:SOCIALACCOUNT_OPENID_CONNECT_URL_PREFIX) * "/<str:provider_id>/login/callback/", login_not_required(csrf_exempt(social_callback_view));
+         name = "openid_connect_callback"),
     path("social/signup/", login_not_required(social_signup_view); name = "socialaccount_signup"),
+    path("social/confirm-email/<str:key>/", login_not_required(social_verify_email_view); name = "socialaccount_verify_email"),
     path("social/connections/", social_connections_view; name = "socialaccount_connections"),
     path("<str:provider>/login/", login_not_required(social_login_view); name = "socialaccount_login"),
-    path("<str:provider>/login/callback/", login_not_required(social_callback_view); name = "socialaccount_callback"),
+    path("<str:provider>/login/callback/", login_not_required(csrf_exempt(social_callback_view)); name = "socialaccount_callback"),
 ]))
+
+# --- {% load socialaccount %}: provider_login_url, get_providers, get_social_accounts ---------------------------
+
+"`{% load socialaccount %}`: `{% provider_login_url \"google\" process=\"connect\" next=\"/x/\" %}`, `{% get_providers as socialaccount_providers %}` and `{% get_social_accounts user as accounts %}`, as allauth's."
+const SOCIALACCOUNT_LIBRARY = TagLibrary("socialaccount")
+function sa_tag_provider_login_url(ctx, key; process = nothing, next = nothing, kw...)
+    # (allauth's: a `next` from the page's request when none is given; other arguments go into the query string)
+    nxt = next
+    if nxt === nothing && ctx.request !== nothing
+        n = get(ctx.request.GET, "next", "")
+        isempty(n) || (nxt = n)
+    end
+    u = provider_login_url(string(key); process = process, next = nxt)
+    extra = [string(k) => string(v) for (k, v) in kw if v !== nothing]
+    isempty(extra) ? u : u * (occursin('?', u) ? "&" : "?") * urlencode_pairs(extra)
+end
+simple_tag!(sa_tag_provider_login_url, SOCIALACCOUNT_LIBRARY, "provider_login_url"; takes_context = true)
+simple_tag!(SOCIALACCOUNT_LIBRARY, "get_providers") do
+    [Dict{String,Any}("id" => a.key, "name" => a.name, "provider" => a.provider.id, "login_url" => provider_login_url(a.key)) for a in social_apps()]
+end
+simple_tag!(SOCIALACCOUNT_LIBRARY, "get_social_accounts") do user
+    out = Dict{String,Vector{SocialAccount}}()
+    user === nothing || !is_authenticated(user) && return out
+    for a in order_by(filter(SocialAccount; user_id = user.id), "provider", "id")
+        push!(get!(() -> SocialAccount[], out, a.provider), a)
+    end
+    out
+end
 
 const SOCIALACCOUNT_APP = App("socialaccount"; name = "juango.socialaccount", verbose_name = "Social Accounts", requires = ["auth", "sessions"],
                               settings = SOCIALACCOUNT_SETTINGS, ready = function ()

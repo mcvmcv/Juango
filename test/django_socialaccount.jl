@@ -52,6 +52,7 @@ function sa_provider(hreq)
     auth = Juango.HTTP.header(hreq, "Authorization", "")
     startswith(path, "/fake/") && return sa_fake(hreq.method, path[7:end], f, auth)
     startswith(path, "/gh/") && return sa_fake_github(hreq.method, path[5:end], f, auth)
+    startswith(path, "/gen/") && return sa_fake_generic(hreq.method, path[6:end], f, auth)
     sa_json(Dict("error" => "not found"); status = 404)
 end
 function sa_fake(method, rest, f, auth)
@@ -363,6 +364,210 @@ sa_who(c) = text(get(c, "/sa_whoami/"))
         @test_throws Juango.ImproperlyConfigured override_settings(() -> social_apps(), SOCIALACCOUNT_PROVIDERS = Dict("nosuch" => Dict(:APP => Dict(:client_id => "x"))))
     finally
         for M in (SocialToken, SocialAccount, SocialApp)
+            delete!(objects(M))
+        end
+        delete!(filter(get_user_model(); username__startswith = "sa_"))
+        configure!(; (k => v for (k, v) in old)...)
+    end
+end
+
+# (#571) a generic OAuth2 provider's side: the code for a token, then SA_GEN_PROFILE[] as the profile
+const SA_GEN_PROFILE = Ref{Any}(nothing)
+function sa_fake_generic(method, rest, f, auth)
+    if rest == "token"
+        haskey(SA_CODES, get(f, "code", "")) || return sa_json(Dict("error" => "invalid_grant"); status = 400)
+        delete!(SA_CODES, f["code"])
+        return sa_json(Dict("access_token" => "gen-token", "token_type" => "bearer", "expires_in" => 3600))
+    elseif rest == "me"
+        auth == "Bearer gen-token" || return sa_json(Dict("message" => "Bad credentials"); status = 401)
+        return sa_json(SA_GEN_PROFILE[])
+    end
+    sa_json(Dict("error" => "not found"); status = 404)
+end
+
+const SA_ADAPTER_MODE = Dict{Symbol,Any}()
+struct SaTestAdapter571 <: Juango.SocialAccountAdapter end
+Juango.is_open_for_signup(::SaTestAdapter571, req, sl) = !get(SA_ADAPTER_MODE, :closed, false)
+function Juango.populate_user(a::SaTestAdapter571, req, sl, data)
+    u = invoke(Juango.populate_user, Tuple{Juango.SocialAccountAdapter,Any,Any,Any}, a, req, sl, data)
+    u.first_name = "Populated"
+    u
+end
+Juango.is_email_verified(::SaTestAdapter571, app, email) = endswith(email, "@trusted.example")
+Juango.on_authentication_error(::SaTestAdapter571, req, app; error = nothing, kw...) =
+    get(SA_ADAPTER_MODE, :custom_error, false) ? HttpResponse("custom error: " * string(error); status = 418) : nothing
+Juango.get_connect_redirect_url(::SaTestAdapter571, req, account) = "/connected/" * account.provider * "/"
+Juango.validate_disconnect(::SaTestAdapter571, account, accounts) =
+    get(SA_ADAPTER_MODE, :no_disconnect, false) ? throw(Juango.ValidationError("Not today.")) : nothing
+
+# (#571) after allauth's tests: the providers' mocked profiles (tests/apps/socialaccount/providers/*/tests.py, with
+# get_expected_to_str), whole logins with a provider's endpoints faked, the adapter (tests/apps/socialaccount/test_adapter.py),
+# the template tags (test_tags), SOCIALACCOUNT_EMAIL_VERIFICATION, QUERY_EMAIL, REAUTHENTICATION_REQUIRED,
+# OPENID_CONNECT_URL_PREFIX, SOCIALACCOUNT_STR and FORMS
+@testset "django-allauth: adapter, more providers, template tags, settings (#571)" begin
+    P = Juango.SOCIAL_PROVIDERS
+    # discord
+    d = Dict{String,Any}("id" => "80351110224678912", "username" => "nelly", "discriminator" => "0", "global_name" => "Nelly",
+                         "verified" => true, "email" => "nelly@example.com")
+    @test P["discord"].extract_uid(d) == "80351110224678912" && P["discord"].to_str(d) == "Nelly" &&
+          P["discord"].extract_email_addresses(d) == [("nelly@example.com", true, true)]
+    @test P["discord"].to_str(Dict{String,Any}("username" => "Nelly", "discriminator" => "1337")) == "Nelly#1337"
+    @test isempty(P["discord"].extract_email_addresses(merge(d, Dict{String,Any}("verified" => false))))
+    # twitch ({"data": [...]}) and X ({"data": {...}})
+    tw = P["twitch"].fetch_extra(P["twitch"], nothing, "", Dict{String,Any}("data" => [Dict("id" => "44322889", "login" => "dallas",
+                                                                                         "display_name" => "dallas", "email" => "login@provider.com")]))
+    @test P["twitch"].extract_uid(tw) == "44322889" && P["twitch"].to_str(tw) == "dallas" && P["twitch"].extract_common_fields(tw)[:email] == "login@provider.com"
+    x = P["twitter_oauth2"].fetch_extra(P["twitter_oauth2"], nothing, "", Dict{String,Any}("data" => Dict("id" => "1301152652357595137",
+                                                                                                 "username" => "realllkk520", "name" => "realllkk520")))
+    @test P["twitter_oauth2"].extract_uid(x) == "1301152652357595137" && P["twitter_oauth2"].to_str(x) == "realllkk520"
+    # facebook: its "verified" doesn't verify the address
+    fb = Dict{String,Any}("id" => "630595557", "name" => "Raymond Penners", "first_name" => "Raymond", "last_name" => "Penners",
+                          "email" => "raymond.penners@example.com", "username" => "raymond.penners", "verified" => true)
+    @test P["facebook"].extract_email_addresses(fb) == [("raymond.penners@example.com", false, true)] && P["facebook"].to_str(fb) == "raymond.penners"
+    # slack: team and user ids
+    sl = Dict{String,Any}("https://slack.com/team_id" => "T12345", "https://slack.com/user_id" => "U0G9QF9C6", "email" => "krane@slack-corp.com",
+                          "email_verified" => true, "name" => "krane")
+    @test P["slack"].extract_uid(sl) == "T12345_U0G9QF9C6" && P["slack"].extract_email_addresses(sl) == [("krane@slack-corp.com", true, true)]
+    @test P["slack"].extract_uid(Dict{String,Any}("team" => Dict("id" => "T1"), "user" => Dict("id" => "U1"))) == "T1_U1"
+    # apple: the name from the first callback
+    ap = Dict{String,Any}("sub" => "000313.c9720f41e9434e18987a.1218", "email" => "x@privaterelay.appleid.com", "email_verified" => "true",
+                          "name" => Dict("firstName" => "A", "lastName" => "B"))
+    c = P["apple"].extract_common_fields(ap)
+    @test c[:first_name] == "A" && c[:last_name] == "B" && P["apple"].extract_email_addresses(ap) == [("x@privaterelay.appleid.com", true, true)]
+    @test P["dropbox"].extract_uid(Dict{String,Any}("account_id" => "dbid:x", "name" => Dict("display_name" => "D"), "email" => "allauth@example.com")) == "dbid:x"
+    @test P["spotify"].extract_common_fields(Dict{String,Any}("id" => "s", "display_name" => "S", "email" => "email@example.com"))[:email] == "email@example.com"
+    @test P["okta"].extract_common_fields(Dict{String,Any}("email" => "o@example.com", "family_name" => "F", "given_name" => "G",
+                                                           "preferred_username" => "okta@example.com"))[:username] == "okta"
+    for id in ("apple", "facebook", "discord", "slack", "linkedin", "twitter_oauth2", "twitch", "reddit", "spotify", "dropbox", "bitbucket_oauth2", "okta", "auth0")
+        @test haskey(P, id)
+    end
+
+    old = Dict(k => get(settings, k, nothing) for k in (:INSTALLED_APPS, :ROOT_URLCONF, :LOGIN_URL, :LOGIN_REDIRECT_URL, :SOCIALACCOUNT_PROVIDERS, :SOCIALACCOUNT_REQUESTS_TIMEOUT))
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.socialaccount"]), LOGIN_URL = "/login/", LOGIN_REDIRECT_URL = "/sa_home/")
+    try
+        configure!(ROOT_URLCONF = [path("accounts/", socialaccount_urls()),
+                                   path("sa_whoami/", req -> HttpResponse(is_authenticated(req.user) ? req.user.username : "anonymous"))])
+        migrate(verbose = false)
+        srv = Juango.HTTP.serve!(sa_provider, "127.0.0.1", 0; listenany = true)
+        try
+            SA_SRV[] = "http://127.0.0.1:$(Juango.HTTP.port(srv))"
+            @test Juango.HTTP.get(SA_SRV[] * "/gen/nope"; status_exception = false).status == 404
+            gen(p) = Dict(:APP => Dict(:client_id => "gid-" * p, :secret => "gsecret"), :AUTHORIZE_URL => SA_SRV[] * "/gen/authorize",
+                          :ACCESS_TOKEN_URL => SA_SRV[] * "/gen/token", :PROFILE_URL => SA_SRV[] * "/gen/me")
+            configure!(SOCIALACCOUNT_REQUESTS_TIMEOUT = 120, SOCIALACCOUNT_PROVIDERS = Dict("discord" => gen("discord"), "twitch" => gen("twitch"),
+                "github" => Dict(:APP => Dict(:client_id => "ghid", :secret => "ghsecret"), :AUTHORIZE_URL => SA_SRV[] * "/gh/authorize",
+                                 :ACCESS_TOKEN_URL => SA_SRV[] * "/gh/token", :PROFILE_URL => SA_SRV[] * "/gh/user"),
+                "openid_connect" => Dict(:APPS => [Dict(:provider_id => "fakeid", :name => "Fake ID", :client_id => "cid", :secret => "csecret",
+                                                        :settings => Dict(:server_url => SA_SRV[] * "/fake"))])))
+            # a whole Discord login, its verified address; QUERY_EMAIL adds the provider's email scope
+            SA_GEN_PROFILE[] = Dict("id" => "80351110224678912", "username" => "sa_nelly", "global_name" => "Nelly", "verified" => true,
+                                    "email" => "sa_nelly@example.com")
+            c = Client()
+            r = override_settings(() -> post(c, "/accounts/discord/login/", Dict{String,String}()), SOCIALACCOUNT_QUERY_EMAIL = true)
+            loc = Juango.getheader(r, "Location")
+            q = Dict(Juango.parse_querystring(split(loc, '?')[2]))
+            @test q["scope"] == "identify email"
+            r = get(c, sa_authorize(loc, "x"))
+            @test r.status == 302 && sa_who(c) == "sa_nelly"
+            acct = only(collect(filter(SocialAccount; provider = "discord")))
+            @test string(acct) == "Nelly"                                      # (the provider's to_str)
+            @test exists(filter(EmailAddress; email = "sa_nelly@example.com", verified = true))
+            override_settings(SOCIALACCOUNT_STR = a -> "acct " * a.uid) do
+                @test string(acct) == "acct 80351110224678912"
+            end
+            # the template tags
+            t(src, ctx = Dict{String,Any}()) = render(Template("{% load socialaccount %}" * src), ctx)
+            @test t("{% provider_login_url \"github\" process=\"connect\" next=\"/x/\" %}") == "/accounts/github/login/?process=connect&amp;next=%2Fx%2F"
+            @test t("{% provider_login_url \"fakeid\" %}") == "/accounts/oidc/fakeid/login/"
+            @test t("{% get_providers as ps %}{% for p in ps %}{{ p.id }},{% endfor %}") |> x -> sort(split(x, ',', keepempty = false)) == ["discord", "fakeid", "github", "twitch"]
+            u = get(get_user_model(); username = "sa_nelly")
+            @test t("{% get_social_accounts u as accts %}{% for a in accts.discord %}{{ a.uid }}{% endfor %}", Dict{String,Any}("u" => u)) == "80351110224678912"
+
+            # the adapter: closed signups, populate_user, is_email_verified, on_authentication_error, connect redirect, validate_disconnect
+            configure!(SOCIALACCOUNT_ADAPTER = SaTestAdapter571())
+            try
+                @test Juango.get_social_adapter() isa SaTestAdapter571
+                SA_GEN_PROFILE[] = Dict("id" => "t1", "login" => "sa_tw", "display_name" => "Tw Itch", "email" => "sa_tw@trusted.example")
+                SA_ADAPTER_MODE[:closed] = true
+                c = Client()
+                r = get(c, sa_authorize(Juango.getheader(post(c, "/accounts/twitch/login/", Dict{String,String}()), "Location"), "x"))
+                @test r.status == 200 && occursin("Sign Up Closed", text(r)) && sa_who(c) == "anonymous"
+                SA_ADAPTER_MODE[:closed] = false
+                c = Client()
+                r = get(c, sa_authorize(Juango.getheader(post(c, "/accounts/twitch/login/", Dict{String,String}()), "Location"), "x"))
+                @test r.status == 302 && sa_who(c) == "sa_tw"
+                tw_u = get(get_user_model(); username = "sa_tw")
+                @test tw_u.first_name == "Populated" && exists(filter(EmailAddress; user = tw_u, email = "sa_tw@trusted.example", verified = true))
+                SA_ADAPTER_MODE[:custom_error] = true
+                r = get(Client(), "/accounts/twitch/login/callback/?error=server_error&state=x")
+                @test r.status == 418 && text(r) == "custom error: server_error"
+                SA_ADAPTER_MODE[:custom_error] = false
+                # connecting: the adapter's redirect
+                SA_USERS["sub-571"] = Dict{String,Any}("email" => "sa_571@example.com", "email_verified" => true, "preferred_username" => "sa_571")
+                r = sa_login(c, "sub-571"; url = "/accounts/oidc/fakeid/login/", data = Dict("process" => "connect"))
+                @test r.status == 302 && Juango.getheader(r, "Location") == "/connected/fakeid/"
+                # disconnecting: the adapter refuses
+                SA_ADAPTER_MODE[:no_disconnect] = true
+                a571 = only(collect(filter(SocialAccount; uid = "sub-571")))
+                post(c, "/accounts/social/connections/", Dict("account" => string(a571.id)))
+                @test exists(filter(SocialAccount; id = a571.id))
+                SA_ADAPTER_MODE[:no_disconnect] = false
+                # REAUTHENTICATION_REQUIRED: a login too long ago must log in again first
+                update!(filter(get_user_model(); id = tw_u.id); last_login = Juango.timezone_now() - Dates.Hour(1))
+                override_settings(SOCIALACCOUNT_REAUTHENTICATION_REQUIRED = true) do
+                    r = post(c, "/accounts/social/connections/", Dict("account" => string(a571.id)))
+                    @test r.status == 302 && startswith(Juango.getheader(r, "Location"), "/login/") && exists(filter(SocialAccount; id = a571.id))
+                end
+                r = post(c, "/accounts/social/connections/", Dict("account" => string(a571.id)))
+                @test !exists(filter(SocialAccount; id = a571.id))
+            finally
+                configure!(SOCIALACCOUNT_ADAPTER = nothing)
+                empty!(SA_ADAPTER_MODE)
+            end
+
+            # SOCIALACCOUNT_EMAIL_VERIFICATION = "mandatory": an unverified address isn't logged in until its link is followed
+            override_settings(SOCIALACCOUNT_EMAIL_VERIFICATION = "mandatory") do
+                SA_USERS["sub-mand"] = Dict{String,Any}("email" => "sa_mand@example.com", "email_verified" => false, "preferred_username" => "sa_mand")
+                empty!(Juango.outbox)
+                c = Client()
+                r = sa_login(c, "sub-mand")
+                @test r.status == 200 && occursin("Verify Your Email Address", text(r)) && sa_who(c) == "anonymous"
+                m = only(Juango.outbox)
+                link = match(r"http://testserver(\S+)", m.body)[1]
+                r = get(c, link)
+                @test r.status == 302 && sa_who(c) == "sa_mand"
+                @test exists(filter(EmailAddress; email = "sa_mand@example.com", verified = true))
+                @test get(Client(), "/accounts/social/confirm-email/forged/").status == 400
+                # (verified now: the next login goes straight in)
+                c = Client()
+                @test sa_login(c, "sub-mand").status == 302 && sa_who(c) == "sa_mand"
+            end
+
+            # SOCIALACCOUNT_FORMS["signup"]: the project's form (with username and email)
+            seen = Ref(false)
+            myform(fields; data, initial, sociallogin) = (seen[] = true; Form(vcat(fields, [:agree => BooleanField(label = "Agree")]); data = data, initial = initial))
+            override_settings(SOCIALACCOUNT_FORMS = Dict("signup" => myform), SOCIALACCOUNT_AUTO_SIGNUP = false) do
+                SA_USERS["sub-form"] = Dict{String,Any}("email" => "sa_form@example.com", "email_verified" => true, "preferred_username" => "sa_form")
+                c = Client()
+                r = sa_login(c, "sub-form")
+                @test r.status == 302 && Juango.getheader(r, "Location") == "/accounts/social/signup/"
+                r = get(c, "/accounts/social/signup/")
+                @test seen[] && occursin("agree", text(r))
+                r = post(c, "/accounts/social/signup/", Dict("username" => "sa_form", "email" => "sa_form@example.com", "agree" => "on"))
+                @test r.status == 302 && sa_who(c) == "sa_form"
+            end
+        finally
+            Juango.HTTP.forceclose(srv)
+        end
+        # SOCIALACCOUNT_OPENID_CONNECT_URL_PREFIX
+        override_settings(SOCIALACCOUNT_OPENID_CONNECT_URL_PREFIX = "openid",
+                          SOCIALACCOUNT_PROVIDERS = Dict("openid_connect" => Dict(:APPS => [Dict(:provider_id => "pfx", :name => "P", :client_id => "c",
+                                                                                                   :settings => Dict(:AUTHORIZE_URL => "http://x/a"))]))) do
+            configure!(ROOT_URLCONF = [path("accounts/", socialaccount_urls())])
+            @test provider_login_url("pfx") == "/accounts/openid/pfx/login/"
+        end
+    finally
+        for M in (SocialToken, SocialAccount, SocialApp, EmailAddress)
             delete!(objects(M))
         end
         delete!(filter(get_user_model(); username__startswith = "sa_"))

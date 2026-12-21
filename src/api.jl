@@ -108,7 +108,10 @@ export MPNode, NSNode, ALNode, add_root!, add_child!, add_sibling!, move_node!, 
 public S3Storage, presigned_url
 export SocialApp, SocialAccount, SocialToken, EmailAddress, verify_email!, SocialProvider, SocialLogin, SocialLoginError, socialaccount_urls, provider_login_url,
        register_provider!, social_apps, get_social_app, complete_social_login, social_login_redirect, verify_id_token,
-       pre_social_login, social_account_added, social_account_updated, social_account_removed
+       pre_social_login, social_account_added, social_account_updated, social_account_removed,
+       SocialAccountAdapter, DefaultSocialAccountAdapter, ImmediateHttpResponse, get_social_adapter, is_open_for_signup, is_auto_signup_allowed,
+       new_user, populate_user, save_user, adapter_pre_social_login, validate_disconnect, get_connect_redirect_url, on_authentication_error,
+       is_email_verified, can_authenticate_by_email
 export history, history_model, history_instance, revert!, as_of, diff_against, prev_record, next_record, set_change_reason!,
        with_history_user, without_history, bulk_create_with_history, create_historical_record!, HistoryRequestMiddleware,
        HistoryChange, HistoryDelta, has_history, bulk_update_with_history, bulk_history_create, update_change_reason!,
