@@ -9,16 +9,21 @@
 
 """
 The translations of the active language as JavaScript-ready data: msgid (or `context\\x04msgid`) => string,
-or the plural forms (as many as the language has, "" for missing ones), as Django's. The messages
-LANGUAGE_CODE's catalogue adds as a fallback (see `fallback_catalog`) are included.
+or the plural forms (as many as the language has, "" for missing ones), as Django's. The juangojs catalogues'
+messages (`makemessages -d djangojs`, from JavaScript files) come first, then the juango ones', and then those
+LANGUAGE_CODE's catalogues add as a fallback (see `fallback_catalog`).
 """
 function js_catalog_data(; prefixes = nothing)
     lang = get_language()
     c = catalog(lang)
-    fb = settings.USE_I18N ? fallback_catalog(lang) : nothing
     out = Dict{String,Any}()
     settings.USE_I18N || return out, c.plural_expr
-    for cat in (fb === nothing ? (c,) : (c, fb)), ((ctx, id), strs) in cat.messages
+    fb = fallback_catalog(lang)
+    jsc = js_catalog(lang)
+    jsfb = fb === nothing ? nothing : js_catalog(lowercase(string(settings.LANGUAGE_CODE)))
+    # (the plural rule of the catalogues that have the language: the juangojs one's when the juango one has nothing)
+    isempty(c.messages) && !isempty(jsc.messages) && (c = Catalog(c.messages, jsc.plural, jsc.plural_expr, jsc.nplurals))
+    for cat in (x for x in (jsc, c, jsfb, fb) if x !== nothing), ((ctx, id), strs) in cat.messages
         prefixes === nothing || any(p -> startswith(id, p), prefixes) || continue
         key = (isempty(ctx) ? "" : ctx * "\x04") * id
         haskey(out, key) && continue
@@ -26,6 +31,9 @@ function js_catalog_data(; prefixes = nothing)
     end
     out, c.plural_expr
 end
+
+"A language's juangojs catalogue (LOCALE_PATHS first, as `catalog`'s)."
+js_catalog(lang) = lock(() -> load_catalog!(lang isa String ? lang : string(lang), "juangojs"), CATALOG_LOCK)
 
 "The active language's formats for JavaScript: each of Django's format settings (FORMAT_SETTINGS)."
 js_formats() = Dict{String,Any}(name => (v = get_format(name); v isa AbstractVector ? collect(v) : v) for name in sort(collect(FORMAT_SETTINGS)))

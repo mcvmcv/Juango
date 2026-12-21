@@ -104,8 +104,39 @@ function parse_po(text::AbstractString)
     entries
 end
 
-"Write entries as a .po file."
-function write_po(io::IO, entries; header = nothing)
+"""
+A .po keyword and its string as gettext writes them: on one line, or with `wrap` (msgmerge's default, which
+makemessages' `no_wrap` turns off) as `keyword ""` and then lines of at most 79 columns, broken after spaces and
+after each newline.
+"""
+function po_string_lines(keyword, s; wrap = false, width = 79)
+    one = keyword * " \"" * po_escape(s) * "\""
+    wrap || return [one]
+    pieces = String[]                                   # (the string cut after each newline)
+    start = 1
+    for i in findall(==('\n'), s)
+        push!(pieces, s[start:i]); start = nextind(s, i)
+    end
+    start <= lastindex(s) && push!(pieces, s[start:end])
+    length(pieces) <= 1 && textwidth(one) <= width && return [one]
+    lines = [keyword * " \"\""]
+    for piece in pieces
+        cur = ""
+        for word in eachmatch(r"[^ ]*(?: +|$)", piece)
+            w = po_escape(word.match)
+            isempty(w) && continue
+            if !isempty(cur) && textwidth(cur) + textwidth(w) + 2 > width
+                push!(lines, "\"" * cur * "\""); cur = ""
+            end
+            cur *= w
+        end
+        isempty(cur) || push!(lines, "\"" * cur * "\"")
+    end
+    lines
+end
+
+"Write entries as a .po file (`wrap`: long strings over several lines, as gettext's tools write them)."
+function write_po(io::IO, entries; header = nothing, wrap = false)
     if header !== nothing
         println(io, "msgid \"\"\nmsgstr \"\"")
         for l in split(header, '\n'; keepempty = false)
@@ -116,14 +147,15 @@ function write_po(io::IO, entries; header = nothing)
     for e in entries
         foreach(c -> println(io, c), e.comments)
         e.fuzzy && println(io, "#, fuzzy")
-        isempty(e.context) || println(io, "msgctxt \"", po_escape(e.context), "\"")
-        println(io, "msgid \"", po_escape(e.msgid), "\"")
+        out(kw, str) = foreach(l -> println(io, l), po_string_lines(kw, str; wrap))
+        isempty(e.context) || out("msgctxt", e.context)
+        out("msgid", e.msgid)
         if isempty(e.msgid_plural)
-            println(io, "msgstr \"", po_escape(first(e.msgstr)), "\"")
+            out("msgstr", first(e.msgstr))
         else
-            println(io, "msgid_plural \"", po_escape(e.msgid_plural), "\"")
+            out("msgid_plural", e.msgid_plural)
             for (i, s) in enumerate(e.msgstr)
-                println(io, "msgstr[", i - 1, "] \"", po_escape(s), "\"")
+                out("msgstr[$(i - 1)]", s)
             end
         end
         println(io)
@@ -355,6 +387,8 @@ to_language(locale) = lowercase(replace(string(locale), '_' => '-'))
 
 const BUILTIN_LOCALE_DIR = joinpath(ASSETS_DIR, "locale")
 const CATALOGS = Dict{String,Catalog}()
+"The juangojs catalogues (makemessages -d djangojs: the messages of JavaScript files), for JavaScriptCatalog."
+const JS_CATALOGS = Dict{String,Catalog}()
 const CATALOG_LOCK = ReentrantLock()
 # Every translated message looks its catalogue up, a dozen times in a row of a change list: these copies are read without
 # the lock, and replaced whole (under it) when a catalogue is loaded or they're forgotten.
@@ -363,6 +397,7 @@ const FALLBACK_CATALOGS = Ref(Dict{String,Union{Nothing,Catalog}}())
 function forget_catalogs!()
     lock(CATALOG_LOCK) do
         empty!(CATALOGS)
+        empty!(JS_CATALOGS)
         CATALOGS_SNAPSHOT[] = Dict{String,Catalog}()
         FALLBACK_CATALOGS[] = Dict{String,Union{Nothing,Catalog}}()
         empty!(LANGUAGE_CATALOG_EXISTS)
@@ -375,8 +410,8 @@ reload_translations!() = forget_catalogs!()
 
 locale_dirs() = vcat(String[string(p) for p in settings.LOCALE_PATHS], app_locale_dirs(), [BUILTIN_LOCALE_DIR])
 
-function load_catalog_file(dir, loc)
-    base = joinpath(dir, loc, "LC_MESSAGES", "juango")
+function load_catalog_file(dir, loc, domain = "juango")
+    base = joinpath(dir, loc, "LC_MESSAGES", domain)
     isfile(base * ".mo") && return read_mo(read(base * ".mo"))
     isfile(base * ".po") && return parse_po(read(base * ".po", String))
     nothing
@@ -393,14 +428,14 @@ function catalog(lang)
         loaded
     end
 end
-function load_catalog!(lang::String)
+function load_catalog!(lang::String, domain = "juango")
     begin
-        get!(CATALOGS, lang) do
+        get!(domain == "juango" ? CATALOGS : JS_CATALOGS, lang) do
             names = expand_locale(to_locale(lang))                        # (gettext.find's variants, #461)
             msgs = Dict{Tuple{String,String},Vector{String}}()
             rule, expr, np = nothing, "n != 1", 2
             for dir in reverse(locale_dirs()), name in reverse(names)      # later (higher priority) entries overwrite
-                entries = load_catalog_file(dir, name)
+                entries = load_catalog_file(dir, name, domain)
                 entries === nothing && continue
                 c = catalog_from_entries(entries)
                 merge!(msgs, c.messages)
@@ -1680,6 +1715,134 @@ function extract_template(src::AbstractString, file; location = "full")
     out
 end
 
+# JavaScript (makemessages' juangojs domain): xgettext --language=JavaScript's keywords as Django passes them
+# (msgid argument positions; a "c" one is the context)
+const JS_KEYWORDS = Dict("gettext" => (:id,), "gettext_noop" => (:id,), "gettext_lazy" => (:id,), "_" => (:id,),
+                         "ngettext" => (:id, :plural), "ngettext_lazy" => (:id, :plural),
+                         "pgettext" => (:ctx, :id), "npgettext" => (:ctx, :id, :plural))
+
+"A JavaScript string literal's text (the escapes read as JavaScript's)."
+function js_unescape(s::AbstractString)
+    io = IOBuffer()
+    i = firstindex(s)
+    while i <= lastindex(s)
+        c = s[i]
+        if c != '\\' || i == lastindex(s)
+            print(io, c); i = nextind(s, i); continue
+        end
+        i = nextind(s, i); n = s[i]
+        if n == 'n'; print(io, '\n')
+        elseif n == 't'; print(io, '\t')
+        elseif n == 'r'; print(io, '\r')
+        elseif n == 'b'; print(io, '\b')
+        elseif n == 'f'; print(io, '\f')
+        elseif n == 'v'; print(io, '\v')
+        elseif n == '0' && (nextind(s, i) > lastindex(s) || !isdigit(s[nextind(s, i)])); print(io, '\0')
+        elseif n == '\n'                                  # (a line continuation)
+        elseif n == 'x' && (m = match(r"^[0-9A-Fa-f]{2}", SubString(s, nextind(s, i)))) !== nothing
+            print(io, Char(parse(Int, m.match; base = 16))); i += 2
+        elseif n == 'u' && (m = match(r"^(?:\{([0-9A-Fa-f]+)\}|([0-9A-Fa-f]{4}))", SubString(s, nextind(s, i)))) !== nothing
+            print(io, Char(parse(Int, something(m[1], m[2]); base = 16))); i += ncodeunits(m.match)
+        else; print(io, n)
+        end
+        i = nextind(s, i)
+    end
+    String(take!(io))
+end
+
+"""
+Messages in JavaScript source, as xgettext's JavaScript parser finds them for Django's djangojs domain: `gettext`,
+`gettext_noop`, `gettext_lazy`, `ngettext`, `ngettext_lazy`, `pgettext` and `npgettext` calls whose arguments are string
+literals ('..', "..", or `..` without `\${}`; `"a" + "b"` joined). A `// Translators:` or `/* Translators: */` comment
+on the call's line or the line before becomes the message's `#.` comment.
+"""
+function extract_javascript(src::AbstractString, file; location = "full")
+    # tokens: (kind, text, line) with kind :id, :str, :punct; comments are kept for the Translators notes
+    toks = Tuple{Symbol,String,Int}[]
+    notes = Dict{Int,Vector{String}}()                 # the line a Translators comment ends on => its lines
+    s = String(src)
+    i, line, n = 1, 1, ncodeunits(s)
+    regex_ok() = isempty(toks) || (k = last(toks); k[1] === :punct && !(k[2] in (")", "]", "}"))) ||
+                 (k[1] === :id && k[2] in ("return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "instanceof", "yield", "await"))
+    note!(text, endline) = (t = strip(text); startswith(t, "Translators") ? (notes[endline] = ["#. " * strip(l) for l in split(t, '\n')]) : nothing)
+    push_tok!(kind, text, ln) = push!(toks, (kind, text, ln))
+    while i <= n
+        c = s[i]
+        if c == '\n'
+            line += 1; i = nextind(s, i)
+        elseif isspace(c)
+            i = nextind(s, i)
+        elseif c == '/' && i < n && s[i+1] == '/'
+            j = something(findnext('\n', s, i), n + 1)
+            note!(s[i+2:prevind(s, j)], line); i = j
+        elseif c == '/' && i < n && s[i+1] == '*'
+            r = findnext("*/", s, i + 2)
+            j = r === nothing ? n : last(r)
+            body = s[i+2:prevind(s, r === nothing ? n + 1 : first(r))]
+            line += count(==('\n'), body); note!(replace(body, r"(?m)^\s*\*+ ?" => ""), line); i = j + 1
+        elseif c in ('"', '\'', '`')
+            j, ln = nextind(s, i), line
+            while j <= n && s[j] != c
+                if s[j] == '\\'
+                    j = nextind(s, j)
+                    j <= n && s[j] == '\n' && (line += 1)
+                elseif s[j] == '\n'
+                    c == '`' || break                     # (an unterminated string ends with its line)
+                    line += 1
+                end
+                j <= n && (j = nextind(s, j))
+            end
+            body = s[nextind(s, i):prevind(s, min(j, n + 1))]
+            push_tok!(c == '`' && occursin("\${", body) ? :tpl : :str, js_unescape(body), ln)
+            i = j <= n && s[j] == c ? nextind(s, j) : j
+        elseif c == '/' && regex_ok()                  # a regular expression literal: skipped
+            j, cls = nextind(s, i), false
+            while j <= n && s[j] != '\n' && (cls || s[j] != '/')
+                s[j] == '\\' ? (j = min(nextind(s, j), n)) : s[j] == '[' ? (cls = true) : s[j] == ']' && (cls = false)
+                j = nextind(s, j)
+            end
+            push_tok!(:regex, "", line)
+            i = j <= n && s[j] == '/' ? nextind(s, j) : j
+        elseif isletter(c) || c == '_' || c == '$'
+            j = i
+            while j <= n && (isletter(s[j]) || isdigit(s[j]) || s[j] in ('_', '$')); j = nextind(s, j); end
+            push_tok!(:id, s[i:prevind(s, j)], line); i = j
+        elseif isdigit(c)
+            j = i
+            while j <= n && (isletter(s[j]) || isdigit(s[j]) || s[j] == '.'); j = nextind(s, j); end
+            push_tok!(:num, s[i:prevind(s, j)], line); i = j
+        else
+            push_tok!(:punct, string(c), line); i = nextind(s, i)
+        end
+    end
+    out = POEntry[]
+    for (k, (kind, text, ln)) in enumerate(toks)
+        kind === :id && haskey(JS_KEYWORDS, text) && k < length(toks) && toks[k+1][2] == "(" || continue
+        want = JS_KEYWORDS[text]
+        args, j = String[], k + 2
+        while length(args) < length(want)
+            (j <= length(toks) && toks[j][1] === :str) || break
+            a = toks[j][2]; j += 1
+            while j + 1 <= length(toks) && toks[j][2] == "+" && toks[j+1][1] === :str   # ("a" + "b")
+                a *= toks[j+1][2]; j += 2
+            end
+            push!(args, a)
+            length(args) < length(want) && (j <= length(toks) && toks[j][2] == "," ? (j += 1) : break)
+        end
+        length(args) == length(want) || continue
+        e = POEntry()
+        for (w, a) in zip(want, args)
+            w === :ctx ? (e.context = a) : w === :id ? (e.msgid = a) : (e.msgid_plural = a)
+        end
+        isempty(e.msgid) && continue
+        e.msgstr = isempty(e.msgid_plural) ? [""] : ["", ""]
+        # (xgettext's: a comment on the keyword's line or the line before it)
+        e.comments = vcat(get(() -> get(notes, ln - 1, String[]), notes, ln), po_location(file, ln, location))
+        push!(out, e)
+    end
+    out
+end
+
 # The plural rule a new catalogue gets when Juango has none of its own for the language (gettext's).
 const PLURAL_FORMS = let ru = "nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);",
                          one = "nplurals=1; plural=0;", gt1 = "nplurals=2; plural=(n > 1);", cs = "nplurals=3; plural=(n==1) ? 0 : (n>=2 && n<=4) ? 1 : 2;"
@@ -1735,11 +1898,20 @@ Collect translatable strings from `.jl` files and templates under `root` into
 - `extensions`: the template extensions (default `.html` and `.txt`; `.jl` files are always read);
 - `ignore`: shell patterns of files and directories to skip (with `.*`, `*~` and `CVS`, unless `no_default_ignore`);
 - `add_location`: `"full"` (`#: file:line`, the default), `"file"` or `"never"` (also `no_location = true`);
-- translations of strings no longer found are kept as obsolete `#~` entries, unless `no_obsolete`.
+- translations of strings no longer found are kept as obsolete `#~` entries, unless `no_obsolete`;
+- `domain = "djangojs"` (or `"juangojs"`): the messages of JavaScript files (`.js`, or `extensions`) instead, into
+  `juangojs.po`, which `JavaScriptCatalog` serves (Django's djangojs domain);
+- long strings are wrapped at 79 columns, as gettext's tools write them, unless `no_wrap`;
+- `keep_pot`: also leave the extracted messages in `locale_dir/juango.pot` (`juangojs.pot`);
+- `symlinks`: follow symbolic links to directories.
 """
 function makemessages(lang = nothing; root = pwd(), locale_dir = isempty(settings.LOCALE_PATHS) ? joinpath(root, "locale") : string(first(settings.LOCALE_PATHS)),
                       all = false, exclude = String[], extensions = nothing, ignore = String[], no_default_ignore = false,
-                      add_location = "full", no_location = false, no_obsolete = false)
+                      add_location = "full", no_location = false, no_obsolete = false, domain = "juango", no_wrap = false,
+                      keep_pot = false, symlinks = false)
+    dom = string(domain) in ("juango", "django") ? "juango" : string(domain) in ("juangojs", "djangojs") ? "juangojs" :
+          throw(CommandError("currently makemessages only supports domains 'django' and 'djangojs'"))
+    js = dom == "juangojs"
     langs = lang isa AbstractString ? [String(lang)] : lang === nothing ? String[] : String.(collect(lang))
     if all
         isdir(locale_dir) && append!(langs, sort([d for d in readdir(locale_dir) if isdir(joinpath(locale_dir, d, "LC_MESSAGES"))]))
@@ -1749,24 +1921,25 @@ function makemessages(lang = nothing; root = pwd(), locale_dir = isempty(setting
     isempty(langs) && !all && isempty(exclude) && throw(ArgumentError("makemessages needs a locale (-l <locale>) or all = true (-a)"))
     location = no_location ? "never" : string(add_location)
     location in ("full", "file", "never") || throw(ArgumentError("add_location must be \"full\", \"file\" or \"never\""))
-    exts = extensions === nothing ? [".html", ".txt"] :
+    exts = extensions === nothing ? (js ? [".js"] : [".html", ".txt"]) :
            [startswith(e, ".") ? e : "." * e for x in extensions for e in strip.(split(x, ',')) if !isempty(e)]
     patterns = vcat(String.(ignore), no_default_ignore ? String[] : MAKEMESSAGES_DEFAULT_IGNORE)
     found = POEntry[]
     locale_prefix = rstrip(abspath(locale_dir), '/') * "/"
-    for (dir, _, files) in walkdir(root)
+    for (dir, _, files) in walkdir(root; follow_symlinks = symlinks)
         for f in sort(files)
             p = joinpath(dir, f)
             rel = relpath(p, root)
             (path_ignored(rel, patterns) || startswith(abspath(p), locale_prefix) || first(splitpath(rel)) == "locale") && continue
-            isjl = endswith(f, ".jl")
+            isfile(p) || continue
+            isjl = !js && endswith(f, ".jl")
             (isjl || any(e -> endswith(f, e), exts)) || continue
             src = read(p, String)
             if !isvalid(src)
                 @warn "UnicodeDecodeError: skipped file $f in $(relpath(dir, root)) (reason: not valid UTF-8)"
                 continue
             end
-            append!(found, isjl ? extract_julia(src, rel; location) : extract_template(src, rel; location))
+            append!(found, js ? extract_javascript(src, rel; location) : isjl ? extract_julia(src, rel; location) : extract_template(src, rel; location))
         end
     end
     merged = Dict{Tuple{String,String},POEntry}()
@@ -1785,10 +1958,20 @@ function makemessages(lang = nothing; root = pwd(), locale_dir = isempty(setting
         c = merged[k].comments
         merged[k].comments = vcat(filter(x -> startswith(x, "#."), c), filter(x -> !startswith(x, "#."), c))
     end
+    wrap = !no_wrap
+    if keep_pot                                                 # (the template catalogue, as xgettext writes it)
+        mkpath(locale_dir)
+        open(joinpath(locale_dir, dom * ".pot"), "w") do io
+            write_po(io, [POEntry(merged[k].context, merged[k].msgid, merged[k].msgid_plural, isempty(merged[k].msgid_plural) ? [""] : ["", ""],
+                                  false, copy(merged[k].comments)) for k in order];
+                     header = "Project-Id-Version: PACKAGE VERSION\nLanguage: \nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n" *
+                              "Content-Transfer-Encoding: 8bit\nPlural-Forms: nplurals=INTEGER; plural=EXPRESSION;", wrap)
+        end
+    end
     paths = String[]
     for l in langs
         loc = to_locale(l)
-        path = joinpath(locale_dir, loc, "LC_MESSAGES", "juango.po")
+        path = joinpath(locale_dir, loc, "LC_MESSAGES", dom * ".po")
         header = po_header(loc)
         oldmap, obsolete = Dict{Tuple{String,String},POEntry}(), POEntry[]
         if isfile(path)
@@ -1819,10 +2002,10 @@ function makemessages(lang = nothing; root = pwd(), locale_dir = isempty(setting
         end
         mkpath(dirname(path))
         open(path, "w") do io
-            write_po(io, entries; header = header)
+            write_po(io, entries; header = header, wrap)
             if !isempty(obsolete)
                 buf = IOBuffer()
-                write_po(buf, obsolete)
+                write_po(buf, obsolete; wrap)
                 for line in split(take_string!(buf), '\n')
                     println(io, isempty(line) ? "" : "#~ " * line)
                 end
@@ -1861,11 +2044,11 @@ function compilemessages(dirs = vcat(String[string(p) for p in settings.LOCALE_P
     for d in unique(dirs)
         isdir(d) || continue
         for (dir, _, files) in walkdir(d), f in files
-            f == "juango.po" || continue
+            f in ("juango.po", "juangojs.po") || continue
             loc = basename(dirname(dir))
             (wanted !== nothing && !(loc in wanted)) && continue
             (loc in excluded || path_ignored(relpath(joinpath(dir, f), d), ignore)) && continue
-            po, mo = joinpath(dir, f), joinpath(dir, "juango.mo")
+            po, mo = joinpath(dir, f), joinpath(dir, first(splitext(f)) * ".mo")
             if isfile(mo) && mtime(mo) >= mtime(po)
                 verbose && println("File “$(po)” is already compiled and up to date.")
                 continue

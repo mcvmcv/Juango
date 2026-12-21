@@ -7,8 +7,8 @@
 # julia --project=test test/django_i18n_tools.jl   (see setup.jl)
 #
 # Django runs xgettext/msgmerge/msgfmt over Python and templates; Juango extracts from Julia and templates itself,
-# so the xgettext-specific tests (gettext versions, --keep-pot, symlinks, the JavaScript domain, python-format
-# flags, %-escaping of template literals) aren't translated. The JavaScript tests run the script in Node when it's
+# so the xgettext-specific tests (gettext versions, python-format flags, %-escaping of template literals) aren't
+# translated; JavaScriptExtractorTests, NoWrapExtractorTests, KeepPotFileExtractorTests and SymlinkExtractorTests are (#511). The JavaScript tests run the script in Node when it's
 # installed (Django: Selenium). Each test keeps its Django name in a comment.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
@@ -172,8 +172,160 @@ esc() = gettext("Quote \\"inside\\"")
         @test o.all && o.flag("no-location") && o.value("add-location") == "file" && o.flag("f") && !o.flag("no-obsolete")
         # (#487) an option the command doesn't have is refused, as argparse does
         @test_throws "Error: unrecognized arguments: --nope -z" Juango.i18n_command_options(["-l", "de", "--nope", "-z"], ("no-location",))
-        @test_throws "Error: unrecognized arguments: --no-wrap" call_command("makemessages", "-l", "de", "--no-wrap")
+        @test_throws "Error: unrecognized arguments: --wrap" call_command("makemessages", "-l", "de", "--wrap")
         @test Juango.i18n_command_options(["-l", "de", "--verbosity", "0"], ("no-location",)).locale == ["de"]
+    end
+end
+
+# Django's tests/i18n/commands/javascript.js
+const DXT_JS = """
+// '
+gettext('This literal should be included.')
+gettext_noop('gettext_noop should, too.');
+x = y; // '
+gettext(\"This one as well.\")
+
+/** (from ticket 7704)
+ * *****************************
+ * AddModule main / window
+ * @constructor
+ * @class MyDesktop.AddModule
+ * *****************************
+ */
+
+gettext('He said, \\\"hello\".')
+
+// from ticket 14045
+function mfunc() {
+    var val = 0;
+    return val ? 1 : 0;
+}
+gettext('okkkk');
+print mysub();
+
+// from ticket 15495
+/* / ' */ gettext(\"TEXT\");
+
+gettext(\"It's at http://example.com\")
+
+// also from ticket 15495
+gettext(\"String\"); // This comment won't be caught by pythonize_re and it contains \"'\" which is a string start in Perl
+/*
+ * This one will be removed by the patch
+ */
+gettext(\"/* but this one will be too */ 'cause there is no way of telling...\");
+f(/* ... if it's different from this one */);
+
+// from ticket 15331
+gettext(\"foo\");
+true ? true : false;
+gettext(\"bar\");
+true ? true : false;
+gettext(\"baz\");
+true ? true : false; // ?
+gettext(\"quz\");
+\"?\";
+gettext(\"foobar\");
+
+"""
+@testset "django i18n: makemessages -d djangojs, --no-wrap, --keep-pot, --symlinks (#511)" begin
+    root = dxt_project(["static/javascript.js" => DXT_JS, "templates/test.html" => DXT_TEMPLATE, "app/views.jl" => DXT_JULIA,
+                        "static/more.mjs" => "gettext('Module script')",
+                        "static/extra.js" => """
+                            // Translators: a note for the translators
+                            const a = gettext('Noted');
+                            const b = ngettext('%s apple', '%s apples', n), c = pgettext('month name', 'May');
+                            const d = npgettext('fruit', '%s pear', '%s pears', n);
+                            const e = gettext("Joined " + 'string');
+                            const f = interpolate(gettext(`Back-ticked`), []);
+                            const g = gettext(`Not \${constant}`) + gettext(variable) + obj.gettext('A method of something else');
+                            const h = juango.gettext('Through the juango object');
+                            const r = /gettext\\('In a regex'\\)/.test(s) ? 1 : x / 2 / gettext('After a division');
+                            const u = gettext('Escapes: \\u00e9 \\x41 \\'quoted\\'');
+                            """])
+    loc = joinpath(root, "locale")
+    mm(lang = "de"; kw...) = Juango.makemessages(lang; root = root, locale_dir = loc, kw...)
+    @testset "JavaScriptExtractorTests" begin
+        p = mm(; domain = "djangojs")
+        @test p == joinpath(loc, "de", "LC_MESSAGES", "juangojs.po")
+        po, jstext = dxt_po(p), read(p, String)
+        m(id, ctx = "") = get(po, (ctx, id), nothing)
+        # test_javascript_literals
+        for id in ("This literal should be included.", "gettext_noop should, too.", "This one as well.", "He said, \"hello\".", "okkkk", "TEXT",
+                   "It's at http://example.com", "String", "/* but this one will be too */ 'cause there is no way of telling...",
+                   "foo", "bar", "baz", "quz", "foobar")
+            @test m(id) !== nothing
+        end
+        @test "#: static/javascript.js:2" in m("This literal should be included.").comments
+        # (the keywords Django gives xgettext, Translators comments, joined strings)
+        @test occursin("#. Translators: a note for the translators\n#: static/extra.js:2\nmsgid \"Noted\"", jstext)
+        @test m("%s apple").msgid_plural == "%s apples" && m("May", "month name") !== nothing && m("%s pear", "fruit").msgid_plural == "%s pears"
+        @test m("Joined string") !== nothing && m("Back-ticked") !== nothing && m("Through the juango object") !== nothing
+        @test m("After a division") !== nothing && m("In a regex") === nothing
+        @test m("A method of something else") !== nothing && !any(e -> occursin("constant", e.msgid), values(po))   # (as xgettext: any call)
+        @test m("Escapes: é A 'quoted'") !== nothing
+        # (only JavaScript: not the Julia source or the templates, nor .mjs unless asked)
+        @test m("Hello from Julia") === nothing && m("Translatable literal #1") === nothing && m("Module script") === nothing
+        @test haskey(dxt_po(mm(; domain = "djangojs", extensions = ["js", "mjs"])), ("", "Module script"))
+        @test !haskey(dxt_po(mm()), ("", "This literal should be included."))                 # (the django domain: no JavaScript)
+        @test haskey(dxt_po(mm(; domain = "juangojs")), ("", "foobar"))
+        @test_throws "currently makemessages only supports domains 'django' and 'djangojs'" mm(; domain = "other")
+        # compilemessages builds juangojs.mo, and JavaScriptCatalog serves it (with the juango catalogue's messages after it)
+        write(p, replace(read(p, String), "msgid \"foobar\"\nmsgstr \"\"" => "msgid \"foobar\"\nmsgstr \"Foobar auf Deutsch\""))
+        dxt_write_po(joinpath(loc, "de", "LC_MESSAGES", "juango.po"), "", "msgid \"Server side\"\nmsgstr \"Serverseitig\"\n\nmsgid \"foobar\"\nmsgstr \"nicht dieses\"\n")
+        old = get(settings, :LOCALE_PATHS, String[])
+        configure!(LOCALE_PATHS = [loc])
+        try
+            written = Juango.compilemessages([loc]; locale = "de")
+            @test sort(basename.(written)) == ["juango.mo", "juangojs.mo"]
+            c = with_language(() -> JSON.parse(text(Juango.JSONCatalog()(Request("GET", "/jsi18n/"))))["catalog"], "de")
+            @test c["foobar"] == "Foobar auf Deutsch" && c["Server side"] == "Serverseitig"
+            @test with_language(() -> gettext("foobar"), "de") == "nicht dieses"            # (gettext reads only the juango domain)
+        finally
+            configure!(LOCALE_PATHS = old)
+            Juango.reload_translations!()
+        end
+    end
+    @testset "NoWrapExtractorTests" begin
+        long = "This literal should also be included wrapped or not wrapped depending on the use of the --no-wrap option."
+        write(joinpath(root, "templates", "wrap.html"), "{% translate \"$long\" %}\n{% translate \"Two\\nlines\" %}")
+        t = read(mm(; no_wrap = true), String)                                               # test_no_wrap_enabled
+        @test occursin("msgid \"$long\"", t)
+        t = read(mm(; no_wrap = false), String)                                              # test_no_wrap_disabled
+        @test occursin("msgid \"\"\n\"This literal should also be included wrapped or not wrapped depending on the \"\n\"use of the --no-wrap option.\"", t)
+        @test haskey(dxt_po(joinpath(loc, "de", "LC_MESSAGES", "juango.po")), ("", long))      # (read back whole)
+        @test Juango.po_string_lines("msgid", "a\nb"; wrap = true) == ["msgid \"\"", "\"a\\n\"", "\"b\""]
+        @test Juango.po_string_lines("msgid", "short\n"; wrap = true) == ["msgid \"short\\n\""]
+        @test Juango.po_string_lines("msgid", "x"^100; wrap = true) == ["msgid \"\"", "\"" * "x"^100 * "\""]
+        rm(joinpath(root, "templates", "wrap.html"))
+    end
+    @testset "KeepPotFileExtractorTests" begin
+        pot = joinpath(loc, "juango.pot")
+        mm(); @test !isfile(pot)                                                              # test_keep_pot_disabled_by_default
+        mm(; keep_pot = false); @test !isfile(pot)                                            # test_keep_pot_explicitly_disabled
+        mm(; keep_pot = true); @test isfile(pot)                                              # test_keep_pot_enabled
+        pe = dxt_po(pot)
+        @test haskey(pe, ("", "Hello from Julia")) && pe[("", "Hello from Julia")].msgstr == [""] && occursin("charset=UTF-8", first(pe[("", "")].msgstr))
+        mm(; keep_pot = true, domain = "djangojs"); @test haskey(dxt_po(joinpath(loc, "juangojs.pot")), ("", "foobar"))
+    end
+    @testset "SymlinkExtractorTests" begin
+        other = dxt_project(["test.html" => "{% translate \"This literal should be included.\" %}"])
+        symlink(other, joinpath(root, "templates_symlinked"))
+        po = dxt_po(mm(; symlinks = true))                                                    # test_symlink
+        @test "#: templates_symlinked/test.html:1" in po[("", "This literal should be included.")].comments
+        @test !haskey(dxt_po(mm()), ("", "This literal should be included."))                 # (not followed by default)
+        rm(joinpath(root, "templates_symlinked"))
+    end
+    @testset "command line" begin
+        o = Juango.i18n_command_options(["-l", "de", "-d", "djangojs", "-s", "--no-wrap", "--keep-pot"],
+                                        ("no-wrap", "keep-pot", "symlinks", "domain"))
+        @test o.domain == ["djangojs"] && o.flag("symlinks") && o.flag("no-wrap") && o.flag("keep-pot")
+        cd(root) do
+            override_settings(LOCALE_PATHS = String[]) do
+                call_command("makemessages", "-l", "fr", "-d", "djangojs", "--no-wrap", "--keep-pot")
+            end
+        end
+        @test haskey(dxt_po(joinpath(loc, "fr", "LC_MESSAGES", "juangojs.po")), ("", "foobar")) && isfile(joinpath(loc, "juangojs.pot"))
     end
 end
 

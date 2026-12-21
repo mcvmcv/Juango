@@ -2128,7 +2128,9 @@ urlpatterns = [i18n_patterns(path("about/", about; name = "about")),   # /en/abo
     - Translations of strings that are gone are kept as obsolete `#~` entries, unless `--no-obsolete`.
     - A `# Translators: ...` comment above a call (`{# Translators: ... #}` in a template) is passed to translators.
     - A new catalogue gets the language's plural rule.
-    - The same options are keywords of `makemessages(...)` in Julia.
+    - `-d djangojs` collects the strings of JavaScript files instead (`.js`, or `-e js,mjs`: `gettext`, `ngettext`, `pgettext`, `npgettext`, `gettext_noop` and the `_lazy` forms, with string literal arguments, and `// Translators:` comments) into `juangojs.po`, which `compilemessages` compiles and `JavaScriptCatalog` serves. (`-d django` is the default; Juango's files are named `juango` and `juangojs`.)
+    - Long strings are wrapped at 79 columns, as gettext's tools write them, unless `--no-wrap`. `--keep-pot` leaves the extracted strings in `locale/juango.pot`, and `-s`/`--symlinks` follows symbolic links to directories.
+    - The same options are keywords of `makemessages(...)` in Julia (`domain`, `no_wrap`, `keep_pot`, `symlinks`, ...).
   - `manage.jl compilemessages` builds the `.mo` files, skipping up-to-date ones. It takes `-l`, `-x`, `-i`, and `-f` to include fuzzy translations. A `.po` with a BOM or a syntax error is reported.
   - Juango reads `.po` files directly too, so compiling is optional.
 - **Language selection.** `LocaleMiddleware` picks the language from the URL prefix, then the `juango_language` cookie, then `Accept-Language`, then `LANGUAGE_CODE`. It also sets `Content-Language`. `Accept-Language` is parsed as Django does (`Juango.parse_accept_lang_header`: q values, a malformed header ignored, only the first 500 characters read), and a code is matched with `Juango.get_supported_language_variant` (`de-at` → `de`, `pt` → `pt-br`; `strict = true` skips other variants). `Juango.get_language_from_path("/de/about/")` gives `"de"`. Routes can be translated, as Django's `path(_("about/"), ...)`: `path(gettext_lazy("about/"), about)` matches and reverses in the active language (under `i18n_patterns`, the prefix's: `/de/ueber/`), and `Juango.translate_url("/en/about/", "de")` gives the same page's URL in another language, which `set_language` uses when it redirects. With `USE_I18N = false`, `i18n_patterns` adds no prefix. Under `i18n_patterns`, a URL without a prefix redirects to the right language, and `reverse_url` adds the active prefix (`prefix_default_language = false` leaves the default language unprefixed).
@@ -2146,7 +2148,7 @@ path("jsi18n/", Juango.JavaScriptCatalog(); name = "jsi18n")      # Juango.JSONC
 <script>alert(interpolate(ngettext("%s item", "%s items", n), [n]))</script>
 ```
 
-The script defines `gettext`, `ngettext`, `pgettext`, `npgettext`, `interpolate`, `pluralidx` and `get_format`, also under `juango.`. `JavaScriptCatalog(; prefixes = ["Cart"])` sends only msgids with those prefixes. The catalogue includes `LANGUAGE_CODE`'s fallback translations, and `get_format` knows all of Django's format names.
+The script defines `gettext`, `ngettext`, `pgettext`, `npgettext`, `interpolate`, `pluralidx` and `get_format`, also under `juango.`. `JavaScriptCatalog(; prefixes = ["Cart"])` sends only msgids with those prefixes. The catalogue has the `juangojs` catalogues' messages (from `makemessages -d djangojs`), then the `juango` ones' (unlike Django's, whose JavaScriptCatalog reads only the djangojs domain), and `LANGUAGE_CODE`'s fallback translations, and `get_format` knows all of Django's format names.
 
 ### Time zones
 

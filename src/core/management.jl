@@ -65,11 +65,11 @@ function call_command(name::AbstractString, args...; stdin = "", stdout = IOBuff
     end
 end
 
-"makemessages/compilemessages options, repeatable as Django's: -l/--locale, -x/--exclude, -i/--ignore, -e/--extension, -a/--all, --flag[=value]."
+"makemessages/compilemessages options, repeatable as Django's: -l/--locale, -x/--exclude, -i/--ignore, -e/--extension, -d/--domain, -a/--all, -s (--symlinks), --flag[=value]."
 function i18n_command_options(args, allowed = nothing)
-    lists = Dict(k => String[] for k in ("locale", "exclude", "ignore", "extension"))
+    lists = Dict(k => String[] for k in ("locale", "exclude", "ignore", "extension", "domain"))
     unknown = String[]
-    short = Dict("-l" => "locale", "-x" => "exclude", "-i" => "ignore", "-e" => "extension")
+    short = Dict("-l" => "locale", "-x" => "exclude", "-i" => "ignore", "-e" => "extension", "-d" => "domain")
     flags, all = Dict{String,String}(), false
     i = 1
     while i <= length(args)
@@ -80,6 +80,8 @@ function i18n_command_options(args, allowed = nothing)
             all = true
         elseif a == "-f"
             flags["f"] = "true"
+        elseif a == "-s" && (allowed === nothing || "symlinks" in allowed)
+            flags["symlinks"] = "true"
         elseif startswith(a, "--")
             k, v = occursin('=', a) ? split(a[3:end], '='; limit = 2) : (a[3:end], nothing)
             if haskey(lists, k)
@@ -96,7 +98,7 @@ function i18n_command_options(args, allowed = nothing)
         i += 1
     end
     isempty(unknown) || argerror("unrecognized arguments: " * join(unknown, " "))
-    (; locale = lists["locale"], exclude = lists["exclude"], ignore = lists["ignore"], extension = lists["extension"], all,
+    (; locale = lists["locale"], exclude = lists["exclude"], ignore = lists["ignore"], extension = lists["extension"], domain = lists["domain"], all,
        flag = k -> haskey(flags, k), value = k -> get(flags, k, nothing))
 end
 
@@ -1131,13 +1133,15 @@ for (n, h, f) in (
      cmd_collectstatic),
     ("convert_naive_datetimes", "Rewrite stored naive datetimes as UTC when turning USE_TZ on: convert_naive_datetimes [--from Europe/Berlin]",
      args -> (f = last(parse_flags(args, ("from",))); println("Converted ", convert_naive_datetimes(; from_tz = get(f, "from", settings.TIME_ZONE)), " columns."))),
-    ("makemessages", "Collect translatable strings: makemessages -l de [-l fr] | -a [-x de] [-e html,txt] [-i pattern] [--no-location | --add-location=file] [--no-obsolete] [--no-default-ignore]",
+    ("makemessages", "Collect translatable strings: makemessages -l de [-l fr] | -a [-x de] [-d djangojs] [-e html,txt] [-i pattern] [-s/--symlinks] [--no-location | --add-location=file] [--no-obsolete] [--no-default-ignore] [--no-wrap] [--keep-pot]",
      function (args)
-        o = i18n_command_options(args, ("no-default-ignore", "no-obsolete", "no-location", "add-location"))
+        o = i18n_command_options(args, ("no-default-ignore", "no-obsolete", "no-location", "add-location", "no-wrap", "keep-pot", "symlinks", "domain"))
         isempty(o.locale) && !o.all && error("usage: makemessages -l <locale> (or -a for all of them)")
         for p in makemessages(o.locale; all = o.all, exclude = o.exclude, extensions = isempty(o.extension) ? nothing : o.extension,
                               ignore = o.ignore, no_default_ignore = o.flag("no-default-ignore"), no_obsolete = o.flag("no-obsolete"),
-                              no_location = o.flag("no-location"), add_location = something(o.value("add-location"), "full"))
+                              no_location = o.flag("no-location"), add_location = something(o.value("add-location"), "full"),
+                              domain = isempty(o.domain) ? "django" : last(o.domain), no_wrap = o.flag("no-wrap"), keep_pot = o.flag("keep-pot"),
+                              symlinks = o.flag("symlinks"))
             println("processing locale ", basename(dirname(dirname(p))), ": ", p)
         end
     end),
