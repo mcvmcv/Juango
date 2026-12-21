@@ -625,7 +625,7 @@ Juango.get_for_model(Post), Juango.model_class(ct)   # ContentType <-> model
   - **Reading:** `tag_names(post)` and `tags_for(post)`, or `tags_for(Post)` for every tag used on the model. `prefetch_related(posts, :tags)` loads every post's items with their tags in one query, and `tag_names(post)` then reads them without one (tagging the post forgets them).
   - **Querying:** `tagged_with(Post, "julia", "web"; any = false)`, or lookups such as `filter(Post; tags__tag__name = "julia")`. `most_common(Post)` returns `(tag, num_times)` pairs, and `similar_objects(post)` returns the posts sharing the most tags.
   - **Forms:** `TagField()` cleans `julia, "web frameworks"` to `["julia", "web frameworks"]` (`parse_tags`; `edit_string_for_tags` writes it back), and shows a list of tags or names the same way. As taggit's, a `TaggableManager` is editable and required in a form unless `TaggableManager(blank = true)` (`editable = false` keeps it off forms).
-  - **Settings and admin:** `TAGGIT_CASE_INSENSITIVE` makes `Julia` and `julia` one tag. The admin lists the tags with their items, and `manage.jl remove_orphaned_tags` deletes unused ones.
+  - **Settings and admin:** `TAGGIT_CASE_INSENSITIVE` makes `Julia` and `julia` one tag. The admin lists the tags with their items; its "Merge selected tags" action asks for a tag name (new or existing) and moves the selected tags' uses to it, and "Remove orphaned tags" deletes the unused ones selected. `merge_tags!(tags, "name")` merges outside the admin. `manage.jl remove_orphaned_tags` deletes unused tags, and `manage.jl deduplicate_tags` (with `TAGGIT_CASE_INSENSITIVE`) merges the tags whose names differ only in case.
 
 #### Constraints, database defaults and generated columns
 

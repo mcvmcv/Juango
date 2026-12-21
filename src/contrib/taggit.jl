@@ -471,13 +471,111 @@ Base.@nospecializeinfer function connect_tag_slug!(@nospecialize(T))
     nothing
 end
 
+# --- merging tags (taggit's TagAdmin "Merge selected tags" and the deduplicate_tags command) ---------------------------
+
+"""
+    merge_tags!(tags, into) -> into
+
+Move every use of `tags` (tags or their ids) to the tag `into` (a tag, or a name: found or made), as taggit's admin
+merge and `deduplicate_tags` do: an item whose object has `into` already is deleted, the others point at `into`. The
+merged tags are deleted, unless one is `into`; `delete = false` keeps them (taggit's admin action keeps them, unused).
+Tags in TaggitTag by default; `tag_model` and `item_model` (a generic item model: a `tag`, `content_type` and
+`object_id`) for others.
+"""
+function merge_tags!(tags, @nospecialize(into); delete::Bool = true, tag_model = TaggitTag, item_model = TaggitItem)
+    atomic() do
+        into = into isa Model ? into : get_or_create(tag_model; name = string(into))[1]
+        for t in tags
+            tag = t isa Model ? t : get(tag_model; pk = t)
+            tag.pk == into.pk && continue
+            for item in collect(filter(item_model; tag = tag))
+                if exists(filter(item_model; tag = into, content_type_id = item.content_type_id, object_id = item.object_id))
+                    delete!(item)
+                else
+                    item.tag = into
+                    save!(item)
+                end
+            end
+            delete && delete!(tag)
+        end
+        into
+    end
+end
+
+"The form of the admin's merge page (taggit's MergeTagsForm)."
+merge_tags_form(data = nothing) = Form(Pair{Symbol,Any}[:new_tag_name => CharField(label = "New Tag Name", max_length = 100,
+                                                                              help_text = "Enter new or existing tag name")]; data)
+
+"The \"Merge selected tags\" action: keep the selection in the session and go to the merge page (taggit's render_tag_form)."
+function taggit_render_tag_form(ma, req, qs)
+    selected = Juango.getlist(req.POST, "_selected_action")
+    isempty(selected) && (selected = [string(pk) for pk in values_list(qs, :pk; flat = true)])
+    if isempty(selected)
+        message!(req, :info, "Please select at least one tag.")
+        return HttpResponseRedirect(req.path)
+    end
+    req.session["selected_tag_ids"] = join(selected, ",")
+    HttpResponseRedirect(reverse_url("admin:taggit_tag_merge_tags"))
+end
+"The \"Remove orphaned tags\" action: delete the selected tags that aren't used on anything."
+function taggit_remove_orphaned_tags_action(ma, req, qs)
+    orphaned = filter(qs; tagged_items__isnull = true)
+    n = count(orphaned)
+    delete!(orphaned)
+    message!(req, :success, "Successfully removed $n orphaned tags.")
+    nothing
+end
+"The admin's merge page (taggit's TagAdmin.merge_tags_view): the selected tags' uses go to the tag named in its form."
+function taggit_merge_tags_view(req; kw...)
+    ma = Admin.get_admin("taggit", model_name(TaggitTag))
+    Admin.can(req, ma, :change) || throw(PermissionDenied())
+    ids = [s for s in split(string(get(req.session, "selected_tag_ids", "")), ",") if !isempty(s)]
+    form = merge_tags_form()
+    if req.method == "POST"
+        form = merge_tags_form(req.POST)
+        if is_valid(form)
+            merge_tags!([parse(Int, i) for i in ids if exists(filter(TaggitTag; pk = parse(Int, i)))], form.cleaned_data[:new_tag_name]; delete = false)
+            message!(req, :success, "Tags have been merged")
+            delete!(req.session, "selected_tag_ids")
+            return HttpResponseRedirect(reverse_url("admin:changelist"; app = "taggit", model = model_name(TaggitTag)))
+        end
+        message!(req, :error, "Form is invalid.")
+    end
+    ctx = Admin.base_context(req, "Merge tags")
+    merge!(ctx, Dict{String,Any}("form" => form, "opts" => Admin.opts(ma), "selected_tag_ids" => ids,
+                                 "selected_tags" => collect(filter(TaggitTag; pk__in = [parse(Int, i) for i in ids if all(isdigit, i)]))))
+    render(req, "admin/taggit/merge_tags_form.html", ctx)
+end
+
+"""
+`deduplicate_tags` (taggit's command): with `TAGGIT_CASE_INSENSITIVE`, merge the tags whose names differ only in case
+into the first of them (by id).
+"""
+function deduplicate_tags_command(opts)
+    if taggit_setting(:TAGGIT_CASE_INSENSITIVE) !== true
+        cmd_write("TAGGIT_CASE_INSENSITIVE is not enabled."; style = :ERROR)
+        return
+    end
+    seen = Dict{String,Any}()
+    for tag in collect(order_by(base_objects(TaggitTag), "pk"))
+        key = lowercase(tag.name)
+        haskey(seen, key) ? merge_tags!([tag], seen[key]) : (seen[key] = tag)
+    end
+    cmd_write("Tag deduplication complete."; style = :SUCCESS)
+end
+
 const TAGGIT_APP = App("taggit"; name = "juango.taggit", verbose_name = "Taggit", requires = ["contenttypes"], settings = TAGGIT_SETTINGS, ready = function ()
     foreach(connect_tag_slug!, MODEL_LIST)
     # (and the tag models declared later)
     connect!(class_prepared, (s; kw...) -> connect_tag_slug!(s); dispatch_uid = "juango.taggit.tag_models")
     if is_installed("admin")
-        Admin.is_registered(TaggitTag) || Admin.register!(TaggitTag; list_display = [:name, :slug], search_fields = [:name], ordering = [:name],
-                                                          inlines = [Admin.TabularInline(TaggitItem; extra = 0)])
+        Admin.is_registered(TaggitTag) || Admin.register!(TaggitTag; list_display = [:name, :slug], search_fields = [:name], ordering = [:name, :slug],
+                                                          prepopulated_fields = Dict(:slug => [:name]),
+                                                          inlines = [Admin.StackedInline(TaggitItem; extra = 0)],
+                                                          actions = [Admin.action(taggit_render_tag_form; name = "render_tag_form", description = "Merge selected tags"),
+                                                                     Admin.action(taggit_remove_orphaned_tags_action; name = "remove_orphaned_tags_action",
+                                                                                  description = "Remove orphaned tags")],
+                                                          urls = [path("merge-tags/", taggit_merge_tags_view; name = "taggit_tag_merge_tags")])
     end
     register_command!("remove_orphaned_tags"; help = "Remove tags that aren't used on anything") do opts
         qs = filter(TaggitTag; tagged_items__isnull = true)
@@ -485,4 +583,5 @@ const TAGGIT_APP = App("taggit"; name = "juango.taggit", verbose_name = "Taggit"
         delete!(qs)
         println(cmd_stdout(), "Removed $n orphaned tag", n == 1 ? "." : "s.")
     end
+    register_command!(deduplicate_tags_command, "deduplicate_tags"; help = "Identify and remove duplicate tags based on case insensitivity")
 end)

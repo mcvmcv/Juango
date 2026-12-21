@@ -159,6 +159,66 @@ end
         @test Admin.is_registered(TaggitTag)
         @test string(only(collect(filter(TaggitTag; name = "green")))) == "green"
         @test Juango.modelmeta(TaggitTag).name == "Tag" && Juango.modelmeta(TaggitItem).name == "TaggedItem"
+
+        # test_admin.py AdminTest.test_tag_merging (#573): "Merge selected tags", then the merge page (red and RED are
+        # rouge and rojo here: MySQL's unique name compares without case)
+        for M in (TaggitItem, TaggitTag, TgFood)
+            delete!(objects(M))
+        end
+        m_apple = create(TgFood; name = "apple"); add_tags!(m_apple, "Red", "rouge")
+        m_pear = create(TgFood; name = "pear"); add_tags!(m_pear, "rouge", "rojo")
+        m_peach = create(TgFood; name = "peach"); add_tags!(m_peach, "rouge", "Yellow")
+        su = create_superuser("tgadmin"; password = "secret")
+        override_settings(ROOT_URLCONF = [path("admin/", Admin.urls())]) do
+            c = Client(); force_login!(c, get(User; id = su.id))
+            @test get(c, "/admin/taggit/taggittag/").status == 200
+            pks = [get(TaggitTag; name = "rouge").pk, get(TaggitTag; name = "rojo").pk]
+            r = post(c, "/admin/taggit/taggittag/", Dict("action" => "render_tag_form", "_selected_action" => string.(pks)))
+            @test r.status == 302 && getheader(r, "Location") == reverse_url("admin:taggit_tag_merge_tags") == "/admin/taggit/taggittag/merge-tags/"
+            @test c.session["selected_tag_ids"] == join(pks, ",")
+            r = get(c, "/admin/taggit/taggittag/merge-tags/")
+            @test r.status == 200 && occursin("New Tag Name", text(r)) && occursin("<b>rojo</b>", text(r))
+            r = post(c, "/admin/taggit/taggittag/merge-tags/", Dict("new_tag_name" => "Red"))
+            @test r.status == 302 && getheader(r, "Location") == "/admin/taggit/taggittag/"
+            @test tag_names(m_apple) == ["Red"] && tag_names(m_pear) == ["Red"] && Set(tag_names(m_peach)) == Set(["Red", "Yellow"])
+            @test !haskey(c.session, "selected_tag_ids")
+            # (the merged tags are kept, unused: "Remove orphaned tags" removes them)
+            @test exists(filter(TaggitTag; name = "rojo"))
+            r = post(c, "/admin/taggit/taggittag/", Dict("action" => "remove_orphaned_tags_action",
+                                                     "_selected_action" => string.(values_list(objects(TaggitTag), :pk; flat = true))))
+            @test r.status == 302 && Set(values_list(objects(TaggitTag), :name; flat = true)) == Set(["Red", "Yellow"])
+            # an invalid form shows the page again
+            r = post(c, "/admin/taggit/taggittag/merge-tags/", Dict("new_tag_name" => ""))
+            @test r.status == 200 && occursin("errorlist", text(r))
+        end
+        # merge_tags! on its own: into a new tag, or an existing one
+        m_kiwi = create(TgFood; name = "kiwi"); add_tags!(m_kiwi, "green", "Yellow")
+        merge_tags!([get(TaggitTag; name = "green")], "Lime")
+        @test Set(tag_names(m_kiwi)) == Set(["Lime", "Yellow"]) && !exists(filter(TaggitTag; name = "green"))
+        merge_tags!([get(TaggitTag; name = "Lime").pk], get(TaggitTag; name = "Yellow"))
+        @test tag_names(m_kiwi) == ["Yellow"] && count(filter(TaggitItem; object_id = m_kiwi.id)) == 1
+
+        # test_deduplicate_tags.py (#573)
+        for M in (TaggitItem, TaggitTag, TgFood, TgPet)
+            delete!(objects(M))
+        end
+        if !IS_MYSQL           # (MySQL's unique name compares without case: there are no such duplicates)
+            d1 = create(TaggitTag; name = "Python"); d2 = create(TaggitTag; name = "python"); d3 = create(TaggitTag; name = "PYTHON")
+            d_food = create(TgFood; name = "Apple"); d_pet = create(TgPet; name = "Fido")
+            add_tags!(d_food, d1); add_tags!(d_pet, d2); add_tags!(d_pet, d3)
+            # test_taggit_case_insensitive_not_enabled
+            io = IOBuffer(); call_command("deduplicate_tags"; stdout = io)
+            @test occursin("TAGGIT_CASE_INSENSITIVE is not enabled.", String(take!(io)))
+            @test count(objects(TaggitTag)) == 3 && count(objects(TaggitItem)) == 3
+            # test_deduplicate_tags
+            override_settings(TAGGIT_CASE_INSENSITIVE = true) do
+                io = IOBuffer(); call_command("deduplicate_tags"; stdout = io)
+                @test occursin("Tag deduplication complete.", String(take!(io)))
+            end
+            @test count(objects(TaggitTag)) == 1 && count(objects(TaggitItem)) == 2
+            @test exists(filter(TaggitTag; name__iexact = "python")) && only(collect(objects(TaggitTag))).name == "Python"
+            @test count(filter(TaggitItem; tag__name__iexact = "python")) == 2
+        end
     finally
         for M in (TaggitItem, TaggitTag, TgFood, TgPet)
             delete!(objects(M))
