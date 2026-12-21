@@ -1034,11 +1034,11 @@ has_permission(p::NotPermission, req, view) = !has_permission(p.op1, req, view)
 has_object_permission(p::NotPermission, req, view, obj) = !has_object_permission(p.op1, req, view, obj)
 
 "The request's user: the one its authentication found (`req.user` after it), else the session's."
-api_user(req) = (u = get(req.meta, :api_auth, nothing); u isa AbstractUser ? u : req.user)
+api_user(req) = (u = get(req.meta, :api_auth, nothing); u isa Juango.AbstractBaseUser ? u : req.user)
 api_authenticated(req) = get(() -> haskey(req.meta, :api_auth) || is_authenticated(req.user), req.meta, :api_authenticated)
 
 has_permission(::IsAuthenticated, req, view) = api_authenticated(req)
-has_permission(::IsAdminUser, req, view) = (u = api_user(req); u isa AbstractUser && u.is_staff)
+has_permission(::IsAdminUser, req, view) = (u = api_user(req); u isa Juango.AbstractBaseUser && Juango.user_is_staff(u))
 has_permission(::IsAuthenticatedOrReadOnly, req, view) = req.method in DRF_SAFE_METHODS || api_authenticated(req)
 "The model a view's model permissions are about: a viewset's; `nothing` for the API root (DRF's _ignore_model_permissions)."
 function view_model(view)
@@ -1304,7 +1304,7 @@ auth_header_parts(req) = split(something(header(req, "authorization", nothing), 
 
 function authenticate_request(::SessionAuthentication, req)
     u = req.user
-    u isa AbstractUser && is_authenticated(u) || return nothing
+    u isa Juango.AbstractBaseUser && is_authenticated(u) || return nothing
     enforce_session_csrf(req)
     (u, nothing)
 end
@@ -1333,7 +1333,7 @@ function authenticate_request(b::BasicAuthentication, req)
     i === nothing && throw(bad)
     u = authenticate(req; username = decoded[1:prevind(decoded, i)], password = decoded[nextind(decoded, i):end])
     u === nothing && throw(AuthenticationFailed("Invalid username/password."))
-    getproperty(u, :is_active) || throw(AuthenticationFailed("User inactive or deleted."))
+    Juango.user_is_active(u) || throw(AuthenticationFailed("User inactive or deleted."))
     (u, nothing)
 end
 authenticate_header(b::BasicAuthentication, req) = "Basic realm=\"$(b.realm)\""
@@ -1343,7 +1343,7 @@ function authenticate_request(r::RemoteUserAuthentication, req)
     name = header(req, remote_user_header(r), nothing)
     name === nothing && return nothing
     u = authenticate(req; remote_user = name)
-    u !== nothing && getproperty(u, :is_active) ? (u, nothing) : nothing
+    u !== nothing && Juango.user_is_active(u) ? (u, nothing) : nothing
 end
 
 function authenticate_request(t::TokenAuthentication, req)
@@ -1356,7 +1356,7 @@ function authenticate_request(t::TokenAuthentication, req)
     tk = first(filter(AuthToken; key = String(key)))
     tk === nothing && throw(AuthenticationFailed("Invalid token."))
     u = tk.user
-    u !== nothing && getproperty(u, :is_active) || throw(AuthenticationFailed("User inactive or deleted."))
+    u !== nothing && Juango.user_is_active(u) || throw(AuthenticationFailed("User inactive or deleted."))
     (u, tk)
 end
 authenticate_header(t::TokenAuthentication, req) = t.keyword
@@ -1392,7 +1392,7 @@ function set_api_user!(req, @nospecialize(who), @nospecialize(auth))
     req.meta[:api_auth] = who
     req.meta[:request_auth] = auth
     req.meta[:api_authenticated] = true
-    who isa AbstractUser && (req.user = who)
+    who isa Juango.AbstractBaseUser && (req.user = who)
     nothing
 end
 
@@ -1488,7 +1488,7 @@ the outermost proxy saw. (Unlike DRF's without NUM_PROXIES, never the whole X-Fo
 send a new one with each request and never be throttled.)
 """
 throttle_ident(req) = something(client_ip(req), "")
-user_ident(req) = (u = api_user(req); api_authenticated(req) && u isa AbstractUser ? string(u.id) : nothing)
+user_ident(req) = (u = api_user(req); api_authenticated(req) && u isa Juango.AbstractBaseUser ? string(u.id) : nothing)
 
 throttle_key(::AnonRateThrottle, req) = user_ident(req) === nothing ? "throttle_anon_" * throttle_ident(req) : nothing
 throttle_key(::UserRateThrottle, req) = (u = user_ident(req); "throttle_user_" * something(u, throttle_ident(req)))
