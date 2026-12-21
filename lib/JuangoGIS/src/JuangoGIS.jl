@@ -66,14 +66,12 @@ export
 
 include("gis.jl")
 include("gis_kml.jl")
-include("gis_ops.jl")         # area, centroid, distance, contains, ... in plain Julia
-include("gis_overlay.jl")     # union, intersection, difference, buffer, ... in plain Julia
-include("gis_valid.jl")       # is_valid, valid_reason, make_valid, is_simple, line_merge, normalize_geom, ...
+include("gis_geos.jl")        # GEOS (GEOS_jll): predicates, overlays, buffers, validity, simplify, WKT/WKB writers, ...
 include("gis_datasource.jl")  # shapefiles and GeoJSON, LayerMapping, ogrinspect (no GDAL)
 include("gis_ogr.jl")         # OGRGeomType, GDAL's WKT/WKB, GML, GeoJSON CRS checks
 include("gis_srs.jl")         # SpatialReference (WKT, EPSG, PROJ), CoordTransform
 include("gis_proj.jl")        # transform: projections and datum shifts in plain Julia
-include("gis_geos_api.jl")    # WKT/WKB readers and writers, prepared geometries, GEOS's and OGR's smaller APIs
+include("gis_geos_api.jl")    # WKT/WKB readers, GEOS's and OGR's smaller APIs
 include("gis_geoip2.jl")      # GeoIP2: MaxMind DB files, in plain Julia
 include("gis_raster.jl")      # in-memory rasters and RasterField (PostGIS raster)
 include("gis_mysql.jl")      # MySQL and MariaDB spatial columns, lookups and functions; gis_features()
@@ -99,6 +97,7 @@ const GIS_APP = App("gis"; name = "juangogis", verbose_name = "GIS", path = dirn
 include("precompile.jl")
 
 function __init__()
+    geos_reset!()
     # (registries in Juango filled while JuangoGIS precompiles aren't saved: fill them at load time)
     register_field_kind!(:geometry)
     register_field_kind!(:raster)

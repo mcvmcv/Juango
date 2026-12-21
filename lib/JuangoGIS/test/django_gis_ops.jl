@@ -1,11 +1,11 @@
 # Local geometry operations (#308): Django's GEOSGeometry properties (as functions here) and predicates (area, length, centroid,
 # envelope, convex_hull, boundary, distance, intersects, contains, within, disjoint, simplify, interpolate, project)
-# in plain Julia, after gis_tests geos_tests test_geos.py (test_polygons' area and centroid, test_distance,
+# through GEOS (#598), after gis_tests geos_tests test_geos.py (test_polygons' area and centroid, test_distance,
 # test_length, test_interpolate, test_project and the centroids of geometries.json). No database needed.
 # Set operations and buffers (#308): test_intersection, test_union, test_unary_union, test_difference, test_symdifference,
 # test_buffer and test_buffer_with_style, with geometries.json's topology and buffer geometries; then lines, points,
-# holes and touching shapes; test_relate_pattern and test_covers, and test_prepared's predicates (on the geometry itself:
-# Juango has no prepared geometries) with relate's DE-9IM matrix.
+# holes and touching shapes; test_relate_pattern and test_covers, and test_prepared's predicates with relate's
+# DE-9IM matrix. Where GEOS's answer differs from what the plain-Julia version gave (#598), GEOS's is expected.
 # Validity and the rest (#308): test_valid_reason, test_make_valid, test_closed, test_line_merge, test_normalize, and
 # geometries.json's valid, num_geom and num_coords for multipolygons and ring for lines and polygons.
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
@@ -45,8 +45,9 @@ end
 
 @testset "django gis_tests geos_tests: envelope, convex_hull, boundary, simplify (#308)" begin
     @test envelope(Polygon([(0, 0), (4, 1), (2, 5)])) == Polygon([(0, 0), (4, 0), (4, 5), (0, 5)])
-    @test envelope(Point(1, 2)) == Point(1, 2) && envelope(LineString([(0, 1), (5, 1)])) == LineString([(0, 1), (5, 1)])
-    @test convex_hull(MultiPoint([(0, 0), (2, 0), (1, 1), (1, 3), (2, 2), (0, 2)])) == Polygon([(0, 0), (2, 0), (2, 2), (1, 3), (0, 2)])
+    # (GEOS's: a flat box is a polygon whose ring goes there and back)
+    @test envelope(Point(1, 2)) == Point(1, 2) && envelope(LineString([(0, 1), (5, 1)])) == parse_wkt("POLYGON((0 1, 5 1, 5 1, 0 1, 0 1))")
+    @test convex_hull(MultiPoint([(0, 0), (2, 0), (1, 1), (1, 3), (2, 2), (0, 2)])) == Polygon([(0, 0), (0, 2), (1, 3), (2, 2), (2, 0)])
     @test convex_hull(MultiPoint([(0, 0), (1, 1), (2, 2)])) == LineString([(0, 0), (2, 2)]) && convex_hull(Point(3, 4)) == Point(3, 4)
     @test boundary(LineString([(0, 0), (1, 1), (2, 0)])) == MultiPoint([(0, 0), (2, 0)])
     @test isempty(boundary(LineString([(0, 0), (1, 1), (2, 0), (0, 0)])))                          # (a closed line has none)
@@ -54,10 +55,12 @@ end
     @test boundary(MultiLineString([[(0, 0), (1, 1)], [(1, 1), (2, 0)]])) == MultiPoint([(0, 0), (2, 0)])   # (the mod-2 rule)
     zig = LineString([(0, 0), (1, 0.1), (2, -0.1), (3, 0.05), (4, 0), (4, 5)])
     @test simplify(zig, 0.2) == LineString([(0, 0), (4, 0), (4, 5)]) && simplify(zig, 0.01) == zig
-    @test simplify(Point(1, 2, 3), 1) == Point(1, 2)
+    @test simplify(Point(1, 2, 3), 1) == Point(1, 2, 3)
     wobbly = Polygon([(0, 0), (5, 0.01), (10, 0), (10, 10), (0, 10)])
     @test simplify(wobbly, 0.1) == Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
-    @test length(simplify(Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]), 100).rings[1]) >= 4                  # (a ring stays a ring)
+    # (Douglas-Peucker collapses a small polygon; the topology-preserving one keeps a ring)
+    @test isempty(simplify(Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]), 100))
+    @test length(simplify(Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]), 100; preserve_topology = true).rings[1]) == 4
 end
 
 @testset "django gis_tests geos_tests: distance and predicates (#308)" begin
@@ -70,7 +73,7 @@ end
     sq = Polygon([(0, 0), (0, 10), (10, 10), (10, 0)])
     @test distance(sq, Point(5, 5)) == 0.0 && distance(sq, Point(13, 14)) == 5.0 && distance(Point(5, 15), sq) == 5.0
     @test distance(sq, Polygon([(12, 0), (12, 10), (20, 10)])) == 2.0
-    @test_throws ArgumentError distance(Point(0, 0), LineString(JuangoGIS.Coord[], 4326))
+    @test distance(Point(0, 0), LineString(JuangoGIS.Coord[], 4326)) == Inf                      # (GEOS's, to an empty geometry)
     # intersects / disjoint
     @test intersects(sq, Point(5, 5)) && intersects(sq, Point(10, 5)) && !intersects(sq, Point(11, 5)) && disjoint(sq, Point(11, 5))
     @test intersects(LineString([(-1, 5), (11, 5)]), sq) && intersects(LineString([(0, 0), (2, 2)]), LineString([(0, 2), (2, 0)]))
@@ -95,7 +98,7 @@ end
     # test_interpolate / test_project
     ls = LineString([(0, 0), (5, 0), (10, 0)])
     @test interpolate(ls, 2.5) == Point(2.5, 0) && interpolate(ls, 7) == Point(7, 0) && interpolate(ls, 50) == Point(10, 0)
-    @test interpolate(ls, -1) == Point(0, 0) && interpolate_normalized(ls, 0.25) == Point(2.5, 0)
+    @test interpolate(ls, -1) == Point(9, 0) && interpolate_normalized(ls, 0.25) == Point(2.5, 0)       # (GEOS's: negative from the end)
     @test project(ls, Point(7, 3)) == 7.0 && project(ls, Point(-4, 1)) == 0.0 && project_normalized(ls, Point(5, 9)) == 0.5
     ml = MultiLineString([[(0, 0), (0, 10)], [(10, 0), (10, 10)]])
     @test interpolate(ml, 15) == Point(10, 5) && project(ml, Point(11, 5)) == 15.0
@@ -306,7 +309,7 @@ end
     # (Juango's own) GEOS's reasons, with where
     @test valid_reason(poly) == "Self-intersection[11.5 11.5]"
     @test valid_reason(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (20 20, 21 20, 21 21, 20 20))")) == "Hole lies outside shell[20 20]"
-    @test valid_reason(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (2 2, 8 2, 8 8, 2 8, 2 2), (3 3, 4 3, 4 4, 3 3))")) == "Nested holes[3 3]"
+    @test valid_reason(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (2 2, 8 2, 8 8, 2 8, 2 2), (3 3, 4 3, 4 4, 3 3))")) == "Holes are nested[3 3]"
     @test startswith(valid_reason(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (5 0, 10 5, 5 10, 0 5, 5 0))")), "Interior is disconnected")
     @test startswith(valid_reason(P("POLYGON((0 0, 10 0, 5 5, 10 10, 0 10, 5 5, 0 0))")), "Ring Self-intersection")
     @test valid_reason(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (0 0, 5 2, 5 5, 0 0))")) == "Valid Geometry"     # (a hole touching the shell once)
@@ -314,7 +317,7 @@ end
     @test valid_reason(P("MULTIPOLYGON(((0 0, 10 0, 10 10, 0 10, 0 0)), ((2 2, 3 2, 3 3, 2 2)))")) == "Nested shells[2 2]"
     @test is_valid(P("MULTIPOLYGON(((0 0, 10 0, 10 10, 0 10, 0 0), (1 1, 9 1, 9 9, 1 9, 1 1)), ((2 2, 3 2, 3 3, 2 2)))"))   # (a shell in a hole)
     @test startswith(valid_reason(P("MULTIPOLYGON(((0 0, 10 0, 10 10, 0 10, 0 0)), ((5 5, 15 5, 15 15, 5 15, 5 5)))")), "Self-intersection")
-    @test valid_reason(Point(NaN, 1.0; srid = 0)) == "Valid Geometry" && valid_reason(Point(Inf, 1.0; srid = 0)) == "Invalid Coordinate[Inf 1]"
+    @test valid_reason(Point(NaN, NaN; srid = 0)) == "Valid Geometry" && valid_reason(Point(Inf, 1.0; srid = 0)) == "Invalid Coordinate[inf 1]"
     # make_valid: the bow tie's two triangles, a hole outside its shell as a second polygon, a line of one point
     @test vp isa MultiPolygon && length(vp.geoms) == 2 && isapprox(area(vp), 264.5) && equals(vp, P("MULTIPOLYGON(((0 0, 0 23, 11.5 11.5, 0 0)), ((11.5 11.5, 23 0, 23 23, 11.5 11.5)))"))
     mv = make_valid(P("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (20 20, 21 20, 21 21, 20 20))"))
@@ -339,7 +342,7 @@ end
     for w in ("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0), (2 2, 8 2, 8 8, 2 8, 2 2))", "POLYGON((0 0, 10 0, 10 10, 9 10, 9 1, 1 1, 1 10, 0 10, 0 0))",
               "MULTIPOLYGON(((0 0, 1 0, 1 1, 0 1, 0 0)), ((5 5, 9 5, 9 9, 5 9, 5 5)))")
         g = P(w)
-        @test JuangoGIS.locate((point_on_surface(g).x, point_on_surface(g).y), g isa Polygon ? g : g.geoms[2]) === :inside
+        @test contains(g, point_on_surface(g))
     end
     @test point_on_surface(P("LINESTRING(0 0, 5 0, 10 0)")) == Point(5, 0) && point_on_surface(P("MULTIPOINT(0 0, 4 0, 10 0)")) == Point(4, 0)
 end

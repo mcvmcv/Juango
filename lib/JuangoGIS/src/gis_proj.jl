@@ -10,11 +10,6 @@
 # their TOWGS84 (a Helmert transformation through geocentric coordinates); two without one (or with the same) keep
 # their longitudes and latitudes, PROJ's "ballpark" transformation. No grid shifts (NADCON, NTv2).
 
-"An error from a geometry operation (Django's GEOSException): transforming a geometry without an SRID."
-struct GEOSException <: Exception
-    msg::String
-end
-Base.showerror(io::IO, e::GEOSException) = print(io, "GEOSException: ", e.msg)
 
 # PROJ's ellipsoids: semi-major axis, inverse flattening (0: a sphere), the name WKT gives it, its EPSG code
 const PROJ_ELLIPSOIDS = Dict(
