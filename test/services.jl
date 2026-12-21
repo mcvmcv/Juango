@@ -831,8 +831,6 @@ end
 
 @testset "password hashers, validators and password change" begin
     # the algorithms against published test vectors
-    @test bytes2hex(Juango.blake2b(Vector{UInt8}(codeunits("abc")))) ==
-          "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
     tag = Juango.argon2id(fill(0x01, 32), fill(0x02, 16); t = 3, m = 32, p = 4, len = 32, secret = fill(0x03, 8), ad = fill(0x04, 12))
     @test bytes2hex(tag) == "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"     # RFC 9106, 5.3
     @test Juango.bcrypt("U*U", "CCCCCCCCCCCCCCCCCCCCC.", 5)[4:end] == "\$05\$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW"

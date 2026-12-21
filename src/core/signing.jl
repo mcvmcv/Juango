@@ -78,20 +78,8 @@ Django's `pbkdf2` (PBKDF2-HMAC, RFC 8018): `dklen` bytes (0: the digest's length
 """
 function pbkdf2(password, salt, iterations::Integer; dklen::Integer = 0, digest::AbstractString = "sha256")
     _, mac = crypto_hash(digest)
-    pw, sl = signing_key_bytes(password), signing_key_bytes(salt)
-    hlen = length(mac(UInt8[], UInt8[]))
-    n = dklen == 0 ? hlen : Int(dklen)
-    out = UInt8[]
-    for block in 1:cld(n, hlen)
-        u = mac(pw, vcat(sl, reverse(reinterpret(UInt8, [UInt32(block)]))))
-        t = copy(u)
-        for _ in 2:iterations
-            u = mac(pw, u)
-            t .⊻= u
-        end
-        append!(out, t)
-    end
-    out[1:n]
+    n = dklen == 0 ? length(mac(UInt8[], UInt8[])) : Int(dklen)
+    pbkdf2_hmac(signing_key_bytes(password), signing_key_bytes(salt), iterations, n, uppercase(digest))     # (OpenSSL's, #599)
 end
 
 "Django's `constant_time_compare`: whether two strings (or byte strings) are equal, in time that doesn't depend on where they differ."

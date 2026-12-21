@@ -10,87 +10,12 @@
 #     bcrypt_sha256$$2b$<rounds>$<salt+hash>                BCryptSHA256Hasher
 #     bcrypt$$2b$<rounds>$<salt+hash>                       BCryptHasher
 #
-# Argon2 and bcrypt are implemented here in Julia (no C libraries needed).
+# PBKDF2, scrypt and Argon2 are OpenSSL's (OpenSSL_jll, #599); bcrypt, which OpenSSL hasn't, is implemented here
+# in Julia.
 
 abstract type PasswordHasher end
 
 # --- PBKDF2-SHA256 ---------------------------------------------------------------------------------
-
-# PBKDF2's iterations are HMACs of a 32-byte value with one key: the key's inner and outer states are
-# computed once, and each HMAC is then two SHA-256 compressions on fixed buffers, with no allocation
-# (about 4x faster than calling hmac_sha256, which is what lets PASSWORD_ITERATIONS be Django's).
-const SHA256_K = UInt32[
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
-const SHA256_H0 = UInt32[0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
-rotr32(x::UInt32, n) = (x >> n) | (x << (32 - n))
-
-"One SHA-256 compression of the 16-word block in W[1:16] into the state h (W[17:64] is scratch)."
-@inline function sha256_compress!(h::Vector{UInt32}, W::Vector{UInt32})
-    @inbounds for t in 17:64
-        s0 = rotr32(W[t-15], 7) ⊻ rotr32(W[t-15], 18) ⊻ (W[t-15] >> 3)
-        s1 = rotr32(W[t-2], 17) ⊻ rotr32(W[t-2], 19) ⊻ (W[t-2] >> 10)
-        W[t] = W[t-16] + s0 + W[t-7] + s1
-    end
-    @inbounds begin
-        a, b, c, d, e, f, g, hh = h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8]
-        for t in 1:64
-            t1 = hh + (rotr32(e, 6) ⊻ rotr32(e, 11) ⊻ rotr32(e, 25)) + ((e & f) ⊻ (~e & g)) + SHA256_K[t] + W[t]
-            t2 = (rotr32(a, 2) ⊻ rotr32(a, 13) ⊻ rotr32(a, 22)) + ((a & b) ⊻ (a & c) ⊻ (b & c))
-            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2
-        end
-        h[1] += a; h[2] += b; h[3] += c; h[4] += d; h[5] += e; h[6] += f; h[7] += g; h[8] += hh
-    end
-    h
-end
-"The SHA-256 state after the 64-byte block key ⊻ pad (HMAC's inner or outer key)."
-function hmac_key_state(k::Vector{UInt8}, pad::UInt8)
-    h = copy(SHA256_H0); W = zeros(UInt32, 64)
-    @inbounds for i in 1:16
-        W[i] = UInt32(k[4i-3] ⊻ pad) << 24 | UInt32(k[4i-2] ⊻ pad) << 16 | UInt32(k[4i-1] ⊻ pad) << 8 | UInt32(k[4i] ⊻ pad)
-    end
-    sha256_compress!(h, W)
-end
-"An HMAC-SHA256 of the 32-byte value in `W[1:8]`, from the key states, into `h` (both clobbered)."
-@inline function hmac32!(h::Vector{UInt32}, W::Vector{UInt32}, ist::Vector{UInt32}, ost::Vector{UInt32})
-    for (st, last) in ((ist, false), (ost, true))
-        last && @inbounds(for i in 1:8; W[i] = h[i]; end)
-        copyto!(h, st)
-        @inbounds begin
-            W[9] = 0x80000000
-            for i in 10:15; W[i] = 0x00000000; end
-            W[16] = UInt32((64 + 32) * 8)          # (the key block and this 32-byte message, in bits)
-        end
-        sha256_compress!(h, W)
-    end
-    h
-end
-
-function pbkdf2_sha256(password::AbstractVector{UInt8}, salt::AbstractVector{UInt8}, iterations::Int)
-    password = Vector{UInt8}(password)
-    key = length(password) > 64 ? sha256(password) : password
-    k = vcat(key, zeros(UInt8, 64 - length(key)))
-    ist, ost = hmac_key_state(k, 0x36), hmac_key_state(k, 0x5c)
-    u1 = hmac_sha256(password, vcat(salt, UInt8[0, 0, 0, 1]))      # (the salt may be any length)
-    U = UInt32[UInt32(u1[4i-3]) << 24 | UInt32(u1[4i-2]) << 16 | UInt32(u1[4i-1]) << 8 | UInt32(u1[4i]) for i in 1:8]
-    T = copy(U); h = zeros(UInt32, 8); W = zeros(UInt32, 64)
-    for _ in 2:iterations
-        @inbounds for i in 1:8; W[i] = U[i]; end
-        hmac32!(h, W, ist, ost)
-        @inbounds for i in 1:8; U[i] = h[i]; T[i] ⊻= h[i]; end
-    end
-    out = Vector{UInt8}(undef, 32)
-    @inbounds for i in 1:8
-        out[4i-3] = (T[i] >> 24) % UInt8; out[4i-2] = (T[i] >> 16) % UInt8; out[4i-1] = (T[i] >> 8) % UInt8; out[4i] = T[i] % UInt8
-    end
-    out
-end
 
 """
     PBKDF2Hasher(; iterations = nothing)
@@ -103,7 +28,7 @@ end
 algorithm(::PBKDF2Hasher) = "pbkdf2_sha256"
 iterations_of(h::PBKDF2Hasher) = something(h.iterations, settings.PASSWORD_ITERATIONS)
 function encode_password(h::PBKDF2Hasher, raw::AbstractString, salt::AbstractString; iterations = iterations_of(h))
-    dk = pbkdf2_sha256(codeunits(raw), codeunits(salt), iterations)
+    dk = pbkdf2_hmac(codeunits(raw), codeunits(salt), iterations, 32, "SHA256")
     "pbkdf2_sha256\$$iterations\$$salt\$$(base64encode(dk))"
 end
 function verify_password(h::PBKDF2Hasher, raw::AbstractString, encoded::AbstractString)
@@ -135,18 +60,8 @@ Base.@kwdef struct PBKDF2SHA1Hasher <: PasswordHasher
 end
 algorithm(::PBKDF2SHA1Hasher) = "pbkdf2_sha1"
 iterations_of(h::PBKDF2SHA1Hasher) = something(h.iterations, settings.PASSWORD_ITERATIONS)
-function pbkdf2_sha1(password::AbstractVector{UInt8}, salt::AbstractVector{UInt8}, iterations::Int)
-    password = Vector{UInt8}(password)
-    u = hmac_sha1(password, vcat(salt, UInt8[0, 0, 0, 1]))
-    t = copy(u)
-    for _ in 2:iterations
-        u = hmac_sha1(password, u)
-        t .⊻= u
-    end
-    t
-end
 function encode_password(h::PBKDF2SHA1Hasher, raw::AbstractString, salt::AbstractString; iterations = iterations_of(h))
-    "pbkdf2_sha1\$$iterations\$$salt\$$(base64encode(pbkdf2_sha1(codeunits(raw), codeunits(salt), iterations)))"
+    "pbkdf2_sha1\$$iterations\$$salt\$$(base64encode(pbkdf2_hmac(codeunits(raw), codeunits(salt), iterations, 20, "SHA1")))"
 end
 function verify_password(h::PBKDF2SHA1Hasher, raw::AbstractString, encoded::AbstractString)
     parts = split(encoded, '$')
@@ -174,92 +89,24 @@ function verify_password(h::MD5PasswordHasher, raw::AbstractString, encoded::Abs
 end
 must_update(::MD5PasswordHasher, encoded) = (p = split(encoded, '$'); length(p) < 3 || weak_salt(p[2]))
 
-"PBKDF2-HMAC-SHA256 with any output length (scrypt uses one iteration and long outputs)."
-function pbkdf2_sha256(password::AbstractVector{UInt8}, salt::AbstractVector{UInt8}, iterations::Int, dklen::Int)
-    out = UInt8[]
-    pw = Vector{UInt8}(password)
-    for block in 1:cld(dklen, 32)
-        u = hmac_sha256(pw, vcat(salt, reverse(reinterpret(UInt8, [UInt32(block)]))))
-        t = copy(u)
-        for _ in 2:iterations
-            u = hmac_sha256(pw, u)
-            t .⊻= u
-        end
-        append!(out, t)
-    end
-    out[1:dklen]
-end
-
 # --- scrypt (RFC 7914) -----------------------------------------------------------------------------
-
-@inline function salsa20_8!(B::AbstractVector{UInt32}, x::Vector{UInt32})
-    copyto!(x, B)
-    R(a, n) = bitrotate(a, n)
-    @inbounds for _ in 1:4
-        x[5] ⊻= R(x[1] + x[13], 7);  x[9] ⊻= R(x[5] + x[1], 9);   x[13] ⊻= R(x[9] + x[5], 13);  x[1] ⊻= R(x[13] + x[9], 18)
-        x[10] ⊻= R(x[6] + x[2], 7);  x[14] ⊻= R(x[10] + x[6], 9); x[2] ⊻= R(x[14] + x[10], 13); x[6] ⊻= R(x[2] + x[14], 18)
-        x[15] ⊻= R(x[11] + x[7], 7); x[3] ⊻= R(x[15] + x[11], 9); x[7] ⊻= R(x[3] + x[15], 13);  x[11] ⊻= R(x[7] + x[3], 18)
-        x[4] ⊻= R(x[16] + x[12], 7); x[8] ⊻= R(x[4] + x[16], 9);  x[12] ⊻= R(x[8] + x[4], 13);  x[16] ⊻= R(x[12] + x[8], 18)
-        x[2] ⊻= R(x[1] + x[4], 7);   x[3] ⊻= R(x[2] + x[1], 9);   x[4] ⊻= R(x[3] + x[2], 13);   x[1] ⊻= R(x[4] + x[3], 18)
-        x[7] ⊻= R(x[6] + x[5], 7);   x[8] ⊻= R(x[7] + x[6], 9);   x[5] ⊻= R(x[8] + x[7], 13);   x[6] ⊻= R(x[5] + x[8], 18)
-        x[12] ⊻= R(x[11] + x[10], 7); x[9] ⊻= R(x[12] + x[11], 9); x[10] ⊻= R(x[9] + x[12], 13); x[11] ⊻= R(x[10] + x[9], 18)
-        x[13] ⊻= R(x[16] + x[15], 7); x[14] ⊻= R(x[13] + x[16], 9); x[15] ⊻= R(x[14] + x[13], 13); x[16] ⊻= R(x[15] + x[14], 18)
-    end
-    @inbounds for i in 1:16
-        B[i] += x[i]
-    end
-    B
-end
-
-"scryptBlockMix: `B` (2r 16-word blocks) into `Y`."
-function block_mix!(Y::Vector{UInt32}, B::Vector{UInt32}, r::Int, X::Vector{UInt32}, tmp::Vector{UInt32})
-    copyto!(X, 1, B, (2r - 1) * 16 + 1, 16)
-    @inbounds for i in 0:2r-1
-        for k in 1:16
-            X[k] ⊻= B[i*16+k]
-        end
-        salsa20_8!(X, tmp)
-        dest = (iseven(i) ? i ÷ 2 : r + i ÷ 2) * 16
-        copyto!(Y, dest + 1, X, 1, 16)
-    end
-    Y
-end
-
-function scrypt_romix!(B::Vector{UInt32}, N::Int, r::Int)
-    n = 32r
-    V = Vector{UInt32}(undef, n * N)
-    X, Y = copy(B), similar(B)
-    x16, tmp = Vector{UInt32}(undef, 16), Vector{UInt32}(undef, 16)
-    for i in 0:N-1
-        copyto!(V, i * n + 1, X, 1, n)
-        block_mix!(Y, X, r, x16, tmp); X, Y = Y, X
-    end
-    for _ in 1:N
-        j = Int((UInt64(X[(2r-1)*16+1]) | UInt64(X[(2r-1)*16+2]) << 32) % UInt64(N))
-        @inbounds for k in 1:n
-            X[k] ⊻= V[j*n+k]
-        end
-        block_mix!(Y, X, r, x16, tmp); X, Y = Y, X
-    end
-    copyto!(B, X)
-end
 
 """
     scrypt(password, salt, N, r, p, dklen) -> Vector{UInt8}
 
-The scrypt key derivation function (RFC 7914), as Python's `hashlib.scrypt`.
+The scrypt key derivation function (RFC 7914), as Python's `hashlib.scrypt`, by OpenSSL's EVP_PBE_scrypt (with
+memory for the parameters given: 128·r·(N + p + 2) bytes).
 """
-function scrypt(password::AbstractVector{UInt8}, salt::AbstractVector{UInt8}, N::Int, r::Int, p::Int, dklen::Int)
+function scrypt(password, salt, N::Integer, r::Integer, p::Integer, dklen::Integer)
     (N > 1 && ispow2(N)) || throw(ArgumentError("scrypt: N must be a power of 2 greater than 1"))
-    B = pbkdf2_sha256(password, salt, 1, p * 128 * r)
-    words = [ltoh(w) for w in reinterpret(UInt32, B)]
-    n = 32r
-    for i in 0:p-1
-        chunk = words[i*n+1:(i+1)*n]
-        scrypt_romix!(chunk, N, r)
-        words[i*n+1:(i+1)*n] = chunk
-    end
-    pbkdf2_sha256(password, reinterpret(UInt8, [htol(w) for w in words]), 1, dklen)
+    pw, sl = crypto_bytes(password), crypto_bytes(salt)
+    out = Vector{UInt8}(undef, dklen)
+    maxmem = UInt64(128) * r * (N + p + 2) + 65536
+    ok = GC.@preserve pw sl out ccall((:EVP_PBE_scrypt, LIBCRYPTO), Cint,
+                                      (Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, UInt64, UInt64, UInt64, UInt64, Ptr{UInt8}, Csize_t),
+                                      pw, length(pw), sl, length(sl), N, r, p, maxmem, out, dklen)
+    ossl_check(ok, "scrypt")
+    out
 end
 
 """
@@ -470,190 +317,48 @@ must_update(h::Union{BCryptSHA256Hasher,BCryptHasher}, encoded) =
     (m = match(r"\$2[abxy]\$(\d\d)\$", encoded); m === nothing || parse(Int, m[1]) != h.rounds)
 salt_for(::Union{BCryptSHA256Hasher,BCryptHasher}) = bcrypt_salt()
 
-# --- BLAKE2b (RFC 7693) and Argon2id (RFC 9106) ----------------------------------------------------
-
-const BLAKE2B_IV = UInt64[0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
-                          0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179]
-const BLAKE2B_SIGMA = [
-    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
-    [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4], [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
-    [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13], [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
-    [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11], [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
-    [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5], [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0]]
-
-@inline function blake2b_g!(v, a, b, c, d, x, y)
-    @inbounds begin
-        v[a] = v[a] + v[b] + x; v[d] = bitrotate(v[d] ⊻ v[a], -32)
-        v[c] = v[c] + v[d];     v[b] = bitrotate(v[b] ⊻ v[c], -24)
-        v[a] = v[a] + v[b] + y; v[d] = bitrotate(v[d] ⊻ v[a], -16)
-        v[c] = v[c] + v[d];     v[b] = bitrotate(v[b] ⊻ v[c], -63)
-    end
-end
-
-function blake2b_compress!(h::Vector{UInt64}, block::AbstractVector{UInt8}, t::UInt128, last::Bool)
-    m = reinterpret(UInt64, Vector{UInt8}(block))      # little-endian words
-    v = vcat(h, BLAKE2B_IV)
-    v[13] ⊻= UInt64(t & typemax(UInt64)); v[14] ⊻= UInt64(t >> 64)
-    last && (v[15] = ~v[15])
-    for r in 0:11
-        s = BLAKE2B_SIGMA[r % 10 + 1]
-        blake2b_g!(v, 1, 5, 9, 13, m[s[1]+1], m[s[2]+1]);  blake2b_g!(v, 2, 6, 10, 14, m[s[3]+1], m[s[4]+1])
-        blake2b_g!(v, 3, 7, 11, 15, m[s[5]+1], m[s[6]+1]); blake2b_g!(v, 4, 8, 12, 16, m[s[7]+1], m[s[8]+1])
-        blake2b_g!(v, 1, 6, 11, 16, m[s[9]+1], m[s[10]+1]); blake2b_g!(v, 2, 7, 12, 13, m[s[11]+1], m[s[12]+1])
-        blake2b_g!(v, 3, 8, 9, 14, m[s[13]+1], m[s[14]+1]); blake2b_g!(v, 4, 5, 10, 15, m[s[15]+1], m[s[16]+1])
-    end
-    for i in 1:8
-        h[i] ⊻= v[i] ⊻ v[i+8]
-    end
-    h
-end
-
-"BLAKE2b of `data` with an `outlen`-byte digest (1 to 64)."
-function blake2b(data::AbstractVector{UInt8}, outlen::Int = 64)
-    h = copy(BLAKE2B_IV)
-    h[1] ⊻= 0x01010000 ⊻ UInt64(outlen)
-    n = length(data)
-    t = UInt128(0)
-    i = 1
-    while n - i + 1 > 128
-        t += 128
-        blake2b_compress!(h, view(data, i:i+127), t, false)
-        i += 128
-    end
-    rest = data[i:end]
-    t += length(rest)
-    blake2b_compress!(h, vcat(rest, zeros(UInt8, 128 - length(rest))), t, true)
-    reinterpret(UInt8, h)[1:outlen]
-end
-
-le32(x) = reinterpret(UInt8, [UInt32(x)])
-
-"Argon2's variable-length hash H'."
-function blake2b_long(data::Vector{UInt8}, outlen::Int)
-    outlen <= 64 && return blake2b(vcat(le32(outlen), data), outlen)
-    r = cld(outlen, 32) - 2
-    out = UInt8[]
-    v = blake2b(vcat(le32(outlen), data), 64)
-    append!(out, v[1:32])
-    for _ in 2:r
-        v = blake2b(v, 64)
-        append!(out, v[1:32])
-    end
-    append!(out, blake2b(v, outlen - 32 * r))
-    out
-end
-
-@inline fblamka(x::UInt64, y::UInt64) = x + y + 2 * (x & 0xffffffff) * (y & 0xffffffff)
-@inline function gb!(v, a, b, c, d)
-    @inbounds begin
-        v[a] = fblamka(v[a], v[b]); v[d] = bitrotate(v[d] ⊻ v[a], -32)
-        v[c] = fblamka(v[c], v[d]); v[b] = bitrotate(v[b] ⊻ v[c], -24)
-        v[a] = fblamka(v[a], v[b]); v[d] = bitrotate(v[d] ⊻ v[a], -16)
-        v[c] = fblamka(v[c], v[d]); v[b] = bitrotate(v[b] ⊻ v[c], -63)
-    end
-end
-@inline function blamka_round!(v, i0, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15)
-    gb!(v, i0, i4, i8, i12); gb!(v, i1, i5, i9, i13); gb!(v, i2, i6, i10, i14); gb!(v, i3, i7, i11, i15)
-    gb!(v, i0, i5, i10, i15); gb!(v, i1, i6, i11, i12); gb!(v, i2, i7, i8, i13); gb!(v, i3, i4, i9, i14)
-end
-
-"Argon2's compression G: `out = G(x, y)`, or `out ⊻= G(x, y)` with `xor_into`. Blocks are 128 words."
-function argon2_g!(out::AbstractVector{UInt64}, x::AbstractVector{UInt64}, y::AbstractVector{UInt64},
-                   r::Vector{UInt64}, z::Vector{UInt64}, xor_into::Bool)
-    @inbounds for i in 1:128
-        r[i] = x[i] ⊻ y[i]
-    end
-    copyto!(z, r)
-    @inbounds for i in 0:7            # rows: 16 consecutive words
-        b = 16i
-        blamka_round!(z, b+1, b+2, b+3, b+4, b+5, b+6, b+7, b+8, b+9, b+10, b+11, b+12, b+13, b+14, b+15, b+16)
-    end
-    @inbounds for i in 0:7            # columns: word pairs 2i, 2i+1 of every row
-        b = 2i
-        blamka_round!(z, b+1, b+2, b+17, b+18, b+33, b+34, b+49, b+50, b+65, b+66, b+81, b+82, b+97, b+98, b+113, b+114)
-    end
-    if xor_into
-        @inbounds for i in 1:128
-            out[i] ⊻= z[i] ⊻ r[i]
-        end
-    else
-        @inbounds for i in 1:128
-            out[i] = z[i] ⊻ r[i]
-        end
-    end
-    out
-end
+# --- Argon2id (RFC 9106) ----------------------------------------------------------------------------
 
 """
     argon2id(password, salt; t = 2, m = 102400, p = 8, len = 32, secret = UInt8[], ad = UInt8[], variant = :argon2id, version = 0x13) -> bytes
 
-Argon2id (version 1.3) with `t` passes over `m` KiB of memory in `p` lanes; `variant = :argon2i` (data-independent
-addressing throughout) and `version = 0x10` (Argon2 1.0, whose later passes overwrite blocks) for old hashes.
+Argon2id (RFC 9106, version 1.3) by OpenSSL's ARGON2ID KDF: `t` passes over `m` KiB of memory in `p` lanes, each on
+a thread of OpenSSL's own (as argon2-cffi runs them; the output is the same with any number of threads);
+`variant = :argon2i` and `version = 0x10` (Argon2 1.0) for old hashes.
 """
-function argon2id(password::AbstractVector{UInt8}, salt::AbstractVector{UInt8}; t::Int = 2, m::Int = 102400, p::Int = 8,
-                  len::Int = 32, secret::AbstractVector{UInt8} = UInt8[], ad::AbstractVector{UInt8} = UInt8[],
-                  variant::Symbol = :argon2id, version::Integer = 0x13)
+function argon2id(password, salt; t::Integer = 2, m::Integer = 102400, p::Integer = 8, len::Integer = 32,
+                  secret = UInt8[], ad = UInt8[], variant::Symbol = :argon2id, version::Integer = 0x13)
     (t >= 1 && p >= 1 && m >= 8p && len >= 4) || throw(ArgumentError("invalid Argon2 parameters"))
     variant in (:argon2id, :argon2i) && version in (0x10, 0x13) || throw(ArgumentError("unsupported Argon2 variant or version"))
-    y = variant === :argon2i ? 1 : 2
-    xor_old = version == 0x13
-    h0 = blake2b(vcat(le32(p), le32(len), le32(m), le32(t), le32(version), le32(y),
-                      le32(length(password)), password, le32(length(salt)), salt,
-                      le32(length(secret)), secret, le32(length(ad)), ad), 64)
-    mp = 4p * (m ÷ (4p))
-    q = mp ÷ p                                           # columns per lane
-    seg = q ÷ 4
-    B = Matrix{UInt64}(undef, 128, mp)                   # block (lane l, column c) is column l*q + c + 1
-    col(l, c) = l * q + c + 1
-    for l in 0:p-1
-        B[:, col(l, 0)] = reinterpret(UInt64, blake2b_long(vcat(h0, le32(0), le32(l)), 1024))
-        B[:, col(l, 1)] = reinterpret(UInt64, blake2b_long(vcat(h0, le32(1), le32(l)), 1024))
-    end
-    r, z = zeros(UInt64, 128), zeros(UInt64, 128)
-    zero_block = zeros(UInt64, 128)
-    input, addresses, tmp = zeros(UInt64, 128), zeros(UInt64, 128), zeros(UInt64, 128)
-    for pass in 0:t-1, slice in 0:3, l in 0:p-1
-        data_independent = y == 1 || (pass == 0 && slice < 2)
-        if data_independent
-            fill!(input, 0)
-            input[1], input[2], input[3], input[4], input[5], input[6] = pass, l, slice, mp, t, y
+    maxthreads() = Int(ccall((:OSSL_get_max_threads, LIBCRYPTO), UInt64, (Ptr{Cvoid},), C_NULL))
+    # (OpenSSL's thread pool for the lanes, sized to the machine the first time)
+    maxthreads() == 0 && ccall((:OSSL_set_max_threads, LIBCRYPTO), Cint, (Ptr{Cvoid}, UInt64), C_NULL, Sys.CPU_THREADS)
+    nthreads = min(p, maxthreads())
+    out = argon2_derive(password, salt, t, m, p, len, secret, ad, variant, version, max(nthreads, 1))
+    # (other logins may hold the pool's threads: OpenSSL then refuses, and the lanes run one after another instead)
+    out === nothing && nthreads > 1 && (ossl_clear_errors(); out = argon2_derive(password, salt, t, m, p, len, secret, ad, variant, version, 1))
+    out === nothing && throw(ossl_error("Argon2"))
+    out
+end
+function argon2_derive(password, salt, t, m, p, len, secret, ad, variant, version, nthreads)
+    kdf = ccall((:EVP_KDF_fetch, LIBCRYPTO), Ptr{Cvoid}, (Ptr{Cvoid}, Cstring, Ptr{Cvoid}), C_NULL, uppercase(string(variant)), C_NULL)
+    kdf == C_NULL && throw(ossl_error("Argon2"))
+    ctx = ccall((:EVP_KDF_CTX_new, LIBCRYPTO), Ptr{Cvoid}, (Ptr{Cvoid},), kdf)
+    try
+        out = Vector{UInt8}(undef, len)
+        params = Pair{String,Any}["pass" => crypto_bytes(password), "salt" => crypto_bytes(salt), "iter" => UInt32(t),
+                                  "memcost" => UInt32(m), "lanes" => UInt32(p), "threads" => UInt32(nthreads), "size" => UInt32(len),
+                                  "version" => UInt32(version)]
+        isempty(secret) || push!(params, "secret" => crypto_bytes(secret))
+        isempty(ad) || push!(params, "ad" => crypto_bytes(ad))
+        ok = with_ossl_params(params) do ps
+            GC.@preserve out ccall((:EVP_KDF_derive, LIBCRYPTO), Cint, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t, Ptr{OSSLParam}), ctx, out, len, ps)
         end
-        start = pass == 0 && slice == 0 ? 2 : 0
-        if data_independent && start != 0     # the first address block
-            input[7] += 1
-            argon2_g!(tmp, zero_block, input, r, z, false); argon2_g!(addresses, zero_block, tmp, r, z, false)
-        end
-        for idx in start:seg-1
-            c = slice * seg + idx
-            prev = c == 0 ? q - 1 : c - 1
-            if data_independent
-                if idx % 128 == 0
-                    input[7] += 1
-                    argon2_g!(tmp, zero_block, input, r, z, false); argon2_g!(addresses, zero_block, tmp, r, z, false)
-                end
-                pr = addresses[idx % 128 + 1]
-            else
-                pr = B[1, col(l, prev)]
-            end
-            j1, j2 = pr & 0xffffffff, pr >> 32
-            rl = pass == 0 && slice == 0 ? l : Int(j2 % p)
-            same = rl == l
-            area = if pass == 0
-                same ? slice * seg + idx - 1 : slice * seg - (idx == 0 ? 1 : 0)
-            else
-                same ? q - seg + idx - 1 : q - seg - (idx == 0 ? 1 : 0)
-            end
-            rel = UInt64(area) - 1 - ((UInt64(area) * ((j1 * j1) >> 32)) >> 32)
-            startpos = pass == 0 ? 0 : (slice == 3 ? 0 : (slice + 1) * seg)
-            refc = Int((UInt64(startpos) + rel) % UInt64(q))
-            argon2_g!(view(B, :, col(l, c)), view(B, :, col(l, prev)), view(B, :, col(rl, refc)), r, z, pass > 0 && xor_old)
-        end
+        ok == 1 ? out : nothing
+    finally
+        ccall((:EVP_KDF_CTX_free, LIBCRYPTO), Cvoid, (Ptr{Cvoid},), ctx)
+        ccall((:EVP_KDF_free, LIBCRYPTO), Cvoid, (Ptr{Cvoid},), kdf)
     end
-    final = copy(B[:, col(0, q - 1)])
-    for l in 1:p-1
-        final .⊻= B[:, col(l, q - 1)]
-    end
-    blake2b_long(Vector{UInt8}(reinterpret(UInt8, final)), len)
 end
 
 b64_nopad(x) = rstrip(base64encode(x), '=')

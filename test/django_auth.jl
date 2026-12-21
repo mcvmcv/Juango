@@ -148,6 +148,13 @@ end
     i10 = "argon2\$argon2i\$m=8,t=1,p=1\$c29tZXNhbHQ\$gwQOXSNhxiOxPOA0+PY10P9QFO4NAYysnqRt1GSQLE55m+2GYDt9FEjPMHhP2Cuf0nOEXXMocVrsJAtNSsKyfg"
     @test check_password("secret", i10) && !check_password("wrong", i10)
     @test Juango.must_update(Argon2Hasher(), i19) && Juango.must_update(Argon2Hasher(), i10)
+    # (#599: through OpenSSL; test_argon2_version_upgrade's hash, argon2-cffi's with 8 lanes, which run on OpenSSL's threads;
+    #  with fewer threads free than lanes OpenSSL refuses, and the lanes run one after another, to the same result)
+    @test check_password("secret", "argon2\$argon2id\$v=19\$m=102400,t=2,p=8\$Y041dExhNkljRUUy\$TMa6A8fPJhCAUXRhJXCXdw")
+    @test Juango.argon2_derive("secret", "cN5tLa6IcEE2", 1, 64, 8, 16, UInt8[], UInt8[], :argon2id, 0x13, 100_000) === nothing
+    @test Juango.argon2_derive("secret", "cN5tLa6IcEE2", 1, 64, 8, 16, UInt8[], UInt8[], :argon2id, 0x13, 1) ==
+          Juango.argon2id("secret", "cN5tLa6IcEE2"; t = 1, m = 64, p = 8, len = 16)
+    Juango.ossl_clear_errors()
     # TestUtilsHashPass.test_md5
     override_settings(PASSWORD_HASHERS = Any[MD5PasswordHasher()]) do
         md = make_password("lètmein"; salt = "seasalt", hasher = "md5")
