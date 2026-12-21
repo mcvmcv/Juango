@@ -2139,7 +2139,7 @@ urlpatterns = [i18n_patterns(path("about/", about; name = "about")),   # /en/abo
     - A `# Translators: ...` comment above a call (`{# Translators: ... #}` in a template) is passed to translators.
     - A new catalogue gets the language's plural rule.
     - `-d djangojs` collects the strings of JavaScript files instead (`.js`, or `-e js,mjs`: `gettext`, `ngettext`, `pgettext`, `npgettext`, `gettext_noop` and the `_lazy` forms, with string literal arguments, and `// Translators:` comments) into `juangojs.po`, which `compilemessages` compiles and `JavaScriptCatalog` serves. (`-d django` is the default; Juango's files are named `juango` and `juangojs`.)
-    - Long strings are wrapped at 79 columns, as gettext's tools write them, unless `--no-wrap`. `--keep-pot` leaves the extracted strings in `locale/juango.pot`, and `-s`/`--symlinks` follows symbolic links to directories.
+    - Long strings (msgctxt too) are wrapped at 79 columns, as gettext's tools write them, unless `--no-wrap`; an entry's `#:` references go on one line, wrapped at 79 columns whatever `--no-wrap` says, as gettext's (other comments aren't wrapped). `--keep-pot` leaves the extracted strings in `locale/juango.pot`, and `-s`/`--symlinks` follows symbolic links to directories.
     - The same options are keywords of `makemessages(...)` in Julia (`domain`, `no_wrap`, `keep_pot`, `symlinks`, ...).
   - `manage.jl compilemessages` builds the `.mo` files, skipping up-to-date ones. It takes `-l`, `-x`, `-i`, and `-f` to include fuzzy translations. A `.po` with a BOM or a syntax error is reported.
   - Juango reads `.po` files directly too, so compiling is optional.

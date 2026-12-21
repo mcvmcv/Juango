@@ -97,6 +97,19 @@ esc() = gettext("Quote \\"inside\\"")
         @test m("%(n)d file").msgid_plural == "%(n)d files" && m("%(n)d item", "ctx").msgid_plural == "%(n)d items"
         @test m("Quote \"inside\"") !== nothing && m("Commented out") === nothing
         @test "#: app/views.jl:7" in m("May", "month name").comments && "#: templates/test.html:11" in m("May", "month name").comments
+        # (written as gettext does: an entry's references on one line, wrapped at 79 columns, with --no-wrap too; #592)
+        @test occursin(r"\n#: (app/views\.jl:7 templates/test\.html:11|templates/test\.html:11 app/views\.jl:7)\nmsgctxt \"month name\"", text)
+        refs = ["#: a/f$i.html:$(10i)" for i in 1:12]
+        @test Juango.po_comment_lines(vcat(["#. note"], refs, ["# other"])) ==
+              ["#. note", "#: a/f1.html:10 a/f2.html:20 a/f3.html:30 a/f4.html:40 a/f5.html:50",
+               "#: a/f6.html:60 a/f7.html:70 a/f8.html:80 a/f9.html:90 a/f10.html:100", "#: a/f11.html:110 a/f12.html:120", "# other"]
+        @test Juango.po_comment_lines(["#: templates/some/long/path/file1.html:10", "#: templates/some/long/path/file2.html:20"]) ==
+              ["#: templates/some/long/path/file1.html:10", "#: templates/some/long/path/file2.html:20"]
+        @test Juango.parse_po("#: a.jl:1 b.jl:2\nmsgid \"x\"\nmsgstr \"\"\n")[1].comments == ["#: a.jl:1", "#: b.jl:2"]
+        # (a long msgctxt wrapped as msgid is, and an extracted comment not at all, as gettext's msgcat writes them)
+        ctx = "A very long context string that goes past the seventy-nine column limit of gettext tools"
+        @test Juango.po_string_lines("msgctxt", ctx; wrap = true) ==
+              ["msgctxt \"\"", "\"A very long context string that goes past the seventy-nine column limit of \"", "\"gettext tools\""]
         # test_makemessages_find_files: default extensions and ignore patterns
         @test m("Backup file") === nothing && m("Hidden") === nothing && m("In JavaScript") === nothing && m("Other extension") === nothing
         @test m("Ignored dir") !== nothing

@@ -71,6 +71,11 @@ function parse_po(text::AbstractString)
             continue
         elseif startswith(line, "#,")
             occursin("fuzzy", line) && (e.fuzzy = true)
+        elseif startswith(line, "#:")
+            started && field !== nothing && flush_entry()
+            # (a reference a comment, as Juango keeps them: gettext puts several on a line)
+            refs = split(strip(line[3:end]))
+            isempty(refs) ? push!(e.comments, String(line)) : append!(e.comments, ["#: " * r for r in refs])
         elseif startswith(line, "#")
             started && field !== nothing && flush_entry()
             push!(e.comments, String(line))
@@ -135,6 +140,38 @@ function po_string_lines(keyword, s; wrap = false, width = 79)
     lines
 end
 
+"""
+An entry's comments as gettext writes them: its references (`#: file:line`, one a comment here) together, where the
+first is, on lines of at most 79 columns (with --no-wrap too: it's only for the strings), the others as they are
+(gettext doesn't wrap translator and extracted comments).
+"""
+function po_comment_lines(comments; width = 79)
+    out = String[]
+    refs = String[]
+    at = 0
+    for c in comments
+        if startswith(c, "#:") && length(c) > 3
+            isempty(refs) && (push!(out, ""); at = length(out))
+            append!(refs, split(strip(c[3:end])))
+        else
+            push!(out, c)
+        end
+    end
+    at == 0 && return out
+    lines = String[]
+    cur, col = "#:", 2
+    for r in refs                                   # (as gettext's message_print_comment_filepos)
+        len = textwidth(r) + 1
+        if col > 2 && col + len > width
+            push!(lines, cur); cur, col = "#:", 2
+        end
+        cur *= " " * r
+        col += len
+    end
+    push!(lines, cur)
+    vcat(out[1:at-1], lines, out[at+1:end])
+end
+
 "Write entries as a .po file (`wrap`: long strings over several lines, as gettext's tools write them)."
 function write_po(io::IO, entries; header = nothing, wrap = false)
     if header !== nothing
@@ -145,7 +182,7 @@ function write_po(io::IO, entries; header = nothing, wrap = false)
         println(io)
     end
     for e in entries
-        foreach(c -> println(io, c), e.comments)
+        foreach(l -> println(io, l), po_comment_lines(e.comments))
         e.fuzzy && println(io, "#, fuzzy")
         out(kw, str) = foreach(l -> println(io, l), po_string_lines(kw, str; wrap))
         isempty(e.context) || out("msgctxt", e.context)
