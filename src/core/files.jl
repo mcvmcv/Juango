@@ -143,7 +143,8 @@ end
 #     ))
 #
 # A BACKEND is a Storage value, a type or function called with the OPTIONS as keywords, or
-# one of the names :filesystem, :memory, :s3 (S3Storage); for "staticfiles" also :static (plain copies),
+# one of the names :filesystem, :memory, :s3 (S3Storage), :azure (AzureStorage), :gcloud (GoogleCloudStorage),
+# :dropbox (DropboxStorage), :ftp (FTPStorage); for "staticfiles" also :static (plain copies),
 # :manifest (hashed names, see staticfiles.jl) and :s3_manifest (hashed names on S3); any other storage can have
 # hashed names with OPTIONS `manifest = true`. `storages("name")` returns the instance.
 
@@ -160,6 +161,10 @@ function make_storage(name, entry)
     backend === :filesystem && return FileSystemStorage(; kw...)
     backend === :memory && return InMemoryStorage(; kw...)
     backend === :s3 && return S3Storage(; kw...)                 # (contrib/s3storage.jl)
+    backend === :azure && return AzureStorage(; kw...)           # (contrib/cloudstorages.jl, #590)
+    backend in (:gcloud, :google) && return GoogleCloudStorage(; kw...)
+    backend === :dropbox && return DropboxStorage(; kw...)
+    backend === :ftp && return FTPStorage(; kw...)
     if backend === :s3_manifest                                  # (django-storages' S3ManifestStaticStorage)
         name == "staticfiles" || throw(ImproperlyConfigured("STORAGES[\"$name\"]: :$backend is for \"staticfiles\""))
         return S3Storage(; kw...)
