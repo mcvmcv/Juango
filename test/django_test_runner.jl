@@ -195,9 +195,9 @@ end
                            "dtrreplica" => Dict("URL" => real, "TEST" => Dict("MIRROR" => "default")))
     testfile = tempname() * "_juango_test.sqlite3"
     srv || (dbs["dtrfile"] = Dict("URL" => realfile, "TEST" => Dict("NAME" => testfile, "MIGRATE" => false)))
-    # (with juango.taggit installed, as db.jl's cycle: earlier files' test models point at its tag table)
+    # (with juango.taggit and juango.sites installed: earlier files' test models in this process point at their tables)
     apps = something(get(Juango.settings, :INSTALLED_APPS, nothing), Juango.default_installed_apps())
-    override_settings(DATABASES = dbs, INSTALLED_APPS = "juango.taggit" in apps ? apps : vcat(apps, ["juango.taggit"])) do
+    override_settings(DATABASES = dbs, INSTALLED_APPS = union(apps, ["juango.taggit", "juango.sites"])) do
         t = redirect_stdout(Juango.setup_test_database, devnull)
         try
             @test Juango.TEST_MIRRORS == Dict("dtrreplica" => "default")

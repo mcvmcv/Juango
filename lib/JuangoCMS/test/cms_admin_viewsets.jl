@@ -80,7 +80,8 @@ av_body(r) = String(copy(r.body))
         # test_menu_items: the Miscellaneous group in the Settings menu, its viewsets' items and the submenu hook's
         req = (q = get(RequestFactory(), "/admin/"); q.user = u; q)
         settings = only(d for d in menu_items_for_request(JuangoCMS.ADMIN_MENU, req) if d["name"] == "settings")
-        misc = only(d for d in settings["children"] if d["name"] == "miscellaneous")
+        # (cms_viewset_features.jl adds a Miscellaneous group of its own to the shared menu: this file's is the one with its viewsets)
+        misc = only(d for d in settings["children"] if d["name"] == "miscellaneous" && any(x -> x["name"] == "the-greetings", d["children"]))
         @test [(d["name"], d["url"]) for d in misc["children"]] ==
               [("the-greetings", "/admin/greetingz/"), ("submenu-hook-planner", "/admin/planner/"),
                ("submenu-hook-greetings", "/admin/submenu_hook_greetingz/"), ("the-calendar", "/admin/calendar/")]

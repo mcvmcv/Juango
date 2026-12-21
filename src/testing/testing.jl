@@ -1113,10 +1113,18 @@ function setup_test_database(; keepdb::Bool = false, verbose::Bool = false)
         publish_db_states!()
     end
     others === nothing ? configure!(DATABASE = tests["default"]) : configure!(DATABASE = tests["default"], DATABASES = tests)
-    for (_, (first_alias, _)) in ordered
-        migrate_db(first_alias)
+    t = TestDatabases(saved, created, keepdb, true, oldmirrors)
+    try
+        for (_, (first_alias, _)) in ordered
+            migrate_db(first_alias)
+        end
+    catch
+        # (a failed migration undoes the setup: the settings put back and the new databases dropped, so the caller,
+        #  which gets no handle to tear down, isn't left on half-made test databases)
+        try teardown_test_database(t) catch end
+        rethrow()
     end
-    TestDatabases(saved, created, keepdb, true, oldmirrors)
+    t
 end
 
 "Drop the test databases (unless `keepdb`) and put the database settings back."
