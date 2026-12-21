@@ -650,6 +650,23 @@ dxf_lower(x) = Func(x; func = "LOWER")
     @test aggregate(B; m = Max(:rating; output_field = IntegerField()))[:m] === 5
     @test aggregate(B; s = Sum(:pages; output_field = FloatField()))[:s] === 3703.0
     @test aggregate(B; n = Count(:id; output_field = BooleanField()))[:n] === true
+    # #581: a project's aggregate's filter is a FILTER (WHERE ...) clause where the database has one (Django's
+    # supports_aggregate_filter_clause), else CASE WHEN; a template without %(filter)s is always CASE WHEN
+    fq = annotate(objects(DarPublisher); s = dxf_sum(:book__pages; filter = Q(book__rating__gte = 4.5)))
+    @test occursin("FILTER (WHERE", Juango.select_sql(fq)[1]) == !(Juango.backend() isa Juango.MySQLBackend)
+    @test Dict(x.name => x.s for x in fq)["Apress"] == 447
+    agg2 = Aggregate(:pages; func = "SUM", template = "%(function)s(%(expressions)s)", filter = Q(rating__gte = 4.5))
+    @test !occursin("FILTER", Juango.select_sql(annotate(B; s = agg2))[1]) && aggregate(B; s = agg2)[:s] == 1393
+    # the filter's parameters come after the arguments' and the ordering's
+    agg3 = Aggregate(Value(1) + F(:pages); func = "SUM", filter = Q(rating__gte = 4.5), output_field = IntegerField())
+    @test aggregate(B; s = agg3)[:s] == 1393 + count(filter(B; rating__gte = 4.5))
+    # #581: output_field through Greatest, Least and Coalesce from a typed argument
+    @test get(annotate(B; g = Greatest(:price, :price)); pk = b[2].pk).g isa Juango.Decimal
+    @test get(annotate(B; g = Least(:price, Value(1000))); pk = b[2].pk).g == get(B; pk = b[2].pk).price
+    @test aggregate(B; c = Coalesce(Sum(:price), Value(0)))[:c] isa Juango.Decimal
+    @test get(annotate(B; c = Coalesce(Value(nothing), ExpressionWrapper(Value(1); output_field = BooleanField()))); pk = b[2].pk).c === true
+    @test Juango.output_field(DarBook, Coalesce(Value(nothing), Value(1; output_field = BooleanField()))).kind === :bool
+    @test Juango.output_field(DarBook, Greatest(Cast(:pubdate, :date), :pubdate)).kind === :date
   end
 end
 
@@ -678,7 +695,9 @@ end
     err = try Func(:pages, :rating; func = "ABS", arity = 1) catch e; e end
     @test err isa ArgumentError && err.msg == "'ABS' takes exactly 1 argument (2 given)"
     @test_throws ArgumentError collect(annotate(B; x = Func(:pages; template = "%(nope)s")))
-    @test_throws ArgumentError Func(:pages; func = "X", as_oracle = (func = "Y",))
+    # (as_<vendor> of any backend, as Django's as_<connection.vendor>: another database's is kept for it, #581)
+    @test get(annotate(B; t = Func(:pages; func = "ABS", as_oracle = (func = "NOPE",))); pk = b[2].pk).t == 528
+    @test_throws ArgumentError Func(:pages; func = "X", (Symbol("as_Bad vendor") => (func = "Y",),)...)
     # a vendor's function: given the arguments' SQL and parameters
     f2 = Func(:pages, Value(2); func = "TIMES", (Symbol("as_", Juango.vendor_name()) => (sqls, ps) -> "(" * join(sqls, " * ") * ")",)...)
     @test get(annotate(B; t = f2); pk = b[2].pk).t == 1056

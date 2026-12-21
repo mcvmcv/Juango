@@ -643,7 +643,8 @@ function generic_inlineformset_factory(T::Type; ct_field = :content_type, fk_fie
     default_prefix = "$(m.app)-$(lowercase(m.name))-$ct-$fk"
     textkey = getfield_meta(T, fk).kind in STRING_KINDS
     key(p) = textkey ? string(p.pk) : p.pk
-    function (data = nothing; instance = nothing, prefix = default_prefix, queryset = nothing, save_as_new::Bool = false, initial = [])
+    function (data = nothing; instance = nothing, prefix = default_prefix, queryset = nothing, save_as_new::Bool = false, initial = [],
+              form_kwargs = nothing)
         qs = instance === nothing || instance.pk === nothing || save_as_new ? none(T) :
              filter(something(queryset, objects(T)), Q(ct => get_for_model(typeof(instance); for_concrete_model)), Q(fk => key(instance)))
         if save_as_new && data !== nothing            # (every row a new object: the ids dropped)
@@ -658,7 +659,7 @@ function generic_inlineformset_factory(T::Type; ct_field = :content_type, fk_fie
         new_formset(make; prefix = prefix, data = data, initial = collect(initial), instances = collect(qs), extra = extra,
                     min_num = min_num, max_num = max_num, validate_min = validate_min, validate_max = validate_max,
                     can_delete = can_delete, can_order = can_order, clean = clean, model = T, parent = instance, edit_only,
-                    absolute_max, can_delete_extra,
+                    absolute_max, can_delete_extra, form_kwargs,
                     set_parent = (obj, p) -> (setproperty!(obj, ct, get_for_model(typeof(p); for_concrete_model)); setproperty!(obj, fk, key(p))))
     end
 end

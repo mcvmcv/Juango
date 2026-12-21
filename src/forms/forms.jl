@@ -579,7 +579,8 @@ Base.@nospecializeinfer function model_to_dict(@nospecialize(obj::Model); fields
             d[n] = obj.id === nothing ? Any[] : collect(Any, getproperty(obj, n))
         else
             f = getfield_meta(T, n)
-            d[n] = f.kind === :fk ? getproperty(obj, attname(f)) : getproperty(obj, n)
+            h = field_hook(f, :value_from_object)          # (a custom field's own, #581)
+            d[n] = h !== nothing ? h(obj) : f.kind === :fk ? getproperty(obj, attname(f)) : getproperty(obj, n)
         end
     end
     d

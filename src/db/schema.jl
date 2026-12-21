@@ -545,7 +545,9 @@ function column_state_base(f::Field)
                       index = f.db_index, max_length = k in (:string, :citext, :binary) ? vf.max_length : nothing, references = ref,
                       comment = f.db_comment, max_digits = vf.max_digits, decimal_places = vf.decimal_places,
                       collation = something(f.db_collation, vf.db_collation, Some(nothing)), ref_column = column(tf), blank = f.blank,
-                      auto_now = f.auto_now || f.auto_now_add)
+                      auto_now = f.auto_now || f.auto_now_add,
+                      # (the target field's rel_db_type, else its own db_type: Django's ForeignKey.db_type, #581)
+                      db_type = something(field_hook(vf, :rel_db_type), is_auto_field(vf) ? nothing : field_hook(vf, :db_type), Some(nothing)))
     end
     Column(column(f), schema_kind(f.kind); null = f.null, default = d, db_default = dd, unique = f.unique,
            index = f.db_index, max_length = schema_kind(f.kind) in (:string, :citext, :binary) || (f.kind === :array && f.related === :string) ? f.max_length : nothing,

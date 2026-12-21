@@ -151,3 +151,71 @@ end
         @test get(DfhMarkup; name = "b").upper == "BULK+"
     end
 end
+
+# --- the rest of the Field API (#581): rel_db_type, get_internal_type, value_from_object; a foreign key to a custom key
+# serialized as its text (Django's str(value) of a value that isn't a protected type) and read back through to_python ---
+@model struct DfhCode
+    code = CharField(max_length = 10, primary_key = true, db_type = "VARCHAR(12)", rel_db_type = Dict("sqlite" => "VARCHAR(14)",
+                     "postgresql" => "VARCHAR(14)", "mysql" => "VARCHAR(14)"))
+    Meta(table = "dfh_code")
+end
+@model struct DfhTyped
+    tag = CharField(max_length = 10, unique = true, db_type = "VARCHAR(16)")
+    Meta(table = "dfh_typed")
+end
+@model struct DfhCodeRef
+    code = ForeignKey(DfhCode; on_delete = :CASCADE)
+    typed = ForeignKey(DfhTyped; on_delete = :CASCADE, to_field = :tag, null = true)
+    shout = CharField(max_length = 20, default = "", value_from_object = obj -> uppercase(obj.shout))
+    Meta(table = "dfh_coderef")
+end
+@model struct DfhSmallAuto
+    Meta(table = "dfh_smallauto", pk = SmallAutoField())
+end
+@model struct DfhIntAuto
+    Meta(table = "dfh_intauto", pk = AutoField())
+end
+@model struct DfhAutoRefs
+    small = ForeignKey(DfhSmallAuto; on_delete = :CASCADE)
+    int = ForeignKey(DfhIntAuto; on_delete = :CASCADE)
+    Meta(table = "dfh_autorefs")
+end
+redirect_stdout(devnull) do
+    ms = [DfhCode, DfhTyped, DfhCodeRef, DfhSmallAuto, DfhIntAuto, DfhAutoRefs]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+end
+
+@testset "django field API: rel_db_type, get_internal_type, value_from_object (#581)" begin
+    b = Juango.backend()
+    ctype(M, n) = Juango.column_type_for(b, Juango.column_state(Juango.getfield_meta(M, n)))
+    # rel_db_type: the column of a foreign key pointing at the field; without one, the field's db_type (Django's default)
+    @test ctype(DfhCode, :code) == "VARCHAR(12)"
+    @test ctype(DfhCodeRef, :code) == "VARCHAR(14)"
+    @test ctype(DfhCodeRef, :typed) == "VARCHAR(16)"
+    # model_fields test_rel_db_type: a key to an AutoField / SmallAutoField is that size of integer, not an identity
+    @test ctype(DfhAutoRefs, :small) == Juango.column_type(b, :smallint, nothing)
+    @test ctype(DfhAutoRefs, :int) == Juango.column_type(b, :int, nothing)
+    # get_internal_type: Django's class names
+    gt(M, n) = Juango.get_internal_type(Juango.getfield_meta(M, n))
+    @test gt(DfhCodeRef, :code) == "ForeignKey" && gt(DfhCodeRef, :shout) == "CharField" && gt(DfhPlayer, :rank) == "IntegerField"
+    @test Juango.get_internal_type(OneToOneField(DfhCode; on_delete = :CASCADE)) == "OneToOneField"
+    @test Juango.get_internal_type(BigAutoField(primary_key = true)) == "BigAutoField"
+    @test Juango.get_internal_type(DecimalField(max_digits = 5, decimal_places = 2)) == "DecimalField"
+    port_block() do
+        c = create(DfhCode; code = "abc")
+        t = create(DfhTyped; tag = "t1")
+        r = create(DfhCodeRef; code = c, typed = t, shout = "hello")
+        @test get(DfhCodeRef; code = c).typed == t
+        # value_from_object: the serializers' and model_to_dict's value
+        f = Juango.getfield_meta(DfhCodeRef, :shout)
+        @test value_from_object(f, r) == "HELLO" && model_to_dict(r)[:shout] == "HELLO"
+        @test JSON.parse(serialize(:json, [r]))[1]["fields"]["shout"] == "HELLO"
+        # a foreign key to a custom key field: its value as text, read back through the key field's to_python
+        bar = create(DfhBar)
+        foo = create(DfhFoo; bar = bar)
+        s = serialize(:json, [foo])
+        @test JSON.parse(s)[1]["fields"]["bar"] == bar.pk.value
+        d = only(deserialize(:json, s))
+        @test d.object.bar_id == bar.pk && d.object.bar_id isa DfhWrapper
+    end
+end

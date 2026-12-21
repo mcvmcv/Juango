@@ -346,7 +346,7 @@ Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false
                strip::Bool = true, empty_value = NO_DEFAULT, disabled::Bool = false, label_suffix = nothing, initial = NO_DEFAULT,
                show_hidden_initial::Bool = false, limit_choices_to = nothing, from_db_value = nothing, get_prep_value = nothing,
                db_type = nothing, pre_save = nothing, to_python = nothing, value_to_string = nothing, formfield = nothing,
-               get_db_prep_value = nothing, get_db_prep_save = nothing)
+               get_db_prep_value = nothing, get_db_prep_save = nothing, rel_db_type = nothing, value_from_object = nothing)
     @nospecialize      # one compiled body, whatever the options' types: a project declares hundreds of fields (#321)
     initial === NO_DEFAULT || (default = initial)          # (a form field's initial value, Django's name for it)
     required === nothing || (blank = !required)
@@ -380,10 +380,16 @@ Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false
     #   get_db_prep_value(v, vendor) -> the value as the database takes it, in queries and writes (in place of
     #                                   get_prep_value and the kind's conversion); vendor "sqlite", "postgresql", "mysql"
     #   get_db_prep_save(v, vendor) -> the same for writes only (INSERT, UPDATE, update!)
+    #   value_from_object(obj) -> the field's value on obj for forms' initial data and the serializers (#581)
     for (k, h) in ((:pre_save, pre_save), (:to_python, to_python), (:value_to_string, value_to_string),
-                   (:formfield, formfield), (:get_db_prep_value, get_db_prep_value), (:get_db_prep_save, get_db_prep_save))
+                   (:formfield, formfield), (:get_db_prep_value, get_db_prep_value), (:get_db_prep_save, get_db_prep_save),
+                   (:value_from_object, value_from_object))
         h === nothing || (fopts[k] = h)
     end
+    # the column type of a foreign key pointing at this field (Django's Field.rel_db_type), else its db_type: a string or
+    # a Dict of vendor => type, as db_type (#581)
+    rel_db_type === nothing || (fopts[:rel_db_type] = rel_db_type isa AbstractString ? String(rel_db_type) :
+                                                      Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in rel_db_type))
     # the column's SQL type in place of the kind's (Django's Field.db_type): a string, or a Dict of vendor
     # ("postgresql", "mysql", "sqlite") => type, the kind's own type on the others
     db_type === nothing || (fopts[:db_type] = db_type isa AbstractString ? String(db_type) :
@@ -414,6 +420,19 @@ Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false
           db_constraint, isempty(fopts) ? nothing : fopts,
           field_att(kind, :_), string(field_att(kind, :_)), :_)
 end
+"""
+    get_internal_type(f) -> String
+
+The name of Django's field class a field is (Django's `Field.get_internal_type`): `"CharField"`, `"ForeignKey"`,
+`"BigAutoField"`, `"PositiveIntegerField"`, ...
+"""
+function get_internal_type(f::Field)
+    f.kind === :fk && return f.one_to_one ? "OneToOneField" : "ForeignKey"
+    f.kind === :m2m && return "ManyToManyField"
+    is_auto_field(f) && return f.kind === :int ? "AutoField" : f.kind === :smallint ? "SmallAutoField" : "BigAutoField"
+    xml_type(f)
+end
+
 "A form field's option (`:strip`, `:empty_value`, `:disabled`, `:safe_label`, `:no_label`, `:label_suffix`), or its default."
 form_option(f::Field, k::Symbol) = (d = k === :strip ? true : k === :empty_value ? NO_DEFAULT : k === :label_suffix ? nothing : false;
                                     f.form === nothing ? d : get(f.form, k, d))

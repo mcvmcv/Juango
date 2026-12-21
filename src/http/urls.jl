@@ -723,6 +723,12 @@ Functions that may translate a view name `reverse_url` doesn't know: `(name, arg
 (`admin:blog_post_change`), so they work for models registered at any time.
 """
 const REVERSE_FALLBACKS = Function[]
+"""
+Functions that may give another view name for one `reverse_url` is asked for, before it's looked up: `(name, args,
+kwargs::Vector{Pair{Symbol,Any}}) -> (name, args, kwargs)` or `nothing`. The admin uses one for a ModelAdmin's
+`get_urls` that replaces a page's URL (`admin:add` for that model is then its own `admin:<app>_<model>_add`).
+"""
+const REVERSE_REWRITES = Function[]
 
 # Python's repr, for NoReverseMatch's messages as Django's
 url_repr(s::AbstractString) = "'" * replace(s, "\\" => "\\\\", "'" => "\\'") * "'"
@@ -751,6 +757,12 @@ Base.@nospecializeinfer function reverse_url_(@nospecialize(name), args::Vector{
                                               @nospecialize(urlconf), @nospecialize(query), @nospecialize(fragment),
                                               @nospecialize(current_app))
     name === nothing && throw(NoReverseMatch("Reverse for 'None' not found. 'None' is not a valid view function or pattern name."))
+    if name isa AbstractString && !isempty(REVERSE_REWRITES)
+        for rw in REVERSE_REWRITES
+            r = rw(name, args, kw)
+            r === nothing || ((name, args, kw) = (r[1], collect(Any, r[2]), Pair{Symbol,Any}[Symbol(k) => v for (k, v) in r[3]]); break)
+        end
+    end
     !isempty(args) && !isempty(kw) && throw(ArgumentError("Don't mix *args and **kwargs in call to reverse()!"))
     fragment === nothing || fragment isa AbstractString || throw(ArgumentError("fragment must be a string, not $(typeof(fragment))"))
     idx = lock(REVERSE_LOCK) do

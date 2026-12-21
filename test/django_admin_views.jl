@@ -1403,18 +1403,29 @@ end
     port_block() do
         tpl = mktempdir()
         mkpath(joinpath(tpl, "custom_admin"))
-        for (f, body) in (("index.html", "Hello from a custom index template {{ title }}"), ("app_index.html", "Hello from a custom app_index template"),
-                          ("login.html", "Hello from a custom login template {{ form }}"), ("logout.html", "Hello from a custom logout template"))
+        for (f, body) in (("index.html", "Hello from a custom index template {{ title }} {{ foo }}"), ("app_index.html", "Hello from a custom app_index template"),
+                          ("login.html", "Hello from a custom login template {{ form }}"), ("logout.html", "Hello from a custom logout template"),
+                          ("password_change_form.html", "Hello from a custom password change form template {{ spam }}"),
+                          ("password_change_done.html", "Hello from a custom password change done template"))
             write(joinpath(tpl, "custom_admin", f), body)
         end
+        # (Admin2's index and password_change views, which add extra_context; #581)
         site2 = Admin.AdminSite("dav_admin2"; index_template = "custom_admin/index.html", app_index_template = "custom_admin/app_index.html",
-                                login_template = "custom_admin/login.html", logout_template = "custom_admin/logout.html")
+                                login_template = "custom_admin/login.html", logout_template = "custom_admin/logout.html",
+                                password_change_template = "custom_admin/password_change_form.html",
+                                password_change_done_template = "custom_admin/password_change_done.html",
+                                index_view = req -> Admin.index(req; extra_context = Dict("foo" => "*bar*")),
+                                password_change_view = req -> Admin.admin_password_change(req; extra_context = Dict("spam" => "eggs")))
         Admin.register!(DavSection; site = site2)
         urls = vcat(Any[path("dav_admin2/", Admin.urls(site2))], settings.ROOT_URLCONF)
         try
             override_settings(ROOT_URLCONF = urls, TEMPLATE_DIRS = vcat(collect(settings.TEMPLATE_DIRS), [tpl])) do
                 c = dav_super("dav_super23")
                 @test occursin("Hello from a custom index template", text(get(c, "/dav_admin2/")))                # ..._index_view_and_template
+                @test occursin("Hello from a custom index template Site administration *bar*", text(get(c, "/dav_admin2/")))
+                t = text(get(c, "/dav_admin2/password_change/"))                                                 # ..._password_change_template
+                @test occursin("Hello from a custom password change form template", t) && occursin("eggs", t)    # ..._with_extra_context
+                @test occursin("Hello from a custom password change done template", text(get(c, "/dav_admin2/password_change/done/")))
                 @test occursin("Hello from a custom app_index template", text(get(c, "/dav_admin2/project/")))    # ..._app_index_view_and_template
                 @test occursin("Hello from a custom logout template", text(post(c, "/dav_admin2/logout/")))       # ..._logout_template
                 anon = Client()
@@ -1426,8 +1437,39 @@ end
             Admin.unregister!(DavSection; site = site2); rm(tpl; recursive = true)
         end
     end
-    # not translated: custom login forms and password change views of a custom site (Juango's admin has no own
-    # password change pages), custom site views (tested with `urls` in admin.jl)
+    # not translated: custom login forms of a custom site, custom site views (tested with `urls` in admin.jl)
+end
+
+@testset "django admin_views: test_formset_kwargs_can_be_overridden, get_formsets_with_inlines; app list order (#581)" begin
+    port_block() do
+        Admin.register!(DavState)
+        Admin.register!(DavCity; inlines = [Admin.TabularInline(DavRestaurant)],
+                        get_formset_kwargs = (req, obj, ia, prefix) ->
+                            merge(Admin.get_formset_kwargs(req, obj, ia, prefix), Dict(:form_kwargs => Dict(:initial => Dict(:name => "overridden_name")))))
+        Admin.register!(DavRestaurant; inlines = [Admin.StackedInline(DavWorker)],
+                        # (admin_views' RestaurantAdmin: no inlines on the add page)
+                        get_formsets_with_inlines = (req, obj) -> obj === nothing ? Any[] : Admin.get_formsets_with_inlines(Admin.get_model_admin(DavRestaurant), req, obj))
+        try
+            c = dav_super("dav_super24")
+            @test occursin("overridden_name", text(get(c, "$DAV/davcity/add/")))
+            s1 = create(DavState; name = "Ohio"); c1 = create(DavCity; state = s1, name = "Columbus")
+            r1 = create(DavRestaurant; city = c1, name = "Diner")
+            @test !occursin("workers-TOTAL_FORMS", text(get(c, "$DAV/davrestaurant/add/")))
+            @test occursin("workers-TOTAL_FORMS", text(get(c, "$DAV/davrestaurant/$(r1.id)/change/")))
+            # modeladmin's ma.get_formsets_with_inlines(request)[0][0]().forms[0].fields: the inline's formset class
+            ma = Admin.get_model_admin(DavCity)
+            req = Juango.Request("GET", "/"); req.user = get(User; username = "dav_super24")
+            pairs_ = Admin.get_formsets_with_inlines(ma, req)
+            @test length(pairs_) == 1 && pairs_[1][2].model === DavRestaurant
+            fs = pairs_[1][1]()
+            @test :name in [f.name for f in Juango.build_forms!(fs)[1].fields]
+            # get_app_list: the models of an app by name (Django's), not in the order they were registered
+            names = [m["name"] for a in Admin.get_app_list(req) for m in a["models"] if a["app_label"] == "project"]
+            @test names == sort(names) && length(names) >= 3
+        finally
+            foreach(Admin.unregister!, [DavState, DavCity, DavRestaurant])
+        end
+    end
 end
 
 # (the users this file made, and their permission links, go: other files in the same process list users, such as the

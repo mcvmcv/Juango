@@ -354,6 +354,13 @@ As Django's AdminSite attributes and methods (each can be set later too, `Admin.
 * `get_app_list = (req, app_label) -> apps`: the apps and their models the index, an app's page and the sidebar
   list (`Admin.get_app_list(req, app_label)` is the default, to reorder or filter).
 * `get_log_entries = req -> queryset`: the `LogEntry`s the index's recent actions come from (the user's own are shown).
+* `index_view = req -> response`, `app_index_view = (req, app_label) -> ...`, `login_view`, `logout_view`,
+  `password_change_view`, `password_change_done_view` (`req -> ...`) replace the site's pages, as overriding Django's
+  AdminSite.index & co.; they may call `Admin.index(req; extra_context)`, `Admin.app_index(req; app, extra_context)`,
+  `Admin.admin_login(req; extra_context)`, `Admin.admin_logout`, `Admin.admin_password_change` and
+  `Admin.admin_password_change_done` (each with `extra_context`, a Dict added to the page's context):
+
+      Admin.AdminSite("admin2"; index_view = req -> Admin.index(req; extra_context = Dict("foo" => "*bar*")))
 """
 mutable struct AdminSite
     name::String
@@ -376,13 +383,16 @@ mutable struct AdminSite
     get_log_entries::Any                 # nothing, or req -> the LogEntry queryset of the index's recent actions
     actions::Vector{AdminAction}         # the site-wide actions every model gets (Django's AdminSite._actions), in order
     global_actions::Dict{String,AdminAction}   # every action added, the disabled ones too (Django's _global_actions)
+    views::Dict{Symbol,Any}              # the site's own index, app_index, login, logout, password_change(_done) views
 end
 AdminSite(name::AbstractString = "admin"; site_header = nothing, site_title = nothing, index_title = nothing,
           has_permission = nothing, urls = Any[], registry = Dict{String,ModelAdmin}(), order = String[],
           index_template = nothing, app_index_template = nothing, login_template = nothing, logout_template = nothing,
           password_change_template = nothing, password_change_done_template = nothing, login_form = nothing,
           site_url = "/", enable_nav_sidebar::Bool = true, empty_value_display = "-", final_catch_all_view::Bool = true,
-          password_change_form = nothing, each_context = nothing, get_app_list = nothing, get_log_entries = nothing) =
+          password_change_form = nothing, each_context = nothing, get_app_list = nothing, get_log_entries = nothing,
+          index_view = nothing, app_index_view = nothing, login_view = nothing, logout_view = nothing,
+          password_change_view = nothing, password_change_done_view = nothing) =
     AdminSite(String(name), registry, order, site_header, site_title, index_title, has_permission, collect(Any, urls),
               Dict{Symbol,Any}(k => v for (k, v) in (:index => index_template, :app_index => app_index_template,
                                                     :login => login_template, :logout => logout_template,
@@ -390,7 +400,10 @@ AdminSite(name::AbstractString = "admin"; site_header = nothing, site_title = no
                                                     :password_change_done => password_change_done_template) if v !== nothing),
               login_form, site_url === nothing ? nothing : String(site_url), enable_nav_sidebar, String(empty_value_display),
               final_catch_all_view, password_change_form, each_context, get_app_list, get_log_entries,
-              AdminAction[default_delete_action()], Dict{String,AdminAction}("delete_selected" => default_delete_action()))
+              AdminAction[default_delete_action()], Dict{String,AdminAction}("delete_selected" => default_delete_action()),
+              Dict{Symbol,Any}(k => v for (k, v) in (:index => index_view, :app_index => app_index_view, :login => login_view,
+                                                    :logout => logout_view, :password_change => password_change_view,
+                                                    :password_change_done => password_change_done_view) if v !== nothing))
 "The built-in \"Delete selected\" action, a site-wide one as Django's."
 default_delete_action() = action(delete_selected; description = "Delete selected %(verbose_name_plural)s", permissions = [:delete])
 Base.show(io::IO, st::AdminSite) = print(io, "AdminSite(name='", st.name, "')")
@@ -540,6 +553,11 @@ Views and more hooks (Django's ModelAdmin methods):
 * `get_list_display_links = (req, list_display) -> columns`, `get_sortable_by = req -> names`,
   `get_list_select_related = req -> ...`, `get_autocomplete_fields = req -> names`.
 * `get_inline_instances = (req, obj) -> inlines` (before `get_inlines`), `get_changeform_initial_data = req -> Dict`.
+* `get_formsets_with_inlines = (req, obj) -> [(formset_class, inline), ...]` (`Admin.get_formsets_with_inlines(ma, req,
+  obj)` is the default) and `get_formset_kwargs = (req, obj, inline, prefix) -> Dict` (`Admin.get_formset_kwargs`).
+* `get_urls = ma -> urls`: the model's own URL patterns in place of its default ones (`Admin.get_urls(ma)`, Django's
+  `ModelAdmin.get_urls`, named `<app>_<model>_changelist`, `_add`, `_change`, `_delete`, `_history`); a pattern
+  with one of those names replaces that page's URL, and the admin's links to the page follow it.
 * `get_changelist_form = req -> (; data, instance, prefix, initial) -> form`, `get_changelist_formset = req ->
   factory` (the `list_editable` rows).
 * `has_module_permission = req -> Bool`: whether the model is listed on the index and the sidebar.
@@ -584,6 +602,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                    get_sortable_by = nothing, get_list_select_related = nothing, get_autocomplete_fields = nothing,
                    get_inline_instances = nothing, get_changelist_form = nothing, get_changelist_formset = nothing,
                    get_changeform_initial_data = nothing, has_module_permission = nothing, get_actions = nothing,
+                   get_formsets_with_inlines = nothing, get_formset_kwargs = nothing, get_urls = nothing,
                    actions_on_top = true, actions_on_bottom = false, actions_selection_counter = true, media = nothing, kw...)
     modelmeta(T)  # validates T is a model
     slug = model_name(T)
@@ -653,6 +672,8 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                                  :get_list_select_related => get_list_select_related,
                                                  :get_autocomplete_fields => get_autocomplete_fields,
                                                  :get_inline_instances => get_inline_instances, :get_changelist_form => get_changelist_form,
+                                                 :get_formsets_with_inlines => get_formsets_with_inlines,
+                                                 :get_formset_kwargs => get_formset_kwargs, :get_urls => get_urls,
                                                  :get_changelist_formset => get_changelist_formset,
                                                  :get_changeform_initial_data => get_changeform_initial_data,
                                                  :has_module_permission => has_module_permission,
@@ -812,7 +833,7 @@ listed_on_index(req, ma) = (h = option(ma, :has_module_permission); h === nothin
 The apps and models the user may see in the current site, as Django's `AdminSite.get_app_list`: each app a Dict
 with `"name"`, `"app_label"`, `"app_url"`, `"has_module_perms"` and `"models"`, each model one with `"name"` (the
 verbose name plural), `"object_name"`, `"model"`, `"perms"` (`"add"`, `"change"`, `"delete"`, `"view"`),
-`"admin_url"`, `"add_url"` and `"view_only"`; apps by name, models in the order they were registered. With
+`"admin_url"`, `"add_url"` and `"view_only"`; apps by name, and their models by name (as Django's). With
 `app_label`, only that app's (an empty list when the user sees none of it). The site's `get_app_list` hook, when
 it has one, answers instead.
 """
@@ -837,10 +858,11 @@ function default_app_list(req, app_label = nothing)
             "add_url" => perms["add"] ? reverse_url("admin:add"; app = ma.app, model = ma.slug) : nothing,
             "view_only" => !perms["change"])))
     end
-    # grouped by app: apps by name, models in the order they were registered
+    # grouped by app: apps by name, and in each app its models by name, as Django's
     labels = unique(m["app_label"] for m in models)
     Any[a for a in sort([Dict{String,Any}("app_label" => l, "name" => app_verbose_name(l), "app_url" => reverse_url("admin:app_list"; app = l),
-                                          "has_module_perms" => true, "models" => [m for m in models if m["app_label"] == l]) for l in labels];
+                                          "has_module_perms" => true,
+                                          "models" => sort([m for m in models if m["app_label"] == l]; by = m -> m["name"])) for l in labels];
                         by = a -> lowercase(a["name"]))]
 end
 
@@ -882,7 +904,7 @@ admin_url_for(e::LogEntry) = (e.content_type === nothing || e.object_id === noth
     (T = Juango.model_class(e.content_type); T === nothing || !is_registered(T; site = current_site()) ? nothing :
      reverse_url("admin:change"; app = modelmeta(T).app, model = model_name(T), id = admin_quote(e.object_id)))
 
-function index(req::Request; app = nothing)
+function index(req::Request; app = nothing, extra_context = nothing)
     st = current_site()
     apps = get_app_list(req, app)
     app === nothing || !isempty(apps) || throw(Http404("No app '$app' in this admin"))
@@ -903,13 +925,14 @@ function index(req::Request; app = nothing)
     else
         ctx["recent_actions"] = Dict{String,Any}[]
     end
+    merge_extra!(ctx, extra_context)
     render(req, app === nothing ? site_template(st, :index, "admin/index.html") :
                 site_template(st, :app_index, ["admin/$app/app_index.html", "admin/app_index.html"]), ctx)
 end
 "An app's page in the admin (`/admin/<app_label>/`): its models."
-app_index(req::Request; app) = index(req; app = app)
+app_index(req::Request; app, extra_context = nothing) = index(req; app = app, extra_context)
 
-function admin_login(req::Request)
+function admin_login(req::Request; extra_context = nothing)
     # (already logged in with access: on to where the login would go, as Django's)
     if req.method == "GET" && Juango.is_authenticated(req.user) && Juango.user_is_active(req.user) && site_access(current_site(), req)
         return Juango.HttpResponseRedirect(Juango.safe_next(req, reverse_url("admin:index")))
@@ -918,7 +941,7 @@ function admin_login(req::Request)
     st = current_site()
     LoginView(template = site_template(st, :login, "admin/login.html"), redirect_url = reverse_url("admin:index"), require_staff = true,
               form_class = something(st.login_form, Juango.AuthenticationForm),
-              extra_context = r -> base_context(r, gettext("Log in")))(req)
+              extra_context = r -> merge_extra!(base_context(r, gettext("Log in")), extra_context))(req)
 end
 "Whether the request's user may use this admin site."
 site_access(st, req) = st.has_permission === nothing ? Juango.user_is_staff(req.user) : st.has_permission(req)
@@ -927,7 +950,7 @@ site_access(st, req) = st.has_permission === nothing ? Juango.user_is_staff(req.
 The site's "Change password" page for the logged-in staff user (Django's `AdminSite.password_change`): the old
 password and the new one twice, in the admin's look; then `password_change_done` (#295).
 """
-function admin_password_change(req::Request)
+function admin_password_change(req::Request; extra_context = nothing)
     req.meta[:sensitive_post_parameters] = :all      # (Django's sensitive_post_parameters(): every POST parameter)
     u = req.user
     # (the site's password_change_form, as Django's AdminSite.password_change_form: data -> form)
@@ -945,16 +968,25 @@ function admin_password_change(req::Request)
         end
     end
     ctx = merge!(base_context(req, gettext("Password change")), Dict{String,Any}("form" => form))
+    merge_extra!(ctx, extra_context)
     Juango.add_never_cache_headers!(render(req, site_template(current_site(), :password_change, "admin/password_change_form.html"), ctx))
 end
-admin_password_change_done(req::Request) =
+admin_password_change_done(req::Request; extra_context = nothing) =
     Juango.add_never_cache_headers!(render(req, site_template(current_site(), :password_change_done, "admin/password_change_done.html"),
-                                           base_context(req, gettext("Password change successful"))))
+                                           merge_extra!(base_context(req, gettext("Password change successful")), extra_context)))
 
-function admin_logout(req::Request)
+function admin_logout(req::Request; extra_context = nothing)
     req.method == "POST" || return Juango.HttpResponseNotAllowed(["POST"])
     Juango.logout!(req)
-    render(req, site_template(current_site(), :logout, "admin/logged_out.html"), base_context(req, gettext("Logged out")))
+    render(req, site_template(current_site(), :logout, "admin/logged_out.html"), merge_extra!(base_context(req, gettext("Logged out")), extra_context))
+end
+"A site page: the site's own view for it (`index_view = req -> ...`, AdminSite's), else the admin's."
+function site_page(which::Symbol, default)
+    function (req::Request; kw...)
+        h = get(current_site().views, which, nothing)
+        h === nothing && return default(req; kw...)
+        Juango.to_response(which === :app_index ? h(req, kw[:app]) : h(req))
+    end
 end
 
 function header_label(ma::ModelAdmin, col)
@@ -2294,30 +2326,74 @@ Base.@nospecializeinfer function inline_formsets(ma::ModelAdmin, req, @nospecial
                                                  save_as_new::Bool = false)
     out = Any[]
     prefixes = Dict{String,Int}()
-    h, hi = option(ma, :get_inlines), option(ma, :get_inline_instances)
-    for ia in (hi !== nothing ? collect(InlineAdmin, hi(req, obj)) : h === nothing ? ma.inlines : collect(InlineAdmin, h(req, obj)))
-        e = build_inline(ma.model, ia, req, obj, data, prefixes; parent_editable, save_as_new)
+    kwh = option(ma, :get_formset_kwargs)
+    gfi = option(ma, :get_formsets_with_inlines)
+    if gfi !== nothing          # (Django's get_formsets_with_inlines: the formset classes and their inlines, a project's own)
+        for (FS, ia) in gfi(req, obj)
+            e = build_inline(ma.model, ia, req, obj, data, prefixes; parent_editable, save_as_new, FS = FS, formset_kwargs = kwh)
+            e === nothing || push!(out, e)
+        end
+        return out
+    end
+    for ia in admin_inline_instances(ma, req, obj)
+        e = build_inline(ma.model, ia, req, obj, data, prefixes; parent_editable, save_as_new, formset_kwargs = kwh)
         e === nothing || push!(out, e)
+    end
+    out
+end
+"A ModelAdmin's inlines for a request and object: its `get_inline_instances`, else its `get_inlines`, else its `inlines`."
+Base.@nospecializeinfer function admin_inline_instances(ma::ModelAdmin, req, @nospecialize(obj))
+    h, hi = option(ma, :get_inlines), option(ma, :get_inline_instances)
+    hi !== nothing ? collect(InlineAdmin, hi(req, obj)) : h === nothing ? ma.inlines : collect(InlineAdmin, h(req, obj))
+end
+
+"""
+    Admin.get_formsets_with_inlines(ma, req, obj = nothing) -> [(formset_class, inline), ...]
+
+Each inline the user may see on the object's page (`nothing` when adding) with its formset class, as Django's
+`ModelAdmin.get_formsets_with_inlines`: the class is called as `FS(data; instance, prefix, queryset, form_kwargs)`.
+A ModelAdmin's `get_formsets_with_inlines = (req, obj) -> pairs` option replaces it for the change form (to leave an
+inline off the add page, say); it may call this one.
+"""
+Base.@nospecializeinfer function get_formsets_with_inlines(ma::ModelAdmin, req, @nospecialize(obj) = nothing)
+    out = Tuple{Any,InlineAdmin}[]
+    for ia in admin_inline_instances(ma, req, obj)
+        FS = inline_formset_class(ma.model, ia, req, obj)
+        FS === nothing || push!(out, (FS, ia))
     end
     out
 end
 
 """
-One inline of a parent object (`obj` of model `P`, `nothing` when adding): `(ia, formset, info)`, or `nothing` when
-the user may neither view nor add its objects. `outer` is the row's prefix of a nested inline.
+    Admin.get_formset_kwargs(req, obj, inline, prefix) -> Dict{Symbol,Any}
+
+The keyword arguments an inline's formset is made with (Django's `ModelAdmin.get_formset_kwargs`): `instance`,
+`prefix` and, for an inline with an `ordering`, `queryset`. A ModelAdmin's `get_formset_kwargs = (req, obj, inline,
+prefix) -> Dict` option replaces it, e.g. to give the forms initial values:
+
+    get_formset_kwargs = (req, obj, ia, prefix) ->
+        merge(Admin.get_formset_kwargs(req, obj, ia, prefix), Dict(:form_kwargs => Dict(:initial => Dict(:name => "x"))))
 """
-Base.@nospecializeinfer function build_inline(@nospecialize(P), ia::InlineAdmin, req, @nospecialize(obj), data, prefixes::Dict{String,Int};
-                                              parent_editable::Bool = true, save_as_new::Bool = false, outer::AbstractString = "")
+Base.@nospecializeinfer function get_formset_kwargs(req, @nospecialize(obj), ia::InlineAdmin, prefix)
+    kw = Dict{Symbol,Any}(:instance => obj, :prefix => prefix)
+    isempty(ia.ordering) || (kw[:queryset] = inline_queryset(ia, req))
+    kw
+end
+
+"""
+An inline's formset class for a parent object (`obj` of model `P`, `nothing` when adding), or `nothing` when the user
+may neither view nor add its objects: its fields, form, extra, min/max_num and can_delete from the inline's options and
+the user's permissions.
+"""
+Base.@nospecializeinfer function inline_formset_class(@nospecialize(P), ia::InlineAdmin, req, @nospecialize(obj); parent_editable::Bool = true)
     M = ia.model
     (inline_can(req, ia, :view, obj; parent = P) || inline_can(req, ia, :add, obj; parent = P)) || return nothing
-    # (a parent the user may only view shows its inlines read-only too)
     can_change = parent_editable && inline_can(req, ia, :change, obj; parent = P)
     can_add = parent_editable && inline_can(req, ia, :add, obj; parent = P)
     ro = inline_readonly(ia, req, obj)
     ex = inline_exclude(ia, req, obj)
     editable(f) = !(f in ro) && !(f in ex)
-    fsets = inline_fieldsets(ia, req, obj)
-    base = inline_base_fields(ia, fsets)
+    base = inline_base_fields(ia, inline_fieldsets(ia, req, obj))
     fields = base === nothing ? nothing : filter(editable, base)
     gen = inline_option(ia, :generic)
     # (the inline's form, raw_id_fields and autocomplete_fields; get_formset = (req, obj; options...) -> formset, as Django's)
@@ -2325,13 +2401,34 @@ Base.@nospecializeinfer function build_inline(@nospecialize(P), ia::InlineAdmin,
     factory(; kw...) = (h = inline_option(ia, :get_formset); h !== nothing ? h(req, obj; kw...) :
                         gen === nothing ? inlineformset_factory(P, M; fk = ia.fk, kw...) :
                         Juango.generic_inlineformset_factory(M; ct_field = gen[1], fk_field = gen[2], kw...))
-    FS = factory(; fields = fields, exclude = fields === nothing ? vcat(ex, ro) : Symbol[], form = inline_option(ia, :form),
-                   formfield_callback = callback,
-                               extra = can_add ? inline_num(ia, :extra, ia.extra, req, obj) : 0,
-                               min_num = can_add ? inline_num(ia, :min_num, inline_option(ia, :min_num, 0), req, obj) : 0,
-                               can_delete = can_change && ia.can_delete && inline_can(req, ia, :delete, obj; parent = P),
-                               # (without add permission no new objects, as Django's: max_num 0, and posted ones ignored)
-                               max_num = can_add ? inline_num(ia, :max_num, ia.max_num, req, obj) : 0, edit_only = !can_add)
+    factory(; fields = fields, exclude = fields === nothing ? vcat(ex, ro) : Symbol[], form = inline_option(ia, :form),
+              formfield_callback = callback,
+              extra = can_add ? inline_num(ia, :extra, ia.extra, req, obj) : 0,
+              min_num = can_add ? inline_num(ia, :min_num, inline_option(ia, :min_num, 0), req, obj) : 0,
+              can_delete = can_change && ia.can_delete && inline_can(req, ia, :delete, obj; parent = P),
+              # (without add permission no new objects, as Django's: max_num 0, and posted ones ignored)
+              max_num = can_add ? inline_num(ia, :max_num, ia.max_num, req, obj) : 0, edit_only = !can_add)
+end
+
+"""
+One inline of a parent object (`obj` of model `P`, `nothing` when adding): `(ia, formset, info)`, or `nothing` when
+the user may neither view nor add its objects. `outer` is the row's prefix of a nested inline. `FS` is its formset
+class when given (`get_formsets_with_inlines`), `formset_kwargs` the ModelAdmin's `get_formset_kwargs` hook.
+"""
+Base.@nospecializeinfer function build_inline(@nospecialize(P), ia::InlineAdmin, req, @nospecialize(obj), data, prefixes::Dict{String,Int};
+                                              parent_editable::Bool = true, save_as_new::Bool = false, outer::AbstractString = "",
+                                              @nospecialize(FS = nothing), @nospecialize(formset_kwargs = nothing))
+    (inline_can(req, ia, :view, obj; parent = P) || inline_can(req, ia, :add, obj; parent = P)) || return nothing
+    # (a parent the user may only view shows its inlines read-only too)
+    can_change = parent_editable && inline_can(req, ia, :change, obj; parent = P)
+    can_add = parent_editable && inline_can(req, ia, :add, obj; parent = P)
+    ro = inline_readonly(ia, req, obj)
+    ex = inline_exclude(ia, req, obj)
+    fsets = inline_fieldsets(ia, req, obj)
+    base = inline_base_fields(ia, fsets)
+    gen = inline_option(ia, :generic)
+    FS === nothing && (FS = inline_formset_class(P, ia, req, obj; parent_editable))
+    FS === nothing && return nothing
     qs = inline_queryset(ia, req)
     # (two inlines with the same prefix, the same relation: the second is prefix-2, as Django's _create_formsets)
     p0 = FS(nothing; instance = nothing).prefix
@@ -2339,7 +2436,10 @@ Base.@nospecializeinfer function build_inline(@nospecialize(P), ia::InlineAdmin,
     pfx = prefixes[p0] == 1 ? p0 : "$p0-$(prefixes[p0])"
     isempty(outer) || (pfx = outer * "-" * pfx)                     # (a nested inline: under its row's prefix)
     if can_change
-        fs = isempty(ia.ordering) ? FS(data; instance = obj, prefix = pfx, save_as_new) : FS(data; instance = obj, queryset = qs, prefix = pfx, save_as_new)
+        kw = formset_kwargs === nothing ? get_formset_kwargs(req, obj, ia, pfx) : formset_kwargs(req, obj, ia, pfx)
+        kw = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(kw))
+        haskey(kw, :save_as_new) || (kw[:save_as_new] = save_as_new)
+        fs = FS(data; kw...)
         return (ia, fs, (readonly = ro, existing = Any[], shown = Symbol[], can_change = true, can_add = can_add, fieldsets = fsets,
                          nested = nested_inlines(ia, req, fs, data; can_change, can_add, save_as_new)))
     else
@@ -3678,18 +3778,33 @@ function urls(st::AdminSite = site)
     st === site && sync_user_admin!()
     s(v) = site_view(st, v)
     wrap(p) = Juango.wrap_view(p, s)
-    custom = Any[path(ma.app * "/" * ma.slug * "/", include_urls([wrap(p) for p in ma.extra_urls])) for ma in values(st.registry) if !isempty(ma.extra_urls)]
+    # (a ModelAdmin's get_urls: its patterns in place of the generic ones for the model; the pages it names are reversed to them)
+    for k in collect(keys(URL_OVERRIDES))
+        k[1] == st.name && delete!(URL_OVERRIDES, k)
+    end
+    custom = Any[]
+    for ma in values(st.registry)
+        gu = option(ma, :get_urls)
+        own = gu === nothing ? Any[] : collect(Any, gu(ma))
+        for p in own
+            p isa Juango.URLPattern && p.name !== nothing || continue
+            m = match(r"^(.+)_(changelist|add|change|delete|history)$", p.name)
+            m !== nothing && m[1] == ma.app * "_" * ma.slug && (URL_OVERRIDES[(st.name, ma.app, ma.slug, String(m[2]))] = true)
+        end
+        pats = vcat(ma.extra_urls, own)
+        isempty(pats) || push!(custom, path(ma.app * "/" * ma.slug * "/", include_urls([wrap(p) for p in pats])))
+    end
     SITES[st.name] = st             # (Django's per-model URL names resolve through django_url_name)
     include_urls(vcat(Any[
-        path("", s(index); name = "index"),
-        path("login/", site_view(st, admin_login; public = true); name = "login"),
-        path("logout/", site_view(st, admin_logout; public = true); name = "logout"),
-        path("password_change/", s(admin_password_change); name = "password_change"),
-        path("password_change/done/", s(admin_password_change_done); name = "password_change_done"),
+        path("", s(site_page(:index, index)); name = "index"),
+        path("login/", site_view(st, site_page(:login, admin_login); public = true); name = "login"),
+        path("logout/", site_view(st, site_page(:logout, admin_logout); public = true); name = "logout"),
+        path("password_change/", s(site_page(:password_change, admin_password_change)); name = "password_change"),
+        path("password_change/done/", s(site_page(:password_change_done, admin_password_change_done)); name = "password_change_done"),
         path("autocomplete/", s(autocomplete_view); name = "autocomplete"),
         path("r/<path:content_type_id>/<path:object_id>/", s(view_on_site_view); name = "view_on_site")],     # (any ids, as Django's)
         Any[wrap(p) for p in st.extra_urls], custom, Any[
-        path("<slug:app>/", s(app_index); name = "app_list"),
+        path("<slug:app>/", s(site_page(:app_index, app_index)); name = "app_list"),
         path("<slug:app>/<slug:model>/", s(changelist); name = "changelist"),
         path("<slug:app>/<slug:model>/add/", s(add_view); name = "add"),
         path("<slug:app>/<slug:model>/import/", s(import_view); name = "import"),
@@ -3724,6 +3839,52 @@ end
 
 "Admin sites by name, once their URLs are built."
 const SITES = Dict{String,AdminSite}()
+
+"""
+    Admin.get_urls(ma) -> URL patterns
+
+A model's admin URLs (Django's `ModelAdmin.get_urls`), relative to `<app>/<model>/` and named as Django's:
+`<app>_<model>_changelist`, `_add`, `_history`, `_delete`, `_change`, and the object's own URL that redirects to its
+change page. A ModelAdmin's `get_urls = ma -> urls` option gives the model's URLs instead; it may start from these,
+to move a page:
+
+    Admin.register!(Action; get_urls = ma -> vcat(Any[path("!add/", req -> Admin.add_view(req, ma); name = "project_action_add")],
+                                                  filter(p -> p.name != "project_action_add", Admin.get_urls(ma))))
+"""
+function get_urls(ma::ModelAdmin)
+    app, m = ma.app, ma.slug
+    v(f) = (req; kw...) -> f(req; app = app, model = m, kw...)
+    pre = app * "_" * m * "_"
+    Any[path("", v(changelist); name = pre * "changelist"),
+        path("add/", v(add_view); name = pre * "add"),
+        path("<str:id>/history/", v(history_view); name = pre * "history"),
+        path("<str:id>/delete/", v(delete_view); name = pre * "delete"),
+        path("<str:id>/change/", v(change_view); name = pre * "change"),
+        path("<str:id>/", v(object_redirect))]
+end
+"The pages a ModelAdmin's `get_urls` names, per site: `(site, app, model, page)`."
+const URL_OVERRIDES = Dict{NTuple{4,String},Bool}()
+"""
+`reverse_url("admin:add"; app, model)` (and `changelist`, `change`, `delete`, `history`) for a model whose `get_urls`
+names that page: its own pattern's name, `admin:<app>_<model>_add`, with the object's id as the argument.
+"""
+function admin_url_override(name, args, kw)
+    isempty(URL_OVERRIDES) && return nothing
+    i = findlast(':', name)
+    i === nothing && return nothing
+    page = name[nextind(name, i):end]
+    page in ("changelist", "add", "change", "delete", "history") || return nothing
+    a = findfirst(p -> p.first === :app, kw); mo = findfirst(p -> p.first === :model, kw)
+    (a === nothing || mo === nothing) && return nothing
+    ns = name[1:prevind(name, i)]
+    cur = Juango.CURRENT_APP[]
+    sitename = ns == "admin" ? (cur !== nothing && cur.first == "admin" ? cur.second : "admin") : ns
+    app, model = string(kw[a].second), string(kw[mo].second)
+    haskey(URL_OVERRIDES, (sitename, app, model, page)) || return nothing
+    idk = findfirst(p -> p.first in (:id, :object_id), kw)
+    (ns * ":" * app * "_" * model * "_" * page, idk === nothing ? Any[] : Any[kw[idk].second], Pair{Symbol,Any}[])
+end
+push!(Juango.REVERSE_REWRITES, admin_url_override)
 
 """
 Django's per-model URL names (`admin:<app>_<model>_changelist`, `_add`, `_change`, `_delete`,

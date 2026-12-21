@@ -175,7 +175,7 @@ export send_mail, mail_admins, mail_managers, EmailMessage, EmailMultiAlternativ
        attach_alternative!
 # apps, contrib apps, tasks
 export App, get_model, lookup_value, concrete_fields, many_to_many, attname, column, is_relation, is_primary_key, related_model,
-       value_from_object, value_to_json, value_from_json, Admin, Sitemap, sitemap_urls, Feed, SyndicationFeed, RssFeed, Rss201rev2Feed, RssUserland091Feed, Atom1Feed,
+       value_from_object, get_internal_type, value_to_json, value_from_json, Admin, Sitemap, sitemap_urls, Feed, SyndicationFeed, RssFeed, Rss201rev2Feed, RssUserland091Feed, Atom1Feed,
        DefaultFeed, Enclosure, Stylesheet, write_string, FlatPage, Site, get_current_site,
        @background, enqueue, get_result, TaskResult, using_task, TaskResultStatus, TaskContext, task_backends, default_task_backend,
        InvalidTask, InvalidTaskBackend, TaskResultDoesNotExist, TaskResultMismatch

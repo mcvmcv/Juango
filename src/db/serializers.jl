@@ -69,6 +69,23 @@ Base.@nospecializeinfer function custom_serial_value(@nospecialize(obj::Model), 
     h = field_hook(f, :value_to_string)
     h === nothing || v === nothing ? serial_value(f, v) : h(obj)
 end
+"""
+A foreign key's value as serialized: as the field it points at writes its values; a value that isn't a JSON one (a
+custom key field's own type) as its text, as Django's `str(value)` of a value that isn't a protected type (#581).
+"""
+function fk_serial_value(f::Field, id)
+    id === nothing && return nothing
+    tn = fk_to_field(f)
+    v = tn === nothing ? serial_value(f, id) : serial_value(getfield_meta(related_model(f), tn), id)
+    v isa Union{Nothing,Bool,Number,AbstractString,AbstractVector,AbstractDict} ? v : string(v)
+end
+"A foreign key's value read back: through the to_python of the field it points at, as Django's ForeignKey.to_python (#581)."
+function fk_deserial_value(f::Field, v)
+    tn = fk_to_field(f)
+    tn === nothing && return v
+    h = field_hook(getfield_meta(related_model(f), tn), :to_python)
+    h === nothing || v === nothing ? v : h(v)
+end
 "One object as Django's serialized dict."
 Base.@nospecializeinfer function serialize_object(@nospecialize(obj::Model); fields = nothing, natural_foreign = false, natural_primary = false)
     T = typeof(obj)
@@ -85,12 +102,12 @@ Base.@nospecializeinfer function serialize_object(@nospecialize(obj::Model); fie
         (fields === nothing || f.name in fields) || continue
         f.generated === nothing || continue
         if f.kind === :fk
-            id = field_data(obj, attname(f))
+            id = value_from_object(f, obj)
             R = related_model(f)
             fs[string(f.name)] = id !== nothing && natural_foreign && has_natural_key(R) ?
-                collect(natural_key(get(base_objects(R); id = id))) : serial_value(f, id)
+                collect(natural_key(get(base_objects(R); id = id))) : fk_serial_value(f, id)
         else
-            fs[string(f.name)] = custom_serial_value(obj, f, field_data(obj, attname(f)))
+            fs[string(f.name)] = custom_serial_value(obj, f, value_from_object(f, obj))
         end
     end
     for f in modelmeta(concrete_model(T)).m2m
@@ -327,7 +344,7 @@ function deserialize_one(d::AbstractDict; ignorenonexistent::Union{Nothing,Bool}
         v = fs[fk_]
         data[attname(f)] = try
             if f.kind === :fk && v !== nothing
-                pk_value(related_model(f), check_key_value(related_model(f), f, resolve_ref(related_model(f), v)))
+                fk_deserial_value(f, pk_value(related_model(f), check_key_value(related_model(f), f, resolve_ref(related_model(f), v))))
             else
                 x = deserial_value(f, v)
                 # a date or time that didn't parse stays text: refused here, not by the database later

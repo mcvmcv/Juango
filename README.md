@@ -464,8 +464,8 @@ With DEBUG on, paginating an unordered queryset, or slicing one from a later row
 - **`alias(qs; n = Count(:books))`:** a name for `filter`, `order_by` and `annotate` to use, without selecting it.
 - **`RawSQL("num_employees > ?", [100]; output = :bool)`:** an SQL fragment as an expression, with parameters (never put user input in the SQL itself). `ExpressionWrapper(expr; output_field = DurationField())` (or `output = :duration`) gives an expression a type, so its values convert.
 - **`output_field`:** `Value`, the aggregates, `Coalesce`, `Greatest`, `Least`, `NullIf`, `Subquery`, `Window`, `Case`, `RawSQL` and `ExpressionWrapper` take Django's `output_field` (a field, or a kind such as `:int`): their values are that field's (`Avg(:rating; output_field = DecimalField())` gives Decimals, `Value(1; output_field = BooleanField())` true), through a custom field's `from_db_value` too.
-- **Functions of your own:** `Func(args...; func, template = "%(function)s(%(expressions)s)", arg_joiner = ", ", arity, output_field, placeholders...)` is Django's `Func`. `MyLower(x) = Func(x; func = "LOWER")`; `Func(:name; func = "POSITION", template = "%(function)s('%(substring)s' IN %(expressions)s)", substring = "x", output_field = IntegerField())`. `as_sqlite`, `as_postgresql` and `as_mysql` (MariaDB too) change it on one database: a NamedTuple (`as_mysql = (func = "CONCAT_WS", template = "%(function)s('', %(expressions)s)")`), or a function `(sqls, params) -> sql` given the arguments' SQL. `arity` checks the number of arguments; `%%` is a `%`. Never put user input in `func`, `template` or the placeholders.
-- **Aggregates of your own:** `Aggregate(args...; func, template = "%(function)s(%(distinct)s%(expressions)s)", name, distinct, allow_distinct, filter, default, order_by, allow_order_by, arity, output_field, as_<vendor>...)` is Django's `Aggregate`: `MySum(x; kw...) = Aggregate(x; func = "SUM", name = "MySum", allow_distinct = true, kw...)` works in `aggregate`, `annotate` (grouping as the built-in ones) and `Window`, and `aggregate(qs, MySum(:pages))` names it `:pages__mysum`. `distinct = true` needs `allow_distinct`, `order_by` (`%(order_by)s` in the template) `allow_order_by`, as Django's.
+- **Functions of your own:** `Func(args...; func, template = "%(function)s(%(expressions)s)", arg_joiner = ", ", arity, output_field, placeholders...)` is Django's `Func`. `MyLower(x) = Func(x; func = "LOWER")`; `Func(:name; func = "POSITION", template = "%(function)s('%(substring)s' IN %(expressions)s)", substring = "x", output_field = IntegerField())`. `as_sqlite`, `as_postgresql` and `as_mysql` (MariaDB too), or `as_<vendor>` of another backend (its `lowercase(vendor(b))`), change it on one database: a NamedTuple (`as_mysql = (func = "CONCAT_WS", template = "%(function)s('', %(expressions)s)")`), or a function `(sqls, params) -> sql` given the arguments' SQL. `arity` checks the number of arguments; `%%` is a `%`. Never put user input in `func`, `template` or the placeholders.
+- **Aggregates of your own:** `Aggregate(args...; func, template = "%(function)s(%(distinct)s%(expressions)s%(order_by)s)%(filter)s", name, distinct, allow_distinct, filter, default, order_by, allow_order_by, arity, output_field, as_<vendor>...)` is Django's `Aggregate`: `MySum(x; kw...) = Aggregate(x; func = "SUM", name = "MySum", allow_distinct = true, kw...)` works in `aggregate`, `annotate` (grouping as the built-in ones) and `Window`, and `aggregate(qs, MySum(:pages))` names it `:pages__mysum`. `distinct = true` needs `allow_distinct`, `order_by` (`%(order_by)s` in the template) `allow_order_by`, as Django's. `filter = Q(...)` is `%(filter)s`, a `FILTER (WHERE ...)` clause on PostgreSQL and SQLite; on MySQL/MariaDB (or with a template without `%(filter)s`) the first argument is NULL for the other rows (`CASE WHEN`), as Django's. Without an `output_field`, `Coalesce`, `Greatest`, `Least` and `NullIf` take their first typed argument's (a field, a decimal field's values as `Decimal`s, a `Value` or `ExpressionWrapper` with an `output_field`, a `Cast`).
 - **`aggregate` over annotations:** `aggregate(annotate(qs; n = Count(:authors)); avg = Avg(:n))` runs the annotated query as a subquery.
 - **Window functions:** `annotate(qs; rank = Window(RowNumber(); partition_by=[:author], order_by=["-views"]))`, also with `Rank`, `DenseRank`, `Lag`, `Lead`, `FirstValue`, `LastValue`, `NthValue`, `Ntile`, `PercentRank`, `CumeDist` and aggregates over a window. A frame narrows the window: `Window(Sum(:amount); order_by = ["day"], frame = RowRange(start = -6, stop = 0))` is a seven-row moving sum, `RowRange(stop = 0)` a running total, and `ValueRange(...)` counts in the ordering's values (`RANGE`). `exclusion = :current_row` (or `:group`, `:ties`) works on PostgreSQL and SQLite. You can order and filter by them: `filter(qs; rank = 1)` wraps the query, because SQL can't filter on a window function directly. Plain conditions in the same queryset apply before the window is computed, as in Django.
 - **`FilteredRelation`:** join a relation with an extra condition in the JOIN's `ON` clause, so authors without a match are kept and aggregates see only matching rows. It works with forward and reverse relations, one level deep:
@@ -559,7 +559,10 @@ TeamField(; kw...) = CharField(; max_length = 100,
 - **`pre_save(obj, add)`** runs in `save!` and `bulk_create`, for the fields being saved (not for a fixture's raw save), as `auto_now` does: a key field can make its own value (Django's custom primary key).
 - **`to_python(v)`** runs in `full_clean` (its value replaces the object's) and when deserializing; **`value_to_string(obj)`** is what `serialize` writes for a value that isn't `nothing`.
 - **`formfield(f)`** gets the form field a `ModelForm` would use and returns it (changed or not), another one (which takes the model field's name, and its label, help text and whether it's required), or `nothing` to leave the field off.
-- **`db_type = "VARCHAR(20)"`** (or a Dict of vendor => type) is the column's SQL type.
+- **`db_type = "VARCHAR(20)"`** (or a Dict of vendor => type) is the column's SQL type; **`rel_db_type`** (the same) is the column type of a foreign key pointing at the field (Django's `rel_db_type`; without one, a foreign key takes the field's `db_type`).
+- **`value_from_object(obj)`** is the field's value for `model_to_dict` (a form's initial data) and the serializers (`Juango.value_from_object(f, obj)` calls it).
+- `get_internal_type(f)` gives Django's class name of a field (`"CharField"`, `"ForeignKey"`, `"BigAutoField"`, ...). A foreign key to a key field of your own is serialized as its text (its `string`), and read back through that field's `to_python`, as Django's.
+- Not translated: `deconstruct` (Juango's migrations record the column a field makes, which includes its `db_type`, not the field's constructor call) and `descriptor_class` (a model's field values are read and set directly; a computed attribute is `Juango.tattr`).
 
 #### Model inheritance
 
@@ -2630,8 +2633,25 @@ visitor to the login page and is a 404 for staff, after adding a missing slash; 
 `admindocs_urls()` and other `admin/...` URLs before the admin's), `password_change_form`, and the hooks
 `each_context = req -> Dict(...)` (variables for every page; `Admin.each_context(req)` is the whole set),
 `get_app_list = (req, app_label) -> apps` (`Admin.get_app_list`, Django's structure: `name`, `app_url`,
-`models` with `perms`, `admin_url`, `add_url` ...) and `get_log_entries = req -> queryset` (the index's recent
-actions): `Admin.AdminSite("staff"; site_url = nothing)` or `Admin.site.site_url = "/home/"`.
+`models` with `perms`, `admin_url`, `add_url` ...; apps by name and each app's models by name, as Django's) and
+`get_log_entries = req -> queryset` (the index's recent actions): `Admin.AdminSite("staff"; site_url = nothing)` or
+`Admin.site.site_url = "/home/"`. As overriding Django's AdminSite views, `index_view = req -> ...`,
+`app_index_view = (req, app_label) -> ...`, `login_view`, `logout_view`, `password_change_view` and
+`password_change_done_view` replace a site's pages, and may call `Admin.index(req; extra_context)`,
+`Admin.app_index(req; app, extra_context)`, `Admin.admin_login`, `Admin.admin_logout`, `Admin.admin_password_change`
+and `Admin.admin_password_change_done` (each taking `extra_context`).
+
+A ModelAdmin's `get_formsets_with_inlines = (req, obj) -> [(formset_class, inline), ...]` (the default is
+`Admin.get_formsets_with_inlines(ma, req, obj)`) and `get_formset_kwargs = (req, obj, inline, prefix) -> Dict`
+(`Admin.get_formset_kwargs`; `:form_kwargs => Dict(:initial => ...)` gives the rows initial values) are Django's.
+`get_urls = ma -> urls` gives a model's own URL patterns in place of its default ones (`Admin.get_urls(ma)`, named as
+Django's `<app>_<model>_changelist`, `_add`, `_change`, `_delete`, `_history`); a page it gives another URL is linked
+there by the admin too:
+
+```julia
+Admin.register!(Action; get_urls = ma -> vcat(Any[path("!add/", req -> Admin.add_view(req, ma); name = "blog_action_add")],
+                                              filter(p -> p.name != "blog_action_add", Admin.get_urls(ma))))
+```
 
 **More than one admin site:**
 

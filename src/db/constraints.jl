@@ -465,6 +465,8 @@ function condition_sql(b::DatabaseBackend, q::Q)
 end
 
 supports_partial_indexes(::DatabaseBackend) = true
+"Whether an aggregate takes a `FILTER (WHERE ...)` clause (Django's supports_aggregate_filter_clause): not on MySQL/MariaDB."
+supports_aggregate_filter_clause(::DatabaseBackend) = true
 supports_expression_indexes(::DatabaseBackend) = true
 
 "`CONSTRAINT name CHECK (...)` for CREATE TABLE."

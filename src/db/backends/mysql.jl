@@ -208,6 +208,7 @@ on_delete_clause(b::MySQLBackend, d) = d === :SET_DEFAULT ?
 int_div_sql(::MySQLBackend, a, b) = "($a DIV $b)"
 like_sensitive_sql(::MySQLBackend, col, pat) = "$col LIKE BINARY $pat ESCAPE '\\'"
 supports_partial_indexes(::MySQLBackend) = false
+supports_aggregate_filter_clause(::MySQLBackend) = false
 supports_expression_indexes(::MySQLBackend) = false
 
 table_exists(::MySQLBackend, table) =

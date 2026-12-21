@@ -14,8 +14,14 @@ end
     name = CharField(max_length = 200)
     Meta(table = "dar_place")
 end
+@model struct DarAction
+    name = CharField(max_length = 50, primary_key = true)
+    description = CharField(max_length = 70)
+    Meta(table = "dar_action")
+end
+Base.string(a::DarAction) = a.name
 redirect_stdout(devnull) do
-    ms = [DarPerson, DarPlace]
+    ms = [DarPerson, DarPlace, DarAction]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 
@@ -73,5 +79,50 @@ end
             Admin.unregister!(DarPerson)
         end
     end
-    # not translated: a ModelAdmin's own URLs (get_urls; Juango's admin URLs are fixed), the custom default site class
+    # not translated: the custom default site class
+end
+
+# admin_custom_urls' ActionAdmin: get_urls moves the add page to "!add/" (#581)
+@testset "django admin_custom_urls: AdminCustomUrlsTest (get_urls)" begin
+  port_block() do
+    st = Admin.AdminSite("dar_custom_urls")
+    Admin.register!(DarAction; site = st, list_display = [:name, :description],
+                    get_urls = ma -> vcat(Any[path("!add/", req -> Admin.add_view(req, ma); name = "project_daraction_add")],
+                                          filter(p -> p.name != "project_daraction_add", Admin.get_urls(ma))))
+    for (n, d) in (("delete", "Remove things."), ("rename", "Gives things other names."), ("add", "Add things."),
+                   ("path/to/file/", "An action with '/' in its name."),
+                   ("path/to/html/document.html", "An action with a name similar to a HTML doc path."),
+                   ("javascript:alert('Hello world');\">Click here</a>", "An action with a name suspected of being a XSS attempt"))
+        create(DarAction; name = n, description = d)
+    end
+    override_settings(ROOT_URLCONF = vcat(Any[path("dcu/", Admin.urls(st))], settings.ROOT_URLCONF)) do
+        u = create_superuser("dar_cu_super"; password = "secret"); c = Client(); force_login!(c, get(User; id = u.id))
+        # test_basic_add_GET
+        add_url = reverse_url("dar_custom_urls:project_daraction_add")
+        @test endswith(add_url, "/!add/")
+        @test get(c, add_url).status == 200
+        # (the admin's own links to the page follow it: the change list's "Add" button)
+        @test reverse_url("dar_custom_urls:add"; app = "project", model = "daraction") == add_url
+        @test occursin("href=\"$add_url", text(get(c, "/dcu/project/daraction/")))
+        # test_add_with_GET_args
+        @test occursin("value=\"My Action\"", text(get(c, add_url * "?name=My+Action")))
+        # test_basic_add_POST
+        r = post(c, add_url, Dict("_popup" => "1", "name" => "Action added through a popup", "description" => "Description of added action"))
+        @test occursin("Action added through a popup", text(r))
+        @test exists(filter(DarAction; name = "Action added through a popup"))
+        # test_admin_URLs_no_clash: the change page of the object whose key is "add", not the add page
+        url = reverse_url("dar_custom_urls:project_daraction_change", Admin.admin_quote("add"))
+        @test occursin("Change dar action", text(get(c, url)))
+        url = reverse_url("dar_custom_urls:project_daraction_change", Admin.admin_quote("path/to/html/document.html"))
+        t = text(get(c, url))
+        @test occursin("Change dar action", t)
+        # (Django's page has an input with value="path/to/html/document.html"; Juango shows a
+        # natural primary key read-only once the object exists)
+        @test occursin("<div>path/to/html/document.html</div>", t)
+        # (the old add URL is the object "add"'s, as Django's: it redirects to its change page)
+        r = get(c, "/dcu/project/daraction/add/")
+        @test r.status in (301, 302) && occursin("/add/change/", getheader(r, "Location"))
+    end
+    Admin.unregister!(DarAction; site = st)
+  end
 end

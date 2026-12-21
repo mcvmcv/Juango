@@ -219,7 +219,7 @@ struct FuncTemplate
     arg_joiner::String
     output::Any                       # a Field, or nothing
     extra::Dict{String,String}        # the template's other placeholders
-    vendors::Dict{String,Any}         # "sqlite" / "postgresql" / "mysql" => NamedTuple of the above, or a function
+    vendors::Dict{String,Any}         # "sqlite" / "postgresql" / "mysql" / a backend's vendor => NamedTuple of the above, or a function
     name::String                      # (an aggregate's name, for its default alias and messages)
 end
 const FUNC_TEMPLATE_KEYS = (:func, :template, :arg_joiner)
@@ -230,8 +230,9 @@ function func_template(func, template, arg_joiner, output_field, extra, name)
         ks = string(k)
         if startswith(ks, "as_")
             vendor = ks[4:end]
-            vendor in ("sqlite", "postgresql", "mysql") ||
-                throw(ArgumentError("$ks: the vendors are sqlite, postgresql and mysql (MariaDB's is mysql)"))
+            # (any backend's: `lowercase(vendor(backend))`, as Django's as_<connection.vendor>; MariaDB's is mysql, #581)
+            occursin(r"^[a-z][a-z0-9_]*$", vendor) ||
+                throw(ArgumentError("$ks: as_<vendor> names a database vendor (sqlite, postgresql, mysql, or a backend's own)"))
             (v isa Function || v isa NamedTuple) ||
                 throw(ArgumentError("$ks must be a NamedTuple (func, template, arg_joiner, placeholders) or a function"))
             vendors[vendor] = v
@@ -257,7 +258,8 @@ arguments' SQL joined by `arg_joiner`, and any other `%(name)s` a keyword's valu
 names (`:name`, `"author__name"`) or expressions; other values are `Value`s. `arity` checks their number; `output_field`
 (a field, or a kind such as `:int`) is the type of its values, which are converted to it (`from_db_value` too).
 
-`as_<vendor>` (`as_sqlite`, `as_postgresql`, `as_mysql`, MariaDB's too) changes the SQL on that database: a NamedTuple
+`as_<vendor>` (`as_sqlite`, `as_postgresql`, `as_mysql`, MariaDB's too, or another backend's `lowercase(vendor(b))`, as
+Django's `as_<connection.vendor>`) changes the SQL on that database: a NamedTuple
 of `func`, `template`, `arg_joiner` and placeholders, or a function `(sqls, params) -> sql` (or `(sql, params)`) given
 each argument's SQL and all their parameters.
 
@@ -277,20 +279,21 @@ function Func(args...; func = nothing, template = "%(function)s(%(expressions)s)
 end
 
 """
-    Aggregate(expressions...; func, template = "%(function)s(%(distinct)s%(expressions)s)", name = func, distinct = false,
+    Aggregate(expressions...; func, template = "%(function)s(%(distinct)s%(expressions)s%(order_by)s)%(filter)s", name = func, distinct = false,
               allow_distinct = false, filter = nothing, default = nothing, order_by = nothing, allow_order_by = false,
               arity = nothing, output_field = nothing, arg_joiner = ", ", as_sqlite = ..., placeholders...)
 
 An aggregate of a project's own (Django's `Aggregate`), written as `Func`'s template, with `%(distinct)s` ("DISTINCT "
-or "") and `%(order_by)s` (" ORDER BY ..." or ""). `distinct` needs `allow_distinct = true` and `order_by`
-`allow_order_by = true`, as Django's. `filter` (a `Q`) aggregates only the rows it matches (the first argument is NULL
-for the others), and `default` is the value with no rows. As the built-in ones, it can be used in `aggregate`,
+or ""), `%(order_by)s` (" ORDER BY ..." or "") and `%(filter)s`. `distinct` needs `allow_distinct = true` and `order_by`
+`allow_order_by = true`, as Django's. `filter` (a `Q`) aggregates only the rows it matches: `%(filter)s` is
+` FILTER (WHERE ...)` on PostgreSQL and SQLite; on MySQL/MariaDB, or with a template without `%(filter)s`, the first
+argument is NULL for the other rows (`CASE WHEN`), as Django's. `default` is the value with no rows. As the built-in ones, it can be used in `aggregate`,
 `annotate` and `Window`.
 
     MySum(x; kw...) = Aggregate(x; func = "SUM", allow_distinct = true, kw...)
     aggregate(objects(Book); total = MySum(F(:pages) + F(:rating); output_field = IntegerField()))
 """
-function Aggregate(args...; func, template = "%(function)s(%(distinct)s%(expressions)s)", name = func, distinct::Bool = false,
+function Aggregate(args...; func, template = "%(function)s(%(distinct)s%(expressions)s%(order_by)s)%(filter)s", name = func, distinct::Bool = false,
                    allow_distinct::Bool = false, filter = nothing, default = nothing, order_by = nothing, allow_order_by::Bool = false,
                    arity = nothing, output_field = nothing, arg_joiner = ", ", kw...)
     @nospecialize          # (no @nospecializeinfer with a vararg: #185)
@@ -1332,11 +1335,17 @@ A project's aggregate (`Aggregate(...; func, template)`, #490): its template wit
 FILTER clause), and a default is the COALESCE around it, as the built-in ones.
 """
 function compile_template_aggregate(c::SQLCompiler, e::Aggregate)
+    spec = e.template::FuncTemplate
+    # the filter as a FILTER (WHERE ...) clause where the database has one and the template a %(filter)s (Django's
+    # default template), else the first argument NULL for the other rows (CASE WHEN), as Django's fallback (#581)
+    ov = get(spec.vendors, vendor_name(), nothing)
+    tmpl = ov isa NamedTuple && haskey(ov, :template) ? string(ov.template) : spec.template
+    use_filter = e.filter !== nothing && supports_aggregate_filter_clause(backend()) && !(ov isa Function) && occursin("%(filter)s", tmpl)
     srcs = aggregate_args(e)
     sqls, ps = String[], Any[]
     for (i, a) in enumerate(srcs)
         sql, aps = compile_expr(c, a)
-        if i == 1 && e.filter !== nothing
+        if i == 1 && e.filter !== nothing && !use_filter
             cond, cps = expr_condition(c, e.filter)
             sql, aps = "CASE WHEN $cond THEN $sql END", vcat(cps, aps)
         end
@@ -1348,8 +1357,14 @@ function compile_template_aggregate(c::SQLCompiler, e::Aggregate)
         push!(order, osql)
         append!(ps, ops)
     end
-    sql, ps = template_sql(e.template::FuncTemplate, sqls, ps,
-                           Dict{String,String}("distinct" => e.distinct ? "DISTINCT " : "", "order_by" => obsql(order), "filter" => ""))
+    filt = ""
+    if use_filter
+        cond, cps = expr_condition(c, e.filter)
+        filt = " FILTER (WHERE $cond)"
+        append!(ps, cps)                 # (after the arguments' and the ordering's: the clause comes last, as Django's)
+    end
+    sql, ps = template_sql(spec, sqls, ps,
+                           Dict{String,String}("distinct" => e.distinct ? "DISTINCT " : "", "order_by" => obsql(order), "filter" => filt))
     if e.default !== nothing
         dsql, dps = compile_expr(c, lit_expr(e.default))
         sql = "COALESCE($sql, $dsql)"
@@ -1806,6 +1821,19 @@ Base.@nospecializeinfer decimal_source(@nospecialize(T), e::F) =
     (f = output_field(T, e); f !== nothing && f.kind === :decimal ? f : nothing)
 Base.@nospecializeinfer decimal_source(@nospecialize(T), e::Aggregate) = e.func in ("SUM", "MIN", "MAX", "AVG", "ANY_VALUE") && e.arg !== nothing ? decimal_source(T, e.arg) : nothing
 Base.@nospecializeinfer decimal_source(@nospecialize(T), e::CombinedExpression) = something(decimal_source(T, e.lhs), decimal_source(T, e.rhs), Some(nothing))
+# (through Coalesce, Greatest, Least and NullIf, and from a Value's or a wrapper's output_field: Django's output field
+# resolved from the sources, #581)
+Base.@nospecializeinfer decimal_source(@nospecialize(T), e::Value) = e.output isa Field && e.output.kind === :decimal ? e.output : nothing
+Base.@nospecializeinfer decimal_source(@nospecialize(T), e::ExpressionWrapper) =
+    e.output isa Field ? (e.output.kind === :decimal ? e.output : nothing) : decimal_source(T, e.expr)
+Base.@nospecializeinfer function decimal_source(@nospecialize(T), e::Func)
+    e.name in (:coalesce, :greatest, :least, :nullif) || return nothing
+    for a in e.args
+        f = decimal_source(T, a)
+        f === nothing || return f
+    end
+    nothing
+end
 
 """
     output_field(T, e) -> Field or nothing
@@ -1831,6 +1859,7 @@ Base.@nospecializeinfer function output_field(@nospecialize(T), e::Aggregate)
     e.func in ("MIN", "MAX", "ANY_VALUE") && e.arg !== nothing ? output_field(T, e.arg) : nothing
 end
 Base.@nospecializeinfer output_field(@nospecialize(T), e::Value) = e.output isa Field ? e.output : nothing
+Base.@nospecializeinfer output_field(@nospecialize(T), e::ExpressionWrapper) = e.output isa Field ? e.output : output_field(T, e.expr)
 """
 A project's function's or aggregate's output field when it gives none: its arguments', when those that have one all
 have the same kind (Django's `_resolve_output_field`), else nothing.
@@ -1850,13 +1879,16 @@ Base.@nospecializeinfer function output_field(@nospecialize(T), e::Func)
         spec = e.args[1]::FuncTemplate
         return spec.output isa Field ? spec.output : sources_output_field(T, e.args)
     end
+    e.name === :cast && length(e.args) == 2 && e.args[2] isa Symbol && return cast_output_field(e.args[2])
     e.name in (:coalesce, :greatest, :least, :nullif, :reverse) || return nothing
-    for a in e.args
+    for a in e.args                  # (the first argument with a type: a field, a typed Value, a wrapper, a Cast, #581)
         f = output_field(T, a)
         f === nothing || return f
     end
     nothing
 end
+"The field a `Cast(x, kind)`'s values are, for the kinds converted on reading (dates, times, UUIDs, booleans, ...)."
+cast_output_field(k::Symbol) = k in TYPED_OUTPUT_KINDS && k !== :array && k !== :geometry ? Field(k) : nothing
 Base.@nospecializeinfer function output_field(@nospecialize(T), e::Case)
     e.output isa Field && return e.output
     for x in vcat(Any[w.then for w in e.whens], Any[e.default])

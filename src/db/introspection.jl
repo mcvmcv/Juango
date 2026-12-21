@@ -73,9 +73,13 @@ related_model
     value_from_object(f, obj)
 
 The value of concrete field `f` stored on `obj`: a foreign key's id (not the related object, so
-nothing is loaded), a datetime, a Decimal, a FieldFile, ... A deferred field is loaded first.
+nothing is loaded), a datetime, a Decimal, a FieldFile, ... A deferred field is loaded first. A field's
+`value_from_object = obj -> value` option gives it instead (the serializers and `model_to_dict` use it).
 """
-Base.@nospecializeinfer value_from_object(f::Field, @nospecialize(obj::Model)) = field_data(obj, attname(f))
+Base.@nospecializeinfer function value_from_object(f::Field, @nospecialize(obj::Model))
+    h = field_hook(f, :value_from_object)          # (a custom field's own, Django's Field.value_from_object, #581)
+    h === nothing ? field_data(obj, attname(f)) : h(obj)
+end
 
 """
     value_to_json(f, v)

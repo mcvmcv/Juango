@@ -433,8 +433,8 @@ function modelformset_factory(T::Type; fields = nothing, exclude = Symbol[], ext
                               ordering_widget = nothing, get_form_kwargs = nothing, template_name = nothing, template_name_div = nothing,
                               template_name_p = nothing, template_name_table = nothing, template_name_ul = nothing, renderer = nothing)
     make = row_form(T, form; fields, exclude, widgets, labels, help_texts, field_classes, extra_fields, formfield_callback, error_messages)
-    (data = nothing; queryset = objects(T), prefix = "form", initial = []) -> new_formset(
-        make;
+    (data = nothing; queryset = objects(T), prefix = "form", initial = [], form_kwargs = nothing) -> new_formset(
+        make; form_kwargs,
         prefix = prefix, data = data, initial = collect(initial), instances = collect(queryset), extra = extra,
         min_num = min_num, max_num = max_num, validate_min = validate_min, validate_max = validate_max,
         can_delete = can_delete, can_order = can_order, clean = clean, model = T, edit_only, absolute_max, can_delete_extra,
@@ -444,10 +444,19 @@ end
 
 "How a model formset makes its rows: the `form` function, else a ModelForm with these options."
 function row_form(T, form; fields, exclude, widgets, labels, help_texts, field_classes, extra_fields, formfield_callback, error_messages)
-    form === nothing || return (d, p, init, inst) -> form(; data = d, instance = inst, prefix = p, initial = init)
-    (d, p, init, inst) -> ModelForm(T; data = d, instance = inst, fields = fields, exclude = exclude, prefix = p, initial = init,
-                                    widgets = widgets, labels = labels, help_texts = help_texts, field_classes = field_classes,
-                                    extra_fields = extra_fields, formfield_callback = formfield_callback, error_messages = error_messages)
+    # (more keyword arguments: the formset's form_kwargs; their `initial` for a row without initial data of its own, as Django's)
+    form === nothing || return (d, p, init, inst; kw...) -> form(; data = d, instance = inst, prefix = p, row_kwargs(init, kw)...)
+    (d, p, init, inst; kw...) -> ModelForm(T; data = d, instance = inst, fields = fields, exclude = exclude, prefix = p,
+                                           widgets = widgets, labels = labels, help_texts = help_texts, field_classes = field_classes,
+                                           extra_fields = extra_fields, formfield_callback = formfield_callback, error_messages = error_messages,
+                                           row_kwargs(init, kw)...)
+end
+"A model formset row's keyword arguments: `initial` (the row's own, else form_kwargs') and the rest of form_kwargs."
+function row_kwargs(init, kw)
+    d = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(kw))
+    ki = pop!(d, :initial, nothing)
+    d[:initial] = ki !== nothing && (init === nothing || isempty(init)) ? ki : init
+    d
 end
 
 """
@@ -484,7 +493,8 @@ function inlineformset_factory(P::Type, T::Type; fk = nothing, fields = nothing,
                     formfield_callback, error_messages)
     # (a multi-table child's inherited key: its related_name, else the child's own name, as Django's alternatebook_set)
     default_prefix = fkf.model === T || fkf.related_name !== nothing ? string(reverse_name(fkf)) : lowercase(modelmeta(T).name) * "_set"
-    function (data = nothing; instance = nothing, prefix = default_prefix, queryset = nothing, save_as_new::Bool = false, initial = [])
+    function (data = nothing; instance = nothing, prefix = default_prefix, queryset = nothing, save_as_new::Bool = false, initial = [],
+              form_kwargs = nothing)
         # (a queryset given is narrowed to the parent's objects too, as Django's)
         qs = instance === nothing || instance.id === nothing ? none(T) :
              filter(something(queryset, objects(T)), Q(attname(fkf) => target_value(fkf, instance)))
@@ -507,7 +517,7 @@ function inlineformset_factory(P::Type, T::Type; fk = nothing, fields = nothing,
                     max_num = max_num, validate_min = validate_min, validate_max = validate_max, can_delete = can_delete,
                     can_order = can_order, clean = clean, model = T, fk = fkf, parent = instance, edit_only, absolute_max,
                     can_delete_extra, deletion_widget, ordering_widget, get_form_kwargs, template_name, template_name_div,
-                    template_name_p, template_name_table, template_name_ul, renderer)
+                    template_name_p, template_name_table, template_name_ul, renderer, form_kwargs)
     end
 end
 
