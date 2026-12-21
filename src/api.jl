@@ -90,7 +90,8 @@ export UserObjectPermission, GroupObjectPermission, ObjectPermissionBackend, Obj
        guardian_permission_required, permission_required_or_403, permission_required_or_404, PermissionListMixin, get_40x_or_nothing,
        UserObjectPermissionsForm, GroupObjectPermissionsForm, save_obj_perms!, GuardedModelAdmin, get_user_obj_perms_model,
        get_group_obj_perms_model
-export AccessAttempt, AccessLog, AccessFailureLog, AxesBackend, AxesMiddleware, axes_reset, axes_is_locked, user_locked_out
+export AccessAttempt, AccessLog, AccessFailureLog, AccessAttemptExpiration, AxesBackend, AxesMiddleware, axes_reset, axes_reset_request, axes_is_locked, user_locked_out,
+       LockoutTier, AxesHandler, AxesDatabaseHandler, AxesCacheHandler, AxesDummyHandler
 export TOTPDevice, HOTPDevice, StaticDevice, StaticToken, EmailDevice, OTPMiddleware, OTPAuthenticationForm, OTPTokenForm, OTPLoginView,
        otp_required, is_verified, otp_device, otp_login!, verify_token!, verify_is_allowed, generate_challenge!, devices_for_user,
        user_has_device, match_token, config_url, hotp, totp, otp_admin!, add_static_token!, persistent_id, device_from_persistent_id,
