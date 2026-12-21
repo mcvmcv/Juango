@@ -671,7 +671,7 @@ end
 end
 ```
 
-`get(Country; pk = "NZ")`, foreign keys, many-to-many fields, `select_related`, cascades and forms work with it. Saving an object after changing its key writes a new row, as in Django.
+`get(Country; pk = "NZ")`, foreign keys, many-to-many fields, `select_related`, cascades and forms work with it. Saving an object after changing its key writes a new row, as in Django. The admin's change page has the key as an input like any other field, as Django's, so saving it under another key does the same (a composite key stays read-only there).
 
 An auto-incrementing key under another name or column is an `AutoField` with `primary_key = true`, as in Django: `Author_ID = AutoField(primary_key = true, db_column = "Author ID")`, or `id = AutoField(primary_key = true, db_column = "membership_id")` to keep the name `id`. `BigAutoField` and `SmallAutoField` work the same way. Its value is `nothing` until the object is saved, then the number the database gave it, and `obj.pk` is that value. `bulk_create` fills it in too, and a key given by hand moves the sequence past it. `inspectdb` writes such a column (not named `id`) as an `AutoField`. Any other key field may be named `id` too, as in Django: `id = IntegerField(primary_key = true)` for keys you assign yourself, or `id = UUIDField(primary_key = true, default = uuid4)`.
 

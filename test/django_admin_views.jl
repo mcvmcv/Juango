@@ -1089,6 +1089,23 @@ end
             # test_recentactions_link: the index's recent actions link the object by its quoted key
             t = text(get(c, "/admin/"))
             @test occursin("$DAV/davstringpk/123_2Fhistory/change/", t)
+            # test_get_change_view: the key is on the change form as an input, as Django's ModelAdmin puts every editable
+            # field there, a natural primary key too (#591)
+            t = text(get(c, "$DAV/davstringpk/" * Admin.admin_quote("abc_123") * "/change/"))
+            @test occursin(r"<input[^>]*name=\"string_pk\"[^>]*value=\"abc_123\"", t) || occursin(r"<input[^>]*value=\"abc_123\"[^>]*name=\"string_pk\"", t)
+            # saving it under another key makes a new row (Django's save(): the UPDATE finds no row, so it INSERTs)
+            r = post(c, "$DAV/davstringpk/" * Admin.admin_quote("abc_123") * "/change/", Dict("string_pk" => "abc_456"))
+            @test r.status == 302
+            @test exists(filter(DavStringPK; string_pk = "abc_456")) && exists(filter(DavStringPK; string_pk = "abc_123"))
+            # a natural integer key too (admin_views' Whatsit: index = IntegerField(primary_key = True))
+            Admin.register!(DavWhatsit)
+            try
+                col = create(DavCollector; name = "Collector #591")
+                create(DavWhatsit; index = 591, owner = col, name = "w")
+                @test occursin(r"<input[^>]*name=\"index\"", text(get(c, "$DAV/davwhatsit/591/change/")))
+            finally
+                Admin.unregister!(DavWhatsit)
+            end
         finally
             Admin.unregister!(DavStringPK)
         end

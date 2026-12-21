@@ -3008,7 +3008,9 @@ Base.@nospecializeinfer function change_form(req::Request, ma::ModelAdmin, @nosp
     ro = readonly_fields(ma, req, obj)
     data = req.method == "POST" ? req.POST : nothing
     custom_add = adding && ma.add_form !== nothing
-    locked = adding || !Juango.is_composite(T) ? Symbol[] : Symbol[f.name for f in Juango.pk_fields(T)]   # a key can't change
+    # (a composite key can't change; a natural key of one field is on the form like any other field, as Django's: saved
+    # under another value, it makes a new row, #591)
+    locked = adding || !Juango.is_composite(T) || Juango.natural_pk(T) ? Symbol[] : Symbol[f.name for f in Juango.pk_fields(T)]
     gf, mf = option(ma, :get_form), option(ma, :form)
     fnames = filter(!in(locked), admin_fields(ma, req, obj))
     finitial = adding ? changeform_initial(ma, req) : Dict{Symbol,Any}()
