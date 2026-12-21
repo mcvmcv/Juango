@@ -29,7 +29,7 @@ const SA_OPENSSL_SIG = hex2bytes("" *
 
 function sa_sign(msg; d = SA_D)
     k = cld(ndigits(SA_N; base = 2), 8)
-    em = vcat(UInt8[0x00, 0x01], fill(0xff, k - 3 - 19 - 32), UInt8[0x00], Juango.RS256_DIGESTINFO, Juango.SHA.sha256(Vector{UInt8}(codeunits(msg))))
+    em = vcat(UInt8[0x00, 0x01], fill(0xff, k - 3 - 19 - 32), UInt8[0x00], hex2bytes("3031300d060960864801650304020105000420"), Juango.SHA.sha256(Vector{UInt8}(codeunits(msg))))
     Juango.bigint_to_bytes(powermod(Juango.bytes_to_bigint(em), d, SA_N), k)
 end
 function sa_jwt(claims; kid = "k1", alg = "RS256", d = SA_D)
@@ -594,6 +594,16 @@ AwEHoUQDQgAEXU6QrGOaHOE58O0opWc5vd6FM/O8Sjl9G8ps3kc+uoHDHGliV5GP
 BaA+TT2D/d35Lo3s5Q6I2dPlbdMLS6gbbA==
 -----END EC PRIVATE KEY-----
 """
+const SA_APPLE_P8_ENC = """
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIH0MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBDB0l6pj+CXpmvl/82Q
+bdpnAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQay1jg1TpiH1KkBqI
+vluoeASBkHT2NTVrbd4ZnHUJAuY+EWMTxIw4KvxV1mcYr8p95BV91kPU/LnU4ewo
+xphhUoYEOPCaSgWP0WWZxYhk7+bOys9ThN7BEDQWovbLi0budY9btBDmOVLKLseG
+ZOEjiz19jRRN57IqfkdcA6FmZa4vJhTdXbaRmKTtGq1shaSV30B5MMbkKvUx8EDE
+0vaZeLjRDw==
+-----END ENCRYPTED PRIVATE KEY-----
+"""
 const SA_APPLE_PUB = (parse(BigInt, "5d4e90ac639a1ce139f0ed28a56739bdde8533f3bc4a397d1bca6cde473eba81"; base = 16),
                       parse(BigInt, "c31c696257918f05a03e4d3d83fdddf92e8dece50e88d9d3e56dd30b4ba81b6c"; base = 16))
 const SA_APPLE_LOG = Any[]
@@ -665,6 +675,14 @@ end
     # (keys from PEM: PKCS#8, as Apple's .p8, and SEC1; not an RSA one)
     d = Juango.ec_private_key(SA_APPLE_P8)
     @test Juango.p256_public_key(d) == SA_APPLE_PUB && Juango.ec_private_key(SA_APPLE_SEC1) == d
+    # (#596: through OpenSSL; a signature `openssl dgst -sha256 -sign` made, its DER as JWS's r ‖ s; an encrypted .p8)
+    osig = hex2bytes("3044022035a6824eec7cad4852a6cd2d3342356f5e2326eceda5807212ce9976fc7251ac02203448f6d3dc10d92bca5f78f3ef4f507174df03fb81f23fcf03902ff0a5d6e9db")
+    raw = Juango.ecdsa_der_to_raw(osig)
+    @test length(raw) == 64 && Juango.ecdsa_raw_to_der(raw) == osig
+    @test Juango.p256_verify(SA_APPLE_PUB, "hello.world", raw) && Juango.p256_verify(d, "hello.world", raw) && !Juango.p256_verify(d, "hello.world!", raw)
+    @test Juango.ec_private_key(SA_APPLE_P8_ENC; password = "applepw") == d && d isa Juango.CryptoKey
+    @test_throws Juango.ImproperlyConfigured Juango.ec_private_key(SA_APPLE_P8_ENC)
+    @test !Juango.p256_verify(d, "hello.world", raw[1:63]) && !Juango.rs256_verify(d, "hello.world", raw)
     @test_throws Juango.ImproperlyConfigured Juango.ec_private_key("-----BEGIN RSA PRIVATE KEY-----\nMAA=\n-----END RSA PRIVATE KEY-----")
     # --- Apple's client secret, as allauth's AppleOAuth2Client.generate_client_secret makes it ---
     P = Juango.SOCIAL_PROVIDERS

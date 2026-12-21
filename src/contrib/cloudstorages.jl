@@ -417,7 +417,7 @@ gcs_setting(k) = k === :GZIP_CONTENT_TYPES ? s3_setting(k) : get(settings, k, Di
 mutable struct GCSCredentials
     kind::Symbol                               # :service_account, :authorized_user, :metadata
     client_email::String
-    key::Union{Nothing,Tuple{BigInt,BigInt}}   # (a service account's RSA key: n, d)
+    key::Union{Nothing,CryptoKey}   # (a service account's RSA key)
     token_uri::String
     refresh_token::String
     client_id::String
@@ -460,7 +460,7 @@ function gcs_credentials(src = nothing)
 end
 
 jwt_b64(x) = urlsafe_base64_encode(x isa AbstractString ? Vector{UInt8}(codeunits(x)) : x)
-"A JWT signed with RS256 by an RSA key (n, d)."
+"A JWT signed with RS256 by an RSA key (a `CryptoKey`)."
 rs256_jwt(key, header::AbstractDict, claims::AbstractDict) =
     (si = jwt_b64(JSON.json(header)) * "." * jwt_b64(JSON.json(claims)); si * "." * jwt_b64(rsa_sha256_sign(key, si)))
 const GCS_SCOPE = "https://www.googleapis.com/auth/devstorage.read_write"

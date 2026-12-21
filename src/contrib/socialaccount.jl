@@ -507,127 +507,69 @@ end
 sa_b64d(s) = urlsafe_base64_decode(s)
 bytes_to_bigint(b) = isempty(b) ? big(0) : parse(BigInt, bytes2hex(b); base = 16)
 bigint_to_bytes(n::BigInt, k::Integer) = hex2bytes(lpad(string(n; base = 16), 2k, '0'))
-const RS256_DIGESTINFO = hex2bytes("3031300d060960864801650304020105000420")
-
 """
     rs256_verify(n, e, message, signature) -> Bool
+    rs256_verify(key, message, signature) -> Bool
 
-Whether `signature` is `message`'s RSASSA-PKCS1-v1_5 SHA-256 signature (JWT's RS256) under the public key (n, e).
+Whether `signature` is `message`'s RSASSA-PKCS1-v1_5 SHA-256 signature (JWT's RS256) under the public key (n, e) (big-endian
+bytes, as a JWK's, or integers) or an RSA `CryptoKey`, checked by OpenSSL.
 """
-function rs256_verify(n::BigInt, e::BigInt, message, signature::AbstractVector{UInt8})
-    k = cld(ndigits(n; base = 2), 8)
-    length(signature) == k || return false
-    s = bytes_to_bigint(signature)
-    s < n || return false
-    em = bigint_to_bytes(powermod(s, e, n), k)
-    expect = vcat(UInt8[0x00, 0x01], fill(0xff, k - 3 - length(RS256_DIGESTINFO) - 32), UInt8[0x00], RS256_DIGESTINFO,
-                  SHA.sha256(Vector{UInt8}(codeunits(message))))
-    consteq(em, expect)
+function rs256_verify(key::CryptoKey, message, signature::AbstractVector{UInt8})
+    key_is_a(key, "RSA") && pkey_verify(key, "SHA256", message, signature)
+end
+function rs256_verify(n, e, message, signature::AbstractVector{UInt8})
+    key = try rsa_public_key(n, e) catch err; err isa OpenSSLError || rethrow(); return false end   # (a malformed JWK)
+    rs256_verify(key, message, signature)
 end
 
-# --- ECDSA on P-256 with SHA-256 (JWT's ES256: Apple's client secret, #590) ---------------------------------------------
-# (deterministic signatures, RFC 6979, so no random source is needed and the RFC's test vectors check it)
+# --- ECDSA on P-256 with SHA-256 (JWT's ES256: Apple's client secret, #590), by OpenSSL (#596) ---------------------------
+# (deterministic signatures, RFC 6979, so the RFC's test vectors check it)
 
-"The curve P-256 (secp256r1): (p, a, b, n, G)."
-function p256_curve()
-    h(s) = parse(BigInt, s; base = 16)
-    p = h("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
-    (p = p, a = p - 3, b = h("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"),
-     n = h("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"),
-     G = (h("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"), h("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")))
+"""
+    p256_sign(key, message) -> Vector{UInt8}
+
+The ECDSA signature of `message` with a P-256 private key (a `CryptoKey`, or the scalar), with SHA-256, as JWS wants it
+(r and s, 32 bytes each), with RFC 6979's deterministic nonce.
+"""
+p256_sign(key::CryptoKey, message) = ecdsa_der_to_raw(pkey_sign(key, "SHA256", message; deterministic = true), 32)
+p256_sign(d::Integer, message) = p256_sign(p256_key(d), message)
+"Whether `sig` (r ‖ s) is `message`'s ES256 signature under a P-256 key: a `CryptoKey` or the public point (x, y)."
+function p256_verify(key::CryptoKey, message, sig::AbstractVector{UInt8})
+    length(sig) == 64 && ec_group_name(key) == "prime256v1" || return false
+    pkey_verify(key, "SHA256", message, ecdsa_raw_to_der(sig))
 end
-"Add two points of a short Weierstrass curve (`nothing` is the point at infinity)."
-function ec_add(c, P, Q)
-    P === nothing && return Q
-    Q === nothing && return P
-    p = c.p
-    if P[1] == Q[1]
-        mod(P[2] + Q[2], p) == 0 && return nothing
-        l = mod((3 * P[1]^2 + c.a) * invmod(2 * P[2], p), p)
-    else
-        l = mod((Q[2] - P[2]) * invmod(Q[1] - P[1], p), p)
-    end
-    x = mod(l^2 - P[1] - Q[1], p)
-    (x, mod(l * (P[1] - x) - P[2], p))
+p256_verify(Q::Tuple, message, sig::AbstractVector{UInt8}) = p256_verify(p256_key(Q...), message, sig)
+"A P-256 key's public point (x, y), as integers."
+function p256_public_key(key::CryptoKey)
+    pt = ec_public_point(key)
+    bytes_to_bigint(pt[2:33]), bytes_to_bigint(pt[34:65])
 end
-function ec_mul(c, k::BigInt, P)
-    R = nothing
-    while k > 0
-        isodd(k) && (R = ec_add(c, R, P))
-        P = ec_add(c, P, P)
-        k >>= 1
-    end
-    R
+p256_public_key(d::Integer) = p256_public_key(p256_key(d))
+"An EC key's curve, as OpenSSL names it (\"prime256v1\" for P-256); `nothing` for another kind of key."
+function ec_group_name(k::CryptoKey)
+    key_is_a(k, "EC") || return nothing
+    buf = zeros(UInt8, 64)
+    n = Ref{Csize_t}(0)
+    ok = GC.@preserve k buf ccall((:EVP_PKEY_get_utf8_string_param, LIBCRYPTO), Cint, (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Csize_t, Ref{Csize_t}),
+                                  k.ptr, "group", buf, length(buf), n)
+    ok == 1 || (ossl_clear_errors(); return nothing)
+    String(buf[1:n[]])
 end
 """
-    p256_sign(d, message; hash = SHA.sha256) -> Vector{UInt8}
+    ec_private_key(pem; password = nothing) -> CryptoKey
 
-The ECDSA signature of `message` with the P-256 private key `d`, as JWS wants it (r and s, 32 bytes each), with
-RFC 6979's deterministic nonce.
-"""
-function p256_sign(d::BigInt, message)
-    c = p256_curve()
-    h1 = SHA.sha256(message isa AbstractString ? Vector{UInt8}(codeunits(message)) : Vector{UInt8}(message))
-    e = bytes_to_bigint(h1)                                    # (qlen = hlen = 256 bits)
-    x = bigint_to_bytes(d, 32)
-    h1o = bigint_to_bytes(mod(e, c.n), 32)
-    V, K = fill(0x01, 32), fill(0x00, 32)
-    K = SHA.hmac_sha256(K, vcat(V, 0x00, x, h1o)); V = SHA.hmac_sha256(K, V)
-    K = SHA.hmac_sha256(K, vcat(V, 0x01, x, h1o)); V = SHA.hmac_sha256(K, V)
-    while true
-        V = SHA.hmac_sha256(K, V)
-        k = bytes_to_bigint(V)
-        if 1 <= k < c.n
-            R = ec_mul(c, k, c.G)
-            r = mod(R[1], c.n)
-            s = mod(invmod(k, c.n) * (e + r * d), c.n)
-            r != 0 && s != 0 && return vcat(bigint_to_bytes(r, 32), bigint_to_bytes(s, 32))
-        end
-        K = SHA.hmac_sha256(K, vcat(V, 0x00)); V = SHA.hmac_sha256(K, V)
-    end
-end
-"Whether `sig` (r ‖ s) is `message`'s ES256 signature under the P-256 public key (x, y)."
-function p256_verify(Q::Tuple{BigInt,BigInt}, message, sig::AbstractVector{UInt8})
-    c = p256_curve()
-    length(sig) == 64 || return false
-    r, s = bytes_to_bigint(sig[1:32]), bytes_to_bigint(sig[33:64])
-    (0 < r < c.n && 0 < s < c.n) || return false
-    e = bytes_to_bigint(SHA.sha256(message isa AbstractString ? Vector{UInt8}(codeunits(message)) : Vector{UInt8}(message)))
-    w = invmod(s, c.n)
-    X = ec_add(c, ec_mul(c, mod(e * w, c.n), c.G), ec_mul(c, mod(r * w, c.n), Q))
-    X !== nothing && mod(X[1], c.n) == r
-end
-p256_public_key(d::BigInt) = (c = p256_curve(); ec_mul(c, d, c.G))
-"""
-    ec_private_key(pem; password = nothing) -> BigInt
-
-A P-256 private key from PEM: PKCS#8 (BEGIN PRIVATE KEY, as Apple's .p8 files) or SEC1 (BEGIN EC PRIVATE KEY), or an
-encrypted one with its `password`.
+A P-256 private key from PEM, read by OpenSSL: PKCS#8 (BEGIN PRIVATE KEY, as Apple's .p8 files) or SEC1 (BEGIN EC
+PRIVATE KEY), or an encrypted one with its `password`.
 """
 function ec_private_key(pem; password = nothing, what = "the EC key")
-    kind, der = pem_private_key_der(pem; password = password, what = what)
-    kind === :pkcs1 && throw(ImproperlyConfigured("$what: an RSA key, not an EC one"))
-    _, c, _ = der_read(der, 1)
-    if kind === :pkcs8
-        items = der_items(der, c)
-        algs = der_items(der, items[2][2])
-        der_oid(der[algs[1][2]]) == "1.2.840.10045.2.1" || throw(ImproperlyConfigured("$what: not an EC private key"))
-        length(algs) >= 2 && der_oid(der[algs[2][2]]) != "1.2.840.10045.3.1.7" && throw(ImproperlyConfigured("$what: not a P-256 key"))
-        der = der[items[3][2]]
-        _, c, _ = der_read(der, 1)
-    end
-    items = der_items(der, c)                    # (ECPrivateKey: version 1, the key as an OCTET STRING, [0] the curve, [1] the public key)
-    for (t, r) in items[3:end]
-        if t == 0xa0
-            _, oc, _ = der_read(der, first(r))
-            der_oid(der[oc]) == "1.2.840.10045.3.1.7" || throw(ImproperlyConfigured("$what: not a P-256 key"))
-        end
-    end
-    bytes_to_bigint(der[items[2][2]])
+    k = load_private_key(pem; password = password, what = what)
+    key_is_a(k, "EC") || throw(ImproperlyConfigured("$what: not an EC private key"))
+    ec_group_name(k) == "prime256v1" || throw(ImproperlyConfigured("$what: not a P-256 key"))
+    k
 end
 "A JWT signed with ES256 by a P-256 key."
-es256_jwt(d::BigInt, header::AbstractDict, claims::AbstractDict) =
-    (si = jwt_b64(JSON.json(header)) * "." * jwt_b64(JSON.json(claims)); si * "." * jwt_b64(p256_sign(d, si)))
+es256_jwt(key, header::AbstractDict, claims::AbstractDict) =
+    (si = jwt_b64(JSON.json(header)) * "." * jwt_b64(JSON.json(claims)); si * "." * jwt_b64(p256_sign(key, si)))
 
 """
     apple_client_secret(app; now = time()) -> String
@@ -684,7 +626,7 @@ function verify_id_token(token::AbstractString, a::ResolvedApp; nonce = nothing,
     isempty(keys_) && throw(SocialLoginError("no key $(repr(kid)) in the provider's JWKS"))
     sig = sa_b64d(parts[3])
     msg = parts[1] * "." * parts[2]
-    any(k -> rs256_verify(bytes_to_bigint(sa_b64d(k["n"])), bytes_to_bigint(sa_b64d(k["e"])), msg, sig), keys_) ||
+    any(k -> rs256_verify(sa_b64d(k["n"]), sa_b64d(k["e"]), msg, sig), keys_) ||
         throw(SocialLoginError("the ID token's signature is wrong"))
     iss = sa_endpoint(a, :issuer)
     # (Google's tokens say "accounts.google.com" or "https://accounts.google.com", as its documentation allows)

@@ -515,11 +515,7 @@ nWCG5BRSHAE++MgaTbx4Q5yBaI+KGixiiilhp6UDjRQFL2C76GUOChugZCIlBxf8
 -----END RSA PRIVATE KEY-----
 """
 @testset "django-storages: encrypted keys, CloudFront policies, SigV2, parallel multipart, credential_process, SSO (#590)" begin
-    # --- AES (FIPS-197's C.1/C.3 examples, decrypting) and PBKDF2 (RFC 6070's HMAC-SHA1 vector) ---
-    w, nr = Juango.aes_expand_key(hex2bytes("000102030405060708090a0b0c0d0e0f"))
-    @test bytes2hex(Juango.aes_decrypt_block(w, nr, hex2bytes("69c4e0d86a7b0430d8cdb78070b4c55a"))) == "00112233445566778899aabbccddeeff"
-    w, nr = Juango.aes_expand_key(hex2bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
-    @test bytes2hex(Juango.aes_decrypt_block(w, nr, hex2bytes("8ea2b7ca516745bfeafc49904b496089"))) == "00112233445566778899aabbccddeeff"
+    # --- PBKDF2 (RFC 6070's HMAC-SHA1 vector) ---
     @test bytes2hex(Juango.pbkdf2("password", "salt", 4096; dklen = 20, digest = "sha1")) ==
           "4b007901b765489abead49d926f721d065a429c1"
     # --- encrypted keys: the same key as the plain one, with the password; refused without it or with a wrong one ---
@@ -748,10 +744,6 @@ O3wETfynQrxliK7XccNCIjF87LpeQ7TGX3c8gEGIwUbZ0fjWQaOSDQ==
 -----END RSA PRIVATE KEY-----
 """
 @testset "django-storages: DES and Triple DES encrypted keys (#594)" begin
-    # (FIPS 46's worked example: key 133457799BBCDFF1, 0123456789ABCDEF <-> 85E813540F0AB405)
-    ks = Juango.des_subkeys(hex2bytes("133457799BBCDFF1"))
-    @test Juango.des_block(ks, 0x0123456789abcdef, false) == 0x85e813540f0ab405
-    @test Juango.des_block(ks, 0x85e813540f0ab405, true) == 0x0123456789abcdef
     k = Juango.rsa_private_key(S3_CF_KEY)
     @test Juango.rsa_private_key(S3_KEY_P8_DES3; password = "des3pw") == k
     @test Juango.rsa_private_key(S3_KEY_P12_3DES; password = "p12pw") == k
@@ -763,6 +755,71 @@ O3wETfynQrxliK7XccNCIjF87LpeQ7TGX3c8gEGIwUbZ0fjWQaOSDQ==
         @test err isa Juango.ImproperlyConfigured && occursin("password", sprint(showerror, err))
     end
     @test_throws Juango.ImproperlyConfigured Juango.rsa_private_key(S3_KEY_TRAD_DES3)
+end
+
+# (#596: the same key, written by `openssl pkcs8 -topk8 -v2 des-cbc` and `openssl rsa -traditional -des` with the legacy provider)
+const S3_KEY_P8_DES = """
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIIC2TBTBgkqhkiG9w0BBQ0wRjAxBgkqhkiG9w0BBQwwJAQQNcdiR0c6NsBvyHLC
+PQJR3QICCAAwDAYIKoZIhvcNAgkFADARBgUrDgMCBwQIIrJhOaIuqr8EggKAlaIL
+HMcjyhoo+oNXc5Y7+SoVA6qgx97pv5JpjQdD0QEOCQ+uF6S5Sr/cZu86nVIyS5bR
+MLuPJDW/LzERxF/XGGudsc5F1MF0Ez49n1DDazd6Cbn4P9Rs2W42cvxWRTcp9/Nt
+SP7/Faz6LEu13LhRxz+mneC84a1rU6nI/qwReg9YyxMxGyh5DGmW+1hbt60MvX9A
+8uGqR9Y6xKC/+wQgMpJOVeNo8yW/Ap3lQvGUoJV15tSAJspKtd5ihvVIWHegS2mp
+FOWzoXwjROFVoR8w/8GdXFufoEcUko3nj5MRjL1Brecut87/cI9HltU9gOKAzWCx
+sKVGlFd8po9HR3qD9tO5eVn2TVD5gnuVlkhF6T5lrGfo66sSTfJ0VshFgrf7MjZM
+Mri4kbyu44S5P+P7do63KFBeWZTkFnEUuk3OSBXaWhHsI5hR/DnFH833cP7MHF88
+ePeW8yjXA3uxKyDYU0yy4QkZeotC1Zn1iVQeSijJ166vubP4NzmQDmKFq8OicEUJ
+CAA1V6NnMQZqBDOQa1V4wLPBXy3LgFYT72qBKHZGscZHvECukTkhSRIVhMnhnqEd
+hNdzZdMLg/v0NIi89E7L4NXWZL6mBxZHoF+aj4G2/r5npfeIVYMLJGgBganSkRX+
+jHhCzOfjh3PnOE+vZgK/6RWxjNegBBhD/mPJ6pAqdc16I5n8WLTxWxgAGXMjtbDr
+fKXJT2T2+JTtiAzxnqMtyDxq9wt6tQExFBBFzTaTVyXxRmj8QYQoYcVCsthfF0k1
+/+JTDndFAkz+RPStkrxxB+7sz5f6c8EB/9w2kn5yFIxkHHele1BRpnK1xPs4zXWJ
+NTvZUmOYCERn1p4H7A==
+-----END ENCRYPTED PRIVATE KEY-----
+"""
+const S3_KEY_TRAD_DES = """
+-----BEGIN RSA PRIVATE KEY-----
+Proc-Type: 4,ENCRYPTED
+DEK-Info: DES-CBC,A2998492CC470C8A
+
+Rb3U9mousZ5AdXhiCr73aODsLlkq5X8f55po1XWkkCM7TWGPrnAopeZIWfQkrFkU
+jBVNYym21TWl8C4ogcflULX+9RQoUFNsMI+AA63sIg1Fj7nFTCH2M5gwLKtkoLCa
+8CTgG4Nb5lYQ+8BN0AN0y5BsQ9o8CWwLCBCIoh2U/MfRbMseaxjczMDuLCt4E31c
+aOehAAnB2DI2KVg4jNoJss8o9Swop+GqazCGfv/XkRJ9FD46/s/Bd8AM/zzHcsJX
+iRs5qsR4PDNXfN3mjr5MhQ0s1D9dfqkfZJdS+4hBAzQEKPfc6miPit5QOtGcMOSJ
+X1PgKFVx/IqkEAV+3MSkXjATtSTpgcKopxZNoRRssioue/rVHlW+Ma62JnhMimbK
+CDXwxSHSRmBJn+g73+eNxNqxStch+v5ZjQgh4visNmgBgbRnm35uDxElCpKYx7VO
+vehx78JaJHP6zGzoRrsrK8096nTLaHdhwZaGsh3GR5QS8mEdyDXZ4K71ebwJn7+D
+6CJz/MI4akYkZ2UOZjzLWg2thi6m5wfRRk3bvRBeDfVQq6xZecFQTMe54UL1KHdo
+4LlAMh8HDMyl5FwwLMN4WyhkytqtWJIlI1Sm5JUfAd7IqDf8dSYDuz0vkhaGL38s
+vXVJVW7DXFJqG7hYHGIP+6G7NyMxCVL22tluD25jlQQz7CC7qYc19UwldWbTKh1s
+giapldvHxdVycMShQt9BxaGccdqhqV72ujcLNt784E5EySH1C/EMNeAQVGF76Wdh
+RRmlIeMKrutcIA2fZ8uvKcdPgBpkN6PG5hxgC1TQUrXZOTJy4Cy8ig==
+-----END RSA PRIVATE KEY-----
+"""
+@testset "django-storages: keys and signatures through OpenSSL (#596)" begin
+    k = Juango.rsa_private_key(S3_CF_KEY)
+    @test k isa Juango.CryptoKey && Juango.key_bits(k) == 1024 && Juango.key_is_private(k) && occursin("RSA, 1024 bits, private", repr(k))
+    # (single DES, which OpenSSL_jll's default provider hasn't, in PBES2 and the traditional form too)
+    @test Juango.rsa_private_key(S3_KEY_P8_DES; password = "desdes") == k
+    @test Juango.rsa_private_key(S3_KEY_TRAD_DES; password = "tdes") == k
+    for (pem, pw) in ((S3_KEY_P8_DES, "nope"), (S3_KEY_TRAD_DES, "nope"), (S3_KEY_PBES1_MD5_DES, "nope"))
+        err = try Juango.rsa_private_key(pem; password = pw) catch e; e end
+        @test err isa Juango.ImproperlyConfigured && occursin("password", sprint(showerror, err))
+    end
+    # (equal keys hash alike; signatures verify against the key, and not for another message)
+    @test hash(Juango.rsa_private_key(S3_KEY_P8_AES256; password = "secret3")) == hash(k)
+    sig = Juango.rsa_sha1_sign(k, "policy")
+    @test Juango.pkey_verify(k, "SHA1", "policy", sig) && !Juango.pkey_verify(k, "SHA1", "policz", sig) && !Juango.pkey_verify(k, "SHA256", "policy", sig)
+    # (the public half alone, from the modulus and exponent)
+    pub = Juango.rsa_public_key(Juango.public_key_der(k)[end-132:end-5], UInt8[0x01, 0x00, 0x01])     # (the SPKI ends with n, then e = 65537)
+    @test pub == k && !Juango.key_is_private(pub) && Juango.rs256_verify(pub, "m", Juango.rsa_sha256_sign(k, "m"))
+    @test_throws Juango.ImproperlyConfigured Juango.rsa_private_key(S3_KEY_P8_DES)
+    @test_throws Juango.ImproperlyConfigured Juango.rsa_private_key("-----BEGIN PRIVATE KEY-----
+MAA=
+-----END PRIVATE KEY-----
+")
 end
 
 # --- #594: the IAM Identity Center (SSO) token refreshed as botocore's SSOTokenProvider (tests/unit/test_tokens.py's

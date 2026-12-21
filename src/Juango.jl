@@ -60,6 +60,7 @@ include("i18n/i18n.jl")
 include("core/validators.jl")
 include("core/signals.jl")
 include("core/signing.jl")
+include("core/crypto.jl")      # (OpenSSL: keys, signatures, ciphers, KDFs; #596, #599)
 
 # database layer and ORM
 include("db/connection.jl")

@@ -265,7 +265,7 @@ const GCSF_EMAIL = "juango@test-project.iam.gserviceaccount.com"
 const GCSF_OBJS = Dict{String,Tuple{Vector{UInt8},Dict{String,Any},DateTime}}()
 const GCSF_SESSIONS = Dict{String,Tuple{Vector{UInt8},Dict{String,Any},Union{Nothing,String}}}()
 const GCSF_LOG = Any[]
-gcsf_n() = Juango.rsa_private_key(GCSF_KEY)[1]
+gcsf_n() = Juango.rsa_private_key(GCSF_KEY)
 gcsf_json(d; status = 200) = (r = HttpResponse(Juango.JSON.json(d); status = status, content_type = "application/json"); r)
 gcsf_err(status, msg) = gcsf_json(Dict("error" => Dict("code" => status, "message" => msg)); status = status)
 function gcsf_meta(bucket, name)
@@ -293,7 +293,7 @@ function fake_gcs(req; rest = "")
         end
         get(f, "grant_type", "") == "urn:ietf:params:oauth:grant-type:jwt-bearer" || return gcsf_err(400, "unsupported_grant_type")
         h, c, sg = split(f["assertion"], '.')
-        Juango.rs256_verify(gcsf_n(), big(65537), h * "." * c, Juango.urlsafe_base64_decode(sg)) || return gcsf_err(400, "invalid_grant: bad signature")
+        Juango.rs256_verify(gcsf_n(), h * "." * c, Juango.urlsafe_base64_decode(sg)) || return gcsf_err(400, "invalid_grant: bad signature")
         claims = Juango.JSON.parse(String(Juango.urlsafe_base64_decode(c)))
         push!(GCSF_LOG, (:jwt, claims))
         (claims["iss"] == GCSF_EMAIL && claims["aud"] == "http://$host/gcs/token" && claims["exp"] > time()) || return gcsf_err(400, "invalid_grant")
@@ -306,7 +306,7 @@ function fake_gcs(req; rest = "")
         creq = join([req.method, Juango.s3_uriencode(req.path; path = true), cq, "host:" * host * "\n", "host", "UNSIGNED-PAYLOAD"], "\n")
         sts = join(["GOOG4-RSA-SHA256", req.GET["X-Goog-Date"], join(split(req.GET["X-Goog-Credential"], '/')[2:end], "/"),
                     bytes2hex(Juango.SHA.sha256(creq))], "\n")
-        Juango.rs256_verify(gcsf_n(), big(65537), sts, hex2bytes(req.GET["X-Goog-Signature"])) || return HttpResponse("SignatureDoesNotMatch"; status = 403)
+        Juango.rs256_verify(gcsf_n(), sts, hex2bytes(req.GET["X-Goog-Signature"])) || return HttpResponse("SignatureDoesNotMatch"; status = 403)
         t = DateTime(req.GET["X-Goog-Date"], dateformat"yyyymmdd\THHMMSS\Z")
         Dates.now(Dates.UTC) > t + Dates.Second(parse(Int, req.GET["X-Goog-Expires"])) && return HttpResponse("ExpiredToken"; status = 400)
         haskey(GCSF_OBJS, "media/" * rest) || return HttpResponse("NoSuchKey"; status = 404)
@@ -428,7 +428,7 @@ end
                         "&X-Goog-Expires=86400&X-Goog-SignedHeaders=host&X-Goog-Signature=")
     creq = "GET\n/media/dir/a%20b.txt\n" * split(split(u, '?')[2], "&X-Goog-Signature")[1] * "\nhost:storage.googleapis.com\n\nhost\nUNSIGNED-PAYLOAD"
     sts = "GOOG4-RSA-SHA256\n20260101T000000Z\n20260101/auto/storage/goog4_request\n" * bytes2hex(Juango.SHA.sha256(creq))
-    @test Juango.rs256_verify(key[1], big(65537), sts, hex2bytes(split(u, "X-Goog-Signature=")[2]))
+    @test Juango.rs256_verify(key, sts, hex2bytes(split(u, "X-Goog-Signature=")[2]))
 
     old = Dict(k => get(settings, k, nothing) for k in (:ROOT_URLCONF, :MIDDLEWARE, :DATA_UPLOAD_MAX_MEMORY_SIZE, :DATA_UPLOAD_MAX_NUMBER_FIELDS))
     try
