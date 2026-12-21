@@ -51,12 +51,12 @@ end
 end
 
 @testset "django gis_tests gdal_tests: DriverTest (#322)" begin
-    # test01_valid_driver: the ones Juango has
+    # test01_valid_driver
     for d in ("ESRI Shapefile", "CSV", "GML", "KML", "MEM", "GeoJSON", "GPKG", "OGR_VRT")
         @test string(Driver(d)) == d
     end
     # test02_invalid_driver
-    for d in ("Foo baz", "clucka", "ESRI Shp", "ESRI rast", "GTiff")
+    for d in ("Foo baz", "clucka", "ESRI Shp", "ESRI rast")
         @test_throws DataSourceError Driver(d)
     end
     # test03_aliases

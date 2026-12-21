@@ -142,15 +142,7 @@ const LM_DS_LIST = [
     @test identify_srid("""PROJCS["WGS_1984_UTM_Zone_59S",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",171],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",10000000],UNIT["Meter",1]]""") == 32759
     @test identify_srid("""PROJCS["NZGD_2000_New_Zealand_Transverse_Mercator",GEOGCS["GCS_NZGD_2000",DATUM["D_NZGD_2000",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",1600000.0],PARAMETER["False_Northing",10000000.0],PARAMETER["Central_Meridian",173.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]""") == 2193
     @test identify_srid("""GEOGCS["Unknown",DATUM["D_Unknown",SPHEROID["Unknown",6378137,298]],PRIMEM["Greenwich",0],UNIT["Degree",0.0174]]""") === nothing
-    # (#397) rings by orientation: clockwise outer, counterclockwise holes; a square touching another at a corner is a polygon
-    # of its own, not a hole (its first vertex is on the other's boundary)
-    A = JuangoGIS.Coord[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]          # clockwise
-    B = JuangoGIS.Coord[(0.0, 0.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (0.0, 0.0)]      # clockwise, touching A at (0, 0)
-    H = JuangoGIS.Coord[(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75), (0.25, 0.25)]  # counterclockwise, in A
-    g = JuangoGIS.shp_polygons([A, B], nothing, 0)
-    @test g isa MultiPolygon && length(g.geoms) == 2
-    g = JuangoGIS.shp_polygons([A, H, B], nothing, 0)
-    @test g isa MultiPolygon && length(g.geoms) == 2 && length(g.geoms[1].rings) == 2
+    # (#397: a shapefile's rings by orientation is GDAL's organizePolygons now, #598)
     # (#404) a datum's whole name (HARN isn't NAD83), and UTM zones that exist
     @test identify_srid("""GEOGCS["GCS_North_American_1983_HARN",DATUM["D_North_American_1983_HARN",SPHEROID["GRS_1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]]""") == 4152
     @test identify_srid("""PROJCS["NAD_1983_UTM_Zone_59N",GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],UNIT["Meter",1]]""") != 26959
@@ -183,6 +175,7 @@ const LM_DS_LIST = [
           </OGRVRTLayer>
           <OGRVRTLayer name="pts">
             <SrcDataSource>$(joinpath(dir, "test_point.shp"))</SrcDataSource>
+            <SrcLayer>test_point</SrcLayer>
           </OGRVRTLayer>
         </OGRVRTDataSource>""")
         v = DataSource(joinpath(dir, "v.vrt"))
@@ -213,7 +206,7 @@ const LM_DS_LIST = [
     @test get_fields(poly, "EAS_ID") == [168, 179, 171, 173, 172, 169, 166, 158, 165, 170] && poly[9]["AREA"] == -596610.313 && poly[1]["PRFEDEA"] == "35043411"
     @test extent(poly[1].geom) == (479647.0, 4764856.5, 480389.6875, 4765610.5) && poly[1].geom.srid == 27700
     @test all(isapprox.(extent(poly), (478315.53125, 4762880.5, 481645.3125, 4765610.5)))
-    # a GeoPackage written here: header flags (big-endian header, no envelope; an xy envelope), a 3D point, NULL geometries,
+    # a GeoPackage written here (the tables GDAL's GPKG driver needs): header flags (big-endian header, no envelope; an xy envelope), a 3D point, NULL geometries,
     # BOOLEAN/INT/DATE/DATETIME/BLOB columns, an attributes table, a table without an srs
     mktempdir() do dir
         path = joinpath(dir, "t.gpkg")
@@ -221,9 +214,9 @@ const LM_DS_LIST = [
         ex(sql, ps = ()) = Juango.DBInterface.execute(db, sql, collect(Any, ps))
         ex("CREATE TABLE gpkg_spatial_ref_sys (srs_name TEXT, srs_id INTEGER PRIMARY KEY, organization TEXT, organization_coordsys_id INTEGER, definition TEXT, description TEXT)")
         ex("INSERT INTO gpkg_spatial_ref_sys VALUES ('WGS 84', 4326, 'EPSG', 4326, 'GEOGCS[\"WGS 84\"]', NULL), ('u', 0, 'NONE', 0, 'undefined', NULL)")
-        ex("CREATE TABLE gpkg_contents (table_name TEXT PRIMARY KEY, data_type TEXT, identifier TEXT, srs_id INTEGER)")
+        ex("CREATE TABLE gpkg_contents (table_name TEXT PRIMARY KEY, data_type TEXT, identifier TEXT, description TEXT DEFAULT '', last_change DATETIME, min_x DOUBLE, min_y DOUBLE, max_x DOUBLE, max_y DOUBLE, srs_id INTEGER)")
         ex("CREATE TABLE gpkg_geometry_columns (table_name TEXT, column_name TEXT, geometry_type_name TEXT, srs_id INTEGER, z TINYINT, m TINYINT)")
-        ex("INSERT INTO gpkg_contents VALUES ('sites', 'features', 'sites', 4326), ('notes', 'attributes', 'notes', NULL), ('lines', 'features', 'lines', 0)")
+        ex("INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('sites', 'features', 'sites', 4326), ('notes', 'attributes', 'notes', NULL), ('lines', 'features', 'lines', 0)")
         ex("INSERT INTO gpkg_geometry_columns VALUES ('sites', 'shape', 'POINT', 4326, 1, 0), ('lines', 'geom', 'GEOMETRY', 0, 0, 0)")
         ex("CREATE TABLE sites (id INTEGER PRIMARY KEY AUTOINCREMENT, shape POINT, ok BOOLEAN, n INT, day DATE, at DATETIME, raw BLOB, label TEXT)")
         pz = UInt8[0x01; reinterpret(UInt8, [htol(UInt32(1001))]); reinterpret(UInt8, htol.([1.5, 2.5, 3.5]))]
@@ -238,12 +231,12 @@ const LM_DS_LIST = [
         ex("INSERT INTO lines VALUES (1, ?)", (vcat(envhdr, ls),))
         Juango.DBInterface.close!(db)
         g = DataSource(path)
-        @test [l.name for l in g] == ["sites", "notes", "lines"]
+        @test [l.name for l in g] == ["sites", "lines", "notes"]                    # (GDAL's order: feature tables first)
         s = g["sites"]
         @test s.geom_type == "POINT" && s.hasz && s.srid == 4326 && field_names(s) == ["ok", "n", "day", "at", "raw", "label"]
-        @test field_types(s) == [:OFTInteger, :OFTInteger, :OFTDate, :OFTDateTime, :OFTBinary, :OFTString]
+        @test field_types(s) == [:OFTInteger, :OFTInteger64, :OFTDate, :OFTDateTime, :OFTBinary, :OFTString]
         @test [f.fid for f in s] == [5, 8] && s[1].geom == Point(1.5, 2.5, 3.5; srid = 4326) && s[2].geom === nothing
-        @test s[1]["ok"] === true && s[2]["ok"] === false && s[1]["n"] == 42 && s[1]["day"] == Date(2024, 2, 29)
+        @test s[1]["ok"] == true && s[2]["ok"] == false && s[1]["n"] == 42 && s[1]["day"] == Date(2024, 2, 29)
         @test s[1]["at"] == DateTime(2024, 2, 29, 10, 20, 30, 500) && s[1]["raw"] == UInt8[1, 2, 3] && s[2]["label"] === nothing
         n = g["notes"]
         @test n.geom_type == "NONE" && n.srid === nothing && n[1]["body"] == "hello" && n[1].geom === nothing
@@ -252,7 +245,8 @@ const LM_DS_LIST = [
         write(joinpath(dir, "plain.gpkg"), "not a database")
         @test_throws DataSourceError DataSource(joinpath(dir, "plain.gpkg"))
     end
-    # (Juango's own) KML and KMZ: a layer for each folder of placemarks, Name and Description, Juango's own kml() read back
+    # (Juango's own) KML and KMZ, read by GDAL's KML driver: a layer for each folder of placemarks (the document's own
+    # placemarks last), Name and Description, Juango's own kml() read back; placemarks without a geometry are skipped
     mktempdir() do dir
         poly = Polygon([[(0, 0), (4, 0), (4, 4), (0, 4)], [(1, 1), (2, 1), (2, 2), (1, 2)]])
         doc = """<?xml version="1.0" encoding="UTF-8"?>
@@ -275,18 +269,18 @@ const LM_DS_LIST = [
         write(joinpath(dir, "trip.kml"), doc)
         for path in (joinpath(dir, "trip.kml"), (p = joinpath(dir, "trip.kmz"); write(p, JuangoGIS.compress_kml(doc)); p))
             k = DataSource(path)
-            @test k.driver == "KML" && [l.name for l in k] == ["Trip", "Routes", "Areas"]
+            @test k.driver == "KML" && [l.name for l in k] == ["Routes", "Areas", "Trip"]
             @test all(l -> field_names(l) == ["Name", "Description"] && field_types(l) == [:OFTString, :OFTString] && l.srid == 4326, k)
             t = k["Trip"]
-            @test t.geom_type == "POINT" && t.hasz && t[1].fid == 0 && t[1]["Name"] == "Start" && t[1]["Description"] == "<b>here</b> & now"
+            @test t.geom_type == "UNKNOWN" && t[1].fid == 0 && t[1]["Name"] == "Start" && t[1]["Description"] == "<b>here</b> & now"
             @test t[1].geom == Point(174.77, -41.28, 10.0)
             r = k["Routes"]
             @test r.geom_type == "UNKNOWN" && !r.hasz && [f.fid for f in r] == [0, 1] && r[1]["Description"] == ""
             @test r[1].geom == LineString([(0, 0), (1, 1), (2, 0)]) && r[2].geom == MultiLineString([[(0, 0), (1, 1)], [(2, 2), (3, 3)]])
             a = k["Areas"]                                          # (kml() writes 2D points with a 0 height: Z = 0)
-            @test hasz(a[1].geom) && JuangoGIS.drop_z(a[1].geom) == poly && a[2].geom === nothing && a[3]["Name"] == "" && geom_type(a[3].geom) == "GEOMETRYCOLLECTION"
+            @test length(a) == 2 && hasz(a[1].geom) && JuangoGIS.drop_z(a[1].geom) == poly && a[2]["Name"] == "" && geom_type(a[2].geom) == "GEOMETRYCOLLECTION"
         end
-        write(joinpath(dir, "bad.kml"), "<gpx></gpx>")
+        write(joinpath(dir, "bad.kml"), "<kml><Document>")
         @test_throws DataSourceError DataSource(joinpath(dir, "bad.kml"))
         write(joinpath(dir, "bad.kmz"), "not a zip")
         @test_throws DataSourceError DataSource(joinpath(dir, "bad.kmz"))
@@ -300,7 +294,8 @@ const LM_DS_LIST = [
         write(joinpath(dir, "bomb.dbf"), vcat(hdr, UInt8[0x0d]))
         @test_throws DataSourceError DataSource(joinpath(dir, "bomb.dbf"))
     end
-    # (Juango's own) GML feature collections: GDAL's GML 2 output (ogr:FeatureCollection) and WFS 2's members
+    # (Juango's own) GML feature collections, read by GDAL's GML driver: GDAL's GML 2 output (ogr:FeatureCollection) and
+    # WFS 2's members; the GML ids are a `fid` field (GDAL's GML_EXPOSE_FID)
     mktempdir() do dir
         write(joinpath(dir, "places.gml"), """<?xml version="1.0" encoding="utf-8" ?>
         <ogr:FeatureCollection xmlns:ogr="http://ogr.maptools.org/" xmlns:gml="http://www.opengis.net/gml">
@@ -314,7 +309,7 @@ const LM_DS_LIST = [
         g = DataSource(joinpath(dir, "places.gml"))
         @test g.driver == "GML" && [l.name for l in g] == ["places", "roads"]
         p = g["places"]
-        @test field_names(p) == ["name", "pop", "area"] && field_types(p) == [:OFTString, :OFTInteger, :OFTReal] && p.srid == 4326
+        @test field_names(p) == ["fid", "name", "pop", "area"] && field_types(p) == [:OFTString, :OFTString, :OFTInteger, :OFTReal] && p.srid == 4326
         @test [f.fid for f in p] == [0, 1] && p[1]["pop"] == 215400 && p[2]["pop"] === nothing && p[1].geom == Point(174.77, -41.28)
         r = g["roads"]
         @test r.geom_type == "LINESTRING" && r[1].fid == 7 && r[1]["ref"] == "SH1" && r.srid === nothing

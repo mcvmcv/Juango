@@ -499,20 +499,9 @@ end
 "The WKB a WKBWriter writes, as upper-case hex (Django's `WKBWriter.write_hex`)."
 write_hex(w::WKBWriter, g::Geometry) = uppercase(bytes2hex(write(w, g)))
 
-# --- small planar helpers other readers still use (shapefile rings, OGR's curves) ----------------------------------
+# --- a ring's orientation (is_counterclockwise) -------------------------------------------------------------------
 
-cross(o, a, b) = (a[1] - o[1]) * (b[2] - o[2]) - (a[2] - o[2]) * (b[1] - o[1])
-seglen(a, b) = hypot(b[1] - a[1], b[2] - a[2])
 # twice the signed area; the coordinates taken from the first's, as GEOS does, so that far from the origin
 # (degrees of longitude) the products don't cancel each other's digits
 ring_area2(r, o = isempty(r) ? (0.0, 0.0) : r[1]) =
     sum(((r[i][1] - o[1]) * (r[i+1][2] - o[2]) - (r[i+1][1] - o[1]) * (r[i][2] - o[2]) for i in 1:length(r)-1); init = 0.0)
-"""
-Whether `p` is on segment a-b, within a distance that follows the coordinates' magnitude (#400: 16 ulps of the largest,
-at least 1e-12): in metres, at UTM's millions, rounding alone is about 1e-9, far past a fixed 1e-12.
-"""
-function on_segment(p, a, b)
-    t = max(1e-12, 16 * eps(Float64) * max(abs(a[1]), abs(a[2]), abs(b[1]), abs(b[2]), abs(p[1]), abs(p[2])))
-    abs(cross(a, b, p)) <= t * max(1.0, seglen(a, b)) &&
-        min(a[1], b[1]) - t <= p[1] <= max(a[1], b[1]) + t && min(a[2], b[2]) - t <= p[2] <= max(a[2], b[2]) + t
-end

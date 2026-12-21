@@ -110,10 +110,10 @@ end
     # (#399) a U-shaped polygon contains and is within itself (its centroid is in the notch)
     u = parse_wkt("POLYGON((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))")
     @test contains(u, u) && within(u, u)
-    # (#400) in metres, at UTM's magnitudes: a point computed on a diagonal edge is on it
+    # (#400) in metres, at UTM's magnitudes: a point computed on a diagonal edge is on it, to GEOS's rounding
     a, b = (500000.123, 4649776.224), (500777.701, 4650333.909)
     m = ((a[1] + b[1]) / 2, (a[2] + b[2]) / 2)
-    @test JuangoGIS.on_segment(m, a, b) && !JuangoGIS.on_segment((m[1] + 0.01, m[2]), a, b)
+    @test distance(Point(m...; srid = 32610), LineString([a, b]; srid = 32610)) < 1e-9 && distance(Point(m[1] + 0.01, m[2]; srid = 32610), LineString([a, b]; srid = 32610)) > 1e-3
     # (#405) PostGIS's EWKT for measured geometries (ST_AsEWKT): POINTM, LINESTRINGM
     p = parse_wkt("SRID=3857;POINTM(1 2 3)")
     @test p.srid == 3857 && p.x == 1 && p.m == 3 && p.z === nothing
