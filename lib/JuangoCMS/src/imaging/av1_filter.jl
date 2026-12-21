@@ -244,16 +244,23 @@ function av1_cdef_frame(d::AV1Decoder)
     any_str || return d.CurrFrame
     any(!=(-1), d.cdef_idx) || return d.CurrFrame
     src = d.CurrFrame
-    dst = [copyto!(av1_pool_plane(d, size(m)...), m) for m in src]
+    # (dst from the pool, its samples undefined: every 8x8 block is either filtered, which writes all of it, or copied;
+    # the samples past the last block, in the planes' margins, are never read)
+    dst = [av1_pool_plane(d, size(m)...) for m in src]
     bd = s.BitDepth
     coeffShift = bd - 8
     cost = zeros(Int, 8)
     partial = zeros(Int, 15, 8)
+    np = s.NumPlanes
     for r in 0:2:(d.MiRows - 1), c in 0:2:(d.MiCols - 1)
         idx = Int(d.cdef_idx[(c & ~15)+1, (r & ~15)+1])
-        idx == -1 && continue
         sk = d.Skips
-        (sk[c+1, r+1] && sk[c+1, r+2] && sk[c+2, r+1] && sk[c+2, r+2]) && continue
+        if idx == -1 || (sk[c+1, r+1] && sk[c+1, r+2] && sk[c+2, r+1] && sk[c+2, r+2])
+            for p in 1:np
+                av1_cdef_copy_block!(d, src[p], dst[p], p - 1, r, c)
+            end
+            continue
+        end
         yDir, var = av1_cdef_direction(src[1], r, c, bd, cost, partial)
         priStr = d.cdef_y_pri_strength[idx+1] << coeffShift
         secStr = d.cdef_y_sec_strength[idx+1] << coeffShift
@@ -261,16 +268,41 @@ function av1_cdef_frame(d::AV1Decoder)
         varStr = (var >> 6) != 0 ? min(av1_floorlog2(var >> 6), 12) : 0
         priStr = var != 0 ? (priStr * (4 + varStr) + 8) >> 4 : 0
         damping = d.cdef_damping + coeffShift
-        av1_cdef_filter!(d, src[1], dst[1], 0, r, c, priStr, secStr, damping, dir, coeffShift)
-        s.NumPlanes == 1 && continue
+        if priStr == 0 && secStr == 0
+            av1_cdef_copy_block!(d, src[1], dst[1], 0, r, c)
+        else
+            av1_cdef_filter!(d, src[1], dst[1], 0, r, c, priStr, secStr, damping, dir, coeffShift)
+        end
+        np == 1 && continue
         priStr = d.cdef_uv_pri_strength[idx+1] << coeffShift
         secStr = d.cdef_uv_sec_strength[idx+1] << coeffShift
         dir = priStr == 0 ? 0 : Int(AV1_Cdef_Uv_Dir[yDir+1, s.subsampling_y+1, s.subsampling_x+1])
         damping = d.cdef_damping + coeffShift - 1
-        av1_cdef_filter!(d, src[2], dst[2], 1, r, c, priStr, secStr, damping, dir, coeffShift)
-        av1_cdef_filter!(d, src[3], dst[3], 2, r, c, priStr, secStr, damping, dir, coeffShift)
+        for p in 2:3
+            if priStr == 0 && secStr == 0
+                av1_cdef_copy_block!(d, src[p], dst[p], p - 1, r, c)
+            else
+                av1_cdef_filter!(d, src[p], dst[p], p - 1, r, c, priStr, secStr, damping, dir, coeffShift)
+            end
+        end
     end
     dst
+end
+
+"Copy av1_cdef_filter!'s block (the plane's part of the 8x8 block at (r, c)) from src to dst unfiltered."
+function av1_cdef_copy_block!(d::AV1Decoder, src::Matrix{UInt16}, dst::Matrix{UInt16}, plane::Int, r::Int, c::Int)
+    subX = plane > 0 ? d.seq.subsampling_x : 0
+    subY = plane > 0 ? d.seq.subsampling_y : 0
+    x0 = (c * 4) >> subX
+    y0 = (r * 4) >> subY
+    w = 8 >> subX
+    @inbounds for i in 0:((8 >> subY) - 1)
+        y = y0 + i + 1
+        @simd for j in 1:w
+            dst[x0+j, y] = src[x0+j, y]
+        end
+    end
+    nothing
 end
 
 "The CDEF direction process (7.15.2): (yDir, var)."
@@ -334,44 +366,6 @@ end
     diff < 0 ? -v : v
 end
 
-@inline function av1_cdef_constrain32(diff::Int32, threshold::Int32, dampingAdj::Int32)
-    ad = abs(diff)
-    v = clamp(threshold - (ad >> dampingAdj), Int32(0), ad)
-    ifelse(threshold == Int32(0), Int32(0), ifelse(diff < Int32(0), -v, v))
-end
-
-"""
-One row (y, 0-based) of av1_cdef_filter!'s blocks away from the frame's edges, N samples from x0: the taps at the
-offsets given, the strengths, damping adjustments and taps in `T` (priStr, priAdj, secStr, secAdj, pt0, pt1, st0,
-st1), in 32 bits.
-"""
-function av1_cdef_fast_row!(src::Matrix{UInt16}, dst::Matrix{UInt16}, x0::Int, y::Int, N::Int, T::NTuple{8,Int32},
-                            px0::Int, py0::Int, px1::Int, py1::Int, ax0::Int, ay0::Int, bx0::Int, by0::Int, ax1::Int,
-                            ay1::Int, bx1::Int, by1::Int)
-    priStr, priAdj, secStr, secAdj, pt0, pt1, st0, st1 = T
-    yc = y + 1
-    @inbounds @simd ivdep for j in 1:N
-        xc = x0 + j
-        x = Int32(src[xc, yc])
-        p1 = Int32(src[xc+px0, yc+py0]); p2 = Int32(src[xc-px0, yc-py0])
-        p3 = Int32(src[xc+px1, yc+py1]); p4 = Int32(src[xc-px1, yc-py1])
-        s1 = Int32(src[xc+ax0, yc+ay0]); s2 = Int32(src[xc-ax0, yc-ay0])
-        s3 = Int32(src[xc+bx0, yc+by0]); s4 = Int32(src[xc-bx0, yc-by0])
-        s5 = Int32(src[xc+ax1, yc+ay1]); s6 = Int32(src[xc-ax1, yc-ay1])
-        s7 = Int32(src[xc+bx1, yc+by1]); s8 = Int32(src[xc-bx1, yc-by1])
-        sum = pt0 * (av1_cdef_constrain32(p1 - x, priStr, priAdj) + av1_cdef_constrain32(p2 - x, priStr, priAdj)) +
-              pt1 * (av1_cdef_constrain32(p3 - x, priStr, priAdj) + av1_cdef_constrain32(p4 - x, priStr, priAdj)) +
-              st0 * (av1_cdef_constrain32(s1 - x, secStr, secAdj) + av1_cdef_constrain32(s2 - x, secStr, secAdj) +
-                     av1_cdef_constrain32(s3 - x, secStr, secAdj) + av1_cdef_constrain32(s4 - x, secStr, secAdj)) +
-              st1 * (av1_cdef_constrain32(s5 - x, secStr, secAdj) + av1_cdef_constrain32(s6 - x, secStr, secAdj) +
-                     av1_cdef_constrain32(s7 - x, secStr, secAdj) + av1_cdef_constrain32(s8 - x, secStr, secAdj))
-        mx = max(x, p1, p2, p3, p4, s1, s2, s3, s4, s5, s6, s7, s8)
-        mn = min(x, p1, p2, p3, p4, s1, s2, s3, s4, s5, s6, s7, s8)
-        dst[xc, yc] = clamp(x + ((Int32(8) + sum - ifelse(sum < Int32(0), Int32(1), Int32(0))) >> 4), mn, mx) % UInt16
-    end
-    nothing
-end
-
 "The CDEF filter process (7.15.3) of one plane of the 8x8 block at (r, c), reading src and writing dst."
 function av1_cdef_filter!(d::AV1Decoder, src::Matrix{UInt16}, dst::Matrix{UInt16}, plane::Int, r::Int, c::Int,
                           priStr::Int, secStr::Int, damping::Int, dir::Int, coeffShift::Int)
@@ -400,10 +394,24 @@ function av1_cdef_filter!(d::AV1Decoder, src::Matrix{UInt16}, dst::Matrix{UInt16
             ay0 = Int(D[1, 1, dir2+1]); ax0 = Int(D[2, 1, dir2+1]); ay1 = Int(D[1, 2, dir2+1]); ax1 = Int(D[2, 2, dir2+1])
             by0 = Int(D[1, 1, dir6+1]); bx0 = Int(D[2, 1, dir6+1]); by1 = Int(D[1, 2, dir6+1]); bx1 = Int(D[2, 2, dir6+1])
         end
-        # (in 32 bits, a row at a time: vectorized)
-        T = (Int32(priStr), Int32(priAdj), Int32(secStr), Int32(secAdj), Int32(pt0), Int32(pt1), Int32(st0), Int32(st1))
-        for i in 0:(h - 1)
-            av1_cdef_fast_row!(src, dst, x0, y0 + i, w, T, px0, py0, px1, py1, ax0, ay0, bx0, by0, ax1, ay1, bx1, by1)
+        # (16 samples at a time in explicit SIMD, av1_simd.jl: two rows of 8, or four rows of 4)
+        S = size(src, 1)
+        o1 = px0 + py0 * S; o2 = px1 + py1 * S; o3 = ax0 + ay0 * S; o4 = bx0 + by0 * S; o5 = ax1 + ay1 * S; o6 = bx1 + by1 * S
+        offs = (o1, -o1, o2, -o2, o3, -o3, o4, -o4, o5, -o5, o6, -o6)
+        T = (Int16(priStr), Int16(priAdj), Int16(secStr), Int16(secAdj), Int16(pt0), Int16(pt1), Int16(st0), Int16(st1))
+        GC.@preserve src dst begin
+            ps = pointer(src); pd = pointer(dst)
+            if w == 8
+                for i in 0:2:(h - 1)
+                    k = 2 * (x0 + (y0 + i) * S)
+                    av1_cdef16x2!(ps + k, ps + k + 2S, pd + k, pd + k + 2S, offs, T)
+                end
+            else
+                for i in 0:4:(h - 1)
+                    k = 2 * (x0 + (y0 + i) * S)
+                    av1_cdef16x4!(ps + k, ps + k + 2S, ps + k + 4S, ps + k + 6S, pd + k, pd + k + 2S, pd + k + 4S, pd + k + 6S, offs, T)
+                end
+            end
         end
         return nothing
     end

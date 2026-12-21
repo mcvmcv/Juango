@@ -98,3 +98,111 @@ const AV1_P16 = Ptr{Int16}
                        f3::Ptr{Int16}, f4::Ptr{Int16}, f5::Ptr{Int16}, f6::Ptr{Int16}, f7::Ptr{Int16}) =
     Base.llvmcall(AV1_IR_WARP_V, Cvoid, Tuple{Ptr{Int16},Ptr{Int32},Int32,Int32,AV1_P16,AV1_P16,AV1_P16,AV1_P16,AV1_P16,AV1_P16,AV1_P16,AV1_P16},
                   src, out, rnd, sh, f0, f1, f2, f3, f4, f5, f6, f7)
+
+# The CDEF filter (7.15.3) away from the frame's edges, 16 samples at once in 16 bits: `nseg` runs of `16 ÷ nseg`
+# samples (two rows of a luma 8x8 block, or the four rows of a 4x4 chroma block). Every quantity fits in 16 bits: the
+# samples (12 bits at most), their differences, and the sum of the constrained differences times the taps (at most
+# 8 * 240 + 4 * 240 + 12 * 64 in magnitude at 12 bits). A zero strength gives a zero threshold, which constrains every
+# difference to 0, so it needs no test. Args: %0 .. %(nseg-1) the runs' sources, then their destinations, then the 12
+# taps' offsets (i64 samples: the primary taps p1 .. p4, the secondary s1 .. s8), then (i16) priStr, priAdj, secStr,
+# secAdj and the taps' weights pt0, pt1, st0, st1.
+function av1_ir_cdef(nseg::Int)
+    len = 16 ÷ nseg
+    vt = "<$len x i16>"
+    o = ""
+    arg(i) = "%$i"
+    offs = 2nseg
+    par = offs + 12
+    joinv(nm, parts) = if nseg == 2
+        "%$nm = shufflevector $vt %$(parts[1]), $vt %$(parts[2]), $(av1_ir_lanes(0:15))\n"
+    else
+        "%$(nm)J1 = shufflevector $vt %$(parts[1]), $vt %$(parts[2]), $(av1_ir_lanes(0:7))\n" *
+        "%$(nm)J2 = shufflevector $vt %$(parts[3]), $vt %$(parts[4]), $(av1_ir_lanes(0:7))\n" *
+        "%$nm = shufflevector <8 x i16> %$(nm)J1, <8 x i16> %$(nm)J2, $(av1_ir_lanes(0:15))\n"
+    end
+    splat16(nm, src) = "%$(nm)i = insertelement <16 x i16> poison, i16 $src, i32 0\n" *
+                       "%$nm = shufflevector <16 x i16> %$(nm)i, <16 x i16> poison, <16 x i32> zeroinitializer\n"
+    for s in 0:(nseg - 1)
+        o *= "%x$s = load $vt, ptr $(arg(s)), align 2\n"
+    end
+    o *= joinv("x", ["x$s" for s in 0:(nseg - 1)])
+    for (k, nm) in enumerate(("p1", "p2", "p3", "p4", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"))
+        for s in 0:(nseg - 1)
+            o *= "%$(nm)p$s = getelementptr i16, ptr $(arg(s)), i64 $(arg(offs + k - 1))\n%$(nm)l$s = load $vt, ptr %$(nm)p$s, align 2\n"
+        end
+        o *= joinv(nm, ["$(nm)l$s" for s in 0:(nseg - 1)])
+    end
+    for (i, nm) in enumerate(("pri", "padj", "sec", "sadj", "pt0", "pt1", "st0", "st1"))
+        o *= splat16(nm, arg(par + i - 1))
+    end
+    o *= "%zero = shufflevector <16 x i16> zeroinitializer, <16 x i16> poison, <16 x i32> zeroinitializer\n"
+    for (nm, thr, adj) in (("p1", "pri", "padj"), ("p2", "pri", "padj"), ("p3", "pri", "padj"), ("p4", "pri", "padj"),
+                           ("s1", "sec", "sadj"), ("s2", "sec", "sadj"), ("s3", "sec", "sadj"), ("s4", "sec", "sadj"),
+                           ("s5", "sec", "sadj"), ("s6", "sec", "sadj"), ("s7", "sec", "sadj"), ("s8", "sec", "sadj"))
+        o *= """
+        %$(nm)d = sub <16 x i16> %$nm, %x
+        %$(nm)n = icmp slt <16 x i16> %$(nm)d, %zero
+        %$(nm)m = sub <16 x i16> %zero, %$(nm)d
+        %$(nm)a = select <16 x i1> %$(nm)n, <16 x i16> %$(nm)m, <16 x i16> %$(nm)d
+        %$(nm)s = ashr <16 x i16> %$(nm)a, %$adj
+        %$(nm)t = sub <16 x i16> %$thr, %$(nm)s
+        %$(nm)g = icmp sgt <16 x i16> %$(nm)t, %zero
+        %$(nm)u = select <16 x i1> %$(nm)g, <16 x i16> %$(nm)t, <16 x i16> %zero
+        %$(nm)h = icmp slt <16 x i16> %$(nm)u, %$(nm)a
+        %$(nm)v = select <16 x i1> %$(nm)h, <16 x i16> %$(nm)u, <16 x i16> %$(nm)a
+        %$(nm)w = sub <16 x i16> %zero, %$(nm)v
+        %$(nm)c = select <16 x i1> %$(nm)n, <16 x i16> %$(nm)w, <16 x i16> %$(nm)v
+        """
+    end
+    o *= """
+    %pa = add <16 x i16> %p1c, %p2c
+    %pb = add <16 x i16> %p3c, %p4c
+    %sa1 = add <16 x i16> %s1c, %s2c
+    %sa2 = add <16 x i16> %s3c, %s4c
+    %sa = add <16 x i16> %sa1, %sa2
+    %sb1 = add <16 x i16> %s5c, %s6c
+    %sb2 = add <16 x i16> %s7c, %s8c
+    %sb = add <16 x i16> %sb1, %sb2
+    %wpa = mul <16 x i16> %pa, %pt0
+    %wpb = mul <16 x i16> %pb, %pt1
+    %wsa = mul <16 x i16> %sa, %st0
+    %wsb = mul <16 x i16> %sb, %st1
+    %sum1 = add <16 x i16> %wpa, %wpb
+    %sum2 = add <16 x i16> %wsa, %wsb
+    %sum = add <16 x i16> %sum1, %sum2
+    %neg = icmp slt <16 x i16> %sum, %zero
+    %negi = sext <16 x i1> %neg to <16 x i16>
+    %r8 = add <16 x i16> %sum, <$(join(fill("i16 8", 16), ", "))>
+    %r9 = add <16 x i16> %r8, %negi
+    %r = ashr <16 x i16> %r9, <$(join(fill("i16 4", 16), ", "))>
+    %y = add <16 x i16> %x, %r
+    """
+    prev_mx, prev_mn = "%x", "%x"
+    for (i, nm) in enumerate(("p1", "p2", "p3", "p4", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"))
+        o *= "%mxc$i = icmp sgt <16 x i16> %$nm, $prev_mx\n%mx$i = select <16 x i1> %mxc$i, <16 x i16> %$nm, <16 x i16> $prev_mx\n"
+        o *= "%mnc$i = icmp slt <16 x i16> %$nm, $prev_mn\n%mn$i = select <16 x i1> %mnc$i, <16 x i16> %$nm, <16 x i16> $prev_mn\n"
+        prev_mx, prev_mn = "%mx$i", "%mn$i"
+    end
+    o *= """
+    %lc = icmp slt <16 x i16> %y, $prev_mn
+    %y1 = select <16 x i1> %lc, <16 x i16> $prev_mn, <16 x i16> %y
+    %hc = icmp sgt <16 x i16> %y1, $prev_mx
+    %out = select <16 x i1> %hc, <16 x i16> $prev_mx, <16 x i16> %y1
+    """
+    for s in 0:(nseg - 1)
+        o *= "%o$s = shufflevector <16 x i16> %out, <16 x i16> poison, $(av1_ir_lanes((s * len):(s * len + len - 1)))\n"
+        o *= "store $vt %o$s, ptr $(arg(nseg + s)), align 2\n"
+    end
+    o * "ret void\n"
+end
+const AV1_IR_CDEF2 = av1_ir_cdef(2)
+const AV1_IR_CDEF4 = av1_ir_cdef(4)
+const AV1_CDEF_ARGS2 = Tuple{Ptr{UInt16},Ptr{UInt16},Ptr{UInt16},Ptr{UInt16},ntuple(_ -> Int, 12)...,ntuple(_ -> Int16, 8)...}
+const AV1_CDEF_ARGS4 = Tuple{ntuple(_ -> Ptr{UInt16}, 8)...,ntuple(_ -> Int, 12)...,ntuple(_ -> Int16, 8)...}
+"Two runs of 8 samples of the CDEF filter (av1_ir_cdef): sources a, b, destinations da, db, offsets `o`, parameters `T`."
+@inline av1_cdef16x2!(a::Ptr{UInt16}, b::Ptr{UInt16}, da::Ptr{UInt16}, db::Ptr{UInt16}, o::NTuple{12,Int}, T::NTuple{8,Int16}) =
+    Base.llvmcall(AV1_IR_CDEF2, Cvoid, AV1_CDEF_ARGS2, a, b, da, db, o..., T...)
+"Four runs of 4 samples of the CDEF filter (av1_ir_cdef)."
+@inline av1_cdef16x4!(a::Ptr{UInt16}, b::Ptr{UInt16}, c::Ptr{UInt16}, e::Ptr{UInt16}, da::Ptr{UInt16}, db::Ptr{UInt16},
+                      dc::Ptr{UInt16}, de::Ptr{UInt16}, o::NTuple{12,Int}, T::NTuple{8,Int16}) =
+    Base.llvmcall(AV1_IR_CDEF4, Cvoid, AV1_CDEF_ARGS4, a, b, c, e, da, db, dc, de, o..., T...)
