@@ -859,13 +859,18 @@ declare_settings!(FTP_SETTINGS...)
 ftp_setting(k) = get(settings, k, Dict(FTP_SETTINGS)[k])
 
 """
-    FTPStorage(; location, base_url, encoding, allow_overwrite)
+    FTPStorage(; location, base_url, encoding, allow_overwrite, tls_verify = true, tls_ca_file = nothing)
 
 Files on an FTP server, as django-storages' FTPStorage: `location` (FTP_STORAGE_LOCATION,
-"ftp://user:password@host:port/path"; "aftp://" for active mode), `base_url` (MEDIA_URL: the files' URLs, served by
-something else), `encoding` (FTP_STORAGE_ENCODING, "latin-1": of the names on the wire) and `allow_overwrite`
-(FTP_ALLOW_OVERWRITE, false). Each operation opens its own connection (binary mode, passive unless active), so the
-storage can be used from several tasks at once. Missing directories are made on upload.
+"ftp://user:password@host:port/path"; "aftp://" for active mode; "ftps://" for explicit FTP over TLS), `base_url`
+(MEDIA_URL: the files' URLs, served by something else), `encoding` (FTP_STORAGE_ENCODING, "latin-1": of the names on
+the wire) and `allow_overwrite` (FTP_ALLOW_OVERWRITE, false). Each operation opens its own connection (binary mode,
+passive unless active), so the storage can be used from several tasks at once. Missing directories are made on upload.
+
+With "ftps://", as Python's ftplib.FTP_TLS: AUTH TLS before logging in, then PBSZ 0 and PROT P, so the data
+connections are TLS too (passive mode; they resume the control connection's TLS session, which servers such as
+vsftpd require). Unlike ftplib, the server's certificate is verified (against the system's roots, or `tls_ca_file`);
+`tls_verify = false` skips that, as ftplib does.
 """
 struct FTPStorage <: Storage
     host::String
@@ -878,26 +883,31 @@ struct FTPStorage <: Storage
     encoding::String
     allow_overwrite::Bool
     timeout::Float64
+    secure::Bool
+    tls_verify::Bool
+    tls_ca_file::Union{Nothing,String}
 end
 Base.show(io::IO, s::FTPStorage) = print(io, "FTPStorage(\"", s.host, ":", s.port, "/", lstrip(s.path, '/'), "\")")
 function FTPStorage(; location = ftp_setting(:FTP_STORAGE_LOCATION), base_url = nothing, encoding = ftp_setting(:FTP_STORAGE_ENCODING),
-                    allow_overwrite = ftp_setting(:FTP_ALLOW_OVERWRITE), timeout = 30)
+                    allow_overwrite = ftp_setting(:FTP_ALLOW_OVERWRITE), timeout = 30, tls_verify = true, tls_ca_file = nothing)
     location === nothing && throw(ImproperlyConfigured("You must set a location at instantiation or at settings.FTP_STORAGE_LOCATION."))
     m = match(r"^(?<scheme>.+)://(?<user>.+):(?<passwd>.+)@(?<host>.+):(?<port>\d+)/(?<path>.*)$", string(location))
     m === nothing && throw(ImproperlyConfigured("Improperly formatted location URL"))
-    m[:scheme] == "ftps" && throw(ImproperlyConfigured("FTPStorage: ftps (FTP over TLS) isn't supported; use ftp or aftp, or SFTP elsewhere"))
-    m[:scheme] in ("ftp", "aftp") || throw(ImproperlyConfigured("Only ftp, aftp, ftps schemes supported"))
+    m[:scheme] in ("ftp", "aftp", "ftps") || throw(ImproperlyConfigured("Only ftp, aftp, ftps schemes supported"))
     lowercase(string(encoding)) in ("latin-1", "latin1", "iso-8859-1", "utf-8", "utf8") ||
         throw(ImproperlyConfigured("FTPStorage: encoding is latin-1 or utf-8"))
     FTPStorage(String(m[:host]), parse(Int, m[:port]), String(m[:user]), String(m[:passwd]), isempty(m[:path]) ? "/" : String(m[:path]), m[:scheme] == "aftp",
-               base_url === nothing ? nothing : string(base_url), lowercase(string(encoding)), allow_overwrite === true, Float64(timeout))
+               base_url === nothing ? nothing : string(base_url), lowercase(string(encoding)), allow_overwrite === true, Float64(timeout),
+               m[:scheme] == "ftps", tls_verify === true, tls_ca_file === nothing ? nothing : string(tls_ca_file))
 end
 allows_overwrite(s::FTPStorage) = s.allow_overwrite
 
-"An FTP control connection."
-struct FTPConnection
-    sock::Sockets.TCPSocket
+"An FTP control connection: the socket (TLS after AUTH TLS), the TCP connection under it, and the TLS settings (FTPS)."
+mutable struct FTPConnection
+    sock::IO
+    tcp::TCP.Conn
     storage::FTPStorage
+    tls::Union{Nothing,TLS.Config}
 end
 "Text as the server's encoding: latin-1 (characters past U+00FF refused) or UTF-8."
 function ftp_encode(s::FTPStorage, t::AbstractString)
@@ -922,7 +932,7 @@ function ftp_reply(c::FTPConnection)
     parse(Int, code), join(lines, "\n")
 end
 function ftp_cmd(c::FTPConnection, cmd::AbstractString)
-    write(c.sock, ftp_encode(c.storage, cmd), "\r\n")
+    write(c.sock, vcat(ftp_encode(c.storage, cmd), UInt8['\r', '\n']))
     ftp_reply(c)
 end
 "A command that must succeed: the reply, or an error (a SystemError for 550, which is \"no such file\")."
@@ -932,37 +942,67 @@ function ftp_ok(c::FTPConnection, cmd, what = cmd)
     code == 550 && throw(SystemError("FTP $what: $text", 2))
     throw(ErrorException("FTP $what failed: $text"))
 end
-"Connect, log in, binary mode, and change to the storage's path; then `f(connection)`, and QUIT."
+ftp_hostport(host, port) = (occursin(':', host) ? "[$host]" : host) * ":$port"
+"A TLS client connection over `tcp`, handshaken (FTPS: the control connection after AUTH TLS, and each data connection)."
+function ftp_tls(c::FTPConnection, tcp)
+    conn = TLS.client(tcp, c.tls)
+    try
+        TLS.handshake!(conn)
+    catch
+        close(tcp)
+        rethrow()
+    end
+    conn
+end
+"""
+Connect, log in, binary mode, and change to the storage's path; then `f(connection)`, and QUIT. With FTPS: AUTH TLS
+first (ftplib's FTP_TLS.login), then PBSZ 0 and PROT P after logging in (prot_p).
+"""
 function ftp_session(f, s::FTPStorage)
-    sock = Sockets.connect(s.host, s.port)
-    c = FTPConnection(sock, s)
+    tcp = TCP.connect(ftp_hostport(s.host, s.port))
+    tls = !s.secure ? nothing :
+          TLS.Config(; server_name = s.host, verify_peer = s.tls_verify, ca_file = s.tls_ca_file,
+                     handshake_timeout_ns = round(Int64, s.timeout * 1e9))
+    c = FTPConnection(tcp, tcp, s, tls)
     try
         code, text = ftp_reply(c)
         code == 220 || throw(ErrorException("FTP: the server greeted with $text"))
+        if s.secure
+            code, text = ftp_cmd(c, "AUTH TLS")
+            code == 234 || throw(ErrorException("FTP: the server refused AUTH TLS: $text"))
+            c.sock = ftp_tls(c, tcp)
+        end
         code, text = ftp_cmd(c, "USER " * s.user)
         code == 331 && ((code, text) = ftp_cmd(c, "PASS " * s.passwd))
         code == 230 || throw(ErrorException("FTP: login refused: $text"))
+        if s.secure
+            ftp_ok(c, "PBSZ 0")
+            ftp_ok(c, "PROT P")
+        end
         ftp_ok(c, "TYPE I")
         s.path in ("", "/") || ftp_ok(c, "CWD " * s.path, "change to $(s.path)")
         r = f(c)
         try ftp_cmd(c, "QUIT") catch end
         r
     finally
-        close(sock)
+        try close(c.sock) catch end
+        c.sock === tcp || try close(tcp) catch end
     end
 end
 "Run a data command (`cmd`): `f(data_socket)` reads or writes; passive (PASV) or active (PORT) as configured."
 function ftp_data(f, c::FTPConnection, cmd)
     s = c.storage
+    started(code, text) = code in (125, 150) || (code == 550 ? throw(SystemError("FTP $cmd: $text", 2)) : throw(ErrorException("FTP $cmd failed: $text")))
     if s.active
-        ip, _ = Sockets.getsockname(c.sock)
-        srv = Sockets.listen(ip, 0)
+        la = TCP.local_addr(c.tcp)
+        la isa TCP.SocketAddrV4 || throw(ErrorException("FTP: active mode (PORT) needs IPv4"))
+        srv = TCP.listen(TCP.SocketAddrV4(la.ip, 0))
         try
-            _, port = Sockets.getsockname(srv)
-            ftp_ok(c, "PORT " * replace(string(ip), '.' => ',') * "," * string(port ÷ 256) * "," * string(port % 256))
-            code, text = ftp_cmd(c, cmd)
-            code in (125, 150) || (code == 550 ? throw(SystemError("FTP $cmd: $text", 2)) : throw(ErrorException("FTP $cmd failed: $text")))
-            d = Sockets.accept(srv)
+            port = Int(TCP.addr(srv).port)
+            ftp_ok(c, "PORT " * join(Int.(la.ip), ",") * "," * string(port ÷ 256) * "," * string(port % 256))
+            started(ftp_cmd(c, cmd)...)
+            d = TCP.accept(srv)
+            d = c.tls === nothing ? d : ftp_tls(c, d)
             try f(d) finally close(d) end
         finally
             close(srv)
@@ -973,10 +1013,11 @@ function ftp_data(f, c::FTPConnection, cmd)
         m = match(r"(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)", text)
         host = m[1] * "." * m[2] * "." * m[3] * "." * m[4]
         host == "0.0.0.0" && (host = s.host)
-        d = Sockets.connect(host, parse(Int, m[5]) * 256 + parse(Int, m[6]))
+        d = TCP.connect(ftp_hostport(host, parse(Int, m[5]) * 256 + parse(Int, m[6])))
         try
-            code, text = ftp_cmd(c, cmd)
-            code in (125, 150) || (code == 550 ? throw(SystemError("FTP $cmd: $text", 2)) : throw(ErrorException("FTP $cmd failed: $text")))
+            started(ftp_cmd(c, cmd)...)
+            # (TLS on the data connection once the server has answered: it starts its side then, as ftplib's ntransfercmd)
+            c.tls === nothing || (d = ftp_tls(c, d))
             f(d)
         finally
             close(d)

@@ -614,12 +614,17 @@ end
 end
 
 # --- a small FTP server (RFC 959, with SIZE and MDTM): files in a Dict, passive and active data connections -------------
+# (#594: with `tls`, a TLS.Config, it takes AUTH TLS, PBSZ and PROT P (RFC 4217) too, and `tls_data` counts the data
+#  connections that were TLS)
 mutable struct FTPFakeServer
     files::Dict{String,Vector{UInt8}}
     dirs::Set{String}
     log::Vector{String}
     port::Int
     listener::Any
+    tls::Any
+    tls_data::Int
+    tls_resumed::Int
 end
 function ftpf_norm(cwd, p)
     parts = String[]
@@ -630,12 +635,17 @@ function ftpf_norm(cwd, p)
     "/" * join(parts, "/")
 end
 function ftpf_session(srv::FTPFakeServer, sock)
+    TCP, TLS = Juango.TCP, Juango.TLS
     send(l) = write(sock, l * "\r\n")
     send("220 fake FTP ready")
-    cwd, user, authed, pasv, port_to = "/", "", false, nothing, nothing
+    cwd, user, authed, pasv, port_to, prot = "/", "", false, nothing, nothing, "C"
     function data(f)
-        d = pasv !== nothing ? Sockets.accept(pasv) : Sockets.connect(port_to...)
+        d = pasv !== nothing ? TCP.accept(pasv) : TCP.connect(port_to)
         send("150 opening data connection")
+        if prot == "P"
+            d = TLS.server(d, srv.tls); TLS.handshake!(d); srv.tls_data += 1
+            TLS.connection_state(d).did_resume && (srv.tls_resumed += 1)
+        end
         try f(d) finally close(d) end
         pasv === nothing || (close(pasv); pasv = nothing)
         send("226 done")
@@ -647,7 +657,14 @@ function ftpf_session(srv::FTPFakeServer, sock)
         cmd, arg = occursin(' ', line) ? split(line, ' '; limit = 2) : (line, "")
         cmd = uppercase(cmd)
         push!(srv.log, cmd == "PASS" ? "PASS ***" : line)
-        if cmd == "USER"
+        if cmd == "AUTH" && srv.tls !== nothing && uppercase(arg) == "TLS"
+            send("234 AUTH TLS ok")
+            sock = TLS.server(sock, srv.tls); TLS.handshake!(sock)
+        elseif cmd == "PBSZ" && sock isa TLS.Conn
+            send("200 PBSZ=0")
+        elseif cmd == "PROT" && sock isa TLS.Conn && arg in ("C", "P")
+            prot = arg; send("200 protection level set")
+        elseif cmd == "USER"
             user = arg; send("331 password please")
         elseif cmd == "PASS"
             authed = user == "juango" && arg == "s3cret"; send(authed ? "230 logged in" : "530 login incorrect")
@@ -665,12 +682,12 @@ function ftpf_session(srv::FTPFakeServer, sock)
         elseif cmd == "MKD"
             p = ftpf_norm(cwd, arg); push!(srv.dirs, p); send("257 \"$p\" created")
         elseif cmd == "PASV"
-            pasv = Sockets.listen(Sockets.IPv4(127, 0, 0, 1), 0)
-            _, pt = Sockets.getsockname(pasv)
+            pasv = TCP.listen(TCP.loopback_addr(0))
+            pt = Int(TCP.addr(pasv).port)
             send("227 Entering Passive Mode (127,0,0,1,$(pt ÷ 256),$(pt % 256))")
         elseif cmd == "PORT"
             n = parse.(Int, split(arg, ','))
-            port_to = (Sockets.IPv4(n[1], n[2], n[3], n[4]), n[5] * 256 + n[6]); send("200 PORT ok")
+            port_to = "$(n[1]).$(n[2]).$(n[3]).$(n[4]):$(n[5] * 256 + n[6])"; send("200 PORT ok")
         elseif cmd == "STOR"
             p = ftpf_norm(cwd, arg)
             dirname(p) in srv.dirs || (send("553 no such directory"); continue)
@@ -704,13 +721,12 @@ function ftpf_session(srv::FTPFakeServer, sock)
     end
     close(sock)
 end
-function ftpf_start()
-    l = Sockets.listen(Sockets.IPv4(127, 0, 0, 1), 0)
-    _, pt = Sockets.getsockname(l)
-    srv = FTPFakeServer(Dict{String,Vector{UInt8}}(), Set(["/", "/srv"]), String[], Int(pt), l)
+function ftpf_start(; tls = nothing)
+    l = Juango.TCP.listen(Juango.TCP.loopback_addr(0))
+    srv = FTPFakeServer(Dict{String,Vector{UInt8}}(), Set(["/", "/srv"]), String[], Int(Juango.TCP.addr(l).port), l, tls, 0, 0)
     @async while isopen(l)
-        s = try Sockets.accept(l) catch; break end
-        @async try ftpf_session(srv, s) catch e; e isa Base.IOError || @warn "fake FTP" exception = e end
+        s = try Juango.TCP.accept(l) catch; break end
+        @async try ftpf_session(srv, s) catch e; e isa Union{Base.IOError,EOFError} || @warn "fake FTP" exception = e end
     end
     srv
 end
@@ -719,7 +735,6 @@ end
     @test_throws Juango.ImproperlyConfigured Juango.FTPStorage(; location = nothing)
     @test_throws Juango.ImproperlyConfigured Juango.FTPStorage(; location = "ftp://nohost")
     @test_throws Juango.ImproperlyConfigured Juango.FTPStorage(; location = "sftp://u:p@h:22/")
-    @test_throws Juango.ImproperlyConfigured Juango.FTPStorage(; location = "ftps://u:p@h:21/")
     srv = ftpf_start()
     try
         for scheme in ("ftp", "aftp")
@@ -760,3 +775,55 @@ end
         close(srv.listener)
     end
 end
+
+@testset "django-storages: FTPS, FTP over TLS (#594)" begin
+    # (django-storages' FTPTLSTest.test_decode_location: ftps is the secure flag)
+    st = Juango.FTPStorage(; location = "ftps://foo:b@r@localhost:2121/")
+    @test (st.user, st.passwd, st.host, st.port, st.path, st.active, st.secure) == ("foo", "b@r", "localhost", 2121, "/", false, true)
+    @test !Juango.FTPStorage(; location = "ftp://foo:b@r@localhost:2121/").secure
+    if Sys.which("openssl") !== nothing
+        TLS = Juango.TLS
+        dir = mktempdir()
+        cert, key = joinpath(dir, "cert.pem"), joinpath(dir, "key.pem")
+        run(pipeline(`openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1
+                      -addext subjectAltName=IP:127.0.0.1 -keyout $key -out $cert`; stderr = devnull))
+        srv = ftpf_start(; tls = TLS.Config(; cert_file = cert, key_file = key))
+        try
+            # (test_start_connection_calls_prot_p: AUTH TLS before the login, then PBSZ 0 and PROT P; the data
+            #  connections are TLS, passive and active)
+            for scheme in ("ftps", "ftps-active")
+                empty!(srv.files); empty!(srv.log); srv.tls_data = 0; srv.tls_resumed = 0
+                st = Juango.FTPStorage(; location = "ftps://juango:s3cret@127.0.0.1:$(srv.port)/srv", tls_ca_file = cert)
+                scheme == "ftps-active" && (st = Juango.FTPStorage(st.host, st.port, st.user, st.passwd, st.path, true, st.base_url, st.encoding,
+                                                                   st.allow_overwrite, st.timeout, st.secure, st.tls_verify, st.tls_ca_file))
+                @test Juango.save_file(st, "docs/secret.txt", "over TLS") == "docs/secret.txt"
+                @test srv.files["/srv/docs/secret.txt"] == Vector{UInt8}("over TLS")
+                cmds = first.(split.(srv.log))
+                @test cmds[1:5] == ["AUTH", "USER", "PASS", "PBSZ", "PROT"] && srv.log[1] == "AUTH TLS" && srv.log[4:5] == ["PBSZ 0", "PROT P"]
+                @test (scheme == "ftps-active" ? "PORT" : "PASV") in cmds
+                @test String(read(st, "docs/secret.txt")) == "over TLS"
+                @test Juango.listdir(st, "docs") == (String[], ["secret.txt"])
+                @test srv.tls_data >= 3              # (after PROT P the server only takes TLS data connections: STOR, RETR, LIST)
+                @test srv.tls_resumed == srv.tls_data # (each resumed the control connection's session)
+            end
+            # (the server's certificate is verified: an unknown one is refused before the login, unless tls_verify = false)
+            empty!(srv.log)
+            @test_throws Exception read(Juango.FTPStorage(; location = "ftps://juango:s3cret@127.0.0.1:$(srv.port)/srv"), "docs/secret.txt")
+            @test !any(startswith("USER"), srv.log)
+            st = Juango.FTPStorage(; location = "ftps://juango:s3cret@127.0.0.1:$(srv.port)/srv", tls_verify = false)
+            @test String(read(st, "docs/secret.txt")) == "over TLS"
+        finally
+            close(srv.listener)
+        end
+        # (a server without TLS: AUTH TLS refused, nothing sent in the clear)
+        plain = ftpf_start()
+        try
+            err = try read(Juango.FTPStorage(; location = "ftps://juango:s3cret@127.0.0.1:$(plain.port)/srv"), "x") catch e; e end
+            @test err isa ErrorException && occursin("AUTH TLS", err.msg)
+            @test plain.log == ["AUTH TLS"]
+        finally
+            close(plain.listener)
+        end
+    end
+end
+
