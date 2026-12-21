@@ -65,7 +65,11 @@ register_command!("clean_duplicate_history"; help = "Scans HistoricalRecords for
         stop === nothing || (qs = filter(qs; history_date__gte = stop))
         opts.verbosity >= 2 && println(cmd_stdout(), "$(nameof(T)) has $(count(qs)) historical entries")
         exists(qs) || continue
-        pks = unique(Any[record_pk(h) for h in qs])
+        # (the model's objects, through its default queryset, or every row with --base-manager, as simple-history's;
+        # with --minutes, those with records since then)
+        oqs = opts.base_manager ? base_objects(T) : objects(T)
+        stop === nothing || (oqs = filter(oqs; pk__in = unique(Any[record_pk(h) for h in qs])))
+        pks = Any[o.pk for o in oqs]
         deleted = 0
         atomic() do
             for pk in pks

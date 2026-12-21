@@ -31,7 +31,9 @@
 # field: `UUIDField(default = uuid4)`), `history_change_reason_field` (`TextField(null = true)`), `user_model`,
 # `history_user_id_field` (a plain field instead of a foreign key to the user, with `history_user_getter(h)` and
 # `history_user_setter(h, user)`) and `bases` (abstract models whose fields the historical model gets too, to fill
-# in a `pre_create_historical_record` receiver). Settings: SIMPLE_HISTORY_ENABLED (false: no records),
+# in a `pre_create_historical_record` receiver) and `inherit` (the models below an abstract model, or a concrete
+# model's multi-table children, get histories of their own). `HistoricForeignKey`/`HistoricOneToOneField` cross time
+# from an object as it was. Settings: SIMPLE_HISTORY_ENABLED (false: no records),
 # SIMPLE_HISTORY_HISTORY_ID_USE_UUID, SIMPLE_HISTORY_DATE_INDEX (true, false or "composite"),
 # SIMPLE_HISTORY_FILEFIELD_TO_CHARFIELD, and for the admin SIMPLE_HISTORY_REVERT_DISABLED and
 # SIMPLE_HISTORY_ENFORCE_HISTORY_MODEL_PERMISSIONS. The commands `populate_history`, `clean_duplicate_history` and
@@ -77,6 +79,66 @@ const post_create_historical_record = Signal("post_create_historical_record")
 const pre_create_historical_m2m_records = Signal("pre_create_historical_m2m_records")
 "Sent after a record's many-to-many rows are saved: `created_rows`, `history_instance`, `instance` and `field`."
 const post_create_historical_m2m_records = Signal("post_create_historical_m2m_records")
+
+"""
+    HistoricForeignKey(Model; kw...)        HistoricOneToOneField(Model; kw...)
+
+A `ForeignKey` (`OneToOneField`) that, from an object as it was (`as_of`, `history_instance`), gives the related
+object as it was at the same time, when both models have a history (simple-history's): `as_of(Sample, t)[1].plate`
+is the plate as it was at `t`, and the reverse side, `as_of(Plate, t)[1].samples`, the samples that pointed at it
+then (a `Vector` of objects as they were; a one-to-one's: one, or nothing). The time is `as_of`'s date, or the
+record's for `history_instance`. Otherwise it's an ordinary foreign key. A related object that hadn't been created
+yet or had been deleted then raises `DoesNotExist`.
+"""
+HistoricForeignKey(to; kw...) = mark_historic!(ForeignKey(to; kw...))
+"A `OneToOneField` that crosses time from an object as it was: see `HistoricForeignKey`."
+HistoricOneToOneField(to; kw...) = mark_historic!(OneToOneField(to; kw...))
+mark_historic!(f::Field) = (f.form = something(f.form, Dict{Symbol,Any}()); f.form[:historic] = true; f)
+
+"The latest record up to `date` of the object of `T` whose `key` field is `v` (its primary key: `:pk`)."
+Base.@nospecializeinfer function record_as_of(@nospecialize(T::Type), key::Symbol, v, date)
+    H = history_model(T)
+    k = key === :pk ? (hasfield_meta(H, :history_object_id) ? :history_object_id : pk_fields(T)[1].name) : key
+    first(order_by(filter(H; (k => v,)..., history_date__lte = date), "-history_date", "-history_id"))
+end
+
+"`obj.<key>` for a historic object's `HistoricForeignKey` `f` (stored value `v`): the related object as it was then, or NOTFOUND."
+Base.@nospecializeinfer function historic_forward(@nospecialize(m::Model), f::Field, v)
+    is_historic(m) || return NOTFOUND
+    R = concrete_model(related_model(f))
+    has_history(R) || return NOTFOUND
+    date = historic_date(m)
+    h = record_as_of(R, something(fk_to_field(f), :pk), v, date)
+    (h === nothing || h.history_type == "-") && throw(DoesNotExist(R, "$(nameof(R)) matching query does not exist (as of $date)"))
+    o = history_instance(h)
+    getfield(o, :_cache)[:_history_as_of] = date
+    o
+end
+
+"The reverse side of a `HistoricForeignKey` `rf` (on `M`) from a historic object `m`: the objects of `M` pointing at it then, or NOTFOUND."
+Base.@nospecializeinfer function historic_reverse(@nospecialize(m::Model), rf::Field, @nospecialize(M::Type))
+    is_historic(m) || return NOTFOUND
+    C = concrete_model(M)
+    has_history(C) || return NOTFOUND
+    date = historic_date(m)
+    v = target_value(rf, m)
+    a = attname(rf)
+    H = history_model(C)
+    out = Any[]
+    if v !== nothing
+        pkk = hasfield_meta(H, :history_object_id) ? :history_object_id : pk_fields(C)[1].name
+        # (the objects that pointed at it at some time up to then: each one's last record up to then decides)
+        for pk in unique(Any[r for r in values_list(filter(H; (a => v,)..., history_date__lte = date), pkk; flat = true)])
+            h = record_as_of(C, :pk, pk, date)
+            (h === nothing || h.history_type == "-" || !isequal((getfield(h, :_data)::Dict{Symbol,Any})[a], v)) && continue
+            o = history_instance(h)
+            getfield(o, :_cache)[:_history_as_of] = date
+            push!(out, o)
+        end
+        sort!(out; by = o -> o.pk)
+    end
+    rf.one_to_one ? (isempty(out) ? nothing : out[1]) : out
+end
 
 "Whether records are written: the SIMPLE_HISTORY_ENABLED setting (default true)."
 history_enabled() = get(settings, :SIMPLE_HISTORY_ENABLED, true) !== false
@@ -126,6 +188,7 @@ function history_field(f::Field, table::String)
     g.db_default = nothing
     is_auto_field(f) && (g.related = nothing)
     if f.kind === :fk
+        historic_fk(f) && (g.form = (d = copy(g.form); delete!(d, :historic); isempty(d) ? nothing : d))   # (a record's own key is a plain one)
         g.db_constraint = false
         g.on_delete = :DO_NOTHING
         g.one_to_one = false
@@ -138,7 +201,7 @@ end
 "The history options (`Meta(history = (...))`), simple-history's HistoricalRecords arguments."
 const HISTORY_OPTIONS = (:excluded_fields, :m2m_fields, :custom_model_name, :table_name, :app, :history_id_field,
                          :history_change_reason_field, :user_model, :history_user_id_field, :history_user_getter,
-                         :history_user_setter, :bases)
+                         :history_user_setter, :bases, :inherit)
 
 "Make `T`'s historical model (`register_model!` does, for `Meta(history = true)`)."
 Base.@nospecializeinfer function make_history_model(@nospecialize(T::Type), m::ModelMeta)
@@ -223,7 +286,7 @@ Base.@nospecializeinfer function make_history_model(@nospecialize(T::Type), m::M
         register_model!(HM, mf, (name = mname, app_label = app, ordering = ["m2m_history_id"],
                                  verbose_name = "historical " * string(tm.verbose_name),
                                  verbose_name_plural = "historical " * string(tm.verbose_name_plural)))
-        push!(m2ms, (n, Th, HM, attname(through_fks(f)[1])))
+        push!(m2ms, (n, Th, HM, attname(through_fks(f)[1]), through_fks(f)[2]))
         HISTORY_THROUGH[Th] = T
         connect!(m2m_changed, history_m2m_changed; sender = Th)
     end
@@ -493,9 +556,18 @@ Base.@nospecializeinfer next_record(@nospecialize(h::Model)) =
 
 The model's object as record `h` has it (simple-history's `instance`): not saved by this, with its primary key,
 so `save!` puts it back (that's `revert!`). Fields the history leaves out (`excluded_fields`) are the object's
-own, or their defaults once it's deleted. `is_historic(obj)` is true for it, and `to_historic(obj)` is `h`.
+own, or their defaults once it's deleted. `is_historic(obj)` is true for it, and `to_historic(obj)` is `h`. Its
+recorded many-to-many fields (`m2m_fields`) are the record's rows: `obj.tags` lists the objects the record names
+(those that still exist), without a query; its `HistoricForeignKey`s and their reverse sides are as they were
+then too.
 """
 Base.@nospecializeinfer function history_instance(@nospecialize(h::Model))
+    obj = history_instance_bare(h)
+    attach_m2m_history!(Any[obj], Any[h])
+    obj
+end
+"The object as record `h` has it, without its many-to-many rows."
+Base.@nospecializeinfer function history_instance_bare(@nospecialize(h::Model))
     H = typeof(h)
     T = history_source(H)
     hd = getfield(h, :_data)::Dict{Symbol,Any}
@@ -521,6 +593,40 @@ Base.@nospecializeinfer function history_instance(@nospecialize(h::Model))
     obj
 end
 
+"""
+Give the objects as their records `recs` have them (`history_instance`) their recorded many-to-many fields: each
+field's objects, as the records' rows name them, prefetched (one query per field for them all).
+"""
+function attach_m2m_history!(objs::Vector{Any}, recs::Vector{Any})
+    isempty(objs) && return objs
+    T = history_source(typeof(recs[1]))
+    for (n, _, HM, ofk, tf) in get(HISTORY_M2M, T, Any[])
+        ta = attname(tf)
+        rows = Dict{Any,Vector{Any}}()
+        for x in order_by(filter(HM; history_id__in = Any[r.pk for r in recs]), "m2m_history_id")
+            xd = getfield(x, :_data)::Dict{Symbol,Any}
+            push!(get!(() -> Any[], rows, xd[:history_id]), xd[ta])
+        end
+        R = related_model(tf)
+        ids = unique(Any[v for vs in values(rows) for v in vs if v !== nothing])
+        key = something(fk_to_field(tf), :pk)
+        found = isempty(ids) ? Dict{Any,Any}() :
+                Dict{Any,Any}(getproperty(o, key) => o for o in filter(base_objects(R); (Symbol(key, "__in") => ids,)...))
+        for (o, r) in zip(objs, recs)
+            items = Any[found[v] for v in get(rows, r.pk, Any[]) if haskey(found, v)]
+            getfield(o, :_cache)[n] = PrefetchedList(items)
+        end
+    end
+    objs
+end
+
+"The time an object as it was is of: `as_of`'s date, else its record's (simple-history's `_as_of`)."
+Base.@nospecializeinfer function historic_date(@nospecialize(obj::Model))
+    c = getfield(obj, :_cache)::Dict{Symbol,Any}
+    d = get(c, :_history_as_of, nothing)
+    d === nothing ? c[:_history_record].history_date : d
+end
+
 "Whether `obj` is an object as a record had it (`history_instance`, `as_of`), not as it is (simple-history's `is_historic`)."
 is_historic(@nospecialize(obj::Model)) = haskey(getfield(obj, :_cache)::Dict{Symbol,Any}, :_history_record)
 "The record an object as it was (`history_instance`, `as_of`) comes from, or nothing (simple-history's `to_historic`)."
@@ -529,14 +635,62 @@ to_historic(@nospecialize(obj::Model)) = get(getfield(obj, :_cache)::Dict{Symbol
 """
     revert!(h; reason = nothing) -> the object
 
-Put the object back as record `h` has it, and save it (a new record, `"~"`, or `"+"` if it was deleted).
+Put the object back as record `h` has it, and save it (a new record, `"~"`, or `"+"` if it was deleted). Its
+recorded many-to-many fields (`m2m_fields`) get the record's rows back too (rows naming an object that no
+longer exists are left out), before the new record is written, so it has them.
 """
 Base.@nospecializeinfer function revert!(@nospecialize(h::Model); reason = nothing)
-    obj = history_instance(h)
-    delete!(getfield(obj, :_cache), :_history_record)
+    obj = history_instance_bare(h)
+    c = getfield(obj, :_cache)::Dict{Symbol,Any}
+    delete!(c, :_history_record)
     reason === nothing || set_change_reason!(obj, reason)
-    save!(obj)
+    T = concrete_model(typeof(obj))
+    m2ms = get(HISTORY_M2M, T, Any[])
+    isempty(m2ms) && (save!(obj); return obj)
+    atomic() do
+        existed = exists(filter(base_objects(T); pk = obj.pk))
+        had = skips_history(obj)
+        skip_history_when_saving!(obj)
+        try
+            save!(obj)
+        finally
+            had || skip_history_when_saving!(obj, false)
+        end
+        for (n, Th, HM, ofk, tf) in m2ms
+            restore_m2m_rows!(obj, h, Th, HM, ofk)
+            delete!(c, n)
+        end
+        had || (HISTORY_OFF[] || !history_enabled() || create_historical_record!(obj, existed ? "~" : "+"))
+    end
     obj
+end
+
+"Replace `obj`'s rows of a recorded many-to-many field (through model `Th`) by record `h`'s copies (`HM` rows)."
+Base.@nospecializeinfer function restore_m2m_rows!(@nospecialize(obj::Model), @nospecialize(h::Model), @nospecialize(Th::Type),
+                                                   @nospecialize(HM::Type), ofk::Symbol)
+    tm = modelmeta(Th)
+    fks = [g for g in tm.fields if g.kind === :fk]
+    rows = Any[]
+    for x in order_by(filter(HM; history_id = h.pk), "m2m_history_id")
+        xd = getfield(x, :_data)::Dict{Symbol,Any}
+        r = Th()
+        rd = getfield(r, :_data)::Dict{Symbol,Any}
+        for g in tm.fields
+            is_auto_field(g) && continue
+            a = attname(g)
+            haskey(xd, a) && (rd[a] = xd[a])
+        end
+        rd[ofk] = obj.pk
+        # (a row naming an object deleted since can't come back)
+        all(g -> (v = rd[attname(g)]; v === nothing || attname(g) === ofk ||
+                  exists(filter(base_objects(related_model(g)); (something(fk_to_field(g), :pk) => v,)...))), fks) || continue
+        push!(rows, r)
+    end
+    not_recording() do
+        delete!(filter(base_objects(Th), Q(ofk => obj.pk)))
+        isempty(rows) || bulk_create(Vector{Th}(rows); db = instance_db(obj))
+    end
+    nothing
 end
 
 """
@@ -551,16 +705,21 @@ Base.@nospecializeinfer function as_of(@nospecialize(T::Type{<:Model}), date)
     for h in order_by(filter(history(T); history_date__lte = date), "history_date", "history_id")
         latest[record_pk(h)] = h
     end
-    out = Any[history_instance(h) for h in values(latest) if h.history_type != "-"]
-    sort!(out; by = o -> o.pk)
-    out
+    recs = Any[h for h in values(latest) if h.history_type != "-"]
+    out = Any[history_instance_bare(h) for h in recs]
+    attach_m2m_history!(out, recs)
+    foreach(o -> getfield(o, :_cache)[:_history_as_of] = date, out)
+    p = sortperm(out; by = o -> o.pk)
+    out[p]
 end
 Base.@nospecializeinfer function as_of(@nospecialize(obj::Model), date)
     h = first(order_by(filter(history(obj); history_date__lte = date), "-history_date", "-history_id"))
     T = concrete_model(typeof(obj))
     h === nothing && throw(DoesNotExist(T, "$(repr(obj)): it had not yet been created"))
     h.history_type == "-" && throw(DoesNotExist(T, "$(repr(obj)): it had already been deleted"))
-    history_instance(h)
+    o = history_instance(h)
+    getfield(o, :_cache)[:_history_as_of] = date
+    o
 end
 
 "One field's change between two records."

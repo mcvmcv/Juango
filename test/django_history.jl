@@ -476,3 +476,227 @@ end
         @test occursin(rurl, text(get(cv3, url)))
     end
 end
+
+# --- #590: HistoricForeignKey/HistoricOneToOneField, inherit, m2m rows restored, clean_duplicate_history --base-manager ---
+
+@model struct HistOrg
+    name = CharField(max_length = 20)
+    Meta(table = "hist_org", app_label = "hist", history = true)
+end
+@model struct HistOrgPlain                       # (TestOrganization: no history)
+    name = CharField(max_length = 20)
+    Meta(table = "hist_org_plain", app_label = "hist")
+end
+@model struct HistMember                         # TestHistoricParticipantToHistoricOrganization
+    name = CharField(max_length = 20, unique = true)
+    org = HistoricForeignKey(HistOrg; on_delete = :CASCADE, related_name = :historic_members)
+    Meta(table = "hist_member", app_label = "hist", history = true)
+end
+@model struct HistMemberPlain                    # TestParticipantToHistoricOrganization
+    name = CharField(max_length = 20, unique = true)
+    org = HistoricForeignKey(HistOrg; on_delete = :CASCADE, related_name = :members)
+    Meta(table = "hist_member_plain", app_label = "hist")
+end
+@model struct HistMemberToPlain                  # TestHistoricParticipantToOrganization
+    name = CharField(max_length = 20, unique = true)
+    org = HistoricForeignKey(HistOrgPlain; on_delete = :CASCADE, related_name = :members)
+    Meta(table = "hist_member_to_plain", app_label = "hist", history = true)
+end
+@model struct HistSeat                           # TestHistoricParticipantToHistoricOrganizationOneToOne
+    name = CharField(max_length = 20, unique = true)
+    org = HistoricOneToOneField(HistOrg; on_delete = :CASCADE, related_name = :historic_seat)
+    Meta(table = "hist_seat", app_label = "hist", history = true)
+end
+# inherit (simple-history's registry_tests): an abstract model's history only with inherit = true; a concrete
+# model's goes to its multi-table children with inherit = true, without its table_name
+@abstract_model struct HistTrackedBase
+    note = CharField(max_length = 20, default = "")
+    Meta(history = (inherit = true,))
+end
+@model struct HistTrackedChild <: HistTrackedBase
+    title = CharField(max_length = 20)
+    Meta(table = "hist_tracked_child", app_label = "hist")
+end
+@test_logs (:warn, r"abstract model \(HistUntrackedBase\) without inherit = true") @eval @abstract_model struct HistUntrackedBase
+    note = CharField(max_length = 20, default = "")
+    Meta(history = true)
+end
+@model struct HistUntrackedChild <: HistUntrackedBase
+    title = CharField(max_length = 20)
+    Meta(table = "hist_untracked_child", app_label = "hist")
+end
+@model struct HistBasePlace
+    name = CharField(max_length = 20)
+    Meta(table = "hist_base_place", app_label = "hist", history = (inherit = true, table_name = "hist_base_places_history"))
+end
+@model struct HistInhRestaurant <: HistBasePlace
+    serves_hot_dogs = BooleanField(default = false)
+    Meta(table = "hist_inh_restaurant", app_label = "hist")
+end
+@model struct HistPlainPlace
+    name = CharField(max_length = 20)
+    Meta(table = "hist_plain_place", app_label = "hist", history = true)
+end
+@model struct HistPlainRestaurant <: HistPlainPlace
+    stars = IntegerField(default = 0)
+    Meta(table = "hist_plain_restaurant", app_label = "hist")
+end
+# clean_duplicate_history --base-manager: PollWithCustomManager
+@model struct HistHidePoll
+    question = CharField(max_length = 50)
+    hidden = BooleanField(default = false)
+    Meta(table = "hist_hide_poll", app_label = "hist", history = true)
+end
+Juango.default_queryset(::Type{HistHidePoll}) = filter(base_objects(HistHidePoll); hidden = false)
+redirect_stdout(devnull) do
+    ms = Any[HistOrg, history_model(HistOrg), HistOrgPlain, HistMember, history_model(HistMember), HistMemberPlain,
+             HistMemberToPlain, history_model(HistMemberToPlain), HistSeat, history_model(HistSeat),
+             HistTrackedChild, history_model(HistTrackedChild), HistUntrackedChild, HistBasePlace, history_model(HistBasePlace),
+             HistInhRestaurant, history_model(HistInhRestaurant), HistPlainPlace, history_model(HistPlainPlace), HistPlainRestaurant,
+             HistHidePoll, history_model(HistHidePoll)]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+    Juango.update_permissions!(ms)
+end
+hist_tick() = (sleep(0.01); t = Juango.timezone_now(); sleep(0.01); t)
+
+@testset "model history: HistoricForeignKey (simple-history's HistoricForeignKeyTest)" begin
+    # non-historic to historic: an ordinary foreign key
+    org = create(HistOrg; name = "original")
+    part = create(HistMemberPlain; name = "part", org = org)
+    before_mod = hist_tick()
+    @test part.org.id == org.id && count(org.members) == 1 && first(org.members).id == part.id
+    historg = only(filter(o -> o.name == "original", as_of(HistOrg, before_mod)))
+    @test count(historg.members) == 1 && first(historg.members).id == part.id
+    org.name = "modified"; save!(org)
+    @test get(HistMemberPlain; name = "part").org.name == "modified"
+    # historic to non-historic: an ordinary foreign key
+    porg = create(HistOrgPlain; name = "org")
+    hp = create(HistMemberToPlain; name = "original", org = porg)
+    @test count(porg.members) == 1
+    @test history_instance(first(history(hp))).org.id == porg.id
+    # historic to historic: across the relation at the same time
+    org = create(HistOrg; name = "original")
+    p1 = create(HistMember; name = "p1", org = org)
+    t1 = hist_tick()
+    p2 = create(HistMember; name = "p2", org = org)
+    sleep(0.01)                                   # (DateTime is in milliseconds: p2's record before the rename's)
+    org.name = "modified"; save!(org)
+    t2 = hist_tick()
+    delete!(p1)
+    t3 = hist_tick()
+    at(t, n) = only(filter(o -> o.name == n, as_of(HistMember, t)))
+    p1t1 = at(t1, "p1")
+    @test p1t1.org.id == org.id && p1t1.org.name == "original"
+    @test at(t2, "p1").org.name == "modified"
+    @test at(t2, "p2").org.name == "modified" && at(t3, "p2").org.name == "modified"
+    @test is_historic(p1t1.org)
+    # reverse
+    ot(t) = only(filter(o -> o.id == org.id, as_of(HistOrg, t)))
+    @test [m.name for m in ot(t1).historic_members] == ["p1"]
+    @test sort([m.name for m in ot(t2).historic_members]) == ["p1", "p2"]
+    @test [m.name for m in ot(t3).historic_members] == ["p2"]
+    @test all(is_historic, ot(t2).historic_members)
+    @test [m.name for m in org.historic_members] == ["p2"]            # (current: a queryset)
+    @test is_historic(ot(t1)) && !is_historic(org)
+    @test to_historic(ot(t1)) isa history_model(HistOrg) && to_historic(org) === nothing
+    # an object from a record (no as_of): the record's time
+    recs = collect(order_by(history(HistMember), "history_date", "history_id"))
+    p2rec = only(filter(h -> h.name == "p2", recs))
+    @test history_instance(p2rec).org.name == "original"
+    @test history_instance(first(history(p2))).org.name == "original"   # (p2's only record: before the rename)
+    # related object not there yet: DoesNotExist
+    late = create(HistOrg; name = "late")
+    mv = create(HistMember; name = "mover", org = org)
+    tm = hist_tick()
+    mv.org = late; save!(mv)
+    @test history_instance(first(history(mv))).org.name == "late"
+    update!(filter(history_model(HistOrg); history_object_id = late.id); history_date = Juango.timezone_now() + Dates.Day(1))
+    @test_throws Juango.DoesNotExist history_instance(first(history(mv))).org
+    @test at(tm, "mover").org.name == "modified"
+    # the historical model's own key is a plain foreign key
+    @test !Juango.historic_fk(Juango.getfield_meta(history_model(HistMember), :org))
+end
+
+@testset "model history: HistoricOneToOneField (simple-history's HistoricOneToOneFieldTest)" begin
+    org = create(HistOrg; name = "original")
+    p1 = create(HistSeat; name = "p1", org = org)
+    t1 = hist_tick()
+    org.name = "modified"; save!(org)
+    p1.name = "p1_modified"; save!(p1)
+    t2 = hist_tick()
+    p1t1 = only(filter(o -> o.name == "p1", as_of(HistSeat, t1)))
+    @test p1t1.org.id == org.id && p1t1.org.name == "original"
+    p1t2 = only(filter(o -> o.name == "p1_modified", as_of(HistSeat, t2)))
+    @test p1t2.org.name == "modified"
+    ot(t) = only(filter(o -> o.id == org.id, as_of(HistOrg, t)))
+    @test ot(t1).historic_seat.name == "p1"
+    @test ot(t2).historic_seat.name == "p1_modified"
+    @test org.historic_seat.name == "p1_modified"
+    lone = create(HistOrg; name = "lone")
+    @test as_of(lone, hist_tick()).historic_seat === nothing
+end
+
+@testset "model history: inherit (simple-history's registry_tests)" begin
+    @test has_history(HistTrackedChild)
+    @test [f.name for f in Juango.modelmeta(history_model(HistTrackedChild)).fields] ==
+          [:history_object_id, :note, :title, :history_id, :history_date, :history_change_reason, :history_type, :history_user]
+    @test !has_history(HistUntrackedChild)
+    c = create(HistTrackedChild; title = "t")
+    @test count(history(c)) == 1
+    # a concrete model's: its multi-table children get their own, with the default table (test_history_table_name_is_not_inherited)
+    @test Juango.modelmeta(history_model(HistBasePlace)).table == "hist_base_places_history"
+    @test has_history(HistInhRestaurant)
+    @test Juango.modelmeta(history_model(HistInhRestaurant)).name == "HistoricalHistInhRestaurant"
+    @test Juango.modelmeta(history_model(HistInhRestaurant)).table == "hist_historicalhistinhrestaurant"
+    r = create(HistInhRestaurant; name = "KFC", serves_hot_dogs = true)
+    @test count(history(r)) == 1 && first(history(r)).serves_hot_dogs == true && first(history(r)).name == "KFC"
+    # without inherit, a multi-table child has none of its own
+    @test !has_history(HistPlainRestaurant)
+end
+
+@testset "model history: history_instance and revert! restore many-to-many rows" begin
+    t1, t2, t3 = create(HistTag; name = "m1"), create(HistTag; name = "m2"), create(HistTag; name = "m3")
+    p = create(HistPoll; question = "m2m?")
+    add!(p.tags, t1, t2)
+    h12 = first(history(p))
+    remove!(p.tags, t1); add!(p.tags, t3)
+    @test sort([t.name for t in p.tags]) == ["m2", "m3"]
+    # the object as it was: its many-to-many fields as the record has them, without a query
+    o = history_instance(h12)
+    @test sort([t.name for t in o.tags]) == ["m1", "m2"]
+    tm = first(history(p)).history_date
+    @test sort([t.name for t in as_of(p, tm).tags]) == ["m2", "m3"]
+    @test sort([t.name for t in only(filter(x -> x.id == p.id, as_of(HistPoll, tm))).tags]) == ["m2", "m3"]
+    # revert!: the rows come back too, and the new record has them
+    n = count(history(p))
+    revert!(h12)
+    @test sort([t.name for t in get(HistPoll; id = p.id).tags]) == ["m1", "m2"]
+    @test count(history(p)) == n + 1
+    nh = first(history(p))
+    @test nh.history_type == "~" && sort([r.histtag_id for r in nh.tags]) == sort([t1.id, t2.id])
+    # a deleted object comes back with its rows; a row naming a deleted tag is left out
+    pid = p.id
+    delete!(p)
+    @test count(filter(Juango.through(HistPoll, :tags); histpoll_id = pid)) == 0
+    delete!(t2)
+    back = revert!(h12)
+    @test [t.name for t in get(HistPoll; id = pid).tags] == ["m1"]
+    @test first(history(back)).history_type == "+" && [r.histtag_id for r in first(history(back)).tags] == [t1.id]
+end
+
+@testset "model history: clean_duplicate_history --base-manager (simple-history's test_auto_cleanup_basemanage)" begin
+    H = history_model(HistHidePoll)
+    function prepare()
+        without_history(() -> delete!(base_objects(HistHidePoll))); delete!(base_objects(H))
+        one = create(HistHidePoll; question = "hidden in the default queryset", hidden = true); save!(one)
+        two = create(HistHidePoll; question = "visible"); save!(two)
+        @test count(base_objects(H)) == 4
+    end
+    io = IOBuffer()
+    prepare()
+    call_command("clean_duplicate_history", "--auto"; stdout = io)
+    @test count(base_objects(H)) == 3
+    prepare()
+    call_command("clean_duplicate_history", "--auto", "--base-manager"; stdout = io)
+    @test count(base_objects(H)) == 2
+end

@@ -302,11 +302,47 @@ Base.@nospecializeinfer function check_meta_options(@nospecialize(T::Type), @nos
     throw(ArgumentError("$T: 'class Meta' got invalid attribute(s): $(join(bad, ","))" * (isempty(hints) ? "" : " ($(join(hints, "; ")))")))
 end
 
+# (model history, contrib/history.jl: here, as models are registered before it is loaded)
+"Whether a foreign key is a `HistoricForeignKey` or `HistoricOneToOneField`."
+historic_fk(f::Field) = f.form !== nothing && get(f.form, :historic, false) === true
+
+"""
+The history a model inherits (simple-history's `inherit = true`): an abstract model's `Meta(history = (inherit = true, ...))`
+goes to the models below it, and a concrete model's to its multi-table children, without its `table_name` (nor, for a
+child, its `m2m_fields`). Without
+`inherit`, an abstract model's history goes to none of them (a warning says so when it's declared).
+"""
+Base.@nospecializeinfer function inherited_history_meta(@nospecialize(T::Type), @nospecialize(meta::NamedTuple), @nospecialize(own::NamedTuple),
+                                                        @nospecialize(parent), proxy::Bool)
+    haskey(own, :history) && return meta
+    inh(o) = o isa NamedTuple && get(o, :inherit, false) === true
+    strip_table(o) = Base.structdiff(o, NamedTuple{(:table_name,)})
+    if haskey(meta, :history)                      # (from an abstract base)
+        o = meta.history
+        return inh(o) ? merge(meta, (history = strip_table(o),)) : Base.structdiff(meta, NamedTuple{(:history,)})
+    end
+    if parent !== nothing && !proxy
+        o = get(modelmeta(parent).extra, :history, false)
+        # (not its many-to-many fields: a child's relations are its own)
+        inh(o) && return merge(meta, (history = Base.structdiff(strip_table(o), NamedTuple{(:m2m_fields,)}),))
+    end
+    meta
+end
+"An abstract model's `Meta(history = ...)` without `inherit = true` gives its models no history: warn, as simple-history does."
+Base.@nospecializeinfer function check_abstract_history(@nospecialize(T::Type), @nospecialize(meta::NamedTuple))
+    haskey(meta, :history) || return nothing
+    o = meta.history
+    (o isa NamedTuple && get(o, :inherit, false) === true) ||
+        @warn "Historical records added to abstract model ($(nameof(T))) without inherit = true"
+    nothing
+end
+
 Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields::Vector, @nospecialize(meta::NamedTuple = NamedTuple()))
     # inherited from abstract models (the Julia supertype's chain, then Meta(mixins = [...])): their fields come
     # first, their Meta options are defaults
     S0 = supertype(T)
     inherited, imeta = inherited_abstract(haskey(ABSTRACT_MODELS, S0) ? S0 : nothing, mixins_of(T, meta))
+    own = meta
     meta = merge(imeta, Base.structdiff(meta, NamedTuple{(:mixins,)}))
     fields = vcat(filter(p -> !any(q -> q.first === p.first, fields), inherited), fields)
     check_meta_options(T, meta)
@@ -322,6 +358,7 @@ Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields:
     proxy = get(meta, :proxy, false)
     proxy && parent === nothing && error("$T: Meta(proxy=true) needs a concrete parent model (struct $T <: Parent)")
     proxy && !isempty(fields) && error("$T: a proxy model can't add fields")
+    meta = inherited_history_meta(T, meta, own, parent, proxy)      # (contrib/history.jl)
     if parent !== nothing
         pm = modelmeta(parent)
         haskey(meta, :ordering) || (meta = merge(meta, (ordering = pm.ordering,)))
@@ -666,6 +703,7 @@ Base.@nospecializeinfer function define_model!(@nospecialize(T::Type), fields::V
 end
 Base.@nospecializeinfer function define_abstract_model!(@nospecialize(T::Type), fields::Vector, @nospecialize(meta::NamedTuple))
     record_for_package!(parentmodule(T), (:abstract, T, fields, meta))
+    check_abstract_history(T, meta)
     ABSTRACT_MODELS[T] = (fields, meta)
 end
 
@@ -883,6 +921,10 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
             note_eager_use(T, s)          # (a select_related on a NULL key was still read, #262)
             return nothing
         end
+        if historic_fk(f)                                # (from an object as it was: the related one as it was then)
+            r = historic_forward(m, f, id)
+            r === NOTFOUND || return r
+        end
         c = get(cache, s, nothing)
         (c !== nothing && target_value(f, c) == id) && (note_eager_use(T, s); return c)
         check_fetch!(m, s)
@@ -930,6 +972,10 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     end
     for (rn, M, rf) in reverse_relations(T)
         rn === s || continue
+        if historic_fk(rf)                               # (a HistoricForeignKey's reverse side from an object as it was)
+            r = historic_reverse(m, rf, M)
+            r === NOTFOUND || return r
+        end
         # an unsaved object's related manager can't be queried, as Django's (4.1+) (#274); a key whose (to_field)
         # value is still NULL has no related rows; add! asks for a value
         base = !rf.one_to_one && getproperty(m, :pk) === nothing ?
