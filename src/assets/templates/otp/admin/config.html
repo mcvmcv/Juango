@@ -1,0 +1,8 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<div class="qrcode-container">
+  <p id="qrcode">{{ qrcode_svg }}</p>
+  <p><a href="../qrcode/">{% translate "QR code image" %}</a></p>
+  <p class="config-url">{{ config_url }}</p>
+</div>
+{% endblock %}

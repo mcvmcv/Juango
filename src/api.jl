@@ -90,7 +90,8 @@ export UserObjectPermission, GroupObjectPermission, ObjectPermissionBackend, Obj
 export AccessAttempt, AccessLog, AccessFailureLog, AxesBackend, AxesMiddleware, axes_reset, axes_is_locked, user_locked_out
 export TOTPDevice, HOTPDevice, StaticDevice, StaticToken, EmailDevice, OTPMiddleware, OTPAuthenticationForm, OTPTokenForm, OTPLoginView,
        otp_required, is_verified, otp_device, otp_login!, verify_token!, verify_is_allowed, generate_challenge!, devices_for_user,
-       user_has_device, match_token, config_url, hotp, totp, otp_admin!, add_static_token!, persistent_id, device_from_persistent_id
+       user_has_device, match_token, config_url, hotp, totp, otp_admin!, add_static_token!, persistent_id, device_from_persistent_id,
+       register_otp_device!, generate_token!, generate_is_allowed, is_interactive, otp_verification_failed, otp_qrcode_svg, qr_matrix, qr_svg
 export ratelimit, is_ratelimited, get_usage, Ratelimited, RatelimitMiddleware
 export TaggitTag, TaggitItem, TagBase, ItemBase, TaggedItemBase, CommonGenericTaggedItemBase, GenericTaggedItemBase, GenericUUIDTaggedItemBase,
        TaggableManager, add_tags!, remove_tags!, set_tags!, clear_tags!, tags_for, tag_names, tag_slugs,

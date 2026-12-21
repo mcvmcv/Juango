@@ -3,6 +3,43 @@
 # config_url; tests for the forms, the login view, otp_required, the admin site and addstatictoken).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
+# a device type of one's own (#569): a side channel (token, valid_until), throttling, a cooldown and timestamps
+@model struct OtpSmsDevice
+    user = ForeignKey(USER_MODEL; on_delete = :CASCADE)
+    name = CharField(max_length = 64)
+    confirmed = BooleanField(default = true)
+    number = CharField(max_length = 20)
+    token = CharField(max_length = 16, null = true, blank = true)
+    valid_until = DateTimeField(null = true, blank = true)
+    throttling_failure_timestamp = DateTimeField(null = true, blank = true, default = nothing)
+    throttling_failure_count = PositiveIntegerField(default = 0)
+    last_generated_timestamp = DateTimeField(null = true, blank = true)
+    created_at = DateTimeField(null = true, blank = true, auto_now_add = true)
+    last_used_at = DateTimeField(null = true, blank = true)
+    Meta(table = "otp_sms_device", app_label = "otpsms")
+end
+const OTP_SMS_SENT = Pair{String,String}[]
+Juango.otp_cooldown_duration(::OtpSmsDevice) = 30
+Juango.otp_throttle_factor(::OtpSmsDevice) = 2
+function Juango.generate_challenge!(d::OtpSmsDevice)
+    generate_is_allowed(d)[1] || return "wait"
+    d.last_generated_timestamp = Juango.timezone_now()
+    generate_token!(d; length = 4, valid_secs = 60)
+    push!(OTP_SMS_SENT, d.number => d.token)
+    "sent by SMS"
+end
+@model struct OtpPinDevice                    # (no mixins: a fixed PIN)
+    user = ForeignKey(USER_MODEL; on_delete = :CASCADE)
+    name = CharField(max_length = 64)
+    confirmed = BooleanField(default = true)
+    pin = CharField(max_length = 8)
+    Meta(table = "otp_pin_device", app_label = "otpsms")
+end
+Juango.otp_check!(d::OtpPinDevice, token) = strip(string(token)) == d.pin
+redirect_stdout(devnull) do
+    Juango.sync_models!([OtpSmsDevice, OtpPinDevice]); append!(PORT_MODELS, [OtpSmsDevice, OtpPinDevice])
+end
+
 @testset "django-otp: one-time passwords (#112)" begin
     # RFC 4226 appendix D and RFC 6238 appendix B
     key = Vector{UInt8}(codeunits("12345678901234567890"))
@@ -139,7 +176,7 @@
         c2 = Client()
         r = post(c2, "/login/", Dict("username" => "otp_bo", "password" => "pw-bo", "otp_device" => persistent_id(d), "otp_token" => "123456"))
         @test occursin("Invalid device. Please select a device.", text(r))
-        e.confirmed = true; save!(e); empty!(Juango.outbox)
+        e.confirmed = true; e.last_generated_timestamp = nothing; save!(e); empty!(Juango.outbox)      # (no cooldown left from above, #569)
         r = post(c2, "/login/", Dict("username" => "otp_bo", "password" => "pw-bo", "otp_challenge" => "1"))
         @test r.status == 200 && occursin("OTP Challenge: sent by email", text(r)) && length(Juango.outbox) == 1
         code = strip(only(Juango.outbox).body)
@@ -224,5 +261,126 @@
             delete!(objects(M))
         end
         configure!(INSTALLED_APPS = old[:INSTALLED_APPS], MIDDLEWARE = old[:MIDDLEWARE], ROOT_URLCONF = old[:ROOT_URLCONF], LOGIN_URL = old[:LOGIN_URL], EMAIL_BACKEND = old[:EMAIL_BACKEND])
+    end
+end
+
+# #569: after django-otp's tests: test_models (custom Device subclasses: SideChannelDevice, ThrottlingMixin,
+# CooldownMixin, TimestampMixin), plugins/otp_email/tests.py (cooldown, the HTML body, {token} in the subject),
+# test_forms (otp_verification_failed), plugins/otp_totp/tests.py (config_url's image, the admin's config and
+# qrcode views) and a QR encoder in Julia.
+@testset "django-otp: device types, QR codes, email cooldown and HTML, verification_failed (#569)" begin
+    # the QR encoder: RS codewords of thonky.com's "HELLO WORLD" 1-M example, capacities, format and version bits
+    @test Juango.qr_rs_remainder([32, 91, 11, 120, 209, 114, 220, 77, 67, 64, 236, 17, 236, 17, 236, 17], Juango.qr_rs_divisor(10)) ==
+          [196, 35, 39, 119, 235, 215, 231, 226, 93, 23]
+    @test [Juango.qr_data_codewords(1, e) for e in (:L, :M, :Q, :H)] == [19, 16, 13, 9]
+    @test [Juango.qr_data_codewords(40, e) for e in (:L, :M, :Q, :H)] == [2956, 2334, 1666, 1276]
+    @test Juango.qr_format_bits(:M, 0) == 0b101010000010010 && Juango.qr_format_bits(:L, 4) == 0b110011000101111
+    @test Juango.qr_alignment_positions(7) == [6, 22, 38] && Juango.qr_alignment_positions(32) == [6, 34, 60, 86, 112, 138]
+    @test Juango.qr_alignment_positions(40) == [6, 30, 58, 86, 114, 142, 170] && Juango.qr_alignment_positions(15) == [6, 26, 48, 70]
+    m = qr_matrix("hi")
+    @test size(m) == (21, 21) && all(m[1, 1:7]) && all(m[1:7, 1]) && !m[2, 2] && all(m[3:5, 3]) && m[14, 9]     # (finder, dark module)
+    @test [m[7, x] for x in 9:13] == [true, false, true, false, true]                                               # (timing)
+    @test size(qr_matrix("x"^14)) == (21, 21) && size(qr_matrix("x"^15)) == (25, 25) && size(qr_matrix("x"^17; ecl = :L)) == (21, 21)
+    m7 = qr_matrix("y"^110)                                                                                         # (version 7: version bits)
+    @test size(m7) == (45, 45) && sum(m7[i % 3 + 45 - 11 + 1, i ÷ 3 + 1] << i for i in 0:17) == 0x07c94
+    @test_throws ArgumentError qr_matrix("z"^3000)
+    @test qr_matrix("hi"; mask = 3) != qr_matrix("hi"; mask = 5)
+    svg = qr_svg("hi"; scale = 2)
+    @test startswith(svg, "<svg") && occursin("width=\"58\"", svg) && occursin("viewBox=\"0 0 29 29\"", svg)
+
+    old = Dict(k => get(settings, k, nothing) for k in (:INSTALLED_APPS, :ROOT_URLCONF, :EMAIL_BACKEND, :OTP_EMAIL_COOLDOWN_DURATION,
+                                                         :OTP_EMAIL_BODY_HTML_TEMPLATE, :OTP_EMAIL_BODY_HTML_TEMPLATE_PATH, :OTP_EMAIL_SUBJECT,
+                                                         :OTP_TOTP_IMAGE, :OTP_HOTP_IMAGE, :OTP_TOTP_ISSUER))
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.otp"]), EMAIL_BACKEND = :locmem)
+    configure!(ROOT_URLCONF = [path("admin/", Admin.urls())])
+    try
+        migrate(verbose = false)
+        @test isempty(Juango.makemigrations(app = "otp", dry_run = true, verbose = false))
+        u = create_user("otp2_al"; password = "pw-al", email = "al@example.com")
+
+        # a device type of one's own
+        register_otp_device!(OtpSmsDevice); register_otp_device!(OtpPinDevice); register_otp_device!(OtpSmsDevice)
+        @test count(==(OtpSmsDevice), Juango.OTP_DEVICE_MODELS) == 1
+        @test_throws ArgumentError register_otp_device!(Juango.StaticToken)
+        sms = create(OtpSmsDevice; user = u, name = "sms", number = "+1555")
+        pin = create(OtpPinDevice; user = u, name = "pin", pin = "4321")
+        @test sms.created_at !== nothing && sms.last_used_at === nothing
+        @test [typeof(x) for x in devices_for_user(u)] == [OtpSmsDevice, OtpPinDevice]
+        @test persistent_id(sms) == "otpsms.otpsmsdevice/$(sms.id)" && device_from_persistent_id(persistent_id(sms)).id == sms.id
+        @test is_interactive(sms) && !is_interactive(pin) && is_interactive(create(EmailDevice; user = u, name = "m")) &&
+              !is_interactive(create(TOTPDevice; user = u, name = "t"))
+        @test generate_challenge!(sms) == "sent by SMS" && length(last(OTP_SMS_SENT)[2]) == 4
+        @test generate_challenge!(sms) == "wait" && first(generate_is_allowed(sms)) == false &&
+              last(generate_is_allowed(sms))[:reason] === :cooldown_duration_pending
+        code = last(OTP_SMS_SENT)[2]
+        wrong = code == "0000" ? "1111" : "0000"
+        @test !verify_token!(sms, wrong) && sms.throttling_failure_count == 1
+        @test !verify_token!(sms, code)                                  # (throttled: 2 s for the first failure, with factor 2)
+        sms.throttling_failure_timestamp = Juango.timezone_now() - Dates.Second(3); save!(sms)
+        @test verify_token!(sms, code) && sms.token === nothing && sms.throttling_failure_count == 0
+        @test sms.last_used_at !== nothing && sms.last_generated_timestamp === nothing && generate_is_allowed(sms)[1]   # (a success ends the cooldown)
+        @test !verify_token!(sms, code)
+        @test verify_token!(pin, "4321") && !verify_token!(pin, "1") && verify_is_allowed(pin) == (true, nothing)
+        @test match_token(u, "4321").id == pin.id
+        delete!(objects(TOTPDevice)); delete!(objects(EmailDevice))
+
+        # email: a cooldown between codes, the HTML body, {token} in the subject
+        e = create(EmailDevice; user = u, name = "mail")
+        empty!(Juango.outbox)
+        configure!(OTP_EMAIL_BODY_HTML_TEMPLATE = "<p>{{ token }} {{ extra }}</p>", OTP_EMAIL_SUBJECT = "Your code {token}")
+        @test generate_challenge!(e; extra_context = Dict("extra" => "hello")) == "sent by email"
+        msg = only(Juango.outbox)
+        @test msg.subject == "Your code " * e.token && only(msg.alternatives)[1] == "<p>$(e.token) hello</p>" && e.last_generated_timestamp !== nothing
+        r = generate_challenge!(e)
+        @test startswith(r, "Token generation cooldown period has not expired yet. Next generation allowed ") && length(Juango.outbox) == 1
+        @test verify_token!(e, e.token) && e.last_used_at !== nothing && e.last_generated_timestamp === nothing
+        configure!(OTP_EMAIL_BODY_HTML_TEMPLATE = nothing, OTP_EMAIL_BODY_HTML_TEMPLATE_PATH = "otp2_html.html", OTP_EMAIL_COOLDOWN_DURATION = 0)
+        write(joinpath(TPL, "otp2_html.html"), "<b>{{ token }}</b>")
+        generate_challenge!(e); generate_challenge!(e)                   # (no cooldown)
+        @test length(Juango.outbox) == 3 && only(last(Juango.outbox).alternatives)[1] == "<b>$(e.token)</b>"
+
+        # otp_verification_failed
+        failed = Any[]
+        rcv = (sender; user, kw...) -> push!(failed, (sender, user.username))
+        connect!(otp_verification_failed, rcv)
+        try
+            f = OTPAuthenticationForm(Dict("username" => "otp2_al", "password" => "pw-al", "otp_device" => persistent_id(pin), "otp_token" => "9"))
+            @test !is_valid(f) && failed == [(:OTPAuthenticationForm, "otp2_al")]
+            f = OTPAuthenticationForm(Dict("username" => "otp2_al", "password" => "pw-al", "otp_device" => persistent_id(pin), "otp_token" => "4321"))
+            @test is_valid(f) && length(failed) == 1
+        finally
+            disconnect!(otp_verification_failed, rcv)
+        end
+
+        # config_url: OTP_TOTP_IMAGE / OTP_HOTP_IMAGE
+        t = create(TOTPDevice; user = u, name = "phone", key = "3132333435363738393031323334353637383930")
+        configure!(OTP_TOTP_ISSUER = nothing, OTP_TOTP_IMAGE = "https://test.invalid/square.png")
+        @test config_url(t) == "otpauth://totp/otp2_al?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30&image=https://test.invalid/square.png"
+        h = create(HOTPDevice; user = u, name = "fob", key = "3132333435363738393031323334353637383930")
+        configure!(OTP_HOTP_IMAGE = d -> "https://test.invalid/$(d.name).png")
+        @test endswith(config_url(h), "&counter=0&image=https://test.invalid/fob.png")
+
+        # QR codes: the admin's config and qrcode pages, linked from the device list
+        @test startswith(otp_qrcode_svg(t), "<svg")
+        root = create_superuser("otp2_root"; password = "pw-root")
+        c = Client(); force_login!(c, Juango.get(User; id = root.id))
+        r = get(c, "/admin/otp/totpdevice/")
+        @test r.status == 200 && occursin("href=\"$(t.id)/config/\">qrcode</a>", text(r))
+        r = get(c, "/admin/otp/totpdevice/$(t.id)/config/")
+        @test r.status == 200 && occursin("<svg", text(r)) && occursin("otpauth://totp/", text(r)) && occursin("href=\"../qrcode/\"", text(r))
+        r = get(c, "/admin/otp/totpdevice/$(t.id)/qrcode/")
+        @test r.status == 200 && startswith(Juango.getheader(r, "Content-Type"), "image/svg+xml") && text(r) == otp_qrcode_svg(t)
+        @test get(c, "/admin/otp/hotpdevice/$(h.id)/qrcode/").status == 200
+        staff = create_user("otp2_staff"; password = "pw", is_staff = true)
+        cs = Client(); force_login!(cs, Juango.get(User; id = staff.id))
+        @test get(cs, "/admin/otp/totpdevice/$(t.id)/qrcode/").status == 403
+        override_settings(OTP_ADMIN_HIDE_SENSITIVE_DATA = true) do
+            @test get(c, "/admin/otp/totpdevice/$(t.id)/config/").status == 403
+        end
+    finally
+        for M in (StaticToken, StaticDevice, TOTPDevice, HOTPDevice, EmailDevice, OtpSmsDevice, OtpPinDevice)
+            delete!(objects(M))
+        end
+        configure!(; (k => v for (k, v) in old)...)
     end
 end
