@@ -1570,6 +1570,53 @@ end
             @test !occursin(">Documentation</a>", text(get(c, "$(dirname(DAV))/")))
         finally
             Admin.unregister!(DavBook)
+# A proxy's objects are logged under the proxy's own content type (#586)
+@model struct DavBookProxy <: DavBook
+    Meta(proxy = true)
+end
+@testset "django admin_utils: test_proxy_model_content_type_is_used_for_log_entries; the proxy's history" begin
+    port_block() do
+        Admin.register!(DavBook); Admin.register!(DavBookProxy)
+        try
+            c = dav_super("dav_super_proxy")
+            pct = Juango.get_for_model(DavBookProxy; for_concrete_model = false)
+            bct = Juango.get_for_model(DavBook)
+            @test pct.id != bct.id
+            latest_log() = first(order_by(objects(Juango.LogEntry), "-id"))
+            # add
+            r = post(c, "$DAV/davbookproxy/add/", Dict("name" => "Foo"))
+            @test r.status == 302 && getheader(r, "Location") == "$DAV/davbookproxy/"
+            e = latest_log()
+            @test e.action_flag == Juango.ADDITION && e.content_type.id == pct.id
+            id = e.object_id
+            # change
+            r = post(c, "$DAV/davbookproxy/$id/change/", Dict("name" => "New"))
+            @test r.status == 302 && getheader(r, "Location") == "$DAV/davbookproxy/"
+            e = latest_log()
+            @test e.action_flag == Juango.CHANGE && e.content_type.id == pct.id
+            # the same object changed through the concrete model's admin: its content type
+            r = post(c, "$DAV/davbook/$id/change/", Dict("name" => "Newer"))
+            @test r.status == 302 && latest_log().content_type.id == bct.id
+            # each history page lists its own model's entries (Django's history_view filters on get_content_type_for_model)
+            r = get(c, "$DAV/davbookproxy/$id/history/")
+            @test [e.action_flag for e in r.context["entries"]] == [Juango.ADDITION, Juango.CHANGE] && occursin("Added.", text(r))
+            r = get(c, "$DAV/davbook/$id/history/")
+            @test [e.action_flag for e in r.context["entries"]] == [Juango.CHANGE] && !occursin("Added.", text(r))
+            # the recent actions link to the proxy's admin for the proxy's entries
+            @test occursin("$DAV/davbookproxy/$id/change/", text(get(c, "/admin/")))
+            # delete
+            r = post(c, "$DAV/davbookproxy/$id/delete/", Dict("post" => "yes"))
+            @test r.status == 302 && getheader(r, "Location") == "$DAV/davbookproxy/"
+            e = latest_log()
+            @test e.action_flag == Juango.DELETION && e.content_type.id == pct.id
+            # log_action! itself (Django's LogEntryManager.log_actions takes for_concrete_model=False)
+            b = create(DavBook; name = "Direct")
+            Juango.log_action!(nothing, get(DavBookProxy; id = b.id), Juango.CHANGE, "x")
+            @test latest_log().content_type.id == pct.id
+            Juango.log_action!(nothing, b, Juango.CHANGE, "x")
+            @test latest_log().content_type.id == bct.id
+        finally
+            Admin.unregister!(DavBookProxy); Admin.unregister!(DavBook)
         end
     end
 end

@@ -25,12 +25,14 @@ Record an admin action on `obj` by `user` (`ADDITION`, `CHANGE` or `DELETION`). 
 message as Django's admin builds it: a list of `Dict("added" => ...)`, `Dict("changed" => Dict("fields" => [...]))` and
 `Dict("deleted" => ...)` (see `construct_change_message`), stored as JSON and translated when shown
 (`get_change_message`). Without one: `[{"added": {}}]` for an addition, `[]` ("No fields changed.") for a change.
+A proxy model's objects are logged under the proxy's own content type, as Django's admin does
+(`get_for_model(obj; for_concrete_model = false)`).
 """
 Base.@nospecializeinfer function log_action!(user, @nospecialize(obj::Model), flag::Integer, message = "")
     u = user isa Juango.AbstractBaseUser ? user : nothing
     msg = message isa AbstractVector ? JSON.json(message) :
           isempty(message) ? (flag == ADDITION ? "[{\"added\": {}}]" : flag == CHANGE ? "[]" : "") : String(message)
-    create(LogEntry; user = u, content_type = get_for_model(obj), object_id = pk_string(obj),
+    create(LogEntry; user = u, content_type = get_for_model(obj; for_concrete_model = false), object_id = pk_string(obj),
            object_repr = first(string(obj), 200), action_flag = flag, change_message = msg)
 end
 

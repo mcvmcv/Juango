@@ -3133,7 +3133,7 @@ Base.@nospecializeinfer function view_on_site_link(v, @nospecialize(obj))
     v === false && return nothing
     v isa Function && return v(obj)
     absolute_url(obj) === nothing && return nothing
-    reverse_url("admin:view_on_site"; content_type_id = Juango.get_for_model(typeof(obj)).id, object_id = admin_pk(obj))
+    reverse_url("admin:view_on_site"; content_type_id = Juango.get_for_model(typeof(obj); for_concrete_model = false).id, object_id = admin_pk(obj))
 end
 "`admin/r/<content type>/<id>/`: to the object's `get_absolute_url`, on its site's domain (Django's contenttypes shortcut)."
 view_on_site_view(req::Request; content_type_id, object_id) =
@@ -3299,7 +3299,7 @@ function history_view(req::Request, ma::ModelAdmin, object_id; extra_context = n
     obj = admin_object(ma, req, string(object_id))
     require_perm(req, ma, :view, :change; obj = obj)
     Juango.has_history(Juango.concrete_model(ma.model)) && return admin_history_records_view(req, ma, obj; extra_context)
-    qs = select_related(order_by(filter(LogEntry; content_type = get_for_model(ma.model), object_id = Juango.pk_string(obj)),
+    qs = select_related(order_by(filter(LogEntry; content_type = get_for_model(ma.model; for_concrete_model = false), object_id = Juango.pk_string(obj)),
                                  "action_time", "id"), :user)
     # (100 entries a page, through the admin's paginator: Django's history_view, page ?p=N)
     p = admin_paginator(ma, req, qs, 100)

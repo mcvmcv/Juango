@@ -2506,7 +2506,8 @@ Admin.register!(Post;
   (Old text messages are shown as they are.) `get_edited_object(entry)` and `get_admin_url(entry)` (the change page,
   or `nothing`) as Django's. Each object has a history page, 100 entries a page (`?p=2`), and the index lists your
   recent actions. Record your own entries with `log_action!(user, obj, CHANGE, "Published.")` (text) or a change
-  message list.
+  message list. As in Django, a proxy model's objects are logged under the proxy's own content type, so a
+  proxy's admin and its concrete model's admin each show their own history.
 - **Links and URL filters.** The login page links to the password reset ("Forgotten your login credentials?") when
   the project has a URL named `admin_password_reset` (`path("admin/password_reset/", PasswordResetView(); name =
   "admin_password_reset")`), and the header to the documentation when `admindocs_urls()` is mounted. `{% load
