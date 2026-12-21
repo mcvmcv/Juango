@@ -280,11 +280,17 @@ JuangoREST.throttle_wait(::DrfNeedsHeader, req, view) = Juango.header(req, "x-pa
                            throttles = [AnonRateThrottle("2/min"), UserRateThrottle("3/min")])
         cur = ModelViewSet(DrfSample; serializer = S, actions = [:list], pagination = CursorPagination(page_size = 2, ordering = "-volume"))
         curid = ModelViewSet(DrfSample; serializer = S, actions = [:list], pagination = CursorPagination(page_size = 3, ordering = "id"))
+        # filter_backends = []: no backends at all, not search, ordering or filterset (#590)
+        nofilt = ModelViewSet(DrfSample; serializer = S, actions = [:list], search_fields = [:note], ordering_fields = [:name],
+                              ordering = "-name", filterset_fields = [:plate], filter_backends = [], queryset = order_by(objects(DrfSample), "name"))
         api = API(title = "Filters")
+        add_viewset!(api, "nofilt", nofilt; basename = "nofilt")
         add_viewset!(api, "samples", vs; basename = "samples"); add_viewset!(api, "thr", thr; basename = "thr"); add_viewset!(api, "cur", cur; basename = "cur"); add_viewset!(api, "curid", curid; basename = "curid")
         override_settings(ROOT_URLCONF = [path("api/", api_urls(api))]) do
             c = Client()
             names(u) = [d["name"] for d in drf_json(get(c, u))]
+            @test names("/api/nofilt?search=red&ordering=-name&plate=$(pa.id)") == ["s1", "s2", "s3", "s4"]
+            @test !occursin("search", Juango.JSON.json(JuangoREST.openapi_schema(api)["paths"]["/nofilt"]))
             # SearchFilter: every term matches some field; "=" exact
             @test sort(names("/api/samples?search=red")) == ["s1", "s3"]
             @test names("/api/samples?search=red+alpha") == ["s1"]
@@ -358,6 +364,25 @@ JuangoREST.throttle_wait(::DrfNeedsHeader, req, view) = Juango.header(req, "x-pa
             @test get(c, "/api/samples").status == 200
             force_authenticate!(c, nothing)
             @test get(c, "/api/samples").status == 401
+        end
+        # force_authenticate! with a token (DRF's test_force_authenticate_with_token / _with_user_and_token, #590)
+        api3 = API(title = "Tokens"; auth = api_key_auth(k -> nothing))
+        add_viewset!(api3, "who", ModelViewSet(DrfSample; basename = "who", serializer = S, actions = [:list], permissions = [IsAuthenticated()],
+            list = req -> Dict("token" => string(something(request_auth(req), "")),
+                               "user" => req.user isa Juango.AbstractBaseUser ? req.user.username : "")))
+        override_settings(ROOT_URLCONF = [path("api/", api_urls(api3))]) do
+            c = Client()
+            force_authenticate!(c; token = "xyz")
+            d = drf_json(get(c, "/api/who"))
+            @test d["token"] == "xyz" && d["user"] == ""
+            force_authenticate!(c, root_user(); token = "xyz")
+            d = drf_json(get(c, "/api/who"))
+            @test d["token"] == "xyz" && d["user"] == root_user().username
+            force_authenticate!(c, root_user())
+            d = drf_json(get(c, "/api/who"))
+            @test d["token"] == "" && d["user"] == root_user().username
+            force_authenticate!(c, nothing)
+            @test get(c, "/api/who").status == 401
         end
     end
 end

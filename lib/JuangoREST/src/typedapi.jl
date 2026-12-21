@@ -383,8 +383,8 @@ function run_route(api::API, rt::APIRoute, req::Request, pathvals)
     if auth isa ViewSetAuth
         # (a viewset's route: it authenticates itself, DRF's way)
     elseif isempty(schemes)
-        forced = get(req.meta, :force_auth, nothing)
-        forced === nothing || set_api_user!(req, forced, nothing)          # (the test client's force_authenticate!)
+        forced = forced_credentials(req)
+        forced === nothing || set_api_user!(req, forced[1], forced[2])      # (the test client's force_authenticate!)
     else
         # (django-ninja's way: the route needs credentials, so none is a 401)
         ok = try

@@ -287,12 +287,22 @@ function force_login!(c::Client, u::AbstractBaseUser; backend = nothing)
 end
 
 """
-    force_authenticate!(c, user)      # the typed API's routes see `user`, whatever their `auth`
-    force_authenticate!(c, nothing)   # back to authenticating
+    force_authenticate!(c, user)                 # the API's routes and viewsets see `user`, whatever their `auth`
+    force_authenticate!(c; token = tok)          # ... and `request_auth(req)` is `tok` (with or without a user)
+    force_authenticate!(c, nothing)              # back to authenticating (and logged out, as DRF's)
 
 DRF's APIClient.force_authenticate: skip the API's authentication (token, key) in tests.
 """
-force_authenticate!(c::Client, @nospecialize(user)) = (c.forced_auth = user; user)
+function force_authenticate!(c::Client, @nospecialize(user = nothing); token = nothing)
+    if user === nothing && token === nothing
+        c.forced_auth = nothing
+        logout!(c)
+    else
+        # (a user alone is kept as itself; with a token, both)
+        c.forced_auth = token === nothing ? user : (user = user, token = token)
+    end
+    user
+end
 
 "Authenticate with username/password and log the client in. Returns `true` on success."
 function login!(c::Client; username, password)

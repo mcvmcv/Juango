@@ -254,6 +254,13 @@ end
     @test_throws JuangoREST.MissingAttribute S((; other = 1)).data
     ser = S(data = nothing)
     @test !is_valid(ser) && ser.errors == Dict("non_field_errors" => ["No data provided"])
+    # allow_null on the serializer itself: no payload is valid, as nothing (DRF's validate_empty_values, #590)
+    ser = S(data = nothing; allow_null = true)
+    @test is_valid(ser) && ser.validated_data === nothing && ser.errors == Dict()
+    ser = S(data = nothing; many = true, allow_null = true)
+    @test is_valid(ser) && ser.validated_data === nothing
+    @test !is_valid(S(data = nothing; many = true))
+    @test is_valid(S(data = Dict("char" => "abc", "integer" => 1); allow_null = true))
     @test S(data = Dict(:char => "abc", :integer => 123)) |> is_valid                      # (Symbol keys too)
     # every field's errors at once, DRF's shape, and a ValidationError from is_valid(...; raise_exception = true)
     ser = S(data = Dict("char" => "", "integer" => "x"))

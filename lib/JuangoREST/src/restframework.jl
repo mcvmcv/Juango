@@ -329,6 +329,8 @@ end
 Bind a serializer to an instance (or a list of them) and/or data. Unbound, with a field's options (`S(many = true,
 read_only = true)`, `S(required = false)`, `S(source = "plate")`), it's a nested serializer to declare as a field.
 With `many = true` and data, `allow_empty = false`, `max_length` and `min_length` limit the list (DRF's ListSerializer).
+`allow_null = true` takes `data = nothing` (no payload) as valid, with `validated_data` `nothing`, as DRF's (without it:
+"No data provided").
 """
 function (s::BaseSerializer)(instance = nothing; data = NO_DATA, partial::Bool = false, many::Bool = false, request = nothing,
                              context = Dict{Symbol,Any}(), kw...)
@@ -339,7 +341,7 @@ function (s::BaseSerializer)(instance = nothing; data = NO_DATA, partial::Bool =
     keep = pop!(kw, :fields, nothing)
     keep === nothing || (s = narrowed(s, keep))
     for k in keys(kw)
-        k in (:allow_empty, :max_length, :min_length) || throw(ArgumentError("unknown keyword `$k` binding a serializer"))
+        k in (:allow_empty, :max_length, :min_length, :allow_null) || throw(ArgumentError("unknown keyword `$k` binding a serializer"))
     end
     ctx = merge(Dict{Symbol,Any}(:request => request), Dict{Symbol,Any}(context))
     request === nothing && haskey(context, :request) && (ctx[:request] = context[:request])
@@ -353,7 +355,7 @@ as_declared(x::BoundSerializer) = getfield(x, :instance) === nothing && getfield
 function Base.getproperty(b::BoundSerializer, s::Symbol)
     s === :data && return serializer_data(b)
     s === :errors && return serializer_errors(b)
-    s === :validated_data && return (is_valid(b); b.many ? ((getfield(b, :errs) isa AbstractDict && !(keytype(getfield(b, :errs)) <: Integer)) ? Any[] : Any[i.validated for i in getfield(b, :items)]) :
+    s === :validated_data && return (is_valid(b); null_payload(b) ? nothing : b.many ? ((getfield(b, :errs) isa AbstractDict && !(keytype(getfield(b, :errs)) <: Integer)) ? Any[] : Any[i.validated for i in getfield(b, :items)]) :
                                      getfield(b, :validated))
     getfield(b, s)
 end
@@ -678,9 +680,13 @@ function serializer_errors(b::BoundSerializer)
     b.errs
 end
 
+"Whether the serializer was bound with no payload (`data = nothing`) and `allow_null = true`: valid, as `nothing`."
+null_payload(b::BoundSerializer) = getfield(b, :initial) === nothing && get(getfield(b, :opts), :allow_null, false) === true
 function validate_bound!(b::BoundSerializer)
     data = b.initial
     data === NO_DATA && throw(ArgumentError("is_valid needs a serializer bound with data = ..."))
+    # (DRF's validate_empty_values: no data with allow_null is valid, as None)
+    null_payload(b) && (b.validated = nothing; return Dict{String,Any}())
     s = b.serializer
     if b.many
         o = getfield(b, :opts)
@@ -1411,14 +1417,24 @@ function set_api_user!(req, @nospecialize(who), @nospecialize(auth))
     nothing
 end
 
+"The user and token of the test client's `force_authenticate!` (DRF's ForcedAuthentication), or `nothing`."
+function forced_credentials(req)
+    f = get(req.meta, :force_auth, nothing)
+    f === nothing && return nothing
+    f isa NamedTuple{(:user, :token)} ? (f.user, f.token) : (f, nothing)
+end
 """
 Authenticate a request with these schemes, in order (DRF's Request._authenticate): `true` when one of them (or
 the test client's `force_authenticate!`) gives a user, `false` for an anonymous request. Bad credentials throw
 `AuthenticationFailed`. A session's user the schemes don't include is not the request's user.
 """
 function drf_authenticate!(req, schemes)
-    forced = get(req.meta, :force_auth, nothing)
-    forced === nothing || (set_api_user!(req, forced, nothing); return true)
+    forced = forced_credentials(req)
+    if forced !== nothing
+        set_api_user!(req, forced[1], forced[2])
+        forced[1] === nothing && (req.user = nothing)        # (a token alone: no user, as DRF's)
+        return true
+    end
     for s in schemes
         r = authenticate_request(s, req)
         r === nothing && continue
@@ -2012,6 +2028,7 @@ none of them is a built-in one (`DjangoFilterBackend`, `SearchFilter`, `Ordering
 a viewset filters without naming them; once one is named, only those named run, in their order (DRF's).
 """
 function viewset_filter_backends(vs)
+    vs.filter_backends !== nothing && isempty(vs.filter_backends) && return Any[]     # (DRF's filter_backends = []: none at all)
     bs = Any[as_instance(b) for b in (vs.filter_backends === nothing ? api_setting(:DEFAULT_FILTER_BACKENDS) : vs.filter_backends)]
     any(b -> b isa Union{BUILTIN_FILTER_BACKENDS...}, bs) && return bs
     vcat(Any[DjangoFilterBackend(), SearchFilter(), RestOrderingFilter()], bs)
@@ -2130,7 +2147,8 @@ Filtering, as DRF's filter backends (lists, and the lookups of the object routes
   is the default (OrderingFilter).
 - `filterset_fields = [:plate, :status]` (or a Dict of lookups, as `FilterSet`'s `fields`), or
   `filterset = (qs, req) -> FilterSet(...; data = req.GET, queryset = qs)`: `?status=done` (DjangoFilterBackend).
-- `filter_backends = [(qs, req, viewset) -> qs]`: filters of your own, after those.
+- `filter_backends = [(qs, req, viewset) -> qs]`: filters of your own, after those. `filter_backends = []` runs no
+  filters at all, not those either (DRF's empty filter_backends).
 
 `throttles = [AnonRateThrottle("100/day"), UserRateThrottle("1000/day")]` limits the request rate (`throttle_scope`
 names the viewset's `ScopedRateThrottle` scope); `pagination` is a `PageNumberPagination`, `LimitOffsetPagination`,
