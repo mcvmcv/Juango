@@ -748,8 +748,7 @@ For staff who aren't superusers, the change list (and every page) shows only the
 `user_can_access_owned_objects_only` (whose `user_owned_objects_field` is the user),
 `user_can_access_owned_by_group_objects_only` (whose `group_owned_objects_field` is one of the user's groups)
 and `user_can_access_permitted_objects_only` (that the user has `permitted_objects_perms` for, as
-`get_objects_for_user`) allow. With `check_object_permissions = true` (django-guardian's GuardedInlineAdminMixin's
-checks), the admin's view/change/delete checks for one object count the user's permissions for it, and those
+`get_objects_for_user`) allow. With `check_object_permissions = true`, the admin's view/change/delete checks for one object count the user's permissions for it, and those
 for the change list count a permission for any object. `reinforced = true` is django-guardian's
 ReinforcedGuardedModelAdmin: the permissions pages also need `guardian.view_userobjectpermission` and
 `guardian.view_groupobjectpermission` (the list) or `guardian.change_userobjectpermission` /
@@ -799,6 +798,26 @@ function GuardedModelAdmin(T::Type; user_can_access_owned_objects_only::Bool = f
                                            "admin/guardian/model/change_form.html" : change_form_template,
                     has_view_permission = checked(:view, has_view_permission), has_change_permission = checked(:change, has_change_permission),
                     has_delete_permission = checked(:delete, has_delete_permission), has_add_permission = has_add_permission, kw...)
+end
+
+"""
+    GuardedInlineAdminMixin(inline) -> InlineAdmin
+
+django-guardian's GuardedInlineAdminMixin: the inline (an `Admin.TabularInline` or `Admin.StackedInline`) with its
+add/view/change/delete checks asking for the inline model's permission (`<app>.add_<model>` ...) for the object the
+admin gives them (the parent, or `nothing` on the add page: then the permission itself), so an object permission
+counts: `inlines = [GuardedInlineAdminMixin(Admin.StackedInline(Profile; extra = 0))]`. Checks the inline was given
+stay its own.
+"""
+function GuardedInlineAdminMixin(ia::Admin.InlineAdmin)
+    opts = copy(ia.options)
+    for action in (:add, :view, :change, :delete)
+        k = Symbol(:has_, action, :_permission)
+        haskey(opts, k) && continue
+        p = perm_name(ia.model, action)
+        opts[k] = (req, obj) -> obj === nothing ? has_perm(req.user, p) : has_perm(req.user, p; obj = obj)
+    end
+    Admin.InlineAdmin(ia.model, ia.fields, ia.extra, ia.can_delete, ia.fk, ia.max_num, ia.style, ia.ordering, opts)
 end
 
 "(a guardian admin page's object, after the change permission checks: the ModelAdmin and the object, or a redirect)"

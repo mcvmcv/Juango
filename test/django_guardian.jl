@@ -407,3 +407,40 @@ grd_view(req; kw...) = HttpResponse("ok " * join([string(v) for (_, v) in kw], "
         configure!(ANONYMOUS_USER_NAME = "AnonymousUser")
     end
 end
+
+# GuardedInlineAdminMixin (#590): guardian's test_admin.py GuardedInlineAdminMixinTests
+@testset "django-guardian: GuardedInlineAdminMixin (#590)" begin
+    old_apps, old_backends = settings.INSTALLED_APPS, get(settings, :AUTHENTICATION_BACKENDS, Any[ModelBackend()])
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.guardian"]),
+               AUTHENTICATION_BACKENDS = Any[ModelBackend(), ObjectPermissionBackend()])
+    try
+        migrate(verbose = false)
+        user = create_user("grdi_user"; password = "pw")
+        other = create_user("grdi_other"; password = "pw")
+        root = create_superuser("grdi_root"; password = "pw")
+        post = create(GrdPost; title = "Inline", owner = user)
+        inline = GuardedInlineAdminMixin(Admin.StackedInline(GrdPost; extra = 0))
+        @test inline isa Admin.InlineAdmin && inline.style === :stacked && inline.extra == 0
+        rq(u) = (r = Request("GET", "/"); r.user = Juango.get(User; id = u.id); r)
+        can(u, action, obj = nothing) = Admin.inline_can(rq(u), inline, action, obj)
+        for action in (:add, :change, :view, :delete)          # test_inline_has_<action>_permission_with_object_permission
+            @test !can(user, action, post)
+            assign_perm("$(action)_grdpost", user, post)
+            @test can(user, action, post)
+            @test !can(other, action, post)                    # test_inline_permission_denied_for_other_user
+        end
+        for action in (:add, :change, :view, :delete)          # test_inline_with_none_object (an object permission isn't global)
+            @test !can(user, action)
+        end
+        add!(Juango.get(User; id = user.id).user_permissions, Juango.get(Permission; codename = "add_grdpost"))
+        @test can(user, :add)                                  # test_inline_has_add_permission_global
+        @test all(a -> can(root, a, post) && can(root, a), (:add, :change, :view, :delete))   # test_superuser_has_all_inline_permissions
+        tab = GuardedInlineAdminMixin(Admin.TabularInline(GrdPost; has_delete_permission = (req, obj) -> false))
+        @test tab.style === :tabular                           # test_inline_with_tabular_admin (and a check of its own stays)
+        @test Admin.inline_can(rq(root), tab, :view, post) && !Admin.inline_can(rq(root), tab, :delete, post)
+    finally
+        delete!(objects(UserObjectPermission)); delete!(objects(GroupObjectPermission))
+        delete!(filter(User; username = "AnonymousUser"))
+        configure!(INSTALLED_APPS = old_apps, AUTHENTICATION_BACKENDS = old_backends)
+    end
+end
