@@ -1870,8 +1870,8 @@ end
     # chainable, and with get_page
     @test count(filter(PF("status=p").qs; views__lt = 100)) == 1
     @test get_page(Paginator(PF("status=p").qs, 1), "9").number == 2
-    # the form renders field by field
-    html = tr("{{ f.form.status }}|{{ f.form.created_after }}|{{ f.form.o }}", Dict("f" => PF("status=p")))
+    # the form renders field by field (a range filter: one field of two inputs)
+    html = tr("{{ f.form.status }}|{{ f.form.created }}|{{ f.form.o }}", Dict("f" => PF("status=p")))
     @test occursin("<option value=\"p\" selected>", html) && occursin("name=\"created_after\"", html) && occursin(">Writer (descending)<", html)
     # generated from model fields
     g = FilterSet(Article; fields = Dict(:status => ["exact"], :views => ["gte", "lte"], :author => ["exact"], :title => ["icontains"]),

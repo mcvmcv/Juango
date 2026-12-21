@@ -134,8 +134,10 @@ function active_filters(vs, req, fs, results_url = "")   # (vs: a ModelViewSet, 
         keys_ = ranged ? (f.kind === :daterange ? [Symbol(name, "_after"), Symbol(name, "_before")] : [Symbol(name, "_min"), Symbol(name, "_max")]) : [name]
         raw = String[strip(string(get(req.GET, string(k), ""))) for k in keys_]
         all(isempty, raw) && continue
-        vals = Any[Juango.filter_value(form, k) for k in keys_]
-        all(v -> v === nothing, vals) && continue
+        # (a range filter is one form field of two inputs, its value `(start, stop)`, as django-filter's)
+        v = Juango.filter_value(form, name)
+        v === nothing && continue
+        ranged && v.start === nothing && v.stop === nothing && continue
         label = Juango.filter_label(f, name)
         value = ranged ? join(raw, " - ") : filter_value_text(form, name, raw[1])
         push!(out, Dict{String,Any}("field_label" => label, "value" => value,

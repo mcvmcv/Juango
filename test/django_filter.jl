@@ -5,7 +5,7 @@
 # julia --project=test test/django_filter.jl   (see setup.jl)
 #
 # Juango's FilterSet is a value made of `name => Filter` pairs (django-filter's declared filters) and `fields` (its
-# Meta); a range filter is two form fields (`<name>_after`/`_before`, `_min`/`_max`). Each test keeps its
+# Meta); a range filter is one form field of two inputs (`<name>_after`/`_before`, `_min`/`_max`), as django-filter's. Each test keeps its
 # django-filter name in a comment.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
@@ -223,6 +223,20 @@ df_users() = (create(DfUser; username = "alex", status = 1), create(DfUser; user
         @test titles(F("price_min=0&price_max=12")) == ["Ender's Game", "Free Book"]
         @test titles(F("price_min=-11&price_max=0")) == ["Free Book", "Refund"]
         @test titles(F("price_min=0&price_max=0")) == ["Free Book"]
+        # one form field, a MultiWidget of two inputs (django-filter's RangeField and RangeWidget, #590)
+        f = F("price_min=5&price_max=15")
+        @test [x.name for x in f.form.fields] == [:price] && is_valid(f.form)
+        @test f.form.cleaned_data[:price] == (start = 5.0, stop = 15.0)                  # RangeFieldTests.test_clean
+        @test F("price_min=5").form.cleaned_data[:price] == (start = 5.0, stop = nothing)
+        @test get(F("").form.cleaned_data, :price, nothing) === nothing
+        h = tr("{{ f.form.price }}", Dict("f" => f))
+        @test occursin("name=\"price_min\" value=\"5\"", h) && occursin("name=\"price_max\" value=\"15\"", h)
+        bad = F("price_min=x&price_max=15")                                              # (a bad input: the field's error, the filter left out)
+        @test !is_valid(bad.form) && haskey(bad.form.errors, :price) && length(titles(bad)) == 5
+        @test titles(FilterSet(DfBook, [:price => RangeFilter(method = (qs, n, v) -> filter(qs; price__gt = v.start))]; queryset = qs,
+                               data = df_qd("price_min=12"))) == ["Rainbow Six", "Snowcrash"]
+        R = FilterSet(DfBook, [:price => RangeFilter(required = true)]; queryset = qs, data = df_qd("other=1"))
+        @test !is_valid(R.form) && haskey(R.form.errors, :price)
     end
     port_block() do       # DateRangeFilterTests (relative to today: django-filter's mocks now())
         alex = create(DfUser; username = "alex")
@@ -269,6 +283,12 @@ df_users() = (create(DfUser; username = "alex", status = 1), create(DfUser; user
         end
         T = FilterSet(DfComment, [:time => TimeRangeFilter()]; data = df_qd("time_after=8:00&time_before=10:00"), queryset = filter(objects(DfComment); date = Date(2020)))
         @test count(T.qs) == 2
+        # one form field each (DateRangeFieldTests, DateTimeRangeFieldTests, TimeRangeFieldTests: their values, #590)
+        @test :published in [x.name for x in F.form.fields] && !(:published_after in [x.name for x in F.form.fields]) && F.form.cleaned_data[:published] == (start = Date(2016, 1, 2), stop = Date(2016, 1, 3))
+        @test G.form.cleaned_data[:published].start == DateTime(2016, 1, 2, 10) && G.form.cleaned_data[:published].stop == DateTime(2016, 1, 3, 19)
+        @test T.form.cleaned_data[:time] == (start = Time(8), stop = Time(10))
+        @test occursin("name=\"published_after\"", tr("{{ f.form.published }}", Dict("f" => F))) &&
+              occursin("name=\"published_before\"", tr("{{ f.form.published }}", Dict("f" => F)))
     end
     port_block() do       # AllValuesFilterTests, AllValuesMultipleFilterTests
         create(DfUser; username = "alex"); create(DfUser; username = "jacob"); create(DfUser; username = "aaron")

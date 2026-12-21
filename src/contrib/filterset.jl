@@ -140,7 +140,7 @@ IsoDateTimeFilter(; kw...) = Filter(:isodatetime; kw...)
 TimeFilter(; kw...) = Filter(:time; kw...)
 "A duration (`1 02:03:04`, `P1DT2H`)."
 DurationFilter(; kw...) = Filter(:duration; kw...)
-"Two dates, `<name>_after` and `<name>_before` (either may be empty; the day of `before` is included)."
+"Two dates, `<name>_after` and `<name>_before` (either may be empty; the day of `before` is included): one form field, its value `(start, stop)`."
 DateFromToRangeFilter(; kw...) = Filter(:daterange; kw...)
 "Two dates and times, `<name>_after` and `<name>_before`."
 DateTimeFromToRangeFilter(; kw...) = Filter(:datetimerange; kw...)
@@ -148,7 +148,7 @@ DateTimeFromToRangeFilter(; kw...) = Filter(:datetimerange; kw...)
 IsoDateTimeFromToRangeFilter(; kw...) = Filter(:isodatetimerange; kw...)
 "Two times of day, `<name>_after` and `<name>_before`."
 TimeRangeFilter(; kw...) = Filter(:timerange; kw...)
-"Two numbers, `<name>_min` and `<name>_max` (django-filter's RangeFilter)."
+"Two numbers, `<name>_min` and `<name>_max` (django-filter's RangeFilter): one form field (a `RangeWidget`), its value `(start, stop)`."
 RangeFilter(; kw...) = Filter(:numberrange; kw...)
 "Two numbers, `<name>_min` and `<name>_max`."
 NumberRangeFilter(; kw...) = RangeFilter(; kw...)
@@ -226,8 +226,10 @@ function OrderingFilter(fields; field_labels = Dict(), kw...)
 end
 
 const RANGE_FILTER_KINDS = (:daterange, :numberrange, :datetimerange, :isodatetimerange, :timerange, :numericrange)
-"The two form fields' suffixes of a range filter."
+"The suffixes of a range filter's two inputs (its widget's)."
 range_suffixes(k::Symbol) = k in (:numberrange, :numericrange) ? ("_min", "_max") : ("_after", "_before")
+"A range field's value (django-filter's `slice`): `(start = a, stop = b)`, either may be `nothing`; `nothing` when both are."
+range_compress(vs) = (isempty(vs) || all(isnothing, vs)) ? nothing : (start = vs[1], stop = length(vs) > 1 ? vs[2] : nothing)
 
 """
     FilterSet(model, filters; data = nothing, queryset = objects(model), request = nothing, prefix = "")
@@ -481,13 +483,16 @@ function filter_form_fields(fs::FilterSet, name::Symbol, f::Filter)
     mf = filter_model_field(fs.model, path)
     k = f.kind
     out = if k in RANGE_FILTER_KINDS
-        lo, hi = range_suffixes(k)
-        sub(l) = k === :daterange ? DateField(blank = !f.required, null = true, verbose_name = l) :
-                 k in (:datetimerange, :isodatetimerange) ? DateTimeField(blank = !f.required, null = true, verbose_name = l) :
-                 k === :timerange ? TimeField(blank = !f.required, null = true, verbose_name = l) :
-                 mf !== nothing && mf.kind in INT_KINDS ? BigIntegerField(blank = !f.required, null = true, verbose_name = l) :
-                 FloatField(blank = !f.required, null = true, verbose_name = l)
-        [Symbol(name, lo) => sub(lbl * " from"), Symbol(name, hi) => sub(lbl * " to")]
+        # one field of two inputs, `<name>_min`/`_max` or `<name>_after`/`_before` (django-filter's RangeField and
+        # DateRangeField ...: a MultiValueField with a RangeWidget or DateRangeWidget), its value `(start, stop)`
+        sub(l) = k === :daterange ? DateField(blank = true, null = true, verbose_name = l) :
+                 k in (:datetimerange, :isodatetimerange) ? DateTimeField(blank = true, null = true, verbose_name = l) :
+                 k === :timerange ? TimeField(blank = true, null = true, verbose_name = l) :
+                 mf !== nothing && mf.kind in INT_KINDS ? BigIntegerField(blank = true, null = true, verbose_name = l) :
+                 FloatField(blank = true, null = true, verbose_name = l)
+        w = k in (:numberrange, :numericrange) ? RangeWidget() : DateRangeWidget()
+        [name => MultiValueField([sub(lbl * " from"), sub(lbl * " to")]; compress = range_compress, decompress = range_decompress,
+                                 widget = w, require_all_fields = false, blank = !f.required, null = true, verbose_name = lbl)]
     elseif k === :ordering
         labels = Dict(string(a) => string(b) for (a, b) in pairs(something(f.choices, Dict())))
         opts = Pair{Any,Any}[]
@@ -664,10 +669,9 @@ function apply_filter(qs, form, name::Symbol, f::Filter)
         end
         return isempty(terms) ? qs : order_by(qs, terms...)
     elseif k in RANGE_FILTER_KINDS
-        s1, s2 = range_suffixes(k)
-        lo, hi = Symbol(name, s1), Symbol(name, s2)
-        a, b = filter_value(form, lo), filter_value(form, hi)
-        f.method === nothing || return (a === nothing && b === nothing) ? qs : f.method(qs, name, (a, b))
+        rv = filter_value(form, name)
+        a, b = rv === nothing ? (nothing, nothing) : (rv.start, rv.stop)
+        f.method === nothing || return (a === nothing && b === nothing) ? qs : f.method(qs, name, rv)
         if k === :numericrange
             a === nothing && b === nothing && return qs
             qs = a !== nothing && b !== nothing ? apply_lookup(qs, f, path, f.lookup, (a, b)) :
