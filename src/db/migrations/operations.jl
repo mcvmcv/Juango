@@ -335,14 +335,20 @@ whose method takes no such keywords is asked without them. Operations on a model
 
 `elidable = true` (on RunSQL and RunJulia) marks a data fix that only matters to databases migrated at the time:
 the optimizer drops it, so `squashmigrations` leaves it out (Django's elidable).
+
+`state_operations = [...]` are operations whose changes to the migration state the SQL stands for (they run nothing
+on the database), as Django's: `RunSQL("CREATE TABLE legacy (...)", "DROP TABLE legacy"; state_operations =
+[CreateModel("legacy"; ...)])` tells later migrations the table is there.
 """
 struct RunSQL <: Operation
     forward::Vector{Any}                      # SQL strings and (sql, params) tuples
     backward::Union{Nothing,Vector{Any}}
     hints::NamedTuple
     elidable::Bool
-    RunSQL(forward, backward = nothing; hints = (;), elidable = false) =
-        new(sqllist(forward), backward === nothing ? nothing : sqllist(backward), (; hints...), Bool(elidable))
+    state_operations::Vector{Operation}
+    RunSQL(forward, backward = nothing; hints = (;), elidable = false, state_operations = Operation[]) =
+        new(sqllist(forward), backward === nothing ? nothing : sqllist(backward), (; hints...), Bool(elidable),
+            collect(Operation, state_operations))
 end
 sqllist(x::AbstractString) = Any[s for s in split_sql(x)]
 sqllist(x) = Any[sql_item(s) for s in x]
@@ -409,25 +415,36 @@ model structs, whose fields may since have changed):
 
 A function of no arguments just runs (e.g. `Juango.execute` with raw SQL). `hints = (...)` go to the
 routers' `allow_migrate`, and `elidable = true` lets `squashmigrations` drop it (see `RunSQL`).
+
+`atomic = true` runs the function in a transaction of its own even in a migration with `atomic = false` (Django's
+`RunPython(atomic=True)`); in such a migration a RunJulia without `atomic` runs outside one. In an atomic migration
+everything is in the migration's transaction, `atomic = false` too (as Django's on PostgreSQL and SQLite).
 """
 struct RunJulia <: Operation
     forward::Function
     backward::Union{Nothing,Function}
     hints::NamedTuple
     elidable::Bool
-    RunJulia(forward, backward = nothing; hints = (;), elidable = false) = new(forward, backward, (; hints...), Bool(elidable))
+    atomic::Union{Nothing,Bool}
+    RunJulia(forward, backward = nothing; hints = (;), elidable = false, atomic = nothing) =
+        new(forward, backward, (; hints...), Bool(elidable), atomic === nothing ? nothing : Bool(atomic))
 end
 "Whether an operation is an elidable data migration (`RunSQL`/`RunJulia` with `elidable = true`)."
 is_elidable(op) = op isa Union{RunSQL,RunJulia} && op.elidable
 
 """
-    Migration(; dependencies=[], operations=[], initial=false, replaces=[], run_before=[])
+    Migration(; dependencies=[], operations=[], initial=false, replaces=[], run_before=[], atomic=true)
 
 The value a migration file evaluates to. `dependencies` are `(app, name)` pairs; a name may be
 `"__first__"` (the app's first migration, or nothing when the app has none) or `"__latest__"`
 (its latest). `run_before` names migrations that must run after this one, as if they depended
 on it (Django's `run_before`, for migrations of apps you don't control). The app and name come
 from the file's directory and filename.
+
+A migration runs in one transaction, its record included, so a failure leaves nothing half done. `atomic = false` runs
+it outside one (Django's `Migration.atomic`): each statement takes effect as it runs, for a long data migration done
+in batches, or statements a transaction can't hold (a migration with `AddIndexConcurrently` runs so without being
+told). A `RunJulia(...; atomic = true)` in it still gets a transaction of its own.
 """
 mutable struct Migration
     app::String
@@ -438,11 +455,12 @@ mutable struct Migration
     path::String
     replaces::Vector{Tuple{String,String}}   # a squashed migration: the migrations it stands for
     run_before::Vector{Tuple{String,String}} # migrations that must run after this one (they depend on it)
+    atomic::Bool                             # run in one transaction (Django's Migration.atomic)
 end
-Migration(; dependencies = [], operations = [], initial = false, replaces = [], run_before = []) =
+Migration(; dependencies = [], operations = [], initial = false, replaces = [], run_before = [], atomic = true) =
     Migration("", "", Tuple{String,String}[(string(a), string(n)) for (a, n) in dependencies],
               collect(Operation, operations), initial, "", Tuple{String,String}[(string(a), string(n)) for (a, n) in replaces],
-              Tuple{String,String}[(string(a), string(n)) for (a, n) in run_before])
+              Tuple{String,String}[(string(a), string(n)) for (a, n) in run_before], Bool(atomic))
 
 key(m::Migration) = (m.app, m.name)
 Base.show(io::IO, m::Migration) = print(io, m.app, ".", m.name)
@@ -545,7 +563,8 @@ function state_forwards!(op::RenameField, st, app)
                                            c.condition, c.index_type, c.opclasses, ren.(c.include), c.deferrable, c.nulls_distinct) for c in t.constraints]
     st
 end
-state_forwards!(::Union{RunSQL,RunJulia}, st, app) = st
+state_forwards!(::RunJulia, st, app) = st
+state_forwards!(op::RunSQL, st, app) = (foreach(o -> state_forwards!(o, st, app), op.state_operations); st)
 # An operation of your own (`struct Backfill <: Juango.Operation ... end`, as Django's custom operations) defines
 # `forwards(op, backend, from, to, deferred)` (a list of SQL strings or functions to call) and, as it needs,
 # `backwards` (else it's irreversible), `state_forwards!(op, state, app)` (else it leaves the models' state alone)

@@ -400,6 +400,14 @@ commits, as Django's schema editor does: an `IntegrityError` names a row left po
 """
 schema_atomic(f) = schema_atomic(f, backend())
 schema_atomic(f, ::DatabaseBackend) = atomic(f)
+"""
+    schema_nonatomic(f)
+
+Run schema changes outside a transaction (a migration with `atomic = false`): on SQLite the foreign keys are still off
+for it and checked at the end, as Django's schema editor with `atomic=False`.
+"""
+schema_nonatomic(f) = schema_nonatomic(f, backend())
+schema_nonatomic(f, ::DatabaseBackend) = f()
 
 "Run after a transaction begins, on its connection and not counted as a query (SQLite: defer its foreign key checks to the commit)."
 after_begin!(::DatabaseBackend) = nothing

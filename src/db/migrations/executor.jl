@@ -34,11 +34,15 @@ function migration_actions(g::Graph, k; backwards = false, each = nothing)
     deferred = String[]
     actions = Any[]
     swapped = swapped_tables()
+    whole = runs_in_transaction(m, b)
+    # a RunJulia that wants a transaction, in a migration that runs outside one, gets its own (Django's atomic operation)
+    own(op, acts) = !whole && op isa RunJulia && (op.atomic === true || (m.atomic && op.atomic !== false)) ?
+        Any[a isa Function ? (() -> Juango.atomic(a)) : a for a in acts] : acts
     if backwards
         for i in length(m.operations):-1:1
             skips_database(m.operations[i], swapped) && continue
             Base.ScopedValues.with(Juango.STATE_USER_TABLE => Juango.state_user_table(states[i+1])) do
-                acts = op_actions(m.operations[i], b, states[i], states[i+1], deferred; back = true, app = m.app)
+                acts = own(m.operations[i], op_actions(m.operations[i], b, states[i], states[i+1], deferred; back = true, app = m.app))
                 each === nothing ? append!(actions, acts) : each(acts)
             end
         end
@@ -47,7 +51,7 @@ function migration_actions(g::Graph, k; backwards = false, each = nothing)
             skips_database(op, swapped) && continue
             # (a reference to the user model is to its table as this point in history names it, #252)
             Base.ScopedValues.with(Juango.STATE_USER_TABLE => Juango.state_user_table(states[i])) do
-                acts = op_actions(op, b, states[i], states[i+1], deferred; app = m.app)
+                acts = own(op, op_actions(op, b, states[i], states[i+1], deferred; app = m.app))
                 each === nothing ? append!(actions, acts) : each(acts)
             end
         end
@@ -132,6 +136,9 @@ function already_in_database(m::Migration)
     true
 end
 
+"Whether the migration runs in one transaction: `atomic = true` (the default) and no operation that refuses one."
+runs_in_transaction(m::Migration, b) = m.atomic && !any(op -> needs_no_transaction(op, b), m.operations)
+
 function apply!(g::Graph, k; backwards = false, fake = false, fake_initial = true, log = println)
     m = g.nodes[k]
     label = backwards ? "  Unapplying $(m)..." : "  Applying $(m)..."
@@ -148,9 +155,9 @@ function apply!(g::Graph, k; backwards = false, fake = false, fake_initial = tru
         end
         backwards ? record_unapplied_all!(m) : record_applied_all!(m)
     end
-    # CREATE INDEX CONCURRENTLY & co. can't run in a transaction (Django's Migration.atomic = False)
-    if any(op -> needs_no_transaction(op, Juango.backend()), m.operations)
-        run()
+    # Migration(atomic = false), and CREATE INDEX CONCURRENTLY & co., which can't run in a transaction
+    if !runs_in_transaction(m, Juango.backend())
+        Juango.schema_nonatomic(run)
     else
         Juango.schema_atomic(run)
     end

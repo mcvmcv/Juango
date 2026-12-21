@@ -73,8 +73,13 @@ op_code(op::AlterField) = "AlterField($(jl(op.table)), $(column_code(op.column))
 op_code(op::RenameField) = "RenameField($(jl(op.table)), $(jl(op.old)), $(jl(op.new)))"
 op_code(op::SeparateDatabaseAndState) = "SeparateDatabaseAndState(database_operations = [" *
     join(op_code.(op.database_operations), ", ") * "], state_operations = [" * join(op_code.(op.state_operations), ", ") * "])"
-op_code(op::RunSQL) = "RunSQL($(jl(op.forward)), $(op.backward === nothing ? "nothing" : jl(op.backward))$(hints_code(op.hints, true))" *
-                      "$(op.elidable ? (isempty(op.hints) ? "; " : ", ") * "elidable = true" : ""))"
+function op_code(op::RunSQL)
+    kws = String[]
+    isempty(op.hints) || push!(kws, "hints = " * repr(op.hints))
+    op.elidable && push!(kws, "elidable = true")
+    isempty(op.state_operations) || push!(kws, "state_operations = [" * join(op_code.(op.state_operations), ", ") * "]")
+    "RunSQL($(jl(op.forward)), $(op.backward === nothing ? "nothing" : jl(op.backward))" * (isempty(kws) ? "" : "; " * join(kws, ", ")) * ")"
+end
 
 # an operation of your own: its constructor, by its full name, with its fields
 function op_code(op::Operation)
@@ -102,7 +107,7 @@ function migration_code(m::Migration)
     using Juango.Migrations
 
     Migration(
-        dependencies = $deps,$(m.initial ? "\n    initial = true," : "")$(isempty(m.replaces) ? "" :
+        dependencies = $deps,$(m.initial ? "\n    initial = true," : "")$(m.atomic ? "" : "\n    atomic = false,")$(isempty(m.replaces) ? "" :
         "\n    replaces = [" * join(["($(jl(a)), $(jl(n)))" for (a, n) in m.replaces], ", ") * "],")
         operations = [
     $ops    ],
@@ -177,7 +182,7 @@ function update_migration(g::Graph, app, leaves; name, dry_run, questioner, log)
         return String[]
     end
     ops = optimize_operations(vcat(m.operations, new), state_before(g, k), app)
-    um = Migration(; dependencies = m.dependencies, operations = ops, initial = m.initial, replaces = m.replaces)
+    um = Migration(; dependencies = m.dependencies, operations = ops, initial = m.initial, replaces = m.replaces, atomic = m.atomic)
     nm = something(name, k[2][6:end])
     path = write_file(app, parse(Int, k[2][1:4]), nm, um; dry_run = dry_run, log = log)
     !dry_run && path != m.path && rm(m.path)
@@ -517,7 +522,8 @@ function optimizemigration(app, name; check = false, verbose = true)
     end
     log("Optimized from $(length(m.operations)) operations to $(length(ops)) operations.")
     check && return true
-    write(m.path, migration_code(Migration(; dependencies = m.dependencies, operations = ops, initial = m.initial, replaces = m.replaces)))
+    write(m.path, migration_code(Migration(; dependencies = m.dependencies, operations = ops, initial = m.initial, replaces = m.replaces,
+                                                    atomic = m.atomic)))
     log("  " * relpath_or_abs(m.path))
     true
 end
@@ -562,7 +568,9 @@ function squashmigrations_(app, stop; start = nothing, name = nothing, dry_run =
     deps = sort(unique([d for k in range for d in g.nodes[k].dependencies if !(d in inrange)]))
     all_ops = Operation[op for k in range for op in g.nodes[k].operations]
     ops = optimize ? optimize_operations(all_ops, state_before(g, first_k), app) : all_ops      # (--no-optimize: as they are)
-    m = Migration(; dependencies = deps, operations = ops, initial = g.nodes[first_k].initial, replaces = range)
+    # (non-atomic if any of them was)
+    m = Migration(; dependencies = deps, operations = ops, initial = g.nodes[first_k].initial, replaces = range,
+                  atomic = all(k -> g.nodes[k].atomic, range))
     number = parse(Int, first_k[2][1:4])
     fname = lpad(number, 4, '0') * "_" * something(name, "squashed_" * last_k[2])
     haskey(g.nodes, (app, fname)) && throw(MigrationError("Migration $fname already exists. Use a different name."))

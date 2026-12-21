@@ -1524,6 +1524,66 @@ end
     end
 end
 
+@testset "django migrations: test_executor (Migration atomic, RunJulia atomic, #501)" begin
+    dirs = Dict(a => mktempdir() for a in ("dmna", "dmao", "dmat"))
+    old = Juango.settings.MIGRATION_MODULES
+    configure!(MIGRATION_MODULES = merge(old, dirs))
+    quiet(f) = redirect_stdout(f, devnull)
+    wm(app, name, code) = write(joinpath(dirs[app], name * ".jl"), "using Juango.Migrations\n" * code)
+    rollback_ddl = !dm_mysql()                 # (MySQL commits each CREATE TABLE as it runs)
+    try
+        # test_non_atomic_migration: the table made before the failure stays, and the row written; the next isn't made
+        wm("dmna", "0001_initial", """Migration(atomic = false, operations = [
+            CreateModel("dmna_publisher"; columns = [Column("name", :string; max_length = 255)]),
+            RunJulia(() -> (Juango.execute("INSERT INTO dmna_publisher (name) VALUES ('Test Publisher')"); error("Abort migration"))),
+            CreateModel("dmna_book"; columns = [Column("title", :string; max_length = 255)])])""")
+        @test_throws "Abort migration" quiet(() -> migrate(; app = "dmna"))
+        @test "dmna_publisher" in dm_tables() && dm_count("dmna_publisher") == 1
+        @test !("dmna_book" in dm_tables())
+        @test !(("dmna", "0001_initial") in DM.applied_migrations())
+        # test_atomic_operation_in_non_atomic_migration: RunJulia(atomic = true) is rolled back, both ways
+        wm("dmao", "0001_initial", """Migration(atomic = false, operations = [
+            CreateModel("dmao_editor"; columns = [Column("name", :string; max_length = 255)]),
+            RunJulia(() -> (Juango.execute("INSERT INTO dmao_editor (name) VALUES ('Test Editor')"); error("Abort migration")),
+                     () -> (Juango.execute("INSERT INTO dmao_editor (name) VALUES ('Test Editor')"); error("Abort migration"));
+                     atomic = true)])""")
+        @test_throws "Abort migration" quiet(() -> migrate(; app = "dmao"))
+        @test "dmao_editor" in dm_tables() && dm_count("dmao_editor") == 0
+        quiet(() -> migrate(; app = "dmao", fake = true))
+        @test_throws "Abort migration" quiet(() -> migrate(; app = "dmao", target = "zero"))
+        @test dm_count("dmao_editor") == 0
+        # an atomic migration (the default) undoes it all; RunJulia(atomic = false) in it too (test_run_python_atomic)
+        wm("dmat", "0001_initial", """Migration(operations = [
+            CreateModel("dmat_pony"; columns = [Column("pink", :int)]),
+            RunJulia(() -> (Juango.execute("INSERT INTO dmat_pony (pink) VALUES (1)"); error("Abort migration")); atomic = false)])""")
+        @test_throws "Abort migration" quiet(() -> migrate(; app = "dmat"))
+        @test ("dmat_pony" in dm_tables()) == !rollback_ddl       # (on MySQL the CREATE TABLE committed what came before it)
+        @test DM.build_graph(["dmna"]).nodes[("dmna", "0001_initial")].atomic === false
+        @test DM.build_graph(["dmat"]).nodes[("dmat", "0001_initial")].atomic === true
+        # the writer keeps atomic = false
+        @test occursin("atomic = false,", DM.migration_code(DM.Migration(; atomic = false)))
+        @test !occursin("atomic", DM.migration_code(DM.Migration()))
+        @test DM.RunJulia(() -> nothing).atomic === nothing && DM.RunJulia(() -> nothing; atomic = true).atomic === true
+    finally
+        for t in ["dmna_publisher", "dmna_book", "dmao_editor", "dmat_pony"]
+            t in dm_tables() && Juango.execute("DROP TABLE $(Juango.quote_name(Juango.backend(), t))")
+        end
+        Juango.execute("DELETE FROM juango_migrations WHERE app IN ('dmna', 'dmao', 'dmat')")
+        configure!(MIGRATION_MODULES = old)
+    end
+    # test_run_sql's state_operations: the state changes as they say, the database as the SQL says
+    op = DM.RunSQL("CREATE TABLE i_love_ponies (id int, special_thing varchar(15))", "DROP TABLE i_love_ponies";
+                   state_operations = [DM.CreateModel("somethingelse"; model = "SomethingElse")])
+    st = dm_run!(Juango.SchemaState(), op)
+    @test haskey(st, "somethingelse") && !("somethingelse" in dm_tables()) && "i_love_ponies" in dm_tables()
+    @test length(st["somethingelse"].columns) == 0           # (as Django's one field: the id)
+    dm_run!(Juango.SchemaState(), op; backwards = true)
+    @test !("i_love_ponies" in dm_tables())
+    @test startswith(DM.op_code(op), "RunSQL(Any[\"CREATE TABLE i_love_ponies (id int, special_thing varchar(15))\"], Any[\"DROP TABLE i_love_ponies\"]; " *
+                                     "state_operations = [CreateModel(\"somethingelse\"; model = \"SomethingElse\"")
+    @test Core.eval(DM, Meta.parse(DM.op_code(op))).state_operations[1].table == "somethingelse"
+end
+
 # --- tests/schema: the schema editor, through the operations, with data in the tables ---------------
 
 @testset "django schema" begin

@@ -231,6 +231,15 @@ function sqlite_schema_atomic(f)
         outside && execute("PRAGMA foreign_keys = ON")
     end
 end
+function schema_nonatomic(f, ::SQLiteBackend)
+    commit_holder().depth == 0 || return f()        # (in a transaction already: the keys can't change)
+    execute("PRAGMA foreign_keys = OFF")
+    try
+        r = f(); check_foreign_keys(); r
+    finally
+        execute("PRAGMA foreign_keys = ON")
+    end
+end
 "Raise `IntegrityError` for rows whose foreign key points at nothing (SQLite's `PRAGMA foreign_key_check`)."
 function check_foreign_keys()
     bad = execute("PRAGMA foreign_key_check")
