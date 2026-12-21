@@ -1,207 +1,133 @@
-# TIFF: reading baseline images (the first page): bilevel, grey, palette and RGB(A), 1 to 16 bits a sample, in strips or
-# tiles, uncompressed, PackBits, LZW or Deflate, with the horizontal predictor, and its orientation tag kept.
+# TIFF, read through libtiff (Libtiff_jll) from memory -----------------------------------------------------------
+#
+# libtiff reads the bytes through callbacks (and maps them, so it reads them in place); its errors and warnings go to
+# handlers of this open only (TIFFOpenOptions), the first error kept for the ImageDecodeError.
 
-struct TiffReader
-    b::Vector{UInt8}
-    le::Bool
-end
-@inline tiff_u16(t::TiffReader, o::Int) = t.le ? Int(t.b[o]) | Int(t.b[o+1]) << 8 : Int(t.b[o]) << 8 | Int(t.b[o+1])
-@inline tiff_u32(t::TiffReader, o::Int) = t.le ? Int(t.b[o]) | Int(t.b[o+1]) << 8 | Int(t.b[o+2]) << 16 | Int(t.b[o+3]) << 24 :
-                                                 Int(t.b[o]) << 24 | Int(t.b[o+1]) << 16 | Int(t.b[o+2]) << 8 | Int(t.b[o+3])
-
-"A tag's values (BYTE, SHORT or LONG), its data at 1-based offset `o` of the entry."
-function tiff_values(t::TiffReader, o::Int)
-    typ = tiff_u16(t, o + 2); n = tiff_u32(t, o + 4)
-    sz = typ in (1, 2, 6, 7) ? 1 : typ in (3, 8) ? 2 : typ in (4, 9) ? 4 : 0
-    sz == 0 && return Int[]
-    at = n * sz <= 4 ? o + 8 : tiff_u32(t, o + 8) + 1
-    at + n * sz - 1 <= length(t.b) || throw(ImageDecodeError("TIFF: a tag past the end"))
-    Int[sz == 1 ? Int(t.b[at+i]) : sz == 2 ? tiff_u16(t, at + 2i) : tiff_u32(t, at + 4i) for i in 0:(n - 1)]
+"The bytes libtiff reads a TIFF from, how far it has read, and the first error it reported."
+mutable struct TiffSource
+    data::Vector{UInt8}
+    pos::Int
+    error::String
 end
 
-"PackBits: runs and literals."
-function tiff_packbits(d::AbstractVector{UInt8}, expected::Int)
-    out = UInt8[]
-    sizehint!(out, expected)
-    p = 1
-    while p <= length(d) && length(out) < expected
-        n = Int(reinterpret(Int8, d[p])); p += 1
-        if n >= 0
-            append!(out, d[p:min(p + n, length(d))]); p += n + 1
-        elseif n != -128
-            p <= length(d) && append!(out, fill(d[p], 1 - n)); p += 1
-        end
-    end
-    out
+tiff_src(h::Ptr{Cvoid}) = unsafe_pointer_to_objref(h)::TiffSource
+function tiff_read(h::Ptr{Cvoid}, buf::Ptr{UInt8}, n::Int)::Int
+    s = tiff_src(h)
+    k = clamp(length(s.data) - s.pos, 0, n)
+    k > 0 && GC.@preserve s unsafe_copyto!(buf, pointer(s.data, s.pos + 1), k)
+    s.pos += k
+    k
+end
+tiff_write(::Ptr{Cvoid}, ::Ptr{UInt8}, ::Int)::Int = 0
+function tiff_seek(h::Ptr{Cvoid}, off::UInt64, whence::Cint)::UInt64
+    s = tiff_src(h)
+    base = whence == 0 ? 0 : whence == 1 ? s.pos : length(s.data)
+    p = base + (off % Int)        # (toff_t: a negative offset from SEEK_CUR or SEEK_END arrives wrapped around)
+    p < 0 && return typemax(UInt64)
+    s.pos = p
+    UInt64(p)
+end
+tiff_close(::Ptr{Cvoid})::Cint = 0
+tiff_size(h::Ptr{Cvoid})::UInt64 = UInt64(length(tiff_src(h).data))
+function tiff_map(h::Ptr{Cvoid}, base::Ptr{Ptr{UInt8}}, size::Ptr{UInt64})::Cint
+    s = tiff_src(h)
+    unsafe_store!(base, pointer(s.data)); unsafe_store!(size, UInt64(length(s.data)))
+    1
+end
+tiff_unmap(::Ptr{Cvoid}, ::Ptr{UInt8}, ::UInt64) = nothing
+function tiff_error(::Ptr{Cvoid}, user::Ptr{Cvoid}, mod::Cstring, fmt::Cstring, ::Ptr{Cvoid})::Cint
+    s = tiff_src(user)
+    isempty(s.error) && (s.error = (mod == C_NULL ? "" : unsafe_string(mod) * ": ") * unsafe_string(fmt))
+    1
+end
+tiff_warning(::Ptr{Cvoid}, ::Ptr{Cvoid}, ::Cstring, ::Cstring, ::Ptr{Cvoid})::Cint = 1
+
+function tiff_field(tif::Ptr{Cvoid}, tag::Integer, ::Type{T}) where {T}
+    r = Ref{T}(zero(T))
+    @ccall libtiff.TIFFGetFieldDefaulted(tif::Ptr{Cvoid}, tag::UInt32; r::Ref{T})::Cint
+    r[]
 end
 
-"TIFF's LZW: codes of 9 to 12 bits, most significant bit first, widening one code early."
-function tiff_lzw(d::AbstractVector{UInt8}, expected::Int)
-    length(d) >= 2 && d[1] == 0x00 && d[2] & 0x01 == 0x01 && throw(UnsupportedImageFormat("tiff (old-style LZW)"))
-    out = UInt8[]
-    sizehint!(out, expected)
-    table = Vector{Vector{UInt8}}(undef, 4096)
-    for i in 0:255; table[i+1] = UInt8[i]; end
-    next = 258; width = 9
-    acc = UInt32(0); nacc = 0; p = 1
-    prev = Int(-1)
-    while true
-        while nacc < width
-            acc = (acc << 8) | UInt32(p <= length(d) ? d[p] : 0x00); p += 1; nacc += 8
-            p > length(d) + 2 && return out
-        end
-        code = Int((acc >> (nacc - width)) & ((UInt32(1) << width) - 1)); nacc -= width
-        if code == 256                                      # clear
-            next = 258; width = 9; prev = -1
-            continue
-        end
-        code == 257 && break                                # end of information
-        if prev < 0
-            code < 256 || throw(ImageDecodeError("TIFF: a bad LZW code"))
-            entry = table[code+1]
-        elseif code < next
-            entry = table[code+1]
-            next < 4096 && (table[next+1] = vcat(table[prev+1], entry[1]); next += 1)
-        elseif code == next
-            entry = vcat(table[prev+1], table[prev+1][1])
-            next < 4096 && (table[next+1] = entry; next += 1)
-        else
-            throw(ImageDecodeError("TIFF: a bad LZW code"))
-        end
-        append!(out, entry)
-        length(out) >= expected && break
-        prev = code
-        width = next + 1 >= 4096 ? 12 : next + 1 >= 2048 ? 12 : next + 1 >= 1024 ? 11 : next + 1 >= 512 ? 10 : 9
-    end
-    out
-end
-
-"""
-    decode_tiff(bytes) -> Raster
-
-The first page of a TIFF: grey, palette or RGB, with its alpha (an extra sample), 8 bits a channel.
-"""
 function decode_tiff(b::Vector{UInt8})
     length(b) >= 8 || throw(ImageDecodeError("TIFF: too short"))
-    le = b[1:2] == b"II"
-    le || b[1:2] == b"MM" || throw(ImageDecodeError("not a TIFF file"))
-    t = TiffReader(b, le)
-    tiff_u16(t, 3) == 42 || throw(UnsupportedImageFormat("tiff (BigTIFF)"))
-    ifd = tiff_u32(t, 5) + 1
-    ifd + 1 <= length(b) || throw(ImageDecodeError("TIFF: no directory"))
-    n = tiff_u16(t, ifd)
-    tags = Dict{Int,Vector{Int}}()
-    for i in 0:(n - 1)
-        o = ifd + 2 + 12i
-        o + 11 <= length(b) || break
-        tags[tiff_u16(t, o)] = tiff_values(t, o)
-    end
-    tag(k, default = nothing) = haskey(tags, k) && !isempty(tags[k]) ? tags[k][1] : default
-    w = tag(256); h = tag(257)
-    (w !== nothing && h !== nothing && w > 0 && h > 0 && w * h <= 1 << 30) || throw(ImageDecodeError("TIFF: a bad size"))
-    spp = tag(277, 1)
-    bps = get(tags, 258, [1])[1]
-    comp = tag(259, 1)
-    photo = tag(262, spp >= 3 ? 2 : 1)
-    tag(284, 1) == 1 || throw(UnsupportedImageFormat("tiff (planar)"))
-    predictor = tag(317, 1)
-    tag(339, 1) in (1, 2) || throw(UnsupportedImageFormat("tiff (floating point samples)"))
-    bps in (1, 2, 4, 8, 16) || throw(UnsupportedImageFormat("tiff ($bps bits per sample)"))
-    photo in (0, 1, 2, 3) || throw(UnsupportedImageFormat("tiff (photometric $photo)"))
-    comp in (1, 5, 8, 32946, 32773) || throw(UnsupportedImageFormat("tiff (compression $comp)"))
-    (photo == 2 && spp < 3) && throw(ImageDecodeError("TIFF: RGB with $spp samples"))
-    extra = get(tags, 338, Int[])
-    colour = photo == 2 ? 3 : 1
-    has_a = spp > colour && (isempty(extra) || extra[1] in (1, 2))
-    associated = has_a && !isempty(extra) && extra[1] == 1
-    # the pieces: tiles, or strips (a strip a tile as wide as the image)
-    tiled = haskey(tags, 322)
-    tw = tiled ? tag(322) : w
-    th = tiled ? tag(323) : min(tag(278, h), h)
-    offsets = tiled ? get(tags, 324, Int[]) : get(tags, 273, Int[])
-    counts = tiled ? get(tags, 325, Int[]) : get(tags, 279, Int[])
-    isempty(offsets) && throw(ImageDecodeError("TIFF: no image data"))
-    row_bytes = cld(tw * spp * bps, 8)
-    samples = zeros(UInt16, w * h * spp)              # every sample, at its own depth
-    across = cld(w, tw)
-    for (k, off) in enumerate(offsets)
-        cnt = k <= length(counts) ? counts[k] : length(b) - off
-        raw = view(b, (off + 1):min(off + cnt, length(b)))
-        expected = row_bytes * th
-        data = comp == 1 ? Vector{UInt8}(raw) :
-               comp == 32773 ? tiff_packbits(raw, expected) :
-               comp == 5 ? tiff_lzw(raw, expected) :
-               transcode(CodecZlib.ZlibDecompressor, Vector{UInt8}(raw))
-        length(data) < expected && append!(data, zeros(UInt8, expected - length(data)))
-        x0 = tiled ? ((k - 1) % across) * tw : 0
-        y0 = tiled ? ((k - 1) ÷ across) * th : (k - 1) * th
-        for ty in 0:(th - 1)
-            y = y0 + ty
-            y >= h && break
-            rb = ty * row_bytes
-            if predictor == 2                                 # horizontal differencing, per sample
-                if bps == 8
-                    for i in (spp + 1):(tw * spp)
-                        data[rb + i] = data[rb + i] + data[rb + i - spp]
-                    end
-                elseif bps == 16
-                    get16(i) = le ? UInt16(data[rb+2i-1]) | UInt16(data[rb+2i]) << 8 : UInt16(data[rb+2i-1]) << 8 | UInt16(data[rb+2i])
-                    for i in (spp + 1):(tw * spp)
-                        v = get16(i) + get16(i - spp)
-                        le ? (data[rb+2i-1] = UInt8(v & 0xff); data[rb+2i] = UInt8(v >> 8)) : (data[rb+2i-1] = UInt8(v >> 8); data[rb+2i] = UInt8(v & 0xff))
-                    end
-                end
-            end
-            for tx in 0:(tw - 1)
-                x = x0 + tx
-                x >= w && break
-                for s in 0:(spp - 1)
-                    i = tx * spp + s
-                    v = if bps == 8
-                        UInt16(data[rb + i + 1])
-                    elseif bps == 16
-                        le ? UInt16(data[rb+2i+1]) | UInt16(data[rb+2i+2]) << 8 : UInt16(data[rb+2i+1]) << 8 | UInt16(data[rb+2i+2])
-                    else
-                        bit = i * bps
-                        UInt16((data[rb + bit ÷ 8 + 1] >> (8 - bps - bit % 8)) & ((1 << bps) - 1))
-                    end
-                    samples[(y * w + x) * spp + s + 1] = v
-                end
-            end
+    src = TiffSource(b, 0, "")
+    opts = ccall((:TIFFOpenOptionsAlloc, libtiff), Ptr{Cvoid}, ())
+    opts == C_NULL && throw(OutOfMemoryError())
+    fail(what) = throw(ImageDecodeError("corrupt tiff image: " * (isempty(src.error) ? what : src.error)))
+    GC.@preserve src begin
+        tif = try
+            ccall((:TIFFOpenOptionsSetErrorHandlerExtR, libtiff), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Any), opts,
+                  @cfunction(tiff_error, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Cstring, Cstring, Ptr{Cvoid})), src)
+            ccall((:TIFFOpenOptionsSetWarningHandlerExtR, libtiff), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Any), opts,
+                  @cfunction(tiff_warning, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Cstring, Cstring, Ptr{Cvoid})), src)
+            ccall((:TIFFClientOpenExt, libtiff), Ptr{Cvoid},
+                  (Cstring, Cstring, Any, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                  "upload.tif", "r", src,
+                  @cfunction(tiff_read, Int, (Ptr{Cvoid}, Ptr{UInt8}, Int)), @cfunction(tiff_write, Int, (Ptr{Cvoid}, Ptr{UInt8}, Int)),
+                  @cfunction(tiff_seek, UInt64, (Ptr{Cvoid}, UInt64, Cint)), @cfunction(tiff_close, Cint, (Ptr{Cvoid},)),
+                  @cfunction(tiff_size, UInt64, (Ptr{Cvoid},)), @cfunction(tiff_map, Cint, (Ptr{Cvoid}, Ptr{Ptr{UInt8}}, Ptr{UInt64})),
+                  @cfunction(tiff_unmap, Cvoid, (Ptr{Cvoid}, Ptr{UInt8}, UInt64)), opts)
+        finally
+            ccall((:TIFFOpenOptionsFree, libtiff), Cvoid, (Ptr{Cvoid},), opts)
+        end
+        tif == C_NULL && fail("not a TIFF file")
+        try
+            return tiff_raster(tif, fail)
+        finally
+            ccall((:TIFFClose, libtiff), Cvoid, (Ptr{Cvoid},), tif)
         end
     end
-    maxv = (1 << bps) - 1
-    to8(v) = bps == 8 ? UInt8(v) : bps == 16 ? UInt8((Int(v) * 255 + 32767) ÷ 65535) : UInt8(div(Int(v) * 255 + maxv ÷ 2, maxv))
-    ch = (photo == 2 || photo == 3 ? 3 : 1) + (has_a ? 1 : 0)
-    out = Vector{UInt8}(undef, w * h * ch)
-    cmap = get(tags, 320, Int[])
-    cm8(v) = UInt8((Int(v) * 255 + 32767) ÷ 65535)            # (16-bit colour map entries, rounded as libtiff's users)
-    ncm = length(cmap) ÷ 3
-    for p in 0:(w * h - 1)
-        s = p * spp
-        o = p * ch
-        if photo == 3
-            idx = Int(samples[s+1])
-            if idx < ncm
-                out[o+1] = cm8(cmap[idx+1]); out[o+2] = cm8(cmap[ncm+idx+1]); out[o+3] = cm8(cmap[2ncm+idx+1])
-            else
-                out[o+1] = out[o+2] = out[o+3] = 0x00
+end
+
+# The first page: 8-bit grey or RGB, with alpha if it has one, its samples as stored (Pillow's modes L, LA, RGB and
+# RGBA); every other kind through libtiff's RGBA reader (which premultiplies alpha: undone as Pillow's RGBa → RGBA).
+function tiff_raster(tif::Ptr{Cvoid}, fail)
+    W = Int(tiff_field(tif, 256, UInt32)); H = Int(tiff_field(tif, 257, UInt32))
+    (W > 0 && H > 0) || fail("no image size")
+    bps = Int(tiff_field(tif, 258, UInt16)); spp = Int(tiff_field(tif, 277, UInt16))
+    photo = Int(tiff_field(tif, 262, UInt16)); planar = Int(tiff_field(tif, 284, UInt16))
+    orientation = clamp(Int(tiff_field(tif, 274, UInt16)), 1, 8)
+    n = Ref{UInt16}(0); extra = Ref{Ptr{UInt16}}(C_NULL)
+    @ccall libtiff.TIFFGetFieldDefaulted(tif::Ptr{Cvoid}, 338::UInt32; n::Ref{UInt16}, extra::Ref{Ptr{UInt16}})::Cint
+    kind = n[] > 0 && extra[] != C_NULL ? Int(unsafe_load(extra[])) : 0
+    alpha = kind in (1, 2)                                    # (associated or unassociated alpha)
+    colour = photo in (0, 1) ? 1 : 3
+    ch = colour + alpha
+    out = Vector{UInt8}(undef, W * H * ch)
+    if bps == 8 && planar == 1 && photo in (1, 2) && spp == ch && kind != 1
+        # as stored: whole strips or tiles, decompressed and un-predicted by libtiff
+        tiled = ccall((:TIFFIsTiled, libtiff), Cint, (Ptr{Cvoid},), tif) != 0
+        tw = tiled ? Int(tiff_field(tif, 322, UInt32)) : W
+        th = tiled ? Int(tiff_field(tif, 323, UInt32)) : min(Int(tiff_field(tif, 278, UInt32)), H)
+        (tw > 0 && th > 0) || fail("no tile size")
+        buf = Vector{UInt8}(undef, tw * th * ch)
+        k = 0
+        for y0 in 0:th:(H - 1), x0 in 0:tw:(W - 1)
+            got = tiled ? ccall((:TIFFReadEncodedTile, libtiff), Int, (Ptr{Cvoid}, UInt32, Ptr{UInt8}, Int), tif, k, buf, length(buf)) :
+                          ccall((:TIFFReadEncodedStrip, libtiff), Int, (Ptr{Cvoid}, UInt32, Ptr{UInt8}, Int), tif, k, buf, length(buf))
+            got < 0 && fail("unreadable image data")
+            k += 1
+            rows = min(th, H - y0); cols = min(tw, W - x0)
+            # (a short last strip: only its rows)
+            got < rows * tw * ch && (rows = got ÷ (tw * ch))
+            for r in 0:(rows - 1)
+                copyto!(out, ((y0 + r) * W + x0) * ch + 1, buf, r * tw * ch + 1, cols * ch)
             end
-        elseif photo == 2
-            for c in 1:3; out[o+c] = to8(samples[s+c]); end
-        else
-            g = to8(samples[s+1])
-            out[o+1] = photo == 0 ? 0xff - g : g
         end
-        if has_a
-            a = to8(samples[s+colour+1])
-            out[o+ch] = a
-            if associated && a != 0xff                     # premultiplied: undone
-                for c in 1:(ch - 1)
-                    out[o+c] = a == 0 ? 0x00 : UInt8(min(255, div(Int(out[o+c]) * 255 + a ÷ 2, a)))
-                end
+    else
+        rgba = Vector{UInt32}(undef, W * H)
+        # (asked for in the file's own orientation, so the rows come as stored: auto_orient applies it, as Pillow's)
+        ccall((:TIFFReadRGBAImageOriented, libtiff), Cint, (Ptr{Cvoid}, UInt32, UInt32, Ptr{UInt32}, Cint, Cint),
+              tif, W, H, rgba, orientation, 0) == 1 || fail("unsupported or unreadable image data")
+        px = reinterpret(UInt8, rgba)                         # (ABGR words: R, G, B, A in little-endian memory)
+        for i in 0:(W * H - 1)
+            a = px[4i+4]
+            for c in 1:colour
+                v = px[4i+c]
+                out[i*ch+c] = (alpha && a != 0x00 && a != 0xff) ? UInt8(min(255, (255 * Int(v)) ÷ Int(a))) : v
             end
+            alpha && (out[i*ch+ch] = a)
         end
     end
-    Raster(w, h, ch, out; format = :tiff, orientation = clamp(tag(274, 1), 1, 8))
+    Raster(W, H, ch, out; format = :tiff, orientation)
 end
