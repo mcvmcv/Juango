@@ -61,19 +61,33 @@ end
 """
     Media(; css = Dict("all" => [...]), js = [...])
 
-CSS and JavaScript a form or widget needs. `+` combines them (keeping order, without
-duplicates); `{{ form.media }}` renders the tags. Relative paths go through `{% static %}`.
+CSS and JavaScript a form or widget needs. `+` combines them, and the tags are rendered in an order that keeps each
+media's own (Django's `Media.merge`, a topological sort: `Media(js = ["a", "c"]) + Media(js = ["a", "b", "c"])` is
+a, b, c), without duplicates, the CSS by medium in alphabetical order; two media that list the same files in opposite
+orders get a warning ("Detected duplicate Media files in an opposite order", Django's MediaOrderConflictWarning) and
+their files in the order first seen. `{{ form.media }}` renders the tags. Relative paths go through `{% static %}`.
 An entry is a path, a [`Script`](@ref) or [`MediaStylesheet`](@ref) with attributes of its own, or a ready tag
 (`mark_safe("<script defer src=...></script>")`, rendered as it is). `render_media(m; attrs)` adds attributes to
-every tag but the ready ones (a CSP nonce: `{% csp_nonce_attr form.media %}`).
+every tag but the ready ones (a CSP nonce: `{% csp_nonce_attr form.media %}`). `Juango.media_js(m)` and
+`Juango.media_css(m)` are the merged entries (Django's `_js` and `_css`; `m.js` and `m.css` too, as media type =>
+entry pairs, without the warning); `m.js_lists` and `m.css_lists` the lists that were added up.
 """
 struct Media
-    css::Vector{Pair{String,Any}}     # (media type, a path, a MediaStylesheet or a SafeString)
-    js::Vector{Any}                   # a path, a Script or a SafeString
-    # (a Script without attributes is its path, a MediaStylesheet with only its medium's attributes too: they're the same entry)
-    Media(css::AbstractVector, js::AbstractVector) = new(Pair{String,Any}[string(m) => media_css_entry(string(m), p) for (m, p) in css],
-                                                         Any[media_js_entry(p) for p in js])
+    css::Vector{Pair{String,Any}}     # (merged: media type => a path, a MediaStylesheet or a SafeString, by medium)
+    js::Vector{Any}                   # (merged: a path, a Script or a SafeString)
+    css_lists::Vector{Vector{Pair{String,Any}}}     # (each media's, as Django's _css_lists)
+    js_lists::Vector{Vector{Any}}                   # (each media's, as Django's _js_lists)
+    # (a Script without attributes is its path, a MediaStylesheet with only its medium's attributes too: they're the same entry;
+    # the CSS by medium, so the same Dict's media are the same list whatever their order)
+    function Media(::Val{:lists}, css_lists::Vector{Vector{Pair{String,Any}}}, js_lists::Vector{Vector{Any}})
+        # (merged here without the warning: it's given when the media are rendered, as Django's when _js is read)
+        new(Pair{String,Any}[k => p for (k, ps) in merged_css(css_lists, false) for p in ps],
+            media_merge(js_lists...; warn = false), css_lists, js_lists)
+    end
 end
+Media(css::AbstractVector, js::AbstractVector) =
+    Media(Val(:lists), [sort!(Pair{String,Any}[string(m) => media_css_entry(string(m), p) for (m, p) in css]; by = first, alg = Base.Sort.DEFAULT_STABLE)],
+          [Any[media_js_entry(p) for p in js]])
 media_js_entry(p::Script) = isempty(p.attributes) ? p.path : p
 media_js_entry(p::Union{MediaStylesheet,SafeString}) = p
 media_js_entry(p) = string(p)
@@ -83,8 +97,76 @@ media_css_entry(m, p) = string(p)
 Media(; css = Dict{String,Vector{String}}(), js = String[]) =
     Media(Pair{String,Any}[string(m) => p for (m, ps) in pairs(css) for p in (ps isa Union{AbstractString,MediaAsset} ? [ps] : ps)],
           Any[p for p in (js isa Union{AbstractString,MediaAsset} ? [js] : js)])
-Base.:+(a::Media, b::Media) = Media(unique(vcat(a.css, b.css)), unique(vcat(a.js, b.js)))
-Base.isempty(m::Media) = isempty(m.css) && isempty(m.js)
+# (as Django's: the lists of both, without the other's empty ones or the lists this one has already)
+function Base.:+(a::Media, b::Media)
+    css, js = copy(a.css_lists), copy(a.js_lists)
+    for l in b.css_lists
+        isempty(l) || l in a.css_lists || push!(css, l)
+    end
+    for l in b.js_lists
+        isempty(l) || l in a.js_lists || push!(js, l)
+    end
+    Media(Val(:lists), css, js)
+end
+Base.isempty(m::Media) = all(isempty, m.css_lists) && all(isempty, m.js_lists)
+
+"""
+    Juango.media_merge(lists...) -> Vector
+
+Lists merged keeping each one's order where they agree (Django's `Media.merge`: a topological sort, as Python's
+graphlib orders it): `media_merge([1, 2], [3, 4]) == [1, 3, 2, 4]`. Lists with items in opposite orders give a
+warning (Django's MediaOrderConflictWarning) and their items in the order first seen.
+"""
+function media_merge(lists...; label = repr, warn::Bool = true)
+    nodes = Any[]
+    index = Dict{Any,Int}()
+    npred = Int[]
+    succ = Vector{Int}[]
+    node!(x) = get!(index, x) do
+        push!(nodes, x); push!(npred, 0); push!(succ, Int[])
+        length(nodes)
+    end
+    given = [l for l in lists if l !== nothing && !isempty(l)]
+    for l in given
+        head = first(l)
+        node!(head)                                    # (the first items are included)
+        for item in Iterators.drop(l, 1)
+            if !isequal(head, item)                    # (no edge to itself)
+                i = node!(item)
+                h = node!(head)
+                push!(succ[h], i)
+                npred[i] += 1
+            end
+            head = item
+        end
+    end
+    # (graphlib's static_order: the ready nodes a group at a time, each group's successors in the order they're freed)
+    ready = [i for i in eachindex(nodes) if npred[i] == 0]
+    out = Int[]
+    while !isempty(ready)
+        group = copy(ready)
+        empty!(ready)
+        append!(out, group)
+        for n in group, s in succ[n]
+            npred[s] -= 1
+            npred[s] == 0 && push!(ready, s)
+        end
+    end
+    length(out) == length(nodes) && return Any[nodes[i] for i in out]
+    warn && @warn "Detected duplicate Media files in an opposite order: " *
+          join(("[" * join((label(x) for x in l), ", ") * "]" for l in given), ", ") category = :MediaOrderConflictWarning
+    unique(Any[x for l in given for x in l])
+end
+media_entry_label(kind) = x -> x isa MediaAsset ? sprint(show, x) : x isa SafeString ? repr(x.s) : string(kind, "(", repr(string(x)), ")")
+"The media's JavaScript, merged (Django's `Media._js`)."
+media_js(m::Media) = media_merge(m.js_lists...; label = media_entry_label("Script"))
+"The media's CSS, merged for each medium, the media in alphabetical order (Django's `Media._css`, as it renders them)."
+media_css(m::Media) = merged_css(m.css_lists, true)
+function merged_css(css_lists, warn::Bool)
+    kinds = sort!(unique([first(p) for l in css_lists for p in l]))
+    Pair{String,Vector{Any}}[k => media_merge((Any[last(p) for p in l if first(p) == k] for l in css_lists)...;
+                                              label = media_entry_label("Stylesheet"), warn) for k in kinds]
+end
 media_url(p) = occursin(r"^(/|https?://)", p) ? p : static_url(p)
 """
     render_media(m::Media; attrs = nothing)
@@ -94,11 +176,11 @@ Django's `Media.render(attrs=...)`. A ready tag (a SafeString entry) is written 
 """
 function render_media(m::Media; attrs = nothing)
     tags = String[]
-    for (kind, p) in unique(m.css)
+    for (kind, ps) in media_css(m), p in ps
         push!(tags, p isa SafeString ? p.s : p isa MediaAsset ? render_asset(p, attrs) :
                     render_asset(MediaStylesheet(p; media = kind), attrs))
     end
-    for p in unique(m.js)
+    for p in media_js(m)
         push!(tags, p isa SafeString ? p.s : p isa MediaAsset ? render_asset(p, attrs) : render_asset(Script(p, Pair{String,Any}[]), attrs))
     end
     SafeString(join(tags, "\n"))
@@ -106,8 +188,8 @@ end
 display_string(m::Media) = render_media(m).s
 Base.print(io::IO, m::Media) = print(io, render_media(m).s)      # (str(media), as Django's)
 __html__(m::Media) = render_media(m).s
-tattr(m::Media, ::Val{:css}) = render_media(Media(m.css, Any[]))
-tattr(m::Media, ::Val{:js}) = render_media(Media(Pair{String,Any}[], m.js))
+tattr(m::Media, ::Val{:css}) = render_media(Media(Pair{String,Any}[k => p for (k, ps) in media_css(m) for p in ps], Any[]))
+tattr(m::Media, ::Val{:js}) = render_media(Media(Pair{String,Any}[], media_js(m)))
 
 "The media of a widget value (define `widget_media` for widget types that need CSS or JavaScript)."
 widget_media(::Any) = Media()

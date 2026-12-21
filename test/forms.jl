@@ -252,7 +252,8 @@ end
     @test string(tr("{{ form.media }}", Dict("form" => f))) ==
           "<link href=\"/static/css/forms.css\" media=\"all\" rel=\"stylesheet\">\n<link href=\"/abs/x.css\" media=\"all\" rel=\"stylesheet\">\n" *
           "<script src=\"/static/js/name.js\"></script>\n<script src=\"https://cdn.example/x.js\"></script>"
-    @test (Media(js = ["a.js"]) + Media(js = ["b.js", "a.js"])).js == ["a.js", "b.js"]
+    # (Django's Media.merge: b.js comes before a.js, as the second media says, #592)
+    @test (Media(js = ["a.js"]) + Media(js = ["b.js", "a.js"])).js == ["b.js", "a.js"]
     html = string(as_p(f))
     @test occursin("class=\"wide\"", html) && occursin("placeholder=\"Name\"", html)
     @test occursin("<input type=\"date\" name=\"when_0\"", html) && occursin("<input type=\"time\" name=\"when_1\"", html)
@@ -803,6 +804,74 @@ end
         @test string(tr("{{ form.media }}", Dict("form" => f))) == "<script src=\"http://media.example.com/static/js/mod.js\" type=\"module\"></script>"
         @test string(tr("{{ form.media.js }}", Dict("form" => f))) == "<script src=\"http://media.example.com/static/js/mod.js\" type=\"module\"></script>"
     end
-    # not translated: Django's topological merge (MediaOrderConflictWarning; Juango's + keeps the first media's order and appends
-    # what's new) and the Media classes of widget subclasses (test_combine_media)
+    # not translated: the Media classes of widget subclasses (test_media_property & co.: a widget's media is given to it)
+end
+
+# Django's forms_tests test_media: Media.merge's topological order and MediaOrderConflictWarning (#592)
+@testset "django forms_tests: test_media (merge)" begin
+    S, SS = Juango.Script, Juango.MediaStylesheet
+    mm = Juango.media_merge
+    # test_merge
+    for (lists, expected) in (([[1, 2], [3, 4]], [1, 3, 2, 4]), ([[1, 2], [2, 3]], [1, 2, 3]), ([[2, 3], [1, 2]], [1, 2, 3]),
+                              ([[1, 3], [2, 3]], [1, 2, 3]), ([[1, 2], [1, 3]], [1, 2, 3]), ([[1, 2], [3, 2]], [1, 3, 2]),
+                              ([[1, 2], [1, 2]], [1, 2]),
+                              ([[1, 2], [1, 3], [2, 3], [5, 7], [5, 6], [6, 7, 9], [8, 9]], [1, 5, 8, 2, 6, 3, 7, 9]),
+                              (Vector{Int}[], []), ([[1, 2]], [1, 2]))
+        @test mm(lists...) == expected
+    end
+    # test_merge_warning
+    @test (@test_logs (:warn, r"Detected duplicate Media files in an opposite order: \[1, 2\], \[2, 1\]") mm([1, 2], [2, 1], nothing)) == [1, 2]
+    # test_merge_js_three_way, test_merge_js_three_way2
+    @test Juango.media_js(Media(js = ["color-picker.js"]) + Media(js = ["text-editor.js"]) +
+                          Media(js = ["text-editor.js", "text-editor-extras.js", "color-picker.js"])) ==
+          ["text-editor.js", "text-editor-extras.js", "color-picker.js"]
+    @test Juango.media_js(Media(js = ["a", "c", "f", "g", "k"]) + Media(js = ["a", "b", "f", "h", "k"]) + Media(js = ["b", "c", "f", "k"])) ==
+          ["a", "b", "c", "f", "g", "h", "k"]
+    # test_merge_css_three_way
+    mcss(m) = Dict(Juango.media_css(m))
+    w1 = Media(css = Dict("screen" => ["c.css"], "all" => ["d.css", "e.css"]))
+    w2 = Media(css = Dict("screen" => ["a.css"]))
+    w3 = Media(css = Dict("screen" => ["a.css", "b.css", "c.css"], "all" => ["e.css"]))
+    w4 = Media(css = Dict("all" => ["d.css", "e.css"], "screen" => ["c.css"]))
+    merged = w1 + w2
+    @test mcss(merged) == Dict("screen" => ["c.css", "a.css"], "all" => ["d.css", "e.css"])
+    merged += w3
+    @test mcss(merged) == Dict("screen" => ["a.css", "b.css", "c.css"], "all" => ["d.css", "e.css"])
+    @test mcss(w1 + w4) == Dict("screen" => ["c.css"], "all" => ["d.css", "e.css"])
+    @test length((w1 + w4).css_lists) == 1                  # (the same media, whatever the order they're given in)
+    # test_add_js_deduplication
+    a, b, c = Media(js = ["a", "b", "c"]), Media(js = ["a", "b"]), Media(js = ["a", "c", "b"])
+    @test (a + a).js_lists == [["a", "b", "c"]] && Juango.media_js(a + a) == ["a", "b", "c"]
+    @test (a + b).js_lists == [["a", "b", "c"], ["a", "b"]] && Juango.media_js(a + b) == ["a", "b", "c"]
+    @test (a + c).js_lists == [["a", "b", "c"], ["a", "c", "b"]]
+    @test_logs (:warn, "Detected duplicate Media files in an opposite order: [Script(\"a\"), Script(\"b\"), Script(\"c\")], " *
+                       "[Script(\"a\"), Script(\"c\"), Script(\"b\")]") Juango.media_js(a + c)
+    # test_add_css_deduplication
+    w1 = Media(css = Dict("screen" => ["a.css"], "all" => ["b.css"]))
+    w2 = Media(css = Dict("screen" => ["c.css"]))
+    w3 = Media(css = Dict("screen" => ["a.css"], "all" => ["b.css", "c.css"]))
+    w4 = Media(css = Dict("screen" => ["a.css"], "all" => ["c.css", "b.css"]))
+    @test length((w1 + w1).css_lists) == 1 && mcss(w1 + w1) == Dict("screen" => ["a.css"], "all" => ["b.css"])
+    @test length((w1 + w2).css_lists) == 2 && mcss(w1 + w2) == Dict("screen" => ["a.css", "c.css"], "all" => ["b.css"])
+    @test length((w3 + w4).css_lists) == 2
+    @test_logs (:warn, "Detected duplicate Media files in an opposite order: [Stylesheet(\"b.css\"), Stylesheet(\"c.css\")], " *
+                       "[Stylesheet(\"c.css\"), Stylesheet(\"b.css\")]") mcss(w3 + w4)
+    # test_add_empty
+    merged = Media(css = Dict("screen" => ["a.css"]), js = ["a"]) + Media()
+    @test merged.css_lists == [["screen" => "a.css"]] && merged.js_lists == [["a"]]
+    # test_combine_media (the widgets' media given to them), and the CSS rendered by medium in alphabetical order
+    override_settings(STATIC_URL = "http://media.example.com/static/") do
+        m1 = Media(css = Dict("all" => ("path/to/css1", "/path/to/css2")),
+                   js = ("/path/to/js1", "http://media.other.com/path/to/js2", "https://secure.other.com/path/to/js3"))
+        m2 = Media(css = Dict("all" => ("/path/to/css2", "/path/to/css3")), js = ("/path/to/js1", "/path/to/js4"))
+        m3 = Media(css = Dict("all" => ("path/to/css1", "/path/to/css3")), js = ("/path/to/js1", "/path/to/js4"))
+        @test string(m1 + m2 + m3) ==
+              "<link href=\"http://media.example.com/static/path/to/css1\" media=\"all\" rel=\"stylesheet\">\n" *
+              "<link href=\"/path/to/css2\" media=\"all\" rel=\"stylesheet\">\n<link href=\"/path/to/css3\" media=\"all\" rel=\"stylesheet\">\n" *
+              "<script src=\"/path/to/js1\"></script>\n<script src=\"http://media.other.com/path/to/js2\"></script>\n" *
+              "<script src=\"/path/to/js4\"></script>\n<script src=\"https://secure.other.com/path/to/js3\"></script>"
+        @test string(Media(css = Dict("screen" => ["/s.css"], "all" => ["/a.css"], "print" => ["/p.css"]))) ==
+              "<link href=\"/a.css\" media=\"all\" rel=\"stylesheet\">\n<link href=\"/p.css\" media=\"print\" rel=\"stylesheet\">\n" *
+              "<link href=\"/s.css\" media=\"screen\" rel=\"stylesheet\">"
+    end
 end
