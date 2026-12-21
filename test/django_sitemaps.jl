@@ -11,8 +11,13 @@
     lastmod = DateTimeField(null = true)
     Meta(table = "dsm_testmodel", ordering = ["id"])
 end
+@model struct DsmI18nTestModel
+    name = CharField(max_length = 100)
+    Meta(table = "dsm_i18ntestmodel", ordering = ["id"])
+end
+Juango.get_absolute_url(o::DsmI18nTestModel) = reverse_url("dsm_i18n_testmodel"; id = o.id)
 redirect_stdout(devnull) do
-    Juango.sync_models!([DsmTestModel]); push!(PORT_MODELS, DsmTestModel)
+    Juango.sync_models!([DsmTestModel, DsmI18nTestModel]); append!(PORT_MODELS, [DsmTestModel, DsmI18nTestModel])
 end
 
 const DSM_NS = """<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">"""
@@ -91,7 +96,110 @@ dsm_index(body) = """<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns
             configure!(ROOT_URLCONF = old)
         end
     end
-    # not translated: i18n sitemaps (alternates, x_default, languages), Sitemap.get_urls(site=...),
+    # not translated: Sitemap.get_urls(site=...),
     # the sites framework's domain (Juango uses the request's host unless SITE_DOMAIN is set), ping_google
     # (removed in Django 5), cached index views
+end
+
+@testset "django sitemaps: i18n and templates (#532)" begin
+    port_block() do
+        save!(DsmTestModel(name = "Test Object", lastmod = DateTime(2013, 3, 13, 10)))
+        i18n_obj = save!(DsmI18nTestModel(name = "Test Object"))
+        simple = Sitemap(["/location/"]; changefreq = "never", priority = 0.5, lastmod = DateTime(2013, 3, 13, 10))
+        i18n_items = () -> objects(DsmI18nTestModel)
+        i18n_simple = Sitemap(i18n_items; changefreq = "never", priority = 0.5, i18n = true)
+        i18n_alt = Sitemap(i18n_simple; alternates = true)
+        i18n_limited = Sitemap(i18n_alt; languages = ["en", "es"])
+        i18n_xdefault = Sitemap(i18n_alt; x_default = true)
+        only_pt(o) = o.name == "Only for PT" ? ["pt"] : Juango.sitemap_languages(i18n_simple)
+        by_lang = Sitemap(i18n_simple; get_languages_for_item = only_pt)
+        by_lang_alt = Sitemap(i18n_xdefault; get_languages_for_item = only_pt)
+        write(joinpath(TPL, "dsm_custom_sitemap.xml"), """<?xml version="1.0" encoding="UTF-8"?>
+<!-- This is a customized template -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+{% spaceless %}
+{% for url in urlset %}
+  <url>
+    <loc>{{ url.location }}</loc>
+    {% if url.lastmod %}<lastmod>{{ url.lastmod|date:"Y-m-d" }}</lastmod>{% endif %}
+    {% if url.changefreq %}<changefreq>{{ url.changefreq }}</changefreq>{% endif %}
+    {% if url.priority %}<priority>{{ url.priority }}</priority>{% endif %}
+  </url>
+{% endfor %}
+{% endspaceless %}
+</urlset>
+""")
+        write(joinpath(TPL, "dsm_custom_sitemap_lastmod_index.xml"), """<?xml version="1.0" encoding="UTF-8"?>
+<!-- This is a customized template -->
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+{% spaceless %}
+{% for site in sitemaps %}
+    <sitemap>
+        <loc>{{ site.location }}</loc>
+        {% if site.last_mod %}
+        <lastmod>{{ site.last_mod|date:"c" }}</lastmod>
+        {% endif %}
+    </sitemap>
+{% endfor %}
+{% endspaceless %}
+</sitemapindex>
+""")
+        old = settings.ROOT_URLCONF
+        single(d) = Juango.sitemap_view(d)
+        configure!(ROOT_URLCONF = vcat(old, [
+            path("simple/i18n.xml", single(Dict("i18n" => i18n_simple))),
+            path("alternates/i18n.xml", single(Dict("i18n-alternates" => i18n_alt))),
+            path("limited/i18n.xml", single(Dict("i18n-limited" => i18n_limited))),
+            path("x-default/i18n.xml", single(Dict("i18n-xdefault" => i18n_xdefault))),
+            path("item-by-lang/i18n.xml", single(Dict("i18n-item-by-lang" => by_lang))),
+            path("item-by-lang-alternates/i18n.xml", single(Dict("i18n-item-by-lang-alternates" => by_lang_alt))),
+            path("simple/custom-sitemap.xml", Juango.sitemap_view(Dict("simple" => simple); template_name = "dsm_custom_sitemap.xml")),
+            path("simple/custom-lastmod-index.xml", Juango.sitemap_index_view(Dict("simple" => simple);
+                 template_name = "dsm_custom_sitemap_lastmod_index.xml", sitemap_url_name = "dsm_sitemap_section")),
+            path("simple/sitemap-<str:section>.xml", Juango.sitemap_view(Dict("simple" => simple)); name = "dsm_sitemap_section"),
+            path("simple/text.xml", Juango.sitemap_view(Dict("simple" => simple); content_type = "text/xml")),
+            i18n_patterns(path("i18n/testmodel/<int:id>/", req -> HttpResponse(""); name = "dsm_i18n_testmodel"))]))
+        try
+            c = Client()
+            base, pk = "http://testserver", i18n_obj.id
+            u(lang, id = pk) = "<url><loc>$base/$lang/i18n/testmodel/$id/</loc><changefreq>never</changefreq><priority>0.5</priority>"
+            alt(lang, id = pk) = "<xhtml:link rel=\"alternate\" hreflang=\"$lang\" href=\"$base/$lang/i18n/testmodel/$id/\"/>"
+            xdef(id = pk) = "<xhtml:link rel=\"alternate\" hreflang=\"x-default\" href=\"$base/i18n/testmodel/$id/\"/>"
+            body(x) = replace(x, r"^.*?<urlset[^>]*>\n"s => "", r"</urlset>\n$" => "", "\n" => "")
+            override_settings(LANGUAGES = [("en", "English"), ("pt", "Portuguese")]) do
+                x = text(get(c, "/simple/i18n.xml"))                                       # test_simple_i18n_sitemap_index
+                @test body(x) == u("en") * "</url>" * u("pt") * "</url>"
+                x = text(get(c, "/alternates/i18n.xml"))                                   # test_alternate_i18n_sitemap_index
+                @test body(x) == u("en") * alt("en") * alt("pt") * "</url>" * u("pt") * alt("en") * alt("pt") * "</url>"
+                x = text(get(c, "/x-default/i18n.xml"))                                    # test_alternate_i18n_sitemap_xdefault
+                @test body(x) == u("en") * alt("en") * alt("pt") * xdef() * "</url>" * u("pt") * alt("en") * alt("pt") * xdef() * "</url>"
+                only = save!(DsmI18nTestModel(name = "Only for PT"))
+                x = text(get(c, "/item-by-lang/i18n.xml"))                                 # test_language_for_item_i18n_sitemap
+                @test body(x) == u("en") * "</url>" * u("pt") * "</url>" * u("pt", only.id) * "</url>"
+                x = text(get(c, "/item-by-lang-alternates/i18n.xml"))                      # test_alternate_language_for_item_i18n_sitemap
+                @test body(x) == u("en") * alt("en") * alt("pt") * xdef() * "</url>" * u("pt") * alt("en") * alt("pt") * xdef() * "</url>" *
+                                 u("pt", only.id) * alt("pt", only.id) * "</url>"
+                delete!(only)
+            end
+            override_settings(LANGUAGES = [("en", "English"), ("pt", "Portuguese"), ("es", "Spanish")]) do
+                x = text(get(c, "/limited/i18n.xml"))                                      # test_alternate_i18n_sitemap_limited
+                @test body(x) == u("en") * alt("en") * alt("es") * "</url>" * u("es") * alt("en") * alt("es") * "</url>"
+            end
+            # (pages count every (item, language): a limit of 1 gives a page per language)
+            @test Juango.num_pages(Sitemap(i18n_simple; limit = 1), Juango.sitemap_items(i18n_simple)) == length(settings.LANGUAGES)
+
+            x = text(get(c, "/simple/custom-sitemap.xml"))                                 # test_simple_custom_sitemap
+            @test occursin("<!-- This is a customized template -->", x)
+            @test occursin("<url><loc>$base/location/</loc><lastmod>2013-03-13</lastmod><changefreq>never</changefreq><priority>0.5</priority></url>", x)
+            x = text(get(c, "/simple/custom-lastmod-index.xml"))                           # test_simple_sitemap_custom_lastmod_index
+            @test occursin("<!-- This is a customized template -->", x)
+            @test occursin("<sitemap><loc>$base/simple/sitemap-simple.xml</loc><lastmod>2013-03-13T10:00:00</lastmod></sitemap>", x)
+            r = get(c, "/simple/text.xml")                                                 # (content_type)
+            @test getheader(r, "Content-Type") == "text/xml"
+            r = get(c, "/simple/custom-sitemap.xml")
+            @test startswith(getheader(r, "Content-Type"), "application/xml") && getheader(r, "X-Robots-Tag") == "noindex, noodp, noarchive"
+        finally
+            configure!(ROOT_URLCONF = old)
+        end
+    end
 end
