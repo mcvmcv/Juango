@@ -2644,17 +2644,20 @@ end
                                                   :tag => T.TemplateColumn("<b>{{ record.title|upper }}</b>"),
                                                   :pick => T.CheckBoxColumn()],
                                        order_by = "title", per_page = 2, kw...)
+        # (rendered by django-tables2's own django_tables2/table.html: whitespace squeezed to compare)
+        squeeze(h) = replace(replace(strip(h), r"(<\w+)\s+" => s"\1 "), r"\s+>" => ">", r">\s+" => ">", r"\s+<" => "<")
         t = mk(req())
         html = T.render_table(t).s
-        @test occursin("<table class=\"table\">", html) && occursin("<th class=\"orderable\"><a href=\"?sort=views\">Views</a></th>", html)
-        @test occursin("<a href=\"/a/", html) && occursin(">tb a</a>", html) && occursin("<td>TB Bob</td>", html)
-        @test occursin("<b>TB A</b>", html) && occursin("<td>no</td>", html) && occursin("name=\"pick\" value=\"", html)
-        @test !occursin("tb c", html) && occursin("Page 1 of 2", html) && occursin("<td>60</td>", html)    # page 1 of 2; footer
+        sh = squeeze(html)
+        @test occursin("<table>", sh) && occursin("<th class=\"orderable\"><a href=\"?sort=views\">Views</a></th>", sh)
+        @test occursin("<a href=\"/a/", sh) && occursin(">tb a</a>", sh) && occursin("<td>TB Bob</td>", sh)
+        @test occursin("<b>TB A</b>", sh) && occursin("<td>no</td>", sh) && occursin("name=\"pick\" value=\"", sh)
+        @test !occursin("tb c", sh) && occursin("<li class=\"next\"><a href=\"?page=2\">", sh) && occursin("<td>60</td>", sh)    # page 1 of 2; footer
         # sorting from the request keeps the other parameters; clicking again flips it
         t2 = mk(req("sort=-views&q=x"))
         h2 = T.render_table(t2).s
         @test [a.title for a in t2.page.object_list] == ["tb c", "tb b"]
-        @test occursin("th class=\"orderable desc\"", h2) && occursin("sort=views", h2) && occursin("q=x", h2)
+        @test occursin("th class=\"desc orderable\"", h2) && occursin("sort=views", h2) && occursin("q=x", h2)
         @test [a.title for a in mk(req("sort=author")).page.object_list] == ["tb c", "tb b"]          # Ann's, by author name
         @test [a.title for a in mk(req("page=2")).page.object_list] == ["tb c"]
         @test [a.title for a in mk(req("sort=tag")).page.object_list] == ["tb a", "tb b"]              # not orderable: ignored
@@ -2663,7 +2666,7 @@ end
         # a list of rows, sorted in Julia; columns from a model by default
         rows = [(name = "x", n = 3), (name = "y", n = nothing), (name = "z", n = 1)]
         lt = T.Table(rows, req("sort=n"); columns = [:name, :n => T.Column(default = "none")], per_page = nothing)
-        @test [r.name for r in lt.page.object_list] == ["y", "z", "x"] && occursin("<td>none</td>", T.render_table(lt).s)
+        @test [r.name for r in lt.page.object_list] == ["y", "z", "x"] && occursin("<td>none</td>", squeeze(T.render_table(lt).s))
         mt = T.Table(Author, req(); exclude = [:email])
         @test [c.first for c in mt.columns] == [:name] && mt.columns[1].second.label == "Name"
         # exports: the whole table, in its sort

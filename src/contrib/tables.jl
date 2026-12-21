@@ -26,7 +26,7 @@ import ..Juango: take_string!, csv_field, lookup_value, render!, __html__, Node,
                  Paginator, get_page, concrete_fields, get_absolute_url, absolute_url, escape_html, QueryDict, TemplateSyntaxError,
                  FieldFile, localize, lookup, Undefined, NOTFOUND, tattr, any_vector, fetch, PageNotAnInteger, EmptyPage, Page,
                  generic_view, hook, opt, render_view, GENERIC_OPTIONS, VIEW_METHODS, TEMPLATE_SUFFIX, READ_METHODS, ViewCall,
-                 settings, getlist, modelmeta
+                 settings, getlist, modelmeta, select_template
 import JSON
 import ..Juango
 using Dates, TimeZones
@@ -114,12 +114,23 @@ FileColumn(; verify_exists::Bool = true, text = nothing, kw...) =
 The value as indented JSON in a `<pre>` (attrs key `"pre"`), for JSON and HStore fields.
 """
 JSONColumn(; json_dumps_kwargs = (pretty = 2,), kw...) = Column(; kind = :json, options = Dict{Symbol,Any}(:json => json_dumps_kwargs), kw...)
-"The column django-tables2 makes for a model field of its own (`Column.from_field`): files and JSON have their own."
-column_for_field(f::Field) = f.kind in (:file, :image) ? FileColumn() : f.kind in (:json, :hstore) ? JSONColumn() : Column()
+"""
+The column django-tables2 makes for a model field of its own (`Column.from_field`): booleans, dates, date-times, email
+addresses, URLs, files and JSON have their own.
+"""
+column_for_field(f::Field) = f.kind === :bool ? BooleanColumn() : f.kind === :date ? DateColumn() : f.kind === :datetime ? DateTimeColumn() :
+                             f.kind === :email ? EmailColumn() : f.kind === :url ? URLColumn() :
+                             f.kind in (:file, :image) ? FileColumn() : f.kind in (:json, :hstore) ? JSONColumn() : Column()
+"The column for a name given alone (`columns = [:title]`): a model field's own (`column_for_field`), else a plain one."
+function column_for_name(M, name::Symbol)
+    M === nothing && return Column()
+    f = Juango.findfield(modelmeta(M), name)
+    f isa Field ? column_for_field(f) : Column()
+end
 
 """
     Table(data, req = nothing; columns = nothing, extra_columns = [], exclude = [], sequence = nothing, order_by = nothing,
-          per_page = 25, paginate = true, paginator_class = Paginator, orderable = true, attrs = Dict("class" => "table"),
+          per_page = 25, paginate = true, paginator_class = Paginator, orderable = true, attrs = Dict(),
           empty_text = "No data", default = "—", prefix = "", page_field = "page", order_by_field = "sort",
           per_page_field = "per_page", template_name = nothing, theme = nothing, row_attrs = nothing, show_header = true,
           show_footer = true, pinned_rows_top = nothing, pinned_rows_bottom = nothing, pinned_row_attrs = Dict(),
@@ -138,7 +149,8 @@ two tables on a page apart: `?<prefix>sort`).
 
 Rendering: `theme` (`:bootstrap`, `:bootstrap4`, `:bootstrap5`, `:semantic`, their `_responsive` forms, or
 django-tables2's template names, `"django_tables2/bootstrap5.html"`; the DJANGO_TABLES2_TEMPLATE setting is the
-default) styles the built-in markup; `template_name` renders a template of your own (context `table`).
+default) picks django-tables2's template, with its blocks; `template_name` renders a template of your own (context
+`table`), which may extend one of those (`{% extends "django_tables2/table.html" %}`) and override its blocks.
 `row_attrs = record -> Dict(...)` gives each `<tr>` attributes; `show_header`/`show_footer` hide the head and
 foot. `pinned_rows_top`/`pinned_rows_bottom` (rows, or `table -> rows`) are shown on every page, unsorted,
 with class `pinned-row` and `pinned_row_attrs`.
@@ -208,11 +220,11 @@ Base.@nospecializeinfer function Table(@nospecialize(data), req = nothing; colum
         end
     else
         for c in columns
-            c isa Pair ? push!(cols, Symbol(c.first) => deepcopy(Column(c.second))) : push!(cols, Symbol(c) => Column())
+            c isa Pair ? push!(cols, Symbol(c.first) => deepcopy(Column(c.second))) : push!(cols, Symbol(c) => column_for_name(M, Symbol(c)))
         end
     end
     for c in extra_columns                              # (django-tables2's extra_columns: after the rest, or in a column's place)
-        p = c isa Pair ? Symbol(c.first) => deepcopy(Column(c.second)) : Symbol(c) => Column()
+        p = c isa Pair ? Symbol(c.first) => deepcopy(Column(c.second)) : Symbol(c) => column_for_name(M, Symbol(c))
         k = findfirst(x -> x.first === p.first, cols)
         k === nothing ? push!(cols, p) : (cols[k] = p)
     end
@@ -233,7 +245,12 @@ Base.@nospecializeinfer function Table(@nospecialize(data), req = nothing; colum
         f isa Field || (f = fieldat(string(something(c.accessor, name))))
         c.label = f isa Field ? uppercasefirst(string(label(f))) : uppercasefirst(replace(string(name), '_' => ' '))
     end
-    attrs === nothing && (attrs = get(settings, :DJANGO_TABLES2_TABLE_ATTRS, Dict{String,Any}("class" => "table")))
+    # (none by default, as django-tables2's: a theme's template gives its class, `table` for the bootstrap ones)
+    attrs === nothing && (attrs = get(settings, :DJANGO_TABLES2_TABLE_ATTRS, Dict{String,Any}()))
+    if theme === nothing && template_name === nothing         # (DJANGO_TABLES2_TEMPLATE: a theme, or a template of your own)
+        st = get(settings, :DJANGO_TABLES2_TEMPLATE, nothing)
+        st isa AbstractString && !haskey(TABLE_THEMES, st) && (template_name = st)
+    end
     t = Table(data, req, cols, order_by === nothing ? String[] : String.(string.(order_by isa Union{Symbol,AbstractString} ? [order_by] : order_by)),
               per_page, orderable, Dict{String,Any}(string(k) => v for (k, v) in attrs), string(empty_text), string(prefix),
               template_name === nothing || haskey(TABLE_THEMES, string(template_name)) ? nothing : string(template_name),
@@ -491,13 +508,18 @@ function pinned_cell_html(t::Table, @nospecialize(r), name::Symbol, c::Column)
     escape_html(display_string(v))
 end
 
-# the markup of each theme (django-tables2's templates): the wrapper's class, the table's class, the pagination's
-const THEME_WRAPPER = Dict(:default => "table-container", :bootstrap => "table-container", :bootstrap4 => "table-container",
-    :bootstrap5 => "table-container", :bootstrap_responsive => "table-container table-responsive",
-    :bootstrap4_responsive => "table-container table-responsive", :bootstrap5_responsive => "table-container table-responsive",
-    :semantic => "ui container table-container")
-const THEME_TABLE_CLASS = Dict(:default => "", :semantic => "ui celled table")
-theme_table_class(th::Symbol) = get(THEME_TABLE_CLASS, th, "table")
+# --- rendering: django-tables2's templates (django_tables2/table.html, bootstrap*.html, semantic.html) -------------------
+#
+# A table is rendered by its template, as django-tables2's: the theme's (`django_tables2/<theme>.html`, Juango's copies of
+# django-tables2's), or `template_name`. The templates have django-tables2's blocks (`table-wrapper`, `table`,
+# `table.thead`, `table.tbody`, `table.tbody.row`, `table.tbody.empty_text`, `table.tfoot`, `pagination`,
+# `pagination.previous`, `pagination.range`, `pagination.next`), so a template of your own may extend one and override
+# some (`{% extends "django_tables2/bootstrap5.html" %}{% block table.thead %}...{% endblock %}`), and a
+# `django_tables2/table.html` in your templates replaces Juango's.
+
+const THEME_TEMPLATES = Dict{Symbol,String}(v => k for (k, v) in TABLE_THEMES)
+"The template a table is rendered with: its `template_name`, else its theme's (django-tables2's `Table.template_name`)."
+table_template_name(t::Table) = t.template_name === nothing ? THEME_TEMPLATES[t.theme] : t.template_name
 
 "Header link of an orderable column: the sort it asks for next (django-tables2's `order_by_alias.next`)."
 function next_sort(t::Table, name::Symbol, c::Column, sort_)
@@ -506,124 +528,44 @@ function next_sort(t::Table, name::Symbol, c::Column, sort_)
     sort_[k][2] ? string(name) : "-" * string(name)
 end
 
-function pagination_html(io::IO, t::Table)
-    p, pg = t.paginator, t.page
-    p.num_pages > 1 || return
-    pf = param(t, t.page_field)
-    th = t.theme
-    href(n) = escape_html(query_url(t, pf => n))
-    if th === :default
-        print(io, "<nav class=\"pagination\">")
-        pg.has_previous && print(io, "<a href=\"", href(pg.previous_page_number), "\" rel=\"prev\">‹ previous</a> ")
-        print(io, "<span>Page ", pg.number, " of ", p.num_pages, "</span>")
-        pg.has_next && print(io, " <a href=\"", href(pg.next_page_number), "\" rel=\"next\">next ›</a>")
-        print(io, "</nav>")
-    elseif th === :semantic
-        print(io, "<div class=\"ui right floated pagination menu\">")
-        pg.has_previous && print(io, "<a href=\"", href(pg.previous_page_number), "\" class=\"icon item\"><i class=\"left chevron icon\"></i></a>")
-        for n in 1:p.num_pages
-            print(io, "<a href=\"", href(n), "\" class=\"item", n == pg.number ? " active" : "", "\">", n, "</a>")
-        end
-        pg.has_next && print(io, "<a href=\"", href(pg.next_page_number), "\" class=\"icon item\"><i class=\"right chevron icon\"></i></a>")
-        print(io, "</div>")
-    else
-        bs3 = th in (:bootstrap, :bootstrap_responsive)
-        li(extra, active = false) = bs3 ? (active ? "<li class=\"active\">" : extra == "" ? "<li>" : "<li class=\"$extra\">") :
-                                          "<li class=\"" * (extra == "" ? "" : extra * " ") * "page-item" * (active ? " active" : "") * "\">"
-        a(n, text) = "<a href=\"" * href(n) * "\"" * (bs3 ? "" : " class=\"page-link\"") * ">" * text * "</a>"
-        print(io, "<nav aria-label=\"Table navigation\"><ul class=\"pagination", bs3 ? "" : " justify-content-center", "\">")
-        pg.has_previous && print(io, li("previous"), a(pg.previous_page_number, "<span aria-hidden=\"true\">&laquo;</span> previous"), "</li>")
-        for n in 1:p.num_pages
-            print(io, li("", n == pg.number), a(n, string(n)), "</li>")
-        end
-        pg.has_next && print(io, li("next"), a(pg.next_page_number, "next <span aria-hidden=\"true\">&raquo;</span>"), "</li>")
-        print(io, "</ul></nav>")
-    end
-end
-
 """
-    render_table(table) -> SafeString
+    render_table(table; template_name = nothing, request = nothing) -> SafeString
 
-The table's HTML: `{% render_table table %}`. With `template_name` it's that template's (context
-`table`); otherwise a `<table>` with sortable headers, the page's rows (and pinned rows), footers and
-pagination, in the table's theme.
+The table's HTML (`{% render_table table %}`, `{% render_table table "custom.html" %}`): its template (`template_name`,
+a name or a list of names to choose from, else the table's) rendered with `table` in the context, as django-tables2's.
 """
-function render_table(t::Table)
-    t.template_name === nothing || return SafeString(render(get_template(t.template_name), Dict{String,Any}("table" => t); request = t.request))
-    sort_ = requested_sort(t)
-    vis = [(n, c) for (n, c) in t.columns if c.visible]
-    io = IOBuffer()
-    th_ = t.theme
-    th_ === :default || print(io, "<div class=\"", THEME_WRAPPER[th_], "\">")
-    tattrs = copy(t.attrs)
-    tc = theme_table_class(th_)
-    if !isempty(tc)
-        old = string(get(tattrs, "class", ""))
-        tattrs["class"] = isempty(old) ? tc : (tc in split(old) ? old : tc * " " * old)
-    end
-    print(io, "<table", attrs_html(tattrs), ">")
-    if t.show_header
-        print(io, "<thead><tr>")
-        for (name, c) in vis
-            th = Dict{String,Any}(get(c.attrs, "th", Dict{String,Any}()))
-            k = findfirst(x -> x[1] === name, sort_)
-            if column_orderable(t, name, c)
-                th["class"] = strip(string(get(th, "class", ""), " orderable", k === nothing ? "" : sort_[k][2] ? " desc" : " asc"))
-            end
-            th_ === :default || (th["scope"] = "col")
-            print(io, "<th", attrs_html(th), ">")
-            if c.kind === :checkbox
-                print(io, "<input type=\"checkbox\" aria-label=\"Select all\" onclick=\"for(const b of this.closest('table').querySelectorAll('tbody input[name=&quot;",
-                      escape_html(string(name)), "&quot;]'))b.checked=this.checked\">")
-            elseif column_orderable(t, name, c)
-                print(io, "<a href=\"", escape_html(query_url(t, param(t, t.order_by_field) => next_sort(t, name, c, sort_), param(t, t.page_field) => nothing)), "\">",
-                      escape_html(string(c.label)), "</a>")
-            else
-                print(io, escape_html(string(c.label)))
-            end
-            print(io, "</th>")
-        end
-        print(io, "</tr></thead>")
-    end
-    print(io, "<tbody>")
-    rows = t.page.object_list
-    top, bottom = pinned_rows(t, :top), pinned_rows(t, :bottom)
-    function pinned(r)
-        a = copy(t.pinned_row_attrs)
-        a["class"] = strip("pinned-row " * string(get(a, "class", "")))
-        print(io, "<tr", attrs_html(a), ">")
-        for (name, c) in vis
-            print(io, "<td", attrs_html(get(c.attrs, "td", Dict{String,Any}())), ">", pinned_cell_html(t, r, name, c), "</td>")
-        end
-        print(io, "</tr>")
-    end
-    foreach(pinned, top)
-    isempty(rows) && isempty(top) && isempty(bottom) && !isempty(t.empty_text) &&
-        print(io, "<tr><td colspan=\"", length(vis), "\" class=\"empty\">", escape_html(t.empty_text), "</td></tr>")
-    for r in rows
-        print(io, "<tr", t.row_attrs === nothing ? "" : attrs_html(t.row_attrs(r)), ">")
-        for (name, c) in vis
-            print(io, "<td", attrs_html(get(c.attrs, "td", Dict{String,Any}())), ">", cell_html(t, r, name, c), "</td>")
-        end
-        print(io, "</tr>")
-    end
-    foreach(pinned, bottom)
-    print(io, "</tbody>")
-    if t.show_footer && any(x -> x[2].footer !== nothing, vis)
-        print(io, "<tfoot><tr>")
-        for (_, c) in vis
-            print(io, "<td>", footer_html(t, c), "</td>")
-        end
-        print(io, "</tr></tfoot>")
-    end
-    print(io, "</table>")
-    pagination_html(io, t)
-    th_ === :default || print(io, "</div>")
-    SafeString(take_string!(io))
+function render_table(t::Table; template_name = nothing, request = nothing)
+    name = template_name === nothing ? table_template_name(t) : template_name
+    name isa SafeString && (name = name.s)
+    tpl = name isa AbstractString ? get_template(String(name)) : select_template(String[display_string(x) for x in name])
+    SafeString(render(tpl, Dict{String,Any}("table" => t); request = t.request === nothing ? request : t.request))
 end
 footer_html(t::Table, c::Column) = (f = c.footer isa Function ? c.footer(t) : c.footer; f === nothing ? "" : f isa SafeString ? f.s : escape_html(string(f)))
 
-# --- the template API: {{ table.columns }}, {{ table.paginated_rows }} ... for a template_name of your own ----------------
+# --- the template API: {{ table.columns }}, {{ table.paginated_rows }} ... ---------------------------------------------
+
+"""
+HTML attributes as a template sees them (django-tables2's AttributeDict): `{{ attrs.as_html }}` (or `{{ attrs }}`) is
+`class="x" id="y"`, leaving out `nothing` values and the keys that hold other elements' (`th`, `td`, `thead` ...);
+`{{ attrs.th.as_html }}` reads one of those.
+"""
+struct AttributeDict
+    d::Dict{String,Any}
+end
+const ATTRS_BLACKLIST = ("th", "td", "tf", "_ordering", "thead", "tbody", "tfoot", "cell")
+attribute_dict(d) = AttributeDict(Dict{String,Any}(string(k) => v for (k, v) in pairs(d)))
+function attributes_html(a::AttributeDict)
+    kv = [(k, v) for (k, v) in a.d if !(k in ATTRS_BLACKLIST) && v !== nothing && !(v isa AbstractDict)]
+    sort!(kv; by = first)
+    join([escape_html(k) * "=\"" * escape_html(v isa SafeString ? v.s : display_string(v)) * "\"" for (k, v) in kv], " ")
+end
+function tattr(a::AttributeDict, ::Val{S}) where {S}
+    S === :as_html && return SafeString(attributes_html(a))
+    v = get(a.d, string(S), NOTFOUND)
+    v isa AbstractDict ? attribute_dict(v) : v
+end
+__html__(a::AttributeDict) = attributes_html(a)
+Base.show(io::IO, a::AttributeDict) = print(io, attributes_html(a))
 
 "A column as a template sees it (django-tables2's BoundColumn)."
 struct BoundColumn
@@ -637,21 +579,58 @@ struct BoundRow
     record::Any
     pinned::Bool
 end
+cell_classes(d) = Set{String}(x for x in split(string(something(get(d, "class", nothing), ""))) if !isempty(x))
+function set_cell_classes!(d, classes)
+    isempty(classes) ? delete!(d, "class") : (d["class"] = join(sort!(collect(classes)), " "))
+    d
+end
+"""
+A column's attributes (django-tables2's `BoundColumn.attrs`): the table's, then the column's, with `th`, `td` and `tf`
+(the footer's) always there (from `cell` unless given), and the header's classes `orderable`, `asc` and `desc` (or the
+`_ordering` names `th` gives).
+"""
+function bound_column_attrs(t::Table, name::Symbol, c::Column)
+    a = Dict{String,Any}(string(k) => v for (k, v) in t.attrs)
+    merge!(a, Dict{String,Any}(string(k) => v for (k, v) in c.attrs))
+    cell = get(a, "cell", Dict{String,Any}())
+    part(k) = Dict{String,Any}(string(x) => v for (x, v) in pairs(get(a, k, cell)))
+    th, td, tf = part("th"), part("td"), part("tf")
+    ord = get(th, "_ordering", Dict{String,Any}())
+    cls = cell_classes(th)
+    if column_orderable(t, name, c)
+        push!(cls, string(get(ord, "orderable", "orderable")))
+        k = findfirst(x -> x[1] === name, requested_sort(t))
+        k === nothing || push!(cls, string(requested_sort(t)[k][2] ? get(ord, "descending", "desc") : get(ord, "ascending", "asc")))
+    end
+    set_cell_classes!(th, cls)
+    set_cell_classes!(td, cell_classes(td)); set_cell_classes!(tf, cell_classes(tf))
+    a["th"], a["td"], a["tf"] = th, td, tf
+    attribute_dict(a)
+end
+"A column's header (django-tables2's `BoundColumn.header`): its label, or a check-box column's select-all box."
+function column_header(name::Symbol, c::Column)
+    c.kind === :checkbox || return string(c.label)
+    SafeString("<input type=\"checkbox\" aria-label=\"Select all\" onclick=\"for(const b of this.closest('table').querySelectorAll('tbody input[name=&quot;" *
+               escape_html(string(name)) * "&quot;]'))b.checked=this.checked\">")
+end
 function tattr(b::BoundColumn, ::Val{S}) where {S}
     t, c = b.table, b.column
     S === :name && return string(b.name)
-    S === :header && return string(c.label)
+    S === :header && return column_header(b.name, c)
+    S === :verbose_name && return string(c.label)
     S === :orderable && return column_orderable(t, b.name, c)
     S === :is_ordered && return any(x -> x[1] === b.name, requested_sort(t))
     S === :order_by_alias && return (next = next_sort(t, b.name, c, requested_sort(t)),)
     S === :order_url && return query_url(t, param(t, t.order_by_field) => next_sort(t, b.name, c, requested_sort(t)), param(t, t.page_field) => nothing)
-    S === :attrs && return Dict{String,Any}(k => SafeString(attrs_html(v)) for (k, v) in c.attrs)
+    S === :attrs && return bound_column_attrs(t, b.name, c)
     S === :footer && return SafeString(footer_html(t, c))
     S === :localize && return c.localize
     S === :visible && return c.visible
     S === :column && return c
+    S === :default && return c.default
     NOTFOUND
 end
+__html__(b::BoundColumn) = (h = column_header(b.name, b.column); h isa SafeString ? h.s : escape_html(h))
 function tattr(r::BoundRow, ::Val{S}) where {S}
     t = r.table
     vis = [(n, c) for (n, c) in t.columns if c.visible]
@@ -659,8 +638,8 @@ function tattr(r::BoundRow, ::Val{S}) where {S}
     S === :record && return r.record
     S === :cells && return Any[cell(n, c) for (n, c) in vis]
     S === :items && return Any[(BoundColumn(t, n, c), cell(n, c)) for (n, c) in vis]
-    S === :attrs && return SafeString(attrs_html(r.pinned ? merge(copy(t.pinned_row_attrs), Dict{String,Any}("class" => strip("pinned-row " * string(get(t.pinned_row_attrs, "class", ""))))) :
-                                                 t.row_attrs === nothing ? Dict{String,Any}() : t.row_attrs(r.record)))
+    S === :attrs && return attribute_dict(r.pinned ? merge(copy(t.pinned_row_attrs), Dict{String,Any}("class" => strip("pinned-row " * string(get(t.pinned_row_attrs, "class", ""))))) :
+                                          t.row_attrs === nothing ? Dict{String,Any}() : t.row_attrs(r.record))
     S === :is_pinned && return r.pinned
     NOTFOUND
 end
@@ -673,28 +652,121 @@ function tattr(t::Table, ::Val{S}) where {S}
     S === :prefixed_page_field && return param(t, t.page_field)
     S === :prefixed_order_by_field && return param(t, t.order_by_field)
     S === :prefixed_per_page_field && return param(t, t.per_page_field)
-    S === :attrs && return SafeString(attrs_html(t.attrs))
+    S === :attrs && return attribute_dict(t.attrs)
+    S === :template_name && return table_template_name(t)
     NOTFOUND
 end
 
 Base.show(io::IO, ::MIME"text/html", t::Table) = print(io, render_table(t).s)
 __html__(t::Table) = render_table(t).s
 
-# {% render_table table %}
+# {% load django_tables2 %}: render_table, querystring_replace, render_attrs, export_url, and the table_page_range,
+# localize and unlocalize filters (render_table and export_url are also there without loading it)
 struct RenderTableNode <: Node
     table::FilterExpr
+    template::Union{Nothing,FilterExpr}
 end
 function tag_render_table(p::Parser, tok::Token)
     bits = split_contents(tok.contents)
-    length(bits) == 2 || throw(TemplateSyntaxError("'render_table' takes one argument: the table"))
-    RenderTableNode(parse_filter_expr(bits[2]))
+    2 <= length(bits) <= 3 || throw(TemplateSyntaxError("'render_table' takes the table and, optionally, a template name"))
+    RenderTableNode(parse_filter_expr(bits[2]), length(bits) == 3 ? parse_filter_expr(bits[3]) : nothing)
 end
 function render!(io::IO, n::RenderTableNode, ctx::Context)
     t = eval_fe(n.table, ctx)
-    t isa Table || throw(ArgumentError("render_table needs a Table, got $(typeof(t))"))
-    write(io, render_table(t).s)
+    t isa QuerySet && (t = Table(t, ctx.request))                  # (a queryset: a table of its model, as django-tables2's)
+    t isa Table || throw(ArgumentError("render_table needs a Table or a queryset, got $(typeof(t))"))
+    name = n.template === nothing ? nothing : eval_fe(n.template, ctx)
+    write(io, render_table(t; template_name = name, request = ctx.request).s)
 end
 register_tag!("render_table", tag_render_table)
+
+"`{% querystring_replace key=value ... without key ... as var %}` (django-tables2's): the request's query string with these changes; the keys are expressions too."
+struct QuerystringReplaceNode <: Node
+    updates::Vector{Pair{FilterExpr,FilterExpr}}
+    removals::Vector{FilterExpr}
+    asvar::Union{Nothing,String}
+end
+function tag_querystring_replace(p::Parser, tok::Token)
+    bits = split_contents(tok.contents)[2:end]
+    updates, removals, asvar = Pair{FilterExpr,FilterExpr}[], FilterExpr[], nothing
+    while !isempty(bits)
+        b = popfirst!(bits)
+        if b == "without"
+            append!(removals, parse_filter_expr.(bits)); empty!(bits)
+        elseif (i = findfirst('=', b)) !== nothing
+            k, v = b[1:prevind(b, i)], b[nextind(b, i):end]
+            (isempty(k) || isempty(v)) && throw(TemplateSyntaxError("Malformed arguments to 'querystring_replace'"))
+            k == "as" ? (asvar = String(v)) : push!(updates, parse_filter_expr(k) => parse_filter_expr(v))
+        else
+            throw(TemplateSyntaxError("Malformed arguments to 'querystring_replace'"))
+        end
+    end
+    QuerystringReplaceNode(updates, removals, asvar)
+end
+function render!(io::IO, n::QuerystringReplaceNode, ctx::Context)
+    q = ctx.request === nothing ? QueryDict() : copy(ctx.request.GET)
+    for (k, v) in n.updates
+        q.data[display_string(eval_fe(k, ctx))] = [display_string(eval_fe(v, ctx))]
+    end
+    for k in n.removals
+        delete!(q.data, display_string(eval_fe(k, ctx)))
+    end
+    s = escape_html("?" * urlencode(q))
+    n.asvar === nothing ? write(io, s) : (ctx[n.asvar] = SafeString(s))
+    nothing
+end
+
+"`{% render_attrs attrs key=value ... %}` (django-tables2's): the attributes, after the defaults given."
+struct RenderAttrsNode <: Node
+    attrs::FilterExpr
+    defaults::Vector{Pair{String,FilterExpr}}
+end
+function tag_render_attrs(p::Parser, tok::Token)
+    bits = split_contents(tok.contents)
+    length(bits) >= 2 || throw(TemplateSyntaxError("'render_attrs' takes the attributes"))
+    defaults = Pair{String,FilterExpr}[]
+    for b in bits[3:end]
+        i = findfirst('=', b)
+        i === nothing && throw(TemplateSyntaxError("Malformed arguments to 'render_attrs'"))
+        push!(defaults, String(b[1:prevind(b, i)]) => parse_filter_expr(b[nextind(b, i):end]))
+    end
+    RenderAttrsNode(parse_filter_expr(bits[2]), defaults)
+end
+function render!(io::IO, n::RenderAttrsNode, ctx::Context)
+    d = Dict{String,Any}(k => eval_fe(v, ctx) for (k, v) in n.defaults)
+    a = eval_fe(n.attrs, ctx)
+    a isa AttributeDict && merge!(d, a.d)
+    a isa AbstractDict && merge!(d, Dict{String,Any}(string(k) => v for (k, v) in a))
+    write(io, attributes_html(AttributeDict(d)))
+end
+
+"""
+`page|table_page_range:paginator` (django-tables2's): at most DJANGO_TABLES2_PAGE_RANGE (10) page numbers around the
+page, always with the first and last and `"..."` for the gaps (with more than that, a `LazyPaginator`'s ends in `"..."`
+unless its last page is known).
+"""
+function table_page_range(page, paginator)
+    n = something(paginator.num_pages, 1)
+    span = Int(get(settings, :DJANGO_TABLES2_PAGE_RANGE, 10))
+    n <= span && return Any[1:n...]
+    start = max(1, page.number - span ÷ 2)
+    stop = start + span
+    stop > n && (start = n - span + 1; stop = n + 1)
+    ret = Any[start:stop-1...]
+    1 in ret || (ret = vcat(Any[1, "..."], ret[3:end]))
+    n in ret || (ret = vcat(ret[1:end-2], Any["...", n]))
+    paginator isa LazyPaginator && !is_last_page(paginator, page.number) && push!(ret, "...")
+    ret
+end
+
+const TABLES2_LIBRARY = Juango.TagLibrary("django_tables2")
+Juango.tag!(TABLES2_LIBRARY, "render_table", tag_render_table)
+Juango.tag!(TABLES2_LIBRARY, "querystring_replace", tag_querystring_replace)
+Juango.tag!(TABLES2_LIBRARY, "render_attrs", tag_render_attrs)
+filter!(TABLES2_LIBRARY, "table_page_range", table_page_range)
+# (cells are localized as they're made: `Column(localize = ...)`; the filters pass them through)
+filter!(TABLES2_LIBRARY, "localize", identity; is_safe = true)
+filter!(TABLES2_LIBRARY, "unlocalize", identity; is_safe = true)
 
 # --- exports ----------------------------------------------------------------------------------------------
 
@@ -757,6 +829,7 @@ function render!(io::IO, n::ExportUrlNode, ctx::Context)
     write(io, escape_html("?" * urlencode(q)))
 end
 register_tag!("export_url", tag_export_url)
+Juango.tag!(TABLES2_LIBRARY, "export_url", tag_export_url)
 
 # --- views (django-tables2's SingleTableMixin, MultiTableMixin and ExportMixin) ---------------------------------------------
 
