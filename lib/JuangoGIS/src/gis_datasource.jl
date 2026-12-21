@@ -870,97 +870,17 @@ end
 
 const WELL_KNOWN_SRIDS = Dict("WGS84" => 4326, "WGS72" => 4322, "NAD83" => 4269, "NAD27" => 4267)
 # geographic systems by their datum (ESRI's D_ names and OGC's), on the Greenwich meridian
-const DATUM_SRIDS = ["NORTH_AMERICAN_1983_HARN" => 4152, "NAD83_HARN" => 4152, "NORTH_AMERICAN_1983_CSRS" => 4617, "NAD83_CSRS" => 4617,
-                     "NAD_1983_2011" => 6318, "NAD83_2011" => 6318, "WGS_1984" => 4326, "WGS84" => 4326, "WGS_1972" => 4322, "NORTH_AMERICAN_1983" => 4269, "NAD83" => 4269,
-                     "NORTH_AMERICAN_1927" => 4267, "NAD27" => 4267, "ETRS_1989" => 4258, "EUROPEAN_TERRESTRIAL_REFERENCE_SYSTEM_1989" => 4258,
-                     "GDA94" => 4283, "GEOCENTRIC_DATUM_OF_AUSTRALIA_1994" => 4283, "GDA2020" => 7844, "NZGD_2000" => 4167,
-                     "NEW_ZEALAND_GEODETIC_DATUM_2000" => 4167, "OSGB_1936" => 4277, "ED_1950" => 4230, "EUROPEAN_DATUM_1950" => 4230]
-const ELLIPSOID_PROJ = Dict("BESSEL_1841" => "bessel", "GRS_1980" => "GRS80", "GRS80" => "GRS80", "WGS_1984" => "WGS84", "WGS84" => "WGS84",
-                            "CLARKE_1866" => "clrk66", "INTERNATIONAL_1924" => "intl", "AIRY_1830" => "airy", "WGS_1972" => "WGS72",
-                            "KRASSOVSKY_1940" => "krass", "CLARKE_1880_RGS" => "clrk80", "AUSTRALIAN_NATIONAL_SPHEROID" => "aust_SA")
-const PROJECTION_PROJ = Dict("TRANSVERSE_MERCATOR" => "tmerc", "GAUSS_KRUGER" => "tmerc", "LAMBERT_CONFORMAL_CONIC" => "lcc",
-                             "LAMBERT_CONFORMAL_CONIC_1SP" => "lcc", "LAMBERT_CONFORMAL_CONIC_2SP" => "lcc", "ALBERS" => "aea",
-                             "ALBERS_CONIC_EQUAL_AREA" => "aea", "MERCATOR" => "merc", "MERCATOR_1SP" => "merc", "MERCATOR_2SP" => "merc",
-                             "POLAR_STEREOGRAPHIC" => "stere", "OBLIQUE_STEREOGRAPHIC" => "sterea", "DOUBLE_STEREOGRAPHIC" => "sterea",
-                             "LAMBERT_AZIMUTHAL_EQUAL_AREA" => "laea", "CASSINI" => "cass", "CASSINI_SOLDNER" => "cass", "POLYCONIC" => "poly")
-const PARAMETER_PROJ = Dict("FALSE_EASTING" => "x_0", "FALSE_NORTHING" => "y_0", "CENTRAL_MERIDIAN" => "lon_0", "LONGITUDE_OF_CENTER" => "lon_0",
-                            "LONGITUDE_OF_ORIGIN" => "lon_0", "LATITUDE_OF_ORIGIN" => "lat_0", "LATITUDE_OF_CENTER" => "lat_0",
-                            "SCALE_FACTOR" => "k", "STANDARD_PARALLEL_1" => "lat_1", "STANDARD_PARALLEL_2" => "lat_2")
-wktkey(s) = uppercase(replace(s, r"[^A-Za-z0-9]+" => "_"))
-
 """
     identify_srid(wkt) -> Int or nothing
 
-The EPSG code of a projection's WKT (a shapefile's .prj; Django's `SpatialReference.srid` after GDAL's
-`identify_epsg`): its own `AUTHORITY["EPSG", ...]`; the common geographic systems by datum (WGS 84, NAD83,
-NAD27, ETRS89, GDA94, GDA2020, NZGD2000, ...); WGS 84 / NAD83 UTM zones, Web Mercator and NZTM2000 by name;
-else, on PostGIS, the `spatial_ref_sys` row whose PROJ parameters match (projection, ellipsoid, prime meridian
-and each parameter, in metres). Nothing when none matches.
+The EPSG code of a projection's WKT (a shapefile's .prj, OGC's or ESRI's; Django's `SpatialReference.srid` after GDAL's
+`identify_epsg`): its own `AUTHORITY["EPSG", ...]`, else the code PROJ's proj_identify matches it to with a confidence
+of 70% or more (as GDAL's FindMatches). Nothing when none matches.
 """
 function identify_srid(wkt::AbstractString)
     m = match(r"AUTHORITY\[\"EPSG\",\s*\"?(\d+)\"?\]\]\s*$", wkt)
     m !== nothing && return parse(Int, m[1])
-    s = wktkey(wkt)
-    if startswith(s, "GEOGCS") || startswith(s, "GEOGCRS")
-        occursin("PRIMEM_GREENWICH", s) || return nothing
-        # (#404: the datum's whole name, up to its spheroid: NORTH_AMERICAN_1983_HARN isn't NORTH_AMERICAN_1983)
-        for (k, v) in DATUM_SRIDS
-            occursin(Regex("DATUM_(?:D_)?" * k * "_(?:SPHEROID|ELLIPSOID)"), s) && return v
-        end
-        return nothing
-    end
-    name = (m = match(r"^PROJCS\[\"([^\"]+)\"", wkt); m === nothing ? "" : wktkey(m[1]))
-    occursin(r"WEB_MERCATOR|PSEUDO_MERCATOR|POPULAR_VISUALISATION", name) && return 3857
-    occursin("NEW_ZEALAND_TRANSVERSE_MERCATOR", name) && return 2193
-    # (UTM zones are 1 to 60; NAD83's EPSG:269xx codes go to zone 23: #404)
-    (m = match(r"^WGS_1984_UTM_ZONE_(\d+)([NS])$", name)) !== nothing && 1 <= parse(Int, m[1]) <= 60 &&
-        return (m[2] == "N" ? 32600 : 32700) + parse(Int, m[1])
-    (m = match(r"^NAD_1983_UTM_ZONE_(\d+)N$", name)) !== nothing && 1 <= parse(Int, m[1]) <= 23 && return 26900 + parse(Int, m[1])
-    srid_from_proj(wkt)
-end
-
-"A projected WKT's PROJ parameters (proj, ellps, pm, x_0, ...), in metres and degrees."
-function wkt_proj_params(wkt)
-    p = Dict{String,Any}()
-    (m = match(r"PROJECTION\[\"([^\"]+)\"", wkt)) === nothing && return nothing
-    proj = get(PROJECTION_PROJ, wktkey(m[1]), nothing)
-    proj === nothing && return nothing
-    p["proj"] = proj
-    (m = match(r"SPHEROID\[\"([^\"]+)\"", wkt)) !== nothing && (p["ellps"] = get(ELLIPSOID_PROJ, wktkey(m[1]), nothing))
-    (m = match(r"PRIMEM\[\"([^\"]+)\",\s*([-0-9.eE]+)", wkt)) !== nothing && parse(Float64, m[2]) != 0 && (p["pm"] = lowercase(m[1]))
-    unit = (m = match(r"UNIT\[\"[^\"]+\",\s*([-0-9.eE]+)\]\s*\]\s*$", wkt)) === nothing ? 1.0 : parse(Float64, m[1])
-    for m in eachmatch(r"PARAMETER\[\"([^\"]+)\",\s*([-0-9.eE]+)\]", wkt)
-        k = get(PARAMETER_PROJ, wktkey(m[1]), nothing)
-        k === nothing && continue
-        v = parse(Float64, m[2])
-        p[k] = k in ("x_0", "y_0") ? v * unit : v
-    end
-    p
-end
-proj4_params(s) = Dict{String,String}(String(m[1]) => String(something(m[2], "")) for m in eachmatch(r"\+(\w+)(?:=(\S+))?", s))
-function srid_from_proj(wkt)
-    backend() isa PostgresBackend || return nothing
-    p = wkt_proj_params(wkt)
-    (p === nothing || get(p, "ellps", nothing) === nothing) && return nothing
-    rows = try
-        collect(execute("SELECT srid, proj4text FROM spatial_ref_sys WHERE auth_name = 'EPSG' AND proj4text LIKE ? ORDER BY srid",
-                        Any["%+proj=$(p["proj"]) %"]))
-    catch
-        return nothing
-    end
-    defaults = Dict("x_0" => 0.0, "y_0" => 0.0, "lat_0" => 0.0, "lon_0" => 0.0, "k" => 1.0)
-    for r in rows
-        q = proj4_params(String(r[:proj4text]))
-        haskey(q, "k_0") && !haskey(q, "k") && (q["k"] = q["k_0"])
-        get(q, "ellps", nothing) == p["ellps"] || continue
-        lowercase(get(q, "pm", "greenwich")) == get(p, "pm", "greenwich") || continue
-        ok = all(k -> begin
-                     want = get(p, k, get(defaults, k, nothing)); have = haskey(q, k) ? tryparse(Float64, q[k]) : get(defaults, k, nothing)
-                     want === nothing || have !== nothing && isapprox(want, have; atol = 1e-6)
-                 end, ("x_0", "y_0", "lat_0", "lon_0", "k", "lat_1", "lat_2"))
-        ok && return Int(r[:srid])
-    end
-    nothing
+    proj_identify_epsg(wkt)
 end
 
 "The SRID given as LayerMapping's `source_srs`: an EPSG code, \"NAD83\"-style names, \"EPSG:4269\", WKT or a SpatialRefSys."

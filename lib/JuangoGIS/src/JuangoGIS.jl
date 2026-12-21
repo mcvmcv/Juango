@@ -69,8 +69,8 @@ include("gis_kml.jl")
 include("gis_geos.jl")        # GEOS (GEOS_jll): predicates, overlays, buffers, validity, simplify, WKT/WKB writers, ...
 include("gis_datasource.jl")  # shapefiles and GeoJSON, LayerMapping, ogrinspect (no GDAL)
 include("gis_ogr.jl")         # OGRGeomType, GDAL's WKT/WKB, GML, GeoJSON CRS checks
-include("gis_srs.jl")         # SpatialReference (WKT, EPSG, PROJ), CoordTransform
-include("gis_proj.jl")        # transform: projections and datum shifts in plain Julia
+include("gis_srs.jl")         # SpatialReference (WKT, EPSG, PROJ strings, through PROJ)
+include("gis_proj.jl")        # PROJ (PROJ_jll): definitions, EPSG codes, CoordTransform and transform
 include("gis_geos_api.jl")    # WKT/WKB readers, GEOS's and OGR's smaller APIs
 include("gis_geoip2.jl")      # GeoIP2: MaxMind DB files, in plain Julia
 include("gis_raster.jl")      # in-memory rasters and RasterField (PostGIS raster)
@@ -98,6 +98,7 @@ include("precompile.jl")
 
 function __init__()
     geos_reset!()
+    proj_reset!()
     # (registries in Juango filled while JuangoGIS precompiles aren't saved: fill them at load time)
     register_field_kind!(:geometry)
     register_field_kind!(:raster)

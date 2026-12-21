@@ -1,5 +1,4 @@
-# Django's gis_tests/gdal_tests/test_srs.py (SpatialRefTest), ported (#322). EPSG codes Juango doesn't know itself
-# (juango_epsg_codes()) come from PostGIS's spatial_ref_sys, so those checks run on PostgreSQL only.
+# Django's gis_tests/gdal_tests/test_srs.py (SpatialRefTest), ported (#322). EPSG codes come from PROJ's database (#598).
 # julia --project=test lib/JuangoGIS/test/django_gis_gdal_srs.jl
 #
 # SpatialReference's attributes are fields; `srs[...]` is attr_value; SRSException and GDALException are SRSException
@@ -71,9 +70,8 @@ const SRS_WELL_KNOWN = [
         s.auth === nothing || @test all(auth_name(srs, t) == a[1] && auth_code(srs, t) == a[2] for (t, a) in s.auth)
         @test all(srs[k...] == v for (k, v) in s.attr)
     end
-    # test11_wellknown (EPSG:27216 from PostGIS)
+    # test11_wellknown
     for s in SRS_WELL_KNOWN
-        startswith(s.wk, "EPSG") && !IS_POSTGRES && continue
         srs = SpatialReference(s.wk)
         @test srs.name == s.name && all(srs[k...] == v for (k, v) in s.attrs)
     end
@@ -113,12 +111,13 @@ const SRS_WELL_KNOWN = [
     # test_no_file_access, test_no_network_access
     @test_throws DataSourceError SpatialReference(joinpath(@__DIR__, "gis_data", "cities", "cities.prj"))
     @test_throws DataSourceError SpatialReference("https://spatialreference.org/ref/epsg/2796/")
-    # (Juango's own) PROJ strings out for projected systems, in for an ellipsoid; unknown codes; a SpatialRefSys
-    @test SpatialReference(SRS_LIST[2].wkt).proj == "+proj=lcc +lat_0=27.8333333333333 +lat_1=30.2833333333333 +lat_2=28.3833333333333 +lon_0=-99 +x_0=600000 +y_0=4000000 +datum=NAD83 +units=m +no_defs"
+    # (Juango's own) PROJ strings out for projected systems (PROJ's), in for an ellipsoid; unknown codes; a SpatialRefSys
+    @test SpatialReference(SRS_LIST[2].wkt).proj == "+proj=lcc +lat_0=27.8333333333333 +lon_0=-99 +lat_1=30.2833333333333 +lat_2=28.3833333333333 +x_0=600000 +y_0=4000000 +datum=NAD83 +units=m +no_defs"
     @test occursin("+units=us-ft", SpatialReference(SRS_LIST[3].wkt).proj)
     g = SpatialReference("+proj=longlat +ellps=GRS80 +no_defs")
-    @test g.geographic && g["SPHEROID"] == "GRS 1980" && g.proj == "+proj=longlat +a=6378137 +rf=298.257222101 +no_defs"
-    IS_POSTGRES || @test_throws SRSException SpatialReference(27216)
+    @test g.geographic && g["SPHEROID"] == "GRS 1980" && g.proj == "+proj=longlat +ellps=GRS80 +no_defs"
+    @test SpatialReference(27216).name == "NZGD49 / Karamea Circuit" && 4326 in juango_epsg_codes() && 27216 in juango_epsg_codes()
+    @test_throws SRSException SpatialReference(99999)
     @test_throws SRSException SpatialReference("+proj=nonesuch +datum=WGS84")
     @test_throws ArgumentError SpatialReference(1.5)
 end
@@ -176,14 +175,14 @@ end
     o = transform(w, 4277)
     @test 50 < hypot((o.x - w.x) * 111320 * cosd(52), (o.y - w.y) * 110574) < 200
     @test isapprox(transform(o, 4326), w; atol = 1e-7)       # (PROJ inverts a Helmert transformation approximately too)
-    # projections Juango doesn't do
+    # Cassini-Soldner (PROJ has every projection), and a local system, which PROJ can't transform
     cass = SpatialReference("""PROJCS["DHDN / Soldner 39",GEOGCS["DHDN",DATUM["Deutsches_Hauptdreiecksnetz",SPHEROID["Bessel 1841",6377397.155,299.1528128]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Cassini_Soldner"],PARAMETER["latitude_of_origin",50.66738711],PARAMETER["central_meridian",6.28935703],PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["metre",1]]""")
-    @test_throws "Cassini_Soldner" transform(Point(6, 50; srid = 4326), cass)
-    @test_throws SRSException CoordTransform(SpatialReference(4326), cass)
+    p = transform(Point(6, 50; srid = 4326), cass)
+    @test isapprox(transform(p, CoordTransform(cass, SpatialReference(4326))), Point(6, 50; srid = 4326); atol = 1e-7)
     @test_throws SRSException transform(Point(1, 2; srid = 4326), SpatialReference(SRS_LIST[4].wkt))   # (a local system)
     # PROJ strings for projected systems read as WKT and back
     utm = SpatialReference("+proj=utm +zone=59 +south +datum=WGS84 +units=m +no_defs")
-    @test utm.projected && utm["PROJECTION"] == "Transverse_Mercator" && utm.linear_units == 1.0 && occursin("+proj=tmerc", utm.proj)
+    @test utm.projected && utm["PROJECTION"] == "Transverse_Mercator" && utm.linear_units == 1.0 && utm.proj == "+proj=utm +zone=59 +south +datum=WGS84 +units=m +no_defs"
     @test SpatialReference(3857).name == "WGS 84 / Pseudo-Mercator" && SpatialReference(3857).srid == 3857 && SpatialReference(32759).name == "WGS 84 / UTM zone 59S"
 end
 

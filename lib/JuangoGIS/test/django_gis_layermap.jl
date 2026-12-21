@@ -136,11 +136,11 @@ const LM_DS_LIST = [
     @test DataSource(lm_file("ch-city"); encoding = "latin-1")[1][1]["Name"] == "ZÃ¼rich"
     @test DataSource(joinpath(LM_DATA, "invalid", "emptypoints.shp"))[1][1].geom === nothing
     @test_throws ArgumentError DataSource(lm_file("cities"); encoding = "foobar")
-    # srids from .prj files: a code in the WKT, the common geographic systems, UTM zones by name
+    # srids from .prj files: a code in the WKT, else PROJ's identification (#598)
     @test identify_srid("""GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4326"]]""") == 4326
     @test identify_srid("""GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]]""") == 4269
     @test identify_srid("""PROJCS["WGS_1984_UTM_Zone_59S",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",171],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",10000000],UNIT["Meter",1]]""") == 32759
-    @test identify_srid("""PROJCS["NZGD_2000_New_Zealand_Transverse_Mercator",GEOGCS["GCS_NZGD_2000",DATUM["D_NZGD_2000",SPHEROID["GRS_1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],UNIT["Meter",1]]""") == 2193
+    @test identify_srid("""PROJCS["NZGD_2000_New_Zealand_Transverse_Mercator",GEOGCS["GCS_NZGD_2000",DATUM["D_NZGD_2000",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",1600000.0],PARAMETER["False_Northing",10000000.0],PARAMETER["Central_Meridian",173.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]""") == 2193
     @test identify_srid("""GEOGCS["Unknown",DATUM["D_Unknown",SPHEROID["Unknown",6378137,298]],PRIMEM["Greenwich",0],UNIT["Degree",0.0174]]""") === nothing
     # (#397) rings by orientation: clockwise outer, counterclockwise holes; a square touching another at a corner is a polygon
     # of its own, not a hole (its first vertex is on the other's boundary)
@@ -598,7 +598,7 @@ quiet(f) = redirect_stdout(f, devnull)
     port_block() do      # (Juango's own) transform: geometries in another SRID are transformed by PostGIS
         save!(LayerMapping(LmCountyFeat, co_shp, LM_COFEAT_MAPPING; source_srs = 4326))
         @test count(objects(LmCountyFeat)) == 24 && all(c -> c.poly.srid == 4269, objects(LmCountyFeat))
-        @test identify_srid(read(joinpath(LM_DATA, "gas_lines", "gas_leitung.prj"), String)) == 31253      # (by PostGIS's PROJ parameters)
+        @test identify_srid(read(joinpath(LM_DATA, "gas_lines", "gas_leitung.prj"), String)) == 31253      # (by PROJ's proj_identify)
         @test occursin("geom = MultiLineStringField(srid = 31253)", ogrinspect(joinpath(LM_DATA, "gas_lines", "gas_leitung.shp"), "MyModel"; multi_geom = true))
     end
 end
