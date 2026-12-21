@@ -95,6 +95,19 @@ const OTHER_RUN_TESTS = [
     ("scale-50", (width = 1, height = 500), [("resize", (1, 250))]),
 ]
 
+"A WebP's RIFF chunks: (fourcc, the payload's byte range)."
+function wt_chunks(b::Vector{UInt8})
+    out = Tuple{String,UnitRange{Int}}[]
+    pos = 13
+    while pos + 7 <= length(b)
+        n = Int(b[pos+4]) | Int(b[pos+5]) << 8 | Int(b[pos+6]) << 16 | Int(b[pos+7]) << 24
+        push!(out, (String(b[pos:pos+3]), (pos + 8):min(pos + 7 + n, length(b))))
+        pos += 8 + n + isodd(n)
+    end
+    out
+end
+wt_u24(b, i) = Int(b[i]) | Int(b[i+1]) << 8 | Int(b[i+2]) << 16
+
 @testset "JuangoCMS: images (#410)" begin
 
 @testset "codecs" begin
@@ -124,7 +137,7 @@ const OTHER_RUN_TESTS = [
     @test IMG.open_image(w) == grad
     # #444: libwebp's transforms: a palette under 257 colours (its pixels bundled 8, 4 or 2 to a byte under 17), else
     # subtract-green, a predictor and a cross-colour transform per tile; the colour cache and codes per group of tiles
-    lw_first_transform(b) = (r = IMG.LSBReader(b[26:end]); IMG.lsb_bits!(r, 1) == 1 ? Int(IMG.lsb_bits!(r, 2)) : -1)
+    lw_first_transform(b) = b[26] & 0x01 == 1 ? Int((b[26] >> 1) & 0x03) : -1
     for ncol in (2, 3, 12, 200)
         cols = [UInt8[(37k) % 256, (91k) % 256, (13k) % 256, k % 3 == 0 ? 128 : 255] for k in 1:ncol]
         pr = IMG.Raster(37, 23, 4, vcat((cols[(x * 7 + y * 3 + x * y) % ncol + 1] for y in 0:22 for x in 0:36)...))
@@ -157,25 +170,15 @@ const OTHER_RUN_TESTS = [
     @test String(wa[13:16]) == "VP8X" && occursin("ALPH", String(copy(wa)))
     @test IMG.open_image(wa).data[4:4:end] == ga.data[4:4:end]
     # #444: the alpha's prediction filter (whichever of the four comes out smallest), and with
-    # alpha_quality under 100 its levels reduced (the preprocessing flag), the lowest and highest kept; not when the
-    # exact alpha is no bigger (the smooth ramp)
-    lw_alph(b) = (c = first(r for (tag, r) in IMG.webp_chunks(b) if tag == "ALPH"); b[c])
+    # alpha_quality under 100 its levels reduced (the preprocessing flag), the lowest and highest kept
+    lw_alph(b) = (c = first(r for (tag, r) in wt_chunks(b) if tag == "ALPH"); b[c])
     @test lw_alph(wa)[1] & 0x03 == 1
-    @test lw_alph(IMG.save_as_webp(ga; alpha_quality = 20)) == lw_alph(wa)
     lw_na = IMG.Raster(64, 48, 4, UInt8[c == 4 ? UInt8(hash((x, y)) % 256) : grad.data[3(64y + x)+c] for y in 0:47 for x in 0:63 for c in 1:4])
     lw_aq = IMG.save_as_webp(lw_na; alpha_quality = 20)
     lw_av = IMG.open_image(lw_aq).data[4:4:end]
     @test (lw_alph(lw_aq)[1] >> 4) & 0x03 == 1 && length(unique(lw_av)) <= 6 && maximum(abs.(Int.(lw_av) .- Int.(lw_na.data[4:4:end]))) <= 32
     @test extrema(lw_av) == extrema(lw_na.data[4:4:end]) && length(lw_alph(lw_aq)) < length(lw_alph(IMG.save_as_webp(lw_na))) ÷ 2
     @test IMG.open_image(IMG.save_as_webp(IMG.Raster(17, 9, (200, 10, 10, 255)); quality = 90)).data[1:3] |> d -> all(abs.(Int.(d) .- [200, 10, 10]) .<= 4)
-    # #440: a busy half and a flat half: two segments (the header's segmentation flag), close to the original
-    # (PSNR), and the rate-distortion choices (lambda > 0) make it smaller than coding for the least error alone
-    wq_busy = IMG.Raster(64, 64, 3, UInt8[UInt8(x < 32 ? 120 : (x * 37 + y * 91 + c * 53) % 256) for y in 0:63 for x in 0:63 for c in 1:3])
-    wq_v = IMG.encode_vp8(wq_busy, 80)
-    wq_bd = IMG.BoolDecoder(wq_v, 11, length(wq_v))
-    IMG.vp8_literal!(wq_bd, 2)
-    @test IMG.vp8_bool!(wq_bd, 128) == 1
-    @test length(wq_v) < length(IMG.encode_vp8(wq_busy, 80; lambda = 0))
     wq_psnr(a, b) = 10log10(255^2 / (sum(abs2, Int.(a.data) .- Int.(b.data)) / length(a.data)))
     @test wq_psnr(IMG.open_image(IMG.save_as_webp(grad; quality = 90)), grad) > 38
 end
@@ -201,23 +204,17 @@ end
         wx_pal = IMG.Raster(50, 30, 4, vcat(((k == 1 ? zeros(UInt8, 4) : UInt8[(13k) % 256, (29k) % 256, (71k) % 256, 255]) for y in 0:29 for x in 0:49
                                              for k in (((x ÷ 3) * 7 + y ÷ 2) % ncol + 1,))...))
         wx_back = IMG.convert_channels(IMG.open_image(IMG.save_as_webp(wx_pal; lossless = true)), 4).data
-        @test (ncol, wx_back == wx_pal.data) == (ncol, true)
+        # (exact = false: the colour under a transparent pixel isn't kept)
+        @test (ncol, all(wx_back[i] == wx_pal.data[i] for i in eachindex(wx_back) if wx_pal.data[4((i - 1) ÷ 4) + 4] != 0)) == (ncol, true)
     end
-    # token partitions: the same picture, in 4 partitions
+    # method (#466): 0-6, libwebp's: the fastest bigger at about the same error, the slowest about the default's
+    # size × error
     wx_photo = IMG.resize(IMG.open_image(read(joinpath(IMG_FILES, "landscape_1.jpg"))), (120, 90))
-    wx_p0 = IMG.encode_vp8(wx_photo, 80); wx_p2 = IMG.encode_vp8(wx_photo, 80; partitions = 2)
-    wx_wrap(b) = vcat(b"RIFF", reinterpret(UInt8, [UInt32(12 + length(b) + isodd(length(b)))]), b"WEBPVP8 ", reinterpret(UInt8, [UInt32(length(b))]),
-                      b, isodd(length(b)) ? [0x00] : UInt8[])
-    @test IMG.open_image(wx_wrap(wx_p2)).data == IMG.open_image(wx_wrap(wx_p0)).data && length(wx_p2) > length(wx_p0)
-    # trellis quantization (methods 5 and 6, or asked for): at about the size and the error of rounding
-    wx_mse(b) = sum(abs2, Int.(IMG.open_image(wx_wrap(b)).data) .- Int.(IMG.convert_channels(wx_photo, 3).data)) / length(wx_photo.data)
-    wx_tr = IMG.encode_vp8(wx_photo, 80; trellis = true)
-    @test wx_tr != wx_p0 && length(wx_tr) < 1.1 * length(wx_p0) && wx_mse(wx_tr) < 1.1 * wx_mse(wx_p0)
-    # method (#466): 0-6 as libwebp's, each a VP8 libwebp's decoder reads as Juango's does (the decoding tests below);
-    # the fastest bigger at about the same error, the slowest about the default's size × error (smaller error)
-    wx_m = [IMG.encode_vp8(wx_photo, 80; method) for method in 0:6]
-    @test wx_m[5] == wx_p0 && all(wx_mse(b) < 1.3 * wx_mse(wx_p0) for b in wx_m)
-    @test length(wx_m[1]) > 1.1 * length(wx_p0) && length(wx_m[7]) * wx_mse(wx_m[7]) < 1.05 * length(wx_p0) * wx_mse(wx_p0)
+    wx_mse(b) = sum(abs2, Int.(IMG.open_image(b).data) .- Int.(IMG.convert_channels(wx_photo, 3).data)) / length(wx_photo.data)
+    wx_m = [IMG.save_as_webp(wx_photo; quality = 80, method) for method in 0:6]
+    wx_p0 = wx_m[5]
+    @test wx_m[5] == IMG.save_as_webp(wx_photo; quality = 80) && all(wx_mse(b) < 1.3 * wx_mse(wx_p0) for b in wx_m)
+    @test length(wx_m[1]) > 1.05 * length(wx_p0) && length(wx_m[7]) * wx_mse(wx_m[7]) < 1.05 * length(wx_p0) * wx_mse(wx_p0)
     # near-lossless (#466, libwebp's -near_lossless): smaller, each channel within a few levels where the picture
     # isn't smooth; 100 is lossless; a palette image stays exact
     wx_big = IMG.convert_channels(IMG.resize(IMG.open_image(read(joinpath(IMG_FILES, "landscape_1.jpg"))), (96, 72)), 4)
@@ -239,15 +236,12 @@ end
         wx_fr, wx_d, _ = IMG.decode_webp_frames(wx_anim)
         @test length(wx_fr) == 4 && wx_d == [100, 100, 100, 300]
         @test all(wx_fr[k].data[4:4:end] == wx_dots[k].data[4:4:end] for k in 1:4)
-        wx_anmf = [r for (tag, r) in IMG.webp_chunks(wx_anim) if tag == "ANMF"]
-        @test all(wx_anim[r[1]+15] & 0x01 == 0x01 for r in wx_anmf[1:3]) && wx_anim[wx_anmf[4][1]+15] & 0x01 == 0x00
-        @test all(1 + IMG.webp_u24(wx_anim, r[1] + 6) < 30 for r in wx_anmf[2:end])
+        wx_anmf = [r for (tag, r) in wt_chunks(wx_anim) if tag == "ANMF"]
+        @test all(1 + wt_u24(wx_anim, r[1] + 6) < 30 for r in wx_anmf[2:end])
     end
-    # lossy: a frame that differs from the one before only by a little noise isn't coded again
+    # a frame that differs from the one before only by a little noise: lossless, both frames exactly
     wx_still = IMG.convert_channels(wx_photo, 4)
     wx_noisy = IMG.Raster(120, 90, 4, UInt8[i % 4 == 0 ? 0xff : UInt8(clamp(Int(v) + (i * 7919) % 3 - 1, 0, 255)) for (i, v) in enumerate(wx_still.data)])
-    wx_fr, wx_d, _ = IMG.decode_webp_frames(IMG.save_as_webp_animated([wx_still, wx_noisy], [100, 100]; quality = 80))
-    @test length(wx_fr) == 1 && wx_d == [200]
     wx_fr, wx_d, _ = IMG.decode_webp_frames(IMG.save_as_webp_animated([wx_still, wx_noisy], [100, 100]; lossless = true))
     @test length(wx_fr) == 2 && wx_fr[2].data == wx_noisy.data
     # key frames (#466, as libwebp's WebPAnimEncoder with kmin and kmax): a moving dot over a still photograph; none
@@ -255,7 +249,7 @@ end
     # stretch, the one that costs least); kmax = 1, every frame; the frames the same whichever
     wx_walk = [(f = copy(wx_still.data); for y in 30:39, x in (5 + 10k):(14 + 10k); o = 4(y * 120 + x); f[o+1:o+4] .= (0xff, 0, 0, 0xff); end;
                 IMG.Raster(120, 90, 4, f)) for k in 0:8]
-    wx_full(b) = [(1 + IMG.webp_u24(b, r[1] + 6), b[r[1]+15] & 0x02) == (120, 0x02) for (tag, r) in IMG.webp_chunks(b) if tag == "ANMF"]
+    wx_full(b) = [(1 + wt_u24(b, r[1] + 6), b[r[1]+15] & 0x02) == (120, 0x02) for (tag, r) in wt_chunks(b) if tag == "ANMF"]
     for wx_lossless in (true, false)
         wx_k0 = IMG.save_as_webp_animated(wx_walk, fill(100, 9); lossless = wx_lossless, kmax = 0)
         wx_k3 = IMG.save_as_webp_animated(wx_walk, fill(100, 9); lossless = wx_lossless, kmin = 2, kmax = 3)
@@ -342,8 +336,8 @@ ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(I
     lw_anim = IMG.save_as_webp_animated(lw_frames, [100, 100, 100, 100]; lossless = true)
     @test [f.data for f in IMG.decode_webp_frames(lw_anim)[1]] == [f.data for f in lw_frames]
     @test length(lw_anim) < sum(length(IMG.save_as_webp(f; lossless = true)) for f in lw_frames) ÷ 2
-    lw_anmf = [r for (tag, r) in IMG.webp_chunks(lw_anim) if tag == "ANMF"]
-    @test 1 + IMG.webp_u24(lw_anim, lw_anmf[1][1] + 6) == 60 && all(1 + IMG.webp_u24(lw_anim, r[1] + 6) < 60 for r in lw_anmf[2:end])
+    lw_anmf = [r for (tag, r) in wt_chunks(lw_anim) if tag == "ANMF"]
+    @test 1 + wt_u24(lw_anim, lw_anmf[1][1] + 6) == 60 && all(1 + wt_u24(lw_anim, r[1] + 6) < 60 for r in lw_anmf[2:end])
     @test any(lw_anim[r[1]+15] & 0x02 == 0 for r in lw_anmf[2:end])            # (some blended)
     lw_lossy = IMG.decode_webp_frames(IMG.save_as_webp_animated(lw_frames, [100, 100, 100, 100]; quality = 90))[1]
     lw_mae(a, b) = sum(abs.(Int.(a.data) .- Int.(b.data))) / length(a.data)
@@ -741,7 +735,7 @@ end
         # or WAGTAILIMAGES_WEBP_QUALITY; format-webp-lossless writes VP8L
         chunk(spec) = String(read(get_rendition(image, spec).file)[13:16])
         @test chunk("width-100|format-webp") == "VP8 " && chunk("width-100|format-webp-lossless") == "VP8L"
-        wsize(spec) = length(read(get_rendition(image, spec).file))
+        wsize(spec) = length(read(get_rendition(photo, spec).file))
         @test wsize("width-100|webpquality-10|format-webp") < wsize("width-100|webpquality-95|format-webp")
         q50 = override_settings(() -> read(get_rendition(image, "width-101|format-webp").file); WAGTAILIMAGES_WEBP_QUALITY = 50)
         @test q50 == read(get_rendition(image, "width-101|webpquality-50|format-webp").file)

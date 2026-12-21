@@ -21,6 +21,7 @@ using libpng_jll: libpng
 using JpegTurbo_jll: libturbojpeg
 using Libtiff_jll: libtiff
 using Giflib_jll: libgif
+using libwebp_jll: libwebp, libwebpmux, libwebpdemux
 
 export Raster, open_image, get_size, get_frame_count, has_alpha, has_animation, image_format,
     crop, resize, auto_orient, set_background_color_rgb, save_as_png, save_as_jpeg, save_as_gif,
@@ -46,10 +47,6 @@ include("jpeg.jl")
 include("resample.jl")
 include("ico.jl")
 include("webp.jl")
-include("webp_decode.jl")
-include("vp8_decode.jl")
-include("vp8_encode.jl")
-include("webp_anim.jl")
 include("bmp.jl")
 include("tiff.jl")
 include("av1_tables.jl")

@@ -10,6 +10,7 @@ Juango = "05cba04f-b8df-4159-83db-d292e8d0197f"
 Libtiff_jll = "89763e89-9b03-5906-acba-b20f662cd828"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 libpng_jll = "b53b4c65-9356-5827-b1ea-8c7a1a84506f"
+libwebp_jll = "c5f90fcd-3b7e-5836-afba-fc50a0988cb2"
 
 [sources]
 Juango = {path = "../.."}
@@ -21,4 +22,5 @@ Juango = "0.1"
 Libtiff_jll = "4.7"
 PrecompileTools = "1"
 libpng_jll = "1.6"
+libwebp_jll = "1.6"
 julia = "1.11"
