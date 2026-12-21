@@ -313,6 +313,20 @@ end
 der_ints(b, r) = (out = BigInt[]; i = first(r); while i <= last(r); t, c, i = der_read(b, i); t == 0x02 && push!(out, bytes_to_bigint(b[c])); end; out)
 "The elements of a DER SEQUENCE's content `r`: (tag, content range) pairs."
 der_items(b, r) = (out = Tuple{UInt8,UnitRange{Int}}[]; i = first(r); while i <= last(r); t, c, i = der_read(b, i); push!(out, (t, c)); end; out)
+"Whether `b` is one whole DER SEQUENCE (a decrypted key's check: a wrong password can still leave good padding)."
+function der_is_sequence(b::AbstractVector{UInt8})
+    length(b) >= 2 && b[1] == 0x30 || return false
+    l, i = Int(b[2]), 3
+    if l >= 0x80
+        n = l & 0x7f
+        (1 <= n <= 4 && length(b) >= 2 + n) || return false
+        l = 0
+        for _ in 1:n
+            l = (l << 8) | Int(b[i]); i += 1
+        end
+    end
+    i + l - 1 == length(b)
+end
 "A DER OBJECT IDENTIFIER's content as dotted text."
 function der_oid(b::AbstractVector{UInt8})
     parts = Int[div(b[1], 40), b[1] % 40]
@@ -326,7 +340,7 @@ end
 
 # --- AES-CBC decryption, PBKDF2 and encrypted PEM keys (#590) -------------------------------------------------------
 # (enough to read a private key that `openssl` or `cryptography` wrote with a password: PKCS#8's PBES2 with PBKDF2 and
-#  AES-128/192/256-CBC, and the traditional "Proc-Type: 4,ENCRYPTED" form with AES-*-CBC)
+#  AES-128/192/256-CBC, and the traditional "Proc-Type: 4,ENCRYPTED" form with AES-*-CBC; DES and Triple DES below, #594)
 
 const AES_SBOX, AES_INV_SBOX = let
     gmul(a, b) = (p = 0x00; for _ in 1:8; (b & 0x01) != 0 && (p ⊻= a); hi = a & 0x80; a <<= 1; hi != 0 && (a ⊻= 0x1b); b >>= 1; end; p)
@@ -394,17 +408,168 @@ function aes_cbc_decrypt(key::AbstractVector{UInt8}, iv::AbstractVector{UInt8}, 
     (1 <= p <= 16 && all(==(UInt8(p)), out[end-p+1:end])) || throw(ArgumentError("bad padding (a wrong password?)"))
     out[1:end-p]
 end
-const PBES2_CIPHERS = Dict("2.16.840.1.101.3.4.1.2" => 16, "2.16.840.1.101.3.4.1.22" => 24, "2.16.840.1.101.3.4.1.42" => 32)
+# --- DES and Triple DES (DES-EDE3) CBC decryption, PBES1, PKCS#12's PBE (#594) ----------------------------------------
+# (for keys encrypted the older ways: `openssl pkcs8 -v2 des3`, `-v1 PBE-SHA1-3DES`, `-v1 PBE-MD5-DES`, and
+#  `openssl rsa -des3 -traditional`; FIPS 46-3's tables, bit 1 the most significant)
+const DES_IP = UInt8[58,50,42,34,26,18,10,2,60,52,44,36,28,20,12,4,62,54,46,38,30,22,14,6,64,56,48,40,32,24,16,8,
+                     57,49,41,33,25,17,9,1,59,51,43,35,27,19,11,3,61,53,45,37,29,21,13,5,63,55,47,39,31,23,15,7]
+const DES_FP = UInt8[40,8,48,16,56,24,64,32,39,7,47,15,55,23,63,31,38,6,46,14,54,22,62,30,37,5,45,13,53,21,61,29,
+                     36,4,44,12,52,20,60,28,35,3,43,11,51,19,59,27,34,2,42,10,50,18,58,26,33,1,41,9,49,17,57,25]
+const DES_E = UInt8[32,1,2,3,4,5,4,5,6,7,8,9,8,9,10,11,12,13,12,13,14,15,16,17,16,17,18,19,20,21,20,21,22,23,24,25,
+                    24,25,26,27,28,29,28,29,30,31,32,1]
+const DES_P = UInt8[16,7,20,21,29,12,28,17,1,15,23,26,5,18,31,10,2,8,24,14,32,27,3,9,19,13,30,6,22,11,4,25]
+const DES_PC1 = UInt8[57,49,41,33,25,17,9,1,58,50,42,34,26,18,10,2,59,51,43,35,27,19,11,3,60,52,44,36,
+                      63,55,47,39,31,23,15,7,62,54,46,38,30,22,14,6,61,53,45,37,29,21,13,5,28,20,12,4]
+const DES_PC2 = UInt8[14,17,11,24,1,5,3,28,15,6,21,10,23,19,12,4,26,8,16,7,27,20,13,2,
+                      41,52,31,37,47,55,30,40,51,45,33,48,44,49,39,56,34,53,46,42,50,36,29,32]
+const DES_SHIFTS = (1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1)
+const DES_SBOX = UInt8[
+    14 4 13 1 2 15 11 8 3 10 6 12 5 9 0 7; 0 15 7 4 14 2 13 1 10 6 12 11 9 5 3 8; 4 1 14 8 13 6 2 11 15 12 9 7 3 10 5 0; 15 12 8 2 4 9 1 7 5 11 3 14 10 0 6 13;
+    15 1 8 14 6 11 3 4 9 7 2 13 12 0 5 10; 3 13 4 7 15 2 8 14 12 0 1 10 6 9 11 5; 0 14 7 11 10 4 13 1 5 8 12 6 9 3 2 15; 13 8 10 1 3 15 4 2 11 6 7 12 0 5 14 9;
+    10 0 9 14 6 3 15 5 1 13 12 7 11 4 2 8; 13 7 0 9 3 4 6 10 2 8 5 14 12 11 15 1; 13 6 4 9 8 15 3 0 11 1 2 12 5 10 14 7; 1 10 13 0 6 9 8 7 4 15 14 3 11 5 2 12;
+    7 13 14 3 0 6 9 10 1 2 8 5 11 12 4 15; 13 8 11 5 6 15 0 3 4 7 2 12 1 10 14 9; 10 6 9 0 12 11 7 13 15 1 3 14 5 2 8 4; 3 15 0 6 10 1 13 8 9 4 5 11 12 7 2 14;
+    2 12 4 1 7 10 11 6 8 5 3 15 13 0 14 9; 14 11 2 12 4 7 13 1 5 0 15 10 3 9 8 6; 4 2 1 11 10 13 7 8 15 9 12 5 6 3 0 14; 11 8 12 7 1 14 2 13 6 15 0 9 10 4 5 3;
+    12 1 10 15 9 2 6 8 0 13 3 4 14 7 5 11; 10 15 4 2 7 12 9 5 6 1 13 14 0 11 3 8; 9 14 15 5 2 8 12 3 7 0 4 10 1 13 11 6; 4 3 2 12 9 5 15 10 11 14 1 7 6 0 8 13;
+    4 11 2 14 15 0 8 13 3 12 9 7 5 10 6 1; 13 0 11 7 4 9 1 10 14 3 5 12 2 15 8 6; 1 4 11 13 12 3 7 14 10 15 6 8 0 5 9 2; 6 11 13 8 1 4 10 7 9 5 0 15 14 2 3 12;
+    13 2 8 4 6 15 11 1 10 9 3 14 5 0 12 7; 1 15 13 8 10 3 7 4 12 5 6 11 0 14 9 2; 7 11 4 1 9 12 14 2 0 6 10 13 15 3 5 8; 2 1 14 7 4 10 8 13 15 12 9 0 3 5 6 11]
+"Permute the `nin`-bit value `x` by `tab` (bit 1 the most significant)."
+function des_permute(x::UInt64, tab::Vector{UInt8}, nin::Int)
+    out = UInt64(0)
+    for p in tab
+        out = (out << 1) | ((x >> (nin - p)) & 0x01)
+    end
+    out
+end
+"DES's 16 round keys (48 bits each) of an 8-byte key."
+function des_subkeys(key::AbstractVector{UInt8})
+    length(key) == 8 || throw(ArgumentError("a DES key is 8 bytes"))
+    cd = des_permute(foldl((a, b) -> (a << 8) | b, UInt64.(key); init = UInt64(0)), DES_PC1, 64)
+    c, d = cd >> 28, cd & 0x0fffffff
+    ks = Vector{UInt64}(undef, 16)
+    for (r, s) in enumerate(DES_SHIFTS)
+        c = ((c << s) | (c >> (28 - s))) & 0x0fffffff
+        d = ((d << s) | (d >> (28 - s))) & 0x0fffffff
+        ks[r] = des_permute((c << 28) | d, DES_PC2, 56)
+    end
+    ks
+end
+"One DES block (a UInt64) through the round keys `ks` (in reverse order to decrypt)."
+function des_block(ks::Vector{UInt64}, blk::UInt64, decrypt::Bool)
+    lr = des_permute(blk, DES_IP, 64)
+    l, r = lr >> 32, lr & 0xffffffff
+    for i in 1:16
+        e = des_permute(r, DES_E, 32) ⊻ ks[decrypt ? 17 - i : i]
+        f = UInt64(0)
+        for j in 0:7
+            six = (e >> (42 - 6j)) & 0x3f
+            row, col = ((six >> 4) & 0x02) | (six & 0x01), (six >> 1) & 0x0f
+            f = (f << 4) | DES_SBOX[4j+row+1, col+1]
+        end
+        l, r = r, l ⊻ des_permute(f, DES_P, 32)
+    end
+    des_permute((r << 32) | l, DES_FP, 64)
+end
+"""
+DES-CBC (an 8-byte key) or Triple DES EDE-CBC (a 24-byte key, or 16 for two-key) decryption, PKCS#7 padding removed
+(an ArgumentError when the padding is wrong: usually a wrong password).
+"""
+function des_cbc_decrypt(key::AbstractVector{UInt8}, iv::AbstractVector{UInt8}, data::AbstractVector{UInt8})
+    (length(data) % 8 == 0 && !isempty(data)) || throw(ArgumentError("DES-CBC data isn't a whole number of blocks"))
+    length(key) in (8, 16, 24) || throw(ArgumentError("a DES key is 8 bytes, a Triple DES key 16 or 24"))
+    k = length(key) == 16 ? vcat(key, key[1:8]) : key
+    kss = [des_subkeys(k[i:i+7]) for i in 1:8:length(k)]
+    word(b, i) = foldl((a, x) -> (a << 8) | x, UInt64.(b[i:i+7]); init = UInt64(0))
+    out, prev = UInt8[], word(iv, 1)
+    for i in 1:8:length(data)
+        c = word(data, i)
+        p = length(kss) == 1 ? des_block(kss[1], c, true) :
+            des_block(kss[1], des_block(kss[2], des_block(kss[3], c, true), false), true)
+        p ⊻= prev
+        append!(out, UInt8[(p >> (56 - 8j)) & 0xff for j in 0:7])
+        prev = c
+    end
+    p = Int(out[end])
+    (1 <= p <= 8 && all(==(UInt8(p)), out[end-p+1:end])) || throw(ArgumentError("bad padding (a wrong password?)"))
+    out[1:end-p]
+end
+"PKCS#5's PBKDF1 (PBES1): the digest of password and salt, rehashed `iters` times; the first 16 bytes."
+function pbkdf1(pw::Vector{UInt8}, salt::AbstractVector{UInt8}, iters::Int, digest::AbstractString)
+    h = digest == "md5" ? (x -> hex2bytes(md5_hex(x))) : (x -> SHA.sha1(x))
+    d = h(vcat(pw, salt))
+    for _ in 2:iters
+        d = h(d)
+    end
+    d[1:16]
+end
+"PKCS#12's key derivation (RFC 7292 appendix B, SHA-1): `id` 1 for the key, 2 for the IV."
+function pkcs12_kdf(password, salt::AbstractVector{UInt8}, iters::Int, id::Int, n::Int)
+    pw = UInt8[]
+    for c in transcode(UInt16, string(password))                  # (a BMPString, big-endian, with a NUL at the end)
+        push!(pw, UInt8(c >> 8), UInt8(c & 0xff))
+    end
+    append!(pw, (0x00, 0x00))
+    v, u = 64, 20
+    ext(x) = isempty(x) ? UInt8[] : UInt8[x[mod1(i, length(x))] for i in 1:v*cld(length(x), v)]
+    d, i = fill(UInt8(id), v), vcat(ext(salt), ext(pw))
+    out = UInt8[]
+    while true
+        a = SHA.sha1(vcat(d, i))
+        for _ in 2:iters
+            a = SHA.sha1(a)
+        end
+        append!(out, a)
+        length(out) >= n && return out[1:n]
+        b = UInt8[a[mod1(k, u)] for k in 1:v]
+        for j in 0:v:length(i)-1                                  # (I_j = (I_j + B + 1) mod 2^(8v))
+            carry = 1
+            for k in v:-1:1
+                s = Int(i[j+k]) + Int(b[k]) + carry
+                i[j+k] = UInt8(s & 0xff); carry = s >> 8
+            end
+        end
+    end
+end
+# (PBES2's ciphers: the key length and the decryption)
+const PBES2_CIPHERS = Dict("2.16.840.1.101.3.4.1.2" => (16, :aes), "2.16.840.1.101.3.4.1.22" => (24, :aes),
+                           "2.16.840.1.101.3.4.1.42" => (32, :aes), "1.2.840.113549.3.7" => (24, :des), "1.3.14.3.2.7" => (8, :des))
 # (the PRFs' digest names, for Juango's `pbkdf2`)
 const PBES2_PRFS = Dict("1.2.840.113549.2.7" => "sha1", "1.2.840.113549.2.9" => "sha256",
                         "1.2.840.113549.2.10" => "sha384", "1.2.840.113549.2.11" => "sha512")
-"Decrypt a PKCS#8 EncryptedPrivateKeyInfo (PBES2: PBKDF2 and AES-CBC) to the PrivateKeyInfo's DER."
+# (PBES1's schemes, with DES: the PBKDF1 digest; PKCS#12's, with Triple DES: the key length)
+const PBES1_SCHEMES = Dict("1.2.840.113549.1.5.3" => "md5", "1.2.840.113549.1.5.10" => "sha1")
+const PKCS12_PBE_SCHEMES = Dict("1.2.840.113549.1.12.1.3" => 24, "1.2.840.113549.1.12.1.4" => 16)
+"""
+Decrypt a PKCS#8 EncryptedPrivateKeyInfo to the PrivateKeyInfo's DER: PBES2 (PBKDF2 with AES-CBC, DES-EDE3-CBC or
+DES-CBC), PBES1 (pbeWithMD5AndDES-CBC, pbeWithSHA1AndDES-CBC) or PKCS#12's pbeWithSHAAnd3-KeyTripleDES-CBC (and 2-Key).
+"""
 function pkcs8_decrypt(der::Vector{UInt8}, password, what)
     pw = Vector{UInt8}(codeunits(string(password)))
     _, c, _ = der_read(der, 1)
     alg, enc = der_items(der, c)
     algi = der_items(der, alg[2])
-    der_oid(der[algi[1][2]]) == "1.2.840.113549.1.5.13" || throw(ImproperlyConfigured("$what: only PBES2 encrypted keys are supported"))
+    scheme = der_oid(der[algi[1][2]])
+    data = der[enc[2]]
+    decrypted(f) = try
+        out = f()
+        der_is_sequence(out) || throw(ArgumentError("not a key (a wrong password?)"))
+        out
+    catch e
+        e isa ArgumentError || rethrow()
+        throw(ImproperlyConfigured("$what: the key couldn't be decrypted (a wrong password?)"))
+    end
+    if haskey(PBES1_SCHEMES, scheme) || haskey(PKCS12_PBE_SCHEMES, scheme)   # (PBEParameter: the salt, the iterations)
+        ps = der_items(der, algi[2][2])
+        salt, iters = der[ps[1][2]], Int(bytes_to_bigint(der[ps[2][2]]))
+        if haskey(PBES1_SCHEMES, scheme)
+            dk = pbkdf1(pw, salt, iters, PBES1_SCHEMES[scheme])
+            return decrypted(() -> des_cbc_decrypt(dk[1:8], dk[9:16], data))
+        end
+        key = pkcs12_kdf(password, salt, iters, 1, PKCS12_PBE_SCHEMES[scheme])
+        iv = pkcs12_kdf(password, salt, iters, 2, 8)
+        return decrypted(() -> des_cbc_decrypt(key, iv, data))
+    end
+    scheme == "1.2.840.113549.1.5.13" ||
+        throw(ImproperlyConfigured("$what: unsupported encryption $scheme (PBES2, PBES1 with DES or PKCS#12 with Triple DES)"))
     kdf, ciph = der_items(der, algi[2][2])
     kdfi = der_items(der, kdf[2])
     der_oid(der[kdfi[1][2]]) == "1.2.840.113549.1.5.12" || throw(ImproperlyConfigured("$what: only PBKDF2 is supported"))
@@ -418,14 +583,10 @@ function pkcs8_decrypt(der::Vector{UInt8}, password, what)
     end
     ci = der_items(der, ciph[2])
     coid = der_oid(der[ci[1][2]])
-    klen = get(() -> throw(ImproperlyConfigured("$what: unsupported cipher $coid (AES-CBC only)")), PBES2_CIPHERS, coid)
+    klen, kind = get(() -> throw(ImproperlyConfigured("$what: unsupported cipher $coid (AES-CBC, DES-EDE3-CBC or DES-CBC)")),
+                     PBES2_CIPHERS, coid)
     key = pbkdf2(pw, salt, iters; dklen = klen, digest = prf)
-    try
-        aes_cbc_decrypt(key, der[ci[2][2]], der[enc[2]])
-    catch e
-        e isa ArgumentError || rethrow()
-        throw(ImproperlyConfigured("$what: the key couldn't be decrypted (a wrong password?)"))
-    end
+    decrypted(() -> (kind === :aes ? aes_cbc_decrypt : des_cbc_decrypt)(key, der[ci[2][2]], data))
 end
 "OpenSSL's EVP_BytesToKey with MD5 and one round (the traditional encrypted PEM's key)."
 function evp_bytes_to_key(pw::Vector{UInt8}, salt::AbstractVector{UInt8}, n::Int)
@@ -441,7 +602,8 @@ end
 
 A private key's DER from PEM text or bytes: `kind` is :pkcs1 (BEGIN RSA PRIVATE KEY), :sec1 (BEGIN EC PRIVATE KEY) or
 :pkcs8 (BEGIN PRIVATE KEY). With a `password`, an encrypted key is decrypted: BEGIN ENCRYPTED PRIVATE KEY (PKCS#8,
-PBES2 with PBKDF2 and AES-CBC) or the traditional Proc-Type: 4,ENCRYPTED with DEK-Info: AES-128/192/256-CBC.
+PBES2 with PBKDF2 and AES-CBC, DES-EDE3-CBC or DES-CBC; PBES1 with DES; PKCS#12's Triple DES) or the traditional
+Proc-Type: 4,ENCRYPTED with DEK-Info: AES-128/192/256-CBC, DES-EDE3-CBC or DES-CBC.
 """
 function pem_private_key_der(pem; password = nothing, what = "the key")
     txt = pem isa AbstractVector{UInt8} ? String(copy(pem)) : string(pem)
@@ -457,13 +619,16 @@ function pem_private_key_der(pem; password = nothing, what = "the key")
         dek = match(r"DEK-Info:\s*([A-Za-z0-9-]+)\s*,\s*([0-9A-Fa-f]+)", body)
         dek === nothing && throw(ImproperlyConfigured("$what: an encrypted key without DEK-Info"))
         password === nothing && throw(ImproperlyConfigured("$what: the key is encrypted: give its password"))
-        klen = Dict("AES-128-CBC" => 16, "AES-192-CBC" => 24, "AES-256-CBC" => 32)
-        n = get(() -> throw(ImproperlyConfigured("$what: unsupported cipher $(dek[1]) (AES-CBC only)")), klen, uppercase(dek[1]))
+        klen = Dict("AES-128-CBC" => 16, "AES-192-CBC" => 24, "AES-256-CBC" => 32, "DES-EDE3-CBC" => 24, "DES-CBC" => 8)
+        n = get(() -> throw(ImproperlyConfigured("$what: unsupported cipher $(dek[1]) (AES-CBC, DES-EDE3-CBC or DES-CBC)")),
+                klen, uppercase(dek[1]))
         iv = hex2bytes(dek[2])
         b64 = join(l for l in split(body, '\n') if !occursin(':', l))
         key = evp_bytes_to_key(Vector{UInt8}(codeunits(string(password))), iv[1:8], n)
         der = try
-            aes_cbc_decrypt(key, iv, base64decode(replace(b64, r"\s" => "")))
+            out = (startswith(uppercase(dek[1]), "DES") ? des_cbc_decrypt : aes_cbc_decrypt)(key, iv, base64decode(replace(b64, r"\s" => "")))
+            der_is_sequence(out) || throw(ArgumentError("not a key (a wrong password?)"))
+            out
         catch e
             e isa ArgumentError || rethrow()
             throw(ImproperlyConfigured("$what: the key couldn't be decrypted (a wrong password?)"))

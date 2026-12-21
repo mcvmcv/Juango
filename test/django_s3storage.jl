@@ -659,3 +659,101 @@ nWCG5BRSHAE++MgaTbx4Q5yBaI+KGixiiilhp6UDjRQFL2C76GUOChugZCIlBxf8
         empty!(FAKE_S3)
     end
 end
+
+# --- #594: DES and Triple DES encrypted keys (the key above, by `openssl pkcs8 -topk8 -v2 des3 -v2prf hmacWithSHA256`,
+# `-v1 PBE-SHA1-3DES` (PKCS#12's), `-v1 PBE-MD5-DES` (PBES1, with the legacy provider) and `openssl rsa -des3 -traditional`) ---
+const S3_KEY_P8_DES3 = """
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIIC3DBWBgkqhkiG9w0BBQ0wSTAxBgkqhkiG9w0BBQwwJAQQVc108CnRYp/L3P8m
+3GxJtAICCAAwDAYIKoZIhvcNAgkFADAUBggqhkiG9w0DBwQI45YhZwyGAZYEggKA
+5RdtanEsc67XHuPhUDrN4TaT6i6Xpm+DMwc4DEtABSedes97Zeil/0ZZNlQMYC+d
+Dm6aH5lUFLTvI79S8ZcOx9E+kha/xVvoru6ZhqBlxgW9xLIbv8qh9RGqHsy6izmQ
+V7sZvWgC3f3hGZGR8YtYZeSbzguO8yB/oBDABK1203kcjtVBS6Nr7RUcJ2uF/tVE
+ituTN9w1Zf9xccsZiA2XfnT86l/P0QIh0bK8a22oqiVfOzrJ5pOaaHE1tZSebVeX
+lyuemdScNwkx9FPUPo4E9fm2yVddiPTFd2tCNB7v7IhqpDDmnDM1BLJfkzqawPlJ
+xvXxwTmt7VgQLs0HVh7yyHGnk4VDF9JNo3I1mnJQR/etAOTwvr92MyuMS/Cg/oXv
+UWbHu1ymwu1zHemmMGw8S10iOOdE3/VUW6E3s7OMXwSHvqckK1dm+UfD28VCs4Ld
+I/kMaBj4zzRXpBEdfeDQbLyWOWMkH9h3BsulBR3o8cZwzJvYsSrAf6Xr4urr4mDh
+XHPHwkvLlOdH6bUGfwEhdLZPXO4UW8VcmXe0HRUvgELky+h0YEX/L9eWsEBZImIZ
+Aasxr0CjRzdZF2FtbGJotR/fm+2RvZhMEFZgkcdn9+7zrZ9KXxp2x04Nswhj0HCM
+DBllm8//CFMFVAdwlO9VIYB/KJo82c7BLYu6hWJce3Pt1+gb7JjeWIcXMi1tUbDl
+qjeEmXJB8r3YmEe4lvvckt8qbQnMNVmIcqiLBYM/qhyc2B0eKGKn2zGhS5SaloWp
+cwtjcCpIJLX1lRXS5jKumffPvVhbMhTMp6pPO45WcSFGkOF3cxlIKiuatbHoVWzP
+8A6RHp80P0F0Yl4aCKnY7Q==
+-----END ENCRYPTED PRIVATE KEY-----
+"""
+const S3_KEY_P12_3DES = """
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIICojAcBgoqhkiG9w0BDAEDMA4ECI5wm9FkwtqoAgIIAASCAoDETFmTRUbKiOl1
+fql/cSqOlTHvxnUeGwcqfIQ9MIPHAT/3Q3/MEHGrPvxA1dZfkQcqoz7XZz4XtTuX
+0Tz2fRE9ysDgKk+AdmdH7qCfbIgCkAbVbky7hQl5iy6Mf1g+4Xpaih9siR+mJIty
+K9//sXdLeXfPSMAVE20ASJQ0SkUxrCgYdZt+sIB3BJXxBWxHNrC3KfZABxELBs9X
+vmFa8KadA1H0vtFPHDUK66op8fB+pdtoQKSJF6I1We0yXXxclPbi6I5URQpAwwzi
+WwSWZrLAjtMI+Y+9oweXTMzcUV1pnACPPxxU2xBdo2oJn9+TIksbb/XDub6k3d1H
+hR6HAJH/6CpBVdHXCM/dV/b9xFGbPdLZ7kez1Wmp217DBfoyWGKRzKndDPksWLWJ
+evDPXOn2x6u47VYUMRjHuWUFz8zBF6M0GZfdYMYZvO6iknrj710a/8KjQTnI7IpS
+elJ2T3yOOa5cxcKpb70o2uE2coTquvB0S6VDiO4Uzc5ezZ3/DXEvo6sP2chUGBCN
+v+I8D4ZHVo79GcsylSR1esc2VCg7jsLC5QMXkGuyE6ULoewpZgJ/K8JxbWNf0FRf
+IsaB8kql3KLAkuBZz78acYiE1sHu39ZMHeFQfQh5epc8A3e6fV++F1AoUoHfRNhC
+lon863AiezTcCD4+KrtAklRnaaerZEkO4fGVuZSGHB/lQ+5L5GEgtJyMKXC0vyei
+K2Z5073prcrYX2CVgiedehxUP7fIMvdJ44G85a+B3lXDXPfzR5rNeyxwKQS0f+uW
+fMJROaJAIVH71h1MEkZaheop4W7mZOvJckCLRCCH/bB+uCIOIOfH6kpJJpop/hfY
+h3tuxq19
+-----END ENCRYPTED PRIVATE KEY-----
+"""
+const S3_KEY_PBES1_MD5_DES = """
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIICoTAbBgkqhkiG9w0BBQMwDgQIW0t7pmIvMJ4CAggABIICgKHN06QySjU05PZr
+R3jwf51nH1+y5E6aISL+DGhmuM+ivOXCBi75HiHvNhQKd39n09n6FT4MYnHyWvhC
+6YzXoKgKPV4zDbf2kIZAoP/uJNPUijki/EIUwSKhiJHU4R9DvihC8QCB1IQBBfAL
+ta2Hn/Th6FHRtxJUR7EYwY4vNh3WaJ5Qj0X6/X+wn8Niw4momDTw8oR5bNJM+kZh
+kyaZFisPPFdJepUkKAsvnrVkk0ds+6BgwJPVsNDjAgbQYuKMqXJvavCoKPGn340G
+Lf/CJRZnkHjRY8YVk8UFOBgVm48Y/GHVxiezZH7AG4H/1tRMmL+arOQBDMClStgJ
+OzK5AO1WhcrJ31kpNjflC9PEjXXrU+RdYGEHIvE3oelrSNbnEp3LDQSOg/tS5cfY
+6PRIARyn8H+rlP7UjLOUvDp/px0usW3XBc2rFd1uKE87ZHGp2IHLA2wPCijs0H70
+l2sj0QfcajsKFJ9fzqt2tCErCE83lizKFlfjUJjsoeETlurjvvjwLbror3J+btBn
+tmLEaWCEtBbs55zU9Okw12/Fl40Qn4SpZOuaGbwjwjgpzHd0jK0z/H3DIm0MycBS
+Nma0fIfifjn/2DCFuVkw7nLMq8/RD9dgQFUNy86V8A8bG0WgpTu7ISXzMoKbplUM
+AeUs4wepzcit4LZbIGkHdoNIOOy6szP4wboMGW2J3kicECNMuUNdblEC20EKBjT5
+vin61Bsmzs65THkJ8RfYnJoquM1cv2wJALbSU1DXWINps1s3q8cLANcKHip2cBkW
+lLhTYBSLJIWpRxzzM4PFtIKjgWkfW+q0LUNmUsdeTDaAZxiGBSXoPiSNyK8aavQW
+fIvPGcU=
+-----END ENCRYPTED PRIVATE KEY-----
+"""
+const S3_KEY_TRAD_DES3 = """
+-----BEGIN RSA PRIVATE KEY-----
+Proc-Type: 4,ENCRYPTED
+DEK-Info: DES-EDE3-CBC,DCC8D5161E8F92C9
+
+kbF7SIU++l1MpF1WUYoHFzOjBEKfyOWN0uY+uFoRQiMnMmHcMn9QuMkA5f4bG/SB
+kajES4ai4WAhqx87vic4i9dYb+qtn6hgSuuoPh6XGO4J0c60zaP2+gCyex/W/wZX
+6sdPiWWRNISfn28kGz4nAhA+skfmVuU0n8h2Wr7XHc04YNVMe4dd29ElhSLEo3sT
+Gti+63QuAEMc3nC8Sijl90vaZG7KoE7HoQZPlqdy17YB1R1RUjXz6p2ReevwV891
+A6z0S4XTc/2KcOvp/C58cCjF8dKgXNWx+8P/DjOySbjZqitINze2oyudpK0m8sjs
+0fKSn1n2Z9s+JhxffFvm/hFakcZg4DCTIf0zcfKtQUpSztDAR2aV+J64/s+38sH0
+UUu5pUIMbxc7jCG6DCRClyPYo/UD2O8fTUeLfM4TRefDsqCyeoPSn1nkrtdsNewI
+W8GqtusGcAe6+tx2fs6MPUczoj4Yr/zrsalw60ZVVUfSJIOO2kaubQRED+z1N+ZF
+ffa5esnit+CQyn2O5aLuEuoWi9AawgogiLdlb7fsDgN/bym+QAhZede2lnPtFVKe
+f+1Gu2zSl+0XQZxiu9oH19DsMinW9J1D3fRjPdEzGXk5yLl11iYmH89qQZtKtYDM
+gAQBpczhugr3r+ERFq/uTuZgO7oES5jhRb1BpfvdYSqpeW7c1Eucx4yqv2UXjgMJ
+0CIhKSGONMhgzse6/Nk7YJod1reHnSfa8Bj8q2w3y8vtv6T/NWkeBc/BGs/gPrGA
+O3wETfynQrxliK7XccNCIjF87LpeQ7TGX3c8gEGIwUbZ0fjWQaOSDQ==
+-----END RSA PRIVATE KEY-----
+"""
+@testset "django-storages: DES and Triple DES encrypted keys (#594)" begin
+    # (FIPS 46's worked example: key 133457799BBCDFF1, 0123456789ABCDEF <-> 85E813540F0AB405)
+    ks = Juango.des_subkeys(hex2bytes("133457799BBCDFF1"))
+    @test Juango.des_block(ks, 0x0123456789abcdef, false) == 0x85e813540f0ab405
+    @test Juango.des_block(ks, 0x85e813540f0ab405, true) == 0x0123456789abcdef
+    k = Juango.rsa_private_key(S3_CF_KEY)
+    @test Juango.rsa_private_key(S3_KEY_P8_DES3; password = "des3pw") == k
+    @test Juango.rsa_private_key(S3_KEY_P12_3DES; password = "p12pw") == k
+    @test Juango.rsa_private_key(S3_KEY_PBES1_MD5_DES; password = "md5des") == k
+    @test Juango.rsa_private_key(S3_KEY_TRAD_DES3; password = "trad3") == k
+    # (a wrong password: refused, also the one that happens to leave good padding behind)
+    for (pem, pw) in ((S3_KEY_P8_DES3, "nope"), (S3_KEY_P12_3DES, "nope"), (S3_KEY_TRAD_DES3, "wrong"))
+        err = try Juango.rsa_private_key(pem; password = pw) catch e; e end
+        @test err isa Juango.ImproperlyConfigured && occursin("password", sprint(showerror, err))
+    end
+    @test_throws Juango.ImproperlyConfigured Juango.rsa_private_key(S3_KEY_TRAD_DES3)
+end
