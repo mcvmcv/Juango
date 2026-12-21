@@ -678,6 +678,56 @@ is_managed(T) = get(modelmeta(T).extra, :managed, true) !== false
 # an automatic join table is managed when either side is (Django's: none between two unmanaged models)
 is_managed(T::Type{<:AutoThrough}) = any(f -> f.kind === :fk && is_managed(related_model(f)), modelmeta(T).fields)
 
+"""
+Django's database feature flags (`connection.features.<name>`) that `Meta(required_db_features = [...])` can name,
+each a function of the backend. A name not listed is a feature the database doesn't have, as Django's `getattr(features,
+name, False)`. A package adds its own with `Juango.DB_FEATURES[:name] = b -> ...`.
+"""
+const DB_FEATURES = Dict{Symbol,Function}(
+    :supports_transactions => b -> true,
+    :supports_json_field => b -> true,
+    :supports_table_check_constraints => b -> true,
+    :supports_column_check_constraints => b -> true,
+    :supports_expression_defaults => b -> true,
+    :supports_over_clause => b -> true,
+    :supports_foreign_keys => b -> true,
+    :supports_partial_indexes => b -> supports_partial_indexes(b),
+    :supports_expression_indexes => b -> supports_expression_indexes(b),
+    :supports_no_precision_decimalfield => b -> supports_no_precision_decimalfield(b),
+    :can_return_rows_from_bulk_insert => b -> supports_insert_returning(b),
+    :can_return_columns_from_insert => b -> supports_insert_returning(b),
+    :supports_index_on_text_field => b -> !(b isa MySQLBackend),
+    :supports_comments => b -> !(b isa SQLiteBackend),
+    :supports_select_for_update => b -> !(b isa SQLiteBackend),
+    :has_select_for_update => b -> !(b isa SQLiteBackend),
+    :supports_timezones => b -> b isa PostgresBackend,
+    :has_native_uuid_field => b -> b isa PostgresBackend,
+    :supports_deferrable_unique_constraints => b -> b isa PostgresBackend,
+    :supports_covering_indexes => b -> b isa PostgresBackend,
+    :can_defer_constraint_checks => b -> b isa PostgresBackend || b isa SQLiteBackend,
+    :supports_collation_on_charfield => b -> true)
+"Whether the database has Django's feature `name` (`connection.features.<name>`; see `DB_FEATURES`)."
+db_feature(b::DatabaseBackend, name) = (f = get(DB_FEATURES, Symbol(name), nothing); f !== nothing && f(b) === true)
+
+"""
+Whether the model's table belongs on database backend `b` (Django's `Options.can_migrate`): it's managed, not a proxy,
+and the database is the one `Meta(required_db_vendor = "postgresql")` names (\"sqlite\", \"postgresql\" or \"mysql\") and has
+every feature `Meta(required_db_features = [...])` names (see `DB_FEATURES`). Migrations, `sync_models!` and `flush!`
+leave the others' tables alone, as Django's; the migration state still has them.
+"""
+Base.@nospecializeinfer function can_migrate(@nospecialize(T::Type), b::DatabaseBackend = backend())
+    (modelmeta(T).proxy || !is_managed(T)) && return false
+    db_requirements_met(T, b)
+end
+"The database `b` is the one `Meta(required_db_vendor)` names and has `Meta(required_db_features)` (an automatic join table: both sides')."
+Base.@nospecializeinfer function db_requirements_met(@nospecialize(T::Type), b::DatabaseBackend)
+    T <: AutoThrough && return all(f -> f.kind !== :fk || db_requirements_met(related_model(f), b), modelmeta(T).fields)
+    ex = modelmeta(T).extra
+    v = get(ex, :required_db_vendor, nothing)
+    v === nothing || lowercase(string(v)) == vendor_name(b) || return false
+    all(f -> db_feature(b, f), get(ex, :required_db_features, ()))
+end
+
 # --- DDL --------------------------------------------------------------------------------------
 
 lit(b::DatabaseBackend, v) = v === nothing ? "NULL" : sql_literal(b, adapt_param(b, v))
@@ -1211,7 +1261,7 @@ function sync_models!(models; verbose = true)
     atomic() do
         fks = String[]
         for T in models
-            (modelmeta(T).proxy || !is_managed(T)) && continue
+            can_migrate(T, b) || continue
             t = table_state(T)
             if !table_exists(b, t.name)
                 stmts, f = create_table_sql(b, t; if_not_exists = true)

@@ -61,7 +61,8 @@ Base.@nospecializeinfer function save!(@nospecialize(obj::Model); db = nothing, 
         check_relations_db(obj)
         number_in_order!(obj)
         try
-            Base.ScopedValues.with(() -> save_here!(obj, only; force_insert = force_insert), FORCED_UPDATE => force_update)
+            Base.ScopedValues.with(() -> save_here!(obj, only; force_insert = force_insert), FORCED_UPDATE => force_update,
+                                   SELECT_ON_SAVE => get(modelmeta(T).extra, :select_on_save, false) === true)
         catch
             keyed && ((getfield(obj, :_data)::Dict{Symbol,Any})[:id] = nothing)       # (still not saved)
             rethrow()
@@ -241,6 +242,8 @@ end
 "Is table `M` one force_insert names (itself, a subtype of a member, or with Model, every table)?"
 forced_table(@nospecialize(M::Type), fi::Tuple) = any(m -> m === Model || M <: m || m in ancestors(M) || M === concrete_model(m), fi)
 const FORCED_UPDATE = Base.ScopedValues.ScopedValue(false)
+"Saving a model with `Meta(select_on_save = true)`: a SELECT finds whether the row is there before the UPDATE (#497)."
+const SELECT_ON_SAVE = Base.ScopedValues.ScopedValue(false)
 
 Base.@nospecializeinfer function save_here!(@nospecialize(obj::Model), only::Union{Nothing,Set{Symbol}} = nothing; force_insert = ())
     force_insert isa Bool && (force_insert = validate_force_insert(typeof(obj), force_insert))
@@ -453,8 +456,19 @@ Base.@nospecializeinfer function save_table!(@nospecialize(M::Type), data, root:
         return true
     end
     if data[:id] !== nothing
+        there() = length(execute("SELECT 1 FROM $tbl WHERE $(qname("id")) = ?", [data[:id]]))
         n = if isempty(cols) && isempty(dbd)
-            length(execute("SELECT 1 FROM $tbl WHERE $(qname("id")) = ?", [data[:id]]))
+            there()
+        elseif SELECT_ON_SAVE[]
+            # Meta(select_on_save = true), as Django's: SELECT, then UPDATE a row that's there; an UPDATE that says it
+            # changed nothing (as MySQL's, for unchanged values) is believed only when the row is gone
+            if there() == 0
+                0
+            else
+                sets, vals = upd()
+                changed = execute_changes("UPDATE $tbl SET $sets WHERE $(qname("id")) = ?", vcat(vals, data[:id]))
+                changed > 0 || there() > 0 ? 1 : 0
+            end
         else
             sets, vals = upd()
             execute_changes("UPDATE $tbl SET $sets WHERE $(qname("id")) = ?", vcat(vals, data[:id]))

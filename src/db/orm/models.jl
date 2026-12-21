@@ -273,13 +273,12 @@ end
 const MODEL_META_OPTIONS = Set{Symbol}([
     :table, :name, :verbose_name, :verbose_name_plural, :ordering, :app_label, :unique_together, :proxy, :constraints,
     :indexes, :pk, :order_with_respect_to, :default_related_name, :get_latest_by, :history, :managed, :db_table_comment,
-    :permissions, :default_permissions, :mixins,
+    :permissions, :default_permissions, :mixins, :required_db_vendor, :required_db_features, :select_on_save,
     :_parent])                                  # (set by @model for a subtype)
 # Django's options that Juango spells differently or doesn't have, for the error message
 const META_OPTION_HINTS = Dict{Symbol,String}(
     :db_table => "use table", :abstract => "use @abstract_model",
     :base_manager_name => "not supported", :default_manager_name => "not supported", :db_tablespace => "not supported",
-    :required_db_features => "not supported", :required_db_vendor => "not supported", :select_on_save => "not supported",
     :index_together => "use indexes", :swappable => "not supported")
 
 """

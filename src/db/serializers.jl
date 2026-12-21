@@ -718,7 +718,7 @@ table Juango manages): Django's `connection.check_constraints`, for data written
 """
 function check_constraints(; table_names = nothing)
     names = table_names === nothing ? nothing : Set(string.(table_names))
-    ms = [T for T in all_models() if !modelmeta(T).proxy && model_in_use(T) && is_managed(T) &&
+    ms = [T for T in all_models() if model_in_use(T) && can_migrate(T) &&
           (names === nothing || modelmeta(T).table in names)]
     check_foreign_keys(ms)
 end

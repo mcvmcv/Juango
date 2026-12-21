@@ -59,11 +59,14 @@ end
 
 """
 An operation's actions (`back`: undoing it) on the current database, or none when the routers' `allow_migrate`
-keeps it off: asked with its `hints`, and `model = T` for an operation on a model's table (Django's
+keeps it off or its model is for another database (`Meta(required_db_vendor)`, `Meta(required_db_features)`): asked with its `hints`, and `model = T` for an operation on a model's table (Django's
 `allow_migrate` with hints, `allow_migrate_model`).
 """
 function op_actions(op, b, before, after, deferred; back = false, app = "")
     op_allowed(op, app) || return Any[]
+    # a model for another database (Meta(required_db_vendor/required_db_features)): kept in the state only, as Django's
+    # allow_migrate_model (#497)
+    (T = op_model(op, app)) === nothing || Juango.db_requirements_met(T, b) || return Any[]
     (back ? Migrations.backwards : forwards)(op, b, before, after, deferred)
 end
 op_hints(op) = hasfield(typeof(op), :hints) ? getfield(op, :hints) : (;)
@@ -112,11 +115,13 @@ function already_in_database(m::Migration)
     m.initial || return false
     b = backend()
     swapped = swapped_tables()
-    tables = [op.table for op in m.operations if op isa CreateModel && !(op.table in swapped)]
+    # (a model for another database has no table here, as Django's detect_soft_applied skips it)
+    elsewhere(op) = (T = op_model(op, m.app)) !== nothing && !Juango.db_requirements_met(T, b)
+    tables = [op.table for op in m.operations if op isa CreateModel && !(op.table in swapped) && !elsewhere(op)]
     isempty(tables) && return false
     all(t -> table_exists(b, t), tables) || return false
     for op in m.operations
-        skips_database(op, swapped) && continue
+        (skips_database(op, swapped) || elsewhere(op)) && continue
         if op isa CreateModel
             cols = Set(table_columns(b, op.table))
             all(c -> c.name in cols, op.columns) || return false

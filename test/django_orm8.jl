@@ -1,4 +1,4 @@
-# Django's model_options tests (default_related_name) and absolute_url_overrides, translated (#227).
+# Django's model_options tests (default_related_name), absolute_url_overrides and basic's SelectOnSaveTests, translated (#227).
 #
 # Not translated: model_options' test_default_pk (DEFAULT_AUTO_FIELD and AppConfig.default_auto_field: Juango's is
 # Meta(pk = ...), tested in orm.jl) and test_tablespaces (Oracle and PostgreSQL tablespaces).
@@ -90,4 +90,77 @@ Juango.get_absolute_url(o::DauTestB) = "/test-b/$(o.pk)/"
     override_settings(ABSOLUTE_URL_OVERRIDES = Dict("absolute_url_overrides.dautestc" => o -> "/test-c/$(o.pk)/")) do
         @test absolute_url(DauTestC(; id = 1, name = "Foo")) == "/test-c/1/"
     end
+end
+
+# --- Meta(select_on_save, required_db_vendor, required_db_features) (#497): tests/basic SelectOnSaveTests --------
+@model struct DsvArticle
+    headline = CharField(max_length = 100, default = "Default headline")
+    pub_date = DateTimeField()
+    Meta(table = "dsv_article")
+end
+@model struct DsvArticleSelectOnSave <: DsvArticle
+    Meta(proxy = true, select_on_save = true)
+end
+@model struct DsvPgOnlyTag
+    name = CharField(max_length = 20)
+    Meta(table = "dsv_pgonlytag", required_db_vendor = "PostgreSQL")
+end
+@model struct DsvPgOnly                       # (Django's postgres_tests models: required_db_vendor = "postgresql")
+    name = CharField(max_length = 20)
+    tags = ManyToManyField(DsvPgOnlyTag)      # (a join table between two of them: deleting a DsvArticle mustn't look for one)
+    Meta(table = "dsv_pgonly", required_db_vendor = "postgresql")
+end
+@model struct DsvWithComments                 # (only where the database keeps table comments)
+    name = CharField(max_length = 20)
+    Meta(table = "dsv_withcomments", required_db_features = [:supports_comments, :supports_json_field])
+end
+@model struct DsvNeverHere
+    name = CharField(max_length = 20)
+    Meta(table = "dsv_neverhere", required_db_features = ["no_such_feature"])
+end
+redirect_stdout(devnull) do
+    ms = Any[DsvArticle, DsvArticleSelectOnSave, DsvPgOnlyTag, DsvPgOnly, through(DsvPgOnly, :tags), DsvWithComments, DsvNeverHere]
+    Juango.sync_models!(ms); append!(PORT_MODELS, filter(T -> Juango.can_migrate(T), ms))     # (the tables made here)
+end
+
+@testset "django basic: SelectOnSaveTests; Meta(required_db_vendor, required_db_features)" begin
+    port_block() do
+        nq(f) = Juango.count_queries(f)[2]
+        # test_select_on_save
+        a1 = create(DsvArticle; pub_date = DateTime(2020, 1, 1))
+        @test nq(() -> save!(a1)) == 1
+        asos = create(DsvArticleSelectOnSave; pub_date = DateTime(2020, 1, 1))
+        @test nq(() -> save!(asos)) == 2
+        @test nq(() -> save!(asos; force_update = true)) == 1
+        delete!(objects(DsvArticle))
+        @test_throws "Forced update did not affect any rows." save!(asos; force_update = true)
+        # a row that's gone: the SELECT finds nothing and the object is INSERTed again (no UPDATE tried)
+        save!(asos); @test count(objects(DsvArticle)) == 1
+        asos.headline = "changed"; save!(asos)
+        @test get(DsvArticle; pk = asos.pk).headline == "changed"
+        # an unchanged row (MySQL's UPDATE says 0 rows changed): still an update, no second row
+        save!(asos); @test count(objects(DsvArticle)) == 1
+    end
+    b = Juango.backend()
+    pg = b isa Juango.PostgresBackend
+    tables = Set(Juango.introspect_tables())
+    @test ("dsv_pgonly" in tables) == pg && ("dsv_pgonly_tags" in tables) == pg && ("dsv_pgonlytag" in tables) == pg
+    @test ("dsv_withcomments" in tables) == !(b isa Juango.SQLiteBackend)
+    @test !("dsv_neverhere" in tables) && "dsv_article" in tables
+    @test Juango.can_migrate(DsvPgOnly) == pg && Juango.can_migrate(through(DsvPgOnly, :tags)) == pg
+    @test Juango.can_migrate(DsvArticle) && !Juango.can_migrate(DsvArticleSelectOnSave) && !Juango.can_migrate(DsvNeverHere)
+    @test Juango.db_feature(b, :supports_json_field) && !Juango.db_feature(b, :no_such_feature)
+    @test ("dsv_pgonly" in Juango.managed_tables()) == pg && !("dsv_neverhere" in Juango.managed_tables())
+    # migrations keep the model in their state, but run nothing for it on another database (Django's allow_migrate_model)
+    DSVM = Juango.Migrations
+    st = Juango.table_state(DsvNeverHere)
+    op = DSVM.CreateModel(st.name; model = st.model, columns = st.columns)
+    before = Juango.SchemaState()
+    after = DSVM.state_forwards!(op, Juango.copy_state(before), Juango.modelmeta(DsvNeverHere).app)
+    @test haskey(after, "dsv_neverhere")
+    @test isempty(DSVM.op_actions(op, b, before, after, String[]; app = Juango.modelmeta(DsvNeverHere).app))
+    st2 = Juango.table_state(DsvArticle)
+    op2 = DSVM.CreateModel(st2.name; model = st2.model, columns = st2.columns)
+    @test !isempty(DSVM.op_actions(op2, b, before, DSVM.state_forwards!(op2, Juango.copy_state(before), Juango.modelmeta(DsvArticle).app),
+                                  String[]; app = Juango.modelmeta(DsvArticle).app))
 end
