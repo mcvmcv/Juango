@@ -1763,41 +1763,64 @@ function av1_block_warp!(d::AV1Decoder, wp::AbstractVector{Int}, plane::Int, slo
     T = d.warp_interm
     r0 = d.InterRound0
     r1 = d.InterRound1
-    # (the samples read, ix4 - 7 to ix4 + 7, need no clamping when they're all inside the reference; the products of
-    # 16-bit values summed in 32 bits, which vectorizes as multiply-adds of pairs; the horizontal filter's output, which
-    # fits in 16 bits (-6015 to 22395 at 12 bits), kept transposed, T[i1 + 8, i2 + 5], for the vertical's taps)
+    # (the horizontal filter's output, which fits in 16 bits (-6015 to 22395 at 12 bits), kept as rows of 8, T[i2 + 5, i1 + 8];
+    # both filters in explicit SIMD (av1_simd.jl) for the 8 outputs of a row, in the same 32-bit sums of products of
+    # 16-bit values as the scalar code, which is kept for the samples that need clamping and for partial blocks)
     inside = ix4 >= 7 && ix4 + 7 <= lastX
     rh = Int32(r0 == 0 ? 0 : 1 << (r0 - 1))
-    @inbounds for i1 in -7:7
-        yy = clamp(iy4 + i1, 0, lastY) + 1
-        for i2 in -4:3
-            sx = sx4 + alpha * i2 + beta * i1
-            offs = ((sx + 512) >> 10) + 65
+    pw = pointer(WF)
+    stride1 = size(ref, 1)
+    GC.@preserve WF ref T begin
+        pT = pointer(T)
+        @inbounds for i1 in -7:7
+            yy = clamp(iy4 + i1, 0, lastY)
+            sx = sx4 + beta * i1 + 512 - 4alpha    # output i2 = j - 4 takes the filter column (sx + alpha * j) >> 10, + 64
             if inside
-                b = ix4 + i2 - 2
-                sacc = Int32(0)
-                @simd for k in 0:7
-                    sacc += Int32(WF[k+1, offs]) * Int32(ref[b+k, yy] % Int16)
-                end
+                av1_warp_hrow!(pointer(ref) + 2 * ((ix4 - 7) + yy * stride1), pT + 16 * (i1 + 7), rh, Int32(r0),
+                               pw + 16 * ((sx >> 10) + 64), pw + 16 * (((sx + alpha) >> 10) + 64),
+                               pw + 16 * (((sx + 2alpha) >> 10) + 64), pw + 16 * (((sx + 3alpha) >> 10) + 64),
+                               pw + 16 * (((sx + 4alpha) >> 10) + 64), pw + 16 * (((sx + 5alpha) >> 10) + 64),
+                               pw + 16 * (((sx + 6alpha) >> 10) + 64), pw + 16 * (((sx + 7alpha) >> 10) + 64))
             else
-                sacc = Int32(0)
-                for i3 in 0:7
-                    sacc += Int32(WF[i3+1, offs]) * Int32(ref[clamp(ix4 + i2 - 3 + i3, 0, lastX)+1, yy])
+                for i2 in -4:3
+                    offs = ((sx + alpha * (i2 + 4)) >> 10) + 65
+                    sacc = Int32(0)
+                    for i3 in 0:7
+                        sacc += Int32(WF[i3+1, offs]) * Int32(ref[clamp(ix4 + i2 - 3 + i3, 0, lastX)+1, yy+1])
+                    end
+                    T[i2+5, i1+8] = ((sacc + rh) >> r0) % Int16
                 end
             end
-            T[i1+8, i2+5] = ((sacc + rh) >> r0) % Int16
         end
     end
     rv = Int32(1 << (r1 - 1))
-    @inbounds for i1 in -4:(min(4, h - i8 * 8 - 4) - 1), i2 in -4:(min(4, w - j8 * 8 - 4) - 1)
-        sy = sy4 + gamma * i2 + delta * i1
-        offs = ((sy + 512) >> 10) + 65
-        k = i1 + 4
-        sacc = Int32(0)
-        @simd for t in 1:8
-            sacc += Int32(WF[t, offs]) * Int32(T[k+t, i2+5])
+    nh = min(4, h - i8 * 8 - 4)
+    nw = min(4, w - j8 * 8 - 4)
+    if nw == 4 && pred isa StridedMatrix{Int32} && stride(pred, 1) == 1
+        ps = stride(pred, 2)
+        GC.@preserve WF T pred begin
+            pT = pointer(T)
+            pp = pointer(pred) + 4 * (j8 * 8 + (i8 * 8) * ps)
+            @inbounds for i1 in -4:(nh - 1)
+                sy = sy4 + delta * i1 + 512 - 4gamma
+                av1_warp_vrow!(pT + 16 * (i1 + 4), pp + 4 * ((i1 + 4) * ps), rv, Int32(r1),
+                               pw + 16 * ((sy >> 10) + 64), pw + 16 * (((sy + gamma) >> 10) + 64),
+                               pw + 16 * (((sy + 2gamma) >> 10) + 64), pw + 16 * (((sy + 3gamma) >> 10) + 64),
+                               pw + 16 * (((sy + 4gamma) >> 10) + 64), pw + 16 * (((sy + 5gamma) >> 10) + 64),
+                               pw + 16 * (((sy + 6gamma) >> 10) + 64), pw + 16 * (((sy + 7gamma) >> 10) + 64))
+            end
         end
-        pred[j8*8+i2+5, i8*8+i1+5] = (sacc + rv) >> r1
+    else
+        @inbounds for i1 in -4:(nh - 1), i2 in -4:(nw - 1)
+            sy = sy4 + gamma * i2 + delta * i1
+            offs = ((sy + 512) >> 10) + 65
+            k = i1 + 4
+            sacc = Int32(0)
+            for t in 1:8
+                sacc += Int32(WF[t, offs]) * Int32(T[i2+5, k+t])
+            end
+            pred[j8*8+i2+5, i8*8+i1+5] = (sacc + rv) >> r1
+        end
     end
     nothing
 end
