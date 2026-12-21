@@ -130,7 +130,7 @@ rpt_csv(r) = split(String(copy(r.body)), "\n")
             @test r.status == 200
             cells = Juango.read_xlsx(Vector{UInt8}(r.body))
             @test cells[1] == ["Title", "Updated", "Status", "Type", "Locked at", "Locked by"]
-            @test cells[2] == Any["Root", 41275.5, "live", "Page", 41306.5, "test@email.com"]   # (Excel serial dates)
+            @test cells[2] == Any["Root", Juango.Dates.DateTime(2013, 1, 1, 12), "live", "Page", Juango.Dates.DateTime(2013, 2, 1, 12), "test@email.com"]   # (as openpyxl reads them: #601)
             @test Juango.excel_date(cells[2][2]) == Juango.Dates.DateTime(2013, 1, 1, 12)
             @test length(cells) == 2
             # (a POST that isn't an export: back to the listing)
@@ -223,7 +223,7 @@ end
             r = rpt_post(c, "aging_pages", Dict("export" => "xlsx"))
             cells = Juango.read_xlsx(Vector{UInt8}(r.body))
             @test cells[1] == ["Title", "Status", "Last published at", "Last published by", "Type"]
-            @test cells[2] == Any["Welcome to your new Wagtail site!", "live", 41275.5, "test@email.com", "Page"]   # (an Excel serial date)
+            @test cells[2] == Any["Welcome to your new Wagtail site!", "live", Juango.Dates.DateTime(2013, 1, 1, 12), "test@email.com", "Page"]   # (as openpyxl reads it: #601)
             @test Juango.excel_date(cells[2][3]) == Juango.Dates.DateTime(2013, 1, 1, 12)
             @test length(cells) == 2
         end
@@ -238,7 +238,7 @@ end
             @test r.status == 200
             cells = Juango.read_xlsx(Vector{UInt8}(r.body))
             @test cells[1] == ["Title", "Status", "Last published at", "Last published by", "Type"]
-            @test cells[2][[1, 2, 3, 5]] == Any["Welcome to your new Wagtail site!", "live", 41275.5, "Page"]
+            @test cells[2][[1, 2, 3, 5]] == Any["Welcome to your new Wagtail site!", "live", Juango.Dates.DateTime(2013, 1, 1, 12), "Page"]
             @test cells[2][4] in (nothing, "", missing)
             @test length(cells) == 2
         end

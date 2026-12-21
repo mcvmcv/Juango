@@ -29,7 +29,7 @@ h(body; kw...) = string(docx_to_html(make_docx(body); kw...).html)
 
 @testset "docx_to_html (mammoth) (#320)" begin
     # paragraphs, headings by style name (the id doesn't matter), escaping, empty paragraphs dropped
-    @test h(docx_p("Report"; style = "Titre") * docx_p("Intro"; style = "Heading1") * docx_p("a < b & c") * docx_p("")) ==
+    @test h(docx_p("Report"; style = "Titre") * docx_p("Intro"; style = "Heading1") * docx_p("a &lt; b &amp; c") * docx_p("")) ==
           "<h1>Report</h1><h1>Intro</h1><p>a &lt; b &amp; c</p>"
     @test h(docx_p("Sub"; style = "Heading2")) == "<h2>Sub</h2>"
     # runs: bold, italic, underline, strike, superscript; neighbouring runs merged; whitespace kept; tabs and breaks
@@ -76,6 +76,22 @@ h(body; kw...) = string(docx_to_html(make_docx(body); kw...).html)
     @test docx_to_html(make_docx(docx_p("y"))).html isa SafeString
     @test_throws ArgumentError docx_to_html(Juango.zip_bytes(["a.txt" => UInt8[0x61]]))
     @test_throws ArgumentError docx_to_html(UInt8[1, 2, 3])
+end
+
+# (#601) the zip through ZipArchives.jl, the XML through libxml2 (EzXML.jl)
+@testset "docx: zip and XML through packages (#601)" begin
+    z = Juango.zip_bytes(["a.txt" => zeros(UInt8, 1_000_000), "b.txt" => Vector{UInt8}("hi")]; deflate = true)
+    @test length(z) < 10_000 && Juango.unzip_entries(z; want = ==("b.txt")) == Dict("b.txt" => Vector{UInt8}("hi"))
+    @test_throws ArgumentError Juango.unzip_entries(z; max_size = 1000)              # (an entry inflating past the cap: #349)
+    @test length(Juango.unzip_entries(z)["a.txt"]) == 1_000_000
+    @test_throws ArgumentError Juango.unzip_entries(UInt8[1, 2, 3])
+    # a document with a DTD is refused (entity expansion), and so is XML that isn't well-formed
+    doctype = """<?xml version="1.0"?><!DOCTYPE w:document [<!ENTITY a "aaaaaaaaaa">]><w:document $DOCX_NS><w:body><w:p><w:r><w:t>&a;</w:t></w:r></w:p></w:body></w:document>"""
+    @test_throws ArgumentError docx_to_html(Juango.zip_bytes(["word/document.xml" => Vector{UInt8}(codeunits(doctype))]))
+    @test_throws ArgumentError docx_to_html(Juango.zip_bytes(["word/document.xml" => Vector{UInt8}("<w:document $DOCX_NS><w:body>")]))
+    # a prefix other than w: for WordprocessingML still reads (names come from the namespaces)
+    odd = replace("""<x:document $DOCX_NS><x:body><x:p><x:r><x:t>hi</x:t></x:r></x:p></x:body></x:document>""", "xmlns:w=" => "xmlns:x=")
+    @test string(docx_to_html(Juango.zip_bytes(["word/document.xml" => Vector{UInt8}(codeunits(odd))])).html) == "<p>hi</p>"
 end
 
 # (#349) a character reference past Unicode's range is U+FFFD, not an error

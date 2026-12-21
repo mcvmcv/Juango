@@ -130,6 +130,13 @@ function precompile_workload()
         finally
             close(srv)
         end
+        # the file formats packages read and write (XLSX.jl, YAML.jl, EzXML.jl, ZipArchives.jl: #601), compiled
+        # here rather than on a project's first export or import
+        read_xlsx(xlsx_bytes(Any[Any["a", "b", "c"], Any[1, 2.5, Date(2020, 1, 2)], Any[true, nothing, "x"]]))
+        parse_yaml("- model: a.b\n  pk: 1\n  fields:\n    name: x\n    when: 2020-01-02 03:04:05\n    tags: [1, 2]\n")
+        yaml_dump([Dict{String,Any}("model" => "a.b", "pk" => 1, "fields" => Dict{String,Any}("name" => "x", "tags" => Any[1, 2]))])
+        parse_xml("<django-objects version=\"1.0\"><object model=\"a.b\" pk=\"1\"><field name=\"x\">y</field></object></django-objects>")
+        unzip_entries(zip_bytes(["a.txt" => UInt8[0x61]]; deflate = true))
     catch e
         @warn "Juango precompile workload failed (please report this)" exception = (e, catch_backtrace())
     finally

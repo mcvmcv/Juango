@@ -1,363 +1,230 @@
 # YAML and XML fixtures -----------------------------------------------------------------------------------
 #
-# Django's other two serialization formats, written and read without extra packages:
+# Django's other two serialization formats:
 #
 #     serialize(:yaml, objects(Post))          - model: blog.post
 #                                                pk: 1
 #                                                fields:
 #                                                  title: Hello
-#                                                  tags: [1, 2]
+#                                                  pub_date: 2006-06-16 11:00:00
+#                                                  tags:
+#                                                  - 1
+#                                                  - 2
 #
 #     serialize(:xml, objects(Post))           <django-objects version="1.0">
 #                                                <object model="blog.post" pk="1">
 #                                                  <field name="title" type="CharField">Hello</field> ...
 #
-# Both convert to and from the same dicts as the JSON format, so natural keys and every
-# field type work the same way. The YAML reader handles block and flow collections, quoted,
-# plain and block (`|`, `>`) scalars, and comments; not anchors, aliases or tags.
+# Both convert to and from the same dicts as the JSON format, so natural keys and every field type work the
+# same way. YAML is read by YAML.jl and XML by libxml2 (EzXML.jl). The writers are Juango's, to give the text
+# Django's serializers give (PyYAML's block style, Django's XML layout), which the packages' writers don't.
 
-# --- YAML writer ---
+# --- YAML writer (as PyYAML's safe_dump: block style, unicode, keys in the model's order) ---
 
-const YAML_SPECIAL = r"^[\s\-?:,\[\]{}#&*!|>'\"%@`]|[:#]\s|:$|\s$|[\n\r\t]"
-const YAML_RESERVED = Set(["", "~", "null", "Null", "NULL", "true", "True", "TRUE", "false", "False", "FALSE",
-                           "yes", "Yes", "YES", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF"])
+# (the plain scalars YAML 1.1 resolves to something other than a string, as PyYAML's resolver: written quoted)
+const YAML_IMPLICIT = [
+    r"^(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$",
+    r"^(?:[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+]?[0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+]?[0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|[-+]?[0-9]+[eE][-+]?[0-9]+)$",
+    r"^(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?0o[0-7]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$",
+    r"^(?:~|null|Null|NULL|<<|=)$",
+    r"^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$",
+]
 
-"A scalar or a collection as YAML (collections in flow style: JSON is valid YAML)."
-function yaml_value(io::IO, v)
-    if v === nothing
-        print(io, "null")
-    elseif v isa Bool || v isa Integer
-        print(io, v)
-    elseif v isa AbstractFloat
-        print(io, isnan(v) ? ".nan" : isinf(v) ? (v > 0 ? ".inf" : "-.inf") : string(v))
-    elseif v isa AbstractString
-        needs_quotes = v in YAML_RESERVED || occursin(YAML_SPECIAL, v) || yaml_scalar(v) isa Union{Real,Nothing}
-        needs_quotes ? JSON.json(io, v) : print(io, v)
+"Whether a string can be written as a plain YAML scalar and read back as that string."
+function yaml_plain_ok(s::AbstractString)
+    isempty(s) && return false
+    (isspace(first(s)) || isspace(last(s))) && return false
+    occursin(r"[\x00-\x1f\x7f\u0085\u2028\u2029\ufeff]", s) && return false     # (line breaks, tabs, control characters)
+    c = first(s)
+    c in ('#', ',', '[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`') && return false
+    c in ('-', '?', ':') && (length(s) == 1 || isspace(s[nextind(s, 1)])) && return false
+    (occursin(": ", s) || occursin(" #", s) || endswith(s, ':')) && return false
+    !any(r -> occursin(r, s), YAML_IMPLICIT)
+end
+
+"A string as a YAML scalar: plain when it can be, else single-quoted ('' for a quote), or double-quoted with escapes."
+function yaml_string(io::IO, s::AbstractString)
+    if yaml_plain_ok(s)
+        print(io, s)
+    elseif !occursin(r"[\x00-\x1f\x7f\u0085\u2028\u2029\ufeff]", s)
+        print(io, '\'', replace(s, "'" => "''"), '\'')
     else
-        JSON.json(io, v)
+        JSON.json(io, String(s))                  # (a JSON string is a YAML double-quoted scalar)
     end
 end
 
-function yaml_dump(ds::AbstractVector{<:AbstractDict})
-    io = IOBuffer()
+"A float as Python's repr, as PyYAML writes it: `3.4`, `1000000.0`, `1.0e+20`, `.inf`."
+function yaml_float(x::AbstractFloat)
+    isnan(x) && return ".nan"
+    isinf(x) && return x > 0 ? ".inf" : "-.inf"
+    sgn = signbit(x) ? "-" : ""
+    s = string(abs(Float64(x)))
+    m, e = occursin('e', s) ? (split(s, 'e')[1], parse(Int, split(s, 'e')[2])) : (s, 0)
+    ip, fp = occursin('.', m) ? split(m, '.') : (m, "")
+    digits = ip * fp
+    point = length(ip) + e                        # the decimal point after this many digits
+    k = findfirst(!=('0'), digits)
+    k === nothing && return sgn * "0.0"
+    point -= k - 1
+    digits = rstrip(digits[k:end], '0')
+    ex = point - 1
+    if -4 <= ex < 16
+        point <= 0 ? sgn * "0." * "0"^(-point) * digits :
+        point >= length(digits) ? sgn * digits * "0"^(point - length(digits)) * ".0" :
+        sgn * digits[1:point] * "." * digits[point+1:end]
+    else
+        sgn * (length(digits) == 1 ? digits * ".0" : digits[1:1] * "." * digits[2:end]) * "e" * (ex < 0 ? "-" : "+") * lpad(abs(ex), 2, '0')
+    end
+end
+
+"A datetime from the JSON format (`2006-06-16T13:00:11.345Z`) as PyYAML writes one (`2006-06-16 13:00:11.345000+00:00`)."
+function yaml_datetime(s::AbstractString)
+    m = match(r"^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[-+]\d\d:\d\d)?$", s)
+    m === nothing && return nothing
+    m[1] * " " * m[2] * (m[3] === nothing ? "" : "." * rpad(m[3][1:min(end, 6)], 6, '0')) *
+        (m[4] === nothing ? "" : m[4] == "Z" ? "+00:00" : m[4])
+end
+
+"A scalar as YAML (a collection: flow style)."
+function yaml_value(io::IO, v)
+    if v === nothing
+        print(io, "null")
+    elseif v isa Bool
+        print(io, v ? "true" : "false")
+    elseif v isa Integer
+        print(io, v)
+    elseif v isa AbstractFloat
+        print(io, yaml_float(v))
+    elseif v isa Date
+        print(io, v)
+    elseif v isa DateTime
+        print(io, yaml_datetime(string(v)))
+    elseif v isa AbstractString
+        yaml_string(io, v)
+    elseif v isa AbstractVector
+        print(io, '[')
+        for (i, x) in enumerate(v)
+            i > 1 && print(io, ", ")
+            yaml_value(io, x)
+        end
+        print(io, ']')
+    elseif v isa AbstractDict
+        print(io, '{')
+        for (i, (k, x)) in enumerate(v)
+            i > 1 && print(io, ", ")
+            yaml_string(io, string(k)); print(io, ": "); yaml_value(io, x)
+        end
+        print(io, '}')
+    else
+        yaml_string(io, string(v))
+    end
+end
+
+yaml_block_collection(v) = (v isa AbstractVector || v isa AbstractDict) && !isempty(v)
+
+"The entries of a mapping in block style, each line indented by `ind` spaces (`first` false: the first already indented)."
+function yaml_block_map(io::IO, d::AbstractDict, ind::Int; first::Bool = true, kinds = nothing)
+    for (i, (k, v)) in enumerate(d)
+        (first || i > 1) && print(io, ' '^ind)
+        yaml_string(io, string(k))
+        kind = kinds === nothing ? nothing : get(kinds, string(k), nothing)
+        if yaml_block_collection(v)
+            print(io, ":\n")
+            v isa AbstractVector ? yaml_block_seq(io, v, ind) : yaml_block_map(io, v, ind + 2)
+        else
+            print(io, ": ")
+            dt = kind === :datetime && v isa AbstractString ? yaml_datetime(v) : nothing
+            if dt !== nothing                              # (a timestamp, as PyYAML writes a datetime)
+                print(io, dt)
+            elseif kind === :date && v isa AbstractString && occursin(r"^\d{4}-\d\d-\d\d$", v)
+                print(io, v)
+            else
+                yaml_value(io, v)
+            end
+            print(io, '\n')
+        end
+    end
+end
+
+"A sequence in block style, its `- ` at `ind` spaces (PyYAML doesn't indent a sequence inside a mapping)."
+function yaml_block_seq(io::IO, xs::AbstractVector, ind::Int)
+    for x in xs
+        print(io, ' '^ind, "- ")
+        if x isa AbstractDict && !isempty(x)
+            yaml_block_map(io, x, ind + 2; first = false)
+        elseif x isa AbstractVector && !isempty(x)
+            print(io, '\n'); yaml_block_seq(io, x, ind + 2)
+        else
+            yaml_value(io, x); print(io, '\n')
+        end
+    end
+end
+
+"The field kinds of `obj`'s model by name (`\"pub_date\" => :datetime`), for the YAML of datetimes and dates."
+Base.@nospecializeinfer function yaml_field_kinds(@nospecialize(obj))
+    obj isa Model || return nothing
+    T = typeof(obj)
+    Dict{String,Symbol}(string(f.name) => f.kind for f in all_fields(T))
+end
+
+"""
+    yaml_dump(ds, objs = nothing) -> String
+
+The JSON format's dicts as YAML, the text Django's YAML serializer (PyYAML) writes; with the objects, a datetime
+field's value is a YAML timestamp (`2006-06-16 11:00:00`) and a date field's a date, as Django's.
+"""
+function yaml_dump(ds::AbstractVector{<:AbstractDict}, objs = nothing)
     isempty(ds) && return "[]\n"
-    for d in ds
-        print(io, "- model: ", d["model"], '\n')
-        haskey(d, "pk") && (print(io, "  pk: "); yaml_value(io, d["pk"]); print(io, '\n'))
+    io = IOBuffer()
+    for (i, d) in enumerate(ds)
+        kinds = objs === nothing ? nothing : yaml_field_kinds(objs[i])
+        print(io, "- model: "); yaml_string(io, string(d["model"])); print(io, '\n')
+        if haskey(d, "pk")
+            print(io, "  pk:")
+            pk = d["pk"]
+            yaml_block_collection(pk) ? (print(io, '\n'); yaml_block_seq(io, pk, 2)) : (print(io, ' '); yaml_value(io, pk); print(io, '\n'))
+        end
         fs = d["fields"]
         if isempty(fs)
             print(io, "  fields: {}\n")
         else
             print(io, "  fields:\n")
-            for k in keys(fs)                                  # (the model's field order, as Django)
-                print(io, "    ", k, ": ")
-                yaml_value(io, fs[k])
-                print(io, '\n')
-            end
+            yaml_block_map(io, fs, 4; kinds = kinds)       # (the model's field order, as Django)
         end
     end
     take_string!(io)
 end
 
-# --- YAML reader ---
+# --- YAML reader (YAML.jl) ---
 
 struct YAMLError <: Exception
     msg::String
 end
 Base.showerror(io::IO, e::YAMLError) = print(io, "YAMLError: ", e.msg)
 
-"A plain (unquoted) scalar's value: null, a Bool, an Int, a Float64 or the string (YAML 1.2 core schema)."
-function yaml_scalar(s::AbstractString)
-    s in ("", "~", "null", "Null", "NULL") && return nothing
-    s in ("true", "True", "TRUE") && return true
-    s in ("false", "False", "FALSE") && return false
-    if occursin(r"^[-+]?[0-9]+$", s)
-        n = tryparse(Int, s)
-        return n === nothing ? parse(BigInt, s) : n
-    end
-    occursin(r"^0x[0-9a-fA-F]+$", s) && return parse(Int, s[3:end]; base = 16)
-    occursin(r"^0o[0-7]+$", s) && return parse(Int, s[3:end]; base = 8)
-    occursin(r"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$", s) && return parse(Float64, s)
-    s in (".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF") && return Inf
-    s in ("-.inf", "-.Inf", "-.INF") && return -Inf
-    s in (".nan", ".NaN", ".NAN") && return NaN
-    String(s)
-end
-
-"Read a double-quoted scalar starting at `s[i] == '\"'`; returns (string, index after the quote)."
-function yaml_double_quoted(s::AbstractString, i::Int)
-    io = IOBuffer()
-    i = nextind(s, i)
-    while i <= ncodeunits(s)
-        c = s[i]
-        if c == '"'
-            return take_string!(io), nextind(s, i)
-        elseif c == '\\'
-            i = nextind(s, i)
-            i > ncodeunits(s) && break
-            e = s[i]
-            hex(n) = (h = s[nextind(s, i):nextind(s, i, n)]; i = nextind(s, i, n); Char(parse(UInt32, h; base = 16)))
-            print(io, e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e == '0' ? '\0' : e == 'b' ? '\b' :
-                      e == 'f' ? '\f' : e == 'e' ? '\e' : e == 'a' ? '\a' : e == 'v' ? '\v' : e == ' ' ? ' ' :
-                      e == '_' ? ' ' : e == 'N' ? '\u0085' : e == 'L' ? ' ' : e == 'P' ? ' ' :
-                      e == 'x' ? hex(2) : e == 'u' ? hex(4) : e == 'U' ? hex(8) :
-                      e in ('"', '\\', '/') ? e : throw(YAMLError("unknown escape \\$e")))
-        else
-            print(io, c)
-        end
-        i = nextind(s, i)
-    end
-    throw(YAMLError("unterminated double-quoted string"))
-end
-
-"Read a single-quoted scalar starting at `s[i] == '\\''` (`''` is a quote)."
-function yaml_single_quoted(s::AbstractString, i::Int)
-    io = IOBuffer()
-    i = nextind(s, i)
-    while i <= ncodeunits(s)
-        c = s[i]
-        if c == '\''
-            j = nextind(s, i)
-            j <= ncodeunits(s) && s[j] == '\'' || return take_string!(io), j
-            print(io, '\'')
-            i = nextind(s, j)
-            continue
-        end
-        print(io, c)
-        i = nextind(s, i)
-    end
-    throw(YAMLError("unterminated single-quoted string"))
-end
-
-skip_space(s, i) = (while i <= ncodeunits(s) && s[i] in (' ', '\t', '\n', '\r'); i = nextind(s, i); end; i)
-
-"Parse a flow value (`[...]`, `{...}` or a scalar) at `s[i]`; returns (value, next index)."
-function yaml_flow(s::AbstractString, i::Int, inflow::Bool)
-    i = skip_space(s, i)
-    i > ncodeunits(s) && return nothing, i
-    c = s[i]
-    if c == '[' || c == '{'
-        seq = c == '['
-        close = seq ? ']' : '}'
-        out = seq ? Any[] : Dict{String,Any}()
-        i = skip_space(s, nextind(s, i))
-        while true
-            i > ncodeunits(s) && throw(YAMLError("unterminated flow collection"))
-            s[i] == close && return out, nextind(s, i)
-            if seq
-                v, i = yaml_flow(s, i, true)
-                push!(out, v)
-            else
-                k, i = yaml_flow(s, i, true)
-                i = skip_space(s, i)
-                v = nothing
-                if i <= ncodeunits(s) && s[i] == ':'
-                    v, i = yaml_flow(s, nextind(s, i), true)
-                end
-                out[string(k)] = v
-            end
-            i = skip_space(s, i)
-            i <= ncodeunits(s) && s[i] == ',' && (i = skip_space(s, nextind(s, i)))
-        end
-    elseif c == '"'
-        return yaml_double_quoted(s, i)
-    elseif c == '\''
-        return yaml_single_quoted(s, i)
-    elseif c in ('&', '*', '!')
-        throw(YAMLError("anchors, aliases and tags are not supported"))
-    else
-        j = i
-        while j <= ncodeunits(s)
-            ch = s[j]
-            inflow && (ch in (',', ']', '}') || (ch == ':' && (j == ncodeunits(s) || s[nextind(s, j)] in (' ', ',', ']', '}')))) && break
-            j = nextind(s, j)
-        end
-        return yaml_scalar(strip(s[i:prevind(s, j)])), j
-    end
-end
-
-"A whole scalar or flow value written on one (logical) line."
-function yaml_inline(s::AbstractString)
-    v, i = yaml_flow(s, 1, false)
-    skip_space(s, i) > ncodeunits(s) || throw(YAMLError("unexpected text after value: '$(s[i:end])'"))
-    v
-end
-
-mutable struct YAMLLines
-    lines::Vector{Tuple{Int,String}}    # (indent, text without the indent), comments and blank lines removed
-    raw::Vector{String}                 # the original lines, for block scalars
-    rawidx::Vector{Int}                 # where each entry of `lines` is in `raw`
-    pos::Int
-end
-
-"Remove a trailing comment (` #...` outside quotes)."
-function strip_comment(s::AbstractString)
-    q = '\0'
-    prev = ' '
-    escaped = false
-    for (i, c) in pairs(s)
-        if q != '\0'
-            if escaped
-                escaped = false
-            elseif q == '"' && c == '\\'
-                escaped = true
-            elseif c == q
-                q = '\0'
-            end
-        elseif c == '"' || c == '\''
-            prev in (' ', '\t', '[', '{', ',', ':', '-') && (q = c)
-        elseif c == '#' && prev in (' ', '\t')
-            return rstrip(s[1:prevind(s, i)])
-        end
-        prev = c
-    end
-    rstrip(s)
-end
-
-function YAMLLines(src::AbstractString)
-    raw = split(replace(src, "\r\n" => "\n"), '\n')
-    lines, idx = Tuple{Int,String}[], Int[]
-    for (n, l) in enumerate(raw)
-        t = lstrip(l, ' ')
-        ind = ncodeunits(l) - ncodeunits(t)
-        (isempty(t) || startswith(t, '#')) && continue
-        startswith(t, '\t') && throw(YAMLError("tabs can't indent YAML (line $n)"))
-        t = strip_comment(t)
-        (isempty(t) || t == "---" || t == "..." || startswith(t, "--- ") || startswith(t, '%')) && continue
-        push!(lines, (ind, String(t)))
-        push!(idx, n)
-    end
-    YAMLLines(lines, String.(raw), idx, 1)
-end
-peek_line(y::YAMLLines) = y.pos <= length(y.lines) ? y.lines[y.pos] : (-1, "")
-is_seq_item(t) = t == "-" || startswith(t, "- ")
-
-"Split `key: value` at the first `:` followed by a space or the end, outside quotes; `nothing` if not a mapping entry."
-function split_key(t::AbstractString)
-    if startswith(t, '"') || startswith(t, '\'')
-        k, i = startswith(t, '"') ? yaml_double_quoted(t, 1) : yaml_single_quoted(t, 1)
-        i <= ncodeunits(t) && t[i] == ':' && (i == ncodeunits(t) || t[nextind(t, i)] == ' ') || return nothing
-        return k, strip(t[nextind(t, i):end])
-    end
-    (startswith(t, '[') || startswith(t, '{')) && return nothing
-    m = match(r"^([^#][^:]*?|):(?: (.*)|)$"s, t)
-    m === nothing && return nothing
-    String(strip(m[1])), m[2] === nothing ? "" : strip(m[2])
-end
-
-"Parse the block (mapping, sequence or scalar) whose lines are indented by `ind`."
-function yaml_block(y::YAMLLines, ind::Int)
-    i, t = peek_line(y)
-    is_seq_item(t) ? yaml_seq(y, i) : split_key(t) !== nothing ? yaml_map(y, i) :
-        (y.pos += 1; yaml_inline(continued(y, t, ind - 1)))
-end
-
-"A value that may continue on more-indented lines (a multi-line flow collection or plain scalar)."
-function continued(y::YAMLLines, t::AbstractString, ind::Int)
-    parts = [t]
-    while (n = peek_line(y))[1] > ind
-        push!(parts, n[2])
-        y.pos += 1
-    end
-    startswith(t, '[') || startswith(t, '{') || startswith(t, '"') || startswith(t, '\'') ? join(parts, "\n") : join(parts, " ")
-end
-
-function yaml_seq(y::YAMLLines, ind::Int)
-    out = Any[]
-    while (l = peek_line(y))[1] == ind && is_seq_item(l[2])
-        rest = l[2] == "-" ? "" : lstrip(l[2][3:end], ' ')
-        if isempty(rest)
-            y.pos += 1
-            ni = peek_line(y)[1]
-            push!(out, ni > ind ? yaml_block(y, ni) : nothing)
-        else
-            # "- key: value" or "- - x": the item's content starts a block at its own column
-            col = ind + ncodeunits(l[2]) - ncodeunits(rest)
-            y.lines[y.pos] = (col, String(rest))
-            push!(out, is_seq_item(rest) || split_key(rest) !== nothing ? yaml_block(y, col) :
-                       yaml_value_at(y, rest, ind))
-        end
-    end
-    out
-end
-
-"A value after `key:` or `- ` on the current line (consumes the line and any continuation)."
-function yaml_value_at(y::YAMLLines, v::AbstractString, ind::Int)
-    rawline = y.rawidx[y.pos]
-    y.pos += 1
-    m = match(r"^([|>])([-+]?)([1-9]?)([-+]?)$", v)
-    m === nothing || return block_scalar(y, rawline, ind, m[1] == "|", m[2] * m[4])
-    yaml_inline(continued(y, v, ind))
-end
-
-"A literal (`|`) or folded (`>`) block scalar: the more-indented raw lines after `rawline`."
-function block_scalar(y::YAMLLines, rawline::Int, ind::Int, literal::Bool, chomp::AbstractString)
-    body = String[]
-    n = rawline + 1
-    bind = -1
-    while n <= length(y.raw)
-        l = y.raw[n]
-        t = lstrip(l, ' ')
-        li = ncodeunits(l) - ncodeunits(t)
-        if isempty(t)
-            push!(body, "")
-        else
-            li <= ind && break
-            bind < 0 && (bind = li)
-            li < bind && break
-            push!(body, l[bind+1:end])
-        end
-        n += 1
-    end
-    while y.pos <= length(y.lines) && y.rawidx[y.pos] < n      # skip the lines we took
-        y.pos += 1
-    end
-    trailing = 0
-    while !isempty(body) && isempty(body[end])
-        pop!(body); trailing += 1
-    end
-    text = literal ? join(body, "\n") : fold_lines(body)
-    chomp == "-" ? text : chomp == "+" ? text * "\n"^(trailing + 1) : (isempty(text) ? "" : text * "\n")
-end
-function fold_lines(body)
-    io = IOBuffer()
-    for (k, l) in enumerate(body)
-        k > 1 && print(io, isempty(l) || isempty(body[k-1]) || startswith(l, ' ') ? "\n" : " ")
-        print(io, l)
-    end
-    replace(take_string!(io), "\n\n" => "\n")
-end
-
-function yaml_map(y::YAMLLines, ind::Int)
-    out = Dict{String,Any}()
-    while (l = peek_line(y))[1] == ind && !is_seq_item(l[2])
-        kv = split_key(l[2])
-        kv === nothing && throw(YAMLError("expected 'key: value', got '$(l[2])'"))
-        k, v = kv
-        if isempty(v)
-            y.pos += 1
-            ni, nt = peek_line(y)
-            out[k] = ni > ind ? yaml_block(y, ni) : ni == ind && is_seq_item(nt) ? yaml_seq(y, ind) : nothing
-        else
-            out[k] = yaml_value_at(y, v, ind)
-        end
-    end
-    out
-end
+# (a timestamp is kept as the text written, its offset with it, for the field to parse: YAML.jl's DateTime drops it)
+yaml_timestamp_text(c, node) = YAML.construct_scalar(c, node)
+const YAML_CONSTRUCTORS = Dict{String,Function}("tag:yaml.org,2002:timestamp" => yaml_timestamp_text)
 
 """
     parse_yaml(src) -> value
 
-Parse a YAML document (the subset fixtures use: block and flow collections, quoted, plain
-and block scalars, comments) into `Vector{Any}`, `Dict{String,Any}` and scalars.
+Parse a YAML document with YAML.jl (its safe constructors: no language-specific tags) into `Vector{Any}`,
+`Dict{String,Any}` and scalars; a timestamp is its text. A YAMLError if it isn't valid YAML; `nothing` for an
+empty document.
 """
 function parse_yaml(src::AbstractString)
-    y = YAMLLines(src)
-    isempty(y.lines) && return nothing
-    v = yaml_block(y, y.lines[1][1])
-    y.pos <= length(y.lines) && throw(YAMLError("unexpected line: '$(y.lines[y.pos][2])'"))
-    v
+    v = try
+        YAML.load(String(src), YAML_CONSTRUCTORS; dicttype = Dict{String,Any})
+    catch e
+        e isa InterruptException && rethrow()
+        throw(YAMLError(sprint(showerror, e)))
+    end
+    yaml_string_keys(v)
 end
+yaml_string_keys(v) = v
+yaml_string_keys(v::AbstractVector) = Any[yaml_string_keys(x) for x in v]
+yaml_string_keys(d::AbstractDict) = Dict{String,Any}(string(k) => yaml_string_keys(x) for (k, x) in d)
 
 # --- XML writer ---
 
@@ -433,7 +300,7 @@ function xml_dump(ds::AbstractVector{<:AbstractDict}, objs; indent = nothing)
     take_string!(io)
 end
 
-# --- XML reader (the elements fixtures use: no namespaces or DTDs) ---
+# --- XML reader (libxml2, through EzXML.jl: `libxml_tree`) ---
 
 struct XMLElement
     tag::String
@@ -443,61 +310,17 @@ end
 xml_text(e::XMLElement) = join(c for c in e.children if c isa String)
 xml_elements(e::XMLElement, tag) = [c for c in e.children if c isa XMLElement && c.tag == tag]
 
+"""
+    parse_xml(src) -> XMLElement
 
-"Parse an XML document into its root `XMLElement`."
+Parse an XML document with libxml2 into its root element: tags and attribute names with their prefix (`gml:Point`),
+children the elements and text in order. No DTD is loaded and no external entity read. An ArgumentError if it
+isn't well-formed or has no root element.
+"""
 function parse_xml(src::AbstractString)
-    s = String(src)
-    stack = XMLElement[XMLElement("", Dict{String,String}(), Any[])]
-    i = 1
-    n = ncodeunits(s)
-    while i <= n
-        j = findnext('<', s, i)
-        if j === nothing
-            isempty(strip(s[i:end])) || push!(stack[end].children, xml_unescape(s[i:end]))
-            break
-        end
-        j > i && push!(stack[end].children, xml_unescape(s[i:prevind(s, j)]))
-        if startswith(SubString(s, j), "<!--")
-            k = findnext("-->", s, j)
-            k === nothing && throw(ArgumentError("unterminated XML comment"))
-            i = last(k) + 1
-        elseif startswith(SubString(s, j), "<![CDATA[")
-            k = findnext("]]>", s, j)
-            k === nothing && throw(ArgumentError("unterminated CDATA section"))
-            push!(stack[end].children, s[j+9:first(k)-1])
-            i = last(k) + 1
-        elseif startswith(SubString(s, j), "<?") || startswith(SubString(s, j), "<!")
-            k = findnext('>', s, j)
-            k === nothing && throw(ArgumentError("unterminated XML declaration"))
-            i = k + 1
-        else
-            k = findnext('>', s, j)
-            k === nothing && throw(ArgumentError("unterminated XML tag"))
-            body = s[j+1:k-1]
-            if startswith(body, '/')
-                tag = strip(body[2:end])
-                (length(stack) > 1 && stack[end].tag == tag) || throw(ArgumentError("unexpected </$tag>"))
-                e = pop!(stack)
-                push!(stack[end].children, e)
-            else
-                selfclose = endswith(body, '/')
-                selfclose && (body = body[1:end-1])
-                m = match(r"^([\w:.-]+)", body)
-                m === nothing && throw(ArgumentError("bad XML tag <$body>"))
-                occursin(r"^(?:\s+[\w:.-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*\s*$", body[ncodeunits(m[1])+1:end]) ||
-                    throw(ArgumentError("bad XML attributes in <$body>"))
-                attrs = Dict{String,String}(String(a[1]) => xml_unescape(something(a[2], a[3]))
-                                            for a in eachmatch(r"([\w:.-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", body[ncodeunits(m[1])+1:end]))
-                e = XMLElement(String(m[1]), attrs, Any[])
-                selfclose ? push!(stack[end].children, e) : push!(stack, e)
-            end
-            i = k + 1
-        end
-    end
-    length(stack) == 1 || throw(ArgumentError("unclosed XML element <$(stack[end].tag)>"))
-    roots = [c for c in stack[1].children if c isa XMLElement]
-    length(roots) == 1 || throw(ArgumentError("an XML document needs one root element"))
-    roots[1]
+    root = libxml_tree((tag, attrs, children) -> XMLElement(tag, attrs, children), src)
+    root === nothing && throw(ArgumentError("an XML document needs one root element"))
+    root
 end
 
 "A field's text from XML as the JSON format would have it."

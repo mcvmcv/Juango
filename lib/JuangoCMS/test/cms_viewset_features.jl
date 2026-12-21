@@ -430,7 +430,10 @@ end
             @test cells[1] == ["Text", "Country code", "Custom FOO column", "Some date", "Some number", "First published at"]
             @test cells[2][1:3] == ["Pot Noodle", "UK", "Foo UK"] && cells[2][5] == 0 && cells[2][6] === nothing
             @test cells[3][1:3] == ["Indomie", "ID", "Foo ID"] && cells[3][5] == 1
-            @test Juango.excel_date(cells[3][6]) == Dates.DateTime(2023, 7, 1, 13, 12, 11, 100)
+            @test cells[3][6] == Dates.DateTime(2023, 7, 1, 13, 12, 11)          # (XLSX.jl reads a date-time to the second: #601)
+            sheet = String(Juango.unzip_entries(Vector{UInt8}(r.body))["xl/worksheets/sheet1.xml"])   # (the file holds the milliseconds)
+            serial = match(r"<c r=\"F3\"[^>]*><v>([^<]+)</v>", sheet)
+            @test serial !== nothing && Juango.excel_date(parse(Float64, serial[1])) == Dates.DateTime(2023, 7, 1, 13, 12, 11, 100)
             @test length(cells) == 3
         end
         @testset "test_xlsx_export_requires_post" begin

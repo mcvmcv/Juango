@@ -1391,7 +1391,10 @@ Juango.get_by_natural_key(::Type{Topic}, name) = get(Topic; name = name)
     end
     @test Juango.parse_yaml("a: [1, {b: 'c'}]\nd: |\n  x\n  y\ne: >-\n  p\n  q\n") ==
           Dict("a" => Any[1, Dict("b" => "c")], "d" => "x\ny\n", "e" => "p q")
-    @test_throws Juango.YAMLError Juango.parse_yaml("a: &x 1\nb: *x")
+    @test Juango.parse_yaml("a: &x 1\nb: *x") == Dict("a" => 1, "b" => 1)          # (anchors and aliases, as PyYAML's safe loader: #601)
+    @test Juango.parse_yaml("d: 2006-06-16 11:00:00+02:00\ne: 2006-06-16") == Dict("d" => "2006-06-16 11:00:00+02:00", "e" => "2006-06-16")
+    @test_throws Juango.YAMLError Juango.parse_yaml("a: !!python/object:os.system x")     # (no language tags: a safe load)
+    @test_throws Juango.YAMLError Juango.parse_yaml("{")
 end
 
 @testset "aware datetimes round-trip through the serializers (#141)" begin

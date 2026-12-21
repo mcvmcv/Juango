@@ -128,6 +128,46 @@ end
     end
 end
 
+@testset "django serializers: YAML and XML as Django writes and reads them (#601)" begin
+    port_block() do
+        o = dse_setup()
+        cat_, art = dse_label(DseCategory), dse_label(DseArticle)
+        # YamlSerializerTestCase.mapping_ordering_str (PyYAML 5.1+: block lists; a datetime is a YAML timestamp)
+        @test serialize(:yaml, [o.a1]) == join(["- model: $art", "  pk: $(o.a1.id)", "  fields:", "    author: $(o.jane.id)",
+                                                "    headline: Poker has no place on ESPN", "    pub_date: 2006-06-16 11:00:00",
+                                                "    categories:", "    - $(o.op_ed.id)", "    - $(o.sports.id)", ""], "\n")    # (in Category's ordering, by name)
+        @test occursin("    pub_date: 2006-06-16 13:00:11.345000\n", serialize(:yaml, [o.a2]))      # (as Python's isoformat)
+        # YamlSerializerTestCase.pkless_str
+        @test serialize(:yaml, [DseCategory(name = "Reference")]) == "- model: $cat_\n  pk: null\n  fields:\n    name: Reference\n"
+        d = only(deserialize(:yaml, "- model: $cat_\n  fields:\n    name: Non-fiction"))
+        @test d.object.id === nothing && d.object.name == "Non-fiction"
+        # strings YAML would read as something else are quoted, as PyYAML's
+        for name in ("yes", "123", "1.5", "null", "", "a: b", "10:00:00", "2006-06-16", "it's", "two\nlines", "#x", "~")
+            y = serialize(:yaml, [DseCategory(name = name)])
+            @test only(deserialize(:yaml, y)).object.name == name
+        end
+        @test occursin("name: 'yes'\n", serialize(:yaml, [DseCategory(name = "yes")])) && occursin("name: it's\n", serialize(:yaml, [DseCategory(name = "it's")])) &&
+              occursin("name: '''It''s'\n", serialize(:yaml, [DseCategory(name = "'It's")]))
+        # a timestamp with an offset keeps it (YAML.jl's own DateTime would drop it)
+        d = only(deserialize(:yaml, "- model: $art\n  fields:\n    headline: x\n    pub_date: 2006-06-16 11:00:00\n    author: $(o.joe.id)\n"))
+        @test d.object.pub_date == DateTime(2006, 6, 16, 11)
+        @test_throws Juango.DeserializationError deserialize(:yaml, "{")                       # test_yaml_deserializer_exception
+        # XmlSerializerTestCase.test_no_dtd: a DTD is refused (no entity expansion, no external entities)
+        xml = """<?xml version="1.0" standalone="no"?><!DOCTYPE example SYSTEM "http://example.com/example.dtd">"""
+        @test_throws Juango.DeserializationError deserialize(:xml, xml)
+        bomb = """<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>
+            <django-objects version="1.0"><object model="$cat_"><field name="name" type="CharField">&b;</field></object></django-objects>"""
+        e = try deserialize(:xml, bomb) catch e; e end
+        @test e isa Juango.DeserializationError && occursin("DTD", e.msg)
+        @test_throws Juango.DeserializationError deserialize(:xml, "<django-objects><object></django-objects>")   # (not well-formed)
+        # an XML fixture in another encoding than UTF-8: ISO-8859-1 is read, others refused
+        latin = String(UInt8[codeunits("""<?xml version="1.0" encoding="ISO-8859-1"?><django-objects version="1.0"><object model="$cat_"><field name="name" type="CharField">caf""")...,
+                             0xe9, codeunits("</field></object></django-objects>")...])
+        @test only(deserialize(:xml, latin)).object.name == "café"
+        @test_throws Juango.DeserializationError deserialize(:xml, """<?xml version="1.0" encoding="UTF-7"?><django-objects version="1.0"/>""")
+    end
+end
+
 @testset "django fixtures: FixtureLoadingTests" begin
     dir = mktempdir()
     cat_, art, auth, cats = dse_label(DseCategory), dse_label(DseArticle), dse_label(DseAuthor), dse_label(through(DseArticle, :categories))

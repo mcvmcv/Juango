@@ -2684,11 +2684,14 @@ end
         @test T.csv_string(["A"], [["-2 + 3"]]) == "A\n'-2 + 3\n" && T.csv_string(["A"], [["=x"]]; formulas = true) == "A\n=x\n"
     end
     # the XLSX writer itself
-    b = Juango.xlsx_bytes([["Name", "Born", "Score", "Ok", "Note"], ["Ann <&>", Date(2000, 1, 2), 3.5, true, nothing]])
-    s = String(copy(b))
-    @test occursin("<t xml:space=\"preserve\">Ann &lt;&amp;&gt;</t>", s) && occursin("<c r=\"B2\" s=\"1\"><v>36527</v></c>", s)
-    @test occursin("<c r=\"C2\"><v>3.5</v></c>", s) && occursin("<c r=\"D2\" t=\"b\"><v>1</v></c>", s) && !occursin("r=\"E2\"", s)
-    @test occursin("<c r=\"A1\" t=\"inlineStr\" s=\"3\">", s)                   # the header is bold
+    b = Juango.xlsx_bytes([["Name", "Born", "Score", "Ok", "Note"], ["Ann <&>\x01", Date(2000, 1, 2), 3.5, true, nothing]])
+    xf = Juango.XLSX.readxlsx(IOBuffer(b))                                       # (XLSX.jl writes it: #601)
+    ws = xf["Sheet1"]
+    @test ws["A2"] == "Ann <&>" && ws["B2"] == Date(2000, 1, 2) && ws["C2"] == 3.5 && ws["D2"] === true && ismissing(ws["E2"])
+    xl_bold(ref) = (f = Juango.XLSX.getFont(ws, ref); f !== nothing && haskey(f.font, "b"))
+    @test xl_bold("A1") && xl_bold("E1") && !xl_bold("A2")                                 # the header is bold
+    @test only(Juango.XLSX.sheetnames(Juango.XLSX.readxlsx(IOBuffer(Juango.xlsx_bytes([[1]]; sheet = "a/b:c" * "x"^40))))) == "a_b_c" * "x"^26
+    @test Juango.read_xlsx(Juango.xlsx_bytes([["When"], [DateTime(2023, 7, 1, 13, 12, 11)]]))[2] == Any[DateTime(2023, 7, 1, 13, 12, 11)]
     @test Juango.crc32(Vector{UInt8}("123456789")) == 0xCBF43926                # the standard check value
     @test Juango.column_letters(1) == "A" && Juango.column_letters(27) == "AA" && Juango.column_letters(703) == "AAA"
     r = XlsxResponse([["a"], [1]]; filename = "x.xlsx")
@@ -2859,7 +2862,8 @@ end
     @test parse_csv("a,b\r\n\"x, y\",\"he said \"\"hi\"\"\"\n\"two\nlines\",'=1+1\n\n") == [["a", "b"], ["x, y", "he said \"hi\""], ["two\nlines", "=1+1"]]
     @test parse_csv("﻿a;b\n1;2"; delimiter = ';') == [["a", "b"], ["1", "2"]] && parse_csv("\"'=x\"") == [["'=x"]]   # quoted: kept as written
     x = read_xlsx(xlsx_bytes([["Name", "Born", "N", "Ok"], ["Ann", Date(1990, 5, 1), 3, true], ["Bob & co", nothing, 2.5, false]]))
-    @test x[1] == ["Name", "Born", "N", "Ok"] && x[2][1] == "Ann" && excel_date(x[2][2]) == Date(1990, 5, 1) && x[2][3] == 3 && x[2][4] === true
+    @test x[1] == ["Name", "Born", "N", "Ok"] && x[2][1] == "Ann" && x[2][2] == Date(1990, 5, 1) && x[2][3] == 3 && x[2][4] === true
+    @test excel_date(x[2][2]) == Date(1990, 5, 1) && excel_date(36527) == Date(2000, 1, 2)
     @test x[3] == Any["Bob & co", nothing, 2.5, false]
     # export
     ie_a = create(Author; name = "IE Ann", email = "ann@ie.io"); ie_b = create(Author; name = "IE Bob")

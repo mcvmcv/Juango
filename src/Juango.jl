@@ -24,6 +24,10 @@ import LibSSH2_jll
 import HTTP
 import URIs
 import CodecZlib
+import EzXML
+import XLSX
+import YAML
+import ZipArchives
 using PrecompileTools: @setup_workload, @compile_workload
 import Reseau
 using Reseau: TCP, TLS

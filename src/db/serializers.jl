@@ -144,7 +144,7 @@ function serialize(format::Symbol, objs; fields = nothing, natural_foreign = fal
     format === :python ? ds :
     format === :json ? (indent === nothing ? JSON.json(ds) : JSON.json(ds; pretty = indent)) :
     format === :jsonl ? join(JSON.json(d) * "\n" for d in ds) :
-    format === :yaml ? yaml_dump(ds) : xml_dump(ds, objs; indent = indent)
+    format === :yaml ? yaml_dump(ds, objs) : xml_dump(ds, objs; indent = indent)
 end
 const SERIAL_FORMATS = (:json, :jsonl, :yaml, :xml)
 

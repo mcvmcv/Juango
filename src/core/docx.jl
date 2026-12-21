@@ -35,50 +35,27 @@ end
 "All descendants named `name`."
 xfindall(n::XNode, name, out = XNode[]) = (for c in xkids(n); c.name == name && push!(out, c); xfindall(c, name, out); end; out)
 
+# (the namespaces of WordprocessingML and its parts, with the prefixes Word gives them)
+const OFFICE_PREFIXES = Dict{String,String}(
+    "http://schemas.openxmlformats.org/wordprocessingml/2006/main" => "w",
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships" => "r",
+    "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" => "wp",
+    "http://schemas.openxmlformats.org/drawingml/2006/main" => "a",
+    "http://schemas.openxmlformats.org/drawingml/2006/picture" => "pic",
+    "http://schemas.openxmlformats.org/package/2006/relationships" => "",
+    "urn:schemas-microsoft-com:vml" => "v")
 """
     office_xml(s) -> XNode
 
-A small XML parser for the files inside Office documents: elements, attributes and text (character references
-decoded); the declaration, comments and processing instructions are skipped. Returns a root holding the
-document's elements.
+A file inside an Office document, parsed by libxml2 (`libxml_tree`): elements, attributes and text (whitespace
+alone kept only in `w:t`), WordprocessingML's names with the usual prefixes (`w:p`, `r:id`) whatever
+the file used; the declaration, comments and processing instructions are left out. Returns a root holding the
+document's element.
 """
 function office_xml(s::AbstractString)
-    s = String(s)
     root = XNode("", Dict{String,String}(), Any[])
-    stack = XNode[root]
-    i = 1
-    n = ncodeunits(s)
-    rx_tag = r"\G<(/?)([A-Za-z_][\w:.\-]*)((?:\s+[\w:.\-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)\s*(/?)>"
-    rx_attr = r"([\w:.\-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')"
-    while i <= n
-        j = something(findnext('<', s, i), n + 1)
-        if j > i
-            t = SubString(s, i, prevind(s, j))
-            isempty(strip(t)) || push!(stack[end].children, xml_unescape(String(t)))
-            # (whitespace-only text matters in w:t: kept there by the w:t handling below)
-            isempty(strip(t)) && !isempty(t) && stack[end].name == "w:t" && push!(stack[end].children, String(t))
-        end
-        j > n && break
-        if startswith(SubString(s, j), "<!--")
-            k = findnext("-->", s, j); i = k === nothing ? n + 1 : last(k) + 1; continue
-        elseif startswith(SubString(s, j), "<?") || startswith(SubString(s, j), "<!")
-            k = findnext('>', s, j); i = k === nothing ? n + 1 : k + 1; continue
-        end
-        m = match(rx_tag, s, j)
-        if m === nothing                       # (a stray '<': text)
-            push!(stack[end].children, "<"); i = j + 1; continue
-        end
-        if m[1] == "/"
-            k = findlast(e -> e.name == m[2], stack)
-            k === nothing || k == 1 || resize!(stack, k - 1)
-        else
-            attrs = Dict{String,String}(a[1] => xml_unescape(something(a[2], a[3])) for a in eachmatch(rx_attr, m[3]))
-            el = XNode(m[2], attrs, Any[])
-            push!(stack[end].children, el)
-            m[4] == "/" || push!(stack, el)
-        end
-        i = j + ncodeunits(m.match)
-    end
+    el = libxml_tree((name, attrs, children) -> XNode(name, attrs, children), s; keep_space = ==("w:t"), prefixes = OFFICE_PREFIXES)
+    el === nothing || push!(root.children, el)
     root
 end
 

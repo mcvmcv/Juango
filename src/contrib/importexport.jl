@@ -423,7 +423,7 @@ function yaml_rows(rows)
         for (j, (h, v)) in enumerate(zip(hs, row))
             print(io, j == 1 ? "- " : "  ")
             yaml_value(io, h); print(io, ": ")
-            yaml_value(io, v isa Union{Date,DateTime} ? string(v) : v)
+            yaml_value(io, v)
             print(io, '\n')
         end
     end

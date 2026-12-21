@@ -464,7 +464,9 @@ end
 # (Django's compare_xml: a fragment is wrapped in <root>; the elements' tags, attributes, whitespace-normalized text and
 # child elements are compared)
 function xml_compare(want::AbstractString, got::AbstractString)
-    root(s) = (s = replace(strip(s), "\\n" => "\n"); parse_xml(startswith(s, "<?xml") ? s : "<root>$s</root>"))
+    # (a document type is left out, as minidom's comparison ignores it: parse_xml refuses DTDs)
+    root(s) = (s = replace(replace(strip(s), "\\n" => "\n"), r"<!DOCTYPE(?:[^\[>]|\[[^\]]*\])*>" => "");
+               parse_xml(startswith(s, "<?xml") ? s : "<root>$s</root>"))
     normws(t) = replace(t, r"[ \t\n][ \t\n]+" => " ")
     check(x, y) = x.tag == y.tag && normws(xml_text(x)) == normws(xml_text(y)) && x.attrs == y.attrs &&
         (cx = [c for c in x.children if c isa XMLElement]; cy = [c for c in y.children if c isa XMLElement];

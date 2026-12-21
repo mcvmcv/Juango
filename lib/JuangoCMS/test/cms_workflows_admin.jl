@@ -1263,7 +1263,7 @@ end
     file_content(r, format) = format == "xlsx" ?
         (cells = Juango.read_xlsx(Vector{UInt8}(r.body)); join(string(row[j]) for j in 1:maximum(length, cells) for row in cells if j <= length(row))) :
         String(copy(r.body))
-    xlsx_dates(r, format) = format == "xlsx" ? join(string(Date(Juango.excel_date(v))) for row in Juango.read_xlsx(Vector{UInt8}(r.body))[2:end] for v in row if v isa Number) : ""
+    xlsx_dates(r, format) = format == "xlsx" ? join(string(Date(Juango.excel_date(v))) for row in Juango.read_xlsx(Vector{UInt8}(r.body))[2:end] for v in row if v isa Union{Number,Date,DateTime} && !(v isa Bool)) : ""
     # test_workflow_report_export
     block() do t
         for format in ("xlsx", "csv")
