@@ -844,9 +844,11 @@ Base.@nospecializeinfer function build_select(@nospecialize(qs::QuerySet); colum
                 f.name in qs.deferred || push!(sel, qcol(c.base, column(f)))
             end
         end
+        parent_pks = String[]
         let alias = c.base, A = concrete_model(T)
             while (P = table_parent(A)) !== nothing        # multi-table parents' columns
                 alias = join!(c, alias, (alias, :__parent), modelmeta(P).table, "id", "id"; left = false)
+                push!(parent_pks, qcol(alias, "id"))
                 pt = modelmeta(P).table
                 for g in modelmeta(P).fields
                     g.name in qs.deferred && continue
@@ -858,6 +860,9 @@ Base.@nospecializeinfer function build_select(@nospecialize(qs::QuerySet); colum
         related, rcols = related_columns!(c, qs.related, qs.deferred; required = required_relations(qs))
         append!(sel, rcols)
         push!(group, pk_select(c.base, T))
+        # a multi-table parent's columns: PostgreSQL takes a column as functionally dependent only on its own
+        # table's grouped key, so each parent's key is grouped by too (#587)
+        append!(group, parent_pks)
         append!(group, [qcol(a, pk_colname(M)) for (_, M, a) in related])
     end
     pre_ann = copy(sel)            # the select list without annotations (for a wrapping query)

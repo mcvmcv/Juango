@@ -418,6 +418,13 @@ end
             Dict(:n_authors => 1, :name => "Paradigms of Artificial Intelligence Programming: Case Studies in Common Lisp")]
     @test collect(order_by(values(annotate(H; n_authors = Count("darbook_ptr__authors")), "name", "n_authors"), "name")) == want
     @test collect(order_by(values(annotate(H; n_authors = Count("authors")), "name", "n_authors"), "name")) == want
+    # the same annotation on the objects: grouped by the child's key, and by the parent's key for the parent's
+    # columns, which PostgreSQL refuses otherwise (#587)
+    hb = collect(order_by(annotate(H; n_authors = Count("authors")), "name"))
+    @test [(b.name, b.n_authors, b.weight) for b in hb] == [("Artificial Intelligence: A Modern Approach", 2, 4.5),
+        ("Paradigms of Artificial Intelligence Programming: Case Studies in Common Lisp", 1, 3.7)]
+    @test [b.n_authors for b in collect(order_by(annotate(select_related(H, :publisher); n_authors = Count("authors")), "name"))] == [2, 1]
+    @test [b.n_authors for b in collect(order_by(annotate(H; n_authors = Count("darbook_ptr__authors")), "-name"))] == [1, 2]
     # test_aggregate_referencing_aggregate
     @test_throws "Cannot compute Avg('mean_age'): 'mean_age' is an aggregate" annotate(annotate(B; mean_age = Avg("authors__age")), Avg(:mean_age))
     # test_empty_filter_count / test_empty_filter_aggregate / test_none_call_before_aggregate
