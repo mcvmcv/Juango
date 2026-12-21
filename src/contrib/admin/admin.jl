@@ -926,7 +926,7 @@ The site's "Change password" page for the logged-in staff user (Django's `AdminS
 password and the new one twice, in the admin's look; then `password_change_done` (#295).
 """
 function admin_password_change(req::Request)
-    req.meta[:sensitive_post_parameters] = Set(["old_password", "new_password1", "new_password2"])   # (Django's sensitive_post_parameters)
+    req.meta[:sensitive_post_parameters] = :all      # (Django's sensitive_post_parameters(): every POST parameter)
     u = req.user
     # (the site's password_change_form, as Django's AdminSite.password_change_form: data -> form)
     pcf = current_site().password_change_form
@@ -3044,7 +3044,7 @@ keep_filters(req::Request) = (f = get(req.GET, "_changelist_filters", ""); isemp
 function password_change_view(req::Request; app, model, id)
     ma = get_admin(app, model)
     option(ma, :password_change_page, false) || throw(Http404("No password page for $(ma.slug)"))
-    req.meta[:sensitive_post_parameters] = Set(["password1", "password2"])     # (Django's UserAdmin.user_change_password)
+    req.meta[:sensitive_post_parameters] = :all      # (Django's UserAdmin.user_change_password: sensitive_post_parameters())
     obj = admin_object(ma, req, id)
     require_perm(req, ma, :change; obj = obj)
     form = Juango.AdminPasswordChangeForm(req.method == "POST" ? req.POST : nothing)
@@ -3065,7 +3065,7 @@ end
 function add_view(req::Request; app, model)
     ma = get_admin(app, model)
     # (the user admin's add page: the passwords masked in error reports, as Django's UserAdmin.add_view)
-    option(ma, :password_change_page, false) && (req.meta[:sensitive_post_parameters] = Set(["password1", "password2"]))
+    option(ma, :password_change_page, false) && (req.meta[:sensitive_post_parameters] = :all)
     h = option(ma, :add_view)
     h === nothing ? add_view(req, ma) : Juango.to_response(h(req, ma))
 end

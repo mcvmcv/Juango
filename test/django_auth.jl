@@ -586,15 +586,15 @@ Juango.check_token(::DjaAlwaysTokens, u, t) = t == "always-ok"
             r = get(c, "/reset/ctx/$uid/$tok/")
             r = post(c, getheader(r, "Location"), Dict("new_password1" => "anewpassword", "new_password2" => "x"))
             @test r.context["form"].errors[:new_password2] == ["The two password fields didn’t match."] && r.context["title"] == "Enter new password"
-            @test Juango.response_request(r).meta[:sensitive_post_parameters] == Set(["new_password1", "new_password2"])
+            @test Juango.response_request(r).meta[:sensitive_post_parameters] === :all
             # ChangePasswordTest: test_password_change_fails_with_invalid_old_password (the form checks it: Django's PasswordChangeForm)
             set_password!(sm, "password"); save!(sm)
             c = Client(); login(c)
             r = post(c, "/accounts/password_change/", Dict("old_password" => "donuts", "new_password1" => "password1", "new_password2" => "password1"))
             @test r.status == 200 && r.context["form"].errors[:old_password] == ["Your old password was entered incorrectly. Please enter it again."]
             # (the passwords are masked in error reports: Django's sensitive_post_parameters on its auth views)
-            @test Juango.response_request(r).meta[:sensitive_post_parameters] == Set(["old_password", "new_password1", "new_password2"])
-            @test Juango.response_request(login(Client(), "staffmember", "wrong")).meta[:sensitive_post_parameters] == Set(["password"])
+            @test Juango.response_request(r).meta[:sensitive_post_parameters] === :all
+            @test Juango.response_request(login(Client(), "staffmember", "wrong")).meta[:sensitive_post_parameters] === :all
             @test r.context["title"] == "Password change"
             # test_password_change_fails_with_mismatched_passwords
             r = post(c, "/accounts/password_change/", Dict("old_password" => "password", "new_password1" => "password1", "new_password2" => "donuts"))

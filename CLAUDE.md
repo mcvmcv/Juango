@@ -12,8 +12,9 @@ A Django-style web framework in Julia. Roadmap: GitHub issues on mcvmcv/Juango.
     under a 9G cap (6G was OOM-killed once the CMS tests grew), a benchmark or a debug script (6G cap).
   - 3 slots (the whole budget): one full suite at `JUANGO_TEST_JOBS=8` under a 16G cap, about 5 minutes on
     SQLite. More jobs don't help: `django_orm.jl` alone takes about 4 minutes.
-  - The three databases at once: three 1-slot suites (SQLite, PostgreSQL, MySQL), each at 3 jobs under
-    9G. Each run makes its own throwaway database, so they don't interfere.
+  - PostgreSQL and MySQL full suites: run them together, each at 3 jobs under a 12G cap, holding all
+    3 slots between them (9G was OOM-killed on 2026-12-21 as the suite grew). Each run makes its own
+    throwaway database, so they don't interfere.
   `test/runtests.jl` splits the files into `JUANGO_TEST_JOBS` groups balanced by `test/file_times.txt`
   (default 3 jobs, for smaller machines and CI); after adding long tests, refresh that file with a full
   SQLite run under `JUANGO_TEST_UPDATE_TIMES=1`. Don't go past these numbers without asking.

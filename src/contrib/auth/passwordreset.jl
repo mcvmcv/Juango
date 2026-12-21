@@ -352,7 +352,7 @@ function PasswordChangeView(; template = "registration/password_change_form.html
             return HttpResponseRedirect(success_url === nothing ? reverse_url("password_change_done") : resolve_login_url(success_url))
         end
         render(req, template, auth_view_context(req, extra_context, "form" => form, "title" => gettext("Password change")))
-    end, "PasswordChangeView"), "old_password", "new_password1", "new_password2"))
+    end, "PasswordChangeView")))          # (all POST parameters, as Django's sensitive_post_parameters())
 end
 
 """
@@ -458,7 +458,7 @@ function PasswordResetConfirmView(; template = "registration/password_reset_conf
             return HttpResponseRedirect(success_url === nothing ? reverse_url("password_reset_complete") : resolve_login_url(success_url))
         end
         render(req, template, auth_view_context(req, extra_context, "validlink" => true, "form" => form, "title" => gettext("Enter new password")))
-    end, "PasswordResetConfirmView"), "new_password1", "new_password2")
+    end, "PasswordResetConfirmView"))     # (all POST parameters, as Django's)
 end
 
 "A view that only renders a template (the reset 'done' page), with `title` and `extra_context`."

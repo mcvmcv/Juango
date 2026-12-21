@@ -759,7 +759,7 @@ function LoginView(; template = "registration/login.html", template_name = nothi
         site = auth_current_site(req)
         render(req, template, auth_view_context(req, extra_context, "form" => form, "next" => safe_next(req, "", redirect_field_name),
                                                 "redirect_field_name" => redirect_field_name, "site" => site, "site_name" => site.name))
-    end, "LoginView"), "password"))
+    end, "LoginView")))                   # (all POST parameters, as Django's sensitive_post_parameters())
 end
 
 "The current site for an auth view's template: `get_current_site(req)`, or the request's host when juango.sites has no site for it."
