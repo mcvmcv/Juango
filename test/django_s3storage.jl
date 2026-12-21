@@ -333,7 +333,7 @@ Ea2dEaSmcfXg5ShQDEMXj23/XCkOmN6EfyxJpvYpvNc=
     old = Dict(k => get(settings, k, nothing) for k in (:ROOT_URLCONF, :MIDDLEWARE, :DATA_UPLOAD_MAX_MEMORY_SIZE, :DATA_UPLOAD_MAX_NUMBER_FIELDS))
     try
         configure!(ROOT_URLCONF = [path("<path:rest>", fake_s3)], MIDDLEWARE = Any[], DATA_UPLOAD_MAX_MEMORY_SIZE = nothing,
-                   DATA_UPLOAD_MAX_NUMBER_FIELDS = nothing)   # (the parts are 5 MiB; Juango reads a body without a Content-Type as a form)
+                   DATA_UPLOAD_MAX_NUMBER_FIELDS = nothing)   # (the parts are 5 MiB)
         with_live_server(static = false) do srv
             st = Juango.S3Storage(; bucket_name = "media", access_key = S3_AK, secret_key = S3_SK, endpoint_url = srv.url,
                                   multipart_threshold = 5 * 1024 * 1024, multipart_chunksize = 5 * 1024 * 1024, object_parameters = Dict("Cache-Control" => "no-cache"))
