@@ -209,6 +209,16 @@
         # the plain admin still logs in with a password
         r = post(Client(), "/admin/login/", Dict("username" => "otp_al", "password" => "pw-al"))
         @test r.status == 302
+        # OTPLoginView is sensitive_post_parameters() as Django's LoginView: a non-DEBUG error report leaves out the
+        # password and the token (built: the report's source excerpts mustn't hold them)
+        pw, token = join(["pw", "otp", "secret"], "-"), join(["98", "76", "54"])
+        req = Juango.post(Juango.RequestFactory(), "/login/", Dict{String,Any}("username" => "otp_al", "password" => pw, "otp_token" => token))
+        req.resolver_match.view(req)
+        @test req.sensitive_post_parameters === :all
+        override_settings(DEBUG = false) do
+            report = Juango.get_traceback_text(Juango.ExceptionReporter(req, ErrorException("boom"), backtrace(); is_email = true))
+            @test occursin("otp_token", report) && !occursin(pw, report) && !occursin(token, report)
+        end
     finally
         for M in (StaticToken, StaticDevice, TOTPDevice, HOTPDevice, EmailDevice)
             delete!(objects(M))

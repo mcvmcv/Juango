@@ -286,6 +286,6 @@ function cms_collection_admin_urls(v)
         Juango.path("collections/add/", v(collections_add_view); name = "collections_add"),
         Juango.path("collections/<int:pk>/", v(collections_edit_view); name = "collections_edit"),
         Juango.path("collections/<int:pk>/delete/", v(collections_delete_view); name = "collections_delete"),
-        Juango.path("collections/<int:pk>/privacy/", v(collections_set_privacy_view); name = "collections_set_privacy"),
+        Juango.path("collections/<int:pk>/privacy/", v(Juango.sensitive_post_parameters(collections_set_privacy_view)); name = "collections_set_privacy"),
     ]
 end

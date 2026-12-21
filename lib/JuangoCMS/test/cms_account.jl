@@ -3,7 +3,7 @@
 # TestAccountManagementForAdminOnlyUser and TestAccountUploadAvatar (at the end; its image tests call resized_avatar, Wagtail's
 # AvatarPreferencesForm.clean_avatar). Wagtail's test classes are the testsets, their test methods comments. Left out, each
 # where it would be: the form media (Wagtail's colorpicker.js), Wagtail's own language list and time zone widget's Stimulus
-# attributes and sensitive_post_parameters (a Django view decorator). TestAuthentication and TestPasswordReset are in
+# attributes. TestAuthentication and TestPasswordReset are in
 # cms_admin_auth.jl. Helpers are named ac_ (and al_ for the avatar's).
 # julia --project=test lib/JuangoCMS/test/cms_account.jl   (from Juango's root; see test/setup.jl)
 @isdefined(CMS_SETUP_DONE) || include(joinpath(@__DIR__, "cms_setup.jl"))
@@ -220,7 +220,32 @@ ac_block(f; kw...) = cms_block(f; LANGUAGES = AC_LANGS, kw...)
         @test ac_redirects(ac_post(c, user, Dict("theme-keyboard_shortcuts" => "false")))
         @test ac_profile(user).keyboard_shortcuts == false
     end
-    # test_sensitive_post_parameters: (Django's sensitive_post_parameters decorator: left out)
+    # test_sensitive_post_parameters
+    cms_block() do
+        user = ac_login(Client())
+        req = Juango.post(Juango.RequestFactory(), ac_url(), Dict{String,Any}())
+        req.user = user
+        req.resolver_match.view(req; req.resolver_match.kwargs...)
+        @test req.sensitive_post_parameters === :all
+    end
+    # (and so a non-DEBUG error report leaves out the passwords posted to the account page, the admin's login, the
+    # frontend login and the password reset: Juango's own, not Wagtail's)
+    cms_block() do
+        user = ac_login(Client())
+        secret = join(["hunter", "two"], "-")      # (built: the report's source excerpts mustn't hold it)
+        for (path, data) in [(ac_url(), Dict{String,Any}("password-old_password" => secret, "password-new_password1" => secret)),
+                             (reverse_url("cmsadmin:login"), Dict{String,Any}("username" => "nobody", "password" => secret)),
+                             (reverse_url("cms_login"), Dict{String,Any}("username" => "nobody", "password" => secret))]
+            req = Juango.post(Juango.RequestFactory(), path, data)
+            req.user = path == ac_url() ? user : Juango.AnonymousUser()
+            req.resolver_match.view(req; req.resolver_match.kwargs...)
+            Juango.override_settings(DEBUG = false) do
+                report = Juango.get_traceback_text(Juango.ExceptionReporter(req, ErrorException("boom"), backtrace(); is_email = true))
+                @test occursin("boom", report)
+                @test !occursin(secret, report)
+            end
+        end
+    end
 end
 
 @testset "TestAccountManagementForNonModerator" begin

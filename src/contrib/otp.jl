@@ -459,7 +459,8 @@ then recorded. Takes LoginView's keywords.
 function OTPLoginView(; kw...)
     anon = LoginView(; form_class = OTPAuthenticationForm, kw...)
     known = LoginView(; form_class = OTPTokenForm, kw...)
-    login_not_required(name_view!((req::Request; k...) -> is_authenticated(req.user) ? known(req; k...) : anon(req; k...), "OTPLoginView"))
+    # (Django's LoginView is sensitive_post_parameters(): the password and the token stay out of error reports)
+    sensitive_post_parameters(login_not_required(name_view!((req::Request; k...) -> is_authenticated(req.user) ? known(req; k...) : anon(req; k...), "OTPLoginView")))
 end
 
 """

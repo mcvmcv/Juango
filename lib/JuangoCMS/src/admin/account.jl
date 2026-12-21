@@ -247,9 +247,9 @@ end
 cms_password_reset_urls() = Any[
     Juango.path("password_reset/", cms_view(password_reset_view; public = true); name = "password_reset"),
     Juango.path("password_reset/done/", cms_view(password_reset_done_view; public = true); name = "password_reset_done"),
-    Juango.path("password_reset/confirm/<str:uidb64>/<str:token>/", cms_view(password_reset_confirm_view; public = true); name = "password_reset_confirm"),
+    Juango.path("password_reset/confirm/<str:uidb64>/<str:token>/", cms_view(Juango.sensitive_post_parameters(password_reset_confirm_view); public = true); name = "password_reset_confirm"),
     Juango.path("password_reset/complete/", cms_view(password_reset_complete_view; public = true); name = "password_reset_complete"),
 ]
 
-cms_account_admin_urls(v) = Any[Juango.path("account/", v(account_view); name = "account"),
+cms_account_admin_urls(v) = Any[Juango.path("account/", v(Juango.sensitive_post_parameters(account_view)); name = "account"),
                                 Juango.path("dismissibles/", v(dismissibles_view); name = "dismissibles")]     # (menu.jl)

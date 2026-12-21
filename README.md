@@ -1052,7 +1052,7 @@ View decorators besides `require_GET`/`require_POST`/`require_safe` and `login_r
 `csrf_exempt`, `csrf_protect` (for projects without the middleware), `ensure_csrf_cookie` (which also works without the middleware),
 `xframe_options_exempt`/`_deny`/`_sameorigin`, `gzip_page`, `never_cache`, `cache_page`,
 `no_append_slash` and `sensitive_post_parameters(view, "card")` (masked in the error reports when DEBUG is off,
-as Django's: the 500 emails; `sensitive_variables` is accepted and does nothing, Julia's frames having no variables). `set_signed_cookie!(resp, name, value)` and `get_signed_cookie(req, name; max_age)`
+as Django's: the 500 emails; Juango's own views that take a password or token, the OTP login and JuangoREST's `obtain_auth_token` among them, are marked so; `sensitive_variables` is accepted and does nothing, Julia's frames having no variables). `set_signed_cookie!(resp, name, value)` and `get_signed_cookie(req, name; max_age)`
 keep a cookie the client can read but not change. `HttpResponseGone`, `HttpResponseNotModified`
 and `HttpResponseServerError` complete the response shortcuts.
 

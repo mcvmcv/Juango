@@ -2828,6 +2828,7 @@ or 400 with the errors. CSRF-exempt while the app is installed.
 """
 function obtain_auth_token(req::Request)
     req.method == "POST" || return drf_json(Dict("detail" => "Method \"$(req.method)\" not allowed."), 405)
+    req.meta[:sensitive_post_parameters] = :all     # (sensitive_post_parameters(), set here: schemas.jl knows the view by identity)
     guarded(req) do
         d = drf_body(req)
         errs = Dict{String,Any}()

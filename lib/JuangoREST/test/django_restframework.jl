@@ -383,6 +383,15 @@ end
             key = drf_json(r)["token"]
             @test occursin(r"^[0-9a-f]{40}$", key) && get_or_create_token(get(User; id = u.id)).key == key
             @test drf_json(jpost(c, "/api-token-auth/", Dict("username" => "drf_tok", "password" => "tok-pass-1")))["token"] == key
+            # (its POST is sensitive: a non-DEBUG error report leaves the password out; built, so no source excerpt holds it)
+            pw = join(["tok", "secret", "9"], "-")
+            req = Juango.post(Juango.RequestFactory(), "/api-token-auth/", Dict{String,Any}("username" => "drf_tok", "password" => pw))
+            obtain_auth_token(req)
+            override_settings(DEBUG = false) do
+                report = Juango.get_traceback_text(Juango.ExceptionReporter(req, ErrorException("boom"), backtrace(); is_email = true))
+                @test occursin("password", report)    # (the name, its value masked)
+                @test !occursin(pw, report)
+            end
             @test get(c, "/api/plates").status == 401
             @test get(c, "/api/plates"; headers = Dict("Authorization" => "Token $key")).status == 200
             @test get(c, "/api/plates"; headers = Dict("Authorization" => "Token nope")).status == 401

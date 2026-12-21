@@ -1100,8 +1100,8 @@ The URL patterns that serve pages, for the end of a URLconf (Wagtail's `wagtail_
 `urlpatterns = [path("admin/", ...), cms_urls()...]`.
 """
 cms_urls() = Any[Juango.path("_util/authenticate_with_password/<int:page_view_restriction_id>/<int:page_id>/",
-                             authenticate_with_password_view; name = "cms_authenticate_with_password"),   # (privacy.jl)
-                 Juango.path("_util/login/", frontend_login_view; name = "cms_login"),
+                             Juango.sensitive_post_parameters(authenticate_with_password_view); name = "cms_authenticate_with_password"),   # (privacy.jl)
+                 Juango.path("_util/login/", Juango.sensitive_post_parameters(frontend_login_view); name = "cms_login"),
                  re_path(raw"^(?P<path>(?:[\w\-]+/)*)$", serve_view; name = "cms_serve")]
 
 # --- page attributes in templates and in Julia (page.url, page.specific, ...) -----------------------------------

@@ -254,7 +254,7 @@ for documents in private collections (`<prefix>authenticate_with_password/<restr
 """
 document_serve_urls(; prefix::AbstractString = "documents/", name = "wagtaildocs_serve") =
     [re_path("^" * prefix * raw"(?P<document_id>\d+)/(?P<document_filename>.*)$", document_serve; name),
-     Juango.path(prefix * "authenticate_with_password/<int:restriction_id>/", document_authenticate_with_password_view;
+     Juango.path(prefix * "authenticate_with_password/<int:restriction_id>/", Juango.sensitive_post_parameters(document_authenticate_with_password_view);
                  name = "wagtaildocs_authenticate_with_password")]
 
 # --- the block (Wagtail's wagtail.documents.blocks) ---------------------------------------------------------------

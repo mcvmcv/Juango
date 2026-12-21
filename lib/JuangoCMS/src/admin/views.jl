@@ -978,7 +978,7 @@ function cms_admin_urls()
     Juango.include_urls(Any[
         Juango.path("", v(home_view); name = "home"),
         Juango.path("sprite/", cms_view(sprite_view; public = true); name = "sprite"),          # (admin/icons.jl)
-        Juango.path("login/", cms_view(login_view; public = true); name = "login"),
+        Juango.path("login/", cms_view(Juango.sensitive_post_parameters(login_view); public = true); name = "login"),
         Juango.path("logout/", cms_view(logout_view; public = true); name = "logout"),
         cms_password_reset_urls()...,                   # (account.jl)
         Juango.path("pages/", v(explore_root_view); name = "explore_root"),
@@ -1001,7 +1001,7 @@ function cms_admin_urls()
         Juango.path("pages/<int:page_to_move_id>/set_position/", v(set_page_position_view); name = "set_page_position"),
         Juango.path("pages/<int:page_id>/copy/", v(copy_view); name = "copy"),
         Juango.path("pages/<int:page_id>/convert_alias/", v(convert_alias_view); name = "convert_alias"),
-        Juango.path("pages/<int:page_id>/privacy/", v(set_privacy_view); name = "set_privacy"),
+        Juango.path("pages/<int:page_id>/privacy/", cms_view(Juango.sensitive_post_parameters(page_routed(set_privacy_view))); name = "set_privacy"),
         Juango.path("pages/<int:page_id>/revisions/", v(revisions_index_view); name = "revisions_index"),
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/view/", v(revisions_view_view); name = "revisions_view"),
         Juango.path("pages/<int:page_id>/revisions/<int:revision_id>/revert/", v(revisions_revert_view); name = "revisions_revert"),

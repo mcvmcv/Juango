@@ -1129,8 +1129,8 @@ function cms_users_admin_urls(v)
         Juango.path("users/", Juango.include_urls(Any[
             Juango.path("", v(users_index_view); name = "index"),
             Juango.path("results/", v(users_index_results_view); name = "index_results"),
-            Juango.path("new/", v(users_add_view); name = "add"),
-            Juango.path("edit/<str:pk>/", v(users_edit_view); name = "edit"),
+            Juango.path("new/", v(Juango.sensitive_post_parameters(users_add_view)); name = "add"),
+            Juango.path("edit/<str:pk>/", v(Juango.sensitive_post_parameters(users_edit_view)); name = "edit"),
             Juango.path("delete/<str:pk>/", v(users_delete_view); name = "delete"),
             Juango.path("copy/<str:pk>/", v(users_copy_view); name = "copy"),
             Juango.path("history/<str:pk>/", v(users_history_view); name = "history"),
