@@ -119,3 +119,45 @@ end
         @test c.tablespace == "foo" && occursin("tablespace = \"foo\"", Juango.Migrations.column_code(c))
     end
 end
+
+# Field.deconstruct() (#592): name, path, args and the keyword arguments that aren't the constructor's defaults
+@testset "django field_deconstruction: deconstruct() (#592)" begin
+    dc = Juango.deconstruct
+    # test_name
+    @test dc(CharField(max_length = 5))[1] === nothing
+    @test dc(Juango.getfield_meta(DfdAll, :fk))[1] == "fk"
+    # test_db_tablespace
+    @test dc(CharField(max_length = 5))[3:4] == (Any[], Dict{Symbol,Any}(:max_length => 5))
+    @test dc(CharField(max_length = 5, db_tablespace = "foo"))[4] == Dict{Symbol,Any}(:max_length => 5, :db_tablespace => "foo")
+    # test_big_integer_field, test_boolean_field, test_char_field, test_date_field, test_decimal_field
+    @test dc(BigIntegerField())[2:4] == ("Juango.BigIntegerField", Any[], Dict{Symbol,Any}())
+    @test dc(BooleanField())[4] == Dict{Symbol,Any}() && dc(BooleanField(default = true))[4] == Dict{Symbol,Any}(:default => true)
+    @test dc(CharField(max_length = 65))[2] == "Juango.CharField"
+    @test dc(CharField(max_length = 65, null = true, blank = true))[4] == Dict{Symbol,Any}(:max_length => 65, :null => true, :blank => true)
+    @test dc(DateField())[2:4] == ("Juango.DateField", Any[], Dict{Symbol,Any}())
+    @test dc(DateField(auto_now = true))[4][:auto_now] == true
+    @test dc(DecimalField(max_digits = 5, decimal_places = 2))[4] == Dict{Symbol,Any}(:max_digits => 5, :decimal_places => 2)
+    @test dc(TextField(help_text = "Some help", verbose_name = "Notes"))[4] == Dict{Symbol,Any}(:help_text => "Some help", :verbose_name => "Notes")
+    # test_slug_field, test_email_field
+    @test dc(SlugField())[4] == Dict{Symbol,Any}() && dc(SlugField(db_index = false))[4] == Dict{Symbol,Any}(:db_index => false)
+    @test dc(SlugField(max_length = 231))[4] == Dict{Symbol,Any}(:max_length => 231)
+    @test dc(SlugField(allow_unicode = true))[4] == Dict{Symbol,Any}(:allow_unicode => true)
+    @test dc(EmailField())[4] == Dict{Symbol,Any}() && dc(EmailField(max_length = 255))[4] == Dict{Symbol,Any}(:max_length => 255)
+    # test_foreign_key: to and on_delete always there
+    n, p, a, kw = dc(Juango.getfield_meta(DfdAll, :fk))
+    @test p == "Juango.ForeignKey" && a == Any[] && kw == Dict{Symbol,Any}(:to => DfdTarget, :on_delete => :CASCADE)
+    kw = dc(Juango.getfield_meta(DfdAll, :fkn))[4]
+    @test kw == Dict{Symbol,Any}(:to => DfdTarget, :on_delete => :SET_NULL, :null => true, :related_name => :foobar)
+    @test dc(Juango.getfield_meta(DfdAll, :fkt))[4][:to_field] == :name
+    @test dc(Juango.getfield_meta(DfdAll, :o2o))[2] == "Juango.OneToOneField"
+    # test_many_to_many_field
+    n, p, a, kw = dc(ManyToManyField(DfdTarget))
+    @test p == "Juango.ManyToManyField" && kw == Dict{Symbol,Any}(:to => DfdTarget)
+    # the kwargs make an equal field again
+    for f in (CharField(max_length = 65, null = true, unique = true, db_comment = "c"), DecimalField(max_digits = 5, decimal_places = 2),
+              SlugField(allow_unicode = true, max_length = 20), IntegerField(default = 3, db_index = true))
+        _, p, _, kw = dc(f)
+        g = getfield(Juango, Symbol(last(split(p, '.'))))(; kw...)
+        @test all(k -> isequal(getfield(f, k), getfield(g, k)), fieldnames(Juango.Field))
+    end
+end

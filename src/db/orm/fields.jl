@@ -436,6 +436,48 @@ function get_internal_type(f::Field)
     xml_type(f)
 end
 
+"""
+    deconstruct(f) -> (name, path, args, kwargs)
+
+What it takes to make the field again (Django's `Field.deconstruct()`): its name (`nothing` before it's on a model),
+the constructor's path (`"Juango.CharField"`, `"Juango.ForeignKey"`), its positional arguments (none, as Django's)
+and the keyword arguments that aren't the constructor's defaults (`Dict(:max_length => 65, :null => true)`); a
+relation's `to` (the model, or its name) and `on_delete` are always there, as Django's. `getfield(Juango, ...)(; kwargs...)`
+(for a relation, with `to` as the argument) makes an equal field.
+"""
+Base.@nospecializeinfer function deconstruct(@nospecialize(f::Field))
+    cls = get_internal_type(f)
+    rel = f.kind in (:fk, :m2m)
+    ctor = isdefined(@__MODULE__, Symbol(cls)) ? getfield(@__MODULE__, Symbol(cls)) : nothing
+    ref = try
+        ctor === nothing ? Field(f.kind) : rel ? ctor(f.related) : ctor()
+    catch
+        Field(f.kind)
+    end
+    kw = Dict{Symbol,Any}()
+    for k in fieldnames(Field)
+        k in (:kind, :name, :model, :att, :col, :attfor, :one_to_one, :form, :unique_for, :related) && continue
+        a = getfield(f, k)
+        isequal(a, getfield(ref, k)) || (kw[k] = a)
+    end
+    f.unique_for === nothing || (kw[Symbol(:unique_for_, f.unique_for[1])] = f.unique_for[2])
+    for (k, v) in something(f.form, Dict{Symbol,Any}())                 # (the options kept with the form's: hooks, db_type, ...)
+        k in (:safe_label, :no_label) && continue
+        isequal(v, form_option_raw(ref, k)) || (kw[k] = v)
+    end
+    if rel
+        kw[:to] = f.related
+        kw[:on_delete] = f.on_delete
+        f.kind === :m2m && delete!(kw, :on_delete)
+    elseif f.related isa NamedTuple && !isequal(f.related, ref.related)  # (a kind's own options: SlugField's allow_unicode, ...)
+        for (k, v) in pairs(f.related)
+            isequal(v, ref.related isa NamedTuple ? get(ref.related, k, nothing) : nothing) || (kw[k] = v)
+        end
+    end
+    (f.name === :_ ? nothing : string(f.name)), "Juango." * cls, Any[], kw
+end
+form_option_raw(f::Field, k::Symbol) = f.form === nothing ? nothing : get(f.form, k, nothing)
+
 "A form field's option (`:strip`, `:empty_value`, `:disabled`, `:safe_label`, `:no_label`, `:label_suffix`), or its default."
 form_option(f::Field, k::Symbol) = (d = k === :strip ? true : k === :empty_value ? NO_DEFAULT : k === :label_suffix ? nothing : false;
                                     f.form === nothing ? d : get(f.form, k, d))
