@@ -10,7 +10,7 @@
 # the feed-level functions receive it: `title = author -> "Posts by $(author.name)"`.
 
 """
-    Feed(; title, link, items, description="", subtitle=nothing, item_title=string, item_description=nothing,
+    Feed(; title, link, items, description="", subtitle=nothing, item_title=escape_html∘string, item_description=nothing,
          item_link=get_absolute_url, item_pubdate=nothing, item_updateddate=nothing,
          item_author_name=nothing, item_author_email=nothing, item_author_link=nothing,
          item_guid=nothing, item_guid_is_permalink=nothing, item_categories=nothing, item_comments=nothing,
@@ -528,7 +528,9 @@ function get_feed(f::Feed, obj, req::Request)
     for item in feed_value(f.items, obj)
         ctx = title_tpl === nothing && desc_tpl === nothing ? nothing :
               (f.get_context_data === nothing ? feed_context_data : f.get_context_data)(; item, site, obj, request = req)
-        title = title_tpl === nothing ? item_attr(f.item_title, item, item) : render(title_tpl, ctx; request = req)
+        # (the default title is the item's string, HTML-escaped: double-escaped in the XML, as Django's item_title)
+        title = title_tpl !== nothing ? render(title_tpl, ctx; request = req) :
+                f.item_title === nothing ? escape_html(string(item)) : item_attr(f.item_title, item)
         description = desc_tpl === nothing ? item_attr(f.item_description, item) : render(desc_tpl, ctx; request = req)
         link = abs_(item_link(item))
         author = item_attr(f.item_author_name, item)

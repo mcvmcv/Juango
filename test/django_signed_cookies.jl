@@ -108,6 +108,13 @@ Juango.unsign(s::DscReversingSigner, signed::AbstractString) = reverse(Juango.un
         v = dsc_value(resp, "c")
         @test count(':', v) == 1
         @test get_signed_cookie(dsc_req("c" => v), "c") == "hello"
+        # max_age with an untimed backend: Django's TypeError (an ArgumentError), a default or not (#590)
+        @test_throws ArgumentError get_signed_cookie(dsc_req("c" => v), "c"; max_age = 10)
+        @test_throws ArgumentError get_signed_cookie(dsc_req("c" => v), "c"; max_age = 10, default = "d")
+    end
+    override_settings(SIGNING_BACKEND = DscReversingSigner) do
+        resp = set_signed_cookie!(HttpResponse(), "c", "hello")
+        @test_throws ArgumentError get_signed_cookie(dsc_req("c" => dsc_value(resp, "c")), "c"; max_age = 10)
     end
     override_settings(SIGNING_BACKEND = "Juango.Signer") do                       # (a dotted name)
         @test Juango.get_cookie_signer() isa Juango.Signer

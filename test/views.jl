@@ -565,7 +565,8 @@ end
         @test occursin("<title>Latest articles</title><link>http://testserver/articles/</link><description>New &lt;stuff&gt;</description>", x)
         @test occursin("<atom:link href=\"http://testserver/feed/\" rel=\"self\"/><language>en</language>", x)
         @test occursin("<ttl>60</ttl>", x) && occursin("<lastBuildDate>", x)
-        @test occursin("<item><title>feed-3 &amp; co</title><link>http://testserver/articles/$(a3.id)/</link><description>&lt;p&gt;Body 3&lt;/p&gt;</description>", x)
+        # (the default item_title is the item escaped, as Django's escape(str(item)): & double-escaped in the XML)
+        @test occursin("<item><title>feed-3 &amp;amp; co</title><link>http://testserver/articles/$(a3.id)/</link><description>&lt;p&gt;Body 3&lt;/p&gt;</description>", x)
         @test occursin("<pubDate>" * Dates.format(date_of(a3), "e, dd u yyyy HH:MM:SS") * " +0000</pubDate>", x)
         @test occursin("<dc:creator xmlns:dc=\"http://purl.org/dc/elements/1.1/\">Feed &lt;Author&gt;</dc:creator>", x)
         @test occursin("<guid>http://testserver/articles/$(a3.id)/</guid><category>news</category><category>a&amp;b</category>", x)
@@ -577,7 +578,7 @@ end
         @test occursin("<feed xml:lang=\"en\" xmlns=\"http://www.w3.org/2005/Atom\"><title>Latest articles</title>", x)   # (attributes sorted, as Django's)
         @test occursin("<link href=\"http://testserver/articles/\" rel=\"alternate\"/><link href=\"http://testserver/feed/atom/\" rel=\"self\"/>", x)
         @test occursin("<id>http://testserver/articles/</id><updated>", x) && occursin("<author><name>Editor</name></author><subtitle>New &lt;stuff&gt;</subtitle>", x)
-        @test occursin("<entry><title>feed-3 &amp; co</title><link href=\"http://testserver/articles/$(a3.id)/\" rel=\"alternate\"/>", x)
+        @test occursin("<entry><title>feed-3 &amp;amp; co</title><link href=\"http://testserver/articles/$(a3.id)/\" rel=\"alternate\"/>", x)
         @test occursin("<published>" * Dates.format(date_of(a3), "yyyy-mm-ddTHH:MM:SS") * "+00:00</published>", x)
         @test occursin("<summary type=\"html\">&lt;p&gt;Body 3&lt;/p&gt;</summary><category term=\"news\"/>", x)
 

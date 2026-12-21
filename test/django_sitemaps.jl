@@ -48,11 +48,24 @@ dsm_index(body) = """<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns
             mk("lastmod-tz/", Dict("fixed" => fixed_tz)), mk("lastmod-mixed/", Dict("mixed" => mixed)),
             mk("lastmod-asc/", Dict("s" => asc)), mk("lastmod-desc/", Dict("s" => desc)),
             mk("models/", Dict("m" => model_sm)), mk("https/", Dict("simple" => https_sm); index = true),
-            mk("two/", Dict("simple" => simple, "fixed" => fixed))]))
+            mk("two/", Dict("simple" => simple, "fixed" => fixed)),
+            mk("idx-mixed/", Dict("mixed" => mixed); index = true), mk("idx-asc/", Dict("asc" => asc, "simple" => simple); index = true),
+            mk("idx-none/", Dict("simple" => simple, "paged" => simple_paged); index = true),
+            mk("idx-paged/", Dict("p" => Sitemap(["/a/", "/b/"]; limit = 1, lastmod = DateTime(2014, 3, 13, 10))); index = true)]))
         try
             c = Client()
             r = get(c, "/simple/sitemap.xml")                                             # test_simple_sitemap_index
             @test text(r) == dsm_index("<sitemap><loc>http://testserver/simple/sitemap-simple.xml</loc><lastmod>2013-03-13T10:00:00</lastmod></sitemap>\n")
+            @test getheader(r, "Last-Modified") == "Wed, 13 Mar 2013 10:00:00 GMT"         # (the index's Last-Modified, #590)
+            r = get(c, "/idx-mixed/sitemap.xml")                                          # test_callable_sitemod_partial (index)
+            @test getheader(r, "Last-Modified") === nothing && !occursin("<lastmod>", text(r))
+            r = get(c, "/idx-asc/sitemap.xml")                                            # test_sitemaps_lastmod_ascending (index: the latest section's)
+            @test getheader(r, "Last-Modified") == "Wed, 13 Mar 2013 10:00:00 GMT"
+            @test occursin("sitemap-asc.xml</loc><lastmod>2013-03-13T00:00:00</lastmod>", text(r))
+            @test getheader(get(c, "/idx-none/sitemap.xml"), "Last-Modified") === nothing   # test_sitemaps_lastmod_mixed (a section without lastmod)
+            r = get(c, "/idx-paged/sitemap.xml")                                          # (every page of a section has its lastmod, as Django's)
+            @test count("<lastmod>2014-03-13T10:00:00</lastmod>", text(r)) == 2
+            @test getheader(r, "Last-Modified") == "Thu, 13 Mar 2014 10:00:00 GMT"
             r = get(c, "/simple/sitemap-simple.xml")                                      # test_simple_sitemap_section
             want = dsm_urlset("<url><loc>http://testserver/location/</loc><lastmod>2013-03-13</lastmod><changefreq>never</changefreq><priority>0.5</priority></url>\n")
             @test text(r) == want

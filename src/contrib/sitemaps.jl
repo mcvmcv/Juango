@@ -190,35 +190,50 @@ function sitemap_view(sitemaps; template_name = nothing, content_type = "applica
 end
 
 """
+A section's lastmod in the index (Django's `Sitemap.get_latest_lastmod`): a fixed `lastmod` itself; with a function (or
+field) the latest of its items', or `nothing` when an item has none.
+"""
+function sitemap_latest_lastmod(s::Sitemap, req)
+    s.lastmod === nothing && return nothing
+    s.lastmod isa Union{Symbol,Function} || return s.lastmod
+    base = sitemap_base_items(s, req)
+    mods = Any[item_value(s.lastmod, x) for x in (base isa QuerySet ? collect(base) : base)]
+    (isempty(mods) || any(isnothing, mods)) && return nothing
+    mods[argmax(utc_datetime.(mods))]
+end
+
+"""
     sitemap_index_view(sitemaps; section_url = nothing, sitemap_url_name = nothing, template_name = nothing,
                        content_type = "application/xml; charset=utf-8")
 
 A sitemap index view: one `<sitemap>` per section page, pointing at `section_url(section)`, or at the URL named
 `sitemap_url_name` reversed with `section` (Django's), by default `sitemap-<section>.xml` next to the index's own URL.
 With a `template_name` the index is that template rendered with `sitemaps` in the context: one dictionary per page with
-`location` and `last_mod`.
+`location` and `last_mod`. Each section's `last_mod` is `sitemap_latest_lastmod` (on every page of it), and when every
+section has one the response's `Last-Modified` is the latest, as Django's.
 """
 function sitemap_index_view(sitemaps; section_url = nothing, sitemap_url_name = nothing, template_name = nothing,
                             content_type = "application/xml; charset=utf-8")
     name_view!(function (req::Request; kw...)
         pages = Dict{String,Any}[]
+        all_lastmod, latest = true, nothing          # (Last-Modified: the latest section lastmod, when every section has one)
         for (name, s) in sort(collect(pairs_of_sitemaps(sitemaps)); by = first)
             items = sitemap_items(s, req)
             url = section_url !== nothing ? section_url(name) : sitemap_url_name !== nothing ? reverse_url(sitemap_url_name; section = name) :
                   replace(req.path, r"[^/]*$" => "sitemap-$name.xml")
             loc = absolute(req, url, s.protocol)
-            last_mod = nothing
-            if s.lastmod !== nothing
-                base = sitemap_base_items(s, req)
-                mods = filter(!isnothing, Any[item_value(s.lastmod, x) for x in (base isa QuerySet ? collect(base) : base)])
-                isempty(mods) || (last_mod = mods[argmax(utc_datetime.(mods))])
+            last_mod = sitemap_latest_lastmod(s, req)
+            if all_lastmod
+                last_mod === nothing ? (all_lastmod = false) :
+                    (latest = latest === nothing ? utc_datetime(last_mod) : max(latest, utc_datetime(last_mod)))
             end
             for p in 1:num_pages(s, items)
-                push!(pages, Dict{String,Any}("location" => p == 1 ? loc : "$loc?p=$p", "last_mod" => p == 1 ? last_mod : nothing))
+                push!(pages, Dict{String,Any}("location" => p == 1 ? loc : "$loc?p=$p", "last_mod" => last_mod))
             end
         end
+        header = all_lastmod ? latest : nothing
         if template_name !== nothing
-            return sitemap_response(render_to_string(template_name, Dict{String,Any}("sitemaps" => pages); request = req), nothing; content_type)
+            return sitemap_response(render_to_string(template_name, Dict{String,Any}("sitemaps" => pages); request = req), header; content_type)
         end
         io = IOBuffer()
         print(io, """<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n""")
@@ -228,7 +243,7 @@ function sitemap_index_view(sitemaps; section_url = nothing, sitemap_url_name = 
             print(io, "</sitemap>\n")
         end
         print(io, "</sitemapindex>\n")
-        sitemap_response(take_string!(io), nothing; content_type)
+        sitemap_response(take_string!(io), header; content_type)
     end, "sitemap_index")
 end
 

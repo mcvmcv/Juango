@@ -42,7 +42,7 @@ dsy_items(x, tag = "item") = dsy_all(x, tag)
                    items = () -> objects(DsyEntry), author_name = "Sally Smith", author_email = "test@example.com",
                    author_link = "http://www.example.com/", categories = ["python", "django"],
                    feed_copyright = "Copyright (c) 2007, Sally Smith", ttl = 600,
-                   item_title = :title, item_description = e -> "Overridden description: $(e.title)",
+                   item_description = e -> "Overridden description: $(e.title)",
                    item_pubdate = :published, item_updateddate = :updated,
                    item_author_name = "Sally Smith", item_author_email = "test@example.com", item_author_link = "http://www.example.com/",
                    item_comments = e -> get_absolute_url(e) * "article/$(e.id)/comments",
@@ -129,7 +129,8 @@ dsy_items(x, tag = "item") = dsy_all(x, tag)
             @test dsy_one(x, "lastBuildDate") == "Mon, 25 Mar 2013 20:00:00 +0000"
             @test getheader(get(c, "/syndication/latest/"), "Last-Modified") == "Mon, 25 Mar 2013 20:00:00 GMT"
             x = text(get(c, "/syndication/rss2/"))                                         # test_title_escaping
-            @test occursin("<title>A &amp; B &lt; C &gt; D</title>", x)
+            @test occursin("<title>A &amp;amp; B &amp;lt; C &amp;gt; D</title>", x)   # (double-escaped: the default item_title escapes)
+            @test occursin("<title>A &amp; B &lt; C &gt; D</title>", text(Feed(rss; item_title = :title)(Request("GET", "/f/"; headers = Dict("host" => "testserver")))))  # (an item_title of your own: escaped once)
             override_settings(TIME_ZONE = "Europe/Paris") do                              # test_naive_datetime_conversion (naive: in TIME_ZONE)
                 x = text(get(c, "/syndication/naive/"))
                 @test dsy_one(x, "pubDate") == "Thu, 25 Sep 1986 20:15:00 +0200" && dsy_one(x, "lastBuildDate") == "Thu, 25 Sep 1986 20:15:00 +0200"
@@ -205,7 +206,7 @@ end
                    items = () -> objects(DsyEntry), author_name = "Sally Smith", author_email = "test@example.com",
                    author_link = "http://www.example.com/", categories = ["python", "django"],
                    feed_copyright = "Copyright (c) 2007, Sally Smith", ttl = 600,
-                   item_title = :title, item_description = e -> "Overridden description: $(e.title)",
+                   item_description = e -> "Overridden description: $(e.title)",
                    item_pubdate = :published, item_updateddate = :updated,
                    item_author_name = "Sally Smith", item_author_email = "test@example.com", item_author_link = "http://www.example.com/",
                    item_categories = ["python", "testing"], item_copyright = "Copyright (c) 2007, Sally Smith")

@@ -1600,7 +1600,8 @@ end
 
 The value of a cookie set with `set_signed_cookie!`. Without a `default`, a missing cookie
 throws `KeyError`, a tampered one `BadSignature` and one older than `max_age` seconds
-`SignatureExpired`; with a `default`, those return it instead (as Django).
+`SignatureExpired`; with a `default`, those return it instead (as Django). A `SIGNING_BACKEND` whose `unsign` takes no
+`max_age` (a `Signer`) given one throws an `ArgumentError` (Django's TypeError), with a default too.
 """
 function get_signed_cookie(req::Request, name; default = NO_COOKIE_DEFAULT, salt = "", max_age = nothing)
     raw = get(req.COOKIES, string(name), nothing)
@@ -1609,9 +1610,13 @@ function get_signed_cookie(req::Request, name; default = NO_COOKIE_DEFAULT, salt
         return default
     end
     unsign_with(signer) = max_age === nothing ? unsign(signer, raw) : unsign(signer, raw; max_age)
+    signer = get_cookie_signer(; salt = signed_cookie_salt(name, salt))
+    # a backend without max_age (a Signer) given one: refused, even with a default (Django's TypeError)
+    max_age === nothing || hasmethod(unsign, Tuple{typeof(signer),String}, (:max_age,)) ||
+        throw(ArgumentError("$(nameof(typeof(signer))).unsign() got an unexpected keyword argument 'max_age'"))
     try
         v = try
-            unsign_with(get_cookie_signer(; salt = signed_cookie_salt(name, salt)))
+            unsign_with(signer)
         catch e
             e isa BadSignature || rethrow()
             # a cookie set before the salt changed (SIGNED_COOKIE_LEGACY_SALT_FALLBACK)
