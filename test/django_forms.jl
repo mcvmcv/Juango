@@ -259,7 +259,7 @@ end
     @test Juango.clean(f, "") === nothing && Juango.clean(f, nothing) === nothing
 
     # UUIDField
-    u = Juango.UUID("550e8400-e29b-41d4-a716-446655440000")
+    u = UUID("550e8400-e29b-41d4-a716-446655440000")
     @test Juango.clean(UUIDField(), "550e8400e29b41d4a716446655440000") == u
     @test Juango.clean(UUIDField(), "550e8400-e29b-41d4-a716-446655440000") == u
     @test Juango.clean(UUIDField(required = false), "") === nothing && Juango.clean(UUIDField(required = false), nothing) === nothing
@@ -417,6 +417,17 @@ end
     # a disabled field shows its initial value, not the submitted one
     jf = Form([:json_field => JSONField(disabled = true)]; data = Dict("json_field" => "[\"bar\"]"), initial = Dict(:json_field => ["foo"]))
     @test occursin("[&quot;foo&quot;]</textarea>", as_p(jf).s)
+    # test_custom_encoder_decoder (#502): the decoder makes the "uuid" key a UUID; the encoder writes the value's text
+    as_uuid(d) = d isa AbstractDict && haskey(d, "uuid") ? merge(d, Dict("uuid" => UUID(d["uuid"]))) : d
+    value = Dict("uuid" => UUID("c141e152-6550-4172-a784-05448d98204b"))
+    encoded = "{\"uuid\": \"c141e152-6550-4172-a784-05448d98204b\"}"
+    jf = JSONField(encoder = v -> "{\"uuid\": \"$(v["uuid"])\"}", decoder = s -> as_uuid(Juango.JSON.parse(s)))
+    @test occursin("{&quot;uuid&quot;: &quot;c141e152", as_p(Form([:j => jf]; initial = Dict(:j => value))).s)     # prepare_value
+    @test Juango.json_text(jf, value) == encoded
+    @test Juango.clean(jf, encoded) == value
+    # (model fields) test_invalid_encoder, test_invalid_decoder: not callable
+    @test_throws "The encoder parameter must be a callable object." JSONField(encoder = 42)
+    @test_throws "The decoder parameter must be a callable object." JSONField(decoder = "x")
 end
 
 @testset "django forms_tests: field_tests (URLField, GenericIPAddressField)" begin

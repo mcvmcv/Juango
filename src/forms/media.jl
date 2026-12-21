@@ -230,7 +230,10 @@ struct MultiSpec
     compress::Function
     decompress::Function
     require_all::Bool        # every part must be given (else a required part left empty is "incomplete")
+    split_array::Bool        # a SplitArrayField: the parts are one list's items
+    remove_trailing_nulls::Bool
 end
+MultiSpec(fields, compress, decompress, require_all) = MultiSpec(fields, compress, decompress, require_all, false, false)
 
 """
     MultiValueField(fields; compress, decompress, require_all_fields = true, kw...)
@@ -252,6 +255,64 @@ function MultiValueField(fields::AbstractVector; compress, decompress, widget = 
 end
 
 
+"""
+    SplitArrayField(base_field, size; remove_trailing_nulls = false, kw...)
+
+A form field for a list of `size` items, each in an input of its own (`name_0`, `name_1`, ...) cleaned as `base_field`
+cleans a value (contrib.postgres's `SplitArrayField`): `SplitArrayField(CharField(), 3)` reads `array_0`, `array_1` and
+`array_2` into `["a", "b", "c"]`. A required one needs an item; an item's errors say which ("Item 3 in the array did
+not validate: This field is required."). `remove_trailing_nulls = true` drops the empty items at the end, so the list
+may be shorter (`[]` when none is given). Use it in place of a model ArrayField's form field: `ModelForm(T; extra_fields = [:tags =>
+SplitArrayField(CharField(max_length = 20), 3)]`.
+"""
+function SplitArrayField(base::Field, size::Integer; remove_trailing_nulls::Bool = false, kw...)
+    size >= 0 || throw(ArgumentError("SplitArrayField: size must be at least 0"))
+    f = Field(:multi; kw...)
+    f.related = MultiSpec(Field[deepcopy(base) for _ in 1:size], identity,
+                          v -> v === nothing ? Any[] : collect(Any, v), false, true, remove_trailing_nulls)
+    f.widget = MultiWidget()
+    f
+end
+"Whether a form field is a SplitArrayField."
+split_array_field(fld::Field) = fld.kind === :multi && fld.related isa MultiSpec && fld.related.split_array
+
+"A SplitArrayField's items with the empty ones at the end dropped (with `remove_trailing_nulls`), and where they began."
+function split_array_trim(spec::MultiSpec, vals)
+    spec.remove_trailing_nulls || return vals, nothing
+    idx = nothing
+    for i in length(vals):-1:1
+        x = vals[i]
+        x === nothing || (x isa AbstractString && isempty(x)) || (x isa Union{AbstractVector,AbstractDict} && isempty(x)) || break
+        idx = i
+    end
+    idx === nothing ? (vals, nothing) : (vals[1:idx-1], idx)
+end
+
+"Clean a SplitArrayField's items (Django's `SplitArrayField.clean`): `(list, nothing)` or `(nothing, messages)`."
+function clean_split_array(fld::Field, raws)
+    spec = fld.related
+    raws === nothing && (raws = Any[])
+    raws = collect(Any, raws)
+    blank(r) = r === nothing || (r isa AbstractString && isempty(strip(r)))
+    all(blank, raws) && !fld.blank && return nothing, [field_message(fld, "required", gettext("This field is required."))]
+    vals, errs = Any[], Vector{Union{Nothing,Vector{String}}}()
+    for i in 1:max(length(spec.fields), length(raws))
+        r = i <= length(raws) ? raws[i] : nothing
+        sub = spec.fields[min(i, length(spec.fields))]
+        try
+            push!(vals, clean(sub, r)); push!(errs, nothing)
+        catch e
+            e isa ValidationError || rethrow()
+            pre = field_message(fld, "item_invalid", gettext("Item %(nth)s in the array did not validate:"), Dict("nth" => i))
+            push!(errs, [pre * " " * m for m in reduce(vcat, collect(values(e.errors)); init = String[])])
+            push!(vals, r)
+        end
+    end
+    vals, cut = split_array_trim(spec, vals)
+    cut === nothing || (errs = errs[1:cut-1])
+    msgs = String[m for e in errs if e !== nothing for m in e]
+    isempty(msgs) ? (vals, nothing) : (nothing, msgs)
+end
 """
 A date and a time input making one `DateTime` (aware in the current time zone with `USE_TZ`).
 `error_messages` can replace "invalid_date" and "invalid_time", as Django's.
@@ -297,6 +358,7 @@ required part left empty is "incomplete" (its field's `error_messages["incomplet
 """
 function clean_multi(fld::Field, raws)
     spec = fld.related
+    spec.split_array && return clean_split_array(fld, raws)
     raws === nothing && (raws = fill(nothing, length(spec.fields)))
     raws = Any[i <= length(raws) ? raws[i] : nothing for i in eachindex(spec.fields)]
     all(r -> r === nothing || isempty(strip(string(r))), raws) && return nothing, nothing

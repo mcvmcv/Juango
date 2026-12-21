@@ -739,6 +739,8 @@ order_by(annotate(qs; rank = SearchRank(SearchVector(:title, :body), SearchQuery
 - **Postgres extension:** `CICharField` creates the `citext` extension the first time a table needs it (and `HStoreField` the `hstore` one).
 - **Partial and expression indexes:** `Index(:handle; name = "...", unique = true, condition = Q(active = true))` indexes only the rows that match, `Index(Lower(:email); name = "...")` indexes an expression, and on Postgres `include = [:field]` and `opclasses = ["varchar_pattern_ops"]` are supported. MySQL/MariaDB skip partial and expression indexes.
 - **Comments:** `TextField(db_comment = "...")` and `Meta(db_table_comment = "...")` become database comments on Postgres and MySQL/MariaDB (SQLite has none). Migrations track them.
+- **JSON encoding:** `JSONField(encoder = v -> json_text, decoder = text -> value)` writes and reads the value through your functions (Django's `encoder` and `decoder`), in the database and in forms. Without them dates, times and UUIDs are written as text and decimals as numbers, as Django's `DjangoJSONEncoder`, and read back as plain values.
+- **Array form fields:** `SimpleArrayField(base; delimiter = ",")` reads a list typed in one box, and `SplitArrayField(base, size; remove_trailing_nulls = false)` one item per input (`name_0`, `name_1`, ...), each cleaned as `base` cleans a value, as contrib.postgres's. Use one for a model's ArrayField with `ModelForm(T; extra_fields = [:tags => SplitArrayField(CharField(max_length = 20), 3)])`.
 
 #### PostgreSQL extras
 

@@ -164,3 +164,38 @@ end
     @test !isempty(DSVM.op_actions(op2, b, before, DSVM.state_forwards!(op2, Juango.copy_state(before), Juango.modelmeta(DsvArticle).app),
                                   String[]; app = Juango.modelmeta(DsvArticle).app))
 end
+
+# --- tests/model_fields/test_jsonfield.py: encoder and decoder (#502) ---------------------------------------
+dsv_as_uuid(d) = d isa AbstractDict && haskey(d, "uuid") ? merge(d, Dict{String,Any}("uuid" => UUID(d["uuid"]))) : d
+@model struct DsvNullableJSONModel
+    value = JSONField(blank = true, null = true)
+    value_custom = JSONField(encoder = v -> Juango.JSON.json(Dict(string(k) => string(x) for (k, x) in v)),
+                             decoder = s -> dsv_as_uuid(Juango.JSON.parse(s)), null = true)
+    Meta(table = "dsv_nullablejson", required_db_features = [:supports_json_field])
+end
+redirect_stdout(devnull) do
+    Juango.sync_models!([DsvNullableJSONModel]); append!(PORT_MODELS, [DsvNullableJSONModel])
+end
+
+@testset "django model_fields: JSONField encoder and decoder" begin
+    port_block() do
+        # test_custom_encoder_decoder
+        value = Dict{String,Any}("uuid" => UUID("d85e2076-b67c-4ee7-8c3a-2bf5a2cc2475"))
+        obj = DsvNullableJSONModel(value_custom = value)
+        full_clean(obj)
+        save!(obj)
+        refresh!(obj)
+        @test obj.value_custom == value && obj.value_custom["uuid"] isa UUID
+        @test get(DsvNullableJSONModel; pk = obj.pk).value_custom == value
+        # the plain field reads plain values back (Juango writes a UUID as its text, as DjangoJSONEncoder)
+        o2 = create(DsvNullableJSONModel; value = value)
+        @test get(DsvNullableJSONModel; pk = o2.pk).value == Dict("uuid" => "d85e2076-b67c-4ee7-8c3a-2bf5a2cc2475")
+        # an encoder that refuses the value: "Value must be valid JSON." (test_validation_error's message)
+        bad = DsvNullableJSONModel(value_custom = [1, 2])
+        @test_throws "Value must be valid JSON." full_clean(bad)
+        # test_formfield_custom_encoder_decoder: the model field's form field has them
+        f = Juango.getfield_meta(DsvNullableJSONModel, :value_custom)
+        @test Juango.json_encoder(f) !== nothing && Juango.json_decoder(f) !== nothing
+        @test Juango.json_encoder(Juango.getfield_meta(DsvNullableJSONModel, :value)) === nothing
+    end
+end

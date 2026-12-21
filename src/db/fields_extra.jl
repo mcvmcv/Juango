@@ -15,8 +15,43 @@
 
 const RANGE_KINDS = (:intrange, :daterange, :datetimerange, :decimalrange)
 
-"A JSON value (`Dict`, `Vector`, numbers, strings, `nothing`): `jsonb` on PostgreSQL, text on SQLite."
-JSONField(; kw...) = Field(:json; kw...)
+"""
+    JSONField(; encoder = nothing, decoder = nothing, kw...)
+
+A JSON value (`Dict`, `Vector`, numbers, strings, `nothing`): `jsonb` on PostgreSQL, text on SQLite. Dates, times, UUIDs
+and decimals are written as Django's `DjangoJSONEncoder` writes them (text, and decimals as numbers).
+
+`encoder` is a function from the value to its JSON text, and `decoder` one from JSON text to the value (Django's
+`encoder` and `decoder`, as `json.dumps(v, cls=encoder)` and `json.loads(s, cls=decoder)` use them), for the database
+and for the field in a form: `JSONField(decoder = s -> revive_uuids(JSON.parse(s)))`.
+"""
+function JSONField(; encoder = nothing, decoder = nothing, kw...)
+    encoder === nothing || is_callable(encoder) || throw(ArgumentError("The encoder parameter must be a callable object."))
+    decoder === nothing || is_callable(decoder) || throw(ArgumentError("The decoder parameter must be a callable object."))
+    f = Field(:json; kw...)
+    if encoder !== nothing || decoder !== nothing
+        f.form = something(f.form, Dict{Symbol,Any}())
+        encoder === nothing || (f.form[:json_encoder] = encoder)
+        decoder === nothing || (f.form[:json_decoder] = decoder)
+    end
+    f
+end
+is_callable(x) = x isa Base.Callable || !isempty(methods(x))
+"A JSONField's `encoder` (value to JSON text), or nothing."
+json_encoder(f::Field) = f.form === nothing ? nothing : get(f.form, :json_encoder, nothing)
+"A JSONField's `decoder` (JSON text to value), or nothing."
+json_decoder(f::Field) = f.form === nothing ? nothing : get(f.form, :json_decoder, nothing)
+"A JSON field's value as JSON text: through its `encoder`, if it has one."
+json_text(f::Field, v) = (e = json_encoder(f); e === nothing ? JSON.json(json_scalar_tree(v)) : String(e(v)))
+"""
+JSON read back from the database or a form (text, or a value a driver decoded already): through the field's `decoder`,
+if it has one, else as plain Julia values.
+"""
+function json_value(f::Field, v)
+    d = json_decoder(f)
+    d === nothing && return v isa AbstractString ? plainjson(JSON.parse(v)) : plainjson(v)
+    d(v isa AbstractString ? String(v) : JSON.json(v))
+end
 
 """
     ArrayField(base_field; kw...)
@@ -286,7 +321,7 @@ function to_db(f::Field, v)
     if k === :json
         p = json_nonfinite_path(v)
         p === nothing || throw(ArgumentError("$(f.name): JSON can't hold NaN or infinity (at $p)"))
-        return JSON.json(json_scalar_tree(v))
+        return json_text(f, v)
     end
     k === :hstore && return encode_hstore(backend(), v)
     k === :array && return encode_array(backend(), prep_array(f, v), f.related)
@@ -542,7 +577,7 @@ end
 
 function from_db_extra(f::Field, v)
     k = f.kind
-    k === :json && return v isa AbstractString ? plainjson(JSON.parse(v)) : plainjson(v)
+    k === :json && return json_value(f, v)
     k === :hstore && return decode_hstore(v)
     k === :array && return decode_array(f, v)
     k in RANGE_KINDS && return decode_range(f, v)

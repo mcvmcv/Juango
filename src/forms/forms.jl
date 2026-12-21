@@ -794,7 +794,7 @@ function to_julia(fld::Field, raw)
         return hstore_dict(v), nothing
     elseif k === :json
         v = try
-            plainjson(JSON.parse(s))
+            json_value(fld, s)
         catch
             return nothing, gettext("Enter a valid JSON.")
         end
@@ -1293,6 +1293,9 @@ function changed_fields(f::Form)
             (iv === nothing || !isapprox(v, iv; atol = 1e-6)) && push!(out, fld.name)
             continue
         end
+        # a SplitArrayField with no items (its empty ones at the end dropped) and nothing before hasn't changed, as Django's
+        split_array_field(fld) && err === nothing && v isa AbstractVector && isempty(v) &&
+            (init === nothing || init isa AbstractVector && isempty(init)) && continue
         (err !== nothing || !isequal(normalized(v), normalized(init))) && push!(out, fld.name)
     end
     out
@@ -1369,7 +1372,8 @@ function display_value(bf::BoundField)
     fld.kind === :multichoice && return v === nothing ? Any[] : [string(x) for x in v]
     fld.kind === :modelchoice && v isa Model && return choice_key(fld.related, v)
     v === nothing && return v
-    fld.kind in (:json, :hstore) && return JSON.json(json_scalar_tree(v))
+    fld.kind === :json && return json_text(fld, v)
+    fld.kind === :hstore && return JSON.json(json_scalar_tree(v))
     fld.kind === :array && return array_form_text(fld, v)
     fld.kind === :tags && return v isa AbstractString ? v : edit_string_for_tags(v)     # (taggit's TagField: names or tags)
     v isa ValueRange && return string(something(v.lower, ""), ", ", something(v.upper, ""))
@@ -1527,7 +1531,8 @@ select_date_order() = startswith(lowercase(get_language()), "en") ? ("month", "d
 "The id a field's label points at: a SelectDateWidget's first select, a range's lower bound, as Django's `id_for_label`."
 label_id(bf::BoundField) = renders_itself(bf.field.widget) ? id_for_label(bf.field.widget, html_id(bf.form, bf.field)) :
     bf.field.widget isa SelectDateWidget ? html_id(bf.form, bf.field) * "_" * first(select_date_order()) :
-    bf.field.kind in RANGE_KINDS && widget_kind(bf.field.widget) !== :text && !isempty(html_id(bf.form, bf.field)) ? html_id(bf.form, bf.field) * "_0" :
+    (bf.field.kind in RANGE_KINDS && widget_kind(bf.field.widget) !== :text || split_array_field(bf.field)) && !isempty(html_id(bf.form, bf.field)) ?
+        html_id(bf.form, bf.field) * "_0" :
     html_id(bf.form, bf.field)
 
 """
@@ -2136,7 +2141,8 @@ end
 label_html(fld::Field) = form_option(fld, :safe_label) ? label(fld) : escape_html(label(fld))
 
 "Whether a field's inputs are a group, shown in a `<fieldset>` (radios, checkboxes, a multi-value field)."
-uses_fieldset(fld::Field) = renders_itself(fld.widget) ? use_fieldset(fld.widget) : widget_type(fld) in ("radioselect", "checkboxselectmultiple", "multi")
+uses_fieldset(fld::Field) = renders_itself(fld.widget) ? use_fieldset(fld.widget) :
+    !split_array_field(fld) && widget_type(fld) in ("radioselect", "checkboxselectmultiple", "multi")    # (a SplitArrayWidget has a label, as Django's)
 
 "Validate a bound form not validated yet (rendering it and reading its errors do, as Django's `form.errors`)."
 ensure_validated(f::Form) = (f.data !== nothing && !f.validated && is_valid(f); f)

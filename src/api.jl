@@ -37,7 +37,7 @@ export Template, render_to_string, get_template, mark_safe, SafeString, escape_h
 export Model, @model, @abstract_model, Field, CharField, TextField, EmailField, SlugField, URLField,
        IntegerField, BigIntegerField, SmallIntegerField, PositiveIntegerField, PositiveBigIntegerField,
        PositiveSmallIntegerField, AutoField, BigAutoField, SmallAutoField, FloatField, DecimalField,
-       BooleanField, DateTimeField, DateField, TimeField, DurationField, JSONField, ArrayField, SimpleArrayField,
+       BooleanField, DateTimeField, DateField, TimeField, DurationField, JSONField, ArrayField, SimpleArrayField, SplitArrayField,
        UUIDField, BinaryField, GenericIPAddressField, FilePathField, IntegerRangeField, BigIntegerRangeField, DateRangeField,
        DateTimeRangeField, DecimalRangeField, ValueRange, FileField, ImageField, UploadedFile, FileExtensionValidator,
        Validator, RegexValidator, EmailValidator, URLValidator, MinValueValidator, MaxValueValidator, KeysValidator, RangeMinValueValidator, RangeMaxValueValidator, MinLengthValidator,

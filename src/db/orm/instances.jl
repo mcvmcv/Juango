@@ -773,6 +773,8 @@ function validate_field(f::Field, v)
     end
     if f.kind === :json && (p = json_nonfinite_path(v)) !== nothing
         push!(errs, field_message(f, "invalid", gettext("JSON can't hold NaN or infinity (at %(path)s)."), Dict("path" => p)))
+    elseif f.kind === :json && json_encoder(f) !== nothing && !(try json_text(f, v); true catch; false end)
+        push!(errs, field_message(f, "invalid", gettext("Value must be valid JSON.")))      # (the encoder refused it, as Django's)
     end
     if f.kind === :ipaddress
         r = clean_ip(string(v), f.related.protocol, f.related.unpack_ipv4)

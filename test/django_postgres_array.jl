@@ -242,3 +242,67 @@ end
     @test !changed(SimpleArrayField(CharField()), nothing, "")                                          # test_has_changed_empty
     @test !changed(SimpleArrayField(CharField()), [], "")
 end
+
+@testset "django postgres_tests test_array: TestSplitFormField (#502)" begin
+    msgs(f, v) = try clean(f, v); String[] catch e; e isa ValidationError || rethrow(); reduce(vcat, collect(values(e.errors)); init = String[]) end
+    sform(f, data) = (fm = Form([:array => f]; data = Dict{String,Any}(data)); (is_valid(fm), fm))
+    # test_valid
+    ok, fm = sform(SplitArrayField(CharField(), 3), ["array_0" => "a", "array_1" => "b", "array_2" => "c"])
+    @test ok && fm.cleaned_data[:array] == ["a", "b", "c"]
+    # test_required
+    ok, fm = sform(SplitArrayField(CharField(), 3; required = true), ["array_0" => "", "array_1" => "", "array_2" => ""])
+    @test !ok && fm.errors[:array] == ["This field is required."]
+    # test_remove_trailing_nulls
+    ok, fm = sform(SplitArrayField(CharField(required = false), 5; remove_trailing_nulls = true),
+                   ["array_0" => "a", "array_1" => "", "array_2" => "b", "array_3" => "", "array_4" => ""])
+    @test ok && fm.cleaned_data[:array] == ["a", "", "b"]
+    # test_remove_trailing_nulls_not_required
+    ok, fm = sform(SplitArrayField(CharField(required = false), 2; remove_trailing_nulls = true, required = false),
+                   ["array_0" => "", "array_1" => ""])
+    @test ok && fm.cleaned_data[:array] == []
+    # test_required_field
+    ok, fm = sform(SplitArrayField(CharField(), 3), ["array_0" => "a", "array_1" => "b", "array_2" => ""])
+    @test !ok && fm.errors[:array] == ["Item 3 in the array did not validate: This field is required."]
+    # test_invalid_integer
+    @test msgs(SplitArrayField(IntegerField(max_value = 100), 2), [0, 101]) ==
+          ["Item 2 in the array did not validate: Ensure this value is less than or equal to 100."]
+    # test_rendering
+    html = as_div(Form([:array => SplitArrayField(CharField(), 3)])).s
+    @test occursin("<label for=\"id_array_0\">Array:</label>", html)
+    for i in 0:2
+        @test occursin(Regex("<input type=\"text\" name=\"array_$i\" id=\"id_array_$i\" required>"), html)
+    end
+    # test_invalid_char_length
+    @test msgs(SplitArrayField(CharField(max_length = 2), 3), ["abc", "c", "defg"]) ==
+          ["Item 1 in the array did not validate: Ensure this value has at most 2 characters (it has 3).",
+           "Item 3 in the array did not validate: Ensure this value has at most 2 characters (it has 4)."]
+    # test_invalid_char_length_with_remove_trailing_nulls
+    @test msgs(SplitArrayField(CharField(max_length = 2, required = false), 3; remove_trailing_nulls = true), ["abc", "", ""]) ==
+          ["Item 1 in the array did not validate: Ensure this value has at most 2 characters (it has 3)."]
+    # test_splitarraywidget_value_omitted_from_data
+    mf(data; kw...) = ModelForm(DpaIntegerArrayModel; fields = [:field], data = Dict{String,Any}(data),
+                                extra_fields = [:field => SplitArrayField(IntegerField(), 2; required = false, kw...)])
+    form = mf(["field_0" => "1", "field_1" => "2"])
+    @test is_valid(form) && isempty(form.errors)
+    @test save!(form; commit = false).field == [1, 2]
+    # test_splitarrayfield_has_changed
+    function chg(initial, data; kw...)
+        obj = DpaIntegerArrayModel(; initial...)
+        f = ModelForm(DpaIntegerArrayModel; fields = [:field], data = Dict{String,Any}(data), instance = obj,
+                      extra_fields = [:field => SplitArrayField(IntegerField(), 2; required = false, kw...)])
+        has_changed(f)
+    end
+    @test chg((;), ["field_0" => "", "field_1" => ""])
+    @test chg((; field = nothing), ["field_0" => "", "field_1" => ""])
+    @test chg((; field = [1]), ["field_0" => "", "field_1" => ""])
+    @test chg((; field = [1]), ["field_0" => "1", "field_1" => "0"])
+    @test !chg((; field = [1, 2]), ["field_0" => "1", "field_1" => "2"])
+    @test chg((; field = [1, 2]), ["field_0" => "a", "field_1" => "b"])
+    # test_splitarrayfield_remove_trailing_nulls_has_changed
+    @test !chg((;), ["field_0" => "", "field_1" => ""]; remove_trailing_nulls = true)
+    @test !chg((; field = nothing), ["field_0" => "", "field_1" => ""]; remove_trailing_nulls = true)
+    @test !chg((; field = Int[]), ["field_0" => "", "field_1" => ""]; remove_trailing_nulls = true)
+    @test !chg((; field = [1]), ["field_0" => "1", "field_1" => ""]; remove_trailing_nulls = true)
+    # not translated: TestSplitFormWidget's get_context (Juango's widgets have no context dicts) and
+    # test_render/test_render_attrs (the inputs are tested by test_rendering above)
+end
