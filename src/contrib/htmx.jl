@@ -21,9 +21,14 @@ for htmx requests; in Julia use `is_htmx(req)` or `req.htmx.request`.
 - `request`: htmx sent the request (`HX-Request`)
 - `boosted`: by an element with `hx-boost`
 - `current_url`, `current_url_abs_path`: the browser's URL (and its path and query, for this site)
-- `target`, `trigger`, `trigger_name`: the ids (and name) of the target and triggering elements
+- `target`, `trigger`, `trigger_name`: the ids (and name) of the target and triggering elements (`trigger` and
+  `trigger_name` are htmx 2's; htmx 4 sends `source` instead)
 - `history_restore_request`: htmx wants the whole page to restore its history
 - `prompt`: the user's answer to `hx-prompt`
+- `request_type` (htmx 4): `"partial"` or `"full"`; `source` (htmx 4): the triggering element, e.g. `"button#save"`
+- `ptag` (htmx 4, with the hx-ptag extension): the polling tag htmx was last sent (see `hx_ptag`)
+- `triggering_event`: the event that triggered the request, decoded from JSON (the event-header extension's
+  `Triggering-Event`), or `nothing` when there's none or it isn't JSON
 """
 struct HtmxDetails
     req::Request
@@ -49,11 +54,18 @@ function Base.getproperty(h::HtmxDetails, s::Symbol)
         (isempty(uri.host) || uri.host == split(get_host(req), ':')[1]) || return nothing    # another site
         return (isempty(uri.path) ? "/" : uri.path) * (isempty(uri.query) ? "" : "?" * uri.query)
     end
-    s in (:target, :trigger, :trigger_name, :prompt) && return hx_header(req, replace(string(s), '_' => '-'))
+    s in (:target, :trigger, :trigger_name, :prompt, :request_type, :source, :ptag) && return hx_header(req, replace(string(s), '_' => '-'))
+    if s === :triggering_event
+        v = header(req, "triggering-event")
+        v === nothing && return nothing
+        header(req, "triggering-event-uri-autoencoded") == "true" && (v = URIs.unescapeuri(v))
+        return try JSON.parse(v) catch; nothing end
+    end
     throw(ArgumentError("HtmxDetails has no property $s"))
 end
 Base.propertynames(::HtmxDetails, private::Bool = false) =
-    (:request, :boosted, :current_url, :current_url_abs_path, :target, :trigger, :trigger_name, :history_restore_request, :prompt)
+    (:request, :boosted, :current_url, :current_url_abs_path, :target, :trigger, :trigger_name, :history_restore_request, :prompt,
+     :request_type, :source, :ptag, :triggering_event)
 tattr(h::HtmxDetails, ::Val{S}) where {S} = S in propertynames(h) ? getproperty(h, S) : NOTFOUND
 truthy(h::HtmxDetails) = h.request
 Base.show(io::IO, h::HtmxDetails) = print(io, "HtmxDetails(request = ", h.request, ")")
@@ -148,6 +160,27 @@ function hx_trigger(resp::HttpResponse, events; after::Symbol = :receive)
 end
 
 """
+    hx_ptag((req; kw...) -> tag_or_nothing)(view)
+
+django-htmx's `ptag` decorator, for polling with htmx 4's hx-ptag extension: the function gives the content's
+tag (e.g. a hash or a version). A GET or HEAD whose `HX-PTag` header is that tag gets 304 Not Modified without
+running the view, so htmx keeps what it has; otherwise the view runs and the response gets an `HX-PTag` header
+(unless it has one already).
+"""
+function hx_ptag(ptag_func)
+    function (view)
+        w = function (req; kw...)
+            tag = ptag_func(req; kw...)
+            safe = req.method in ("GET", "HEAD")
+            resp = safe && tag !== nothing && header(req, "hx-ptag") == string(tag) ? HttpResponseNotModified() : view(req; kw...)
+            safe && tag !== nothing && resp isa HttpResponse && getheader(resp, "HX-PTag") === nothing && setheader!(resp, "HX-PTag", string(tag))
+            resp
+        end
+        propagate_flags!(w, view)
+    end
+end
+
+"""
     form_status(form; invalid = 422) -> Int
 
 The status for re-rendering a form: 422 when it was submitted and has errors, else 200.
@@ -187,25 +220,75 @@ function append_oob_messages!(req::Request, resp::HttpResponse)
     nothing
 end
 
-# --- {% htmx_script %} --------------------------------------------------------------------------------
+# --- {% htmx_script %} and {% django_htmx_script %} --------------------------------------------------------
 
-struct HtmxScriptNode <: Node end
-tag_htmx_script(p, t) = HtmxScriptNode()
-
-# htmx's default response handling, plus swapping 422 (a form with errors: see form_status)
+# htmx's default response handling, plus swapping 422 (a form with errors: see form_status); htmx 4 swaps them already
 const HTMX_CONFIG = """{"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},""" *
                     """{"code":"422","swap":true},{"code":"[45]..","swap":false,"error":true},{"code":"...","swap":false}]}"""
+# the extensions vendored in juango/htmx-ext/, and the htmx versions each is there for (as django-htmx's)
+const HTMX_EXTENSIONS = Dict("htmx-2-compat" => (4,), "hx-browser-indicator" => (4,), "hx-download" => (4,), "hx-head" => (2, 4),
+    "hx-optimistic" => (4,), "hx-preload" => (2, 4), "hx-prompt" => (4,), "hx-ptag" => (4,), "hx-sse" => (2, 4),
+    "hx-targets" => (4,), "hx-upsert" => (4,), "hx-ws" => (2, 4))
 
-function render!(io::IO, ::HtmxScriptNode, ctx::Context)
-    write(io, "<meta name=\"htmx-config\" content='", HTMX_CONFIG, "'>\n<script src=\"",
-          escape_html(static_url("juango/htmx.min.js")), "\" defer></script>")
+"(the CSP nonce attribute for an inline or vendored script, when SECURE_CSP is set)"
+function htmx_nonce_attr(ctx::Context)
+    isempty(something(get(settings, :SECURE_CSP, nothing), ())) && return ""
+    nonce = lookup(ctx, "csp_nonce")
+    nonce === UNDEF || nonce === nothing ? "" : " nonce=\"" * escape_html(display_string(nonce)) * "\""
+end
+htmx_script_src(path, nonce) = "<script src=\"" * escape_html(static_url(path)) * "\" defer" * nonce * "></script>"
+
+"""
+    {% htmx_script %}   {% htmx_script version=4 minified=False extensions="hx-sse, hx-head" %}
+
+htmx (`version` 2, the default, or 4; minified unless `minified=False`) from Juango's static files, with its
+extensions (`extensions`, comma-separated, as django-htmx's; `"htmax"` is htmx 4's bundle of htmx and the popular
+extensions, on its own), the CSRF header on every htmx request, the configuration that swaps 422 responses
+(htmx 2; htmx 4 swaps them anyway) and, with `DEBUG`, `{% django_htmx_script %}`.
+"""
+function htmx_script_tag(ctx::Context; minified = true, version = 2, extensions = "")
+    v = version isa AbstractString ? something(tryparse(Int, version), -1) : version isa Integer ? Int(version) : -1
+    v in (2, 4) || throw(ArgumentError("Unsupported htmx version $(repr(version)), must be one of: 2, 4"))
+    names = extensions isa AbstractString ? [String(strip(e)) for e in split(extensions, ',') if !isempty(strip(e))] : String.(collect(extensions))
+    htmax = "htmax" in names
+    if htmax
+        v == 4 || throw(ArgumentError("htmax is only available for htmx version 4"))
+        length(names) == 1 || throw(ArgumentError("htmax already bundles extensions, so it cannot be combined with other extension names."))
+    else
+        for n in names
+            haskey(HTMX_EXTENSIONS, n) ||
+                throw(ArgumentError("Unknown htmx extension $(repr(n)), must be one of: " * join(sort!(vcat(collect(keys(HTMX_EXTENSIONS)), "htmax")), ", ")))
+            v in HTMX_EXTENSIONS[n] || throw(ArgumentError("htmx extension $(repr(n)) is not available for htmx version $v"))
+        end
+    end
+    suffix = truthy(minified) ? ".min" : ""
+    nonce = htmx_nonce_attr(ctx)
+    io = IOBuffer()
+    v == 2 && write(io, "<meta name=\"htmx-config\" content='", HTMX_CONFIG, "'>\n")
+    write(io, htmx_script_src(htmax ? "juango/htmax-4$suffix.js" : v == 2 ? "juango/htmx$suffix.js" : "juango/htmx-4$suffix.js", nonce))
+    htmax || foreach(n -> write(io, htmx_script_src("juango/htmx-ext/$n-$v$suffix.js", nonce)), names)
     tok = lookup(ctx, "csrf_token")
     if !(tok === UNDEF || tok === nothing)
         # every htmx request sends the CSRF token in the header CsrfViewMiddleware reads (with the
         # CSP nonce when SECURE_CSP is set, so a strict policy allows this inline script)
-        nonce = isempty(something(get(settings, :SECURE_CSP, nothing), ())) ? UNDEF : lookup(ctx, "csp_nonce")
-        write(io, "\n<script", nonce === UNDEF ? "" : " nonce=\"" * escape_html(display_string(nonce)) * "\"", ">document.addEventListener(\"htmx:configRequest\",function(e){e.detail.headers[\"X-CSRFToken\"]=",
+        event, headers = v == 2 ? ("htmx:configRequest", "e.detail.headers") : ("htmx:config:request", "e.detail.ctx.request.headers")
+        write(io, "\n<script", nonce, ">document.addEventListener(\"", event, "\",function(e){", headers, "[\"X-CSRFToken\"]=",
               replace(JSON.json(display_string(tok)), "<" => "\\u003c"), "})</script>")
     end
+    write(io, django_htmx_script_tag(ctx).s)
+    SafeString(String(take!(io)))
 end
-register_tag!("htmx_script", tag_htmx_script)
+
+"""
+    {% django_htmx_script %}
+
+With `DEBUG`, django-htmx's debug script (`juango/htmx-debug.js`): an htmx request answered with a 400, 403, 404
+or 500 replaces the page with the error page (Juango's technical 500 page with its traceback, ...) instead of
+doing nothing. Nothing without `DEBUG`. `{% htmx_script %}` includes it.
+"""
+function django_htmx_script_tag(ctx::Context)
+    get(settings, :DEBUG, false) === true || return SafeString("")
+    SafeString("<script src=\"" * escape_html(static_url("juango/htmx-debug.js")) * "\" data-debug=\"True\" defer" * htmx_nonce_attr(ctx) * "></script>")
+end
+register_tag!("htmx_script", (p, t) -> SimpleTagNode(htmx_script_tag, true, parse_tag_args(split_contents(t.contents)[2:end])...))
+register_tag!("django_htmx_script", (p, t) -> SimpleTagNode(django_htmx_script_tag, true, parse_tag_args(split_contents(t.contents)[2:end])...))

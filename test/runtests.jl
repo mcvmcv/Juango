@@ -9,7 +9,7 @@ const FILES = [
     "orm", "db", "migrations", "django_signals", "django_serializers", "django_proxy_model_inheritance", "django_backends", "django_db_typecasts",
     "django_postgres_array", "django_postgres_hstore", "django_postgres_ranges", "django_postgres_aggregates", "django_postgres_search", "django_postgres_trigram", "django_postgres_constraints", "django_postgres_indexes",
     "django_postgres_operations", "django_timezones", "django_timezones_db", "django_orm5", "django_multiple_database", "django_extra_regress", "views", "admin",
-    "django_templates", "django_migrations", "django_custom_migration_operations", "django_auth", "django_auth_backends", "django_contenttypes", "django_guardian", "django_axes", "django_otp",
+    "django_templates", "django_migrations", "django_custom_migration_operations", "django_auth", "django_auth_backends", "django_contenttypes", "django_guardian", "django_axes", "django_otp", "django_htmx",
     "django_ratelimit", "django_taggit", "django_treebeard", "django_socialaccount", "django_generic_views", "django_shortcuts", "django_view_tests", "django_test_client",
     "django_test_client_regress", "django_flatpages", "django_sites", "django_signed_cookies", "django_context_processors", "django_introspection", "django_foreign_object", "django_admin2",
     "django_middleware2", "django_cors", "django_fixtures_regress", "django_inspectdb", "django_urlpatterns_reverse", "django_script_prefix", "../lib/JuangoGIS/test/django_gis_raster", "../lib/JuangoGIS/test/django_gis_geoip2",

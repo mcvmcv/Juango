@@ -128,7 +128,7 @@ export User, AbstractUser, AbstractBaseUser, PermissionsMixin, AnonymousUser, US
        AllowAllUsersRemoteUserBackend, AbstractRemoteUserBackend, with_perm, email_user,
        PasswordChangeView, PasswordChangeDoneView, PasswordResetView, PasswordResetConfirmView, PasswordResetDoneView, PasswordResetCompleteView
 export message!, get_messages, peek_messages, MessageMiddleware, MessageFailure, url_has_allowed_host_and_scheme, get_host, client_ip, safe_next
-export HtmxDetails, is_htmx, hx_redirect, hx_refresh, hx_location, hx_stop_polling, hx_push_url, hx_replace_url,
+export HtmxDetails, is_htmx, hx_ptag, hx_redirect, hx_refresh, hx_location, hx_stop_polling, hx_push_url, hx_replace_url,
        hx_retarget, hx_reswap, hx_reselect, hx_trigger, form_status, HtmxMiddleware, HTMX_STOP_POLLING
 export LiveView, live, mount, handle_event, handle_info, live_context, live_redirect, subscribe, unsubscribe, publish, subscribe_channel,
        LiveForm, live_change!, live_submit!

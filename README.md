@@ -1448,8 +1448,13 @@ message.
 
 [htmx](https://htmx.org) comes with Juango, much as django-htmx adds it to Django. Put
 `{% htmx_script %}` in your base template's `<head>`: it loads htmx from Juango's static files
-(`juango/htmx.min.js`, version 2.0.4), sends the CSRF token with every htmx request, and makes
-htmx swap in 422 responses (see forms below). The example blog has active search, infinite
+(`juango/htmx.min.js`, version 2.0.10), sends the CSRF token with every htmx request, and makes
+htmx swap in 422 responses (see forms below). As django-htmx's, `{% htmx_script version=4 %}` loads htmx 4
+(`juango/htmx-4.min.js`, which swaps 422 responses itself), `minified=False` the readable file, and
+`extensions="hx-sse, hx-head"` the extensions vendored with it (`hx-head`, `hx-preload`, `hx-sse` and `hx-ws`
+for both versions; `htmx-2-compat`, `hx-browser-indicator`, `hx-download`, `hx-optimistic`, `hx-prompt`,
+`hx-ptag`, `hx-targets` and `hx-upsert` for 4; `"htmax"` alone is htmx 4's bundle). With `DEBUG` it adds
+`{% django_htmx_script %}`, which shows the error page when an htmx request gets a 400, 403, 404 or 500. The example blog has active search, infinite
 scroll and editing a title in place.
 
 ```julia
@@ -1471,7 +1476,7 @@ function edit_title(req; id)
 end
 ```
 
-- **The request:** `is_htmx(req)` says whether htmx sent it (`boosted = false` leaves out `hx-boost` requests and history restores, which want whole pages). `req.htmx` has the details: `boosted`, `target`, `trigger`, `trigger_name`, `current_url`, `current_url_abs_path`, `history_restore_request` and `prompt`. In templates, use `{% if request.htmx %}`. Reading either marks the response `Vary: HX-Request`, so caches and conditional GETs keep partials and whole pages apart.
+- **The request:** `is_htmx(req)` says whether htmx sent it (`boosted = false` leaves out `hx-boost` requests and history restores, which want whole pages). `req.htmx` has the details: `boosted`, `target`, `trigger`, `trigger_name`, `current_url`, `current_url_abs_path`, `history_restore_request` and `prompt`; htmx 4's `request_type` (`"partial"` or `"full"`), `source` and `ptag`; and `triggering_event` (the event-header extension's JSON, decoded). In templates, use `{% if request.htmx %}`. Reading either marks the response `Vary: HX-Request`, so caches and conditional GETs keep partials and whole pages apart.
 - **Responses:**
   - `hx_redirect(url)` makes the browser load a page. A plain redirect would be followed by htmx and the result swapped in.
   - `hx_refresh()` reloads the page.
@@ -1479,6 +1484,7 @@ end
   - `hx_push_url`, `hx_replace_url`, `hx_retarget`, `hx_reswap` and `hx_reselect` set those headers on a response.
   - `hx_trigger(resp, events; after = :receive | :settle | :swap)` triggers client-side events. `events` is a name, a vector of names, or a Dict of name => detail.
   - `hx_stop_polling()` answers 286.
+  - `hx_ptag((req; kw...) -> tag)(view)` (django-htmx's `ptag`, for htmx 4's hx-ptag extension): a poll that sends the content's current tag gets 304 without running the view, and other responses carry the tag.
 - **Forms:** `form_status(form)` is 422 for a submitted form with errors, and 200 otherwise. Re-render the form's partial with that status: `{% htmx_script %}` tells htmx to swap 422 responses, so the errors appear in place, while tests and logs still see the failure.
 - **Messages:** after an htmx request, messages still queued are appended to the HTML response as `<div id="messages" hx-swap-oob="true">`. Give your base template a `<div id="messages">` for them to replace. The markup is `juango/htmx_messages.html` (override it in your templates), and `HTMX_OOB_MESSAGES = false` turns it off. This, and the `Vary` header, are done by `HtmxMiddleware`, which is in the default `MIDDLEWARE`.
 - **Tests:** `get(client, "/posts/"; htmx = true)` sends `HX-Request`. `htmx = (target = "results", boosted = true)` adds other headers. `assert_htmx(resp; redirect = "/done/", trigger = "post-saved")` checks the response headers.
