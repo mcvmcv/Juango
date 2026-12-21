@@ -142,7 +142,8 @@ export HtmxDetails, is_htmx, hx_ptag, hx_redirect, hx_refresh, hx_location, hx_s
 export LiveView, live, mount, handle_event, handle_info, live_context, live_redirect, subscribe, unsubscribe, publish, subscribe_channel,
        LiveForm, live_change!, live_submit!
 export CorsMiddleware, check_request_enabled
-export DebugToolbarMiddleware, show_debug_toolbar
+export DebugToolbarMiddleware, show_debug_toolbar, DebugPanel, VersionsPanel, TimerPanel, SettingsPanel, RequestPanel, SQLPanel,
+       StaticFilesPanel, TemplatesPanel, AlertsPanel, CachePanel, SignalsPanel, TasksPanel, ResponsePanel, RedirectsPanel, ProfilingPanel
 export FilterSet, Filter, CharFilter, NumberFilter, BooleanFilter, ChoiceFilter, MultipleChoiceFilter, ModelChoiceFilter,
        ModelMultipleChoiceFilter, DateFilter, DateTimeFilter, DateFromToRangeFilter, NumberRangeFilter, IsNullFilter, OrderingFilter,
        UUIDFilter, TypedChoiceFilter, TypedMultipleChoiceFilter, AllValuesFilter, AllValuesMultipleFilter, IsoDateTimeFilter, TimeFilter,

@@ -632,7 +632,12 @@ function tag_static(p, t)
     length(bits) in (2, 4) || throw(TemplateSyntaxError("'static' takes one argument"))
     StaticNode(parse_filter_expr(bits[2]), length(bits) == 4 ? bits[4] : nothing)
 end
-static_url(p) = static_file_url(stored_static_name(String(lstrip(anystring(p), '/'))))      # staticfiles.jl
+function static_url(p)
+    rel = String(lstrip(anystring(p), '/'))
+    u = static_file_url(stored_static_name(rel))      # staticfiles.jl
+    current_debug_record() === nothing || record_static_file!(rel, u)   # (the debug toolbar's static files panel)
+    u
+end
 function render!(io::IO, n::StaticNode, ctx::Context)
     url = static_url(display_string(eval_fe(n.path, ctx)))
     n.asvar === nothing ? write(io, escape_html(url)) : (ctx[n.asvar] = url)

@@ -193,6 +193,8 @@ function default_settings()
         :DEBUG_TOOLBAR_PREFIX => "/__debug__/",        # the history of recorded requests
         :DEBUG_TOOLBAR_HISTORY => 25,                  # how many recorded requests to keep
         :DEBUG_TOOLBAR_STACKTRACES => true,            # where each query came from (costs a backtrace per query)
+        :DEBUG_TOOLBAR_PANELS => nothing,              # nothing: all the panels; or a list of DebugPanel types/instances
+        :DEBUG_TOOLBAR_CONFIG => Dict{String,Any}(),   # django-debug-toolbar's options (DISABLE_PANELS, SHOW_COLLAPSED, ...)
         :MIGRATIONS_DIR => "migrations",
         :DEFAULT_AUTO_FIELD => :BigAutoField,               # the automatic primary key: AutoField, BigAutoField or SmallAutoField
         :REMOTE_USER_HEADER => "Remote-User",             # RemoteUserMiddleware's header (set only by your proxy)

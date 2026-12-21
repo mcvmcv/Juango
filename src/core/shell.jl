@@ -114,3 +114,33 @@ register_command!("shell"; help = "Runs Julia code with the project loaded: shel
     end
     nothing
 end
+
+register_command!("debugsqlshell"; help = "Like shell, but prints each SQL statement it runs, formatted, with how long it took " *
+                                          "(django-debug-toolbar's debugsqlshell).",
+                  requires_system_checks = [],
+                  arguments = [arg("--no-imports"; action = :store_true, help = "Disable automatic imports of models."),
+                               arg("-c", "--command"; help = "Instead of opening an interactive shell, run a command and exit.")]) do opts
+    ns = shell_namespace(; verbosity = opts.verbosity, no_imports = opts.no_imports)
+    io = command_io()
+    code = opts.command !== nothing ? opts.command : !io.isatty ? read(io.stdin, String) : nothing
+    if code !== nothing
+        out = cmd_stdout()
+        printer = function (inner, sql, params, ctx)
+            t0 = time()
+            try
+                inner(sql, params)
+            finally
+                println(out, format_sql(sql), isempty(params) ? "" : "\n  params: " * repr(params), " [", ms(time() - t0), "ms]")
+            end
+        end
+        execute_wrapper(() -> shell_run(code, ns), printer)
+    elseif isinteractive()
+        for (name, obj) in ns
+            Core.eval(Main, Expr(:(=), Symbol(name), obj))
+        end
+        configure!(SQL_DEBUG = true)                     # (the REPL's own tasks: every statement is logged)
+    else
+        println(cmd_stdout(), "Start Julia with:\n    julia --project -i manage.jl debugsqlshell")
+    end
+    nothing
+end

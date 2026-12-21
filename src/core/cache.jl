@@ -651,10 +651,17 @@ raw_clear(c::MemcachedCache) = (foreach(i -> memcached(io -> (write(io, "flush_a
 
 "Get a cached value (or `default`)."
 function cache_get(key, default = nothing; version = nothing, cache_name = "default")
+    t0 = time()
     c = cache(cache_name)
     found, v = raw_get(c, make_key(c, key, version))
-    found ? v : default
+    r = found ? v : default
+    current_debug_record() === nothing || record_cache_call!("get", key, found ? r : nothing, time() - t0, cache_name)
+    r
 end
+
+"(the debug toolbar's cache panel) Record a cache call when a request is being recorded."
+cache_traced(f, op, key, cache_name) = current_debug_record() === nothing ? f() :
+    (t0 = time(); r = f(); record_cache_call!(op, key, r, time() - t0, cache_name); r)
 
 """
     cache_set(key, value; timeout=:default, version=nothing, cache_name="default")
@@ -663,6 +670,11 @@ Store a value. `timeout` is in seconds (`nothing` for ever, `0` to not store); `
 uses the cache's configured timeout.
 """
 function cache_set(key, value; timeout = :default, version = nothing, cache_name = "default")
+    current_debug_record() === nothing ||
+        return cache_traced(() -> cache_set_(key, value, timeout, version, cache_name), "set", key, cache_name)
+    cache_set_(key, value, timeout, version, cache_name)
+end
+function cache_set_(key, value, timeout, version, cache_name)
     c = cache(cache_name)
     timeout == 0 && return (raw_delete(c, make_key(c, key, version)); nothing)
     raw_set(c, make_key(c, key, version), value, expiry(c, timeout))
@@ -671,6 +683,11 @@ end
 
 "Store only if the key isn't cached yet; returns whether it stored."
 function cache_add(key, value; timeout = :default, version = nothing, cache_name = "default")
+    current_debug_record() === nothing ||
+        return cache_traced(() -> cache_add_(key, value, timeout, version, cache_name), "add", key, cache_name)
+    cache_add_(key, value, timeout, version, cache_name)
+end
+function cache_add_(key, value, timeout, version, cache_name)
     c = cache(cache_name)
     k = make_key(c, key, version)
     first(raw_get_leader(c, k)) && return false
@@ -700,11 +717,13 @@ function cache_touch(key; timeout = :default, version = nothing, cache_name = "d
 end
 
 "Remove a key; returns whether it was cached."
-cache_delete(key; version = nothing, cache_name = "default") = (c = cache(cache_name); raw_delete(c, make_key(c, key, version)))
+cache_delete(key; version = nothing, cache_name = "default") =
+    cache_traced(() -> (c = cache(cache_name); raw_delete(c, make_key(c, key, version))), "delete", key, cache_name)
 "Whether a key is cached."
-cache_has(key; version = nothing, cache_name = "default") = (c = cache(cache_name); first(raw_get(c, make_key(c, key, version))))
+cache_has(key; version = nothing, cache_name = "default") =
+    cache_traced(() -> (c = cache(cache_name); first(raw_get(c, make_key(c, key, version)))), "has_key", key, cache_name)
 "Empty the whole cache."
-cache_clear(; cache_name = "default") = raw_clear(cache(cache_name))
+cache_clear(; cache_name = "default") = cache_traced(() -> raw_clear(cache(cache_name)), "clear", "", cache_name)
 
 """
     get_or_set(key, f_or_value; timeout, version, cache_name)
@@ -713,6 +732,9 @@ cache_clear(; cache_name = "default") = raw_clear(cache(cache_name))
 The cached value for `key`, computing and storing `f()` (or storing the value) on a miss.
 """
 function get_or_set(key, f; timeout = :default, version = nothing, cache_name = "default")
+    cache_traced(() -> get_or_set_(key, f, timeout, version, cache_name), "get_or_set", key, cache_name)
+end
+function get_or_set_(key, f, timeout, version, cache_name)
     c = cache(cache_name)
     k = make_key(c, key, version)
     found, v = raw_get(c, k)
@@ -741,6 +763,9 @@ Add to a cached number (it must exist). Atomic on :locmem; on the other caches, 
 (Redis's values are stored serialized: a GET and a SET, not INCRBY).
 """
 function incr(key, delta::Integer = 1; version = nothing, cache_name = "default")
+    cache_traced(() -> incr_(key, delta, version, cache_name), "incr", key, cache_name)
+end
+function incr_(key, delta, version, cache_name)
     c = cache(cache_name)
     k = make_key(c, key, version)
     c isa RedisCache && first(raw_get_leader(c, k)) == false && throw(KeyError(key))

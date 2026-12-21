@@ -1950,7 +1950,8 @@ end
         @test occursin("&quot;&lt;x&gt;&quot;", body)              # context values are escaped
         @test occursin("from dt_page", body)                       # where each query came from: the view,
         @test occursin("in template <code>dt_page.html</code>", body)   # and for the N+1, the template that ran it
-        @test !occursin("SessionMiddleware", body)                 # but not the request plumbing
+        sqlpart = body[findfirst("jdt-SQLPanel", body).start:findfirst("jdt-StaticFilesPanel", body).start]
+        @test !occursin("SessionMiddleware", sqlpart)              # but not the request plumbing
         @test occursin("dt-page", body)                            # URL name
         link = getheader(r, "X-Juango-Debug")
         @test link !== nothing && startswith(link, "/__debug__/")
@@ -1980,6 +1981,120 @@ end
         configure!(MIDDLEWARE = old_mw, ROOT_URLCONF = old_urls, INTERNAL_IPS = String[], DEBUG_TOOLBAR_SHOW = nothing,
                    DEBUG_TOOLBAR_STACKTRACES = true, DEBUG_TOOLBAR_HISTORY = 25)
         rm(joinpath(TPL, "dt_page.html"); force = true); rm(joinpath(TPL, "dt_part.html"); force = true)
+    end
+end
+
+# (#563) after django-debug-toolbar's tests: panels/test_alerts.py, test_cache.py, test_redirects.py, test_settings.py,
+# test_versions.py, test_staticfiles.py, test_template.py (SKIP_TEMPLATE_PREFIXES, SHOW_TEMPLATE_CONTEXT), test_sql.py
+# (SQL_WARNING_THRESHOLD, PRETTIFY_SQL, the select/explain actions), test_custom.py (a third-party panel) and
+# test_toolbar.py / test_integration.py (DISABLE_PANELS, the panel cookies, SHOW_COLLAPSED, RENDER_PANELS,
+# OBSERVE_REQUEST_CALLBACK, UPDATE_ON_FETCH); commands/test_debugsqlshell.py
+struct DtCustomPanel563 <: Juango.DebugPanel end
+Juango.panel_title(::DtCustomPanel563) = "Custom 563"
+Juango.panel_nav_subtitle(::DtCustomPanel563, rec) = "custom subtitle"
+Juango.panel_generate_stats!(::DtCustomPanel563, req, resp, rec) = (rec.info[:custom563] = req.path; nothing)
+Juango.panel_content(io::IO, ::DtCustomPanel563, req, rec) = print(io, "<p>custom content for ", rec.info[:custom563], "</p>")
+
+@testset "debug toolbar panels and options (#563)" begin
+    old_mw, old_urls = settings.MIDDLEWARE, settings.ROOT_URLCONF
+    a1 = create(Author; name = "DT563 Ann", email = "dt563@x")
+    write(joinpath(TPL, "dt563.html"), "<html><body>{% load static %}<link href=\"{% static 'css/site563.css' %}\">{% include \"dt563_part.html\" %}</body></html>")
+    write(joinpath(TPL, "dt563_part.html"), "[part]")
+    function dt563_page(req)
+        collect(filter(Author; name__startswith = "DT563"))
+        cache_set("dt563-key", 1); cache_get("dt563-key"); cache_get("dt563-missing")
+        render(req, "dt563.html", Dict("secret_thing" => "v"))
+    end
+    form_page(html) = req -> HttpResponse("<html><body>" * html * "</body></html>")
+    try
+        configure!(MIDDLEWARE = vcat(Any[DebugToolbarMiddleware], old_mw), INTERNAL_IPS = ["127.0.0.1"],
+                   ROOT_URLCONF = vcat(old_urls, [path("dt563/", dt563_page), path("dt563redir/", req -> HttpResponseRedirect("http://somewhere/else/")),
+                                                  path("dt563form1/", form_page("<form id=\"test-form\"><input type=\"file\"></form>")),
+                                                  path("dt563form2/", form_page("<form class=\"a\" action=\"/x/\"><input type=\"file\"></form>")),
+                                                  path("dt563form3/", form_page("<form><input type=\"file\"></form>")),
+                                                  path("dt563form4/", form_page("<form enctype=\"multipart/form-data\"><input type=\"file\"></form>")),
+                                                  path("dt563form5/", form_page("<form><input type=\"file\"><button formenctype=\"multipart/form-data\">Go</button></form>")),
+                                                  path("dt563form6/", form_page("<form id=\"f6\"></form><input type=\"file\" form=\"f6\">")),
+                                                  path("dt563json/", req -> JsonResponse(Dict("a" => 1)))]))
+        c = Client()
+        body = text(get(c, "/dt563/"))
+        # the default panels
+        for t in ("Timing", "Versions", "Settings", "Request", "SQL (", "Static files", "Templates (", "Alerts", "Cache", "Signals", "Tasks", "Response (")
+            @test occursin(t, body)
+        end
+        @test !occursin("Intercept redirects", body) && !occursin("Profiling", body)        # (off by default: DISABLE_PANELS)
+        # versions, settings (secrets masked), signals, static files, cache calls (hits and misses)
+        @test occursin("Julia " * string(VERSION), body) && occursin("<th>Juango</th>", body)
+        @test occursin("<th>SECRET_KEY</th><td><code>&quot;********************&quot;", body) || occursin("<th>SECRET_KEY</th><td><code>********************", body)
+        @test occursin("<th>post_save</th>", body) && occursin("<th>user_logged_in</th>", body)
+        @test occursin("css/site563.css", body) && occursin("1 file used", body)
+        @test occursin("3 calls", body) && occursin("1 hits · 1 misses", body) && occursin("dt563-key", body)
+        # the SQL actions: run a recorded SELECT again, explain it; anything else is refused
+        link = getheader(get(c, "/dt563/"), "X-Juango-Debug")
+        id = split(strip(link, '/'), '/')[end]
+        rec = last(Juango.DEBUG_HISTORY).second
+        n = findfirst(q -> occursin("DT563", repr(q.params)), rec.queries)
+        @test n !== nothing
+        r = get(c, "/__debug__/sql_select/?request=$id&query=$n")
+        @test r.status == 200 && occursin("SQL selected", text(r)) && occursin("DT563 Ann", text(r))
+        r = get(c, "/__debug__/sql_explain/?request=$id&query=$n")
+        @test r.status == 200 && occursin("SQL explained", text(r))
+        @test occursin("sql_select/?request=$id&amp;query=$n", text(get(c, link)))            # (the links in the panel)
+        @test get(c, "/__debug__/sql_select/?request=nope&query=1").status == 404
+        @test get(c, "/__debug__/sql_select/?request=$id&query=9999").status == 404
+        push!(rec.queries, Juango.DebugQuery("DELETE FROM x", Any[], 0.0, "default", [], nothing, 0))
+        @test get(c, "/__debug__/sql_explain/?request=$id&query=$(length(rec.queries))").status == 400
+        @test !Juango.debug_sql_rerunnable("SELECT 1; DROP TABLE x") && Juango.debug_sql_rerunnable("SELECT 1")
+        # alerts (test_alerts.py)
+        @test occursin("Form with id &quot;test-form&quot; contains file input, but does not have the attribute enctype=&quot;multipart/form-data&quot;.", text(get(c, "/dt563form1/")))
+        @test occursin("Form with attributes class=&quot;a&quot; action=&quot;/x/&quot; contains file input", text(get(c, "/dt563form2/")))
+        @test occursin("Form contains file input, but does not have the attribute", text(get(c, "/dt563form3/")))
+        @test occursin("There are no alerts.", text(get(c, "/dt563form4/"))) && occursin("There are no alerts.", text(get(c, "/dt563form5/")))
+        @test occursin("Input element references form with id &quot;f6&quot;", text(get(c, "/dt563form6/")))
+        @test occursin("1 alert", text(get(c, "/dt563form1/")))
+        # the redirects panel, when turned on, shows the redirect as a page (test_redirects.py)
+        @test get(c, "/dt563redir/").status == 302
+        configure!(DEBUG_TOOLBAR_CONFIG = Dict("DISABLE_PANELS" => String[]))
+        r = get(c, "/dt563redir/")
+        @test r.status == 200 && occursin("302 Found", text(r)) && occursin("http://somewhere/else/", text(r)) && occursin("id=\"jdt\"", text(r))
+        @test occursin("Load Julia's Profile standard library", text(get(c, "/dt563/")))   # (the profiling panel, without Profile loaded)
+        # a panel's cookie turns it on or off for the browser
+        configure!(DEBUG_TOOLBAR_CONFIG = Dict{String,Any}())
+        c2 = Client(); getfield(c2, :cookies)["jdtRedirectsPanel"] = "on"; getfield(c2, :cookies)["jdtSQLPanel"] = "off"
+        r = get(c2, "/dt563redir/")
+        @test r.status == 200 && !occursin("SQL (", text(r))
+        # DEBUG_TOOLBAR_PANELS: only those, a third-party panel among them, by type or by django-debug-toolbar's name
+        configure!(DEBUG_TOOLBAR_PANELS = Any[DtCustomPanel563, "debug_toolbar.panels.timer.TimerPanel"])
+        body = text(get(c, "/dt563/"))
+        @test occursin("Custom 563", body) && occursin("custom content for /dt563/", body) && occursin("Timing", body) && !occursin("SQL (", body)
+        configure!(DEBUG_TOOLBAR_PANELS = Any["nonsense"])
+        @test_throws Juango.ImproperlyConfigured Juango.debug_panels()
+        configure!(DEBUG_TOOLBAR_PANELS = nothing)
+        # SKIP_TEMPLATE_PREFIXES, SHOW_TEMPLATE_CONTEXT, PRETTIFY_SQL, SQL_WARNING_THRESHOLD
+        configure!(DEBUG_TOOLBAR_CONFIG = Dict("SKIP_TEMPLATE_PREFIXES" => ["dt563_"], "SHOW_TEMPLATE_CONTEXT" => false,
+                                               "PRETTIFY_SQL" => false, "SQL_WARNING_THRESHOLD" => 0))
+        body = text(get(c, "/dt563/"))
+        @test occursin("dt563.html", body) && !occursin("dt563_part.html", body) && !occursin("secret_thing", body)
+        @test occursin("SHOW_TEMPLATE_CONTEXT", body) && occursin("jdt-slow", body) && occursin("<pre>SELECT", body) && !occursin("\nFROM", body)
+        # SHOW_COLLAPSED, RENDER_PANELS = false (the panels on the history page only), UPDATE_ON_FETCH, OBSERVE_REQUEST_CALLBACK
+        configure!(DEBUG_TOOLBAR_CONFIG = Dict("SHOW_COLLAPSED" => true, "RENDER_PANELS" => false, "UPDATE_ON_FETCH" => true))
+        r = get(c, "/dt563/")
+        body = text(r)
+        @test occursin("jdt-collapsed", body) && occursin("<summary>JDT</summary>", body) && occursin("class=\"jdt-nav\"", body)
+        @test !occursin("<table class=\"jdt-sql\">", body) && occursin("X-Juango-Debug", body)
+        @test occursin("<table class=\"jdt-sql\">", text(get(c, getheader(r, "X-Juango-Debug"))))   # (the history page has them)
+        configure!(DEBUG_TOOLBAR_CONFIG = Dict("OBSERVE_REQUEST_CALLBACK" => req -> req.path != "/dt563json/"))
+        @test getheader(get(c, "/dt563json/"), "X-Juango-Debug") === nothing && getheader(get(c, "/dt563/"), "X-Juango-Debug") !== nothing
+        configure!(DEBUG_TOOLBAR_CONFIG = Dict{String,Any}())
+        # debugsqlshell prints each statement and its time
+        io = IOBuffer()
+        call_command("debugsqlshell", "-c", "collect(filter(Author; name = \"DT563 Ann\"))"; stdout = io)
+        out = String(take!(io))
+        @test occursin("SELECT", out) && occursin("\nFROM", out) && occursin(r"\[[\d.]+ms\]", out) && occursin("DT563 Ann", out)
+    finally
+        configure!(MIDDLEWARE = old_mw, ROOT_URLCONF = old_urls, INTERNAL_IPS = String[], DEBUG_TOOLBAR_PANELS = nothing,
+                   DEBUG_TOOLBAR_CONFIG = Dict{String,Any}())
+        rm(joinpath(TPL, "dt563.html"); force = true); rm(joinpath(TPL, "dt563_part.html"); force = true)
     end
 end
 

@@ -1275,10 +1275,30 @@ after `GZipMiddleware` and `ContentSecurityPolicyMiddleware` if you use them. On
 `INTERNAL_IPS` see it, and only while `DEBUG` is on. `DEBUG_TOOLBAR_SHOW = req -> ...` decides
 for itself instead.
 
-- **Panels:** timing (total, SQL, GC and allocation), SQL (statements with parameters,
-  duration, database alias and stack), templates (each render, include and extends, with
-  the context), request (view, URL name, GET/POST, cookie names, session, headers) and
-  response headers.
+- **Panels:** versions (Julia and the loaded packages), timing (total, SQL, GC and
+  allocation), settings (secrets masked), request (view, URL name, GET/POST, cookie names,
+  session, headers), SQL, static files used, templates (each render, include and extends,
+  with the context), alerts (a form with a file input but no `enctype="multipart/form-data"`),
+  cache calls (hits and misses), signals and their receivers, tasks enqueued, and response
+  headers. Two more are off by default: intercepting redirects (a page with the toolbar and
+  a link instead of the redirect) and profiling (with `using Profile` in your project).
+- **SQL:** statements with parameters, duration, database alias and stack. Each SELECT has
+  Sel, Expl and Prof links to run it again, `EXPLAIN` it, or `EXPLAIN ANALYZE` it
+  (PostgreSQL and MySQL). Queries slower than `SQL_WARNING_THRESHOLD` ms (500) are flagged.
+- **Choosing panels:** `DEBUG_TOOLBAR_PANELS` lists them, as types (`SQLPanel`,
+  `TemplatesPanel`, ...) or django-debug-toolbar's dotted names. A third-party panel
+  subtypes `DebugPanel` and defines `panel_title`, `panel_content(io, p, req, rec)` and
+  optionally `panel_nav_subtitle` and `panel_generate_stats!`. A browser turns a panel on
+  or off with a `jdt<PanelName>` cookie (`on`/`off`).
+- **Options:** `DEBUG_TOOLBAR_CONFIG` takes django-debug-toolbar's options:
+  - `DISABLE_PANELS`, `SHOW_COLLAPSED` and `RENDER_PANELS`. With `RENDER_PANELS = false`,
+    the page carries only links to the history page.
+  - `SKIP_TEMPLATE_PREFIXES`, `SHOW_TEMPLATE_CONTEXT` and `HIDE_IN_STACKTRACES` (paths or
+    module names left out of query stacks).
+  - `EXTRA_SIGNALS`, `OBSERVE_REQUEST_CALLBACK(req)` (false: not kept in the history),
+    `UPDATE_ON_FETCH` (the toolbar links to the latest `fetch()` it recorded),
+    `SQL_WARNING_THRESHOLD` and `PRETTIFY_SQL`.
+- **`manage.jl debugsqlshell`:** the shell, printing each statement it runs with its time.
 - **Lazy values stay lazy:** querysets, the lazy user and the other context processors'
   values are shown by type, so the panel never runs a query of its own.
 - **Responses without `</body>`:** htmx partials, JSON and other non-HTML responses are
