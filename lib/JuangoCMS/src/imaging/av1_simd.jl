@@ -206,3 +206,149 @@ const AV1_CDEF_ARGS4 = Tuple{ntuple(_ -> Ptr{UInt16}, 8)...,ntuple(_ -> Int, 12)
 @inline av1_cdef16x4!(a::Ptr{UInt16}, b::Ptr{UInt16}, c::Ptr{UInt16}, e::Ptr{UInt16}, da::Ptr{UInt16}, db::Ptr{UInt16},
                       dc::Ptr{UInt16}, de::Ptr{UInt16}, o::NTuple{12,Int}, T::NTuple{8,Int16}) =
     Base.llvmcall(AV1_IR_CDEF4, Cvoid, AV1_CDEF_ARGS4, a, b, c, e, da, db, dc, de, o..., T...)
+
+# The Wiener filter (7.17.4) of loop restoration, 8 outputs at once: the 7 taps as 4 pairs of 16-bit values (the last
+# paired with 0), each pair a multiply-add over pairs of 16-bit samples, summed in 32 bits as the scalar code does.
+# The coefficient pairs come packed in an i32 (first tap in the low half).
+function av1_ir_wiener_coeffs(first::Int)
+    o = ""
+    for p in 0:3
+        o *= av1_ir_splat8("cw$p", "%$(first + p)") * "%C$p = bitcast <8 x i32> %cw$p to <16 x i16>\n"
+    end
+    o
+end
+# horizontal: %0 the samples (Int16) from 3 before the first output (reads 19 samples from there), %1 the output
+# (8 x Int16), %2 the rounding, %3 the shift, %4 the low and %5 the high clamp, %6 .. %9 the coefficient pairs
+const AV1_IR_WIENER_H = let o = av1_ir_wiener_coeffs(6)
+    unpack = av1_ir_lanes([0, 16, 1, 17, 2, 18, 3, 19, 8, 24, 9, 25, 10, 26, 11, 27])
+    for p in 0:3
+        for (nm, off) in (("a", 2p), ("b", 2p + 1))
+            o *= "%$nm$(p)p = getelementptr i16, ptr %0, i64 $off\n%$nm$(p)q = getelementptr i16, ptr %0, i64 $(off + 4)\n"
+            o *= "%$nm$(p)l = load <8 x i16>, ptr %$nm$(p)p, align 2\n%$nm$(p)h = load <8 x i16>, ptr %$nm$(p)q, align 2\n"
+            o *= "%$nm$(p)x = shufflevector <8 x i16> %$nm$(p)l, <8 x i16> %$nm$(p)h, $(av1_ir_lanes(0:15))\n"
+        end
+        o *= "%D$p = shufflevector <16 x i16> %a$(p)x, <16 x i16> %b$(p)x, $unpack\n" * av1_ir_madd16("m$p", "%C$p", "%D$p")
+    end
+    o * av1_ir_splat8("rnd", "%2") * av1_ir_splat8("sh", "%3") * av1_ir_splat8("lo", "%4") * av1_ir_splat8("hi", "%5") * """
+        %s01 = add nsw <8 x i32> %m0, %m1
+        %s23 = add nsw <8 x i32> %m2, %m3
+        %s = add nsw <8 x i32> %s01, %s23
+        %acc = add nsw <8 x i32> %s, %rnd
+        %res = ashr <8 x i32> %acc, %sh
+        %cl = icmp slt <8 x i32> %res, %lo
+        %r1 = select <8 x i1> %cl, <8 x i32> %lo, <8 x i32> %res
+        %ch = icmp sgt <8 x i32> %r1, %hi
+        %r2 = select <8 x i1> %ch, <8 x i32> %hi, <8 x i32> %r1
+        %out = trunc <8 x i32> %r2 to <8 x i16>
+        store <8 x i16> %out, ptr %1, align 2
+        ret void
+        """
+end
+# vertical: %0 the first of 7 rows (Int16) at the first output's column, %1 the rows' stride (i64 samples), %2 the
+# output (8 x UInt16), %3 the rounding, %4 the shift, %5 the largest sample value, %6 .. %9 the coefficient pairs
+const AV1_IR_WIENER_V = let o = av1_ir_wiener_coeffs(6)
+    inter = av1_ir_lanes(vcat([[j, j + 8] for j in 0:7]...))
+    for t in 0:6
+        o *= "%ro$t = mul i64 %1, $t\n%rp$t = getelementptr i16, ptr %0, i64 %ro$t\n%row$t = load <8 x i16>, ptr %rp$t, align 2\n"
+    end
+    for p in 0:3
+        b = p == 3 ? "zeroinitializer" : "%row$(2p + 1)"
+        o *= "%D$p = shufflevector <8 x i16> %row$(2p), <8 x i16> $b, $inter\n" * av1_ir_madd16("m$p", "%C$p", "%D$p")
+    end
+    o * av1_ir_splat8("rnd", "%3") * av1_ir_splat8("sh", "%4") * av1_ir_splat8("hi", "%5") * """
+        %s01 = add nsw <8 x i32> %m0, %m1
+        %s23 = add nsw <8 x i32> %m2, %m3
+        %s = add nsw <8 x i32> %s01, %s23
+        %acc = add nsw <8 x i32> %s, %rnd
+        %res = ashr <8 x i32> %acc, %sh
+        %cl = icmp slt <8 x i32> %res, zeroinitializer
+        %r1 = select <8 x i1> %cl, <8 x i32> zeroinitializer, <8 x i32> %res
+        %ch = icmp sgt <8 x i32> %r1, %hi
+        %r2 = select <8 x i1> %ch, <8 x i32> %hi, <8 x i32> %r1
+        %out = trunc <8 x i32> %r2 to <8 x i16>
+        store <8 x i16> %out, ptr %2, align 2
+        ret void
+        """
+end
+@inline av1_wiener_h8!(src::Ptr{Int16}, out::Ptr{Int16}, rnd::Int32, sh::Int32, lo::Int32, hi::Int32, c0::Int32, c1::Int32,
+                       c2::Int32, c3::Int32) =
+    Base.llvmcall(AV1_IR_WIENER_H, Cvoid, Tuple{Ptr{Int16},Ptr{Int16},Int32,Int32,Int32,Int32,Int32,Int32,Int32,Int32},
+                  src, out, rnd, sh, lo, hi, c0, c1, c2, c3)
+@inline av1_wiener_v8!(src::Ptr{Int16}, stride::Int, out::Ptr{UInt16}, rnd::Int32, sh::Int32, hi::Int32, c0::Int32, c1::Int32,
+                       c2::Int32, c3::Int32) =
+    Base.llvmcall(AV1_IR_WIENER_V, Cvoid, Tuple{Ptr{Int16},Int,Ptr{UInt16},Int32,Int32,Int32,Int32,Int32,Int32,Int32},
+                  src, stride, out, rnd, sh, hi, c0, c1, c2, c3)
+"Two 16-bit coefficients packed in an Int32 for the Wiener kernels (a in the low half)."
+av1_pack16(a::Integer, b::Integer) = (Int32(a) & Int32(0xffff)) | (Int32(b) << 16)
+
+# The Wiener filter 16 outputs at once. The taps are symmetric (7.17.4: tap 7 - i is tap i), so the horizontal one adds
+# the samples a tap pair shares first (at most 2 * 4095, in 16 bits) and needs two multiply-adds per 8 outputs. The
+# multiply-adds work on in-lane interleaves, which leave the outputs as [0:3, 8:11] and [4:7, 12:15]; the last shuffle
+# puts them back in order.
+const AV1_WIENER16_LO = av1_ir_lanes([0, 16, 1, 17, 2, 18, 3, 19, 8, 24, 9, 25, 10, 26, 11, 27])
+const AV1_WIENER16_HI = av1_ir_lanes([4, 20, 5, 21, 6, 22, 7, 23, 12, 28, 13, 29, 14, 30, 15, 31])
+const AV1_WIENER16_ORDER = av1_ir_lanes([0, 1, 2, 3, 8, 9, 10, 11, 4, 5, 6, 7, 12, 13, 14, 15])
+"IR that rounds, shifts, clamps (to `lo`, `hi`, <8 x i32> names) and stores the 16 outputs of %mlo and %mhi at `out`."
+av1_ir_wiener16_out(lo, hi, out) = """
+    %alo = add nsw <8 x i32> %mlo, %rnd
+    %ahi = add nsw <8 x i32> %mhi, %rnd
+    %vslo = ashr <8 x i32> %alo, %sh
+    %vshi = ashr <8 x i32> %ahi, %sh
+    %c1lo = icmp slt <8 x i32> %vslo, $lo
+    %c1hi = icmp slt <8 x i32> %vshi, $lo
+    %d1lo = select <8 x i1> %c1lo, <8 x i32> $lo, <8 x i32> %vslo
+    %d1hi = select <8 x i1> %c1hi, <8 x i32> $lo, <8 x i32> %vshi
+    %c2lo = icmp sgt <8 x i32> %d1lo, $hi
+    %c2hi = icmp sgt <8 x i32> %d1hi, $hi
+    %d2lo = select <8 x i1> %c2lo, <8 x i32> $hi, <8 x i32> %d1lo
+    %d2hi = select <8 x i1> %c2hi, <8 x i32> $hi, <8 x i32> %d1hi
+    %tlo = trunc <8 x i32> %d2lo to <8 x i16>
+    %thi = trunc <8 x i32> %d2hi to <8 x i16>
+    %out = shufflevector <8 x i16> %tlo, <8 x i16> %thi, $AV1_WIENER16_ORDER
+    store <16 x i16> %out, ptr $out, align 2
+    ret void
+    """
+# horizontal: %0 the samples (Int16) of the first output's first tap (22 read), %1 the output (16 x Int16), %2 the
+# rounding, %3 the shift, %4 the low and %5 the high clamp, %6 the taps (1, 2) and %7 the taps (3, 4), packed
+const AV1_IR_WIENER_H16 = let o = ""
+    for k in 0:6
+        o *= "%p$k = getelementptr i16, ptr %0, i64 $k\n%a$k = load <16 x i16>, ptr %p$k, align 2\n"
+    end
+    o *= "%e0 = add <16 x i16> %a0, %a6\n%e1 = add <16 x i16> %a1, %a5\n%e2 = add <16 x i16> %a2, %a4\n"
+    o *= av1_ir_splat8("cw0", "%6") * "%C0 = bitcast <8 x i32> %cw0 to <16 x i16>\n"
+    o *= av1_ir_splat8("cw1", "%7") * "%C1 = bitcast <8 x i32> %cw1 to <16 x i16>\n"
+    for (nm, a, b, C) in (("q0", "%e0", "%e1", "%C0"), ("q1", "%e2", "%a3", "%C1"))
+        o *= "%$(nm)l = shufflevector <16 x i16> $a, <16 x i16> $b, $AV1_WIENER16_LO\n"
+        o *= "%$(nm)h = shufflevector <16 x i16> $a, <16 x i16> $b, $AV1_WIENER16_HI\n"
+        o *= av1_ir_madd16("$(nm)ml", C, "%$(nm)l") * av1_ir_madd16("$(nm)mh", C, "%$(nm)h")
+    end
+    o * "%mlo = add nsw <8 x i32> %q0ml, %q1ml\n%mhi = add nsw <8 x i32> %q0mh, %q1mh\n" *
+        av1_ir_splat8("rnd", "%2") * av1_ir_splat8("sh", "%3") * av1_ir_splat8("lo", "%4") * av1_ir_splat8("hi", "%5") *
+        av1_ir_wiener16_out("%lo", "%hi", "%1")
+end
+# vertical: %0 the first of 7 rows (Int16), %1 the rows' stride (i64 samples), %2 the output (16 x UInt16), %3 the
+# rounding, %4 the shift, %5 the largest sample value, %6 .. %9 the tap pairs (1, 2), (3, 4), (5, 6), (7, 0)
+const AV1_IR_WIENER_V16 = let o = ""
+    for t in 0:6
+        o *= "%ro$t = mul i64 %1, $t\n%rp$t = getelementptr i16, ptr %0, i64 %ro$t\n%a$t = load <16 x i16>, ptr %rp$t, align 2\n"
+    end
+    ml, mh = String[], String[]
+    for p in 0:3
+        o *= av1_ir_splat8("cw$p", "%$(6 + p)") * "%C$p = bitcast <8 x i32> %cw$p to <16 x i16>\n"
+        b = p == 3 ? "zeroinitializer" : "%a$(2p + 1)"
+        o *= "%q$(p)l = shufflevector <16 x i16> %a$(2p), <16 x i16> $b, $AV1_WIENER16_LO\n"
+        o *= "%q$(p)h = shufflevector <16 x i16> %a$(2p), <16 x i16> $b, $AV1_WIENER16_HI\n"
+        o *= av1_ir_madd16("q$(p)ml", "%C$p", "%q$(p)l") * av1_ir_madd16("q$(p)mh", "%C$p", "%q$(p)h")
+    end
+    o * "%l01 = add nsw <8 x i32> %q0ml, %q1ml\n%l23 = add nsw <8 x i32> %q2ml, %q3ml\n%mlo = add nsw <8 x i32> %l01, %l23\n" *
+        "%h01 = add nsw <8 x i32> %q0mh, %q1mh\n%h23 = add nsw <8 x i32> %q2mh, %q3mh\n%mhi = add nsw <8 x i32> %h01, %h23\n" *
+        av1_ir_splat8("rnd", "%3") * av1_ir_splat8("sh", "%4") * av1_ir_splat8("hi", "%5") *
+        av1_ir_wiener16_out("zeroinitializer", "%hi", "%2")
+end
+@inline av1_wiener_h16!(src::Ptr{Int16}, out::Ptr{Int16}, rnd::Int32, sh::Int32, lo::Int32, hi::Int32, c0::Int32, c1::Int32) =
+    Base.llvmcall(AV1_IR_WIENER_H16, Cvoid, Tuple{Ptr{Int16},Ptr{Int16},Int32,Int32,Int32,Int32,Int32,Int32},
+                  src, out, rnd, sh, lo, hi, c0, c1)
+@inline av1_wiener_v16!(src::Ptr{Int16}, stride::Int, out::Ptr{UInt16}, rnd::Int32, sh::Int32, hi::Int32, c0::Int32, c1::Int32,
+                        c2::Int32, c3::Int32) =
+    Base.llvmcall(AV1_IR_WIENER_V16, Cvoid, Tuple{Ptr{Int16},Int,Ptr{UInt16},Int32,Int32,Int32,Int32,Int32,Int32,Int32},
+                  src, stride, out, rnd, sh, hi, c0, c1, c2, c3)

@@ -521,9 +521,9 @@ function av1_lr_plane!(d::AV1Decoder, plane::Int, UC::Matrix{UInt16}, UD::Matrix
     # the stripe's source samples (get_source_sample), columns -PAD..PlaneEndX+PAD, rows ys-PAD..ye+PAD
     # (the buffers kept for the plane's next frames)
     while length(d.lr_bufs) < p
-        push!(d.lr_bufs, zeros(Int32, 0, 0)); push!(d.lr_scratch, nothing)
+        push!(d.lr_bufs, zeros(Int16, 0, 0)); push!(d.lr_scratch, nothing)
     end
-    size(d.lr_bufs[p]) == (planeW + 2PAD, maxStripeH + 2PAD) || (d.lr_bufs[p] = zeros(Int32, planeW + 2PAD, maxStripeH + 2PAD))
+    size(d.lr_bufs[p]) == (planeW + 2PAD, maxStripeH + 2PAD) || (d.lr_bufs[p] = zeros(Int16, planeW + 2PAD, maxStripeH + 2PAD))
     buf = d.lr_bufs[p]
     sc = d.lr_scratch[p]
     scratch = (sc isa AV1LrScratch && size(sc.A) == (2 * unitSize + 8, maxStripeH + 8)) ? sc : av1_lr_scratch(unitSize, maxStripeH)
@@ -547,13 +547,13 @@ function av1_lr_plane!(d::AV1Decoder, plane::Int, UC::Matrix{UInt16}, UD::Matrix
             end
             row = by - ys + PAD + 1
             for bx in -PAD:-1
-                buf[bx+PAD+1, row] = S[1, yy+1]
+                buf[bx+PAD+1, row] = S[1, yy+1] % Int16
             end
             @simd for bx in 0:PlaneEndX
-                buf[bx+PAD+1, row] = S[bx+1, yy+1]
+                buf[bx+PAD+1, row] = S[bx+1, yy+1] % Int16
             end
             for bx in (PlaneEndX + 1):(PlaneEndX + PAD)
-                buf[bx+PAD+1, row] = S[PlaneEndX+1, yy+1]
+                buf[bx+PAD+1, row] = S[PlaneEndX+1, yy+1] % Int16
             end
         end
         lumaY = max(0, stripeNum * 64 - 8)
@@ -575,7 +575,7 @@ function av1_lr_plane!(d::AV1Decoder, plane::Int, UC::Matrix{UInt16}, UD::Matrix
 end
 
 struct AV1LrScratch
-    inter::Matrix{Int32} # Wiener intermediate [c+1, r+1]
+    inter::Matrix{Int16} # Wiener intermediate [c+1, r+1]
     A::Matrix{Int}       # [j+2, i+2]
     B::Matrix{Int}
     flt0::Matrix{Int}
@@ -584,10 +584,10 @@ end
 function av1_lr_scratch(unitSize::Int, stripeH::Int)
     W = 2 * unitSize + 8   # the last unit can be up to 1.5 units wide
     H = stripeH + 8
-    AV1LrScratch(zeros(Int32, W, H), zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H))
+    AV1LrScratch(zeros(Int16, W, H), zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H), zeros(Int, W, H))
 end
 
-function av1_lr_wiener!(d::AV1Decoder, p::Int, unitRow::Int, unitCol::Int, buf::Matrix{Int32}, PAD::Int, ys::Int,
+function av1_lr_wiener!(d::AV1Decoder, p::Int, unitRow::Int, unitCol::Int, buf::Matrix{Int16}, PAD::Int, ys::Int,
                         xs::Int, w::Int, h::Int, LR::Matrix{UInt16}, UD::Matrix{UInt16}, bd::Int, sc::AV1LrScratch)
     co = d.LrWiener[p]
     vf = ntuple(Val(7)) do t
@@ -606,32 +606,62 @@ function av1_lr_wiener!(d::AV1Decoder, p::Int, unitRow::Int, unitCol::Int, buf::
     limit = (1 << (bd + 1 + 7 - r0)) - 1
     pmax = (1 << bd) - 1
     inter = sc.inter
-    # (in 32 bits, vectorized along the rows: the sums stay under 2^25)
+    # (the samples, the intermediate (at most 2^(bd + 1 + 7 - r0) in magnitude: 2^15 at 12 bits) and the taps in 16
+    # bits, the sums in 32: 16 or 8 outputs at a time in explicit SIMD (av1_simd.jl), the rest of a row scalar)
     h1, h2, h3, h4, h5, h6, h7 = Int32.(hf)
     v1, v2, v3, v4, v5, v6, v7 = Int32.(vf)
     rh = Int32(1 << (r0 - 1)); lo = Int32(-offset); hi = Int32(limit - offset)
     rv = Int32(1 << (r1 - 1)); pm = Int32(pmax)
-    @inbounds for r in 0:(h + 5)
-        brow = r - 3 + PAD + 1        # buffer row of y + r - 3 (relative to ys)
-        bx = xs - 3 + PAD
-        @simd ivdep for c in 1:w
-            s = h1 * buf[bx+c, brow] + h2 * buf[bx+c+1, brow] + h3 * buf[bx+c+2, brow] + h4 * buf[bx+c+3, brow] +
-                h5 * buf[bx+c+4, brow] + h6 * buf[bx+c+5, brow] + h7 * buf[bx+c+6, brow]
-            inter[c, r+1] = clamp((s + rh) >> r0, lo, hi)
+    hc = (av1_pack16(h1, h2), av1_pack16(h3, h4), av1_pack16(h5, h6), av1_pack16(h7, 0))
+    vc = (av1_pack16(v1, v2), av1_pack16(v3, v4), av1_pack16(v5, v6), av1_pack16(v7, 0))
+    S = size(buf, 1)
+    SI = size(inter, 1)
+    SL = size(LR, 1)
+    nb = length(buf)
+    w8 = w & ~7
+    GC.@preserve buf inter LR begin
+        pb = pointer(buf); pin = pointer(inter); pl = pointer(LR)
+        @inbounds for r in 0:(h + 5)
+            brow = r - 3 + PAD + 1        # buffer row of y + r - 3 (relative to ys)
+            bx = xs - 3 + PAD
+            c = 1
+            while c + 15 <= w
+                av1_wiener_h16!(pb + 2 * (bx + c - 1 + (brow - 1) * S), pin + 2 * (c - 1 + r * SI), rh, Int32(r0), lo, hi, hc[1], hc[2])
+                c += 16
+            end
+            # (the 8-output kernel reads 19 samples from bx + c: within the buffer)
+            while c <= w8 && bx + c + 18 + (brow - 1) * S <= nb
+                av1_wiener_h8!(pb + 2 * (bx + c - 1 + (brow - 1) * S), pin + 2 * (c - 1 + r * SI), rh, Int32(r0), lo, hi, hc...)
+                c += 8
+            end
+            for c in c:w
+                s = h1 * Int32(buf[bx+c, brow]) + h2 * Int32(buf[bx+c+1, brow]) + h3 * Int32(buf[bx+c+2, brow]) +
+                    h4 * Int32(buf[bx+c+3, brow]) + h5 * Int32(buf[bx+c+4, brow]) + h6 * Int32(buf[bx+c+5, brow]) +
+                    h7 * Int32(buf[bx+c+6, brow])
+                inter[c, r+1] = clamp((s + rh) >> r0, lo, hi) % Int16
+            end
         end
-    end
-    @inbounds for r in 0:(h - 1)
-        @simd ivdep for c in 1:w
-            s = v1 * inter[c, r+1] + v2 * inter[c, r+2] + v3 * inter[c, r+3] + v4 * inter[c, r+4] + v5 * inter[c, r+5] +
-                v6 * inter[c, r+6] + v7 * inter[c, r+7]
-            LR[xs+c, ys+r+1] = clamp((s + rv) >> r1, Int32(0), pm) % UInt16
+        @inbounds for r in 0:(h - 1)
+            c = 1
+            while c + 15 <= w
+                av1_wiener_v16!(pin + 2 * (c - 1 + r * SI), SI, pl + 2 * (xs + c - 1 + (ys + r) * SL), rv, Int32(r1), pm, vc...)
+                c += 16
+            end
+            for c in c:8:w8
+                av1_wiener_v8!(pin + 2 * (c - 1 + r * SI), SI, pl + 2 * (xs + c - 1 + (ys + r) * SL), rv, Int32(r1), pm, vc...)
+            end
+            for c in (w8 + 1):w
+                s = v1 * Int32(inter[c, r+1]) + v2 * Int32(inter[c, r+2]) + v3 * Int32(inter[c, r+3]) + v4 * Int32(inter[c, r+4]) +
+                    v5 * Int32(inter[c, r+5]) + v6 * Int32(inter[c, r+6]) + v7 * Int32(inter[c, r+7])
+                LR[xs+c, ys+r+1] = clamp((s + rv) >> r1, Int32(0), pm) % UInt16
+            end
         end
     end
     nothing
 end
 
 "The box filter process (7.17.3) into F (indexed [j+1, i+1]) for the region; false when r is 0."
-function av1_lr_box!(F::Matrix{Int}, A::Matrix{Int}, B::Matrix{Int}, buf::Matrix{Int32}, PAD::Int, ys::Int, xs::Int,
+function av1_lr_box!(F::Matrix{Int}, A::Matrix{Int}, B::Matrix{Int}, buf::Matrix{Int16}, PAD::Int, ys::Int, xs::Int,
                      w::Int, h::Int, set::Int, pass::Int, UD::Matrix{UInt16}, bd::Int)
     r = Int(AV1_Sgr_Params[pass*2+1, set+1])
     r == 0 && return false
@@ -694,7 +724,7 @@ function av1_lr_box!(F::Matrix{Int}, A::Matrix{Int}, B::Matrix{Int}, buf::Matrix
     true
 end
 
-function av1_lr_sgr!(d::AV1Decoder, p::Int, unitRow::Int, unitCol::Int, buf::Matrix{Int32}, PAD::Int, ys::Int,
+function av1_lr_sgr!(d::AV1Decoder, p::Int, unitRow::Int, unitCol::Int, buf::Matrix{Int16}, PAD::Int, ys::Int,
                      xs::Int, w::Int, h::Int, LR::Matrix{UInt16}, UD::Matrix{UInt16}, bd::Int, sc::AV1LrScratch)
     set = Int(d.LrSgrSet[p][unitCol+1, unitRow+1])
     has0 = av1_lr_box!(sc.flt0, sc.A, sc.B, buf, PAD, ys, xs, w, h, set, 0, UD, bd)

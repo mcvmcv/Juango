@@ -625,7 +625,7 @@ Base.@kwdef mutable struct AV1Decoder
     CurrFrame::Vector{Matrix{UInt16}} = Matrix{UInt16}[]
     # planes no frame refers to any more, for the next frames (av1_pool_plane), and loop restoration's buffers
     plane_pool::Vector{Matrix{UInt16}} = Matrix{UInt16}[]
-    lr_bufs::Vector{Matrix{Int32}} = Matrix{Int32}[]
+    lr_bufs::Vector{Matrix{Int16}} = Matrix{Int16}[]
     lr_scratch::Vector{Any} = Any[]
 end
 
