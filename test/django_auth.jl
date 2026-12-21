@@ -634,7 +634,9 @@ Juango.check_token(::DjaAlwaysTokens, u, t) = t == "always-ok"
         old_validators = get(Juango.SETTINGS, :AUTH_PASSWORD_VALIDATORS, nothing)
         configure!(AUTH_PASSWORD_VALIDATORS = Any[UserAttributeSimilarityValidator(), MinimumLengthValidator(min_length = 12)])
         try
-            u = create_user("testclient"; password = "password", email = "testclient@example.com")
+            u = first(filter(User; username = "testclient"))
+            u === nothing && (u = create_user("testclient"; password = "password", email = "testclient@example.com"))
+            u.email = "testclient@example.com"; u.is_active = true; save!(u)
             # SetPasswordFormTest.test_validates_password (given the user, the form runs the validators)
             f = Juango.SetPasswordForm(u, Dict("new_password1" => "testclient", "new_password2" => "testclient"))
             @test !is_valid(f) && length(f.errors[:new_password2]) == 2 && "The password is too similar to the username." in f.errors[:new_password2]
@@ -679,7 +681,7 @@ Juango.check_token(::DjaAlwaysTokens, u, t) = t == "always-ok"
             u.is_active = false; save!(u)
             empty!(Juango.outbox); save!(f; domain_override = "example.com")
             @test isempty(Juango.outbox)                                                  # test_inactive_user
-            u.is_active = true; set_unusable_password!(u); save!(u)
+            u.is_active = true; Juango.set_unusable_password!(u); save!(u)
             empty!(Juango.outbox); save!(f; domain_override = "example.com")
             @test isempty(Juango.outbox)                                                  # test_unusable_password
             # PasswordResetTokenGenerator: secret, key_salt and timeout (test_token_with_different_secret, test_timeout)
