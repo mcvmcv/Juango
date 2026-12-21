@@ -4,6 +4,7 @@ version = "0.1.0"
 
 [deps]
 Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+Giflib_jll = "59f7168a-df46-5410-90c8-f2779963d0ec"
 JpegTurbo_jll = "aacddb02-875f-59d6-b918-886e6ef4fbf8"
 Juango = "05cba04f-b8df-4159-83db-d292e8d0197f"
 Libtiff_jll = "89763e89-9b03-5906-acba-b20f662cd828"
@@ -14,6 +15,7 @@ libpng_jll = "b53b4c65-9356-5827-b1ea-8c7a1a84506f"
 Juango = {path = "../.."}
 
 [compat]
+Giflib_jll = "6"
 JpegTurbo_jll = "3"
 Juango = "0.1"
 Libtiff_jll = "4.7"

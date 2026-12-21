@@ -20,6 +20,7 @@ const CodecZlib = Juango.CodecZlib
 using libpng_jll: libpng
 using JpegTurbo_jll: libturbojpeg
 using Libtiff_jll: libtiff
+using Giflib_jll: libgif
 
 export Raster, open_image, get_size, get_frame_count, has_alpha, has_animation, image_format,
     crop, resize, auto_orient, set_background_color_rgb, save_as_png, save_as_jpeg, save_as_gif,
