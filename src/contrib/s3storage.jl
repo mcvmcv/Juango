@@ -19,7 +19,8 @@ const S3_SETTINGS = [:AWS_ACCESS_KEY_ID => nothing, :AWS_SECRET_ACCESS_KEY => no
                      :AWS_IS_GZIPPED => false, :GZIP_CONTENT_TYPES => ["text/css", "text/javascript", "application/javascript",
                                                                      "application/x-javascript", "image/svg+xml"],
                      :AWS_CLOUDFRONT_KEY => nothing, :AWS_CLOUDFRONT_KEY_ID => nothing,
-                     :AWS_S3_MULTIPART_THRESHOLD => 8 * 1024 * 1024, :AWS_S3_MULTIPART_CHUNKSIZE => 8 * 1024 * 1024]
+                     :AWS_S3_MULTIPART_THRESHOLD => 8 * 1024 * 1024, :AWS_S3_MULTIPART_CHUNKSIZE => 8 * 1024 * 1024,
+                     :AWS_CLOUDFRONT_KEY_PASSWORD => nothing, :AWS_S3_TRANSFER_CONFIG => nothing]
 declare_settings!(S3_SETTINGS...)
 s3_setting(k) = get(settings, k, Dict(S3_SETTINGS)[k])
 
@@ -33,10 +34,11 @@ mutable struct S3Credentials
     secret_key::String
     token::Union{Nothing,String}
     expires::Union{Nothing,DateTime}          # (UTC; nothing: they don't expire)
-    source::Symbol                            # :static, :profile, :web_identity, :container, :instance
+    source::Symbol                            # :static, :profile, :process, :sso, :web_identity, :container, :instance
+    params::Dict{String,String}               # (:process: the command; :sso: the account, role, region and token cache key)
     const lock::ReentrantLock
 end
-S3Credentials(ak, sk, tok, exp, src) = S3Credentials(ak, sk, tok, exp, src, ReentrantLock())
+S3Credentials(ak, sk, tok, exp, src, params = Dict{String,String}()) = S3Credentials(ak, sk, tok, exp, src, params, ReentrantLock())
 
 """
     S3Storage(; bucket_name, access_key, secret_key, region_name, endpoint_url, location, ...)
@@ -50,17 +52,23 @@ virtual), `location` (a prefix for every name), `default_acl` (sent as x-amz-acl
 `querystring_expire` (pre-signed URLs), `file_overwrite` (true, as django-storages: a name already taken is
 overwritten; false finds a free one), `custom_domain` and `url_protocol`, `object_parameters` (headers for each
 upload: "Cache-Control" => ...), `use_ssl` (false: http:// to AWS), `verify` (false: don't check the TLS
-certificate), `proxies` (`Dict("https" => "http://proxy:3128")`), `signature_version` ("s3v4", the only one),
+certificate), `proxies` (`Dict("https" => "http://proxy:3128")`), `signature_version` ("s3v4", or "s3" for the
+legacy Signature Version 2 some S3-compatible services still need),
 `gzip` and `gzip_content_types` (AWS_IS_GZIPPED, GZIP_CONTENT_TYPES: those uploads are gzipped, with
 Content-Encoding: gzip), `cloudfront_key` and `cloudfront_key_id` (AWS_CLOUDFRONT_KEY, a PEM RSA private key, and
-AWS_CLOUDFRONT_KEY_ID: URLs on the custom domain are CloudFront signed URLs), and `multipart_threshold` and
-`multipart_chunksize` (AWS_S3_MULTIPART_THRESHOLD / _CHUNKSIZE, 8 MiB: bigger uploads go in parts, read a part at
-a time from a file or stream, so they can be larger than memory and than S3's 5 GB single PUT).
+AWS_CLOUDFRONT_KEY_ID: URLs on the custom domain are CloudFront signed URLs; `url(s, name; starts, ip_address,
+resource)` signs a custom policy; `cloudfront_key_password`, AWS_CLOUDFRONT_KEY_PASSWORD, decrypts an encrypted key),
+`multipart_threshold` and `multipart_chunksize` (AWS_S3_MULTIPART_THRESHOLD / _CHUNKSIZE, 8 MiB: bigger uploads go
+in parts, read a part at a time from a file or stream, so they can be larger than memory and than S3's 5 GB single
+PUT), `max_concurrency` (10 parts uploaded at once; `use_threads = false`: one at a time) and `transfer_config`
+(AWS_S3_TRANSFER_CONFIG: those four as a Dict, as boto3's TransferConfig).
 
 Without credentials given, they're looked up as boto3 does: the AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
 AWS_SESSION_TOKEN environment variables, the profile (`session_profile`, AWS_PROFILE or "default") of the shared
-credentials file (AWS_SHARED_CREDENTIALS_FILE, ~/.aws/credentials) or config file (AWS_CONFIG_FILE, ~/.aws/config),
-a web identity token (AWS_WEB_IDENTITY_TOKEN_FILE and AWS_ROLE_ARN, through STS), the ECS container endpoint
+credentials file (AWS_SHARED_CREDENTIALS_FILE, ~/.aws/credentials) or config file (AWS_CONFIG_FILE, ~/.aws/config):
+its keys, its `credential_process` (a command printing them as JSON) or its IAM Identity Center (SSO) role
+(`sso_account_id`, `sso_role_name` and `sso_session` or `sso_start_url`/`sso_region`: the token `aws sso login`
+cached in ~/.aws/sso/cache is exchanged for the role's credentials), a web identity token (AWS_WEB_IDENTITY_TOKEN_FILE and AWS_ROLE_ARN, through STS), the ECS container endpoint
 (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI or _FULL_URI) and the EC2 instance metadata service (IMDSv2; not with
 AWS_EC2_METADATA_DISABLED=true). Temporary credentials are refreshed before they expire.
 """
@@ -87,6 +95,8 @@ struct S3Storage <: Storage
     cloudfront_key_id::Union{Nothing,String}
     multipart_threshold::Int
     multipart_chunksize::Int
+    signature_version::String                 # ("s3v4", or "s3": Signature Version 2)
+    max_concurrency::Int                      # (parts uploaded at once)
 end
 s3_nothing(x) = x === nothing || x == "" ? nothing : x
 function S3Storage(; bucket_name = s3_setting(:AWS_STORAGE_BUCKET_NAME),
@@ -103,15 +113,29 @@ function S3Storage(; bucket_name = s3_setting(:AWS_STORAGE_BUCKET_NAME),
                    signature_version = s3_setting(:AWS_S3_SIGNATURE_VERSION),
                    gzip = s3_setting(:AWS_IS_GZIPPED), gzip_content_types = s3_setting(:GZIP_CONTENT_TYPES),
                    cloudfront_key = s3_setting(:AWS_CLOUDFRONT_KEY), cloudfront_key_id = s3_setting(:AWS_CLOUDFRONT_KEY_ID),
-                   multipart_threshold = s3_setting(:AWS_S3_MULTIPART_THRESHOLD), multipart_chunksize = s3_setting(:AWS_S3_MULTIPART_CHUNKSIZE))
+                   multipart_threshold = nothing, multipart_chunksize = nothing,
+                   cloudfront_key_password = s3_setting(:AWS_CLOUDFRONT_KEY_PASSWORD), transfer_config = s3_setting(:AWS_S3_TRANSFER_CONFIG),
+                   max_concurrency = nothing, use_threads = nothing)
+    # (boto3's TransferConfig: AWS_S3_TRANSFER_CONFIG / transfer_config, a Dict or NamedTuple of multipart_threshold,
+    #  multipart_chunksize, max_concurrency (10) and use_threads (true; false: one part at a time); keywords win)
+    tc = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(something(transfer_config, Dict{Symbol,Any}())))
+    for k in keys(tc)
+        k in (:multipart_threshold, :multipart_chunksize, :max_concurrency, :use_threads, :num_download_attempts, :max_io_queue, :io_chunksize) ||
+            throw(ImproperlyConfigured("S3Storage: transfer_config has no option $k"))
+    end
+    multipart_threshold = something(multipart_threshold, get(tc, :multipart_threshold, nothing), s3_setting(:AWS_S3_MULTIPART_THRESHOLD))
+    multipart_chunksize = something(multipart_chunksize, get(tc, :multipart_chunksize, nothing), s3_setting(:AWS_S3_MULTIPART_CHUNKSIZE))
+    max_concurrency = something(max_concurrency, get(tc, :max_concurrency, nothing), 10)
+    use_threads = something(use_threads, get(tc, :use_threads, nothing), true)
+    Int(max_concurrency) >= 1 || throw(ImproperlyConfigured("S3Storage: max_concurrency must be at least 1"))
     bucket_name === nothing && throw(ImproperlyConfigured("S3Storage needs a bucket_name (AWS_STORAGE_BUCKET_NAME)"))
     creds = s3_find_credentials(s3_nothing(access_key), s3_nothing(secret_key), s3_nothing(security_token), s3_nothing(session_profile))
     creds === nothing && throw(ImproperlyConfigured("S3Storage needs credentials: access_key and secret_key (AWS_ACCESS_KEY_ID, " *
                                                     "AWS_SECRET_ACCESS_KEY), a profile, or a role (web identity, ECS, EC2)"))
     style = addressing_style === nothing ? (endpoint_url === nothing ? :virtual : :path) : Symbol(addressing_style)
     style in (:path, :virtual) || throw(ImproperlyConfigured("S3Storage: addressing_style is :path or :virtual"))
-    signature_version in (nothing, "s3v4", "v4") ||
-        throw(ImproperlyConfigured("S3Storage: signature_version $(repr(signature_version)) isn't supported (only \"s3v4\")"))
+    signature_version in (nothing, "s3v4", "v4", "s3", "s3v2", "v2") ||
+        throw(ImproperlyConfigured("S3Storage: signature_version $(repr(signature_version)) isn't supported (\"s3v4\", or \"s3\" for Signature Version 2)"))
     multipart_chunksize >= 5 * 1024 * 1024 || throw(ImproperlyConfigured("S3Storage: multipart_chunksize must be at least 5 MiB (S3's smallest part)"))
     (cloudfront_key === nothing) == (cloudfront_key_id === nothing) ||
         throw(ImproperlyConfigured("S3Storage: AWS_CLOUDFRONT_KEY and AWS_CLOUDFRONT_KEY_ID go together"))
@@ -120,8 +144,9 @@ function S3Storage(; bucket_name = s3_setting(:AWS_STORAGE_BUCKET_NAME),
               Int(querystring_expire), file_overwrite === true, custom_domain === nothing ? nothing : string(custom_domain), string(url_protocol),
               Dict{String,String}(string(k) => string(v) for (k, v) in pairs(object_parameters)), use_ssl !== false, verify !== false,
               Dict{String,String}(string(k) => string(v) for (k, v) in pairs(something(proxies, Dict()))), gzip === true,
-              String[string(t) for t in gzip_content_types], cloudfront_key === nothing ? nothing : rsa_private_key(cloudfront_key),
-              cloudfront_key_id === nothing ? nothing : string(cloudfront_key_id), Int(multipart_threshold), Int(multipart_chunksize))
+              String[string(t) for t in gzip_content_types], cloudfront_key === nothing ? nothing : rsa_private_key(cloudfront_key; password = cloudfront_key_password),
+              cloudfront_key_id === nothing ? nothing : string(cloudfront_key_id), Int(multipart_threshold), Int(multipart_chunksize),
+              signature_version in ("s3", "s3v2", "v2") ? "s3" : "s3v4", use_threads === false ? 1 : Int(max_concurrency))
 end
 Base.show(io::IO, s::S3Storage) = print(io, "S3Storage(\"", s.bucket_name, "\")")
 
@@ -149,13 +174,29 @@ function s3_ini_section(file, section)
 end
 function s3_profile_credentials(profile)
     home = homedir()
-    cf = get(ENV, "AWS_SHARED_CREDENTIALS_FILE", joinpath(home, ".aws", "credentials"))
-    d = s3_ini_section(cf, profile)
-    if d === nothing || !haskey(d, "aws_access_key_id")
-        d = s3_ini_section(get(ENV, "AWS_CONFIG_FILE", joinpath(home, ".aws", "config")), profile == "default" ? "default" : "profile " * profile)
+    cf = s3_ini_section(get(ENV, "AWS_SHARED_CREDENTIALS_FILE", joinpath(home, ".aws", "credentials")), profile)
+    conffile = get(ENV, "AWS_CONFIG_FILE", joinpath(home, ".aws", "config"))
+    cfg = s3_ini_section(conffile, profile == "default" ? "default" : "profile " * profile)
+    for d in (cf, cfg)
+        d !== nothing && haskey(d, "aws_access_key_id") && haskey(d, "aws_secret_access_key") &&
+            return S3Credentials(d["aws_access_key_id"], d["aws_secret_access_key"], get(d, "aws_session_token", nothing), nothing, :profile)
     end
-    (d === nothing || !haskey(d, "aws_access_key_id") || !haskey(d, "aws_secret_access_key")) && return nothing
-    S3Credentials(d["aws_access_key_id"], d["aws_secret_access_key"], get(d, "aws_session_token", nothing), nothing, :profile)
+    # (#590) credential_process: a command that prints the credentials as JSON (fetched when first used, again when they expire)
+    for d in (cf, cfg)
+        d !== nothing && haskey(d, "credential_process") &&
+            return S3Credentials("", "", nothing, DateTime(0), :process, Dict("command" => d["credential_process"]))
+    end
+    # (#590) IAM Identity Center (SSO): the token `aws sso login` cached, exchanged for the role's credentials
+    if cfg !== nothing && haskey(cfg, "sso_account_id") && haskey(cfg, "sso_role_name")
+        sess = haskey(cfg, "sso_session") ? s3_ini_section(conffile, "sso-session " * cfg["sso_session"]) : cfg
+        sess === nothing && throw(ImproperlyConfigured("S3Storage: the profile $(repr(profile)) names an sso-session that isn't in $conffile"))
+        region = get(sess, "sso_region", get(cfg, "sso_region", ""))
+        isempty(region) && throw(ImproperlyConfigured("S3Storage: the profile $(repr(profile)) has no sso_region"))
+        cache_key = haskey(cfg, "sso_session") ? cfg["sso_session"] : get(sess, "sso_start_url", "")
+        return S3Credentials("", "", nothing, DateTime(0), :sso, Dict("account_id" => cfg["sso_account_id"], "role_name" => cfg["sso_role_name"],
+                                                                      "region" => region, "cache_key" => cache_key))
+    end
+    nothing
 end
 
 "The credentials to sign with: given, the environment, a profile, else a role (fetched when first used)."
@@ -177,7 +218,34 @@ end
 s3_iso_time(s) = DateTime(replace(string(s), r"(\.\d+)?(Z|[+-]00:?00)$" => ""), dateformat"yyyy-mm-dd\THH:MM:SS")
 function s3_fetch_role_credentials!(c::S3Credentials)
     t = 5
-    if c.source === :web_identity
+    if c.source === :process
+        # (the credential_process protocol: {"Version": 1, "AccessKeyId", "SecretAccessKey", "SessionToken", "Expiration"})
+        args = Base.shell_split(c.params["command"])
+        out = try
+            read(Cmd(String.(args)), String)
+        catch e
+            throw(ErrorException("S3 credentials: credential_process $(repr(c.params["command"])) failed: $(sprint(showerror, e))"))
+        end
+        d = JSON.parse(out)
+        get(d, "Version", nothing) == 1 || throw(ErrorException("S3 credentials: credential_process gave Version $(repr(get(d, "Version", nothing))), not 1"))
+        c.access_key, c.secret_key = string(d["AccessKeyId"]), string(d["SecretAccessKey"])
+        c.token = s3_nothing(get(d, "SessionToken", nothing))
+        c.expires = s3_nothing(get(d, "Expiration", nothing)) === nothing ? nothing : s3_iso_time(d["Expiration"])
+        return c
+    elseif c.source === :sso
+        f = joinpath(homedir(), ".aws", "sso", "cache", bytes2hex(SHA.sha1(c.params["cache_key"])) * ".json")
+        isfile(f) || throw(ErrorException("S3 credentials: no SSO token cached (run `aws sso login`)"))
+        tokd = JSON.parse(read(f, String))
+        s3_iso_time(tokd["expiresAt"]) <= now(Dates.UTC) && throw(ErrorException("S3 credentials: the SSO token has expired (run `aws sso login`)"))
+        ep = rstrip(get(ENV, "AWS_ENDPOINT_URL_SSO", "https://portal.sso.$(c.params["region"]).amazonaws.com"), '/')
+        r = HTTP.request("GET", ep * "/federation/credentials?" * s3_canonical_query(["role_name" => c.params["role_name"], "account_id" => c.params["account_id"]]),
+                         ["x-amz-sso_bearer_token" => string(tokd["accessToken"])]; status_exception = false, retry = false, connect_timeout = t, request_timeout = t)
+        r.status == 200 || throw(ErrorException("S3 credentials: SSO GetRoleCredentials answered HTTP $(r.status)"))
+        rc = JSON.parse(String(copy(r.body)))["roleCredentials"]
+        c.access_key, c.secret_key, c.token = string(rc["accessKeyId"]), string(rc["secretAccessKey"]), s3_nothing(get(rc, "sessionToken", nothing))
+        c.expires = Dates.unix2datetime(rc["expiration"] / 1000)
+        return c
+    elseif c.source === :web_identity
         tok = strip(read(ENV["AWS_WEB_IDENTITY_TOKEN_FILE"], String))
         ep = rstrip(get(ENV, "AWS_ENDPOINT_URL_STS", "https://sts.amazonaws.com"), '/')
         q = ["Action" => "AssumeRoleWithWebIdentity", "Version" => "2011-06-15", "RoleArn" => ENV["AWS_ROLE_ARN"],
@@ -243,14 +311,193 @@ function der_read(b::Vector{UInt8}, i::Int)
     tag, i:i+l-1, i + l
 end
 der_ints(b, r) = (out = BigInt[]; i = first(r); while i <= last(r); t, c, i = der_read(b, i); t == 0x02 && push!(out, bytes_to_bigint(b[c])); end; out)
-"An RSA private key's (n, d) from PEM: PKCS#1 (BEGIN RSA PRIVATE KEY) or PKCS#8 (BEGIN PRIVATE KEY), as text or bytes."
-function rsa_private_key(pem)
+"The elements of a DER SEQUENCE's content `r`: (tag, content range) pairs."
+der_items(b, r) = (out = Tuple{UInt8,UnitRange{Int}}[]; i = first(r); while i <= last(r); t, c, i = der_read(b, i); push!(out, (t, c)); end; out)
+"A DER OBJECT IDENTIFIER's content as dotted text."
+function der_oid(b::AbstractVector{UInt8})
+    parts = Int[div(b[1], 40), b[1] % 40]
+    v = 0
+    for x in b[2:end]
+        v = (v << 7) | (x & 0x7f)
+        x & 0x80 == 0 && (push!(parts, v); v = 0)
+    end
+    join(parts, ".")
+end
+
+# --- AES-CBC decryption, PBKDF2 and encrypted PEM keys (#590) -------------------------------------------------------
+# (enough to read a private key that `openssl` or `cryptography` wrote with a password: PKCS#8's PBES2 with PBKDF2 and
+#  AES-128/192/256-CBC, and the traditional "Proc-Type: 4,ENCRYPTED" form with AES-*-CBC)
+
+const AES_SBOX, AES_INV_SBOX = let
+    gmul(a, b) = (p = 0x00; for _ in 1:8; (b & 0x01) != 0 && (p ⊻= a); hi = a & 0x80; a <<= 1; hi != 0 && (a ⊻= 0x1b); b >>= 1; end; p)
+    inv(a) = a == 0x00 ? 0x00 : (r = 0x01; for _ in 1:254; r = gmul(r, a); end; r)
+    rotl(x, n) = (x << n) | (x >> (8 - n))
+    s = UInt8[(i = inv(UInt8(x)); i ⊻ rotl(i, 1) ⊻ rotl(i, 2) ⊻ rotl(i, 3) ⊻ rotl(i, 4) ⊻ 0x63) for x in 0:255]
+    is = zeros(UInt8, 256)
+    for x in 0:255
+        is[s[x+1]+1] = UInt8(x)
+    end
+    s, is
+end
+aes_xtime(a::UInt8) = (a << 1) ⊻ ((a & 0x80) != 0 ? 0x1b : 0x00)
+aes_mul(a::UInt8, b::UInt8) = (p = 0x00; for _ in 1:8; (b & 0x01) != 0 && (p ⊻= a); a = aes_xtime(a); b >>= 1; end; p)
+"The AES round keys (16 bytes a round) of a 16, 24 or 32 byte key."
+function aes_expand_key(key::AbstractVector{UInt8})
+    nk = length(key) ÷ 4
+    nk in (4, 6, 8) && length(key) == 4nk || throw(ArgumentError("an AES key is 16, 24 or 32 bytes"))
+    nr = nk + 6
+    w = Vector{UInt8}(key)
+    rcon = 0x01
+    for i in nk:(4 * (nr + 1) - 1)
+        t = w[4(i-1)+1:4i]
+        if i % nk == 0
+            t = UInt8[AES_SBOX[t[2]+1] ⊻ rcon, AES_SBOX[t[3]+1], AES_SBOX[t[4]+1], AES_SBOX[t[1]+1]]
+            rcon = aes_xtime(rcon)
+        elseif nk > 6 && i % nk == 4
+            t = UInt8[AES_SBOX[x+1] for x in t]
+        end
+        append!(w, t .⊻ w[4(i-nk)+1:4(i-nk)+4])
+    end
+    w, nr
+end
+"Decrypt one 16-byte block with the round keys `w` (`nr` rounds)."
+function aes_decrypt_block(w::Vector{UInt8}, nr::Int, blk::AbstractVector{UInt8})
+    s = Vector{UInt8}(blk) .⊻ w[16nr+1:16nr+16]
+    for rnd in nr-1:-1:0
+        t = similar(s)                                  # (InvShiftRows and InvSubBytes; s[r + 4c] is row r, column c)
+        for c in 0:3, r in 0:3
+            t[r+4c+1] = AES_INV_SBOX[s[r+4*mod(c - r, 4)+1]+1]
+        end
+        s = t .⊻ w[16rnd+1:16rnd+16]
+        rnd == 0 && break
+        for c in 0:3                                    # (InvMixColumns)
+            a = s[4c+1:4c+4]
+            s[4c+1] = aes_mul(a[1], 0x0e) ⊻ aes_mul(a[2], 0x0b) ⊻ aes_mul(a[3], 0x0d) ⊻ aes_mul(a[4], 0x09)
+            s[4c+2] = aes_mul(a[1], 0x09) ⊻ aes_mul(a[2], 0x0e) ⊻ aes_mul(a[3], 0x0b) ⊻ aes_mul(a[4], 0x0d)
+            s[4c+3] = aes_mul(a[1], 0x0d) ⊻ aes_mul(a[2], 0x09) ⊻ aes_mul(a[3], 0x0e) ⊻ aes_mul(a[4], 0x0b)
+            s[4c+4] = aes_mul(a[1], 0x0b) ⊻ aes_mul(a[2], 0x0d) ⊻ aes_mul(a[3], 0x09) ⊻ aes_mul(a[4], 0x0e)
+        end
+    end
+    s
+end
+"AES-CBC decryption with PKCS#7 padding removed (an ArgumentError when the padding is wrong: usually a wrong password)."
+function aes_cbc_decrypt(key::AbstractVector{UInt8}, iv::AbstractVector{UInt8}, data::AbstractVector{UInt8})
+    (length(data) % 16 == 0 && !isempty(data)) || throw(ArgumentError("AES-CBC data isn't a whole number of blocks"))
+    w, nr = aes_expand_key(key)
+    out, prev = UInt8[], Vector{UInt8}(iv)
+    for i in 1:16:length(data)
+        blk = data[i:i+15]
+        append!(out, aes_decrypt_block(w, nr, blk) .⊻ prev)
+        prev = blk
+    end
+    p = Int(out[end])
+    (1 <= p <= 16 && all(==(UInt8(p)), out[end-p+1:end])) || throw(ArgumentError("bad padding (a wrong password?)"))
+    out[1:end-p]
+end
+"PBKDF2 (RFC 8018) with an HMAC function `prf(key, data)`: `dklen` bytes."
+function pbkdf2_hmac(prf, password::AbstractVector{UInt8}, salt::AbstractVector{UInt8}, iterations::Int, dklen::Int)
+    out = UInt8[]
+    i = 1
+    while length(out) < dklen
+        u = prf(Vector{UInt8}(password), vcat(salt, reinterpret(UInt8, [hton(UInt32(i))])))
+        t = copy(u)
+        for _ in 2:iterations
+            u = prf(Vector{UInt8}(password), u)
+            t .⊻= u
+        end
+        append!(out, t)
+        i += 1
+    end
+    out[1:dklen]
+end
+const PBES2_CIPHERS = Dict("2.16.840.1.101.3.4.1.2" => 16, "2.16.840.1.101.3.4.1.22" => 24, "2.16.840.1.101.3.4.1.42" => 32)
+const PBES2_PRFS = Dict("1.2.840.113549.2.7" => SHA.hmac_sha1, "1.2.840.113549.2.9" => SHA.hmac_sha256,
+                        "1.2.840.113549.2.10" => SHA.hmac_sha384, "1.2.840.113549.2.11" => SHA.hmac_sha512)
+"Decrypt a PKCS#8 EncryptedPrivateKeyInfo (PBES2: PBKDF2 and AES-CBC) to the PrivateKeyInfo's DER."
+function pkcs8_decrypt(der::Vector{UInt8}, password, what)
+    pw = Vector{UInt8}(codeunits(string(password)))
+    _, c, _ = der_read(der, 1)
+    alg, enc = der_items(der, c)
+    algi = der_items(der, alg[2])
+    der_oid(der[algi[1][2]]) == "1.2.840.113549.1.5.13" || throw(ImproperlyConfigured("$what: only PBES2 encrypted keys are supported"))
+    kdf, ciph = der_items(der, algi[2][2])
+    kdfi = der_items(der, kdf[2])
+    der_oid(der[kdfi[1][2]]) == "1.2.840.113549.1.5.12" || throw(ImproperlyConfigured("$what: only PBKDF2 is supported"))
+    ps = der_items(der, kdfi[2][2])
+    salt, iters = der[ps[1][2]], Int(bytes_to_bigint(der[ps[2][2]]))
+    prf = SHA.hmac_sha1
+    for (t, r) in ps[3:end]
+        t == 0x30 || continue
+        oid = der_oid(der[der_items(der, r)[1][2]])
+        prf = get(() -> throw(ImproperlyConfigured("$what: unsupported PBKDF2 PRF $oid")), PBES2_PRFS, oid)
+    end
+    ci = der_items(der, ciph[2])
+    coid = der_oid(der[ci[1][2]])
+    klen = get(() -> throw(ImproperlyConfigured("$what: unsupported cipher $coid (AES-CBC only)")), PBES2_CIPHERS, coid)
+    key = pbkdf2_hmac(prf, pw, salt, iters, klen)
+    try
+        aes_cbc_decrypt(key, der[ci[2][2]], der[enc[2]])
+    catch e
+        e isa ArgumentError || rethrow()
+        throw(ImproperlyConfigured("$what: the key couldn't be decrypted (a wrong password?)"))
+    end
+end
+"OpenSSL's EVP_BytesToKey with MD5 and one round (the traditional encrypted PEM's key)."
+function evp_bytes_to_key(pw::Vector{UInt8}, salt::AbstractVector{UInt8}, n::Int)
+    out, d = UInt8[], UInt8[]
+    while length(out) < n
+        d = hex2bytes(md5_hex(vcat(d, pw, salt)))
+        append!(out, d)
+    end
+    out[1:n]
+end
+"""
+    pem_private_key_der(pem; password = nothing, what = "the key") -> (kind, der)
+
+A private key's DER from PEM text or bytes: `kind` is :pkcs1 (BEGIN RSA PRIVATE KEY), :sec1 (BEGIN EC PRIVATE KEY) or
+:pkcs8 (BEGIN PRIVATE KEY). With a `password`, an encrypted key is decrypted: BEGIN ENCRYPTED PRIVATE KEY (PKCS#8,
+PBES2 with PBKDF2 and AES-CBC) or the traditional Proc-Type: 4,ENCRYPTED with DEK-Info: AES-128/192/256-CBC.
+"""
+function pem_private_key_der(pem; password = nothing, what = "the key")
     txt = pem isa AbstractVector{UInt8} ? String(copy(pem)) : string(pem)
-    m = match(r"-----BEGIN (RSA )?PRIVATE KEY-----(.*?)-----END (RSA )?PRIVATE KEY-----"s, txt)
-    m === nothing && throw(ImproperlyConfigured("AWS_CLOUDFRONT_KEY: not an unencrypted RSA private key in PEM"))
-    der = base64decode(replace(m[2], r"\s" => ""))
+    m = match(r"-----BEGIN ((?:RSA |EC |ENCRYPTED )?PRIVATE KEY)-----(.*?)-----END \1-----"s, txt)
+    m === nothing && throw(ImproperlyConfigured("$what: not a private key in PEM"))
+    label, body = m[1], m[2]
+    if label == "ENCRYPTED PRIVATE KEY"
+        password === nothing && throw(ImproperlyConfigured("$what: the key is encrypted: give its password"))
+        return :pkcs8, pkcs8_decrypt(base64decode(replace(body, r"\s" => "")), password, what)
+    end
+    kind = label == "RSA PRIVATE KEY" ? :pkcs1 : label == "EC PRIVATE KEY" ? :sec1 : :pkcs8
+    if occursin("Proc-Type:", body)
+        dek = match(r"DEK-Info:\s*([A-Za-z0-9-]+)\s*,\s*([0-9A-Fa-f]+)", body)
+        dek === nothing && throw(ImproperlyConfigured("$what: an encrypted key without DEK-Info"))
+        password === nothing && throw(ImproperlyConfigured("$what: the key is encrypted: give its password"))
+        klen = Dict("AES-128-CBC" => 16, "AES-192-CBC" => 24, "AES-256-CBC" => 32)
+        n = get(() -> throw(ImproperlyConfigured("$what: unsupported cipher $(dek[1]) (AES-CBC only)")), klen, uppercase(dek[1]))
+        iv = hex2bytes(dek[2])
+        b64 = join(l for l in split(body, '\n') if !occursin(':', l))
+        key = evp_bytes_to_key(Vector{UInt8}(codeunits(string(password))), iv[1:8], n)
+        der = try
+            aes_cbc_decrypt(key, iv, base64decode(replace(b64, r"\s" => "")))
+        catch e
+            e isa ArgumentError || rethrow()
+            throw(ImproperlyConfigured("$what: the key couldn't be decrypted (a wrong password?)"))
+        end
+        return kind, der
+    end
+    kind, base64decode(replace(body, r"\s" => ""))
+end
+"""
+    rsa_private_key(pem; password = nothing) -> (n, d)
+
+An RSA private key's modulus and private exponent from PEM: PKCS#1 (BEGIN RSA PRIVATE KEY) or PKCS#8 (BEGIN PRIVATE
+KEY), as text or bytes; encrypted ones (BEGIN ENCRYPTED PRIVATE KEY, or Proc-Type: 4,ENCRYPTED) with their `password`.
+"""
+function rsa_private_key(pem; password = nothing, what = "AWS_CLOUDFRONT_KEY")
+    kind, der = pem_private_key_der(pem; password = password, what = what)
+    kind === :sec1 && throw(ImproperlyConfigured("$what: not an RSA private key"))
     t, c, _ = der_read(der, 1)
-    if m[1] === nothing                       # (PKCS#8: version, the algorithm, then the PKCS#1 key in an OCTET STRING)
+    if kind === :pkcs8                        # (PKCS#8: version, the algorithm, then the PKCS#1 key in an OCTET STRING)
         i = first(c)
         _, _, i = der_read(der, i)
         _, _, i = der_read(der, i)
@@ -259,8 +506,17 @@ function rsa_private_key(pem)
         t, c, _ = der_read(der, 1)
     end
     ints = der_ints(der, c)
-    length(ints) >= 4 || throw(ImproperlyConfigured("AWS_CLOUDFRONT_KEY: not an RSA private key"))
+    length(ints) >= 4 || throw(ImproperlyConfigured("$what: not an RSA private key"))
     (ints[2], ints[4])
+end
+const RSA_SHA256_DIGESTINFO = hex2bytes("3031300d060960864801650304020105000420")
+"An RSASSA-PKCS1-v1_5 SHA-256 signature (JWT's RS256; Google Cloud Storage's signed URLs)."
+function rsa_sha256_sign(key::Tuple{BigInt,BigInt}, msg)
+    n, d = key
+    k = cld(ndigits(n; base = 2), 8)
+    h = SHA.sha256(msg isa AbstractString ? Vector{UInt8}(codeunits(msg)) : Vector{UInt8}(msg))
+    em = vcat(UInt8[0x00, 0x01], fill(0xff, k - 3 - length(RSA_SHA256_DIGESTINFO) - length(h)), UInt8[0x00], RSA_SHA256_DIGESTINFO, h)
+    bigint_to_bytes(powermod(bytes_to_bigint(em), d, n), k)
 end
 const RSA_SHA1_DIGESTINFO = hex2bytes("3021300906052b0e03021a05000414")
 "An RSASSA-PKCS1-v1_5 SHA-1 signature (CloudFront's)."
@@ -272,16 +528,47 @@ function rsa_sha1_sign(key::Tuple{BigInt,BigInt}, msg)
     bigint_to_bytes(powermod(bytes_to_bigint(em), d, n), k)
 end
 """
-    cloudfront_signed_url(url, key, key_id; expires) -> String
+    cloudfront_policy(resource; expires, starts = nothing, ip_address = nothing) -> String
 
-A CloudFront signed URL with a canned policy: `url` valid until `expires` (a DateTime, UTC), signed with the RSA
-key (n, d) of the key pair or public key `key_id`.
+A CloudFront custom policy (JSON, as botocore's `CloudFrontSigner.build_policy` writes it): `resource` (a URL, which
+may hold `*` wildcards) until `expires`, and optionally not before `starts` (DateTimes, UTC) and only from
+`ip_address` (an IPv4 address or CIDR range; a bare address gets /32).
 """
-function cloudfront_signed_url(u::AbstractString, key, key_id; expires::DateTime)
-    exp = round(Int, Dates.datetime2unix(expires))
-    policy = "{\"Statement\":[{\"Resource\":\"" * u * "\",\"Condition\":{\"DateLessThan\":{\"AWS:EpochTime\":" * string(exp) * "}}}]}"
-    sig = replace(base64encode(rsa_sha1_sign(key, policy)), '+' => '-', '=' => '_', '/' => '~')
-    u * (occursin('?', u) ? "&" : "?") * "Expires=" * string(exp) * "&Signature=" * sig * "&Key-Pair-Id=" * key_id
+function cloudfront_policy(resource::AbstractString; expires::DateTime, starts::Union{Nothing,DateTime} = nothing, ip_address = nothing)
+    epoch(t) = string(round(Int, Dates.datetime2unix(t)))
+    cond = "\"DateLessThan\":{\"AWS:EpochTime\":" * epoch(expires) * "}"
+    if ip_address !== nothing
+        ip = string(ip_address)
+        occursin('/', ip) || (ip *= "/32")
+        cond *= ",\"IpAddress\":{\"AWS:SourceIp\":" * JSON.json(ip) * "}"
+    end
+    starts === nothing || (cond *= ",\"DateGreaterThan\":{\"AWS:EpochTime\":" * epoch(starts) * "}")
+    "{\"Statement\":[{\"Resource\":" * JSON.json(string(resource)) * ",\"Condition\":{" * cond * "}}]}"
+end
+cloudfront_b64(b) = replace(base64encode(b), '+' => '-', '=' => '_', '/' => '~')
+"""
+    cloudfront_signed_url(url, key, key_id; expires, starts = nothing, ip_address = nothing, resource = nothing, policy = nothing) -> String
+
+A CloudFront signed URL: `url` valid until `expires` (a DateTime, UTC), signed with the RSA key (n, d) of the key
+pair or public key `key_id`. With just `expires` the policy is canned (`Expires=`); with `starts`, `ip_address` or a
+`resource` other than the URL (a wildcard such as "https://d111.cloudfront.net/videos/*") it's a custom policy, sent
+as `Policy=`, as is a `policy` given whole (JSON text, see `cloudfront_policy`).
+"""
+function cloudfront_signed_url(u::AbstractString, key, key_id; expires::Union{Nothing,DateTime} = nothing, starts = nothing,
+                               ip_address = nothing, resource = nothing, policy = nothing)
+    sep = occursin('?', u) ? "&" : "?"
+    if policy === nothing && starts === nothing && ip_address === nothing && resource === nothing
+        expires === nothing && throw(ArgumentError("cloudfront_signed_url needs `expires` or a `policy`"))
+        exp = round(Int, Dates.datetime2unix(expires))
+        canned = "{\"Statement\":[{\"Resource\":\"" * u * "\",\"Condition\":{\"DateLessThan\":{\"AWS:EpochTime\":" * string(exp) * "}}}]}"
+        return u * sep * "Expires=" * string(exp) * "&Signature=" * cloudfront_b64(rsa_sha1_sign(key, canned)) * "&Key-Pair-Id=" * key_id
+    end
+    if policy === nothing
+        expires === nothing && throw(ArgumentError("a CloudFront custom policy needs `expires`"))
+        policy = cloudfront_policy(something(resource, u); expires = expires, starts = starts, ip_address = ip_address)
+    end
+    pol = string(policy)
+    u * sep * "Policy=" * cloudfront_b64(codeunits(pol)) * "&Signature=" * cloudfront_b64(rsa_sha1_sign(key, pol)) * "&Key-Pair-Id=" * key_id
 end
 
 # --- AWS Signature Version 4 -----------------------------------------------------------------------------------------
@@ -328,6 +615,33 @@ function sigv4_signature(method, path, query, headers, payload_hash; secret_key,
     bytes2hex(SHA.hmac_sha256(s3_signing_key(secret_key, date, region, service), Vector{UInt8}(codeunits(sts)))), signed
 end
 
+# --- AWS Signature Version 2 (signature_version = "s3": older S3-compatible services, #590) ---------------------------
+
+const S3_V2_SUBRESOURCES = Set(["acl", "cors", "delete", "lifecycle", "location", "logging", "notification", "partNumber", "policy",
+                                "requestPayment", "restore", "tagging", "torrent", "uploadId", "uploads", "versionId", "versioning",
+                                "versions", "website", "response-cache-control", "response-content-disposition", "response-content-encoding",
+                                "response-content-language", "response-content-type", "response-expires"])
+"""
+    sigv2_signature(method, resource, query, headers; secret_key, date) -> String
+
+The AWS Signature Version 2 (HMAC-SHA1, base64) of an S3 request: `resource` is "/bucket/key" (URI-encoded as
+sent), `query` pairs (the subresources among them are signed), `headers` (Content-MD5, Content-Type and the x-amz-*
+ones are signed), `date` the Date header (or, for a pre-signed URL, the Expires time as Unix seconds).
+"""
+function sigv2_signature(method, resource, query, headers; secret_key, date)
+    hs = [(lowercase(strip(string(k))), strip(string(v))) for (k, v) in headers]
+    hget(n) = (i = findfirst(h -> h[1] == n, hs); i === nothing ? "" : hs[i][2])
+    amz = sort!([(k, v) for (k, v) in hs if startswith(k, "x-amz-")])
+    sub = sort!([(string(k), string(v)) for (k, v) in query if string(k) in S3_V2_SUBRESOURCES])
+    res = string(resource) * (isempty(sub) ? "" : "?" * join((isempty(v) ? k : k * "=" * v for (k, v) in sub), "&"))
+    sts = uppercase(method) * "\n" * hget("content-md5") * "\n" * hget("content-type") * "\n" * string(date) * "\n" *
+          join(k * ":" * v * "\n" for (k, v) in amz) * res
+    base64encode(SHA.hmac_sha1(Vector{UInt8}(codeunits(secret_key)), Vector{UInt8}(codeunits(sts))))
+end
+s3_http_date(t::DateTime) = Dates.format(t, dateformat"e, dd u yyyy HH:MM:SS") * " GMT"
+"The resource Signature Version 2 signs: the request's path, with /bucket before it for a virtual-hosted request (as botocore's HmacV1)."
+s3_v2_resource(s::S3Storage, key) = (p = s3_uriencode(s3_target(s, key)[2]; path = true); s.addressing_style === :virtual ? "/" * s.bucket_name * p : p)
+
 "The host, the request path for a key, and the URL base (scheme://host)."
 function s3_target(s::S3Storage, key)
     if s.endpoint_url === nothing
@@ -354,13 +668,21 @@ end
 function s3_request(s::S3Storage, method, key; query = Pair{String,String}[], body = UInt8[], headers = Pair{String,String}[], time = now(Dates.UTC))
     host, p, base = s3_target(s, key)
     c = s3_credentials(s)
-    payload = s3_hex_sha256(body)
-    hs = Pair{String,String}["host" => host, "x-amz-date" => s3_amzdate(time), "x-amz-content-sha256" => payload]
-    c.token === nothing || push!(hs, "x-amz-security-token" => c.token)
-    append!(hs, headers)
-    sig, signed = sigv4_signature(method, p, query, hs, payload; secret_key = c.secret_key, region = s.region_name, time = time)
-    date = Dates.format(time, dateformat"yyyymmdd")
-    auth = "AWS4-HMAC-SHA256 Credential=$(c.access_key)/$date/$(s.region_name)/s3/aws4_request, SignedHeaders=$signed, Signature=$sig"
+    if s.signature_version == "s3"
+        hs = Pair{String,String}["host" => host, "date" => s3_http_date(time)]
+        c.token === nothing || push!(hs, "x-amz-security-token" => c.token)
+        append!(hs, headers)
+        sig = sigv2_signature(method, s3_v2_resource(s, key), query, hs; secret_key = c.secret_key, date = s3_http_date(time))
+        auth = "AWS $(c.access_key):$sig"
+    else
+        payload = s3_hex_sha256(body)
+        hs = Pair{String,String}["host" => host, "x-amz-date" => s3_amzdate(time), "x-amz-content-sha256" => payload]
+        c.token === nothing || push!(hs, "x-amz-security-token" => c.token)
+        append!(hs, headers)
+        sig, signed = sigv4_signature(method, p, query, hs, payload; secret_key = c.secret_key, region = s.region_name, time = time)
+        date = Dates.format(time, dateformat"yyyymmdd")
+        auth = "AWS4-HMAC-SHA256 Credential=$(c.access_key)/$date/$(s.region_name)/s3/aws4_request, SignedHeaders=$signed, Signature=$sig"
+    end
     url = base * s3_uriencode(p; path = true) * (isempty(query) ? "" : "?" * s3_canonical_query(query))
     sendhs = Pair{String,String}[k => v for (k, v) in hs if k != "host"]
     push!(sendhs, "Authorization" => auth)
@@ -439,20 +761,35 @@ function s3_multipart_upload(s::S3Storage, name, io::IO, gz::Bool; first_bytes =
     uid = xml_unescape(m[1])
     etags = String[]
     pending = Vector{UInt8}(first_bytes)
+    # (#590: up to max_concurrency parts go up at once, as boto3's TransferConfig; the stream is still read a part at a
+    #  time, so at most max_concurrency parts are in memory)
+    sem = Base.Semaphore(s.max_concurrency)
+    failed = Ref{Any}(nothing)
+    elock = ReentrantLock()
     try
-        while true
+        @sync while true
             while length(pending) < s.multipart_chunksize && !eof(io)
                 append!(pending, read(io, s.multipart_chunksize - length(pending)))
             end
             isempty(pending) && !isempty(etags) && break
+            failed[] === nothing || break
             n = length(etags) + 1
             part = length(pending) > s.multipart_chunksize ? pending[1:s.multipart_chunksize] : pending
-            pr = s3_check(s3_request(s, "PUT", key; query = ["partNumber" => string(n), "uploadId" => uid], body = part),
-                          "upload of part $n of $(repr(name))")
-            push!(etags, something(s3_header(pr, "ETag"), ""))
+            lock(() -> push!(etags, ""), elock)
+            Base.acquire(sem)
+            Threads.@spawn try
+                pr = s3_check(s3_request(s, "PUT", key; query = ["partNumber" => string(n), "uploadId" => uid], body = part),
+                              "upload of part $n of $(repr(name))")
+                lock(() -> (etags[n] = something(s3_header(pr, "ETag"), "")), elock)
+            catch e
+                lock(() -> (failed[] === nothing && (failed[] = e)), elock)
+            finally
+                Base.release(sem)
+            end
             pending = length(pending) > s.multipart_chunksize ? pending[s.multipart_chunksize+1:end] : UInt8[]
             isempty(pending) && eof(io) && break
         end
+        failed[] === nothing || throw(failed[])
         xml = "<CompleteMultipartUpload>" * join("<Part><PartNumber>$i</PartNumber><ETag>$(escape_html(e))</ETag></Part>" for (i, e) in enumerate(etags)) *
               "</CompleteMultipartUpload>"
         cr = s3_check(s3_request(s, "POST", key; query = ["uploadId" => uid], body = Vector{UInt8}(codeunits(xml)),
@@ -531,12 +868,16 @@ end
 The file's URL: pre-signed with querystring_auth (valid for `expire` seconds; `parameters` such as
 "response-content-disposition" are signed in), else plain, on the custom domain when there is one.
 """
-function url(s::S3Storage, name; expire = s.querystring_expire, method = "GET", parameters = Dict{String,String}(), time = now(Dates.UTC))
+function url(s::S3Storage, name; expire = s.querystring_expire, method = "GET", parameters = Dict{String,String}(), time = now(Dates.UTC),
+             starts = nothing, ip_address = nothing, resource = nothing)
     k = s3_key(s, name)
     if s.custom_domain !== nothing
         u = s.url_protocol * "//" * s.custom_domain * "/" * s3_uriencode(k; path = true)
         # (with a CloudFront key: a signed URL, valid for `expire` seconds)
-        s.cloudfront_key !== nothing && s.querystring_auth && return cloudfront_signed_url(u, s.cloudfront_key, s.cloudfront_key_id; expires = time + Dates.Second(expire))
+        # (and a custom policy with `starts`, `ip_address` or a wildcard `resource`, #590)
+        s.cloudfront_key !== nothing && s.querystring_auth &&
+            return cloudfront_signed_url(u, s.cloudfront_key, s.cloudfront_key_id; expires = time + Dates.Second(expire), starts = starts,
+                                         ip_address = ip_address, resource = resource)
         return u
     end
     host, p, base = s3_target(s, k)
@@ -547,6 +888,16 @@ end
 function presigned_url(s::S3Storage, method, key; expire = s.querystring_expire, parameters = Dict{String,String}(), time = now(Dates.UTC))
     host, p, base = s3_target(s, key)
     c = s3_credentials(s)
+    if s.signature_version == "s3"                  # (Signature Version 2's query authentication)
+        exp = string(round(Int, Dates.datetime2unix(time)) + Int(expire))
+        q = Pair{String,String}[string(k) => string(v) for (k, v) in parameters]
+        c.token === nothing || push!(q, "x-amz-security-token" => c.token)
+        sig = sigv2_signature(method, s3_v2_resource(s, key), q, [k => v for (k, v) in q if startswith(lowercase(k), "x-amz-")];
+                              secret_key = c.secret_key, date = exp)
+        pushfirst!(q, "AWSAccessKeyId" => c.access_key, "Expires" => exp)
+        push!(q, "Signature" => sig)
+        return base * s3_uriencode(p; path = true) * "?" * join((s3_uriencode(k) * "=" * s3_uriencode(v) for (k, v) in q), "&")
+    end
     date = Dates.format(time, dateformat"yyyymmdd")
     q = Pair{String,String}["X-Amz-Algorithm" => "AWS4-HMAC-SHA256",
                             "X-Amz-Credential" => "$(c.access_key)/$date/$(s.region_name)/s3/aws4_request",

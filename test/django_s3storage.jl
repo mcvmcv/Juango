@@ -15,6 +15,8 @@ const FAKE_S3_KEYS = Dict(S3_AK => S3_SK, "ASIAROLE" => "rolesecret")      # (#5
 const FAKE_S3_UPLOADS = Dict{String,Vector{Vector{UInt8}}}()               # (#570: multipart uploads in progress)
 const FAKE_CRED_LOG = Any[]
 const FAKE_S3_UPLOAD_N = Ref(0)
+const FAKE_S3_LOCK = ReentrantLock()
+const FAKE_S3_INFLIGHT = [0, 0]                                           # (#590: parts being uploaded now, and the most at once)
 fake_role_creds() = Dict("AccessKeyId" => "ASIAROLE", "SecretAccessKey" => "rolesecret", "Token" => "roletoken",
                          "Expiration" => Dates.format(Dates.now(Dates.UTC) + Dates.Hour(1), dateformat"yyyy-mm-dd\THH:MM:SS") * "Z")
 function fake_s3(req; rest = "")
@@ -42,9 +44,33 @@ function fake_s3(req; rest = "")
                             "<Expiration>$(c["Expiration"])</Expiration></Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>";
                             content_type = "text/xml")
     end
+    # (#590) IAM Identity Center's GetRoleCredentials
+    if bucket == "federation"
+        push!(FAKE_CRED_LOG, (:sso, Juango.header(req, "x-amz-sso_bearer_token"), get(req.GET, "role_name", ""), get(req.GET, "account_id", "")))
+        Juango.header(req, "x-amz-sso_bearer_token") == "sso-access-token" || return HttpResponse(""; status = 401)
+        c = fake_role_creds()
+        return JsonResponse(Dict("roleCredentials" => Dict("accessKeyId" => c["AccessKeyId"], "secretAccessKey" => c["SecretAccessKey"],
+                                                           "sessionToken" => c["Token"], "expiration" => round(Int, (time() + 3600) * 1000))))
+    end
     q = Pair{String,String}[string(k) => string(v) for (k, v) in pairs(req.GET)]
     host = Juango.header(req, "host")
-    if (sig = get(req.GET, "X-Amz-Signature", nothing)) !== nothing
+    auth2 = something(Juango.header(req, "authorization"), "")
+    if (sig2 = get(req.GET, "Signature", nothing)) !== nothing || startswith(auth2, "AWS ")
+        # (#590) Signature Version 2: the Authorization header, or a pre-signed URL's AWSAccessKeyId/Expires/Signature
+        res = Juango.s3_uriencode(req.path; path = true)
+        if sig2 !== nothing
+            q2 = [p for p in q if !(p.first in ("AWSAccessKeyId", "Expires", "Signature"))]
+            want = Juango.sigv2_signature(req.method, res, q2, [p for p in q2 if startswith(p.first, "x-amz-")]; secret_key = FAKE_S3_KEYS[req.GET["AWSAccessKeyId"]], date = req.GET["Expires"])
+            want == sig2 || return HttpResponse("<Error><Code>SignatureDoesNotMatch</Code></Error>"; status = 403)
+            time() > parse(Int, req.GET["Expires"]) && return HttpResponse("<Error><Code>AccessDenied</Code></Error>"; status = 403)
+        else
+            ak, sg = split(auth2[5:end], ':'; limit = 2)
+            haskey(FAKE_S3_KEYS, ak) || return HttpResponse("<Error><Code>InvalidAccessKeyId</Code></Error>"; status = 403)
+            hs = [String(k) => String(v) for (k, v) in req.headers if startswith(k, "x-amz-") || k in ("content-type", "content-md5")]
+            want = Juango.sigv2_signature(req.method, res, q, hs; secret_key = FAKE_S3_KEYS[ak], date = Juango.header(req, "date"))
+            want == sg || return HttpResponse("<Error><Code>SignatureDoesNotMatch</Code></Error>"; status = 403)
+        end
+    elseif (sig = get(req.GET, "X-Amz-Signature", nothing)) !== nothing
         q2 = [p for p in q if p.first != "X-Amz-Signature"]
         t = DateTime(req.GET["X-Amz-Date"], dateformat"yyyymmdd\THHMMSS\Z")
         want, _ = Juango.sigv4_signature(req.method, req.path, q2, ["host" => host], "UNSIGNED-PAYLOAD"; secret_key = S3_SK, region = "us-east-1", time = t)
@@ -71,10 +97,19 @@ function fake_s3(req; rest = "")
         FAKE_S3[full * "#pending"] = (UInt8[], Dict(k => v for (k, v) in req.headers), Dates.now(Dates.UTC))
         return HttpResponse("<InitiateMultipartUploadResult><Bucket>$bucket</Bucket><Key>$key</Key><UploadId>$id</UploadId></InitiateMultipartUploadResult>")
     elseif req.method == "PUT" && haskey(req.GET, "uploadId")
-        parts = FAKE_S3_UPLOADS[req.GET["uploadId"]]
         n = parse(Int, req.GET["partNumber"])
-        length(parts) < n && resize!(parts, n)
-        parts[n] = copy(req.body)
+        # (#590: parts may come at once; how many at most is kept)
+        lock(FAKE_S3_LOCK) do
+            FAKE_S3_INFLIGHT[1] += 1
+            FAKE_S3_INFLIGHT[2] = max(FAKE_S3_INFLIGHT[2], FAKE_S3_INFLIGHT[1])
+        end
+        sleep(0.2)
+        lock(FAKE_S3_LOCK) do
+            FAKE_S3_INFLIGHT[1] -= 1
+            parts = FAKE_S3_UPLOADS[req.GET["uploadId"]]
+            length(parts) < n && resize!(parts, n)
+            parts[n] = copy(req.body)
+        end
         r = HttpResponse("")
         Juango.setheader!(r, "ETag", "\"etag-$n\"")
         return r
@@ -294,7 +329,7 @@ Ea2dEaSmcfXg5ShQDEMXj23/XCkOmN6EfyxJpvYpvNc=
     end
     # --- options ---
     @test startswith(Juango.url(Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", use_ssl = false, querystring_auth = false), "a"), "http://b.s3.")
-    @test_throws Juango.ImproperlyConfigured Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", signature_version = "s3")
+    @test_throws Juango.ImproperlyConfigured Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", signature_version = "s3v5")     # (#590: "s3" is Signature Version 2 now)
     @test Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", signature_version = "s3v4") isa Juango.S3Storage
     @test_throws Juango.ImproperlyConfigured Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", multipart_chunksize = 1024)
     @test Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", verify = false, proxies = Dict("https" => "http://p:3128")).proxies ==
@@ -399,6 +434,223 @@ Ea2dEaSmcfXg5ShQDEMXj23/XCkOmN6EfyxJpvYpvNc=
                     Juango.exists(rs, "role/$src.txt")
                     @test length(FAKE_CRED_LOG) > n
                 end
+            end
+        end
+    finally
+        configure!(ROOT_URLCONF = old[:ROOT_URLCONF], MIDDLEWARE = old[:MIDDLEWARE], DATA_UPLOAD_MAX_MEMORY_SIZE = old[:DATA_UPLOAD_MAX_MEMORY_SIZE],
+                   DATA_UPLOAD_MAX_NUMBER_FIELDS = old[:DATA_UPLOAD_MAX_NUMBER_FIELDS])
+        empty!(FAKE_S3)
+    end
+end
+
+# --- #590: encrypted PEM keys, CloudFront custom policies, Signature Version 2, parallel multipart uploads and
+# transfer config, credential_process and IAM Identity Center (SSO) profiles ----------------------------------------
+# (the key above encrypted by `openssl pkcs8 -topk8 -v2 aes128 -v2prf hmacWithSHA1`, `openssl rsa -aes192 -traditional` and
+#  Python cryptography's BestAvailableEncryption: PBES2, PBKDF2-HMAC-SHA256, AES-256-CBC)
+const S3_KEY_P8_AES256 = """
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIIC5TBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQ8mVe+RMBAPw15Cfw
+QdBk6gICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEGINSskw7j4/fhs6
+pSLh07AEggKAhm97VREcdoBqygCBTYI5J9TLlscgvVBCvhqAWuJfXQd86YQWM5bz
+SJs3UhkmZYCpebW4OpX9AEX0tmTuwEw5xKRfHq5NjDq7N8ESqShELiHGdPWe+uBr
+Dm9P2QU6R/tUB98ncA1M7NbswBBxCEhRDvobDvQn3ArMc8QRRO3wMBl4R3MbI2qE
+kwj8GKoJN0CYfd8LjiMKYmD7Lh8BmOsZmAVZIo+Nqp4jm8fbXHapVg0x8M1mhfKl
+yjNTJXITRjyLNqbLUdFefge93oe5imO2Rwwe0UCNXRkL/4Kac3Q4ldev+fz4BMV2
+MI72SiSGkFC0eLE/pAdLv4fdJ2wht4EHRxjWyfhwhOgKZsNU3iHDRaRfwm7JkslH
+rWNBmFNaq+Tf7YycDJtf8lPDXgRTNdx2IB8CBRRQXfbVBLC4jg+SCc2GYAt8QoBl
+yZ4QieRQ+3ztoo07vbwh1Gq3FYvLWLTyV+BgV1eX3KjzTgepoKMO3dfrV7zmwfRf
+ydGmIV9UNAD40jHLKyBss1ACBEUqLUL9hT7l53ohGM20vmjTqhpdaqRi2XuvTFXI
+6cIoL/tEvM+iMccPp6g6X83PhMjcE9A9iWo++MBDn4YtlKoeNCxCvGR10gnAd1GL
+b5AsA89p1w2QzPdhK5wI3+rEl1s7VDMHva23EC/i8vWkWtsRCZ7XaKYHKmh0HAuf
+5SE4ES7QUK7Wl8zHm8Enamysb3DuTj77ue1ih2jNHdlWUDv6BiwZs8Rg5odmmuaO
+Wmr9haP8NwpxdBoy8bGNZcvQTebQ7CiAsXBXmXnGZ3GgdIhHlcwjzIOcHDyOve6/
+KZ/AoJ05+rxu3KiM1peCjU169aqPzEyi3g==
+-----END ENCRYPTED PRIVATE KEY-----
+"""
+const S3_KEY_P8_AES128_SHA1 = """
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIIC1zBRBgkqhkiG9w0BBQ0wRDAjBgkqhkiG9w0BBQwwFgQQCaVlEoKFFnaa4RC+
+2Dd7RAICA+gwHQYJYIZIAWUDBAECBBCdG17AVG7BpDpFTvHolEuABIICgPSSoXBJ
+i4YRgme7+5/QYYrQ7Dzx07GcfEszD9dzexL5rzgzG+vlryaxz/Eo3zWutaHSxF/c
+/W0Cw152cFoWXu8ERXmE2GrQXvyA3DCRdxaDCljFW8HwVHz0Bp2i9pEYZ+WDaBMA
+2Fo01NUVdlhyLyYckM6EcY0Bthw1LKXCOS9IgkKVfvWitPYvHyckT3bRZ9zc9XXx
+j8HPOEEe0+31gAHzZ2UJrquire/S98v1i0onqgcmku/iQpejByatluYFPNhe5gI/
+g3HCCT3PVflSTKgGbdNpXzfyBmcs9vUo6RbfppTeAfwAIXXUYN1dE4WcrQTs5D7u
+0DqnzNmGFvSCvzS9pInmOiwJv9iHByFQRHB+ilrfMEOSzHUgNkGi66dXIAv2d5/2
+2yjGZmboUJd+XkO74Ao7mARHb+GOpwY7XwD/A67qUz8H5uXeIL0gyaMeKraGHzS3
+bzt28k6xlPAD/tFyZdqFO+tjcgRAl6kLB/z8Sfd9mqADJCi+0JRD3VnwPMOigm/0
+bBxEIsMY+hd6T9WOUHQdIkR6BYroy74jfoHK1sK07EjQ2kKl7GWmMPn5Vgsb2v5a
+QlBhI5iKbHZWH6LdSjZkWEhdwXVQD6SfiJj2O5Cr1HajFf9L8ZfFZfVjTiXMNJtI
+JGHPf4IVTZqjL/KT1inwIkhX1n58/w2CiEHCbVVr4axSE2xnr5zcXj+s/bcTp5wQ
+Sb8GyHfELwrrx3nQ5PLa0i9eVIpvgnMu1QCA+mR/prKBH8rD5lySL7Zd5RqrqYxg
+Kf6ZzY3L8j/O2d43EQyDrY62ri2xwUq7P76Mrn1pQB8X1nqnxYblZKA2Oo2P5UfN
+MC2aa8Zsw4WnB0c=
+-----END ENCRYPTED PRIVATE KEY-----
+"""
+const S3_KEY_TRAD_AES192 = """
+-----BEGIN RSA PRIVATE KEY-----
+Proc-Type: 4,ENCRYPTED
+DEK-Info: AES-192-CBC,570485E86BB37C09D5E7C9B842A21199
+
+A186+E0E+hSLnbdv4NJaEYeSIQzWB6uc0ArZfQpsm5ttWjRIQGGcaHB7kOjyib0Q
+ieXUQoL4PLBVeWCWl3HsUooWWP42268yKy4u5y1JllTvoVbRVMRfQ5bvYxkb0UbW
+JfZoNAjWJlR39pl3Fvyxm/VRXJNh0s84n3KLW+0Cl5kNsCc3VvGOWl3kYqGeB0CK
+BuplTNYTsTR5JT64+vqgCiz1UNg17TpyJdEni20F3C9bZYhJRkoP0cK8AgqSNmKo
+whfvzk0NbyKwmGaGDaISt8VqHG4q5C94alwH5IzuOYrD1Q9y9GR9iXKo0YoiVKXf
+bxyFRzrZCIO8d1XfaN42Y1fxlJua1WROW+EyDG09sI7xidLDBZQnXJBZoxZcGI2f
+SuK1Axj3qPjAfK4p6WrVaOSDiBSgXxZVSU3Vj5vG6xx5GZ3rcRB3kKEImf2uclbw
+6rw83heHRnllzvlHl2Gsv53ksSEji+EagKWOF41reI1yqI4lEiWXISH/PxMjtrfK
+viL4CZJR6nOfoKoqirz0pwYnYkBm7CoMB6sp+yzgAQSkty5wTH32ZMPpO27Sliru
+b6l/vKXeb+iKf2rLK7uCCdOgy1mCU5W0B38kygzaW7Ki4KdeMFX59ZEJ8shCeoqD
+jOiOUcG9bmX8oXDLuqoOmraC7+4jnX/9rddBwJbMiPIraHRZA3XGWwBgHVTq0djo
+Icyjye7pW1shJZE8rLCmYF5dKAm44oFejhbwkt9j8+yL9MlSA2idJHIrPOVxVKuo
+nWCG5BRSHAE++MgaTbx4Q5yBaI+KGixiiilhp6UDjRQFL2C76GUOChugZCIlBxf8
+-----END RSA PRIVATE KEY-----
+"""
+@testset "django-storages: encrypted keys, CloudFront policies, SigV2, parallel multipart, credential_process, SSO (#590)" begin
+    # --- AES (FIPS-197's C.1/C.3 examples, decrypting) and PBKDF2 (RFC 6070's HMAC-SHA1 vector) ---
+    w, nr = Juango.aes_expand_key(hex2bytes("000102030405060708090a0b0c0d0e0f"))
+    @test bytes2hex(Juango.aes_decrypt_block(w, nr, hex2bytes("69c4e0d86a7b0430d8cdb78070b4c55a"))) == "00112233445566778899aabbccddeeff"
+    w, nr = Juango.aes_expand_key(hex2bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+    @test bytes2hex(Juango.aes_decrypt_block(w, nr, hex2bytes("8ea2b7ca516745bfeafc49904b496089"))) == "00112233445566778899aabbccddeeff"
+    @test bytes2hex(Juango.pbkdf2_hmac(Juango.SHA.hmac_sha1, Vector{UInt8}("password"), Vector{UInt8}("salt"), 4096, 20)) ==
+          "4b007901b765489abead49d926f721d065a429c1"
+    # --- encrypted keys: the same key as the plain one, with the password; refused without it or with a wrong one ---
+    k = Juango.rsa_private_key(S3_CF_KEY)
+    @test Juango.rsa_private_key(S3_KEY_P8_AES256; password = "secret3") == k
+    @test Juango.rsa_private_key(S3_KEY_P8_AES128_SHA1; password = "secret1") == k
+    @test Juango.rsa_private_key(S3_KEY_TRAD_AES192; password = "secret2") == k
+    @test_throws Juango.ImproperlyConfigured Juango.rsa_private_key(S3_KEY_P8_AES256)
+    @test_throws Juango.ImproperlyConfigured Juango.rsa_private_key(S3_KEY_TRAD_AES192)
+    err = try Juango.rsa_private_key(S3_KEY_P8_AES256; password = "wrong") catch e; e end
+    @test err isa Juango.ImproperlyConfigured && occursin("password", sprint(showerror, err))
+    cf = Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", custom_domain = "d111111abcdef8.cloudfront.net", location = "m",
+                          cloudfront_key = S3_KEY_P8_AES256, cloudfront_key_password = "secret3", cloudfront_key_id = "K2JCJMDEHXQW5F")
+    @test cf.cloudfront_key == k
+    override_settings(AWS_STORAGE_BUCKET_NAME = "b", AWS_ACCESS_KEY_ID = "k", AWS_SECRET_ACCESS_KEY = "s", AWS_S3_CUSTOM_DOMAIN = "cdn.y",
+                      AWS_CLOUDFRONT_KEY = S3_KEY_TRAD_AES192, AWS_CLOUDFRONT_KEY_PASSWORD = "secret2", AWS_CLOUDFRONT_KEY_ID = "KID") do
+        @test Juango.S3Storage().cloudfront_key == k
+    end
+    # --- CloudFront custom policies (botocore's build_policy; the signature as Python cryptography makes it) ---
+    pol = Juango.cloudfront_policy("https://d111111abcdef8.cloudfront.net/m/*"; expires = DateTime(2026, 1, 1), starts = DateTime(2025, 12, 31, 23),
+                                   ip_address = "192.0.2.1")
+    @test pol == "{\"Statement\":[{\"Resource\":\"https://d111111abcdef8.cloudfront.net/m/*\",\"Condition\":{\"DateLessThan\":{\"AWS:EpochTime\":1767225600}," *
+                 "\"IpAddress\":{\"AWS:SourceIp\":\"192.0.2.1/32\"},\"DateGreaterThan\":{\"AWS:EpochTime\":1767222000}}}]}"
+    want_sig = "zNWBQkKlsOh1FL8j9p5yBroQLztF897PzuldFo5gyBiThU-nyX01ds84JU3fBc-RfUaC1ucxBd2Ujpt0Ydf5~lL2zT8TOYu~EPxQtzC-tKkrsPmXiqgKVI32yconWcZ01RXPxfpED-vXEnfOrVmJ1TAgV3DPXpDvOWNl3tmke6o_"
+    want_pol = "eyJTdGF0ZW1lbnQiOlt7IlJlc291cmNlIjoiaHR0cHM6Ly9kMTExMTExYWJjZGVmOC5jbG91ZGZyb250Lm5ldC9tLyoiLCJDb25kaXRpb24iOnsiRGF0ZUxlc3NUaGFuIjp7IkFXUzpFcG9jaFRpbWUiOjE3NjcyMjU2MDB9LCJJcEFkZHJlc3MiOnsiQVdTOlNvdXJjZUlwIjoiMTkyLjAuMi4xLzMyIn0sIkRhdGVHcmVhdGVyVGhhbiI6eyJBV1M6RXBvY2hUaW1lIjoxNzY3MjIyMDAwfX19XX0_"
+    @test Juango.url(cf, "a.png"; expire = 3600, time = DateTime(2025, 12, 31, 23), starts = DateTime(2025, 12, 31, 23), ip_address = "192.0.2.1",
+                     resource = "https://d111111abcdef8.cloudfront.net/m/*") ==
+          "https://d111111abcdef8.cloudfront.net/m/a.png?Policy=$want_pol&Signature=$want_sig&Key-Pair-Id=K2JCJMDEHXQW5F"
+    @test Juango.cloudfront_signed_url("https://x/a", k, "K"; policy = pol) == "https://x/a?Policy=$want_pol&Signature=$want_sig&Key-Pair-Id=K"
+    @test occursin("?Expires=", Juango.url(cf, "a.png"))                       # (still canned without them)
+    # --- Signature Version 2: AWS's examples (the S3 developer guide's "REST authentication" johnsmith requests) ---
+    @test Juango.sigv2_signature("GET", "/johnsmith/photos/puppy.jpg", Pair{String,String}[], ["Host" => "johnsmith.s3.amazonaws.com"];
+                                 secret_key = S3_SK, date = "Tue, 27 Mar 2007 19:36:42 +0000") == "bWq2s1WEIj+Ydj0vQ697zp+IXMU="
+    @test Juango.sigv2_signature("PUT", "/johnsmith/photos/puppy.jpg", Pair{String,String}[], ["Content-Type" => "image/jpeg", "Content-Length" => "94328"];
+                                 secret_key = S3_SK, date = "Tue, 27 Mar 2007 21:15:45 +0000") == "MyyxeRY7whkBe+bq8fHCL/2kKUg="
+    @test Juango.sigv2_signature("GET", "/johnsmith/photos/puppy.jpg", Pair{String,String}[], Pair{String,String}[];
+                                 secret_key = S3_SK, date = "1175139620") == "NpgCjnDzrM+WFzoENXmpNDUsSn8="
+    v2 = Juango.S3Storage(; bucket_name = "johnsmith", access_key = S3_AK, secret_key = S3_SK, signature_version = "s3")
+    @test v2.signature_version == "s3" &&
+          Juango.presigned_url(v2, "GET", "photos/puppy.jpg"; expire = 1175139620 - 1175049620, time = Dates.unix2datetime(1175049620)) ==
+          "https://johnsmith.s3.us-east-1.amazonaws.com/photos/puppy.jpg?AWSAccessKeyId=AKIAIOSFODNN7EXAMPLE&Expires=1175139620&Signature=NpgCjnDzrM%2BWFzoENXmpNDUsSn8%3D"
+    # --- transfer config ---
+    t = Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", transfer_config = Dict(:multipart_threshold => 6 * 1024 * 1024, :max_concurrency => 3))
+    @test (t.multipart_threshold, t.multipart_chunksize, t.max_concurrency) == (6 * 1024 * 1024, 8 * 1024 * 1024, 3)
+    @test Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", transfer_config = (use_threads = false,)).max_concurrency == 1
+    @test Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", transfer_config = Dict(:max_concurrency => 3), max_concurrency = 5).max_concurrency == 5
+    @test_throws Juango.ImproperlyConfigured Juango.S3Storage(; bucket_name = "b", access_key = "k", secret_key = "s", transfer_config = Dict(:nope => 1))
+    override_settings(AWS_STORAGE_BUCKET_NAME = "b", AWS_ACCESS_KEY_ID = "k", AWS_SECRET_ACCESS_KEY = "s", AWS_S3_TRANSFER_CONFIG = Dict("max_concurrency" => 2)) do
+        @test Juango.S3Storage().max_concurrency == 2
+    end
+
+    dir = mktempdir()
+    clean = ["AWS_ACCESS_KEY_ID" => nothing, "AWS_SECRET_ACCESS_KEY" => nothing, "AWS_SESSION_TOKEN" => nothing, "AWS_PROFILE" => nothing,
+             "AWS_WEB_IDENTITY_TOKEN_FILE" => nothing, "AWS_ROLE_ARN" => nothing, "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI" => nothing,
+             "AWS_CONTAINER_CREDENTIALS_FULL_URI" => nothing, "AWS_SHARED_CREDENTIALS_FILE" => joinpath(dir, "credentials"),
+             "AWS_CONFIG_FILE" => joinpath(dir, "config"), "AWS_EC2_METADATA_DISABLED" => "true", "HOME" => dir]
+    exp = Dates.format(Dates.now(Dates.UTC) + Dates.Hour(1), dateformat"yyyy-mm-dd\THH:MM:SS") * "Z"
+    write(joinpath(dir, "credentials"), "[proc]\ncredential_process = printf '%s' '{\"Version\": 1, \"AccessKeyId\": \"ASIAROLE\", " *
+                                        "\"SecretAccessKey\": \"rolesecret\", \"SessionToken\": \"roletoken\", \"Expiration\": \"$exp\"}'\n" *
+                                        "[badproc]\ncredential_process = false\n")
+    write(joinpath(dir, "config"), "[profile sso]\nsso_session = corp\nsso_account_id = 111122223333\nsso_role_name = Dev\n\n" *
+                                   "[sso-session corp]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = eu-west-1\n\n" *
+                                   "[profile ssolegacy]\nsso_start_url = https://legacy.awsapps.com/start\nsso_region = us-east-1\n" *
+                                   "sso_account_id = 444455556666\nsso_role_name = Ops\n")
+    mkpath(joinpath(dir, ".aws", "sso", "cache"))
+    tokexp = Dates.format(Dates.now(Dates.UTC) + Dates.Hour(8), dateformat"yyyy-mm-dd\THH:MM:SS") * "Z"
+    write(joinpath(dir, ".aws", "sso", "cache", bytes2hex(Juango.SHA.sha1("corp")) * ".json"),
+          "{\"accessToken\": \"sso-access-token\", \"expiresAt\": \"$tokexp\", \"region\": \"eu-west-1\"}")
+    write(joinpath(dir, ".aws", "sso", "cache", bytes2hex(Juango.SHA.sha1("https://legacy.awsapps.com/start")) * ".json"),
+          "{\"accessToken\": \"old-token\", \"expiresAt\": \"2020-01-01T00:00:00Z\"}")
+    mk(; kw...) = Juango.S3Storage(; bucket_name = "media", access_key = nothing, secret_key = nothing, security_token = nothing, kw...)
+
+    old = Dict(k => get(settings, k, nothing) for k in (:ROOT_URLCONF, :MIDDLEWARE, :DATA_UPLOAD_MAX_MEMORY_SIZE, :DATA_UPLOAD_MAX_NUMBER_FIELDS))
+    try
+        configure!(ROOT_URLCONF = [path("<path:rest>", fake_s3)], MIDDLEWARE = Any[], DATA_UPLOAD_MAX_MEMORY_SIZE = nothing, DATA_UPLOAD_MAX_NUMBER_FIELDS = nothing)
+        with_live_server(static = false) do srv
+            # --- Signature Version 2 against the small S3: save, read, list, delete, a pre-signed URL ---
+            st = Juango.S3Storage(; bucket_name = "media", access_key = S3_AK, secret_key = S3_SK, endpoint_url = srv.url, signature_version = "s3",
+                                  security_token = "tok2", default_acl = "private")
+            empty!(FAKE_S3_LOG)
+            @test Juango.save_file(st, "v2/a b.txt", "via v2") == "v2/a b.txt"
+            @test !haskey(FAKE_S3_LOG[end][4], "x-amz-content-sha256") && FAKE_S3_LOG[end][4]["x-amz-security-token"] == "tok2"
+            @test String(read(st, "v2/a b.txt")) == "via v2" && Juango.exists(st, "v2/a b.txt") && Juango.listdir(st, "v2") == (String[], ["a b.txt"])
+            u = Juango.url(st, "v2/a b.txt")
+            @test occursin("AWSAccessKeyId=", u) && occursin("x-amz-security-token=tok2", u)
+            r = Juango.HTTP.get(u; status_exception = false)
+            @test r.status == 200 && String(r.body) == "via v2"
+            @test Juango.HTTP.get(replace(u, r"Signature=[^&]+" => "Signature=AAAA"); status_exception = false).status == 403
+            wrong = Juango.S3Storage(; bucket_name = "media", access_key = S3_AK, secret_key = "nope", endpoint_url = srv.url, signature_version = "s3")
+            @test_throws ErrorException Juango.save_file(wrong, "v2/x.txt", "x")
+            Juango.delete_file(st, "v2/a b.txt")
+            @test !Juango.exists(st, "v2/a b.txt")
+            # (a multipart upload signs its uploads/uploadId/partNumber subresources)
+            mp = Juango.S3Storage(; bucket_name = "media", access_key = S3_AK, secret_key = S3_SK, endpoint_url = srv.url, signature_version = "s3",
+                                  multipart_threshold = 5 * 1024 * 1024, multipart_chunksize = 5 * 1024 * 1024)
+            big = rand(UInt8, 10 * 1024 * 1024 + 5)
+            Juango.save_file(mp, "v2/big.bin", big)
+            @test FAKE_S3["media/v2/big.bin"][1] == big
+            # --- parallel parts: several at once by default, one at a time with use_threads = false ---
+            big = rand(UInt8, 20 * 1024 * 1024 + 3)
+            par = Juango.S3Storage(; bucket_name = "media", access_key = S3_AK, secret_key = S3_SK, endpoint_url = srv.url,
+                                   transfer_config = Dict(:multipart_threshold => 5 * 1024 * 1024, :multipart_chunksize => 5 * 1024 * 1024, :max_concurrency => 4))
+            FAKE_S3_INFLIGHT .= 0
+            Juango.save_file(par, "par/big.bin", IOBuffer(big))
+            @test FAKE_S3["media/par/big.bin"][1] == big && FAKE_S3_INFLIGHT[2] > 1 && FAKE_S3_INFLIGHT[2] <= 4
+            seq = Juango.S3Storage(; bucket_name = "media", access_key = S3_AK, secret_key = S3_SK, endpoint_url = srv.url,
+                                   transfer_config = Dict(:multipart_threshold => 5 * 1024 * 1024, :multipart_chunksize => 5 * 1024 * 1024, :use_threads => false))
+            FAKE_S3_INFLIGHT .= 0
+            Juango.save_file(seq, "par/seq.bin", big)
+            @test FAKE_S3["media/par/seq.bin"][1] == big && FAKE_S3_INFLIGHT[2] == 1
+            # (a part refused midway: the upload is aborted and the error is S3's)
+            FAKE_S3_KEYS[S3_AK] = "changed-midway"
+            try
+                err = try Juango.save_file(par, "par/fail.bin", big) catch e; e end
+                @test err isa ErrorException && occursin("403", err.msg)
+            finally
+                FAKE_S3_KEYS[S3_AK] = S3_SK
+            end
+            @test !haskey(FAKE_S3, "media/par/fail.bin") && isempty(FAKE_S3_UPLOADS)
+            # --- credential_process and SSO profiles ---
+            withenv(clean..., "AWS_ENDPOINT_URL_SSO" => srv.url) do
+                pc = mk(session_profile = "proc", endpoint_url = srv.url)
+                @test pc.creds.source === :process
+                Juango.save_file(pc, "proc.txt", "p")
+                @test pc.creds.access_key == "ASIAROLE" && pc.creds.token == "roletoken" && pc.creds.expires > Dates.now(Dates.UTC)
+                @test FAKE_S3_LOG[end][4]["x-amz-security-token"] == "roletoken"
+                @test_throws ErrorException Juango.save_file(mk(session_profile = "badproc", endpoint_url = srv.url), "x.txt", "x")
+                empty!(FAKE_CRED_LOG)
+                sc = mk(session_profile = "sso", endpoint_url = srv.url)
+                @test sc.creds.source === :sso && isempty(FAKE_CRED_LOG)
+                Juango.save_file(sc, "sso.txt", "s")
+                @test FAKE_CRED_LOG == [(:sso, "sso-access-token", "Dev", "111122223333")]
+                @test sc.creds.access_key == "ASIAROLE" && String(read(sc, "sso.txt")) == "s" && length(FAKE_CRED_LOG) == 1
+                withenv("AWS_PROFILE" => "sso") do
+                    @test mk().creds.source === :sso
+                end
+                err = try Juango.save_file(mk(session_profile = "ssolegacy", endpoint_url = srv.url), "x.txt", "x") catch e; e end
+                @test err isa ErrorException && occursin("aws sso login", err.msg)
             end
         end
     finally
