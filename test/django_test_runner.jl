@@ -5,8 +5,9 @@
 #
 # Not translated: test_debug_sql.py, test_parallel.py and DiscoverRunner's --parallel, --tag, --durations, --buffer,
 # --pdb (#304: Juango has them, tested in views.jl); the unittest suite machinery (reorder_tests by test class, partition_suite_by_case, MySuite,
-# the Shuffler's per-test hashing: Juango shuffles files with a seeded generator); DependencyOrderingTests and
-# mirrors (Juango's DATABASES have no TEST DEPENDENCIES or MIRROR); custom test runner classes (TEST_RUNNER).
+# the Shuffler's per-test hashing: Juango shuffles files with a seeded generator); custom test runner classes (TEST_RUNNER).
+# A Dict database setting's TEST options (NAME, MIGRATE, TEMPLATE, CHARSET, COLLATION, MIRROR, DEPENDENCIES; #503) are
+# tested here with DependencyOrderingTests, SetupDatabasesTests and backends/*/test_creation.py's creation suffixes.
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 @model struct DtrRunPerson
@@ -100,5 +101,137 @@ end
             @test create(DtrRunPerson; first_name = "Jill").id == 2
         end
         @test sort([p.first_name for p in objects(DtrRunPerson)]) == ["Jack", "Jill"]
+    end
+end
+
+# --- TEST options (#503) ------------------------------------------------------------------------------------------
+@testset "django test_runner: DependencyOrderingTests (TEST DEPENDENCIES)" begin
+    sigs(o) = [first(x) for x in o]
+    raw = ["s1" => ("s1_db", ["alpha"]), "s2" => ("s2_db", ["bravo"]), "s3" => ("s3_db", ["charlie"])]
+    # test_simple_dependencies
+    o = sigs(Juango.dependency_ordered(raw, Dict("alpha" => ["charlie"], "bravo" => ["charlie"])))
+    @test Set(o) == Set(["s1", "s2", "s3"]) && findfirst(==("s3"), o) < findfirst(==("s1"), o) && findfirst(==("s3"), o) < findfirst(==("s2"), o)
+    # test_chained_dependencies
+    o = sigs(Juango.dependency_ordered(raw, Dict("alpha" => ["bravo"], "bravo" => ["charlie"])))
+    @test o == ["s3", "s2", "s1"]
+    # test_multiple_dependencies
+    raw4 = vcat(raw, ["s4" => ("s4_db", ["delta"])])
+    o = sigs(Juango.dependency_ordered(raw4, Dict("alpha" => ["bravo", "delta"], "bravo" => ["charlie"], "delta" => ["charlie"])))
+    pos(x) = findfirst(==(x), o)
+    @test length(o) == 4 && pos("s2") < pos("s1") && pos("s4") < pos("s1") && pos("s3") < pos("s2") && pos("s3") < pos("s4")
+    # test_circular_dependencies
+    @test_throws Juango.ImproperlyConfigured Juango.dependency_ordered(raw[1:2], Dict("bravo" => ["alpha"], "alpha" => ["bravo"]))
+    # test_own_alias_dependency (whichever order the aliases are in)
+    @test_throws Juango.ImproperlyConfigured Juango.dependency_ordered(["s1" => ("s1_db", ["alpha", "bravo"])], Dict("alpha" => ["bravo"]))
+    @test_throws Juango.ImproperlyConfigured Juango.dependency_ordered(["s1" => ("s1_db", ["bravo", "alpha"])], Dict("alpha" => ["bravo"]))
+end
+
+@testset "django backends test_creation: TEST NAME, CHARSET, TEMPLATE, COLLATION (#503)" begin
+    sfx = Juango.test_db_creation_suffix
+    pgb, myb = Juango.PostgresBackend("postgresql://h/db"), Juango.MySQLBackend("mysql://h/db")
+    # postgresql/test_creation.py: test_sql_table_creation_suffix_*
+    @test sfx(pgb, Dict{String,Any}("CHARSET" => nothing, "TEMPLATE" => nothing)) == ""
+    @test sfx(pgb, Dict{String,Any}("CHARSET" => "UTF8")) == "WITH ENCODING 'UTF8'"
+    @test sfx(pgb, Dict{String,Any}("TEMPLATE" => "template0")) == "WITH TEMPLATE \"template0\""
+    @test sfx(pgb, Dict{String,Any}("CHARSET" => "UTF8", "TEMPLATE" => "template0")) == "WITH ENCODING 'UTF8' TEMPLATE \"template0\""
+    @test_throws "PostgreSQL does not support collation setting at database creation time." sfx(pgb, Dict{String,Any}("COLLATION" => "test"))
+    # mysql: CHARACTER SET (utf8mb4 by default) and COLLATE
+    @test sfx(myb, Dict{String,Any}()) == "CHARACTER SET utf8mb4"
+    @test sfx(myb, Dict{String,Any}("CHARSET" => "latin1", "COLLATION" => "latin1_swedish_ci")) == "CHARACTER SET latin1 COLLATE latin1_swedish_ci"
+    @test_throws Juango.ImproperlyConfigured sfx(myb, Dict{String,Any}("COLLATION" => "x; DROP DATABASE y"))
+    @test sfx(Juango.SQLiteBackend(":memory:"), Dict{String,Any}("CHARSET" => "UTF8")) == ""
+    # TEST NAME: the test database on the same server, the rest of the URL kept; for SQLite, a file
+    tds = Juango.test_database_setting
+    @test tds(Dict("URL" => "postgresql://u@h:5432/shop?sslmode=require", "TEST" => Dict("NAME" => "shop_tests"))) ==
+          Dict("URL" => "postgresql://u@h:5432/shop_tests?sslmode=require", "TEST" => Dict("NAME" => "shop_tests"))
+    @test tds(Dict("URL" => "mysql://u@h/shop", "TEST" => Dict("NAME" => "t_shop")))["URL"] == "mysql://u@h/t_shop"
+    @test tds(Dict("URL" => "db.sqlite3", "TEST" => Dict("NAME" => "/tmp/test.sqlite3")))["URL"] == "/tmp/test.sqlite3"
+    @test tds(Dict("URL" => "db.sqlite3", "TEST" => Dict("MIGRATE" => false)))["URL"] == ":memory:"
+    # the settings check knows the TEST options
+    issue = Juango.database_setting_issue
+    @test issue(Dict("URL" => ":memory:", "TEST" => Dict("NAME" => "x.db", "MIGRATE" => false, "MIRROR" => "default", "DEPENDENCIES" => []))) === nothing
+    @test occursin("unknown TEST option \"SERIALISE\"", issue(Dict("URL" => ":memory:", "TEST" => Dict("SERIALISE" => false))))
+    @test occursin("TEST MIGRATE must be", issue(Dict("URL" => ":memory:", "TEST" => Dict("MIGRATE" => "no"))))
+    @test occursin("TEST must be a Dict", issue(Dict("URL" => ":memory:", "TEST" => "x")))
+end
+
+@testset "django test_runner: TEST MIRROR, MIGRATE and NAME in setup_test_database (#503)" begin
+    errof(f) = try f(); nothing catch e; e end
+    setup_with(dbs) = override_settings(DATABASES = dbs) do
+        redirect_stdout(Juango.setup_test_database, devnull)
+    end
+    real = Juango.settings.DATABASE
+    # refused before anything is made: a mirror of nothing or of a mirror, a circular dependency, a TEST NAME that is a
+    # real database or the server's own
+    e = errof(() -> setup_with(Dict("default" => real, "dtrr" => Dict("URL" => real, "TEST" => Dict("MIRROR" => "nosuch")))))
+    @test e isa Juango.ImproperlyConfigured && occursin("must be another alias", e.msg)
+    e = errof(() -> setup_with(Dict("default" => real, "dtrr" => Dict("URL" => real, "TEST" => Dict("MIRROR" => "dtrr2")),
+                                    "dtrr2" => Dict("URL" => real, "TEST" => Dict("MIRROR" => "default")))))
+    @test e isa Juango.ImproperlyConfigured && occursin("itself a mirror", e.msg)
+    for name in ("postgres", "template1", "mysql")
+        e = errof(() -> setup_with(Dict("default" => real, "dtrpg" => Dict("URL" => "postgresql://nobody@127.0.0.1:1/x", "TEST" => Dict("NAME" => name)))))
+        @test e isa Juango.ImproperlyConfigured && occursin("one of the server's own databases", e.msg)
+    end
+    e = errof(() -> setup_with(Dict("default" => real, "dtrpg" => Dict("URL" => "postgresql://nobody@127.0.0.1:1/x", "TEST" => Dict("NAME" => "shop")),
+                                    "dtrshop" => "postgresql://nobody@127.0.0.1:1/shop")))
+    @test e isa Juango.ImproperlyConfigured && occursin("it would be dropped", e.msg)
+    realfile = tempname() * ".sqlite3"
+    e = errof(() -> setup_with(Dict("default" => real, "dtrf" => Dict("URL" => realfile, "TEST" => Dict("NAME" => realfile)))))
+    @test e isa Juango.ImproperlyConfigured && occursin("it would be deleted", e.msg)
+    @test !isfile(realfile)
+    e = errof(() -> setup_with(Dict("default" => real, "dtra" => Dict("URL" => ":memory:", "TEST" => Dict("DEPENDENCIES" => ["dtrb"])),
+                                    "dtrb" => Dict("URL" => ":memory:", "TEST" => Dict("DEPENDENCIES" => ["dtra"])))))
+    @test e isa Juango.ImproperlyConfigured && occursin("Circular dependency", e.msg)
+    @test isempty(Juango.TEST_MIRRORS) && Juango.settings.DATABASE == real
+    # a whole cycle: the default database's test copy (on PostgreSQL and MySQL a juango_test_<pid>_dtr database, made from
+    # the models: MIGRATE = false), a replica mirroring it, and on SQLite a TEST NAME file; then all dropped again
+    n = count(objects(DtrRunPerson))
+    dtrname = "juango_test_$(getpid())_dtr"
+    srv = IS_POSTGRES || IS_MYSQL
+    deftest = srv ? Dict("NAME" => dtrname, "MIGRATE" => false,
+                         (IS_POSTGRES ? ("TEMPLATE" => "template0", "CHARSET" => "UTF8") : ("CHARSET" => "utf8mb4", "COLLATION" => "utf8mb4_bin"))...) :
+                    Dict("MIGRATE" => false)
+    dbs = Dict{String,Any}("default" => Dict("URL" => real, "TEST" => deftest),
+                           "dtrreplica" => Dict("URL" => real, "TEST" => Dict("MIRROR" => "default")))
+    testfile = tempname() * "_juango_test.sqlite3"
+    srv || (dbs["dtrfile"] = Dict("URL" => realfile, "TEST" => Dict("NAME" => testfile, "MIGRATE" => false)))
+    # (with juango.taggit installed, as db.jl's cycle: earlier files' test models point at its tag table)
+    apps = something(get(Juango.settings, :INSTALLED_APPS, nothing), Juango.default_installed_apps())
+    override_settings(DATABASES = dbs, INSTALLED_APPS = "juango.taggit" in apps ? apps : vcat(apps, ["juango.taggit"])) do
+        t = redirect_stdout(Juango.setup_test_database, devnull)
+        try
+            @test Juango.TEST_MIRRORS == Dict("dtrreplica" => "default")
+            @test Juango.db_state("dtrreplica") === Juango.db_state("default")
+            if srv
+                @test Juango.test_database_name(Juango.db_setting_url(Juango.settings.DATABASE)) == dtrname
+                @test count(objects(DtrRunPerson)) == 0                          # a new database, its tables made from the models
+                if IS_POSTGRES
+                    @test only(values(only(Juango.execute("SELECT pg_encoding_to_char(encoding) AS e FROM pg_database WHERE datname = current_database()")))) == "UTF8"
+                else
+                    @test only(values(only(Juango.execute("SELECT DEFAULT_COLLATION_NAME AS c FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()")))) == "utf8mb4_bin"
+                end
+                create(DtrRunPerson; first_name = "Mirrored")
+                @test using_db(() -> count(filter(DtrRunPerson; first_name = "Mirrored")), "dtrreplica") == 1     # the replica sees the primary's rows
+            else
+                @test isfile(testfile) && !isfile(realfile)
+                @test using_db(() -> count(objects(DtrRunPerson)), "dtrfile") == 0
+                # the replica shares the primary's connection: it sees even an uncommitted row
+                atomic() do
+                    create(DtrRunPerson; first_name = "Mirrored")
+                    @test using_db(() -> count(filter(DtrRunPerson; first_name = "Mirrored")), "dtrreplica") == 1
+                    set_rollback!(true)
+                end
+            end
+        finally
+            redirect_stdout(() -> Juango.teardown_test_database(t), devnull)
+        end
+        @test isempty(Juango.TEST_MIRRORS) && Juango.db_state("dtrreplica") !== Juango.db_state("default")
+        @test Juango.settings.DATABASES == dbs
+    end
+    @test Juango.settings.DATABASE == real && count(objects(DtrRunPerson)) == n            # the suite's own database, untouched
+    @test !isfile(testfile) && !isfile(realfile)
+    if srv
+        b = Juango.backend_from_setting(Juango.url_with_database_name(Juango.db_setting_url(real), dtrname))
+        @test_throws Exception Juango.close_connection(b, Juango.open_connection(b))       # dropped
     end
 end

@@ -125,6 +125,16 @@ function database_setting_issue(d::AbstractDict)
     age === nothing || (age isa Real && age >= 0) || return "CONN_MAX_AGE must be a number of seconds >= 0 (or nothing), not $(repr(age))"
     hc = db_setting_option(d, :CONN_HEALTH_CHECKS)
     hc === nothing || hc isa Bool || return "CONN_HEALTH_CHECKS must be true or false, not $(repr(hc))"
+    t = db_setting_option(d, :TEST)
+    if t !== nothing
+        t isa AbstractDict || return "TEST must be a Dict, not $(typeof(t))"
+        badt = [string(k) for k in keys(t) if !(string(k) in DB_TEST_KEYS)]
+        isempty(badt) || return "unknown TEST option$(length(badt) > 1 ? "s" : "") $(join(repr.(badt), ", ")) (TEST takes $(join(DB_TEST_KEYS, ", ")))"
+        m = get(t, "MIGRATE", get(t, :MIGRATE, true))
+        m isa Bool || return "TEST MIGRATE must be true or false, not $(repr(m))"
+        deps = get(t, "DEPENDENCIES", get(t, :DEPENDENCIES, String[]))
+        deps isa Union{AbstractVector,Tuple} || return "TEST DEPENDENCIES must be a list of database aliases, not $(typeof(deps))"
+    end
     opts = db_setting_option(d, :OPTIONS)
     if opts !== nothing && !(opts isa AbstractDict && isempty(opts))
         u isa AbstractString && database_setting_issue(u) !== nothing && return database_setting_issue(u)
@@ -141,7 +151,9 @@ function database_setting_issue(d::AbstractDict)
     database_setting_issue(u)
 end
 "The keys a database setting given as a Dict may have."
-const DB_SETTING_KEYS = ("URL", "TIME_ZONE", "OPTIONS", "CONN_MAX_AGE", "CONN_HEALTH_CHECKS", "DISABLE_SERVER_SIDE_CURSORS")
+const DB_SETTING_KEYS = ("URL", "TIME_ZONE", "OPTIONS", "CONN_MAX_AGE", "CONN_HEALTH_CHECKS", "DISABLE_SERVER_SIDE_CURSORS", "TEST")
+"The keys of a database setting's \"TEST\" (Django's; see `setup_test_database`)."
+const DB_TEST_KEYS = ("NAME", "MIGRATE", "TEMPLATE", "CHARSET", "COLLATION", "MIRROR", "DEPENDENCIES")
 database_setting_issue(x) = "must be a path, a URL or a DatabaseBackend, not $(typeof(x))"
 
 # --- driver interface (every backend implements these) -----------------------------------
@@ -625,8 +637,21 @@ function db_state(alias::AbstractString = current_alias())
     st = get(DB_STATES_SNAPSHOT[], alias, nothing)      # settings changes drop changed states (below)
     st === nothing ? db_state_slow(alias) : st
 end
+"""
+The test mirrors (Django's TEST MIRROR) while `setup_test_database` has them set up: alias => the alias it mirrors,
+whose database state (its connection or pool, and on SQLite its transaction) the mirror shares.
+"""
+const TEST_MIRRORS = Dict{String,String}()
+
 function db_state_slow(alias::AbstractString)
     lock(DB_LOCK) do
+        target = get(TEST_MIRRORS, alias, nothing)
+        if target !== nothing && target != alias
+            st = db_state_slow(target)
+            DB_STATES[alias] = st
+            publish_db_states!()
+            return st
+        end
         confs = database_settings()
         haskey(confs, alias) || throw(ImproperlyConfigured("no database '$alias' in DATABASES (have: $(join(sort(collect(keys(confs))), ", ")))"))
         s = confs[alias]
@@ -844,6 +869,8 @@ push!(SETTINGS_CHANGED_HOOKS, function ()
     lock(DB_LOCK) do
         confs = database_settings()
         for (a, st) in collect(DB_STATES)
+            # (a test mirror's entry is its target's state: dropped, the target's connections left alone)
+            st.alias == a || (delete!(DB_STATES, a); continue)
             s = get(confs, a, nothing)
             isequal(s, st.setting) && continue
             # only a Dict setting's options (TIME_ZONE) changed: the same database, its connection kept

@@ -2546,6 +2546,20 @@ finally
 end
 ```
 
+Every database in `DATABASES` gets its test copy, created and migrated in turn ("default" first), and an alias with the same database as another shares its copy. A Dict database setting takes Django's `"TEST"` options:
+
+- `"NAME"`: the test database's name, instead of `test_<name>` (for SQLite a file, made afresh and deleted afterwards, instead of memory). It is refused if it names one of the real databases, or one the server keeps for itself (`postgres`, `template1`, `mysql`, ...): it would be dropped.
+- `"MIGRATE" => false`: the tables are made from the models instead of by running the migrations (pre_migrate and post_migrate are still sent).
+- `"TEMPLATE"` (PostgreSQL), `"CHARSET"` (PostgreSQL's encoding, MySQL's character set; utf8mb4 by default) and `"COLLATION"` (MySQL; PostgreSQL refuses it, as Django's): how the test database is created.
+- `"MIRROR" => "default"`: no test database of its own: the alias is redirected to the other's (a replica that would see the primary's writes, as Django's test mirrors). It shares the other alias's connections, so on SQLite it even sees the same transaction.
+- `"DEPENDENCIES" => ["other"]`: create this database after those (an alias depends on "default" unless it says otherwise); a circular dependency is `ImproperlyConfigured`.
+
+```julia
+configure!(DATABASES = Dict(
+    "default" => Dict("URL" => "postgresql://db1/shop", "TEST" => Dict("NAME" => "shop_tests", "TEMPLATE" => "template0")),
+    "replica" => Dict("URL" => "postgresql://db2/shop", "TEST" => Dict("MIRROR" => "default"))))
+```
+
 For data that a group of tests shares and none may keep (Django's `setUpTestData`), create it inside an outer `rollback_after` and give each test its own inner `rollback_after`: they nest as savepoints.
 
 For browser automation or any real HTTP client, `with_live_server` runs the app on a free port for the block (Django's `LiveServerTestCase`). It serves static files even with `DEBUG` off, and allows its host for the block. The server answers in other tasks, so on Postgres and MySQL it only sees committed data: create test data outside `rollback_after`.

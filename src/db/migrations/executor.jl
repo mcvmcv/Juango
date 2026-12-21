@@ -216,21 +216,29 @@ synchronises apps that have no migration files. `target` (with `app`, default
 `\"project\"`) migrates forwards or backwards to that migration; `\"zero\"` unapplies all.
 `fake=true` records migrations without running them. `check=true` only returns whether nothing
 is left to apply (Django's `migrate --check`). `sync=true` skips migration files and
-only synchronises tables for every model. `database` picks one of `DATABASES` (default
+only synchronises tables for every model; `run_syncdb=true` with it also sends pre_migrate and post_migrate (content
+types, permissions), as Django's migrate with every app's migrations turned off (a test database's TEST MIGRATE = false). `database` picks one of `DATABASES` (default
 "default"); the routers' `allow_migrate` decides which apps' migrations really run there
 (the others are only recorded).
 """
 migrate(; database = nothing, kw...) = Juango.with_db(() -> migrate_here(; kw...), database)
 
 function migrate_here(; app = nothing, target = nothing, fake = false, fake_initial = true, sync = false, prune = false,
-                      verbose = true, plan_only::Bool = false, check::Bool = false)
+                      verbose = true, plan_only::Bool = false, check::Bool = false, run_syncdb::Bool = false)
     log(msg) = verbose && println(msg)
     prune && return prune_migrations(app; log = log)
     db = Juango.current_alias()
     allowed(T) = Juango.migrate_allowed(db, modelmeta(T).app; model = T)
     if sync
         log("Synchronizing all models (migration files ignored):")
+        labels0 = run_syncdb ? migrate_labels(String[]) : String[]
+        emit0(sig) = for a in labels0
+            Juango.send(sig, a; app_label = a, database = db, plan = Pair{Tuple{String,String},Bool}[], apps = Juango.HistoricalApps(SchemaState()),
+                        verbosity = verbose ? 1 : 0)
+        end
+        emit0(Juango.pre_migrate)
         sync_models!(filter(T -> Juango.model_in_use(T) && allowed(T), all_models()); verbose = verbose) || log("  No changes.")
+        emit0(Juango.post_migrate)
         return nothing
     end
     target !== nothing && app === nothing && (app = "project")
@@ -292,9 +300,10 @@ The app labels `pre_migrate`/`post_migrate` are sent for: apps with models in us
 migrations, with contenttypes, auth and sites first (their receivers set up what other
 apps' receivers may need).
 """
-function migrate_labels(g::Graph)
+migrate_labels(g::Graph) = migrate_labels(first.(collect(keys(g.nodes))))
+function migrate_labels(migrated::AbstractVector)
     s = Set{String}(modelmeta(T).app for T in all_models() if Juango.model_in_use(T))
-    union!(s, first.(collect(keys(g.nodes))))
+    union!(s, migrated)
     union!(s, ("contenttypes", "auth", "sites"))
     firsts = [a for a in ("contenttypes", "auth", "sites") if a in s]
     vcat(firsts, sort!([a for a in s if !(a in firsts)]))

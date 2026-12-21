@@ -847,15 +847,31 @@ end
 #     try ... include("test_models.jl") ... finally Juango.Testing.teardown_test_database(db) end
 #
 # The tests then never touch the development database: SQLite runs in memory, and PostgreSQL and
-# MySQL get a `test_<name>` database on the same server, migrated, and dropped afterwards.
+# MySQL get a `test_<name>` database on the same server, migrated, and dropped afterwards. A Dict setting's
+# "TEST" options are Django's: NAME, MIGRATE, TEMPLATE, CHARSET, COLLATION, MIRROR and DEPENDENCIES.
+
+"A database setting's TEST options (Django's `DATABASES[alias][\"TEST\"]`), with String keys (empty: none)."
+function db_test_options(s)
+    t = db_setting_option(s, :TEST)
+    t === nothing && return Dict{String,Any}()
+    t isa AbstractDict || throw(ImproperlyConfigured("a database setting's \"TEST\" must be a Dict, not $(typeof(t))"))
+    Dict{String,Any}(string(k) => v for (k, v) in pairs(t))
+end
 
 """
     test_database_setting(setting) -> String
 
 The test database for a database setting (`TEST_DATABASE` overrides it for the default database):
-`":memory:"` for SQLite, and `test_<name>` on the same server for a PostgreSQL or MySQL URL.
+`":memory:"` for SQLite, and `test_<name>` on the same server for a PostgreSQL or MySQL URL. A Dict setting's
+TEST NAME names it instead (Django's): the database on the same server, or for SQLite a file.
 """
-test_database_setting(d::AbstractDict) = db_setting_with_url(d, test_database_setting(db_setting_url(d)))
+function test_database_setting(d::AbstractDict)
+    name = get(db_test_options(d), "NAME", nothing)
+    url = db_setting_url(d)
+    name === nothing && return db_setting_with_url(d, test_database_setting(url))
+    url isa AbstractString || throw(ImproperlyConfigured("TEST NAME needs a database setting with a URL, not a $(typeof(url))"))
+    db_setting_with_url(d, url_with_database_name(url, string(name)))
+end
 function test_database_setting(s)
     s isa AbstractString || throw(ImproperlyConfigured("set TEST_DATABASE: can't derive a test database from a $(typeof(s))"))
     m = match(r"^([A-Za-z][A-Za-z0-9+.-]*://[^/?]*)(?:/([^?]*))?(\?.*)?$", s)
@@ -863,6 +879,12 @@ function test_database_setting(s)
     name = something(m[2], "")
     test = "test_" * (isempty(name) ? "juango" : name)       # always prefixed: never the database itself
     m[1] * "/" * test * something(m[3], "")
+end
+"A database URL naming another database on the same server (the rest of the URL kept); for SQLite, `name` is the file."
+function url_with_database_name(url::AbstractString, name::AbstractString)
+    m = match(r"^([A-Za-z][A-Za-z0-9+.-]*://[^/?]*)(?:/([^?]*))?(\?.*)?$", url)
+    (m === nothing || lowercase(split(url, "://")[1]) == "sqlite") && return String(name)
+    m[1] * "/" * name * something(m[3], "")
 end
 
 "The server-level connection for creating and dropping a test database: the same URL with an admin database."
@@ -872,6 +894,8 @@ function admin_database_setting(url::AbstractString)
     m[1] * m[2] * (startswith(scheme, "postgres") ? "/postgres" : "/") * something(m[3], "")
 end
 test_database_name(url::AbstractString) = (m = match(r"://[^/?]*/([^?]*)", url); m === nothing ? "" : String(m[1]))
+"The databases a server keeps for itself: never a test database (it would be dropped)."
+const SERVER_DATABASES = ("postgres", "template0", "template1", "mysql", "information_schema", "performance_schema", "sys")
 
 function admin_sql(admin::AbstractString, sqls)
     b = backend_from_setting(admin)
@@ -883,10 +907,71 @@ function admin_sql(admin::AbstractString, sqls)
     end
 end
 
+"""
+What follows `CREATE DATABASE` for a test database, from its setting's TEST CHARSET, TEMPLATE and COLLATION (Django's
+`sql_table_creation_suffix`): PostgreSQL's `WITH ENCODING '...' TEMPLATE "..."` (a COLLATION is refused, as Django's),
+MySQL's `CHARACTER SET ... COLLATE ...` (utf8mb4 when no CHARSET is given).
+"""
+function test_db_creation_suffix(b::PostgresBackend, t::AbstractDict)
+    get(t, "COLLATION", nothing) === nothing ||
+        throw(ImproperlyConfigured("PostgreSQL does not support collation setting at database creation time."))
+    enc, tpl = get(t, "CHARSET", nothing), get(t, "TEMPLATE", nothing)
+    suffix = (enc === nothing ? "" : " ENCODING " * sql_string_literal(b, string(enc))) * (tpl === nothing ? "" : " TEMPLATE " * quote_name(b, string(tpl)))
+    isempty(suffix) ? "" : "WITH" * suffix
+end
+function test_db_creation_suffix(b::MySQLBackend, t::AbstractDict)
+    word(k, v) = occursin(r"^\w+$", string(v)) ? string(v) : throw(ImproperlyConfigured("TEST $k isn't a name: $(repr(v))"))
+    cs, coll = get(t, "CHARSET", nothing), get(t, "COLLATION", nothing)
+    "CHARACTER SET " * word("CHARSET", something(cs, "utf8mb4")) * (coll === nothing ? "" : " COLLATE " * word("COLLATION", coll))
+end
+test_db_creation_suffix(::DatabaseBackend, ::AbstractDict) = ""
+
+"""
+    dependency_ordered(test_databases, dependencies) -> Vector
+
+Django's `dependency_ordered`: the test databases (`signature => (name, aliases)` pairs) in an order that honours
+TEST DEPENDENCIES (`alias => [aliases it depends on]`), each after the databases its aliases depend on. A circular
+dependency, or one on another alias of the same database, is `ImproperlyConfigured`.
+"""
+function dependency_ordered(test_databases, dependencies::AbstractDict)
+    ordered = Any[]
+    resolved = Set{String}()
+    depmap = Dict{Any,Set{String}}()
+    for (sig, (_, aliases)) in test_databases
+        deps = Set{String}()
+        for a in aliases
+            union!(deps, string.(get(dependencies, a, String[])))
+        end
+        isdisjoint(deps, aliases) ||
+            throw(ImproperlyConfigured("Circular dependency: databases $(repr(collect(aliases))) depend on each other, but are aliases."))
+        depmap[sig] = deps
+    end
+    pending = collect(test_databases)
+    while !isempty(pending)
+        deferred = empty(pending)
+        changed = false
+        for item in pending
+            sig, (_, aliases) = item
+            if issubset(depmap[sig], resolved)
+                union!(resolved, aliases)
+                push!(ordered, item)
+                changed = true
+            else
+                push!(deferred, item)
+            end
+        end
+        changed || throw(ImproperlyConfigured("Circular dependency in TEST[DEPENDENCIES]"))
+        pending = deferred
+    end
+    ordered
+end
+
 struct TestDatabases
     saved::Dict{Symbol,Any}           # the settings to put back
-    created::Vector{String}           # server databases to drop
+    created::Vector{String}           # server databases (URLs) and SQLite files to drop
     keepdb::Bool
+    swapped::Bool                     # whether the settings were changed (else teardown has nothing to do)
+    mirrors::Dict{String,String}      # TEST_MIRRORS before
 end
 
 """
@@ -900,6 +985,9 @@ function worker_database(url)
     replace(url, r"(://[^/?]*/)([^?]*)" => SubstitutionString("\\1\\2_" * k))
 end
 
+is_server_url(url) = url isa AbstractString && occursin("://", url) && !startswith(lowercase(url), "sqlite")
+is_memory_db(url) = url isa AbstractString && (url == ":memory:" || occursin("mode=memory", url))
+
 """
     setup_test_database(; keepdb = false, verbose = false) -> handle
 
@@ -907,65 +995,153 @@ Point the database settings at throwaway test databases (`TEST_DATABASE`, or der
 memory, `test_<name>` on the same PostgreSQL/MySQL server), create them, and migrate them. With
 `keepdb = true` an existing test database is reused (only new migrations run) and kept afterwards.
 Undo with `teardown_test_database(handle)`.
+
+A Dict database setting's `"TEST"` options are Django's:
+
+- `"NAME"`: the test database's name (else `test_<name>`); for SQLite a file, made afresh and deleted afterwards
+  (else the tests run in memory). Never one of the real databases, nor the server's own (`postgres`, `mysql`, ...).
+- `"MIGRATE" => false`: the tables are made from the models instead of by the migrations.
+- `"TEMPLATE"` (PostgreSQL), `"CHARSET"` (PostgreSQL's ENCODING, MySQL's CHARACTER SET) and `"COLLATION"` (MySQL):
+  how the database is created.
+- `"MIRROR" => "default"`: no test database of its own; the alias uses the other's (a replica that would see the
+  primary's writes). It shares the other's connections, so on SQLite it sees the very same transaction.
+- `"DEPENDENCIES" => ["other"]`: create (and migrate) this database after those; an alias depends on "default"
+  unless it says otherwise.
 """
 function setup_test_database(; keepdb::Bool = false, verbose::Bool = false)
     saved = Dict{Symbol,Any}(:DATABASE => settings.DATABASE, :DATABASES => get(settings, :DATABASES, nothing))
-    default = worker_database(something(get(settings, :TEST_DATABASE, nothing), test_database_setting(settings.DATABASE)))
-    others = get(settings, :DATABASES, nothing)
-    tests = others === nothing ? nothing :
-            Dict{String,Any}(string(k) => (string(k) == "default" ? default : worker_database(test_database_setting(v))) for (k, v) in pairs(others))
-    if tests === nothing && db_setting_url(default) == ":memory:" && db_setting_url(settings.DATABASE) == ":memory:"     # already a throwaway database
-        migrate(verbose = verbose)
-        return TestDatabases(saved, String[], true)
+    others = saved[:DATABASES]
+    reals = database_settings()
+    mirrors = Dict{String,String}()
+    for (a, s) in reals
+        m = get(db_test_options(s), "MIRROR", nothing)
+        m === nothing && continue
+        m = string(m)
+        (m != a && haskey(reals, m)) ||
+            throw(ImproperlyConfigured("DATABASES['$a']['TEST']['MIRROR'] is $(repr(m)): it must be another alias of DATABASES"))
+        get(db_test_options(reals[m]), "MIRROR", nothing) === nothing ||
+            throw(ImproperlyConfigured("DATABASES['$a']['TEST']['MIRROR'] is $(repr(m)), itself a mirror: name the database it mirrors"))
+        mirrors[a] = m
     end
-    # the test databases are dropped and created again: never one of the real ones
-    real = Set(string(db_setting_url(v)) for v in vcat([settings.DATABASE], others === nothing ? Any[] : collect(values(others))))
+    tests = Dict{String,Any}()
+    for (a, s) in reals
+        haskey(mirrors, a) && continue
+        override = a == "default" ? get(settings, :TEST_DATABASE, nothing) : nothing
+        tests[a] = worker_database(something(override, test_database_setting(s)))
+    end
+    for (a, m) in mirrors
+        tests[a] = tests[m]
+    end
+    migrate_db(alias) = get(db_test_options(reals[alias]), "MIGRATE", true) === false ?
+        migrate(database = alias, sync = true, run_syncdb = true, verbose = verbose) : migrate(database = alias, verbose = verbose)
+    if others === nothing && is_memory_db(db_setting_url(tests["default"])) && db_setting_url(reals["default"]) == ":memory:"     # already a throwaway database
+        migrate_db("default")
+        return TestDatabases(saved, String[], true, false, copy(TEST_MIRRORS))
+    end
+    # the test databases are dropped and created again: never one of the real ones, nor the server's own
+    real = Set(string(db_setting_url(v)) for v in values(reals))
     realnames = Set(test_database_name(u) for u in real if occursin("://", u))
-    for url in db_setting_url.(vcat([default], tests === nothing ? Any[] : collect(values(tests))))
-        url isa AbstractString && url != ":memory:" || continue
-        (url in real || (occursin("://", url) && test_database_name(url) in realnames)) &&
-            throw(ImproperlyConfigured("the test database $(repr(url)) is one of DATABASE/DATABASES; it would be dropped. Set TEST_DATABASE to another"))
+    realfiles = Set(abspath(u) for u in real if !occursin("://", u) && !is_memory_db(u))
+    for (a, t) in tests
+        haskey(mirrors, a) && continue
+        url = db_setting_url(t)
+        url isa AbstractString || continue
+        if is_server_url(url)
+            name = test_database_name(url)
+            (url in real || name in realnames) &&
+                throw(ImproperlyConfigured("the test database $(repr(url)) is one of DATABASE/DATABASES; it would be dropped. Set TEST_DATABASE (or the setting's TEST NAME) to another"))
+            (isempty(name) || lowercase(name) in SERVER_DATABASES) &&
+                throw(ImproperlyConfigured("the test database $(repr(name)) is one of the server's own databases; it would be dropped. Set the setting's TEST NAME to another"))
+        elseif !is_memory_db(url) && !occursin("://", url) && (url in real || abspath(url) in realfiles)
+            throw(ImproperlyConfigured("the test database $(repr(url)) is one of DATABASE/DATABASES; it would be deleted. Set the setting's TEST NAME to another"))
+        end
     end
+    # the databases to create, each once (aliases of the same database share it; "default" first), in DEPENDENCIES order
+    sig(a) = (u = db_setting_url(tests[a]); u isa AbstractString && !is_memory_db(u) ? u : "memory:" * a)
+    groups = Pair{Any,Tuple{String,Vector{String}}}[]
+    for a in sort!([a for a in keys(tests) if !haskey(mirrors, a)]; by = a -> (a != "default", a))
+        k = findfirst(g -> g.first == sig(a), groups)
+        k === nothing ? push!(groups, sig(a) => (a, [a])) : push!(groups[k].second[2], a)
+    end
+    dependencies = Dict{String,Any}()
+    for (_, (_, aliases)) in groups, a in aliases
+        o = db_test_options(reals[a])
+        if haskey(o, "DEPENDENCIES")
+            dependencies[a] = collect(String, string.(o["DEPENDENCIES"]))
+        elseif a != "default" && sig(a) != sig("default")
+            dependencies[a] = ["default"]
+        end
+    end
+    ordered = dependency_ordered(groups, dependencies)
     created = String[]
-    for url in unique(db_setting_url.(vcat([default], tests === nothing ? Any[] : collect(values(tests)))))
-        url isa AbstractString && occursin("://", url) && !startswith(lowercase(url), "sqlite") || continue
-        name = test_database_name(url)
-        b = backend_from_setting(url)
-        q = quote_name(b, name)
-        exists = try
-            close_connection(b, open_connection(b)); true
-        catch
-            false
+    for (_, (first_alias, _)) in ordered
+        url = db_setting_url(tests[first_alias])
+        url isa AbstractString || continue
+        if is_server_url(url)
+            name = test_database_name(url)
+            b = backend_from_setting(url)
+            q = quote_name(b, name)
+            suffix = test_db_creation_suffix(b, db_test_options(reals[first_alias]))
+            exists = try
+                close_connection(b, open_connection(b)); true
+            catch
+                false
+            end
+            if exists && keepdb
+                verbose && println("Using existing test database $name")
+            else
+                verbose && println("Creating test database $name")
+                admin_sql(admin_database_setting(url),
+                          [b isa PostgresBackend ? "DROP DATABASE IF EXISTS $q WITH (FORCE)" : "DROP DATABASE IF EXISTS $q",
+                           "CREATE DATABASE $q" * (isempty(suffix) ? "" : " " * suffix)])
+            end
+            push!(created, url)
+        elseif !is_memory_db(url) && !occursin("://", url)          # a SQLite file (TEST NAME)
+            if !(keepdb && isfile(url))
+                verbose && println("Creating test database $url")
+                foreach(f -> rm(f; force = true), (url, url * "-wal", url * "-shm"))
+            end
+            push!(created, url)
         end
-        if exists && keepdb
-            verbose && println("Using existing test database $name")
-        else
-            verbose && println("Creating test database $name")
-            admin_sql(admin_database_setting(url),
-                      [b isa PostgresBackend ? "DROP DATABASE IF EXISTS $q WITH (FORCE)" : "DROP DATABASE IF EXISTS $q",
-                       b isa MySQLBackend ? "CREATE DATABASE $q CHARACTER SET utf8mb4" : "CREATE DATABASE $q"])
-        end
-        push!(created, url)
     end
-    close_connection!()
-    tests === nothing ? configure!(DATABASE = default) : configure!(DATABASE = default, DATABASES = tests)
-    migrate(verbose = verbose)
-    TestDatabases(saved, created, keepdb)
+    # (the connections of databases that change are closed as the settings change; a throwaway in-memory database
+    #  that stays the test database is kept)
+    oldmirrors = copy(TEST_MIRRORS)
+    lock(DB_LOCK) do
+        foreach(a -> delete!(DB_STATES, a), [a for (a, st) in DB_STATES if st.alias != a])
+        empty!(TEST_MIRRORS); merge!(TEST_MIRRORS, mirrors)
+        publish_db_states!()
+    end
+    others === nothing ? configure!(DATABASE = tests["default"]) : configure!(DATABASE = tests["default"], DATABASES = tests)
+    for (_, (first_alias, _)) in ordered
+        migrate_db(first_alias)
+    end
+    TestDatabases(saved, created, keepdb, true, oldmirrors)
 end
 
 "Drop the test databases (unless `keepdb`) and put the database settings back."
 function teardown_test_database(t::TestDatabases; verbose::Bool = false)
-    t.saved[:DATABASE] == settings.DATABASE && isempty(t.created) && return nothing    # nothing was swapped
-    close_connection!()
-    s = t.saved
+    t.swapped || return nothing                       # nothing was swapped
+    lock(DB_LOCK) do
+        # (mirrors share their target's state: their entries go, the target's connections are closed with it below)
+        foreach(a -> delete!(DB_STATES, a), [a for (a, st) in DB_STATES if st.alias != a])
+        empty!(TEST_MIRRORS); merge!(TEST_MIRRORS, t.mirrors)
+        publish_db_states!()
+    end
+    s = t.saved                                      # (and the test databases' connections are closed as the settings change back)
     s[:DATABASES] === nothing ? (delete!(SETTINGS, :DATABASES); configure!(DATABASE = s[:DATABASE])) :
         configure!(DATABASE = s[:DATABASE], DATABASES = s[:DATABASES])
     t.keepdb && return nothing
     for url in t.created
-        b = backend_from_setting(url)
-        q = quote_name(b, test_database_name(url))
-        verbose && println("Destroying test database $(test_database_name(url))")
-        admin_sql(admin_database_setting(url), [b isa PostgresBackend ? "DROP DATABASE IF EXISTS $q WITH (FORCE)" : "DROP DATABASE IF EXISTS $q"])
+        if is_server_url(url)
+            b = backend_from_setting(url)
+            q = quote_name(b, test_database_name(url))
+            verbose && println("Destroying test database $(test_database_name(url))")
+            admin_sql(admin_database_setting(url), [b isa PostgresBackend ? "DROP DATABASE IF EXISTS $q WITH (FORCE)" : "DROP DATABASE IF EXISTS $q"])
+        else
+            verbose && println("Destroying test database $url")
+            foreach(f -> rm(f; force = true), (url, url * "-wal", url * "-shm"))
+        end
     end
     nothing
 end

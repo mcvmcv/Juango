@@ -331,18 +331,22 @@ end
     @test Juango.admin_database_setting("postgresql://u@h:1/test_lab?sslmode=disable") == "postgresql://u@h:1/postgres?sslmode=disable"
     @test Juango.admin_database_setting("mysql://u@h/test_lab") == "mysql://u@h/"
     if IS_POSTGRES || IS_MYSQL
-        # a whole cycle: create and migrate test_<name>, then drop it; the suite's own database is untouched
+        # a whole cycle: create and migrate the test database, then drop it; the suite's own database is untouched
+        # (TEST_DATABASE names it: on the shared servers Juango's databases are juango_test_*, never test_<name>)
         before = settings.DATABASE
+        testurl = Juango.url_with_database_name(before, "juango_test_$(getpid())_113")
         n = count(objects(Author))
-        db = db_with_taggit(() -> redirect_stdout(() -> setup_test_database(), devnull))
+        db = override_settings(TEST_DATABASE = testurl) do
+            db_with_taggit(() -> redirect_stdout(() -> setup_test_database(), devnull))
+        end
         try
-            @test settings.DATABASE == tds(before) && count(objects(Author)) == 0     # an empty, migrated database
+            @test settings.DATABASE == testurl && count(objects(Author)) == 0     # an empty, migrated database
             create(Author; name = "only in the test database")
         finally
             redirect_stdout(() -> teardown_test_database(db), devnull)
         end
         @test settings.DATABASE == before && count(objects(Author)) == n
-        b = Juango.backend_from_setting(tds(before))
+        b = Juango.backend_from_setting(testurl)
         @test_throws Exception Juango.close_connection(b, Juango.open_connection(b))           # dropped
     end
 end
