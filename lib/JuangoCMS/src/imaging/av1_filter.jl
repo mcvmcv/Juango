@@ -62,7 +62,6 @@ function av1_lf_frame!(d::AV1Decoder)
     s = d.seq
     bd = s.BitDepth
     buf = zeros(Int, 32)
-    lft = d.LoopfilterTxSizes
     # (without segmentation and delta_lf, a block's level depends only on the edge's plane and direction, its reference
     # frame and its mode type: av1_lf_level's values for those, [i+1, ref+1, modeType+1])
     simple = !d.segmentation_enabled && !d.delta_lf_present
@@ -81,63 +80,130 @@ function av1_lf_frame!(d::AV1Decoder)
     end
     sharp = d.loop_filter_sharpness
     shift = sharp > 4 ? 2 : sharp > 0 ? 1 : 0
-    intra = d.FrameIsIntra
     for plane in 0:(s.NumPlanes - 1)
         (plane == 0 || d.loop_filter_level[plane+2] != 0) || continue
         subX = plane == 0 ? 0 : s.subsampling_x
         subY = plane == 0 ? 0 : s.subsampling_y
         F = d.CurrFrame[plane+1]
-        stride = size(F, 1)
-        for pass in 0:1
-            dx = pass == 0 ? 1 : 0
-            dy = 1 - dx
-            step = pass == 0 ? 1 : stride          # across the edge
-            along = pass == 0 ? stride : 1         # along the edge
-            li = plane == 0 ? pass : plane + 1
-            for row in 0:(1 << subY):(d.MiRows - 1), col in 0:(1 << subX):(d.MiCols - 1)
-                x = col * 4
-                y = row * 4
-                (x >= d.FrameWidth || y >= d.FrameHeight) && continue
-                (pass == 0 && x == 0) && continue
-                (pass == 1 && y == 0) && continue
-                rr = row | subY
-                cc = col | subX
-                xP = x >> subX
-                yP = y >> subY
-                # (only the transform blocks' edges: checked first, as the cheapest)
-                txSz = Int(@inbounds lft[(cc >> subX)+1, (rr >> subY)+1, plane+1])
-                (pass == 0 ? xP % av1_txw(txSz) : yP % av1_txh(txSz)) == 0 || continue
-                prevRow = rr - (dy << subY)
-                prevCol = cc - (dx << subX)
-                # (isIntra is 1 for every block of an intra frame, so there applyFilter is isTxEdge)
-                if !intra && @inbounds(d.Skips[cc+1, rr+1] && d.RefFrames[1, cc+1, rr+1] > AV1_INTRA_FRAME)
-                    planeSize = av1_plane_residual_size(d, Int(d.MiSizes[cc+1, rr+1]), plane)
-                    isBlockEdge = pass == 0 ? xP % av1_block_width(planeSize) == 0 : yP % av1_block_height(planeSize) == 0
-                    isBlockEdge || continue
-                end
-                prevTxSz = Int(@inbounds lft[(prevCol >> subX)+1, (prevRow >> subY)+1, plane+1])
-                baseSize = pass == 0 ? min(av1_txw(prevTxSz), av1_txw(txSz)) : min(av1_txh(prevTxSz), av1_txh(txSz))
-                filterSize = plane == 0 ? min(16, baseSize) : min(8, baseSize)
-                if simple
-                    lvl = av1_lf_level_simple(d, lvls, li, rr, cc)
-                    lvl == 0 && (lvl = av1_lf_level_simple(d, lvls, li, prevRow, prevCol))
-                else
-                    lvl = av1_lf_level(d, rr, cc, plane, pass)
-                    lvl == 0 && (lvl = av1_lf_level(d, prevRow, prevCol, plane, pass))
-                end
-                lvl == 0 && continue
-                limit = sharp > 0 ? clamp(lvl >> shift, 1, 9 - sharp) : max(1, lvl >> shift)
-                blimit = 2 * (lvl + 2) + limit
-                thresh = lvl >> 4
-                k = xP + 1 + yP * stride
-                for _ in 0:3
-                    av1_lf_sample!(F, k, step, plane, limit, blimit, thresh, filterSize, bd, buf)
-                    k += along
-                end
+        # (the SIMD kernels read and write 16 samples along an edge from its first 4x4 block, and 8 across it, so
+        # past the frame's last blocks: into the planes' padding, which the decoder's planes have)
+        vec = size(F, 1) >= ((d.MiCols * 4) >> subX) + 16 && size(F, 2) >= ((d.MiRows * 4) >> subY) + 16
+        rstep = 1 << subY
+        cstep = 1 << subX
+        # (pass 0's filters work along rows and pass 1's along columns, and both still meet a row's or column's edges
+        # in the specification's order; the SIMD kernels take four edge segments along an edge at a time)
+        GC.@preserve F begin
+            for row in 0:(4rstep):(d.MiRows - 1), col in 0:cstep:(d.MiCols - 1)
+                av1_lf_group!(d, F, lvls, simple, plane, 0, row, col, sharp, shift, vec, buf)
+            end
+            for row in 0:rstep:(d.MiRows - 1), col in 0:(4cstep):(d.MiCols - 1)
+                av1_lf_group!(d, F, lvls, simple, plane, 1, row, col, sharp, shift, vec, buf)
             end
         end
     end
     nothing
+end
+
+"""The edge of pass `pass` (0 vertical, 1 horizontal) at the left or top of the 4x4 block (row, col) of `plane` (in
+luma 4x4 units): its filter length (0 when it isn't filtered, 4, 6 (chroma), 8 or 16) and its level (7.14.2 - 7.14.5)."""
+@inline function av1_lf_edge(d::AV1Decoder, lvls::Array{Int,3}, simple::Bool, plane::Int, pass::Int, row::Int, col::Int)
+    (row >= d.MiRows || col >= d.MiCols) && return (0, 0)
+    s = d.seq
+    subX = plane == 0 ? 0 : s.subsampling_x
+    subY = plane == 0 ? 0 : s.subsampling_y
+    x = col * 4
+    y = row * 4
+    (x >= d.FrameWidth || y >= d.FrameHeight) && return (0, 0)
+    (pass == 0 && x == 0) && return (0, 0)
+    (pass == 1 && y == 0) && return (0, 0)
+    lft = d.LoopfilterTxSizes
+    dx = pass == 0 ? 1 : 0
+    dy = 1 - dx
+    rr = row | subY
+    cc = col | subX
+    xP = x >> subX
+    yP = y >> subY
+    # (only the transform blocks' edges: checked first, as the cheapest; the sizes are powers of 2)
+    txSz = Int(@inbounds lft[(cc >> subX)+1, (rr >> subY)+1, plane+1])
+    (pass == 0 ? xP & (av1_txw(txSz) - 1) : yP & (av1_txh(txSz) - 1)) == 0 || return (0, 0)
+    prevRow = rr - (dy << subY)
+    prevCol = cc - (dx << subX)
+    # (isIntra is 1 for every block of an intra frame, so there applyFilter is isTxEdge)
+    if !d.FrameIsIntra && @inbounds(d.Skips[cc+1, rr+1] && d.RefFrames[1, cc+1, rr+1] > AV1_INTRA_FRAME)
+        planeSize = av1_plane_residual_size(d, Int(d.MiSizes[cc+1, rr+1]), plane)
+        isBlockEdge = pass == 0 ? xP & (av1_block_width(planeSize) - 1) == 0 : yP & (av1_block_height(planeSize) - 1) == 0
+        isBlockEdge || return (0, 0)
+    end
+    prevTxSz = Int(@inbounds lft[(prevCol >> subX)+1, (prevRow >> subY)+1, plane+1])
+    baseSize = pass == 0 ? min(av1_txw(prevTxSz), av1_txw(txSz)) : min(av1_txh(prevTxSz), av1_txh(txSz))
+    filterSize = plane == 0 ? min(16, baseSize) : min(8, baseSize)
+    li = plane == 0 ? pass : plane + 1
+    if simple
+        lvl = av1_lf_level_simple(d, lvls, li, rr, cc)
+        lvl == 0 && (lvl = av1_lf_level_simple(d, lvls, li, prevRow, prevCol))
+    else
+        lvl = av1_lf_level(d, rr, cc, plane, pass)
+        lvl == 0 && (lvl = av1_lf_level(d, prevRow, prevCol, plane, pass))
+    end
+    lvl == 0 && return (0, 0)
+    (filterSize == 4 ? 4 : plane != 0 ? 6 : filterSize, lvl)
+end
+
+"""The loop filter of pass `pass` on the four edge segments along the edge from the 4x4 block (row, col) of `plane`
+(down for pass 0, right for pass 1; in luma 4x4 units): with av1_lf16! when `vec`, else sample by sample."""
+@inline function av1_lf_group!(d::AV1Decoder, F::Matrix{UInt16}, lvls::Array{Int,3}, simple::Bool, plane::Int, pass::Int,
+                               row::Int, col::Int, sharp::Int, shift::Int, vec::Bool, buf::Vector{Int})
+    s = d.seq
+    subX = plane == 0 ? 0 : s.subsampling_x
+    subY = plane == 0 ? 0 : s.subsampling_y
+    dr = pass == 0 ? 1 << subY : 0
+    dc = pass == 0 ? 0 : 1 << subX
+    bd = s.BitDepth
+    sh = bd - 8
+    stride = size(F, 1)
+    # (first a branchless look at the four segments' transform sizes: most 4x4 blocks' edges aren't transform edges)
+    lft = d.LoopfilterTxSizes
+    edges = 0
+    for g in 0:3
+        r = min(row + g * dr, d.MiRows - 1)
+        c = min(col + g * dc, d.MiCols - 1)
+        txSz = Int(@inbounds lft[((c | subX) >> subX)+1, ((r | subY) >> subY)+1, plane+1])
+        pos = pass == 0 ? (c * 4) >> subX : (r * 4) >> subY
+        w = Int(@inbounds pass == 0 ? AV1_Tx_Width[txSz+1] : AV1_Tx_Height[txSz+1])
+        edges |= Int(pos & (w - 1) == 0) << g
+    end
+    edges == 0 && return nothing
+    lens = lims = blims = thrs = UInt64(0)
+    kind = 0
+    for g in 0:3
+        (edges >> g) & 1 == 0 && continue
+        len, lvl = av1_lf_edge(d, lvls, simple, plane, pass, row + g * dr, col + g * dc)
+        len == 0 && continue
+        limit = sharp > 0 ? clamp(lvl >> shift, 1, 9 - sharp) : max(1, lvl >> shift)
+        blimit = 2 * (lvl + 2) + limit
+        thresh = lvl >> 4
+        if vec
+            lens |= UInt64(len) << 16g
+            lims |= UInt64(limit << sh) << 16g
+            blims |= UInt64(blimit << sh) << 16g
+            thrs |= UInt64(thresh << sh) << 16g
+            kind = max(kind, len)
+        else
+            r = row + g * dr
+            c = col + g * dc
+            k = ((c * 4) >> subX) + 1 + ((r * 4) >> subY) * stride
+            step = pass == 0 ? 1 : stride
+            along = pass == 0 ? stride : 1
+            for _ in 0:3
+                av1_lf_sample!(F, k, step, plane, limit, blimit, thresh, len == 6 ? 8 : len, bd, buf)
+                k += along
+            end
+        end
+    end
+    kind == 0 && return nothing
+    q0 = pointer(F, ((col * 4) >> subX) + 1 + ((row * 4) >> subY) * stride)
+    av1_lf16!(pass, kind, q0, stride, lens, lims, blims, thrs, Int16(1 << sh), Int16(128 << sh), Int16(-(1 << (bd - 1))),
+              Int16((1 << (bd - 1)) - 1))
 end
 
 "av1_lf_level without segmentation or delta_lf: from av1_lf_frame!'s table `lvls` (`li` the level's index)."

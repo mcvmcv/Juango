@@ -352,3 +352,250 @@ end
                         c2::Int32, c3::Int32) =
     Base.llvmcall(AV1_IR_WIENER_V16, Cvoid, Tuple{Ptr{Int16},Int,Ptr{UInt16},Int32,Int32,Int32,Int32,Int32,Int32,Int32},
                   src, stride, out, rnd, sh, hi, c0, c1, c2, c3)
+
+# The loop filter (7.14.6) across an edge, 16 samples along it at once (four 4-sample edge segments, each with its own
+# filter length, limits and threshold), in 16 bits as dav1d's: every lane computes the masks and the narrow filter, and
+# the 6-, 8- and 16-tap filters its kernel has, and keeps the one its masks pick (or its samples, where it isn't
+# filtered). Every quantity fits: the samples (12 bits at most), abs(p0 - q0) * 2 + abs(p1 - q1) ÷ 2, the narrow
+# filter's (signed, at most 3 * 4095 + 2048 in magnitude) and the wide filters' sums (at most 16 * 4095 + 8, unsigned:
+# shifted right logically). `kind` is the longest filter of the four: 4 (the narrow filter only, reading 2 samples on
+# each side), 6 (chroma, 3), 8 (luma, 4) or 16 (luma, 7). Pass 0 filters a vertical edge, 16 rows: the rows' samples
+# across it are loaded as rows and transposed (in-lane unpacks: rows i and i + 8 share a vector), filtered, and
+# transposed back. Pass 1 filters a horizontal edge, 16 samples of each row. Args: %0 the first sample after the edge
+# (q0) of the first lane, %1 the plane's stride, %2 .. %5 the four segments' filter lengths (0: not filtered), limits,
+# blimits and thresholds (shifted for the bit depth), as four i16 in an i64 (the first segment in the low bits), then
+# (i16) 1 << (bitDepth - 8), 128 << (bitDepth - 8) and the narrow filter's low and high clamps.
+"The <16 x i16> constant of 16 `c`s, untyped (an instruction's second operand)."
+av1_ir_c16(c) = "<" * join(fill("i16 $c", 16), ", ") * ">"
+const AV1_IR_TRUE16 = "<" * join(fill("i1 true", 16), ", ") * ">"
+
+"IR transposing the 8x8 blocks in each 128-bit half of the 8 <16 x i16> vectors `ins` into the vectors named `outs`."
+function av1_ir_tr8(pre::String, ins::Vector{String}, outs::Vector{String})
+    lo32, hi32 = av1_ir_lanes([0, 8, 1, 9, 4, 12, 5, 13]), av1_ir_lanes([2, 10, 3, 11, 6, 14, 7, 15])
+    lo64, hi64 = av1_ir_lanes([0, 4, 2, 6]), av1_ir_lanes([1, 5, 3, 7])
+    o = ""
+    for j in 0:3, (h, m) in ((0, AV1_WIENER16_LO), (1, AV1_WIENER16_HI))
+        # pair j's columns 4h .. 4h + 3, the two rows interleaved
+        o *= "%$(pre)a$(j)_$h = shufflevector <16 x i16> $(ins[2j+1]), <16 x i16> $(ins[2j+2]), $m\n"
+        o *= "%$(pre)b$(j)_$h = bitcast <16 x i16> %$(pre)a$(j)_$h to <8 x i32>\n"
+    end
+    for h in 0:1, q in 0:1, (s, m) in ((0, lo32), (1, hi32))
+        # rows 4q .. 4q + 3 at columns 4h + 2s and 4h + 2s + 1
+        o *= "%$(pre)c$(h)_$(q)_$s = shufflevector <8 x i32> %$(pre)b$(2q)_$h, <8 x i32> %$(pre)b$(2q+1)_$h, $m\n"
+        o *= "%$(pre)d$(h)_$(q)_$s = bitcast <8 x i32> %$(pre)c$(h)_$(q)_$s to <4 x i64>\n"
+    end
+    for h in 0:1, s in 0:1, (e, m) in ((0, lo64), (1, hi64))
+        c = 4h + 2s + e
+        o *= "%$(pre)e$c = shufflevector <4 x i64> %$(pre)d$(h)_0_$s, <4 x i64> %$(pre)d$(h)_1_$s, $m\n"
+        o *= "$(outs[c+1]) = bitcast <4 x i64> %$(pre)e$c to <16 x i16>\n"
+    end
+    o
+end
+
+"IR for the outputs i = -n .. n - 1 of a wide filter (7.14.6.4), `pre`i (i + 8), each a running sum of the last."
+function av1_ir_lf_wide(pre::String, n::Int, n2::Int, log2Size::Int, tap)
+    v = "<16 x i16>"
+    o = ""
+    prev = zeros(Int, 16)
+    cur = "zeroinitializer"
+    for i in -n:(n - 1)
+        c = zeros(Int, 16)
+        for j in -n:n
+            c[clamp(i + j, -(n + 1), n)+9] += abs(j) <= n2 ? 2 : 1
+        end
+        for p in -(n + 1):n
+            dlt = c[p+9] - prev[p+9]
+            dlt == 0 && continue
+            nm = "%$(pre)s$(i+8)_$(p+8)"
+            x = tap(p)
+            if abs(dlt) != 1
+                o *= "$(nm)m = mul $v $x, $(av1_ir_c16(abs(dlt)))\n"
+                x = "$(nm)m"
+            end
+            o *= "$nm = $(dlt > 0 ? "add" : "sub") $v $cur, $x\n"
+            cur = nm
+        end
+        prev = c
+        o *= "%$(pre)r$(i+8) = add $v $cur, $(av1_ir_c16(1 << (log2Size - 1)))\n"
+        o *= "%$(pre)$(i+8) = lshr $v %$(pre)r$(i+8), $(av1_ir_c16(log2Size))\n"
+    end
+    o
+end
+
+function av1_ir_lf(pass::Int, kind::Int)
+    R = kind == 4 ? 2 : kind == 6 ? 3 : kind == 8 ? 4 : 7
+    v = "<16 x i16>"
+    tap(t) = "%x$(t + 8)"
+    p(i) = tap(-1 - i)
+    q(i) = tap(i)
+    o = ""
+    if pass == 1
+        for t in -R:(R - 1)
+            o *= "%o$(t+8) = mul i64 %1, $t\n%g$(t+8) = getelementptr i16, ptr %0, i64 %o$(t+8)\n"
+            o *= "$(tap(t)) = load $v, ptr %g$(t+8), align 2\n"
+        end
+    else
+        for r in 0:15
+            o *= "%rs$r = mul i64 %1, $r\n"
+        end
+        for c0 in (kind == 16 ? (-8, 0) : (-4,))
+            h = c0 + 8
+            for r in 0:15
+                o *= "%ra$(h)_$r = add i64 %rs$r, $c0\n%rp$(h)_$r = getelementptr i16, ptr %0, i64 %ra$(h)_$r\n"
+                o *= "%rl$(h)_$r = load <8 x i16>, ptr %rp$(h)_$r, align 2\n"
+            end
+            for i in 0:7
+                o *= "%R$(h)_$i = shufflevector <8 x i16> %rl$(h)_$i, <8 x i16> %rl$(h)_$(i+8), $(av1_ir_lanes(0:15))\n"
+            end
+            o *= av1_ir_tr8("T$h", ["%R$(h)_$i" for i in 0:7], [tap(c0 + c) for c in 0:7])
+        end
+    end
+    splat(nm, src) = "%$(nm)i = insertelement $v poison, i16 $src, i32 0\n%$nm = shufflevector $v %$(nm)i, $v poison, <16 x i32> zeroinitializer\n"
+    o *= splat("one", "%6") * splat("off", "%7") * splat("lo", "%8") * splat("hi", "%9")
+    rep = av1_ir_lanes(repeat(0:3, inner = 4))
+    for (nm, a) in (("len", 2), ("lim", 3), ("blim", 4), ("thr", 5))
+        o *= "%$(nm)q = bitcast i64 %$a to <4 x i16>\n%$nm = shufflevector <4 x i16> %$(nm)q, <4 x i16> poison, $rep\n"
+    end
+    ad(nm, a, b) = "%$(nm)g = icmp sgt $v $a, $b\n%$(nm)s = sub $v $a, $b\n%$(nm)t = sub $v $b, $a\n" *
+                   "%$nm = select <16 x i1> %$(nm)g, $v %$(nm)s, $v %$(nm)t\n"
+    gt(nm, a, b) = "%$nm = icmp sgt $v $a, $b\n"
+    or1(nm, a, b) = "%$nm = or <16 x i1> $a, $b\n"
+    and1(nm, a, b) = "%$nm = and <16 x i1> $a, $b\n"
+    not1(nm, a) = "%$nm = xor <16 x i1> $a, $AV1_IR_TRUE16\n"
+    clampv(nm, x) = "%$(nm)a = icmp slt $v $x, %lo\n%$(nm)b = select <16 x i1> %$(nm)a, $v %lo, $v $x\n" *
+                    "%$(nm)c = icmp sgt $v %$(nm)b, %hi\n%$nm = select <16 x i1> %$(nm)c, $v %hi, $v %$(nm)b\n"
+    # the masks
+    o *= ad("dp1p0", p(1), p(0)) * ad("dq1q0", q(1), q(0)) * ad("dp0q0", p(0), q(0)) * ad("dp1q1", p(1), q(1))
+    o *= gt("h1", "%dp1p0", "%thr") * gt("h2", "%dq1q0", "%thr") * or1("hev", "%h1", "%h2")
+    o *= gt("m1", "%dp1p0", "%lim") * gt("m2", "%dq1q0", "%lim") * or1("m12", "%m1", "%m2")
+    o *= "%bs1 = shl $v %dp0q0, $(av1_ir_c16(1))\n%bs2 = lshr $v %dp1q1, $(av1_ir_c16(1))\n%bs = add $v %bs1, %bs2\n"
+    o *= gt("m3", "%bs", "%blim") * or1("mA", "%m12", "%m3")
+    o *= "%nz = icmp ne $v %len, zeroinitializer\n"
+    if kind == 4
+        o *= not1("nmask", "%mA") * and1("selN", "%nz", "%nmask")
+    else
+        o *= ad("dp2p1", p(2), p(1)) * ad("dq2q1", q(2), q(1)) * gt("m4", "%dp2p1", "%lim") * gt("m5", "%dq2q1", "%lim")
+        o *= or1("mB", "%m4", "%m5")
+        o *= ad("dp2p0", p(2), p(0)) * ad("dq2q0", q(2), q(0))
+        o *= gt("f1", "%dp1p0", "%one") * gt("f2", "%dq1q0", "%one") * gt("f3", "%dp2p0", "%one") * gt("f4", "%dq2q0", "%one")
+        o *= or1("f12", "%f1", "%f2") * or1("f34", "%f3", "%f4") * or1("nf6", "%f12", "%f34")
+        if kind == 6
+            o *= "%ge = icmp sge $v %len, $(av1_ir_c16(6))\n"
+            o *= and1("mC", "%mB", "%ge") * or1("mask", "%mA", "%mC")
+            nflat = "%nf6"
+        else
+            o *= ad("dp3p2", p(3), p(2)) * ad("dq3q2", q(3), q(2)) * gt("m6", "%dp3p2", "%lim") * gt("m7", "%dq3q2", "%lim")
+            o *= or1("m67", "%m6", "%m7") * or1("mB2", "%mB", "%m67")
+            o *= "%ge = icmp sge $v %len, $(av1_ir_c16(8))\n"
+            o *= and1("mC", "%mB2", "%ge") * or1("mask", "%mA", "%mC")
+            o *= ad("dp3p0", p(3), p(0)) * ad("dq3q0", q(3), q(0)) * gt("f5", "%dp3p0", "%one") * gt("f6", "%dq3q0", "%one")
+            o *= or1("f56", "%f5", "%f6") * or1("nf8", "%nf6", "%f56")
+            nflat = "%nf8"
+        end
+        o *= not1("nmask", "%mask") * and1("act", "%nz", "%nmask")
+        o *= not1("flat0", nflat) * and1("flat", "%ge", "%flat0") * not1("nflat", "%flat") * and1("selN", "%act", "%nflat")
+        o *= and1("actf", "%act", "%flat")
+        if kind == 16
+            o *= ad("dp4p0", p(4), p(0)) * ad("dq4q0", q(4), q(0)) * ad("dp5p0", p(5), p(0)) * ad("dq5q0", q(5), q(0))
+            o *= ad("dp6p0", p(6), p(0)) * ad("dq6q0", q(6), q(0))
+            for (k, nm) in enumerate(("dp4p0", "dq4q0", "dp5p0", "dq5q0", "dp6p0", "dq6q0"))
+                o *= gt("fw$k", "%$nm", "%one")
+            end
+            o *= or1("fw12", "%fw1", "%fw2") * or1("fw34", "%fw3", "%fw4") * or1("fw56", "%fw5", "%fw6") * or1("fw14", "%fw12", "%fw34")
+            o *= or1("nf2", "%fw14", "%fw56") * "%eq16 = icmp eq $v %len, $(av1_ir_c16(16))\n"
+            o *= not1("flat2a", "%nf2") * and1("flat2", "%eq16", "%flat2a") * not1("nflat2", "%flat2")
+            o *= and1("selW", "%actf", "%nflat2") * and1("selX", "%actf", "%flat2")
+        else
+            o *= and1("selW", "%actf", AV1_IR_TRUE16)
+        end
+    end
+    # the narrow filter (7.14.6.3)
+    for (nm, x) in (("ps1", p(1)), ("ps0", p(0)), ("qs0", q(0)), ("qs1", q(1)))
+        o *= "%$nm = sub $v $x, %off\n"
+    end
+    o *= "%nd = sub $v %ps1, %qs1\n" * clampv("ndc", "%nd") * "%nf0 = select <16 x i1> %hev, $v %ndc, $v zeroinitializer\n"
+    o *= "%ne0 = sub $v %qs0, %ps0\n%ne3 = mul $v %ne0, $(av1_ir_c16(3))\n%nf1 = add $v %nf0, %ne3\n" * clampv("nfl", "%nf1")
+    o *= "%n4 = add $v %nfl, $(av1_ir_c16(4))\n" * clampv("n4c", "%n4") * "%nF1 = ashr $v %n4c, $(av1_ir_c16(3))\n"
+    o *= "%n3 = add $v %nfl, $(av1_ir_c16(3))\n" * clampv("n3c", "%n3") * "%nF2 = ashr $v %n3c, $(av1_ir_c16(3))\n"
+    o *= "%na0 = sub $v %qs0, %nF1\n" * clampv("na0c", "%na0") * "%N8 = add $v %na0c, %off\n"
+    o *= "%nb0 = add $v %ps0, %nF2\n" * clampv("nb0c", "%nb0") * "%N7 = add $v %nb0c, %off\n"
+    o *= "%nF1p = add $v %nF1, $(av1_ir_c16(1))\n%nff = ashr $v %nF1p, $(av1_ir_c16(1))\n"
+    o *= "%na1 = sub $v %qs1, %nff\n" * clampv("na1c", "%na1") * "%na1o = add $v %na1c, %off\n"
+    o *= "%N9 = select <16 x i1> %hev, $v $(q(1)), $v %na1o\n"
+    o *= "%nb1 = add $v %ps1, %nff\n" * clampv("nb1c", "%nb1") * "%nb1o = add $v %nb1c, %off\n"
+    o *= "%N6 = select <16 x i1> %hev, $v $(p(1)), $v %nb1o\n"
+    # the wide filters (7.14.6.4)
+    kind == 6 && (o *= av1_ir_lf_wide("W", 2, 1, 3, tap))
+    kind >= 8 && (o *= av1_ir_lf_wide("W", 3, 0, 3, tap))
+    kind == 16 && (o *= av1_ir_lf_wide("X", 6, 1, 4, tap))
+    nW = kind == 6 ? 2 : 3
+    lastmod = kind == 16 ? 6 : kind == 8 ? 3 : 2
+    out(t) = -lastmod <= t < lastmod ? "%y$(t + 8)" : tap(t)
+    for t in -lastmod:(lastmod - 1)
+        cur = tap(t)
+        if -2 <= t <= 1
+            o *= "%yn$(t+8) = select <16 x i1> %selN, $v %N$(t+8), $v $cur\n"
+            cur = "%yn$(t+8)"
+        end
+        if kind >= 6 && -nW <= t < nW
+            o *= "%yw$(t+8) = select <16 x i1> %selW, $v %W$(t+8), $v $cur\n"
+            cur = "%yw$(t+8)"
+        end
+        if kind == 16
+            o *= "%yx$(t+8) = select <16 x i1> %selX, $v %X$(t+8), $v $cur\n"
+            cur = "%yx$(t+8)"
+        end
+        o *= "$(out(t)) = or $v $cur, zeroinitializer\n"
+    end
+    if pass == 1
+        for t in -lastmod:(lastmod - 1)
+            o *= "store $v $(out(t)), ptr %g$(t+8), align 2\n"
+        end
+    else
+        for c0 in (kind == 16 ? (-8, 0) : (-4,))
+            h = c0 + 8
+            o *= av1_ir_tr8("U$h", [out(c0 + c) for c in 0:7], ["%S$(h)_$i" for i in 0:7])
+            for i in 0:7
+                o *= "%sl$(h)_$i = shufflevector $v %S$(h)_$i, $v poison, $(av1_ir_lanes(0:7))\n"
+                o *= "%sh$(h)_$i = shufflevector $v %S$(h)_$i, $v poison, $(av1_ir_lanes(8:15))\n"
+                o *= "store <8 x i16> %sl$(h)_$i, ptr %rp$(h)_$i, align 2\nstore <8 x i16> %sh$(h)_$i, ptr %rp$(h)_$(i+8), align 2\n"
+            end
+        end
+    end
+    o * "ret void\n"
+end
+const AV1_LF_ARGS = Tuple{Ptr{UInt16},Int,UInt64,UInt64,UInt64,UInt64,Int16,Int16,Int16,Int16}
+const AV1_IR_LF_V4 = av1_ir_lf(0, 4)
+const AV1_IR_LF_V6 = av1_ir_lf(0, 6)
+const AV1_IR_LF_V8 = av1_ir_lf(0, 8)
+const AV1_IR_LF_V16 = av1_ir_lf(0, 16)
+const AV1_IR_LF_H4 = av1_ir_lf(1, 4)
+const AV1_IR_LF_H6 = av1_ir_lf(1, 6)
+const AV1_IR_LF_H8 = av1_ir_lf(1, 8)
+const AV1_IR_LF_H16 = av1_ir_lf(1, 16)
+"The loop filter of 16 samples along an edge (av1_ir_lf): `pass` 0 a vertical edge, 1 a horizontal one."
+@inline function av1_lf16!(pass::Int, kind::Int, q0::Ptr{UInt16}, stride::Int, lens::UInt64, lims::UInt64, blims::UInt64,
+                           thrs::UInt64, one::Int16, off::Int16, lo::Int16, hi::Int16)
+    if pass == 0
+        if kind == 4
+            Base.llvmcall(AV1_IR_LF_V4, Cvoid, AV1_LF_ARGS, q0, stride, lens, lims, blims, thrs, one, off, lo, hi)
+        elseif kind == 6
+            Base.llvmcall(AV1_IR_LF_V6, Cvoid, AV1_LF_ARGS, q0, stride, lens, lims, blims, thrs, one, off, lo, hi)
+        elseif kind == 8
+            Base.llvmcall(AV1_IR_LF_V8, Cvoid, AV1_LF_ARGS, q0, stride, lens, lims, blims, thrs, one, off, lo, hi)
+        else
+            Base.llvmcall(AV1_IR_LF_V16, Cvoid, AV1_LF_ARGS, q0, stride, lens, lims, blims, thrs, one, off, lo, hi)
+        end
+    else
+        if kind == 4
+            Base.llvmcall(AV1_IR_LF_H4, Cvoid, AV1_LF_ARGS, q0, stride, lens, lims, blims, thrs, one, off, lo, hi)
+        elseif kind == 6
+            Base.llvmcall(AV1_IR_LF_H6, Cvoid, AV1_LF_ARGS, q0, stride, lens, lims, blims, thrs, one, off, lo, hi)
+        elseif kind == 8
+            Base.llvmcall(AV1_IR_LF_H8, Cvoid, AV1_LF_ARGS, q0, stride, lens, lims, blims, thrs, one, off, lo, hi)
+        else
+            Base.llvmcall(AV1_IR_LF_H16, Cvoid, AV1_LF_ARGS, q0, stride, lens, lims, blims, thrs, one, off, lo, hi)
+        end
+    end
+    nothing
+end
