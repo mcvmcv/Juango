@@ -2602,14 +2602,17 @@ parser_accepts(p::BaseParser, ct) = (mt = lowercase(parser_media_type(p)); media
 "A form's fields and files (as `drf_body` gives them)."
 function form_body(req, ser)
     d = Dict{String,Any}()
-    for k in keys(req.POST)
+    # (req.POST is only a POST's form, as Django's: a PUT's or PATCH's is parsed here, as DRF's parsers do; a form
+    # the browsable API sent as a POST standing in for a PUT was read into req.POST already)
+    post, files = req.method == "POST" || get(req.meta, :drf_method_override, false) ? (req.POST, req.FILES) :
+                  Juango.parse_form_body(req)
+    for k in keys(post)
         k in ("_method", "csrfmiddlewaretoken") && continue          # (the browsable API's form override, CSRF)
-        vals = getlist(req.POST, k)
+        vals = getlist(post, k)
         # (the m2m fields' names compared as text: a Symbol made of each key would never be freed)
         many = ser !== nothing && any(f -> string(f.name) == k, modelmeta(concrete_model(ser.model)).m2m)
         d[k] = many || length(vals) > 1 ? collect(Any, vals) : first(vals)
     end
-    files = req.FILES
     for k in keys(files)
         vs = getlist(files, k)
         isempty(vs) || (d[string(k)] = length(vs) == 1 ? first(vs) : collect(Any, vs))
@@ -3463,7 +3466,7 @@ function browser_override!(api, req)
     m = get(req.POST, "_method", nothing)
     c = get(req.POST, "_content", nothing)
     m === nothing && c === nothing && return
-    m === nothing || (req.method = uppercase(m))
+    m === nothing || (req.method = uppercase(m); req.meta[:drf_method_override] = true)
     c === nothing && return                                  # (an HTML form: its fields are the data)
     ct = get(req.POST, "_content_type", "application/json")
     req.body = Vector{UInt8}(codeunits(replace(c, "\r\n" => "\n")))

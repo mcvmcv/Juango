@@ -181,10 +181,11 @@ function Request(method::AbstractString, target::AbstractString;
                   Dict{Symbol,Any}(:remote_addr => remote_addr))
     # (a body the server spooled to a temporary file: read from there, when asked for)
     body_file === nothing || (req.meta[:body_file] = String(body_file))
-    # (as Django's _load_post_and_files: only a form's content types fill req.POST; any other body, or one
-    # without a Content-Type, stays in req.body)
+    # (as Django's _load_post_and_files: only a POST's form content types fill req.POST; any other body, or one
+    # without a Content-Type, or a PUT's or PATCH's, stays in req.body: parse_form_body reads those)
     ctype = lowercase(get(hdrs, "content-type", ""))
-    if startswith(ctype, "application/x-www-form-urlencoded")
+    if req.method != "POST"
+    elseif startswith(ctype, "application/x-www-form-urlencoded")
         body_file === nothing ? (req.POST = QueryDict(String(copy(body)))) : (req.meta[:post_pending] = :urlencoded)
     elseif startswith(ctype, "multipart/form-data")
         req.meta[:post_pending] = :multipart          # (parsed when req.POST or req.FILES is read, as Django's)
@@ -886,6 +887,21 @@ function load_post_and_files!(r::Request)
         setfield!(r, :POST, QueryDict(String(request_body(r))))
     end
     nothing
+end
+
+"""
+    Juango.parse_form_body(req) -> (QueryDict, FileDict)
+
+The request's body read as a form, whatever its method, by its Content-Type (urlencoded, or multipart through the
+request's upload handlers); empty for any other body. `req.POST` and `req.FILES` are only a POST's form, as Django's;
+this is how a PUT's or PATCH's form is read (as DRF's FormParser and MultiPartParser do, which JuangoREST's use).
+"""
+function parse_form_body(r::Request)
+    ctype = lowercase(something(header(r, "content-type"), ""))
+    startswith(ctype, "application/x-www-form-urlencoded") && return QueryDict(String(request_body(r))), FileDict()
+    startswith(ctype, "multipart/form-data") || return QueryDict(), FileDict()
+    q, files = parse_multipart_request(r)
+    (q isa QueryDict ? q : QueryDict(q)), files
 end
 
 """

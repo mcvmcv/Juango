@@ -165,6 +165,16 @@ end
         r = dpost(nothing, "name=value&a=b"; method = m)
         @test isempty(r.POST) && String(r.body) == "name=value&a=b"
     end
+    # test_request_methods_with_content: only a POST's form fills req.POST (#592)
+    for m in ("GET", "PUT", "PATCH", "DELETE")
+        r = dpost("application/x-www-form-urlencoded", "key=value"; method = m)
+        @test isempty(r.POST) && String(r.body) == "key=value"
+        r = dpost("multipart/form-data; boundary=B", join(["--B", "Content-Disposition: form-data; name=\"key\"", "", "value", "--B--"], "\r\n"); method = m)
+        @test isempty(r.POST) && isempty(r.FILES)
+        # (the body's form is still there for who asks for it: parse_form_body, which JuangoREST's parsers use)
+        q, files = Juango.parse_form_body(r)
+        @test q["key"] == "value" && isempty(files)
+    end
     # nor does it count against DATA_UPLOAD_MAX_NUMBER_FIELDS
     override_settings(DATA_UPLOAD_MAX_NUMBER_FIELDS = 2) do
         r = dpost(nothing, join(("f$i=$i" for i in 1:10), '&'))
