@@ -156,7 +156,8 @@ function request(c::Client, method::AbstractString, target::AbstractString; data
             next_ = first(split(rest, '?'))
             sec = startswith(lowercase(loc), "https://") ? true : startswith(lowercase(loc), "http://") ? false : secure
             resp = request(c, m, rest; data = m in ("GET", "HEAD") ? nothing : data, host = h === nothing || isempty(h) ? nothing : h, secure = sec,
-                           content_type = m in ("GET", "HEAD") ? nothing : content_type, json = m in ("GET", "HEAD") ? nothing : json)
+                           content_type = m in ("GET", "HEAD") ? nothing : content_type, json = m in ("GET", "HEAD") ? nothing : json,
+                           body = m in ("GET", "HEAD") ? nothing : body)
             path = next_
             last(chain) in chain[1:end-1] && throw(RedirectCycleError("Redirect loop detected.", resp))
             length(chain) > 20 && throw(RedirectCycleError("Too many redirects.", resp))

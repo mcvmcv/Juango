@@ -230,14 +230,25 @@ function get_filter_parameters(s::ViewInspector, view::SchemaView, path, method)
          (view.action in (:get, :put, :patch, :delete) && view.extra === nothing)
     ok || return Any[]
     out = Any[]
-    filterset_parameters!(out, vs)
-    isempty(vs.search_fields) || push!(out, schema_query_param(api_setting(:SEARCH_PARAM), "A search term.", "string"))
-    vs.ordering_fields === nothing ||
-        push!(out, schema_query_param(api_setting(:ORDERING_PARAM), "Which field to use when ordering the results.", "string"))
-    for b in (vs.filter_backends === nothing ? api_setting(:DEFAULT_FILTER_BACKENDS) : vs.filter_backends)
+    for b in viewset_filter_backends(vs)
         append!(out, get_schema_operation_parameters(b, view))
     end
     out
+end
+schema_filter_viewset(view) = view isa SchemaView ? view.viewset : view isa ViewContext ? view.viewset : view
+function get_schema_operation_parameters(::DjangoFilterBackend, view)
+    vs = schema_filter_viewset(view)
+    vs isa ViewSet ? filterset_parameters!(Any[], vs) : Any[]
+end
+function get_schema_operation_parameters(b::SearchFilter, view)
+    vs = schema_filter_viewset(view)
+    vs isa ViewSet && !isempty(vs.search_fields) || return Any[]
+    Any[schema_query_param(something(b.search_param, string(api_setting(:SEARCH_PARAM))), "A search term.", "string")]
+end
+function get_schema_operation_parameters(b::RestOrderingFilter, view)
+    vs = schema_filter_viewset(view)
+    vs isa ViewSet && vs.ordering_fields !== nothing || return Any[]
+    Any[schema_query_param(something(b.ordering_param, string(api_setting(:ORDERING_PARAM))), "Which field to use when ordering the results.", "string")]
 end
 "django-filter's parameters: one per `filterset_fields` entry (a Dict's lookups as `field__lookup`)."
 function filterset_parameters!(out, vs)

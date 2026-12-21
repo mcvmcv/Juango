@@ -42,7 +42,8 @@ export API, route!, add_router!, api_urls, ModelSchema, openapi_schema, paginate
        renderer_format, renderer_charset, TemplateHTMLRenderer, StaticHTMLRenderer, AdminRenderer, Response, render_form,
        BaseContentNegotiation, DefaultContentNegotiation, select_renderer, select_parser, FileUploadParser, get_filename,
        BaseMetadata, SimpleMetadata, determine_metadata, get_serializer_info, get_field_info, AutoSchema, SchemaGenerator, get_schema,
-       get_schema_operation_parameters, openapi_yaml
+       get_schema_operation_parameters, openapi_yaml, BaseFilterBackend, SearchFilter, DjangoFilterBackend, filters,
+       APIClient, APIRequestFactory, MultiPartRenderer, credentials!
 
 include("typedapi.jl")
 include("restframework.jl")
@@ -50,6 +51,7 @@ include("serializers.jl")
 include("serializersmodule.jl")
 include("schemas.jl")
 include("apisettings.jl")
+include("testing.jl")
 include("precompile.jl")
 
 # (its App and the AuthToken model, registered again at load: see Juango.register_package!; AuthToken is in use,

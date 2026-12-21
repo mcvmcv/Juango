@@ -179,9 +179,24 @@ function ModelSerializer(T::Type; fields = nothing, exclude = Symbol[], read_onl
         (ex === nothing || !haskey(ex, :source) || haskey(decl, n)) && continue
         src = Symbol(ex[:source])
         mf = findfield(modelmeta(T), src)
-        (mf === nothing || mf.kind in (:fk, :o2o)) && throw(ArgumentError(
-            "ModelSerializer($(nameof(T))): extra_kwargs gives $n the source \"$src\", which isn't a plain field of the model " *
-            "(declare a field for a relation: $n = serializers.PrimaryKeyRelatedField(source = \"$src\", queryset = ...))"))
+        mm = mf === nothing ? m2m_field(T, src) : nothing
+        (mf === nothing && mm === nothing) && throw(ArgumentError(
+            "ModelSerializer($(nameof(T))): extra_kwargs gives $n the source \"$src\", which isn't a field of the model " *
+            "(declare a field for anything else: $n = serializers.ReadOnlyField(source = \"$src\"))"))
+        if mm !== nothing || mf.kind in (:fk, :o2o)
+            # (a relation: DRF's build_relational_field, a PrimaryKeyRelatedField by the related model's objects)
+            rf = something(mf, mm)
+            rdo = get(ex, :read_only, false) === true || (mf !== nothing && !mf.editable)
+            d = serializers.PrimaryKeyRelatedField(; queryset = rdo ? nothing : get(ex, :queryset, objects(related_model(rf))),
+                                                   many = mm !== nothing, read_only = rdo, write_only = get(ex, :write_only, false) === true,
+                                                   allow_null = get(ex, :allow_null, mm === nothing && rf.null),
+                                                   required = !rdo && get(ex, :required, mm === nothing ? ser_required(rf) : !rf.blank),
+                                                   source = string(src),
+                                                   (k => v for (k, v) in ex if k in (:label, :help_text, :error_messages, :validators, :default))...)
+            decl[n] = d
+            delete!(ro, n); delete!(wo, n)
+            continue
+        end
         d = build_model_field(mf, ex)
         d.source = string(src)
         get(ex, :read_only, false) === true && (d.read_only = true; d.required = false)
@@ -1837,8 +1852,8 @@ its `ordering`) when it has one, else the pagination's `ordering`.
 """
 function get_ordering(p::CursorPagination, req, qs, view = nothing)
     vs = view isa ViewContext ? view.viewset : view isa ViewSet ? view : nothing
-    if vs !== nothing && (vs.ordering_fields !== nothing || vs.ordering !== nothing)
-        o = requested_ordering(vs, req)
+    if vs !== nothing && (vs.ordering_fields !== nothing || vs.ordering !== nothing) && (of = viewset_ordering_filter(vs)) !== nothing
+        o = requested_ordering(vs, req, of)
         isempty(o) || return o
     end
     o = p.ordering isa Union{AbstractString,Symbol} ? String[string(p.ordering)] : String[string(x) for x in p.ordering]
@@ -1952,10 +1967,72 @@ fresh_pagination(p) = p isa Type ? p() : deepcopy(p)
 
 # --- filtering -----------------------------------------------------------------------------------------------
 
+"""
+    BaseFilterBackend
+
+A filter backend (DRF's `filter_backends`): `SearchFilter()`, `filters.OrderingFilter()`, `DjangoFilterBackend()`, or one
+of your own, a subtype that defines `JuangoREST.filter_queryset(backend, req, qs, view)` (DRF's
+`filter_queryset(request, queryset, view)`; `view` the viewset) and, for the OpenAPI document,
+`get_schema_operation_parameters(backend, view)`. A plain function `(qs, req, viewset) -> qs` is a backend too.
+"""
+abstract type BaseFilterBackend end
+filter_queryset(b::BaseFilterBackend, req, qs, view) = throw(ArgumentError(".filter_queryset() must be overridden."))
+
+"""
+    SearchFilter(; search_param = <SEARCH_PARAM>)
+
+DRF's SearchFilter: every term of `?search=` (the `SEARCH_PARAM` setting) matches one of the viewset's `search_fields`
+(`^` starts with, `=` exact, `\$` regex, `@` full text; else `icontains`).
+"""
+Base.@kwdef struct SearchFilter <: BaseFilterBackend
+    search_param::Union{Nothing,String} = nothing
+end
+"""
+    filters.OrderingFilter(; ordering_param = <ORDERING_PARAM>)
+
+DRF's OrderingFilter: `?ordering=-created,name` (the `ORDERING_PARAM` setting) among the viewset's `ordering_fields`
+(others ignored), else its `ordering`. (Juango's own `OrderingFilter` is django-filter's, for a `FilterSet`.)
+"""
+Base.@kwdef struct RestOrderingFilter <: BaseFilterBackend
+    ordering_param::Union{Nothing,String} = nothing
+end
+Base.show(io::IO, b::RestOrderingFilter) = print(io, "OrderingFilter(", b.ordering_param === nothing ? "" : "ordering_param = $(repr(b.ordering_param))", ")")
+"""
+    DjangoFilterBackend()
+
+django-filter's DjangoFilterBackend: the viewset's `filterset_fields` (exact matches) or `filterset`; bad values answer 400.
+"""
+struct DjangoFilterBackend <: BaseFilterBackend end
+const BUILTIN_FILTER_BACKENDS = (DjangoFilterBackend, SearchFilter, RestOrderingFilter)
+
+"""
+The viewset's filter backends (DRF's `filter_backends`): its own, else the `DEFAULT_FILTER_BACKENDS` setting's. When
+none of them is a built-in one (`DjangoFilterBackend`, `SearchFilter`, `OrderingFilter`), the three built-ins come first
+(those of them the viewset configures: `filterset_fields`/`filterset`, `search_fields`, `ordering_fields`/`ordering`), so
+a viewset filters without naming them; once one is named, only those named run, in their order (DRF's).
+"""
+function viewset_filter_backends(vs)
+    bs = Any[as_instance(b) for b in (vs.filter_backends === nothing ? api_setting(:DEFAULT_FILTER_BACKENDS) : vs.filter_backends)]
+    any(b -> b isa Union{BUILTIN_FILTER_BACKENDS...}, bs) && return bs
+    vcat(Any[DjangoFilterBackend(), SearchFilter(), RestOrderingFilter()], bs)
+end
+"The viewset's OrderingFilter backend, or `nothing` when it has none."
+function viewset_ordering_filter(vs)
+    bs = viewset_filter_backends(vs)
+    i = findfirst(b -> b isa RestOrderingFilter, bs)
+    i === nothing ? nothing : bs[i]
+end
+"Run one filter backend: a `BaseFilterBackend`'s `filter_queryset(b, req, qs, view)`, else a function `(qs, req, viewset)`."
+run_filter_backend(b, vs, qs, req) = b isa BaseFilterBackend ? filter_queryset(b, req, qs, vs) : b(qs, req, vs)
+
+filter_queryset(b::SearchFilter, req, qs, view) = search_queryset(view, qs, req, something(b.search_param, string(api_setting(:SEARCH_PARAM))))
+filter_queryset(b::RestOrderingFilter, req, qs, view) = ordering_queryset(view, qs, req, b)
+filter_queryset(::DjangoFilterBackend, req, qs, view) = filterset_queryset(view, qs, req)
+
 "DRF's SearchFilter: every term of `?search=` (the `SEARCH_PARAM` setting) matches one of the fields (`^` starts with, `=` exact, `\$` regex, `@` full text)."
-function search_queryset(vs, qs, req)
+function search_queryset(vs, qs, req, param = string(api_setting(:SEARCH_PARAM)))
     isempty(vs.search_fields) && return qs
-    raw = get(req.GET, string(api_setting(:SEARCH_PARAM)), "")
+    raw = get(req.GET, param, "")
     terms = split(replace(string(raw), ',' => ' '))
     isempty(terms) && return qs
     for t in terms
@@ -1979,14 +2056,14 @@ function orderable(vs)
            (n in (:id, :pk) || ((f = findfield(modelmeta(vs.model), n)) !== nothing && f.kind !== :m2m))]
 end
 "DRF's OrderingFilter: `?ordering=-created,name` (the `ORDERING_PARAM` setting) among the allowed fields (others ignored), else `ordering`."
-function ordering_queryset(vs, qs, req)
-    fields = requested_ordering(vs, req)
+function ordering_queryset(vs, qs, req, b = RestOrderingFilter())
+    fields = requested_ordering(vs, req, b)
     isempty(fields) ? qs : order_by(qs, fields...)
 end
 "The OrderingFilter's ordering for a request (DRF's OrderingFilter.get_ordering): `?ordering=`'s allowed fields, else `ordering`."
-function requested_ordering(vs, req)
+function requested_ordering(vs, req, b = RestOrderingFilter())
     fields = String[]
-    raw = get(req.GET, string(api_setting(:ORDERING_PARAM)), nothing)
+    raw = get(req.GET, something(b.ordering_param, string(api_setting(:ORDERING_PARAM))), nothing)
     if raw isa AbstractString && vs.ordering_fields !== nothing
         allowed = orderable(vs)
         for t in split(raw, ',')
@@ -2259,9 +2336,8 @@ end
 "(DRF's filter_queryset) `filter_queryset`, then the filter backends."
 function apply_filters(vs::ViewSet, qs, req)
     vs.filter_queryset === nothing || (qs = vs.filter_queryset(qs, req))
-    qs = ordering_queryset(vs, search_queryset(vs, filterset_queryset(vs, qs, req), req), req)
-    for b in (vs.filter_backends === nothing ? api_setting(:DEFAULT_FILTER_BACKENDS) : vs.filter_backends)
-        qs = b(qs, req, vs)
+    for b in viewset_filter_backends(vs)
+        qs = run_filter_backend(b, vs, qs, req)
     end
     qs
 end
@@ -2412,7 +2488,9 @@ get_paginated_response(req::Request, data) = get_paginated_response(view_ctx(req
     request_data(req)
 
 The request's body as data (DRF's `request.data`): JSON, or a form's fields and files, by the API's parsers (415 for a
-Content-Type none of them reads, 400 for a body that doesn't parse). Read once and kept.
+Content-Type none of them reads, 400 for a body that doesn't parse). Read once and kept. A request without a body gives
+the `DEFAULT_MISSING_DATA` setting, `nothing` by default (so a serializer answers "No data provided"), unless its
+Content-Type is a form's: then an empty Dict, as DRF's.
 """
 function request_data(req)
     get!(req.meta, :drf_data) do
@@ -2432,7 +2510,8 @@ function drf_body(req, ser = nothing)
     ct = lowercase(something(header(req, "content-type", nothing), ""))
     parsers = request_parsers(req)
     form = startswith(ct, "application/x-www-form-urlencoded") || startswith(ct, "multipart/form-data")
-    isempty(ct) && isempty(req.body) && return Dict{String,Any}()
+    # (no body: DEFAULT_MISSING_DATA, `nothing` by default, unless the request says it's a form: then no fields, DRF's)
+    isempty(req.body) && !form && return deepcopy(api_setting(:DEFAULT_MISSING_DATA))
     # (a body without a Content-Type is read as JSON, when JSON is parsed; else the negotiation picks the parser)
     p = if isempty(ct)
         i = findfirst(p -> p isa JSONParser, parsers)
@@ -2441,7 +2520,7 @@ function drf_body(req, ser = nothing)
         select_parser(request_negotiation(req), req, parsers)
     end
     if p === nothing
-        !form && isempty(req.body) && return Dict{String,Any}()
+        isempty(req.body) && return Dict{String,Any}()
         throw(UnsupportedMediaType(first(split(ct, ';'))))
     end
     drf_parse(p, req, ser)
@@ -2831,6 +2910,8 @@ function obtain_auth_token(req::Request)
     req.meta[:sensitive_post_parameters] = :all     # (sensitive_post_parameters(), set here: schemas.jl knows the view by identity)
     guarded(req) do
         d = drf_body(req)
+        d isa AbstractDict || return drf_json(Dict(string(api_setting(:NON_FIELD_ERRORS_KEY)) => [d === nothing ? "No data provided" :
+                                                     "Invalid data. Expected a dictionary, but got $(json_type_name(d))."]), 400)
         errs = Dict{String,Any}()
         for k in ("username", "password")
             v = get(d, k, nothing)

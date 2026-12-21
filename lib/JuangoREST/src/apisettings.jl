@@ -34,6 +34,7 @@ const REST_DEFAULTS = Dict{Symbol,Any}(
     :DEFAULT_METADATA_CLASS => () -> SimpleMetadata(),
     :DEFAULT_SCHEMA_CLASS => () -> AutoSchema(),
     :DEFAULT_FILTER_BACKENDS => () -> Any[],
+    :DEFAULT_MISSING_DATA => () -> nothing,
     :DEFAULT_THROTTLE_RATES => () -> Dict{String,Any}("user" => nothing, "anon" => nothing),
     :PAGE_SIZE => () -> nothing,
     :SEARCH_PARAM => () -> "search",
@@ -64,14 +65,18 @@ const REST_DEFAULTS = Dict{Symbol,Any}(
     :LIST_SERIALIZER_ERRORS_AS_DICT => () -> true,
     :HTML_SELECT_CUTOFF => () -> 1000,
     :HTML_SELECT_CUTOFF_TEXT => () -> "More than {count} items...",
+    :TEST_REQUEST_RENDERER_CLASSES => () -> Any[MultiPartRenderer(), JSONRenderer()],
+    :TEST_REQUEST_DEFAULT_FORMAT => () -> "multipart",
     :UPLOADED_FILES_USE_URL => () -> get(Juango.settings, :UPLOADED_FILES_USE_URL, true),   # (also a setting of its own)
 )
 "Settings given as lists (DRF coerces tuples to lists), and those of them whose entries are classes."
 const REST_LIST_SETTINGS = (:DEFAULT_RENDERER_CLASSES, :DEFAULT_PARSER_CLASSES, :DEFAULT_AUTHENTICATION_CLASSES,
                             :DEFAULT_PERMISSION_CLASSES, :DEFAULT_THROTTLE_CLASSES, :DEFAULT_FILTER_BACKENDS,
-                            :DATE_INPUT_FORMATS, :DATETIME_INPUT_FORMATS, :TIME_INPUT_FORMATS, :ALLOWED_VERSIONS)
+                            :DATE_INPUT_FORMATS, :DATETIME_INPUT_FORMATS, :TIME_INPUT_FORMATS, :ALLOWED_VERSIONS,
+                            :TEST_REQUEST_RENDERER_CLASSES)
 const REST_CLASS_LIST_SETTINGS = (:DEFAULT_RENDERER_CLASSES, :DEFAULT_PARSER_CLASSES, :DEFAULT_AUTHENTICATION_CLASSES,
-                                  :DEFAULT_PERMISSION_CLASSES, :DEFAULT_THROTTLE_CLASSES)
+                                  :DEFAULT_PERMISSION_CLASSES, :DEFAULT_THROTTLE_CLASSES, :DEFAULT_FILTER_BACKENDS,
+                                  :TEST_REQUEST_RENDERER_CLASSES)
 "Settings DRF has removed: naming one is an error (DRF's RuntimeError)."
 const REST_REMOVED_SETTINGS = ("PAGINATE_BY", "PAGINATE_BY_PARAM", "MAX_PAGINATE_BY")
 const NO_REST_SETTING = :__no_rest_setting__
@@ -93,7 +98,10 @@ classes given as types are made (`IsAuthenticated` is `IsAuthenticated()`). Read
 - `DEFAULT_AUTHENTICATION_CLASSES` (session, then Basic), `DEFAULT_PERMISSION_CLASSES` (AllowAny), `DEFAULT_THROTTLE_CLASSES`
   (none) and `DEFAULT_THROTTLE_RATES` (`Dict("anon" => "100/day", "user" => ..., "<scope>" => ...)`): what an API and its
   viewsets leave out.
-- `DEFAULT_PAGINATION_CLASS` (none) and `PAGE_SIZE`; `DEFAULT_FILTER_BACKENDS`; `SEARCH_PARAM`, `ORDERING_PARAM`.
+- `DEFAULT_PAGINATION_CLASS` (none) and `PAGE_SIZE`; `DEFAULT_FILTER_BACKENDS` (none named: a viewset's search,
+  ordering and filterset filters all run; naming `SearchFilter`, `filters.OrderingFilter` or `DjangoFilterBackend` runs
+  only those named, as DRF's); `SEARCH_PARAM`, `ORDERING_PARAM`.
+- `DEFAULT_MISSING_DATA` (`nothing`): `request_data(req)` for a request without a body (not a form's).
 - `DEFAULT_VERSIONING_CLASS`, `DEFAULT_VERSION`, `ALLOWED_VERSIONS`, `VERSION_PARAM`.
 - `DEFAULT_RENDERER_CLASSES` (JSON), `DEFAULT_PARSER_CLASSES` (JSON, form, multipart), `DEFAULT_CONTENT_NEGOTIATION_CLASS` (`DefaultContentNegotiation()`), `DEFAULT_METADATA_CLASS` (`SimpleMetadata()`; `nothing`: OPTIONS gives 405), `DEFAULT_SCHEMA_CLASS` (`AutoSchema()`: what describes viewsets in the OpenAPI document), `URL_FORMAT_OVERRIDE` (`format`), `URL_FIELD_NAME` (`url`).
 - `UNAUTHENTICATED_USER` (`AnonymousUser`; a function or type called for it, or `nothing`), `UNAUTHENTICATED_TOKEN`.
@@ -108,6 +116,8 @@ classes given as types are made (`IsAuthenticated` is `IsAuthenticated()`). Read
   `NaN`, `Infinity`, `-Infinity`): `JSONRenderer` and `JSONParser`'s defaults.
 - `LIST_SERIALIZER_ERRORS_AS_DICT` (`true`: a `many = true` serializer's errors are a Dict by the failing items' indexes,
   from 0; `false`: a list with an empty Dict for each valid item).
+- `TEST_REQUEST_DEFAULT_FORMAT` (`"multipart"`) and `TEST_REQUEST_RENDERER_CLASSES` (`MultiPartRenderer()`,
+  `JSONRenderer()`): how `APIClient` and `APIRequestFactory` encode a request's data (`format = "json"`).
 - `HTML_SELECT_CUTOFF` (1000; `nothing` for no limit) and `HTML_SELECT_CUTOFF_TEXT` (`"More than {count} items..."`): the
   browsable API's selects for relations.
 

@@ -97,3 +97,20 @@ HyperlinkedIdentityField(; view_name, lookup_field = "pk", lookup_url_kwarg = no
                lookup_url_kwarg = string(something(lookup_url_kwarg, lookup_field)), format, read_only = true, kw...)
 
 end # module serializers
+
+"""
+    filters.SearchFilter(), filters.OrderingFilter(), filters.BaseFilterBackend
+
+DRF's `rest_framework.filters`: `filter_backends = [filters.SearchFilter, filters.OrderingFilter]` (types or instances).
+`filters.OrderingFilter` is the REST one (`?ordering=`); Juango's own `OrderingFilter` is django-filter's, for a
+`FilterSet`. `DjangoFilterBackend` is here too, as django-filter's `rest_framework` module has it.
+"""
+module filters
+
+import ..JuangoREST
+const BaseFilterBackend = JuangoREST.BaseFilterBackend
+const SearchFilter = JuangoREST.SearchFilter
+const OrderingFilter = JuangoREST.RestOrderingFilter
+const DjangoFilterBackend = JuangoREST.DjangoFilterBackend
+
+end # module filters
