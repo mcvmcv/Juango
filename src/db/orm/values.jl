@@ -285,6 +285,7 @@ Base.@nospecializeinfer function from_row(@nospecialize(T::Type{<:Model}), row::
     end
     composite && (data[:id] = composite_pk(T, data))
     obj = T(data, Dict{Symbol,Any}())
+    ANY_DESCRIPTORS[] && load_descriptors!(obj)          # (each value through its field's descriptor, #593)
     any_receivers(post_init) && send(post_init, T; instance = obj)
     obj
 end

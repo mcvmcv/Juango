@@ -1,9 +1,7 @@
-# Django's field_subclassing tests, ported (#227): TestDbType. A Django Field subclass overriding `db_type` is a
-# field with `db_type = "..."` (or a Dict of vendor => type) in Juango.
+# Django's field_subclassing tests, ported (#227): TestDbType, DescriptorClassTest (#593). A Django Field subclass
+# overriding `db_type` is a field with `db_type = "..."` (or a Dict of vendor => type) in Juango; one with a
+# descriptor_class is a field with `descriptor_class = D`, D <: Juango.FieldDescriptor.
 # julia --project=test test/django_field_subclassing.jl   (see setup.jl)
-#
-# Not translated: DescriptorClassTest (a field's descriptor_class; Juango's model instances are structs, whose
-# fields are read and set directly).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 @model struct DfsTyped
@@ -217,5 +215,108 @@ end
         @test JSON.parse(s)[1]["fields"]["bar"] == bar.pk.value
         d = only(deserialize(:json, s))
         @test d.object.bar_id == bar.pk && d.object.bar_id isa DfhWrapper
+    end
+end
+
+# --- DescriptorClassTest (#593): a field's descriptor_class. CustomDeferredAttribute counts its calls on the object
+# (Django's setattr(instance, "_name_get_count", n): Juango's instance_cache) ---------------------------------------
+struct DfsCountingAttribute <: Juango.FieldDescriptor
+    field::Juango.Field
+end
+function dfs_count_call!(obj, d, which)
+    c = instance_cache(obj)
+    k = Symbol("_", Juango.attname(d.field), "_", which, "_count")
+    c[k] = get(c, k, 0) + 1
+end
+function Juango.descriptor_get(d::DfsCountingAttribute, obj)
+    dfs_count_call!(obj, d, "get")
+    Juango.instance_value(obj, d.field)
+end
+function Juango.descriptor_set!(d::DfsCountingAttribute, obj, v)
+    dfs_count_call!(obj, d, "set")
+    Juango.set_instance_value!(obj, d.field, v)
+end
+DfsCustomDescriptorField(; kw...) = CharField(; descriptor_class = DfsCountingAttribute, kw...)
+# a descriptor that changes the value both ways (only its get given: the default set)
+struct DfsShout <: Juango.FieldDescriptor
+    field::Juango.Field
+end
+Juango.descriptor_get(d::DfsShout, obj) = (v = Juango.instance_value(obj, d.field); v === nothing ? v : uppercase(v))
+@model struct DfsCustomDescriptorModel
+    name = DfsCustomDescriptorField(max_length = 32)
+    shout = CharField(max_length = 32, default = "", descriptor_class = DfsShout)
+    plain = CharField(max_length = 32, default = "")
+    Meta(table = "dfs_customdescriptor")
+end
+@model struct DfsDescriptorRef                       # a foreign key's descriptor_class: on owner_id
+    owner = ForeignKey(DfsCustomDescriptorModel; on_delete = :CASCADE, null = true, descriptor_class = DfsCountingAttribute)
+    Meta(table = "dfs_descriptorref")
+end
+@model struct DfsDescriptorChild <: DfsCustomDescriptorModel     # a multi-table child: its parent's descriptors
+    extra = CharField(max_length = 10, default = "")
+    Meta(table = "dfs_descriptorchild")
+end
+redirect_stdout(devnull) do
+    ms = [DfsCustomDescriptorModel, DfsDescriptorRef, DfsDescriptorChild]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+end
+
+@testset "django field_subclassing: DescriptorClassTest (#593)" begin
+    # test_descriptor_class
+    m = DfsCustomDescriptorModel()
+    @test !hasproperty(m, :_name_get_count)
+    # The field is set to its default in the model constructor.
+    @test m._name_set_count == 1
+    m.name = "foo"
+    @test !hasproperty(m, :_name_get_count)
+    @test m._name_set_count == 2
+    @test m.name == "foo"
+    @test m._name_get_count == 1
+    @test m._name_set_count == 2
+    m.name = "bar"
+    @test m._name_get_count == 1
+    @test m._name_set_count == 3
+    @test m.name == "bar"
+    @test m._name_get_count == 2
+    @test m._name_set_count == 3
+
+    # (Juango's) the descriptors on each model, Django's Model.name; other fields' are DeferredAttributes
+    d = Juango.field_descriptor(DfsCustomDescriptorModel, :name)
+    @test d isa DfsCountingAttribute && d.field === Juango.getfield_meta(DfsCustomDescriptorModel, :name)
+    @test Juango.field_descriptor(DfsCustomDescriptorModel, :plain) isa Juango.DeferredAttribute
+    @test Juango.field_descriptor(DfsDescriptorRef, :owner_id) isa DfsCountingAttribute
+    @test Juango.field_descriptor(DfsDescriptorChild, :name) isa DfsCountingAttribute
+    # a constructor's keyword goes through the set once; the get changes what's read, not what's stored
+    s = DfsCustomDescriptorModel(name = "x", shout = "hey")
+    @test s._name_set_count == 1 && s.shout == "HEY" && s.plain == ""
+    @test Juango.instance_value(s, Juango.getfield_meta(DfsCustomDescriptorModel, :shout)) == "hey"
+    @test render(Template("{{ o.shout }} {{ o.plain }}"), Dict{String,Any}("o" => s)) == "HEY "
+    @test value_from_object(Juango.getfield_meta(DfsCustomDescriptorModel, :shout), s) == "HEY"
+    # a model without descriptor fields is untouched
+    @test Juango.model_descriptors(DfsTyped).plain && isempty(Juango.model_descriptors(DfsTyped).descs)
+    @test !Juango.model_descriptors(DfsCustomDescriptorModel).plain
+    port_block() do
+        save!(s)
+        @test only(values(objects(DfsCustomDescriptorModel), "shout"))[:shout] == "hey"      # (saved as stored)
+        # a row read from the database: each value through the set, as Django's __init__
+        r = get(DfsCustomDescriptorModel; pk = s.pk)
+        @test r._name_set_count == 1 && !hasproperty(r, :_name_get_count)
+        @test r.name == "x" && r._name_get_count == 1 && r.shout == "HEY"
+        # a deferred field: loaded, then through the get
+        r = get(defer(objects(DfsCustomDescriptorModel), :name, :shout); pk = s.pk)
+        @test r.shout == "HEY" && r.name == "x" && r._name_get_count == 1
+        # a foreign key's descriptor is on owner_id: the related object assigned sets it too
+        ref = DfsDescriptorRef()
+        @test ref._owner_id_set_count == 1
+        ref.owner = s
+        @test ref._owner_id_set_count == 2 && ref.owner_id == s.pk && ref._owner_id_get_count == 1
+        @test ref.owner == s
+        save!(ref)
+        @test get(DfsDescriptorRef; owner = s).owner_id == s.pk
+        # an inherited field's descriptor, on the child
+        c = create(DfsDescriptorChild; name = "kid", shout = "low")
+        @test c.shout == "LOW" && c._name_set_count == 1
+        c2 = get(DfsDescriptorChild; pk = c.pk)
+        @test c2.shout == "LOW" && c2.name == "kid" && c2._name_get_count == 1
     end
 end

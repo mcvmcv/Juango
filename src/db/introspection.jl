@@ -78,7 +78,9 @@ nothing is loaded), a datetime, a Decimal, a FieldFile, ... A deferred field is 
 """
 Base.@nospecializeinfer function value_from_object(f::Field, @nospecialize(obj::Model))
     h = field_hook(f, :value_from_object)          # (a custom field's own, Django's Field.value_from_object, #581)
-    h === nothing ? field_data(obj, attname(f)) : h(obj)
+    h === nothing || return h(obj)
+    d = descriptor_for(typeof(obj), attname(f))          # (Django's getattr(obj, attname): the field's descriptor, #593)
+    d === nothing ? field_data(obj, attname(f)) : descriptor_get(d, obj)
 end
 
 """

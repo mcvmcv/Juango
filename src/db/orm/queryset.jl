@@ -1139,7 +1139,8 @@ Base.@nospecializeinfer function from_prefixed_row(@nospecialize(T::Type), row::
         v === NOTFOUND && continue               # deferred (only(:rel__field)): loaded on first access
         data[att] = from_db(f, v)
     end
-    T(data, Dict{Symbol,Any}())
+    obj = T(data, Dict{Symbol,Any}())
+    ANY_DESCRIPTORS[] ? load_descriptors!(obj) : obj     # (each value through its field's descriptor, #593)
 end
 # The column labels of `T`'s fields under `prefix` (Symbols made once, not for every row).
 const PREFIXED_PLANS = Dict{Tuple{Any,String},Tuple{Symbol,Vector{Tuple{Field,Symbol,Symbol}}}}()

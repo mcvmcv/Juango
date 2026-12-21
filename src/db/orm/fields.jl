@@ -347,7 +347,7 @@ Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false
                show_hidden_initial::Bool = false, limit_choices_to = nothing, from_db_value = nothing, get_prep_value = nothing,
                db_type = nothing, pre_save = nothing, to_python = nothing, value_to_string = nothing, formfield = nothing,
                get_db_prep_value = nothing, get_db_prep_save = nothing, rel_db_type = nothing, value_from_object = nothing,
-               db_tablespace = nothing)
+               db_tablespace = nothing, descriptor_class = nothing)
     @nospecialize      # one compiled body, whatever the options' types: a project declares hundreds of fields (#321)
     initial === NO_DEFAULT || (default = initial)          # (a form field's initial value, Django's name for it)
     required === nothing || (blank = !required)
@@ -382,7 +382,8 @@ Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false
     #                                   get_prep_value and the kind's conversion); vendor "sqlite", "postgresql", "mysql"
     #   get_db_prep_save(v, vendor) -> the same for writes only (INSERT, UPDATE, update!)
     #   value_from_object(obj) -> the field's value on obj for forms' initial data and the serializers (#581)
-    for (k, h) in ((:pre_save, pre_save), (:to_python, to_python), (:value_to_string, value_to_string),
+    #   descriptor_class: a type D, D(field) the descriptor of the field's attribute on each model (#593: see FieldDescriptor)
+    for (k, h) in ((:descriptor_class, descriptor_class), (:pre_save, pre_save), (:to_python, to_python), (:value_to_string, value_to_string),
                    (:formfield, formfield), (:get_db_prep_value, get_db_prep_value), (:get_db_prep_save, get_db_prep_save),
                    (:value_from_object, value_from_object))
         h === nothing || (fopts[k] = h)

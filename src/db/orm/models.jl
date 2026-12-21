@@ -452,6 +452,7 @@ Base.@nospecializeinfer function register_model!(@nospecialize(T::Type), fields:
         f.through === nothing && (f.through = make_through_model(T, m, f))
     end
     haskey(m.extra, :history) && make_history_model(T, m)      # Meta(history = true): contrib/history.jl
+    fill_descriptors!(T)
     T
 end
 modelmeta_or_nothing(T) = get(MODEL_REGISTRY, T, nothing)
@@ -662,6 +663,14 @@ function m2m_path(f::Field, forward::Bool)
     forward ? (reverse_name(src), dst.name) : (reverse_name(dst), src.name)
 end
 
+# Each @model's own (`model_descriptors(::Type{M})`, defined by the macro, filled by register_model!): its fields'
+# descriptors by attribute name (Django's descriptor_class, #593), and whether a read returns the stored value as it is
+# (no file field, no descriptor)
+mutable struct ModelDescriptors
+    plain::Bool
+    descs::Dict{Symbol,Any}
+end
+
 """
     @model struct Name
         field = CharField(...)
@@ -691,6 +700,9 @@ macro model(expr)
         Base.@__doc__ $(esc(structdef))                          # (a docstring before @model documents the struct)
         $(esc(name))(; kwargs...) = $(GlobalRef(@__MODULE__, :construct))($(esc(name)); kwargs...)
         $(esc(name))(d::Dict{Symbol,Any}, c::Dict{Symbol,Any}) = $(esc(name))(d, c, nothing)    # (not read from a database yet)
+        # (its fields' descriptors, #593: filled when it's registered; an object of its own, a constant in getproperty,
+        # which is compiled per model)
+        $(GlobalRef(@__MODULE__, :model_descriptors))(::Type{$(esc(name))}) = $(ModelDescriptors(false, Dict{Symbol,Any}()))
         $(GlobalRef(@__MODULE__, :define_model!))($(esc(name)), Pair{Symbol,Any}[$(fieldpairs...)], $metaexpr)
         $(esc(name))
     end
@@ -732,13 +744,15 @@ Base.@nospecializeinfer function construct(@nospecialize(T::Type{<:Model}); kwar
     cpk = multi_pk(T) && haskey(kw, :pk) ? pop!(kw, :pk) : NOTFOUND
     haskey(kw, :pk) && (kw[natural_pk(T) ? pk_fields(T)[1].name : :id] = pop!(kw, :pk))     # (a natural key's field)
     haskey(kw, :id) && findfield(meta, :id) === nothing && (data[:id] = pop!(kw, :id))     # (a field named id takes its own, #229)
+    descs = ANY_DESCRIPTORS[] ? descriptor_table(T) : NO_DESCRIPTORS.descs
     for f in all_fields(T)
         if haskey(kw, f.name)
             setproperty!(obj, f.name, pop!(kw, f.name))
-        elseif f.kind === :fk && haskey(kw, attname(f))
-            data[attname(f)] = pop!(kw, attname(f))
         else
-            data[attname(f)] = default_value(f)
+            v = f.kind === :fk && haskey(kw, attname(f)) ? pop!(kw, attname(f)) : default_value(f)
+            d = isempty(descs) ? nothing : get(descs, attname(f), nothing)
+            # (a field's descriptor sets the default too, as Django's __init__, #593)
+            d === nothing ? (data[attname(f)] = v) : descriptor_set!(d, obj, v)
         end
     end
     for g in generic_fks(T)
@@ -885,12 +899,144 @@ end
 "The fields of an object that `only`/`defer` (or `raw`) left unloaded."
 Base.@nospecializeinfer deferred_fields(@nospecialize(m::Model)) = Symbol[attname(f) for f in all_fields(typeof(m)) if !haskey((getfield(m, :_data)::Dict{Symbol,Any}), attname(f))]
 
+# --- field descriptors (Django's Field.descriptor_class, #593) ---------------------------------------------------
+
+"""
+    FieldDescriptor
+
+The supertype of a field's descriptor (Django's `Field.descriptor_class`): a field made with `descriptor_class = D`
+gets `D(field)` on each model it's on (`field` that model's field), and `obj.<attname>` calls
+`Juango.descriptor_get(d, obj)`, `obj.<attname> = v` (and the constructor's value or default, and each row read from
+the database) `Juango.descriptor_set!(d, obj, v)`:
+
+    struct Upper <: Juango.FieldDescriptor
+        field::Juango.Field
+    end
+    Juango.descriptor_get(d::Upper, obj) = uppercase(Juango.instance_value(obj, d.field))
+    Juango.descriptor_set!(d::Upper, obj, v) = Juango.set_instance_value!(obj, d.field, String(strip(v)))
+    ShoutField(; kw...) = CharField(; descriptor_class = Upper, kw...)
+
+The defaults are Django's `DeferredAttribute`'s: the stored value (a deferred field loaded first), and an ordinary
+assignment. `instance_value`/`set_instance_value!` are the stored value itself (Django's `instance.__dict__[attname]`),
+which saving, queries and `refresh!` use. A descriptor is on the attribute name: a foreign key's is on
+`obj.author_id`, not on the related object.
+"""
+abstract type FieldDescriptor end
+
+"Django's default descriptor of a field's attribute: the stored value (see `FieldDescriptor`)."
+struct DeferredAttribute <: FieldDescriptor
+    field::Field
+end
+
+"""
+    descriptor_get(d::FieldDescriptor, obj)
+
+What `obj.<attname>` gives for a field with the descriptor `d` (Django's `__get__`): by default the stored value.
+"""
+descriptor_get(@nospecialize(d::FieldDescriptor), @nospecialize(obj)) = instance_value(obj, d.field)
+"""
+    descriptor_set!(d::FieldDescriptor, obj, v)
+
+What `obj.<attname> = v` does for a field with the descriptor `d` (Django's `__set__`): by default Juango's assignment.
+"""
+descriptor_set!(@nospecialize(d::FieldDescriptor), @nospecialize(obj), @nospecialize(v)) = assign_field!(obj, d.field, v)
+
+"""
+    instance_value(obj, field)
+
+The value stored on `obj` for `field` (by its attribute name), past any descriptor: a deferred field is loaded first.
+"""
+Base.@nospecializeinfer function instance_value(@nospecialize(m::Model), f::Field)
+    a = attname(f)
+    haskey((getfield(m, :_data)::Dict{Symbol,Any}), a) || deferred_fetch!(m, a)     # (the fetch mode decides)
+    v = field_data(m, a)
+    v isa FieldFile && bind_file!(v, m)
+    v
+end
+"""
+    set_instance_value!(obj, field, v)
+
+Store `v` as `obj`'s value for `field`, as it is (Django's `instance.__dict__[field.attname] = v`): no descriptor, no conversion.
+"""
+Base.@nospecializeinfer set_instance_value!(@nospecialize(m::Model), f::Field, @nospecialize(v)) =
+    ((getfield(m, :_data)::Dict{Symbol,Any})[attname(f)] = v; nothing)
+
+# Other models (generated join and history models) share this one: no descriptors, the file check on each read.
+# ANY_DESCRIPTORS: whether any model has a descriptor, so the paths that aren't compiled per model (setproperty!, row
+# loading, templates) pay one load when none has.
+const NO_DESCRIPTORS = ModelDescriptors(false, Dict{Symbol,Any}())
+const ANY_DESCRIPTORS = Ref(false)
+model_descriptors(@nospecialize(T)) = NO_DESCRIPTORS
+# A model's attname => descriptor Dict, past inference from code not compiled per model (a model's own method would
+# otherwise throw away its callers' code, #321)
+Base.@nospecializeinfer descriptor_table(@nospecialize(T)) = (Base.inferencebarrier(model_descriptors)(T)::ModelDescriptors).descs
+
+"The descriptor of `T`'s attribute `a` when its field has a descriptor_class, else nothing."
+Base.@nospecializeinfer descriptor_for(@nospecialize(T), a::Symbol) =
+    ANY_DESCRIPTORS[] ? get(descriptor_table(T), a, nothing) : nothing
+
+"""
+    field_descriptor(M, name) -> FieldDescriptor
+
+The descriptor of model `M`'s field attribute `name` (Django's `M.name`, or `M.author_id` for a foreign key): the
+field's `descriptor_class` one, else a `DeferredAttribute`.
+"""
+Base.@nospecializeinfer function field_descriptor(@nospecialize(M::Type), name::Symbol)
+    d = descriptor_for(M, name)
+    d === nothing || return d
+    for f in all_fields(M)
+        (attname(f) === name || (f.kind !== :fk && f.name === name)) && return DeferredAttribute(f)
+    end
+    throw(ArgumentError("$(nameof(M)) has no field attribute '$name'"))
+end
+
+# register_model!: the descriptors of T's fields (inherited ones too), made once per model, and whether its reads
+# are plain (no file field to bind, no descriptor)
+Base.@nospecializeinfer function fill_descriptors!(@nospecialize(T::Type))
+    md = Base.inferencebarrier(model_descriptors)(T)::ModelDescriptors
+    md === NO_DESCRIPTORS && return nothing              # (a generated model: its fields' plain values)
+    tbl = md.descs
+    empty!(tbl)
+    files = false
+    for f in all_fields(T)
+        f.kind in FILE_KINDS && (files = true)
+        D = f.kind === :m2m ? nothing : field_hook(f, :descriptor_class)
+        D === nothing && continue
+        tbl[attname(f)] = D(f)
+        ANY_DESCRIPTORS[] = true
+    end
+    md.plain = !files && isempty(tbl)
+    nothing
+end
+
+# obj.<attname> of a field with a descriptor: its get (`v` the stored value, returned for any other name)
+@noinline Base.@nospecializeinfer function described_get(@nospecialize(m::Model), s::Symbol, @nospecialize(v))
+    d = get(descriptor_table(typeof(m)), s, nothing)
+    d === nothing ? v : descriptor_get(d, m)
+end
+
+# A model built from a database row: each stored value through its field's descriptor (Django's __init__ setattr)
+Base.@nospecializeinfer function load_descriptors!(@nospecialize(obj::Model))
+    tbl = descriptor_table(typeof(obj))
+    isempty(tbl) && return obj
+    data = getfield(obj, :_data)::Dict{Symbol,Any}
+    for (a, d) in tbl
+        haskey(data, a) && descriptor_set!(d, obj, data[a])
+    end
+    obj
+end
+
 # A field's value is a lookup in the object's Dict; everything else (relations, display
 # values, ...) goes through `model_property`, compiled once for every model.
+# (`model_descriptors` of a concrete model is a constant: a model with no file field and no field descriptor checks
+# one Bool, as it checked the value's type before, #593)
 function Base.getproperty(m::Model, s::Symbol)        # small: compiled per model
     v = get((getfield(m, :_data)::Dict{Symbol,Any}), s, NOTFOUND)
     v === NOTFOUND && return model_property(m, s)
+    md = model_descriptors(typeof(m))
+    md.plain && return v
     v isa FieldFile && bind_file!(v, m)                 # (obj.file.instance === obj, as Django's FileDescriptor)
+    isempty(md.descs) || return described_get(m, s, v)
     v
 end
 Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symbol)
@@ -905,6 +1051,8 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     s in (:_data, :_cache) && return getfield(m, s)
     T = typeof(m)
     if any(f -> attname(f) === s, all_fields(T))
+        d = descriptor_for(T, s)
+        d === nothing || return descriptor_get(d, m)      # (a deferred field with a descriptor, #593)
         haskey(data, s) || deferred_fetch!(m, s)          # (a deferred field: the fetch mode decides)
         v = field_data(m, s)
         v isa FieldFile && bind_file!(v, m)
@@ -1052,7 +1200,34 @@ Base.@nospecializeinfer hinted_write_db(@nospecialize(m::Model), @nospecialize(v
 Base.@nospecializeinfer router_prevents(@nospecialize(v::Model)) =
     ArgumentError("Cannot assign \"<$(nameof(typeof(v))): $(string(v))>\": the current database router prevents this relation.")
 
+# obj.author = x stores x's key through the descriptor of author_id, if it has one (as Django's, #593)
+Base.@nospecializeinfer function store_key!(@nospecialize(m::Model), f::Field, @nospecialize(x))
+    d = descriptor_for(typeof(m), attname(f))
+    d === nothing ? ((getfield(m, :_data)::Dict{Symbol,Any})[attname(f)] = x) : descriptor_set!(d, m, x)
+    nothing
+end
+# A concrete field's attribute set as setproperty! sets it (its last steps, for that case): the default descriptor's set
+Base.@nospecializeinfer function assign_field!(@nospecialize(m::Model), f::Field, @nospecialize(v))
+    data = (getfield(m, :_data)::Dict{Symbol,Any})
+    s = attname(f)
+    if f.kind in FILE_KINDS && (v === nothing || v isa AbstractString)       # (cleared, or a stored file's name)
+        data[s] = v === nothing ? empty_file(f) : file_from_db(f, v)
+        return nothing
+    end
+    if f.kind === :fk                                    # (a cached related object for another key is dropped)
+        cache = (getfield(m, :_cache)::Dict{Symbol,Any})
+        c = get(cache, f.name, nothing)
+        (c isa Model && (v === nothing || target_value(f, c) != v)) && delete!(cache, f.name)
+    end
+    data[s] = coerce_value(f, v)
+    nothing
+end
+
 Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::Symbol, @nospecialize(v))
+    if ANY_DESCRIPTORS[]                                 # a field's descriptor_class (#593)
+        d = get(descriptor_table(typeof(m)), s, nothing)
+        d === nothing || (descriptor_set!(d, m, v); return v)
+    end
     data = (getfield(m, :_data)::Dict{Symbol,Any})
     # (pk = ... on a model with a natural primary key sets that field, as Django; a composite key, its fields)
     s === :pk && multi_pk(typeof(m)) && return set_composite_pk!(m, v)
@@ -1064,7 +1239,7 @@ Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::S
     f = findfield(modelmeta(typeof(m)), s)
     if f !== nothing && f.kind === :fk && s === f.name
         if v === nothing
-            data[attname(f)] = nothing
+            store_key!(m, f, nothing)
             delete!((getfield(m, :_cache)::Dict{Symbol,Any}), s)
         elseif v isa Model
             check_related_assignment(f, typeof(m), v)
@@ -1082,10 +1257,10 @@ Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::S
             end
             f.one_to_one && ((getfield(v, :_cache)::Dict{Symbol,Any})[reverse_name(f)] = PrefetchedList(Any[m]))
             # an unsaved object's key isn't known yet (a to_field may hold a value it will change): taken at save
-            data[attname(f)] = (getfield(v, :_data)::Dict{Symbol,Any})[:id] === nothing ? nothing : target_value(f, v)
+            store_key!(m, f, (getfield(v, :_data)::Dict{Symbol,Any})[:id] === nothing ? nothing : target_value(f, v))
             (getfield(m, :_cache)::Dict{Symbol,Any})[s] = v
         else
-            data[attname(f)] = v
+            store_key!(m, f, v)
         end
         return v
     end
@@ -1144,7 +1319,7 @@ coerce_value(f::Field, v::SafeString) = extension_kind(f.kind) ? kind_coerce(Val
 # `{{ obj.field }}`: a model's fields are a Dict lookup (relations and the rest go the long way, through getattr_other)
 Base.@nospecializeinfer function getattr(@nospecialize(obj::Model), part::AbstractString, sym::Symbol, @nospecialize(val), idx::Int)
     v = get((getfield(obj, :_data)::Dict{Symbol,Any}), sym, NOTFOUND)
-    v === NOTFOUND || return v
+    v === NOTFOUND || return ANY_DESCRIPTORS[] ? described_get(obj, sym, v) : v      # (a field's descriptor, #593)
     v = extra_value(obj, sym)
     v === NOTFOUND ? getattr_other(obj, part, sym, val, idx) : v
 end
