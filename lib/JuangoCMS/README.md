@@ -1168,19 +1168,14 @@ of your own `<: AbstractImageFormat` with an `image_to_html` method for other HT
 server (Wagtail's SendFileView, `sendfile_response`). `julia manage.jl wagtail_update_image_renditions [--purge-only]
 [--chunk-size n]` deletes the renditions and makes them again.
 
-The images are decoded, resized and encoded in pure Julia (`JuangoCMS.Imaging`): PNG, GIF, JPEG, WebP, AVIF,
-BMP and TIFF in; PNG, GIF, JPEG, WebP and AVIF out (`format-avif`, `avifquality-N`, `format-avif-lossless`,
-`WAGTAILIMAGES_AVIF_QUALITY`). AVIF is read by a pure-Julia AV1 decoder (8 to 12 bits, 4:2:0, 4:2:2, 4:4:4
-and monochrome, alpha, grids, rotation and mirroring, film grain, and the inter frames of image sequences) and written
-by an AV1 encoder (8, 10 or 12 bits, 4:2:0, 4:2:2, 4:4:4 or monochrome; CDEF, Wiener restoration, chroma from luma,
-rectangular partitions (up to speed 5, and the 3- and 4-way ones up to speed 2), 8×4, 4×8 and 4×4 blocks (up to speed 4,
-and speed 8 for screen content), transform sizes
-chosen per block (up to speed 8) and types per transform block (flipped ADSTs too in inter blocks, the identity and
-1-D ones too for screenshots and graphics), and palettes (also of 6, 4 and 2 colours by k-means, up to speed 6) and intra
-block copy for screen content; `save_as_avif(img; speed = 0:10)`, 6 by default, as libavif's; `aq = true` for adaptive quantization, the busier
-64×64s coarser and the flatter ones finer: about 1% smaller at the same SSIM, 0.8% bigger at the same PSNR, so off by
-default). Animated GIFs, WebPs and AVIF image sequences
-keep their animation in renditions (an AVIF one as a key frame, then inter frames from the frame before). EXIF rotation is applied, and resizing uses Lanczos. HEIC (HEVC) and feature detection aren't
+The images are decoded and encoded by the C libraries Pillow uses, through their JLLs (`JuangoCMS.Imaging`, #597):
+PNG (libpng), JPEG (libjpeg-turbo), GIF (giflib), WebP (libwebp), AVIF (libavif, with dav1d decoding and libaom
+encoding) and TIFF (libtiff) in, BMP in (Julia); PNG, GIF, JPEG, WebP and AVIF out (`format-avif`, `avifquality-N`,
+`format-avif-lossless`, `WAGTAILIMAGES_AVIF_QUALITY`). JPEG and WebP renditions are byte-identical to Pillow's at the
+same settings; AVIF's encoder takes Pillow's settings (`quality`, `speed` 0:10, 6 by default, `subsampling`), and
+`format-avif-lossless` is exact (4:4:4 with the identity matrix, where Pillow's quality 100 isn't); `depth = 10` or
+`12` and `aq = true` (libaom's adaptive quantization) too. Resizing (Lanczos), cropping and compositing stay in Julia. Animated GIFs, WebPs and AVIF image sequences
+keep their animation in renditions (an AVIF one through libavif's encoder, with inter frames). EXIF rotation is applied, and resizing uses Lanczos. HEIC (HEVC) and feature detection aren't
 supported. `WAGTAILIMAGES_IMAGE_MODEL` names your own
 image model (`@model struct MyImage <: AbstractImage`, with a rendition model `<: AbstractRendition` whose
 `image = ForeignKey(MyImage; related_name = :renditions)`).

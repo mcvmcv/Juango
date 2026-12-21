@@ -1,12 +1,11 @@
 """
     JuangoCMS.Imaging
 
-Image decoding, encoding and processing in pure Julia, the part of Willow and Pillow that Wagtail's
-image library uses: PNG, GIF (with its animation) and JPEG (baseline and progressive) in and out, WebP (lossy,
-lossless and animated) in and out, AVIF in (an AV1 decoder: 8 to 12 bits, every chroma format, alpha, grids,
-rotation and mirroring, film grain, image sequences with inter frames) and out (an intra-only AV1 encoder, lossy or
-lossless, stills and image sequences), BMP and baseline TIFF in, Lanczos resizing, cropping, compositing onto a background colour and EXIF
-auto-orientation.
+Image decoding, encoding and processing, the part of Willow and Pillow that Wagtail's image library uses, through the
+C libraries Pillow uses (#597): PNG (libpng), JPEG (libjpeg-turbo), GIF with its animation (giflib), WebP lossy,
+lossless and animated (libwebp), AVIF stills and image sequences (libavif, with dav1d and libaom) in and out, TIFF
+(libtiff) and BMP in; Lanczos resizing, cropping, compositing onto a background colour and EXIF auto-orientation in
+Julia.
 
     img = Imaging.open_image(read("photo.jpg"))
     Imaging.get_size(img)                       # (width, height)
@@ -16,12 +15,12 @@ auto-orientation.
 module Imaging
 
 import Juango
-const CodecZlib = Juango.CodecZlib
 using libpng_jll: libpng
 using JpegTurbo_jll: libturbojpeg
 using Libtiff_jll: libtiff
 using Giflib_jll: libgif
 using libwebp_jll: libwebp, libwebpmux, libwebpdemux
+using libavif_jll: libavif
 
 export Raster, open_image, get_size, get_frame_count, has_alpha, has_animation, image_format,
     crop, resize, auto_orient, set_background_color_rgb, save_as_png, save_as_jpeg, save_as_gif,
@@ -49,15 +48,6 @@ include("ico.jl")
 include("webp.jl")
 include("bmp.jl")
 include("tiff.jl")
-include("av1_tables.jl")
-include("av1_inter_tables.jl")
-include("av1_simd.jl")
-include("av1_grain.jl")
-include("av1_decode.jl")
-include("av1_inter.jl")
-include("av1_recon.jl")
-include("av1_filter.jl")
-include("av1_encode.jl")
 include("avif.jl")
 
 """
@@ -106,7 +96,7 @@ function open_image(b::AbstractVector{UInt8})
         e isa ImageDecodeError && rethrow()
         e isa UnsupportedImageFormat && rethrow()
         (e isa BoundsError || e isa ArgumentError || e isa ErrorException || e isa EOFError ||
-         e isa CodecZlib.TranscodingStreams.Codecs.Error || e isa InexactError || e isa DimensionMismatch) &&
+         e isa InexactError || e isa DimensionMismatch) &&
             throw(ImageDecodeError("corrupt $(fmt) image: " * sprint(showerror, e)))
         rethrow()
     end

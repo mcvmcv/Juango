@@ -267,17 +267,17 @@ end
     @test !any(wx_full(IMG.save_as_webp_animated(wx_walk[1:4], fill(100, 4)))[2:end])
 end
 
-"A codec fixture (fixtures/images/codecs), and its ImageMagick-decoded reference as RGBA."
+"A codec fixture (fixtures/images/codecs), and its reference decode as RGBA (Pillow's for WebP and TIFF, ImageMagick's for BMP, GIF and 16-bit TIFF)."
 ig_codec_file(name) = read(joinpath(IMG_FILES, "codecs", name))
 ig_codec_ref(name) = IMG.convert_channels(IMG.open_image(ig_codec_file(name)), 4)
 ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(IMG.convert_channels(b, 4).data)))
 
-@testset "reading WebP, BMP and TIFF, against ImageMagick's decodes (#413)" begin
-    # WebP: lossless exactly; lossy as libwebp decodes it (ImageMagick's), within a step of rounding
+@testset "reading WebP, BMP and TIFF, against Pillow's and ImageMagick's decodes (#413, #597)" begin
+    # WebP: exactly as Pillow decodes it (libwebp's WebPAnimDecoder)
     @test ig_max_diff(IMG.open_image(ig_codec_file("lossless_alpha.webp")), ig_codec_ref("lossless_alpha.ref.png")) == 0
     for f in ("lossy", "lossy_alpha")
         img = IMG.open_image(ig_codec_file("$f.webp"))
-        @test (f, img.format, IMG.get_size(img), ig_max_diff(img, ig_codec_ref("$f.ref.png")) <= 2) == (f, :webp, (45, 30), true)
+        @test (f, img.format, IMG.get_size(img), ig_max_diff(img, ig_codec_ref("$f.ref.png"))) == (f, :webp, (45, 30), 0)
     end
     @test IMG.has_alpha(IMG.open_image(ig_codec_file("lossy_alpha.webp"))) && !IMG.has_alpha(IMG.open_image(ig_codec_file("lossy.webp")))
     # BMP: 1, 4, 24 and 32 bits (with alpha), 16 bits as 5-6-5 (rounded differently: within a step)
@@ -286,11 +286,13 @@ ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(I
         @test (f, img.format, ig_max_diff(img, ig_codec_ref("$f.ref.png"))) == (f, :bmp, 0)
     end
     @test ig_max_diff(IMG.open_image(ig_codec_file("rgb565.bmp")), ig_codec_ref("rgb565.ref.png")) <= 4
-    # TIFF: LZW, PackBits, Deflate, alpha, 16-bit grey, a palette, tiles
-    for f in ("rgb_lzw", "rgb_packbits", "rgb_deflate", "rgba_lzw", "grey16", "palette", "tiled")
+    # TIFF (libtiff): LZW, PackBits, Deflate, alpha, a palette, tiles exactly as Pillow reads them; 16-bit grey scaled
+    # to 8 bits (ImageMagick's, within a step: Pillow's I;16 clips to 255 instead)
+    for f in ("rgb_lzw", "rgb_packbits", "rgb_deflate", "rgba_lzw", "palette", "tiled")
         img = IMG.open_image(ig_codec_file("$f.tif"))
-        @test (f, img.format, IMG.get_size(img), ig_max_diff(img, ig_codec_ref("$f.ref.png")) <= 1) == (f, :tiff, (45, 30), true)
+        @test (f, img.format, IMG.get_size(img), ig_max_diff(img, ig_codec_ref("$f.ref.png"))) == (f, :tiff, (45, 30), 0)
     end
+    @test ig_max_diff(IMG.open_image(ig_codec_file("grey16.tif")), ig_codec_ref("grey16.ref.png")) <= 1
     @test IMG.image_dimensions(ig_codec_file("tiled.tif")) == (45, 30) && Juango.image_size(ig_codec_file("rgb24.bmp")) == (45, 30)
     @test Juango.image_size(ig_codec_file("palette.tif")) == (45, 30)
     # AVIF: its size from the 'ispe' box (this one has no image to decode)
@@ -314,7 +316,7 @@ ig_max_diff(a, b) = maximum(abs.(Int.(IMG.convert_channels(a, 4).data) .- Int.(I
     wq_shown(r) = (d = IMG.convert_channels(r, 4).data; [d[i+4] == 0 ? 0x00 : d[i+c] for i in 0:4:length(d)-4 for c in 1:4])
     @test all(wq_shown(wq_fr[k]) == wq_shown(ig_codec_ref("animated_$(k-1).ref.png")) for k in 1:3)
     lframes, _, _ = IMG.decode_webp_frames(ig_codec_file("animated_lossy.webp"))
-    @test all(ig_max_diff(lframes[k], ig_codec_ref("animated_lossy_$(k-1).ref.png")) <= 2 for k in 1:3)
+    @test all(ig_max_diff(lframes[k], ig_codec_ref("animated_lossy_$(k-1).ref.png")) == 0 for k in 1:3)
     @test IMG.get_frame_count(IMG.open_image(ig_codec_file("animated_lossy.webp"))) == 3
     wqa = IMG.save_as_webp_animated(wq_fr, wq_d; loop = 2, lossless = true)
     f2, d2, l2 = IMG.decode_webp_frames(wqa)
@@ -706,12 +708,13 @@ end
         @test get_rendition(image, "width-100|format-jpeg").file.name |> endswith(".jpg")
         @test filesize(get_rendition(image, "width-100|format-jpeg|jpegquality-20").file.path) <=
               filesize(get_rendition(image, "width-100|format-jpeg|jpegquality-95").file.path)
+        photo = create(Image; title = "p", file = UploadedFile("p.png", ig_codec_file("srca.png")))
         # AVIF (TestFormatFilter.test_avif and test_avif_lossless, TestAvifQualityFilter): lossy at avifquality, else
         # WAGTAILIMAGES_AVIF_QUALITY, else 61; format-avif-lossless keeps every pixel
         r = get_rendition(image, "width-400|format-avif")
         @test fmt("width-400|format-avif") === :avif && r.file.name |> endswith(".avif") && (r.width, r.height) == (400, 300)
         @test IMG.get_size(IMG.open_image(read(r.file))) == (400, 300)
-        asize(spec) = length(read(get_rendition(image, spec).file))
+        asize(spec) = length(read(get_rendition(photo, spec).file))
         @test asize("width-100|avifquality-10|format-avif") <= asize("width-100|avifquality-95|format-avif")
         q61 = read(get_rendition(image, "width-102|avifquality-61|format-avif").file)
         @test q61 == read(get_rendition(image, "width-102|format-avif").file)
@@ -720,7 +723,6 @@ end
         for bad in ("width-400|avifquality-abc|format-avif", "width-400|avifquality", "width-400|avifquality-101|format-avif")
             @test_throws InvalidFilterSpecError JuangoCMS.filter_operations(ImageFilter(bad))
         end
-        photo = create(Image; title = "p", file = UploadedFile("p.png", ig_codec_file("srca.png")))
         lossless = IMG.open_image(read(get_rendition(photo, "original|format-avif-lossless").file))
         @test lossless.format === :avif && lossless == IMG.open_image(ig_codec_file("srca.png"))
         # bgcolor: a transparent PNG composited on the colour
