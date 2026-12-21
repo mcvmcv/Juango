@@ -108,7 +108,7 @@ export MPNode, NSNode, ALNode, add_root!, add_child!, add_sibling!, move_node!, 
        get_children_count, get_descendants_group_count, get_annotated_list, get_annotated_list_qs, path_updated, nodes_deleted
 public S3Storage, presigned_url
 public is_migrating
-public AzureStorage, GoogleCloudStorage, DropboxStorage, FTPStorage, gcs_credentials, azure_blob_sas, cloudfront_signed_url, cloudfront_policy
+public AzureStorage, GoogleCloudStorage, DropboxStorage, FTPStorage, SFTPStorage, SSHError, SSHHostKeyError, SSHAuthenticationError, gcs_credentials, azure_blob_sas, cloudfront_signed_url, cloudfront_policy
 export SocialApp, SocialAccount, SocialToken, EmailAddress, verify_email!, SocialProvider, SocialLogin, SocialLoginError, socialaccount_urls, provider_login_url,
        register_provider!, social_apps, get_social_app, complete_social_login, social_login_redirect, verify_id_token,
        pre_social_login, social_account_added, social_account_updated, social_account_removed,

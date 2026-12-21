@@ -20,6 +20,7 @@ import Serialization
 import TimeZones
 import FileWatching
 using LibPQ_jll: LIBPQ_HANDLE
+import LibSSH2_jll
 import HTTP
 import URIs
 import CodecZlib
@@ -165,6 +166,7 @@ include("contrib/taggit.jl")       # (tags on any model: django-taggit)
 include("contrib/treebeard.jl")    # (trees with materialized paths: django-treebeard)
 include("contrib/s3storage.jl")    # (S3-compatible storage: django-storages)
 include("contrib/cloudstorages.jl") # (Azure Blob Storage, Google Cloud Storage, Dropbox, FTP: django-storages, #590)
+include("contrib/sftpstorage.jl")  # (SFTP over libssh2: django-storages, #594)
 include("contrib/socialaccount.jl") # (social login, OAuth2 / OpenID Connect: django-allauth)
 include("db/fixtureformats.jl")
 include("db/dbtools.jl")
