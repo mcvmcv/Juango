@@ -17,6 +17,7 @@ module Imaging
 
 import Juango
 const CodecZlib = Juango.CodecZlib
+using libpng_jll: libpng
 
 export Raster, open_image, get_size, get_frame_count, has_alpha, has_animation, image_format,
     crop, resize, auto_orient, set_background_color_rgb, save_as_png, save_as_jpeg, save_as_gif,
@@ -36,7 +37,6 @@ end
 Base.showerror(io::IO, e::ImageDecodeError) = print(io, "ImageDecodeError: ", e.msg)
 
 include("raster.jl")
-include("crc.jl")
 include("png.jl")
 include("gif.jl")
 include("jpeg.jl")

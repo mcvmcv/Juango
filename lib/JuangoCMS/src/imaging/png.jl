@@ -1,214 +1,120 @@
-# PNG -------------------------------------------------------------------------------------------------
+# PNG, through libpng (libpng_jll): read from and written to memory, no temporary files --------------------------
+#
+# libpng reports an error by calling the error function it was given, which mustn't return (libpng expects a
+# longjmp out of it): Juango's throws, which unwinds past libpng's frames to the `try` that frees its structs.
 
 const PNG_SIGNATURE = UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
-# Adam7 passes: (x start, y start, x step, y step)
-const ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
-
-@inline function paeth(a::UInt8, b::UInt8, c::UInt8)
-    p = Int(a) + Int(b) - Int(c)
-    pa = abs(p - Int(a)); pb = abs(p - Int(b)); pc = abs(p - Int(c))
-    pa <= pb && pa <= pc && return a
-    pb <= pc && return b
-    return c
+"Where libpng reads a PNG from: the bytes and how far it has read."
+mutable struct PngSource
+    data::Vector{UInt8}
+    pos::Int
 end
 
-# Undo the row filters in place: `ph` rows of `stride` bytes, each after its filter-type byte, from `start`.
-function png_unfilter!(buf::Vector{UInt8}, start::Int, stride::Int, ph::Int, bpp::Int)
-    @inbounds for r in 0:(ph - 1)
-        o = start + r * (stride + 1)
-        p = o - (stride + 1)
-        ft = buf[o]
-        if ft == 0
-        elseif ft == 1
-            for i in (bpp + 1):stride
-                buf[o+i] += buf[o+i-bpp]
-            end
-        elseif ft == 2
-            r > 0 && for i in 1:stride
-                buf[o+i] += buf[p+i]
-            end
-        elseif ft == 3
-            for i in 1:stride
-                a = i > bpp ? Int(buf[o+i-bpp]) : 0
-                b = r > 0 ? Int(buf[p+i]) : 0
-                buf[o+i] += UInt8((a + b) >> 1)
-            end
-        elseif ft == 4
-            for i in 1:stride
-                a = i > bpp ? buf[o+i-bpp] : 0x00
-                b = r > 0 ? buf[p+i] : 0x00
-                c = (r > 0 && i > bpp) ? buf[p+i-bpp] : 0x00
-                buf[o+i] += paeth(a, b, c)
-            end
-        else
-            throw(ImageDecodeError("PNG row filter type $ft is unknown"))
-        end
-    end
+png_version() = ccall((:png_get_libpng_ver, libpng), Cstring, (Ptr{Cvoid},), C_NULL)
+
+function png_read_error(::Ptr{Cvoid}, msg::Cstring)
+    throw(ImageDecodeError("corrupt png image: " * unsafe_string(msg)))
+end
+function png_write_error(::Ptr{Cvoid}, msg::Cstring)
+    throw(ErrorException("libpng: " * unsafe_string(msg)))
+end
+png_warning(::Ptr{Cvoid}, ::Cstring) = nothing
+
+function png_read_bytes(png::Ptr{Cvoid}, out::Ptr{UInt8}, n::Csize_t)
+    src = unsafe_pointer_to_objref(ccall((:png_get_io_ptr, libpng), Ptr{Cvoid}, (Ptr{Cvoid},), png))::PngSource
+    src.pos + n <= length(src.data) || throw(ImageDecodeError("corrupt png image: the file is truncated"))
+    GC.@preserve src unsafe_copyto!(out, pointer(src.data, src.pos + 1), n)
+    src.pos += Int(n)
+    nothing
 end
 
-# The i-th sample (0-based) of a row starting at byte `o` (1-based), at bit depth `depth`.
-@inline function png_sample(buf::Vector{UInt8}, o::Int, i::Int, depth::Int)
-    depth == 8 && return UInt16(buf[o+i])
-    depth == 16 && return (UInt16(buf[o+2i]) << 8) | buf[o+2i+1]
-    bit = i * depth
-    byte = buf[o+(bit>>3)]
-    shift = 8 - depth - (bit & 7)
-    return UInt16((byte >> shift) & ((0x01 << depth) - 0x01))
+function png_write_bytes(png::Ptr{Cvoid}, data::Ptr{UInt8}, n::Csize_t)
+    io = unsafe_pointer_to_objref(ccall((:png_get_io_ptr, libpng), Ptr{Cvoid}, (Ptr{Cvoid},), png))::IOBuffer
+    unsafe_write(io, data, n)
+    nothing
 end
+png_flush(::Ptr{Cvoid}) = nothing
 
 function decode_png(b::Vector{UInt8})
-    length(b) >= 8 && b[1:8] == PNG_SIGNATURE || throw(ImageDecodeError("not a PNG"))
-    pos = 9
-    w = h = depth = ctype = interlace = 0
-    plte = UInt8[]
-    trns = UInt8[]
-    idat = IOBuffer()
-    seen_ihdr = false
-    while pos + 7 <= length(b)
-        len = Int(be32(b, pos))
-        typ = String(b[pos+4:pos+7])
-        dstart = pos + 8
-        dend = dstart + len - 1
-        dend <= length(b) || throw(ImageDecodeError("PNG chunk $typ is truncated"))
-        if typ == "IHDR"
-            w = Int(be32(b, dstart)); h = Int(be32(b, dstart + 4))
-            depth = Int(b[dstart+8]); ctype = Int(b[dstart+9]); interlace = Int(b[dstart+12])
-            seen_ihdr = true
-        elseif typ == "PLTE"
-            plte = b[dstart:dend]
-        elseif typ == "tRNS"
-            trns = b[dstart:dend]
-        elseif typ == "IDAT"
-            write(idat, view(b, dstart:dend))
-        elseif typ == "IEND"
-            break
-        end
-        pos = dend + 5
-    end
-    seen_ihdr || throw(ImageDecodeError("PNG has no IHDR chunk"))
-    (w > 0 && h > 0) || throw(ImageDecodeError("PNG has no pixels"))
-    ctype in (0, 2, 3, 4, 6) || throw(ImageDecodeError("PNG colour type $ctype is unknown"))
-    depth in (1, 2, 4, 8, 16) || throw(ImageDecodeError("PNG bit depth $depth is unknown"))
-    raw = transcode(CodecZlib.ZlibDecompressor, take!(idat))
-    nsamp = (1, 0, 3, 1, 2, 0, 4)[ctype+1]
-    bits = nsamp * depth
-    bpp = max(1, bits >> 3)
-    # Output channels
-    has_trns = !isempty(trns)
-    outc = ctype == 0 ? (has_trns ? 2 : 1) :
-           ctype == 2 ? (has_trns ? 4 : 3) :
-           ctype == 3 ? (has_trns ? 4 : 3) :
-           ctype == 4 ? 2 : 4
-    out = Vector{UInt8}(undef, w * h * outc)
-    maxv = (1 << depth) - 1
-    gray_key = ctype == 0 && length(trns) >= 2 ? Int(be16(trns, 1)) : -1
-    rgb_key = ctype == 2 && length(trns) >= 6 ? (Int(be16(trns, 1)), Int(be16(trns, 3)), Int(be16(trns, 5))) : (-1, -1, -1)
-    npal = length(plte) ÷ 3
-    passes = interlace == 1 ? ADAM7 : ((0, 0, 1, 1),)
-    off = 1
-    for (xs, ys, xstep, ystep) in passes
-        pw = w > xs ? cld(w - xs, xstep) : 0
-        ph = h > ys ? cld(h - ys, ystep) : 0
-        (pw == 0 || ph == 0) && continue
-        stride = cld(pw * bits, 8)
-        need = off + ph * (stride + 1) - 1
-        need <= length(raw) || throw(ImageDecodeError("PNG image data is truncated"))
-        png_unfilter!(raw, off, stride, ph, bpp)
-        @inbounds for r in 0:(ph - 1)
-            ro = off + r * (stride + 1) + 1
-            y = ys + r * ystep
-            for c in 0:(pw - 1)
-                x = xs + c * xstep
-                o = (y * w + x) * outc
-                si = c * nsamp
-                if ctype == 3
-                    idx = Int(png_sample(raw, ro, si, depth))
-                    if idx < npal
-                        out[o+1] = plte[3idx+1]; out[o+2] = plte[3idx+2]; out[o+3] = plte[3idx+3]
-                    else
-                        out[o+1] = out[o+2] = out[o+3] = 0x00
-                    end
-                    has_trns && (out[o+4] = idx < length(trns) ? trns[idx+1] : 0xff)
-                elseif ctype == 0
-                    v = Int(png_sample(raw, ro, si, depth))
-                    out[o+1] = depth == 16 ? UInt8(v >> 8) : UInt8(div(v * 255, maxv))
-                    has_trns && (out[o+2] = v == gray_key ? 0x00 : 0xff)
-                elseif ctype == 2
-                    rv = Int(png_sample(raw, ro, si, depth)); gv = Int(png_sample(raw, ro, si + 1, depth))
-                    bv = Int(png_sample(raw, ro, si + 2, depth))
-                    if depth == 16
-                        out[o+1] = UInt8(rv >> 8); out[o+2] = UInt8(gv >> 8); out[o+3] = UInt8(bv >> 8)
-                    else
-                        out[o+1] = UInt8(rv); out[o+2] = UInt8(gv); out[o+3] = UInt8(bv)
-                    end
-                    has_trns && (out[o+4] = (rv, gv, bv) == rgb_key ? 0x00 : 0xff)
-                else
-                    for k in 1:nsamp
-                        v = png_sample(raw, ro, si + k - 1, depth)
-                        out[o+k] = depth == 16 ? UInt8(v >> 8) : UInt8(v)
-                    end
-                end
+    length(b) >= 8 && view(b, 1:8) == PNG_SIGNATURE || throw(ImageDecodeError("not a PNG"))
+    src = PngSource(b, 0)
+    png = ccall((:png_create_read_struct, libpng), Ptr{Cvoid}, (Cstring, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                png_version(), C_NULL, @cfunction(png_read_error, Cvoid, (Ptr{Cvoid}, Cstring)),
+                @cfunction(png_warning, Cvoid, (Ptr{Cvoid}, Cstring)))
+    png == C_NULL && throw(OutOfMemoryError())
+    info = ccall((:png_create_info_struct, libpng), Ptr{Cvoid}, (Ptr{Cvoid},), png)
+    pp = Ref(png); ip = Ref(info)
+    try
+        GC.@preserve src begin
+            ccall((:png_set_read_fn, libpng), Cvoid, (Ptr{Cvoid}, Any, Ptr{Cvoid}),
+                  png, src, @cfunction(png_read_bytes, Cvoid, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t)))
+            ccall((:png_read_info, libpng), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), png, info)
+            w = Ref{UInt32}(0); h = Ref{UInt32}(0); depth = Ref{Cint}(0); ctype = Ref{Cint}(0)
+            ccall((:png_get_IHDR, libpng), UInt32,
+                  (Ptr{Cvoid}, Ptr{Cvoid}, Ref{UInt32}, Ref{UInt32}, Ref{Cint}, Ref{Cint}, Ptr{Cint}, Ptr{Cint}, Ptr{Cint}),
+                  png, info, w, h, depth, ctype, C_NULL, C_NULL, C_NULL)
+            # 8-bit grey, grey and alpha, RGB or RGBA: 16-bit samples their high byte (as Pillow's RGB and RGBA
+            # modes), low depths and palettes expanded, a tRNS chunk an alpha channel
+            has_trns = ccall((:png_get_valid, libpng), UInt32, (Ptr{Cvoid}, Ptr{Cvoid}, UInt32), png, info, 0x0010) != 0
+            depth[] == 16 && ccall((:png_set_strip_16, libpng), Cvoid, (Ptr{Cvoid},), png)
+            ctype[] == 3 && ccall((:png_set_palette_to_rgb, libpng), Cvoid, (Ptr{Cvoid},), png)
+            ctype[] == 0 && depth[] < 8 && ccall((:png_set_expand_gray_1_2_4_to_8, libpng), Cvoid, (Ptr{Cvoid},), png)
+            has_trns && ccall((:png_set_tRNS_to_alpha, libpng), Cvoid, (Ptr{Cvoid},), png)
+            ccall((:png_set_interlace_handling, libpng), Cint, (Ptr{Cvoid},), png)
+            ccall((:png_read_update_info, libpng), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), png, info)
+            ch = Int(ccall((:png_get_channels, libpng), UInt8, (Ptr{Cvoid}, Ptr{Cvoid}), png, info))
+            W = Int(w[]); H = Int(h[])
+            stride = W * ch
+            ccall((:png_get_rowbytes, libpng), Csize_t, (Ptr{Cvoid}, Ptr{Cvoid}), png, info) == stride ||
+                throw(ImageDecodeError("corrupt png image: unexpected row size"))
+            out = Vector{UInt8}(undef, W * H * ch)
+            GC.@preserve out begin
+                rows = Ptr{UInt8}[pointer(out) + y * stride for y in 0:(H - 1)]
+                ccall((:png_read_image, libpng), Cvoid, (Ptr{Cvoid}, Ptr{Ptr{UInt8}}), png, rows)
             end
+            return Raster(W, H, ch, out; format = :png, orientation = 1)
         end
-        off = need + 1
+    finally
+        ccall((:png_destroy_read_struct, libpng), Cvoid, (Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}, Ptr{Cvoid}), pp, ip, C_NULL)
     end
-    Raster(w, h, outc, out; format = :png, orientation = 1)
-end
-
-function png_chunk(io::IO, typ::String, data::AbstractVector{UInt8})
-    t = Vector{UInt8}(typ)
-    write(io, hton(UInt32(length(data))))
-    write(io, t)
-    write(io, data)
-    write(io, hton(crc32(t, data)))
 end
 
 """
     save_as_png(img; optimize=false) -> Vector{UInt8}
 
-Encode as an 8-bit PNG (grey, grey and alpha, RGB or RGBA, as the image is), each row with the
-filter that compresses it best; `optimize` compresses harder.
+Encode as an 8-bit PNG (grey, grey and alpha, RGB or RGBA, as the image is) with libpng, each row with the filter
+that compresses it best; zlib level 6, or 9 with `optimize` (Pillow's `compress_level` and `optimize`).
 """
 function save_as_png(r::Raster; optimize::Bool = false)
     c = r.channels
     ctype = (0, 4, 2, 6)[c]
     stride = r.width * c
-    filtered = Vector{UInt8}(undef, r.height * (stride + 1))
-    cand = [Vector{UInt8}(undef, stride) for _ in 1:5]
-    src = r.data
-    @inbounds for y in 0:(r.height - 1)
-        ro = y * stride
-        po = ro - stride
-        best = 0; bestsum = typemax(Int)
-        for ft in 0:4
-            buf = cand[ft+1]
-            s = 0
-            for i in 1:stride
-                x = src[ro+i]
-                a = i > c ? src[ro+i-c] : 0x00
-                b = y > 0 ? src[po+i] : 0x00
-                cc = (y > 0 && i > c) ? src[po+i-c] : 0x00
-                v = ft == 0 ? x : ft == 1 ? x - a : ft == 2 ? x - b :
-                    ft == 3 ? x - UInt8((Int(a) + Int(b)) >> 1) : x - paeth(a, b, cc)
-                buf[i] = v
-                s += v < 0x80 ? Int(v) : 256 - Int(v)
-            end
-            if s < bestsum
-                bestsum = s; best = ft
-            end
-        end
-        o = y * (stride + 1) + 1
-        filtered[o] = UInt8(best)
-        copyto!(filtered, o + 1, cand[best+1], 1, stride)
-    end
-    z = transcode(CodecZlib.ZlibCompressor(level = optimize ? 9 : 6), filtered)
     io = IOBuffer()
-    write(io, PNG_SIGNATURE)
-    ihdr = IOBuffer()
-    write(ihdr, hton(UInt32(r.width)), hton(UInt32(r.height)), UInt8(8), UInt8(ctype), 0x00, 0x00, 0x00)
-    png_chunk(io, "IHDR", take!(ihdr))
-    png_chunk(io, "IDAT", z)
-    png_chunk(io, "IEND", UInt8[])
+    png = ccall((:png_create_write_struct, libpng), Ptr{Cvoid}, (Cstring, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                png_version(), C_NULL, @cfunction(png_write_error, Cvoid, (Ptr{Cvoid}, Cstring)),
+                @cfunction(png_warning, Cvoid, (Ptr{Cvoid}, Cstring)))
+    png == C_NULL && throw(OutOfMemoryError())
+    info = ccall((:png_create_info_struct, libpng), Ptr{Cvoid}, (Ptr{Cvoid},), png)
+    pp = Ref(png); ip = Ref(info)
+    data = r.data
+    try
+        GC.@preserve io data begin
+            ccall((:png_set_write_fn, libpng), Cvoid, (Ptr{Cvoid}, Any, Ptr{Cvoid}, Ptr{Cvoid}), png, io,
+                  @cfunction(png_write_bytes, Cvoid, (Ptr{Cvoid}, Ptr{UInt8}, Csize_t)), @cfunction(png_flush, Cvoid, (Ptr{Cvoid},)))
+            ccall((:png_set_IHDR, libpng), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, UInt32, UInt32, Cint, Cint, Cint, Cint, Cint),
+                  png, info, r.width, r.height, 8, ctype, 0, 0, 0)
+            ccall((:png_set_compression_level, libpng), Cvoid, (Ptr{Cvoid}, Cint), png, optimize ? 9 : 6)
+            # (zlib's default strategy and memory level 9, as Pillow's encoder: libpng's own are Z_FILTERED and 8)
+            ccall((:png_set_compression_strategy, libpng), Cvoid, (Ptr{Cvoid}, Cint), png, 0)
+            ccall((:png_set_compression_mem_level, libpng), Cvoid, (Ptr{Cvoid}, Cint), png, 9)
+            ccall((:png_write_info, libpng), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), png, info)
+            rows = Ptr{UInt8}[pointer(data) + y * stride for y in 0:(r.height - 1)]
+            ccall((:png_write_image, libpng), Cvoid, (Ptr{Cvoid}, Ptr{Ptr{UInt8}}), png, rows)
+            ccall((:png_write_end, libpng), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}), png, C_NULL)
+        end
+    finally
+        ccall((:png_destroy_write_struct, libpng), Cvoid, (Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}), pp, ip)
+    end
     take!(io)
 end
