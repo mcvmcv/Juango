@@ -53,6 +53,8 @@ function sa_provider(hreq)
     startswith(path, "/fake/") && return sa_fake(hreq.method, path[7:end], f, auth)
     startswith(path, "/gh/") && return sa_fake_github(hreq.method, path[5:end], f, auth)
     startswith(path, "/gen/") && return sa_fake_generic(hreq.method, path[6:end], f, auth)
+    startswith(path, "/apple/") && return sa_fake_apple(hreq.method, path[8:end], f, auth)      # (#590)
+    startswith(path, "/o1/") && return sa_fake_oauth1(hreq, path[5:end])
     sa_json(Dict("error" => "not found"); status = 404)
 end
 function sa_fake(method, rest, f, auth)
@@ -566,6 +568,205 @@ Juango.validate_disconnect(::SaTestAdapter571, account, accounts) =
             configure!(ROOT_URLCONF = [path("accounts/", socialaccount_urls())])
             @test provider_login_url("pfx") == "/accounts/openid/pfx/login/"
         end
+    finally
+        for M in (SocialToken, SocialAccount, SocialApp, EmailAddress)
+            delete!(objects(M))
+        end
+        delete!(filter(get_user_model(); username__startswith = "sa_"))
+        configure!(; (k => v for (k, v) in old)...)
+    end
+end
+
+# --- #590: ES256 (RFC 6979's P-256/SHA-256 vectors), Sign in with Apple's client secret, OAuth 1.0a (Twitter's documented
+# signature example; a whole login against a small OAuth1 provider), SOCIALACCOUNT_ONLY ---------------------------------
+# (an Apple-style .p8 key made with Python cryptography, and its public point)
+const SA_APPLE_P8 = """
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgmBaA2DqLFcQJO5rV
+LiVtnJvanH8Sn7uZRQM1x8JuomqhRANCAARdTpCsY5oc4Tnw7SilZzm93oUz87xK
+OX0bymzeRz66gcMcaWJXkY8FoD5NPYP93fkujezlDojZ0+Vt0wtLqBts
+-----END PRIVATE KEY-----
+"""
+const SA_APPLE_SEC1 = """
+-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIJgWgNg6ixXECTua1S4lbZyb2px/Ep+7mUUDNcfCbqJqoAoGCCqGSM49
+AwEHoUQDQgAEXU6QrGOaHOE58O0opWc5vd6FM/O8Sjl9G8ps3kc+uoHDHGliV5GP
+BaA+TT2D/d35Lo3s5Q6I2dPlbdMLS6gbbA==
+-----END EC PRIVATE KEY-----
+"""
+const SA_APPLE_PUB = (parse(BigInt, "5d4e90ac639a1ce139f0ed28a56739bdde8533f3bc4a397d1bca6cde473eba81"; base = 16),
+                      parse(BigInt, "c31c696257918f05a03e4d3d83fdddf92e8dece50e88d9d3e56dd30b4ba81b6c"; base = 16))
+const SA_APPLE_LOG = Any[]
+# Apple's token endpoint: the client secret must be an ES256 JWT from the team for the client, signed by the key above
+function sa_fake_apple(method, rest, f, auth)
+    rest == "token" || return sa_json(Dict("error" => "not found"); status = 404)
+    cs = get(f, "client_secret", "")
+    parts = split(cs, '.')
+    length(parts) == 3 || return sa_json(Dict("error" => "invalid_client"); status = 400)
+    h = Juango.JSON.parse(String(Juango.urlsafe_base64_decode(parts[1])))
+    claims = Juango.JSON.parse(String(Juango.urlsafe_base64_decode(parts[2])))
+    push!(SA_APPLE_LOG, (h, claims, f))
+    ok = Juango.p256_verify(SA_APPLE_PUB, parts[1] * "." * parts[2], Juango.urlsafe_base64_decode(parts[3])) && h["alg"] == "ES256" &&
+         h["kid"] == "KEYID123" && claims["iss"] == "TEAMID" && claims["sub"] == "com.example.web" && claims["aud"] == "https://appleid.apple.com" &&
+         claims["exp"] > time() && get(f, "client_id", "") == "com.example.web"
+    ok || return sa_json(Dict("error" => "invalid_client"); status = 400)
+    c = pop!(SA_CODES, get(f, "code", ""), nothing)
+    c === nothing && return sa_json(Dict("error" => "invalid_grant"); status = 400)
+    idt = sa_jwt(Dict("iss" => "https://appleid.apple.com", "aud" => "com.example.web", "sub" => c["sub"], "exp" => round(Int, time()) + 300,
+                      "iat" => round(Int, time()), "nonce" => c["nonce"], "email" => "sa_apple@privaterelay.appleid.com", "email_verified" => "true"))
+    sa_json(Dict("access_token" => "apple-at", "token_type" => "Bearer", "expires_in" => 3600, "id_token" => idt))
+end
+
+# a small OAuth 1.0a provider (X/Twitter's endpoints): every request's HMAC-SHA1 signature checked
+const SA_O1 = Dict{String,Any}()
+const SA_O1_LOG = Any[]
+function sa_o1_params(auth)
+    startswith(auth, "OAuth ") || return nothing
+    Dict(String(m[1]) => Juango.percent_decode(m[2]) for m in eachmatch(r"([a-z_]+)=\"([^\"]*)\"", auth))
+end
+function sa_fake_oauth1(hreq, rest)
+    p = sa_o1_params(Juango.HTTP.header(hreq, "Authorization", ""))
+    p === nothing && return Juango.HTTP.Response(401, "no OAuth header")
+    url = SA_SRV[] * hreq.target
+    tsec = rest == "request_token" ? "" : rest == "access_token" ? get(SA_O1, "rt_secret", "") : get(SA_O1, "at_secret", "")
+    sig = pop!(p, "oauth_signature", "")
+    push!(SA_O1_LOG, (rest, p))
+    want = Juango.oauth1_signature(hreq.method, url, collect(p); consumer_secret = "o1secret", token_secret = tsec)
+    (want == sig && p["oauth_consumer_key"] == "o1key" && p["oauth_signature_method"] == "HMAC-SHA1") ||
+        return Juango.HTTP.Response(401, "bad signature")
+    if rest == "request_token"
+        SA_O1["callback"] = p["oauth_callback"]
+        SA_O1["rt_secret"] = "rts-" * Juango.random_string(6)
+        return Juango.HTTP.Response(200, "oauth_token=rt-1&oauth_token_secret=$(SA_O1["rt_secret"])&oauth_callback_confirmed=true")
+    elseif rest == "access_token"
+        (p["oauth_token"] == "rt-1" && get(p, "oauth_verifier", "") == "ver-1") || return Juango.HTTP.Response(401, "bad verifier")
+        SA_O1["at_secret"] = "ats-1"
+        return Juango.HTTP.Response(200, "oauth_token=at-1&oauth_token_secret=ats-1&user_id=12345&screen_name=sa_xuser")
+    elseif startswith(rest, "verify_credentials")
+        p["oauth_token"] == "at-1" || return Juango.HTTP.Response(401, "bad token")
+        d = Dict("id" => 12345, "id_str" => "12345", "screen_name" => "sa_xuser", "name" => "X User")
+        occursin("include_email=true", hreq.target) && (d["email"] = "sa_xuser@example.com")
+        return sa_json(d)
+    end
+    Juango.HTTP.Response(404, "")
+end
+
+@testset "django-allauth: ES256 and Apple's client secret, OAuth 1.0a providers, SOCIALACCOUNT_ONLY (#590)" begin
+    # --- ECDSA P-256 with SHA-256: RFC 6979 A.2.5's key, public key and deterministic signatures ---
+    x = parse(BigInt, "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721"; base = 16)
+    Q = Juango.p256_public_key(x)
+    @test Q == (parse(BigInt, "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"; base = 16),
+                parse(BigInt, "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"; base = 16))
+    @test bytes2hex(Juango.p256_sign(x, "sample")) == "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716" *
+                                                     "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"
+    @test bytes2hex(Juango.p256_sign(x, "test")) == "f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367" *
+                                                   "019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083"
+    @test Juango.p256_verify(Q, "sample", Juango.p256_sign(x, "sample")) && !Juango.p256_verify(Q, "samplf", Juango.p256_sign(x, "sample"))
+    # (keys from PEM: PKCS#8, as Apple's .p8, and SEC1; not an RSA one)
+    d = Juango.ec_private_key(SA_APPLE_P8)
+    @test Juango.p256_public_key(d) == SA_APPLE_PUB && Juango.ec_private_key(SA_APPLE_SEC1) == d
+    @test_throws Juango.ImproperlyConfigured Juango.ec_private_key("-----BEGIN RSA PRIVATE KEY-----\nMAA=\n-----END RSA PRIVATE KEY-----")
+    # --- Apple's client secret, as allauth's AppleOAuth2Client.generate_client_secret makes it ---
+    P = Juango.SOCIAL_PROVIDERS
+    app = Juango.ResolvedApp(P["apple"], "apple", "Apple", "com.example.web,com.example.ios", "KEYID123", "TEAMID",
+                             Dict{Symbol,Any}(:certificate_key => SA_APPLE_P8), nothing)
+    cs = Juango.apple_client_secret(app; now = 1767225600)
+    h, c, sg = split(cs, '.')
+    @test Juango.JSON.parse(String(Juango.urlsafe_base64_decode(h))) == Dict("kid" => "KEYID123", "alg" => "ES256")
+    @test Juango.JSON.parse(String(Juango.urlsafe_base64_decode(c))) == Dict("iss" => "TEAMID", "aud" => "https://appleid.apple.com",
+                                                                            "sub" => "com.example.web", "iat" => 1767225600, "exp" => 1767229200)
+    @test Juango.p256_verify(SA_APPLE_PUB, h * "." * c, Juango.urlsafe_base64_decode(sg))
+    @test Juango.sa_client_id(app) == "com.example.web" && Juango.sa_client_secret(app) != "KEYID123"
+    @test_throws Juango.ImproperlyConfigured Juango.apple_client_secret(Juango.ResolvedApp(P["apple"], "apple", "Apple", "c", "k", "", app.settings, nothing))
+    @test_throws Juango.ImproperlyConfigured Juango.apple_client_secret(Juango.ResolvedApp(P["apple"], "apple", "Apple", "c", "k", "T", Dict{Symbol,Any}(), nothing))
+    # --- OAuth 1.0a: X's documented example ("Creating a signature") ---
+    @test Juango.oauth1_signature("POST", "https://api.twitter.com/1.1/statuses/update.json?include_entities=true",
+              ["status" => "Hello Ladies + Gentlemen, a signed OAuth request!", "oauth_consumer_key" => "xvz1evFS4wEEPTGEFPHBog",
+               "oauth_nonce" => "kYjzVBB8Y0ZFabxSWbWovY3uYSQ2pTgmZeNu2VS4cg", "oauth_signature_method" => "HMAC-SHA1",
+               "oauth_timestamp" => "1318622958", "oauth_token" => "370773112-GmHxMAgYyLbNEtIKZeRNFsMKPR9EyMZeS9weJAEb", "oauth_version" => "1.0"];
+              consumer_secret = "kAcSOqF21Fu85e7zjz7ZN2U4ZRhfV3WpwPAoE3Z7kBw", token_secret = "LswwdoUaIvS8ltyTt5jkRh4J50vUPVVHtR2YPi5kE") ==
+          "hCtSmYh+iHYCEqBWrE7C7hYmtUk="
+    for id in ("twitter", "tumblr", "openstreetmap", "discogs")
+        @test P[id].oauth1 && !isempty(P[id].request_token_url)
+    end
+    tb = P["tumblr"].fetch_extra(P["tumblr"], nothing, "", Dict{String,Any}("response" => Dict("user" => Dict("name" => "derekg",
+                                 "blogs" => [Dict("uuid" => "t:a", "primary" => false), Dict("uuid" => "t:b", "primary" => true)]))))
+    @test P["tumblr"].extract_uid(tb) == "t:b" && P["tumblr"].extract_common_fields(tb)[:first_name] == "derekg" && P["tumblr"].to_str(tb) == "derekg"
+    osm = P["openstreetmap"].fetch_extra(P["openstreetmap"], nothing, "", Dict{String,Any}("user" => Dict("id" => 1, "display_name" => "Steve")))
+    @test P["openstreetmap"].extract_uid(osm) == "1" && P["openstreetmap"].extract_common_fields(osm)[:username] == "Steve"
+
+    old = Dict(k => get(settings, k, nothing) for k in (:INSTALLED_APPS, :ROOT_URLCONF, :LOGIN_URL, :LOGIN_REDIRECT_URL, :SOCIALACCOUNT_PROVIDERS,
+                                                         :SOCIALACCOUNT_REQUESTS_TIMEOUT, :SOCIALACCOUNT_STORE_TOKENS))
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.socialaccount"]), LOGIN_URL = "/login/", LOGIN_REDIRECT_URL = "/sa_home/")
+    try
+        configure!(ROOT_URLCONF = [path("accounts/", socialaccount_urls()),
+                                   path("sa_whoami/", req -> HttpResponse(is_authenticated(req.user) ? req.user.username : "anonymous"))])
+        migrate(verbose = false)
+        srv = Juango.HTTP.serve!(sa_provider, "127.0.0.1", 0; listenany = true)
+        try
+            SA_SRV[] = "http://127.0.0.1:$(Juango.HTTP.port(srv))"
+            @test Juango.HTTP.get(SA_SRV[] * "/fake/jwks"; status_exception = false).status == 200
+            configure!(SOCIALACCOUNT_REQUESTS_TIMEOUT = 120, SOCIALACCOUNT_STORE_TOKENS = true, SOCIALACCOUNT_PROVIDERS = Dict(
+                "apple" => Dict(:APP => Dict(:client_id => "com.example.web,com.example.ios", :secret => "KEYID123", :key => "TEAMID",
+                                             :settings => Dict(:certificate_key => SA_APPLE_P8)),
+                                :AUTHORIZE_URL => SA_SRV[] * "/apple/authorize", :ACCESS_TOKEN_URL => SA_SRV[] * "/apple/token",
+                                :JWKS_URI => SA_SRV[] * "/fake/jwks"),
+                "twitter" => Dict(:APP => Dict(:client_id => "o1key", :secret => "o1secret"), :REQUEST_TOKEN_URL => SA_SRV[] * "/o1/request_token",
+                                  :ACCESS_TOKEN_URL => SA_SRV[] * "/o1/access_token", :AUTHORIZE_URL => SA_SRV[] * "/o1/authenticate",
+                                  :PROFILE_URL => SA_SRV[] * "/o1/verify_credentials.json", :AUTH_PARAMS => Dict("force_login" => "true"))))
+            # --- a whole Sign in with Apple: the first client id in the redirect, a form_post callback, the ES256 secret ---
+            c = Client()
+            r = post(c, "/accounts/apple/login/", Dict{String,String}())
+            loc = Juango.getheader(r, "Location")
+            q = Dict(Juango.parse_querystring(split(loc, '?')[2]))
+            @test r.status == 302 && q["client_id"] == "com.example.web" && q["response_mode"] == "form_post"
+            cb = sa_authorize(loc, "000313.apple.sub")
+            cbq = Dict(Juango.parse_querystring(split(cb, '?')[2]))
+            r = post(c, split(cb, '?')[1], Dict("code" => cbq["code"], "state" => cbq["state"],
+                                                "user" => "{\"name\": {\"firstName\": \"Ap\", \"lastName\": \"Ple\"}}"))
+            @test r.status == 302 && sa_who(c) != "anonymous"
+            hd, cl, f = last(SA_APPLE_LOG)
+            @test hd["kid"] == "KEYID123" && cl["iss"] == "TEAMID" && f["client_id"] == "com.example.web"
+            ua = only(collect(filter(SocialAccount; provider = "apple"))).user
+            @test ua.email == "sa_apple@privaterelay.appleid.com" && ua.first_name == "Ap" && ua.last_name == "Ple"
+            # --- a whole OAuth 1.0a login with X: request token, authorize (with AUTH_PARAMS), access token, profile ---
+            empty!(SA_O1_LOG)
+            c = Client()
+            r = override_settings(() -> post(c, "/accounts/twitter/login/", Dict("next" => "/after-x/")), SOCIALACCOUNT_QUERY_EMAIL = true)
+            loc = Juango.getheader(r, "Location")
+            @test r.status == 302 && startswith(loc, SA_SRV[] * "/o1/authenticate?oauth_token=rt-1") && occursin("force_login=true", loc)
+            @test SA_O1["callback"] == "http://testserver/accounts/twitter/login/callback/"
+            r = override_settings(() -> get(c, "/accounts/twitter/login/callback/?oauth_token=rt-1&oauth_verifier=ver-1"), SOCIALACCOUNT_QUERY_EMAIL = true)
+            @test r.status == 302 && Juango.getheader(r, "Location") == "/after-x/" && sa_who(c) == "sa_xuser"
+            @test [l[1] for l in SA_O1_LOG] == ["request_token", "access_token", "verify_credentials.json"]
+            xa = only(collect(filter(SocialAccount; provider = "twitter")))
+            @test xa.uid == "12345" && string(xa) == "sa_xuser" && xa.extra_data["email"] == "sa_xuser@example.com" && xa.user.email == "sa_xuser@example.com"
+            tok = only(collect(filter(SocialToken; account = xa)))
+            @test tok.token == "at-1" && tok.token_secret == "ats-1"
+            # (the request token is used up; a denied authorization is a cancelled login; a forged token fails)
+            r = get(c, "/accounts/twitter/login/callback/?oauth_token=rt-1&oauth_verifier=ver-1")
+            @test r.status == 200 && occursin("request token is unknown", text(r))
+            r = get(Client(), "/accounts/twitter/login/callback/?denied=rt-9")
+            @test r.status == 200 && occursin("Login cancelled", text(r))
+            # (a refused request token: the error page)
+            configure!(SOCIALACCOUNT_PROVIDERS = merge(settings.SOCIALACCOUNT_PROVIDERS,
+                Dict("twitter" => Dict(:APP => Dict(:client_id => "o1key", :secret => "wrong"), :REQUEST_TOKEN_URL => SA_SRV[] * "/o1/request_token"))))
+            r = post(Client(), "/accounts/twitter/login/", Dict{String,String}())
+            @test r.status == 200 && occursin("Third-party login failure", text(r))
+        finally
+            Juango.HTTP.forceclose(srv)
+        end
+        # --- SOCIALACCOUNT_ONLY: auth_urls() keeps only login (no password posts) and logout; the last account stays ---
+        override_settings(SOCIALACCOUNT_ONLY = true) do
+            configure!(ROOT_URLCONF = [path("accounts/", Juango.auth_urls()), path("social/", socialaccount_urls())])
+            @test get(Client(), "/accounts/login/").status == 200
+            @test post(Client(), "/accounts/login/", Dict("username" => "sa_xuser", "password" => "x")).status == 403
+            @test get(Client(), "/accounts/password_reset/").status == 404 && get(Client(), "/accounts/password_change/").status == 404
+            xa = only(collect(filter(SocialAccount; provider = "twitter")))
+            @test_throws Juango.ValidationError Juango.validate_disconnect(Juango.DefaultSocialAccountAdapter(), xa, [xa])
+        end
+        configure!(ROOT_URLCONF = [path("accounts/", Juango.auth_urls())])
+        @test get(Client(), "/accounts/password_reset/").status == 200
     finally
         for M in (SocialToken, SocialAccount, SocialApp, EmailAddress)
             delete!(objects(M))

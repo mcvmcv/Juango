@@ -806,8 +806,20 @@ logout_then_login(req::Request; login_url = nothing, kw...) =
 """
 URL patterns for logging in and out and resetting passwords: `path(\"accounts/\", auth_urls())` gives
 `login/`, `logout/`, `password_reset/`, `password_reset/done/`, `reset/<uidb64>/<token>/` and `reset/done/`.
+With SOCIALACCOUNT_ONLY (and the socialaccount app), as allauth's: only `login/` (a page to show the social login
+buttons on: posting a password to it is refused, 403) and `logout/`.
 """
-auth_urls() = (require_app("auth", "auth_urls()"); include_urls([
+function auth_urls()
+    require_app("auth", "auth_urls()")
+    if get(settings, :SOCIALACCOUNT_ONLY, false) === true && is_installed("socialaccount")
+        lv = LoginView()
+        social_only_login(req::Request; kw...) = req.method in ("GET", "HEAD") ? lv(req; kw...) :
+            throw(PermissionDenied("Logging in with a password is turned off (SOCIALACCOUNT_ONLY)."))
+        return include_urls([path("login/", login_not_required(social_only_login); name = "login"), path("logout/", LogoutView(); name = "logout")])
+    end
+    auth_urls_all()
+end
+auth_urls_all() = include_urls([
     path("login/", LoginView(); name = "login"),
     path("logout/", LogoutView(); name = "logout"),
     path("password_change/", PasswordChangeView(); name = "password_change"),
@@ -816,4 +828,4 @@ auth_urls() = (require_app("auth", "auth_urls()"); include_urls([
     path("password_reset/done/", login_not_required(PasswordResetDoneView()); name = "password_reset_done"),
     path("reset/<str:uidb64>/<str:token>/", login_not_required(PasswordResetConfirmView()); name = "password_reset_confirm"),
     path("reset/done/", login_not_required(PasswordResetCompleteView()); name = "password_reset_complete"),
-]))
+])

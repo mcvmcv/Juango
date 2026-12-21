@@ -145,9 +145,10 @@ end
 # --- providers ----------------------------------------------------------------------------------------------
 
 """
-    SocialProvider(id, name; authorize_url, access_token_url, profile_url, scope, pkce, oidc, ...)
+    SocialProvider(id, name; authorize_url, access_token_url, profile_url, scope, pkce, oidc, oauth1, request_token_url, ...)
 
-An OAuth2 or OpenID Connect provider. `extract_uid(data)`, `extract_common_fields(data)` (a Dict with :username,
+An OAuth2 or OpenID Connect provider, or with `oauth1 = true` an OAuth 1.0a one (`request_token_url` too; the profile
+is fetched with an HMAC-SHA1 signed request). `extract_uid(data)`, `extract_common_fields(data)` (a Dict with :username,
 :email, :first_name, :last_name, :name) and `extract_email_addresses(data)` (a vector of (email, verified,
 primary)) read the provider's user data; `fetch_extra(provider, app, token, data)` may add to it (GitHub's
 email list). Register your own with `register_provider!`.
@@ -173,6 +174,8 @@ Base.@kwdef struct SocialProvider
     email_scope::Vector{String} = String[]  # (added to the scope with SOCIALACCOUNT_QUERY_EMAIL)
     to_str::Union{Nothing,Function} = nothing   # (an account's name: extra_data -> String, or nothing for the default)
     form_post::Bool = false                 # (the provider POSTs the callback: Apple's response_mode=form_post)
+    oauth1::Bool = false                    # (#590: an OAuth 1.0a provider: request token, authorize, access token)
+    request_token_url::String = ""
 end
 Base.show(io::IO, p::SocialProvider) = print(io, "SocialProvider(\"", p.id, "\")")
 
@@ -354,6 +357,34 @@ register_provider!(SocialProvider(id = "auth0", name = "Auth0", oidc = true, pkc
     authorize_url = "{domain}/authorize", access_token_url = "{domain}/oauth/token", profile_url = "{domain}/userinfo",
     issuer = "{domain}/", jwks_uri = "{domain}/.well-known/jwks.json", scope = ["openid", "profile", "email"],
     extract_common_fields = d -> sa_common(; email = sa_str(d, "email"), username = sa_str(d, "username"), name = sa_str(d, "name"))))
+# (#590) OAuth 1.0a providers, as allauth's: X/Twitter (its OAuth2 one is twitter_oauth2), Tumblr, OpenStreetMap, Discogs.
+# For them `email_scope` is query parameters added to the profile URL with SOCIALACCOUNT_QUERY_EMAIL.
+sa_oauth1_unwrap(path...) = (p, app, token, d) -> (x = d; for k in path; x = x[k]; end; Dict{String,Any}(x))
+register_provider!(SocialProvider(id = "twitter", name = "X", oauth1 = true,
+    request_token_url = "https://api.x.com/oauth/request_token", access_token_url = "https://api.x.com/oauth/access_token",
+    authorize_url = "https://api.x.com/oauth/authenticate", profile_url = "https://api.x.com/1.1/account/verify_credentials.json",
+    email_scope = ["include_email=true"], extract_uid = d -> string(d["id"]),
+    extract_common_fields = d -> sa_common(; username = sa_str(d, "screen_name"), name = sa_str(d, "name"), email = sa_str(d, "email")),
+    extract_email_addresses = d -> sa_email_list(sa_str(d, "email"), false),
+    to_str = d -> (n = sa_str(d, "screen_name"); isempty(n) ? nothing : n)))
+register_provider!(SocialProvider(id = "tumblr", name = "Tumblr", oauth1 = true,
+    request_token_url = "https://www.tumblr.com/oauth/request_token", access_token_url = "https://www.tumblr.com/oauth/access_token",
+    authorize_url = "https://www.tumblr.com/oauth/authorize", profile_url = "https://api.tumblr.com/v2/user/info",
+    fetch_extra = sa_oauth1_unwrap("response", "user"),
+    extract_uid = d -> (bs = [b for b in get(d, "blogs", Any[]) if get(b, "primary", false) === true]; isempty(bs) ? "" : sa_str(bs[1], "uuid")),
+    extract_common_fields = d -> sa_common(; first_name = sa_str(d, "name")), extract_email_addresses = d -> Tuple{String,Bool,Bool}[],
+    to_str = d -> (n = sa_str(d, "name"); isempty(n) ? nothing : n)))
+register_provider!(SocialProvider(id = "openstreetmap", name = "OpenStreetMap", oauth1 = true,
+    request_token_url = "https://www.openstreetmap.org/oauth/request_token", access_token_url = "https://www.openstreetmap.org/oauth/access_token",
+    authorize_url = "https://www.openstreetmap.org/oauth/authorize", profile_url = "https://api.openstreetmap.org/api/0.6/user/details.json",
+    fetch_extra = sa_oauth1_unwrap("user"), extract_uid = d -> string(d["id"]),
+    extract_common_fields = d -> sa_common(; username = sa_str(d, "display_name")), extract_email_addresses = d -> Tuple{String,Bool,Bool}[],
+    to_str = d -> sa_str(d, "display_name")))
+register_provider!(SocialProvider(id = "discogs", name = "discogs", oauth1 = true,
+    request_token_url = "https://api.discogs.com/oauth/request_token", access_token_url = "https://api.discogs.com/oauth/access_token",
+    authorize_url = "https://discogs.com/oauth/authorize", profile_url = "https://api.discogs.com/oauth/identity",
+    extract_uid = d -> string(d["id"]), extract_common_fields = d -> sa_common(; username = sa_str(d, "username")),
+    extract_email_addresses = d -> Tuple{String,Bool,Bool}[], to_str = d -> (n = sa_str(d, "username"); isempty(n) ? nothing : n)))
 
 # --- apps: a provider with its client id and secret, from settings or a SocialApp row ------------------------
 
@@ -364,6 +395,7 @@ struct ResolvedApp
     name::String
     client_id::String
     secret::String
+    app_key::String                 # (#590: the app's `key`: Apple's team id, ...)
     settings::Dict{Symbol,Any}      # (the provider's SOCIALACCOUNT_PROVIDERS entry and the app's own settings)
     app::Union{Nothing,SocialApp}
 end
@@ -391,7 +423,8 @@ function social_apps()
             key = p.id == "openid_connect" ? string(get(a, :provider_id, "")) : p.id
             isempty(key) && throw(ImproperlyConfigured("SOCIALACCOUNT_PROVIDERS[\"openid_connect\"]: each app needs a provider_id"))
             st = merge(Dict{Symbol,Any}(k => v for (k, v) in c if !(k in (:APP, :APPS))), sa_symdict(get(a, :settings, nothing)))
-            push!(out, ResolvedApp(p, key, string(get(a, :name, p.name)), string(a[:client_id]), string(get(a, :secret, "")), st, nothing))
+            push!(out, ResolvedApp(p, key, string(get(a, :name, p.name)), string(a[:client_id]), string(get(a, :secret, "")),
+                                   string(get(a, :key, "")), st, nothing))
         end
     end
     have = Set(a.key for a in out)
@@ -402,7 +435,7 @@ function social_apps()
         (isempty(key) || key in have) && continue
         conf = sa_symdict(get(sa_setting(:SOCIALACCOUNT_PROVIDERS), p.id, nothing))
         st = merge(Dict{Symbol,Any}(k => v for (k, v) in conf if !(k in (:APP, :APPS))), sa_symdict(row.settings))
-        push!(out, ResolvedApp(p, key, row.name, row.client_id, row.secret, st, row))
+        push!(out, ResolvedApp(p, key, row.name, row.client_id, row.secret, row.key, st, row))
         push!(have, key)
     end
     out
@@ -492,6 +525,130 @@ function rs256_verify(n::BigInt, e::BigInt, message, signature::AbstractVector{U
     consteq(em, expect)
 end
 
+# --- ECDSA on P-256 with SHA-256 (JWT's ES256: Apple's client secret, #590) ---------------------------------------------
+# (deterministic signatures, RFC 6979, so no random source is needed and the RFC's test vectors check it)
+
+"The curve P-256 (secp256r1): (p, a, b, n, G)."
+function p256_curve()
+    h(s) = parse(BigInt, s; base = 16)
+    p = h("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+    (p = p, a = p - 3, b = h("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"),
+     n = h("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"),
+     G = (h("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"), h("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")))
+end
+"Add two points of a short Weierstrass curve (`nothing` is the point at infinity)."
+function ec_add(c, P, Q)
+    P === nothing && return Q
+    Q === nothing && return P
+    p = c.p
+    if P[1] == Q[1]
+        mod(P[2] + Q[2], p) == 0 && return nothing
+        l = mod((3 * P[1]^2 + c.a) * invmod(2 * P[2], p), p)
+    else
+        l = mod((Q[2] - P[2]) * invmod(Q[1] - P[1], p), p)
+    end
+    x = mod(l^2 - P[1] - Q[1], p)
+    (x, mod(l * (P[1] - x) - P[2], p))
+end
+function ec_mul(c, k::BigInt, P)
+    R = nothing
+    while k > 0
+        isodd(k) && (R = ec_add(c, R, P))
+        P = ec_add(c, P, P)
+        k >>= 1
+    end
+    R
+end
+"""
+    p256_sign(d, message; hash = SHA.sha256) -> Vector{UInt8}
+
+The ECDSA signature of `message` with the P-256 private key `d`, as JWS wants it (r and s, 32 bytes each), with
+RFC 6979's deterministic nonce.
+"""
+function p256_sign(d::BigInt, message)
+    c = p256_curve()
+    h1 = SHA.sha256(message isa AbstractString ? Vector{UInt8}(codeunits(message)) : Vector{UInt8}(message))
+    e = bytes_to_bigint(h1)                                    # (qlen = hlen = 256 bits)
+    x = bigint_to_bytes(d, 32)
+    h1o = bigint_to_bytes(mod(e, c.n), 32)
+    V, K = fill(0x01, 32), fill(0x00, 32)
+    K = SHA.hmac_sha256(K, vcat(V, 0x00, x, h1o)); V = SHA.hmac_sha256(K, V)
+    K = SHA.hmac_sha256(K, vcat(V, 0x01, x, h1o)); V = SHA.hmac_sha256(K, V)
+    while true
+        V = SHA.hmac_sha256(K, V)
+        k = bytes_to_bigint(V)
+        if 1 <= k < c.n
+            R = ec_mul(c, k, c.G)
+            r = mod(R[1], c.n)
+            s = mod(invmod(k, c.n) * (e + r * d), c.n)
+            r != 0 && s != 0 && return vcat(bigint_to_bytes(r, 32), bigint_to_bytes(s, 32))
+        end
+        K = SHA.hmac_sha256(K, vcat(V, 0x00)); V = SHA.hmac_sha256(K, V)
+    end
+end
+"Whether `sig` (r ‖ s) is `message`'s ES256 signature under the P-256 public key (x, y)."
+function p256_verify(Q::Tuple{BigInt,BigInt}, message, sig::AbstractVector{UInt8})
+    c = p256_curve()
+    length(sig) == 64 || return false
+    r, s = bytes_to_bigint(sig[1:32]), bytes_to_bigint(sig[33:64])
+    (0 < r < c.n && 0 < s < c.n) || return false
+    e = bytes_to_bigint(SHA.sha256(message isa AbstractString ? Vector{UInt8}(codeunits(message)) : Vector{UInt8}(message)))
+    w = invmod(s, c.n)
+    X = ec_add(c, ec_mul(c, mod(e * w, c.n), c.G), ec_mul(c, mod(r * w, c.n), Q))
+    X !== nothing && mod(X[1], c.n) == r
+end
+p256_public_key(d::BigInt) = (c = p256_curve(); ec_mul(c, d, c.G))
+"""
+    ec_private_key(pem; password = nothing) -> BigInt
+
+A P-256 private key from PEM: PKCS#8 (BEGIN PRIVATE KEY, as Apple's .p8 files) or SEC1 (BEGIN EC PRIVATE KEY), or an
+encrypted one with its `password`.
+"""
+function ec_private_key(pem; password = nothing, what = "the EC key")
+    kind, der = pem_private_key_der(pem; password = password, what = what)
+    kind === :pkcs1 && throw(ImproperlyConfigured("$what: an RSA key, not an EC one"))
+    _, c, _ = der_read(der, 1)
+    if kind === :pkcs8
+        items = der_items(der, c)
+        algs = der_items(der, items[2][2])
+        der_oid(der[algs[1][2]]) == "1.2.840.10045.2.1" || throw(ImproperlyConfigured("$what: not an EC private key"))
+        length(algs) >= 2 && der_oid(der[algs[2][2]]) != "1.2.840.10045.3.1.7" && throw(ImproperlyConfigured("$what: not a P-256 key"))
+        der = der[items[3][2]]
+        _, c, _ = der_read(der, 1)
+    end
+    items = der_items(der, c)                    # (ECPrivateKey: version 1, the key as an OCTET STRING, [0] the curve, [1] the public key)
+    for (t, r) in items[3:end]
+        if t == 0xa0
+            _, oc, _ = der_read(der, first(r))
+            der_oid(der[oc]) == "1.2.840.10045.3.1.7" || throw(ImproperlyConfigured("$what: not a P-256 key"))
+        end
+    end
+    bytes_to_bigint(der[items[2][2]])
+end
+"A JWT signed with ES256 by a P-256 key."
+es256_jwt(d::BigInt, header::AbstractDict, claims::AbstractDict) =
+    (si = jwt_b64(JSON.json(header)) * "." * jwt_b64(JSON.json(claims)); si * "." * jwt_b64(p256_sign(d, si)))
+
+"""
+    apple_client_secret(app; now = time()) -> String
+
+Sign in with Apple's client secret: a JWT (ES256, the `secret` as its key id) from the team (`key`) for the client
+(the first of `client_id`'s comma-separated ids), signed with the app's `certificate_key` setting (the .p8 key's PEM),
+valid for an hour, as allauth makes it.
+"""
+function apple_client_secret(a; now = time())
+    isempty(a.app_key) && throw(ImproperlyConfigured("Apple 'key' missing"))
+    pem = get(a.settings, :certificate_key, nothing)
+    (pem === nothing || isempty(string(pem))) && throw(ImproperlyConfigured("Apple 'certificate_key' missing"))
+    t = round(Int, now)
+    es256_jwt(ec_private_key(string(pem); what = "Apple's certificate_key"), Dict("kid" => a.secret, "alg" => "ES256"),
+              Dict("iss" => a.app_key, "aud" => "https://appleid.apple.com", "sub" => sa_client_id(a), "iat" => t, "exp" => t + 3600))
+end
+"The client id sent to the provider: Apple's may list several, comma-separated, of which the first is used."
+sa_client_id(a) = a.provider.id == "apple" ? String(strip(first(split(a.client_id, ',')))) : a.client_id
+"The client secret sent to the provider: Apple's is made from its key (`certificate_key`) for each request."
+sa_client_secret(a) = a.provider.id == "apple" && get(a.settings, :certificate_key, nothing) !== nothing ? apple_client_secret(a) : a.secret
+
 const JWKS_CACHE = Dict{String,Tuple{Float64,Vector{Any}}}()
 function sa_jwks(uri; refresh = false)
     lock(OIDC_LOCK) do
@@ -533,7 +690,8 @@ function verify_id_token(token::AbstractString, a::ResolvedApp; nonce = nothing,
     # (Google's tokens say "accounts.google.com" or "https://accounts.google.com", as its documentation allows)
     isempty(iss) || replace(sa_str(claims, "iss"), r"^https://" => "") == replace(iss, r"^https://" => "") || throw(SocialLoginError("the ID token's issuer is $(repr(sa_str(claims, "iss"))), not $(repr(iss))"))
     aud = get(claims, "aud", nothing)
-    (aud == a.client_id || (aud isa AbstractVector && a.client_id in aud)) || throw(SocialLoginError("the ID token is not for this client"))
+    ids = a.provider.id == "apple" ? [String(strip(i)) for i in split(a.client_id, ',')] : [a.client_id]   # (Apple's: any of its client ids)
+    (aud in ids || (aud isa AbstractVector && any(in(ids), aud))) || throw(SocialLoginError("the ID token is not for this client"))
     exp = get(claims, "exp", nothing)
     (exp isa Real && exp + 60 >= now) || throw(SocialLoginError("the ID token has expired"))
     nonce === nothing || sa_str(claims, "nonce") == nonce || throw(SocialLoginError("the ID token's nonce is wrong"))
@@ -558,9 +716,10 @@ state (and PKCE verifier and nonce) kept in the session for the callback.
 """
 function social_login_redirect(req::Request, a::ResolvedApp; process = "login", next = nothing, scope = nothing,
                                auth_params = Dict{String,Any}())
+    a.provider.oauth1 && return oauth1_login_redirect(req, a; process = process, next = next, auth_params = auth_params)
     state = random_string(32)
     st = Dict{String,Any}("provider" => a.key, "process" => string(process), "next" => next, "time" => time())
-    q = Pair{String,String}["response_type" => "code", "client_id" => a.client_id, "redirect_uri" => sa_callback_url(req, a)]
+    q = Pair{String,String}["response_type" => "code", "client_id" => sa_client_id(a), "redirect_uri" => sa_callback_url(req, a)]
     sc = collect(String, something(scope, get(a.settings, :SCOPE, nothing), a.provider.scope))
     get(a.settings, :QUERY_EMAIL, sa_setting(:SOCIALACCOUNT_QUERY_EMAIL)) === true && union!(sc, a.provider.email_scope)
     isempty(sc) || push!(q, "scope" => join(sc, a.provider.scope_delimiter))
@@ -580,18 +739,22 @@ function social_login_redirect(req::Request, a::ResolvedApp; process = "login", 
         filter!(p -> p.first != k, q)
         push!(q, k => string(v))
     end
-    states = Dict{String,Any}(get(req.session, SA_STATES, Dict{String,Any}()))
-    ttl = sa_setting(:SOCIALACCOUNT_STATE_TTL)
-    filter!(kv -> kv.second isa AbstractDict && time() - get(kv.second, "time", 0) < ttl, states)
-    while length(states) >= 10                 # (a few logins started in other tabs may still come back)
-        delete!(states, first(sort(collect(states); by = kv -> kv.second["time"]))[1])
-    end
-    states[state] = st
-    req.session[SA_STATES] = states
+    sa_keep_state!(req, state, st)
     url = sa_endpoint(a, :authorize_url)
     HttpResponseRedirect(url * (occursin('?', url) ? "&" : "?") * urlencode_pairs(q))
 end
 social_login_redirect(req::Request, key::AbstractString; kw...) = social_login_redirect(req, sa_app_or_404(key); kw...)
+"Keep a login's state in the session for its callback (a few at once: logins started in other tabs may still come back)."
+function sa_keep_state!(req, state, st)
+    states = Dict{String,Any}(get(req.session, SA_STATES, Dict{String,Any}()))
+    ttl = sa_setting(:SOCIALACCOUNT_STATE_TTL)
+    filter!(kv -> kv.second isa AbstractDict && time() - get(kv.second, "time", 0) < ttl, states)
+    while length(states) >= 10
+        delete!(states, first(sort(collect(states); by = kv -> kv.second["time"]))[1])
+    end
+    states[state] = st
+    req.session[SA_STATES] = states
+end
 
 urlencode_pairs(q) = join((URIs.escapeuri(k) * "=" * URIs.escapeuri(v) for (k, v) in q), "&")
 
@@ -599,11 +762,12 @@ urlencode_pairs(q) = join((URIs.escapeuri(k) * "=" * URIs.escapeuri(v) for (k, v
 function sa_exchange_code(req, a::ResolvedApp, code, verifier)
     form = Pair{String,String}["grant_type" => "authorization_code", "code" => code, "redirect_uri" => sa_callback_url(req, a)]
     hs = Pair{String,String}["Accept" => "application/json", "Content-Type" => "application/x-www-form-urlencoded"]
+    secret = sa_client_secret(a)          # (#590: Apple's, an ES256 JWT made from its key)
     if a.provider.token_auth === :basic
-        push!(hs, "Authorization" => "Basic " * base64encode(URIs.escapeuri(a.client_id) * ":" * URIs.escapeuri(a.secret)))
+        push!(hs, "Authorization" => "Basic " * base64encode(URIs.escapeuri(sa_client_id(a)) * ":" * URIs.escapeuri(secret)))
     else
-        push!(form, "client_id" => a.client_id)
-        isempty(a.secret) || push!(form, "client_secret" => a.secret)
+        push!(form, "client_id" => sa_client_id(a))
+        isempty(secret) || push!(form, "client_secret" => secret)
     end
     verifier === nothing || push!(form, "code_verifier" => verifier)
     r = sa_http("POST", sa_endpoint(a, :access_token_url); headers = hs, body = Vector{UInt8}(codeunits(urlencode_pairs(form))))
@@ -619,6 +783,112 @@ function sa_exchange_code(req, a::ResolvedApp, code, verifier)
 end
 parse_querystring(s) = [urlunquote(first(kv)) => urlunquote(length(kv) > 1 ? kv[2] : "") for kv in
                         (split(p, '='; limit = 2) for p in split(s, '&') if !isempty(p))]
+
+# --- OAuth 1.0a (RFC 5849, HMAC-SHA1), #590 ---------------------------------------------------------------------------
+
+"RFC 5849's percent-encoding: every byte but A-Z a-z 0-9 - . _ ~ as %XX."
+oauth1_escape(s) = s3_uriencode(string(s))
+"""
+    oauth1_signature(method, url, params; consumer_secret, token_secret = "") -> String
+
+The HMAC-SHA1 signature (base64) of a request: `url` (its query, if any, is signed too), `params` the oauth_* and body
+parameters (pairs).
+"""
+function oauth1_signature(method, url, params; consumer_secret, token_secret = "")
+    u = URIs.URI(url)
+    ps = Pair{String,String}[string(k) => string(v) for (k, v) in params]
+    isempty(u.query) || append!(ps, parse_querystring(u.query))
+    port = isempty(u.port) || (u.scheme == "http" && u.port == "80") || (u.scheme == "https" && u.port == "443") ? "" : ":" * u.port
+    base_url = lowercase(u.scheme) * "://" * lowercase(u.host) * port * (isempty(u.path) ? "/" : u.path)
+    norm = join((k * "=" * v for (k, v) in sort!([(oauth1_escape(k), oauth1_escape(v)) for (k, v) in ps])), "&")
+    base = uppercase(method) * "&" * oauth1_escape(base_url) * "&" * oauth1_escape(norm)
+    key = oauth1_escape(consumer_secret) * "&" * oauth1_escape(token_secret)
+    base64encode(SHA.hmac_sha1(Vector{UInt8}(codeunits(key)), Vector{UInt8}(codeunits(base))))
+end
+"""
+    oauth1_request(method, url, consumer_key, consumer_secret; token = nothing, token_secret = "", oauth = [], body = []) -> response
+
+Send a request signed with OAuth 1.0a (an `Authorization: OAuth ...` header): `oauth` adds oauth_* parameters
+(oauth_callback, oauth_verifier), `body` form parameters (signed too).
+"""
+function oauth1_request(method, url, consumer_key, consumer_secret; token = nothing, token_secret = "", oauth = Pair{String,String}[],
+                        body = Pair{String,String}[], nonce = random_string(32), timestamp = round(Int, time()), headers = Pair{String,String}[])
+    op = Pair{String,String}["oauth_consumer_key" => consumer_key, "oauth_nonce" => nonce, "oauth_signature_method" => "HMAC-SHA1",
+                             "oauth_timestamp" => string(timestamp), "oauth_version" => "1.0"]
+    token === nothing || push!(op, "oauth_token" => token)
+    append!(op, oauth)
+    sig = oauth1_signature(method, url, vcat(op, body); consumer_secret = consumer_secret, token_secret = token_secret)
+    push!(op, "oauth_signature" => sig)
+    auth = "OAuth " * join((oauth1_escape(k) * "=\"" * oauth1_escape(v) * "\"" for (k, v) in op), ", ")
+    hs = vcat(Pair{String,String}["Authorization" => auth], headers)
+    b = UInt8[]
+    if !isempty(body)
+        push!(hs, "Content-Type" => "application/x-www-form-urlencoded")
+        b = Vector{UInt8}(codeunits(join((oauth1_escape(k) * "=" * oauth1_escape(v) for (k, v) in body), "&")))
+    end
+    sa_http(method, url; headers = hs, body = b)
+end
+function oauth1_token_answer(r, what)
+    d = Dict{String,Any}(parse_querystring(String(copy(r.body))))
+    (r.status == 200 && haskey(d, "oauth_token")) || throw(SocialLoginError("the provider refused the $what: $(r.status) $(String(copy(r.body)))"))
+    d
+end
+"Start an OAuth 1.0a login: get a request token (with our callback URL) and send the browser to authorize it."
+function oauth1_login_redirect(req::Request, a::ResolvedApp; process = "login", next = nothing, auth_params = Dict{String,Any}())
+    r = try
+        oauth1_request("POST", sa_endpoint(a, :request_token_url), a.client_id, a.secret; oauth = ["oauth_callback" => sa_callback_url(req, a)])
+    catch e
+        e isa SocialLoginError || rethrow()
+        return sa_error(req, a, e.msg; exception = e)
+    end
+    d = try oauth1_token_answer(r, "request token") catch e; e isa SocialLoginError || rethrow(); return sa_error(req, a, e.msg; exception = e) end
+    tok = string(d["oauth_token"])
+    sa_keep_state!(req, "oauth1:" * tok, Dict{String,Any}("provider" => a.key, "process" => string(process), "next" => next, "time" => time(),
+                                                         "token_secret" => string(get(d, "oauth_token_secret", ""))))
+    q = Pair{String,String}["oauth_token" => tok]
+    for (k, v) in merge(Dict{String,Any}(string(k) => v for (k, v) in get(a.settings, :AUTH_PARAMS, Dict())),
+                        Dict{String,Any}(string(k) => v for (k, v) in auth_params))
+        push!(q, k => string(v))
+    end
+    url = sa_endpoint(a, :authorize_url)
+    HttpResponseRedirect(url * (occursin('?', url) ? "&" : "?") * urlencode_pairs(q))
+end
+"Finish an OAuth 1.0a login: the verifier for an access token, then the profile (a signed GET)."
+function oauth1_callback(req::Request, a::ResolvedApp, params)
+    tok = string(get(params, "oauth_token", ""))
+    states = Dict{String,Any}(get(req.session, SA_STATES, Dict{String,Any}()))
+    st = pop!(states, "oauth1:" * tok, nothing)
+    req.session[SA_STATES] = states
+    if haskey(params, "denied") || (isempty(tok) && !isempty(get(params, "error", "")))
+        return render(req, "socialaccount/login_cancelled.html", Dict{String,Any}("provider" => a, "login_url" => provider_login_url(a.key)))
+    end
+    (st isa AbstractDict && st["provider"] == a.key && time() - st["time"] < sa_setting(:SOCIALACCOUNT_STATE_TTL)) ||
+        return sa_error(req, a, "The login could not be checked (its request token is unknown or expired). Please try again.")
+    try
+        v = string(get(params, "oauth_verifier", ""))
+        r = oauth1_request("POST", sa_endpoint(a, :access_token_url), a.client_id, a.secret; token = tok, token_secret = st["token_secret"],
+                           oauth = isempty(v) ? Pair{String,String}[] : ["oauth_verifier" => v])
+        at = oauth1_token_answer(r, "access token")
+        t, ts = string(at["oauth_token"]), string(get(at, "oauth_token_secret", ""))
+        url = sa_endpoint(a, :profile_url)
+        get(a.settings, :QUERY_EMAIL, sa_setting(:SOCIALACCOUNT_QUERY_EMAIL)) === true && !isempty(a.provider.email_scope) &&
+            (url *= (occursin('?', url) ? "&" : "?") * join(a.provider.email_scope, "&"))
+        pr = oauth1_request("GET", url, a.client_id, a.secret; token = t, token_secret = ts, headers = ["Accept" => "application/json"])
+        pr.status == 200 || throw(SocialLoginError("the provider's profile endpoint answered $(pr.status)"))
+        data = Dict{String,Any}(JSON.parse(String(copy(pr.body))))
+        a.provider.fetch_extra === nothing || (data = a.provider.fetch_extra(a.provider, a, t, data))
+        uid = a.provider.extract_uid(data)
+        isempty(uid) && throw(SocialLoginError("the provider gave no user id"))
+        tokd = Dict{String,Any}("access_token" => t, "refresh_token" => ts)
+        sl = SocialLogin(a, uid, data, a.provider.extract_common_fields(data), sa_extract_emails(a, data), tokd,
+                         string(st["process"]), st["next"] === nothing ? nothing : string(st["next"]), nothing, nothing)
+        complete_social_login(req, sl)
+    catch e
+        e isa SocialLoginError || rethrow()
+        @warn "Social login with $(a.key) failed" exception = e
+        sa_error(req, a, e.msg; exception = e)
+    end
+end
 
 "What the provider says about the user: the ID token's claims and the profile (userinfo) endpoint's answer."
 function sa_fetch_user(a::ResolvedApp, tok::Dict, nonce)
@@ -698,6 +968,9 @@ end
 adapter_pre_social_login(::SocialAccountAdapter, req, sl) = nothing
 "Refuse (with a ValidationError) to remove `account` from the user's `accounts`: by default the last way to log in without a password."
 function validate_disconnect(::SocialAccountAdapter, account, accounts)
+    # (SOCIALACCOUNT_ONLY: the last account is the only way to log in, as allauth's "disconnect_last")
+    sa_setting(:SOCIALACCOUNT_ONLY) === true && length(accounts) <= 1 &&
+        throw(ValidationError("You cannot disconnect your last remaining third-party account."))
     u = account.user
     if !has_usable_password(u) && length(accounts) <= 1
         throw(ValidationError("Your account has no password set up."))
@@ -941,6 +1214,7 @@ end
 function social_callback_view(req::Request; provider = nothing, provider_id = nothing)
     a = sa_app_or_404(something(provider_id, provider))
     params = req.method == "POST" ? req.POST : req.GET          # (a form_post provider, Apple, POSTs it)
+    a.provider.oauth1 && return oauth1_callback(req, a, params)
     err = get(params, "error", "")
     state_key = get(params, "state", "")
     states = Dict{String,Any}(get(req.session, SA_STATES, Dict{String,Any}()))
