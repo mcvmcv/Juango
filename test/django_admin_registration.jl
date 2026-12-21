@@ -116,9 +116,7 @@ end
         url = reverse_url("dar_custom_urls:project_daraction_change", Admin.admin_quote("path/to/html/document.html"))
         t = text(get(c, url))
         @test occursin("Change dar action", t)
-        # (Django's page has an input with value="path/to/html/document.html"; Juango shows a
-        # natural primary key read-only once the object exists)
-        @test occursin("<div>path/to/html/document.html</div>", t)
+        @test occursin("value=\"path/to/html/document.html\"", t)       # (the natural key is an input, #591)
         # (the old add URL is the object "add"'s, as Django's: it redirects to its change page)
         r = get(c, "/dcu/project/daraction/add/")
         @test r.status in (301, 302) && occursin("/add/change/", getheader(r, "Location"))
