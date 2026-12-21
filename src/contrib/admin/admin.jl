@@ -573,7 +573,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                    sortable_by = nothing, empty_value_display = nothing, search_help_text = nothing, save_on_top = false,
                    get_fieldsets = nothing, get_inlines = nothing, get_exclude = nothing, get_prepopulated_fields = nothing,
                    list_max_show_all = 200, preserve_filters = true, password_change_page = false, show_facets = :allow,
-                   filter_horizontal = Symbol[], filter_vertical = Symbol[], import_export = nothing, view_on_site = true,
+                   filter_horizontal = Symbol[], filter_vertical = Symbol[], import_export = nothing, view_on_site = true, history_list_display = Symbol[],
                    lookup_allowed = nothing, get_search_results = nothing, delete_confirmation_max_display = nothing,
                    save_as_continue = true, response_post_save_add = nothing, response_post_save_change = nothing,
                    add_form_template = nothing, change_form_template = nothing, change_list_template = nothing,
@@ -656,7 +656,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                                  :has_module_permission => has_module_permission,
                                                  :admin_site => site, :delete_action => delete_action, :get_actions => get_actions,
                                                  :actions_on_top => actions_on_top, :actions_on_bottom => actions_on_bottom,
-                                                 :actions_selection_counter => actions_selection_counter,
+                                                 :actions_selection_counter => actions_selection_counter, :history_list_display => history_list_display,
                                                  :import_export => import_export === true ? Juango.ModelResource(T) : import_export), modelmeta(T).app)
     for (k, v) in kw          # (has_<name>_permission = req -> Bool, a custom action permission's check)
         site.registry[key].options[k] = v
@@ -3318,21 +3318,50 @@ end
 function history_changes_text(@nospecialize(h::Model), prev)
     prev === nothing && return ""
     T = Juango.history_source(typeof(h))
-    join([label(Juango.getfield_meta(T, n)) for n in Juango.diff_against(h, prev).changed_fields], ", ")
+    fl(n) = (f = Juango.findfield(modelmeta(T), n); f === nothing ? (i = findfirst(g -> g.name === n, modelmeta(T).m2m);
+                                                                      i === nothing ? string(n) : label(modelmeta(T).m2m[i])) : label(f))
+    join([fl(n) for n in Juango.diff_against(h, prev).changed_fields], ", ")
 end
+
+"SIMPLE_HISTORY_REVERT_DISABLED: the history page offers no revert."
+revert_disabled() = get(Juango.settings, :SIMPLE_HISTORY_REVERT_DISABLED, false) === true
+"With SIMPLE_HISTORY_ENFORCE_HISTORY_MODEL_PERMISSIONS, whether the user has the historical model's `view`/`change` permission (else always)."
+function history_perm_ok(req, H, action)
+    get(Juango.settings, :SIMPLE_HISTORY_ENFORCE_HISTORY_MODEL_PERMISSIONS, false) === true || return true
+    Juango.has_perm(req.user, Juango.perm_name(H, action)) || (action === :view && Juango.has_perm(req.user, Juango.perm_name(H, :change)))
+end
+enforce_history_perms(req, H, action) = history_perm_ok(req, H, action) || throw(PermissionDenied())
+"A `history_list_display` column of a record: a field of the record (`:status`), or `\"Label\" => record -> value`."
+function history_list_value(@nospecialize(h), c)
+    c isa Pair && return c.second(h)
+    n = Symbol(c)
+    Juango.hasfield_meta(typeof(h), n) || return ""
+    v = getproperty(h, n)
+    v === nothing ? "" : v
+end
+history_list_header(T, c) = c isa Pair ? string(c.first) :
+    (f = Juango.findfield(modelmeta(T), Symbol(c)); f === nothing ? uppercasefirst(replace(string(c), '_' => ' ')) : label(f))
 
 "The admin's history page of an object whose model has a history: its records, newest first."
 function admin_history_records_view(req::Request, ma, obj; extra_context = nothing)
-    recs = collect(select_related(Juango.history(obj), :history_user))
-    can_revert = can(req, ma, :change, obj)
+    H = Juango.history_model(Juango.concrete_model(ma.model))
+    enforce_history_perms(req, H, :view)
+    qs = Juango.history(obj)
+    Juango.hasfield_meta(H, :history_user) && (qs = select_related(qs, :history_user))
+    recs = collect(qs)
+    can_revert = !revert_disabled() && can(req, ma, :change, obj) && history_perm_ok(req, H, :change)
     labels = Dict(Juango.HISTORY_TYPES)
-    rows = [Dict{String,Any}("record" => h, "type" => gettext(labels[h.history_type]),
+    extra = collect(Any, option(ma, :history_list_display, Symbol[]))
+    columns = [history_list_header(H, c) for c in extra]
+    rows = [Dict{String,Any}("record" => h, "type" => gettext(labels[h.history_type]), "user" => Juango.history_user_of(h),
                              "changes" => history_changes_text(h, i < length(recs) ? recs[i+1] : nothing),
+                             "extra" => Any[history_list_value(h, c) for c in extra],
                              "revert_url" => can_revert && i > 1 ?
                                  reverse_url("admin:history_revert"; app = ma.app, model = ma.slug, id = admin_pk(obj), hid = string(h.history_id)) : nothing)
             for (i, h) in enumerate(recs)]
     ctx = base_context(req, interpolate(gettext("Change history: %(object)s"), Dict("object" => obj)))
-    merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj), "rows" => rows))
+    merge!(ctx, Dict{String,Any}("opts" => opts(ma), "object" => obj, "object_display" => object_display(obj), "rows" => rows,
+                                 "history_list_display" => columns, "revert_disabled" => revert_disabled()))
     merge_extra!(ctx, extra_context)
     render(req, something(option(ma, :object_history_template), admin_template_names(ma, "object_simple_history.html")), ctx)
 end
@@ -3345,7 +3374,10 @@ function history_revert_view(req::Request; app, model, id, hid)
     ma = get_admin(app, model)
     obj = admin_object(ma, req, id)
     require_perm(req, ma, :change; obj = obj)
-    k = tryparse(Int, string(hid))
+    H = Juango.history_model(Juango.concrete_model(ma.model))
+    revert_disabled() && throw(PermissionDenied())
+    enforce_history_perms(req, H, :change)
+    k = try Juango.parse_pk(H, string(hid)) catch; nothing end
     h = k === nothing ? nothing : first(filter(Juango.history(obj); history_id = k))
     h === nothing && throw(Http404("No such record of this object"))
     change_url = reverse_url("admin:change"; app = ma.app, model = ma.slug, id = admin_pk(obj))

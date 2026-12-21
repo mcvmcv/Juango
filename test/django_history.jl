@@ -190,3 +190,289 @@ end
     @test get(cv, url).status == 200 && !occursin("/revert/", text(get(cv, url)))
     @test post(cv, rurl, Dict{String,String}()).status == 403
 end
+
+# --- #566: m2m history, signals, commands, customisation, settings (simple-history's own tests, ported) ---
+
+@model struct HistTag
+    name = CharField(max_length = 20)
+    Meta(table = "hist_tag", app_label = "hist")
+end
+@abstract_model struct HistIPBase
+    ip_address = CharField(max_length = 45, null = true, blank = true)
+end
+@model struct HistPoll
+    question = CharField(max_length = 50)
+    plate = ForeignKey(HistPlate; on_delete = :SET_NULL, null = true, related_name = :polls)
+    tags = ManyToManyField(HistTag; related_name = :polls)
+    Meta(table = "hist_poll", app_label = "hist", history = (m2m_fields = [:tags], bases = [HistIPBase]))
+end
+Juango.SETTINGS[:SIMPLE_HISTORY_FILEFIELD_TO_CHARFIELD] = true
+Juango.SETTINGS[:SIMPLE_HISTORY_DATE_INDEX] = "composite"
+@model struct HistUuidThing
+    name = CharField(max_length = 20)
+    doc = FileField(upload_to = "hist", blank = true)
+    Meta(table = "hist_uuid_thing", app_label = "hist",
+         history = (history_id_field = UUIDField(default = Juango.uuid4), custom_model_name = n -> "Audit" * n,
+                    table_name = "hist_audit_uuid", history_change_reason_field = TextField(null = true)))
+end
+delete!(Juango.SETTINGS, :SIMPLE_HISTORY_FILEFIELD_TO_CHARFIELD)
+delete!(Juango.SETTINGS, :SIMPLE_HISTORY_DATE_INDEX)
+@model struct HistDoc
+    title = CharField(max_length = 20)
+    doc = FileField(upload_to = "hist", blank = true, storage = Juango.InMemoryStorage())
+    Meta(table = "hist_doc", app_label = "hist", history = (history_user_id_field = IntegerField(null = true, blank = true),
+                                                           history_user_getter = h -> h.history_user_id === nothing ? nothing : string("user #", h.history_user_id)))
+end
+redirect_stdout(devnull) do
+    ms = Any[HistTag, HistPoll, Juango.through(HistPoll, :tags), history_model(HistPoll), Juango.HISTORY_M2M[HistPoll][1][3],
+             HistUuidThing, history_model(HistUuidThing), HistDoc, history_model(HistDoc)]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+    Juango.update_permissions!(ms)
+end
+
+@testset "model history: many-to-many fields (simple-history's m2m tests)" begin
+    HM = Juango.HISTORY_M2M[HistPoll][1][3]
+    @test Juango.modelmeta(HM).name == "HistoricalHistPoll_tags"
+    @test [f.name for f in Juango.modelmeta(HM).fields] == [:m2m_history_id, :history, :histpoll, :histtag]
+    t1, t2 = create(HistTag; name = "a"), create(HistTag; name = "b")
+    p = create(HistPoll; question = "why?")
+    @test count(history(p)) == 1
+    add!(p.tags, t1)
+    @test count(history(p)) == 2
+    h = first(history(p))
+    @test h.history_type == "~"
+    @test [r.histtag_id for r in h.tags] == [t1.id]          # (the record's copies of the rows)
+    add!(p.tags, t2)
+    remove!(p.tags, t1)
+    @test count(history(p)) == 4
+    @test [r.histtag_id for r in first(history(p)).tags] == [t2.id]
+    recs = collect(history(p))
+    d = diff_against(recs[1], recs[2])
+    @test d.changed_fields == [:tags]
+    c = only(d.changes)
+    @test c.old == [Dict(:histpoll => p.id, :histtag => t1.id), Dict(:histpoll => p.id, :histtag => t2.id)]
+    @test c.new == [Dict(:histpoll => p.id, :histtag => t2.id)]
+    d2 = diff_against(recs[1], recs[2]; foreign_keys_are_objs = true)
+    @test only(d2.changes).new[1][:histtag].name == "b"
+    @test diff_against(recs[1], recs[2]; excluded_fields = [:tags]).changed_fields == Symbol[]
+    clear!(p.tags)
+    @test isempty(first(history(p)).tags)
+    # from the other side: a record of each object it touched
+    add!(t1.polls, p)
+    @test [r.histtag_id for r in first(history(p)).tags] == [t1.id]
+    # a save copies the rows too
+    p.question = "how?"; save!(p)
+    @test [r.histtag_id for r in first(history(p)).tags] == [t1.id]
+    # skip_history_when_saving: no record of the change either
+    n = count(history(p))
+    skip_history_when_saving!(p)
+    add!(p.tags, t2)
+    skip_history_when_saving!(p, false)
+    @test count(history(p)) == n
+    # the m2m signals
+    seen = Any[]
+    rcv = (sender; rows = nothing, created_rows = nothing, history_instance = nothing, field = nothing, kw...) ->
+        push!(seen, (sender, rows === nothing ? :post : :pre, field, length(something(rows, created_rows))))
+    connect!(pre_create_historical_m2m_records, rcv; sender = HM)
+    connect!(post_create_historical_m2m_records, rcv; sender = HM)
+    try
+        remove!(p.tags, t2)
+    finally
+        disconnect!(pre_create_historical_m2m_records, rcv; sender = HM)
+        disconnect!(post_create_historical_m2m_records, rcv; sender = HM)
+    end
+    @test seen == [(HM, :pre, :tags, 1), (HM, :post, :tags, 1)]
+end
+
+@testset "model history: pre/post_create_historical_record and bases (simple-history's test_signals)" begin
+    H = history_model(HistPoll)
+    @test Juango.hasfield_meta(H, :ip_address)
+    seen = Any[]
+    pre = function (sender; instance = nothing, history_instance = nothing, history_user = nothing, history_change_reason = nothing,
+                    history_date = nothing, database = nothing, kw...)
+        history_instance.ip_address = "192.0.2.1"
+        push!(seen, (:pre, sender, instance.question, history_instance.pk === nothing, history_change_reason, history_date !== nothing, database))
+    end
+    post = (sender; instance = nothing, history_instance = nothing, history_user = nothing, kw...) ->
+        push!(seen, (:post, sender, history_instance.pk !== nothing, history_user))
+    connect!(pre_create_historical_record, pre; sender = H)
+    connect!(post_create_historical_record, post; sender = H)
+    u = create_user("hist_sig_user"; password = "pw")
+    try
+        with_history_user(u) do
+            p = HistPoll(; question = "signals?")
+            set_change_reason!(p, "because")
+            save!(p)
+        end
+    finally
+        disconnect!(pre_create_historical_record, pre; sender = H)
+        disconnect!(post_create_historical_record, post; sender = H)
+    end
+    @test seen[1][1:6] == (:pre, H, "signals?", true, "because", true) && seen[1][7] isa AbstractString
+    @test seen[2][1:3] == (:post, H, true) && seen[2][4].id == u.id
+    @test first(history(get(HistPoll; question = "signals?"))).ip_address == "192.0.2.1"
+end
+
+@testset "model history: saving without records, change reasons, users, bulk updates (simple-history's test_utils)" begin
+    s = create(HistSample; code = "W1")
+    @test count(history(s)) == 1
+    s.status = "silent"; save_without_historical_record!(s)
+    @test count(history(s)) == 1 && get(HistSample; code = "W1").status == "silent"
+    s.status = "loud"; save!(s)                       # (only that save)
+    @test count(history(s)) == 2
+    skip_history_when_saving!(s); s.status = "x"; save!(s); s.status = "y"; save!(s)
+    @test count(history(s)) == 2
+    skip_history_when_saving!(s, false)
+    # update_change_reason!: the latest record of the object as it is now
+    s.status = "z"; save!(s)
+    h = update_change_reason!(s, "after the fact")
+    @test first(history(s)).history_change_reason == "after the fact" && h.status == "z"
+    # an object's own user
+    u = create_user("hist_own_user"; password = "pw")
+    set_history_user!(s, u); s.status = "mine"; save!(s)
+    @test first(history(s)).history_user_id == u.id
+    # SIMPLE_HISTORY_ENABLED = false: no records
+    n = count(history(s))
+    override_settings(SIMPLE_HISTORY_ENABLED = false) do
+        s.status = "off"; save!(s)
+        create(HistSample; code = "W2")
+    end
+    @test count(history(s)) == n && count(history(get(HistSample; code = "W2"))) == 0
+    # bulk_update_with_history: one "~" record each; an object's own reason before the default
+    objs = [create(HistSample; code = "BU$i") for i in 1:3]
+    foreach(o -> o.status = "bulk", objs)
+    set_change_reason!(objs[1], "own reason")
+    @test bulk_update_with_history(objs, [:status]; reason = "bulk reason", user = u) == 3
+    @test all(o -> get(HistSample; id = o.id).status == "bulk", objs)
+    @test [first(history(o)).history_change_reason for o in objs] == ["own reason", "bulk reason", "bulk reason"]
+    @test all(o -> count(history(o)) == 2 && first(history(o)).history_type == "~" && first(history(o)).history_user_id == u.id, objs)
+    @test bulk_update_with_history(objs, Symbol[]) == 0 && count(history(objs[1])) == 3   # (no fields: only the records)
+end
+
+@testset "model history: is_historic, to_historic, as_of(obj) and foreign keys as objects" begin
+    pl = create(HistPlate; name = "FKP")
+    s = create(HistSample; code = "FK1", plate = pl)
+    @test !is_historic(s) && to_historic(s) === nothing
+    h = first(history(s))
+    o = history_instance(h)
+    @test is_historic(o) && to_historic(o).history_id == h.history_id
+    t = h.history_date
+    sleep(0.01)
+    s.plate = nothing; save!(s)
+    @test as_of(s, t).plate_id == pl.id
+    @test is_historic(as_of(s, t))
+    @test_throws Juango.DoesNotExist as_of(s, t - Dates.Second(10))
+    recs = collect(history(s))
+    d = diff_against(recs[1], recs[2]; foreign_keys_are_objs = true)
+    c = only(filter(c -> c.field === :plate, d.changes))
+    @test c.old.id == pl.id && c.new === nothing
+    pid = pl.id
+    delete!(pl)
+    c = only(filter(c -> c.field === :plate, diff_against(recs[1], recs[2]; foreign_keys_are_objs = true).changes))
+    @test c.old == DeletedObject(HistPlate, pid)
+    @test diff_against(recs[1], recs[2]).changes[1].old == pid
+    id = s.id; delete!(s)
+    @test_throws Juango.DoesNotExist as_of(HistSample(; id = id), Juango.timezone_now())
+end
+
+@testset "model history: the historical model's options and settings (simple-history's test_models)" begin
+    H = history_model(HistUuidThing)
+    m = Juango.modelmeta(H)
+    @test m.name == "AuditHistUuidThing" && m.table == "hist_audit_uuid"
+    @test Juango.getfield_meta(H, :history_id).kind === :uuid && Juango.getfield_meta(H, :history_id).primary_key
+    @test Juango.getfield_meta(H, :history_change_reason).kind === :text
+    @test Juango.getfield_meta(H, :doc).kind === :char            # (SIMPLE_HISTORY_FILEFIELD_TO_CHARFIELD)
+    @test !Juango.getfield_meta(H, :history_date).db_index         # (SIMPLE_HISTORY_DATE_INDEX = "composite")
+    @test length(get(m.extra, :indexes, [])) == 1
+    x = create(HistUuidThing; name = "u")
+    x.name = "v"; set_change_reason!(x, repeat("long reason ", 20)); save!(x)
+    h = first(history(x))
+    @test h.history_id isa Juango.UUID && length(h.history_change_reason) > 100
+    @test prev_record(h).name == "u"
+    @test history_instance(h).name == "v"
+    # a file field: its name, as text (by default)
+    HD = history_model(HistDoc)
+    @test Juango.getfield_meta(HD, :doc).kind === :text
+    @test Juango.getfield_meta(HD, :history_user_id).kind === :int && !Juango.hasfield_meta(HD, :history_user)
+    d = HistDoc(; title = "t")
+    save!(d.doc, "notes.txt", "hello"; save = false)
+    u = create_user("hist_uid_user"; password = "pw")
+    with_history_user(() -> save!(d), u)
+    hd = first(history(d))
+    @test hd.doc isa AbstractString && endswith(hd.doc, ".txt")
+    @test hd.history_user_id == u.id && history_user_of(hd) == "user #$(u.id)"
+    @test history_instance(hd).doc isa Juango.FieldFile && history_instance(hd).doc.name == hd.doc
+end
+
+@testset "model history: populate_history, clean_duplicate_history, clean_old_history (simple-history's test_commands)" begin
+    H = history_model(HistKit)
+    delete!(objects(H))
+    kits = [create(HistKit; sku = "PC$i", qty = i) for i in 1:3]
+    delete!(objects(H))
+    io, err = IOBuffer(), IOBuffer()
+    call_command("populate_history", "hist.HistKit"; stdout = io, stderr = err)
+    @test occursin("Saving historical records for HistKit", String(take!(io)))
+    nk = count(objects(HistKit))
+    @test nk >= 3 && count(objects(H)) == nk && all(h -> h.history_type == "+", objects(H))
+    call_command("populate_history", "hist.HistKit"; stdout = io, stderr = err)     # (a model with a history already: skipped)
+    @test occursin("Existing history found, skipping model", String(take!(err))) && count(objects(H)) == nk
+    @test_throws CommandError call_command("populate_history", "hist.Nope"; stdout = io, stderr = err)
+    @test occursin("Unable to find model < hist.Nope >", String(take!(err)))
+    @test_throws CommandError call_command("populate_history", "hist.HistPlate"; stdout = io, stderr = err)
+    @test occursin("No history model found < hist.HistPlate >", String(take!(err)))
+    call_command("populate_history"; stdout = io, stderr = err)
+    @test occursin("Please specify a model or use the --auto option", String(take!(io)))
+    # clean_duplicate_history: identical consecutive records go (the latest of each run)
+    k = kits[1]
+    save!(k); save!(k)                                    # (two records that change nothing)
+    k.qty = 99; save!(k)
+    @test count(history(k)) == 4
+    call_command("clean_duplicate_history", "hist.HistKit", "--dry"; stdout = io)
+    @test occursin("Removed 2 historical records for HistKit", String(take!(io))) && count(history(k)) == 4
+    call_command("clean_duplicate_history", "hist.HistKit"; stdout = io)
+    @test count(history(k)) == 2 && [h.qty for h in history(k)] == [99, 1]
+    @test last(collect(history(k))).history_type == "+"   # (the oldest of a run stays)
+    k.qty = 98; save!(k); k.qty = 99; save!(k)
+    call_command("clean_duplicate_history", "hist.HistKit", "--excluded_fields", "qty"; stdout = io)
+    @test count(history(k)) == 1
+    # clean_old_history: records older than --days
+    h = first(history(kits[2]))
+    update!(filter(H; history_id = h.history_id); history_date = Juango.timezone_now() - Dates.Day(40))
+    call_command("clean_old_history", "--auto", "--days", "30", "--dry"; stdout = io)
+    @test count(history(kits[2])) == 1
+    call_command("clean_old_history", "hist.HistKit", "--days", "30"; stdout = io)
+    @test occursin("Removed 1 historical records for HistKit", String(take!(io)))
+    @test count(history(kits[2])) == 0 && count(history(kits[3])) == 1
+end
+
+@testset "model history: the admin's history_list_display and the settings" begin
+    Admin.register!(HistKit; history_list_display = [:qty, "Double" => h -> 2 * h.qty])
+    su = create_superuser("histadmin2"; password = "secret")
+    c = Client(); force_login!(c, get(User; id = su.id))
+    k = create(HistKit; sku = "ADM", qty = 2); k.qty = 3; save!(k)
+    url = "/admin/hist/histkit/ADM/history/"
+    t = text(get(c, url))
+    @test occursin("<th>Qty</th>", t) && occursin("<th>Double</th>", t) && occursin("<td>6</td>", t) && occursin("<td>4</td>", t)
+    old = last(collect(history(k)))
+    rurl = "/admin/hist/histkit/ADM/history/$(old.history_id)/revert/"
+    @test occursin(rurl, t)
+    override_settings(SIMPLE_HISTORY_REVERT_DISABLED = true) do
+        @test !occursin("/revert/", text(get(c, url)))
+        @test get(c, rurl).status == 403
+    end
+    # SIMPLE_HISTORY_ENFORCE_HISTORY_MODEL_PERMISSIONS: the historical model's permissions
+    v = create_user("hist_enforced"; password = "pw", is_staff = true)
+    add!(v.user_permissions, get(Juango.Permission; codename = "view_histkit"), get(Juango.Permission; codename = "change_histkit"))
+    cv = Client(); force_login!(cv, get(User; id = v.id))
+    @test get(cv, url).status == 200 && occursin(rurl, text(get(cv, url)))
+    override_settings(SIMPLE_HISTORY_ENFORCE_HISTORY_MODEL_PERMISSIONS = true) do
+        @test get(cv, url).status == 403
+        add!(v.user_permissions, get(Juango.Permission; codename = "view_historicalhistkit"))
+        cv2 = Client(); force_login!(cv2, get(User; id = v.id))
+        @test get(cv2, url).status == 200 && !occursin("/revert/", text(get(cv2, url)))
+        @test get(cv2, rurl).status == 403
+        add!(v.user_permissions, get(Juango.Permission; codename = "change_historicalhistkit"))
+        cv3 = Client(); force_login!(cv3, get(User; id = v.id))
+        @test occursin(rurl, text(get(cv3, url)))
+    end
+end

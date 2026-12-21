@@ -110,7 +110,10 @@ export SocialApp, SocialAccount, SocialToken, EmailAddress, verify_email!, Socia
        pre_social_login, social_account_added, social_account_updated, social_account_removed
 export history, history_model, history_instance, revert!, as_of, diff_against, prev_record, next_record, set_change_reason!,
        with_history_user, without_history, bulk_create_with_history, create_historical_record!, HistoryRequestMiddleware,
-       HistoryChange, HistoryDelta, has_history
+       HistoryChange, HistoryDelta, has_history, bulk_update_with_history, bulk_history_create, update_change_reason!,
+       save_without_historical_record!, skip_history_when_saving!, set_history_user!, is_historic, to_historic, history_user_of,
+       DeletedObject, pre_create_historical_record, post_create_historical_record, pre_create_historical_m2m_records,
+       post_create_historical_m2m_records
 export recording, recorded, undo_recorded!, undo_problem, UndoProblem, not_recording, undoing, undoing_recorded,
        has_changes, render, redirect, resolve_url, query_param, component!, get_text_list, ModelResource, export_data,
        export_rows, export_download, import_data, read_table, parse_csv, read_xlsx, docx_to_html, excel_date,

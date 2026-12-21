@@ -175,6 +175,7 @@ include("core/more_commands.jl")
 include("core/model_checks.jl")
 include("core/system_checks.jl")
 include("core/shell.jl")
+include("contrib/history_commands.jl")
 include("core/build.jl")
 
 include("api.jl")           # exports, public names, Juango.Testing / Postgres
