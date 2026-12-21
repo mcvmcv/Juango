@@ -345,7 +345,7 @@ end
     yamlhas(s, dt) = occursin("dt: $dt", s)
     back(fmt, s) = only(deserialize(fmt, s)).object.dt
     override_settings(TIME_ZONE = "Africa/Nairobi") do
-        # (Juango writes every format as Django's JSON encoder does: Django's XML and YAML keep microseconds and +00:00)
+        # (Juango writes JSON and XML as Django's JSON encoder does; YAML as PyYAML does)
         for (dt, txt) in [
                 (DateTime(2011, 9, 1, 13, 20, 30), "2011-09-01T13:20:30"),                                   # test_naive_datetime
                 (DateTime(2011, 9, 1, 13, 20, 30, 405), "2011-09-01T13:20:30.405"),                          # test_naive_datetime_with_microsecond
@@ -353,7 +353,9 @@ end
                 (zdt(DTZ_UTC, 2011, 9, 1, 10, 20, 30), "2011-09-01T10:20:30Z"),                              # test_aware_datetime_in_utc
                 (zdt(DTZ_EAT3, 2011, 9, 1, 13, 20, 30), "2011-09-01T13:20:30+03:00"),                        # test_aware_datetime_in_local_timezone
                 (zdt(DTZ_ICT7, 2011, 9, 1, 17, 20, 30), "2011-09-01T17:20:30+07:00")]                        # test_aware_datetime_in_other_timezone
-            js = xs = ys = txt
+            # (YAML as PyYAML writes Django's: a space, microseconds, +00:00 for UTC (#601); Juango keeps milliseconds)
+            js = xs = txt
+            ys = replace(txt, "T" => " ", "Z" => "+00:00", ".405" => ".405000")
             s = serialize(:json, [DtzEvent(dt = dt)])
             @test jsonhas(s, js) && back(:json, s) == dt
             s = serialize(:xml, [DtzEvent(dt = dt)])

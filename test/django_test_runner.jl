@@ -197,6 +197,10 @@ end
     srv || (dbs["dtrfile"] = Dict("URL" => realfile, "TEST" => Dict("NAME" => testfile, "MIGRATE" => false)))
     # (with juango.taggit and juango.sites installed: earlier files' test models in this process point at their tables)
     apps = something(get(Juango.settings, :INSTALLED_APPS, nothing), Juango.default_installed_apps())
+    # (on PostgreSQL the new database gets btree_gist first, as a project's BtreeGistExtension migration would: earlier
+    # files' exclusion-constraint test models in this process need it)
+    IS_POSTGRES && connect!(pre_migrate, (s; kw...) -> Juango.execute("CREATE EXTENSION IF NOT EXISTS btree_gist"); dispatch_uid = :dtr_gist)
+    try
     override_settings(DATABASES = dbs, INSTALLED_APPS = union(apps, ["juango.taggit", "juango.sites"])) do
         t = redirect_stdout(Juango.setup_test_database, devnull)
         try
@@ -227,6 +231,9 @@ end
         end
         @test isempty(Juango.TEST_MIRRORS) && Juango.db_state("dtrreplica") !== Juango.db_state("default")
         @test Juango.settings.DATABASES == dbs
+    end
+    finally
+        IS_POSTGRES && disconnect!(pre_migrate; dispatch_uid = :dtr_gist)
     end
     @test Juango.settings.DATABASE == real && count(objects(DtrRunPerson)) == n            # the suite's own database, untouched
     @test !isfile(testfile) && !isfile(realfile)
