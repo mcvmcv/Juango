@@ -15,8 +15,13 @@ Base.show(io::IO, n::TbNode) = print(io, n.desc)
     Meta(table = "tb_sorted", app_label = "tb")
 end
 Juango.node_order_by(::Type{TbSorted}) = [:val, :desc]
+# (a multi-table child of a tree model, as a Wagtail page type under Page)
+@model struct TbChildNode <: TbNode
+    extra = CharField(max_length = 20, default = "")
+    Meta(table = "tb_child_node", app_label = "tb")
+end
 redirect_stdout(devnull) do
-    ms = [TbNode, TbSorted]
+    ms = [TbNode, TbSorted, TbChildNode]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 
@@ -223,6 +228,28 @@ const TB_UNCHANGED = [("1", 1, 0), ("2", 1, 4), ("21", 2, 0), ("22", 2, 0), ("23
     @test all(isempty, find_problems(TbSorted))
 
     delete!(objects(TbNode)); delete!(objects(TbSorted))
+end
+
+@testset "django-treebeard: objects() of a tree model is ordered by path (#584)" begin
+    # MP_NodeManager.get_queryset orders by path: a queryset ordered explicitly, so it stays ordered where Meta.ordering
+    # doesn't apply (a query with aggregates), and an order_by of its own replaces it
+    delete!(objects(TbNode))
+    b = add_root!(TbNode; desc = "b")
+    a = add_root!(TbNode; desc = "a")
+    move_node!(a, b, "left")                         # (a's id is larger, its path smaller)
+    add_child!(Juango.refresh_node(b), TbChildNode(; desc = "b1", extra = "x"))
+    add_child!(Juango.refresh_node(a), TbChildNode(; desc = "a1", extra = "y"))
+    @test [n.desc for n in objects(TbNode)] == ["a", "a1", "b", "b1"]
+    @test !isempty(objects(TbNode).order)
+    ann = annotate(objects(TbNode); n = Count("id"))
+    @test [n.desc for n in ann] == ["a", "a1", "b", "b1"]
+    @test [n.desc for n in Juango.iterator(ann)] == ["a", "a1", "b", "b1"]
+    @test [n.desc for n in order_by(objects(TbNode), "-desc")] == ["b1", "b", "a1", "a"]
+    @test [n.desc for n in filter(TbNode; depth = 1)] == ["a", "b"]
+    # a multi-table child's objects come in tree order too (Wagtail's page types: PageManager)
+    @test [n.desc for n in annotate(objects(TbChildNode); n = Count("id"))] == ["a1", "b1"]
+    @test !isempty(objects(TbChildNode).order)
+    delete!(objects(TbChildNode)); delete!(objects(TbNode))
 end
 
 @testset "django-treebeard: the tree admin and MoveNodeForm (#112)" begin

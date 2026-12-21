@@ -83,6 +83,24 @@ function mp_tree(@nospecialize(T::Type))
     R
 end
 
+"`mp_tree_or_nothing(T)`: [`mp_tree`](@ref), or `nothing` when `T` isn't a tree node."
+function mp_tree_or_nothing(@nospecialize(T::Type))
+    R = T
+    while !(R <: MPNode)
+        m = modelmeta_or_nothing(R)
+        (m === nothing || m.parent === nothing) && return nothing
+        R = m.parent
+    end
+    R
+end
+
+"""
+A tree model's `objects` are ordered by path (treebeard's `MP_NodeManager`): an ordering of the queryset's own, so it
+holds where `Meta.ordering` doesn't (a query with aggregates), and `order_by(...)` replaces it. So are its multi-table
+children's (a Wagtail page type's) and its proxies'. Define `Juango.default_queryset(::Type{MyNode})` to change it.
+"""
+Base.@nospecializeinfer default_queryset(@nospecialize(T::Type{<:MPNode})) = order_by(base_objects(T), "path")
+
 # --- reading the tree ------------------------------------------------------------------------------------------------
 
 mp_objects(n::Model) = objects(mp_tree(typeof(n)))

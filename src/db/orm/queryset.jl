@@ -135,6 +135,8 @@ Base.@nospecializeinfer function default_queryset(@nospecialize(T::Type{<:Model}
     # a proxy without its own: its parent's (Django's proxies inherit the default manager), as the proxy's rows
     m = modelmeta_or_nothing(T)
     m !== nothing && m.proxy && m.parent !== nothing && return retype(default_queryset(m.parent), T)
+    # a multi-table child of a tree model (a Wagtail page type): in tree order, as its tree model's (treebeard's manager)
+    m !== nothing && m.parent !== nothing && mp_tree_or_nothing(T) !== nothing && return order_by(base_objects(T), "path")
     base_objects(T)
 end
 "The same query for model `T` (a proxy of the queryset's model, or the model a proxy stands for)."
