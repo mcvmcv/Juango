@@ -20,6 +20,8 @@ xm_delete(c, url) = Juango.body_request(c, "DELETE", url, ""; content_type = "ap
 "A user with these permissions (codenames, any app), and a client with a token of theirs."
 function xm_user_client(username, codenames...)
     u = cms_user(username)
+    # (the redirects app's permissions, as its migrate makes them: another test file's database rebuild may have dropped them)
+    Juango.update_permissions!(Any[JuangoCMS.Redirect])
     for code in codenames
         # (the CMS's permission: Juango's own sites and redirects apps have view_site, view_redirect, ... too)
         Juango.add!(u.user_permissions, get(objects(Juango.Permission); codename = code, content_type__app_label__startswith = "cms"))

@@ -57,12 +57,22 @@ dsc_signed_old(value, saltstr; age = 0) =
     @test_throws Juango.BadSignature get_signed_cookie(req, "c")
     @test get_signed_cookie(req, "c"; default = nothing) === nothing
     # test_max_age_argument (signed 11 seconds ago)
-    req = dsc_req("c" => dsc_signed("hello", Juango.signed_cookie_salt("c", ""); age = 11))
-    @test get_signed_cookie(req, "c") == "hello"
-    @test get_signed_cookie(req, "c"; max_age = 12) == "hello"
-    @test get_signed_cookie(req, "c"; max_age = Second(12)) == "hello"
-    @test_throws Juango.SignatureExpired get_signed_cookie(req, "c"; max_age = 10)
-    @test_throws Juango.SignatureExpired get_signed_cookie(req, "c"; max_age = Second(10))
+    # the clock is frozen while reading, as Django's freeze_time, so a slow machine can't age the cookie
+    let old = Juango.SIGNING_CLOCK[], now = time()
+        Juango.SIGNING_CLOCK[] = () -> now - 11
+        req = dsc_req("c" => sign(Juango.get_cookie_signer(; salt = Juango.signed_cookie_salt("c", "")),
+            Juango.b64url(Vector{UInt8}(codeunits("hello")))))
+        Juango.SIGNING_CLOCK[] = () -> now
+        try
+            @test get_signed_cookie(req, "c") == "hello"
+            @test get_signed_cookie(req, "c"; max_age = 12) == "hello"
+            @test get_signed_cookie(req, "c"; max_age = Second(12)) == "hello"
+            @test_throws Juango.SignatureExpired get_signed_cookie(req, "c"; max_age = 10)
+            @test_throws Juango.SignatureExpired get_signed_cookie(req, "c"; max_age = Second(10))
+        finally
+            Juango.SIGNING_CLOCK[] = old
+        end
+    end
     # test_set_signed_cookie_max_age_argument
     resp = set_signed_cookie!(HttpResponse(), "c", "value"; max_age = 100)
     set_signed_cookie!(resp, "d", "value"; max_age = Hour(2))

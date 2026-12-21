@@ -48,9 +48,10 @@ function ed_explorer_setup()
     user = cms_login(c)
     (; c, user, root_page, child_page, old_page, new_page)
 end
-"Wagtail's `create_user` (a user with a full name) for the owner filters (ids from 9000: cms_block deletes them)."
+"Wagtail's `create_user` (a user with a full name) for the owner filters (ids from 9000: cms_block deletes them; above
+any in use, since other test files' users can have taken ids past 9100 on SQLite)."
 ed_named_user(username, first_name, last_name; superuser = false) =
-    create(Juango.User; id = 9100 + (username == "barry" ? 1 : 2), username = username, email = username * "@example.com", password = "!", first_name, last_name,
+    create(Juango.User; id = max(9100, something(maximum((u.id for u in objects(Juango.User)); init = 0), 0)) + 1, username = username, email = username * "@example.com", password = "!", first_name, last_name,
            is_superuser = superuser, is_staff = superuser)
 ed_explore(s; kw...) = get(s.c, ed_url("explore"; parent_page_id = s.root_page.id); data = Dict{String,Any}(string(k) => v for (k, v) in kw))
 
