@@ -1,0 +1,25 @@
+{% extends "admin/login.html" %}
+{% block content %}
+<div class="module" style="max-width:420px;margin:40px auto">
+  <h2>{% translate "Log in" %}</h2>
+  <form method="post" id="login-form" style="padding:16px">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<ul class="errorlist">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+    {% if user.is_authenticated and not user.is_staff %}<p class="errorlist">You are authenticated as {{ user.username }}, but are not authorized to access this page.</p>{% endif %}
+    <p>{{ form.username.label_tag }}<br>{{ form.username }}</p>
+    {% for e in form.username.errors %}<ul class="errorlist"><li>{{ e }}</li></ul>{% endfor %}
+    <p>{{ form.password.label_tag }}<br>{{ form.password }}</p>
+    {% for e in form.password.errors %}<ul class="errorlist"><li>{{ e }}</li></ul>{% endfor %}
+    {% if form.get_user %}
+    <p>{{ form.otp_device.label_tag }}<br>{{ form.otp_device }}</p>
+    {% for e in form.otp_device.errors %}<ul class="errorlist"><li>{{ e }}</li></ul>{% endfor %}
+    <p>{{ form.otp_token.label_tag }}<br>{{ form.otp_token }}</p>
+    {% for e in form.otp_token.errors %}<ul class="errorlist"><li>{{ e }}</li></ul>{% endfor %}
+    {% endif %}
+    <input type="hidden" name="next" value="{{ next }}">
+    {% url 'admin_password_reset' as password_reset_url %}{% if password_reset_url %}<div class="password-reset-link"><a href="{{ password_reset_url }}">{% translate "Forgotten your login credentials?" %}</a></div>{% endif %}
+    <p class="submit-row"><input type="submit" value="{% if form.get_user %}{% translate "Log in" %}{% else %}{% translate "Continue" %}{% endif %}">
+    {% if form.get_user %}<input type="submit" name="otp_challenge" value="{% translate "Get OTP Challenge" %}">{% endif %}</p>
+  </form>
+</div>
+{% endblock %}

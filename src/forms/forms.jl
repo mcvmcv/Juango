@@ -2287,7 +2287,9 @@ function tattr(f::Form, ::Val{S}) where {S}
     S === :hidden_fields && return [bf for bf in f if widget_kind(bf.field.widget) === :hidden]
     S === :visible_fields && return [bf for bf in f if widget_kind(bf.field.widget) !== :hidden]
     i = findfirst(x -> x.name === S, f.fields)
-    i === nothing ? NOTFOUND : BoundField(f, f.fields[i])
+    i === nothing || return BoundField(f, f.fields[i])
+    S === :get_user && return get_user(f)      # (an authentication form's user, as Django's form.get_user in a login template)
+    NOTFOUND
 end
 
 function tattr(bf::BoundField, ::Val{S}) where {S}

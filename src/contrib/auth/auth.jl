@@ -697,8 +697,8 @@ function clean_form(f::Form, ::Val{:AuthenticationForm})
     user_is_active(user) || return add_error!(f, nothing, gettext("This account is inactive."))
     f.cleaned_data[:_user] = user
 end
-"The user an AuthenticationForm authenticated (after `is_valid`), or nothing."
-get_user(f::Form) = get(f.cleaned_data, :_user, nothing)
+"The user an AuthenticationForm authenticated (after `is_valid`), a form made for a user (OTPTokenForm's, SetPasswordForm's), or nothing."
+get_user(f::Form) = get(() -> f.instance isa AbstractBaseUser ? f.instance : nothing, f.cleaned_data, :_user)
 
 """
     safe_next(req, fallback, field = "next"; extra_hosts = String[])

@@ -485,63 +485,125 @@ end
 @form OTPAuthenticationForm begin
     username = CharField(max_length = 150)
     password = CharField(widget = :password, max_length = 4096, strip = false)
-    otp_device = CharField(max_length = 64, blank = true, verbose_name = "OTP Device")
-    otp_token = CharField(max_length = 16, blank = true, verbose_name = "OTP Token")
+    # (the user's devices to choose from once the password is right: `otp_device_choices`, set by the form itself)
+    otp_device = CharField(max_length = 64, blank = true, verbose_name = "OTP Device", widget = Select())
+    otp_token = CharField(max_length = 16, blank = true, verbose_name = "OTP Token", widget = TextInput(Dict("autocomplete" => "off")))
 end
 @form OTPTokenForm begin
-    otp_device = CharField(max_length = 64, blank = true, verbose_name = "OTP Device")
-    otp_token = CharField(max_length = 16, blank = true, verbose_name = "OTP Token")
+    otp_device = ChoiceField(choices = otp_request_device_choices, verbose_name = "OTP Device")
+    otp_token = CharField(max_length = 16, blank = true, verbose_name = "OTP Token", widget = TextInput(Dict("autocomplete" => "off")))
 end
 
 """
-OTPAuthenticationForm checks the username and password as AuthenticationForm does, then the token: against
-the device chosen in `otp_device` (a persistent id; one of the user's), else each of the user's devices. A
-POST with `otp_challenge` asks the chosen (or the first interactive) device to send a token instead. A valid
-form's LoginView logs the user in and records the device (`otp_login!`).
+    OTPTokenForm(user, data = nothing; kw...)
+
+The token form for a user already logged in with a password (django-otp's `OTPTokenForm(user, request, data)`):
+`otp_device` is a choice of the user's devices (required), `otp_token` the token. Without a user
+(`OTPTokenForm(data)`), the request's user is taken while it's validated (`with_auth_request`).
+"""
+function OTPTokenForm(u::AbstractBaseUser, data = nothing; kw...)
+    f = OTPTokenForm(data; instance = u, kw...)
+    otp_field(f, :otp_device).choices = () -> otp_device_choices(u)
+    f
+end
+
+"""
+    otp_device_choices(user)
+
+The `otp_device` choices for a user: each confirmed device's persistent id and name, after an empty choice unless
+there's exactly one device (django-otp's `device_choices`, so an untouched select picks no device of several).
+"""
+function otp_device_choices(u)
+    cs = Any[persistent_id(d) => string(d.name) for d in devices_for_user(u)]
+    length(cs) == 1 || pushfirst!(cs, "" => get_blank_choice_label())
+    cs
+end
+"(`OTPTokenForm(data)`: the devices of the request's user while it's validated or rendered.)"
+function otp_request_device_choices()
+    req = AUTH_FORM_REQUEST[]
+    u = req === nothing ? nothing : req.user
+    u === nothing || !is_authenticated(u) ? Any[] : otp_device_choices(u)
+end
+otp_field(f::Form, name::Symbol) = f.fields[findfirst(x -> x.name === name, f.fields)]
+
+"""
+OTPAuthenticationForm checks the username and password as AuthenticationForm does, then the token against the
+device chosen in `otp_device` (a persistent id; one of the user's confirmed devices), as django-otp's: a token
+with no device chosen is refused ("Please select a device."), so a login never counts as a failure against the
+user's other devices. A POST with `otp_challenge` (the "Get OTP Challenge" button) asks the chosen device to send
+a token instead. While the token is still wanted, the form offers the user's devices (`otp_device` a select) and
+keeps the password in its input. A valid form's LoginView logs the user in and records the device (`otp_login!`).
 """
 function clean_form(f::Form, ::Val{:OTPAuthenticationForm})
     clean_form(f, Val(:AuthenticationForm))
     u = get(f.cleaned_data, :_user, nothing)
     u === nothing || otp_clean!(f, u)
 end
-"OTPTokenForm checks a token for the user already logged in (`with_auth_request(() -> is_valid(form), req)`), as OTPAuthenticationForm does."
+"OTPTokenForm checks a token for the user it was made for (`OTPTokenForm(user, data)`), else the request's (`with_auth_request(() -> is_valid(form), req)`), as OTPAuthenticationForm does."
 function clean_form(f::Form, ::Val{:OTPTokenForm})
-    req = AUTH_FORM_REQUEST[]
-    u = req === nothing ? nothing : req.user
+    u = f.instance
+    if !(u isa AbstractBaseUser)
+        req = AUTH_FORM_REQUEST[]
+        u = req === nothing ? nothing : req.user
+    end
     (u === nothing || !is_authenticated(u)) && return add_error!(f, nothing, gettext("You must be logged in."))
     f.cleaned_data[:_user] = u
     otp_clean!(f, u)
 end
 
 function otp_clean!(f::Form, u)
-    pid = strip(string(get(f.cleaned_data, :otp_device, "")))
-    dev = nothing
-    if !isempty(pid)
-        dev = device_from_persistent_id(pid; for_verify = true)
-        (dev === nothing || dev.user_id != u.id) && return otp_fail!(f, gettext("Invalid device. Please select a device."))
-    end
+    dev = otp_chosen_device(f, u)
     token = strip(string(something(get(f.cleaned_data, :otp_token, ""), "")))
-    if f.data !== nothing && haskey(f.data, "otp_challenge")
-        dev === nothing && (dev = findfirst_device(is_interactive, u))
-        dev === nothing && return otp_fail!(f, gettext("No device that can send a token. Please enter your OTP token."))
-        msg = try generate_challenge!(dev) catch e
-            @error "otp: generate_challenge! failed" exception = (e, catch_backtrace())
-            return otp_fail!(f, gettext("Error generating challenge."))
+    ok = false
+    try
+        if f.data !== nothing && !isempty(string(get(f.data, "otp_challenge", "")))
+            otp_handle_challenge!(f, dev)
+        elseif !isempty(token)
+            ok = otp_verify!(f, u, token, dev)
+        else
+            otp_fail!(f, gettext("Please enter your OTP token."))
         end
-        return otp_fail!(f, msg === nothing ? gettext("The selected OTP device is not interactive") : interpolate(gettext("OTP Challenge: %(message)s"), Dict("message" => msg)))
+    finally
+        ok || otp_update_form!(f, u)
     end
-    isempty(token) && return otp_fail!(f, gettext("Please enter your OTP token."))
-    if dev !== nothing
-        allowed, why = verify_is_allowed(dev)
-        allowed || return otp_fail!(f, otp_throttled_message(why))
-        verify_token!(dev, token) || return otp_token_failed!(f, u)
-    else
-        dev = match_token(u, token)
-        dev === nothing && return otp_token_failed!(f, u)
+    nothing
+end
+# (SECURITY, as django-otp's _chosen_device: the field isn't checked against the user's devices before they're
+# known, so a device that isn't the user's own, confirmed, is no device)
+function otp_chosen_device(f::Form, u)
+    pid = strip(string(something(get(f.cleaned_data, :otp_device, ""), "")))
+    isempty(pid) && return nothing
+    d = device_from_persistent_id(pid; for_verify = true)
+    d === nothing || d.user_id != u.id ? nothing : d
+end
+function otp_handle_challenge!(f::Form, dev)
+    msg = try
+        dev === nothing ? nothing : generate_challenge!(dev)
+    catch e
+        return otp_fail!(f, interpolate(gettext("Error generating challenge: %(error)s"), Dict("error" => sprint(showerror, e))))
     end
+    otp_fail!(f, msg === nothing ? gettext("The selected OTP device is not interactive") :
+                 interpolate(gettext("OTP Challenge: %(message)s"), Dict("message" => msg)))
+end
+function otp_verify!(f::Form, u, token, dev)
+    # (no guessing among the user's devices: a failure would count against each device that didn't match, django-otp #186)
+    dev === nothing && return (otp_fail!(f, gettext("Please select a device.")); false)
+    allowed, why = verify_is_allowed(dev)
+    allowed || return (otp_fail!(f, otp_throttled_message(why)); false)
+    verify_token!(dev, token) || return (otp_token_failed!(f, u); false)
     f.cleaned_data[:_otp_device] = dev
     f.cleaned_data[:_after_login] = req -> otp_login!(req, dev)
-    nothing
+    true
+end
+# (as django-otp's _update_form: the user's devices to choose from, and the password kept for the next submission)
+function otp_update_form!(f::Form, u)
+    for fld in f.fields
+        if fld.name === :otp_device && fld.kind === :char
+            fld.widget = Select(; choices = otp_device_choices(u))
+        elseif fld.name === :password
+            fld.widget = PasswordInput(; render_value = true)
+        end
+    end
 end
 """
 `otp_verification_failed`: a token didn't verify in an OTP form (sender: the form's name, `:OTPAuthenticationForm`
@@ -552,37 +614,48 @@ function otp_token_failed!(f::Form, u)
     has_receivers(otp_verification_failed, Symbol(f.name)) && send(otp_verification_failed, Symbol(f.name); user = u)
     otp_fail!(f, gettext("Invalid token. Please make sure you have entered it correctly."))
 end
-findfirst_device(pred, u) = (ds = filter(pred, devices_for_user(u)); isempty(ds) ? nothing : first(ds))
 otp_fail!(f::Form, msg) = add_error!(f, nothing, msg)     # (the form is invalid; `get_user` still says who, for the admin's message)
-otp_throttled_message(why) = why === nothing ? gettext("Verification temporarily disabled.") :
-    interpolate(ngettext("Verification temporarily disabled because of %(failure_count)d failed attempt, please try again soon.",
-                         "Verification temporarily disabled because of %(failure_count)d failed attempts, please try again soon.",
-                         why[:failure_count]), Dict("failure_count" => why[:failure_count]))
+function otp_throttled_message(why)
+    why isa AbstractDict && get(why, :reason, nothing) === :n_failed_attempts &&
+        return interpolate(ngettext("Verification temporarily disabled because of %(failure_count)d failed attempt, please try again soon.",
+                                    "Verification temporarily disabled because of %(failure_count)d failed attempts, please try again soon.",
+                                    why[:failure_count]), Dict("failure_count" => why[:failure_count]))
+    why isa AbstractDict && haskey(why, :error_message) && return string(why[:error_message])
+    gettext("Verification of the token is currently disabled")
+end
 
 """
     OTPLoginView(; template = "registration/login.html", kw...)
 
-django-otp's LoginView: OTPAuthenticationForm (username, password, token) for an anonymous user, and
-OTPTokenForm (only the token) for one already logged in without a second factor; either way the device is
-then recorded. Takes LoginView's keywords.
+django-otp's LoginView: OTPAuthenticationForm (username, password, device and token) for an anonymous user or one
+already verified, and OTPTokenForm (device and token: `OTPTokenForm(req.user, data)`) for one logged in without a
+second factor; either way the device is then recorded. Takes LoginView's keywords. The template shows the form; a
+submit button named `otp_challenge` asks the chosen device for a token (the built-in templates have one once the
+user is known: `form.get_user`).
 """
 function OTPLoginView(; kw...)
     anon = LoginView(; form_class = OTPAuthenticationForm, kw...)
-    known = LoginView(; form_class = OTPTokenForm, kw...)
+    function known(req; k...)
+        u = req.user
+        LoginView(; form_class = data -> u isa AbstractBaseUser ? OTPTokenForm(u, data) : OTPTokenForm(data), kw...)(req; k...)
+    end
     # (Django's LoginView is sensitive_post_parameters(): the password and the token stay out of error reports)
-    sensitive_post_parameters(login_not_required(name_view!((req::Request; k...) -> is_authenticated(req.user) ? known(req; k...) : anon(req; k...), "OTPLoginView")))
+    sensitive_post_parameters(login_not_required(name_view!((req::Request; k...) ->
+        is_authenticated(req.user) && !is_verified(req) ? known(req; k...) : anon(req; k...), "OTPLoginView")))
 end
 
 """
     otp_admin!(site = Admin.site)
 
 Make an admin site want a second factor, as django-otp's OTPAdminSite: only verified staff get in, and its
-login page asks for the token too (OTPAuthenticationForm).
+login page (`otp/admin/login.html`, unless the site has a login template of its own) asks for the device and the
+token once the password is right, with a "Get OTP Challenge" button (OTPAuthenticationForm).
 """
 function otp_admin!(site = Admin.site)
     prev = site.has_permission
     site.has_permission = req -> (prev === nothing ? user_is_staff(req.user) : prev(req)) && is_verified(req)
     site.login_form = OTPAuthenticationForm
+    haskey(site.templates, :login) || (site.templates[:login] = "otp/admin/login.html")
     site
 end
 

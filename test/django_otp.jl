@@ -164,20 +164,34 @@ end
         @test get(c, "/secret/").status == 302 && Juango.getheader(get(c, "/secret/"), "Location") == "/login/?next=/secret/"
         r = post(c, "/login/", Dict("username" => "otp_al", "password" => "pw-al"))
         @test r.status == 200 && occursin("Please enter your OTP token.", text(r))
+        # (#588) the password right: the device select offers al's one device, and the password stays in its input
+        @test occursin("<option value=\"$(persistent_id(d))\"", text(r)) && occursin("value=\"pw-al\"", text(r))
+        # (#588) a token with no device chosen is refused: no guessing among the devices (django-otp #186)
         r = post(c, "/login/", Dict("username" => "otp_al", "password" => "pw-al", "otp_token" => "000000"))
+        @test r.status == 200 && occursin("Please select a device.", text(r))
+        r = post(c, "/login/", Dict("username" => "otp_al", "password" => "pw-al", "otp_device" => persistent_id(d), "otp_token" => "000000"))
         @test r.status == 200 && occursin("Invalid token. Please make sure you have entered it correctly.", text(r))
         r = post(c, "/login/", Dict("username" => "otp_al", "password" => "wrong", "otp_token" => "000000"))
         @test r.status == 200 && occursin("Please enter a correct username and password", text(r))
         d = reloaded(d); d.throttling_failure_count = 0; d.throttling_failure_timestamp = nothing; d.last_t = -1; save!(d)
-        r = post(c, "/login/", Dict("username" => "otp_al", "password" => "pw-al", "otp_token" => Juango.format_token(tok()), "next" => "/secret/"))
+        r = post(c, "/login/", Dict("username" => "otp_al", "password" => "pw-al", "otp_device" => persistent_id(d), "otp_token" => Juango.format_token(tok()), "next" => "/secret/"))
         @test r.status == 302 && Juango.getheader(r, "Location") == "/secret/"
         @test text(get(c, "/secret/")) == "secret"
         # a chosen device, a device that isn't theirs, a challenge
         c2 = Client()
+        # (a device that isn't the user's is no device, as django-otp's _chosen_device)
         r = post(c2, "/login/", Dict("username" => "otp_bo", "password" => "pw-bo", "otp_device" => persistent_id(d), "otp_token" => "123456"))
-        @test occursin("Invalid device. Please select a device.", text(r))
+        @test occursin("Please select a device.", text(r)) && reloaded(d).throttling_failure_count == 0
         e.confirmed = true; e.last_generated_timestamp = nothing; save!(e); empty!(Juango.outbox)      # (no cooldown left from above, #569)
+        # (#588) the challenge button: the chosen device sends a token; with none chosen, or one that can't, nothing is sent
         r = post(c2, "/login/", Dict("username" => "otp_bo", "password" => "pw-bo", "otp_challenge" => "1"))
+        @test r.status == 200 && occursin("The selected OTP device is not interactive", text(r)) && isempty(Juango.outbox)
+        r = post(c2, "/login/", Dict("username" => "otp_bo", "password" => "pw-bo", "otp_device" => persistent_id(s), "otp_challenge" => "1"))
+        @test occursin("The selected OTP device is not interactive", text(r)) && isempty(Juango.outbox)
+        # (bo's devices: an empty choice first, as there are several; the challenge button once the password is right)
+        @test occursin("<option value=\"\"", text(r)) && occursin("<option value=\"$(persistent_id(e))\"", text(r)) &&
+              occursin("name=\"otp_challenge\"", text(r))
+        r = post(c2, "/login/", Dict("username" => "otp_bo", "password" => "pw-bo", "otp_device" => persistent_id(e), "otp_challenge" => "Get OTP Challenge"))
         @test r.status == 200 && occursin("OTP Challenge: sent by email", text(r)) && length(Juango.outbox) == 1
         code = strip(only(Juango.outbox).body)
         r = post(c2, "/login/", Dict("username" => "otp_bo", "password" => "pw-bo", "otp_device" => persistent_id(e), "otp_token" => code))
@@ -193,9 +207,15 @@ end
         r = get(c3, "/login/")
         @test occursin("otp_token", text(r)) && !occursin("name=\"password\"", text(r))
         d = reloaded(d); d.last_t = -1; d.throttling_failure_count = 0; d.throttling_failure_timestamp = nothing; save!(d)
-        @test post(c3, "/login/", Dict("otp_token" => "999999x")).status == 200
+        # (#588) OTPTokenForm: otp_device a required choice of the user's devices (al's one device, chosen already)
+        @test occursin("<option value=\"$(persistent_id(d))\"", text(r)) && occursin("name=\"otp_challenge\"", text(r))
+        r = post(c3, "/login/", Dict("otp_token" => Juango.format_token(tok())))
+        @test r.status == 200 && occursin("This field is required.", text(r))
+        r = post(c3, "/login/", Dict("otp_device" => persistent_id(e), "otp_token" => Juango.format_token(tok())))
+        @test r.status == 200 && occursin("Select a valid choice.", text(r))
+        @test post(c3, "/login/", Dict("otp_device" => persistent_id(d), "otp_token" => "999999x")).status == 200
         d = reloaded(d); d.throttling_failure_count = 0; d.throttling_failure_timestamp = nothing; save!(d)
-        @test post(c3, "/login/", Dict("otp_token" => Juango.format_token(tok()))).status == 302
+        @test post(c3, "/login/", Dict("otp_device" => persistent_id(d), "otp_token" => Juango.format_token(tok()))).status == 302
         @test text(get(c3, "/secret/")) == "secret"
         # if_configured: a user without a device gets through
         c4 = Client()
@@ -206,7 +226,7 @@ end
             c5 = Client()
             @test post(c5, "/plain/", Dict("username" => "otp_al", "password" => "pw-al")).status == 302
             d = reloaded(d); d.last_t = -1; d.throttling_failure_count = 0; d.throttling_failure_timestamp = nothing; save!(d)
-            @test post(c5, "/login/", Dict("otp_token" => Juango.format_token(tok()))).status == 302
+            @test post(c5, "/login/", Dict("otp_device" => persistent_id(d), "otp_token" => Juango.format_token(tok()))).status == 302
             @test text(get(c5, "/secret/")) == "secret"
         end
         # logging out forgets the device; a device that's removed is forgotten too
@@ -221,18 +241,25 @@ end
         # the admin site wants a second factor
         al.is_staff = true; al.is_superuser = true; save!(al)
         st = Admin.site
-        prev_perm, prev_form = st.has_permission, st.login_form
+        prev_perm, prev_form, prev_tpls = st.has_permission, st.login_form, copy(st.templates)
         try
             otp_admin!()
             ca = Client()
+            # (#588) django-otp's LoginViewTestCase.test_admin_login_template: the device and the token once the password is right
             r = get(ca, "/admin/login/")
-            @test occursin("name=\"otp_token\"", text(r)) && occursin("name=\"otp_device\"", text(r))
+            @test occursin("Username:", text(r)) && occursin("Password:", text(r))
+            @test !occursin("OTP Device:", text(r)) && !occursin("OTP Token:", text(r)) && !occursin("name=\"otp_challenge\"", text(r))
             r = post(ca, "/admin/login/", Dict("username" => "otp_al", "password" => "pw-al"))
             @test r.status == 200 && occursin("Please enter your OTP token.", text(r))
+            @test occursin("Username:", text(r)) && occursin("Password:", text(r)) && occursin("OTP Device:", text(r)) && occursin("OTP Token:", text(r))
+            @test occursin("name=\"otp_challenge\"", text(r)) && occursin("<option value=\"$(persistent_id(d))\"", text(r))
             @test get(ca, "/admin/").status == 302
             d = reloaded(d); d.last_t = -1; d.throttling_failure_count = 0; d.throttling_failure_timestamp = nothing; save!(d)
             r = post(ca, "/admin/login/", Dict("username" => "otp_al", "password" => "pw-al", "otp_token" => Juango.format_token(tok())))
-            @test r.status == 302 && get(ca, "/admin/").status == 200
+            @test r.status == 200 && occursin("Please select a device.", text(r))
+            r = post(ca, "/admin/login/", Dict("username" => "otp_al", "password" => "pw-al", "otp_device" => persistent_id(d),
+                                               "otp_token" => Juango.format_token(tok()), "next" => "/admin/"))
+            @test r.status == 302 && Juango.getheader(r, "Location") == "/admin/" && get(ca, "/admin/").status == 200
             # logged in without the token: no admin
             cb = Client()
             post(cb, "/plain/", Dict("username" => "otp_al", "password" => "pw-al"))
@@ -241,7 +268,7 @@ end
             r = get(ca, "/admin/otp/staticdevice/$(s.id)/change/")
             @test r.status == 200 && occursin(t, text(r)) && !occursin("fixed123", text(r))      # (the tokens left, inline)
         finally
-            st.has_permission, st.login_form = prev_perm, prev_form
+            st.has_permission, st.login_form = prev_perm, prev_form; empty!(st.templates); merge!(st.templates, prev_tpls)
         end
         # the plain admin still logs in with a password
         r = post(Client(), "/admin/login/", Dict("username" => "otp_al", "password" => "pw-al"))
@@ -379,6 +406,110 @@ end
         end
     finally
         for M in (StaticToken, StaticDevice, TOTPDevice, HOTPDevice, EmailDevice, OtpSmsDevice, OtpPinDevice)
+            delete!(objects(M))
+        end
+        configure!(; (k => v for (k, v) in old)...)
+    end
+end
+
+# #588: after django-otp's tests.py: OTPAuthenticationFormDeviceRequiredTestCase (django-otp #186, #193),
+# OTPVerificationFailedSignalTestCase (OTPTokenForm(user, data)), LoginViewTestCase (test_authenticate, test_verify)
+# and the challenge button (OTPAuthenticationForm's otp_challenge: the chosen device only).
+@testset "django-otp: the login form names the device; the challenge button (#588)" begin
+    old = Dict(k => get(settings, k, nothing) for k in (:INSTALLED_APPS, :MIDDLEWARE, :ROOT_URLCONF, :LOGIN_URL, :EMAIL_BACKEND))
+    home(req; kw...) = HttpResponse("<span id=\"username\">" * (is_authenticated(req.user) ? req.user.username : "") * "</span>")
+    configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.otp"]),
+               MIDDLEWARE = vcat(Juango.default_settings()[:MIDDLEWARE], [OTPMiddleware]), LOGIN_URL = "/login/", EMAIL_BACKEND = :locmem,
+               ROOT_URLCONF = [path("login/", OTPLoginView(); name = "login"), path("", otp_required(home))])
+    try
+        migrate(verbose = false)
+        alice = create_user("otp3_alice"; password = "password")
+        static_device = create(StaticDevice; user = alice, name = "static", confirmed = true)
+        create(StaticToken; device = static_device, token = "alice-static")
+        totp_device = create(TOTPDevice; user = alice, name = "totp", confirmed = true)
+        tok() = Juango.format_token(totp(hex2bytes(totp_device.key)))
+        refreshed(x) = (refresh!(x); x)
+        unthrottle!(x) = (x = refreshed(x); x.throttling_failure_count = 0; x.throttling_failure_timestamp = nothing; save!(x); x)
+
+        # test_omitted_device_is_rejected: the form is shown again with the user's devices to choose from
+        f = OTPAuthenticationForm(Dict("username" => "otp3_alice", "password" => "password", "otp_token" => tok()))
+        @test !is_valid(f) && f.errors[:__all__] == ["Please select a device."]
+        ch = Juango.otp_field(f, :otp_device).widget.choices
+        @test Set(first.(ch)) == Set(["", persistent_id(static_device), persistent_id(totp_device)]) &&
+              Set(last.(ch[2:end])) == Set(["static", "totp"])
+        # test_unselected_device_choice_is_rejected: an untouched select sends its first option, the empty one
+        f = OTPAuthenticationForm(Dict("username" => "otp3_alice", "password" => "password", "otp_token" => ""))
+        @test !is_valid(f) && f.errors[:__all__] == ["Please enter your OTP token."]
+        @test first(Juango.otp_field(f, :otp_device).widget.choices[1]) == ""
+        f = OTPAuthenticationForm(Dict("username" => "otp3_alice", "password" => "password", "otp_device" => "", "otp_token" => tok()))
+        @test !is_valid(f) && f.errors[:__all__] == ["Please select a device."]
+        # test_omitted_device_does_not_throttle_unrelated_devices
+        @test refreshed(static_device).throttling_failure_count == 0
+        # test_selected_device_still_verifies
+        f = OTPAuthenticationForm(Dict("username" => "otp3_alice", "password" => "password", "otp_device" => persistent_id(totp_device), "otp_token" => tok()))
+        @test is_valid(f) && f.cleaned_data[:_otp_device].id == totp_device.id && Juango.get_user(f).id == alice.id
+        # the password stays in its input while the token is still wanted (django-otp's _update_form)
+        f = OTPAuthenticationForm(Dict("username" => "otp3_alice", "password" => "password"))
+        @test !is_valid(f) && occursin("value=\"password\"", string(Juango.as_p(f)))
+        @test !occursin("value=\"password\"", string(Juango.as_p(OTPAuthenticationForm(Dict("username" => "otp3_alice", "password" => "nope")))))
+        # one device: no empty choice
+        bob = create_user("otp3_bob"; password = "password")
+        bob_static = create(StaticDevice; user = bob, name = "only")
+        create(StaticToken; device = bob_static, token = "bob")
+        @test Juango.otp_device_choices(bob) == Any[persistent_id(bob_static) => "only"]
+
+        # OTPVerificationFailedSignalTestCase: OTPTokenForm(user, data)
+        received = Ref(false)
+        rcv = (sender; kw...) -> (received[] = true)
+        connect!(otp_verification_failed, rcv)
+        try
+            f = OTPTokenForm(alice, Dict("otp_device" => persistent_id(static_device), "otp_token" => "invalid"))
+            @test !is_valid(f) && received[]
+        finally
+            disconnect!(otp_verification_failed, rcv)
+        end
+        static_device = unthrottle!(static_device)
+        # OTPTokenForm: a choice of the user's own devices; another's isn't one
+        f = OTPTokenForm(alice, Dict("otp_device" => persistent_id(bob_static), "otp_token" => "bob"))
+        @test !is_valid(f) && haskey(f.errors, :otp_device)
+        f = OTPTokenForm(alice, Dict("otp_device" => persistent_id(static_device), "otp_token" => "alice-static"))
+        @test is_valid(f) && Juango.get_user(f).id == alice.id
+        @test Juango.get_user(OTPTokenForm(alice)).id == alice.id
+        create(StaticToken; device = static_device, token = "alice-static")
+
+        # the challenge button: the chosen device only; an error from it is shown
+        mail = create(EmailDevice; user = alice, name = "mail", email = "alice@example.com")
+        empty!(Juango.outbox)
+        f = OTPAuthenticationForm(Dict("username" => "otp3_alice", "password" => "password", "otp_device" => persistent_id(totp_device), "otp_challenge" => "1"))
+        @test !is_valid(f) && f.errors[:__all__] == ["The selected OTP device is not interactive"] && isempty(Juango.outbox)
+        f = OTPAuthenticationForm(Dict("username" => "otp3_alice", "password" => "password", "otp_device" => persistent_id(mail), "otp_challenge" => ""))
+        @test !is_valid(f) && f.errors[:__all__] == ["Please enter your OTP token."] && isempty(Juango.outbox)     # (an empty value isn't the button)
+        f = OTPAuthenticationForm(Dict("username" => "otp3_alice", "password" => "password", "otp_device" => persistent_id(mail), "otp_challenge" => "1"))
+        @test !is_valid(f) && f.errors[:__all__] == ["OTP Challenge: sent by email"] && length(Juango.outbox) == 1
+        override_settings(EMAIL_BACKEND = msgs -> error("mail server down"), OTP_EMAIL_COOLDOWN_DURATION = 0) do
+            f = OTPAuthenticationForm(Dict("username" => "otp3_alice", "password" => "password", "otp_device" => persistent_id(mail), "otp_challenge" => "1"))
+            @test !is_valid(f) && only(f.errors[:__all__]) == "Error generating challenge: mail server down"
+        end
+        delete!(mail)
+
+        # LoginViewTestCase.test_authenticate: username, password, device and token, then the page
+        c = Client()
+        r = post(c, "/login/", Dict("username" => "otp3_alice", "password" => "password", "otp_device" => persistent_id(static_device),
+                                    "otp_token" => "alice-static", "next" => "/"))
+        @test r.status == 302 && Juango.getheader(r, "Location") == "/"
+        @test occursin("<span id=\"username\">otp3_alice</span>", text(get(c, "/")))
+        # test_verify: logged in with the password already, the device and token
+        create(StaticToken; device = static_device, token = "alice-static")
+        c2 = Client()
+        force_login!(c2, Juango.get(User; id = alice.id))
+        @test get(c2, "/").status == 302
+        r = post(c2, "/login/", Dict("otp_device" => persistent_id(static_device), "otp_token" => "alice-static", "next" => "/"))
+        @test r.status == 302 && Juango.getheader(r, "Location") == "/"
+        @test occursin("<span id=\"username\">otp3_alice</span>", text(get(c2, "/")))
+        # a verified user gets the whole form again (django-otp's LoginView: anonymous or verified)
+        @test occursin("name=\"password\"", text(get(c2, "/login/")))
+    finally
+        for M in (StaticToken, StaticDevice, TOTPDevice, HOTPDevice, EmailDevice)
             delete!(objects(M))
         end
         configure!(; (k => v for (k, v) in old)...)
