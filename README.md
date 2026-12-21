@@ -2238,9 +2238,38 @@ Feed-level options (`title`, `link`, `description`, `subtitle`, `items`, `langua
 - `item_author_name`, `item_author_email` (RSS shows `email (name)`), `item_author_link` (Atom's `uri`)
 - `item_guid` (default: the link) and `item_guid_is_permalink` (a guid other than the link is marked `isPermaLink="false"` unless you say otherwise)
 - `item_categories`, `item_comments`, `item_copyright`
-- `item_enclosures`: `(url, length, mime_type)` tuples; RSS allows one per item
+- `item_enclosures`: `Enclosure(url, length, mime_type)`s or tuples; RSS allows one per item. Or `item_enclosure_url`, `item_enclosure_length` and `item_enclosure_mime_type` for one
+- `item_extra_kwargs`: a function of the item giving more values for the item (`Dict("duration" => ...)`), for a custom generator
 
-`title_template` and `description_template` render each item with `obj` and `site` in the context. Links are made absolute with the request's host, as Django's `add_domain` does (https for a secure request; URLs with a scheme, such as `mailto:`, stay as they are). Naive datetimes are taken to be in `TIME_ZONE`, and dates are written with their offset (`+0100`). The response's `Last-Modified` is the latest item date. An item without `item_link` needs `get_absolute_url`, or the feed raises `ImproperlyConfigured`.
+`feed_guid` is the Atom feed's `<id>` (default: the link). `language` defaults to the active language. `stylesheets` (Django 5.2) puts `<?xml-stylesheet?>`s at the top of an RSS feed: URLs or `Stylesheet(url; mimetype, media)`s (the type is guessed from the URL, `text/xsl` for `.xsl`; `nothing` leaves it out). `feed_extra_kwargs` gives more values for the feed. `feed_type` is `:rss` (RSS 2.0), `:atom`, `:rss091` (RSS 0.91) or a generator type of your own.
+
+The generators are Django's `django.utils.feedgenerator`, usable on their own: `Rss201rev2Feed` (alias `DefaultFeed`), `RssUserland091Feed` and `Atom1Feed`, under the abstract `SyndicationFeed` and `RssFeed`.
+
+```julia
+feed = Rss201rev2Feed("Tidbits", "http://example.com/", "A group blog"; language = "en", stylesheets = ["/feed.xsl"])
+Juango.add_item!(feed, "Hello", "http://example.com/hello/", "Testing."; pubdate = now(), enclosures = [Enclosure(url, 1234, "audio/mpeg")])
+xml = write_string(feed)          # or write(io, feed); Juango.feed_content_type(feed)
+```
+
+A custom generator (a podcast feed, say) is a struct with `feed` and `items` fields under one of them, with methods of the hooks `Juango.root_attributes(f)`, `Juango.add_root_elements(f, handler)`, `Juango.item_attributes(f, item)` and `Juango.add_item_elements(f, handler, item)`; `invoke` on the parent type is Python's `super()`, and the handler has `Juango.add_quick_element(handler, name, contents = nothing, attrs = Dict())`, `start_element`, `end_element` and `characters`. Items and the feed are dictionaries with Django's keys (`item["title"]`, `item["pubdate"]`, ... and the extra keywords):
+
+```julia
+struct ITunesFeed <: Rss201rev2Feed
+    feed::Dict{String,Any}
+    items::Vector{Dict{String,Any}}
+end
+Juango.root_attributes(f::ITunesFeed) =
+    merge(invoke(Juango.root_attributes, Tuple{Rss201rev2Feed}, f), Dict("xmlns:itunes" => "http://www.itunes.com/dtds/podcast-1.0.dtd"))
+function Juango.add_item_elements(f::ITunesFeed, h, item)
+    invoke(Juango.add_item_elements, Tuple{Rss201rev2Feed,Any,Any}, f, h, item)
+    Juango.add_quick_element(h, "itunes:duration", item["duration"])
+end
+podcast = Feed(...; feed_type = ITunesFeed, item_extra_kwargs = ep -> Dict("duration" => ep.duration))
+```
+
+`Juango.get_feed(feed, obj, req)` gives the filled generator, as Django's `get_feed`. Attributes are written sorted, as Django's, and control characters raise `Juango.UnserializableContentError`.
+
+`title_template` and `description_template` render each item with `obj` and `site` in the context (`get_context_data = (; item, site, obj, request) -> Dict(...)` gives a context of your own; `Juango.feed_context_data(; kw...)` is the default); a template that doesn't exist falls back to `item_title`/`item_description`, as Django's. Links are made absolute with the request's host, as Django's `add_domain` does (https for a secure request; URLs with a scheme, such as `mailto:`, stay as they are). Naive datetimes are taken to be in `TIME_ZONE`, and dates are written with their offset (`+0100`). The response's `Last-Modified` is the latest item date (with `item_pubdate` or `item_updateddate`). As in Django, an item's author email and link are only written with an author name. An item without `item_link` needs `get_absolute_url`, or the feed raises `ImproperlyConfigured`.
 
 ### Flat pages
 

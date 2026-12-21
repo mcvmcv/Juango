@@ -574,9 +574,9 @@ end
         r = get(c, "/feed/atom/")
         x = text(r)
         @test getheader(r, "Content-Type") == "application/atom+xml; charset=utf-8"
-        @test occursin("<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:lang=\"en\"><title>Latest articles</title>", x)
+        @test occursin("<feed xml:lang=\"en\" xmlns=\"http://www.w3.org/2005/Atom\"><title>Latest articles</title>", x)   # (attributes sorted, as Django's)
         @test occursin("<link href=\"http://testserver/articles/\" rel=\"alternate\"/><link href=\"http://testserver/feed/atom/\" rel=\"self\"/>", x)
-        @test occursin("<id>http://testserver/articles/</id><updated>", x) && occursin("<subtitle>New &lt;stuff&gt;</subtitle><author><name>Editor</name></author>", x)
+        @test occursin("<id>http://testserver/articles/</id><updated>", x) && occursin("<author><name>Editor</name></author><subtitle>New &lt;stuff&gt;</subtitle>", x)
         @test occursin("<entry><title>feed-3 &amp; co</title><link href=\"http://testserver/articles/$(a3.id)/\" rel=\"alternate\"/>", x)
         @test occursin("<published>" * Dates.format(date_of(a3), "yyyy-mm-ddTHH:MM:SS") * "+00:00</published>", x)
         @test occursin("<summary type=\"html\">&lt;p&gt;Body 3&lt;/p&gt;</summary><category term=\"news\"/>", x)
