@@ -61,7 +61,7 @@ export
     get_geoms, set_spatial_filter!, ogr_field, identify_srid, LayerMapping, LayerMapError, LayerMappingError,
     InvalidString, InvalidDecimal, InvalidInteger, MissingForeignKey, ogrinspect, ogrinspect_mapping, Raster,
     RasterBand, RasterXY, RasterError, RasterField, geotransform, set_geotransform!, band_data, band_data!,
-    band_statistics, from_pgraster, to_pgraster, hexpgraster, BaseGeometryWidget, OpenLayersWidget, OSMWidget, GISModelAdmin,
+    band_statistics, from_pgraster, to_pgraster, hexpgraster, warp, raster_info, raster_srs, vsi_buffer, is_vsi_based, BaseGeometryWidget, OpenLayersWidget, OSMWidget, GISModelAdmin,
     widget_serialize, widget_deserialize, GISFeatures, gis_features, has_function
 
 include("gis.jl")
@@ -74,7 +74,7 @@ include("gis_srs.jl")         # SpatialReference (WKT, EPSG, PROJ strings, throu
 include("gis_proj.jl")        # PROJ (PROJ_jll): definitions, EPSG codes, CoordTransform and transform
 include("gis_geos_api.jl")    # WKT/WKB readers, GEOS's and OGR's smaller APIs
 include("gis_geoip2.jl")      # GeoIP2: MaxMind DB files, in plain Julia
-include("gis_raster.jl")      # in-memory rasters and RasterField (PostGIS raster)
+include("gis_raster.jl")      # rasters (read, written, warped and transformed by GDAL) and RasterField (PostGIS raster)
 include("gis_mysql.jl")      # MySQL and MariaDB spatial columns, lookups and functions; gis_features()
 include("gis_widgets.jl")     # the map widgets (Django's OpenLayersWidget, OSMWidget) and GISModelAdmin
 

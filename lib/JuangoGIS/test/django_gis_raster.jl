@@ -1,16 +1,19 @@
-# Django's gis_tests rasterapp (RasterFieldTest, RasterFieldFormTest) and the in-memory parts of gdal_tests/test_raster.py
-# (GDALRasterTests, GDALBandTests), ported (#308): Raster values on every backend, RasterField on PostGIS.
+# Django's gis_tests rasterapp (RasterFieldTest, RasterFieldFormTest) and gdal_tests/test_raster.py (GDALRasterTests,
+# GDALBandTests), ported (#308, #598): Raster values on every backend, RasterField on PostGIS.
 # julia --project=test lib/JuangoGIS/test/django_gis_raster.jl   (RasterFieldTest needs JUANGO_TEST_DATABASE=postgresql://... with PostGIS)
 #
-# Juango's rasters are in memory, in plain Julia (no GDAL), so:
+# Juango's rasters are Julia values that GDAL reads, writes, warps and transforms (GDAL_jll), so:
 # - `band.data()` is `band_data(band)`, a height x width matrix (numpy's shape); `band.data(values, offset, size, shape)`
 #   is `band_data!(band, values; offset, size, shape)`; `band.statistics()` is `band_statistics(band)`.
-#   `rast.geotransform = gt` is `set_geotransform!(rast, gt)`; `rast.srs.srid` is `rast.srid`; `clone()` is `copy`.
+#   `rast.geotransform = gt` is `set_geotransform!(rast, gt)`; `rast.srs` is `raster_srs(rast)`, `rast.srs.srid`
+#   `rast.srid`; `rast.info` is `raster_info(rast)`; `rast.vsi_buffer` is `vsi_buffer(rast)`; `rast.driver.name` is
+#   `rast.driver`; `clone()` is `JuangoGIS.clone(r)` (`copy(r)` the in-memory copy).
 # - bands are numbered from 1 in Julia (`rast.bands[1]`); in a lookup path, as Django's, from 0 (rast__0__contains).
-# - a bad raster definition is a RasterError (GDALException).
-# Not translated: the file-based rasters (GeoTIFF: reading, writing, compression, /vsimem/ and zip paths, metadata,
-# info), warp and transform (GDAL's; a raster saved to a RasterField in another SRID is transformed by PostGIS, as
-# test_implicit_raster_transformation checks), color_interp, test_lookup_invalid_band_lhs (a custom transform class),
+# - a bad raster definition, or a file GDAL can't read, is a RasterError (GDALException).
+# - a raster is read whole into memory: a file raster's later changes stay in memory (write them with `warp` or
+#   `clone` to a file name), so test_read_mode_error and the PAM file of test_band_statistics aren't translated, and
+#   approximate statistics are GDAL's sampling of an in-memory band (not of the GeoTIFF's 50-row blocks).
+# Not translated: test_lookup_invalid_band_lhs (a custom transform class), test_raster_transform_clone (a mock),
 # test_geometry_lookup_falls_back_to_default_max_geom_collections (Juango's WKT parser has no such limit).
 @isdefined(TEST_SETUP_DONE) || include(joinpath(@__DIR__, "..", "..", "..", "test", "setup.jl"))
 using JuangoGIS
@@ -151,6 +154,204 @@ rowmajor(m) = vec(permutedims(m))
     @test rowmajor(band_data(back.bands[1])) == [3] && back.bands[1].nodata_value == 3
 end
 
+# (gis_data/rasters: Django's raster.tif, and its raster.numpy.txt with the values written as integers)
+const DGR_RS_PATH = joinpath(@__DIR__, "gis_data", "rasters", "raster.tif")
+"(a raster made in a function, so nothing on the test's stack keeps it alive for the GC test)"
+dgr_vsi_raster(path) = (r = Raster(Dict("name" => path, "driver" => "tif", "width" => 4, "height" => 4, "srid" => 4326,
+                                        "bands" => [Dict("data" => 0:15)])); (r.width, Raster(path).width))
+
+@testset "django gis_tests gdal_tests: GDALRasterTests, GDALBandTests (files, through GDAL)" begin
+    rs = Raster(DGR_RS_PATH)
+    # test_gdalraster_input_as_path, test_rs_name_repr, test_rs_driver
+    @test rs.name == DGR_RS_PATH && rs.driver == "GTiff"
+    @test sprint(show, rs) == "Raster(163x174, srid=3086, 1 band)"
+    # test_rs_driver_instantiated_from_index
+    mktempdir() do dir
+        tiff = only(i for i in 0:driver_count()-1 if Driver(i).name == "GTiff")
+        r = Raster(Dict("name" => joinpath(dir, "newraster.tif"), "driver" => tiff, "width" => 4, "height" => 4, "srid" => 4326,
+                        "bands" => [Dict("data" => 0:15)]))
+        @test r.driver == "GTiff" && isfile(joinpath(dir, "newraster.tif"))
+    end
+    # test_rs_size, test_rs_srs
+    @test (rs.width, rs.height) == (163, 174)
+    @test rs.srid == 3086 && raster_srs(rs).srid == 3086 && raster_srs(rs).units == (1.0, "metre")
+    # test_geotransform_and_friends (the file's)
+    @test geotransform(rs) == [511700.4680706557, 100.0, 0.0, 435103.3771231986, 0.0, -100.0]
+    @test collect(rs.origin) == [511700.4680706557, 435103.3771231986] && rs.origin.x == 511700.4680706557
+    @test collect(rs.scale) == [100.0, -100.0] && collect(rs.skew) == [0, 0]
+    # test_rs_extent, test_rs_bands
+    @test extent(rs) == (511700.4680706557, 417703.3771231986, 528000.4680706557, 435103.3771231986)
+    @test length(rs.bands) == 1 && rs.bands[1] isa RasterBand
+
+    # test_file_based_raster_creation
+    mktempdir() do dir
+        path = joinpath(dir, "raster.tif")
+        Raster(Dict("datatype" => JuangoGIS.datatype(rs.bands[1]), "driver" => "tif", "name" => path, "width" => 163, "height" => 174,
+                    "nr_of_bands" => 1, "srid" => raster_srs(rs).wkt, "origin" => collect(rs.origin), "scale" => collect(rs.scale),
+                    "skew" => collect(rs.skew), "bands" => [Dict("data" => band_data(rs.bands[1]), "nodata_value" => rs.bands[1].nodata_value)]))
+        restored = Raster(path)
+        @test replace(raster_srs(restored).wkt, "TOWGS84[0,0,0,0,0,0,0]," => "") == replace(raster_srs(rs).wkt, "TOWGS84[0,0,0,0,0,0,0]," => "")
+        @test geotransform(restored) == geotransform(rs)
+        @test band_data(restored.bands[1]) == band_data(rs.bands[1])
+    end
+    # test_nonexistent_file
+    @test_throws "Unable to read raster source input \"nonexistent.tif\"." Raster("nonexistent.tif")
+
+    # test_vsi_raster_creation, test_vsi_buffer_length
+    bytes = read(DGR_RS_PATH)
+    vsimem = Raster(bytes)
+    @test startswith(vsimem.name, "/vsimem/") && is_vsi_based(vsimem)
+    @test band_data(vsimem.bands[1]) == band_data(rs.bands[1])
+    @test length(vsi_buffer(vsimem)) == length(bytes)
+    # test_vsi_raster_deletion: the /vsimem/ file is GDAL's while a raster of it is alive
+    path = "/vsimem/raster_juango_test.tif"
+    @test dgr_vsi_raster(path) == (4, 4)
+    GC.gc(true); GC.gc(true)
+    @test_throws "Could not open the datasource at \"$path\"" Raster(path)
+    # test_vsi_invalid_buffer_error
+    @test_throws "Failed creating VSI raster from the input buffer." Raster(Vector{UInt8}(b"not-a-raster-buffer"))
+    # (bytes aren't opened as a VRT: it would read other files)
+    vrt = """<VRTDataset rasterXSize="163" rasterYSize="174"><VRTRasterBand dataType="Byte" band="1"><SimpleSource>
+             <SourceFilename relativeToVRT="0">$DGR_RS_PATH</SourceFilename><SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>"""
+    @test_throws "Failed creating VSI raster from the input buffer." Raster(Vector{UInt8}(codeunits(vrt)))
+    # test_vsi_buffer_property
+    rast = Raster(Dict("name" => "/vsimem/raster_juango_buffer.tif", "driver" => "tif", "width" => 4, "height" => 4, "srid" => 4326,
+                       "bands" => [Dict("data" => 0:15)]))
+    @test rowmajor(band_data(Raster(vsi_buffer(rast)).bands[1])) == collect(0:15)
+    @test vsi_buffer(rs) === nothing
+    # test_vsi_vsizip_filesystem, test_non_vsimem_raster_not_unlinked
+    mktempdir() do dir
+        zpath = joinpath(dir, "raster.zip")
+        write(zpath, Juango.zip_bytes(["raster.tif" => bytes]))
+        zp = "/vsizip/" * joinpath(zpath, "raster.tif")
+        rst = Raster(zp)
+        @test rst.driver == rs.driver && rst.name == zp && is_vsi_based(rst) && vsi_buffer(rst) === nothing
+        rst = nothing; GC.gc(true)
+        @test isfile(zpath) && Raster(zp).width == 163
+    end
+
+    # test_raster_metadata_property (the file's)
+    @test rs.metadata["DEFAULT"] == Dict("AREA_OR_POINT" => "Area")
+    @test rs.metadata["IMAGE_STRUCTURE"] == Dict("INTERLEAVE" => "BAND")
+
+    # test_raster_info_accessor
+    infos = raster_info(rs)
+    info_lines = [strip(l) for l in split(infos, "\n") if !isempty(strip(l))]
+    for line in ["Driver: GTiff/GeoTIFF", "Files: $DGR_RS_PATH", "Size is 163, 174", "Origin = (511700.468070655711927,435103.377123198588379)",
+                 "Pixel Size = (100.000000000000000,-100.000000000000000)", "Metadata:", "AREA_OR_POINT=Area", "Image Structure Metadata:",
+                 "INTERLEAVE=BAND", "Band 1 Block=163x50 Type=Byte, ColorInterp=Gray", "NoData Value=15"]
+        @test line in info_lines
+    end
+    for re in [r"Upper Left  \(  511700.468,  435103.377\) \( 82d51'46.1\d\"W, 27d55' 1.5\d\"N\)",
+               r"Lower Left  \(  511700.468,  417703.377\) \( 82d51'52.0\d\"W, 27d45'37.5\d\"N\)",
+               r"Upper Right \(  528000.468,  435103.377\) \( 82d41'48.8\d\"W, 27d54'56.3\d\"N\)",
+               r"Lower Right \(  528000.468,  417703.377\) \( 82d41'55.5\d\"W, 27d45'32.2\d\"N\)",
+               r"Center      \(  519850.468,  426403.377\) \( 82d46'50.6\d\"W, 27d50'16.9\d\"N\)"]
+        @test occursin(re, infos)
+    end
+    @test occursin("NAD83 / Florida GDL Albers", infos)
+    @test occursin("Driver: MEM", raster_info(Raster(JSON_RASTER)))     # (an in-memory raster's: its MEM dataset's)
+
+    # test_compressed_file_based_raster_creation
+    mktempdir() do dir
+        path = joinpath(dir, "raster.tif")
+        compressed = warp(rs, Dict("papsz_options" => Dict("compress" => "packbits"), "name" => path))
+        @test compressed.driver == "GTiff" && filesize(compressed.name) < filesize(rs.name)
+        compressed = Raster(Dict("datatype" => 14, "driver" => "tif", "name" => path, "width" => 40, "height" => 40, "srid" => 3086,
+                                 "origin" => (500000, 400000), "scale" => (100, -100), "skew" => (0, 0),
+                                 "bands" => [Dict("data" => 0:41, "nodata_value" => 127)],
+                                 "papsz_options" => Dict("compress" => "packbits", "blockxsize" => 23, "blockysize" => 23)))
+        compressed = Raster(compressed.name)
+        @test compressed.metadata["IMAGE_STRUCTURE"]["COMPRESSION"] == "PACKBITS"
+        @test JuangoGIS.datatype(compressed.bands[1]) == 14 && eltype(band_data(compressed.bands[1])) == Int8
+        @test rowmajor(band_data(compressed.bands[1]))[1:43] == [0:41; 0]          # (fewer values than pixels: zeros after, as Django's)
+        @test occursin("Block=40x23", raster_info(compressed))
+    end
+
+    # test_raster_warp
+    source = Raster(Dict("datatype" => 1, "driver" => "MEM", "name" => "sourceraster", "width" => 4, "height" => 4, "nr_of_bands" => 1,
+                         "srid" => 3086, "origin" => (500000, 400000), "scale" => (100, -100), "skew" => (0, 0),
+                         "bands" => [Dict("data" => 0:15, "nodata_value" => 255)]))
+    target = warp(source, Dict("scale" => [200, -200], "width" => 2, "height" => 2))
+    @test (target.width, target.height) == (2, 2) && collect(target.scale) == [200, -200]
+    @test JuangoGIS.datatype(target.bands[1]) == JuangoGIS.datatype(source.bands[1])
+    @test target.name == "sourceraster_copy.MEM"
+    @test rowmajor(band_data(target.bands[1])) == [5, 7, 13, 15]
+    target = warp(source, Dict("name" => "/path/to/targetraster.tif", "datatype" => 6))
+    @test JuangoGIS.datatype(target.bands[1]) == 6 && target.name == "/path/to/targetraster.tif" && target.driver == "MEM"
+    @test rowmajor(band_data(target.bands[1])) == Float32.(0:15)
+    @test rowmajor(band_data(warp(source, Dict("scale" => [200, -200], "width" => 2, "height" => 2, "datatype" => 6);
+                                  resampling = "Average").bands[1])) == [2.5, 4.5, 10.5, 12.5]
+    @test_throws ArgumentError warp(source; resampling = "Nearest")
+    # test_raster_warp_nodata_zone
+    source = Raster(Dict("datatype" => 1, "driver" => "MEM", "width" => 4, "height" => 4, "srid" => 3086, "origin" => (500000, 400000),
+                         "scale" => (100, -100), "skew" => (0, 0), "bands" => [Dict("data" => 0:15, "nodata_value" => 23)]))
+    @test rowmajor(band_data(warp(source, Dict("origin" => (200000, 200000))).bands[1])) == fill(23, 16)
+
+    # test_raster_clone (in memory, and file based)
+    mktempdir() do dir
+        for (driver, name, nodata) in (("MEM", "", 23), ("tif", joinpath(dir, "raster.tif"), 99))
+            source = Raster(Dict("datatype" => 1, "driver" => driver, "name" => name, "width" => 4, "height" => 4, "srid" => 3086,
+                                 "origin" => (500000, 400000), "scale" => (100, -100), "skew" => (0, 0),
+                                 "bands" => [Dict("data" => 0:15, "nodata_value" => nodata)]))
+            c = JuangoGIS.clone(source)
+            @test c.name != source.name && c !== source && c.driver == source.driver
+            @test (c.srid, c.width, c.height) == (source.srid, source.width, source.height)
+            @test collect(c.origin) == collect(source.origin) && collect(c.scale) == collect(source.scale) && collect(c.skew) == collect(source.skew)
+            driver == "tif" && @test c.name == source.name * "_copy.GTiff" && isfile(c.name)
+        end
+    end
+
+    # test_raster_transform
+    mktempdir() do dir
+        for (i, srs) in enumerate((3086, "3086", SpatialReference(3086)))
+            ndv = 99
+            source = Raster(Dict("datatype" => 1, "driver" => "tif", "name" => joinpath(dir, "raster$i.tif"), "width" => 5, "height" => 5,
+                                 "nr_of_bands" => 1, "srid" => 4326, "origin" => (-5, 5), "scale" => (2, -2), "skew" => (0, 0),
+                                 "bands" => [Dict("data" => 0:24, "nodata_value" => ndv)]))
+            target = Raster(transform(source, srs).name)             # (reloaded from its file)
+            @test target.srid == 3086 && (target.width, target.height) == (7, 7)
+            @test JuangoGIS.datatype(target.bands[1]) == JuangoGIS.datatype(source.bands[1])
+            @test isapprox(target.origin.x, 9124842.791079799; atol = 1e-3) && isapprox(target.origin.y, 1589911.6476407414; atol = 1e-3)
+            @test isapprox(target.scale.x, 223824.82664250192; atol = 1e-3) && isapprox(target.scale.y, -223824.82664250192; atol = 1e-3)
+            @test collect(target.skew) == [0, 0]
+            @test rowmajor(band_data(target.bands[1])) ==
+                [ndv, ndv, ndv, ndv, 4, ndv, ndv, ndv, ndv, 2, 3, 9, ndv, ndv, ndv, 1, 2, 8, 13, 19, ndv, 0, 6, 6, 12, 18, 18, 24, ndv,
+                 10, 11, 16, 22, 23, ndv, ndv, ndv, 15, 21, 22, ndv, ndv, ndv, ndv, 20, ndv, ndv, ndv, ndv]
+        end
+        # test_raster_transform_clone_name: the same SRS and driver, a clone with the name given
+        source = Raster(Dict("datatype" => 1, "driver" => "tif", "name" => joinpath(dir, "src.tif"), "width" => 5, "height" => 5,
+                             "srid" => 4326, "origin" => (-5, 5), "scale" => (2, -2), "bands" => [Dict("data" => 0:24, "nodata_value" => 99)]))
+        clone_name = joinpath(dir, "src.tif_respect_name.GTiff")
+        target = transform(source, 4326; name = clone_name)
+        @test target.name == clone_name && target == source
+        # (an in-memory raster stays in memory)
+        @test transform(Raster(JSON_RASTER), 3086).driver == "MEM"
+        @test_throws ArgumentError transform(source, 1.5)
+    end
+
+    # GDALBandTests.test_band_data
+    band = rs.bands[1]
+    @test (band.width, band.height) == (163, 174) && band.description == ""
+    @test JuangoGIS.datatype(band) == 1 && JuangoGIS.datatype(band; as_string = true) == "GDT_Byte"
+    @test color_interp(band) == 1 && color_interp(band; as_string = true) == "GCI_GrayIndex"
+    @test band.nodata_value == 15
+    expected = permutedims(reduce(hcat, [parse.(Float64, split(l)) for l in eachline(joinpath(@__DIR__, "gis_data", "rasters", "raster.numpy.txt"))]))
+    @test size(band_data(band)) == (band.height, band.width) && band_data(band) == expected
+    # test_band_statistics (exact; approximate is GDAL's sampling of the band in memory)
+    smin, smax, smean, sstd = band_statistics(band)
+    @test (smin, smax) == (0, 9) && smean ≈ 2.828326634228898 && sstd ≈ 2.4260526986669095
+    @test (JuangoGIS.band_min(band), JuangoGIS.band_max(band)) == (0, 9) && JuangoGIS.band_mean(band) ≈ 2.828326634228898
+    amin, amax, amean, _ = band_statistics(band; approximate = true)
+    @test (amin, amax) == (0, 9) && abs(amean - smean) < 0.1
+    # (bands of GDAL's other integer types)
+    for (dt, T) in ((12, UInt64), (13, Int64), (14, Int8))
+        r = Raster(Dict("datatype" => dt, "width" => 2, "height" => 1, "srid" => 4326, "bands" => [Dict("data" => [1, 2], "nodata_value" => 2)]))
+        @test eltype(band_data(r.bands[1])) == T && band_statistics(r.bands[1]) == (1.0, 1.0, 1.0, 0.0)
+        @test_throws "PostGIS rasters have no" to_pgraster(r)
+    end
+end
+
 module DgrastModels   # (unmanaged off PostgreSQL: another file's migrate on SQLite would create raster columns)
 using Juango, JuangoGIS
 @model struct RasterModel
@@ -172,6 +373,12 @@ const DgrRasterModel, DgrRasterRelatedModel = DgrastModels.RasterModel, DgrastMo
     @test !(:rast in names) && :rastprojected in names
     # test_verbose_name_arg
     @test Juango.getfield_meta(DgrRasterModel, :rast).verbose_name == "A Verbose Raster Name"
+    # (a form's input is a raster's JSON (or PostGIS's hex), never a path on the server for GDAL to open)
+    fld = Juango.getfield_meta(DgrRasterModel, :rastprojected)
+    v, errs = Juango.kind_form_value(Val(:raster), fld, DGR_RS_PATH)
+    @test v === nothing && !isempty(errs)
+    v, errs = Juango.kind_form_value(Val(:raster), fld, JSON_RASTER)
+    @test v isa Raster && errs === nothing
 end
 
 if !IS_POSTGRES
@@ -212,6 +419,13 @@ end
         d["driver"] = "tif"
         @test_throws ("Only in-memory (MEM) data definitions can be assigned to RasterField (got: 'tif'). " *
                       "Wrap the definition in Raster() to use another driver.") create(DgrRasterModel; rast = d)
+        mktempdir() do dir                                 # (wrapped in Raster(): written by GDAL)
+            d["name"] = joinpath(dir, "new_raster.tif")
+            r = create(DgrRasterModel; rast = Raster(d))
+            @test isfile(d["name"]) && (o = r; refresh!(o); o).rast.width == 5
+        end
+        d["name"] = "/vsimem/raster.tif"                   # (no exception for virtual paths: some drivers still write to disk)
+        @test_throws "Only in-memory (MEM) data definitions" create(DgrRasterModel; rast = d)
 
         # test_access_band_data_directly_from_queryset
         create(DgrRasterModel; rast = JSON_RASTER)
@@ -240,8 +454,8 @@ end
         @test all(isapprox.(geotransform(r.rast),
                             [-87.9298551266551, 9.459646421449934e-06, 0.0, 23.94249275457565, 0.0, -9.459646421449934e-06]; atol = 1e-6))
 
-        # test_instantiate_raster_driver_from_index (Juango has one driver, MEM)
-        d = JSON.parse(JSON_RASTER); d["driver"] = 0
+        # test_instantiate_raster_driver_from_index
+        d = JSON.parse(JSON_RASTER); d["driver"] = only(i for i in 0:driver_count()-1 if Driver(i).name == "MEM")
         @test (o = create(DgrRasterModel; rast = d); refresh!(o); o).rast.driver == "MEM"
 
         reset()

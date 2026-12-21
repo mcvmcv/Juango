@@ -1,22 +1,30 @@
-# --- rasters (Django's GDALRaster and RasterField, in plain Julia) -------------------------------------------------
+# --- rasters (Django's GDALRaster and RasterField, through GDAL: GDAL_jll's C API) -------------------------------
 #
 #     r = Raster(Dict("srid" => 4326, "width" => 5, "height" => 5, "origin" => [0, 0], "scale" => [-1, 1],
 #                     "bands" => [Dict("data" => 0:24, "nodata_value" => 99)]))
-#     r.width, r.srid, r.origin.x, r.scale.y; geotransform(r); extent(r)
+#     r = Raster("elevation.tif"); r = Raster(read("elevation.tif")); r = Raster("/vsizip/dem.zip/dem.tif")
+#     r.width, r.srid, r.origin.x, r.scale.y, r.driver; geotransform(r); extent(r); raster_srs(r); raster_info(r)
 #     band_data(r.bands[1])                    # a height x width matrix (numpy's shape)
 #     band_data!(r.bands[1], [1, 2, 3, 4]; offset = (1, 1), size = (2, 2))
 #     r.bands[1].nodata_value = 0; band_statistics(r.bands[1])
+#     warp(r, Dict("scale" => [200, -200], "width" => 2, "height" => 2)); transform(r, 3086)
+#     Raster(Dict(..., "driver" => "tif", "name" => "/data/out.tif"))   # written by GDAL's GeoTIFF driver
 #
 #     @model struct Elevation
 #         rast = RasterField(srid = 4326)   # PostGIS's raster type (postgis_raster)
 #     end
 #     filter(objects(Elevation); rast__intersects = Point(1, 2)); filter(...; rast__1__contains = (r, 1))
 #
-# Rasters are in memory (GDAL's MEM driver): built from a Dict or its JSON, or PostGIS's raster serialization (what
-# the database gives). Juango reads no raster files (GeoTIFF etc.: that's libgdal's), and transforms a raster to
-# another SRID through PostGIS (ST_Transform, as when it is saved to a RasterField in another SRID).
+# A Raster's values are Julia's (its size, geotransform, SRID, and each band's pixels in a Julia vector), so they read
+# and change as fields: `r.origin.x = 3`, `band.nodata_value = 0`. GDAL does the rest: every raster it reads (GeoTIFF
+# and anything else GDAL's raster drivers read, a /vsizip/ or /vsimem/ path, or bytes through /vsimem/) is read into
+# one, a raster with another driver is written by GDAL, and warp, transform, statistics, `band_data!` with a shape and
+# `raster_info` run on a GDAL MEM dataset over the raster's own pixels (no copy). A RasterField's raster in another SRID
+# is transformed by PostGIS (ST_Transform), as Django's.
 
-"Raised for a bad raster definition (Django's GDALException)."
+using GDAL_jll: libgdal
+
+"Raised for a bad raster definition, or a raster GDAL can't read or write (Django's GDALException)."
 struct RasterError <: Exception
     msg::String
 end
@@ -32,37 +40,48 @@ Base.length(::RasterXY) = 2
 Base.show(io::IO, p::RasterXY) = print(io, "[", p.x, ", ", p.y, "]")
 
 # GDAL's pixel types (Django's datatype numbers) and their Julia types; PostGIS's numbers for them
-const RASTER_TYPES = Dict{Int,DataType}(1 => UInt8, 2 => UInt16, 3 => Int16, 4 => UInt32, 5 => Int32, 6 => Float32, 7 => Float64)
+const RASTER_TYPES = Dict{Int,DataType}(1 => UInt8, 2 => UInt16, 3 => Int16, 4 => UInt32, 5 => Int32, 6 => Float32, 7 => Float64,
+                                        12 => UInt64, 13 => Int64, 14 => Int8)
 const RASTER_TYPE_NAMES = Dict(1 => "GDT_Byte", 2 => "GDT_UInt16", 3 => "GDT_Int16", 4 => "GDT_UInt32", 5 => "GDT_Int32",
-                               6 => "GDT_Float32", 7 => "GDT_Float64")
+                               6 => "GDT_Float32", 7 => "GDT_Float64", 8 => "GDT_CInt16", 9 => "GDT_CInt32", 10 => "GDT_CFloat32",
+                               11 => "GDT_CFloat64", 12 => "GDT_UInt64", 13 => "GDT_Int64", 14 => "GDT_Int8")
 const GDAL_TO_POSTGIS = Dict(1 => 4, 2 => 6, 3 => 5, 4 => 8, 5 => 7, 6 => 10, 7 => 11)
 const POSTGIS_TO_GDAL = Dict(0 => 1, 1 => 1, 2 => 1, 3 => 1, 4 => 1, 5 => 3, 6 => 2, 7 => 5, 8 => 4, 10 => 6, 11 => 7)
 const BANDTYPE_PIXTYPE_MASK = 0x0f
 const BANDTYPE_FLAG_HASNODATA = 0x40
 
 """
-A raster's band (Django's GDALBand): `width`, `height`, `datatype` (GDAL's number: 1 Byte ... 7 Float64) and
-`nodata_value` (settable; `nothing` for none). `band_data(band)` reads its pixels, `band_data!(band, values)` writes them.
+A raster's band (Django's GDALBand): `width`, `height`, `datatype` (GDAL's number: 1 Byte ... 7 Float64, 12 UInt64,
+13 Int64, 14 Int8), `nodata_value` (settable; `nothing` for none) and `description`. `band_data(band)` reads its
+pixels, `band_data!(band, values)` writes them.
 """
 mutable struct RasterBand
     datatype::Int
     width::Int
     height::Int
-    pixels::Vector                    # row by row, as GDAL and PostGIS hold them
+    pixels::Vector                    # row by row, as GDAL and PostGIS hold them (a Vector of the datatype's Julia type)
     nodata_value::Union{Nothing,Real}
     description::String
     metadata::Dict{String,Dict{String,String}}
+    colorinterp::Int                  # (GDAL's GCI_ number: `color_interp(band)`)
 end
-RasterBand(dt, w, h, px, nd, desc) = RasterBand(dt, w, h, px, nd, desc, Dict{String,Dict{String,String}}())
+RasterBand(dt, w, h, px, nd, desc) = RasterBand(dt, w, h, px, nd, desc, Dict{String,Dict{String,String}}(), 0)
 
 """
     Raster(Dict("srid" => 4326, "width" => 5, "height" => 5, "bands" => [Dict("data" => 0:24)], ...))
-    Raster(json_string); Raster(postgis_hex)
+    Raster(json_string); Raster(path); Raster(bytes); Raster(postgis_hex)
 
-An in-memory raster (Django's GDALRaster): `width`, `height`, `srid`, `origin`, `scale`, `skew` (x/y pairs, settable:
-`r.origin.x = 3`), `bands`, `name`, `driver` ("MEM"). A Dict takes Django's keys: `srid`, `width` and `height`
-(required), `datatype` (6, Float32), `origin`, `scale`, `skew`, `nr_of_bands`, `name`, `driver`, and `bands`, each with
-`data`, `nodata_value`, `offset`, `size`, `shape`.
+A raster (Django's GDALRaster): `width`, `height`, `srid` (0 when its reference has no EPSG code), `origin`, `scale`,
+`skew` (x/y pairs, settable: `r.origin.x = 3`), `bands`, `name`, `driver` (GDAL's short name: "MEM", "GTiff", ...) and
+`metadata`. A Dict takes Django's keys: `srid` (an EPSG code, or WKT or anything `SpatialReference` reads), `width` and
+`height` (required), `datatype` (6, Float32), `origin`, `scale`, `skew`, `nr_of_bands`, `name`, `driver` (a GDAL driver's
+name, Django's aliases "tif" and "jpg", or its index; "MEM" by default), `papsz_options` (the driver's creation options,
+`Dict("compress" => "packbits")`), and `bands`, each with `data`, `nodata_value`, `offset`, `size`, `shape`. With a
+driver other than MEM the raster is written to `name` by GDAL (a /vsimem/ name stays in GDAL's memory while the raster
+is alive) and read back.
+
+A path (or a GDAL virtual path: /vsizip/, /vsimem/, ...) is opened by GDAL's raster drivers and read whole; bytes are
+opened through a /vsimem/ file (`vsi_buffer(r)` gives them back). A hex string is PostGIS's raster serialization.
 """
 mutable struct Raster
     width::Int
@@ -75,10 +94,11 @@ mutable struct Raster
     name::String
     driver::String
     metadata::Dict{String,Dict{String,String}}
+    srs_wkt::Union{Nothing,String}    # (the spatial reference GDAL read, used while `srid` is still its EPSG code or 0)
 end
 # (an in-memory raster's metadata, as GDAL's MEM driver gives it)
 Raster(w, h, srid, origin, scale, skew, bands, name, driver) =
-    Raster(w, h, srid, origin, scale, skew, bands, name, driver, Dict("IMAGE_STRUCTURE" => Dict("INTERLEAVE" => "BAND")))
+    Raster(w, h, srid, origin, scale, skew, bands, name, driver, Dict("IMAGE_STRUCTURE" => Dict("INTERLEAVE" => "BAND")), nothing)
 
 Base.show(io::IO, r::Raster) = print(io, "Raster(", r.width, "x", r.height, ", srid=", r.srid, ", ", length(r.bands), " band",
                                      length(r.bands) == 1 ? "" : "s", ")")
@@ -95,19 +115,297 @@ pixel(::Type{T}, v) where {T<:AbstractFloat} = T(v)
 xy(v, default) = v === nothing ? RasterXY(default...) : (length(v) == 2 ? RasterXY(Float64(v[1]), Float64(v[2])) :
                                  throw(ArgumentError("an x/y pair needs 2 values, got $(repr(v))")))
 
-# (#401) the most pixels (width × height × bands) a raster may have: Juango's rasters are in memory
+# (#401) the most pixels (width × height × bands) a raster may have: Juango's rasters are read into memory
 const RASTER_MAX_PIXELS = 200_000_000
+
+# --- GDAL: drivers, option lists, the MEM dataset over a raster's pixels --------------------------------------------
+
+const RASTER_DRIVER_ALIASES = Dict("tif" => "GTiff", "tiff" => "GTiff", "jpg" => "JPEG", "jpeg" => "JPEG", "mem" => "MEM", "memory" => "MEM")
+"A GDAL raster driver's short name from Django's driver input: a name (any case), an alias (\"tif\") or an index."
+function raster_driver_name(d)
+    d isa Integer && !(d isa Bool) && return (try Driver(d).name catch e; e isa DataSourceError ? throw(RasterError(e.msg)) : rethrow() end)
+    n = get(RASTER_DRIVER_ALIASES, lowercase(string(d)), string(d))
+    p = with_gdal(() -> ccall((:GDALGetDriverByName, libgdal), Ptr{Cvoid}, (Cstring,), n))
+    p == C_NULL && throw(RasterError("Could not initialize GDAL Driver on input: $d"))
+    gdal_str(ccall((:GDALGetDriverShortName, libgdal), Ptr{UInt8}, (Ptr{Cvoid},), p))
+end
+
+"`f(p)` with `p` a NULL-terminated array of C strings (GDAL's CSL option lists) for `strs`."
+function with_csl(f, strs::Vector{String})
+    ptrs = Ptr{UInt8}[pointer(s) for s in strs]
+    push!(ptrs, C_NULL)
+    GC.@preserve strs ptrs f(pointer(ptrs))
+end
+"The strings of a NULL-terminated C string array (nothing kept: GDAL owns it)."
+function csl_strings(p::Ptr{Ptr{UInt8}})
+    out = String[]
+    p == C_NULL && return out
+    i = 1
+    while (s = unsafe_load(p, i)) != C_NULL
+        push!(out, unsafe_string(s)); i += 1
+    end
+    out
+end
+gdal_ok(err::Integer, what) = err == 0 || throw(RasterError("$what: $(gdal_error())"))
+
+"""
+The raster's spatial reference as WKT for GDAL (\"\" for none): the one GDAL read with it while `srid` is still that
+one's EPSG code (or 0), else EPSG's for `srid`.
+"""
+function raster_wkt(r::Raster)
+    w = r.srs_wkt
+    w !== nothing && (r.srid == 0 || something(identify_srid(w), 0) == r.srid) && return w
+    r.srid == 0 ? "" : proj_definition_wkt("EPSG:$(r.srid)")
+end
+"A raster's spatial reference (Django's `GDALRaster.srs`), or nothing when it has none."
+raster_srs(r::Raster) = (w = raster_wkt(r); isempty(w) ? nothing : SpatialReference(w))
+
+"Set a GDAL object's metadata items from Juango's (by domain; GDAL's IMAGE_STRUCTURE and derived domains are its own)."
+function gdal_set_metadata(obj::Ptr{Cvoid}, md::AbstractDict)
+    for (domain, items) in md
+        domain in ("IMAGE_STRUCTURE", "DERIVED_SUBDATASETS") && continue
+        for (k, v) in items
+            ccall((:GDALSetMetadataItem, libgdal), Cint, (Ptr{Cvoid}, Cstring, Cstring, Ptr{UInt8}), obj, k, v,
+                  domain == "DEFAULT" ? Ptr{UInt8}(C_NULL) : pointer(domain))
+        end
+    end
+end
+"A GDAL object's metadata by domain (Django's `metadata`: the default domain as \"DEFAULT\")."
+function gdal_metadata(obj::Ptr{Cvoid})
+    out = Dict{String,Dict{String,String}}()
+    dl = ccall((:GDALGetMetadataDomainList, libgdal), Ptr{Ptr{UInt8}}, (Ptr{Cvoid},), obj)
+    domains = csl_strings(dl)
+    ccall((:CSLDestroy, libgdal), Cvoid, (Ptr{Ptr{UInt8}},), dl)
+    for domain in unique(vcat("", domains))
+        items = csl_strings(ccall((:GDALGetMetadata, libgdal), Ptr{Ptr{UInt8}}, (Ptr{Cvoid}, Ptr{UInt8}), obj,
+                                  isempty(domain) ? Ptr{UInt8}(C_NULL) : pointer(domain)))
+        isempty(items) && continue
+        d = get!(Dict{String,String}, out, isempty(domain) ? "DEFAULT" : domain)
+        for it in items
+            k, v = occursin('=', it) ? split(it, '='; limit = 2) : (it, "")
+            d[String(k)] = String(v)
+        end
+    end
+    out
+end
+
+function gdal_set_nodata(band::Ptr{Cvoid}, dt::Int, nd)
+    if nd === nothing
+        ccall((:GDALDeleteRasterNoDataValue, libgdal), Cint, (Ptr{Cvoid},), band)
+    elseif dt == 13
+        ccall((:GDALSetRasterNoDataValueAsInt64, libgdal), Cint, (Ptr{Cvoid}, Int64), band, nd)
+    elseif dt == 12
+        ccall((:GDALSetRasterNoDataValueAsUInt64, libgdal), Cint, (Ptr{Cvoid}, UInt64), band, nd)
+    else
+        ccall((:GDALSetRasterNoDataValue, libgdal), Cint, (Ptr{Cvoid}, Cdouble), band, nd)
+    end
+end
+function gdal_get_nodata(band::Ptr{Cvoid}, dt::Int)
+    ok = Ref{Cint}(0)
+    v = dt == 13 ? ccall((:GDALGetRasterNoDataValueAsInt64, libgdal), Int64, (Ptr{Cvoid}, Ref{Cint}), band, ok) :
+        dt == 12 ? ccall((:GDALGetRasterNoDataValueAsUInt64, libgdal), UInt64, (Ptr{Cvoid}, Ref{Cint}), band, ok) :
+        ccall((:GDALGetRasterNoDataValue, libgdal), Cdouble, (Ptr{Cvoid}, Ref{Cint}), band, ok)
+    ok[] == 0 && return nothing
+    T = RASTER_TYPES[dt]
+    T <: Integer && !(v isa Integer) ? (isinteger(v) && typemin(T) <= v <= typemax(T) ? T(v) : v) : T(v)
+end
+
+"""
+`f(ds, bandptrs)` with a GDAL MEM dataset over `bands`' own pixels (GDAL's DATAPOINTER: what GDAL writes goes into the
+Julia vectors), `w` x `h`, with each band's nodata value, description and colour interpretation; under GDAL's lock.
+"""
+function with_mem_dataset(f, w::Int, h::Int, bands::Vector{RasterBand})
+    with_gdal() do
+        drv = ccall((:GDALGetDriverByName, libgdal), Ptr{Cvoid}, (Cstring,), "MEM")
+        ds = ccall((:GDALCreate, libgdal), Ptr{Cvoid}, (Ptr{Cvoid}, Cstring, Cint, Cint, Cint, Cint, Ptr{Cvoid}),
+                   drv, "", max(w, 1), max(h, 1), 0, 1, C_NULL)
+        ds == C_NULL && throw(RasterError("GDAL couldn't make an in-memory raster: $(gdal_error())"))
+        try
+            GC.@preserve bands begin
+                bptrs = Ptr{Cvoid}[]
+                for (i, b) in enumerate(bands)
+                    (b.width == w && b.height == h && length(b.pixels) == w * h && eltype(b.pixels) === RASTER_TYPES[b.datatype]) ||
+                        throw(RasterError("Band $i's pixels don't match the raster's $w x $h of $(RASTER_TYPE_NAMES[b.datatype])"))
+                    err = with_csl(["DATAPOINTER=0x" * string(UInt(pointer(b.pixels)); base = 16)]) do opts
+                        ccall((:GDALAddBand, libgdal), Cint, (Ptr{Cvoid}, Cint, Ptr{Ptr{UInt8}}), ds, b.datatype, opts)
+                    end
+                    gdal_ok(err, "GDAL couldn't add band $i")
+                    bp = ccall((:GDALGetRasterBand, libgdal), Ptr{Cvoid}, (Ptr{Cvoid}, Cint), ds, i)
+                    gdal_set_nodata(bp, b.datatype, b.nodata_value)
+                    isempty(b.description) || ccall((:GDALSetDescription, libgdal), Cvoid, (Ptr{Cvoid}, Cstring), bp, b.description)
+                    b.colorinterp == 0 || ccall((:GDALSetRasterColorInterpretation, libgdal), Cint, (Ptr{Cvoid}, Cint), bp, b.colorinterp)
+                    gdal_set_metadata(bp, b.metadata)
+                    push!(bptrs, bp)
+                end
+                res = f(ds, bptrs)
+                # (GDAL's block cache to the pixels: what RasterIO resampled on writing; a MEM dataset drops it on closing)
+                ccall((:GDALFlushCache, libgdal), Cint, (Ptr{Cvoid},), ds)
+                res
+            end
+        finally
+            ccall((:GDALClose, libgdal), Cint, (Ptr{Cvoid},), ds)
+        end
+    end
+end
+"`f(ds)` with a GDAL MEM dataset over the raster's pixels, its geotransform, spatial reference and metadata set."
+function with_mem_dataset(f, r::Raster)
+    w = raster_wkt(r)
+    with_mem_dataset(r.width, r.height, r.bands) do ds, _
+        gt = geotransform(r)
+        ccall((:GDALSetGeoTransform, libgdal), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), ds, gt)
+        isempty(w) || ccall((:GDALSetProjection, libgdal), Cint, (Ptr{Cvoid}, Cstring), ds, w)
+        gdal_set_metadata(ds, r.metadata)
+        f(ds)
+    end
+end
+
+# --- reading rasters GDAL opens --------------------------------------------------------------------------------------
+
+"A raster read whole from an open GDAL dataset (named `name`)."
+function raster_read_dataset(ds::Ptr{Cvoid}, name::AbstractString)
+    w = Int(ccall((:GDALGetRasterXSize, libgdal), Cint, (Ptr{Cvoid},), ds))
+    h = Int(ccall((:GDALGetRasterYSize, libgdal), Cint, (Ptr{Cvoid},), ds))
+    n = Int(ccall((:GDALGetRasterCount, libgdal), Cint, (Ptr{Cvoid},), ds))
+    big(w) * h * max(n, 1) <= RASTER_MAX_PIXELS ||
+        throw(RasterError("A raster of $w × $h × $n is larger than Juango's in-memory limit ($RASTER_MAX_PIXELS pixels)."))
+    gt = [0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    ccall((:GDALGetGeoTransform, libgdal), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), ds, gt)
+    wkt = gdal_str(ccall((:GDALGetProjectionRef, libgdal), Ptr{UInt8}, (Ptr{Cvoid},), ds))
+    srid = isempty(wkt) ? 0 : something(identify_srid(wkt), 0)
+    drv = gdal_str(ccall((:GDALGetDriverShortName, libgdal), Ptr{UInt8}, (Ptr{Cvoid},),
+                         ccall((:GDALGetDatasetDriver, libgdal), Ptr{Cvoid}, (Ptr{Cvoid},), ds)))
+    bands = RasterBand[]
+    for i in 1:n
+        bp = ccall((:GDALGetRasterBand, libgdal), Ptr{Cvoid}, (Ptr{Cvoid}, Cint), ds, i)
+        dt = Int(ccall((:GDALGetRasterDataType, libgdal), Cint, (Ptr{Cvoid},), bp))
+        haskey(RASTER_TYPES, dt) || throw(RasterError("Band $i's pixel type $(get(RASTER_TYPE_NAMES, dt, dt)) isn't supported"))
+        T = RASTER_TYPES[dt]
+        px = Vector{T}(undef, w * h)
+        err = ccall((:GDALRasterIO, libgdal), Cint, (Ptr{Cvoid}, Cint, Cint, Cint, Cint, Cint, Ptr{Cvoid}, Cint, Cint, Cint, Cint, Cint),
+                    bp, 0, 0, 0, w, h, px, w, h, dt, 0, 0)
+        gdal_ok(err, "GDAL couldn't read band $i of '$name'")
+        push!(bands, RasterBand(dt, w, h, px, gdal_get_nodata(bp, dt),
+                                gdal_str(ccall((:GDALGetDescription, libgdal), Ptr{UInt8}, (Ptr{Cvoid},), bp)), gdal_metadata(bp),
+                                Int(ccall((:GDALGetRasterColorInterpretation, libgdal), Cint, (Ptr{Cvoid},), bp))))
+    end
+    Raster(w, h, srid, RasterXY(gt[1], gt[4]), RasterXY(gt[2], gt[6]), RasterXY(gt[3], gt[5]), bands, String(name), drv,
+           gdal_metadata(ds), isempty(wkt) ? nothing : wkt)
+end
+
+# drivers that read other files or the network: not for bytes someone sent
+const RASTER_UNSAFE_DRIVERS = Set(["VRT", "GTI", "STACIT", "STACTA", "WMS", "WMTS", "WCS", "DAAS", "PLMOSAIC", "EEDAI", "OGCAPI",
+                                   "NGW", "KMLSUPEROVERLAY", "MEM"])
+const GDAL_RASTER_DRIVERS = Ref{Union{Nothing,Vector{String}}}(nothing)
+"GDAL's raster drivers that read only the file they're given."
+gdal_safe_raster_drivers() = (d = GDAL_RASTER_DRIVERS[]; d !== nothing ? d : (GDAL_RASTER_DRIVERS[] = with_gdal() do
+    out = String[]
+    for i in 0:ccall((:GDALGetDriverCount, libgdal), Cint, ())-1
+        d = ccall((:GDALGetDriver, libgdal), Ptr{Cvoid}, (Cint,), i)
+        ccall((:GDALGetMetadataItem, libgdal), Ptr{UInt8}, (Ptr{Cvoid}, Cstring, Ptr{Cvoid}), d, "DCAP_RASTER", C_NULL) == C_NULL && continue
+        n = gdal_str(ccall((:GDALGetDriverShortName, libgdal), Ptr{UInt8}, (Ptr{Cvoid},), d))
+        n in RASTER_UNSAFE_DRIVERS || push!(out, n)
+    end
+    out
+end))
+
+"A /vsimem/ file GDAL holds for a raster: removed when the raster is garbage collected (Django's, when it's deleted)."
+vsi_unlink(path::String) = (ccall((:VSIUnlink, libgdal), Cint, (Cstring,), path); nothing)
+attach_vsimem!(r::Raster, path::String) = (startswith(path, "/vsimem/") && finalizer(_ -> vsi_unlink(path), r); r)
+
+"Open `path` with GDAL's raster drivers (all of them, or `drivers`) and read it whole."
+function raster_from_file(path::AbstractString; drivers = nothing, message = nothing)
+    p = String(path)
+    with_gdal() do
+        ds = if drivers === nothing
+            ccall((:GDALOpenEx, libgdal), Ptr{Cvoid}, (Cstring, Cuint, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), p, 0x02, C_NULL, C_NULL, C_NULL)
+        else
+            with_csl(drivers) do dl
+                ccall((:GDALOpenEx, libgdal), Ptr{Cvoid}, (Cstring, Cuint, Ptr{Ptr{UInt8}}, Ptr{Cvoid}, Ptr{Cvoid}), p, 0x02, dl, C_NULL, C_NULL)
+            end
+        end
+        ds == C_NULL && throw(RasterError(something(message, "Could not open the datasource at \"$p\" ($(gdal_error()))")))
+        try
+            attach_vsimem!(raster_read_dataset(ds, p), p)
+        finally
+            ccall((:GDALClose, libgdal), Cint, (Ptr{Cvoid},), ds)
+        end
+    end
+end
+
+"A raster from a file's bytes (Django's `GDALRaster(bytes)`): put in GDAL's memory as a /vsimem/ file and opened there."
+function raster_from_bytes(bytes::AbstractVector{UInt8})
+    path = "/vsimem/" * string(Juango.uuid4())
+    n = length(bytes)
+    with_gdal() do
+        buf = ccall((:VSIMalloc, libgdal), Ptr{UInt8}, (Csize_t,), max(n, 1))
+        buf == C_NULL && throw(OutOfMemoryError())
+        src = Vector{UInt8}(bytes)
+        GC.@preserve src unsafe_copyto!(buf, pointer(src), n)
+        fp = ccall((:VSIFileFromMemBuffer, libgdal), Ptr{Cvoid}, (Cstring, Ptr{UInt8}, UInt64, Cint), path, buf, n, 1)
+        fp == C_NULL && throw(RasterError("Failed creating VSI raster from the input buffer."))
+        ccall((:VSIFCloseL, libgdal), Cint, (Ptr{Cvoid},), fp)
+    end
+    try
+        raster_from_file(path; drivers = gdal_safe_raster_drivers(), message = "Failed creating VSI raster from the input buffer.")
+    catch
+        vsi_unlink(path)
+        rethrow()
+    end
+end
+
+"""
+    vsi_buffer(r)
+
+The bytes of a raster held in GDAL's memory (a /vsimem/ one: from bytes, or written to a /vsimem/ name), as Django's
+`GDALRaster.vsi_buffer`; nothing for others.
+"""
+function vsi_buffer(r::Raster)
+    startswith(r.name, "/vsimem/") || return nothing
+    with_gdal() do
+        n = Ref{UInt64}(0)
+        p = ccall((:VSIGetMemFileBuffer, libgdal), Ptr{UInt8}, (Cstring, Ref{UInt64}, Cint), r.name, n, 0)
+        p == C_NULL ? nothing : copy(unsafe_wrap(Array, p, Int(n[])))
+    end
+end
+"Whether a raster's name is a GDAL virtual path (/vsimem/, /vsizip/, ...): Django's `is_vsi_based`."
+is_vsi_based(r::Raster) = startswith(r.name, "/vsi")
+
+"""
+Write a raster with GDAL's `driver` to `name` (GDALCreateCopy from a MEM dataset over its pixels, with the driver's
+creation `options`), and read it back from there.
+"""
+function raster_write_file(r::Raster, driver::AbstractString, name::AbstractString, options::Vector{String} = String[])
+    isempty(name) && throw(RasterError("A raster with the $driver driver needs a name (its file)."))
+    with_mem_dataset(r) do src
+        drv = ccall((:GDALGetDriverByName, libgdal), Ptr{Cvoid}, (Cstring,), driver)
+        drv == C_NULL && throw(RasterError("Could not initialize GDAL Driver on input: $driver"))
+        out = with_csl(options) do opts
+            ccall((:GDALCreateCopy, libgdal), Ptr{Cvoid}, (Ptr{Cvoid}, Cstring, Ptr{Cvoid}, Cint, Ptr{Ptr{UInt8}}, Ptr{Cvoid}, Ptr{Cvoid}),
+                  drv, name, src, 0, opts, C_NULL, C_NULL)
+        end
+        out == C_NULL && throw(RasterError("GDAL couldn't write the raster to '$name' with $driver: $(gdal_error())"))
+        ccall((:GDALClose, libgdal), Cint, (Ptr{Cvoid},), out)
+    end
+    raster_from_file(name)
+end
+
+# --- building rasters -----------------------------------------------------------------------------------------------
+
+"A Dict's `srid`: (EPSG code or 0, the WKT to keep when it has none)."
+function raster_srid_input(s)
+    s isa Integer && return Int(s), nothing
+    sr = s isa SpatialReference ? s : SpatialReference(string(s))
+    sr.srid !== nothing && return sr.srid, nothing
+    something(identify_srid(sr.wkt), 0), sr.wkt
+end
 
 function Raster(d::AbstractDict)
     g(k, default = nothing) = haskey(d, k) ? d[k] : haskey(d, Symbol(k)) ? d[Symbol(k)] : default
-    driver = g("driver", "MEM")
-    driver isa Integer && (driver = "MEM")             # (Django takes a driver's index; MEM is Juango's one)
-    uppercase(string(driver)) == "MEM" ||
-        throw(RasterError("Juango's rasters are in memory: the '$driver' driver isn't supported (no GDAL)"))
+    driver = raster_driver_name(something(g("driver"), "MEM"))
     (g("width") === nothing || g("height") === nothing) && throw(RasterError("Specify width and height attributes for JSON or dict input."))
     g("srid") === nothing && throw(RasterError("Specify srid for JSON or dict input."))
     dt = Int(g("datatype", 6))
-    haskey(RASTER_TYPES, dt) || throw(RasterError("Unsupported raster datatype $dt (1 to 7: Byte ... Float64)"))
+    haskey(RASTER_TYPES, dt) || throw(RasterError("Unsupported raster datatype $dt (1 to 7, 12 to 14: Byte ... Float64, UInt64, Int64, Int8)"))
     w, h = Int(g("width")), Int(g("height"))
     bdefs = collect(something(g("bands"), Any[]))
     n = Int(g("nr_of_bands", length(bdefs)))
@@ -115,8 +413,16 @@ function Raster(d::AbstractDict)
     (w >= 0 && h >= 0 && n >= 0) || throw(RasterError("A raster's width, height and number of bands can't be negative."))
     big(w) * h * max(n, length(bdefs), 1) <= RASTER_MAX_PIXELS ||
         throw(RasterError("A raster of $w × $h × $(max(n, length(bdefs))) is larger than Juango's in-memory limit ($RASTER_MAX_PIXELS pixels)."))
-    r = Raster(w, h, Int(g("srid")), xy(g("origin"), (0.0, 0.0)), xy(g("scale"), (1.0, 1.0)), xy(g("skew"), (0.0, 0.0)),
-               RasterBand[], string(something(g("name"), raster_name())), "MEM")
+    srid, wkt = try
+        raster_srid_input(g("srid"))
+    catch e
+        e isa Union{SRSException,DataSourceError,ArgumentError} || rethrow()
+        throw(RasterError("Invalid srid for a raster: $(repr(g("srid")))"))
+    end
+    name = string(something(g("name"), driver == "MEM" ? raster_name() : ""))
+    r = Raster(w, h, srid, xy(g("origin"), (0.0, 0.0)), xy(g("scale"), (1.0, 1.0)), xy(g("skew"), (0.0, 0.0)),
+               RasterBand[], name, "MEM")
+    r.srs_wkt = wkt
     T = RASTER_TYPES[dt]
     for i in 1:max(n, length(bdefs))
         bd = i <= length(bdefs) ? bdefs[i] : Dict{String,Any}()
@@ -126,15 +432,19 @@ function Raster(d::AbstractDict)
         push!(r.bands, band)
         b("data") === nothing || band_data!(band, b("data"); offset = b("offset"), size = b("size"), shape = b("shape"))
     end
-    r
+    driver == "MEM" && return r
+    opts = String[uppercase("$k=$v") for (k, v) in something(g("papsz_options"), Dict())]
+    raster_write_file(r, driver, name, opts)
 end
 
 function Raster(s::AbstractString)
     t = strip(s)
     startswith(t, "{") && return Raster(JSON.parse(t))
-    occursin(r"^[0-9A-Fa-f]+$", t) && return from_pgraster(t)
-    throw(RasterError("Juango reads rasters from a Dict, its JSON or PostGIS's raster format, not files: $(repr(first(t, 80)))"))
+    (startswith(t, "/vsi") || isfile(t)) && return raster_from_file(t)
+    occursin(r"^(?:[0-9A-Fa-f]{2})+$", t) && length(t) >= 122 && return from_pgraster(t)
+    throw(RasterError("Unable to read raster source input \"$t\"."))
 end
+Raster(bytes::AbstractVector{UInt8}) = raster_from_bytes(bytes)
 Raster(r::Raster) = r
 
 "A raster's geotransform (Django's `geotransform`): [origin x, scale x, skew x, origin y, skew y, scale y]."
@@ -152,13 +462,22 @@ function extent(r::Raster)
     yv = r.origin.y + r.scale.y * r.height
     (min(r.origin.x, xv), min(r.origin.y, yv), max(r.origin.x, xv), max(r.origin.y, yv))
 end
-"A copy of a raster, with a new name (Django's `clone()`)."
+"A copy of a raster in memory, with a new name and the MEM driver (its pixels its own)."
 function Base.copy(r::Raster)
     Raster(r.width, r.height, r.srid, RasterXY(r.origin.x, r.origin.y), RasterXY(r.scale.x, r.scale.y), RasterXY(r.skew.x, r.skew.y),
-           [RasterBand(b.datatype, b.width, b.height, copy(b.pixels), b.nodata_value, b.description, deepcopy(b.metadata)) for b in r.bands],
-           raster_name(), r.driver, deepcopy(r.metadata))
+           [RasterBand(b.datatype, b.width, b.height, copy(b.pixels), b.nodata_value, b.description, deepcopy(b.metadata), b.colorinterp)
+            for b in r.bands], raster_name(), "MEM", deepcopy(r.metadata), r.srs_wkt)
 end
-clone(r::Raster) = copy(r)
+"""
+    clone(r; name = nothing)
+
+A copy of the raster (Django's `clone()`): in memory with a new name for a MEM raster, else written by its driver to
+`name` (by default its name with `_copy.<driver>` added) and read back.
+"""
+function clone(r::Raster, name = nothing)
+    r.driver == "MEM" && return (c = copy(r); name === nothing || (c.name = string(name)); c)
+    raster_write_file(r, r.driver, something(name, r.name * "_copy." * r.driver))
+end
 
 "A band's datatype: GDAL's number, or its name with `as_string = true` (\"GDT_Byte\")."
 datatype(b::RasterBand; as_string::Bool = false) = as_string ? RASTER_TYPE_NAMES[b.datatype] : b.datatype
@@ -191,9 +510,10 @@ end
 """
     band_data!(band, values; offset = (0, 0), size = (width, height), shape = size)
 
-Writes a band's pixels (Django's `band.data(values, offset, size, shape)`): `values` row by row (a vector, a range, a
-matrix of `height x width`, or packed bytes of the band's type), for the block at `offset` (x, y) of `size` (width,
-height). Values for a smaller `shape` (width, height) are spread over the block (`band_data!(b, [1]; shape = (1, 1))` fills it).
+Writes a band's pixels (Django's `band.data(values, offset, size, shape)`, through GDAL's RasterIO): `values` row by
+row (a vector, a range, a matrix of `height x width`, or packed bytes of the band's type), for the block at `offset`
+(x, y) of `size` (width, height). Values for a smaller `shape` (width, height) are spread over the block, as GDAL's
+nearest neighbour (`band_data!(b, [1]; shape = (1, 1))` fills it); fewer values than the shape are padded with zeros.
 """
 function band_data!(b::RasterBand, values; offset = nothing, size = nothing, shape = nothing)
     (ox, oy), (w, h) = band_block(b, offset, size)
@@ -206,31 +526,151 @@ function band_data!(b::RasterBand, values; offset = nothing, size = nothing, sha
     else
         collect(values)
     end
-    length(vals) == sw * sh || throw(ArgumentError("$(length(vals)) values given for a block of $sw x $sh"))
-    for r in 0:h-1, c in 0:w-1
-        v = vals[div(r * sh, h) * sw + div(c * sw, w) + 1]
-        b.pixels[(oy + r) * b.width + ox + c + 1] = pixel(T, v)
+    length(vals) <= sw * sh || throw(ArgumentError("$(length(vals)) values given for a block of $sw x $sh"))
+    buf = zeros(T, sw * sh)
+    for (i, v) in enumerate(vals)
+        buf[i] = pixel(T, v)
+    end
+    with_mem_dataset(b.width, b.height, [b]) do _, bp
+        err = ccall((:GDALRasterIO, libgdal), Cint, (Ptr{Cvoid}, Cint, Cint, Cint, Cint, Cint, Ptr{Cvoid}, Cint, Cint, Cint, Cint, Cint),
+                    bp[1], 1, ox, oy, w, h, buf, sw, sh, b.datatype, 0, 0)
+        gdal_ok(err, "GDAL couldn't write the band's pixels")
     end
     b
 end
 
 """
-    band_statistics(band)
+    band_statistics(band; approximate = false)
 
-The band's (min, max, mean, std) over its pixels that aren't `nodata_value` (Django's `band.statistics()`; the standard
-deviation the population's); `(nothing, nothing, nothing, nothing)` when there are none.
+The band's (min, max, mean, std) over its pixels that aren't `nodata_value` (Django's `band.statistics()`, GDAL's
+ComputeRasterStatistics; the standard deviation the population's); `(nothing, nothing, nothing, nothing)` when there
+are none. `approximate = true` lets GDAL sample the pixels. They're computed each time (`refresh` is accepted).
 """
 function band_statistics(b::RasterBand; approximate::Bool = false, refresh::Bool = false)
-    nd = b.nodata_value
-    vs = Float64[Float64(v) for v in b.pixels if nd === nothing || v != nd]
-    isempty(vs) && return (nothing, nothing, nothing, nothing)
-    m = sum(vs) / length(vs)
-    (minimum(vs), maximum(vs), m, sqrt(sum((v - m)^2 for v in vs) / length(vs)))
+    with_mem_dataset(b.width, b.height, [b]) do _, bp
+        smin, smax, smean, sstd = (Ref{Cdouble}(0) for _ in 1:4)
+        err = ccall((:GDALComputeRasterStatistics, libgdal), Cint,
+                    (Ptr{Cvoid}, Cint, Ref{Cdouble}, Ref{Cdouble}, Ref{Cdouble}, Ref{Cdouble}, Ptr{Cvoid}, Ptr{Cvoid}),
+                    bp[1], approximate, smin, smax, smean, sstd, C_NULL, C_NULL)
+        err == 0 ? (smin[], smax[], smean[], sstd[]) : (nothing, nothing, nothing, nothing)
+    end
 end
 band_min(b::RasterBand) = band_statistics(b)[1]
 band_max(b::RasterBand) = band_statistics(b)[2]
 band_mean(b::RasterBand) = band_statistics(b)[3]
 band_std(b::RasterBand) = band_statistics(b)[4]
+
+# --- warp and transform (Django's GDALRaster.warp and .transform: GDALReprojectImage) -------------------------------
+
+const RASTER_RESAMPLING = Dict("NearestNeighbour" => 0, "Bilinear" => 1, "Cubic" => 2, "CubicSpline" => 3, "Lanczos" => 4,
+                               "Average" => 5, "Mode" => 6)
+resample_alg(s) = haskey(RASTER_RESAMPLING, string(s)) ? RASTER_RESAMPLING[string(s)] :
+    throw(ArgumentError("Unknown resampling algorithm $(repr(s)): one of $(join(sort(collect(keys(RASTER_RESAMPLING))), ", "))"))
+
+"""
+    warp(r, ds_input = Dict(); resampling = "NearestNeighbour", max_error = 0.0)
+
+The raster reprojected onto another grid (Django's `GDALRaster.warp`, GDAL's ReprojectImage): `ds_input` takes
+`Raster`'s Dict keys (`width`, `height`, `srid`, `origin`, `scale`, `skew`, `datatype`, `driver`, `name`,
+`papsz_options`), each the raster's own by default; its bands start as their nodata values. The name defaults to the
+raster's with `_copy.<driver>`; a driver other than MEM writes the result there. `resampling`: "NearestNeighbour",
+"Bilinear", "Cubic", "CubicSpline", "Lanczos", "Average" or "Mode".
+"""
+function warp(r::Raster, ds_input::AbstractDict = Dict{String,Any}(); resampling = "NearestNeighbour", max_error::Real = 0.0)
+    alg = resample_alg(resampling)
+    isempty(r.bands) && throw(RasterError("A raster without bands can't be warped."))
+    d = Dict{String,Any}(string(k) => v for (k, v) in ds_input)
+    get!(d, "width", r.width); get!(d, "height", r.height)
+    get!(() -> r.srid != 0 || r.srs_wkt === nothing ? r.srid : r.srs_wkt, d, "srid")
+    get!(d, "origin", collect(r.origin)); get!(d, "scale", collect(r.scale)); get!(d, "skew", collect(r.skew))
+    driver = raster_driver_name(get(d, "driver", r.driver))
+    get!(d, "name", r.name * "_copy." * driver)
+    get!(d, "datatype", r.bands[1].datatype)
+    d["bands"] = [Dict("nodata_value" => b.nodata_value) for b in r.bands]
+    d["driver"] = "MEM"                       # (warped in memory, then written by the driver)
+    opts = pop!(d, "papsz_options", Dict())
+    target = Raster(d)
+    target.name = string(d["name"])
+    swkt, twkt = raster_wkt(r), raster_wkt(target)
+    with_mem_dataset(r) do src
+        with_mem_dataset(target) do dst
+            err = ccall((:GDALReprojectImage, libgdal), Cint,
+                        (Ptr{Cvoid}, Ptr{UInt8}, Ptr{Cvoid}, Ptr{UInt8}, Cint, Cdouble, Cdouble, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                        src, isempty(swkt) ? C_NULL : pointer(swkt), dst, isempty(twkt) ? C_NULL : pointer(twkt), alg, 0.0, max_error,
+                        C_NULL, C_NULL, C_NULL)
+            gdal_ok(err, "GDAL couldn't warp the raster")
+        end
+    end
+    driver == "MEM" && return target
+    raster_write_file(target, driver, target.name, String[uppercase("$k=$v") for (k, v) in opts])
+end
+
+"""
+    transform(r::Raster, srs; driver = nothing, name = nothing, resampling = "NearestNeighbour", max_error = 0.0)
+
+The raster in another spatial reference (Django's `GDALRaster.transform`): `srs` an EPSG code, anything
+`SpatialReference` reads, or a SpatialReference. GDAL's AutoCreateWarpedVRT finds the target grid, and `warp` fills
+it. The same reference (and driver) gives `clone(r, name)`.
+"""
+function transform(r::Raster, srs; driver = nothing, name = nothing, resampling = "NearestNeighbour", max_error::Real = 0.0)
+    alg = resample_alg(resampling)
+    target = srs isa SpatialReference ? srs : srs isa Union{Integer,AbstractString} ? SpatialReference(srs) :
+        throw(ArgumentError("Transform only accepts SpatialReference, string, and integer objects."))
+    swkt = raster_wkt(r)
+    same = target.srid !== nothing ? target.srid == r.srid : (!isempty(swkt) && SpatialReference(swkt) == target)
+    same && (driver === nothing || raster_driver_name(driver) == r.driver) && return clone(r, name)
+    isempty(swkt) && throw(RasterError("The raster has no spatial reference to transform from."))
+    dims = with_mem_dataset(r) do src
+        vrt = ccall((:GDALAutoCreateWarpedVRT, libgdal), Ptr{Cvoid}, (Ptr{Cvoid}, Cstring, Cstring, Cint, Cdouble, Ptr{Cvoid}),
+                    src, swkt, target.wkt, alg, max_error, C_NULL)
+        vrt == C_NULL && throw(RasterError("GDAL couldn't find the raster's grid in the target reference: $(gdal_error())"))
+        try
+            gt = zeros(6)
+            ccall((:GDALGetGeoTransform, libgdal), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), vrt, gt)
+            (Int(ccall((:GDALGetRasterXSize, libgdal), Cint, (Ptr{Cvoid},), vrt)),
+             Int(ccall((:GDALGetRasterYSize, libgdal), Cint, (Ptr{Cvoid},), vrt)), gt)
+        finally
+            ccall((:GDALClose, libgdal), Cint, (Ptr{Cvoid},), vrt)
+        end
+    end
+    w, h, gt = dims
+    d = Dict{String,Any}("srid" => something(target.srid, target.wkt), "width" => w, "height" => h,
+                         "origin" => [gt[1], gt[4]], "scale" => [gt[2], gt[6]], "skew" => [gt[3], gt[5]])
+    driver === nothing || (d["driver"] = driver)
+    name === nothing || (d["name"] = name)
+    warp(r, d; resampling, max_error)
+end
+
+"""
+    raster_info(r; options = String[])
+
+GDAL's description of the raster (Django's `GDALRaster.info`, gdalinfo's text; `options` gdalinfo's, e.g. `["-stats"]`):
+of its file for a raster with a file driver, else of a MEM dataset over it.
+"""
+function raster_info(r::Raster; options::Vector{String} = String[])
+    info_of(ds) = with_csl(options) do argv
+        o = ccall((:GDALInfoOptionsNew, libgdal), Ptr{Cvoid}, (Ptr{Ptr{UInt8}}, Ptr{Cvoid}), argv, C_NULL)
+        o == C_NULL && throw(ArgumentError("gdalinfo options GDAL doesn't take: $(join(options, " "))"))
+        try
+            p = ccall((:GDALInfo, libgdal), Ptr{UInt8}, (Ptr{Cvoid}, Ptr{Cvoid}), ds, o)
+            s = gdal_str(p)
+            ccall((:VSIFree, libgdal), Cvoid, (Ptr{Cvoid},), p)
+            s
+        finally
+            ccall((:GDALInfoOptionsFree, libgdal), Cvoid, (Ptr{Cvoid},), o)
+        end
+    end
+    if r.driver != "MEM"
+        s = with_gdal() do
+            ds = ccall((:GDALOpenEx, libgdal), Ptr{Cvoid}, (Cstring, Cuint, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), r.name, 0x02, C_NULL, C_NULL, C_NULL)
+            ds == C_NULL && return nothing
+            try info_of(ds) finally ccall((:GDALClose, libgdal), Cint, (Ptr{Cvoid},), ds) end
+        end
+        s === nothing || return s
+    end
+    with_mem_dataset(info_of, r)
+end
+
 
 # --- PostGIS's raster serialization (Django's pgraster.py) --------------------------------------------------------
 
@@ -271,6 +711,7 @@ function to_pgraster(r::Raster)
     foreach(x -> write(io, htol(Float64(x))), (r.scale.x, r.scale.y, r.origin.x, r.origin.y, r.skew.x, r.skew.y))
     write(io, htol(Int32(r.srid)), htol(UInt16(r.width)), htol(UInt16(r.height)))
     for b in r.bands
+        haskey(GDAL_TO_POSTGIS, b.datatype) || throw(RasterError("PostGIS rasters have no $(RASTER_TYPE_NAMES[b.datatype]) pixel type"))
         T = RASTER_TYPES[b.datatype]
         write(io, UInt8(GDAL_TO_POSTGIS[b.datatype] | (b.nodata_value === nothing ? 0 : BANDTYPE_FLAG_HASNODATA)))
         write(io, htol(pixel(T, something(b.nodata_value, 0))))
@@ -308,18 +749,24 @@ decode_raster(v::Raster) = v
 decode_raster(v::AbstractString) = from_pgraster(v)
 decode_raster(v::AbstractVector{UInt8}) = from_pgraster(v)
 
-"A value assigned to a RasterField as a Raster: a Dict or its JSON must be in memory (Django's message)."
-function to_raster(v)
+"""
+A value assigned to a RasterField as a Raster: a Dict or its JSON must be in memory (Django's message); a string is
+also a file's path (or PostGIS's hex) unless `files = false` (a form's input: JSON or hex only).
+"""
+function to_raster(v; files::Bool = true)
     v isa Raster && return v
     if v isa AbstractDict || (v isa AbstractString && startswith(strip(v), "{"))
         d = v isa AbstractString ? JSON.parse(v) : v
         drv = get(d, "driver", get(d, :driver, "MEM"))
-        drv isa Integer || uppercase(string(drv)) == "MEM" ||
+        drv === nothing || raster_driver_name(drv) == "MEM" ||
             throw(RasterError("Only in-memory (MEM) data definitions can be assigned to RasterField (got: '$drv'). " *
                               "Wrap the definition in Raster() to use another driver."))
         return Raster(d)
     end
-    v isa AbstractString && return Raster(v)
+    if v isa AbstractString
+        files || occursin(r"^\s*(?:[0-9A-Fa-f]{2})+\s*$", v) || throw(RasterError("Enter a raster's JSON."))
+        return Raster(v)
+    end
     throw(RasterError("A RasterField takes a Raster, or a Dict or JSON of one, got $(typeof(v))"))
 end
 encode_raster(v) = hexpgraster(to_raster(v))
@@ -485,7 +932,7 @@ kind_serial_value(::Val{:raster}, f, v) = hexpgraster(to_raster(v))
 # (an editable RasterField: a raster's JSON, as Django's GDALRaster takes)
 function kind_form_value(::Val{:raster}, fld, s)
     try
-        return to_raster(s), nothing
+        return to_raster(s; files = false), nothing
     catch e
         e isa Union{RasterError,ArgumentError} || rethrow()
         return nothing, [field_message(fld, "invalid", gettext("Enter a valid raster."))]
@@ -509,11 +956,14 @@ function set_metadata!(x::Union{Raster,RasterBand}, value::AbstractDict)
 end
 "A band's number of pixels, width × height (Django's `GDALBand.pixel_count`)."
 pixel_count(b::RasterBand) = b.width * b.height
-const GDAL_COLOR_INTERPS = ("GCI_Undefined", "GCI_GrayIndex", "GCI_PaletteIndex", "GCI_RedBand", "GCI_GreenBand", "GCI_BlueBand", "GCI_AlphaBand")
+const GDAL_COLOR_INTERPS = ("GCI_Undefined", "GCI_GrayIndex", "GCI_PaletteIndex", "GCI_RedBand", "GCI_GreenBand", "GCI_BlueBand",
+                            "GCI_AlphaBand", "GCI_HueBand", "GCI_SaturationBand", "GCI_LightnessBand", "GCI_CyanBand", "GCI_MagentaBand",
+                            "GCI_YellowBand", "GCI_BlackBand", "GCI_YCbCr_YBand", "GCI_YCbCr_CbBand", "GCI_YCbCr_CrBand")
 """
     color_interp(band; as_string = false)
 
-A band's colour interpretation (Django's `GDALBand.color_interp`): GDAL's number, or its name with `as_string`. An in-memory
-band's is undefined (0, \"GCI_Undefined\"), as GDAL's MEM driver's.
+A band's colour interpretation (Django's `GDALBand.color_interp`): GDAL's number, or its name with `as_string`
+("GCI_GrayIndex"). A band Juango makes has none (0, "GCI_Undefined"); a file's is what GDAL reads.
 """
-color_interp(b::RasterBand; as_string::Bool = false) = as_string ? GDAL_COLOR_INTERPS[1] : 0
+color_interp(b::RasterBand; as_string::Bool = false) =
+    as_string ? (0 <= b.colorinterp < length(GDAL_COLOR_INTERPS) ? GDAL_COLOR_INTERPS[b.colorinterp + 1] : "GCI_Undefined") : b.colorinterp

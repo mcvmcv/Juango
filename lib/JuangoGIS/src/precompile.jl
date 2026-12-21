@@ -21,6 +21,8 @@ function gis_precompile_workload()
     parse_geometry_input(f, "POINT(1 2)"); parse_geometry_input(f, """{"type": "Point", "coordinates": [1, 2]}""")
     geometry_widget("location", "id_location", f, p)
     Juango.render(OSMWidget(), "location", p; attrs = Dict{String,Any}("id" => "id_location", "geom_type" => "POINT"))
+    r = Raster(Dict("srid" => 4326, "width" => 4, "height" => 4, "datatype" => 1, "bands" => [Dict("data" => 0:15, "nodata_value" => 0)]))
+    band_data(r.bands[1]); band_data!(r.bands[1], [1, 2]; shape = (2, 1)); band_statistics(r.bands[1]); from_pgraster(hexpgraster(r))
     nothing
 end
 

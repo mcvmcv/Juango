@@ -10,7 +10,7 @@ using GDAL_jll: libgdal
 
 const GDAL_LOCK = ReentrantLock()
 const GDAL_READY = Ref(false)
-gdal_reset!() = (GDAL_READY[] = false; GDAL_VECTOR_DRIVERS[] = nothing; nothing)
+gdal_reset!() = (GDAL_READY[] = false; GDAL_VECTOR_DRIVERS[] = nothing; GDAL_RASTER_DRIVERS[] = nothing; nothing)
 
 "Register GDAL's drivers (once), with GDAL's messages kept off stderr and without network access."
 function gdal_init()
