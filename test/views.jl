@@ -903,7 +903,7 @@ end
     write(joinpath(src, "css", "base.css"), "body { color: red }")
     write(joinpath(src, "css", "site.css"), """@import "base.css";\n.logo { background: url("../img/logo.png") } .x { background: url(data:image/png;base64,AAA) }""")
     override_settings(STATIC_DIRS = [src], STATIC_ROOT = root, STATICFILES_STORAGE = :manifest) do
-        @test collectstatic() == 3 + length(readdir(joinpath(Juango.ASSETS_DIR, "static", "juango")))   # with Juango's own (htmx, live views)
+        @test collectstatic() == 3 + sum(length(fs) for (_, _, fs) in walkdir(joinpath(Juango.ASSETS_DIR, "static", "juango")))   # with Juango's own (htmx and its extensions, live views)
         paths = JSON.parse(read(joinpath(root, "staticfiles.json"), String))["paths"]
         logo, site, base = paths["img/logo.png"], paths["css/site.css"], paths["css/base.css"]
         @test haskey(paths, "juango/htmx.min.js")
