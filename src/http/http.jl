@@ -181,9 +181,10 @@ function Request(method::AbstractString, target::AbstractString;
                   Dict{Symbol,Any}(:remote_addr => remote_addr))
     # (a body the server spooled to a temporary file: read from there, when asked for)
     body_file === nothing || (req.meta[:body_file] = String(body_file))
+    # (as Django's _load_post_and_files: only a form's content types fill req.POST; any other body, or one
+    # without a Content-Type, stays in req.body)
     ctype = lowercase(get(hdrs, "content-type", ""))
-    if startswith(ctype, "application/x-www-form-urlencoded") ||
-       (isempty(ctype) && req.method in ("POST", "PUT", "PATCH") && (!isempty(body) || body_file !== nothing))
+    if startswith(ctype, "application/x-www-form-urlencoded")
         body_file === nothing ? (req.POST = QueryDict(String(copy(body)))) : (req.meta[:post_pending] = :urlencoded)
     elseif startswith(ctype, "multipart/form-data")
         req.meta[:post_pending] = :multipart          # (parsed when req.POST or req.FILES is read, as Django's)

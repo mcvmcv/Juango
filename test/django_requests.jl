@@ -141,3 +141,46 @@ drq_mp(parts) = join(["--$DRQ_B\r\nContent-Disposition: form-data; $d\r\n" * (ct
     # not translated: requests_tests/tests.py (the WSGIRequest environ, stream reading and the body's read-once rules
     # are Python's; Juango's request basics are in django_httpwrappers.jl and django_handlers.jl)
 end
+
+# Only a form's content types fill req.POST (Django's _load_post_and_files, #589)
+@testset "django requests_tests: RequestsTests (POST and body)" begin
+    dpost(ctype, payload; method = "POST") =
+        Juango.Request(method, "/"; headers = ctype === nothing ? Dict{String,String}() : Dict("content-type" => ctype), body = payload)
+    # test_body_after_POST_multipart_related
+    payload = join(["--boundary", "Content-ID: id; name=\"name\"", "", "value", "--boundary--"], "\r\n")
+    r = dpost("multipart/related; boundary=boundary", payload)
+    @test isempty(r.POST) && String(r.body) == payload
+    # test_POST_content_type_json
+    js = "{\"pk\": 1, \"model\": \"store.book\", \"fields\": {\"name\": \"Mostly Ha\r\nrmless\", \"author\": [\"Douglas\", Adams\"]}}"
+    r = dpost("application/json", js)
+    @test isempty(r.POST) && isempty(r.FILES)
+    # test_POST_binary_only (with application/octet-stream, then with no content type)
+    bin = UInt8[0x0d, 0x0a, 0x01, 0x00, 0x00, 0x00, 0x61, 0x62, 0x00, 0x00, 0xcd, 0xcc, 0x2c, 0x40]
+    for ct in ("application/octet-stream", "", nothing)
+        r = dpost(ct, bin)
+        @test isempty(r.POST) && isempty(r.FILES) && r.body == bin
+    end
+    # a form-looking body without a content type isn't a form either (any method)
+    for m in ("POST", "PUT", "PATCH")
+        r = dpost(nothing, "name=value&a=b"; method = m)
+        @test isempty(r.POST) && String(r.body) == "name=value&a=b"
+    end
+    # nor does it count against DATA_UPLOAD_MAX_NUMBER_FIELDS
+    override_settings(DATA_UPLOAD_MAX_NUMBER_FIELDS = 2) do
+        r = dpost(nothing, join(("f$i=$i" for i in 1:10), '&'))
+        @test isempty(r.POST)
+    end
+    # test_POST_after_body_read
+    r = dpost("application/x-www-form-urlencoded", "name=value")
+    r.body
+    @test r.POST["name"] == "value"
+    # test_non_ascii_POST
+    r = dpost("application/x-www-form-urlencoded", "name=Hello%20G%C3%BCnter")
+    @test r.POST["name"] == "Hello Günter"
+    # the test client: a body with no content_type is sent without one, and isn't parsed
+    override_settings(ROOT_URLCONF = DRQ_URLS, MIDDLEWARE = Any[]) do
+        c = Client()
+        @test text(request(c, "POST", "/echo/"; body = "a=1")) == "|"
+        @test text(post(c, "/echo/", Dict("a" => "1"))) == "a=1|"
+    end
+end
