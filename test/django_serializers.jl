@@ -358,3 +358,70 @@ end
     end
     @test !(:csv in serializer_formats())
 end
+
+# (a serializer module of the tests': "csv", one "label,pk,name" line per object, for models with a name)
+module DseCsvSerializer
+using Juango
+serialize(objs; kw...) = join(("$(Juango.serial_label(typeof(o))),$(o.pk),$(o.name)\n" for o in objs))
+function deserialize(data; kw...)
+    [Dict{String,Any}("model" => m, "pk" => parse(Int, pk), "fields" => Dict{String,Any}("name" => n))
+     for (m, pk, n) in (split(l, ',') for l in split(data, '\n') if !isempty(l))]
+end
+end
+
+@testset "django serializers: SerializerRegistrationTests, SERIALIZATION_MODULES (#518)" begin
+    S = Juango
+    override_settings(SERIALIZATION_MODULES = Dict("json2" => (serialize = (objs; kw...) -> serialize(:json, objs; kw...),
+                                                                deserialize = (data; kw...) -> deserialize(:json, data)))) do
+        try
+            S.register_serializer("json3", (serialize = (objs; kw...) -> serialize(:json, objs; kw...),))   # test_register
+            pub = S.get_public_serializer_formats()
+            @test :json3 in pub && :json2 in pub && :xml in pub
+            S.unregister_serializer("xml")                                               # test_unregister
+            @test !(:xml in S.get_public_serializer_formats()) && :json3 in S.get_public_serializer_formats()
+            @test_throws S.SerializerDoesNotExist serialize(:xml, DseCategory[])
+            @test_throws S.SerializerDoesNotExist S.unregister_serializer("nonsense")    # test_unregister_unknown_serializer
+        finally
+            delete!(S.REGISTERED_SERIALIZERS, :json3); delete!(S.UNREGISTERED_SERIALIZERS, :xml)
+        end
+        all_, pub = Set(serializer_formats()), Set(S.get_public_serializer_formats())   # test_builtin_serializers
+        @test :xml in all_ && :xml in pub && :json2 in all_ && :json2 in pub
+        @test :python in all_ && !(:python in pub)
+        e = try S.get_serializer("nonsense") catch e; e end                              # test_get_unknown_serializer
+        @test e isa S.SerializerDoesNotExist && occursin("nonsense", sprint(showerror, e))
+        @test_throws S.SerializerDoesNotExist S.get_deserializer("nonsense")             # test_get_unknown_deserializer
+        port_block() do
+            c = save!(DseCategory(name = "Sports"))
+            s = S.get_serializer(:json2)([c])                                            # (a module of SERIALIZATION_MODULES)
+            @test s == serialize(:json, [c])
+            @test only(S.get_deserializer("json2")(s)).object.name == "Sports"
+            ds = serialize(:python, [c])                                                 # (the python format: the dictionaries)
+            @test ds[1]["fields"]["name"] == "Sports" && only(deserialize(:python, ds)).object.name == "Sports"
+        end
+    end
+    # a format of your own, by module: serialize, deserialize, dumpdata and a fixture file
+    override_settings(SERIALIZATION_MODULES = Dict("csv" => DseCsvSerializer)) do
+        port_block() do
+            c = save!(DseCategory(name = "Sports"))
+            s = serialize(:csv, [c])
+            @test s == "$(dse_label(DseCategory)),$(c.id),Sports\n"
+            @test dumpdata(dse_label(DseCategory); format = :csv) == s
+            dir = mktempdir()
+            write(joinpath(dir, "cats.csv"), "$(dse_label(DseCategory)),$(c.id + 100),Music\n")
+            override_settings(FIXTURE_DIRS = [dir]) do
+                redirect_stdout(devnull) do
+                    loaddata("cats")
+                end
+            end
+            @test get(DseCategory; id = c.id + 100).name == "Music"
+            @test Juango.fixture_format("x.csv") === :csv
+        end
+    end
+    # a module overriding a built-in format; a dotted name; a serialization-only module
+    override_settings(SERIALIZATION_MODULES = Dict("yaml" => (serialize = (objs; kw...) -> "custom yaml",), "csv" => join(string.(fullname(DseCsvSerializer)), "."))) do
+        @test serialize(:yaml, DseCategory[]) == "custom yaml"
+        @test_throws ArgumentError deserialize(:yaml, "x")
+        @test serialize(:csv, DseCategory[]) == ""
+    end
+    @test !(:csv in serializer_formats())
+end
