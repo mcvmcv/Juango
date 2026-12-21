@@ -8,7 +8,8 @@ renderers and token authentication (`"juangorest.authtoken"` in INSTALLED_APPS).
 module JuangoREST
 
 using Juango
-import Juango: @model, AbstractUser, Admin, App, CharField, CommandError, CsrfFailure, DateTimeField, Decimal, Field, FilterSet,
+import Juango: @model, AbstractUser, Admin, get_serializer,   # (get_serializer: views' methods join Juango's function of that name)
+               App, CharField, CommandError, CsrfFailure, DateTimeField, Decimal, Field, FilterSet,
                Http404, HttpResponse, INT_KINDS, get_queryset, JsonResponse, NO_DEFAULT, OneToOneField, PermissionDenied, Q, QueryDict, QuerySet,
                Request, STRING_KINDS, USER_MODEL, ValidationError, all_fields, arg, atomic, attname, authenticate, base_objects,
                build_absolute_uri, cache_get, cache_set, check_csrf, client_ip, cmd_stdout, concrete_fields, concrete_model, create,

@@ -208,6 +208,13 @@ dcx_location(r) = getheader(r, "Location")
     end
 end
 
+# (another file in this process may have left redirects pointing at a site; the redirects app isn't installed here,
+#  so deleting the sites wouldn't cascade to them)
+function dcx_clear_sites!()
+    Juango.table_exists(Juango.backend(), "juango_redirect") && Juango.execute("DELETE FROM " * Juango.quote_name(Juango.backend(), "juango_redirect"))
+    delete!(objects(Site)); clear_site_cache!()
+end
+
 @testset "django contenttypes_tests: test_views, the shortcut view (#533)" begin
     old_apps, old_urls = settings.INSTALLED_APPS, settings.ROOT_URLCONF
     configure!(INSTALLED_APPS = vcat(Juango.default_installed_apps(), ["juango.sites"]))
@@ -217,7 +224,7 @@ end
     configure!(ROOT_URLCONF = [path("shortcut/<content_type_id>/<path:object_id>/", contenttypes_shortcut)])
     try
         port_block() do
-            delete!(objects(Site)); clear_site_cache!()
+            dcx_clear_sites!()
             save!(Site(; id = settings.SITE_ID, domain = "testserver", name = "testserver"))
             c = Client()
             # ContentTypesViewsTests
@@ -246,7 +253,7 @@ end
             @test get(c, "/shortcut/42424242/$(author.pk)/").status == 404              # test_bad_content_type
 
             # ContentTypesViewsSiteRelTests
-            delete!(objects(Site)); clear_site_cache!()
+            dcx_clear_sites!()
             site1 = save!(Site(; id = settings.SITE_ID, domain = "example.com", name = "example.com"))
             site2 = create(Site; domain = "example2.com", name = "example2.com")
             site3 = create(Site; domain = "example3.com", name = "example3.com")
@@ -304,7 +311,7 @@ end
                 u = create(DcvUUIDModel)
                 @test dcx_location(contenttypes_shortcut(req; content_type_id = uct.id, object_id = string(u.pk))) == "http://example.com/uuid/$(u.pk)/"
             end
-            delete!(objects(Site)); clear_site_cache!()
+            dcx_clear_sites!()
         end
     finally
         configure!(INSTALLED_APPS = old_apps, ROOT_URLCONF = old_urls)

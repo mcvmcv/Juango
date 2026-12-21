@@ -44,9 +44,7 @@ if IS_POSTGRES
         @test occursin("place = PointField(geography = true, blank = true, null = true)", out)
         @test occursin("anything = GeometryField(blank = true, null = true)", out)
         # (the management command)
-        cmd = mktemp() do path, io
-            redirect_stdout(() -> call_command("inspectdb", "inspectapp_allogrfields"), io); flush(io); read(path, String)
-        end
+        cmd = (buf = IOBuffer(); call_command("inspectdb", "inspectapp_allogrfields"; stdout = buf); String(take!(buf)))
         @test occursin("point = PointField()", cmd)
     end
 end

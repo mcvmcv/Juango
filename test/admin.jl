@@ -603,7 +603,7 @@ end
         # the permission codes
         u = create_user("ie_perm_user"; password = "pw", is_staff = true)
         for p in ("view_author", "add_author", "change_author")
-            add!(u.user_permissions, get(Juango.Permission; codename = p))
+            add!(u.user_permissions, get(Juango.Permission; codename = p, content_type = get_for_model(Author)))
         end
         cu = Client(); force_login!(cu, get(User; id = u.id))
         @test get(cu, "/admin/project/author/export/").status == 200 && get(cu, "/admin/project/author/import/").status == 200

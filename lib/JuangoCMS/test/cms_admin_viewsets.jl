@@ -211,3 +211,12 @@ end
         @test render_basic(b, a) == "Chosen one"
     end
 end
+
+# (take the Miscellaneous group out of the Settings menu again: it has no permission policy, so every editor sees it,
+#  and a later file in this process checks which Settings items an editor without permissions gets)
+let v = get(JuangoCMS.HOOKS, "register_settings_menu_item", nothing)
+    v === nothing || filter!(v) do (_, f)
+        m = try f(nothing) catch; nothing end
+        !(m isa JuangoCMS.SubmenuMenuItem && m.label == "Miscellaneous")
+    end
+end
