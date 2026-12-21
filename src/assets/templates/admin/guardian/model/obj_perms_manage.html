@@ -1,0 +1,28 @@
+{% extends "admin/base_site.html" %}
+{% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › <a href="{% url 'admin:changelist' app=opts.app_label model=opts.slug %}">{{ opts.verbose_name_plural|capfirst }}</a> › <a href="{{ change_url }}">{{ object_display }}</a> › {% translate "Object permissions" %}</div>{% endblock %}
+{% block content %}
+<div id="content-main">
+<h2>{% translate "Users" %}</h2>
+<div class="module">
+<table id="user-permissions">
+  <thead><tr><th>{% translate "User" %}</th>{% for code, name in model_perms %}<th>{{ name }}</th>{% endfor %}<th></th></tr></thead>
+  <tbody>
+  {% for row in users_perms %}<tr><td>{{ row.user }}</td>{% for code, name in model_perms %}<td>{% if code in row.perms %}<span class="yes">✓</span>{% else %}<span class="no">–</span>{% endif %}</td>{% endfor %}<td><a href="{{ row.url }}">{% translate "Edit" %}</a></td></tr>
+  {% empty %}<tr><td colspan="99">{% translate "No users have permissions for this object." %}</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+<form method="post" id="user-form">{% csrf_token %}{{ user_form }}<div class="submit-row"><input type="submit" name="submit_manage_user" value="{% translate "Manage user" %}"></div></form>
+<h2>{% translate "Groups" %}</h2>
+<div class="module">
+<table id="group-permissions">
+  <thead><tr><th>{% translate "Group" %}</th>{% for code, name in model_perms %}<th>{{ name }}</th>{% endfor %}<th></th></tr></thead>
+  <tbody>
+  {% for row in groups_perms %}<tr><td>{{ row.group }}</td>{% for code, name in model_perms %}<td>{% if code in row.perms %}<span class="yes">✓</span>{% else %}<span class="no">–</span>{% endif %}</td>{% endfor %}<td><a href="{{ row.url }}">{% translate "Edit" %}</a></td></tr>
+  {% empty %}<tr><td colspan="99">{% translate "No groups have permissions for this object." %}</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+<form method="post" id="group-form">{% csrf_token %}{{ group_form }}<div class="submit-row"><input type="submit" name="submit_manage_group" value="{% translate "Manage group" %}"></div></form>
+</div>
+{% endblock %}

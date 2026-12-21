@@ -1,0 +1,10 @@
+{% extends "admin/base_site.html" %}
+{% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › <a href="{% url 'admin:changelist' app=opts.app_label model=opts.slug %}">{{ opts.verbose_name_plural|capfirst }}</a> › <a href="{{ change_url }}">{{ object_display }}</a> › <a href="{{ permissions_url }}">{% translate "Object permissions" %}</a> › {{ group_obj }}</div>{% endblock %}
+{% block content %}
+<div id="content-main">
+<form method="post" id="group-permissions-form">{% csrf_token %}
+<fieldset class="module aligned"><h2>{{ group_obj }}</h2>{{ form }}</fieldset>
+<div class="submit-row"><input type="submit" class="default" value="{% translate "Save" %}"> <a href="{{ permissions_url }}">{% translate "Back" %}</a></div>
+</form>
+</div>
+{% endblock %}

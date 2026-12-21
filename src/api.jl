@@ -86,7 +86,10 @@ export Form, @form, ModelForm, is_valid, add_widget_attrs!, add_error!, as_p, cl
 # views
 export UserObjectPermission, GroupObjectPermission, ObjectPermissionBackend, ObjectPermissionChecker, assign_perm, remove_perm,
        get_perms, get_user_perms, get_group_perms, get_objects_for_user, get_users_with_perms, get_groups_with_perms,
-       prefetch_perms!, clean_orphan_obj_perms
+       prefetch_perms!, clean_orphan_obj_perms, get_anonymous_user, get_identity, get_perms_for_model, get_objects_for_group,
+       guardian_permission_required, permission_required_or_403, permission_required_or_404, PermissionListMixin, get_40x_or_nothing,
+       UserObjectPermissionsForm, GroupObjectPermissionsForm, save_obj_perms!, GuardedModelAdmin, get_user_obj_perms_model,
+       get_group_obj_perms_model
 export AccessAttempt, AccessLog, AccessFailureLog, AxesBackend, AxesMiddleware, axes_reset, axes_is_locked, user_locked_out
 export TOTPDevice, HOTPDevice, StaticDevice, StaticToken, EmailDevice, OTPMiddleware, OTPAuthenticationForm, OTPTokenForm, OTPLoginView,
        otp_required, is_verified, otp_device, otp_login!, verify_token!, verify_is_allowed, generate_challenge!, devices_for_user,
