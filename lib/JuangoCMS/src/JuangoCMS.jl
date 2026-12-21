@@ -28,7 +28,7 @@ import Juango:
     serialize_object, settings, Signal, slugify, Substr, TemplateResponse, timezone_now, update!, ValidationError,
     Value, values_list, full_clean, model_errors, Lower, is_descendant_of, gettext, SafeString, render_to_string, uuid4, clean,
     @abstract_model, get_queryset, CharField, ImageField, IntegerField, PositiveIntegerField, DateTimeField, ForeignKey, value_from_datadict,
-    value_omitted_from_data
+    value_omitted_from_data, get_context, get_cache_key   # (pages', blocks' and image filters' methods join Juango's functions of these names)
 
 export # clusters (cluster/*.jl): child objects kept in memory with their parent until it's saved (django-modelcluster)
     ParentalKey, ParentalManyToManyField, no_serialize, Orderable, sort_order_field, ChildRelation, child_relations,
