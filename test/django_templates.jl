@@ -1420,6 +1420,8 @@ end
     @test rt("{% load custom %}{% div_custom_end %}{{ name }}{% divend %}", Dict{Any,Any}("name" => "Jack & Jill")) == "<div>Jack &amp; Jill</div>"
     # not translated: the argument checks Django makes from the function's signature when it parses (Julia reports them
     # when the tag renders) and the missing context/content parameter checks
+end
+
 @testset "django template_tests: test_csp_nonce_attr (#585: Script objects)" begin
     override_settings(STATIC_URL = "/static/") do
         # CspNonceTagTests

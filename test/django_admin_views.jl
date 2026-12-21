@@ -1612,6 +1612,10 @@ end
             @test !occursin(">Documentation</a>", text(get(c, "$(dirname(DAV))/")))
         finally
             Admin.unregister!(DavBook)
+        end
+    end
+end
+
 # A proxy's objects are logged under the proxy's own content type (#586)
 @model struct DavBookProxy <: DavBook
     Meta(proxy = true)

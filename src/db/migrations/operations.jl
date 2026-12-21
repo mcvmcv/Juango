@@ -593,7 +593,7 @@ backwards(op::AlterPrimaryKey, b, from, to, deferred) = Juango.pk_change_sql(b, 
 forwards(op::AlterModelTableComment, b, from, to, deferred) = Juango.table_comment_sql(b, op.table, op.comment)
 backwards(op::AlterModelTableComment, b, from, to, deferred) = Juango.table_comment_sql(b, op.table, from[op.table].comment)
 forwards(op::AddIndex, b, from, to, deferred) =
-    Juango.index_spec_sql(b, op.table, op.index; default_tablespace = haskey(to, op.table) ? Juango.index_spec_tablespace(to[op.table], op.index) : nothing)
+    Juango.index_spec_sql(b, op.table, op.index; default_tablespace = to !== nothing && haskey(to, op.table) ? Juango.index_spec_tablespace(to[op.table], op.index) : nothing)
 backwards(op::AddIndex, b, from, to, deferred) = Juango.drop_index_spec_sql(b, op.table, op.index)
 forwards(op::RemoveIndex, b, from, to, deferred) =
     Juango.drop_index_spec_sql(b, op.table, only(filter(i -> i.name == op.name, from[op.table].indexes)))
