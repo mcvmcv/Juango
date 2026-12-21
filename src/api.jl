@@ -60,7 +60,8 @@ export QuerySet, objects, base_objects, Q, exclude, order_by, exists, values_lis
        DoesNotExist, MultipleObjectsReturned, ObjectNotUpdated, NotUpdated, ProtectedError, RestrictedError, protected_message, SET, IntegrityError, DatabaseError, ValidationError, TransactionManagementError, NotSupportedError
 export run_async, sync_to_async, aget, acreate, acount, aexists, afirst, alast, acollect, aget_or_create,
        aupdate_or_create, abulk_create, abulk_update, aaggregate, ain_bulk, aupdate!, adelete!, asave!,
-       arefresh!, aauthenticate, aiterator
+       arefresh!, aauthenticate, aiterator, alatest, aearliest, acontains, aexplain, aprefetch_related_objects, aadd!, aremove!,
+       aclear!, aset!
 # expressions
 export F, Value, Count, Sum, Avg, Min, Max, Lower, Upper, Length, Coalesce, Concat, Cast, Now, KT, KeyTextTransform,
        Extract, ExtractYear, ExtractQuarter, ExtractMonth, ExtractWeek, ExtractWeekDay, ExtractIsoWeekDay,

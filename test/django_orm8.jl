@@ -1,4 +1,5 @@
-# Django's model_options tests (default_related_name), absolute_url_overrides and basic's SelectOnSaveTests, translated (#227).
+# Django's model_options tests (default_related_name), absolute_url_overrides and basic's SelectOnSaveTests, translated (#227);
+# tests/async's test_async_queryset and test_async_related_managers for the async variants (#500).
 #
 # Not translated: model_options' test_default_pk (DEFAULT_AUTO_FIELD and AppConfig.default_auto_field: Juango's is
 # Meta(pk = ...), tested in orm.jl) and test_tablespaces (Oracle and PostgreSQL tablespaces).
@@ -199,3 +200,97 @@ end
         @test Juango.json_encoder(Juango.getfield_meta(DsvNullableJSONModel, :value)) === nothing
     end
 end
+# --- tests/async (#500): AsyncQuerySetTest's alatest, aearliest, acontains, aexplain; AsyncRelatedManagersOperationTest -----
+@model struct DasSimple
+    field = IntegerField()
+    created = DateTimeField(default = Dates.now)
+    Meta(table = "das_simplemodel")
+end
+@model struct DasRelated
+    simple = ForeignKey(DasSimple; on_delete = :CASCADE, null = true)
+    Meta(table = "das_relatedmodel")
+end
+@model struct DasMtm
+    simples = ManyToManyField(DasSimple)
+    Meta(table = "das_manytomanymodel")
+end
+redirect_stdout(devnull) do
+    ms = Any[DasSimple, DasRelated, DasMtm, through(DasMtm, :simples)]
+    Juango.sync_models!(ms); append!(PORT_MODELS, ms)
+end
+
+@testset "django async: AsyncQuerySetTest (#500)" begin
+  port_block() do
+    s1 = create(DasSimple; field = 1, created = DateTime(2022, 1, 1, 0, 0, 0))
+    s2 = create(DasSimple; field = 2, created = DateTime(2022, 1, 1, 0, 0, 1))
+    s3 = create(DasSimple; field = 3, created = DateTime(2022, 1, 1, 0, 0, 2))
+    r1 = create(DasRelated; simple = s1); r2 = create(DasRelated; simple = s2); r3 = create(DasRelated; simple = s3)
+    S = objects(DasSimple)
+    # test_alatest, test_aearliest
+    t = alatest(S, "created")
+    @test t isa Task && fetch(t) == s3
+    @test fetch(alatest(S, "-created")) == s1
+    @test fetch(aearliest(S, "created")) == s1 && fetch(aearliest(S, "-created")) == s3
+    # test_acontains (an unsaved instance isn't allowed: an id known not to exist)
+    @test fetch(acontains(S, s1)) === true
+    @test fetch(acontains(S, DasSimple(id = s3.id + 1, field = 4))) === false
+    # test_aexplain: each format the database has
+    for fmt in Any[nothing, Juango.explain_formats(Juango.backend())...]
+        r = fetch(aexplain(filter(S; field = 1); format = fmt))
+        @test r isa String && !isempty(r)
+        fmt !== nothing && uppercase(fmt) == "JSON" && @test JSON.parse(r) !== nothing
+    end
+    # aprefetch_related_objects: the objects' relations loaded, as prefetch_related_objects
+    objs = collect(order_by(S, "pk"))
+    fetch(aprefetch_related_objects(objs, :dasrelated_set))
+    @test last(count_queries(() -> [collect(o.dasrelated_set) for o in objs])) == 0
+    @test [only(collect(o.dasrelated_set)) for o in objs] == [r1, r2, r3]
+  end
+end
+
+@testset "django async: AsyncRelatedManagersOperationTest (#500)" begin
+  port_block() do
+    mtm1 = create(DasMtm); s1 = create(DasSimple; field = 0); mtm2 = create(DasMtm); set!(mtm2.simples, [s1])
+    # test_acreate, test_acreate_reverse
+    fetch(acreate(mtm1.simples; field = 2))
+    @test fetch(aget(mtm1.simples)).field == 2
+    fetch(acreate(s1.dasrelated_set))
+    @test fetch(aget(s1.dasrelated_set)).simple == s1
+    clear!(mtm1.simples); delete!(s1.dasrelated_set)
+    # test_aadd, test_aadd_reverse
+    fetch(aadd!(mtm1.simples, s1))
+    @test fetch(aget(mtm1.simples)) == s1
+    r1 = fetch(acreate(DasRelated))
+    fetch(aadd!(s1.dasrelated_set, r1; bulk = false))
+    @test fetch(aget(s1.dasrelated_set)) == r1
+    # test_aremove, test_aremove_reverse
+    @test fetch(acount(mtm2.simples)) == 1
+    fetch(aremove!(mtm2.simples, s1))
+    @test fetch(acount(mtm2.simples)) == 0
+    @test fetch(acount(s1.dasrelated_set)) == 1
+    fetch(aremove!(s1.dasrelated_set, r1))
+    @test fetch(acount(s1.dasrelated_set)) == 0
+    # test_aset, test_aset_reverse
+    fetch(aset!(mtm1.simples, [s1]))
+    @test fetch(aget(mtm1.simples)) == s1
+    fetch(aset!(mtm1.simples, DasSimple[]))
+    @test fetch(acount(mtm1.simples)) == 0
+    fetch(aset!(mtm1.simples, [s1]; clear = true))
+    @test fetch(aget(mtm1.simples)) == s1
+    fetch(aset!(s1.dasrelated_set, [r1]))
+    @test fetch(aget(s1.dasrelated_set)) == r1
+    fetch(aset!(s1.dasrelated_set, DasRelated[]))
+    @test fetch(acount(s1.dasrelated_set)) == 0
+    fetch(aset!(s1.dasrelated_set, [r1]; bulk = false, clear = true))
+    @test fetch(aget(s1.dasrelated_set)) == r1
+    # test_aclear, test_aclear_reverse
+    set!(mtm2.simples, [s1])
+    @test fetch(acount(mtm2.simples)) == 1
+    fetch(aclear!(mtm2.simples))
+    @test fetch(acount(mtm2.simples)) == 0
+    @test fetch(acount(s1.dasrelated_set)) == 1
+    fetch(aclear!(s1.dasrelated_set; bulk = false))
+    @test fetch(acount(s1.dasrelated_set)) == 0
+  end
+end
+

@@ -502,7 +502,7 @@ post = fetch(acreate(Post; title = "x"))
 for p in aiterator(objects(Post)) ... end            # rows fetched by a background task
 ```
 
-There are `aget`, `acreate`, `acount`, `aexists`, `afirst`, `alast`, `acollect`, `aget_or_create`, `aupdate_or_create`, `abulk_create`, `abulk_update`, `aaggregate`, `ain_bulk`, `aupdate!`, `adelete!`, `asave!`, `arefresh!` and `aauthenticate`, plus `run_async(f)` and `sync_to_async(f)` for your own functions. The task runs with the caller's database alias, language and time zone. Inside `atomic()` the work runs at once in the calling task instead, so it's part of the transaction. A view may return a `Task`, and the handler waits for it.
+There are `aget`, `acreate`, `acount`, `aexists`, `afirst`, `alast`, `acollect`, `aget_or_create`, `aupdate_or_create`, `abulk_create`, `abulk_update`, `aaggregate`, `ain_bulk`, `alatest`, `aearliest`, `acontains`, `aexplain`, `aprefetch_related_objects`, `aupdate!`, `adelete!`, `asave!`, `arefresh!` and `aauthenticate`, the related managers' `aadd!`, `aremove!`, `aclear!` and `aset!` (`acreate`, `aget_or_create` and `aupdate_or_create` take a related manager too: `fetch(aadd!(post.tags, t))`), plus `run_async(f)` and `sync_to_async(f)` for your own functions. The task runs with the caller's database alias, language and time zone. Inside `atomic()` the work runs at once in the calling task instead, so it's part of the transaction. A view may return a `Task`, and the handler waits for it.
 
 #### GIS: JuangoGIS
 

@@ -82,7 +82,17 @@ for (a, f, doc) in ((:aget, :get, "get(qs_or_Model; lookups...)"),
                     (:adelete!, :delete!, "delete!(qs_or_object)"),
                     (:asave!, :save!, "save!(object)"),
                     (:arefresh!, :refresh!, "refresh!(object)"),
-                    (:aauthenticate, :authenticate, "authenticate(username, password)"))
+                    (:aauthenticate, :authenticate, "authenticate(username, password)"),
+                    # (#500: the rest of Django's async queryset and related-manager methods)
+                    (:alatest, :latest, "latest(qs, fields...)"),
+                    (:aearliest, :earliest, "earliest(qs, fields...)"),
+                    (:acontains, :contains, "contains(qs, obj)"),
+                    (:aexplain, :explain, "explain(qs; format, options...)"),
+                    (:aprefetch_related_objects, :prefetch_related_objects, "prefetch_related_objects(objs, lookups...)"),
+                    (:aadd!, :add!, "add!(related, objs...; bulk, through_defaults): a related manager's (Django's aadd)"),
+                    (:aremove!, :remove!, "remove!(related, objs...; bulk) (Django's aremove)"),
+                    (:aclear!, :clear!, "clear!(related; bulk) (Django's aclear)"),
+                    (:aset!, :set!, "set!(related, objs; bulk, clear, through_defaults) (Django's aset)"))
     @eval begin
         @doc $("    $a(...) -> Task\n\nAsync `$doc`: starts it with `run_async` and returns a `Task`; `fetch` it for the result.")
         $a(args...; kw...) = run_async(() -> $f(args...; kw...))
