@@ -313,7 +313,9 @@ function filter_findfield(@nospecialize(M), s)
     f = findfield(meta, Symbol(s))
     f === nothing || return f
     i = findfirst(g -> string(g.name) == s, meta.m2m)
-    i === nothing ? nothing : meta.m2m[i]
+    i === nothing || return meta.m2m[i]
+    # (the implicit `id` is no Field of the model: an integer field named ID stands for it)
+    s in ("id", "pk") ? Field(:bigint; verbose_name = "ID") : nothing
 end
 function filter_model_field(model, name::String)
     segs = split(name, "__")
@@ -424,7 +426,7 @@ function filter_kind_field(@nospecialize(model), request, name::Symbol, f::Filte
         # (an integer for an integer field, or a part of a date: `release_date__year__lte`, as the database compares it)
         date_part = first(split(f.lookup, "__")) in ("year", "iso_year", "quarter", "month", "week", "day", "week_day",
                                                      "iso_week_day", "hour", "minute", "second")
-        return mf !== nothing && (mf.kind in INT_KINDS || date_part) ? BigIntegerField(; null = true, common...) :
+        return mf !== nothing && (mf.kind in INT_KINDS || mf.kind in AUTO_PK_KINDS || date_part) ? BigIntegerField(; null = true, common...) :
                mf !== nothing && mf.kind === :decimal ? Field(:decimal; null = true, common...) : FloatField(; null = true, common...)
     elseif k === :boolean
         return TypedChoiceField(["" => "Unknown", "true" => "Yes", "false" => "No"]; empty_value = nothing,
