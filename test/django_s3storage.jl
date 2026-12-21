@@ -513,7 +513,7 @@ nWCG5BRSHAE++MgaTbx4Q5yBaI+KGixiiilhp6UDjRQFL2C76GUOChugZCIlBxf8
     @test bytes2hex(Juango.aes_decrypt_block(w, nr, hex2bytes("69c4e0d86a7b0430d8cdb78070b4c55a"))) == "00112233445566778899aabbccddeeff"
     w, nr = Juango.aes_expand_key(hex2bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
     @test bytes2hex(Juango.aes_decrypt_block(w, nr, hex2bytes("8ea2b7ca516745bfeafc49904b496089"))) == "00112233445566778899aabbccddeeff"
-    @test bytes2hex(Juango.pbkdf2_hmac(Juango.SHA.hmac_sha1, Vector{UInt8}("password"), Vector{UInt8}("salt"), 4096, 20)) ==
+    @test bytes2hex(Juango.pbkdf2("password", "salt", 4096; dklen = 20, digest = "sha1")) ==
           "4b007901b765489abead49d926f721d065a429c1"
     # --- encrypted keys: the same key as the plain one, with the password; refused without it or with a wrong one ---
     k = Juango.rsa_private_key(S3_CF_KEY)

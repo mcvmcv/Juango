@@ -394,25 +394,10 @@ function aes_cbc_decrypt(key::AbstractVector{UInt8}, iv::AbstractVector{UInt8}, 
     (1 <= p <= 16 && all(==(UInt8(p)), out[end-p+1:end])) || throw(ArgumentError("bad padding (a wrong password?)"))
     out[1:end-p]
 end
-"PBKDF2 (RFC 8018) with an HMAC function `prf(key, data)`: `dklen` bytes."
-function pbkdf2_hmac(prf, password::AbstractVector{UInt8}, salt::AbstractVector{UInt8}, iterations::Int, dklen::Int)
-    out = UInt8[]
-    i = 1
-    while length(out) < dklen
-        u = prf(Vector{UInt8}(password), vcat(salt, reinterpret(UInt8, [hton(UInt32(i))])))
-        t = copy(u)
-        for _ in 2:iterations
-            u = prf(Vector{UInt8}(password), u)
-            t .⊻= u
-        end
-        append!(out, t)
-        i += 1
-    end
-    out[1:dklen]
-end
 const PBES2_CIPHERS = Dict("2.16.840.1.101.3.4.1.2" => 16, "2.16.840.1.101.3.4.1.22" => 24, "2.16.840.1.101.3.4.1.42" => 32)
-const PBES2_PRFS = Dict("1.2.840.113549.2.7" => SHA.hmac_sha1, "1.2.840.113549.2.9" => SHA.hmac_sha256,
-                        "1.2.840.113549.2.10" => SHA.hmac_sha384, "1.2.840.113549.2.11" => SHA.hmac_sha512)
+# (the PRFs' digest names, for Juango's `pbkdf2`)
+const PBES2_PRFS = Dict("1.2.840.113549.2.7" => "sha1", "1.2.840.113549.2.9" => "sha256",
+                        "1.2.840.113549.2.10" => "sha384", "1.2.840.113549.2.11" => "sha512")
 "Decrypt a PKCS#8 EncryptedPrivateKeyInfo (PBES2: PBKDF2 and AES-CBC) to the PrivateKeyInfo's DER."
 function pkcs8_decrypt(der::Vector{UInt8}, password, what)
     pw = Vector{UInt8}(codeunits(string(password)))
@@ -425,7 +410,7 @@ function pkcs8_decrypt(der::Vector{UInt8}, password, what)
     der_oid(der[kdfi[1][2]]) == "1.2.840.113549.1.5.12" || throw(ImproperlyConfigured("$what: only PBKDF2 is supported"))
     ps = der_items(der, kdfi[2][2])
     salt, iters = der[ps[1][2]], Int(bytes_to_bigint(der[ps[2][2]]))
-    prf = SHA.hmac_sha1
+    prf = "sha1"
     for (t, r) in ps[3:end]
         t == 0x30 || continue
         oid = der_oid(der[der_items(der, r)[1][2]])
@@ -434,7 +419,7 @@ function pkcs8_decrypt(der::Vector{UInt8}, password, what)
     ci = der_items(der, ciph[2])
     coid = der_oid(der[ci[1][2]])
     klen = get(() -> throw(ImproperlyConfigured("$what: unsupported cipher $coid (AES-CBC only)")), PBES2_CIPHERS, coid)
-    key = pbkdf2_hmac(prf, pw, salt, iters, klen)
+    key = pbkdf2(pw, salt, iters; dklen = klen, digest = prf)
     try
         aes_cbc_decrypt(key, der[ci[2][2]], der[enc[2]])
     catch e
