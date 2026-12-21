@@ -333,3 +333,110 @@ end
     end
 end
 
+# --- tests/schema/tests.py: PostgreSQL's _like indexes (#496) ------------------------------------------------------
+# A varchar or text column with db_index or unique gets a second index with the varchar_pattern_ops/text_pattern_ops
+# operator class (Django's `_create_like_index_sql`), so LIKE can use an index outside the C locale; other databases
+# get none.
+@testset "django schema: PostgreSQL _like indexes (#496)" begin
+    b = Juango.backend()
+    pg = b isa Juango.PostgresBackend
+    col(name, kind = :string; kw...) = Juango.Column(name, kind; max_length = kind === :string ? 100 : nothing, kw...)
+    tbl(name, cols...; kw...) = Juango.Table(name, "dbl", name, collect(Juango.Column, cols); kw...)
+    cname(t, c, s) = Juango.constraint_name(t, c, s)
+    # the column's indexes in the database (Django's get_constraints_for_column, without the primary key)
+    idxs(t, c) = sort([n for (n, x) in Juango.introspect_constraints(t) if x.columns == [c] && !x.primary_key && x.foreign_key === nothing])
+    opclass(n) = [String(r[:opcname]) for r in Juango.execute("SELECT opcname FROM pg_opclass oc JOIN pg_index i ON oc.oid = ANY(i.indclass) " *
+                                                               "JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = ?", [n])]
+    run!(stmts) = foreach(Juango.execute, stmts)
+    create!(t) = (s = Juango.create_table_sql(b, t); run!(s[1]); run!(s[2]))
+    alter!(t0, t1, c) = (d = String[]; run!(Juango.alter_column_sql(b, t0, t1, c, d)); run!(d))
+    drop!(t) = Juango.execute("DROP TABLE IF EXISTS $(Juango.quote_name(b, t))")
+    # the SQL: on PostgreSQL only, and not for arrays, citext, or other types
+    sql(c) = join(Juango.index_sql(b, "dbl_t", c), "\n")
+    @test occursin("_like", sql(col("a"; index = true))) == pg
+    @test occursin("_like", sql(col("a", :text; unique = true))) == pg
+    pg && @test occursin("(\"a\" varchar_pattern_ops)", sql(col("a"; index = true)))
+    pg && @test occursin("(\"a\" text_pattern_ops)", sql(col("a", :text; index = true)))
+    @test !occursin("_like", sql(col("a")))                                               # (no index, no _like index)
+    @test !occursin("_like", sql(col("a", :int; index = true)))
+    @test !occursin("_like", sql(Juango.Column("a", :array; of = :string, max_length = 10, index = true)))
+    @test !occursin("_like", sql(Juango.Column("a", :citext; index = true)))
+    pg && try
+        # test_alter_field_add_index_to_charfield, test_alter_field_add_unique_to_charfield
+        a0 = tbl("dbl_author", col("name"))
+        create!(a0)
+        @test idxs("dbl_author", "name") == []
+        a1 = tbl("dbl_author", col("name"; index = true))
+        alter!(a0, a1, "name")
+        @test idxs("dbl_author", "name") == [cname("dbl_author", "name", "idx"), cname("dbl_author", "name", "like")]
+        @test opclass(cname("dbl_author", "name", "like")) == ["varchar_pattern_ops"]
+        alter!(a1, a0, "name")
+        @test idxs("dbl_author", "name") == []
+        a2 = tbl("dbl_author", col("name"; unique = true))
+        alter!(a0, a2, "name")
+        @test idxs("dbl_author", "name") == [cname("dbl_author", "name", "like"), cname("dbl_author", "name", "uniq")]
+        alter!(a2, a0, "name")
+        @test idxs("dbl_author", "name") == []
+        # test_alter_field_add_index_to_textfield
+        n0 = tbl("dbl_note", col("info", :text))
+        create!(n0)
+        n1 = tbl("dbl_note", col("info", :text; index = true))
+        alter!(n0, n1, "info")
+        @test idxs("dbl_note", "info") == [cname("dbl_note", "info", "idx"), cname("dbl_note", "info", "like")]
+        @test opclass(cname("dbl_note", "info", "like")) == ["text_pattern_ops"]
+        alter!(n1, n0, "info")
+        @test idxs("dbl_note", "info") == []
+        # test_alter_field_add_unique_to_charfield_with_db_index, test_alter_field_swap_unique_and_db_index_with_charfield,
+        # test_alter_field_remove_unique_and_db_index_from_charfield (an indexed column made with the table)
+        b0 = tbl("dbl_book", col("title"; index = true))
+        create!(b0)
+        @test idxs("dbl_book", "title") == [cname("dbl_book", "title", "idx"), cname("dbl_book", "title", "like")]
+        b1 = tbl("dbl_book", col("title"; index = true, unique = true))
+        alter!(b0, b1, "title")
+        @test idxs("dbl_book", "title") == [cname("dbl_book", "title", "like"), cname("dbl_book", "title", "uniq")]
+        alter!(b1, b0, "title")
+        @test idxs("dbl_book", "title") == [cname("dbl_book", "title", "idx"), cname("dbl_book", "title", "like")]
+        alter!(b0, tbl("dbl_book", col("title")), "title")
+        @test idxs("dbl_book", "title") == []
+        # test_indexed_charfield_to_textfield: the _like index follows the type
+        s0 = tbl("dbl_simple", col("field1"; max_length = 10, index = true))
+        create!(s0)
+        s1 = tbl("dbl_simple", col("field1", :text; index = true))
+        alter!(s0, s1, "field1")
+        @test idxs("dbl_simple", "field1") == [cname("dbl_simple", "field1", "idx"), cname("dbl_simple", "field1", "like")]
+        @test opclass(cname("dbl_simple", "field1", "like")) == ["text_pattern_ops"]
+        alter!(s1, s0, "field1")
+        @test opclass(cname("dbl_simple", "field1", "like")) == ["varchar_pattern_ops"]
+        # (and goes when the column stops being text, comes back when it is again)
+        s2 = tbl("dbl_simple", col("field1", :int; index = true))
+        alter!(s0, tbl("dbl_simple", col("field1", :string; max_length = 10, index = true)), "field1")
+        Juango.execute("DELETE FROM dbl_simple")
+        alter!(s0, s2, "field1")
+        @test idxs("dbl_simple", "field1") == [cname("dbl_simple", "field1", "idx")]
+        alter!(s2, s0, "field1")
+        @test idxs("dbl_simple", "field1") == [cname("dbl_simple", "field1", "idx"), cname("dbl_simple", "field1", "like")]
+        # renaming the column, then the table: the _like index follows under its new name
+        s3 = tbl("dbl_simple", col("field2"; max_length = 10, index = true))
+        run!(Juango.rename_column_sql(b, s0, s3, "field1", "field2"))
+        @test idxs("dbl_simple", "field2") == [cname("dbl_simple", "field2", "idx"), cname("dbl_simple", "field2", "like")]
+        s4 = tbl("dbl_simple2", col("field2"; max_length = 10, index = true))
+        run!(Juango.rename_table_sql(b, s3, s4))
+        @test idxs("dbl_simple2", "field2") == [cname("dbl_simple2", "field2", "idx"), cname("dbl_simple2", "field2", "like")]
+        @test !any(startswith("dbl_simple_field"), keys(Juango.introspect_constraints("dbl_simple2")))   # (the primary key keeps its name, as Django's)
+        # a varchar primary key of the model's own, as Django's (unique)
+        k0 = tbl("dbl_keyed", col("code"; max_length = 20); pk = :composite, pk_columns = ["code"])
+        create!(k0)
+        @test idxs("dbl_keyed", "code") == [cname("dbl_keyed", "code", "like")]
+        # LIKE (startswith) can use it: with the planner kept off sequential scans, the _like index is chosen
+        Juango.atomic() do
+            Juango.execute("INSERT INTO dbl_simple2 (field2) SELECT 'b' || g FROM generate_series(1, 200) g")
+            Juango.execute("SET LOCAL enable_seqscan = off")
+            plan = join((only(values(r)) for r in Juango.execute("EXPLAIN SELECT * FROM dbl_simple2 WHERE field2 LIKE 'b1%'")), "\n")
+            @test occursin(cname("dbl_simple2", "field2", "like"), plan) || occursin(cname("dbl_simple2", "field2", "idx"), plan) &&
+                  only(values(only(Juango.execute("SELECT datcollate AS c FROM pg_database WHERE datname = current_database()")))) in ("C", "POSIX")
+            Juango.set_rollback!(true)
+        end
+    finally
+        foreach(drop!, ("dbl_author", "dbl_note", "dbl_book", "dbl_simple", "dbl_simple2", "dbl_keyed"))
+    end
+end

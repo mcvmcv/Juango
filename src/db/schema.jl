@@ -795,8 +795,41 @@ function index_sql(b::DatabaseBackend, table, c::Column; if_not_exists = true)
         stmts = kind_index_sql(b, Val(c.kind), table, c, ine)
         stmts === nothing || return stmts
     end
-    ["CREATE $(c.unique ? "UNIQUE " : "")INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) ($(index_column(b, c)))"]
+    vcat(["CREATE $(c.unique ? "UNIQUE " : "")INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) ($(index_column(b, c)))"],
+         like_index_sql(b, table, c; if_not_exists = if_not_exists))
 end
+
+# PostgreSQL's `_like` index (#496), as Django's `_create_like_index_sql`: a varchar or text column with db_index or
+# unique gets a second index with the `varchar_pattern_ops`/`text_pattern_ops` operator class, so LIKE (startswith,
+# contains, ...) can use an index whatever the database's locale. Not for arrays (varchar[]), citext, or a column
+# with a non-deterministic collation (which those operator classes don't support).
+like_index_name(table, c::Column) = constraint_name(table, c.name, "like")
+"The operator class of a column's `_like` index (`nothing`: it gets none)."
+function like_opclass(b::DatabaseBackend, c::Column)
+    b isa PostgresBackend || return nothing
+    ty = lowercase(column_type_for(b, c))
+    occursin('[', ty) && return nothing
+    op = startswith(ty, "varchar") || startswith(ty, "character varying") ? "varchar_pattern_ops" : startswith(ty, "text") ? "text_pattern_ops" : nothing
+    op === nothing || c.collation === nothing || pg_collation_deterministic(c.collation) ? op : nothing
+end
+function pg_collation_deterministic(name)
+    r = try
+        execute("SELECT collisdeterministic AS d FROM pg_collation WHERE collname = ?", Any[name])
+    catch
+        return true
+    end
+    isempty(r) || r[1][:d] !== false
+end
+"The `_like` index of a column with db_index or unique (PostgreSQL: see `like_opclass`)."
+function like_index_sql(b::DatabaseBackend, table, c::Column; if_not_exists = false)
+    (c.unique || c.index) || return String[]
+    op = like_opclass(b, c)
+    op === nothing && return String[]
+    ["CREATE INDEX $(if_not_exists ? "IF NOT EXISTS " : "")$(quote_name(b, like_index_name(table, c))) ON $(quote_name(b, table)) ($(quote_name(b, c.name)) $op)"]
+end
+"Drop a column's `_like` index under its old name (its table or the column renamed: `index_sql` makes it again)."
+drop_old_like_index_stmts(b::DatabaseBackend, table, oldtable, c0::Column) =
+    (c0.unique || c0.index) && like_opclass(b, c0) !== nothing ? [drop_index_stmt(b, table, like_index_name(oldtable, c0))] : String[]
 
 unique_together_name(table, cols) = constraint_name(table, cols..., "uniq")
 unique_together_sql(b::DatabaseBackend, table, cols; if_not_exists = false) =
@@ -815,7 +848,7 @@ end
 rename_index_stmts(b::DatabaseBackend, table, oldname, newname, create) = vcat([drop_index_stmt(b, table, oldname)], create)
 
 drop_index_sql(b::DatabaseBackend, table, c::Column) =
-    [drop_index_stmt(b, table, constraint_name(table, c.name, s)) for s in ("uniq", "idx")]
+    [drop_index_stmt(b, table, constraint_name(table, c.name, s)) for s in (b isa PostgresBackend ? ("uniq", "idx", "like") : ("uniq", "idx"))]
 
 fk_sql(b::DatabaseBackend, table, c::Column) =
     (c.references === nothing || inline_foreign_keys(b)) ? String[] : [foreign_key_sql(b, table, c.name, ref_table(c.references), something(c.ref_column, "id"); on_delete = c.db_on_delete)]
@@ -849,6 +882,15 @@ function create_table_sql(b::DatabaseBackend, t::Table; if_not_exists = false)
     end
     for c in t.columns
         append!(stmts, index_sql(b, t.name, c; if_not_exists = if_not_exists))
+    end
+    # (a varchar or text primary key of the model's own gets a `_like` index too, as Django's: it's unique)
+    if b isa PostgresBackend && t.pk === :composite && length(t.pk_columns) == 1 && identity_pk_column(t) === nothing
+        k = findfirst(c -> c.name == t.pk_columns[1], t.columns)
+        if k !== nothing && !(t.columns[k].unique || t.columns[k].index)
+            pc = t.columns[k]
+            op = like_opclass(b, pc)
+            op === nothing || push!(stmts, "CREATE INDEX $ine$(quote_name(b, like_index_name(t.name, pc))) ON $(quote_name(b, t.name)) ($(quote_name(b, pc.name)) $op)")
+        end
     end
     for u in t.unique_together
         push!(stmts, unique_together_sql(b, t.name, u; if_not_exists = if_not_exists))
@@ -988,6 +1030,7 @@ function rename_table_sql(b::DatabaseBackend, old::Table, new::Table)
     # the indexes keep their old names but now live on the renamed table
     for c in old.columns
         (c.unique || c.index) || continue
+        append!(stmts, drop_old_like_index_stmts(b, new.name, old.name, c))
         append!(stmts, rename_index_stmts(b, new.name, index_name(old.name, c), index_name(new.name, c), index_sql(b, new.name, c)))
     end
     for u in old.unique_together
@@ -1058,6 +1101,7 @@ function rename_column_sql(b::DatabaseBackend, old::Table, new::Table, oldname, 
     c0, c1 = getcolumn(old, oldname), getcolumn(new, newname)
     stmts = ["ALTER TABLE $(quote_name(b, old.name)) RENAME COLUMN $(quote_name(b, oldname)) TO $(quote_name(b, newname))"]
     if c0.unique || c0.index
+        append!(stmts, drop_old_like_index_stmts(b, new.name, old.name, c0))
         append!(stmts, rename_index_stmts(b, new.name, index_name(old.name, c0), index_name(new.name, c1), index_sql(b, new.name, c1)))
     end
     append!(stmts, alter_unique_together_sql(b, new.name, old.unique_together, new.unique_together))
@@ -1083,7 +1127,11 @@ function alter_column_sql(b::DatabaseBackend, old::Table, new::Table, name, defe
     end
     (c0.unique, c0.index) != (c1.unique, c1.index) && append!(stmts, drop_index_sql(b, old.name, c0))
     ty0, ty1 = full_column_type(b, c0), full_column_type(b, c1)
+    # (an indexed text column changing type: its `_like` index dropped first, and made again for the new type)
+    like_changed = (c0.unique, c0.index) == (c1.unique, c1.index) && (c0.unique || c0.index) && ty0 != ty1 && like_opclass(b, c0) != like_opclass(b, c1)
+    like_changed && like_opclass(b, c0) !== nothing && push!(stmts, drop_index_stmt(b, old.name, like_index_name(old.name, c0)))
     ty0 != ty1 && push!(stmts, alter_column_type_sql(b, new.name, name, ty1))
+    like_changed && append!(stmts, like_index_sql(b, new.name, c1))
     p0, p1 = is_positive_kind(c0.kind), is_positive_kind(c1.kind)
     if positive_check(b) && p0 != p1           # the CHECK (col >= 0) of positive integer fields
         cname = quote_name(b, positive_check_name(new.name, name))
