@@ -1991,6 +1991,7 @@ mail_admins("Disk almost full", details)          # to settings.ADMINS = [("Name
 - **Password reset.** `auth_urls()` now includes password reset: `password_reset/` emails a link that works once, expires after `PASSWORD_RESET_TIMEOUT` (3 days), and leads to a page for choosing a new password. The templates are in `registration/password_reset_*`, and you can override them in your own template directory.
 - **Signing.** `signing_dumps(value)` / `signing_loads(s; max_age)` make tamper-proof, URL-safe tokens keyed by `SECRET_KEY`, and `sign_value`/`unsign_value` do the same for plain strings. To rotate the key, put the old one in `SECRET_KEY_FALLBACKS` (as Django): what it signed (signed cookies, password reset links, logged-in sessions) keeps working, and new signatures use the new key. `signing_dumps(value; compress = true)` zlib-compresses a long value first, and `max_age` may be a `Period` (`Minute(5)`).
   Django's `Signer` and `TimestampSigner` are there too: `s = Signer(; salt = "invites")`, then `sign(s, "ann")` and `unsign(s, signed)` (`BadSignature` if it was changed); `sign_object`/`unsign_object` for JSON values; `unsign(TimestampSigner(), signed; max_age = 3600)` throws `SignatureExpired`. They take `key`, `sep`, `algorithm` (sha1 to sha512) and `fallback_keys`.
+  Signed cookies are signed by `Juango.get_cookie_signer(; salt)`: `SIGNING_BACKEND` (Django's; default `TimestampSigner`), called with `key` and `fallback_keys` (SECRET_KEY and SECRET_KEY_FALLBACKS, prefixed with "juango.http.cookies") and `salt`. A backend of your own is a type or function taking those keywords (or its dotted name), giving a value with `sign(signer, value)` and `Juango.unsign(signer, signed; max_age)` methods; `SIGNING_BACKEND = Signer` signs without a time. Cookies signed before `SIGNING_BACKEND` existed still read.
 
 ### Permissions and groups
 
@@ -2755,6 +2756,16 @@ Juango.get_by_natural_key(::Type{Tag}, name) = get(Tag; name = name)
 ```
 
 `loaddata` runs in one transaction. Objects with a primary key replace the row with that key, and on PostgreSQL the id sequences then move past the loaded ids. `loaddata("x"; exclude = ["app", "app.Model"])` skips some models; a name found in two formats in one directory (`x.json` and `x.yaml`) is an error, as in Django. Objects are saved with `pre_save`/`post_save` getting `raw = true` (`raw` is false for ordinary saves). Data that can't be read throws `Juango.DeserializationError`, naming the object and the value (`(blog.post:pk=3) field_value was 'abc'`). `dumpdata("blog.Post"; primary_keys = [1, 2])` dumps just those objects. Serialized fields come in the model's order.
+
+Formats of your own (Django's `SERIALIZATION_MODULES`): a module, NamedTuple or Dict with `serialize(objects; fields, natural_foreign, natural_primary, indent, kw...) -> String` and/or `deserialize(data; kw...)` (giving Django's "python" dictionaries, `Dict("model" => "blog.post", "pk" => 1, "fields" => Dict(...))`, or `DeserializedObject`s):
+
+```julia
+configure!(SERIALIZATION_MODULES = Dict("csv" => CsvSerializer))     # a Module, or "MyApp.CsvSerializer"
+Juango.serialize(:csv, objects(Post)); Juango.dumpdata("blog"; format = :csv); Juango.loaddata("posts")   # finds posts.csv
+Juango.register_serializer(:toml, (serialize = ..., deserialize = ...))    # or at run time; unregister_serializer(:xml)
+```
+
+They can replace a built-in format too. `Juango.serializer_formats()`, `get_public_serializer_formats()` (all but the internal `:python`, the dictionaries themselves: `serialize(:python, objs)`), `get_serializer(format)` and `get_deserializer(format)` are Django's; an unknown format is a `Juango.SerializerDoesNotExist`.
 
 ### Management commands
 

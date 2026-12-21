@@ -7,8 +7,18 @@
 
 dsc_value(resp, name) = only(split(split(c, ';')[1], '='; limit = 2)[2] for c in resp.cookies if startswith(c, "$name="))
 dsc_req(pairs...) = Request("GET", "/"; headers = Dict("Cookie" => join(["$k=$v" for (k, v) in pairs], "; ")))
-# a cookie as set_signed_cookie! makes it `age` seconds ago (or with another salt string)
-dsc_signed(value, saltstr; age = 0) =
+# a cookie as set_signed_cookie! makes it `age` seconds ago (or with another salt string): get_cookie_signer's
+function dsc_signed(value, saltstr; age = 0)
+    old = Juango.SIGNING_CLOCK[]
+    Juango.SIGNING_CLOCK[] = () -> time() - age
+    try
+        sign(Juango.get_cookie_signer(; salt = saltstr), Juango.b64url(Vector{UInt8}(codeunits(value))))
+    finally
+        Juango.SIGNING_CLOCK[] = old
+    end
+end
+# a cookie as Juango signed them before SIGNING_BACKEND (#518)
+dsc_signed_old(value, saltstr; age = 0) =
     Juango.sign_value(Juango.b64url(Vector{UInt8}(codeunits(value))) * ":" * string(round(Int, time()) - age; base = 36); salt = saltstr)
 
 @testset "django signed_cookies_tests" begin
@@ -66,3 +76,55 @@ dsc_signed(value, saltstr; age = 0) =
         end
     end
 end
+
+# (a SIGNING_BACKEND of the tests': the value reversed, then signed by a Signer)
+struct DscReversingSigner
+    signer::Juango.Signer
+end
+DscReversingSigner(; kw...) = DscReversingSigner(Juango.Signer(; kw...))
+Base.sign(s::DscReversingSigner, value) = sign(s.signer, reverse(string(value)))
+Juango.unsign(s::DscReversingSigner, signed::AbstractString) = reverse(Juango.unsign(s.signer, signed))
+
+@testset "django signed_cookies_tests: SIGNING_BACKEND (#518)" begin
+    # the default: a TimestampSigner keyed by the cookie key, with Django's salt
+    s = Juango.get_cookie_signer()
+    @test s isa Juango.TimestampSigner && s.salt == "juango.core.signing.get_cookie_signer"
+    @test s.key == vcat(Vector{UInt8}(codeunits("juango.http.cookies")), Vector{UInt8}(codeunits(settings.SECRET_KEY)))
+    override_settings(SECRET_KEY_FALLBACKS = ["old"]) do
+        @test Juango.get_cookie_signer(; salt = "x").fallback_keys == [Vector{UInt8}(codeunits("juango.http.cookiesold"))]
+    end
+    resp = set_signed_cookie!(HttpResponse(), "c", "hello")
+    v = dsc_value(resp, "c")
+    @test Juango.unsign(Juango.get_cookie_signer(; salt = Juango.signed_cookie_salt("c", "")), v; max_age = 10) == Juango.b64url(Vector{UInt8}(codeunits("hello")))
+    # a key rotated into SECRET_KEY_FALLBACKS still reads
+    old_key = settings.SECRET_KEY
+    override_settings(SECRET_KEY = "new-key", SECRET_KEY_FALLBACKS = [old_key]) do
+        @test get_signed_cookie(dsc_req("c" => v), "c") == "hello"
+    end
+    # SIGNING_BACKEND = Signer: untimed
+    override_settings(SIGNING_BACKEND = Juango.Signer) do
+        @test Juango.get_cookie_signer() isa Juango.Signer
+        resp = set_signed_cookie!(HttpResponse(), "c", "hello")
+        v = dsc_value(resp, "c")
+        @test count(':', v) == 1
+        @test get_signed_cookie(dsc_req("c" => v), "c") == "hello"
+    end
+    override_settings(SIGNING_BACKEND = "Juango.Signer") do                       # (a dotted name)
+        @test Juango.get_cookie_signer() isa Juango.Signer
+    end
+    override_settings(SIGNING_BACKEND = "Nowhere.Signer") do
+        @test_throws Juango.ImproperlyConfigured Juango.get_cookie_signer()
+    end
+    override_settings(SIGNING_BACKEND = DscReversingSigner) do                    # (a backend of your own)
+        resp = set_signed_cookie!(HttpResponse(), "c", "hello")
+        v = dsc_value(resp, "c")
+        @test startswith(v, reverse(Juango.b64url(Vector{UInt8}(codeunits("hello")))) * ":")
+        @test get_signed_cookie(dsc_req("c" => v), "c") == "hello"
+        @test_throws Juango.BadSignature get_signed_cookie(dsc_req("c" => v[1:end-2] * "\$\$"), "c")
+    end
+    # a cookie signed the way Juango signed them before SIGNING_BACKEND still reads (and expires)
+    req = dsc_req("c" => dsc_signed_old("hello", Juango.signed_cookie_salt("c", ""); age = 11))
+    @test get_signed_cookie(req, "c") == "hello"
+    @test_throws Juango.SignatureExpired get_signed_cookie(req, "c"; max_age = 10)
+end
+

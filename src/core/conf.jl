@@ -23,6 +23,12 @@ function default_settings()
         # accept signed cookies made with the old, ambiguous salt (name * salt), as Django's SIGNED_COOKIE_LEGACY_SALT_FALLBACK:
         # off by default, as Django's (that salt let a value be replayed under another cookie's name); true while migrating
         :SIGNED_COOKIE_LEGACY_SALT_FALLBACK => false,
+        # the signer of signed cookies (Django's SIGNING_BACKEND): nothing for TimestampSigner, or a type/function taking
+        # key, fallback_keys and salt (or a dotted name of one); see get_cookie_signer
+        :SIGNING_BACKEND => nothing,
+        # serialization formats of your own, format => module (a Module, NamedTuple or Dict with serialize/deserialize):
+        # Django's SERIALIZATION_MODULES; they also override built-in formats
+        :SERIALIZATION_MODULES => nothing,
         # how an unnamed Meta index is named: :juango (table_columns_idx) or :django (startproject's; #281)
         :INDEX_NAMES => :juango,
         :PREPEND_WWW => false,                     # CommonMiddleware: redirect example.com to www.example.com

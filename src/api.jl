@@ -185,7 +185,8 @@ public register_meta_options!, uuid4, FieldFile, FileSystemStorage, InMemoryStor
        DatabaseBackend, register_backend!, execute, db_for_read, db_for_write, allow_migrate, allow_relation
 # migrations and database tools
 public showmigrations, sqlmigrate, squashmigrations, optimizemigration, flush!, inspectdb, introspect_tables, introspect_columns, introspect_constraints, introspect_relations, introspect_primary_key_column, introspect_primary_key_columns, introspect_comments, introspect_column_defaults, remove_stale_defaults, django_table_names, installed_models, dbshell_cmd, dbshell_args, dbshell,
-       serialize, deserialize, serializer_formats, dumpdata, loaddata, load_fixtures
+       serialize, deserialize, serializer_formats, dumpdata, loaddata, load_fixtures, SerializerDoesNotExist, register_serializer,
+       unregister_serializer, get_serializer, get_deserializer, get_public_serializer_formats
 # forms
 public management_form, empty_form, deleted_forms, ordered_forms, clean_form
 # auth
@@ -205,7 +206,7 @@ public SessionEngine, DatabaseSessionEngine, AbstractBaseSession, SessionRecord,
        SessionSerializer, JSONSessionSerializer, session_dumps, session_loads, SessionInterrupted, clear_expired_sessions!
 # signing
 public signing_dumps, signing_loads, sign_value, unsign_value, BadSignature, SignatureExpired, Signer, TimestampSigner, unsign, sign_object, unsign_object,
-       b62_encode, b62_decode, InvalidAlgorithm
+       b62_encode, b62_decode, InvalidAlgorithm, get_cookie_signer
 # signals, logging
 public send_robust, has_receivers, DeserializationError, MiddlewareNotUsed, numberformat, to_locale, to_language,
        get_supported_language_variant, check_for_language, get_language_from_path, translate_url, sanitize_separators, localize_input, get_format, parse_accept_lang_header, get_language_bidi, emit, log!, log_enabled, MemoryHandler, LogRecord

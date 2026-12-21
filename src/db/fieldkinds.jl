@@ -58,18 +58,22 @@ serialize_format(::Val{F}, objs; kw...) where {F} =
 """
     serializer_formats() -> Vector{Symbol}
 
-The formats `serialize` writes (Django's `get_serializer_formats`): core's, then those packages add a
-`serialize_format` method for (JuangoGIS's `:geojson`).
+The formats `serialize` writes (Django's `get_serializer_formats`): core's, those packages add a
+`serialize_format` method for (JuangoGIS's `:geojson`), then SERIALIZATION_MODULES' and `register_serializer`'s
+(less those `unregister_serializer` took away).
 """
 function serializer_formats()
-    out = Symbol[SERIAL_FORMATS...]
+    out = Symbol[SERIAL_FORMATS..., :python]
     for m in methods(serialize_format)
         sig = Base.unwrap_unionall(m.sig)
         length(sig.parameters) >= 2 || continue
         V = sig.parameters[2]
         V isa DataType && V <: Val && !isempty(V.parameters) && V.parameters[1] isa Symbol && push!(out, V.parameters[1])
     end
-    unique!(out)
+    mods = get(settings, :SERIALIZATION_MODULES, nothing)      # (SERIALIZATION_MODULES and register_serializer's)
+    mods === nothing || append!(out, Symbol.(collect(keys(mods))))
+    append!(out, keys(REGISTERED_SERIALIZERS))
+    filter!(f -> !(f in UNREGISTERED_SERIALIZERS), unique!(out))
 end
 """A feed's geometry as GeoRSS elements (feeds.jl's `georss_element`, for a value that isn't a point or box):
 JuangoGIS's geometries."""

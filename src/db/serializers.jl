@@ -108,19 +108,118 @@ end
     serialize(format, objects; fields = nothing, natural_foreign = false, natural_primary = false, indent = nothing) -> String
 
 Serialize model instances (a queryset or any collection) as `:json`, `:jsonl`, `:yaml` or
-`:xml` (Django's formats). `indent` applies to JSON and XML.
+`:xml` (Django's formats). `indent` applies to JSON and XML. `:python` gives the objects' dictionaries (Django's
+internal "python" format). A format of SERIALIZATION_MODULES or `register_serializer` is written by its `serialize`.
 """
 function serialize(format::Symbol, objs; fields = nothing, natural_foreign = false, natural_primary = false, indent = nothing, kw...)
     objs = collect(objs)
+    format in UNREGISTERED_SERIALIZERS && throw(SerializerDoesNotExist(string(format)))
+    m = serializer_module(format)
+    if m !== nothing                               # (SERIALIZATION_MODULES, register_serializer)
+        f = serializer_module_function(m, :serialize)
+        f === nothing && throw(ArgumentError("the serializer module of :$format has no serialize function"))
+        return f(objs; fields, natural_foreign, natural_primary, indent, kw...)
+    end
     # (a package's format: JuangoGIS's :geojson, with its own keywords)
-    format in SERIAL_FORMATS || return serialize_format(Val(format), objs; fields, indent, kw...)
+    format in SERIAL_FORMATS || format === :python || return serialize_format(Val(format), objs; fields, indent, kw...)
     ds = AbstractDict{String,Any}[serialize_object(o; fields = fields === nothing ? nothing : Symbol.(fields),
                                            natural_foreign = natural_foreign, natural_primary = natural_primary) for o in objs]
+    format === :python ? ds :
     format === :json ? (indent === nothing ? JSON.json(ds) : JSON.json(ds; pretty = indent)) :
     format === :jsonl ? join(JSON.json(d) * "\n" for d in ds) :
     format === :yaml ? yaml_dump(ds) : xml_dump(ds, objs; indent = indent)
 end
 const SERIAL_FORMATS = (:json, :jsonl, :yaml, :xml)
+
+# Serializer modules (Django's SERIALIZATION_MODULES and register_serializer) ------------------------------------
+
+"A serialization format that isn't registered (Django's `SerializerDoesNotExist`)."
+struct SerializerDoesNotExist <: Exception
+    format::String
+end
+Base.showerror(io::IO, e::SerializerDoesNotExist) = print(io, "SerializerDoesNotExist: ", e.format)
+
+const REGISTERED_SERIALIZERS = Dict{Symbol,Any}()
+const UNREGISTERED_SERIALIZERS = Set{Symbol}()
+
+"""
+The serializer module of a format of SERIALIZATION_MODULES or `register_serializer` (they override the built-in
+formats), or `nothing`. A module is a Julia `Module`, a NamedTuple or a Dict with a `serialize(objects; fields,
+natural_foreign, natural_primary, indent, kw...) -> String` and/or a `deserialize(data; kw...)` (giving the objects'
+dictionaries, as Django's "python" format has them, or `DeserializedObject`s) and optionally `internal_use_only = true`;
+or a dotted name (`"MyApp.CsvSerializer"`) of one.
+"""
+function serializer_module(format::Symbol)
+    format in UNREGISTERED_SERIALIZERS && return nothing
+    m = get(REGISTERED_SERIALIZERS, format, nothing)
+    if m === nothing
+        mods = get(settings, :SERIALIZATION_MODULES, nothing)
+        mods === nothing && return nothing
+        m = get(mods, string(format), get(mods, format, nothing))
+        m === nothing && return nothing
+    end
+    if m isa AbstractString
+        v = resolve_dotted(m)
+        v === nothing && throw(ArgumentError("cannot load the serializer module $(repr(m)) of :$format (SERIALIZATION_MODULES)"))
+        m = v
+    end
+    m
+end
+serializer_module_function(m::Module, name::Symbol) = isdefined(m, name) ? getfield(m, name) : nothing
+serializer_module_function(m::NamedTuple, name::Symbol) = get(m, name, nothing)
+serializer_module_function(m::AbstractDict, name::Symbol) = get(m, string(name), get(m, name, nothing))
+serializer_module_function(m, name::Symbol) = nothing
+
+"""
+    register_serializer(format, serializer_module)
+
+Adds (or replaces) a serialization format, as Django's: `serializer_module` as in SERIALIZATION_MODULES (a Module,
+NamedTuple or Dict with `serialize` and/or `deserialize`).
+"""
+function register_serializer(format, m)
+    REGISTERED_SERIALIZERS[Symbol(format)] = m
+    delete!(UNREGISTERED_SERIALIZERS, Symbol(format))
+    nothing
+end
+"""
+    unregister_serializer(format)
+
+Removes a serialization format, a built-in one too (Django's); an unknown one is a `SerializerDoesNotExist`.
+"""
+function unregister_serializer(format)
+    f = Symbol(format)
+    f in serializer_formats() || throw(SerializerDoesNotExist(string(format)))
+    delete!(REGISTERED_SERIALIZERS, f)
+    push!(UNREGISTERED_SERIALIZERS, f)
+    nothing
+end
+"""
+    get_serializer(format) -> function (objects; kw...)
+
+The function `serialize(format, ...)` calls for a format (Django's `get_serializer`), or a `SerializerDoesNotExist`.
+"""
+function get_serializer(format)
+    f = Symbol(format)
+    f in serializer_formats() || throw(SerializerDoesNotExist(string(format)))
+    (objs; kw...) -> serialize(f, objs; kw...)
+end
+"""
+    get_deserializer(format) -> function (data; kw...)
+
+The function `deserialize(format, ...)` calls for a format (Django's `get_deserializer`), or a `SerializerDoesNotExist`.
+"""
+function get_deserializer(format)
+    f = Symbol(format)
+    f in serializer_formats() || throw(SerializerDoesNotExist(string(format)))
+    (data; kw...) -> deserialize(f, data; kw...)
+end
+"The formats for users (Django's `get_public_serializer_formats`): all but the internal ones (`:python`)."
+get_public_serializer_formats() =
+    [f for f in serializer_formats() if f !== :python &&
+     (m = serializer_module(f); m === nothing || serializer_module_function(m, :internal_use_only) !== true)]
+"The formats a fixture file name can end with: the built-in ones' extensions and each serializer module's name."
+fixture_extensions() = unique!(vcat([".json", ".jsonl", ".yaml", ".yml", ".xml"],
+                                    [".$f" for f in serializer_formats() if serializer_module(f) !== nothing]))
 
 "The compressions a fixture file can have, as Django's: .gz and .zip read by Juango, .bz2, .lzma and .xz through the bzip2 and xz programs."
 const FIXTURE_COMPRESSIONS = (".gz", ".zip", ".bz2", ".lzma", ".xz")
@@ -148,7 +247,8 @@ function strip_compression(name::AbstractString)
 end
 
 "The serialization format of a fixture file, from its extension."
-fixture_format(path::AbstractString) = (p = strip_compression(path)[1]; endswith(p, ".jsonl") ? :jsonl : endswith(p, ".yaml") || endswith(p, ".yml") ? :yaml :
+fixture_format(path::AbstractString) = (p = strip_compression(path)[1]; ext = lstrip(splitext(p)[2], '.');
+                                        !isempty(ext) && serializer_module(Symbol(ext)) !== nothing ? Symbol(ext) : endswith(p, ".jsonl") ? :jsonl : endswith(p, ".yaml") || endswith(p, ".yml") ? :yaml :
                                         endswith(p, ".xml") ? :xml : :json)
 
 "A fixture file's text (a `.gz`, `.bz2`, `.lzma` or `.xz` one decompressed, a `.zip` one's single file, as Django's compressed fixtures)."
@@ -285,9 +385,10 @@ end
 Read objects written by `serialize` (or Django's `dumpdata`). Nothing is saved until you
 call `save!` on each.
 """
-function deserialize(format::Symbol, data::AbstractString; ignorenonexistent::Union{Nothing,Bool} = nothing)
+function deserialize(format::Symbol, data; ignorenonexistent::Union{Nothing,Bool} = nothing)
     out = DeserializedObject[]
     for d in serial_items(format, data; ignorenonexistent)
+        d isa DeserializedObject && (push!(out, d); continue)       # (a serializer module's own objects)
         o = deserialize_one(d; ignorenonexistent)
         o === nothing || push!(out, o)
     end
@@ -295,14 +396,29 @@ function deserialize(format::Symbol, data::AbstractString; ignorenonexistent::Un
 end
 # The objects' dicts of a fixture (deserialize_one makes each an object: loaddata saves each before reading the next,
 # so a natural key may name an object earlier in the file, as Django's lazy deserializer)
-function serial_items(format::Symbol, data::AbstractString; ignorenonexistent::Union{Nothing,Bool} = nothing)
+function serial_items(format::Symbol, data; ignorenonexistent::Union{Nothing,Bool} = nothing)
+    format in UNREGISTERED_SERIALIZERS && throw(SerializerDoesNotExist(string(format)))
+    m = serializer_module(format)
+    if m !== nothing
+        f = serializer_module_function(m, :deserialize)
+        f === nothing && throw(ArgumentError("$format is a serialization-only serializer"))
+        items = try
+            collect(Any, f(data; ignorenonexistent))
+        catch e
+            e isa Union{DeserializationError,InterruptException} && rethrow()
+            throw(DeserializationError("not valid $format: $(sprint(showerror, e))"))
+        end
+        return items
+    end
+    format === :python && return data isa AbstractVector ? data : throw(ArgumentError("the python format reads a vector of dictionaries"))
+    data isa AbstractString || throw(ArgumentError("deserialize(:$format, ...) reads a string"))
     format === :geojson && throw(ArgumentError("geojson is a serialization-only serializer"))
     items = try
             format === :json ? JSON.parse(data) :
             format === :jsonl ? [JSON.parse(l) for l in split(data, '\n') if !isempty(strip(l))] :
             format === :yaml ? something(parse_yaml(data), Any[]) :
             format === :xml ? xml_objects(data; ignorenonexistent) :
-            throw(ArgumentError("unknown serialization format :$format (have $(join(SERIAL_FORMATS, ", ")))"))
+            throw(ArgumentError("unknown serialization format :$format (have $(join(serializer_formats(), ", ")))"))
     catch e
         e isa ArgumentError && startswith(e.msg, "unknown serialization format") && rethrow()
         e isa InterruptException && rethrow()
@@ -477,7 +593,7 @@ fixture_dirs(app_label = nothing) = vcat(String[abspath(string(d)) for d in get(
 function find_fixture(name::AbstractString, db::AbstractString = current_alias(); app_label = nothing)
     dirs = fixture_dirs(app_label)
     isfile(name) && return [abspath(name)]
-    exts = (".json", ".jsonl", ".yaml", ".yml", ".xml")
+    exts = fixture_extensions()
     found = String[]
     # name.json, or name.<database>.json for the database loaded into only (Django's database-specific fixtures);
     # name.json.gz and name.json.zip too (compressed), or name.zip for any format in it

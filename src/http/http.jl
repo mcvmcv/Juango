@@ -1570,11 +1570,12 @@ signed_cookie_legacy_salt(name, salt) = string("juango.signed_cookies.", name, s
 
 Set a cookie whose value is signed with SECRET_KEY (and `salt`) and timestamped, so it can't be
 changed by the client without `get_signed_cookie` noticing. It is not encrypted: the client can
-read it. Takes `set_cookie!`'s keywords.
+read it. Takes `set_cookie!`'s keywords. The signer is `get_cookie_signer` (SIGNING_BACKEND, default
+`TimestampSigner`); the value is signed base64-encoded, so it needs no quoting in the header.
 """
 function set_signed_cookie!(r::HttpResponse, name, value; salt = "", kwargs...)
-    payload = b64url(Vector{UInt8}(codeunits(string(value)))) * ":" * string(round(Int, time()); base = 36)
-    set_cookie!(r, name, sign_value(payload; salt = signed_cookie_salt(name, salt)); kwargs...)
+    signer = get_cookie_signer(; salt = signed_cookie_salt(name, salt))
+    set_cookie!(r, name, sign(signer, b64url(Vector{UInt8}(codeunits(string(value))))); kwargs...)
 end
 
 """
@@ -1590,24 +1591,44 @@ function get_signed_cookie(req::Request, name; default = NO_COOKIE_DEFAULT, salt
         default === NO_COOKIE_DEFAULT && throw(KeyError(name))
         return default
     end
+    unsign_with(signer) = max_age === nothing ? unsign(signer, raw) : unsign(signer, raw; max_age)
     try
         v = try
-            unsign_value(raw; salt = signed_cookie_salt(name, salt))
+            unsign_with(get_cookie_signer(; salt = signed_cookie_salt(name, salt)))
         catch e
+            e isa BadSignature || rethrow()
             # a cookie set before the salt changed (SIGNED_COOKIE_LEGACY_SALT_FALLBACK)
-            (e isa BadSignature && get(settings, :SIGNED_COOKIE_LEGACY_SALT_FALLBACK, false) === true) || rethrow()
-            unsign_value(raw; salt = signed_cookie_legacy_salt(name, salt))
+            if get(settings, :SIGNED_COOKIE_LEGACY_SALT_FALLBACK, false) === true
+                try
+                    unsign_with(get_cookie_signer(; salt = signed_cookie_legacy_salt(name, salt)))
+                catch e2
+                    e2 isa BadSignature || rethrow()
+                    pre_backend_cookie(raw, name, salt, max_age)
+                end
+            else
+                pre_backend_cookie(raw, name, salt, max_age)
+            end
         end
-        max_age isa Dates.Period && (max_age = Dates.value(convert(Dates.Millisecond, max_age)) / 1000)
-        i = findlast(':', v)
-        i === nothing && throw(BadSignature("no timestamp"))
-        ts = parse(Int, v[i+1:end]; base = 36)
-        max_age !== nothing && time() - ts > max_age && throw(SignatureExpired("signature is $(round(Int, time() - ts)) seconds old"))
-        String(b64url_decode(v[1:i-1]))
+        String(b64url_decode(v))
     catch e
         (e isa Union{BadSignature,SignatureExpired,ArgumentError} && default !== NO_COOKIE_DEFAULT) || rethrow()
         default
     end
+end
+# A cookie signed before SIGNING_BACKEND (#518): base64 and a base-36 timestamp, signed with sign_value; still read.
+function pre_backend_cookie(raw, name, salt, max_age)
+    v = try
+        unsign_value(raw; salt = signed_cookie_salt(name, salt))
+    catch e
+        (e isa BadSignature && get(settings, :SIGNED_COOKIE_LEGACY_SALT_FALLBACK, false) === true) || rethrow()
+        unsign_value(raw; salt = signed_cookie_legacy_salt(name, salt))
+    end
+    max_age isa Dates.Period && (max_age = Dates.value(convert(Dates.Millisecond, max_age)) / 1000)
+    i = findlast(':', v)
+    i === nothing && throw(BadSignature("no timestamp"))
+    ts = parse(Int, v[i+1:end]; base = 36)
+    max_age !== nothing && time() - ts > max_age && throw(SignatureExpired("signature is $(round(Int, time() - ts)) seconds old"))
+    v[1:i-1]
 end
 struct NoCookieDefault end
 const NO_COOKIE_DEFAULT = NoCookieDefault()

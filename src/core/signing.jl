@@ -231,6 +231,27 @@ function unsign(t::TimestampSigner, signed::AbstractString; max_age = nothing)
 end
 
 """
+    get_cookie_signer(; salt = "juango.core.signing.get_cookie_signer")
+
+The signer of signed cookies (Django's): `SIGNING_BACKEND` (default `TimestampSigner`) called with `key` (SECRET_KEY,
+prefixed with "juango.http.cookies" as Django prefixes it), `fallback_keys` (SECRET_KEY_FALLBACKS, likewise) and
+`salt`. A backend of your own is a type or function taking those keywords, giving a value with methods of
+`sign(signer, value)` and `unsign(signer, signed; max_age)` (`unsign(signer, signed)` when there's no `max_age`).
+"""
+function get_cookie_signer(; salt = "juango.core.signing.get_cookie_signer")
+    backend = something(get(settings, :SIGNING_BACKEND, nothing), TimestampSigner)
+    if backend isa Union{AbstractString,Symbol}
+        b = resolve_dotted(string(backend))
+        b === nothing && (b = isdefined(@__MODULE__, Symbol(backend)) ? getfield(@__MODULE__, Symbol(backend)) : nothing)
+        b === nothing && throw(ImproperlyConfigured("SIGNING_BACKEND $(repr(backend)) doesn't name a signer"))
+        backend = b
+    end
+    cookie_key(k) = vcat(Vector{UInt8}(codeunits("juango.http.cookies")), signing_key_bytes(k))
+    backend(; key = cookie_key(settings.SECRET_KEY), fallback_keys = [cookie_key(k) for k in get(settings, :SECRET_KEY_FALLBACKS, String[])],
+            salt = salt)
+end
+
+"""
     signing_dumps(value; salt = "juango.signing", key = SECRET_KEY, compress = false) -> String
 
 A URL-safe, signed and timestamped encoding of a JSON-serialisable value (Django's `signing.dumps`).
