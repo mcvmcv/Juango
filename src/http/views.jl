@@ -436,7 +436,7 @@ HOOK_DEFAULTS[:get_ordering] = v -> opt(v, :ordering)
 
 # (as Django's get_context_object_name: context_object_name, else the model's name for an object, and
 # "<model>_list" for a list of a model's objects; nothing when there's no model)
-const LIST_KINDS = (:ListView, :ArchiveIndexView, :YearArchiveView, :MonthArchiveView, :DayArchiveView, :WeekArchiveView, :TodayArchiveView)
+const LIST_KINDS = (:ListView, :FilterView, :SingleTableView, :ArchiveIndexView, :YearArchiveView, :MonthArchiveView, :DayArchiveView, :WeekArchiveView, :TodayArchiveView)
 HOOK_DEFAULTS[:get_context_object_name] = function (v, obj)
     n = opt(v, :context_object_name)
     n === nothing || return string(n)
@@ -585,7 +585,7 @@ HOOK_DEFAULTS[:get_paginator] = (v, qs, per_page, orphans, allow_empty_first_pag
     opt(v, :paginator_class, Paginator)(qs, per_page; orphans = orphans, allow_empty_first_page = allow_empty_first_page)
 # (Django's paginate_queryset: (paginator, page, the page's objects, is_paginated); a bad page is a 404)
 HOOK_DEFAULTS[:paginate_queryset] = function (v, qs, page_size)
-    p = hook(:get_paginator, v, qs, page_size, opt(v, :paginate_orphans, 0), opt(v, :allow_empty, v.kind === :ListView))
+    p = hook(:get_paginator, v, qs, page_size, opt(v, :paginate_orphans, 0), opt(v, :allow_empty, v.kind in (:ListView, :FilterView, :SingleTableView)))
     pk = string(opt(v, :page_kwarg, "page"))
     # (the page from the URL's kwargs, else the query string, as Django's)
     raw = something(get(v.kwargs, Symbol(pk), nothing), get(v.request.GET, pk, nothing), "1")

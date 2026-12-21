@@ -139,7 +139,11 @@ export LiveView, live, mount, handle_event, handle_info, live_context, live_redi
 export CorsMiddleware, check_request_enabled
 export DebugToolbarMiddleware, show_debug_toolbar
 export FilterSet, Filter, CharFilter, NumberFilter, BooleanFilter, ChoiceFilter, MultipleChoiceFilter, ModelChoiceFilter,
-       ModelMultipleChoiceFilter, DateFilter, DateTimeFilter, DateFromToRangeFilter, NumberRangeFilter, IsNullFilter, OrderingFilter
+       ModelMultipleChoiceFilter, DateFilter, DateTimeFilter, DateFromToRangeFilter, NumberRangeFilter, IsNullFilter, OrderingFilter,
+       UUIDFilter, TypedChoiceFilter, TypedMultipleChoiceFilter, AllValuesFilter, AllValuesMultipleFilter, IsoDateTimeFilter, TimeFilter,
+       DurationFilter, DateRangeFilter, DateTimeFromToRangeFilter, IsoDateTimeFromToRangeFilter, TimeRangeFilter, RangeFilter,
+       NumericRangeFilter, BaseCSVFilter, BaseInFilter, BaseRangeFilter, LookupChoiceFilter, filterset_factory, FilterView,
+       LinkWidget, BooleanWidget, CSVWidget, RangeWidget, DateRangeWidget, SuffixedMultiWidget, LookupChoiceWidget, label_for_filter
 # signals
 export Signal, connect!, disconnect!, receiver, send, pre_save, post_save, pre_delete, post_delete,
        m2m_changed, post_write, pre_write, request_started, request_finished, user_logged_in, user_logged_out,
