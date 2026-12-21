@@ -2891,7 +2891,7 @@ end
     b = only(filter(x -> x.kind === :invalid, res.rows))
     @test b.number == 3 && occursin("No author with name \"Nobody\"", only(b.errors["author"])) && haskey(b.errors, "views")
     # a natural key, XLSX, a column matched by its label, an unknown column ignored, validation errors
-    ar = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name])
+    ar = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], clean_model_instances = true)
     file = xlsx_bytes([["Name", "Email", "Shoe size"], ["IE Ann", "ann2@ie.io", 9], ["IE Cat", "cat@ie.io", 7], ["IE Dan", "not an email", 8]])
     res = import_data(ar, file; format = :xlsx)
     @test res.ignored_columns == ["Shoe size"] && res.totals[:update] == 1 && res.totals[:new] == 1 && haskey(only(filter(x -> x.kind === :invalid, res.rows)).errors, "email")
@@ -3014,7 +3014,7 @@ end
     @test count(filter(Author; name__in = ["IX B1", "IX B2", "IX B3"])) == 3 && get(Author; name = "IX Dan").email == "dan2@ix.io"
     @test !exists(filter(Author; name = "IX Ann"))
     @test import_data(b, "name,email,x\nIX B4,b4@ix.io,\n"; format = :csv).totals[:new] == 1 && !exists(filter(Author; name = "IX B4"))   # (a dry run)
-    nt = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], use_transactions = false)
+    nt = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], use_transactions = false, clean_model_instances = true)
     res = import_data(nt, "name,email\nIX T1,t1@ix.io\n"; format = :csv)              # a dry run without a transaction: nothing saved
     @test res.totals[:new] == 1 && !exists(filter(Author; name = "IX T1"))
     res = import_data(nt, "name,email\nIX T1,t1@ix.io\nIX T2,bad\n"; format = :csv, dry_run = false)   # the valid row is kept
@@ -3024,8 +3024,12 @@ end
     res = import_data(boom, "name\nIX E1\n"; format = :csv, dry_run = false)
     @test has_errors(res) && res.totals[:error] == 1 && occursin("boom IX E1", only(res.rows).errors["row"][1]) && !exists(filter(Author; name = "IX E1"))
     @test_throws ErrorException import_data(boom, "name\nIX E1\n"; format = :csv, raise_errors = true)
-    # the model's validation runs (clean_model_instances = true, Juango's default)
-    @test has_errors(import_data(ModelResource(Author; fields = [:name, :email], import_id_fields = [:name]), "name,email\n,x@y.io\n"; format = :csv))
+    # the model's validation runs with clean_model_instances = true; by default (django-import-export's, #590) not:
+    # the fields' conversions only
+    @test has_errors(import_data(ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], clean_model_instances = true),
+                                 "name,email\nIX V1,not an email\n"; format = :csv))
+    res = import_data(ModelResource(Author; fields = [:name, :email], import_id_fields = [:name]), "name,email\nIX V1,not an email\n"; format = :csv)
+    @test !has_errors(res) && res.totals[:new] == 1
     # the commands (test_command_export, test_command_import)
     out = IOBuffer()
     call_command("export", "csv", "project.Author"; stdout = out)
@@ -3035,7 +3039,7 @@ end
     @test occursin("name: IX Dan", String(take!(out)))
     @test_throws CommandError call_command("export", "pdf", "project.Author"; stdout = out)
     @test_throws CommandError call_command("export", "csv", "project.Nope"; stdout = out)
-    register_resource!("ix_authors", ModelResource(Author; fields = [:name, :email], import_id_fields = [:name]))
+    register_resource!("ix_authors", ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], clean_model_instances = true))
     call_command("export", "tsv", "ix_authors"; stdout = out)
     @test startswith(String(take!(out)), "name\temail")
     mktempdir() do dir
@@ -3059,6 +3063,103 @@ end
         write(f, Vector{UInt8}([codeunits("name,email\nIX Jos")..., 0xe9, codeunits(",j@ix.io\n")...]))       # (latin-1)
         call_command("import", "ix_authors", f, "--noinput", "--encoding", "latin-1"; stdout = out)
         @test exists(filter(Author; name = "IX José"))
+    end
+end
+
+@testset "import and export: XLS, non-model Resources, blank lines, clean_model_instances, encodings (#590)" begin
+    # XLS (Excel 97-2003; django-import-export's xlrd/xlwt format): a LibreOffice file, and Juango's own both ways
+    lo = read_xls(read(joinpath(@__DIR__, "importexport_fixtures", "libreoffice.xls")))
+    @test lo[1] == ["name", "qty", "price", "when", "ok"]
+    @test lo[2][1:3] == Any["Ann", 3, 2.5] && lo[3][1:3] == Any["Böb & co", 1000000, -0.25] && lo[5][1] == "Cé"
+    @test excel_date(lo[2][4]) == Date(2024, 5, 1) && lo[2][5] === true && lo[3][5] === false
+    @test all(isnothing, lo[4])
+    x = read_xls(xls_bytes([["Name", "Born", "N", "Ok"], ["Ann", Date(1990, 5, 1), 3, true], ["Bob & co", nothing, 2.5, false]]))
+    @test x[1] == ["Name", "Born", "N", "Ok"] && x[2][1] == "Ann" && excel_date(x[2][2]) == Date(1990, 5, 1) && x[2][3] == 3 && x[2][4] === true
+    @test x[3] == Any["Bob & co", nothing, 2.5, false]
+    long = vcat([Any[repeat("é", 5000), "x"]], [Any[string("s", i, repeat("ab", i % 50)) for i in (10k+1):(10k+10)] for k in 0:199])   # (the shared strings past one record)
+    @test read_xls(xls_bytes(long)) == vcat([Any[long[1]..., fill(nothing, 8)...]], long[2:end])
+    z = zeros(UInt8, 7_300_000); z[end] = 0x07                                                   # (more FAT sectors than the header lists)
+    @test Juango.cfb_streams(Juango.cfb_bytes("Workbook", z))["Workbook"] == z
+    @test_throws ArgumentError read_xls(Vector{UInt8}(codeunits("name,qty\n")))
+    @test_throws ArgumentError xls_bytes([fill(1, 257)])
+    xa = create(Author; name = "XL Ann", email = "ann@xl.io")
+    xr = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name])
+    data = export_data(xr, filter(Author; name = "XL Ann"); format = :xls)
+    @test read_table(data; format = :xls) == Any[Any["name", "email"], Any["XL Ann", "ann@xl.io"]]
+    @test import_data(xr, data; format = :xls).totals[:skip] == 1
+    res = import_data(xr, xls_bytes([["name", "email"], ["XL Bea", "bea@xl.io"]]); format = :xls, dry_run = false)
+    @test !has_errors(res) && get(Author; name = "XL Bea").email == "bea@xl.io"
+    @test Juango.format_of("old.XLS") === :xls && !(:xls in import_formats()) && !(:xls in export_formats())   # (offered when a setting asks for it)
+    override_settings(IMPORT_EXPORT_FORMATS = [:csv, :xls]) do
+        @test export_formats() == [:csv, :xls] && import_formats() == [:csv, :xls]
+    end
+    @test getheader(export_download(xr, filter(Author; name = "XL Ann"); format = :xls), "Content-Type") == "application/vnd.ms-excel"
+    # a Resource that isn't a model's (django-import-export's Resource: test_import_export's NonModelResource)
+    stock = [Dict{Symbol,Any}(:sku => "A1", :qty => 3, :loc => (shelf = "S1",)), Dict{Symbol,Any}(:sku => "B2", :qty => nothing, :loc => (shelf = "S2",))]
+    saved, deleted = Any[], Any[]
+    sr = Resource(; fields = [:sku, ResourceField(:qty; column_name = "Quantity", default = 0), ResourceField(:loc__shelf; column_name = "Shelf", readonly = true)],
+                  dehydrate = Dict(:label => o -> string(o[:sku], "#", something(o[:qty], 0))), convert = Dict(:qty => (render = q -> q * 10, clean = c -> parse(Int, string(c)) ÷ 10)),
+                  import_id_fields = [:sku], delete_column = "Delete", skip_unchanged = true,
+                  get_queryset = () -> stock,
+                  get_instance = (vals, row) -> (i = findfirst(o -> o[:sku] == vals[:sku], stock); i === nothing ? nothing : stock[i]),
+                  save_instance = (obj, is_create, row; dry_run, kw...) -> push!(saved, (copy(obj), is_create)),
+                  delete_instance = (obj, row; kw...) -> push!(deleted, obj[:sku]))
+    rows = export_rows(sr)
+    @test rows == Any[Any["sku", "Quantity", "Shelf", "label"], Any["A1", 30, "S1", "A1#3"], Any["B2", 0, "S2", "B2#0"]]
+    @test String(export_data(sr, stock[1:1]; format = :csv)) == "sku,Quantity,Shelf,label\r\nA1,30,S1,A1#3\r\n"
+    @test read_table(export_data(sr; format = :xls); format = :xls)[2] == Any["A1", 30, "S1", "A1#3"]
+    res = import_data(sr, "sku,Quantity,Shelf,Delete\nA1,30,zzz,\nA1,50,,\nC3,70,,\nB2,,,yes\nD4,x,,\n"; format = :csv, dry_run = false)
+    @test [r.kind for r in res.rows] == [:skip, :update, :new, :delete, :invalid] && res.ignored_columns == ["Shelf"]
+    @test res.rows[2].diff == [("Quantity", 3, 5)] && stock[1][:qty] == 5
+    @test saved == [(Dict{Symbol,Any}(:sku => "A1", :qty => 5, :loc => (shelf = "S1",)), false), (Dict{Symbol,Any}(:sku => "C3", :qty => 7), true)]
+    @test deleted == ["B2"] && haskey(res.rows[5].errors, "qty")
+    empty!(saved)
+    @test import_data(sr, "sku,Quantity\nE5,10\n"; format = :csv).totals[:new] == 1 && length(saved) == 1   # (a dry run in a transaction: saved, rolled back)
+    @test import_data(sr, "sku,Quantity\nE5,10\n"; format = :csv, use_transactions = false).totals[:new] == 1 && length(saved) == 1   # (nothing saved)
+    @test_throws ArgumentError Resource(; fields = [:a], nosuch = 1)
+    @test_throws ArgumentError Resource(; fields = [:a], import_id_fields = [:b])
+    @test_throws ArgumentError export_rows(Resource(; fields = [:a]))
+    nt = Resource(; fields = [:a, :b])
+    @test export_rows(nt, [(a = 1, b = "x"), Dict("a" => 2)]) == Any[Any["a", "b"], Any[1, "x"], Any[2, nothing]]
+    @test import_data(nt, "a,b\n1,2\n"; format = :csv).totals[:new] == 1
+    register_resource!("ix_stock", sr)
+    out = IOBuffer()
+    call_command("export", "csv", "ix_stock"; stdout = out)
+    @test startswith(String(take!(out)), "sku,Quantity,Shelf,label")
+    # IMPORT_EXPORT_IMPORT_IGNORE_BLANK_LINES (test_base_formats): a spreadsheet's empty rows are rows, unless it's set
+    bl = xlsx_bytes(Any[Any["a", "b"], Any["1", "2"], Any[nothing, nothing], Any["", nothing], Any["3", "4"]])
+    @test import_data(nt, bl; format = :xlsx).totals[:new] == 4
+    override_settings(IMPORT_EXPORT_IMPORT_IGNORE_BLANK_LINES = true) do
+        @test import_data(nt, bl; format = :xlsx).totals[:new] == 2
+    end
+    @test import_data(nt, "a,b\n1,2\n\n,\n3,4\n"; format = :csv).totals[:new] == 3          # (CSV: an empty line isn't a row, ",," is)
+    # the commands' encodings (test_command_export's cp1250, test_command_import's ISO-8859-1), utf-16 and others
+    @test Juango.encode_text(Vector{UInt8}(codeunits("Łódź €")), "cp1250") == UInt8[0xa3, 0xf3, 0x64, 0x9f, 0x20, 0x80]
+    @test String(Juango.decode_text(UInt8[0xa3, 0xf3, 0x64, 0x9f, 0x20, 0x80], "windows-1250")) == "Łódź €"
+    @test String(Juango.decode_text(UInt8[0xc1, 0xe2, 0xf0], "cp1251")) == "Бвр" && String(Juango.decode_text(UInt8[0x80], "cp1252")) == "€"
+    @test Juango.encode_text(Vector{UInt8}(codeunits("aé")), "utf-16") == UInt8[0xff, 0xfe, 0x61, 0, 0xe9, 0]
+    @test String(Juango.decode_text(UInt8[0xfe, 0xff, 0, 0x61, 0xd8, 0x3d, 0xde, 0x00], "UTF-16")) == "a😀"
+    @test String(Juango.decode_text(UInt8[0x61, 0, 0, 0], "utf_32_le")) == "a"
+    @test String(Juango.decode_text(UInt8[0xef, 0xbb, 0xbf, 0x61], "utf-8-sig")) == "a"
+    @test String(Juango.decode_text(UInt8[0xa4], "iso-8859-15")) == "€" && String(Juango.decode_text(UInt8[0xa4], "latin-1")) == "¤"
+    @test_throws CommandError Juango.encode_text(Vector{UInt8}(codeunits("€")), "latin-1")
+    @test_throws CommandError Juango.decode_text(UInt8[0x81], "cp1252")
+    @test_throws CommandError Juango.decode_text(UInt8[0x61], "ebcdic-nope")
+    out = IOBuffer()
+    call_command("export", "csv", "ix_stock", "--encoding", "utf-16"; stdout = out)
+    @test String(Juango.decode_text(take!(out), "utf-16")) == String(export_data(sr; format = :csv))
+    mktempdir() do dir
+        f = joinpath(dir, "authors.csv")
+        write(f, Juango.encode_text(Vector{UInt8}(codeunits("name,email\nXL Łukasz,l@xl.io\n")), "cp1250"))
+        call_command("import", "ix_authors", f, "--noinput", "--encoding", "cp1250"; stdout = out)
+        @test exists(filter(Author; name = "XL Łukasz"))
+        write(f, Juango.encode_text(Vector{UInt8}(codeunits("name,email\nXL Zoë,z@xl.io\n")), "utf-16"))
+        call_command("import", "ix_authors", f, "--noinput", "--encoding", "utf-16"; stdout = out)
+        @test exists(filter(Author; name = "XL Zoë"))
+        g = joinpath(dir, "authors.xls")
+        write(g, xls_bytes([["name", "email"], ["XL Xavi", "x@xl.io"]]))
+        call_command("import", "ix_authors", g, "--noinput"; stdout = out)                         # (the format from the name)
+        @test exists(filter(Author; name = "XL Xavi"))
     end
 end
 

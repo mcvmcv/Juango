@@ -519,7 +519,7 @@ end
 
 @testset "admin: import and export (#112)" begin
     Admin.register!(Author; list_display = [:name, :email], search_fields = [:name],
-                    import_export = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name]))
+                    import_export = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], clean_model_instances = true))
     try
         c = Client()
         force_login!(c, root_user())

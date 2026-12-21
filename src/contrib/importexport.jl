@@ -7,7 +7,7 @@
 #     res.totals                       # Dict(:new => 3, :update => 10, :skip => 40, :invalid => 0, ...)
 #     has_errors(res) || import_data(r, read("samples.xlsx"); format = :xlsx, dry_run = false)
 #
-# Formats: CSV, TSV, XLSX, ODS, JSON and YAML both ways, HTML exported only. Rows match existing records by
+# Formats: CSV, TSV, XLSX, XLS, ODS, JSON and YAML both ways, HTML exported only. Rows match existing records by
 # `import_id_fields` (the id by default; a natural key such as `[:code]` is often better for reference data
 # maintained in spreadsheets). Each value goes through the field's form conversion and the model's validation;
 # foreign keys are given by id, or by a field of the related model (`fk = Dict(:plate => :label)`), as are
@@ -67,6 +67,119 @@ struct ModelResource
     options::Dict{Symbol,Any}            # use_bulk, batch_size, skip_diff, report_skipped, store_instance, ...
 end
 
+"How rows that aren't a model's are exported and imported (django-import-export's `Resource`): see `Resource(...)`."
+struct Resource
+    fields::Vector{Symbol}
+    import_id_fields::Vector{Symbol}
+    headers::Dict{Symbol,String}
+    skip_unchanged::Bool
+    delete_column::Union{Nothing,String}
+    convert::Dict{Symbol,Any}
+    declared::Dict{Symbol,ResourceField}
+    hooks::Dict{Symbol,Any}
+    options::Dict{Symbol,Any}
+end
+"A resource: a `ModelResource` or a `Resource`."
+const AnyResource = Union{ModelResource,Resource}
+"The hooks only a `Resource` (not a model's) takes: where its objects come from and go to."
+const NONMODEL_HOOKS = (:get_queryset, :init_instance, :get_instance, :save_instance, :delete_instance)
+
+"""
+    Resource(; fields, import_id_fields = [], headers = Dict(), skip_unchanged = false, delete_column = nothing,
+             convert = Dict(), dehydrate = Dict(), name = nothing, hooks..., options...)
+
+Export and import of rows that aren't a model's (django-import-export's `Resource`, without a model): `Dict`s
+(keyed by `Symbol` or `String`), `NamedTuple`s or structs, exported from any collection and imported through your
+own functions. `fields` are its columns: names (`:title`, or a path `:author__name` through nested values) or
+`ResourceField`s (`attribute`, `column_name`, `default`, `readonly`, `dehydrate`), with `headers`, `convert` and
+`dehydrate` as a `ModelResource`'s. A value missing from an object is `nothing`.
+
+    r = Resource(; fields = [:sku, ResourceField(:qty; column_name = "Quantity")],
+                 get_queryset = () -> stock_rows(), save_instance = (obj, is_create, row; kw...) -> store!(obj))
+    export_data(r; format = :csv)                     # get_queryset's rows (or export_data(r, rows))
+    import_data(r, read("stock.csv"); format = :csv, dry_run = false)
+
+Where its objects come from and go to (django-import-export's methods to override), each optional:
+`get_queryset() -> rows` (what an export without rows exports), `get_instance(values, row) -> obj or nothing`
+(the existing object a row is, from the cleaned `values`, a `Dict` of field => value; default nothing: every row is
+new), `init_instance(row) -> obj` (a new object, default a `Dict{Symbol,Any}`), `save_instance(obj, is_create, row;
+dry_run)` and `delete_instance(obj, row; dry_run)`. A row's values are set on the object (`obj[key] = v` for a
+`Dict`, else `setproperty!`) before it's saved. The other hooks and options are a `ModelResource`'s (but no
+`use_bulk`, `fk` or model validation): `before_import`, `after_import`, `before_import_row`, `after_import_row`,
+`skip_row`, `for_delete`, `before_save_instance`, `after_save_instance`, `before_delete_instance`,
+`after_delete_instance`, `before_export`, `after_export`, `filter_export`; `skip_diff`, `report_skipped`,
+`store_instance`, `use_transactions` (an import runs in a transaction unless false, so database writes in
+`save_instance` are rolled back by a dry run or an invalid row) and `chunk_size`.
+"""
+function Resource(; fields, import_id_fields = Symbol[], headers = Dict(), skip_unchanged::Bool = false, delete_column = nothing,
+                  convert = Dict(), dehydrate = Dict(), name = nothing, skip_diff::Bool = false, report_skipped::Bool = true,
+                  store_instance::Bool = false, use_transactions = nothing, chunk_size = nothing, kw...)
+    hooks = Dict{Symbol,Any}()
+    for (k, v) in kw
+        (k in RESOURCE_HOOKS || k in NONMODEL_HOOKS) || throw(ArgumentError("Resource: unknown option '$k'"))
+        v === nothing || (hooks[k] = v)
+    end
+    declared = Dict{Symbol,ResourceField}()
+    names = Symbol[]
+    for x in collect(fields)
+        d = x isa ResourceField ? x : ResourceField(Symbol(x))
+        declared[d.name] = d
+        push!(names, d.name)
+    end
+    for (k, f) in dehydrate
+        n = Symbol(k)
+        d = get(declared, n, nothing)
+        declared[n] = d === nothing ? ResourceField(n; dehydrate = f) : ResourceField(d.name, d.attribute, d.column_name, d.default, d.readonly, f)
+        n in names || push!(names, n)
+    end
+    conv = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in convert)
+    for (k, c) in conv
+        k in names || throw(ArgumentError("Resource: convert names '$k', which isn't one of the resource's fields"))
+        c isa NamedTuple && issubset(keys(c), (:render, :clean)) && !isempty(c) ||
+            throw(ArgumentError("Resource: convert[:$k] must be (render = f, clean = g), either one or both"))
+    end
+    ids = Symbol.(collect(import_id_fields))
+    for n in ids
+        n in names || throw(ArgumentError("Resource: import_id_fields names '$n', which isn't one of its fields"))
+    end
+    opts = Dict{Symbol,Any}(:use_bulk => false, :skip_diff => skip_diff, :report_skipped => report_skipped, :store_instance => store_instance,
+                            :use_transactions => use_transactions, :chunk_size => chunk_size, :name => name)
+    Resource(names, ids, Dict{Symbol,String}(Symbol(k) => string(v) for (k, v) in headers), skip_unchanged,
+             delete_column === nothing ? nothing : string(delete_column), conv, declared, hooks, opts)
+end
+function with_fields(r::Resource, names)
+    keep = Symbol[n for n in r.fields if n in Symbol.(collect(names))]
+    Resource(keep, r.import_id_fields, r.headers, r.skip_unchanged, r.delete_column,
+             Dict{Symbol,Any}(k => v for (k, v) in r.convert if k in keep), r.declared, r.hooks, r.options)
+end
+resource_name(r::Resource) = something(r.options[:name], "Resource")
+Base.show(io::IO, r::Resource) = print(io, "<Resource: ", join(r.fields, ", "), ">")
+readonly_column(r::Resource, n::Symbol) = (d = r.declared[n]; d.readonly || d.dehydrate !== nothing || d.attribute === nothing)
+
+"A value of a row that isn't a model's: a `Dict`'s entry (by `Symbol` or `String`), else a property, through a `__` path."
+function resource_value(obj, path::Symbol)
+    v = obj
+    for part in split(string(path), "__")
+        v === nothing && return nothing
+        k = Symbol(part)
+        v = if v isa AbstractDict
+            haskey(v, k) ? v[k] : get(v, String(k), nothing)
+        else
+            hasproperty(v, k) ? getproperty(v, k) : nothing
+        end
+    end
+    v
+end
+"Set a value of an object that isn't a model's (a `Dict`'s entry, else a property)."
+function set_resource_value!(obj, n::Symbol, v)
+    if obj isa AbstractDict
+        keytype(obj) <: AbstractString || (keytype(obj) === Any && haskey(obj, String(n))) ? (obj[String(n)] = v) : (obj[n] = v)
+    else
+        setproperty!(obj, n, v)
+    end
+    obj
+end
+
 """
     ModelResource(Model; fields = nothing, exclude = [], import_id_fields = [:id], headers = Dict(),
                   fk = Dict(), skip_unchanged = true, delete_column = nothing, before_save = nothing,
@@ -107,8 +220,9 @@ deleted together, in batches of `batch_size`, default 1000: no signals, no many-
 `skip_diff` (no diff in the results), `report_skipped = true` (false: skipped rows left out of the
 results, though counted), `store_instance` (each row's result keeps its object), `use_transactions`
 (default the IMPORT_EXPORT_USE_TRANSACTIONS setting, true: false saves the valid rows even when others
-are invalid, and a dry run saves nothing rather than rolling back), `clean_model_instances = true`
-(false: the fields' conversions only, not the model's validation), `chunk_size` (export: rows read at a
+are invalid, and a dry run saves nothing rather than rolling back), `clean_model_instances = false`
+(django-import-export's default: the fields' conversions only; true: the model's validation too, `full_clean`, so a
+row it refuses is invalid rather than an error from the database), `chunk_size` (export: rows read at a
 time, default the IMPORT_EXPORT_CHUNK_SIZE setting, 100) and `use_natural_foreign_keys` (foreign keys
 as their natural key, `natural_key`/`get_by_natural_key`, a JSON list).
 """
@@ -116,7 +230,7 @@ function ModelResource(T::Type; fields = nothing, exclude = Symbol[], import_id_
                        fk = Dict(), skip_unchanged::Bool = true, delete_column = nothing, before_save = nothing,
                        convert = Dict(), dehydrate = Dict(), name = nothing, use_bulk::Bool = false, batch_size::Integer = 1000,
                        skip_diff::Bool = false, report_skipped::Bool = true, store_instance::Bool = false, use_transactions = nothing,
-                       clean_model_instances::Bool = true, chunk_size = nothing, use_natural_foreign_keys::Bool = false, kw...)
+                       clean_model_instances::Bool = false, chunk_size = nothing, use_natural_foreign_keys::Bool = false, kw...)
     meta = modelmeta(T)
     hooks = Dict{Symbol,Any}()
     for (k, v) in kw
@@ -194,7 +308,7 @@ function resource_field(r, n)
     something(findfield(modelmeta(r.model), a),
               (i = findfirst(f -> f.name === a, modelmeta(r.model).m2m); i === nothing ? nothing : modelmeta(r.model).m2m[i]))
 end
-function header_of(r::ModelResource, n::Symbol)
+function header_of(r::AnyResource, n::Symbol)
     d = get(r.declared, n, nothing)
     d !== nothing && d.column_name !== nothing && return d.column_name
     get(r.headers, n, string(n))
@@ -254,7 +368,7 @@ function model_export_value(r::ModelResource, @nospecialize(obj), n::Symbol, typ
     value_to_json(f, v)
 end
 
-resource_hook(r::ModelResource, k::Symbol) = get(r.hooks, k, nothing)
+resource_hook(r::AnyResource, k::Symbol) = get(r.hooks, k, nothing)
 
 """
     export_rows(resource, queryset = all; fields = nothing) -> Vector{Vector{Any}}
@@ -279,10 +393,12 @@ function export_rows(r::ModelResource, qs = objects(r.model); typed::Bool = fals
     rows
 end
 
-"The formats an export or import can be in, as django-import-export's (no XLS: it's XLSX)."
+"The formats the admin offers by default (django-import-export's without its optional XLS)."
 const IMPORT_EXPORT_FORMATS = (:csv, :xlsx, :tsv, :ods, :json, :yaml, :html)
+"Every format an export can be in: the defaults and XLS (Excel 97-2003), which a setting or `format = :xls` asks for."
+const ALL_EXPORT_FORMATS = (IMPORT_EXPORT_FORMATS..., :xls)
 "The formats an import can read (HTML is exported only, as django-import-export's)."
-const IMPORT_FORMATS_READABLE = (:csv, :xlsx, :tsv, :ods, :json, :yaml)
+const IMPORT_FORMATS_READABLE = (:csv, :xlsx, :xls, :tsv, :ods, :json, :yaml)
 format_symbol(x) = (s = Symbol(lowercase(string(x))); s === :yml ? :yaml : s)
 """
     export_formats() / import_formats()
@@ -413,19 +529,23 @@ end
     export_data(resource, queryset = all; format = :csv, fields = nothing) -> Vector{UInt8}
 
 The objects as a CSV (with formula protection, `csv_field`; lines end with `\\r\\n`, as RFC 4180
-and Python's csv module have them), TSV, XLSX, ODS, JSON (a list of objects keyed by header), YAML (the
+and Python's csv module have them), TSV, XLSX, XLS (Excel 97-2003), ODS, JSON (a list of objects keyed by header), YAML (the
 same) or HTML (a table) file; only `fields`' columns, when given.
 """
 function export_data(r::ModelResource, qs = objects(r.model); format = :csv, fields = nothing)
     fmt = format_symbol(format)
-    fmt in IMPORT_EXPORT_FORMATS || throw(ArgumentError("export_data: format is one of $(join(IMPORT_EXPORT_FORMATS, ", ")), not $(repr(format))"))
-    typed = fmt in (:xlsx, :ods)
-    rows = export_rows(r, qs; typed = typed, fields = fields)
+    fmt in ALL_EXPORT_FORMATS || throw(ArgumentError("export_data: format is one of $(join(ALL_EXPORT_FORMATS, ", ")), not $(repr(format))"))
+    typed = fmt in (:xlsx, :xls, :ods)
+    format_rows(export_rows(r, qs; typed = typed, fields = fields), fmt, string(modelmeta(r.model).verbose_name_plural))
+end
+"Rows (the header first) as a file in an export format (`export_data`'s): bytes."
+function format_rows(rows, fmt::Symbol, sheet::AbstractString)
     bytes(s) = Vector{UInt8}(codeunits(s))
     fmt === :csv && return bytes(join([join(csv_field.(row), ",") for row in rows], "\r\n") * "\r\n")
     fmt === :tsv && return bytes(join([join(tsv_field.(row), "\t") for row in rows], "\r\n") * "\r\n")
-    fmt === :xlsx && return xlsx_bytes(rows; sheet = string(modelmeta(r.model).verbose_name_plural))
-    fmt === :ods && return ods_bytes(rows; sheet = string(modelmeta(r.model).verbose_name_plural))
+    fmt === :xlsx && return xlsx_bytes(rows; sheet = sheet)
+    fmt === :xls && return xls_bytes(rows; sheet = sheet)
+    fmt === :ods && return ods_bytes(rows; sheet = sheet)
     fmt === :yaml && return bytes(yaml_rows(rows))
     fmt === :html && return bytes(html_rows(rows))
     hs = string.(rows[1])          # (each object's keys in the columns' order)
@@ -434,7 +554,7 @@ function export_data(r::ModelResource, qs = objects(r.model); format = :csv, fie
 end
 const EXPORT_TYPES = Dict(:csv => "text/csv; charset=utf-8", :xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                           :json => "application/json", :tsv => "text/tab-separated-values; charset=utf-8",
-                          :ods => "application/vnd.oasis.opendocument.spreadsheet", :yaml => "text/yaml; charset=utf-8",
+                          :ods => "application/vnd.oasis.opendocument.spreadsheet", :xls => "application/vnd.ms-excel", :yaml => "text/yaml; charset=utf-8",
                           :html => "text/html; charset=utf-8")
 
 "A download of `export_data(resource, queryset; format, fields)` named `filename` (default: the model's plural name and the date)."
@@ -479,7 +599,7 @@ text_of(data) = data isa AbstractString ? String(data) : String(copy(data))
 """
     read_table(data; format) -> Vector{Vector{Any}}
 
-The rows of a CSV or TSV (`String` or bytes), XLSX or ODS (bytes), JSON or YAML (a list of objects: the keys
+The rows of a CSV or TSV (`String` or bytes), XLSX, XLS or ODS (bytes), JSON or YAML (a list of objects: the keys
 are the header) file, the header first.
 """
 function read_table(data; format)
@@ -488,6 +608,7 @@ function read_table(data; format)
     fmt === :tsv && return Vector{Any}[Vector{Any}(r) for r in parse_csv(text_of(data); delimiter = '\t')]
     bytes_of(d) = d isa AbstractString ? Vector{UInt8}(codeunits(d)) : Vector{UInt8}(d)
     fmt === :xlsx && return read_xlsx(bytes_of(data))
+    fmt === :xls && return read_xls(bytes_of(data))
     fmt === :ods && return read_ods(bytes_of(data))
     if fmt in (:json, :yaml)
         items = fmt === :json ? JSON.parse(text_of(data)) : parse_yaml(text_of(data))
@@ -503,7 +624,7 @@ function read_table(data; format)
     end
     throw(ArgumentError("format is one of $(join(IMPORT_FORMATS_READABLE, ", ")), not $(repr(format))"))
 end
-"The import format of a file name (`.csv`, `.tsv`, `.xlsx`, `.ods`, `.json`, `.yaml`/`.yml`), or nothing."
+"The import format of a file name (`.csv`, `.tsv`, `.xlsx`, `.xls`, `.ods`, `.json`, `.yaml`/`.yml`), or nothing."
 function format_of(filename)
     e = lowercase(splitext(string(filename))[2])
     f = isempty(e) ? nothing : format_symbol(e[2:end])
@@ -606,7 +727,7 @@ function flush_batch!(r::ModelResource, b::ImportBatch; all::Bool = false)
     end
 end
 
-call_hook(r::ModelResource, k::Symbol, args...; kw...) = (h = resource_hook(r, k); h === nothing ? nothing : h(args...; kw...))
+call_hook(r::AnyResource, k::Symbol, args...; kw...) = (h = resource_hook(r, k); h === nothing ? nothing : h(args...; kw...))
 
 """
     import_data(resource, data; format, dry_run = true, raise_errors = false, use_transactions) -> ImportResult
@@ -617,8 +738,9 @@ or raises an exception (an `:error` row; `raise_errors` raises it instead): then
 `use_transactions = false` (or the resource's or the IMPORT_EXPORT_USE_TRANSACTIONS setting), a dry run saves
 nothing and a real one keeps the valid rows.
 """
-function import_data(r::ModelResource, data; format, dry_run::Bool = true, raise_errors::Bool = false, use_transactions = nothing)
+function import_data(r::AnyResource, data; format, dry_run::Bool = true, raise_errors::Bool = false, use_transactions = nothing)
     rows = read_table(data; format = format)
+    fmt = format_symbol(format)
     results, ignored, file_errors = RowResult[], String[], String[]
     isempty(rows) && return ImportResult(results, Dict{Symbol,Int}(), ignored, ["The file has no rows."], dry_run)
     call_hook(r, :before_import, rows; dry_run = dry_run)
@@ -636,7 +758,7 @@ function import_data(r::ModelResource, data; format, dry_run::Bool = true, raise
     totals = Dict{Symbol,Int}(k => 0 for k in (:new, :update, :skip, :delete, :invalid, :error))
     run = function ()
         for (k, row) in enumerate(rows[2:end])
-            all(v -> v === nothing || (v isa AbstractString && isempty(strip(v))), row) && continue
+            skip_blank_row(row, fmt) && continue
             res = try
                 use_tx && batch === nothing ? atomic(() -> import_row(r, cols, header, row, k + 1, delcol; dry_run, persist, batch)) :
                                               import_row(r, cols, header, row, k + 1, delcol; dry_run, persist, batch)
@@ -661,6 +783,18 @@ function import_data(r::ModelResource, data; format, dry_run::Bool = true, raise
     res = ImportResult(results, totals, ignored, file_errors, dry_run)
     call_hook(r, :after_import, rows, res; dry_run = dry_run)
     res
+end
+
+"""
+Whether an import passes over a row with no content: an empty line of a CSV or TSV file (as tablib's reader does;
+a line of empty cells, `,,`, is a row), and in a spreadsheet (XLSX, XLS, ODS) a row of empty cells only with the
+IMPORT_EXPORT_IMPORT_IGNORE_BLANK_LINES setting (default false: django-import-export's).
+"""
+function skip_blank_row(row, fmt::Symbol)
+    blank = all(blank_cell, row)
+    fmt in (:csv, :tsv) && return length(row) <= 1 && blank
+    fmt in (:xlsx, :xls, :ods) && return blank && get(settings, :IMPORT_EXPORT_IMPORT_IGNORE_BLANK_LINES, false) === true
+    false
 end
 
 "A copy of a loaded object as it is (its values, not its caches): a row's `original`."
@@ -762,5 +896,138 @@ function import_row(r::ModelResource, cols, header, row, number, delcol; dry_run
             n === :id || push!(diff, (header_of(r, n), nothing, shown(v)))
         end
     end
+    result(new ? :new : :update, obj, diff)
+end
+
+# --- a Resource's rows (not a model's) ---
+
+"A column's exported value of an object that isn't a model's."
+function export_value(r::Resource, obj, n::Symbol, typed::Bool)
+    d = r.declared[n]
+    v = d.dehydrate !== nothing ? d.dehydrate(obj) : d.attribute === nothing ? nothing : resource_value(obj, d.attribute)
+    c = get(r.convert, n, nothing)
+    d.dehydrate === nothing && v !== nothing && c !== nothing && haskey(c, :render) && (v = c.render(v))
+    v === nothing && !(d.default isa NoDefault) && (v = field_default(d))
+    v === nothing && return nothing
+    typed && v isa Union{Number,Bool,Date,DateTime,AbstractString} && return v
+    v isa Union{Number,Bool,AbstractString} ? v : string(v)
+end
+
+"""
+    export_rows(r::Resource, rows = get_queryset(); fields = nothing) -> Vector{Vector{Any}}
+
+The header and a row per object of `rows` (any collection), as the resource defines them.
+"""
+function export_rows(r::Resource, qs = nothing; typed::Bool = false, fields = nothing)
+    fields === nothing || (r = with_fields(r, fields))
+    if qs === nothing
+        resource_hook(r, :get_queryset) === nothing && throw(ArgumentError("export_rows: give the rows, or the resource a get_queryset"))
+        qs = call_hook(r, :get_queryset)
+    end
+    h = resource_hook(r, :filter_export)
+    h === nothing || (qs = h(qs))
+    h = resource_hook(r, :before_export)
+    h === nothing || h(qs)
+    rows = Vector{Vector{Any}}()
+    push!(rows, Any[header_of(r, n) for n in r.fields])
+    chunk = something(r.options[:chunk_size], get(settings, :IMPORT_EXPORT_CHUNK_SIZE, nothing), 100)
+    for o in (qs isa QuerySet ? iterator(qs; chunk_size = chunk) : qs)
+        push!(rows, Any[export_value(r, o, n, typed) for n in r.fields])
+    end
+    h = resource_hook(r, :after_export)
+    h === nothing || h(qs, rows)
+    rows
+end
+"`export_data(r::Resource, rows = get_queryset(); format, fields)`: as a `ModelResource`'s."
+function export_data(r::Resource, qs = nothing; format = :csv, fields = nothing)
+    fmt = format_symbol(format)
+    fmt in ALL_EXPORT_FORMATS || throw(ArgumentError("export_data: format is one of $(join(ALL_EXPORT_FORMATS, ", ")), not $(repr(format))"))
+    format_rows(export_rows(r, qs; typed = fmt in (:xlsx, :xls, :ods), fields = fields), fmt, resource_name(r))
+end
+"`export_download(r::Resource, rows = get_queryset(); format, filename, fields)`: a download (default name `export-<date>.<format>`)."
+function export_download(r::Resource, qs = nothing; format = :csv, filename = nothing, fields = nothing)
+    fmt = format_symbol(format)
+    resp = HttpResponse(export_data(r, qs; format = fmt, fields = fields); content_type = EXPORT_TYPES[fmt])
+    setheader!(resp, "Content-Disposition", content_disposition(something(filename, "export-" * string(today()) * "." * string(fmt)); attachment = true))
+    resp
+end
+
+function column_fields(r::Resource, header)
+    names = Dict{String,Symbol}()
+    for n in r.fields
+        readonly_column(r, n) && continue
+        names[norm_header(n)] = n
+        names[norm_header(header_of(r, n))] = n
+    end
+    Union{Nothing,Symbol}[get(names, norm_header(h), nothing) for h in header]
+end
+
+"A cell as a `Resource` field's value: `(value, error)` (the cell itself, `convert`'s `clean`, or the default for a blank one)."
+function import_value(r::Resource, n::Symbol, v)
+    d = r.declared[n]
+    if blank_cell(v)
+        return (d.default isa NoDefault ? nothing : field_default(d)), nothing
+    end
+    c = get(r.convert, n, nothing)
+    (c === nothing || !haskey(c, :clean)) && return v, nothing
+    val = try
+        c.clean(v)
+    catch e
+        return nothing, e isa ValidationError ? join(reduce(vcat, collect(values(e.errors)); init = String[]), " ") :
+                        e isa ErrorException ? e.msg : sprint(showerror, e)
+    end
+    val === nothing && return nothing, "$(repr(cell_string(v))) isn't a valid $(header_of(r, n))."
+    val, nothing
+end
+
+function import_row(r::Resource, cols, header, row, number, delcol; dry_run::Bool = true, persist::Bool = true, batch = nothing)
+    rowd = Dict{String,Any}(string(h) => (j <= length(row) ? row[j] : nothing) for (j, h) in enumerate(header))
+    if resource_hook(r, :before_import_row) !== nothing
+        call_hook(r, :before_import_row, rowd; row_number = number, dry_run = dry_run)
+        row = Any[get(rowd, string(h), nothing) for h in header]
+    end
+    errors = Dict{String,Vector{String}}()
+    vals = Dict{Symbol,Any}()
+    for (j, n) in enumerate(cols)
+        n === nothing && continue
+        val, err = import_value(r, n, j <= length(row) ? row[j] : nothing)
+        err === nothing ? (vals[n] = val) : (errors[string(n)] = [err])
+    end
+    obj = resource_hook(r, :get_instance) === nothing ? nothing : call_hook(r, :get_instance, vals, rowd)
+    new = obj === nothing
+    keep = r.options[:store_instance]
+    repr_of(o) = o === nothing || o isa AbstractDict ? "" : string(o)
+    result(kind, o, diff) = (res = RowResult(number, kind, repr_of(o), r.options[:skip_diff] ? Tuple{String,Any,Any}[] : diff, errors,
+                                             nothing, keep ? o : nothing);
+                             call_hook(r, :after_import_row, rowd, res; row_number = number, dry_run = dry_run); res)
+    newobj() = resource_hook(r, :init_instance) === nothing ? Dict{Symbol,Any}() : call_hook(r, :init_instance, rowd)
+    deleting = resource_hook(r, :for_delete) !== nothing ? call_hook(r, :for_delete, rowd, something(obj, newobj())) === true :
+               delcol !== nothing && delcol <= length(row) && truthy_cell(row[delcol])
+    if deleting
+        new && return result(:skip, nothing, Tuple{String,Any,Any}[])
+        call_hook(r, :before_delete_instance, obj, rowd; dry_run = dry_run)
+        persist && call_hook(r, :delete_instance, obj, rowd; dry_run = dry_run)
+        call_hook(r, :after_delete_instance, obj, rowd; dry_run = dry_run)
+        return result(:delete, obj, Tuple{String,Any,Any}[])
+    end
+    isempty(errors) || return result(:invalid, obj, Tuple{String,Any,Any}[])
+    new && (obj = newobj())
+    diff = Tuple{String,Any,Any}[]
+    for n in r.fields
+        haskey(vals, n) || continue
+        a = something(r.declared[n].attribute, n)
+        old = new ? nothing : resource_value(obj, a)
+        v = vals[n]
+        if new || !isequal(old, v)
+            push!(diff, (header_of(r, n), old, v))
+            set_resource_value!(obj, a, v)
+        end
+    end
+    skip = !new && isempty(diff) && r.skip_unchanged
+    resource_hook(r, :skip_row) === nothing || (skip = skip || call_hook(r, :skip_row, obj, nothing, rowd, errors) === true)
+    skip && return result(:skip, new ? nothing : obj, diff)
+    call_hook(r, :before_save_instance, obj, rowd; dry_run = dry_run)
+    persist && call_hook(r, :save_instance, obj, new, rowd; dry_run = dry_run)
+    call_hook(r, :after_save_instance, obj, rowd; dry_run = dry_run)
     result(new ? :new : :update, obj, diff)
 end

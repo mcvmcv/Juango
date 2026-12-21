@@ -124,6 +124,7 @@ export history, history_model, history_instance, revert!, as_of, diff_against, p
 export recording, recorded, undo_recorded!, undo_problem, UndoProblem, not_recording, undoing, undoing_recorded,
        has_changes, render, redirect, resolve_url, query_param, component!, get_text_list, ModelResource, export_data,
        export_rows, export_download, import_data, read_table, parse_csv, read_xlsx, read_ods, ods_bytes, ResourceField, RowResult,
+       Resource, read_xls, xls_bytes,
        export_formats, import_formats, register_resource!, docx_to_html, excel_date,
        has_errors, ImportResult, get_object_or_404, get_list_or_404, TemplateView, RedirectView, ListView, DetailView,
        CreateView, UpdateView, DeleteView, FormView, ArchiveIndexView, YearArchiveView,
