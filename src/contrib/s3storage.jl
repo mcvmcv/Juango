@@ -194,7 +194,9 @@ function s3_profile_credentials(profile)
         isempty(region) && throw(ImproperlyConfigured("S3Storage: the profile $(repr(profile)) has no sso_region"))
         cache_key = haskey(cfg, "sso_session") ? cfg["sso_session"] : get(sess, "sso_start_url", "")
         return S3Credentials("", "", nothing, DateTime(0), :sso, Dict("account_id" => cfg["sso_account_id"], "role_name" => cfg["sso_role_name"],
-                                                                      "region" => region, "cache_key" => cache_key))
+                                                                      "region" => region, "cache_key" => cache_key,
+                                                                      "start_url" => get(sess, "sso_start_url", ""),
+                                                                      "refreshable" => haskey(cfg, "sso_session") ? "1" : ""))
     end
     nothing
 end
@@ -216,6 +218,48 @@ function s3_find_credentials(ak, sk, tok, profile)
 end
 
 s3_iso_time(s) = DateTime(replace(string(s), r"(\.\d+)?(Z|[+-]00:?00)$" => ""), dateformat"yyyy-mm-dd\THH:MM:SS")
+"""
+    s3_sso_token(cache_dir, cache_key; start_url, region, refresh = true, now = now(UTC)) -> Dict
+
+The IAM Identity Center (SSO) token `aws sso login` cached in `cache_dir` (~/.aws/sso/cache, the file named by the
+SHA-1 of `cache_key`: the sso-session's name, or a legacy profile's start URL), as botocore's SSOTokenProvider: within
+15 minutes of expiring, a token of an sso-session (`refresh`) with a refresh token and an unexpired client registration
+is refreshed through SSO OIDC's CreateToken (grant_type refresh_token; AWS_ENDPOINT_URL_SSO_OIDC overrides
+https://oidc.<region>.amazonaws.com) and written back. A token that has expired and can't be refreshed is an error.
+"""
+function s3_sso_token(cache_dir, cache_key; start_url = "", region = "", refresh::Bool = true, now::DateTime = Dates.now(Dates.UTC))
+    f = joinpath(cache_dir, bytes2hex(SHA.sha1(cache_key)) * ".json")
+    isfile(f) || throw(ErrorException("S3 credentials: no SSO token cached (run `aws sso login`)"))
+    tokd = JSON.parse(read(f, String))
+    (haskey(tokd, "accessToken") && haskey(tokd, "expiresAt")) ||
+        throw(ErrorException("S3 credentials: the cached SSO token has no accessToken or expiresAt (run `aws sso login`)"))
+    if refresh && s3_iso_time(tokd["expiresAt"]) - now < Dates.Minute(15) &&
+       all(k -> haskey(tokd, k), ("refreshToken", "clientId", "clientSecret", "registrationExpiresAt")) &&
+       s3_iso_time(tokd["registrationExpiresAt"]) > now
+        ep = rstrip(get(ENV, "AWS_ENDPOINT_URL_SSO_OIDC", "https://oidc.$region.amazonaws.com"), '/')
+        body = JSON.json(Dict("grantType" => "refresh_token", "clientId" => tokd["clientId"], "clientSecret" => tokd["clientSecret"],
+                              "refreshToken" => tokd["refreshToken"]))
+        r = try
+            HTTP.request("POST", ep * "/token", ["Content-Type" => "application/json"], body; status_exception = false, retry = false,
+                         connect_timeout = 5, request_timeout = 5)
+        catch e
+            e isa InterruptException && rethrow()
+            nothing                                     # (the cached token may still do: botocore's warning, not an error)
+        end
+        if r !== nothing && r.status == 200
+            d = JSON.parse(String(copy(r.body)))
+            new = Dict{String,Any}("startUrl" => start_url, "region" => region, "accessToken" => string(d["accessToken"]),
+                                   "expiresAt" => Dates.format(now + Dates.Second(round(Int, d["expiresIn"])), dateformat"yyyy-mm-dd\THH:MM:SS") * "Z",
+                                   "clientId" => tokd["clientId"], "clientSecret" => tokd["clientSecret"],
+                                   "registrationExpiresAt" => tokd["registrationExpiresAt"])
+            haskey(d, "refreshToken") && (new["refreshToken"] = string(d["refreshToken"]))
+            tokd = new
+            write(f, JSON.json(tokd))
+        end
+    end
+    s3_iso_time(tokd["expiresAt"]) <= now && throw(ErrorException("S3 credentials: the SSO token has expired (run `aws sso login`)"))
+    tokd
+end
 function s3_fetch_role_credentials!(c::S3Credentials)
     t = 5
     if c.source === :process
@@ -233,10 +277,8 @@ function s3_fetch_role_credentials!(c::S3Credentials)
         c.expires = s3_nothing(get(d, "Expiration", nothing)) === nothing ? nothing : s3_iso_time(d["Expiration"])
         return c
     elseif c.source === :sso
-        f = joinpath(homedir(), ".aws", "sso", "cache", bytes2hex(SHA.sha1(c.params["cache_key"])) * ".json")
-        isfile(f) || throw(ErrorException("S3 credentials: no SSO token cached (run `aws sso login`)"))
-        tokd = JSON.parse(read(f, String))
-        s3_iso_time(tokd["expiresAt"]) <= now(Dates.UTC) && throw(ErrorException("S3 credentials: the SSO token has expired (run `aws sso login`)"))
+        tokd = s3_sso_token(joinpath(homedir(), ".aws", "sso", "cache"), c.params["cache_key"]; start_url = c.params["start_url"],
+                            region = c.params["region"], refresh = !isempty(get(c.params, "refreshable", "")))
         ep = rstrip(get(ENV, "AWS_ENDPOINT_URL_SSO", "https://portal.sso.$(c.params["region"]).amazonaws.com"), '/')
         r = HTTP.request("GET", ep * "/federation/credentials?" * s3_canonical_query(["role_name" => c.params["role_name"], "account_id" => c.params["account_id"]]),
                          ["x-amz-sso_bearer_token" => string(tokd["accessToken"])]; status_exception = false, retry = false, connect_timeout = t, request_timeout = t)

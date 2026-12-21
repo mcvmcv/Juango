@@ -16,6 +16,7 @@ const FAKE_S3_UPLOADS = Dict{String,Vector{Vector{UInt8}}}()               # (#5
 const FAKE_CRED_LOG = Any[]
 const FAKE_S3_UPLOAD_N = Ref(0)
 const FAKE_S3_LOCK = ReentrantLock()
+const FAKE_SSO_OIDC = Ref{Any}(500)                                          # (#594: SSO OIDC CreateToken's answer)
 const FAKE_S3_INFLIGHT = [0, 0]                                           # (#590: parts being uploaded now, and the most at once)
 fake_role_creds() = Dict("AccessKeyId" => "ASIAROLE", "SecretAccessKey" => "rolesecret", "Token" => "roletoken",
                          "Expiration" => Dates.format(Dates.now(Dates.UTC) + Dates.Hour(1), dateformat"yyyy-mm-dd\THH:MM:SS") * "Z")
@@ -43,6 +44,12 @@ function fake_s3(req; rest = "")
                             "<SecretAccessKey>$(c["SecretAccessKey"])</SecretAccessKey><SessionToken>$(c["Token"])</SessionToken>" *
                             "<Expiration>$(c["Expiration"])</Expiration></Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>";
                             content_type = "text/xml")
+    end
+    # (#594) SSO OIDC's CreateToken (a token refresh): the answer FAKE_SSO_OIDC holds, a Dict or an HTTP status
+    if bucket == "token"
+        push!(FAKE_CRED_LOG, (:oidc, req.method, Juango.JSON.parse(String(copy(req.body)))))
+        a = FAKE_SSO_OIDC[]
+        return a isa Integer ? HttpResponse("{}"; status = a) : JsonResponse(a)
     end
     # (#590) IAM Identity Center's GetRoleCredentials
     if bucket == "federation"
@@ -756,4 +763,96 @@ O3wETfynQrxliK7XccNCIjF87LpeQ7TGX3c8gEGIwUbZ0fjWQaOSDQ==
         @test err isa Juango.ImproperlyConfigured && occursin("password", sprint(showerror, err))
     end
     @test_throws Juango.ImproperlyConfigured Juango.rsa_private_key(S3_KEY_TRAD_DES3)
+end
+
+# --- #594: the IAM Identity Center (SSO) token refreshed as botocore's SSOTokenProvider (tests/unit/test_tokens.py's
+# sso_provider_refresh_cases, against a small SSO OIDC), then an S3Storage whose cached token is about to expire ---
+@testset "django-storages: SSO token refresh (#594)" begin
+    reg = Dict("startUrl" => "https://d-123.awsapps.com/start", "region" => "us-west-2", "clientId" => "clientid",
+               "clientSecret" => "YSBzZWNyZXQ=", "registrationExpiresAt" => "2022-12-25T13:30:00Z", "refreshToken" => "cachedrefreshtoken")
+    newtok = Dict("tokenType" => "Bearer", "accessToken" => "newtoken", "expiresIn" => 28800, "refreshToken" => "newrefreshtoken")
+    cases = [
+        ("Valid token with all fields", merge(reg, Dict("accessToken" => "cachedtoken", "expiresAt" => "2021-12-25T21:30:00Z")), nothing,
+         ("cachedtoken", "2021-12-25T21:30:00Z"), nothing),
+        ("Minimal valid cached token", Dict("accessToken" => "cachedtoken", "expiresAt" => "2021-12-25T21:30:00Z"), nothing,
+         ("cachedtoken", "2021-12-25T21:30:00Z"), nothing),
+        ("Minimal expired cached token", Dict("accessToken" => "cachedtoken", "expiresAt" => "2021-12-25T13:00:00Z"), nothing, :error, nothing),
+        ("Token missing the expiresAt field", Dict("accessToken" => "cachedtoken"), nothing, :error, nothing),
+        ("Token missing the accessToken field", Dict("expiresAt" => "2021-12-25T13:00:00Z"), nothing, :error, nothing),
+        ("Expired token refresh with refresh token", merge(reg, Dict("accessToken" => "cachedtoken", "expiresAt" => "2021-12-25T13:00:00Z")), newtok,
+         ("newtoken", "2021-12-25T21:30:00Z"), merge(reg, Dict("accessToken" => "newtoken", "expiresAt" => "2021-12-25T21:30:00Z", "refreshToken" => "newrefreshtoken"))),
+        ("Expired token refresh without new refresh token", merge(reg, Dict("accessToken" => "cachedtoken", "expiresAt" => "2021-12-25T13:00:00Z")),
+         delete!(copy(newtok), "refreshToken"), ("newtoken", "2021-12-25T21:30:00Z"),
+         delete!(merge(reg, Dict("accessToken" => "newtoken", "expiresAt" => "2021-12-25T21:30:00Z")), "refreshToken")),
+        ("Expired token and expired client registration", merge(reg, Dict("accessToken" => "cachedtoken", "expiresAt" => "2021-10-25T13:00:00Z",
+                                                                          "registrationExpiresAt" => "2021-11-25T13:30:00Z")), newtok, :error, nothing),
+    ]
+    dir = mktempdir()
+    f = joinpath(dir, "d033e22ae348aeb5660fc2140aec35850c4da997.json")       # (the SHA-1 of the sso-session's name, "admin")
+    @test f == joinpath(dir, bytes2hex(Juango.SHA.sha1("admin")) * ".json")
+    now_ = DateTime(2021, 12, 25, 13, 30)
+    old = Dict(k => get(settings, k, nothing) for k in (:ROOT_URLCONF, :MIDDLEWARE, :DATA_UPLOAD_MAX_MEMORY_SIZE, :DATA_UPLOAD_MAX_NUMBER_FIELDS))
+    try
+        configure!(ROOT_URLCONF = [path("<path:rest>", fake_s3)], MIDDLEWARE = Any[], DATA_UPLOAD_MAX_MEMORY_SIZE = nothing, DATA_UPLOAD_MAX_NUMBER_FIELDS = nothing)
+        with_live_server(static = false) do srv
+            withenv("AWS_ENDPOINT_URL_SSO_OIDC" => srv.url) do
+                tok(; kw...) = Juango.s3_sso_token(dir, "admin"; start_url = "https://d-123.awsapps.com/start", region = "us-west-2", now = now_, kw...)
+                for (doc, cached, answer, want, writeback) in cases
+                    write(f, Juango.JSON.json(cached)); empty!(FAKE_CRED_LOG)
+                    FAKE_SSO_OIDC[] = something(answer, 500)
+                    if want === :error
+                        @test_throws ErrorException tok()
+                    else
+                        t = tok()
+                        @test (t["accessToken"], t["expiresAt"]) == want
+                    end
+                    if writeback !== nothing
+                        @test FAKE_CRED_LOG == [(:oidc, "POST", Dict("grantType" => "refresh_token", "clientId" => "clientid",
+                                                                     "clientSecret" => "YSBzZWNyZXQ=", "refreshToken" => "cachedrefreshtoken"))]
+                        @test Juango.JSON.parse(read(f, String)) == writeback
+                    elseif want !== :error
+                        @test isempty(FAKE_CRED_LOG) && Juango.JSON.parse(read(f, String)) == cached    # (not refreshed: not within 15 minutes)
+                    end
+                end
+                # (test_sso_token_provider_refresh_connection_error: a failed refresh keeps a token that's still valid; an
+                #  expired one is an error. A legacy profile's token (refresh = false) isn't refreshed.)
+                FAKE_SSO_OIDC[] = 503
+                write(f, Juango.JSON.json(merge(reg, Dict("accessToken" => "cachedtoken", "expiresAt" => "2021-12-25T13:00:00Z"))))
+                empty!(FAKE_CRED_LOG)
+                @test tok(; now = DateTime(2021, 12, 25, 12, 50))["accessToken"] == "cachedtoken"
+                @test_throws ErrorException tok()
+                @test length(FAKE_CRED_LOG) == 2
+                FAKE_SSO_OIDC[] = newtok; empty!(FAKE_CRED_LOG)
+                @test_throws ErrorException tok(; refresh = false)
+                @test isempty(FAKE_CRED_LOG)
+            end
+            # --- an S3Storage on an sso-session profile whose token expires in 5 minutes: refreshed, then exchanged ---
+            home = mktempdir()
+            write(joinpath(home, "config"), "[profile sso]\nsso_session = corp\nsso_account_id = 111122223333\nsso_role_name = Dev\n\n" *
+                                            "[sso-session corp]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = eu-west-1\n")
+            mkpath(joinpath(home, ".aws", "sso", "cache"))
+            cf = joinpath(home, ".aws", "sso", "cache", bytes2hex(Juango.SHA.sha1("corp")) * ".json")
+            soon = Dates.format(Dates.now(Dates.UTC) + Dates.Minute(5), dateformat"yyyy-mm-dd\THH:MM:SS") * "Z"
+            regexp = Dates.format(Dates.now(Dates.UTC) + Dates.Day(30), dateformat"yyyy-mm-dd\THH:MM:SS") * "Z"
+            write(cf, Juango.JSON.json(Dict("accessToken" => "stale", "expiresAt" => soon, "clientId" => "cid", "clientSecret" => "cs",
+                                            "registrationExpiresAt" => regexp, "refreshToken" => "rt")))
+            FAKE_SSO_OIDC[] = Dict("accessToken" => "sso-access-token", "expiresIn" => 3600, "tokenType" => "Bearer"); empty!(FAKE_CRED_LOG)
+            withenv("AWS_ACCESS_KEY_ID" => nothing, "AWS_SECRET_ACCESS_KEY" => nothing, "AWS_SESSION_TOKEN" => nothing, "AWS_PROFILE" => nothing,
+                    "AWS_CONFIG_FILE" => joinpath(home, "config"), "AWS_SHARED_CREDENTIALS_FILE" => joinpath(home, "credentials"), "HOME" => home,
+                    "AWS_EC2_METADATA_DISABLED" => "true", "AWS_ENDPOINT_URL_SSO" => srv.url, "AWS_ENDPOINT_URL_SSO_OIDC" => srv.url) do
+                sc = Juango.S3Storage(; bucket_name = "media", access_key = nothing, secret_key = nothing, security_token = nothing,
+                                      session_profile = "sso", endpoint_url = srv.url)
+                Juango.save_file(sc, "refreshed.txt", "r")
+                @test [x[1] for x in FAKE_CRED_LOG] == [:oidc, :sso] && FAKE_CRED_LOG[1][3]["refreshToken"] == "rt"
+                @test FAKE_CRED_LOG[2][2] == "sso-access-token" && String(read(sc, "refreshed.txt")) == "r"
+                d = Juango.JSON.parse(read(cf, String))
+                @test d["accessToken"] == "sso-access-token" && !haskey(d, "refreshToken")     # (none in the answer: dropped, as botocore)
+                @test d["startUrl"] == "https://corp.awsapps.com/start" && d["region"] == "eu-west-1" && d["clientId"] == "cid"
+            end
+        end
+    finally
+        configure!(ROOT_URLCONF = old[:ROOT_URLCONF], MIDDLEWARE = old[:MIDDLEWARE], DATA_UPLOAD_MAX_MEMORY_SIZE = old[:DATA_UPLOAD_MAX_MEMORY_SIZE],
+                   DATA_UPLOAD_MAX_NUMBER_FIELDS = old[:DATA_UPLOAD_MAX_NUMBER_FIELDS])
+        empty!(FAKE_S3)
+    end
 end
