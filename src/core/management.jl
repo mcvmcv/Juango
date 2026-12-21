@@ -108,7 +108,7 @@ const BOOLEAN_FLAGS = Set(["check", "plan", "noinput", "no-input", "dry-run", "p
                            "ignorenonexistent", "insecure", "nostatic", "nothreading", "ipv6", "no-color", "force-color",
                            "skip-checks", "traceback", "include-stale-apps", "scriptable", "check-changes", "no-optimize",
                            "list-tags", "verbose", "quiet", "force", "no-header", "settings-only", "include-views",
-                           "include-partitions", "ipv6"])
+                           "include-partitions", "ipv6", "no-default-ignore"])
 
 "The options every command takes, as Django's BaseCommand (Juango's commands have no use for most of them)."
 const COMMON_FLAGS = ("verbosity", "settings", "pythonpath", "traceback", "no-color", "force-color", "skip-checks")
@@ -602,6 +602,30 @@ end
 # the options of `manage.jl test` (others are refused, #487)
 const TEST_FLAGS = ("keepdb", "failfast", "debug-mode", "buffer", "debug-sql", "pdb", "durations", "timing", "tag", "exclude-tag",
                     "parallel", "reverse", "shuffle", "coverage", "update-snapshots", "noinput", "no-input")
+
+# collectstatic [--noinput] [-c/--clear] [-l/--link] [-n/--dry-run] [-i/--ignore PATTERN ...] [--no-default-ignore] [--no-post-process]
+function cmd_collectstatic(args)
+    ignore, rest = String[], String[]
+    short = Dict("-c" => "--clear", "-l" => "--link", "-n" => "--dry-run")
+    i = 1
+    while i <= length(args)
+        a = args[i]
+        if a in ("-i", "--ignore") && i < length(args)
+            push!(ignore, args[i+1]); i += 2; continue
+        elseif startswith(a, "--ignore=")
+            push!(ignore, a[10:end])
+        else
+            push!(rest, get(short, a, a))
+        end
+        i += 1
+    end
+    _, flags = parse_flags(rest, ("clear", "noinput", "no-input", "link", "dry-run", "no-default-ignore", "no-post-process"))
+    collectstatic_run(; interactive = !(haskey(flags, "noinput") || haskey(flags, "no-input")),
+                      verbosity = parse(Int, get(flags, "verbosity", "1")), clear = haskey(flags, "clear"), link = haskey(flags, "link"),
+                      dry_run = haskey(flags, "dry-run"), ignore_patterns = ignore,
+                      use_default_ignore_patterns = !haskey(flags, "no-default-ignore"), post_process = !haskey(flags, "no-post-process"))
+    nothing
+end
 
 # flush [--noinput] [--database DB]
 function cmd_flush(args)
@@ -1103,8 +1127,8 @@ for (n, h, f) in (
                  files = haskey(flags, "name") ? split(flags["name"], ',') : String[],
                  exclude = haskey(flags, "exclude") ? split(flags["exclude"], ',') : nothing)
     end),
-    ("collectstatic", "Copy static files from STATIC_DIRS and apps into STATIC_ROOT (--clear)",
-     args -> println(collectstatic(; clear = haskey(last(parse_flags(args, ("clear", "noinput", "no-input"))), "clear")), " static files copied to ", settings.STATIC_ROOT)),
+    ("collectstatic", "Copy static files from STATIC_DIRS and apps into STATIC_ROOT: collectstatic [--noinput] [--clear] [--link] [--dry-run] [--ignore PATTERN] [--no-default-ignore] [--no-post-process]",
+     cmd_collectstatic),
     ("convert_naive_datetimes", "Rewrite stored naive datetimes as UTC when turning USE_TZ on: convert_naive_datetimes [--from Europe/Berlin]",
      args -> (f = last(parse_flags(args, ("from",))); println("Converted ", convert_naive_datetimes(; from_tz = get(f, "from", settings.TIME_ZONE)), " columns."))),
     ("makemessages", "Collect translatable strings: makemessages -l de [-l fr] | -a [-x de] [-e html,txt] [-i pattern] [--no-location | --add-location=file] [--no-obsolete] [--no-default-ignore]",
@@ -1602,35 +1626,183 @@ function startapp(name::AbstractString, target = nothing; dir = pwd(), template 
     root
 end
 
-"""
-    collectstatic(; clear=false) -> Int
+"The patterns collectstatic ignores unless told otherwise (Django's staticfiles app's `ignore_patterns`)."
+const STATIC_DEFAULT_IGNORE = ["CVS", ".*", "*~"]
 
-Copy every static file (STATIC_DIRS first, then each installed app's `static/`; the first
-file found for a path wins) into STATIC_ROOT, for a web server to serve in production.
 """
-function collectstatic(; clear = false, verbose = false)
-    root = string(settings.STATIC_ROOT)
-    isempty(root) && throw(ImproperlyConfigured("set STATIC_ROOT to the directory collectstatic should copy files to"))
-    clear && isdir(root) && foreach(p -> rm(joinpath(root, p); recursive = true), readdir(root))
-    seen = Set{String}()
-    for finder in static_finders(), (rel, src) in list_static(finder)   # the first finder with a path wins
-        rel in seen && continue
-        push!(seen, rel)
-        dst = joinpath(root, rel)
-        mkpath(dirname(dst))
-        cp(src, dst; force = true)
-        verbose && println("  ", rel)
+    collectstatic(; interactive = false, verbosity = 0, clear = false, link = false, dry_run = false,
+                  ignore_patterns = String[], use_default_ignore_patterns = true, post_process = true) -> Int
+
+Copy every static file (STATIC_DIRS first, then each installed app's `static/`; the first file found for a path wins)
+into the static files' storage, STORAGES["staticfiles"] (STATIC_ROOT by default; an `S3Storage` or any other storage
+too), for a web server to serve in production, as Django's collectstatic: a file whose copy is as new as it is left
+alone ("unmodified"); `clear` deletes the storage's files first; `link` makes symbolic links instead of copies (local
+storage only); `dry_run` changes nothing; `ignore_patterns` are glob patterns of files and directories to leave out,
+besides `CVS`, `.*` and `*~` unless `use_default_ignore_patterns = false`; `post_process = false` skips the hashed
+names and the `.gz` copies. `interactive` asks before overwriting (as `manage.jl collectstatic` without `--noinput`).
+Returns the number of files collected (copied, linked or unmodified); `verbosity` 1 prints Django's summary, 2 each file.
+"""
+function collectstatic(; interactive::Bool = false, verbosity::Integer = 0, clear::Bool = false, link::Bool = false,
+                       dry_run::Bool = false, ignore_patterns = String[], use_default_ignore_patterns::Bool = true,
+                       post_process::Bool = true, verbose::Bool = false)
+    r = collectstatic_run(; interactive, verbosity = verbose ? max(verbosity, 2) : verbosity, clear, link, dry_run,
+                          ignore_patterns, use_default_ignore_patterns, post_process)
+    length(r.modified) + length(r.unmodified)
+end
+"""
+collectstatic's work, as Django's Command.collect: (modified, unmodified, post_processed, skipped, deleted, destination,
+summary), the summary being the line Django's command prints.
+"""
+function collectstatic_run(; interactive::Bool = false, verbosity::Integer = 1, clear::Bool = false, link::Bool = false,
+                           dry_run::Bool = false, ignore_patterns = String[], use_default_ignore_patterns::Bool = true,
+                           post_process::Bool = true)
+    out = cmd_stdout()
+    log(msg, level = 2) = verbosity >= level && println(out, msg)
+    storage = staticfiles_entry() === nothing ? nothing : storages("staticfiles")
+    is_local = storage === nothing || storage isa FileSystemStorage
+    root = storage === nothing ? string(settings.STATIC_ROOT) : is_local ? something(storage.location, "") : nothing
+    is_local && isempty(root) && throw(ImproperlyConfigured("set STATIC_ROOT to the directory collectstatic should copy files to"))
+    is_local && (root = abspath(root))
+    link && !is_local && throw(CommandError("Can't symlink to a remote destination."))
+    patterns = unique!([normpath(string(p)) for p in vcat(collect(ignore_patterns), use_default_ignore_patterns ? STATIC_DEFAULT_IGNORE : String[])])
+    if interactive
+        msg = IOBuffer()
+        print(msg, "\n")
+        dry_run && print(msg, "You have activated the --dry-run option so no files will be modified.\n\n")
+        print(msg, "You have requested to collect static files at the destination\nlocation as specified in your settings")
+        warn = true
+        if is_local
+            print(msg, ":\n\n    ", root, "\n\n")
+            warn = isdir(root) && !isempty(readdir(root))
+        else
+            print(msg, ".\n\n")
+        end
+        if warn
+            print(msg, clear ? "This will DELETE ALL FILES in this location!\n" : "This will overwrite existing files!\n")
+            print(msg, "Are you sure you want to do this?\n\nType 'yes' to continue, or 'no' to cancel: ")
+            prompt(String(take!(msg))) == "yes" || throw(CommandError("Collecting static files cancelled."))
+        end
     end
-    if manifest_storage()
-        try
-            post_process_manifest!(root, [replace(r, '\\' => '/') for r in seen])
+    modified, unmodified, skipped, deleted, post_processed = String[], String[], String[], String[], String[]
+    # the destination's operations: the local directory, or the storage's
+    dexists(rel) = is_local ? (p = joinpath(root, rel); ispath(p) || islink(p)) : exists(storage, rel)
+    ddelete(rel) = is_local ? rm(joinpath(root, rel); force = true) : delete_file(storage, rel)
+    dmtime(rel) = is_local ? (p = joinpath(root, rel); ispath(p) ? mtime(p) : nothing) :
+                  (t = try get_modified_time(storage, rel) catch; nothing end; t === nothing ? nothing : datetime2unix(DateTime(t isa TimeZones.ZonedDateTime ? TimeZones.astimezone(t, UTC_TZ) : t)))
+    function clear_dir(rel)
+        if is_local
+            d = joinpath(root, rel)
+            isdir(d) || return
+            for (dir, _, fs) in walkdir(d; topdown = false), f in fs
+                fp = replace(relpath(joinpath(dir, f), root), '\\' => '/')
+                push!(deleted, fp)
+                log((dry_run ? "Pretending to delete '" : "Deleting '") * fp * "'")
+                dry_run || rm(joinpath(dir, f); force = true)
+            end
+        else
+            isempty(rel) || exists(storage, rel) || return
+            dirs, files = listdir(storage, rel)
+            for f in files
+                fp = isempty(rel) ? f : rel * "/" * f
+                push!(deleted, fp)
+                log((dry_run ? "Pretending to delete '" : "Deleting '") * fp * "'")
+                dry_run || delete_file(storage, fp)
+            end
+            foreach(d -> clear_dir(isempty(rel) ? d : rel * "/" * d), dirs)
+        end
+    end
+    clear && clear_dir("")
+    found = Dict{String,String}()
+    order = String[]
+    for finder in static_finders()
+        files = hasmethod(list_static, Tuple{typeof(finder)}, (:all_files,)) ? list_static(finder; all_files = !use_default_ignore_patterns) :
+                list_static(finder)
+        for (rel, src) in files
+            rel = replace(rel, '\\' => '/')
+            path_ignored(rel, patterns) && continue
+            if haskey(found, rel)
+                push!(skipped, rel)
+                log("Found another file with the destination path '$rel'. It will be ignored since only the first encountered file " *
+                    "is collected. If this is not what you want, make sure every static file has a unique path.")
+                continue
+            end
+            found[rel] = src
+            push!(order, rel)
+            # an existing copy as new as the file stays (unless --link changes between a link and a copy)
+            if dexists(rel)
+                t = dmtime(rel)
+                if t !== nothing && t >= mtime(src) && (!is_local || !(link ⊻ islink(joinpath(root, rel))))
+                    push!(unmodified, rel)
+                    log("Skipping '$rel' (not modified)")
+                    continue
+                end
+                log((dry_run ? "Pretending to delete '" : "Deleting '") * rel * "'")
+                dry_run || ddelete(rel)
+            end
+            if dry_run
+                log((link ? "Pretending to link '" : "Pretending to copy '") * src * "'", 1)
+            elseif link
+                log("Linking '$src'")
+                dst = joinpath(root, rel)
+                mkpath(dirname(dst))
+                islink(dst) && rm(dst)
+                symlink(src, dst)
+            else
+                log("Copying '$src'")
+                if is_local
+                    dst = joinpath(root, rel)
+                    mkpath(dirname(dst))
+                    cp(src, dst; force = true)
+                else
+                    save_file(storage, rel, read(src))
+                end
+            end
+            push!(modified, rel)
+        end
+    end
+    if post_process && !dry_run && manifest_storage()
+        # a remote storage's files are post-processed in a local copy, then the hashed ones and the manifest uploaded
+        work = is_local ? root : mktempdir()
+        if !is_local
+            for rel in order
+                mkpath(dirname(joinpath(work, rel)))
+                cp(found[rel], joinpath(work, rel); force = true)
+            end
+        end
+        hashed = try
+            post_process_manifest!(work, order)
         catch e
             # (as Django's collectstatic: which files, then the error as the command's)
             e isa PostProcessError || e isa MissingStaticReference || rethrow()
             println(cmd_stderr(), "Post-processing '", e isa PostProcessError ? e.paths : e.name, "' failed!\n")
             throw(CommandError(e.msg))
         end
+        for (orig, h) in sort!(collect(hashed); by = first)
+            log("Post-processed '$orig' as '$h'")
+            push!(post_processed, orig)
+            is_local && continue
+            dexists(h) && ddelete(h)
+            save_file(storage, h, read(joinpath(work, h)))
+        end
+        # the manifest, in its own storage when it has one
+        mname, ms = manifest_name(), manifest_store()
+        local_manifest = joinpath(work, mname)
+        if !(is_local && ms isa FileSystemStorage && normpath(abspath(path(ms, mname))) == normpath(abspath(local_manifest)))
+            exists(ms, mname) && delete_file(ms, mname)
+            save_file(ms, mname, read(local_manifest))
+            is_local && rm(local_manifest; force = true)
+        end
+        MANIFEST_CACHE[] = nothing
+        is_local || rm(work; recursive = true, force = true)
     end
-    get(SETTINGS, :STATIC_COMPRESS, true) === true && compress_static!(root)      # .gz copies for SERVE_STATIC (or nginx gzip_static)
-    length(seen)
+    post_process && !dry_run && is_local && get(SETTINGS, :STATIC_COMPRESS, true) === true && isdir(root) && compress_static!(root)
+    n = length(modified)
+    summary = string(isempty(deleted) ? "" : "$(length(deleted)) static file$(length(deleted) == 1 ? "" : "s") deleted, ",
+                     n, " static file", n == 1 ? "" : "s", " ", link ? "symlinked" : "copied",
+                     is_local ? " to '$root'" : "",
+                     isempty(unmodified) ? "" : ", $(length(unmodified)) unmodified",
+                     isempty(post_processed) ? "" : ", $(length(post_processed)) post-processed",
+                     isempty(skipped) ? "" : ", $(length(skipped)) skipped due to conflict", ".")
+    verbosity >= 1 && println(out, "\n", summary)
+    (; modified, unmodified, post_processed, skipped, deleted, destination = root, summary)
 end

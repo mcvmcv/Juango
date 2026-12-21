@@ -143,8 +143,9 @@ end
 #     ))
 #
 # A BACKEND is a Storage value, a type or function called with the OPTIONS as keywords, or
-# one of the names :filesystem, :memory, :s3 (S3Storage); for "staticfiles" also :static (plain copies) and
-# :manifest (hashed names, see staticfiles.jl). `storages("name")` returns the instance.
+# one of the names :filesystem, :memory, :s3 (S3Storage); for "staticfiles" also :static (plain copies),
+# :manifest (hashed names, see staticfiles.jl) and :s3_manifest (hashed names on S3); any other storage can have
+# hashed names with OPTIONS `manifest = true`. `storages("name")` returns the instance.
 
 const STORAGE_CACHE = Dict{String,Tuple{Any,Any}}()     # name => (setting entry, instance)
 const STORAGE_LOCK = ReentrantLock()
@@ -153,10 +154,16 @@ function make_storage(name, entry)
     backend = get(entry, :BACKEND, get(entry, "BACKEND", :filesystem))
     opts = get(entry, :OPTIONS, get(entry, "OPTIONS", Dict{Symbol,Any}()))
     kw = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(opts))
+    # (the manifest's options are the staticfiles framework's, not the storage's: staticfiles.jl's manifest_option)
+    name == "staticfiles" && foreach(k -> delete!(kw, k), MANIFEST_OPTION_KEYS)
     backend isa Storage && return backend
     backend === :filesystem && return FileSystemStorage(; kw...)
     backend === :memory && return InMemoryStorage(; kw...)
     backend === :s3 && return S3Storage(; kw...)                 # (contrib/s3storage.jl)
+    if backend === :s3_manifest                                  # (django-storages' S3ManifestStaticStorage)
+        name == "staticfiles" || throw(ImproperlyConfigured("STORAGES[\"$name\"]: :$backend is for \"staticfiles\""))
+        return S3Storage(; kw...)
+    end
     if backend in (:static, :manifest)
         name == "staticfiles" || throw(ImproperlyConfigured("STORAGES[\"$name\"]: :$backend is for \"staticfiles\""))
         return FileSystemStorage(; location = get(kw, :location, string(settings.STATIC_ROOT)),

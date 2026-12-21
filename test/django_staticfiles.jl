@@ -190,8 +190,240 @@ end
     # (with STATICFILES_STRICT_REFERENCES = false: the reference is kept, with a warning)
     _, P2, err, e = dsf_collect(Dict("faulty.css" => "@import url(\"missing.css\");\n"); STATICFILES_STRICT_REFERENCES = false)
     @test e === nothing && haskey(P2, "faulty.css")
-    # not translated: the hashes' literal values (Juango's are SHA-256), manifest_strict and manifest_hash, JS module
-    # import aggregation (off by default in Django too), custom storages' read/save_manifest, file permissions,
-    # TestExtraPatternsStorage (patterns aren't pluggable in Juango), and the finders/management/views tests
-    # (collectstatic and findstatic are tested in views.jl)
+    # not translated: the hashes' literal values (Juango's are SHA-256), manifest_hash, custom storages'
+    # read/save_manifest, file permissions, TestExtraPatternsStorage (patterns aren't pluggable in Juango), and the
+    # finders/views tests (findstatic is tested in views.jl); collectstatic's options and storages are below (#531)
+end
+
+# (#531) Django's test_management collectstatic tests and test_storage's manifest options
+"""A source tree and a STATIC_ROOT, and `run(args...; stdin)` running `manage.jl collectstatic args...` there: (stdout, error)."""
+function dsf_project(files; root = mktempdir(), kw...)
+    src = dsf_tree(files)
+    run(args...; stdin = "", settings_kw...) = override_settings(; STATIC_DIRS = [src], STATIC_ROOT = root, STATIC_URL = "/static/",
+                                                                 STATICFILES_FINDERS = Any[Juango.FileSystemFinder()], kw..., settings_kw...) do
+        out = IOBuffer()
+        e = try
+            call_command("collectstatic", args...; stdout = out, stdin = stdin)
+            nothing
+        catch e
+            e isa CommandError || rethrow()
+            e
+        end
+        (String(take!(out)), e)
+    end
+    (; src, root, run)
+end
+const DSF_SIMPLE = Dict("test.txt" => "Can we find this file?\n", "test/file.txt" => "In STATICFILES_DIRS directory.\n",
+                        "test/.hidden" => "should be ignored\n", "test/backup~" => "should be ignored\n", "test/CVS" => "should be ignored\n",
+                        "test/file1.txt" => "file1\n", "test/nonascii.css" => "body { }\n", "test/subdir/file2.ignoreme" => "x\n",
+                        "test/foo.ignoreme" => "x\n", "directory/a.txt" => "a\n")
+
+@testset "django staticfiles_tests: collectstatic's options (#531)" begin
+    p = dsf_project(DSF_SIMPLE)
+    out, e = p.run("--noinput")                                                        # TestCollection: test_ignore / test_common_ignore_patterns
+    @test e === nothing
+    @test isfile(joinpath(p.root, "test", "file.txt")) && isfile(joinpath(p.root, "test.txt"))
+    @test !ispath(joinpath(p.root, "test", ".hidden")) && !ispath(joinpath(p.root, "test", "backup~")) && !ispath(joinpath(p.root, "test", "CVS"))
+    @test occursin("\n7 static files copied to '$(p.root)'.", out)
+    out, e = p.run("--noinput")                                                        # (unmodified files are left alone)
+    @test occursin("0 static files copied to '$(p.root)', 7 unmodified.", out)
+    touch(joinpath(p.src, "test.txt"))
+    sleep(0.01); touch(joinpath(p.src, "test.txt"))
+    out, _ = p.run("--noinput", "--verbosity", "2")
+    @test occursin("Copying '$(joinpath(p.src, "test.txt"))'", out) && occursin("Skipping 'test/file.txt' (not modified)", out)
+    @test occursin("1 static file copied to '$(p.root)', 6 unmodified.", out)
+
+    p = dsf_project(DSF_SIMPLE)                                                        # TestCollectionCustomIgnorePatterns / test_ignore
+    p.run("--noinput", "-i", "*.ignoreme", "--ignore", "directory")
+    @test !ispath(joinpath(p.root, "test", "foo.ignoreme")) && !ispath(joinpath(p.root, "test", "subdir", "file2.ignoreme"))
+    @test !ispath(joinpath(p.root, "directory")) && isfile(joinpath(p.root, "test", "file1.txt"))
+
+    p = dsf_project(DSF_SIMPLE)                                                        # TestCollectionExcludeNoDefaultIgnore
+    p.run("--noinput", "--no-default-ignore")
+    @test isfile(joinpath(p.root, "test", ".hidden")) && isfile(joinpath(p.root, "test", "backup~")) && isfile(joinpath(p.root, "test", "CVS"))
+
+    p = dsf_project(DSF_SIMPLE)                                                        # TestCollectionDryRun
+    out, _ = p.run("--noinput", "--dry-run")
+    @test isempty(readdir(p.root)) && occursin("Pretending to copy '$(joinpath(p.src, "test.txt"))'", out)
+    @test occursin("7 static files copied to", out)
+
+    p = dsf_project(DSF_SIMPLE)                                                        # TestCollectionClear
+    mkpath(joinpath(p.root, "cleared")); write(joinpath(p.root, "cleared", "cleared.txt"), "x")
+    out, _ = p.run("--noinput", "--clear")
+    @test !ispath(joinpath(p.root, "cleared", "cleared.txt")) && isfile(joinpath(p.root, "test.txt"))   # test_cleared_not_found
+    @test occursin("1 static file deleted, 7 static files copied", out)
+    p2 = dsf_project(DSF_SIMPLE; root = joinpath(mktempdir(), "missing"))               # test_dir_not_exists
+    _, e = p2.run("--noinput", "--clear")
+    @test e === nothing && isfile(joinpath(p2.root, "test.txt"))
+
+    p = dsf_project(DSF_SIMPLE)                                                        # TestCollectionNoPostProcess
+    _, e = p.run("--noinput", "--no-post-process"; STATICFILES_STORAGE = :manifest)
+    @test e === nothing && !isfile(joinpath(p.root, "staticfiles.json"))
+    _, e = p.run("--noinput"; STATICFILES_STORAGE = :manifest)
+    @test isfile(joinpath(p.root, "staticfiles.json"))
+
+    p = dsf_project(DSF_SIMPLE)                                                        # TestCollectionLinks
+    out, _ = p.run("--noinput", "--link")
+    l = joinpath(p.root, "test", "file.txt")
+    @test islink(l) && readlink(l) == joinpath(p.src, "test", "file.txt")                # test_links_created
+    @test occursin("7 static files symlinked to", out)
+    out, _ = p.run("--noinput")                                                        # test_symlinks_and_files_replaced
+    @test isfile(l) && !islink(l) && occursin("7 static files copied", out)
+    p.run("--noinput", "--link")
+    @test islink(l)
+    write(joinpath(p.root, "broken.txt"), ""); rm(joinpath(p.root, "broken.txt"))
+    symlink(joinpath(p.src, "nowhere.txt"), joinpath(p.root, "broken.txt"))
+    p.run("--noinput", "--link", "--clear")                                            # test_clear_broken_symlink
+    @test !islink(joinpath(p.root, "broken.txt"))
+    _, e = p.run("--noinput", "--link"; STORAGES = Dict("staticfiles" => Dict(:BACKEND => Juango.InMemoryStorage())))   # test_no_remote_link
+    @test e isa CommandError && e.msg == "Can't symlink to a remote destination."
+
+    # TestInteractiveMessages
+    p = dsf_project(DSF_SIMPLE)
+    out, e = p.run(; stdin = "yes\n")                                                  # test_no_warning_for_empty_staticdir
+    @test e === nothing && !occursin("This will overwrite existing files!", out) && occursin("static files copied", out)
+    out, e = p.run(; stdin = "yes\n")                                                  # test_warning_when_overwriting_files_in_staticdir
+    @test occursin("You have requested to collect static files at the destination\nlocation as specified in your settings:\n\n    $(p.root)\n\n", out)
+    @test occursin("This will overwrite existing files!", out) && occursin("Type 'yes' to continue, or 'no' to cancel: ", out)
+    out, e = p.run("--clear"; stdin = "yes\n")                                         # test_warning_when_clearing_staticdir
+    @test occursin("This will DELETE ALL FILES in this location!", out)
+    out, e = p.run(; stdin = "no\n")                                                   # test_cancelled
+    @test e isa CommandError && e.msg == "Collecting static files cancelled."
+    out, e = p.run("--dry-run"; stdin = "yes\n")
+    @test occursin("You have activated the --dry-run option so no files will be modified.", out)
+    p2 = dsf_project(DSF_SIMPLE; root = joinpath(mktempdir(), "missing"))               # test_no_warning_when_staticdir_does_not_exist
+    out, e = p2.run(; stdin = "")
+    @test e === nothing && !occursin("This will", out)
+
+    # STATIC_DIRS prefixes (Django's STATICFILES_DIRS ("prefix", path))
+    src = dsf_tree(Dict("test.txt" => "prefixed\n"))
+    root = mktempdir()
+    override_settings(STATIC_DIRS = [("prefix", src)], STATIC_ROOT = root, STATICFILES_FINDERS = Any[Juango.FileSystemFinder()]) do
+        @test Juango.collectstatic() == 1 && read(joinpath(root, "prefix", "test.txt"), String) == "prefixed\n"
+        @test Juango.find_static_file("prefix/test.txt") == joinpath(src, "test.txt") && Juango.find_static_file("test.txt") === nothing
+        @test Juango.static_dirs() == [src]
+    end
+    # a file found twice: the first wins, the second is "skipped due to conflict"
+    a, b, root = dsf_tree(Dict("x.txt" => "a")), dsf_tree(Dict("x.txt" => "b")), mktempdir()
+    override_settings(STATIC_DIRS = [a, b], STATIC_ROOT = root, STATICFILES_FINDERS = Any[Juango.FileSystemFinder()]) do
+        r = Juango.collectstatic_run(; verbosity = 0)
+        @test r.skipped == ["x.txt"] && read(joinpath(root, "x.txt"), String) == "a" && endswith(r.summary, ", 1 skipped due to conflict.")
+    end
+end
+
+const DSF_JS = Dict(
+    "absolute_root.js" => "const rootConst = \"root\";\n",
+    "nested/js/nested.js" => "export default null;\n",
+    "cached/module_test.js" => "export const testConst = \"test\";\nexport const firstConst = \"first\";\n",
+    "cached/module.js" => """// Static imports.
+import rootConst from "/static/absolute_root.js";
+import testConst from "./module_test.js";
+import * as NewModule from "./module_test.js";
+import*as m from "./module_test.js";
+import { testConst as alias } from "./module_test.js";
+import { firstConst, secondConst } from "./module_test.js";
+import {
+    firstVar1 as firstVarAlias,
+    \$second_var_2 as secondVarAlias
+} from "./module_test.js";
+import relativeModule from "../nested/js/nested.js";
+const dynamicModule = import("./module_test.js");
+export * from "./module_test.js";
+export { testConst } from "./module_test.js";
+/* export * from "./module_test_missing.js"; */
+// import testConst from "./module_test_missing.js";
+const msg = 'import { foo } from "./module_test_missing.js";';
+const tmpl = `import { baz } from "./module_test_missing.js";`;
+export { testConst };
+import { firstConst } from "./module_test.js";
+import '../nested/js/nested.js';
+/**
+ * import { something } from "./module_test_missing.js";
+ */
+import rootConst from "@vendor/package";
+const buildModule = import("@vendor/package");
+""")
+
+@testset "django staticfiles_tests: the manifest's options and remote storages (#531)" begin
+    # TestCollectionJSModuleImportAggregationManifestStorage: test_module_import
+    opts(o...) = Dict("staticfiles" => Dict(:BACKEND => :manifest, :OPTIONS => Dict(o...)))
+    root, P, _, e = dsf_collect(DSF_JS; STORAGES = opts(:support_js_module_import_aggregation => true))
+    @test e === nothing
+    js = read(joinpath(root, P["cached/module.js"]), String)
+    mt, nested, ar = basename(P["cached/module_test.js"]), P["nested/js/nested.js"], P["absolute_root.js"]
+    for line in ["import testConst from \"./$mt\";", "import relativeModule from \"../$nested\";",
+                 "import { firstConst, secondConst } from \"./$mt\";", "import rootConst from \"/static/$ar\";",
+                 "const dynamicModule = import(\"./$mt\");", "import * as NewModule from \"./$mt\";", "import*as m from \"./$mt\";",
+                 "import { testConst as alias } from \"./$mt\";", "export * from \"./$mt\";", "export { testConst } from \"./$mt\";",
+                 "/* export * from \"./module_test_missing.js\"; */", "// import testConst from \"./module_test_missing.js\";",
+                 "const msg = 'import { foo } from \"./module_test_missing.js\";';", "export { testConst };",
+                 "import { firstConst } from \"./$mt\";", "import\"../$nested\";", "import rootConst from \"@vendor/package\";",
+                 "const buildModule = import(\"@vendor/package\");"]
+        @test occursin(line, js)
+    end
+    @test occursin("\$second_var_2 as secondVarAlias\n} from \"./$mt\";", js)
+    root, P, _, e = dsf_collect(DSF_JS)                                                 # (off by default, as Django's)
+    @test e === nothing && occursin("import testConst from \"./module_test.js\";", read(joinpath(root, P["cached/module.js"]), String))
+
+    # test_intermediate_files: none by default; keep_intermediate_files keeps the earlier passes' names
+    files = Dict("a.css" => "@import url(\"b.css\");\n", "b.css" => "@import url(\"c.css\");\n", "c.css" => "body {}\n")
+    root, P, _, _ = dsf_collect(files)
+    @test count(n -> endswith(n, ".css"), readdir(root)) == 6
+    root, P, _, _ = dsf_collect(files; STORAGES = opts(:keep_intermediate_files => true))
+    @test count(n -> endswith(n, ".css"), readdir(root)) > 6
+
+    # manifest_name; test_missing_entry (manifest_strict)
+    root, P, _, _ = dsf_collect(Dict("cached/styles.css" => "body {}\n"); STORAGES = opts(:manifest_name => "mymanifest.json"))
+    @test isfile(joinpath(root, "mymanifest.json")) && !isfile(joinpath(root, "staticfiles.json"))
+    root, P, _, _ = dsf_collect(Dict("cached/styles.css" => "body {}\n"))
+    override_settings(STATIC_ROOT = root, DEBUG = false, STORAGES = opts()) do
+        e = try Juango.static_url("cached/missing.css") catch e; e end
+        @test e isa Juango.ImproperlyConfigured && e.msg == "Missing staticfiles manifest entry for 'cached/missing.css'"
+    end
+    override_settings(STATIC_ROOT = root, DEBUG = false, STORAGES = opts(:manifest_strict => false)) do
+        e = try Juango.static_url("cached/missing.css") catch e; e end
+        @test e isa ArgumentError && startswith(e.msg, "The file 'cached/missing.css' could not be found with ")
+        write(joinpath(root, "cached", "missing.css"), "Found")
+        @test Juango.static_url("cached/missing.css") == "/static/" * Juango.hashed_name("cached/missing.css", codeunits("Found"))
+    end
+
+    # a remote static storage (django-storages' S3StaticStorage/S3ManifestStaticStorage; an InMemoryStorage here): the
+    # files are saved through the storage, the hashed ones and the manifest too, and {% static %} gives the storage's URLs
+    mem = Juango.InMemoryStorage(; base_url = "https://cdn.example.com/static/")
+    src = dsf_tree(Dict("css/site.css" => "body { background: url(\"../img/logo.png\") }\n", "img/logo.png" => "PNG", ".hidden" => "x"))
+    remote = Dict("staticfiles" => Dict(:BACKEND => mem, :OPTIONS => Dict(:manifest => true)))
+    override_settings(STATIC_DIRS = [src], STATICFILES_FINDERS = Any[Juango.FileSystemFinder()], STORAGES = remote, STATIC_ROOT = "") do
+        r = Juango.collectstatic_run(; verbosity = 0)
+        @test sort(r.modified) == ["css/site.css", "img/logo.png"] && r.destination === nothing
+        @test r.summary == "2 static files copied, 2 post-processed."
+        @test Juango.exists(mem, "staticfiles.json") && Juango.exists(mem, "img/logo.png") && !Juango.exists(mem, ".hidden")
+        paths = Juango.JSON.parse(String(read(mem, "staticfiles.json")))["paths"]
+        @test Juango.exists(mem, paths["img/logo.png"]) && occursin(basename(paths["img/logo.png"]), String(read(mem, paths["css/site.css"])))
+        @test Juango.collectstatic() == 2                                              # (unmodified now)
+        @test sort(Juango.collectstatic_run(; verbosity = 0).unmodified) == ["css/site.css", "img/logo.png"]
+        override_settings(DEBUG = false) do
+            @test Juango.static_url("img/logo.png") == "https://cdn.example.com/static/" * paths["img/logo.png"]
+        end
+        @test Juango.static_url("img/logo.png?v=1") == "https://cdn.example.com/static/img/logo.png?v=1"
+        Juango.collectstatic(; clear = true)
+        @test Juango.exists(mem, "img/logo.png")
+        r = Juango.collectstatic_run(; verbosity = 0, clear = true, dry_run = true)
+        @test length(r.deleted) >= 3 && Juango.exists(mem, "img/logo.png")
+    end
+    # manifest_storage: the manifest in a storage of its own
+    ms, root = Juango.InMemoryStorage(), mktempdir()
+    src = dsf_tree(Dict("a.txt" => "A"))
+    override_settings(STATIC_DIRS = [src], STATIC_ROOT = root, STATICFILES_FINDERS = Any[Juango.FileSystemFinder()],
+                      STORAGES = opts(:manifest_storage => ms)) do
+        Juango.collectstatic()
+        @test Juango.exists(ms, "staticfiles.json") && !isfile(joinpath(root, "staticfiles.json"))
+        override_settings(DEBUG = false) do
+            @test occursin(r"^/static/a\.[0-9a-f]{12}\.txt$", Juango.static_url("a.txt"))
+        end
+    end
+    # :s3_manifest makes an S3Storage (its options are the storage's; the manifest's are taken out)
+    s3 = Juango.make_storage("staticfiles", Dict(:BACKEND => :s3_manifest, :OPTIONS => Dict(:bucket_name => "b", :access_key => "k",
+                                                 :secret_key => "s", :manifest_strict => false)))
+    @test s3 isa Juango.S3Storage
+    @test_throws Juango.ImproperlyConfigured Juango.make_storage("default", Dict(:BACKEND => :s3_manifest))
 end

@@ -7,24 +7,59 @@
 # static files forever and still get new versions. CSS `url(...)` and `@import` references are
 # rewritten to the hashed names too.
 
-function manifest_storage()
+"STORAGES[\"staticfiles\"], or nothing."
+function staticfiles_entry()
     conf = get(settings, :STORAGES, nothing)
-    entry = conf === nothing ? nothing : get(conf, "staticfiles", get(conf, :staticfiles, nothing))
-    entry === nothing && return get(settings, :STATICFILES_STORAGE, :plain) === :manifest
-    get(entry, :BACKEND, get(entry, "BACKEND", :static)) === :manifest
+    conf === nothing ? nothing : get(conf, "staticfiles", get(conf, :staticfiles, nothing))
 end
+"""
+Whether static files get hashed names and a manifest: STORAGES["staticfiles"]'s BACKEND is `:manifest` (local) or
+`:s3_manifest` (django-storages' S3ManifestStaticStorage), or its OPTIONS have `manifest = true` (any storage), or
+STATICFILES_STORAGE is `:manifest`.
+"""
+function manifest_storage()
+    entry = staticfiles_entry()
+    entry === nothing && return get(settings, :STATICFILES_STORAGE, :plain) === :manifest
+    get(entry, :BACKEND, get(entry, "BACKEND", :static)) in (:manifest, :s3_manifest) || manifest_option(:manifest, false) === true
+end
+"""
+An option of the manifest storage, from STORAGES["staticfiles"]'s OPTIONS (Django's ManifestFilesMixin's): `manifest_name`
+("staticfiles.json"), `manifest_strict` (true: a name missing from the manifest is an error; false: hashed from the
+stored file), `keep_intermediate_files` (false: the hashed names of earlier passes are deleted),
+`support_js_module_import_aggregation` (false: true rewrites JavaScript modules' `import`/`export ... from` paths too)
+and `manifest_storage` (a Storage of its own for the manifest; default the static files' storage).
+"""
+function manifest_option(key::Symbol, default)
+    entry = staticfiles_entry()
+    entry === nothing && return default
+    opts = get(entry, :OPTIONS, get(entry, "OPTIONS", nothing))
+    opts === nothing && return default
+    get(opts, key, get(opts, string(key), default))
+end
+"The OPTIONS keys that are the manifest's, not the storage's."
+const MANIFEST_OPTION_KEYS = (:manifest, :manifest_name, :manifest_strict, :keep_intermediate_files, :support_js_module_import_aggregation, :manifest_storage)
 const MANIFEST_NAME = "staticfiles.json"
-const MANIFEST_CACHE = Ref{Union{Nothing,Tuple{String,Float64,Dict{String,String}}}}(nothing)
+manifest_name() = string(manifest_option(:manifest_name, MANIFEST_NAME))
+"The storage the manifest is kept in: the `manifest_storage` option, else the static files' storage."
+manifest_store() = something(manifest_option(:manifest_storage, nothing), storages("staticfiles"))
+const MANIFEST_CACHE = Ref{Any}(nothing)
 
-"The manifest's original name => hashed name map (cached until the file changes)."
+"The manifest's original name => hashed name map (cached until the file changes; a remote one until collectstatic)."
 function static_manifest()
-    f = joinpath(string(settings.STATIC_ROOT), MANIFEST_NAME)
-    isfile(f) || throw(ImproperlyConfigured("no $MANIFEST_NAME in STATIC_ROOT; run collectstatic"))
+    ms, name = manifest_store(), manifest_name()
+    if ms isa FileSystemStorage
+        f = path(ms, name)
+        isfile(f) || throw(ImproperlyConfigured("no $name in STATIC_ROOT; run collectstatic"))
+        key, stamp = f, mtime(f)
+    else
+        key, stamp = (objectid(ms), name), 0.0
+    end
     c = MANIFEST_CACHE[]
-    (c !== nothing && c[1] == f && c[2] == mtime(f)) && return c[3]
-    d = JSON.parse(read(f, String))
+    (c !== nothing && c[1] == key && c[2] == stamp) && return c[3]
+    ms isa FileSystemStorage || exists(ms, name) || throw(ImproperlyConfigured("no $name in the static files' storage; run collectstatic"))
+    d = JSON.parse(String(read(ms, name)))
     paths = Dict{String,String}(string(k) => string(v) for (k, v) in d["paths"])
-    MANIFEST_CACHE[] = (f, mtime(f), paths)
+    MANIFEST_CACHE[] = (key, stamp, paths)
     paths
 end
 
@@ -35,8 +70,31 @@ function stored_static_name(p::AbstractString)
     endswith(clean, "/") && return p
     suffix = p[ncodeunits(clean)+1:end]
     h = get(static_manifest(), clean, nothing)
-    h === nothing && throw(ImproperlyConfigured("Missing staticfiles manifest entry for '$clean'"))
+    if h === nothing
+        manifest_option(:manifest_strict, true) === false ||
+            throw(ImproperlyConfigured("Missing staticfiles manifest entry for '$clean'"))
+        # (not strict: the name hashed from the stored file, as Django's; a file that isn't there is an error still)
+        st = storages("staticfiles")
+        exists(st, clean) || throw(ArgumentError("The file '$clean' could not be found with $st."))
+        h = hashed_name(clean, read(st, clean))
+    end
     h * suffix
+end
+
+"""
+The URL of a static file (`{% static %}`'s): STATIC_URL and its stored name, or a remote static storage's `url` (an
+S3Storage's, say) when STORAGES["staticfiles"] isn't on the local disk.
+"""
+function static_file_url(name::AbstractString)
+    entry = staticfiles_entry()
+    if entry !== nothing
+        st = storages("staticfiles")
+        if !(st isa FileSystemStorage)
+            clean = first(split(name, r"[?#]"))
+            return url(st, clean) * name[ncodeunits(clean)+1:end]
+        end
+    end
+    anystring(settings.STATIC_URL) * name
 end
 
 hashed_name(name, content) = (parts = splitext(name); parts[1] * "." * bytes2hex(sha256(content))[1:12] * parts[2])
@@ -51,6 +109,15 @@ const STATIC_PATTERNS = Dict(
                (r"""(?<matched>@import\s*["']\s*(?<url>.*?)["'])"""i, "@import url(\"%s\")", CSS_IGNORED_RE),
                (r"(?m)^(?<matched>/\*#[ \t](?-i:sourceMappingURL)=(?<url>.*?)[ \t]*\*/)$"i, "/*# sourceMappingURL=%s */", CSS_IGNORED_RE)],
     ".js" => [(r"(?m)^(?<matched>//# (?-i:sourceMappingURL)=(?<url>.*?))[ \t]*$"i, "//# sourceMappingURL=%s", JS_IGNORED_RE)])
+# (support_js_module_import_aggregation: Django's _js_module_import_aggregation_patterns)
+const JS_MODULE_PATTERNS = [
+    (r"""(?<matched>import(?<import>[\s\{][^;]*?|\*\s*as\s*\w+)\s*from\s*['"](?<url>[./].*?)["'])"""i, "import%(import)s from \"%(url)s\"", JS_IGNORED_RE),
+    (r"""(?<matched>export(?<exports>[\s\{][^;]*?)\s*from\s*["'](?<url>[./].*?)["'])"""i, "export%(exports)s from \"%(url)s\"", JS_IGNORED_RE),
+    (r"""(?<matched>import\s*['"](?<url>[./].*?)["'])"""i, "import\"%(url)s\"", JS_IGNORED_RE),
+    (r"""(?<matched>import\(["'](?<url>[./].*?)["']\))"""i, "import(\"%(url)s\")", JS_IGNORED_RE)]
+"The patterns post-processing rewrites in a file with extension `ext`."
+static_patterns(ext) = (ps = get(STATIC_PATTERNS, ext, Any[]);
+                        ext == ".js" && manifest_option(:support_js_module_import_aggregation, false) === true ? vcat(ps, JS_MODULE_PATTERNS) : ps)
 adjustable(name) = haskey(STATIC_PATTERNS, lowercase(splitext(name)[2]))
 
 "A reference post-processing couldn't follow: the file isn't among the collected ones."
@@ -69,7 +136,7 @@ absolute paths outside STATIC_URL are left alone. `lookup(target)` gives a colle
 function rewrite_static(content::String, name::String, lookup; strict::Bool = false)
     ext = lowercase(splitext(name)[2])
     dir = dirname(name)
-    for (rx, template, ignored) in get(STATIC_PATTERNS, ext, Any[])
+    for (rx, template, ignored) in static_patterns(ext)
         blocks = [(m.offset, m.offset + ncodeunits(m.match)) for m in eachmatch(ignored, content)]
         in_block(pos) = any(b -> b[1] < pos < b[2], blocks)
         out = IOBuffer()
@@ -102,7 +169,9 @@ function rewrite_static(content::String, name::String, lookup; strict::Bool = fa
             parts[end] = basename(h)
             t = join(parts, '/') * query
             isempty(fragment) || (t *= (occursin("?#", url) ? "?#" : "#") * fragment)
-            print(out, replace(m.match, matched => replace(template, "%s" => t)))
+            sub = replace(template, "%s" => t, "%(url)s" => t)
+            sub = replace(sub, r"%\((\w+)\)s" => g -> something(m[Symbol(g[3:end-2])], ""))
+            print(out, replace(m.match, matched => sub))
         end
         print(out, SubString(content, last))
         content = take_string!(out)
@@ -121,6 +190,7 @@ stale source map).
 function post_process_manifest!(root::AbstractString, names::Vector{String})
     hashed = Dict{String,String}()
     strict = get(settings, :STATICFILES_STRICT_REFERENCES, true) !== false
+    keep = manifest_option(:keep_intermediate_files, false) === true
     adj = sort([n for n in names if adjustable(n)])
     nameset = Set(names)
     for n in names
@@ -141,7 +211,7 @@ function post_process_manifest!(root::AbstractString, names::Vector{String})
             h = hashed_name(n, codeunits(content))
             if get(hashed, n, nothing) != h
                 old = get(hashed, n, nothing)
-                old === nothing || rm(joinpath(root, old); force = true)
+                (old === nothing || keep) || rm(joinpath(root, old); force = true)
                 write(joinpath(root, h), content)
                 hashed[n] = h
                 changed = true
@@ -151,7 +221,7 @@ function post_process_manifest!(root::AbstractString, names::Vector{String})
         changed || (settled = true; break)
     end
     settled || throw(PostProcessError(join(sort(unresolved), ", "), "Max post-process passes exceeded."))
-    write(joinpath(root, MANIFEST_NAME), JSON.json(Dict("paths" => hashed, "version" => "1.1")))
+    write(joinpath(root, manifest_name()), JSON.json(Dict("paths" => hashed, "version" => "1.1")))
     MANIFEST_CACHE[] = nothing
     hashed
 end

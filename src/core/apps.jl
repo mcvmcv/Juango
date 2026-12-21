@@ -258,7 +258,34 @@ abstract type StaticFinder end
 struct FileSystemFinder <: StaticFinder end
 "The files in each installed app's `static/` folder, then Juango's own (htmx, live.js)."
 struct AppDirectoriesFinder <: StaticFinder end
-finder_dirs(::FileSystemFinder) = String[abspath(string(d)) for d in settings.STATIC_DIRS]
+finder_dirs(::FileSystemFinder) = String[d for (_, d) in static_dir_entries()]
+"""
+STATIC_DIRS as (prefix, absolute directory) pairs: an entry is a directory, or `(prefix, directory)` (Django's
+STATICFILES_DIRS prefixes: the files are found and collected under `prefix/`); the prefix is `""` for none.
+"""
+static_dir_entries() = Tuple{String,String}[d isa Union{Tuple,Pair} ? (String(strip(string(first(d)), '/')), abspath(string(last(d)))) : ("", abspath(string(d)))
+                                            for d in settings.STATIC_DIRS]
+function find_static(::FileSystemFinder, path)
+    out = String[]
+    for (prefix, d) in static_dir_entries()
+        rel = String(path)
+        if !isempty(prefix)
+            startswith(rel, prefix * "/") || continue
+            rel = rel[ncodeunits(prefix)+2:end]
+        end
+        root = normpath(d)
+        p = normpath(joinpath(root, rel))
+        within(root, p) && isfile(p) && push!(out, p)
+    end
+    out
+end
+function list_static(::FileSystemFinder; all_files::Bool = false)
+    out = Tuple{String,String}[]
+    for (prefix, d) in static_dir_entries(), (rel, p) in dir_static_files(d; all_files)
+        push!(out, (isempty(prefix) ? rel : prefix * "/" * rel, p))
+    end
+    out
+end
 finder_dirs(::AppDirectoriesFinder) = vcat(app_dirs("static"), [joinpath(ASSETS_DIR, "static")])
 finder_dirs(::StaticFinder) = String[]
 
@@ -272,11 +299,14 @@ function find_static(f::StaticFinder, path)
     end
     out
 end
-"Every static file `finder` has, as (path relative to its directory, absolute path)."
-function list_static(f::StaticFinder)
+"""Every static file `finder` has, as (path relative to its directory, absolute path); `.gitkeep`s are left out unless
+`all_files` (collectstatic's `use_default_ignore_patterns = false`)."""
+list_static(f::StaticFinder; all_files::Bool = false) = Tuple{String,String}[x for d in finder_dirs(f) for x in dir_static_files(d; all_files)]
+function dir_static_files(d; all_files::Bool = false)
     out = Tuple{String,String}[]
-    for d in finder_dirs(f), (dir, _, fs) in walkdir(d), name in fs
-        name == ".gitkeep" && continue
+    isdir(d) || return out
+    for (dir, _, fs) in walkdir(d), name in fs
+        !all_files && name == ".gitkeep" && continue
         p = joinpath(dir, name)
         push!(out, (replace(relpath(p, d), '\\' => '/'), p))
     end
