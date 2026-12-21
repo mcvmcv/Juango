@@ -543,8 +543,75 @@ end
         # an invalid row: no confirm button
         t = text(post(c, "/admin/project/author/import/", Dict("import_file" => UploadedFile("a.csv", "name,email\nAIE Bad,not-an-email\n"))))
         @test occursin("1 invalid", t) && !occursin("name=\"confirm\"", t) && occursin("not-an-email", t) || occursin("valid email", t)
-        @test occursin("Upload a .csv", text(post(c, "/admin/project/author/import/", Dict("import_file" => UploadedFile("a.txt", "x")))))
+        @test occursin("Upload a file of one of these formats: CSV, XLSX, TSV, ODS, JSON, YAML", text(post(c, "/admin/project/author/import/", Dict("import_file" => UploadedFile("a.txt", "x")))))
         @test get(c, "/admin/project/article/import/").status == 404                                       # not offered for Article
+    finally
+        Admin.register!(Author; list_display = [:name, :email], search_fields = [:name])
+    end
+end
+
+@testset "admin: import/export resources, field choice, the export action, permissions and settings (#568)" begin
+    r1 = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], name = "Names and emails")
+    r2 = ModelResource(Author; fields = [:name], import_id_fields = [:name], name = "Names only")
+    Admin.register!(Author; list_display = [:name, :email], search_fields = [:name], import_export = [r1, r2], export_action = true)
+    try
+        c = Client()
+        force_login!(c, root_user())
+        create(Author; name = "AX One", email = "one@x.io"); create(Author; name = "AX Two", email = "two@x.io")
+        t = text(get(c, "/admin/project/author/export/"))
+        @test occursin("Names and emails", t) && occursin("Names only", t) && occursin("name=\"fields\" value=\"email\"", t)
+        @test occursin("<option value=\"ods\">ODS</option>", t)
+        # the field choice, and the second resource
+        csv = text(get(c, "/admin/project/author/export/?format=csv&fields=name"))
+        @test startswith(csv, "name\r\n")
+        @test startswith(text(get(c, "/admin/project/author/export/?format=csv&resource=2")), "name\r\n")
+        @test get(c, "/admin/project/author/export/?format=csv&resource=3").status == 400
+        @test occursin("Names only", text(get(c, "/admin/project/author/import/")))
+        # the export action: the export page for the chosen objects
+        cl = text(get(c, "/admin/project/author/"))
+        @test occursin("export_admin_action", cl) && occursin("Export selected authors", cl)
+        one, two = get(Author; name = "AX One"), get(Author; name = "AX Two")
+        r = post(c, "/admin/project/author/", Dict("action" => "export_admin_action", "_selected_action" => string(one.id)))
+        @test r.status == 302 && occursin("/admin/project/author/export/?ids=$(one.id)", getheader(r, "Location"))
+        csv = text(get(c, "/admin/project/author/export/?ids=$(one.id)&format=csv"))
+        @test occursin("AX One", csv) && !occursin("AX Two", csv)
+        override_settings(IMPORT_EXPORT_SKIP_ADMIN_ACTION_EXPORT_UI = true) do
+            r = post(c, "/admin/project/author/", Dict("action" => "export_admin_action", "_selected_action" => string(two.id)))
+            @test r.status == 200 && occursin("AX Two", text(r)) && !occursin("AX One", text(r))
+        end
+        override_settings(IMPORT_EXPORT_SKIP_ADMIN_EXPORT_UI = true, IMPORT_EXPORT_EXPORT_FORMATS = [:json]) do
+            r = get(c, "/admin/project/author/export/")
+            @test occursin("application/json", getheader(r, "Content-Type")) && occursin("AX One", text(r))
+        end
+        # SKIP_ADMIN_CONFIRM imports at once; each row kept is logged (unless SKIP_ADMIN_LOG)
+        n = count(objects(Admin.LogEntry))
+        override_settings(IMPORT_EXPORT_SKIP_ADMIN_CONFIRM = true) do
+            r = post(c, "/admin/project/author/import/", Dict("import_file" => UploadedFile("a.tsv", "name\temail\nAX Three\tthree@x.io\nAX One\tone2@x.io\n")))
+            @test r.status == 302 && exists(filter(Author; name = "AX Three")) && get(Author; name = "AX One").email == "one2@x.io"
+        end
+        @test count(objects(Admin.LogEntry)) == n + 2
+        e = first(order_by(filter(Admin.LogEntry; object_id = string(get(Author; name = "AX Three").id)), "-id"))
+        @test e.action_flag == Admin.ADDITION && e.object_repr == "AX Three"
+        override_settings(IMPORT_EXPORT_SKIP_ADMIN_CONFIRM = true, IMPORT_EXPORT_SKIP_ADMIN_LOG = true) do
+            post(c, "/admin/project/author/import/", Dict("import_file" => UploadedFile("a.csv", "name,email\nAX Four,four@x.io\n")))
+        end
+        @test exists(filter(Author; name = "AX Four")) && count(objects(Admin.LogEntry)) == n + 2
+        # IMPORT_EXPORT_IMPORT_FORMATS: what the import takes
+        override_settings(IMPORT_EXPORT_IMPORT_FORMATS = [:csv]) do
+            @test occursin("Upload a file of one of these formats: CSV.", text(post(c, "/admin/project/author/import/", Dict("import_file" => UploadedFile("a.tsv", "name\nX\n")))))
+        end
+        # the permission codes
+        u = create_user("ie_perm_user"; password = "pw", is_staff = true)
+        for p in ("view_author", "add_author", "change_author")
+            add!(u.user_permissions, get(Juango.Permission; codename = p))
+        end
+        cu = Client(); force_login!(cu, get(User; id = u.id))
+        @test get(cu, "/admin/project/author/export/").status == 200 && get(cu, "/admin/project/author/import/").status == 200
+        override_settings(IMPORT_EXPORT_IMPORT_PERMISSION_CODE = "import", IMPORT_EXPORT_EXPORT_PERMISSION_CODE = "export") do
+            @test get(cu, "/admin/project/author/export/").status == 403 && get(cu, "/admin/project/author/import/").status == 403
+            @test !occursin("/admin/project/author/import/", text(get(cu, "/admin/project/author/")))
+            @test get(c, "/admin/project/author/export/").status == 200          # (a superuser has every permission)
+        end
     finally
         Admin.register!(Author; list_display = [:name, :email], search_fields = [:name])
     end

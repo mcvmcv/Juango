@@ -573,7 +573,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                    sortable_by = nothing, empty_value_display = nothing, search_help_text = nothing, save_on_top = false,
                    get_fieldsets = nothing, get_inlines = nothing, get_exclude = nothing, get_prepopulated_fields = nothing,
                    list_max_show_all = 200, preserve_filters = true, password_change_page = false, show_facets = :allow,
-                   filter_horizontal = Symbol[], filter_vertical = Symbol[], import_export = nothing, view_on_site = true, history_list_display = Symbol[],
+                   filter_horizontal = Symbol[], filter_vertical = Symbol[], import_export = nothing, view_on_site = true, history_list_display = Symbol[], export_action::Bool = false,
                    lookup_allowed = nothing, get_search_results = nothing, delete_confirmation_max_display = nothing,
                    save_as_continue = true, response_post_save_add = nothing, response_post_save_change = nothing,
                    add_form_template = nothing, change_form_template = nothing, change_list_template = nothing,
@@ -590,6 +590,8 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
     key = admin_key(T)
     # (the model's own actions; the site's, "Delete selected" first, come before them when the page asks, as Django's)
     acts = actions === nothing ? nothing : Any[a isa Union{AbstractString,Symbol} ? string(a) : to_action(a) for a in actions]
+    export_action && import_export === nothing && throw(ArgumentError("Admin.register!: export_action needs import_export"))
+    export_action && acts !== nothing && push!(acts, action(export_admin_action; description = "Export selected %(verbose_name_plural)s"))
     for k in keys(kw)
         occursin(r"^has_\w+_permission$", string(k)) ||
             throw(ArgumentError("Admin.register!: unknown option '$k' (a custom action permission's check is has_<name>_permission)"))
@@ -657,7 +659,7 @@ function register!(T::Type; list_display = Any[:__str__], search_fields = Symbol
                                                  :admin_site => site, :delete_action => delete_action, :get_actions => get_actions,
                                                  :actions_on_top => actions_on_top, :actions_on_bottom => actions_on_bottom,
                                                  :actions_selection_counter => actions_selection_counter, :history_list_display => history_list_display,
-                                                 :import_export => import_export === true ? Juango.ModelResource(T) : import_export), modelmeta(T).app)
+                                                 :import_export => import_export === true ? Juango.ModelResource(T) : import_export isa AbstractVector ? collect(Any, import_export) : import_export), modelmeta(T).app)
     for (k, v) in kw          # (has_<name>_permission = req -> Bool, a custom action permission's check)
         site.registry[key].options[k] = v
     end
@@ -2156,8 +2158,8 @@ function changelist_view(req::Request, ma::ModelAdmin; extra_context = nothing)
                          (label = gettext("Show counts"), url = query_with(req, "_facets" => "1"))) : nothing,
         "show_full_count" => ma.show_full_result_count, "total" => ma.show_full_result_count ? count(admin_queryset(ma, req)) : nothing,
         "can_add" => can(req, ma, :add), "can_delete" => can(req, ma, :delete),
-        "can_import" => option(ma, :import_export) !== nothing && can(req, ma, :add) && can(req, ma, :change),
-        "can_export" => option(ma, :import_export) !== nothing,
+        "can_import" => can_import(req, ma),
+        "can_export" => can_export(req, ma),
         "actions" => action_choices(ma, acts, ActionLocation.CHANGE_LIST), "action_form" => isempty(acts) ? nothing : true,
         "actions_on_top" => option(ma, :actions_on_top, true) === true, "actions_on_bottom" => option(ma, :actions_on_bottom, false) === true,
         "actions_selection_counter" => option(ma, :actions_selection_counter, true) === true,
@@ -3485,28 +3487,85 @@ function site_view(st::AdminSite, view; public = false)
     end)
 end
 
-# --- import and export (Admin.register!(T; import_export = true or a ModelResource)) ---
+# --- import and export (Admin.register!(T; import_export = true, a ModelResource or several)) ---
 
-function import_export_resource(ma)
+"The ModelAdmin's import/export resources (several: the pages offer a choice)."
+function import_export_resources(ma)
     r = option(ma, :import_export)
-    r === nothing && throw(Http404("$(ma.slug) has no import or export"))
-    r
+    r === nothing && return Any[]
+    r isa AbstractVector ? collect(Any, r) : Any[r]
 end
+function import_export_resource(ma, req = nothing)
+    rs = import_export_resources(ma)
+    isempty(rs) && throw(Http404("$(ma.slug) has no import or export"))
+    req === nothing && return rs[1]
+    k = something(tryparse(Int, string(get(req.method == "POST" ? req.POST : req.GET, "resource", "1"))), 1)
+    1 <= k <= length(rs) || throw(Juango.BadRequest("no such resource"))
+    rs[k]
+end
+resource_choices(rs) = [Dict{String,Any}("index" => i, "name" => Juango.resource_name(r)) for (i, r) in enumerate(rs)]
 
-"Download the model's rows (`?format=csv|xlsx|json`), or a page to choose the format."
+"""
+Whether the user may import: with the IMPORT_EXPORT_IMPORT_PERMISSION_CODE setting (`"import"`), the permission
+`<app>.<code>_<model>`; else the add and change permissions.
+"""
+function can_import(req, ma)
+    isempty(import_export_resources(ma)) && return false
+    code = get(Juango.settings, :IMPORT_EXPORT_IMPORT_PERMISSION_CODE, nothing)
+    code === nothing ? can(req, ma, :add) && can(req, ma, :change) : Juango.has_perm(req.user, Juango.perm_name(ma.model, Symbol(code)))
+end
+"Whether the user may export: with IMPORT_EXPORT_EXPORT_PERMISSION_CODE, that permission; else the view permission."
+function can_export(req, ma)
+    isempty(import_export_resources(ma)) && return false
+    code = get(Juango.settings, :IMPORT_EXPORT_EXPORT_PERMISSION_CODE, nothing)
+    code === nothing ? can_view(req, ma) : Juango.has_perm(req.user, Juango.perm_name(ma.model, Symbol(code)))
+end
+ie_setting(k) = get(Juango.settings, k, false) === true
+
+"""
+Download the model's rows (`?format=csv|xlsx|...`, with `fields` the columns chosen, `resource` the resource and
+`ids` the objects an export action chose), or a page to choose the format, the resource and the columns.
+IMPORT_EXPORT_SKIP_ADMIN_EXPORT_UI downloads at once in the first format.
+"""
 function export_view(req::Request; app, model)
     ma = get_admin(app, model)
-    can_view(req, ma) || throw(PermissionDenied())
-    r = import_export_resource(ma)
+    isempty(import_export_resources(ma)) && throw(Http404("$(ma.slug) has no import or export"))
+    can_export(req, ma) || throw(PermissionDenied())
+    r = import_export_resource(ma, req)
+    formats = Juango.export_formats()
+    qs = admin_queryset(ma, req)
+    ids = get(req.GET, "ids", nothing)
+    ids === nothing || (qs = filter(qs; pk__in = [Juango.parse_pk(ma.model, strip(s)) for s in split(string(ids), ',') if !isempty(strip(s))]))
     fmt = get(req.GET, "format", nothing)
+    fmt === nothing && ie_setting(:IMPORT_EXPORT_SKIP_ADMIN_EXPORT_UI) && (fmt = string(formats[1]))
     if fmt !== nothing
-        fmt in ("csv", "xlsx", "json") || throw(Juango.BadRequest("format is csv, xlsx or json"))
-        return Juango.export_download(r, admin_queryset(ma, req); format = Symbol(fmt))
+        Juango.format_symbol(fmt) in formats || throw(Juango.BadRequest("format is one of " * join(formats, ", ")))
+        chosen = Juango.getlist(req.GET, "fields")
+        fields = isempty(chosen) ? nothing : [n for n in r.fields if Juango.header_of(r, n) in chosen || string(n) in chosen]
+        return Juango.export_download(r, qs; format = Juango.format_symbol(fmt), fields = fields)
     end
     m = modelmeta(ma.model)
+    rs = import_export_resources(ma)
     ctx = base_context(req, interpolate(gettext("Export %(name)s"), Dict("name" => m.verbose_name_plural)))
-    merge!(ctx, Dict{String,Any}("opts" => opts(ma), "formats" => ["csv", "xlsx", "json"], "count" => count(admin_queryset(ma, req))))
+    merge!(ctx, Dict{String,Any}("opts" => opts(ma), "formats" => string.(formats), "count" => count(qs),
+                                 "resources" => length(rs) > 1 ? resource_choices(rs) : Any[],
+                                 "resource_index" => findfirst(x -> x === r, rs), "ids" => ids,
+                                 "fields" => [Dict{String,Any}("name" => string(n), "header" => Juango.header_of(r, n)) for n in r.fields]))
     render(req, "admin/export.html", ctx)
+end
+
+"""
+The change list's "Export selected" action (django-import-export's ExportActionMixin, `Admin.register!(T;
+export_action = true)`): the export page for the chosen objects, or with IMPORT_EXPORT_SKIP_ADMIN_ACTION_EXPORT_UI
+their download in the first format.
+"""
+function export_admin_action(ma, req, qs)
+    can_export(req, ma) || throw(PermissionDenied())
+    if ie_setting(:IMPORT_EXPORT_SKIP_ADMIN_ACTION_EXPORT_UI)
+        return Juango.export_download(import_export_resource(ma), qs; format = Juango.export_formats()[1])
+    end
+    ids = join([Juango.pk_string(o) for o in qs], ",")
+    HttpResponseRedirect(reverse_url("admin:export"; app = ma.app, model = ma.slug) * "?ids=" * Juango.py_quote(ids, ","))
 end
 
 import_result_context(res) = Dict{String,Any}("errors" => res.errors, "ignored_columns" => res.ignored_columns,
@@ -3517,18 +3576,46 @@ import_rows_context(res) = [Dict{String,Any}("number" => x.number, "kind" => str
                                               "errors" => [Dict("field" => k, "messages" => v) for (k, v) in x.errors])
                             for x in res.rows]
 
+"A LogEntry for each row an import kept (django-import-export's, unless IMPORT_EXPORT_SKIP_ADMIN_LOG)."
+function log_import!(req, ma, res)
+    ie_setting(:IMPORT_EXPORT_SKIP_ADMIN_LOG) && return
+    ct = get_for_model(ma.model)
+    u = req.user isa Juango.AbstractUser ? req.user : nothing
+    for x in res.rows
+        x.kind in (:new, :update, :delete) && x.object_id !== nothing || continue
+        flag = x.kind === :new ? ADDITION : x.kind === :delete ? DELETION : CHANGE
+        create(LogEntry; user = u, content_type = ct, object_id = string(x.object_id), object_repr = first(x.object_repr, 200),
+               action_flag = flag, change_message = x.kind === :new ? "Added." : x.kind === :delete ? "Deleted." : "Changed through import.")
+    end
+end
+
+function finish_import!(req, ma, res)
+    log_import!(req, ma, res)
+    t = res.totals
+    message!(req, :success, interpolate(gettext("Import finished: %(new)d new, %(update)d updated, %(delete)d deleted, %(skip)d unchanged."),
+                                        Dict("new" => get(t, :new, 0), "update" => get(t, :update, 0), "delete" => get(t, :delete, 0),
+                                             "skip" => get(t, :skip, 0))))
+    Juango.HttpResponseRedirect(changelist_url(ma, req))
+end
+
 """
-Upload a CSV, XLSX or JSON file: a dry run shows what would change, row by row, and the errors;
-confirming imports it (in one transaction). Needs the add and change permissions.
+Upload a file (the formats IMPORT_EXPORT_IMPORT_FORMATS allows): a dry run shows what would change, row by row,
+and the errors; confirming imports it (in one transaction). IMPORT_EXPORT_SKIP_ADMIN_CONFIRM imports at once.
+Needs the add and change permissions (or IMPORT_EXPORT_IMPORT_PERMISSION_CODE's).
 """
 function import_view(req::Request; app, model)
     ma = get_admin(app, model)
-    (can(req, ma, :add) && can(req, ma, :change)) || throw(PermissionDenied())
-    r = import_export_resource(ma)
+    isempty(import_export_resources(ma)) && throw(Http404("$(ma.slug) has no import or export"))
+    can_import(req, ma) || throw(PermissionDenied())
+    r = import_export_resource(ma, req)
+    rs = import_export_resources(ma)
+    formats = Juango.import_formats()
     m = modelmeta(ma.model)
     ctx = base_context(req, interpolate(gettext("Import %(name)s"), Dict("name" => m.verbose_name_plural)))
-    merge!(ctx, Dict{String,Any}("opts" => opts(ma), "fields" => [Juango.header_of(r, n) for n in r.fields],
-                                 "id_fields" => [Juango.header_of(r, n) for n in r.import_id_fields]))
+    merge!(ctx, Dict{String,Any}("opts" => opts(ma), "fields" => [Juango.header_of(r, n) for n in r.fields if !Juango.readonly_column(r, n)],
+                                 "id_fields" => [Juango.header_of(r, n) for n in r.import_id_fields],
+                                 "formats" => [uppercase(string(f)) for f in formats], "accept" => join(["." * string(f) for f in formats], ","),
+                                 "resources" => length(rs) > 1 ? resource_choices(rs) : Any[], "resource_index" => findfirst(x -> x === r, rs)))
     if req.method == "POST"
         if haskey(req.POST, "confirm")
             token = string(req.POST["confirm"])
@@ -3538,12 +3625,7 @@ function import_view(req::Request; app, model)
             res = Juango.import_data(r, read(path); format = fmt, dry_run = false)
             rm(path; force = true)
             delete!(req.session, "juango_import_" * token)
-            if !Juango.has_errors(res)
-                t = res.totals
-                message!(req, :success, interpolate(gettext("Import finished: %(new)d new, %(update)d updated, %(delete)d deleted, %(skip)d unchanged."),
-                                                    Dict("new" => t[:new], "update" => t[:update], "delete" => t[:delete], "skip" => t[:skip])))
-                return Juango.HttpResponseRedirect(changelist_url(ma, req))
-            end
+            Juango.has_errors(res) || return finish_import!(req, ma, res)
             ctx["result"] = import_result_context(res); ctx["rows"] = import_rows_context(res)
         else
             ups = Juango.getlist(req.FILES, "import_file")
@@ -3552,17 +3634,20 @@ function import_view(req::Request; app, model)
                 ctx["upload_error"] = gettext("Choose a file to import.")
             else
                 fmt = Juango.format_of(up.name)
-                if fmt === nothing
-                    ctx["upload_error"] = gettext("Upload a .csv, .xlsx or .json file.")
+                if fmt === nothing || !(fmt in formats)
+                    ctx["upload_error"] = interpolate(gettext("Upload a file of one of these formats: %(formats)s."),
+                                                      Dict("formats" => join(ctx["formats"], ", ")))
                 else
                     data = read(up)
+                    skip_confirm = ie_setting(:IMPORT_EXPORT_SKIP_ADMIN_CONFIRM)
                     res = try
-                        Juango.import_data(r, data; format = fmt)
+                        Juango.import_data(r, data; format = fmt, dry_run = !skip_confirm)
                     catch e
                         ctx["upload_error"] = gettext("The file couldn't be read: ") * sprint(showerror, e)
                         nothing
                     end
                     if res !== nothing
+                        skip_confirm && !Juango.has_errors(res) && return finish_import!(req, ma, res)
                         ctx["result"] = import_result_context(res); ctx["rows"] = import_rows_context(res)
                         if !Juango.has_errors(res)
                             token = bytes2hex(rand(Juango.SECURE_RNG, UInt8, 16))

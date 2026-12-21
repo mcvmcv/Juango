@@ -1,6 +1,14 @@
 {% extends "admin/base_site.html" %}
 {% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">{% translate "Home" %}</a> › <a href="{% url 'admin:app_list' app=opts.app_label %}">{{ opts.app_name }}</a> › <a href="{% url 'admin:changelist' app=opts.app_label model=opts.slug %}">{{ opts.verbose_name_plural|capfirst }}</a> › {% translate "Export" %}</div>{% endblock %}
 {% block content %}
-<div class="module"><p>{{ count }} {{ opts.verbose_name_plural }}, as:</p>
-<p>{% for f in formats %}<a class="button" href="?format={{ f }}">{{ f|upper }}</a> {% endfor %}</p></div>
+<form method="get" class="module export-form">
+  <p>{{ count }} {{ opts.verbose_name_plural }}{% if ids %} ({% translate "the ones chosen" %}){% endif %}.</p>
+  {% if ids %}<input type="hidden" name="ids" value="{{ ids }}">{% endif %}
+  {% if resources %}<p><label for="id_resource">{% translate "Resource" %}:</label> <select name="resource" id="id_resource" onchange="this.form.format.value='';this.form.submit()">{% for r in resources %}<option value="{{ r.index }}"{% if r.index == resource_index %} selected{% endif %}>{{ r.name }}</option>{% endfor %}</select></p>{% endif %}
+  <fieldset class="export-fields"><legend>{% translate "Fields" %}</legend>
+  {% for f in fields %}<label><input type="checkbox" name="fields" value="{{ f.header }}" checked> {{ f.header }}</label> {% endfor %}
+  </fieldset>
+  <p><label for="id_format">{% translate "Format" %}:</label> <select name="format" id="id_format">{% for f in formats %}<option value="{{ f }}">{{ f|upper }}</option>{% endfor %}</select>
+  <button type="submit" class="button">{% translate "Export" %}</button></p>
+</form>
 {% endblock %}

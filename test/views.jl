@@ -2820,6 +2820,133 @@ end
     @test Juango.format_of("x.XLSX") === :xlsx && Juango.format_of("x.txt") === nothing
 end
 
+@testset "import and export: formats, hooks, declared and related fields, options, commands (#568)" begin
+    ix_a = create(Author; name = "IX Ann", email = "ann@ix.io"); ix_b = create(Author; name = "IX Bob")
+    create(Article; title = "IX one", author = ix_a, views = 3, published = true)
+    create(Article; title = "IX two\tx", author = ix_b, views = 5)
+    qs = order_by(filter(Article; title__startswith = "IX"), "title")
+    r = ModelResource(Article; fields = [:title, :author, :views, :published], fk = Dict(:author => :name), import_id_fields = [:title])
+    # formats (django-import-export's test_base_formats): each one exports and imports back
+    for fmt in (:csv, :tsv, :xlsx, :ods, :json, :yaml)
+        data = export_data(r, qs; format = fmt)
+        rows = read_table(data; format = fmt)
+        hs = string.(rows[1])
+        fmt in (:json, :yaml) ? @test(sort(hs) == sort(["title", "author", "views", "published"])) :     # (read back as a Dict: no order)
+                                @test(hs == ["title", "author", "views", "published"])
+        @test length(rows) == 3 && string(rows[2][findfirst(==("title"), hs)]) == "IX one" && string(rows[2][findfirst(==("author"), hs)]) == "IX Ann"
+        res = import_data(r, data; format = fmt)
+        @test !has_errors(res) && res.totals[:skip] == 2                    # (unchanged: the same rows)
+    end
+    @test read_ods(export_data(r, qs; format = :ods))[2][3] == 3             # (a number, as the file has it)
+    @test startswith(String(export_data(r, qs; format = :json)), "[{\"title\": \"IX one\", \"author\": \"IX Ann\"")   # (the columns' order)
+    @test occursin("\"IX two\tx\"", String(export_data(r, qs; format = :tsv)))   # (a tab in a cell: quoted)
+    html = String(export_data(r, qs; format = :html))
+    @test startswith(html, "<table>") && occursin("<th>title</th>", html) && occursin("<td>IX Ann</td>", html)
+    @test_throws ArgumentError import_data(r, html; format = :html)          # (exported only)
+    @test Juango.format_of("x.tsv") === :tsv && Juango.format_of("x.ods") === :ods && Juango.format_of("x.yml") === :yaml && Juango.format_of("x.html") === nothing
+    @test export_formats() == [:csv, :xlsx, :tsv, :ods, :json, :yaml, :html] && !(:html in import_formats())
+    override_settings(IMPORT_EXPORT_FORMATS = ["CSV", "XLSX"], IMPORT_EXPORT_IMPORT_FORMATS = [:csv]) do
+        @test export_formats() == [:csv, :xlsx] && import_formats() == [:csv]
+    end
+    # declared fields: a path through a relation, a computed column, a header, a default (test_fields, test_declarative)
+    d = ModelResource(Article; fields = [:title, ResourceField(:author__email; column_name = "Author's email", default = "-"),
+                                         ResourceField(name = :shout, dehydrate = a -> uppercase(a.title)), :views,
+                                         ResourceField(:rating; column_name = "Rating", default = () -> 0.5)],
+                      dehydrate = Dict(:views => a -> a.views * 10), import_id_fields = [:title])
+    rows = export_rows(d, qs)
+    @test rows[1] == ["title", "Author's email", "shout", "views", "Rating"]
+    @test rows[2] == ["IX one", "ann@ix.io", "IX ONE", 30, 0.5] && rows[3][2] == ""      # (the default is for nothing; Bob's email is "")
+    @test export_rows(ModelResource(Article; fields = [:title, :author__name]), qs)[2] == ["IX one", "IX Ann"]
+    res = import_data(d, "title,Author's email,shout,views\nIX one,x@y.z,NOPE,77\n"; format = :csv)
+    @test res.totals[:skip] == 1 && issubset(["Author's email", "shout", "views"], res.ignored_columns)     # (exported-only columns aren't imported)
+    res = import_data(d, "title,Rating\nIX one,\n"; format = :csv, dry_run = false)          # (a blank cell: the default)
+    @test res.totals[:update] == 1 && get(Article; title = "IX one").rating == 0.5
+    @test export_rows(r, qs; fields = [:title, :views])[1] == ["title", "views"]
+    # the hooks (test_resources: before/after import, row, save, delete, export)
+    log = String[]
+    h = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], delete_column = "Delete",
+        before_import = (rows; dry_run, kw...) -> push!(log, "before_import $(length(rows)) $dry_run"),
+        after_import = (rows, res; kw...) -> push!(log, "after_import $(res.totals[:new])"),
+        before_import_row = (row; row_number, kw...) -> (row["email"] = lowercase(something(row["email"], "")); push!(log, "row $row_number")),
+        after_import_row = (row, rr; kw...) -> push!(log, "after_row $(rr.kind)"),
+        skip_row = (obj, original, row, errors) -> obj.name == "IX Skip",
+        before_save_instance = (obj, row; kw...) -> push!(log, "before_save $(obj.name)"),
+        after_save_instance = (obj, row; kw...) -> push!(log, "after_save $(obj.name) $(obj.pk !== nothing)"),
+        before_delete_instance = (obj, row; kw...) -> push!(log, "before_delete $(obj.name)"),
+        after_delete_instance = (obj, row; kw...) -> push!(log, "after_delete $(obj.name)"),
+        filter_export = (qs; kw...) -> filter(qs; name__startswith = "IX"),
+        before_export = (qs; kw...) -> push!(log, "before_export"),
+        after_export = (qs, rows; kw...) -> (push!(rows, Any["total", length(rows) - 1]); push!(log, "after_export")))
+    res = import_data(h, "name,email,Delete\nIX Cat,CAT@IX.IO,\nIX Skip,s@ix.io,\nIX Bob,,yes\n"; format = :csv, dry_run = false)
+    @test !has_errors(res) && res.totals[:new] == 1 && res.totals[:skip] == 1 && res.totals[:delete] == 1
+    @test get(Author; name = "IX Cat").email == "cat@ix.io" && !exists(filter(Author; name = "IX Skip")) && !exists(filter(Author; name = "IX Bob"))
+    @test log == ["before_import 4 false", "row 2", "before_save IX Cat", "after_save IX Cat true", "after_row new", "row 3", "after_row skip",
+                  "row 4", "before_delete IX Bob", "after_delete IX Bob", "after_row delete", "after_import 1"]
+    empty!(log)
+    rows = export_rows(h, objects(Author))
+    @test rows[end] == Any["total", length(rows) - 2] && all(r -> startswith(string(r[1]), "IX") || r[1] in ("name", "total"), rows)
+    @test log == ["before_export", "after_export"]
+    fd = ModelResource(Author; fields = [:name], import_id_fields = [:name], for_delete = (row, obj) -> row["name"] == "IX Cat")
+    @test import_data(fd, "name\nIX Cat\n"; format = :csv, dry_run = false).totals[:delete] == 1 && !exists(filter(Author; name = "IX Cat"))
+    # options: skip_diff, report_skipped, store_instance, use_bulk, use_transactions (test_import_export options)
+    o = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], skip_diff = true, report_skipped = false, store_instance = true)
+    res = import_data(o, "name,email\nIX Ann,ann@ix.io\nIX Dan,dan@ix.io\n"; format = :csv, dry_run = false)
+    @test res.totals[:skip] == 1 && length(res.rows) == 1 && isempty(res.rows[1].diff) && res.rows[1].instance.name == "IX Dan"
+    @test res.rows[1].object_id == get(Author; name = "IX Dan").id
+    b = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], use_bulk = true, batch_size = 2, delete_column = "x")
+    res = import_data(b, "name,email,x\nIX B1,b1@ix.io,\nIX B2,b2@ix.io,\nIX B3,b3@ix.io,\nIX Dan,dan2@ix.io,\nIX Ann,,1\n"; format = :csv, dry_run = false)
+    @test !has_errors(res) && res.totals[:new] == 3 && res.totals[:update] == 1 && res.totals[:delete] == 1
+    @test count(filter(Author; name__in = ["IX B1", "IX B2", "IX B3"])) == 3 && get(Author; name = "IX Dan").email == "dan2@ix.io"
+    @test !exists(filter(Author; name = "IX Ann"))
+    @test import_data(b, "name,email,x\nIX B4,b4@ix.io,\n"; format = :csv).totals[:new] == 1 && !exists(filter(Author; name = "IX B4"))   # (a dry run)
+    nt = ModelResource(Author; fields = [:name, :email], import_id_fields = [:name], use_transactions = false)
+    res = import_data(nt, "name,email\nIX T1,t1@ix.io\n"; format = :csv)              # a dry run without a transaction: nothing saved
+    @test res.totals[:new] == 1 && !exists(filter(Author; name = "IX T1"))
+    res = import_data(nt, "name,email\nIX T1,t1@ix.io\nIX T2,bad\n"; format = :csv, dry_run = false)   # the valid row is kept
+    @test res.totals[:invalid] == 1 && exists(filter(Author; name = "IX T1")) && !exists(filter(Author; name = "IX T2"))
+    # an exception in a row: an :error row (raise_errors raises it)
+    boom = ModelResource(Author; fields = [:name], import_id_fields = [:name], before_save_instance = (obj, row; kw...) -> error("boom $(obj.name)"))
+    res = import_data(boom, "name\nIX E1\n"; format = :csv, dry_run = false)
+    @test has_errors(res) && res.totals[:error] == 1 && occursin("boom IX E1", only(res.rows).errors["row"][1]) && !exists(filter(Author; name = "IX E1"))
+    @test_throws ErrorException import_data(boom, "name\nIX E1\n"; format = :csv, raise_errors = true)
+    # the model's validation runs (clean_model_instances = true, Juango's default)
+    @test has_errors(import_data(ModelResource(Author; fields = [:name, :email], import_id_fields = [:name]), "name,email\n,x@y.io\n"; format = :csv))
+    # the commands (test_command_export, test_command_import)
+    out = IOBuffer()
+    call_command("export", "csv", "project.Author"; stdout = out)
+    csv = String(take!(out))
+    @test startswith(csv, "id,name,email") && occursin("IX Dan,dan2@ix.io", csv)
+    call_command("export", "yaml", "project.Author"; stdout = out)
+    @test occursin("name: IX Dan", String(take!(out)))
+    @test_throws CommandError call_command("export", "pdf", "project.Author"; stdout = out)
+    @test_throws CommandError call_command("export", "csv", "project.Nope"; stdout = out)
+    register_resource!("ix_authors", ModelResource(Author; fields = [:name, :email], import_id_fields = [:name]))
+    call_command("export", "tsv", "ix_authors"; stdout = out)
+    @test startswith(String(take!(out)), "name\temail")
+    mktempdir() do dir
+        f = joinpath(dir, "authors.csv")
+        write(f, "name,email\nIX Cmd,cmd@ix.io\n")
+        err = IOBuffer()
+        call_command("import", "ix_authors", f, "--noinput", "--dry-run"; stdout = out, stderr = err)
+        @test !exists(filter(Author; name = "IX Cmd")) && occursin("Dry run", String(take!(err)))
+        @test_throws CommandError call_command("import", "ix_authors", f; stdin = "no\n", stdout = out)
+        call_command("import", "ix_authors", f; stdin = "yes\n", stdout = out)
+        @test exists(filter(Author; name = "IX Cmd")) && occursin("1 new", String(take!(out)))
+        write(f, "name,email\nIX Cmd2,bad\n")
+        @test_throws CommandError call_command("import", "ix_authors", f, "--noinput"; stdout = out, stderr = err)
+        @test occursin("Line 2", String(take!(err)))
+        g = joinpath(dir, "authors.data")
+        write(g, "name\temail\nIX Cmd3,c3@ix.io\n")
+        @test_throws CommandError call_command("import", "ix_authors", g, "--noinput"; stdout = out)       # (no format)
+        write(g, "name\temail\nIX Cmd3\tc3@ix.io\n")
+        call_command("import", "ix_authors", g, "--noinput", "--format", "tsv"; stdout = out)
+        @test exists(filter(Author; name = "IX Cmd3"))
+        write(f, Vector{UInt8}([codeunits("name,email\nIX Jos")..., 0xe9, codeunits(",j@ix.io\n")...]))       # (latin-1)
+        call_command("import", "ix_authors", f, "--noinput", "--encoding", "latin-1"; stdout = out)
+        @test exists(filter(Author; name = "IX José"))
+    end
+end
+
 @testset "typed QueryDict get, get_text_list (#192, #191)" begin
     q = Request("GET", "/x/?id=12&n=abc&on=yes&d=2026-11-16&f=1.5&e=&t=1&t=x&t=3&u=6ba7b810-9dad-11d1-80b4-00c04fd430c8").GET
     @test get(q, "id", Int) === 12 && get(q, :id, Int) === 12 && get(q, "n", Int) === nothing && get(q, "e", Int) === nothing
