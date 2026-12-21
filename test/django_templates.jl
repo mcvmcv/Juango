@@ -1420,6 +1420,35 @@ end
     @test rt("{% load custom %}{% div_custom_end %}{{ name }}{% divend %}", Dict{Any,Any}("name" => "Jack & Jill")) == "<div>Jack &amp; Jill</div>"
     # not translated: the argument checks Django makes from the function's signature when it parses (Julia reports them
     # when the tag renders) and the missing context/content parameter checks
+@testset "django template_tests: test_csp_nonce_attr (#585: Script objects)" begin
+    override_settings(STATIC_URL = "/static/") do
+        # CspNonceTagTests
+        @test rt("<script {% csp_nonce_attr %}></script>", Dict("csp_nonce" => "abc123")) == "<script nonce=\"abc123\"></script>"   # test_with_nonce_in_context
+        @test rt("<script {% csp_nonce_attr %}></script>") == "<script ></script>"                                               # test_without_csp_nonce_in_context
+        @test rt("<script {% csp_nonce_attr %}></script>", Dict("csp_nonce" => nothing)) == "<script ></script>"                 # test_with_csp_nonce_none
+        r = rt("<script {% csp_nonce_attr %}></script>", Dict("csp_nonce" => "<script>\""))                                        # test_nonce_is_escaped
+        @test occursin("&lt;", r) && !occursin("<script>", r)
+        # CspNonceTagWithMediaTests
+        media = Media(js = ["/path/to/js"])
+        @test rt("{% csp_nonce_attr media %}", Dict("media" => media, "csp_nonce" => "abc123")) == "<script src=\"/path/to/js\" nonce=\"abc123\"></script>"
+        @test rt("{% csp_nonce_attr media %}", Dict("media" => media)) == "<script src=\"/path/to/js\"></script>"
+        @test rt("{% csp_nonce_attr media %}", Dict("media" => media, "csp_nonce" => nothing)) == "<script src=\"/path/to/js\"></script>"
+        m2 = Media(css = Dict("all" => ["/path/to/css"]), js = ["/path/to/js"])                                                 # test_css_and_js
+        @test rt("{% csp_nonce_attr media %}", Dict("media" => m2, "csp_nonce" => "abc123")) ==
+              "<link href=\"/path/to/css\" media=\"all\" nonce=\"abc123\" rel=\"stylesheet\">\n<script src=\"/path/to/js\" nonce=\"abc123\"></script>"
+        m3 = Media(js = [Juango.Script("/path/to/js"; integrity = "sha256-abc")])                                                 # test_with_script_object
+        @test rt("{% csp_nonce_attr media %}", Dict("media" => m3, "csp_nonce" => "abc123")) ==
+              "<script src=\"/path/to/js\" integrity=\"sha256-abc\" nonce=\"abc123\"></script>"
+        r = rt("{% csp_nonce_attr media %}", Dict("media" => media, "csp_nonce" => "abc123"))                                    # test_output_is_safe
+        @test occursin("<script", r) && !occursin("&lt;", r)
+        m4 = Media(js = [Juango.Script("/path/to/js"; nonce = "static")])                                                        # test_script_with_conflicting_nonce_raises
+        @test_throws "Script has conflicting attributes: nonce" rt("{% csp_nonce_attr media %}", Dict("media" => m4, "csp_nonce" => "abc123"))
+        # (with a request's lazy nonce, as the csp context processor gives it)
+        req = get(RequestFactory(), "/")
+        n = Juango.CspNonce(req)
+        @test rt("<script {% csp_nonce_attr %}>", Dict("csp_nonce" => n)) == "<script nonce=\"$(Juango.csp_nonce(req))\">"
+        @test_throws Juango.TemplateSyntaxError rt("{% csp_nonce_attr a b %}")
+    end
 end
 
 @testset "django template_tests: test_cycle" begin

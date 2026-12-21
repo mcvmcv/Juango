@@ -9,42 +9,105 @@
 #     configure!(FORM_RENDERER = TemplateFormRenderer())     # {{ form }} through juango/forms/div.html
 
 """
+    Script(src; attrs...)    Script(src, Dict("data-x" => "1"))
+    MediaStylesheet(href; media = "all", attrs...)
+
+A Media entry with attributes of its own (Django's `django.forms.Script` and `Stylesheet`; `Stylesheet` here is the feeds' one):
+`Media(js = [Script("app.js"; type = "module"), "other.js"])` renders `<script src="/static/app.js" type="module">`.
+An attribute set to `true` renders bare (`async = true`), one set to `false` or `nothing` not at all. Attributes
+given when rendering (`render_media(m; attrs = Dict("nonce" => n))`, `{% csp_nonce_attr form.media %}`) are added to
+each entry's; one the entry has already is an error, as Django's (`Script has conflicting attributes: nonce`).
+"""
+abstract type MediaAsset end
+struct Script <: MediaAsset
+    path::String
+    attributes::Vector{Pair{String,Any}}
+end
+struct MediaStylesheet <: MediaAsset
+    path::String
+    attributes::Vector{Pair{String,Any}}
+end
+asset_attr_pairs(attrs) = Pair{String,Any}[string(k) => v for (k, v) in (attrs isa AbstractDict ? sort!(collect(pairs(attrs)); by = p -> string(first(p))) : pairs(attrs))]
+Script(src::AbstractString, attrs::AbstractDict) = Script(String(src), asset_attr_pairs(attrs))
+Script(src::AbstractString; kw...) = Script(String(src), asset_attr_pairs(kw))
+Script(; src, kw...) = Script(src; kw...)
+# (rel="stylesheet" first, as Django's)
+stylesheet_attrs(attrs) = vcat(Pair{String,Any}["rel" => "stylesheet"], filter(p -> p.first != "rel", asset_attr_pairs(attrs)))
+MediaStylesheet(href::AbstractString, attrs::AbstractDict) = MediaStylesheet(String(href), stylesheet_attrs(attrs))
+MediaStylesheet(href::AbstractString; kw...) = MediaStylesheet(String(href), stylesheet_attrs(kw))
+MediaStylesheet(; href, kw...) = MediaStylesheet(href; kw...)
+asset_tag_name(::Script) = "Script"
+asset_tag_name(::MediaStylesheet) = "Stylesheet"      # (Django's name, in its error messages)
+asset_attr_dict(a::MediaAsset) = Dict{String,Any}(a.attributes)
+Base.:(==)(a::MediaAsset, b::MediaAsset) = typeof(a) === typeof(b) && a.path == b.path && asset_attr_dict(a) == asset_attr_dict(b)
+Base.isequal(a::MediaAsset, b::MediaAsset) = a == b
+Base.hash(a::MediaAsset, h::UInt) = hash(asset_attr_dict(a), hash(a.path, hash(typeof(a), h)))
+Base.show(io::IO, a::MediaAsset) = print(io, asset_tag_name(a), "(", repr(a.path), ")")
+Base.print(io::IO, a::MediaAsset) = print(io, render_asset(a))
+display_string(a::MediaAsset) = render_asset(a)
+__html__(a::MediaAsset) = render_asset(a)
+"Render a Media entry, with `attrs` (a Dict, or `nothing`) added to its own attributes."
+function render_asset(a::MediaAsset, attrs = nothing)
+    own = asset_attr_dict(a)
+    if attrs !== nothing && !isempty(attrs)
+        clash = sort!([string(k) for k in keys(attrs) if haskey(own, string(k))])
+        isempty(clash) || throw(ArgumentError(asset_tag_name(a) * " has conflicting attributes: " * join(clash, ", ")))
+    end
+    all = Dict{String,Any}(string(k) => (v isa Bool || v === nothing ? v : string(v)) for (k, v) in vcat(collect(something(attrs, Dict{String,Any}())), collect(own)))
+    a isa Script ? "<script src=\"" * escape_html(media_url(a.path)) * "\"" * flatatt(all) * "></script>" :
+                   "<link href=\"" * escape_html(media_url(a.path)) * "\"" * flatatt(all) * ">"
+end
+
+"""
     Media(; css = Dict("all" => [...]), js = [...])
 
 CSS and JavaScript a form or widget needs. `+` combines them (keeping order, without
 duplicates); `{{ form.media }}` renders the tags. Relative paths go through `{% static %}`.
+An entry is a path, a [`Script`](@ref) or [`MediaStylesheet`](@ref) with attributes of its own, or a ready tag
+(`mark_safe("<script defer src=...></script>")`, rendered as it is). `render_media(m; attrs)` adds attributes to
+every tag but the ready ones (a CSP nonce: `{% csp_nonce_attr form.media %}`).
 """
 struct Media
-    css::Vector{Pair{String,String}}     # (media type, path)
-    js::Vector{String}
+    css::Vector{Pair{String,Any}}     # (media type, a path, a MediaStylesheet or a SafeString)
+    js::Vector{Any}                   # a path, a Script or a SafeString
+    # (a Script without attributes is its path, a MediaStylesheet with only its medium's attributes too: they're the same entry)
+    Media(css::AbstractVector, js::AbstractVector) = new(Pair{String,Any}[string(m) => media_css_entry(string(m), p) for (m, p) in css],
+                                                         Any[media_js_entry(p) for p in js])
 end
+media_js_entry(p::Script) = isempty(p.attributes) ? p.path : p
+media_js_entry(p::Union{MediaStylesheet,SafeString}) = p
+media_js_entry(p) = string(p)
+media_css_entry(m, p::MediaStylesheet) = asset_attr_dict(p) == Dict{String,Any}("rel" => "stylesheet", "media" => m) ? p.path : p
+media_css_entry(m, p::Union{Script,SafeString}) = p
+media_css_entry(m, p) = string(p)
 Media(; css = Dict{String,Vector{String}}(), js = String[]) =
-    Media(Pair{String,String}[string(m) => string(p) for (m, ps) in pairs(css) for p in (ps isa AbstractString ? [ps] : ps)],
-          String[string(p) for p in js])
+    Media(Pair{String,Any}[string(m) => p for (m, ps) in pairs(css) for p in (ps isa Union{AbstractString,MediaAsset} ? [ps] : ps)],
+          Any[p for p in (js isa Union{AbstractString,MediaAsset} ? [js] : js)])
 Base.:+(a::Media, b::Media) = Media(unique(vcat(a.css, b.css)), unique(vcat(a.js, b.js)))
 Base.isempty(m::Media) = isempty(m.css) && isempty(m.js)
 media_url(p) = occursin(r"^(/|https?://)", p) ? p : static_url(p)
 """
-    render_media(media; attrs = nothing) -> SafeString
+    render_media(m::Media; attrs = nothing)
 
-The media's `<link>` and `<script>` tags (Django's `Media.render`), each with `attrs` too (`{% csp_nonce_attr media %}`
-gives them the request's nonce).
+The `<link>` and `<script>` tags of `m` (`{{ form.media }}`), each with `attrs` (a Dict) added: a CSP nonce, as
+Django's `Media.render(attrs=...)`. A ready tag (a SafeString entry) is written as it is.
 """
 function render_media(m::Media; attrs = nothing)
-    extra = attrs === nothing ? "" : join(" " * escape_html(string(k)) * "=\"" * escape_html(string(v)) * "\"" for (k, v) in sort!(collect(pairs(attrs)); by = p -> string(p.first)))
     tags = String[]
-    for (kind, p) in m.css
-        push!(tags, "<link href=\"$(escape_html(media_url(p)))\" media=\"$(escape_html(kind))\" rel=\"stylesheet\"$extra>")
+    for (kind, p) in unique(m.css)
+        push!(tags, p isa SafeString ? p.s : p isa MediaAsset ? render_asset(p, attrs) :
+                    render_asset(MediaStylesheet(p; media = kind), attrs))
     end
-    for p in m.js
-        push!(tags, "<script src=\"$(escape_html(media_url(p)))\"$extra></script>")
+    for p in unique(m.js)
+        push!(tags, p isa SafeString ? p.s : p isa MediaAsset ? render_asset(p, attrs) : render_asset(Script(p, Pair{String,Any}[]), attrs))
     end
     SafeString(join(tags, "\n"))
 end
 display_string(m::Media) = render_media(m).s
+Base.print(io::IO, m::Media) = print(io, render_media(m).s)      # (str(media), as Django's)
 __html__(m::Media) = render_media(m).s
-tattr(m::Media, ::Val{:css}) = render_media(Media(m.css, String[]))
-tattr(m::Media, ::Val{:js}) = render_media(Media(Pair{String,String}[], m.js))
+tattr(m::Media, ::Val{:css}) = render_media(Media(m.css, Any[]))
+tattr(m::Media, ::Val{:js}) = render_media(Media(Pair{String,Any}[], m.js))
 
 "The media of a widget value (define `widget_media` for widget types that need CSS or JavaScript)."
 widget_media(::Any) = Media()

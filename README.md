@@ -1638,6 +1638,7 @@ form = EventForm(; media = Media(css = Dict("all" => ["css/forms.css"])))
 ```
 
 - `{{ form.media }}` renders the `<link>` and `<script>` tags of the form's `Media` and its widgets'. Relative paths go through `{% static %}`.
+- A Media entry can carry attributes of its own, as Django's `Script` and `Stylesheet` (Juango's `Script` and `MediaStylesheet`; `Stylesheet` is the feeds' one): `Media(js = [Juango.Script("js/app.js"; type = "module"), "js/plain.js"], css = Dict("all" => [Juango.Stylesheet("css/print.css"; media = "print")]))` (`async = true` renders bare). A `mark_safe` tag is an entry too, written as it is. `Juango.render_media(media; attrs = Dict("nonce" => n))` adds attributes to every tag (an attribute an entry already has is an error, as Django's), and `{% csp_nonce_attr form.media %}` renders the tags with the request's CSP nonce.
 - A `MultiValueField` reads inputs `name_0`, `name_1`, ..., cleans each with its field, and `compress`es them. An `ArgumentError` thrown by `compress` becomes the field's error.
 - Django's widget classes render on their own: `render(TextInput(attrs = Dict("class" => "fun")), "email", value)`, and `TextInput`, `NumberInput`, `EmailInput`, `URLInput`, `ColorInput`, `SearchInput`, `TelInput`, `PasswordInput(render_value = true)`, `HiddenInput`, `MultipleHiddenInput`, `FileInput`, `ClearableFileInput`, `DateInput(format = "%d/%m/%Y")`, `DateTimeInput`, `TimeInput`, `CheckboxInput(check_test = ...)`, `Textarea`, `Select(choices = [...])`, `SelectMultiple`, `NullBooleanSelect`, `RadioSelect`, `CheckboxSelectMultiple`, `MultiWidget([...]; decompress)`, `SplitDateTimeWidget` and `SelectDateWidget`. A field takes any of them (`CharField(widget = EmailInput())`); its choices, id, `required` and `maxlength` go to the widget. `value_from_datadict`, `value_omitted_from_data`, `format_value`, `get_context`, `optgroups`, `id_for_label` and `use_required_attribute` work as Django's. A custom widget subtypes `AbstractWidget`, keeps a built-in widget in its field `base`, and overrides the hooks it needs (`Juango.format_value(w::MyWidget, v) = ...`). A widget whose `template_name` isn't one of Django's renders with that template (its context has `widget`).
 - **Templates and renderers** (Django's). Forms, formsets, fields, labels, error lists and widgets render with Django's templates (`django/forms/div.html`, `field.html`, `label.html`, `errors/list/ul.html`, `formsets/div.html`, `widgets/text.html` ...), which Juango ships; Juango renders its own copies in Julia (the same HTML, faster) unless another template takes their place:
@@ -2417,6 +2418,8 @@ configure!(SECURE_CSP = Dict("default-src" => [CSP.SELF], "script-src" => [CSP.S
 
 ```html
 <script nonce="{{ csp_nonce }}">...</script>
+<script {% csp_nonce_attr %}>...</script>      <!-- nonce="..." only when there is a nonce, as Django's tag -->
+{% csp_nonce_attr form.media %}                <!-- a form's media, each tag with the nonce -->
 ```
 
 `CSP.NONCE` becomes the request's nonce, if a template used `csp_nonce`. `<script {% csp_nonce_attr %}>` writes `nonce="..."` (nothing

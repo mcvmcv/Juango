@@ -658,7 +658,7 @@ function render!(io::IO, n::CspNonceAttrNode, ctx::Context)
     nonce = nonce === UNDEF || nonce === nothing ? nothing : display_string(nonce)
     if n.media !== nothing
         m = eval_fe(n.media, ctx)
-        truthy(m) && return write(io, render_media(m; attrs = nonce === nothing ? nothing : Dict("nonce" => nonce)).s)
+        truthy(m) && return write(io, render_media(m; attrs = nonce === nothing ? nothing : Dict{String,Any}("nonce" => nonce)).s)
     end
     nonce === nothing || write(io, "nonce=\"", escape_html(nonce), "\"")
     nothing

@@ -2278,7 +2278,7 @@ function tattr(f::Form, ::Val{S}) where {S}
     S === :is_bound && return f.data !== nothing
     S === :is_multipart && return is_multipart(f)
     S === :cleaned_data && return f.cleaned_data
-    S === :media && return render_media(form_media(f))
+    S === :media && return form_media(f)          # (a Media: rendered as its tags; form.media.js, {% csp_nonce_attr form.media %})
     S === :render && return render(f)
     S === :template_name && return get(f.template_names, :template_name, form_template_name(form_renderer(f)))
     S === :renderer && return form_renderer(f)

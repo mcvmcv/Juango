@@ -745,3 +745,64 @@ end
     @test !is_deleted(fs, f0) && is_deleted(fs, f1) && !is_deleted(fs, f2)
     @test !is_blank_extra(fs, f0) && is_blank_extra(fs, f2) && active_forms(fs) == [f0]
 end
+
+# Django's forms_tests test_media: Script and Stylesheet objects, render(attrs=...), ready tags (#585)
+@testset "django forms_tests: test_media (Script, Stylesheet, MediaAsset rendering)" begin
+    S, SS = Juango.Script, Juango.MediaStylesheet
+    override_settings(STATIC_URL = "http://media.example.com/static/") do
+        # ScriptTestCase: test_init_with_src_kwarg, test_str, test_render_with_attrs, test_render_attrs_conflict
+        @test Juango.media_url(S(; src = "path/to/js").path) == "http://media.example.com/static/path/to/js"
+        @test string(S("path/to/js")) == "<script src=\"http://media.example.com/static/path/to/js\"></script>"
+        @test string(S("path/to/js"; async = true, deferred = false)) == "<script src=\"http://media.example.com/static/path/to/js\" async></script>"
+        @test Juango.render_asset(S("/path/to/js"; integrity = "sha256-abc"), Dict("nonce" => "abc123")) ==
+              "<script src=\"/path/to/js\" integrity=\"sha256-abc\" nonce=\"abc123\"></script>"
+        @test_throws "Script has conflicting attributes: nonce" Juango.render_asset(S("/path/to/js"; nonce = "static"), Dict("nonce" => "dynamic"))
+        # StylesheetTestCase, MediaAsset's test_render_attrs_multiple_conflicts
+        @test Juango.media_url(SS(; href = "path/to/css").path) == "http://media.example.com/static/path/to/css"
+        @test string(SS("path/to/css")) == "<link href=\"http://media.example.com/static/path/to/css\" rel=\"stylesheet\">"
+        @test_throws "Stylesheet has conflicting attributes: integrity, nonce" Juango.render_asset(SS("/a"; integrity = "x", nonce = "s"),
+                                                                                                 Dict("integrity" => "y", "nonce" => "d"))
+        @test sprint(show, S("/path/to/js1")) == "Script(\"/path/to/js1\")"
+        # FormsMediaObjectTestCase: test_construction
+        m = Media(css = Dict("all" => (SS("path/to/css1"; media = "all"), SS("/path/to/css2"; media = "all"))),
+                  js = (S("/path/to/js1"), S("http://media.other.com/path/to/js2"),
+                        S("https://secure.other.com/path/to/js3"; integrity = "9d947b87fdeb25030d56d01f7aa75800")))
+        @test string(m) == "<link href=\"http://media.example.com/static/path/to/css1\" media=\"all\" rel=\"stylesheet\">\n" *
+                           "<link href=\"/path/to/css2\" media=\"all\" rel=\"stylesheet\">\n<script src=\"/path/to/js1\"></script>\n" *
+                           "<script src=\"http://media.other.com/path/to/js2\"></script>\n" *
+                           "<script src=\"https://secure.other.com/path/to/js3\" integrity=\"9d947b87fdeb25030d56d01f7aa75800\"></script>"
+        # test_media_deduplication: a Script without attributes is its path
+        m = Media(css = Dict("all" => (SS("/path/to/css1"; media = "all"), SS("/path/to/css1"; media = "all"), "/path/to/css1")),
+                  js = (S("/path/to/js1"), S("/path/to/js1"), "/path/to/js1"))
+        @test string(m) == "<link href=\"/path/to/css1\" media=\"all\" rel=\"stylesheet\">\n<script src=\"/path/to/js1\"></script>"
+        # (a Script with attributes isn't the same entry as its path; merging keeps both, in order)
+        m = Media(js = ["/path/to/js1", "/path/to/js4", S("/path/to/js4"; integrity = "abc")]) + Media(js = [S("/path/to/js1"), "/path/to/js4"])
+        @test string(m) == "<script src=\"/path/to/js1\"></script>\n<script src=\"/path/to/js4\"></script>\n<script src=\"/path/to/js4\" integrity=\"abc\"></script>"
+        @test S("/a"; integrity = "x") == S("/a", Dict("integrity" => "x")) && S("/a"; integrity = "x") != S("/a"; integrity = "y")
+        # test_html_safe_string_js, test_html_safe_string_css, test_html_safe_string_deduplication, test_html_safe_string_merging
+        js_tag = mark_safe("<script defer src=\"https://example.org/asset.js\"></script>")
+        css_tag = mark_safe("<link href=\"https://example.org/asset.css\" rel=\"stylesheet\">")
+        @test string(Media(js = [js_tag])) == js_tag.s && string(Media(css = Dict("all" => [css_tag]))) == css_tag.s
+        m = Media(css = Dict("all" => [css_tag, css_tag, "/path/to/css1"]), js = [js_tag, js_tag, S("/path/to/js1")])
+        @test string(m) == css_tag.s * "\n<link href=\"/path/to/css1\" media=\"all\" rel=\"stylesheet\">\n" * js_tag.s * "\n<script src=\"/path/to/js1\"></script>"
+        m = Media(css = Dict("all" => [css_tag, "/path/to/css1"]), js = ["/path/to/js1", js_tag]) + Media(css = Dict("all" => [css_tag]), js = [js_tag, S("/path/to/js2")])
+        @test string(m) == css_tag.s * "\n<link href=\"/path/to/css1\" media=\"all\" rel=\"stylesheet\">\n<script src=\"/path/to/js1\"></script>\n" *
+                           js_tag.s * "\n<script src=\"/path/to/js2\"></script>"
+        # test_render_js_with_attrs, test_render_css_with_attrs, test_render_css_string_path_with_attrs, test_render_attrs_conflict
+        nonce = Dict("nonce" => "abc123")
+        @test Juango.render_media(Media(js = [S("/path/to/js"; integrity = "sha256-abc")]); attrs = nonce).s ==
+              "<script src=\"/path/to/js\" integrity=\"sha256-abc\" nonce=\"abc123\"></script>"
+        @test Juango.render_media(Media(css = Dict("all" => [SS("/path/to/css"; media = "print")])); attrs = nonce).s ==
+              "<link href=\"/path/to/css\" media=\"print\" nonce=\"abc123\" rel=\"stylesheet\">"
+        @test Juango.render_media(Media(css = Dict("all" => ["/path/to/css"])); attrs = nonce).s ==
+              "<link href=\"/path/to/css\" media=\"all\" nonce=\"abc123\" rel=\"stylesheet\">"
+        @test_throws "Script has conflicting attributes: nonce" Juango.render_media(Media(js = [S("/path/to/js"; nonce = "static")]); attrs = Dict("nonce" => "dynamic"))
+        @test_throws "Stylesheet has conflicting attributes: nonce" Juango.render_media(Media(css = Dict("all" => [SS("/path/to/css"; nonce = "static")])); attrs = Dict("nonce" => "dynamic"))
+        # a widget's Script reaches {{ form.media }}, with its attributes
+        f = Form([:name => CharField(widget = Widget(:text; media = Media(js = [S("js/mod.js"; type = "module")])))])
+        @test string(tr("{{ form.media }}", Dict("form" => f))) == "<script src=\"http://media.example.com/static/js/mod.js\" type=\"module\"></script>"
+        @test string(tr("{{ form.media.js }}", Dict("form" => f))) == "<script src=\"http://media.example.com/static/js/mod.js\" type=\"module\"></script>"
+    end
+    # not translated: Django's topological merge (MediaOrderConflictWarning; Juango's + keeps the first media's order and appends
+    # what's new) and the Media classes of widget subclasses (test_combine_media)
+end
