@@ -27,7 +27,7 @@ message as Django's admin builds it: a list of `Dict("added" => ...)`, `Dict("ch
 (`get_change_message`). Without one: `[{"added": {}}]` for an addition, `[]` ("No fields changed.") for a change.
 """
 Base.@nospecializeinfer function log_action!(user, @nospecialize(obj::Model), flag::Integer, message = "")
-    u = user isa AbstractUser ? user : nothing
+    u = user isa Juango.AbstractBaseUser ? user : nothing
     msg = message isa AbstractVector ? JSON.json(message) :
           isempty(message) ? (flag == ADDITION ? "[{\"added\": {}}]" : flag == CHANGE ? "[]" : "") : String(message)
     create(LogEntry; user = u, content_type = get_for_model(obj), object_id = pk_string(obj),

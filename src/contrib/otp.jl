@@ -470,7 +470,7 @@ login page asks for the token too (OTPAuthenticationForm).
 """
 function otp_admin!(site = Admin.site)
     prev = site.has_permission
-    site.has_permission = req -> (prev === nothing ? req.user.is_staff : prev(req)) && is_verified(req)
+    site.has_permission = req -> (prev === nothing ? user_is_staff(req.user) : prev(req)) && is_verified(req)
     site.login_form = OTPAuthenticationForm
     site
 end

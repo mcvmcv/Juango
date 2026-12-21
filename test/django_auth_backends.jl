@@ -560,8 +560,9 @@ end
         er = out()
         e = try call_command("createsuperuser"; stdin = "dab_ki\n\n", getpass = p -> throw(InterruptException()), stderr = er); nothing catch e; e end
         @test e isa CommandError && String(take!(er)) == "\nOperation cancelled.\n" && !exists(filter(User; username = "dab_ki"))   # test_keyboard_interrupt
-        # not translated: the custom and swapped user models (REQUIRED_FIELDS with foreign keys and many-to-many,
-        # USERNAME_FIELD email, IntegerUsernameUser; `required_fields` is the hook), --database, and the
+        # not translated here: the custom user models (test_swappable_user and test_swappable_user_missing_required_field
+        # are in "custom user models" below; REQUIRED_FIELDS with foreign keys and many-to-many and IntegerUsernameUser
+        # aren't ported), --database, and the
         # non-Unicode terminals
     finally
         dab_cleanup()
@@ -633,5 +634,181 @@ end
         # UniqueConstraint variants of test_username_partially_unique (a conditional constraint isn't unique: auth.jl)
     finally
         foreach(Juango.unregister_model!, filter(X -> parentmodule(X) === m, Juango.all_models()))
+    end
+end
+
+# Custom user models without AbstractUser's fields (#521): Django's models/custom_user.py (CustomUser,
+# CustomUserWithoutIsActiveField), with_custom_email_field.py, is_active.py and custom_permissions.py, through
+# the backends, the forms, password reset and createsuperuser.
+module DjaCustomUsers
+using Juango
+@model struct DcuCustomUser <: AbstractBaseUser
+    email = EmailField(verbose_name = "email address", max_length = 255, unique = true)
+    is_active = BooleanField(default = true)
+    is_admin = BooleanField(default = false)
+    date_of_birth = DateField()
+    first_name = CharField(max_length = 50)
+    Meta(app_label = "dcu", table = "dcu_customuser")
+end
+Juango.username_field(::Type{DcuCustomUser}) = :email
+Juango.required_fields(::Type{DcuCustomUser}) = (:date_of_birth, :first_name)
+Juango.user_is_staff(u::DcuCustomUser) = u.is_admin                     # (Django's is_staff property)
+Juango.has_perm(u::DcuCustomUser, perm::AbstractString; obj = nothing) = true
+Juango.has_module_perms(u::DcuCustomUser, app::AbstractString) = true
+# (CustomUserManager.create_superuser)
+Juango.create_superuser(::Type{DcuCustomUser}, email, password = nothing; kw...) =
+    (u = create_user(DcuCustomUser, email, nothing, password; kw...); u.is_admin = true; save!(u))
+
+@model struct DcuNoActiveUser <: AbstractBaseUser                        # CustomUserWithoutIsActiveField
+    username = CharField(max_length = 150, unique = true)
+    email = EmailField(unique = true, null = true, blank = true)        # (blank: createsuperuser doesn't ask for it)
+    Meta(app_label = "dcu", table = "dcu_noactiveuser")
+end
+
+@model struct DcuEmailFieldUser <: AbstractBaseUser                      # CustomEmailField (EMAIL_FIELD = "email_address")
+    username = CharField(max_length = 255, unique = true)
+    email_address = EmailField(null = true, blank = true)
+    is_active = BooleanField(default = true)
+    Meta(app_label = "dcu", table = "dcu_emailfielduser")
+end
+Juango.get_email_field_name(::Type{DcuEmailFieldUser}) = :email_address
+
+@model struct DcuPermsUser <: AbstractBaseUser                           # CustomPermissionsUser(AbstractBaseUser, PermissionsMixin)
+    email = EmailField(max_length = 255, unique = true)
+    date_of_birth = DateField(null = true, blank = true)
+    Meta(app_label = "dcu", table = "dcu_permsuser", mixins = [PermissionsMixin])
+end
+Juango.username_field(::Type{DcuPermsUser}) = :email
+end
+
+@testset "django auth: custom user models (AbstractBaseUser, PermissionsMixin, EMAIL_FIELD)" begin
+    M = DjaCustomUsers
+    models = [M.DcuCustomUser, M.DcuNoActiveUser, M.DcuEmailFieldUser, M.DcuPermsUser]
+    append!(models, [Juango.through_model(f) for f in Juango.modelmeta(M.DcuPermsUser).m2m])     # (its groups' and permissions' tables)
+    Juango.sync_models!(models; verbose = false)
+    append!(PORT_MODELS, models)
+    # the fields each abstract model gives (Django's AbstractBaseUser: password, last_login; PermissionsMixin:
+    # is_superuser, groups, user_permissions; AbstractUser: both, then username ... date_joined)
+    fnames(T) = [f.name for f in Juango.modelmeta(T).fields if f.name !== :id && !(f.name in (:groups, :user_permissions))]
+    @test fnames(M.DcuNoActiveUser) == [:password, :last_login, :username, :email]
+    @test M.DcuPermsUser <: AbstractBaseUser && !(M.DcuPermsUser <: AbstractUser) && User <: AbstractBaseUser
+    @test :is_superuser in fnames(M.DcuPermsUser) && [f.name for f in Juango.modelmeta(M.DcuPermsUser).m2m] == [:groups, :user_permissions]
+    @test isempty(Juango.modelmeta(M.DcuCustomUser).m2m) && !(:username in fnames(M.DcuCustomUser))
+    @test fnames(User)[1:5] == [:password, :last_login, :is_superuser, :username, :email]      # (Django's order)
+    port_block() do
+        # BasicTestCase.test_swappable_user (get_user_model takes a model without AbstractUser's fields)
+        override_settings(AUTH_USER_MODEL = M.DcuCustomUser) do
+            @test get_user_model() === M.DcuCustomUser && Juango.is_swapped(User) && !Juango.is_swapped(M.DcuCustomUser)
+            # CustomUserModelBackendAuthenticateTest.test_authenticate (credentials named by USERNAME_FIELD)
+            u = create_user(M.DcuCustomUser, "test@example.com", nothing, "test"; date_of_birth = Date(2006, 4, 25), first_name = "Test")
+            @test authenticate(nothing; email = "test@example.com", password = "test").id == u.id
+            @test authenticate("test@example.com", "test").id == u.id                        # (username= is the USERNAME_FIELD's value)
+            @test get_username(u) == "test@example.com" && string(u) == "test@example.com" && is_authenticated(u)
+            # AbstractBaseUserTests.test_clean_normalize_username (AbstractBaseUser.clean)
+            v = M.DcuCustomUser(email = "iamtheΩ", password = "foo")
+            Juango.clean(v)
+            @test get_username(v) == "iamtheΩ"
+            # (the permissions it defines itself; no groups or is_superuser to read)
+            @test has_perm(u, "auth.anything") && Juango.user_is_staff(u) === false && Juango.user_is_superuser(u) === false
+            @test isempty(Juango.get_all_permissions(u))
+            # test_management: test_swappable_user (REQUIRED_FIELDS, the model's own create_superuser)
+            o = IOBuffer()
+            call_command("createsuperuser", "--noinput", "--email=joe@somewhere.org", "--date_of_birth=1976-04-01", "--first_name=Joe"; stdout = o)
+            @test strip(String(take!(o))) == "Superuser created successfully."
+            joe = get(M.DcuCustomUser; email = "joe@somewhere.org")
+            @test joe.date_of_birth == Date(1976, 4, 1) && joe.is_admin && !Juango.has_usable_password(joe) && Juango.user_is_staff(joe)
+            # test_swappable_user_missing_required_field
+            @test_throws "You must use --email with --noinput." call_command("createsuperuser", "--noinput"; stdout = IOBuffer(), stderr = IOBuffer())
+            # the login view and the session (CustomUserPasswordResetTest's client logs in too)
+            old_urls = Juango.settings.ROOT_URLCONF
+            configure!(ROOT_URLCONF = Any[path("accounts/", Juango.auth_urls())])
+            try
+                c = Client()
+                r = post(c, "/accounts/login/", Dict("username" => "test@example.com", "password" => "test"))
+                @test r.status == 302 && get(c, "/accounts/password_change/").status == 200
+                # CustomUserPasswordResetTest.test_confirm_valid_custom_user
+                empty!(Juango.outbox)
+                u = get(M.DcuCustomUser; id = u.id)
+                @test post(Client(), "/accounts/password_reset/", Dict("email" => "test@example.com")).status == 302
+                link = match(r"https?://[^/]*(/accounts/reset/\S*)", only(Juango.outbox).body)[1]
+                @test occursin("test@example.com", only(Juango.outbox).body)                # (the email's username: get_username)
+                c = Client()
+                r = get(c, link)
+                r = post(c, getheader(r, "Location"), Dict("new_password1" => "anewpassword", "new_password2" => "anewpassword"))
+                @test getheader(r, "Location") == "/accounts/reset/done/" && check_password(get(M.DcuCustomUser; id = u.id), "anewpassword")
+                # (inactive: not authenticated, no reset email)
+                u = get(M.DcuCustomUser; id = u.id); u.is_active = false; save!(u)
+                @test authenticate("test@example.com", "anewpassword") === nothing
+                empty!(Juango.outbox)
+                post(Client(), "/accounts/password_reset/", Dict("email" => "test@example.com"))
+                @test isempty(Juango.outbox)
+            finally
+                configure!(ROOT_URLCONF = old_urls)
+            end
+            # UserCreationForm for the AUTH_USER_MODEL: its USERNAME_FIELD and REQUIRED_FIELDS
+            f = UserCreationForm(Dict("email" => "new@example.com", "date_of_birth" => "1990-01-02", "first_name" => "N",
+                                      "password1" => "pw-1234-abcd", "password2" => "pw-1234-abcd"); fields = [:email, :date_of_birth, :first_name])
+            @test is_valid(f) && check_password(save!(f), "pw-1234-abcd")
+            # AuthenticationForm's error names the USERNAME_FIELD (its verbose name)
+            f = Juango.AuthenticationForm(Dict("username" => "nobody@example.com", "password" => "x"))
+            @test !is_valid(f) && f.errors[:__all__] == ["Please enter a correct email address and password. Note that both fields may be case-sensitive."]
+        end
+        # ModelBackendTest.test_authenticate_user_without_is_active_field (no is_active: active, as AbstractBaseUser's)
+        override_settings(AUTH_USER_MODEL = M.DcuNoActiveUser) do
+            u = create_user("test", "test@example.com", "test")
+            @test authenticate("test", "test").id == u.id && Juango.user_is_active(u) === true
+            # IsActiveTestCase.test_is_active_field_default
+            @test Juango.user_is_active(M.DcuNoActiveUser(username = "foo"))
+            # a password reset finds them by email (no is_active to filter on)
+            empty!(Juango.outbox)
+            f = Juango.PasswordResetForm(Dict("email" => "test@example.com"))
+            @test is_valid(f) && (save!(f; domain_override = "example.com"); length(Juango.outbox) == 1)
+            # createsuperuser: no is_staff / is_superuser to set, no REQUIRED_FIELDS (AbstractBaseUser's are empty)
+            @test isempty(Juango.required_fields(M.DcuNoActiveUser))
+            call_command("createsuperuser", "--noinput", "--username=boss"; stdout = IOBuffer())
+            @test exists(filter(M.DcuNoActiveUser; username = "boss"))
+            # login! and the session's user (ModelBackend.get_user: no is_active to filter on)
+            old_urls = Juango.settings.ROOT_URLCONF
+            configure!(ROOT_URLCONF = Any[path("accounts/", Juango.auth_urls())])
+            try
+                c = Client(); force_login!(c, u)
+                @test get(c, "/accounts/password_change/").status == 200
+            finally
+                configure!(ROOT_URLCONF = old_urls)
+            end
+        end
+        # TokenGeneratorTest.test_token_with_different_email (CustomEmailField), AbstractBaseUserTests.test_custom_email,
+        # PasswordResetFormTest.test_custom_email_field
+        override_settings(AUTH_USER_MODEL = M.DcuEmailFieldUser) do
+            @test Juango.get_email_field_name(M.DcuEmailFieldUser) === :email_address && Juango.get_email_field_name(User) === :email
+            for email in (nothing, "test4@example.com")
+                u = create_user("changeemailuser" * (email === nothing ? "0" : "1"); email_address = email, password = "testpw")
+                tk = make_token(default_token_generator, u)
+                @test check_token(default_token_generator, u, tk)
+                u.email_address = "test4new@example.com"; save!(u)
+                @test !check_token(default_token_generator, u, tk)
+            end
+            create_user("test name"; password = "test password", email_address = "test@mail.com")
+            empty!(Juango.outbox)
+            f = Juango.PasswordResetForm(Dict("email" => "test@mail.com"))
+            @test is_valid(f)
+            save!(f; domain_override = "example.com")
+            @test only(Juango.outbox).to == ["test@mail.com"]
+        end
+        # CustomPermissionsUser: AbstractBaseUser with PermissionsMixin (groups, user permissions, is_superuser)
+        override_settings(AUTH_USER_MODEL = M.DcuPermsUser) do
+            u = create_user(M.DcuPermsUser, "perm@example.com", nothing, "test")
+            su = create_superuser(M.DcuPermsUser, "super@example.com", nothing, "test")
+            @test su.is_superuser && !u.is_superuser && Juango.user_is_staff(su) === false     # (no is_staff field)
+            p = get(Permission; codename = "add_group")
+            add!(u.user_permissions, p)
+            u = get(M.DcuPermsUser; id = u.id)
+            @test has_perm(u, "auth.add_group") && !has_perm(u, "auth.change_group") && has_perm(su, "auth.change_group")
+            g = Group(name = "dcu_group"); save!(g)
+            add!(g.permissions, get(Permission; codename = "change_group")); add!(u.groups, g)
+            u = get(M.DcuPermsUser; id = u.id)
+            @test has_perm(u, "auth.change_group") && "auth.change_group" in Juango.get_group_permissions(u)
+            @test Set(x.id for x in with_perm("auth.change_group")) == Set([u.id, su.id])
+        end
     end
 end

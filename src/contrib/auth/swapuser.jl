@@ -23,7 +23,7 @@ has rows, or if `new` is already AUTH_USER_MODEL.
 function swap_user_model(new; dry_run::Bool = false, log = println)
     Old = get_user_model()
     New = new isa Type ? new : get_model(string(new))
-    New <: AbstractUser || throw(ArgumentError("$New doesn't extend AbstractUser"))
+    New <: AbstractBaseUser || throw(ArgumentError("$New doesn't extend AbstractBaseUser"))
     New === Old && throw(ArgumentError("$New is already AUTH_USER_MODEL: run this before switching the setting"))
     b = backend()
     otab, ntab = modelmeta(Old).table, modelmeta(New).table

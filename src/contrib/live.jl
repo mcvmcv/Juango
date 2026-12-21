@@ -392,7 +392,7 @@ live_snapshot(::Type) = false
 # Whose state it is: the user and the session (a new login, or another browser, mounts afresh).
 function live_snapshot_owner(req::Request)
     u = try req.user catch; nothing end
-    uid = u isa AbstractUser ? string(u.id) : ""
+    uid = u isa AbstractBaseUser ? string(u.id) : ""
     k = try req.session.key catch; nothing end
     uid * "|" * something(k, "")
 end

@@ -854,7 +854,7 @@ The variables every page of the current admin site has (Django's `AdminSite.each
 """
 function each_context(req)
     st = current_site()
-    authed = req.user isa Juango.AbstractUser && Juango.is_authenticated(req.user) && req.user.is_active
+    authed = Juango.is_authenticated(req.user) && Juango.user_is_active(req.user)
     has_perm = authed && site_access(st, req)
     # ("/" under a script prefix is the prefix, as Django's)
     sn = st.site_url == "/" ? Juango.script_name_setting() : ""
@@ -865,7 +865,7 @@ function each_context(req)
         "available_apps" => has_perm ? get_app_list(req) : Any[],
         "is_popup" => is_popup(req), "is_nav_sidebar_enabled" => st.enable_nav_sidebar,
         # (the user tools' "Change password" link, for a user who has a password, as Django's)
-        "has_usable_password" => req.user isa Juango.AbstractUser && Juango.has_usable_password(req.user))
+        "has_usable_password" => req.user isa Juango.AbstractBaseUser && Juango.has_usable_password(req.user))
     st.each_context === nothing || merge_extra!(ctx, st.each_context(req))
     ctx
 end
@@ -895,7 +895,7 @@ function index(req::Request; app = nothing)
     ctx["model_list"] = Any[m for a in apps for m in a["models"]]
     ctx["app_label"] = app
     if app === nothing
-        recent = req.user isa AbstractUser ? collect(select_related(filter(get_log_entries(req); user = req.user), :content_type)[1:10]) : LogEntry[]
+        recent = req.user isa Juango.AbstractBaseUser ? collect(select_related(filter(get_log_entries(req); user = req.user), :content_type)[1:10]) : LogEntry[]
         ctx["recent_actions"] = [Dict{String,Any}("entry" => e, "url" => admin_url_for(e),
                                                   "type" => e.content_type === nothing ? "" : e.content_type.model) for e in recent]
     else
@@ -909,7 +909,7 @@ app_index(req::Request; app) = index(req; app = app)
 
 function admin_login(req::Request)
     # (already logged in with access: on to where the login would go, as Django's)
-    if req.method == "GET" && Juango.is_authenticated(req.user) && req.user.is_active && site_access(current_site(), req)
+    if req.method == "GET" && Juango.is_authenticated(req.user) && Juango.user_is_active(req.user) && site_access(current_site(), req)
         return Juango.HttpResponseRedirect(Juango.safe_next(req, reverse_url("admin:index")))
     end
     # (the site's title and header, as Django's AdminSite.login passes each_context, #235)
@@ -919,7 +919,7 @@ function admin_login(req::Request)
               extra_context = r -> base_context(r, gettext("Log in")))(req)
 end
 "Whether the request's user may use this admin site."
-site_access(st, req) = st.has_permission === nothing ? req.user.is_staff : st.has_permission(req)
+site_access(st, req) = st.has_permission === nothing ? Juango.user_is_staff(req.user) : st.has_permission(req)
 
 """
 The site's "Change password" page for the logged-in staff user (Django's `AdminSite.password_change`): the old
@@ -3432,7 +3432,7 @@ function site_view(st::AdminSite, view; public = false)
     checked = public ? view :
         function (req; kw...)
             st.has_permission === nothing && return staff(req; kw...)
-            (Juango.is_authenticated(req.user) && req.user.is_active && st.has_permission(req)) ||
+            (Juango.is_authenticated(req.user) && Juango.user_is_active(req.user) && st.has_permission(req)) ||
                 return Juango.redirect_to_login(req, reverse_url("admin:login"))
             view(req; kw...)
         end

@@ -191,8 +191,11 @@ function prompt(msg, default = "")
     isempty(s) ? default : s
 end
 
-"The fields `createsuperuser` asks for besides the username and password (Django's REQUIRED_FIELDS); define a method for your user model."
-required_fields(T::Type) = username_field(T) === :email ? () : (:email,)
+"""
+The fields `createsuperuser` asks for besides the username and password (Django's REQUIRED_FIELDS); define a method for your
+user model. By default AbstractUser's, the email (unless it's the username), and AbstractBaseUser's, none.
+"""
+required_fields(T::Type) = T <: AbstractUser && username_field(T) !== :email ? (:email,) : ()
 
 # (as Django's createsuperuser: a username error as a message, or nothing)
 function superuser_username_error(U, name)
@@ -299,7 +302,7 @@ function cmd_createsuperuser(args)
         println(err, "\nOperation cancelled.")
         throw(CommandError("Operation cancelled."))
     end
-    create_superuser(username; password = password, data...)
+    create_superuser(U, username; password = password, data...)     # (the user model's own, when it has one: its manager's)
     verbosity >= 1 && println(out, "Superuser created successfully.")
     nothing
 end

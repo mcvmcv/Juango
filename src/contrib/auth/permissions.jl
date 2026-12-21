@@ -176,16 +176,18 @@ perm_strings(qs) = Set{String}(string(r[:content_type__app_label], ".", r[:coden
 # ModelBackend's permissions, each set cached on the user object, as Django's (reload the user after a change);
 # superusers get every one; inactive users and per-object checks none.
 function model_perm_set(u, which::Symbol)
-    (u isa AbstractUser && u.is_active) || return Set{String}()
+    (u isa AbstractBaseUser && user_is_active(u)) || return Set{String}()
+    # (a user model without PermissionsMixin's fields: none, unless it's a superuser some other way)
+    has_user_field(typeof(u), :user_permissions) || return user_is_superuser(u) ? perm_strings(base_objects(Permission)) : Set{String}()
     get!((getfield(u, :_cache)::Dict{Symbol,Any}), which) do
-        u.is_superuser ? perm_strings(base_objects(Permission)) :
+        user_is_superuser(u) ? perm_strings(base_objects(Permission)) :
         which === :_user_perm_cache ? perm_strings(filter(base_objects(Permission); user = u)) :
         which === :_group_perm_cache ? perm_strings(filter(base_objects(Permission); group__user = u)) :
             union(model_perm_set(u, :_user_perm_cache), model_perm_set(u, :_group_perm_cache))
     end
 end
 "The permissions of a user's groups and their own; superusers get every one."
-model_permissions(u::AbstractUser) = model_perm_set(u, :_perm_cache)
+model_permissions(u::AbstractBaseUser) = model_perm_set(u, :_perm_cache)
 
 # (each asks every backend, as Django's PermissionsMixin; a backend throwing PermissionDenied stops it: no)
 function perms_from_backends(f, u, obj)
@@ -197,9 +199,9 @@ function perms_from_backends(f, u, obj)
 end
 
 "Permissions a user has directly, as `\"app.codename\"` strings (from every backend)."
-get_user_permissions(u::Union{AbstractUser,AnonymousUser}; obj = nothing) = perms_from_backends(backend_get_user_permissions, u, obj)
+get_user_permissions(u::Union{AbstractBaseUser,AnonymousUser}; obj = nothing) = perms_from_backends(backend_get_user_permissions, u, obj)
 "Permissions a user has through groups (from every backend)."
-get_group_permissions(u::Union{AbstractUser,AnonymousUser}; obj = nothing) = perms_from_backends(backend_get_group_permissions, u, obj)
+get_group_permissions(u::Union{AbstractBaseUser,AnonymousUser}; obj = nothing) = perms_from_backends(backend_get_group_permissions, u, obj)
 
 """
     get_all_permissions(user; obj = nothing) -> Set{String}
@@ -208,7 +210,7 @@ Everything the user may do, as far as `AUTHENTICATION_BACKENDS` say (ModelBacken
 the user object; reload the user after changing permissions). ModelBackend gives inactive and
 anonymous users none, and has no per-object permissions; a backend of your own may.
 """
-get_all_permissions(u::Union{AbstractUser,AnonymousUser}; obj = nothing) = perms_from_backends(backend_get_all_permissions, u, obj)
+get_all_permissions(u::Union{AbstractBaseUser,AnonymousUser}; obj = nothing) = perms_from_backends(backend_get_all_permissions, u, obj)
 
 """
     has_perm(user, "app.codename"; obj = nothing) -> Bool
@@ -218,8 +220,8 @@ Active superusers have every permission. Otherwise the user has it if a backend 
 Django's. The default `ModelBackend` gives inactive users nothing and has no per-object rules,
 so with `obj` (or for an anonymous or inactive user) only a backend of your own can grant it.
 """
-function has_perm(u::Union{AbstractUser,AnonymousUser}, perm::AbstractString; obj = nothing)
-    u.is_active && u.is_superuser && return true
+function has_perm(u::Union{AbstractBaseUser,AnonymousUser}, perm::AbstractString; obj = nothing)
+    user_is_active(u) && user_is_superuser(u) && return true
     ask_backends(b -> backend_has_perm(b, u, perm, obj))
 end
 has_perm(::Nothing, perm::AbstractString; obj = nothing) = false
@@ -243,8 +245,8 @@ function has_perms(u, perms; obj = nothing)
 end
 
 "Whether the user has any permission in an app (`has_module_perms(user, \"project\")`): active superusers, or a backend says so."
-function has_module_perms(u::Union{AbstractUser,AnonymousUser}, app::AbstractString)
-    u.is_active && u.is_superuser && return true
+function has_module_perms(u::Union{AbstractBaseUser,AnonymousUser}, app::AbstractString)
+    user_is_active(u) && user_is_superuser(u) && return true
     ask_backends(b -> backend_has_module_perms(b, u, app))
 end
 has_module_perms(::Nothing, app::AbstractString) = false

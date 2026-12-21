@@ -553,7 +553,7 @@ end
 
 "Log in `u` after a social login: the next page, or the inactive-account page."
 function sa_login_user(req, sl::SocialLogin, u)
-    u.is_active || return render(req, "socialaccount/account_inactive.html", Dict{String,Any}("provider" => sl.app))
+    user_is_active(u) || return render(req, "socialaccount/account_inactive.html", Dict{String,Any}("provider" => sl.app))
     login!(req, u; backend = user_loading_backend(u))
     sa_redirect_next(req, sl)
 end

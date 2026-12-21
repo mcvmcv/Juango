@@ -10,7 +10,8 @@ reset_now() = round(Int, (now(Dates.UTC) - RESET_EPOCH) / Second(1))
 function reset_hash(u, ts::Int, secret; key_salt = "juango.passwordreset")
     isempty(string(secret)) && throw(ImproperlyConfigured("The SECRET_KEY setting must not be empty."))
     login = u.last_login === nothing ? "" : Dates.format(u.last_login, "yyyy-mm-ddTHH:MM:SS")
-    value = string(u.id, u.password, login, ts, something(u.email, ""))
+    # (the email as the model's EMAIL_FIELD has it, as Django's _make_hash_value; none without one)
+    value = string(u.id, u.password, login, ts, something(user_email(u), ""))
     h = bytes2hex(hmac_sha256(Vector{UInt8}(codeunits(key_salt * string(secret))), Vector{UInt8}(codeunits(value))))
     h[1:2:end]
 end
@@ -156,9 +157,9 @@ function clean_field(f::Form, ::Val{:PasswordChangeForm}, ::Val{:old_password}, 
 end
 
 # (the forms given the user first, as Django's SetPasswordForm(user, data))
-SetPasswordForm(user::AbstractUser, data = nothing; kw...) = SetPasswordForm(data; instance = user, kw...)
-PasswordChangeForm(user::AbstractUser, data = nothing; kw...) = PasswordChangeForm(data; instance = user, kw...)
-AdminPasswordChangeForm(user::AbstractUser, data = nothing; kw...) = AdminPasswordChangeForm(data; instance = user, kw...)
+SetPasswordForm(user::AbstractBaseUser, data = nothing; kw...) = SetPasswordForm(data; instance = user, kw...)
+PasswordChangeForm(user::AbstractBaseUser, data = nothing; kw...) = PasswordChangeForm(data; instance = user, kw...)
+AdminPasswordChangeForm(user::AbstractBaseUser, data = nothing; kw...) = AdminPasswordChangeForm(data; instance = user, kw...)
 
 # save!(form) for the password forms given a user: set the password (and save the user unless commit = false)
 function form_save!(f::Form, ::Union{Val{:SetPasswordForm},Val{:PasswordChangeForm},Val{:AdminPasswordChangeForm}}; commit = true)
@@ -174,14 +175,17 @@ end
     password_reset_users(email)
 
 The users a password reset for `email` goes to (Django's `PasswordResetForm.get_users`): active users of the
-AUTH_USER_MODEL with that email address (in any case) and a usable password.
+AUTH_USER_MODEL with that email address (in its `get_email_field_name` field, in any case) and a usable password.
 """
 function password_reset_users(email)
     U = get_user_model()
+    ef = get_email_field_name(U)
     e = lowercase(Base.Unicode.normalize(String(email), :NFKC))
-    [u for u in filter(U; email__iexact = email, is_active = true)
-     if has_usable_password(u) && lowercase(Base.Unicode.normalize(string(something(u.email, "")), :NFKC)) == e]
+    qs = filter(objects(U), Q(Symbol(ef, "__iexact") => email))
+    [u for u in qs if user_is_active(u) && has_usable_password(u) && lowercase(Base.Unicode.normalize(string(something(user_email(u), "")), :NFKC)) == e]
 end
+"The user's email address: their `get_email_field_name` field (nothing for a model without one)."
+user_email(u) = (ef = get_email_field_name(typeof(u)); has_user_field(typeof(u), ef) ? getproperty(u, ef) : nothing)
 
 function form_save!(f::Form, ::Val{:PasswordResetForm}; domain_override = nothing,
                     subject_template_name = "registration/password_reset_subject.txt",
@@ -200,7 +204,8 @@ function form_save!(f::Form, ::Val{:PasswordResetForm}; domain_override = nothin
     end
     for u in password_reset_users(f.cleaned_data[:email])
         uid = uid_encode(u.id)
-        ctx = Dict{String,Any}("email" => u.email, "domain" => domain, "site_name" => site_name, "uid" => uid, "user" => u,
+        to = string(user_email(u))
+        ctx = Dict{String,Any}("email" => to, "domain" => domain, "site_name" => site_name, "uid" => uid, "user" => u,
                                "token" => make_token(token_generator, u), "protocol" => use_https ? "https" : "http")
         extra_email_context === nothing || merge!(ctx, Dict{String,Any}(string(k) => v for (k, v) in extra_email_context))
         # (Juango's: the whole link, for the default template)
@@ -208,7 +213,7 @@ function form_save!(f::Form, ::Val{:PasswordResetForm}; domain_override = nothin
         path === nothing || (ctx["reset_url"] = string(ctx["protocol"], "://", ctx["domain"], path))
         subject = replace(strip(render_to_string(subject_template_name, ctx)), r"\s+" => " ")
         html = html_email_template_name === nothing ? nothing : render_to_string(html_email_template_name, ctx)
-        send_mail(subject, render_to_string(email_template_name, ctx), from_email, [u.email]; html_message = html)
+        send_mail(subject, render_to_string(email_template_name, ctx), from_email, [to]; html_message = html)
     end
     nothing
 end
@@ -307,11 +312,11 @@ mask(s, shown = 6) = (n = min(shown, length(s)); first(s, n) * "*"^max(length(s)
 Keep the user logged in after changing their password (which otherwise ends their sessions):
 store the new password's hash in this session, under a new session key.
 """
-function update_session_auth_hash!(req::Request, u::AbstractUser)
+function update_session_auth_hash!(req::Request, u::AbstractBaseUser)
     s = req.session
     s isa Session || return
     s.key === nothing || cycle_key!(s)
-    req.user isa AbstractUser && req.user.id == u.id && (s["_auth_user_hash"] = session_auth_hash(u))
+    req.user isa AbstractBaseUser && req.user.id == u.id && (s["_auth_user_hash"] = session_auth_hash(u))
     nothing
 end
 

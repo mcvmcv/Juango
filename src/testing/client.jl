@@ -273,7 +273,7 @@ function body_request(c::Client, method, path, data; content_type = "application
 end
 
 "Log a user in without a password check (creates a session and sets the cookie)."
-function force_login!(c::Client, u::AbstractUser; backend = nothing)
+function force_login!(c::Client, u::AbstractBaseUser; backend = nothing)
     s = Session()
     s["_auth_user_id"] = u.id
     # (the backend that authenticated the user, or the first, as Django's Client.force_login)

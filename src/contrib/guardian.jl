@@ -76,10 +76,10 @@ end
 
 grd_is_group(who) = who isa Group
 function check_who(who)
-    who isa AbstractUser || who isa Group || throw(ArgumentError("Expected a user or a group, got $(typeof(who))"))
+    who isa AbstractBaseUser || who isa Group || throw(ArgumentError("Expected a user or a group, got $(typeof(who))"))
     who
 end
-clear_perm_cache!(u) = u isa AbstractUser && (c = getfield(u, :_cache)::Dict{Symbol,Any};
+clear_perm_cache!(u) = u isa AbstractBaseUser && (c = getfield(u, :_cache)::Dict{Symbol,Any};
                                                foreach(k -> delete!(c, k), (:_perm_cache, :_user_perm_cache, :_group_perm_cache)))
 
 """
@@ -145,7 +145,7 @@ group_obj_rows(who, ct, pk) = grd_is_group(who) ? filter(GroupObjectPermission; 
                                               filter(GroupObjectPermission; group__user = who, content_type = ct, object_pk = pk)
 
 "The codenames assigned to the user themselves for `obj` (not through groups)."
-get_user_perms(u::AbstractUser, obj) = (require_app("guardian", "get_user_perms");
+get_user_perms(u::AbstractBaseUser, obj) = (require_app("guardian", "get_user_perms");
                                         sort!(unique!(obj_codenames(user_obj_rows(u, guardian_ct(obj), obj_pk_text(obj))))))
 "The codenames assigned for `obj` to a group, or to a user's groups."
 get_group_perms(who, obj) = (require_app("guardian", "get_group_perms"); check_who(who);
@@ -161,16 +161,16 @@ function get_perms(who, obj)
     require_app("guardian", "get_perms")
     check_who(who)
     grd_is_group(who) && return get_group_perms(who, obj)
-    who.is_active || return String[]
+    user_is_active(who) || return String[]
     ct = guardian_ct(obj)
-    who.is_superuser && return sort!(String[string(c) for c in values_list(filter(Permission; content_type = ct), :codename; flat = true)])
+    user_is_superuser(who) && return sort!(String[string(c) for c in values_list(filter(Permission; content_type = ct), :codename; flat = true)])
     sort!(unique!(vcat(get_user_perms(who, obj), get_group_perms(who, obj))))
 end
 
 # --- the backend ---
 
 function backend_has_perm(::ObjectPermissionBackend, u, perm, obj)
-    (obj === nothing || !(obj isa Model) || !(u isa AbstractUser) || !u.is_active || !is_installed("guardian")) && return nothing
+    (obj === nothing || !(obj isa Model) || !(u isa AbstractBaseUser) || !user_is_active(u) || !is_installed("guardian")) && return nothing
     s = String(perm)
     if occursin('.', s)
         app, s = split(s, '.'; limit = 2)
@@ -179,15 +179,15 @@ function backend_has_perm(::ObjectPermissionBackend, u, perm, obj)
     s in get_perms(u, obj) ? true : nothing
 end
 function backend_get_all_permissions(::ObjectPermissionBackend, u, obj)
-    (obj === nothing || !(obj isa Model) || !(u isa AbstractUser) || !u.is_active || !is_installed("guardian")) && return Set{String}()
+    (obj === nothing || !(obj isa Model) || !(u isa AbstractBaseUser) || !user_is_active(u) || !is_installed("guardian")) && return Set{String}()
     app = guardian_ct(obj).app_label
     Set{String}("$app.$c" for c in get_perms(u, obj))
 end
 backend_get_user_permissions(::ObjectPermissionBackend, u, obj) =
-    obj isa Model && u isa AbstractUser && u.is_active && is_installed("guardian") ?
+    obj isa Model && u isa AbstractBaseUser && user_is_active(u) && is_installed("guardian") ?
         Set{String}("$(guardian_ct(obj).app_label).$c" for c in get_user_perms(u, obj)) : Set{String}()
 backend_get_group_permissions(::ObjectPermissionBackend, u, obj) =
-    obj isa Model && u isa AbstractUser && u.is_active && is_installed("guardian") ?
+    obj isa Model && u isa AbstractBaseUser && user_is_active(u) && is_installed("guardian") ?
         Set{String}("$(guardian_ct(obj).app_label).$c" for c in get_group_perms(u, obj)) : Set{String}()
 
 # --- many objects at once ---
@@ -224,8 +224,8 @@ function get_objects_for_user(u, perms; klass = nothing, any_perm::Bool = false,
     end
     codes = unique([c for (_, c) in parsed])
     isempty(codes) && return qs
-    (u isa AbstractUser && u.is_active) || return none(qs)
-    with_superuser && u.is_superuser && return qs
+    (u isa AbstractBaseUser && user_is_active(u)) || return none(qs)
+    with_superuser && user_is_superuser(u) && return qs
     if accept_global_perms
         glob = Set(c for c in codes if has_perm(u, "$(ct.app_label).$c"))
         any_perm && !isempty(glob) && return qs
@@ -322,8 +322,8 @@ function prefetch_perms!(c::ObjectPermissionChecker, objs)
     ct = guardian_ct(first(os))
     pks = unique(String[obj_pk_text(o) for o in os])
     who = c.who
-    if who isa AbstractUser && (!who.is_active || who.is_superuser)
-        all = who.is_active ? sort!(String[string(x) for x in values_list(filter(Permission; content_type = ct), :codename; flat = true)]) : String[]
+    if who isa AbstractBaseUser && (!user_is_active(who) || user_is_superuser(who))
+        all = user_is_active(who) ? sort!(String[string(x) for x in values_list(filter(Permission; content_type = ct), :codename; flat = true)]) : String[]
         foreach(k -> c.cache[(ct.id, k)] = all, pks)
         return c
     end

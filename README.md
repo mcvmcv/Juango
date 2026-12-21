@@ -1840,7 +1840,7 @@ create(Document; title = "x", file = req.FILES["file"])           # an UploadedF
 
 #### Custom user model
 
-Extend `AbstractUser` and name it in `AUTH_USER_MODEL`, best before the first `migrate` (a new project should start with one, even an empty one, so it can grow fields later):
+Extend `AbstractUser` (or `AbstractBaseUser`, below) and name it in `AUTH_USER_MODEL`, best before the first `migrate` (a new project should start with one, even an empty one, so it can grow fields later):
 
 ```julia
 @model struct Member <: AbstractUser
@@ -1856,6 +1856,28 @@ end
 ```
 
 `get_user_model()` returns it, and `create_user`, `authenticate`, sessions, permissions, password reset, the admin and `createsuperuser` all use it. The admin registers the user admin for whichever model `AUTH_USER_MODEL` names, even when settings.jl runs after urls.jl; `Admin.register_user_model!(Member; list_display = [...])` changes its options. Migrations record `ForeignKey(USER_MODEL)` references as swappable, so an app's migrations work whichever user model a project picks. Only the chosen user model has a table: Juango's `User` drops out of content types, permissions and reverse relations when it's swapped. The auth app's migration then skips `auth_user` and its join tables, as Django does.
+
+**Without AbstractUser's fields.** As in Django, a user model can start from `AbstractBaseUser` (only `password` and `last_login`) and choose its own fields, adding `Meta(mixins = [PermissionsMixin])` for `is_superuser`, `groups` and `user_permissions`. (`AbstractUser` is `AbstractBaseUser` with `PermissionsMixin`, and the username, names, email, staff and active flags and date joined.) Django's class attributes are methods for its type:
+
+```julia
+@model struct Customer <: AbstractBaseUser
+    email = EmailField(unique = true)
+    date_of_birth = DateField()
+    is_active = BooleanField(default = true)
+    is_admin = BooleanField(default = false)
+    Meta(app_label = "accounts")
+end
+Juango.username_field(::Type{Customer}) = :email                 # USERNAME_FIELD
+Juango.required_fields(::Type{Customer}) = (:date_of_birth,)    # REQUIRED_FIELDS (createsuperuser asks for them)
+Juango.get_email_field_name(::Type{Customer}) = :email          # EMAIL_FIELD (password reset, tokens)
+Juango.user_is_staff(u::Customer) = u.is_admin                  # Django's is_staff property
+Juango.has_perm(u::Customer, perm::AbstractString; obj = nothing) = u.is_admin
+Juango.has_module_perms(u::Customer, app::AbstractString) = u.is_admin
+Juango.create_superuser(::Type{Customer}, email, password = nothing; kw...) =   # its manager's create_superuser
+    (u = create_user(Customer, email, nothing, password; kw...); u.is_admin = true; save!(u))
+```
+
+Juango reads `is_active`, `is_staff` and `is_superuser` through `user_is_active(u)`, `user_is_staff(u)` and `user_is_superuser(u)`. A model without the field is active, not staff and not a superuser, as Django's AbstractBaseUser. ModelBackend, `authenticate` with the `username_field` as the credential, the login, password change and password reset views and forms, `createsuperuser`, sessions and the admin's access checks all work with such a model. Without PermissionsMixin, ModelBackend grants no permissions, so define `has_perm` and `has_module_perms` for the type, as Django's custom users do. `UserCreationForm(data; fields = [...])` needs the fields listed when the model has more required ones. Limits: Juango has no properties, so code that reads `user.is_staff` directly (JuangoREST's `IsAdminUser`, your own) needs the field or `user_is_staff`. The user's `id` is its primary key.
 
 **Switching later**, with users in the database, is supported (Django leaves you to hand-write it):
 

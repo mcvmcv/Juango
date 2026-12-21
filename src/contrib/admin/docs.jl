@@ -206,7 +206,7 @@ function process_view(::typeof(XViewMiddleware), req::Request, view, kwargs)
     req.method == "HEAD" || return nothing
     u = req.user
     (string(get(req.meta, :remote_addr, "")) in something(get(settings, :INTERNAL_IPS, nothing), String[]) ||
-     (is_authenticated(u) && u.is_active && u.is_staff)) || return nothing
+     (is_authenticated(u) && Juango.user_is_active(u) && Juango.user_is_staff(u))) || return nothing
     r = HttpResponse()
     setheader!(r, "X-View", view_path(view))
     r
