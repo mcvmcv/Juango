@@ -23,11 +23,21 @@ function azf_expected_signature(req)
           join("\n" * k * ":" * v for (k, v) in qs)
     Juango.base64encode(Juango.SHA.hmac_sha256(Juango.base64decode(AZF_KEY), Vector{UInt8}(codeunits(sts))))
 end
+# (#594: the user delegation key the fake hands out, and the requests for it)
+const AZF_UDK = "M2VjcmV0LWRlbGVnYXRpb24ta2V5LTMyLWJ5dGVzIQ=="
+const AZF_UDK_LOG = Any[]
 function azf_sas_ok(req, container, blob)
     g(k) = get(req.GET, k, "")
     sts = join([g("sp"), g("st"), g("se"), "/blob/$AZF_ACCOUNT/$container/$blob", g("si"), g("sip"), g("spr"), g("sv"), g("sr"), "", "",
                 g("rscc"), g("rscd"), g("rsce"), g("rscl"), g("rsct")], "\n")
     want = Juango.base64encode(Juango.SHA.hmac_sha256(Juango.base64decode(AZF_KEY), Vector{UInt8}(codeunits(sts))))
+    if haskey(req.GET, "skoid")       # (#594: a user delegation SAS, Azure's documented string to sign for 2020-12-06 and later)
+        g("sv") >= "2020-12-06" && g("sv") < "2025-07-05" || return false
+        sts = join([g("sp"), g("st"), g("se"), "/blob/$AZF_ACCOUNT/$container/$blob", g("skoid"), g("sktid"), g("skt"), g("ske"), g("sks"), g("skv"),
+                    g("saoid"), g("suoid"), g("scid"), g("sip"), g("spr"), g("sv"), g("sr"), "", g("ses"),
+                    g("rscc"), g("rscd"), g("rsce"), g("rscl"), g("rsct")], "\n")
+        want = Juango.base64encode(Juango.SHA.hmac_sha256(Juango.base64decode(AZF_UDK), Vector{UInt8}(codeunits(sts))))
+    end
     want == g("sig") && DateTime(g("se"), dateformat"yyyy-mm-dd\THH:MM:SS\Z") > Dates.now(Dates.UTC) && occursin('r', g("sp"))
 end
 function azf_error(status, code)
@@ -51,6 +61,17 @@ function fake_azure(req; rest = "")
             auth == "SharedKey $AZF_ACCOUNT:" * azf_expected_signature(req) || return azf_error(403, "AuthenticationFailed")
         end
         Juango.header(req, "x-ms-version") === nothing && return azf_error(400, "MissingRequiredHeader")
+    end
+    if req.method == "POST" && isempty(container) && get(req.GET, "comp", "") == "userdelegationkey"   # (#594: Get User Delegation Key)
+        get(req.GET, "restype", "") == "service" && startswith(something(Juango.header(req, "authorization"), ""), "Bearer ") ||
+            return azf_error(403, "AuthenticationFailed")
+        b = String(copy(req.body))
+        st, ex = match(r"<Start>(.*?)</Start>", b)[1], match(r"<Expiry>(.*?)</Expiry>", b)[1]
+        push!(AZF_UDK_LOG, (st, ex))
+        return HttpResponse("<?xml version=\"1.0\" encoding=\"utf-8\"?><UserDelegationKey><SignedOid>6d0d7f4a-1b2c-4d5e-8f90-123456789abc</SignedOid>" *
+                            "<SignedTid>72f988bf-86f1-41af-91ab-2d7cd011db47</SignedTid><SignedStart>$st</SignedStart><SignedExpiry>$ex</SignedExpiry>" *
+                            "<SignedService>b</SignedService><SignedVersion>2021-08-06</SignedVersion><Value>$AZF_UDK</Value></UserDelegationKey>";
+                            content_type = "application/xml")
     end
     push!(AZF_LOG, (req.method, container, blob, Dict(String(k) => String(v) for (k, v) in req.headers if startswith(lowercase(String(k)), "x-ms-") ||
                                                     lowercase(String(k)) == "if-none-match"), Dict(string(k) => string(v) for (k, v) in pairs(req.GET))))
@@ -191,6 +212,20 @@ end
             tc = Juango.AzureStorage(; account_name = AZF_ACCOUNT, azure_container = "media", token_credential = () -> "aad-token",
                                      connection_string = "BlobEndpoint=$(srv.url)/$AZF_ACCOUNT")
             @test Juango.save_file(tc, "tok.txt", "t") == "tok.txt" && String(read(tc, "tok.txt")) == "t"
+            # (#594: test_url_expire_user_delegation_key: with a token_credential, url is a user delegation SAS URL; the
+            #  key (7 days) is asked for once and kept, and again when a URL would outlive it)
+            empty!(AZF_UDK_LOG)
+            u1 = Juango.url(tc, "tok.txt"; expire = 100, time = Dates.now(Dates.UTC))
+            @test occursin("skoid=6d0d7f4a-1b2c-4d5e-8f90-123456789abc", u1) && occursin("skv=2021-08-06", u1) && occursin("sv=2021-08-06", u1)
+            @test String(Juango.HTTP.get(u1).body) == "t"
+            Juango.url(tc, "tok.txt"; expire = 3600, mode = "w")
+            @test length(AZF_UDK_LOG) == 1
+            k1 = AZF_UDK_LOG[1]
+            @test DateTime(k1[2], dateformat"yyyy-mm-dd\THH:MM:SS\Z") - DateTime(k1[1], dateformat"yyyy-mm-dd\THH:MM:SS\Z") == Dates.Day(7)
+            Juango.url(tc, "tok.txt"; expire = 8 * 86400)
+            @test length(AZF_UDK_LOG) == 2
+            tampered = replace(u1, "sp=r" => "sp=rw")
+            @test Juango.HTTP.get(tampered; status_exception = false).status == 403
             sv = Juango.AzureStorage(; account_name = AZF_ACCOUNT, azure_container = "media", sas_token = "?sv=account-sas&ss=b",
                                      connection_string = "BlobEndpoint=$(srv.url)/$AZF_ACCOUNT")
             @test String(read(sv, "tok.txt")) == "t" && endswith(Juango.url(sv, "tok.txt"), "/media/tok.txt?sv=account-sas&ss=b")
@@ -827,3 +862,32 @@ end
     end
 end
 
+# --- #594: a user delegation SAS signed as the Azure SDK signs it (azure-storage-blob 12.31.1's generate_blob_sas with a
+# UserDelegationKey, sv 2026-10-06; its string to sign has the 2025-07-05 delegated-user fields and 2026-04-06's srh/srq) ---
+@testset "django-storages: Azure user delegation SAS (#594)" begin
+    udk = Juango.AzureUserDelegationKey("6d0d7f4a-1b2c-4d5e-8f90-123456789abc", "72f988bf-86f1-41af-91ab-2d7cd011db47", "2026-12-22T00:00:00Z",
+                                        "2026-12-29T00:00:00Z", "b", "2021-08-06", "M2VjcmV0LWRlbGVnYXRpb24ta2V5LTMyLWJ5dGVzIQ==")
+    sig(q) = Juango.URIs.unescapeuri(match(r"(?:^|&)sig=([^&]*)", q)[1])
+    q = Juango.azure_blob_sas("myaccount", nothing, "media", "dir/some blob.txt"; expiry = DateTime(2026, 12, 22, 12), version = "2026-10-06",
+                              user_delegation_key = udk)
+    @test sig(q) == "uDT/+fL4IL8X8MLICD3MeBEszZvNOfq8/eJt0NvHcZI="
+    @test occursin("skoid=6d0d7f4a-1b2c-4d5e-8f90-123456789abc", q) && occursin("sks=b", q) && occursin("sr=b", q)
+    q = Juango.azure_blob_sas("myaccount", nothing, "media", "dir/some blob.txt"; expiry = DateTime(2026, 12, 22, 12), version = "2026-10-06",
+                              user_delegation_key = udk, start = DateTime(2026, 12, 22, 1), ip = "168.1.5.60-168.1.5.70", protocol = "https",
+                              content_disposition = "attachment; filename=r.pdf", content_type = "application/pdf")
+    @test sig(q) == "bKRSXnQsMGOiJJrvVXckzC5kg5XHTDG6ENaJhK/oyss="
+    # (the documented string to sign for each older version)
+    key = Juango.base64decode(udk.value)
+    for (v, sts) in [("2021-08-06", "r\n\n2026-12-22T12:00:00Z\n/blob/a/c/b.txt\n$(udk.signed_oid)\n$(udk.signed_tid)\n2026-12-22T00:00:00Z\n" *
+                                    "2026-12-29T00:00:00Z\nb\n2021-08-06\n\n\n\n\n\n2021-08-06\nb\n\n\n\n\n\n\n"),
+                     ("2020-02-10", "r\n\n2026-12-22T12:00:00Z\n/blob/a/c/b.txt\n$(udk.signed_oid)\n$(udk.signed_tid)\n2026-12-22T00:00:00Z\n" *
+                                    "2026-12-29T00:00:00Z\nb\n2021-08-06\n\n\n\n\n\n2020-02-10\nb\n\n\n\n\n\n"),
+                     ("2019-12-12", "r\n\n2026-12-22T12:00:00Z\n/blob/a/c/b.txt\n$(udk.signed_oid)\n$(udk.signed_tid)\n2026-12-22T00:00:00Z\n" *
+                                    "2026-12-29T00:00:00Z\nb\n2021-08-06\n\n\n\n\n\n2019-12-12\nb\n\n\n\n\n"),
+                     ("2025-07-05", "r\n\n2026-12-22T12:00:00Z\n/blob/a/c/b.txt\n$(udk.signed_oid)\n$(udk.signed_tid)\n2026-12-22T00:00:00Z\n" *
+                                    "2026-12-29T00:00:00Z\nb\n2021-08-06\n\n\n\n\n\n\n\n2025-07-05\nb\n\n\n\n\n\n\n")]
+        q = Juango.azure_blob_sas("a", nothing, "c", "b.txt"; expiry = DateTime(2026, 12, 22, 12), version = v, user_delegation_key = udk)
+        @test sig(q) == Juango.base64encode(Juango.SHA.hmac_sha256(key, Vector{UInt8}(codeunits(sts))))
+    end
+    @test_throws ArgumentError Juango.azure_blob_sas("a", nothing, "c", "b.txt"; expiry = DateTime(2026, 12, 22, 12))
+end

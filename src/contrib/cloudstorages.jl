@@ -34,6 +34,8 @@ key: a function returning an OAuth access token for https://storage.azure.com/),
 `cache_control`, `object_parameters` (content_type, cache_control, content_disposition, content_encoding,
 content_language for every upload), `upload_max_conn` (blocks uploaded at once), `timeout` (seconds) and
 `api_version`. Blobs over `max_single_put_size` (64 MiB) go up in blocks of `max_block_size` (4 MiB).
+With a `token_credential`, `url` gives user delegation SAS URLs, signed with a user delegation key the storage gets
+(Get User Delegation Key, valid for 7 days) and keeps until a URL would outlive it, as django-storages.
 """
 struct AzureStorage <: Storage
     account_name::String
@@ -53,6 +55,7 @@ struct AzureStorage <: Storage
     api_version::String
     max_single_put_size::Int
     max_block_size::Int
+    delegation_key::Base.RefValue{Any}         # (#594: with token_credential, the user delegation key and when it expires)
 end
 Base.show(io::IO, s::AzureStorage) = print(io, "AzureStorage(\"", s.account_name, "/", s.container, "\")")
 "A connection string's parts (AccountName=...;AccountKey=...;...)."
@@ -91,7 +94,8 @@ function AzureStorage(; account_name = azure_setting(:AZURE_ACCOUNT_NAME), accou
                  custom_domain === nothing ? nothing : string(custom_domain), sas, token_credential,
                  cache_control === nothing ? nothing : string(cache_control),
                  Dict{String,String}(string(k) => string(v) for (k, v) in pairs(something(object_parameters, Dict()))),
-                 max(1, Int(upload_max_conn)), Int(timeout), string(something(api_version, AZURE_VERSION)), Int(max_single_put_size), Int(max_block_size))
+                 max(1, Int(upload_max_conn)), Int(timeout), string(something(api_version, AZURE_VERSION)), Int(max_single_put_size), Int(max_block_size),
+                 Ref{Any}(nothing))
 end
 
 allows_overwrite(s::AzureStorage) = s.overwrite_files
@@ -138,14 +142,18 @@ function azure_request(s::AzureStorage, method, blob; query = Pair{String,String
         sig = azure_shared_key_signature(method, p, q, hs; account_name = s.account_name, account_key = s.account_key)
         push!(hs, "Authorization" => "SharedKey $(s.account_name):$sig")
     elseif s.token_credential !== nothing
-        tok = s.token_credential()
-        push!(hs, "Authorization" => "Bearer " * string(tok isa AbstractDict ? tok["access_token"] : hasproperty(tok, :token) ? tok.token : tok))
+        push!(hs, "Authorization" => azure_bearer(s))
     end
     qs = azure_query_string(q)
     s.account_key === nothing && s.sas_token !== nothing && (qs = isempty(qs) ? s.sas_token : qs * "&" * s.sas_token)
     url = azure_base(s) * p * (isempty(qs) ? "" : "?" * qs)
     HTTP.request(method, url, [k => v for (k, v) in hs if k != "content-length"], body; status_exception = false, retry = false, redirect = false,
                  decompress = false, connect_timeout = s.timeout, request_timeout = s.timeout)
+end
+"The Authorization header of a token_credential: \"Bearer <its access token>\"."
+function azure_bearer(s::AzureStorage)
+    tok = s.token_credential()
+    "Bearer " * string(tok isa AbstractDict ? tok["access_token"] : hasproperty(tok, :token) ? tok.token : tok)
 end
 function azure_check(r, what)
     200 <= r.status < 300 && return r
@@ -282,14 +290,58 @@ const AZURE_SAS_CONTENT = ["cache_control" => "rscc", "content_disposition" => "
                            "content_language" => "rscl", "content_type" => "rsct"]
 azure_sas_time(t::DateTime) = Dates.format(t, dateformat"yyyy-mm-dd\THH:MM:SS\Z")
 """
+A user delegation key (Get User Delegation Key's answer): its signed object and tenant IDs, start, expiry, service and
+version, and the key itself (`value`, base64).
+"""
+struct AzureUserDelegationKey
+    signed_oid::String
+    signed_tid::String
+    signed_start::String
+    signed_expiry::String
+    signed_service::String
+    signed_version::String
+    value::String
+end
+"""
+    azure_user_delegation_key(s::AzureStorage; start, expiry) -> AzureUserDelegationKey
+
+Get User Delegation Key: a key valid from `start` to `expiry` (at most 7 days), asked for with the storage's
+token_credential (the key signs user delegation SAS URLs, as BlobServiceClient.get_user_delegation_key).
+"""
+function azure_user_delegation_key(s::AzureStorage; start::DateTime, expiry::DateTime)
+    s.token_credential === nothing && throw(ImproperlyConfigured("AzureStorage: a user delegation key needs a token_credential"))
+    body = Vector{UInt8}(codeunits("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<KeyInfo><Start>$(azure_sas_time(start))</Start>" *
+                                   "<Expiry>$(azure_sas_time(expiry))</Expiry></KeyInfo>"))
+    u = URIs.URI(s.endpoint)
+    url = azure_base(s) * (isempty(u.path) ? "/" : rstrip(u.path, '/') * "/") * "?restype=service&comp=userdelegationkey"
+    hs = ["x-ms-date" => s3_http_date(now(Dates.UTC)), "x-ms-version" => s.api_version, "Authorization" => azure_bearer(s),
+          "Content-Type" => "application/xml"]
+    r = azure_check(HTTP.request("POST", url, hs, body; status_exception = false, retry = false, redirect = false,
+                                 connect_timeout = s.timeout, request_timeout = s.timeout), "Get User Delegation Key")
+    b = String(copy(r.body))
+    x(tag) = (m = match(Regex("<$tag>(.*?)</$tag>", "s"), b); m === nothing ? "" : xml_unescape(m[1]))
+    AzureUserDelegationKey(x("SignedOid"), x("SignedTid"), x("SignedStart"), x("SignedExpiry"), x("SignedService"), x("SignedVersion"), x("Value"))
+end
+"The storage's user delegation key for a URL valid until `expiry`: kept, or a new one for 7 days (django-storages')."
+function azure_delegation_key_for(s::AzureStorage, expiry::DateTime; time = now(Dates.UTC))
+    k = s.delegation_key[]
+    (k === nothing || expiry > k[2]) || return k[1]
+    kexp = time + Dates.Day(7)
+    key = azure_user_delegation_key(s; start = time, expiry = kexp)
+    s.delegation_key[] = (key, kexp)
+    key
+end
+"""
     azure_blob_sas(account_name, account_key, container, blob; permission = "r", expiry, start = nothing, ip = nothing,
-                   protocol = nothing, version, cache_control, content_disposition, ...) -> String
+                   protocol = nothing, version, user_delegation_key = nothing, cache_control, content_disposition, ...) -> String
 
 A service SAS token for a blob (the query string, without `?`): `permission` (r, w, d, ...) until `expiry`, signed with
-the account key; the content_* overrides are signed in and the blob is served with them.
+the account key; the content_* overrides are signed in and the blob is served with them. With a `user_delegation_key`
+(an AzureUserDelegationKey; `account_key` may be `nothing`) it's a user delegation SAS, signed with that key, its
+string to sign as Azure documents it for the `version` (sv) given.
 """
-function azure_blob_sas(account_name, account_key::Vector{UInt8}, container, blob; permission = "r", expiry::DateTime, start = nothing,
-                        ip = nothing, protocol = nothing, version = AZURE_VERSION, kw...)
+function azure_blob_sas(account_name, account_key::Union{Nothing,Vector{UInt8}}, container, blob; permission = "r", expiry::DateTime, start = nothing,
+                        ip = nothing, protocol = nothing, version = AZURE_VERSION, user_delegation_key = nothing, kw...)
     kwd = Dict{String,String}(string(k) => string(v) for (k, v) in kw if v !== nothing)
     for k in keys(kwd)
         any(p -> p.first == k, AZURE_SAS_CONTENT) || throw(ArgumentError("azure_blob_sas: no parameter $k"))
@@ -297,9 +349,26 @@ function azure_blob_sas(account_name, account_key::Vector{UInt8}, container, blo
     st = start === nothing ? "" : azure_sas_time(start)
     se = azure_sas_time(expiry)
     canon = "/blob/" * account_name * "/" * container * "/" * blob
-    fields = [permission, st, se, canon, "", something(ip, ""), something(protocol, ""), version, "b", "", "",
-              (get(kwd, k, "") for (k, _) in AZURE_SAS_CONTENT)...]
-    sig = base64encode(SHA.hmac_sha256(account_key, Vector{UInt8}(codeunits(join(fields, "\n")))))
+    content = [get(kwd, k, "") for (k, _) in AZURE_SAS_CONTENT]
+    udk = user_delegation_key
+    if udk === nothing
+        account_key === nothing && throw(ArgumentError("azure_blob_sas: an account_key or a user_delegation_key"))
+        fields = [permission, st, se, canon, "", something(ip, ""), something(protocol, ""), version, "b", "", "", content...]
+        sig = base64encode(SHA.hmac_sha256(account_key, Vector{UInt8}(codeunits(join(fields, "\n")))))
+    else
+        # (the user delegation SAS's string to sign by version: the saoid/suoid/scid fields, the snapshot time from
+        #  2020-02-10, the encryption scope from 2020-12-06, the delegated user's tenant and object IDs from 2025-07-05,
+        #  the signed request headers and query parameters from 2026-04-06; all empty here)
+        fields = String[permission, st, se, canon, udk.signed_oid, udk.signed_tid, udk.signed_start, udk.signed_expiry,
+                        udk.signed_service, udk.signed_version, "", "", ""]
+        version >= "2025-07-05" && append!(fields, ("", ""))
+        append!(fields, (something(ip, ""), something(protocol, ""), version, "b"))
+        version >= "2020-02-10" && push!(fields, "")
+        version >= "2020-12-06" && push!(fields, "")
+        version >= "2026-04-06" && append!(fields, ("", ""))
+        append!(fields, content)
+        sig = base64encode(SHA.hmac_sha256(base64decode(udk.value), Vector{UInt8}(codeunits(join(fields, "\n")))))
+    end
     q = Pair{String,String}[]
     isempty(st) || push!(q, "st" => st)
     push!(q, "se" => se, "sp" => permission)
@@ -309,6 +378,8 @@ function azure_blob_sas(account_name, account_key::Vector{UInt8}, container, blo
     for (k, qk) in AZURE_SAS_CONTENT
         haskey(kwd, k) && push!(q, qk => kwd[k])
     end
+    udk === nothing || push!(q, "skoid" => udk.signed_oid, "sktid" => udk.signed_tid, "skt" => udk.signed_start, "ske" => udk.signed_expiry,
+                             "sks" => udk.signed_service, "skv" => udk.signed_version)
     push!(q, "sig" => sig)
     azure_query_string(q)
 end
@@ -316,15 +387,19 @@ end
     url(s::AzureStorage, name; expire = s.expiration_secs, parameters = Dict(), mode = "r")
 
 The blob's URL: with `expire` seconds (and an account key) a SAS URL allowing `mode` until then (`parameters`:
-content_disposition, content_type, ... overrides, and start, ip, protocol); else with the storage's sas_token, or plain.
+content_disposition, content_type, ... overrides, and start, ip, protocol); with a token_credential, a user delegation
+SAS URL; else with the storage's sas_token, or plain.
 """
 function url(s::AzureStorage, name; expire = s.expiration_secs, parameters = Dict{String,Any}(), mode = "r", time = now(Dates.UTC))
     blob = azure_name(s, name)
     u = (s.custom_domain === nothing ? azure_base(s) : (startswith(s.endpoint, "http:") ? "http://" : "https://") * s.custom_domain) * azure_path(s, blob)
-    if expire !== nothing && s.account_key !== nothing
+    if expire !== nothing && (s.account_key !== nothing || s.token_credential !== nothing)
         ps = Dict{Symbol,Any}(Symbol(k) => v for (k, v) in pairs(parameters))
+        expiry = time + Dates.Second(expire)
+        # (django-storages' get_user_delegation_key: a token_credential gives a user delegation key, which signs instead)
+        udk = s.token_credential === nothing ? nothing : azure_delegation_key_for(s, expiry; time = time)
         return u * "?" * azure_blob_sas(s.account_name, s.account_key, s.container, blob; permission = mode,
-                                        expiry = time + Dates.Second(expire), version = s.api_version, ps...)
+                                        expiry = expiry, version = s.api_version, user_delegation_key = udk, ps...)
     end
     s.sas_token === nothing ? u : u * "?" * s.sas_token
 end
