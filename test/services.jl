@@ -120,6 +120,56 @@
     @test "MAIL FROM:<from@x.io>" in transcript && "RCPT TO:<to@x.io>" in transcript
     @test ("AUTH PLAIN " * Juango.base64encode("\0u\0p")) in transcript && "Subject: SMTP test" in transcript && "QUIT" in transcript
 
+    # a refused recipient (#602): as smtplib's sendmail, the message goes to the accepted ones; all refused is an
+    # error, after an RSET
+    function svc_refusing_smtp(lines)
+        server = Sockets.listen(Sockets.localhost, 0)
+        port = Int(Sockets.getsockname(server)[2])
+        task = @async begin
+            sock = Sockets.accept(server)
+            write(sock, "220 fake ESMTP\r\n")
+            indata = false
+            while isopen(sock)
+                l = readline(sock)
+                push!(lines, l)
+                if indata
+                    l == "." && (indata = false; write(sock, "250 queued\r\n"))
+                elseif startswith(l, "EHLO")
+                    write(sock, "250 fake\r\n")
+                elseif startswith(l, "RCPT TO:<bad")
+                    write(sock, "550 no such user\r\n")
+                elseif startswith(l, "DATA")
+                    indata = true; write(sock, "354 go\r\n")
+                elseif startswith(l, "QUIT")
+                    write(sock, "221 bye\r\n"); close(sock)
+                elseif !isempty(l)
+                    write(sock, "250 ok\r\n")
+                elseif eof(sock)
+                    close(sock)
+                end
+            end
+        end
+        server, port, task
+    end
+    for (tos, ok) in ((["ok@x.io", "bad@x.io"], true), (["bad@x.io", "bad2@x.io"], false))
+        lines = String[]
+        server, port, task = svc_refusing_smtp(lines)
+        configure!(EMAIL_BACKEND = :smtp, EMAIL_HOST = "127.0.0.1", EMAIL_PORT = port, EMAIL_HOST_USER = "", EMAIL_HOST_PASSWORD = "")
+        try
+            if ok
+                @test send_mail("Partly", "hello", "from@x.io", tos) == 1
+                wait(task)
+                @test "DATA" in lines && "RCPT TO:<bad@x.io>" in lines
+            else
+                @test_throws r"refused every recipient: bad@x.io \(550 .*\), bad2@x.io" send_mail("None", "hello", "from@x.io", tos)
+                @test "RSET" in lines && !("DATA" in lines)
+            end
+        finally
+            close(server)
+            configure!(EMAIL_BACKEND = :locmem)
+        end
+    end
+
     # STARTTLS and implicit TLS, against a fake server with a self-signed certificate
     if Sys.which("openssl") !== nothing
         TCP, TLS = Juango.TCP, Juango.TLS

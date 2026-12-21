@@ -568,7 +568,18 @@ function smtp_send(msgs; host = settings.EMAIL_HOST, port = settings.EMAIL_PORT,
             data = replace(message_string(m), r"(?m)^\." => "..")        # dot-stuffing
             from, tos = addr_only(m.from_email), [addr_only(r) for r in rcpts]
             smtp_cmd(io, "MAIL FROM:<$from>", (250,))
-            foreach(r -> smtp_cmd(io, "RCPT TO:<$r>", (250, 251)), tos)
+            # (as smtplib's sendmail: the message goes to the recipients the server accepts; all refused is the error,
+            # after an RSET)
+            refused = String[]
+            for r in tos
+                write(io, "RCPT TO:<$r>\r\n")
+                code, text = smtp_read(io)
+                code in (250, 251) || push!(refused, "$r ($code $text)")
+            end
+            if length(refused) == length(tos)
+                try smtp_cmd(io, "RSET", (250,)) catch end
+                throw(ErrorException("SMTP server refused every recipient: " * join(refused, ", ")))
+            end
             smtp_cmd(io, "DATA", (354,))
             write(io, data * (endswith(data, "\r\n") ? "" : "\r\n") * ".\r\n")
             code, text = smtp_read(io)
