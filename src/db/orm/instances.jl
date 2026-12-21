@@ -256,7 +256,9 @@ Base.@nospecializeinfer function save_here!(@nospecialize(obj::Model), only::Uni
         a = attname(f)
         only === nothing || a in only || continue
         if f.auto_now || (f.auto_now_add && (data[:id] === nothing || get(data, a, missing) === nothing))
-            data[a] = auto_now_value(f, ts)
+            v = auto_now_value(f, ts)
+            d = descriptor_for(T, a)                     # (DateTimeField.pre_save's setattr: a descriptor's set, #595)
+            d === nothing ? (data[a] = v) : descriptor_set!(d, obj, v)
         end
         # a custom field's pre_save(obj, add): the value saved, kept on the object (not for a fixture's raw save, as Django's)
         h = field_hook(f, :pre_save)
@@ -266,6 +268,51 @@ Base.@nospecializeinfer function save_here!(@nospecialize(obj::Model), only::Uni
     has_receivers(pre_write, T) && send(pre_write, T; action = created ? :insert : :update, via = :save, ids = Any[data[:id]],
                                         fields = only === nothing ? nothing : collect(only), instances = [obj])
     store_uploaded_files!(obj, data)
+    if ANY_DESCRIPTORS[]
+        # a field with a descriptor saves what its get gives (Django's Field.pre_save, getattr), the object keeps its own (#595)
+        swaps = described_pre_save!(obj, only)
+        if !isempty(swaps)
+            exprs = try
+                write_rows!(obj, data, only, force_insert, created)
+            finally
+                for (a, old, new) in swaps
+                    get(data, a, NOTFOUND) === new && (data[a] = old)     # (unless the save changed it)
+                end
+            end
+            return saved!(obj, exprs, only, created)
+        end
+    end
+    saved!(obj, write_rows!(obj, data, only, force_insert, created), only, created)
+end
+
+# save!: each field with a descriptor (not a key part, not one with a pre_save of its own or auto_now) gets its
+# descriptor's value for the write; the values swapped in, (attname, the stored value, the saved one)
+Base.@nospecializeinfer function described_pre_save!(@nospecialize(obj::Model), only::Union{Nothing,Set{Symbol}})
+    swaps = Tuple{Symbol,Any,Any}[]
+    T = typeof(obj)
+    tbl = descriptor_table(T)
+    isempty(tbl) && return swaps
+    data = (getfield(obj, :_data)::Dict{Symbol,Any})
+    keys_ = is_composite(T) ? pk_fields(T) : Field[]
+    for f in all_fields(T)
+        a = attname(f)
+        d = get(tbl, a, nothing)
+        (d === nothing || !haskey(data, a) || (only !== nothing && !(a in only))) && continue
+        (f.generated !== nothing || f.auto_now || f.auto_now_add || field_hook(f, :pre_save) !== nothing ||
+         any(g -> g === f, keys_)) && continue
+        old = data[a]
+        v = descriptor_get(d, obj)
+        v === old && continue
+        push!(swaps, (a, old, v))
+        data[a] = v
+    end
+    swaps
+end
+
+# save!'s writes: the rows of each table (the object's data as it is now); the fields written as expressions
+Base.@nospecializeinfer function write_rows!(@nospecialize(obj::Model), data::Dict{Symbol,Any}, only::Union{Nothing,Set{Symbol}},
+                                             force_insert, created::Bool)
+    T = typeof(obj)
     exprs = [f for f in all_fields(T) if get(data, attname(f), nothing) isa Expression && (only === nothing || attname(f) in only)]
     chain_ = reverse(vcat([concrete_model(T)], ancestors(T)))     # root table first
     fresh = !isempty(force_insert) && data[:id] !== nothing      # save!(...; force_insert): INSERT with the key given
@@ -299,6 +346,12 @@ Base.@nospecializeinfer function save_here!(@nospecialize(obj::Model), only::Uni
             end
         end
     end
+    exprs
+end
+
+# save!'s last steps: the values the database computed read back, post_save and post_write
+Base.@nospecializeinfer function saved!(@nospecialize(obj::Model), exprs, only::Union{Nothing,Set{Symbol}}, created::Bool)
+    T = typeof(obj)
     refresh_computed!(obj, exprs)
     has_receivers(post_save, T) && send(post_save, T; instance = obj, created = created, update_fields = only, raw = SAVE_RAW[], database = current_alias())
     has_receivers(post_write, T) && send(post_write, T; action = created ? :insert : :update, via = :save, ids = Any[obj.pk],
@@ -541,7 +594,9 @@ Base.@nospecializeinfer function refresh!(@nospecialize(obj::Model); fields = no
         names = setdiff(names, rels)
         isempty(names) && return obj
         fs = [getfield_meta(T, n) for n in names]
-        if from_queryset === nothing          # (a plain SELECT of the columns)
+        # (a field with a descriptor is set through it from a copy's get, as Django's, #595: the copy is read whole)
+        described = ANY_DESCRIPTORS[] && any(f -> descriptor_for(T, attname(f)) !== nothing, fs)
+        if from_queryset === nothing && !described      # (a plain SELECT of the columns)
             atts = [attname(f) for f in fs]
             row = with_db(() -> only(values(qs, String.(atts)...)), db)
             for (n, a) in zip(names, atts)
@@ -552,7 +607,9 @@ Base.@nospecializeinfer function refresh!(@nospecialize(obj::Model); fields = no
             fresh = with_db(() -> get(only(qs, names[1], names[2:end]...)), db)
             fdata = getfield(fresh, :_data)::Dict{Symbol,Any}
             for f in fs
-                haskey(fdata, attname(f)) && (data[attname(f)] = fdata[attname(f)])
+                haskey(fdata, attname(f)) || continue
+                d = described ? descriptor_for(T, attname(f)) : nothing
+                d === nothing ? (data[attname(f)] = fdata[attname(f)]) : descriptor_set!(d, obj, descriptor_get(d, fresh))
             end
             copy_related_cache!(T, cache, getfield(fresh, :_cache)::Dict{Symbol,Any}, names)
         end
@@ -567,10 +624,20 @@ Base.@nospecializeinfer function refresh!(@nospecialize(obj::Model); fields = no
     fresh = with_db(() -> get(qs), db)
     fdata = getfield(fresh, :_data)::Dict{Symbol,Any}
     fcache = getfield(fresh, :_cache)::Dict{Symbol,Any}
-    merge!(data, fdata)
+    descs = ANY_DESCRIPTORS[] ? descriptor_table(T) : NO_DESCRIPTORS.descs
+    if isempty(descs)
+        merge!(data, fdata)
+    else                                             # (a field's descriptor: setattr(obj, a, getattr(fresh, a)), #595)
+        for (k, v) in fdata
+            d = get(descs, k, nothing)
+            d === nothing ? (data[k] = v) : descriptor_set!(d, obj, descriptor_get(d, fresh))
+        end
+    end
     mode = get(cache, :__fetch_mode, nothing)        # (the object's own fetch mode stays, as Django's _state)
+    extra = get(cache, :__extra, nothing)            # (and its instance_cache: Django's other attributes, #595)
     empty!(cache)
     mode === nothing || (cache[:__fetch_mode] = mode)
+    extra === nothing || (cache[:__extra] = extra)
     copy_related_cache!(T, cache, fcache)
     set_instance_db!(obj, db)
     obj

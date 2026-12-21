@@ -256,8 +256,12 @@ end
     extra = CharField(max_length = 10, default = "")
     Meta(table = "dfs_descriptorchild")
 end
+@model struct DfsDescriptorKeyed                     # a primary key field with a descriptor: obj.pk goes through it
+    code = DfsCustomDescriptorField(max_length = 10, primary_key = true)
+    Meta(table = "dfs_descriptorkeyed")
+end
 redirect_stdout(devnull) do
-    ms = [DfsCustomDescriptorModel, DfsDescriptorRef, DfsDescriptorChild]
+    ms = [DfsCustomDescriptorModel, DfsDescriptorRef, DfsDescriptorChild, DfsDescriptorKeyed]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 
@@ -297,7 +301,9 @@ end
     @test !Juango.model_descriptors(DfsCustomDescriptorModel).plain
     port_block() do
         save!(s)
-        @test only(values(objects(DfsCustomDescriptorModel), "shout"))[:shout] == "hey"      # (saved as stored)
+        # (saved through the get, as Django's Field.pre_save, getattr, #595; the object keeps its own value)
+        @test only(values(objects(DfsCustomDescriptorModel), "shout"))[:shout] == "HEY"
+        @test Juango.instance_value(s, Juango.getfield_meta(DfsCustomDescriptorModel, :shout)) == "hey"
         # a row read from the database: each value through the set, as Django's __init__
         r = get(DfsCustomDescriptorModel; pk = s.pk)
         @test r._name_set_count == 1 && !hasproperty(r, :_name_get_count)
@@ -318,5 +324,61 @@ end
         @test c.shout == "LOW" && c._name_set_count == 1
         c2 = get(DfsDescriptorChild; pk = c.pk)
         @test c2.shout == "LOW" && c2.name == "kid" && c2._name_get_count == 1
+    end
+end
+
+# Django's other uses of a field's descriptor (#595): refresh_from_db and deferred loading set through it
+# (setattr(self, attname, getattr(db_instance, attname))), Field.pre_save reads through it (getattr), and so do
+# Model.pk's get and set (getattr/setattr on the key field's attname)
+@testset "django field_subclassing: descriptors in refresh, deferred loading, pre_save, pk (#595)" begin
+    shout = Juango.getfield_meta(DfsCustomDescriptorModel, :shout)
+    port_block() do
+        # save: pre_save reads each field through its descriptor, once
+        m = DfsCustomDescriptorModel(name = "foo", shout = "quiet")
+        @test m._name_set_count == 1 && !hasproperty(m, :_name_get_count)
+        save!(m)
+        @test m._name_get_count == 1 && m._name_set_count == 1
+        @test only(values(filter(objects(DfsCustomDescriptorModel); pk = m.pk), "shout"))[:shout] == "QUIET"
+        @test Juango.instance_value(m, shout) == "quiet"          # (what's saved isn't stored back)
+        save!(m; update_fields = [:plain])                        # (only the fields saved)
+        @test m._name_get_count == 1
+        save!(m; update_fields = [:name])
+        @test m._name_get_count == 2 && m._name_set_count == 1
+        # refresh: each reloaded field set through its descriptor (the reloaded copy's get, then this object's set)
+        update!(filter(objects(DfsCustomDescriptorModel); pk = m.pk); name = "bar", shout = "low")
+        refresh!(m)
+        @test m._name_set_count == 2 && m._name_get_count == 2   # (the counts are this object's: they stay)
+        @test Juango.instance_value(m, shout) == "LOW"            # (the copy's get, stored by the set)
+        @test m.name == "bar" && m._name_get_count == 3
+        refresh!(m; fields = [:name])
+        @test m._name_set_count == 3 && m._name_get_count == 3
+        refresh!(m; fields = [:plain])                            # (a field without one: the name isn't set)
+        @test m._name_set_count == 3
+        refresh!(m; fields = [:name], from_queryset = objects(DfsCustomDescriptorModel))
+        @test m._name_set_count == 4
+        # a deferred field: not set when the row is read (Django's __init__ skips it), then its get loads it,
+        # and loading sets it
+        d = get(defer(objects(DfsCustomDescriptorModel), :name); pk = m.pk)
+        @test !hasproperty(d, :_name_set_count) && !hasproperty(d, :_name_get_count)
+        @test d.name == "bar"
+        @test d._name_get_count == 1 && d._name_set_count == 1
+        @test d.name == "bar" && d._name_get_count == 2 && d._name_set_count == 1
+        d = get(only(objects(DfsCustomDescriptorModel), :plain); pk = m.pk)     # (loaded with another field)
+        @test d.shout == "LOW" && d._name_set_count == 1 && !hasproperty(d, :_name_get_count)
+        # deferred loading for peers (FETCH_PEERS): each peer's value set through the descriptor
+        save!(DfsCustomDescriptorModel(name = "baz"))
+        ds = collect(order_by(defer(fetch_mode(objects(DfsCustomDescriptorModel), FETCH_PEERS), :name), :id))
+        @test length(ds) == 2 && !hasproperty(ds[2], :_name_set_count)
+        @test ds[1].name == "bar"
+        @test ds[2]._name_set_count == 1 && !hasproperty(ds[2], :_name_get_count) && ds[2].name == "baz"
+        # obj.pk = v sets the key field through its descriptor, and obj.pk reads it through it
+        k = DfsDescriptorKeyed()
+        @test k._code_set_count == 1
+        k.pk = "k1"
+        @test k._code_set_count == 2 && !hasproperty(k, :_code_get_count)
+        @test k.pk == "k1" && k._code_get_count == 1
+        save!(k)
+        k2 = get(DfsDescriptorKeyed; pk = "k1")
+        @test k2._code_set_count == 1 && k2.pk == "k1" && k2._code_get_count == 1
     end
 end

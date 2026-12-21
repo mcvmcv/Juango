@@ -860,12 +860,22 @@ Base.@nospecializeinfer function deferred_fetch!(@nospecialize(m::Model), a::Sym
     for o in need
         r = get(fresh, (getfield(o, :_data)::Dict{Symbol,Any})[:id], nothing)
         r === nothing && continue                          # (a peer deleted since: left to load on its own)
-        d = getfield(o, :_data)::Dict{Symbol,Any}
-        for (k, v) in getfield(r, :_data)::Dict{Symbol,Any}
-            haskey(d, k) || (d[k] = v)
-        end
+        take_unloaded!(o, r)
     end
     nothing
+end
+
+# The values `fresh` (a copy read from the database) has that `m` lacks, stored on `m`; a field with a descriptor
+# through it, as Django's refresh_from_db: setattr(m, attname, getattr(fresh, attname)) (#595)
+Base.@nospecializeinfer function take_unloaded!(@nospecialize(m::Model), @nospecialize(fresh::Model))
+    data = getfield(m, :_data)::Dict{Symbol,Any}
+    descs = ANY_DESCRIPTORS[] ? descriptor_table(typeof(m)) : NO_DESCRIPTORS.descs
+    for (k, v) in getfield(fresh, :_data)::Dict{Symbol,Any}
+        haskey(data, k) && continue
+        d = isempty(descs) ? nothing : get(descs, k, nothing)
+        d === nothing ? (data[k] = v) : descriptor_set!(d, m, descriptor_get(d, fresh))
+    end
+    m
 end
 
 "FETCH_PEERS on a reverse one-to-one (`place.restaurant`): every peer's row in one query, a missing one remembered too."
@@ -889,11 +899,7 @@ Base.@nospecializeinfer function load_deferred!(@nospecialize(m::Model))
     T = typeof(m)
     data = (getfield(m, :_data)::Dict{Symbol,Any})
     data[:id] === nothing && throw(ArgumentError("$(nameof(T)) has no value for a deferred field and isn't saved"))
-    fresh = getfield(with_db(() -> get(base_objects(T); id = data[:id]), instance_db(m)), :_data)
-    for (k, v) in fresh
-        haskey(data, k) || (data[k] = v)
-    end
-    m
+    take_unloaded!(m, with_db(() -> get(base_objects(T); id = data[:id]), instance_db(m)))
 end
 
 "The fields of an object that `only`/`defer` (or `raw`) left unloaded."
@@ -918,7 +924,8 @@ the database) `Juango.descriptor_set!(d, obj, v)`:
 
 The defaults are Django's `DeferredAttribute`'s: the stored value (a deferred field loaded first), and an ordinary
 assignment. `instance_value`/`set_instance_value!` are the stored value itself (Django's `instance.__dict__[attname]`),
-which saving, queries and `refresh!` use. A descriptor is on the attribute name: a foreign key's is on
+which queries use; `save!` writes what the get gives, `refresh!` and deferred loading set through the set, and
+`obj.pk` reads and sets the key field's through its descriptor (#595). A descriptor is on the attribute name: a foreign key's is on
 `obj.author_id`, not on the related object.
 """
 abstract type FieldDescriptor end
@@ -1044,6 +1051,10 @@ Base.@nospecializeinfer function model_property(@nospecialize(m::Model), s::Symb
     if s === :pk
         T0 = typeof(m)
         multi_pk(T0) && return live_pk(m)
+        if ANY_DESCRIPTORS[]                             # (the key field's descriptor, as Django's _get_pk_val, #595)
+            d = get(descriptor_table(T0), natural_pk(T0) ? attname(pk_fields(T0)[1]) : :id, nothing)
+            d === nothing || return descriptor_get(d, m)
+        end
         # (a key field of its own: its value now, as Django's pk, set or not; else the stored id)
         natural_pk(T0) && (v = get(data, attname(pk_fields(T0)[1]), nothing); v !== nothing) && return v
         return data[:id]
@@ -1225,7 +1236,9 @@ end
 
 Base.@nospecializeinfer function Base.setproperty!(@nospecialize(m::Model), s::Symbol, @nospecialize(v))
     if ANY_DESCRIPTORS[]                                 # a field's descriptor_class (#593)
-        d = get(descriptor_table(typeof(m)), s, nothing)
+        # (obj.pk = v: the key field's, as Django's _set_pk_val, #595)
+        a = s === :pk && !multi_pk(typeof(m)) ? (natural_pk(typeof(m)) ? attname(pk_fields(typeof(m))[1]) : :id) : s
+        d = get(descriptor_table(typeof(m)), a, nothing)
         d === nothing || (descriptor_set!(d, m, v); return v)
     end
     data = (getfield(m, :_data)::Dict{Symbol,Any})
