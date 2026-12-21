@@ -95,10 +95,11 @@ export ratelimit, is_ratelimited, get_usage, Ratelimited, RatelimitMiddleware
 export TaggitTag, TaggitItem, TagBase, ItemBase, TaggedItemBase, CommonGenericTaggedItemBase, GenericTaggedItemBase, GenericUUIDTaggedItemBase,
        TaggableManager, add_tags!, remove_tags!, set_tags!, clear_tags!, tags_for, tag_names, tag_slugs,
        tagged_with, most_common, similar_objects, parse_tags, edit_string_for_tags, TagField, TagWidget, merge_tags!
-export MPNode, add_root!, add_child!, add_sibling!, move_node!, delete_node!, get_root_nodes, get_first_root_node, get_last_root_node,
+export MPNode, NSNode, ALNode, add_root!, add_child!, add_sibling!, move_node!, delete_node!, get_root_nodes, get_first_root_node, get_last_root_node,
        get_tree, is_root, is_leaf, get_depth, get_parent, get_root, get_ancestors, get_children, get_descendants, get_descendant_count,
        get_siblings, get_first_child, get_last_child, get_first_sibling, get_last_sibling, get_prev_sibling, get_next_sibling,
-       is_descendant_of, is_child_of, is_sibling_of, dump_bulk, load_bulk, find_problems, fix_tree, tree_label, movenode_form, save_movenode!, register_tree_admin!
+       is_descendant_of, is_child_of, is_sibling_of, dump_bulk, load_bulk, find_problems, fix_tree, tree_label, movenode_form, save_movenode!, register_tree_admin!,
+       get_children_count, get_descendants_group_count, get_annotated_list, get_annotated_list_qs, path_updated, nodes_deleted
 public S3Storage, presigned_url
 export SocialApp, SocialAccount, SocialToken, EmailAddress, verify_email!, SocialProvider, SocialLogin, SocialLoginError, socialaccount_urls, provider_login_url,
        register_provider!, social_apps, get_social_app, complete_social_login, social_login_redirect, verify_id_token,
