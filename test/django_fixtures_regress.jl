@@ -361,3 +361,24 @@ end
         @test sort([x.id for x in collect(new_a.b_set)]) == sort([b1.id, b2.id])
     end
 end
+
+@testset "fixtures: a loaded object's many-to-many values send m2m_changed with raw = true (Django's set_base(raw=True))" begin
+    port_block() do
+        p = create(DfrPerson; name = "Neal Stephenson")
+        s = create(DfrStore; name = "Amazon")
+        b = create(DfrBook; name = "Cryptonomicon", author = p)
+        add!(b.stores, s)
+        out = Juango.serialize(:json, [b])
+        clear!(b.stores)
+        raws = Any[]
+        rec = (sender; action = nothing, raw = :missing, kw...) -> (push!(raws, (action, raw)); nothing)
+        Juango.connect!(Juango.m2m_changed, rec; sender = Juango.through(DfrBook, :stores), dispatch_uid = "dfr_m2m_raw")
+        try
+            foreach(save!, Juango.deserialize(:json, out))
+        finally
+            Juango.disconnect!(Juango.m2m_changed; dispatch_uid = "dfr_m2m_raw", sender = Juango.through(DfrBook, :stores))
+        end
+        @test [x.id for x in collect(b.stores)] == [s.id]
+        @test !isempty(raws) && all(r -> r[2] === true, raws)
+    end
+end

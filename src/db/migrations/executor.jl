@@ -233,7 +233,23 @@ types, permissions), as Django's migrate with every app's migrations turned off 
 "default"); the routers' `allow_migrate` decides which apps' migrations really run there
 (the others are only recorded).
 """
-migrate(; database = nothing, kw...) = Juango.with_db(() -> migrate_here(; kw...), database)
+function migrate(; database = nothing, kw...)
+    Threads.atomic_add!(MIGRATING, 1)
+    try
+        Juango.with_db(() -> migrate_here(; kw...), database)
+    finally
+        Threads.atomic_sub!(MIGRATING, 1)
+    end
+end
+"How many `migrate` calls are running (nested ones count too): see `is_migrating`."
+const MIGRATING = Threads.Atomic{Int}(0)
+"""
+    is_migrating() -> Bool
+
+Whether `migrate` is running. Unlike the time between `pre_migrate` and `post_migrate`, it ends when a migration fails
+too (in Django the failed command's process ends; Juango's `migrate` often runs in a long-lived one, such as a test run).
+"""
+is_migrating() = MIGRATING[] > 0
 
 function migrate_here(; app = nothing, target = nothing, fake = false, fake_initial = true, sync = false, prune = false,
                       verbose = true, plan_only::Bool = false, check::Bool = false, run_syncdb::Bool = false)

@@ -1538,6 +1538,7 @@ end
             RunJulia(() -> (Juango.execute("INSERT INTO dmna_publisher (name) VALUES ('Test Publisher')"); error("Abort migration"))),
             CreateModel("dmna_book"; columns = [Column("title", :string; max_length = 255)])])""")
         @test_throws "Abort migration" quiet(() -> migrate(; app = "dmna"))
+        @test !Juango.is_migrating()          # (a failed migrate ends too: receivers that skip while it runs come back)
         @test "dmna_publisher" in dm_tables() && dm_count("dmna_publisher") == 1
         @test !("dmna_book" in dm_tables())
         @test !(("dmna", "0001_initial") in DM.applied_migrations())

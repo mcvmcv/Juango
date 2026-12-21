@@ -348,7 +348,6 @@ Whether saving updates the index (when the transaction commits). Tests set it fa
 on-commit callbacks (and so the index's updates) only run inside `captureOnCommitCallbacks(execute=True)`.
 """
 const REFERENCE_INDEX_UPDATE_ON_SAVE = Ref(true)
-const REFERENCE_INDEX_MIGRATING = Ref(false)
 
 """
     disable_reference_index_auto_update(f)
@@ -364,7 +363,7 @@ function disable_reference_index_auto_update(f)
         REFERENCE_INDEX_AUTO_UPDATE[] = old
     end
 end
-refidx_active() = REFERENCE_INDEX_AUTO_UPDATE[] && !REFERENCE_INDEX_MIGRATING[] && Juango.is_installed("cms")
+refidx_active() = REFERENCE_INDEX_AUTO_UPDATE[] && !Juango.is_migrating() && Juango.is_installed("cms")
 
 """
 Update the references of an object saved (Wagtail's `update_reference_index_task`): read again, a child object is
@@ -404,14 +403,12 @@ function (::ReferenceIndexDeleteReceiver)(sender; instance = nothing, kw...)
 end
 Juango.receiver_active(::Union{ReferenceIndexSaveReceiver,ReferenceIndexDeleteReceiver}, @nospecialize(sender)) =
     sender isa Type && sender <: Model && is_reference_tracked(sender) && refidx_active()
-refidx_pre_migrate(sender; kw...) = (REFERENCE_INDEX_MIGRATING[] = true; nothing)
-refidx_post_migrate(sender; kw...) = (REFERENCE_INDEX_MIGRATING[] = false; nothing)
+# (Wagtail disconnects these receivers between pre_migrate and post_migrate: here they skip while `migrate` runs, which
+#  also ends when a migration fails)
 
 function connect_reference_index_receivers!()
     Juango.connect!(Juango.post_save, ReferenceIndexSaveReceiver(); dispatch_uid = "cms_reference_index_save")
     Juango.connect!(Juango.post_delete, ReferenceIndexDeleteReceiver(); dispatch_uid = "cms_reference_index_delete")
-    Juango.connect!(Juango.pre_migrate, refidx_pre_migrate; dispatch_uid = "cms_reference_index_pre_migrate")
-    Juango.connect!(Juango.post_migrate, refidx_post_migrate; dispatch_uid = "cms_reference_index_post_migrate")
     nothing
 end
 

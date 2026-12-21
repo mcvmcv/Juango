@@ -107,6 +107,7 @@ export MPNode, NSNode, ALNode, add_root!, add_child!, add_sibling!, move_node!, 
        is_descendant_of, is_child_of, is_sibling_of, dump_bulk, load_bulk, find_problems, fix_tree, tree_label, movenode_form, save_movenode!, register_tree_admin!,
        get_children_count, get_descendants_group_count, get_annotated_list, get_annotated_list_qs, path_updated, nodes_deleted
 public S3Storage, presigned_url
+public is_migrating
 export SocialApp, SocialAccount, SocialToken, EmailAddress, verify_email!, SocialProvider, SocialLogin, SocialLoginError, socialaccount_urls, provider_login_url,
        register_provider!, social_apps, get_social_app, complete_social_login, social_login_redirect, verify_id_token,
        pre_social_login, social_account_added, social_account_updated, social_account_removed,

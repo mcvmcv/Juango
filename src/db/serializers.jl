@@ -472,9 +472,12 @@ function save!(d::DeserializedObject)
         end
         heard && send(post_save, T; instance = obj, created = created, update_fields = nothing, raw = true, database = current_alias())
     end
-    for (name, refs) in d.m2m
-        f = only(x for x in modelmeta(concrete_model(T)).m2m if x.name === name)
-        set!(getproperty(obj, name), Any[resolve_ref(related_model(f), v) for v in refs])
+    # (its many-to-many values: m2m_changed says raw too, as Django's set_base(raw = True) from a fixture)
+    Base.ScopedValues.with(SAVE_RAW => true) do
+        for (name, refs) in d.m2m
+            f = only(x for x in modelmeta(concrete_model(T)).m2m if x.name === name)
+            set!(getproperty(obj, name), Any[resolve_ref(related_model(f), v) for v in refs])
+        end
     end
     obj
 end

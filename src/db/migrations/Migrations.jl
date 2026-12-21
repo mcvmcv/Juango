@@ -44,3 +44,4 @@ end # module Migrations
 
 using .Migrations: makemigrations, showmigrations, sqlmigrate, squashmigrations, optimizemigration
 migrate(; kw...) = Migrations.migrate(; kw...)
+is_migrating() = Migrations.is_migrating()
