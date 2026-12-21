@@ -346,7 +346,8 @@ Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false
                strip::Bool = true, empty_value = NO_DEFAULT, disabled::Bool = false, label_suffix = nothing, initial = NO_DEFAULT,
                show_hidden_initial::Bool = false, limit_choices_to = nothing, from_db_value = nothing, get_prep_value = nothing,
                db_type = nothing, pre_save = nothing, to_python = nothing, value_to_string = nothing, formfield = nothing,
-               get_db_prep_value = nothing, get_db_prep_save = nothing, rel_db_type = nothing, value_from_object = nothing)
+               get_db_prep_value = nothing, get_db_prep_save = nothing, rel_db_type = nothing, value_from_object = nothing,
+               db_tablespace = nothing)
     @nospecialize      # one compiled body, whatever the options' types: a project declares hundreds of fields (#321)
     initial === NO_DEFAULT || (default = initial)          # (a form field's initial value, Django's name for it)
     required === nothing || (blank = !required)
@@ -390,6 +391,8 @@ Base.@nospecializeinfer function Field(kind::Symbol; null = false, blank = false
     # a Dict of vendor => type, as db_type (#581)
     rel_db_type === nothing || (fopts[:rel_db_type] = rel_db_type isa AbstractString ? String(rel_db_type) :
                                                       Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in rel_db_type))
+    # the tablespace of the field's index (Django's db_tablespace; PostgreSQL uses it, the others ignore it, #495)
+    db_tablespace === nothing || isempty(string(db_tablespace)) || (fopts[:db_tablespace] = string(db_tablespace))
     # the column's SQL type in place of the kind's (Django's Field.db_type): a string, or a Dict of vendor
     # ("postgresql", "mysql", "sqlite") => type, the kind's own type on the others
     db_type === nothing || (fopts[:db_type] = db_type isa AbstractString ? String(db_type) :

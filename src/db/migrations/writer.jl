@@ -31,6 +31,7 @@ function column_code(c::Column)
     c.db_type === nothing || push!(kw, "db_type = " * repr(c.db_type))
     c.blank && push!(kw, "blank = true")          # (a blank NOT NULL text column: "" fills its rows, #465)
     c.auto_now && push!(kw, "auto_now = true")    # (auto_now / auto_now_add: the current time fills its rows, #469)
+    c.tablespace === nothing || push!(kw, "tablespace = " * jl(c.tablespace))      # (the field's db_tablespace, #495)
     "Column($(jl(c.name)), :$(c.kind)" * (isempty(kw) ? ")" : "; " * join(kw, ", ") * ")")
 end
 
@@ -51,6 +52,7 @@ op_code(op::CreateModel) = "CreateModel($(jl(op.table)); model = $(jl(op.model))
     (op.pk === :auto ? "" : ", pk = :$(op.pk)") *
     (isempty(op.pk_columns) ? "" : ", pk_columns = $(jl(op.pk_columns))") *
     (op.comment === nothing ? "" : ", comment = $(jl(op.comment))") *
+    (op.tablespace === nothing ? "" : ", tablespace = $(jl(op.tablespace))") *
     (isempty(op.indexes) ? "" : ", indexes = [" * join(index_code.(op.indexes), ", ") * "]") *
     (isempty(op.constraints) ? "" : ", constraints = [\n" * join(["            " * Juango.constraint_code(c) * ",\n" for c in op.constraints]) * "        ]") * ")"
 op_code(op::AlterPrimaryKey) = "AlterPrimaryKey($(jl(op.table)), :$(op.pk)" * (isempty(op.pk_columns) ? "" : "; pk_columns = $(jl(op.pk_columns))") * ")"
@@ -401,7 +403,7 @@ function optimize_segment(ops::Vector{Operation}, state::SchemaState, app)
     end
     creates = Operation[CreateModel(t.name; model = t.model, columns = t.columns, unique_together = t.unique_together,
                                     parent = t.parent, pk = t.pk, indexes = t.indexes, constraints = t.constraints,
-                                    pk_columns = t.pk_columns, comment = t.comment)
+                                    pk_columns = t.pk_columns, comment = t.comment, tablespace = t.tablespace)
                         for t in creation_order(Table[after[n] for n in created])]
     for (k, v) in after                # (the caller's state, moved past the segment)
         state[k] = v

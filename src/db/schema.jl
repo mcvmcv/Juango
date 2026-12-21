@@ -117,11 +117,12 @@ struct Column
     db_default::Any                     # the column's DEFAULT (a value, SQLDefault or DefaultExpr); `default` never is one (#455)
     blank::Bool                         # a NOT NULL text/binary column's field is blank = true: "" fills its rows (#465)
     auto_now::Bool                      # a date/datetime/time field with auto_now or auto_now_add: the current time fills its rows (#469)
+    tablespace::Union{Nothing,String}   # the field's db_tablespace: its index's tablespace (PostgreSQL, #495)
 end
 Column(name, kind::Symbol; null = false, default = nothing, db_default = nothing, unique = false, index = false,
        max_length = nothing, references = nothing, of = nothing, generated = nothing, comment = nothing,
        max_digits = nothing, decimal_places = nothing, collation = nothing, ref_column = nothing, db_type = nothing, db_on_delete = nothing,
-       blank = false, auto_now = false) =
+       blank = false, auto_now = false, tablespace = nothing) =
     (default isa Union{SQLDefault,DefaultExpr} && db_default === nothing && ((default, db_default) = (nothing, default));
     Column(string(name), kind, null, default, unique, index && !unique, max_length,
            references === nothing ? nothing : string(references), of === nothing ? nothing : Symbol(of),
@@ -132,7 +133,7 @@ Column(name, kind::Symbol; null = false, default = nothing, db_default = nothing
            db_type === nothing || db_type isa Dict{String,String} ? db_type : db_type isa AbstractString ? String(db_type) :
                                                  Dict{String,String}(lowercase(string(k)) => string(v) for (k, v) in db_type),
            db_on_delete === nothing ? nothing : Symbol(db_on_delete), db_default, Bool(blank) && !null && kind in EMPTY_STRING_KINDS,
-           Bool(auto_now) && kind in AUTO_NOW_KINDS))
+           Bool(auto_now) && kind in AUTO_NOW_KINDS, tablespace === nothing || isempty(string(tablespace)) ? nothing : string(tablespace)))
 
 # --- callable defaults in migration state (#460) ---------------------------------------------------
 # A field's `default` that is a named function (`default = uuid4`) or type (`default = Dict`) is kept in the
@@ -273,7 +274,7 @@ function with_column(c::Column; name = c.name, kw...)
                    max_length = c.max_length, references = c.references, of = c.of, generated = c.generated,
                    comment = c.comment, max_digits = c.max_digits, decimal_places = c.decimal_places,
                    collation = c.collation, ref_column = c.ref_column, db_type = c.db_type, db_on_delete = c.db_on_delete, blank = c.blank,
-                   auto_now = c.auto_now), NamedTuple(kw))
+                   auto_now = c.auto_now, tablespace = c.tablespace), NamedTuple(kw))
     Column(name, c.kind; attrs...)
 end
 
@@ -453,13 +454,15 @@ mutable struct Table
     constraints::Vector{Any}                    # ConstraintSpecs (constraints.jl), by name
     pk_columns::Vector{String}                  # pk = :composite: the primary key's columns
     comment::Union{Nothing,String}              # Meta(db_table_comment = ...)
+    tablespace::Union{Nothing,String}           # Meta(db_tablespace = ...): the table's tablespace (PostgreSQL, #495)
 end
 Table(name, app, model, columns, unique_together = Vector{String}[]; parent = nothing, pk = :auto, indexes = Index[], constraints = Any[],
-      pk_columns = String[], comment = nothing) =
+      pk_columns = String[], comment = nothing, tablespace = nothing) =
     Table(name, app, model, columns, unique_together, parent === nothing ? nothing : string(parent), Symbol(pk), collect(Index, indexes),
-          sort(collect(Any, constraints); by = c -> c.name), collect(String, pk_columns), comment === nothing ? nothing : string(comment))
+          sort(collect(Any, constraints); by = c -> c.name), collect(String, pk_columns), comment === nothing ? nothing : string(comment),
+          tablespace === nothing || isempty(string(tablespace)) ? nothing : string(tablespace))
 Base.copy(t::Table) = Table(t.name, t.app, t.model, copy(t.columns), [copy(u) for u in t.unique_together],
-                            t.parent, t.pk, copy(t.indexes), copy(t.constraints), copy(t.pk_columns), t.comment)
+                            t.parent, t.pk, copy(t.indexes), copy(t.constraints), copy(t.pk_columns), t.comment, t.tablespace)
 normalize_unique(sets) = sort([collect(String, string.(u)) for u in sets])
 function getcolumn(t::Table, name)
     i = findfirst(c -> c.name == name, t.columns)
@@ -538,7 +541,7 @@ function column_state_base(f::Field)
         end
         if vf.kind === :fk                                   # ... a plain key: an integer or UUID column
             return Column(column(f), :fk; null = f.null, default = d, db_default = dd, unique = f.unique, index = f.db_index, references = ref,
-                          of = fk_of(related_model(vf)), comment = f.db_comment, ref_column = column(tf))
+                          of = fk_of(related_model(vf)), comment = f.db_comment, ref_column = column(tf), tablespace = field_tablespace(f))
         end
         k = schema_kind(vf.kind)
         return Column(column(f), k === :intauto ? :int : k === :bigauto ? :bigint : k; null = f.null, default = d, db_default = dd, unique = f.unique,
@@ -547,15 +550,35 @@ function column_state_base(f::Field)
                       collation = something(f.db_collation, vf.db_collation, Some(nothing)), ref_column = column(tf), blank = f.blank,
                       auto_now = f.auto_now || f.auto_now_add,
                       # (the target field's rel_db_type, else its own db_type: Django's ForeignKey.db_type, #581)
-                      db_type = something(field_hook(vf, :rel_db_type), is_auto_field(vf) ? nothing : field_hook(vf, :db_type), Some(nothing)))
+                      db_type = something(field_hook(vf, :rel_db_type), is_auto_field(vf) ? nothing : field_hook(vf, :db_type), Some(nothing)),
+                      tablespace = field_tablespace(f))
     end
     Column(column(f), schema_kind(f.kind); null = f.null, default = d, db_default = dd, unique = f.unique,
            index = f.db_index, max_length = schema_kind(f.kind) in (:string, :citext, :binary) || (f.kind === :array && f.related === :string) ? f.max_length : nothing,
            references = ref, of = of, generated = gen, comment = f.db_comment,
            max_digits = f.kind === :decimal ? f.max_digits : nothing, decimal_places = f.kind === :decimal ? f.decimal_places : nothing,
            collation = f.db_collation, db_type = field_hook(f, :db_type), blank = f.blank && gen === nothing,
-           auto_now = (f.auto_now || f.auto_now_add) && gen === nothing)
+           auto_now = (f.auto_now || f.auto_now_add) && gen === nothing, tablespace = field_tablespace(f))
 end
+"A field's own `db_tablespace` (#495), or nothing."
+field_tablespace(f::Field) = field_hook(f, :db_tablespace)
+
+# --- tablespaces (#495): PostgreSQL's TABLESPACE clauses; the other databases have none and ignore them, as Django's ---
+"A setting's tablespace (`DEFAULT_TABLESPACE`, `DEFAULT_INDEX_TABLESPACE`), or nothing when it's empty."
+tablespace_setting(k::Symbol) = (v = get(settings, k, ""); v === nothing || isempty(string(v)) ? nothing : string(v))
+"A table's tablespace: its `Meta(db_tablespace)`, else `DEFAULT_TABLESPACE`."
+table_tablespace(ts) = ts === nothing ? tablespace_setting(:DEFAULT_TABLESPACE) : ts
+"""
+The tablespace of an index (Django's `_get_index_tablespace_sql`): the field's own `db_tablespace` (one field's index),
+else `DEFAULT_INDEX_TABLESPACE`, else the table's.
+"""
+index_tablespace(field_ts, table_ts) = something(field_ts, tablespace_setting(:DEFAULT_INDEX_TABLESPACE), table_tablespace(table_ts), Some(nothing))
+"` TABLESPACE \"name\"` after a CREATE TABLE or CREATE INDEX on PostgreSQL, else nothing."
+tablespace_clause(b::DatabaseBackend, ts) = ""
+tablespace_clause(b::PostgresBackend, ts) = ts === nothing ? "" : " TABLESPACE " * quote_name(b, ts)
+"` USING INDEX TABLESPACE \"name\"` after a PRIMARY KEY or UNIQUE in a column's definition on PostgreSQL, else nothing."
+using_index_tablespace(b::DatabaseBackend, ts) = ""
+using_index_tablespace(b::PostgresBackend, ts) = ts === nothing ? "" : " USING INDEX TABLESPACE " * quote_name(b, ts)
 
 state_kind_value(f::Field, v) = v === nothing || is_callable_default(v) ? v :
     f.kind === :array ? (v isa AbstractString ? v : prep_array(f, v)) : f.kind in RANGE_KINDS ? range_value(f, v) :
@@ -670,7 +693,7 @@ Base.@nospecializeinfer function table_state(@nospecialize(T::Type))
           normalize_unique([[col(n) for n in u] for u in m.unique_together]);
           parent = P === nothing ? nothing : modelmeta(P).table, pk = pk, pk_columns = pkcols,
           indexes = sort(idx; by = i -> i.name), constraints = Any[constraint_spec(T, c) for c in model_constraints(T)],
-          comment = get(m.extra, :db_table_comment, nothing))
+          comment = get(m.extra, :db_table_comment, nothing), tablespace = get(m.extra, :db_tablespace, nothing))
 end
 
 "The schema the given models describe."
@@ -840,14 +863,15 @@ table_comment_sql(b::DatabaseBackend, table, comment) =
 
 index_name(table, c::Column) = constraint_name(table, c.name, c.unique ? "uniq" : "idx")
 
-function index_sql(b::DatabaseBackend, table, c::Column; if_not_exists = true)
+function index_sql(b::DatabaseBackend, table, c::Column; if_not_exists = true, table_tablespace = nothing)
     (c.unique || c.index) || return String[]
     ine = if_not_exists ? "IF NOT EXISTS " : ""
     if extension_kind(c.kind)     # (JuangoGIS: a spatial index)
         stmts = kind_index_sql(b, Val(c.kind), table, c, ine)
         stmts === nothing || return stmts
     end
-    vcat(["CREATE $(c.unique ? "UNIQUE " : "")INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) ($(index_column(b, c)))"],
+    vcat(["CREATE $(c.unique ? "UNIQUE " : "")INDEX $ine$(quote_name(b, index_name(table, c))) ON $(quote_name(b, table)) ($(index_column(b, c)))" *
+          tablespace_clause(b, index_tablespace(c.tablespace, table_tablespace))],
          like_index_sql(b, table, c; if_not_exists = if_not_exists))
 end
 
@@ -884,9 +908,9 @@ drop_old_like_index_stmts(b::DatabaseBackend, table, oldtable, c0::Column) =
     (c0.unique || c0.index) && like_opclass(b, c0) !== nothing ? [drop_index_stmt(b, table, like_index_name(oldtable, c0))] : String[]
 
 unique_together_name(table, cols) = constraint_name(table, cols..., "uniq")
-unique_together_sql(b::DatabaseBackend, table, cols; if_not_exists = false) =
+unique_together_sql(b::DatabaseBackend, table, cols; if_not_exists = false, table_tablespace = nothing) =
     "CREATE UNIQUE INDEX $(if_not_exists ? "IF NOT EXISTS " : "")$(quote_name(b, unique_together_name(table, cols))) ON " *
-    "$(quote_name(b, table)) (" * join([quote_name(b, c) for c in cols], ", ") * ")"
+    "$(quote_name(b, table)) (" * join([quote_name(b, c) for c in cols], ", ") * ")" * tablespace_clause(b, index_tablespace(nothing, table_tablespace))
 drop_unique_together_sql(b::DatabaseBackend, table, cols) = drop_index_stmt(b, table, unique_together_name(table, cols))
 
 "Statements that change a table's unique-together indexes from `old` to `new` sets."
@@ -917,15 +941,20 @@ function create_table_sql(b::DatabaseBackend, t::Table; if_not_exists = false)
     checks = [check_clause(b, c, t.name) for c in t.constraints if c.kind === :check]
     defs = [column_sql(b, c) for c in t.columns]
     ic = identity_pk_column(t)
+    # (the primary key's index in the index tablespace, #495: PostgreSQL's USING INDEX TABLESPACE after PRIMARY KEY)
+    pkts(c = nothing) = (u = using_index_tablespace(b, index_tablespace(c === nothing ? nothing : c.tablespace, t.tablespace)); s -> isempty(u) ? s : replace(s, " PRIMARY KEY" => " PRIMARY KEY" * u; count = 1))
     if ic !== nothing                    # AutoField(primary_key = true) under its own name (#277)
-        defs[findfirst(c -> c === ic, t.columns)] = autoincrement_pk(b, ic.kind; name = ic.name)
+        defs[findfirst(c -> c === ic, t.columns)] = pkts(ic)(autoincrement_pk(b, ic.kind; name = ic.name))
     elseif t.pk === :composite
-        push!(defs, "PRIMARY KEY (" * join([quote_name(b, x) for x in t.pk_columns], ", ") * ")")
+        pc = length(t.pk_columns) == 1 ? getcolumn(t, t.pk_columns[1]) : nothing     # (a key field of its own: its db_tablespace)
+        push!(defs, "PRIMARY KEY (" * join([quote_name(b, x) for x in t.pk_columns], ", ") * ")" *
+                    using_index_tablespace(b, index_tablespace(pc === nothing ? nothing : pc.tablespace, t.tablespace)))
     else
-        pushfirst!(defs, pk_column_sql(b, t))
+        pushfirst!(defs, pkts()(pk_column_sql(b, t)))
     end
     push!(stmts, "CREATE TABLE $ine$(quote_name(b, t.name)) (" * join(vcat(defs, checks), ", ") * ")" *
-                 (t.comment !== nothing && b isa MySQLBackend ? " COMMENT = " * lit(b, t.comment) : ""))
+                 (t.comment !== nothing && b isa MySQLBackend ? " COMMENT = " * lit(b, t.comment) : "") *
+                 tablespace_clause(b, table_tablespace(t.tablespace)))
     if b isa PostgresBackend
         t.comment === nothing || append!(stmts, table_comment_sql(b, t.name, t.comment))
         for c in t.columns
@@ -933,7 +962,7 @@ function create_table_sql(b::DatabaseBackend, t::Table; if_not_exists = false)
         end
     end
     for c in t.columns
-        append!(stmts, index_sql(b, t.name, c; if_not_exists = if_not_exists))
+        append!(stmts, index_sql(b, t.name, c; if_not_exists = if_not_exists, table_tablespace = t.tablespace))
     end
     # (a varchar or text primary key of the model's own gets a `_like` index too, as Django's: it's unique)
     if b isa PostgresBackend && t.pk === :composite && length(t.pk_columns) == 1 && identity_pk_column(t) === nothing
@@ -945,10 +974,10 @@ function create_table_sql(b::DatabaseBackend, t::Table; if_not_exists = false)
         end
     end
     for u in t.unique_together
-        push!(stmts, unique_together_sql(b, t.name, u; if_not_exists = if_not_exists))
+        push!(stmts, unique_together_sql(b, t.name, u; if_not_exists = if_not_exists, table_tablespace = t.tablespace))
     end
     for ix in t.indexes
-        append!(stmts, index_spec_sql(b, t.name, ix; if_not_exists = if_not_exists))
+        append!(stmts, index_spec_sql(b, t.name, ix; if_not_exists = if_not_exists, default_tablespace = index_spec_tablespace(t, ix)))
     end
     for c in t.constraints
         c.kind === :unique && append!(stmts, unique_constraint_sql(b, t.name, c; if_not_exists = if_not_exists))
@@ -1014,8 +1043,17 @@ drop_pk_sql(b::PostgresBackend, table) =
     "DO \$\$ BEGIN EXECUTE (SELECT 'ALTER TABLE ' || quote_ident(" * lit(b, table) * ") || ' DROP CONSTRAINT ' || quote_ident(conname) " *
     "FROM pg_constraint WHERE conrelid = quote_ident(" * lit(b, table) * ")::regclass AND contype = 'p'); END \$\$"
 
+"""
+The tablespace of a table's `Meta(indexes=...)` entry without a `db_tablespace` of its own: its one field's, else
+`DEFAULT_INDEX_TABLESPACE`, else the table's (Django's `_get_index_tablespace_sql`, #495).
+"""
+function index_spec_tablespace(t::Table, ix::Index)
+    c = length(ix.columns) == 1 && isempty(ix.exprs) && isempty(ix.expressions) ?
+        (k = findfirst(x -> x.name == lstrip(ix.columns[1], '-'), t.columns); k === nothing ? nothing : t.columns[k]) : nothing
+    index_tablespace(c === nothing ? nothing : c.tablespace, t.tablespace)
+end
 "CREATE INDEX for a `Meta(indexes=...)` entry (nothing where the method isn't supported)."
-function index_spec_sql(b::DatabaseBackend, table, ix::Index; if_not_exists = false)
+function index_spec_sql(b::DatabaseBackend, table, ix::Index; if_not_exists = false, default_tablespace = nothing)
     pg = b isa PostgresBackend
     # (a plain Index made spatial by index_state: a plain one elsewhere)
     !pg && ix.method === :gist && ix.suffix == "idx" && (ix = Index(ix.columns, ix.name, ix.unique, :btree, ix.expressions, ix.condition,
@@ -1040,7 +1078,8 @@ function index_spec_sql(b::DatabaseBackend, table, ix::Index; if_not_exists = fa
     print(io, ")")
     pg && !isempty(ix.include) && print(io, " INCLUDE (", join((quote_name(b, c) for c in ix.include), ", "), ")")
     pg && !isempty(ix.params) && print(io, " WITH (", join(("$k = $v" for (k, v) in ix.params), ", "), ")")
-    pg && ix.tablespace !== nothing && print(io, " TABLESPACE ", quote_name(b, ix.tablespace))
+    its = something(ix.tablespace, default_tablespace, Some(nothing))
+    pg && its !== nothing && print(io, " TABLESPACE ", quote_name(b, its))
     ix.condition === nothing || print(io, " WHERE ", ddl_condition_sql(b, table, ix.condition))
     [take_string!(io)]
 end
@@ -1083,7 +1122,7 @@ function rename_table_sql(b::DatabaseBackend, old::Table, new::Table)
     for c in old.columns
         (c.unique || c.index) || continue
         append!(stmts, drop_old_like_index_stmts(b, new.name, old.name, c))
-        append!(stmts, rename_index_stmts(b, new.name, index_name(old.name, c), index_name(new.name, c), index_sql(b, new.name, c)))
+        append!(stmts, rename_index_stmts(b, new.name, index_name(old.name, c), index_name(new.name, c), index_sql(b, new.name, c; table_tablespace = new.tablespace)))
     end
     for u in old.unique_together
         append!(stmts, rename_index_stmts(b, new.name, unique_together_name(old.name, u), unique_together_name(new.name, u),
@@ -1102,7 +1141,7 @@ function add_column_sql(b::DatabaseBackend, t::Table, c::Column, deferred::Vecto
         return remake_table_sql(b, old, new)
     end
     stmts = vcat(column_prereqs(b, c.kind), added_column_sql(b, t.name, c, backfill_value(c)))
-    append!(stmts, index_sql(b, t.name, c; if_not_exists = false))
+    append!(stmts, index_sql(b, t.name, c; if_not_exists = false, table_tablespace = t.tablespace))
     c.comment === nothing || append!(stmts, column_comment_sql(b, t.name, c.name, c.comment))
     append!(deferred, fk_sql(b, t.name, c))
     stmts
@@ -1154,7 +1193,7 @@ function rename_column_sql(b::DatabaseBackend, old::Table, new::Table, oldname, 
     stmts = ["ALTER TABLE $(quote_name(b, old.name)) RENAME COLUMN $(quote_name(b, oldname)) TO $(quote_name(b, newname))"]
     if c0.unique || c0.index
         append!(stmts, drop_old_like_index_stmts(b, new.name, old.name, c0))
-        append!(stmts, rename_index_stmts(b, new.name, index_name(old.name, c0), index_name(new.name, c1), index_sql(b, new.name, c1)))
+        append!(stmts, rename_index_stmts(b, new.name, index_name(old.name, c0), index_name(new.name, c1), index_sql(b, new.name, c1; table_tablespace = new.tablespace)))
     end
     append!(stmts, alter_unique_together_sql(b, new.name, old.unique_together, new.unique_together))
     stmts
@@ -1199,7 +1238,7 @@ function alter_column_sql(b::DatabaseBackend, old::Table, new::Table, name, defe
     elseif !c0.null && c1.null
         push!(stmts, "ALTER TABLE $t ALTER COLUMN $col DROP NOT NULL")
     end
-    (c0.unique, c0.index) != (c1.unique, c1.index) && append!(stmts, index_sql(b, new.name, c1; if_not_exists = false))
+    (c0.unique, c0.index) != (c1.unique, c1.index) && append!(stmts, index_sql(b, new.name, c1; if_not_exists = false, table_tablespace = new.tablespace))
     (c0.references != c1.references || c0.db_on_delete != c1.db_on_delete) && append!(deferred, fk_sql(b, new.name, c1))
     c0.comment == c1.comment || append!(stmts, column_comment_sql(b, new.name, name, c1.comment))
     stmts
@@ -1213,7 +1252,8 @@ Columns are matched by name; new columns get their default or backfill value.
 function remake_table_sql(b::DatabaseBackend, old::Table, new::Table)
     # indexes come after the rename; CHECK constraints are part of the CREATE TABLE
     tmp = Table("new__" * new.name, new.app, new.model, new.columns; parent = new.parent, pk = new.pk,
-                constraints = filter(c -> c.kind === :check, new.constraints), pk_columns = new.pk_columns, comment = new.comment)
+                constraints = filter(c -> c.kind === :check, new.constraints), pk_columns = new.pk_columns, comment = new.comment,
+                tablespace = new.tablespace)
     q(s) = quote_name(b, s)
     # (the id is copied when both tables have it; a new automatic id numbers the rows afresh)
     cols, exprs = new.pk === :composite || old.pk === :composite ? (String[], String[]) : ([q("id")], [q("id")])
@@ -1234,13 +1274,13 @@ function remake_table_sql(b::DatabaseBackend, old::Table, new::Table)
              "DROP TABLE $(q(old.name))",
              "ALTER TABLE $(q(tmp.name)) RENAME TO $(q(new.name))"]
     for c in new.columns
-        append!(stmts, index_sql(b, new.name, c; if_not_exists = false))
+        append!(stmts, index_sql(b, new.name, c; if_not_exists = false, table_tablespace = new.tablespace))
     end
     for u in new.unique_together
-        push!(stmts, unique_together_sql(b, new.name, u))
+        push!(stmts, unique_together_sql(b, new.name, u; table_tablespace = new.tablespace))
     end
     for ix in new.indexes
-        append!(stmts, index_spec_sql(b, new.name, ix))
+        append!(stmts, index_spec_sql(b, new.name, ix; default_tablespace = index_spec_tablespace(new, ix)))
     end
     for c in new.constraints
         c.kind === :unique && append!(stmts, unique_constraint_sql(b, new.name, c))
@@ -1287,7 +1327,7 @@ function sync_models!(models; verbose = true)
                     log("  Note: column $(t.name).$c is no longer used by $(t.model) (not dropped)")
                 end
                 for c in t.columns
-                    foreach(execute_schema, index_sql(b, t.name, c))
+                    foreach(execute_schema, index_sql(b, t.name, c; table_tablespace = t.tablespace))
                 end
                 for u in t.unique_together
                     execute_schema(unique_together_sql(b, t.name, u; if_not_exists = true))

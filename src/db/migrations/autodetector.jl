@@ -322,7 +322,7 @@ function diff_states(from::SchemaState, to::SchemaState, app; questioner = ask, 
     for t in creation_order(Table[new[t] for t in added])
         push!(ops, CreateModel(t.name; model = t.model, columns = Column[defer_missing(t.name, c) for c in t.columns], unique_together = t.unique_together,
                                parent = t.parent, pk = t.pk, indexes = t.indexes, constraints = t.constraints,
-                               pk_columns = t.pk_columns, comment = t.comment))
+                               pk_columns = t.pk_columns, comment = t.comment, tablespace = t.tablespace))
     end
 
     # the size of automatic keys first, so foreign keys follow

@@ -273,12 +273,12 @@ end
 const MODEL_META_OPTIONS = Set{Symbol}([
     :table, :name, :verbose_name, :verbose_name_plural, :ordering, :app_label, :unique_together, :proxy, :constraints,
     :indexes, :pk, :order_with_respect_to, :default_related_name, :get_latest_by, :history, :managed, :db_table_comment,
-    :permissions, :default_permissions, :mixins, :required_db_vendor, :required_db_features, :select_on_save,
+    :permissions, :default_permissions, :mixins, :required_db_vendor, :required_db_features, :select_on_save, :db_tablespace,
     :_parent])                                  # (set by @model for a subtype)
 # Django's options that Juango spells differently or doesn't have, for the error message
 const META_OPTION_HINTS = Dict{Symbol,String}(
     :db_table => "use table", :abstract => "use @abstract_model",
-    :base_manager_name => "not supported", :default_manager_name => "not supported", :db_tablespace => "not supported",
+    :base_manager_name => "not supported", :default_manager_name => "not supported",
     :index_together => "use indexes", :swappable => "not supported")
 
 """
@@ -445,14 +445,16 @@ Base.@nospecializeinfer function make_through_model(@nospecialize(T::Type), m::M
     end
     # Reverse names starting with '+' are hidden (not listed in propertynames).
     # (the many-to-many's db_constraint = false: no FOREIGN KEY constraints on the join table either, as Django's)
-    srcf = ForeignKey(T; on_delete = :CASCADE, related_name = Symbol("+", table, "_src"), db_constraint = f.db_constraint)
+    # (the join table in the model's tablespace, its keys' indexes in the many-to-many's db_tablespace, as Django's, #495)
+    fts = field_hook(f, :db_tablespace)
+    srcf = ForeignKey(T; on_delete = :CASCADE, related_name = Symbol("+", table, "_src"), db_constraint = f.db_constraint, db_tablespace = fts)
     dstf = ForeignKey(f.related === :self ? T : f.related; on_delete = :CASCADE, related_name = Symbol("+", table, "_dst"),
-                      db_constraint = f.db_constraint)
+                      db_constraint = f.db_constraint, db_tablespace = fts)
     Th = AutoThrough{Symbol(m.app, ".", table)}
     register_model!(Th, Pair{Symbol,Any}[Symbol(src) => srcf, Symbol(dst) => dstf],
                     (table = table, name = m.name * "_" * string(f.name), app_label = m.app,
                      unique_together = [(Symbol(src), Symbol(dst))],
-                     verbose_name = m.name * "-" * tname * " relationship"))
+                     verbose_name = m.name * "-" * tname * " relationship", db_tablespace = get(m.extra, :db_tablespace, nothing)))
     Th
 end
 

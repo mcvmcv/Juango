@@ -197,6 +197,8 @@ function default_settings()
         :DEBUG_TOOLBAR_CONFIG => Dict{String,Any}(),   # django-debug-toolbar's options (DISABLE_PANELS, SHOW_COLLAPSED, ...)
         :MIGRATIONS_DIR => "migrations",
         :DEFAULT_AUTO_FIELD => :BigAutoField,               # the automatic primary key: AutoField, BigAutoField or SmallAutoField
+        :DEFAULT_TABLESPACE => "",                     # PostgreSQL: the tablespace of tables without Meta(db_tablespace) (#495)
+        :DEFAULT_INDEX_TABLESPACE => "",               # PostgreSQL: the tablespace of indexes without a field's db_tablespace
         :REMOTE_USER_HEADER => "Remote-User",             # RemoteUserMiddleware's header (set only by your proxy)
         :SILENCED_SYSTEM_CHECKS => String[],           # check ids to leave out ("security.W004", ...)
         :ATOMIC_REQUESTS => false,                     # true (the default database) or database aliases: each view in a transaction

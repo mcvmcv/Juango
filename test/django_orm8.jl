@@ -2,7 +2,7 @@
 # tests/async's test_async_queryset and test_async_related_managers for the async variants (#500).
 #
 # Not translated: model_options' test_default_pk (DEFAULT_AUTO_FIELD and AppConfig.default_auto_field: Juango's is
-# Meta(pk = ...), tested in orm.jl) and test_tablespaces (Oracle and PostgreSQL tablespaces).
+# Meta(pk = ...), tested in orm.jl). test_tablespaces is at the end (#495).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
 # --- tests/model_options/models/default_related_name.py ---------------------------------------------------
@@ -294,3 +294,78 @@ end
   end
 end
 
+# --- tests/model_options/test_tablespaces.py (#495): PostgreSQL writes TABLESPACE clauses, the others ignore them --------
+@model struct DtsScientist
+    name = CharField(max_length = 50)
+    Meta(table = "dts_scientist", db_tablespace = "tbl_tbsp", managed = false)
+end
+@model struct DtsArticle
+    title = CharField(max_length = 50, unique = true)
+    code = CharField(max_length = 50, unique = true, db_tablespace = "idx_tbsp")
+    authors = ManyToManyField(DtsScientist; related_name = :articles_written_set)
+    reviewers = ManyToManyField(DtsScientist; related_name = :articles_reviewed_set, db_tablespace = "idx_tbsp")
+    Meta(table = "dts_article", db_tablespace = "tbl_tbsp", managed = false)
+end
+# (pg_default always exists: the tables are made on PostgreSQL too)
+@model struct DtsLive
+    tag = CharField(max_length = 20, unique = true, db_tablespace = "pg_default")
+    Meta(table = "dts_live", db_tablespace = "pg_default")
+end
+redirect_stdout(devnull) do
+    Juango.sync_models!([DtsLive]); push!(PORT_MODELS, DtsLive)
+end
+
+@testset "django model_options: TablespacesTests (#495)" begin
+    pg = Juango.PostgresBackend("postgresql://x@localhost/y")
+    ddl(T, b = pg) = first(Juango.create_table_sql(b, Juango.table_state(T)))
+    cnt(stmts, needle) = count(needle, lowercase(join(stmts, "\n")))
+    create_stmt(stmts) = only(filter(x -> startswith(x, "CREATE TABLE"), stmts))
+    # test_tablespace_for_model: the table and its primary key's index
+    @test cnt(ddl(DtsScientist), "tbl_tbsp") == 2
+    @test endswith(create_stmt(ddl(DtsScientist)), ") TABLESPACE \"tbl_tbsp\"")
+    @test occursin("PRIMARY KEY USING INDEX TABLESPACE \"tbl_tbsp\"", create_stmt(ddl(DtsScientist)))
+    # test_tablespace_for_indexed_field: the table, the primary key, title's unique index; code's in its own
+    @test cnt(ddl(DtsArticle), "tbl_tbsp") == 3 && cnt(ddl(DtsArticle), "idx_tbsp") == 1
+    # test_tablespace_for_many_to_many_field: the join table in the model's tablespace, and its indexes too unless the
+    # many-to-many field has a db_tablespace
+    Authors, Reviewers = through(DtsArticle, :authors), through(DtsArticle, :reviewers)
+    @test cnt([create_stmt(ddl(Authors))], "tbl_tbsp") == 2 && cnt(ddl(Authors), "idx_tbsp") == 0
+    @test cnt([create_stmt(ddl(Reviewers))], "tbl_tbsp") == 2 && cnt(ddl(Reviewers), "idx_tbsp") >= 1
+    onecol = [x for x in ddl(Reviewers) if occursin("INDEX", x) && !startswith(x, "CREATE TABLE") && !occursin(", ", x)]
+    @test all(x -> endswith(x, "TABLESPACE \"idx_tbsp\""), onecol)
+    # DEFAULT_INDEX_TABLESPACE: the indexes without a db_tablespace of their own; DEFAULT_TABLESPACE: the tables without one
+    override_settings(DEFAULT_INDEX_TABLESPACE = "dflt_idx", DEFAULT_TABLESPACE = "dflt_tbl") do
+        @test cnt(ddl(DtsScientist), "tbl_tbsp") == 1 && cnt(ddl(DtsScientist), "dflt_idx") == 1
+        @test cnt(ddl(DtsArticle), "tbl_tbsp") == 1 && cnt(ddl(DtsArticle), "dflt_idx") == 2 && cnt(ddl(DtsArticle), "idx_tbsp") == 1
+        @test cnt(ddl(Authors), "dflt_idx") >= 2
+        @test endswith(create_stmt(ddl(DtsLive)), ") TABLESPACE \"pg_default\"")
+        st = Juango.table_state(DtsLive); st.tablespace = nothing
+        @test endswith(create_stmt(first(Juango.create_table_sql(pg, st))), ") TABLESPACE \"dflt_tbl\"")
+    end
+    # test_tablespace_ignored_for_model, test_tablespace_ignored_for_indexed_field: no tablespace SQL elsewhere
+    for b in (Juango.SQLiteBackend(":memory:"), Juango.backend())
+        b isa Juango.PostgresBackend && continue
+        for T in (DtsScientist, DtsArticle, Reviewers)
+            t = Juango.table_state(T); t0 = copy(t); t0.tablespace = nothing
+            t0.columns = [Juango.with_column(c; tablespace = nothing) for c in t0.columns]
+            @test first(Juango.create_table_sql(b, t)) == first(Juango.create_table_sql(b, t0))
+            @test cnt(first(Juango.create_table_sql(b, t)), "tbsp") == 0
+        end
+    end
+    # the state keeps the explicit ones (as Django's migrations: the settings are read when the SQL is made)
+    @test Juango.table_state(DtsArticle).tablespace == "tbl_tbsp" && Juango.table_state(Reviewers).tablespace == "tbl_tbsp"
+    @test Juango.column_state(Juango.getfield_meta(DtsArticle, :code)).tablespace == "idx_tbsp"
+    @test Juango.column_state(Juango.getfield_meta(DtsArticle, :title)).tablespace === nothing
+    code = Juango.Migrations.column_code(Juango.column_state(Juango.getfield_meta(DtsArticle, :code)))
+    @test occursin("tablespace = \"idx_tbsp\"", code) && Core.eval(Juango.Migrations, Meta.parse(code)) == Juango.column_state(Juango.getfield_meta(DtsArticle, :code))
+    t = Juango.table_state(DtsArticle)
+    op = Juango.Migrations.CreateModel(t.name; model = t.model, columns = t.columns, tablespace = t.tablespace)
+    opc = Juango.Migrations.op_code(op)
+    @test occursin("tablespace = \"tbl_tbsp\"", opc) && Core.eval(Juango.Migrations, Meta.parse(opc)).tablespace == "tbl_tbsp"
+    @test Juango.Migrations.to_table(op, "project").tablespace == "tbl_tbsp"
+    # a field's db_tablespace isn't refused any more, nor Meta's; the tables are made everywhere (pg_default on PostgreSQL)
+    port_block() do
+        create(DtsLive; tag = "x")
+        @test count(objects(DtsLive)) == 1
+    end
+end

@@ -7,7 +7,7 @@
 # Not translated: the attributes that don't change the database (choices, blank, auto_now, auto_now_add, upload_to,
 # related_name, related_query_name, limit_choices_to, on_delete, FilePathField's match/recursive), which Juango's
 # migrations leave out by design; test_name and the field paths (a Column has no class path); swappable models
-# (Juango has no AUTH_USER_MODEL swapping in migrations); db_tablespace (Juango has none); CommaSeparatedIntegerField
+# (Juango has no AUTH_USER_MODEL swapping in migrations); CommaSeparatedIntegerField
 # and IPAddressField (removed in Django too).
 @isdefined(TEST_SETUP_DONE) || include("setup.jl")
 
@@ -102,5 +102,20 @@ end
     for f in Juango.modelmeta(DfdAll).fields
         c = Juango.column_state(f)
         @test Core.eval(Juango.Migrations, Meta.parse(Juango.Migrations.column_code(c))) == c
+    end
+end
+
+@testset "django field_deconstruction: test_db_tablespace (#495)" begin
+    st(f) = (g = deepcopy(f); g.name = :f; g.model = DfdTarget; Juango.column_state(g))
+    # none given: none in the migration, whatever DEFAULT_TABLESPACE / DEFAULT_INDEX_TABLESPACE say
+    @test st(CharField(max_length = 5)).tablespace === nothing
+    override_settings(DEFAULT_TABLESPACE = "foo", DEFAULT_INDEX_TABLESPACE = "foo") do
+        @test st(CharField(max_length = 5)).tablespace === nothing
+    end
+    # one given: kept, also when it's the default's
+    @test st(CharField(max_length = 5, db_tablespace = "foo")).tablespace == "foo"
+    override_settings(DEFAULT_INDEX_TABLESPACE = "foo") do
+        c = st(CharField(max_length = 5, db_tablespace = "foo"))
+        @test c.tablespace == "foo" && occursin("tablespace = \"foo\"", Juango.Migrations.column_code(c))
     end
 end

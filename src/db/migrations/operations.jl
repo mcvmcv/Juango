@@ -14,9 +14,10 @@ struct CreateModel <: Operation
     constraints::Vector{ConstraintSpec}
     pk_columns::Vector{String}        # pk = :composite
     comment::Union{Nothing,String}    # db_table_comment
+    tablespace::Union{Nothing,String} # Meta(db_tablespace) (PostgreSQL, #495)
 end
 function CreateModel(table; model = table, columns = Column[], unique_together = [], parent = nothing, pk = :auto, indexes = Index[],
-                     constraints = ConstraintSpec[], pk_columns = String[], comment = nothing)
+                     constraints = ConstraintSpec[], pk_columns = String[], comment = nothing, tablespace = nothing)
     seen = Set{String}()
     for c in columns                   # (as Django's)
         c.name in seen && throw(ArgumentError("Found duplicate value $(c.name) in CreateModel fields argument."))
@@ -24,11 +25,12 @@ function CreateModel(table; model = table, columns = Column[], unique_together =
     end
     CreateModel(string(table), string(model), collect(Column, columns), Juango.normalize_unique(unique_together),
                 parent === nothing ? nothing : string(parent), Symbol(pk), collect(Index, indexes), collect(ConstraintSpec, constraints),
-                collect(String, pk_columns), comment === nothing ? nothing : string(comment))
+                collect(String, pk_columns), comment === nothing ? nothing : string(comment),
+                tablespace === nothing || isempty(string(tablespace)) ? nothing : string(tablespace))
 end
 to_table(op::CreateModel, app) = Table(op.table, app, op.model, copy(op.columns), [copy(u) for u in op.unique_together];
                                        parent = op.parent, pk = op.pk, indexes = copy(op.indexes), constraints = copy(op.constraints),
-                                       pk_columns = copy(op.pk_columns), comment = op.comment)
+                                       pk_columns = copy(op.pk_columns), comment = op.comment, tablespace = op.tablespace)
 
 """
 Change the size of a table's automatic integer key (`:auto` 64-bit, `:intauto` 32-bit,
@@ -590,7 +592,8 @@ forwards(op::AlterPrimaryKey, b, from, to, deferred) = Juango.pk_change_sql(b, f
 backwards(op::AlterPrimaryKey, b, from, to, deferred) = Juango.pk_change_sql(b, to, from, op.table)
 forwards(op::AlterModelTableComment, b, from, to, deferred) = Juango.table_comment_sql(b, op.table, op.comment)
 backwards(op::AlterModelTableComment, b, from, to, deferred) = Juango.table_comment_sql(b, op.table, from[op.table].comment)
-forwards(op::AddIndex, b, from, to, deferred) = Juango.index_spec_sql(b, op.table, op.index)
+forwards(op::AddIndex, b, from, to, deferred) =
+    Juango.index_spec_sql(b, op.table, op.index; default_tablespace = haskey(to, op.table) ? Juango.index_spec_tablespace(to[op.table], op.index) : nothing)
 backwards(op::AddIndex, b, from, to, deferred) = Juango.drop_index_spec_sql(b, op.table, op.index)
 forwards(op::RemoveIndex, b, from, to, deferred) =
     Juango.drop_index_spec_sql(b, op.table, only(filter(i -> i.name == op.name, from[op.table].indexes)))
@@ -601,7 +604,8 @@ forwards(op::RemoveConstraint, b, from, to, deferred) =
 backwards(op::RemoveConstraint, b, from, to, deferred) =
     Juango.add_constraint_sql(b, to[op.table], from[op.table], only(filter(c -> c.name == op.name, from[op.table].constraints)))
 backwards(op::RemoveIndex, b, from, to, deferred) =
-    Juango.index_spec_sql(b, op.table, only(filter(i -> i.name == op.name, from[op.table].indexes)))
+    (ix = only(filter(i -> i.name == op.name, from[op.table].indexes));
+     Juango.index_spec_sql(b, op.table, ix; default_tablespace = Juango.index_spec_tablespace(from[op.table], ix)))
 forwards(op::RenameIndex, b, from, to, deferred) = rename_index_sql(b, op.table, from, op.old_name, op.new_name)
 backwards(op::RenameIndex, b, from, to, deferred) = rename_index_sql(b, op.table, to, op.new_name, op.old_name)
 function rename_index_sql(b, table, st, old, new)
