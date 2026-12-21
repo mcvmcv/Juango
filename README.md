@@ -891,7 +891,15 @@ A setting can also be a Dict, as Django's `DATABASES` entries: `"URL"` (any of t
 configure!(USE_TZ = true, DATABASE = Dict("URL" => "mysql://.../legacy", "TIME_ZONE" => "Europe/Paris"))
 ```
 
-SQLite takes Django's `"OPTIONS"` in a Dict setting: `"timeout"`, the seconds a statement waits for a lock another connection holds (a second server process, `manage.jl`, `db_worker`) before it fails with "database is locked" (5 by default, as Django's); `"transaction_mode"`, how transactions begin (`"DEFERRED"`, `"IMMEDIATE"` or `"EXCLUSIVE"`; IMMEDIATE takes the write lock at `BEGIN`, so a transaction that reads and then writes waits for the lock instead of failing); and `"init_command"`, statements run on each new connection (pragmas). Other backends take their options in the URL.
+SQLite takes Django's `"OPTIONS"` in a Dict setting: `"timeout"`, the seconds a statement waits for a lock another connection holds (a second server process, `manage.jl`, `db_worker`) before it fails with "database is locked" (5 by default, as Django's); `"transaction_mode"`, how transactions begin (`"DEFERRED"`, `"IMMEDIATE"` or `"EXCLUSIVE"`; IMMEDIATE takes the write lock at `BEGIN`, so a transaction that reads and then writes waits for the lock instead of failing); and `"init_command"`, statements run on each new connection (pragmas).
+
+PostgreSQL takes Django's `"OPTIONS"` too: `"isolation_level"` (`"read committed"`, the server's default, `"repeatable read"`, `"serializable"` or `"read uncommitted"`), `"assume_role"` (each connection runs `SET ROLE`), `"pool"` (below) and any libpq connection parameter, such as `"sslmode"`, `"sslrootcert"`, `"sslcert"`, `"sslkey"`, `"passfile"`, `"service"`, `"connect_timeout"`, `"application_name"` or `"options"` (added to Juango's own session settings). They add to, or override, the URL's query parameters; `client_encoding` stays UTF8. MySQL/MariaDB's are below. An unknown option is an `ImproperlyConfigured` error, and the settings check reports it.
+
+```julia
+configure!(DATABASE = Dict("URL" => "postgresql://app@db.internal/shop",
+                           "OPTIONS" => Dict("sslmode" => "verify-full", "sslrootcert" => "/etc/ssl/db-ca.pem",
+                                             "isolation_level" => "repeatable read", "assume_role" => "shop_owner")))
+```
 
 ```julia
 configure!(DATABASE = Dict("URL" => "db.sqlite3",
@@ -911,7 +919,7 @@ using MySQL          # loads Juango's MySQL driver
 configure!(DATABASE = "mysql://user:password@localhost:3306/mydb")    # or mariadb://
 ```
 
-Each connection sets `sql_mode` (`ANSI_QUOTES`, `PIPES_AS_CONCAT`, `NO_BACKSLASH_ESCAPES`, `STRICT_TRANS_TABLES`), so queries mean the same as on the other databases. Some differences remain:
+Each connection sets `sql_mode` (`ANSI_QUOTES`, `PIPES_AS_CONCAT`, `NO_BACKSLASH_ESCAPES`, `STRICT_TRANS_TABLES`), so queries mean the same as on the other databases, and the READ COMMITTED isolation level, as Django's. A Dict setting's `"OPTIONS"` are Django's: `"isolation_level"` (`"read committed"`, `"repeatable read"`, `"serializable"`, `"read uncommitted"`, or `nothing` for the server's default), `"init_command"` (a statement run on each new connection, after Juango's own: `"SET default_storage_engine=INNODB"`), `"charset"` (utf8mb4), `"ssl"` (`Dict("ca" => ..., "cert" => ..., "key" => ..., "capath" => ..., "check_hostname" => true)`), `"ssl_mode"`, `"unix_socket"`, `"read_default_file"`, `"read_default_group"`, `"connect_timeout"`, `"read_timeout"`, `"write_timeout"` and `"pool"`. The URL's query may give `unix_socket`, `charset`, `ssl_ca`, `ssl_cert`, `ssl_key`, `ssl_mode` and `connect_timeout` too; `manage.jl dbshell` passes them on to `mysql`. Some differences remain:
 
 - **Case-insensitive `exact`.** String comparisons follow the column collation, which is case-insensitive by default, so `exact` ignores case, as in Django on MySQL. `contains`, `startswith` and `endswith` are case-sensitive.
 - **No transactional DDL.** A migration that fails halfway keeps the steps that already ran.
@@ -930,6 +938,7 @@ PostgreSQL and MySQL use a connection pool, and SQLite uses one shared connectio
   - `DATABASE_POOL_TIMEOUT` (30 s): how long to wait for a free connection before raising `PoolTimeout`.
   - `CONN_MAX_AGE` (600 s): close connections idle longer than this (`0` closes after every use, `nothing` keeps them).
   - `CONN_HEALTH_CHECKS` (true): ping a connection that sat idle before reusing it, so connections dropped by a server restart are replaced.
+  - Per database, as Django's: a Dict setting's `"CONN_MAX_AGE"` and `"CONN_HEALTH_CHECKS"` override the global ones for that database, and its `"OPTIONS"` `"pool" => Dict("max_size" => 20, "timeout" => 10)` sets its own pool size and wait (PostgreSQL and MySQL).
 - **Monitoring.** `pool_status()` reports the pool's size and how many connections are in use and idle.
 
 #### Multiple databases

@@ -43,9 +43,24 @@ pq_error_message(ptr::Ptr{Cvoid}) = strip(unsafe_string(ccall((:PQerrorMessage, 
 # NOTICEs such as "relation already exists, skipping" from CREATE ... IF NOT EXISTS.
 const PG_OPTIONS = "-c DateStyle=ISO,YMD -c TimeZone=UTC -c IntervalStyle=iso_8601 -c client_min_messages=warning"
 
-function pg_connect(url::String)
-    keys = ["dbname", "client_encoding", "options"]
-    vals = [url, "UTF8", PG_OPTIONS]
+"""
+    pg_connect(url, params = [])
+
+Connect to PostgreSQL. `params` are more libpq connection parameters (`"sslmode" => "require"`, from a database
+setting's OPTIONS): they add to, or override, the URL's. An `"options"` one adds to Juango's session settings;
+`client_encoding` stays UTF8.
+"""
+function pg_connect(url::String, params = Pair{String,String}[])
+    keys = ["dbname"]
+    vals = [url]
+    extra = ""
+    for (k, v) in params
+        k == "client_encoding" && continue                   # (UTF8, always: as Django's)
+        k == "options" && (extra *= " " * v; continue)
+        push!(keys, k); push!(vals, v)
+    end
+    append!(keys, ["client_encoding", "options"])
+    append!(vals, ["UTF8", PG_OPTIONS * extra])
     # expand_dbname = 1: `dbname` may be a URL or "key=value" string; the other keys add to it
     kptrs = Ptr{UInt8}[pointer.(keys); Ptr{UInt8}(C_NULL)]
     vptrs = Ptr{UInt8}[pointer.(vals); Ptr{UInt8}(C_NULL)]
@@ -59,6 +74,35 @@ function pg_connect(url::String)
     end
     conn = PGConn(ptr, ReentrantLock())
     finalizer(pg_close, conn)
+end
+
+struct PQconninfoOption
+    keyword::Ptr{UInt8}
+    envvar::Ptr{UInt8}
+    compiled::Ptr{UInt8}
+    val::Ptr{UInt8}
+    label::Ptr{UInt8}
+    dispchar::Ptr{UInt8}
+    dispsize::Cint
+end
+const PG_KEYWORDS = Set{String}()
+"The connection parameters libpq knows (`sslmode`, `connect_timeout`, `application_name`, ...): `PQconndefaults`."
+function pg_connection_keywords()
+    isempty(PG_KEYWORDS) || return PG_KEYWORDS
+    opts = ccall((:PQconndefaults, LIBPQ_HANDLE), Ptr{PQconninfoOption}, ())
+    opts == C_NULL && return PG_KEYWORDS
+    try
+        i = 1
+        while true
+            o = unsafe_load(opts, i)
+            o.keyword == C_NULL && break
+            push!(PG_KEYWORDS, unsafe_string(o.keyword))
+            i += 1
+        end
+    finally
+        ccall((:PQconninfoFree, LIBPQ_HANDLE), Cvoid, (Ptr{PQconninfoOption},), opts)
+    end
+    PG_KEYWORDS
 end
 
 function pg_close(conn::PGConn)

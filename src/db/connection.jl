@@ -60,7 +60,9 @@ SQLite file path (or `\":memory:\"`).
 backend_from_setting(b::DatabaseBackend) = b
 # A database setting may also be a Dict, as Django's DATABASES entries: "URL" (a path, URL or backend, as above),
 # "TIME_ZONE" (with USE_TZ, the time zone a database without time zone support keeps its datetimes in) and
-# "OPTIONS" (the backend's: SQLite's timeout, transaction_mode and init_command).
+# "OPTIONS" (the backend's: SQLite's timeout, transaction_mode and init_command; PostgreSQL's and MySQL's isolation_level,
+# SSL, socket, init_command, pool, ...: see SQLiteBackend, PostgresBackend, MySQLBackend), "CONN_MAX_AGE" and
+# "CONN_HEALTH_CHECKS" (this database's, else the global settings) and "DISABLE_SERVER_SIDE_CURSORS".
 function backend_from_setting(d::AbstractDict; alias = "default")
     b = backend_from_setting(db_setting_url(d))
     opts = db_setting_option(d, :OPTIONS)
@@ -117,8 +119,12 @@ end
 function database_setting_issue(d::AbstractDict)
     u = db_setting_option(d, :URL)
     u === nothing && return "a Dict setting needs a \"URL\" (a path, a URL or a DatabaseBackend)"
-    bad = [string(k) for k in keys(d) if !(string(k) in ("URL", "TIME_ZONE", "OPTIONS", "DISABLE_SERVER_SIDE_CURSORS"))]
-    isempty(bad) || return "unknown option$(length(bad) > 1 ? "s" : "") $(join(repr.(bad), ", ")) (a Dict setting takes \"URL\", \"TIME_ZONE\", \"OPTIONS\" and \"DISABLE_SERVER_SIDE_CURSORS\")"
+    bad = [string(k) for k in keys(d) if !(string(k) in DB_SETTING_KEYS)]
+    isempty(bad) || return "unknown option$(length(bad) > 1 ? "s" : "") $(join(repr.(bad), ", ")) (a Dict setting takes $(join(("\"$k\"" for k in DB_SETTING_KEYS), ", ")))"
+    age = db_setting_option(d, :CONN_MAX_AGE)
+    age === nothing || (age isa Real && age >= 0) || return "CONN_MAX_AGE must be a number of seconds >= 0 (or nothing), not $(repr(age))"
+    hc = db_setting_option(d, :CONN_HEALTH_CHECKS)
+    hc === nothing || hc isa Bool || return "CONN_HEALTH_CHECKS must be true or false, not $(repr(hc))"
     opts = db_setting_option(d, :OPTIONS)
     if opts !== nothing && !(opts isa AbstractDict && isempty(opts))
         u isa AbstractString && database_setting_issue(u) !== nothing && return database_setting_issue(u)
@@ -134,6 +140,8 @@ function database_setting_issue(d::AbstractDict)
     tz === nothing || (tz isa AbstractString && TimeZones.istimezone(tz)) || return "TIME_ZONE $(repr(tz)) is not a time zone"
     database_setting_issue(u)
 end
+"The keys a database setting given as a Dict may have."
+const DB_SETTING_KEYS = ("URL", "TIME_ZONE", "OPTIONS", "CONN_MAX_AGE", "CONN_HEALTH_CHECKS", "DISABLE_SERVER_SIDE_CURSORS")
 database_setting_issue(x) = "must be a path, a URL or a DatabaseBackend, not $(typeof(x))"
 
 # --- driver interface (every backend implements these) -----------------------------------
@@ -683,33 +691,58 @@ function pool(b::DatabaseBackend)
     end
 end
 
-expired(pc::PooledConnection) = (age = settings.CONN_MAX_AGE; age !== nothing && time() - pc.last_used > age)
+"""
+A database's own setting (a Dict setting's `CONN_MAX_AGE` or `CONN_HEALTH_CHECKS`, as Django's per-database ones),
+else the global one of that name.
+"""
+function alias_setting(st::DatabaseState, key::Symbol)
+    d = st.setting
+    if d isa AbstractDict                      # (CONN_MAX_AGE => nothing: this database's connections are kept)
+        haskey(d, string(key)) && return d[string(key)]
+        haskey(d, key) && return d[key]
+    end
+    getproperty(settings, key)
+end
+"A database's pool size and wait (its OPTIONS' `pool` `max_size` and `timeout`), else DATABASE_POOL_SIZE and DATABASE_POOL_TIMEOUT."
+function pool_option(st::DatabaseState, key::String, default)
+    o = db_setting_option(st.setting, :OPTIONS)
+    p = o isa AbstractDict ? get(o, "pool", get(o, :pool, nothing)) : nothing
+    p isa AbstractDict || return default
+    v = get(p, key, get(p, Symbol(key), nothing))
+    v === nothing ? default : v
+end
+pool_size(st::DatabaseState) = pool_option(st, "max_size", settings.DATABASE_POOL_SIZE)::Integer
+pool_timeout(st::DatabaseState) = pool_option(st, "timeout", settings.DATABASE_POOL_TIMEOUT)
+
+expired(pc::PooledConnection, age) = age !== nothing && time() - pc.last_used > age
 discard(p::ConnectionPool, pc::PooledConnection) =
     (try close_connection(p.backend, pc.conn) catch end; lock(() -> (p.total -= 1; notify(p.freed)), p.lock); nothing)
 
 "Borrow a connection, waiting up to DATABASE_POOL_TIMEOUT seconds for one to be free."
 function checkout(b::DatabaseBackend)
     p = pool(b)
-    deadline = time() + settings.DATABASE_POOL_TIMEOUT
+    st = db_state()
+    size, wait_s, age, health = pool_size(st), pool_timeout(st), alias_setting(st, :CONN_MAX_AGE), alias_setting(st, :CONN_HEALTH_CHECKS)
+    deadline = time() + wait_s
     gc_tried = false
     while true
         pc = nothing
         create = false
         lock(p.lock) do
-            while !isempty(p.idle) && p.total > settings.DATABASE_POOL_SIZE     # the pool was made smaller
+            while !isempty(p.idle) && p.total > size     # the pool was made smaller
                 try close_connection(b, popfirst!(p.idle).conn) catch end
                 p.total -= 1
             end
             while pc === nothing && !isempty(p.idle)
                 c = pop!(p.idle)
-                if expired(c)
+                if expired(c, age)
                     try close_connection(b, c.conn) catch end
                     p.total -= 1
                 else
                     pc = c
                 end
             end
-            if pc === nothing && p.total < settings.DATABASE_POOL_SIZE
+            if pc === nothing && p.total < size
                 p.total += 1
                 create = true
             end
@@ -717,7 +750,7 @@ function checkout(b::DatabaseBackend)
         if pc !== nothing
             # health check: a connection idle for a while may have been dropped by the server
             healthy = connection_usable(b, pc.conn) &&
-                      (!settings.CONN_HEALTH_CHECKS || time() - pc.last_used < 1 || ping(b, pc.conn))
+                      (!health || time() - pc.last_used < 1 || ping(b, pc.conn))
             healthy && return pc
             discard(p, pc)                     # broken (server restarted?): drop it and try again
             continue
@@ -748,17 +781,17 @@ function checkout(b::DatabaseBackend)
             GC.gc(); yield()
             continue
         end
-        time() > deadline && throw(PoolTimeout("no database connection became free within $(settings.DATABASE_POOL_TIMEOUT) seconds " *
-                                               "(DATABASE_POOL_SIZE = $(settings.DATABASE_POOL_SIZE)); is a transaction being held open?"))
-        wait_for_connection(p, deadline)
+        time() > deadline && throw(PoolTimeout("no database connection became free within $wait_s seconds " *
+                                               "(DATABASE_POOL_SIZE = $size); is a transaction being held open?"))
+        wait_for_connection(p, deadline, size)
     end
 end
 
 "Wait (until `deadline` at most) for a connection to be returned to the pool or closed."
-function wait_for_connection(p::ConnectionPool, deadline::Float64)
+function wait_for_connection(p::ConnectionPool, deadline::Float64, size::Integer = settings.DATABASE_POOL_SIZE)
     lock(p.lock)
     try
-        (isempty(p.idle) && p.total >= settings.DATABASE_POOL_SIZE) || return   # one came back meanwhile
+        (isempty(p.idle) && p.total >= size) || return   # one came back meanwhile
         t = Timer(max(0.0, deadline - time())) do _
             lock(() -> notify(p.freed), p.lock)
         end
@@ -775,8 +808,9 @@ end
 "Return a borrowed connection (closing it if CONN_MAX_AGE is 0 or it no longer works)."
 function checkin(b::DatabaseBackend, pc::PooledConnection)
     p = pool(b)
+    st = db_state()
     pc.last_used = time()
-    if settings.CONN_MAX_AGE == 0 || p.total > settings.DATABASE_POOL_SIZE || !connection_usable(b, pc.conn)
+    if alias_setting(st, :CONN_MAX_AGE) == 0 || p.total > pool_size(st) || !connection_usable(b, pc.conn)
         discard(p, pc)
     else
         lock(() -> (push!(p.idle, pc); notify(p.freed)), p.lock)
@@ -825,8 +859,9 @@ end)
 function pool_status()
     st = get(DB_STATES, current_alias(), nothing)
     p = st === nothing ? nothing : st.pool
-    p === nothing ? (size = settings.DATABASE_POOL_SIZE, in_use = 0, idle = 0) :
-        lock(() -> (size = settings.DATABASE_POOL_SIZE, in_use = p.total - length(p.idle), idle = length(p.idle)), p.lock)
+    size = st === nothing ? settings.DATABASE_POOL_SIZE : pool_size(st)
+    p === nothing ? (size = size, in_use = 0, idle = 0) :
+        lock(() -> (size = size, in_use = p.total - length(p.idle), idle = length(p.idle)), p.lock)
 end
 
 "The shared driver connection of a non-pooled backend (SQLite), opened on first use."

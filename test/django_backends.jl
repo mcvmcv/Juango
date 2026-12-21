@@ -215,3 +215,121 @@ IS_POSTGRES || IS_MYSQL || @testset "django backends sqlite: OPTIONS" begin
         foreach(p -> rm(p; force = true), (f, f * "-wal", f * "-shm"))
     end
 end
+
+# --- tests/backends/postgresql/tests.py and tests/backends/mysql/tests.py: OPTIONS (#489) ------------------------
+# A Dict setting's OPTIONS for PostgreSQL (isolation_level, assume_role, pool, libpq's parameters) and MySQL/MariaDB
+# (isolation_level, init_command, charset, ssl, unix_socket, ...), and a database's own CONN_MAX_AGE and CONN_HEALTH_CHECKS.
+@testset "django backends: PostgreSQL and MySQL OPTIONS, per-database CONN_MAX_AGE (#489)" begin
+    bfs = Juango.backend_from_setting
+    issue = Juango.database_setting_issue
+    errmsg(f) = try f(); nothing catch e; e isa Juango.ImproperlyConfigured ? e.msg : rethrow() end
+    pgd(opts) = Dict("URL" => "postgresql://u@h/db", "OPTIONS" => opts)
+    myd(opts) = Dict("URL" => "mysql://u:p@h:3307/db", "OPTIONS" => opts)
+    # PostgreSQL: libpq's parameters pass through; isolation_level and assume_role are Django's
+    b = bfs(pgd(Dict("sslmode" => "require", "connect_timeout" => 5, "isolation_level" => "SERIALIZABLE", "assume_role" => "app")))
+    @test b isa Juango.PostgresBackend && b.url == "postgresql://u@h/db"
+    @test Dict(b.params) == Dict("sslmode" => "require", "connect_timeout" => "5")
+    @test b.isolation_level == "serializable" && b.assume_role == "app"
+    @test bfs(pgd(Dict("isolation_level" => "repeatable_read"))).isolation_level == "repeatable read"
+    @test bfs("postgresql://u@h/db").isolation_level === nothing           # (the server's default: read committed)
+    @test bfs(pgd(Dict("server_side_binding" => true, "pool" => Dict("max_size" => 4, "timeout" => 2)))).params == Pair{String,String}[]
+    # test_connect_invalid_isolation_level
+    @test errmsg(() -> bfs(pgd(Dict("isolation_level" => -1)))) ==
+          "Invalid transaction isolation level -1 specified.\nUse one of 'read committed', 'read uncommitted', 'repeatable read', 'serializable', or nothing."
+    @test occursin("unknown option 'nosuch' for PostgreSQL", errmsg(() -> bfs(pgd(Dict("nosuch" => 1)))))
+    @test occursin("sslmode", errmsg(() -> bfs(pgd(Dict("nosuch" => 1)))))           # (it lists libpq's parameters)
+    @test occursin("unknown option 'min_size'", errmsg(() -> bfs(pgd(Dict("pool" => Dict("min_size" => 1))))))
+    @test occursin("must be a number > 0", errmsg(() -> bfs(pgd(Dict("pool" => Dict("max_size" => 0))))))
+    @test issue(pgd(Dict("sslmode" => "require"))) === nothing
+    @test occursin("unknown option 'nosuch'", issue(pgd(Dict("nosuch" => 1))))
+    # MySQL: read committed by default (Django's), the setting's own, or the server's (nothing)
+    @test bfs("mysql://u@h/db").isolation_level == "read committed"
+    @test bfs(myd(Dict("isolation_level" => "REPEATABLE READ"))).isolation_level == "repeatable read"   # test_uppercase_isolation_level
+    @test bfs(myd(Dict("isolation_level" => nothing))).isolation_level === nothing
+    # test_isolation_level_validation
+    @test errmsg(() -> bfs(myd(Dict("isolation_level" => "xxx")))) ==
+          "Invalid transaction isolation level 'xxx' specified.\nUse one of 'read committed', 'read uncommitted', 'repeatable read', 'serializable', or None."
+    @test occursin("unknown option 'nosuch' for MySQL", errmsg(() -> bfs(myd(Dict("nosuch" => 1)))))
+    @test occursin("unknown option 'crl'", errmsg(() -> bfs(myd(Dict("ssl" => Dict("crl" => "x"))))))
+    @test occursin("isn't a character set name", errmsg(() -> bfs(myd(Dict("charset" => "utf8; DROP")))))
+    # the driver's options: the URL query's, then OPTIONS'
+    mb = bfs(Dict("URL" => "mysql://u@h/db?ssl_ca=ca.pem&charset=utf8mb4",
+                  "OPTIONS" => Dict("ssl" => Dict("cert" => "c.pem", "key" => "k.pem"), "unix_socket" => "/run/my.sock",
+                                    "init_command" => "SET default_storage_engine=INNODB", "connect_timeout" => 3)))
+    o = Juango.mysql_options(mb)
+    @test o["ssl"] == Dict("ca" => "ca.pem", "cert" => "c.pem", "key" => "k.pem") && o["unix_socket"] == "/run/my.sock"
+    @test o["charset"] == "utf8mb4" && o["init_command"] == "SET default_storage_engine=INNODB" && o["connect_timeout"] == 3
+    # dbshell uses them too (Django's dbshell tests: test_options_charset, test_can_connect_using_sockets, test_ssl_certificate_is_added)
+    @test Juango.dbshell_args(mb)[1] == ["mysql", "--user=u", "--socket=/run/my.sock", "--default-character-set=utf8mb4",
+                                         "--ssl-ca=ca.pem", "--ssl-cert=c.pem", "--ssl-key=k.pem", "db"]
+    @test Juango.dbshell_args(bfs(myd(Dict("read_default_file" => "/etc/my.cnf"))))[1][1:2] == ["mysql", "--defaults-file=/etc/my.cnf"]
+    @test Juango.dbshell_args(bfs(pgd(Dict("sslmode" => "verify-ca", "sslrootcert" => "root.crt", "passfile" => "~/.pgpass")))) ==
+          (["psql", "-U", "u", "-h", "h", "db"], Dict("PGSSLMODE" => "verify-ca", "PGSSLROOTCERT" => "root.crt", "PGPASSFILE" => "~/.pgpass"))
+    # a database's own CONN_MAX_AGE and CONN_HEALTH_CHECKS (Django's per-database settings), checked
+    @test issue(Dict("URL" => ":memory:", "CONN_MAX_AGE" => 0, "CONN_HEALTH_CHECKS" => false)) === nothing
+    @test occursin("CONN_MAX_AGE must be", issue(Dict("URL" => ":memory:", "CONN_MAX_AGE" => -1)))
+    @test occursin("CONN_HEALTH_CHECKS must be", issue(Dict("URL" => ":memory:", "CONN_HEALTH_CHECKS" => "yes")))
+    override_settings(DATABASES = Dict("default" => Juango.settings.DATABASE, "dbkage" => Dict("URL" => ":memory:", "CONN_MAX_AGE" => nothing),
+                                       "dbkglobal" => Dict("URL" => ":memory:"))) do
+        @test Juango.alias_setting(Juango.db_state("dbkage"), :CONN_MAX_AGE) === nothing     # (kept for ever: not the global 600)
+        @test Juango.alias_setting(Juango.db_state("dbkglobal"), :CONN_MAX_AGE) == Juango.settings.CONN_MAX_AGE
+        @test Juango.alias_setting(Juango.db_state("dbkglobal"), :CONN_HEALTH_CHECKS) == Juango.settings.CONN_HEALTH_CHECKS
+    end
+    if IS_POSTGRES || IS_MYSQL
+        url = Juango.db_setting_url(Juango.settings.DATABASE)
+        opts_db(g, opts; kw...) = override_settings(g; DATABASES = Dict("default" => Juango.settings.DATABASE,
+                                                                        "dbkopts" => Dict("URL" => url, "OPTIONS" => opts, kw...)))
+        q1(sql) = only(values(only(Juango.with_db(() -> Juango.execute(sql), "dbkopts"))))
+        # per-database pooling: the pool's size, and CONN_MAX_AGE = 0 closing each connection after use
+        opts_db(Dict("pool" => Dict("max_size" => 3)); CONN_MAX_AGE = 0) do
+            q1("SELECT 1 AS x")
+            @test Juango.with_db(Juango.pool_status, "dbkopts") == (size = 3, in_use = 0, idle = 0)
+        end
+        opts_db(Dict("pool" => Dict("max_size" => 3))) do
+            q1("SELECT 1 AS x")
+            @test Juango.with_db(Juango.pool_status, "dbkopts") == (size = 3, in_use = 0, idle = 1)
+        end
+    end
+    if IS_POSTGRES
+        # test_connect_isolation_level
+        @test only(values(only(Juango.execute("SHOW transaction_isolation")))) == "read committed"
+        opts_db(Dict("isolation_level" => "serializable")) do
+            @test q1("SHOW transaction_isolation") == "serializable"
+        end
+        opts_db(Dict("isolation_level" => "repeatable read", "options" => "-c statement_timeout=1234", "application_name" => "juango_dbk",
+                     "client_encoding" => "LATIN2")) do
+            @test q1("SHOW transaction_isolation") == "repeatable read"
+            @test q1("SHOW statement_timeout") == "1234ms"                  # (added to Juango's own session settings)
+            @test q1("SHOW application_name") == "juango_dbk"
+            @test q1("SHOW client_encoding") == "UTF8"                      # test_client_encoding_utf8_enforce
+            @test q1("SHOW DateStyle") == "ISO, YMD"
+        end
+        # test_connect_role
+        opts_db(Dict("assume_role" => "django_nonexistent_role")) do
+            @test_throws "role \"django_nonexistent_role\" does not exist" q1("SELECT 1 AS x")
+        end
+        opts_db(Dict("assume_role" => only(values(only(Juango.execute("SELECT current_user AS u")))))) do
+            @test q1("SELECT 1 AS x") == 1
+        end
+    end
+    if IS_MYSQL
+        level() = replace(String(Juango.with_db(() -> Juango.execute("SHOW VARIABLES WHERE variable_name IN ('transaction_isolation', 'tx_isolation')"),
+                                                "dbkopts")[1][:Value]), "-" => " ")
+        # test_default_isolation_level: read committed
+        opts_db(Dict()) do
+            @test level() == "READ COMMITTED"
+        end
+        # test_setting_isolation_level, test_uppercase_isolation_level
+        for l in ("repeatable read", "SERIALIZABLE")
+            opts_db(Dict("isolation_level" => l)) do
+                @test level() == uppercase(l)
+            end
+        end
+        # init_command runs on each new connection, after Juango's own session settings
+        opts_db(Dict("init_command" => "SET @dbk_init = 42", "charset" => "utf8mb4")) do
+            @test q1("SELECT @dbk_init AS x") == 42
+            @test q1("SELECT @@SESSION.sql_mode LIKE '%ANSI_QUOTES%' AS x") == 1
+        end
+    end
+end
+

@@ -8,12 +8,37 @@ const DBI = MySQL.DBInterface
 
 const SQL_MODE = "ANSI_QUOTES,PIPES_AS_CONCAT,NO_BACKSLASH_ESCAPES,STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION"
 
+# A database setting's OPTIONS (Django's names) as MySQL.jl's connect keywords; init_command and charset are Juango's
+function driver_keywords(o)
+    kw = Dict{Symbol,Any}()
+    for (k, v) in o
+        if k == "ssl"
+            for (sk, sv) in v
+                sk == "check_hostname" ? (kw[:ssl_verify_server_cert] = sv) : (kw[Symbol("ssl_", sk)] = sv)
+            end
+        elseif k in ("unix_socket", "ssl_mode", "read_default_file", "read_default_group", "connect_timeout", "read_timeout", "write_timeout")
+            kw[Symbol(k)] = v
+        end
+    end
+    kw
+end
+
 function Juango.mysql_connect(p)
+    o = hasproperty(p, :options) ? p.options : Dict{String,Any}()
     # found_rows: UPDATE reports matched rows, not changed ones (save! relies on it)
     conn = DBI.connect(MySQL.Connection, p.host, p.user, p.password; port = p.port,
-                       db = isempty(p.db) ? nothing : p.db, found_rows = true)
-    DBI.execute(conn, "SET SESSION sql_mode = '$SQL_MODE'")
-    DBI.execute(conn, "SET NAMES utf8mb4")
+                       db = isempty(p.db) ? nothing : p.db, found_rows = true, driver_keywords(o)...)
+    try
+        DBI.execute(conn, "SET SESSION sql_mode = '$SQL_MODE'")
+        DBI.execute(conn, "SET NAMES " * get(o, "charset", "utf8mb4"))
+        level = hasproperty(p, :isolation_level) ? p.isolation_level : nothing
+        level === nothing || DBI.execute(conn, "SET SESSION TRANSACTION ISOLATION LEVEL " * uppercase(level))
+        cmd = get(o, "init_command", "")
+        isempty(cmd) || DBI.execute(conn, cmd)
+    catch
+        DBI.close!(conn)
+        rethrow()
+    end
     conn
 end
 Juango.mysql_close(conn) = DBI.close!(conn)

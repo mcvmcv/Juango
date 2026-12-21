@@ -7,10 +7,24 @@
 
 PostgreSQL, through libpq. Selected by `settings.DATABASE = \"postgresql://user:pass@host:5432/dbname\"`
 (or `postgres://`; libpq query parameters such as `?host=/var/run/postgresql` work).
+
+A Dict setting's `"OPTIONS"` are Django's: `isolation_level` (`"read committed"`, `"repeatable read"`,
+`"serializable"` or `"read uncommitted"`; the server's default, read committed, without it), `assume_role` (a role
+each connection `SET ROLE`s to), `pool` (`Dict("max_size" => 20, "timeout" => 10)`: this database's pool, else
+DATABASE_POOL_SIZE and DATABASE_POOL_TIMEOUT), `server_side_binding` (accepted: Juango always sends parameters
+apart from the SQL), and any libpq connection parameter: `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `passfile`,
+`service`, `connect_timeout`, `application_name`, `options`, ... (`client_encoding` stays UTF8).
 """
 struct PostgresBackend <: DatabaseBackend
     url::String
+    params::Vector{Pair{String,String}}        # libpq connection parameters from OPTIONS
+    isolation_level::Union{Nothing,String}
+    assume_role::Union{Nothing,String}
 end
+PostgresBackend(url::AbstractString) = PostgresBackend(String(url), Pair{String,String}[], nothing, nothing)
+Base.:(==)(a::PostgresBackend, b::PostgresBackend) =
+    a.url == b.url && a.params == b.params && a.isolation_level == b.isolation_level && a.assume_role == b.assume_role
+Base.hash(b::PostgresBackend, h::UInt) = hash((b.url, b.params, b.isolation_level, b.assume_role), h)
 
 vendor(::PostgresBackend) = "PostgreSQL"
 
@@ -22,12 +36,72 @@ pg_server_version(b::PostgresBackend) = lock(PG_SERVER_VERSION_LOCK) do
     get!(() -> parse(Int, string(execute("SHOW server_version_num")[1][:server_version_num])), PG_SERVER_VERSION, b.url)
 end
 
+"The transaction isolation levels a database setting's OPTIONS may name (Django's)."
+const ISOLATION_LEVELS = ("read committed", "read uncommitted", "repeatable read", "serializable")
+function isolation_level_option(v, alias, hint)
+    v === nothing && return nothing
+    l = v isa Union{AbstractString,Symbol} ? replace(lowercase(string(v)), r"[_-]" => " ") : nothing
+    l in ISOLATION_LEVELS && return l
+    throw(ImproperlyConfigured("Invalid transaction isolation level $(v isa AbstractString ? "'$v'" : v) specified.\n" *
+                               "Use one of $(join(("'$l'" for l in ISOLATION_LEVELS), ", ")), or $hint."))
+end
+"Django's OPTIONS `pool`: `true`, `false`, or a Dict of `max_size` and `timeout`."
+function check_pool_option(v, alias)
+    v isa Bool && return nothing
+    v isa AbstractDict || throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']['pool'] must be true, false or a Dict, not $(typeof(v))"))
+    for (k, x) in pairs(v)
+        string(k) in ("max_size", "timeout") ||
+            throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']['pool'] has an unknown option '$k' (it takes max_size and timeout)"))
+        (string(k) == "max_size" ? x isa Integer : x isa Real) && x > 0 || throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']['pool']['$k'] must be a number > 0, not $(repr(x))"))
+    end
+    nothing
+end
+
+function backend_with_options(b::PostgresBackend, opts::AbstractDict; alias = "default")
+    params = copy(b.params)
+    level, role = b.isolation_level, b.assume_role
+    known = pg_connection_keywords()
+    for (k, v) in pairs(opts)
+        key = string(k)
+        if key == "isolation_level"
+            level = isolation_level_option(v, alias, "nothing")
+        elseif key == "assume_role"
+            role = v === nothing || v == "" ? nothing : string(v)
+        elseif key == "pool"
+            check_pool_option(v, alias)
+        elseif key == "server_side_binding"
+            v isa Bool || throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']['server_side_binding'] must be true or false"))
+        elseif isempty(known) || key in known
+            v === nothing || push!(params, key => string(v))
+        else
+            throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS'] has an unknown option '$key' for PostgreSQL (it takes isolation_level, " *
+                                       "assume_role, pool, server_side_binding and libpq's connection parameters: $(join(sort!(collect(known)), ", ")))"))
+        end
+    end
+    PostgresBackend(b.url, params, level, role)
+end
+
 # The driver (libpq.jl):
 #   pg_connect(url) -> PGConn
 #   pg_close(conn)
 #   pg_exec(conn, sql, params) -> (rows::Vector{Dict{Symbol,Any}}, affected::Int)
 # pg_exec throws IntegrityError for constraint violations and DatabaseError for other errors.
-open_connection(b::PostgresBackend) = pg_connect(b.url)
+function open_connection(b::PostgresBackend)
+    params = b.params
+    if b.isolation_level !== nothing                 # (sent with the connection: no round trip)
+        params = vcat(params, ["options" => "-c default_transaction_isolation=" * replace(b.isolation_level, " " => "\\ ")])
+    end
+    conn = pg_connect(b.url, params)
+    if b.assume_role !== nothing
+        try
+            pg_exec(conn, "SET ROLE " * quote_name(b, b.assume_role), Any[])
+        catch
+            pg_close(conn)
+            rethrow()
+        end
+    end
+    conn
+end
 close_connection(::PostgresBackend, conn) = pg_close(conn)
 supports_pooling(::PostgresBackend) = true
 connection_usable(::PostgresBackend, conn) = pg_usable(conn)

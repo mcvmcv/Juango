@@ -14,10 +14,80 @@
 # * Arrays and ranges are stored as JSON; full-text search falls back to word matching.
 # Tested with MariaDB 11; MySQL 8 should work but `DROP INDEX IF EXISTS` is MariaDB-only.
 
+"""
+    MySQLBackend(url)
+
+A Dict setting's `"OPTIONS"` are Django's: `isolation_level` (`"read committed"`, the default as Django's,
+`"repeatable read"`, `"serializable"`, `"read uncommitted"`, or `nothing` for the server's own), `init_command` (a
+statement run on each new connection, after Juango's session settings: `"SET default_storage_engine=INNODB"`),
+`charset` (utf8mb4), `ssl` (`Dict("ca" => ..., "cert" => ..., "key" => ..., "capath" => ..., "check_hostname" => true)`),
+`ssl_mode`, `unix_socket`, `read_default_file`, `read_default_group`, `connect_timeout`, `read_timeout`,
+`write_timeout`, and `pool` (`Dict("max_size" => 20, "timeout" => 10)`, as PostgreSQL's). The URL's query may give
+`unix_socket` (or `socket`), `charset`, `ssl_ca`, `ssl_cert`, `ssl_key`, `ssl_mode` and `connect_timeout` too.
+"""
 struct MySQLBackend <: DatabaseBackend
     url::String
+    options::Dict{String,Any}                  # driver options from OPTIONS (and the URL's query)
+    isolation_level::Union{Nothing,String}
 end
+MySQLBackend(url::AbstractString) = MySQLBackend(String(url), Dict{String,Any}(), "read committed")
+Base.:(==)(a::MySQLBackend, b::MySQLBackend) = a.url == b.url && a.options == b.options && a.isolation_level == b.isolation_level
+Base.hash(b::MySQLBackend, h::UInt) = hash((b.url, b.options, b.isolation_level), h)
 vendor(::MySQLBackend) = "MySQL"
+
+"The OPTIONS a MySQL/MariaDB database setting takes."
+const MYSQL_OPTIONS = ("isolation_level", "init_command", "charset", "ssl", "ssl_mode", "unix_socket", "read_default_file",
+                       "read_default_group", "connect_timeout", "read_timeout", "write_timeout", "pool")
+const MYSQL_SSL_OPTIONS = ("ca", "cert", "key", "capath", "check_hostname")
+function backend_with_options(b::MySQLBackend, opts::AbstractDict; alias = "default")
+    o = copy(b.options)
+    level = b.isolation_level
+    for (k, v) in pairs(opts)
+        key = string(k)
+        key in MYSQL_OPTIONS ||
+            throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS'] has an unknown option '$key' for MySQL (it takes $(join(MYSQL_OPTIONS, ", ")))"))
+        if key == "isolation_level"
+            level = isolation_level_option(v, alias, "None")
+        elseif key == "pool"
+            check_pool_option(v, alias)
+        elseif key == "ssl"
+            v isa AbstractDict || throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']['ssl'] must be a Dict ($(join(MYSQL_SSL_OPTIONS, ", ")))"))
+            for sk in keys(v)
+                string(sk) in MYSQL_SSL_OPTIONS ||
+                    throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']['ssl'] has an unknown option '$sk' (it takes $(join(MYSQL_SSL_OPTIONS, ", ")))"))
+            end
+            o[key] = Dict{String,Any}(string(sk) => sv for (sk, sv) in pairs(v))
+        elseif key in ("connect_timeout", "read_timeout", "write_timeout")
+            v isa Integer && v >= 0 || throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']['$key'] must be a whole number of seconds, not $(repr(v))"))
+            o[key] = Int(v)
+        else
+            key == "charset" && v !== nothing && !occursin(r"^\w+$", string(v)) &&
+                throw(ImproperlyConfigured("settings.DATABASES['$alias']['OPTIONS']['charset'] isn't a character set name: $(repr(v))"))
+            v === nothing ? delete!(o, key) : (o[key] = string(v))
+        end
+    end
+    MySQLBackend(b.url, o, level)
+end
+
+"The driver options of a connection: the URL query's, then OPTIONS'."
+function mysql_options(b::MySQLBackend)
+    q = db_url_parts(b.url).query
+    o = Dict{String,Any}()
+    s = get(q, "unix_socket", get(q, "socket", nothing))
+    s === nothing || (o["unix_socket"] = s)
+    for k in ("charset", "ssl_mode")
+        haskey(q, k) && (o[k] = q[k])
+    end
+    haskey(q, "connect_timeout") && (o["connect_timeout"] = parse(Int, q["connect_timeout"]))
+    for k in ("ca", "cert", "key")
+        v = get(q, "ssl_$k", get(q, "ssl-$k", nothing))
+        v === nothing || (get!(() -> Dict{String,Any}(), o, "ssl")[k] = v)
+    end
+    for (k, v) in b.options
+        o[k] = k == "ssl" && haskey(o, "ssl") ? merge(o["ssl"], v) : v
+    end
+    o
+end
 
 function mysql_params(url)
     m = match(r"^(?:mysql|mariadb)://(?:([^:@/]*)(?::([^@/]*))?@)?([^:/?]+)?(?::(\d+))?(?:/([^?]*))?"i, url)
@@ -35,7 +105,8 @@ function mysql_exec end       # (conn, sql, params) -> (rows, affected, last_ins
 function open_connection(b::MySQLBackend)
     isempty(methods(mysql_connect)) &&
         throw(ImproperlyConfigured("the MySQL backend needs MySQL.jl: Pkg.add(\"MySQL\") and `using MySQL` next to `using Juango`."))
-    mysql_connect(mysql_params(b.url))
+    p = mysql_params(b.url)
+    mysql_connect(merge(p, (options = mysql_options(b), isolation_level = b.isolation_level)))
 end
 close_connection(::MySQLBackend, conn) = mysql_close(conn)
 supports_pooling(::MySQLBackend) = true

@@ -122,34 +122,40 @@ passed to the client (`manage.jl dbshell -- --help`). `env` is `nothing` when th
 """
 function dbshell_args(b::PostgresBackend, parameters = String[])
     p = db_url_parts(b.url)
+    q = merge(p.query, Dict(b.params))        # (the URL's libpq parameters, then OPTIONS')
     args = ["psql"]
-    host = something(get(p.query, "host", nothing), p.host, Some(nothing))
-    p.user === nothing || append!(args, ["-U", p.user])
+    host = something(get(q, "host", nothing), p.host, Some(nothing))
+    user = something(get(q, "user", nothing), p.user, Some(nothing))
+    port = something(get(q, "port", nothing), p.port, Some(nothing))
+    user === nothing || append!(args, ["-U", user])
     host === nothing || append!(args, ["-h", host])
-    p.port === nothing || append!(args, ["-p", p.port])
+    port === nothing || append!(args, ["-p", port])
     append!(args, parameters)
     p.db === nothing || push!(args, p.db)
     env = Dict{String,String}()
-    p.password === nothing || (env["PGPASSWORD"] = p.password)
+    password = something(get(q, "password", nothing), p.password, Some(nothing))
+    password === nothing || (env["PGPASSWORD"] = password)
     for (opt, var) in ("sslmode" => "PGSSLMODE", "sslrootcert" => "PGSSLROOTCERT", "sslcert" => "PGSSLCERT", "sslkey" => "PGSSLKEY",
                        "service" => "PGSERVICE", "passfile" => "PGPASSFILE")
-        haskey(p.query, opt) && (env[var] = p.query[opt])
+        haskey(q, opt) && (env[var] = q[opt])
     end
     args, isempty(env) ? nothing : env
 end
 function dbshell_args(b::MySQLBackend, parameters = String[])
     p = mysql_params(b.url)                    # (the user, host and port Juango connects with)
-    q = db_url_parts(b.url).query
-    args = ["mysql", "--user=$(p.user)"]
-    socket = get(q, "unix_socket", get(q, "socket", nothing))
+    o = mysql_options(b)                       # (the URL query's socket, charset and ssl, then OPTIONS')
+    args = ["mysql"]
+    haskey(o, "read_default_file") && push!(args, "--defaults-file=$(o["read_default_file"])")
+    push!(args, "--user=$(p.user)")
+    socket = get(o, "unix_socket", nothing)
     if socket !== nothing
         push!(args, "--socket=$socket")
     else
         append!(args, ["--host=$(p.host)", "--port=$(p.port)"])
     end
-    haskey(q, "charset") && push!(args, "--default-character-set=$(q["charset"])")
+    haskey(o, "charset") && push!(args, "--default-character-set=$(o["charset"])")
     for k in ("ca", "cert", "key")
-        v = get(q, "ssl_$k", get(q, "ssl-$k", nothing))
+        v = get(get(o, "ssl", Dict{String,Any}()), k, nothing)
         v === nothing || push!(args, "--ssl-$k=$v")
     end
     isempty(p.db) || push!(args, p.db)

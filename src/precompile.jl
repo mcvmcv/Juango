@@ -157,7 +157,7 @@ for f in (pg_bool, pg_int, pg_float, pg_numeric, pg_bytea, pg_bpchar, pg_date, p
           pg_int_array, pg_float_array, pg_numeric_array, pg_string)
     precompile(read_pg_column!, (Vector{Dict{Symbol,Any}}, Symbol, Ptr{Cvoid}, Int, typeof(f)))
 end
-precompile(pg_connect, (String,)); precompile(pg_exec, (PGConn, String, Vector{Any}))
+precompile(pg_connect, (String,)); precompile(pg_exec, (PGConn, String, Vector{Any})); precompile(pg_connect, (String, Vector{Pair{String,String}}))
 precompile(pg_read_result, (Ptr{Cvoid},)); precompile(pg_usable, (PGConn,)); precompile(pg_close, (PGConn,))
 precompile(open_connection, (PostgresBackend,)); precompile(driver_rows, (PostgresBackend, PGConn, String, Vector{Any}))
 precompile(driver_rowcount, (PostgresBackend, PGConn, String, Vector{Any}))
