@@ -792,7 +792,7 @@ function social_verify_email_view(req::Request; key)
     (u === nothing || lowercase(string(u.email)) != lowercase(string(d["e"]))) &&
         return render(req, "socialaccount/authentication_error.html", Dict{String,Any}("error" => "This email confirmation link expired or is invalid."); status = 400)
     verify_email!(u, string(u.email); primary = true)
-    u.is_active || return render(req, "socialaccount/account_inactive.html", Dict{String,Any}())
+    user_is_active(u) || return render(req, "socialaccount/account_inactive.html", Dict{String,Any}())
     login!(req, u; backend = user_loading_backend(u))
     HttpResponseRedirect(isempty(d["n"]) ? resolve_login_url(settings.LOGIN_REDIRECT_URL) : string(d["n"]))
 end
