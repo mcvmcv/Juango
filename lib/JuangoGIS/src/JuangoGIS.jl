@@ -11,6 +11,8 @@ and add `"juangogis"` to `INSTALLED_APPS` for the KML templates and the `ogrinsp
 """
 module JuangoGIS
 
+# (the JLLs first: loaded after Juango, their dependencies' __init__s were recompiled on every load)
+import GEOS_jll, PROJ_jll, GDAL_jll
 using Juango
 using Dates, Printf
 using PrecompileTools: @setup_workload, @compile_workload

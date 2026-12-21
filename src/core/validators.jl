@@ -391,7 +391,7 @@ function field_message(f, code::AbstractString, default::AbstractString, params 
     end
     em = f.error_messages
     m = em !== nothing && haskey(em, code) ? em[code] : default
-    text = params === nothing ? String(m) : interpolate(m, params)
+    text = params === nothing ? String(m) : interpolate(String(m), params)   # (a String: JuangoGIS adds interpolate methods for lines)
     # (it reads as the text and keeps its code, a form's errors record it (#234), and its template and params, which a
     # ValidationError made of it keeps, as Django's (#580))
     params === nothing ? CodedMessage(String(code), text, text, nothing) :
