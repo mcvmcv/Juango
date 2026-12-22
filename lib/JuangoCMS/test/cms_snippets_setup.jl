@@ -252,6 +252,10 @@ end
 function sn_block(f; fixture::Bool = false, kw...)
     cms_block(; fixture = fixture, kw...) do
         foreach(get_for_model, SN_MODELS)
+        # (the snippet models' permissions, as migrate makes them: another test file's flush in this process can drop them)
+        # (both only add the missing ones)
+        Juango.update_permissions!(SN_MODELS)
+        create_snippet_permissions!()
         fixture && sn_fixture!()
         f()
     end
