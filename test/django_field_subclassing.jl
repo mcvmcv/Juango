@@ -260,8 +260,19 @@ end
     code = DfsCustomDescriptorField(max_length = 10, primary_key = true)
     Meta(table = "dfs_descriptorkeyed")
 end
+@model struct DfsShoutKeyed                          # a key field whose descriptor changes the value (#603)
+    code = CharField(max_length = 10, primary_key = true, descriptor_class = DfsShout)
+    label = CharField(max_length = 10, default = "")
+    Meta(table = "dfs_shoutkeyed")
+end
+@model struct DfsShoutPair                           # a composite key, one part with a descriptor (#603)
+    tenant = IntegerField()
+    code = CharField(max_length = 10, descriptor_class = DfsShout)
+    label = CharField(max_length = 10, default = "")
+    Meta(table = "dfs_shoutpair", pk = CompositePrimaryKey(:tenant, :code))
+end
 redirect_stdout(devnull) do
-    ms = [DfsCustomDescriptorModel, DfsDescriptorRef, DfsDescriptorChild, DfsDescriptorKeyed]
+    ms = [DfsCustomDescriptorModel, DfsDescriptorRef, DfsDescriptorChild, DfsDescriptorKeyed, DfsShoutKeyed, DfsShoutPair]
     Juango.sync_models!(ms); append!(PORT_MODELS, ms)
 end
 
@@ -380,5 +391,58 @@ end
         save!(k)
         k2 = get(DfsDescriptorKeyed; pk = "k1")
         @test k2._code_set_count == 1 && k2.pk == "k1" && k2._code_get_count == 1
+    end
+end
+
+# Django's bulk_create and bulk_update read each value through the field's descriptor (pre_save's getattr, and
+# bulk_update's getattr(obj, field.attname)), and the primary key through _get_pk_val (getattr), as save! does (#603)
+@testset "django field_subclassing: descriptors in bulk_create, bulk_update and save!'s key (#603)" begin
+    shout = Juango.getfield_meta(DfsCustomDescriptorModel, :shout)
+    code = Juango.getfield_meta(DfsShoutKeyed, :code)
+    pcode = Juango.getfield_meta(DfsShoutPair, :code)
+    port_block() do
+        # bulk_create: each value through its descriptor, once; the objects keep their own values
+        ms = [DfsCustomDescriptorModel(name = "b$i", shout = "one$i") for i in 1:3]
+        bulk_create(ms)
+        @test all(m -> m._name_get_count == 1 && m._name_set_count == 1, ms)
+        @test sort([r[:shout] for r in values(objects(DfsCustomDescriptorModel), "shout")]) == ["ONE1", "ONE2", "ONE3"]
+        @test Juango.instance_value(ms[1], shout) == "one1"
+        @test all(m -> m.pk !== nothing, ms)
+        # bulk_update: the fields named, each through its descriptor once
+        foreach(m -> (m.shout = "two"), ms)
+        @test bulk_update(ms, [:shout]) == 3
+        @test all(m -> m._name_get_count == 1, ms)
+        @test unique([r[:shout] for r in values(objects(DfsCustomDescriptorModel), "shout")]) == ["TWO"]
+        @test Juango.instance_value(ms[2], shout) == "two"
+        bulk_update(ms, [:name])
+        @test all(m -> m._name_get_count == 2, ms)
+
+        # save!: a natural key written through its descriptor (_get_pk_val), as the other fields; the object keeps its own
+        s = DfsShoutKeyed(code = "k1", label = "a")
+        save!(s)
+        @test [r[:code] for r in values(objects(DfsShoutKeyed), "code")] == ["K1"]
+        @test Juango.instance_value(s, code) == "k1" && s.pk == "K1"
+        s.label = "b"; save!(s)                                  # (an UPDATE of that row: WHERE code = 'K1')
+        @test count(objects(DfsShoutKeyed)) == 1 && get(DfsShoutKeyed; pk = "K1").label == "b"
+        save!(s; update_fields = [:label])
+        @test count(objects(DfsShoutKeyed)) == 1
+        # bulk_create: the key through its descriptor too
+        bulk_create([DfsShoutKeyed(code = "k2", label = "c")])
+        @test get(DfsShoutKeyed; pk = "K2").label == "c"
+        # bulk_update: the row the key's descriptor gives
+        @test bulk_update([DfsShoutKeyed(code = "k2", label = "d")], [:label]) == 1
+        @test get(DfsShoutKeyed; pk = "K2").label == "d"
+
+        # a composite key: each part through its descriptor
+        p = DfsShoutPair(tenant = 1, code = "x", label = "a")
+        save!(p)
+        @test only(values(objects(DfsShoutPair), "code"))[:code] == "X"
+        @test Juango.instance_value(p, pcode) == "x"
+        p.label = "b"; save!(p)
+        @test count(objects(DfsShoutPair)) == 1 && get(DfsShoutPair; tenant = 1, code = "X").label == "b"
+        bulk_create([DfsShoutPair(tenant = 2, code = "y", label = "c")])
+        @test get(DfsShoutPair; tenant = 2, code = "Y").label == "c"
+        @test bulk_update([DfsShoutPair(tenant = 2, code = "y", label = "e")], [:label]) == 1
+        @test get(DfsShoutPair; tenant = 2, code = "Y").label == "e"
     end
 end

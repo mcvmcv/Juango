@@ -924,7 +924,7 @@ the database) `Juango.descriptor_set!(d, obj, v)`:
 
 The defaults are Django's `DeferredAttribute`'s: the stored value (a deferred field loaded first), and an ordinary
 assignment. `instance_value`/`set_instance_value!` are the stored value itself (Django's `instance.__dict__[attname]`),
-which queries use; `save!` writes what the get gives, `refresh!` and deferred loading set through the set, and
+which queries use; `save!`, `bulk_create` and `bulk_update` write what the get gives (a key field's too, #603), `refresh!` and deferred loading set through the set, and
 `obj.pk` reads and sets the key field's through its descriptor (#595). A descriptor is on the attribute name: a foreign key's is on
 `obj.author_id`, not on the related object.
 """

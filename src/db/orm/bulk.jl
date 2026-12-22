@@ -19,7 +19,9 @@ function prepare_for_insert!(objs, T)
         for f in all_fields(T)
             a = attname(f)
             if f.auto_now || (f.auto_now_add && get(data, a, nothing) === nothing)
-                data[a] = auto_now_value(f, ts)
+                v = auto_now_value(f, ts)
+                d = descriptor_for(T, a)                 # (DateTimeField.pre_save's setattr: a descriptor's set, #603)
+                d === nothing ? (data[a] = v) : descriptor_set!(d, o, v)
             end
             h = field_hook(f, :pre_save)               # (a custom field's, as save!'s: the object is new)
             h === nothing || f.generated !== nothing || (data[a] = h(o, true))
@@ -88,6 +90,23 @@ function bulk_create_here(objs::AbstractVector{T}; batch_size = nothing, ignore_
     verb = ignore_conflicts && b isa MySQLBackend ? "INSERT IGNORE INTO" : "INSERT INTO"
     prepare_for_insert!(objs, T)
     number_in_order!(objs, T)
+    if ANY_DESCRIPTORS[] && !isempty(descriptor_table(T))
+        # each field with a descriptor writes what its get gives, the key too (Django's pre_save and _get_pk_val,
+        # getattr); the objects keep their own values (#603)
+        swaps = [(o, described_pre_save!(o, nothing)) for o in objs]
+        try
+            return bulk_insert_rows!(objs, T, meta, conflict, verb, b, batch_size, update_conflicts, unique_fields, fieldsof)
+        finally
+            for (o, sw) in swaps
+                undo_swaps!(getfield(o, :_data)::Dict{Symbol,Any}, sw)
+            end
+        end
+    end
+    bulk_insert_rows!(objs, T, meta, conflict, verb, b, batch_size, update_conflicts, unique_fields, fieldsof)
+end
+# bulk_create's INSERTs, the objects prepared
+function bulk_insert_rows!(objs::AbstractVector, ::Type{T}, meta, conflict::String, verb::String, b, batch_size,
+                           update_conflicts, unique_fields, fieldsof) where {T<:Model}
     all_objs = objs
     if update_conflicts && unique_fields !== nothing
         objs = dedupe_upsert(objs, [Symbol(n) in (:id, :pk) ? :id : attname(fieldsof([n])[1]) for n in unique_fields])
@@ -209,7 +228,10 @@ function bulk_update_here(objs::AbstractVector{T}, fields; batch_size = nothing,
         for f in all_fields(T)
             f.auto_now && f.generated === nothing || continue
             f.name in names || attname(f) in names || push!(names, f.name)
-            foreach(o -> ((getfield(o, :_data)::Dict{Symbol,Any})[attname(f)] = auto_now_value(f, ts)), objs)
+            d = descriptor_for(T, attname(f))          # (DateTimeField.pre_save's setattr: a descriptor's set, #603)
+            v = auto_now_value(f, ts)
+            d === nothing ? foreach(o -> ((getfield(o, :_data)::Dict{Symbol,Any})[attname(f)] = v), objs) :
+                            foreach(o -> descriptor_set!(d, o, v), objs)
         end
     end
     flds = Field[]
@@ -232,14 +254,17 @@ function bulk_update_here(objs::AbstractVector{T}, fields; batch_size = nothing,
     for f in flds
         push!(get!(bytable, modelmeta(f.model).table, Field[]), f)
     end
+    # (a field with a descriptor: what its get gives, as Django's getattr(obj, field.attname), #603)
+    descs = ANY_DESCRIPTORS[] ? descriptor_table(T) : NO_DESCRIPTORS.descs
     for (table, tf) in bytable
         n = batch_size === nothing ? max(1, 900 ÷ (2 * length(tf) + 1)) : Int(batch_size)
         for batch in Iterators.partition(objs, n)
             sets, ps = String[], Any[]
             for f in tf
                 push!(sets, qname(column(f)) * " = CASE " * qname("id") * join([" WHEN ? THEN " * cast(f) for _ in batch]) * " END")
+                d = isempty(descs) ? nothing : get(descs, attname(f), nothing)
                 for o in batch
-                    push!(ps, o.id, to_db_save(f, field_data(o, attname(f))))
+                    push!(ps, o.id, to_db_save(f, d === nothing ? field_data(o, attname(f)) : descriptor_get(d, o)))
                 end
             end
             append!(ps, Any[o.id for o in batch])
@@ -253,7 +278,10 @@ end
 "bulk_update for a composite key: each row picked out by all its key's columns."
 Base.@nospecializeinfer function bulk_update_composite!(@nospecialize(objs::AbstractVector), flds::Vector{Field}, batch_size)
     T = eltype(objs)
-    keys = Any[set_pk(o) for o in objs]
+    # (a key field with a descriptor: the key through it, as Django's obj.pk; the other fields' values too, #603)
+    descs = ANY_DESCRIPTORS[] ? descriptor_table(T) : NO_DESCRIPTORS.descs
+    keys = isempty(descs) || !any(f -> haskey(descs, attname(f)), pk_fields(T)) ? Any[set_pk(o) for o in objs] :
+           Any[described_key(o, descs) for o in objs]
     any(isnothing, keys) && throw(ArgumentError("bulk_update: all objects must be saved first"))
     b = backend()
     cast(f) = b isa PostgresBackend ? "CAST(? AS $(column_type_for(b, column_state(f))))" : "?"
@@ -265,8 +293,9 @@ Base.@nospecializeinfer function bulk_update_composite!(@nospecialize(objs::Abst
         sets, ps = String[], Any[]
         for f in flds
             push!(sets, qname(column(f)) * " = CASE" * join([" WHEN $cond THEN " * cast(f) for _ in batch]) * " END")
+            d = isempty(descs) ? nothing : get(descs, attname(f), nothing)
             for (o, k) in batch
-                append!(ps, pk_parts(k)); push!(ps, to_db_save(f, field_data(o, attname(f))))
+                append!(ps, pk_parts(k)); push!(ps, to_db_save(f, d === nothing ? field_data(o, attname(f)) : descriptor_get(d, o)))
             end
         end
         foreach(((_, k),) -> append!(ps, pk_parts(k)), batch)
@@ -274,6 +303,17 @@ Base.@nospecializeinfer function bulk_update_composite!(@nospecialize(objs::Abst
         total += execute_changes(sql, ps)
     end
     total
+end
+
+# An object's key through its key fields' descriptors, as Django's obj.pk (_get_pk_val, getattr); nothing when a
+# part isn't set (#603)
+Base.@nospecializeinfer function described_key(@nospecialize(o::Model), descs::Dict{Symbol,Any})
+    vals = Any[]
+    for f in pk_fields(typeof(o))
+        d = get(descs, attname(f), nothing)
+        push!(vals, d === nothing ? field_data(o, attname(f)) : descriptor_get(d, o))
+    end
+    any(isnothing, vals) ? nothing : length(vals) == 1 ? vals[1] : Tuple(vals)
 end
 
 struct QuerySetIterator

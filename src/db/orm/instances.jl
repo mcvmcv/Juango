@@ -275,9 +275,7 @@ Base.@nospecializeinfer function save_here!(@nospecialize(obj::Model), only::Uni
             exprs = try
                 write_rows!(obj, data, only, force_insert, created)
             finally
-                for (a, old, new) in swaps
-                    get(data, a, NOTFOUND) === new && (data[a] = old)     # (unless the save changed it)
-                end
+                undo_swaps!(data, swaps)
             end
             return saved!(obj, exprs, only, created)
         end
@@ -285,21 +283,20 @@ Base.@nospecializeinfer function save_here!(@nospecialize(obj::Model), only::Uni
     saved!(obj, write_rows!(obj, data, only, force_insert, created), only, created)
 end
 
-# save!: each field with a descriptor (not a key part, not one with a pre_save of its own or auto_now) gets its
-# descriptor's value for the write; the values swapped in, (attname, the stored value, the saved one)
+# save! and bulk_create: each field with a descriptor (not one with a pre_save of its own or auto_now) gets its
+# descriptor's value for the write, a key field's too (Django's _get_pk_val, getattr, #603); the values swapped in,
+# (attname, the stored value, the saved one)
 Base.@nospecializeinfer function described_pre_save!(@nospecialize(obj::Model), only::Union{Nothing,Set{Symbol}})
     swaps = Tuple{Symbol,Any,Any}[]
     T = typeof(obj)
     tbl = descriptor_table(T)
     isempty(tbl) && return swaps
     data = (getfield(obj, :_data)::Dict{Symbol,Any})
-    keys_ = is_composite(T) ? pk_fields(T) : Field[]
     for f in all_fields(T)
         a = attname(f)
         d = get(tbl, a, nothing)
         (d === nothing || !haskey(data, a) || (only !== nothing && !(a in only))) && continue
-        (f.generated !== nothing || f.auto_now || f.auto_now_add || field_hook(f, :pre_save) !== nothing ||
-         any(g -> g === f, keys_)) && continue
+        (f.generated !== nothing || f.auto_now || f.auto_now_add || field_hook(f, :pre_save) !== nothing) && continue
         old = data[a]
         v = descriptor_get(d, obj)
         v === old && continue
@@ -307,6 +304,13 @@ Base.@nospecializeinfer function described_pre_save!(@nospecialize(obj::Model), 
         data[a] = v
     end
     swaps
+end
+
+# described_pre_save!'s values put back: each stored value, unless the write changed it (a key the database gave)
+function undo_swaps!(data::Dict{Symbol,Any}, swaps::Vector{Tuple{Symbol,Any,Any}})
+    for (a, old, new) in swaps
+        get(data, a, NOTFOUND) === new && (data[a] = old)
+    end
 end
 
 # save!'s writes: the rows of each table (the object's data as it is now); the fields written as expressions
